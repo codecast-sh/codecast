@@ -1,13 +1,21 @@
+import { closeReturnsOnDone, isClosedSession, settleHideFields, waitReachedPeople } from "@codecast/shared/contracts";
+import { isTeamOwnedConversation, resurfaceViewerClosesOnSettle, resurfaceViewerTriageOnStall } from "./lib/viewerTriage";
 import { mutation, query, internalAction, internalMutation, internalQuery } from "./functions";
 import { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn } from "./lib/sessionNotify";
+import { notifyNeedsInputWatchers } from "./sessionWatch";
+import { sessionNotifyLevel } from "./lib/sessionWatch";
 export { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn };
 import { routeUpHears, routeUpWaitingSession } from "./agentTasks";
+import { agentOwnerFor, agentOwnerHears, escalateWait, routeWaitToAgentOwner } from "./lib/agentOwnerWaits";
+import { ownersModelOnMemo, rerouteEscalatedWait } from "./lib/inboxOwners";
+import { sessionOwnerRow } from "./sessionOwners";
 import {
   openTasksVouchForWaiting,
   IDLE_DIGEST_WINDOW_MS,
   summarizeIdleDigest,
   isHostedAgentType,
 } from "@codecast/shared/contracts";
+import { rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
 import { v } from "convex/values";
 import { commentIdValidator } from "./lib/conversationCommentRows";
 import { internal } from "./_generated/api";
@@ -15,17 +23,20 @@ import { enqueuePush, readMissedSince } from "./pushRouter";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
+import { recordAuthorityEvent } from "./lib/authorityEvents";
+import { doorOf, sharedOwnersReads, withOwnersAudit } from "./lib/ownersAudit";
 import { canAccessConversation, canAccessDoc, canAccessPlan, canAccessTask } from "./lib/access";
-import { teamReadLevel } from "./privacy";
+import { checkConversationAccess, teamReadLevel } from "./privacy";
+import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { ENTITY_TYPE, NOTIFICATION_TYPE } from "./lib/notificationTypes";
-import { isAgentSpawnedConversation, isSubagentConversation } from "./ccAccountsShared";
+import { answersToParent, isAgentSpawnedConversation } from "./ccAccountsShared";
 import {
   trustedAgentStatus,
   deriveSessionActivity,
   classifyWorkState,
   type WorkState,
   needsInputKind,
-  subagentIsProducing,
+  childProducingNow,
   userRestOf,
   isSettleVerdictCurrent,
   HEARTBEAT_ALIVE_MS,
@@ -36,6 +47,7 @@ import { loadArmedTriggerHomes, isArmedTriggerHome, isArmedLoopHome } from "./do
 import { displayNotificationActor, rewriteNotificationMessage } from "./lib/notificationActor";
 import { identityFieldsOf } from "./lib/sessionIdentityFields";
 import { clearPushTokenIfCurrent, reportPushFailures } from "./pushReceipts";
+import { sessionLabel } from "./lib/sessionLabel";
 import { projectNameOf, pushesStrippedFor, stripPushContent, type PushContent } from "./lib/pushPrivacy";
 
 export const sendPushNotification = internalAction({
@@ -228,7 +240,7 @@ export const notifyTeamSessionStart = internalMutation({
     const now = Date.now();
 
     for (const member of teamMembers) {
-      if (member.muted_members?.includes(args.user_id)) {
+      if ((await sessionNotifyLevel(ctx, member, conversation)) === "muted") {
         continue;
       }
       if (member.notification_preferences?.team_session_start === false) {
@@ -493,15 +505,6 @@ export const markAllAsRead = mutation({
 // phone shows and the one the web bell renders are the same fold-up.
 export { IDLE_DIGEST_WINDOW_MS, summarizeIdleDigest };
 
-/** Display name for a session in the aggregate line. */
-function sessionLabelOf(conv: any): string {
-  return conv?.title?.trim() || conv?.project_path?.split("/").pop() || "Session";
-}
-
-/** The session a push is about, by name: its title, else its project folder. */
-function sessionPushTitle(conv: { title?: string; project_path?: string }): string {
-  return conv.title?.trim() || conv.project_path?.split("/").pop() || "Session";
-}
 
 export const createSessionNotification = mutation({
   args: {
@@ -525,39 +528,50 @@ export const createSessionNotification = mutation({
     if (!conversation || conversation.user_id !== auth.userId) {
       return { error: "Not found" };
     }
-
-    // A daemon titles every permission push alike; the person needs to know
-    // which session is asking.
-    const title = args.type === "permission_request"
-      ? `${sessionPushTitle(conversation)} · needs permission`
-      : args.title;
-    const delivered = await deliverSessionNotificationToParties(
-      ctx, conversation, args.type, title, args.message,
-    );
-
-    // Stamp the needs-input dedupe key so the server-side check
-    // (checkNeedsInput) stands down for the episode this push already covered:
-    // "session_idle" here is the legacy no-hook watcher path, and a
-    // "permission_request" push covers the permission_blocked flavor even if
-    // the pending_permissions record is slow to land.
-    const dedupeKind =
-      args.type === "session_idle" ? "idle" :
-      args.type === "permission_request" ? "permission_blocked" : null;
-    if (dedupeKind) {
-      await ctx.db.patch(args.conversation_id, {
-        needs_input_notified_key: `${conversation.message_count || 0}:${dedupeKind}`,
-      });
-    }
-
-    if (delivered && args.type === "session_idle") {
-      await ctx.scheduler.runAfter(0, internal.idleSummary.generateIdleSummary, {
-        conversation_id: args.conversation_id,
-      });
-    }
-
-    return delivered ? { notified: true } : { skipped: true };
+    return performDaemonSessionPush(ctx, conversation, args);
   },
 });
+
+// The daemon's own push for a session (createSessionNotification).
+export async function performDaemonSessionPush(
+  ctx: any,
+  conversation: any,
+  args: { type: "session_idle" | "permission_request" | "session_error"; title: string; message: string },
+): Promise<{ notified: true } | { skipped: true }> {
+  // A daemon titles every permission push alike; the person needs to know
+  // which session is asking.
+  const title = args.type === "permission_request"
+    ? `${sessionLabel(conversation)} · needs permission`
+    : args.title;
+  const delivered = await deliverSessionNotificationToParties(
+    ctx, conversation, args.type, title, args.message,
+  );
+
+  // Stamp the needs-input dedupe key so the server-side check
+  // (checkNeedsInput) stands down for the episode this push already covered:
+  // "session_idle" here is the legacy no-hook watcher path, and a
+  // "permission_request" push covers the permission_blocked flavor even if
+  // the pending_permissions record is slow to land. Under the owners model
+  // the key means "this episode's people were rung", so a push that reached
+  // nobody (an agent owner answers it) leaves it for the check that rings
+  // them once the wait reaches them.
+  const dedupeKind =
+    args.type === "session_idle" ? "idle" :
+    args.type === "permission_request" ? "permission_blocked" : null;
+  if (dedupeKind && (delivered || !(await ownersModelOnMemo(ctx, conversation)))) {
+    await ctx.db.patch(conversation._id, {
+      needs_input_notified_key: `${conversation.message_count || 0}:${dedupeKind}`,
+    });
+  }
+
+  if (delivered && args.type === "session_idle") {
+    await ctx.scheduler.runAfter(0, internal.idleSummary.generateIdleSummary, {
+      conversation_id: conversation._id,
+    });
+  }
+
+  return delivered ? { notified: true } : { skipped: true };
+}
 
 // ── The single-row verdict ───────────────────────────────────────────────────
 //
@@ -626,39 +640,9 @@ export async function deriveConversationVerdict(
     isIdle = true;
   }
 
-  // An idle parent whose subagent child is still producing is parked on it
-  // (classifyWorkState's childProducing) — don't push mid-orchestration. Cheap
-  // recent-output arm first; the child's managed session is read only when
-  // that arm fails.
-  let childProducing = false;
-  if (isIdle && !awaitingInput) {
-    const children = await ctx.db
-      .query("conversations")
-      .withIndex("by_parent_conversation_id", (q: any) => q.eq("parent_conversation_id", conv._id))
-      .take(20);
-    for (const c of children) {
-      if (!c.is_subagent || c.status !== "active") continue;
-      if (subagentIsProducing({
-        isSubagent: true, convStatus: c.status, updatedAt: c.updated_at,
-        isLive: false, agentStatus: undefined, now,
-      })) {
-        childProducing = true;
-        break;
-      }
-      const childSession = await ctx.db
-        .query("managed_sessions")
-        .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", c._id))
-        .first();
-      const childAlive = !!childSession?.last_heartbeat && now - childSession.last_heartbeat < HEARTBEAT_ALIVE_MS;
-      if (childAlive && subagentIsProducing({
-        isSubagent: true, convStatus: c.status, updatedAt: c.updated_at,
-        isLive: true, agentStatus: trustedAgentStatus(childSession?.agent_status, c.updated_at, now), now,
-      })) {
-        childProducing = true;
-        break;
-      }
-    }
-  }
+  // An idle parent whose subagent child is still producing is working on its
+  // behalf (classifyWorkState's childProducing): don't push mid-orchestration.
+  const childProducing = isIdle && !awaitingInput && (await childProducingNow(ctx, conv, now));
 
   const armedHomes = await loadArmedTriggerHomes(ctx, conv.user_id);
   const state = classifyWorkState({
@@ -676,6 +660,10 @@ export async function deriveConversationVerdict(
     childProducing,
     settleVerdict: isSettleVerdictCurrent(conv) ? conv.settle_verdict : null,
     declaredStatus: conv.thread_state_status ?? null,
+    ...rowWakeInputs({
+      ...conv,
+      open_tasks: session?.open_tasks, open_tasks_at: session?.open_tasks_at, last_heartbeat: session?.last_heartbeat,
+    }, { trusted: agentStatus, raw: session?.agent_status }, now, childProducing),
     sessionBoundary: boundary,
   });
   return { state, agentStatus, activity, isIdle, awaitingInput, hasPending, lastMsg, boundary };
@@ -707,6 +695,9 @@ export async function performNeedsInputCheck(
   // A killed row is retired for good — the teardown is deliberate, and its
   // frozen flags never resurface anything.
   if (conv.inbox_killed_at) return { notified: false, reason: "killed" };
+  // So is a closed one, for every machine report: its "stopped" is the
+  // teardown the person asked for, never a stall to surface or route up.
+  if (isClosedSession(conv)) return { notified: false, reason: "closed" };
   // Hidden rows (stashed, or a folded run carrying the legacy dismissed stamp)
   // do NOT return yet: the stall rule below needs the same derivation this
   // push uses. "Stash hides work, not stalls" — a hidden session may be quiet,
@@ -745,6 +736,19 @@ export async function performNeedsInputCheck(
   // recheck in messages.ts) can still land on one.
   if (boundary) return { notified: false, reason: "session_boundary" };
 
+  // The session's subscribers hear every waiting episode, before any of the
+  // owner's quiet rules below (sessionWatch.notifyNeedsInputWatchers).
+  let watchersTold: Set<string> | undefined;
+  if (state === "needs_input") {
+    const watchKind = needsInputKind({ awaitingInput, agentStatus, isUnresponsive: activity.isUnresponsive });
+    watchersTold = await notifyNeedsInputWatchers(ctx, conv, {
+      kind: watchKind,
+      key: `${conv.message_count}:${watchKind}`,
+      title: sessionLabel(conv),
+      message: needsInputMessage(watchKind, lastMsg, conv),
+    });
+  }
+
   // The route up (org-staffing.md S28). A hand (a session that reports to a
   // role) that ends a turn needing input tells its role at once, however it
   // asks: an open prompt, a dead process, a declared block, a question in
@@ -756,8 +760,21 @@ export async function performNeedsInputCheck(
   // A role that cannot be told (its trigger paused or cancelled, no standing
   // session, the org off, its machine away) is no reader at all: `unheard` sends the settle on
   // to the person's own notify below, so the wait is never swallowed.
+  //
+  // Under the owners model (team feature session_owners) the reader is the
+  // session's agent owner, its role or the session it works for
+  // (lib/agentOwnerWaits), and one it cannot reach, or that already passed
+  // this wait up, sends the wait to the person owners: wait_up_at files it
+  // under Needs You and the push below rings them.
   let unheard = false;
-  if ((conv.org_role_id || conv.standing_role_id) && state === "needs_input") {
+  const model = await agentOwnerFor(ctx, conv);
+  // A standing escalation whose person can no longer open the session (its
+  // visibility changed since, or their membership's did) goes on to someone
+  // who can; the check that rerouting schedules rings them.
+  if (model?.reachedPeople && (await rerouteEscalatedWait(ctx, conv))) return { notified: false, reason: "rerouted" };
+  const agent = model?.agent ?? null;
+  const routed = model ? !!agent : !!(conv.org_role_id || conv.standing_role_id);
+  if (routed && state === "needs_input" && !model?.reachedPeople) {
     const kind = needsInputKind({ awaitingInput, agentStatus, isUnresponsive: activity.isUnresponsive });
     const declared = conv.thread_state_status === "blocked";
     const stuck = awaitingInput || kind === "permission_blocked" || kind === "stopped" || kind === "unresponsive";
@@ -776,11 +793,21 @@ export async function performNeedsInputCheck(
         status_ts: session?.agent_status_updated_at,
       });
     } else if (stuck || declared) {
-      unheard = (await routeUpWaitingSession(ctx, conv, { why: stuck ? kind : "blocked", since, stuck })) === "unreachable";
+      const wait = { why: stuck ? kind : "blocked", since, stuck };
+      unheard = (await (agent ? routeWaitToAgentOwner(ctx, conv, agent, wait) : routeUpWaitingSession(ctx, conv, wait))) === "unreachable";
     } else {
-      unheard = (await routeUpHears(ctx, conv)) === "unreachable";
+      unheard = (await (agent ? agentOwnerHears(ctx, conv, agent) : routeUpHears(ctx, conv))) === "unreachable";
     }
   }
+  if (agent && state === "needs_input" && (unheard || model?.reachedPeople)) {
+    unheard = true;
+    if (!model?.reachedPeople) await escalateWait(ctx, conv);
+  }
+  // A child no window seats for its person (lib/inboxOwners unseatedChild: a
+  // dead parent's, until its release is written, or a released subagent its
+  // runner did not start) has no agent: its wait escalates, as an unreachable
+  // parent's would, so its person lists it.
+  if (model?.orphaned && state === "needs_input" && !model.reachedPeople) await escalateWait(ctx, conv);
 
   // ── The stall rule ─────────────────────────────────────────────────────────
   // Only the HARD kinds count as a stall: the machine cannot proceed (open
@@ -791,14 +818,32 @@ export async function performNeedsInputCheck(
   // blocked declaration (conversations.setThreadState): one contract, three
   // doors. No push from here — the row surfacing in Needs You IS the signal,
   // and the machine-turn guard below would suppress the chime anyway.
+  //
+  // A finished turn nobody classified (no pin; the settle classifier has not
+  // spoken) files under Needs You, so it brings back a closed session a
+  // machine woke, by settleHideFields: an ordinary one now, a role's, anchor's
+  // or standing trigger's home only once the classifier says it asked
+  // (idleSummary.performSetIdleSummary).
+  const stallKind = needsInputKind({ awaitingInput, agentStatus, isUnresponsive: activity.isUnresponsive });
+  const stalled =
+    state === "needs_input" &&
+    (awaitingInput || stallKind === "permission_blocked" || stallKind === "stopped" || stallKind === "unresponsive");
+  const settle = { returnsOnDone: closeReturnsOnDone(conv), asked: false };
+  // A team session's hides are each person's own (lib/viewerTriage), and the
+  // same two rules reach them. Its row carries none, so it goes on below.
+  if (state === "needs_input" && (await isTeamOwnedConversation(ctx, conv._id, conv))) {
+    if (stalled) await resurfaceViewerTriageOnStall(ctx, conv);
+    else await resurfaceViewerClosesOnSettle(ctx, conv, settle);
+  }
   if (hidden) {
-    const stallKind = needsInputKind({ awaitingInput, agentStatus, isUnresponsive: activity.isUnresponsive });
-    const stalled =
-      state === "needs_input" &&
-      (awaitingInput || stallKind === "permission_blocked" || stallKind === "stopped" || stallKind === "unresponsive");
     if (stalled) {
       await restoreToInbox(ctx, conv);
       return { notified: false, reason: "unstashed_stall" };
+    }
+    const back = state === "needs_input" ? settleHideFields(conv, settle) : null;
+    if (back) {
+      await ctx.db.patch(conv._id, back);
+      return { notified: false, reason: "closed_settle" };
     }
     return { notified: false, reason: "hidden" };
   }
@@ -808,17 +853,24 @@ export async function performNeedsInputCheck(
   // chimes like any session waiting on them.
   // A role's standing session that reports to a role rides that role's card
   // the same way (S28), so it rings nobody either.
-  if (conv.org_role_id && !unheard) {
-    return { notified: false, reason: "under_role" };
+  if ((model ? !!agent : !!conv.org_role_id) && !unheard) {
+    return { notified: false, reason: model ? "agent_owner" : "under_role" };
   }
   // ── Push etiquette (chime only) ────────────────────────────────────────────
+  // An escalated wait (its agent owner could not hear it or passed it up, or
+  // its parent died) is meant for its people: the push etiquette below (a pin,
+  // a schedule run, the machine-turn guard, the daemon's own permission push)
+  // never swallows it.
+  const escalated = !!model && (unheard || waitReachedPeople(conv));
   // The sound skips pinned (isSessionWaitingForInput's !is_pinned arms).
-  if (conv.inbox_pinned_at) return { notified: false, reason: "pinned" };
-  // Mirror of the web's isSub guard (inboxStore): the SAME two shared
-  // predicates, in the same order — isSubagentConversation here (reason
-  // "subagent": is_subagent / parent link; a workflow sub keeps this reason
-  // too, though isAgentSpawnedConversation would also catch it) and the
-  // isAgentSpawnedConversation gate just below (reason "agent_spawned"). The
+  if (conv.inbox_pinned_at && !escalated) return { notified: false, reason: "pinned" };
+  // Mirror of the web's isSub guard (inboxStore), exactly and in the same
+  // order: a released child (parent_released_at: a person took it over) skips
+  // both stand-downs and is heard like any session they own; otherwise a
+  // child that answers to its parent stands down here (reason "subagent": the
+  // shared answersToParent; a workflow sub keeps this reason too, though
+  // isAgentSpawnedConversation would also catch it) and an agent-spawned row
+  // at the gate just below (reason "agent_spawned"). The
   // idle sound skips these, so the push does too. A worktree (local
   // --isolated, path-stamped, or a cloud host's) is a LOCATION, not a parent,
   // so a human-started worktree session pushes. Agent fan-out in worktrees
@@ -828,17 +880,21 @@ export async function performNeedsInputCheck(
   // terminal has no spawner and pushes per worker — intended: human-started
   // fan-out is first-class. The schedule_run stand-down further down is
   // server-only (the chime has no agent_task_id case).
-  if (isSubagentConversation(conv) || conv.is_workflow_sub) {
+  // Under the owners model who owns it decides who hears, so these two
+  // stand-downs are the model's own: a child its parent session owns never
+  // reaches here unless the wait went up to its people.
+  const takenOver = conv.parent_released_at != null;
+  if (!model && !takenOver && (answersToParent(conv) || conv.is_workflow_sub)) {
     return { notified: false, reason: "subagent" };
   }
   // The bar is "a session the USER was driving is waiting on THEM". Machine-
   // initiated sessions never clear it: agent fan-out (cast spawn, agent-team
   // fleets — the same classification that gates the "started coding" team
   // notification) and schedule runs park idle after every turn by design.
-  if (isAgentSpawnedConversation(conv)) {
+  if (!model && !takenOver && isAgentSpawnedConversation(conv)) {
     return { notified: false, reason: "agent_spawned" };
   }
-  if (conv.agent_task_id) {
+  if (conv.agent_task_id && !escalated) {
     return { notified: false, reason: "schedule_run" };
   }
   // The settle classifier is NOT scheduled from here any more: this check
@@ -858,13 +914,21 @@ export async function performNeedsInputCheck(
   // Dead/unresponsive sessions land in needs-input on the web too, but a push
   // for every deliberately closed terminal session is noise — keep the push to
   // the genuinely-waiting kinds.
-  if (kind === "stopped" || kind === "unresponsive") return { notified: false, reason: "dead" };
+  if (kind === "stopped" || kind === "unresponsive") {
+    // A dead session asks nobody anything: its escalation ends, so it holds
+    // no one's inbox.
+    if (escalated) await ctx.db.patch(conv._id, { wait_up_at: undefined, wait_up_count: undefined, wait_up_person: undefined });
+    return { notified: false, reason: "dead" };
+  }
 
   // The waiting episode's identity, and only a REAL settle ever reaches it —
   // the boundary return above is what keeps it that way (ct-49533). The key
   // stays this exact shape because the daemon's own permission push writes it
   // too (notifySession, always for a real settle) and the two must match for
-  // that stand-down to work.
+  // that stand-down to work. Under the owners model it means "this episode's
+  // people were covered": the daemon's push stamps it only on a delivery
+  // (one its agent owner answered reaches nobody), and this check only past
+  // the agent's stand-down. So it alone decides whether this check stands down.
   const key = `${conv.message_count}:${kind}`;
   if (conv.needs_input_notified_key === key) return { notified: false, reason: "dup" };
 
@@ -881,14 +945,20 @@ export async function performNeedsInputCheck(
     .order("desc")
     .filter((q: any) => q.eq(q.field("role"), "user"))
     .first();
-  if (isMachineStartedTurn(lastUserMsg?.content)) {
+  // An escalated wait (its agent owner could not be told, or passed it up)
+  // is meant for its people whoever started the turn: an agent-owned session
+  // is driven by session messages and scheduled frames as a rule.
+  if (!escalated && isMachineStartedTurn(lastUserMsg?.content)) {
     return { notified: false, reason: "machine_turn" };
   }
 
   // The daemon already pushes "Permission needed" when it creates the pending
   // permission record — only cover the recordless blocks (AskUserQuestion and
-  // scraped prompts, which the daemon's SKIP_TOOLS deliberately skips).
-  if (kind === "permission_blocked") {
+  // scraped prompts, which the daemon's SKIP_TOOLS deliberately skips). Off
+  // the owners model only: under it a daemon push that rang its people
+  // stamped the key (`dup` above), and one that rang nobody (its agent owner
+  // answered) left the ringing to this check.
+  if (kind === "permission_blocked" && !model) {
     const open = await ctx.db
       .query("pending_permissions")
       .withIndex("by_conversation_status", (q: any) =>
@@ -901,20 +971,23 @@ export async function performNeedsInputCheck(
     }
   }
 
-  // Mark BEFORE delivering so a conflicting retry can't double-push.
+  // Mark BEFORE delivering so a conflicting retry can't double-push. Under
+  // the owners model a wait its agent owner answered returned above, so this
+  // episode is its people's: covered, whatever their notification settings,
+  // and escalatedAsks files it by this key.
   await ctx.db.patch(conv._id, { needs_input_notified_key: key });
 
-  const title = sessionPushTitle(conv);
-  const message =
-    (kind === "awaiting_input" ? auqQuestionPreview(lastMsg) : null) ??
+  const delivered = await deliverSessionNotificationToParties(
+    ctx, conv, "session_idle", sessionLabel(conv), needsInputMessage(kind, lastMsg, conv), watchersTold,
+  );
+  return { notified: delivered };
+}
+
+function needsInputMessage(kind: string, lastMsg: any, conv: any): string {
+  return (kind === "awaiting_input" ? auqQuestionPreview(lastMsg) : null) ??
     (lastMsg?.role === "assistant" ? notifPreview(lastMsg.content) : null) ??
     conv.idle_summary ??
     "Waiting for your input";
-
-  const delivered = await deliverSessionNotificationToParties(
-    ctx, conv, "session_idle", title, message,
-  );
-  return { notified: delivered };
 }
 
 // Machine-authored user turns: another session's cast send and the schedule
@@ -995,7 +1068,7 @@ export async function performIdleDigestFlush(
     // message count the session settled at, so a reply (which grows the count)
     // reads as answered.
     if (!String(conv.needs_input_notified_key ?? "").startsWith(`${conv.message_count || 0}:`)) continue;
-    titles.push(sessionLabelOf(conv));
+    titles.push(sessionLabel(conv));
   }
 
   if (titles.length === 0) {
@@ -1048,6 +1121,152 @@ export const checkNeedsInput = internalMutation({
     status_ts: v.optional(v.number()),
   },
   handler: (ctx, args) => performNeedsInputCheck(ctx, args),
+});
+
+// A parent that dies (killed or deleted) no longer owns its children: they
+// fall back to their people, their implicit starter included (the shared
+// rule reads a dead parent as released). This writes that release down on
+// each child under the owners model that still matters to a person (its
+// process is alive, or a wait stands), so the nested window lists a subagent
+// for its starter: one past the kill cascade's reach, or a deleted parent's,
+// which the cascade never takes. A finished or idle child is history: it
+// stays unreleased and in nobody's inbox, and cannot crowd out the nested
+// window's real releases. A wait the parent was told stood "With <parent>"
+// and rang nobody, and the needs-input check runs only when the child's own
+// status moves, so its check runs again here and reaches the child's people.
+// Paged, 50 children a call, over the sessions nested under it (a spawned
+// peer was never its child), so the kill or delete mutation never carries it.
+const DEAD_PARENT_PAGE = 50;
+
+// A wait stands on the child: one it told its parent (hand_wake_notified_key,
+// "<message_count>:<state>") with no message since, or one that already
+// reached its people.
+function standingWait(child: any): boolean {
+  const told = typeof child.hand_wake_notified_key === "string" && Number(child.hand_wake_notified_key.split(":")[0]) === (child.message_count ?? 0);
+  return told || waitReachedPeople(child);
+}
+
+// The child's agent process is alive: its daemon row's heartbeat is fresh.
+async function processAlive(ctx: { db: any }, child: any, now: number): Promise<boolean> {
+  const managed = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", child._id)).first();
+  return !!managed?.last_heartbeat && now - managed.last_heartbeat < HEARTBEAT_ALIVE_MS;
+}
+
+export async function performReleaseDeadParentChildren(
+  ctx: { db: any; scheduler: any },
+  args: { parent_id: string; released_at: number; cursor?: string | null },
+): Promise<{ released: number; rechecked: number }> {
+  const page = await ctx.db
+    .query("conversations")
+    .withIndex("by_parent_conversation_id", (q: any) => q.eq("parent_conversation_id", args.parent_id))
+    .paginate({ numItems: DEAD_PARENT_PAGE, cursor: args.cursor ?? null });
+  let released = 0;
+  let rechecked = 0;
+  const now = Date.now();
+  const shared = sharedOwnersReads(ctx);
+  for (const child of page.page) {
+    if (child.inbox_killed_at || child.status !== "active" || !(await ownersModelOnMemo(ctx, child))) continue;
+    const waiting = standingWait(child);
+    if (!waiting && !(await processAlive(ctx, child, now))) continue;
+    if (child.parent_released_at == null) {
+      // Its parent no longer owns it: an owners change no person made, so its
+      // runner is the actor and `parent_ended` says why (lib/ownersAudit).
+      await withOwnersAudit(ctx, child, { user_id: child.user_id }, "parent_ended", () => ctx.db.patch(child._id, { parent_released_at: args.released_at }), {
+        rowsUnchanged: true, ownersModel: true, read: shared.read,
+      });
+      released++;
+    }
+    if (waiting) {
+      await ctx.scheduler.runAfter(0, internal.notifications.checkNeedsInput, { conversation_id: child._id });
+      rechecked++;
+    }
+  }
+  if (!page.isDone) {
+    await ctx.scheduler.runAfter(0, internal.notifications.releaseDeadParentChildren, { ...args, cursor: page.continueCursor });
+  }
+  return { released, rechecked };
+}
+
+// A member's visibility change can shut out the person a wait on one of
+// their sessions escalated to (teams.applyMembershipVisibilityChange, the one
+// writer of it): each standing escalation on their active sessions in that
+// team goes on to someone who can open it (rerouteEscalatedWait). Paged.
+const MEMBER_ESCALATIONS_PAGE = 100;
+export async function performRerouteMemberEscalations(
+  ctx: { db: any; scheduler: any },
+  args: { user_id: string; team_id: string; cursor?: string | null },
+): Promise<{ rerouted: number }> {
+  const page = await ctx.db
+    .query("conversations")
+    .withIndex("by_team_user_status_updated", (q: any) => q.eq("team_id", args.team_id).eq("user_id", args.user_id).eq("status", "active"))
+    .filter((q: any) => q.neq(q.field("wait_up_person"), undefined))
+    .paginate({ numItems: MEMBER_ESCALATIONS_PAGE, cursor: args.cursor ?? null });
+  let rerouted = 0;
+  for (const conv of page.page) if (await rerouteEscalatedWait(ctx, conv)) rerouted++;
+  if (!page.isDone) await ctx.scheduler.runAfter(0, internal.notifications.rerouteMemberEscalations, { ...args, cursor: page.continueCursor });
+  return { rerouted };
+}
+
+export const rerouteMemberEscalations = internalMutation({
+  args: { user_id: v.string(), team_id: v.string(), cursor: v.optional(v.union(v.string(), v.null())) },
+  handler: (ctx, args) => performRerouteMemberEscalations(ctx, args),
+});
+
+export const releaseDeadParentChildren = internalMutation({
+  // `spawned` is a deploy-window alias (ct-102140): a page the previous
+  // build queued over the spawned peers, which no parent owns now. Its cursor
+  // is another index's, so it ends here.
+  args: { parent_id: v.string(), released_at: v.number(), spawned: v.optional(v.boolean()), cursor: v.optional(v.union(v.string(), v.null())) },
+  handler: (ctx, { spawned, ...args }) => (spawned ? Promise.resolve({ released: 0, rechecked: 0 }) : performReleaseDeadParentChildren(ctx, args)),
+});
+
+// A session's agent owner (its role, or the session it works for) passes
+// what the session waits on up to its person owners (`cast own <s> --pass-up`):
+// the wait files under Needs You and the needs-input check rings them. Only
+// under the owners model (team feature session_owners), and only while an
+// agent owns it: without one its waits already reach its people.
+// Only the agent owner itself (the owning session, or the role's own standing
+// session, named by from_session) or a person who owns the session may.
+export async function performPassWaitUp(ctx: any, userId: Id<"users">, session: string, fromSession?: string, opts: { tokenId?: Id<"api_tokens"> } = {}): Promise<{ short_id: string }> {
+  const readable = async (c: any) => (await checkConversationAccess(ctx, userId, c)) !== "denied";
+  const conv = await findConversationByAnyRefWhere(ctx, session, readable, callerFirst(userId));
+  if (!conv) throw new Error(`No session found for "${session}"`);
+  const model = await agentOwnerFor(ctx, conv);
+  if (!model) throw new Error("Passing a wait up needs the session owners feature on the session's team");
+  if (!model.agent) throw new Error("No agent owns it: its waits already reach its people");
+  const personOwner = !!(await sessionOwnerRow(ctx, conv._id, userId));
+  const sender = fromSession?.trim() ? await findConversationByAnyRefWhere(ctx, fromSession.trim(), readable, callerFirst(userId)) : null;
+  // The sender must be a session the caller runs: the agent owner's own
+  // session acting, never one they can merely read.
+  const isAgent = !!sender && String(sender.user_id) === String(userId) && (model.agent.kind === "session"
+    ? String(sender._id) === model.agent.id
+    : String(sender.standing_role_id ?? "") === model.agent.id);
+  if (!isAgent && !personOwner) throw new Error("Only its agent owner, from its own session, or a person who owns it can pass its wait up");
+  if (!model.reachedPeople) {
+    await escalateWait(ctx, conv);
+    // Who answers the session changed hands: an authority event, as an
+    // owners change is (lib/ownersAudit).
+    await recordAuthorityEvent(ctx, {
+      kind: "session_wait_passed_up",
+      actor_user_id: userId,
+      ...(sender ? { actor_conversation_id: sender._id } : {}),
+      ...(opts.tokenId ? { actor_token_id: opts.tokenId } : {}),
+      conversation: conv,
+      detail: { before: { answered_by: { kind: model.agent.kind, id: String(model.agent.id) } }, after: { answered_by: "people" }, via: `${doorOf(opts.tokenId)}:pass_up` },
+    });
+  }
+  await ctx.scheduler.runAfter(0, internal.notifications.checkNeedsInput, { conversation_id: conv._id });
+  return { short_id: conv.short_id ?? String(conv._id).slice(0, 7) };
+}
+
+export const passWaitUp = mutation({
+  args: { session: v.string(), from_session: v.optional(v.string()), api_token: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const token = args.api_token ? await verifyApiToken(ctx, args.api_token, false) : null;
+    const userId = args.api_token ? token?.userId : await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not authenticated");
+    return performPassWaitUp(ctx, userId as Id<"users">, args.session, args.from_session, { tokenId: token?.tokenId as Id<"api_tokens"> | undefined });
+  },
 });
 
 const ENTITY_TYPE_VALIDATOR = v.union(

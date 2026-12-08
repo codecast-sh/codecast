@@ -14,6 +14,7 @@
 
 import { defineTable } from "convex/server";
 import { v } from "convex/values";
+import { mainRedPayloadValidator } from "./deploySchema";
 import { ADDABLE_SOURCE_PROVIDERS, GROUP_KINDS, GROUP_STATUSES, SOURCE_PROVIDERS, SOURCE_STATUSES, TRANSITIONS, WATCH_DIRECTIONS, WATCH_KINDS } from "@codecast/shared/contracts/ingest";
 import { REPLAY_BACKFILL_STATUSES, REPLAY_BACKFILL_WINDOWS, REPLAY_PROVIDERS, VENDOR_REFRESH_WHYS } from "@codecast/shared/contracts/replay";
 
@@ -181,6 +182,8 @@ export const externalEventDataValidator = v.object({
   environment: v.optional(v.string()),
   value: v.optional(v.number()),
   threshold: v.optional(v.number()),
+  // A main_red or main_green row's payload (docs/architecture/main-red.md).
+  main_red: v.optional(mainRedPayloadValidator),
 });
 
 export const ingestTables = {
@@ -634,6 +637,17 @@ export const ingestTables = {
     }))),
     /** Failed reads in a row, for no_data_after. */
     missed: v.optional(v.number()),
+    /** A reader's own dated series as it last answered (cohort periods, dated as the source dates them), current version only: what a goal's window reads. Polls only feed the live value. */
+    source_points: v.optional(v.array(v.object({ at: v.number(), value: v.number() }))),
+    /** The definition the watch's values are read under (contracts/metricStanding MetricDefinition): the version a reader last answered or a person declared, when it was set, and the time it covers from (untagged values read earlier are an older definition). */
+    version: v.optional(v.string()),
+    version_at: v.optional(v.number()),
+    version_since: v.optional(v.number()),
+    /** Why a person declared the definition (cast metrics redefine), and who. */
+    version_note: v.optional(v.string()),
+    version_by: v.optional(v.id("users")),
+    /** Points a person removed (cast metrics points rm), newest last: what, why, who. */
+    point_removals: v.optional(v.array(v.object({ at: v.number(), value: v.number(), reason: v.optional(v.string()), by: v.id("users"), removed_at: v.number() }))),
     created_at: v.number(),
     updated_at: v.number(),
   })
@@ -649,6 +663,8 @@ export const ingestTables = {
     watch_id: v.id("metric_watches"),
     at: v.number(),
     value: v.number(),
+    /** The definition version the reader answered it under; absent before readers sent one. */
+    version: v.optional(v.string()),
   }).index("by_watch_at", ["watch_id", "at"]),
 
   // X7. A watch's values per hour (count, sum, min, max), recounted whenever

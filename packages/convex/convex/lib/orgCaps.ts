@@ -43,9 +43,36 @@ export async function roleTokensToday(ctx: Db, roleId: any, now: number): Promis
   return rows.reduce((n, r) => n + (r.tokens ?? 0), 0);
 }
 
-/** Today's counters with the tokens read from their own rows: for a surface that shows them. */
+// Today's hands live beside the role too, one org_role_hands row per hand
+// (spawn.recordHandStart). A burst of spawns under one role used to rewrite
+// `counters.hands` on the role row each time, and every spawn reads that row,
+// so they lost write races to each other (2026-11-30: 67 of 2,321 spawns in
+// 6h). `counters.hands` is no longer written; what it held for today still
+// counts, so the day a deploy lands keeps its earlier hands.
+
+/** Records one hand the role started today. */
+export async function addRoleHand(ctx: Db, roleId: any, conversationId: any, now: number): Promise<void> {
+  await ctx.db.insert("org_role_hands", { role_id: roleId, conversation_id: conversationId, day: utcDay(now) });
+}
+
+/** The hands the role started today. Reads a range every concurrent spawn
+ *  inserts into, so a write path calls it only for a role with a hand cap. */
+export async function roleHandsToday(ctx: Db, role: { _id: any; counters?: RoleCounters | null }, now: number): Promise<number> {
+  const rows: any[] = await ctx.db.query("org_role_hands").withIndex("by_role_day", (q: any) => q.eq("role_id", role._id).eq("day", utcDay(now))).collect();
+  return countersFor(role, now).hands + rows.length;
+}
+
+/** The role with today's hands on `counters`, for the synchronous cap checks
+ *  (orgLine.roleMayStartHands). A role with no hand cap is returned as it is:
+ *  its checks never compare hands, and the read would race every spawn. */
+export async function withHandsToday<R extends { _id: any; caps?: RoleCaps | null; counters?: RoleCounters | null }>(ctx: Db, role: R, now: number): Promise<R> {
+  if (capsFor(role).hands_per_day == null) return role;
+  return { ...role, counters: { ...countersFor(role, now), hands: await roleHandsToday(ctx, role, now) } };
+}
+
+/** Today's counters with tokens and hands read from their own rows: for a surface that shows them. */
 export async function countersNow(ctx: Db, role: { _id: any; counters?: RoleCounters | null }, now: number): Promise<RoleCounters> {
-  return { ...countersFor(role, now), tokens: await roleTokensToday(ctx, role._id, now) };
+  return { ...countersFor(role, now), hands: await roleHandsToday(ctx, role, now), tokens: await roleTokensToday(ctx, role._id, now) };
 }
 
 // The role's stored caps. A role starts with none and an absent daily limit

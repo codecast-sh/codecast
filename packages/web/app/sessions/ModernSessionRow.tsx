@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
-import { railRowPlacement, type InboxSession } from "../../store/inboxStore";
+import { railRowPlacement, useInboxStore, type InboxSession } from "../../store/inboxStore";
+import { placedStatusOf } from "../../lib/railActivity";
 import { sessionStatusOf, SESSION_STATUS, type SessionStatus } from "../../lib/sessionStatus";
 import { sessionCardLine } from "../../lib/sessionCardLine";
 import { SessionStatusMark, SessionStatusWord } from "../../components/inbox/SessionStatusMark";
@@ -85,7 +86,8 @@ export function ModernSessionsRow({ row, inbox, now, busy, expanded, parking, on
   children?: ReactNode;
 }) {
   const status: SessionStatus = row.killed ? "killed" : row.dismissed ? "stashed" : inbox
-    ? sessionStatusOf({ row: inbox, placement: railRowPlacement(inbox, now), now })
+    // A Dormant row reads the rail's split (lib/railActivity), on the page's own clock.
+    ? placedStatusOf(useInboxStore.getState(), { row: inbox, placement: railRowPlacement(inbox, now), now })
     // No inbox row (a tmux-only process): what its live status says.
     : sessionStatusOf({ row: { agent_status: row.agent_status, message_count: row.message_count ?? 1, updated_at: row.lastActiveAt, last_heartbeat: row.last_heartbeat }, now });
   const line = inbox ? sessionCardLine({ row: inbox, status, now }) : null;
@@ -125,7 +127,7 @@ export function ModernSessionsRow({ row, inbox, now, busy, expanded, parking, on
       >
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
           <span className="flex min-w-0 flex-1 basis-[16rem] items-center gap-2">
-            <span className="flex w-4 shrink-0 justify-center"><SessionStatusMark status={status} /></span>
+            <span className="flex w-4 shrink-0 justify-center"><SessionStatusMark status={status} labeled /></span>
             {row.conversation_id ? (
               <Link href={`/conversation/${row.conversation_id}`} className={`min-w-0 truncate text-body hover:underline underline-offset-2 ${quiet ? "text-sol-text-muted" : "font-medium text-sol-text"}`}>{title}</Link>
             ) : (

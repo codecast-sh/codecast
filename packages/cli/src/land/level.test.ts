@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { levelCheckout } from "./level.js";
-import { replayOnto } from "./replay.js";
+import { isAncestor, replayOnto } from "./replay.js";
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
@@ -92,7 +92,20 @@ describe("levelCheckout", () => {
     expect(read(shared, "y.ts")).toBe("y\n");
   });
 
-  // Union's main turned two repro scripts from 755 to 644 (Nov 6). The blob was unchanged, so the level absorbed it
+  // acme-app sat 354 commits behind for 3 days partly on files holding an older upstream version (Nov 26).
+  test("a copy of a version upstream passed through is replaced by target's, not held as a conflict", async () => {
+    const { shared, upstream } = setup({ "j.json": "[1]\n" });
+    upstream({ "j.json": "[1,\n2]\n" }, "first");
+    upstream({ "j.json": "[0,\n1,\n2,\n3]\n" }, "second");
+    write(shared, "j.json", "[1,\n2]\n");
+    const r = await levelCheckout(shared, "origin/main");
+    expect(r.ok).toBe(true);
+    expect(r.written).toEqual(["j.json"]);
+    expect(read(shared, "j.json")).toBe("[0,\n1,\n2,\n3]\n");
+    expect(status(shared)).toBe("");
+  });
+
+  // Acme's main turned two repro scripts from 755 to 644 (Nov 6). The blob was unchanged, so the level absorbed it
   // and every levelled line checkout read the files as changed.
   test("a mode-only change upstream moves the file's mode, and a local mode change stands", async () => {
     const { shared, other, upstream } = setup({ "run.sh": "echo hi\n", "own.sh": "echo own\n" });
@@ -241,5 +254,187 @@ describe("a checkout diverged only by commits upstream already holds", () => {
     expect("result" in o && o.result.ok).toBe(true);
     expect(sh(shared, "rev-parse", "HEAD")).toBe(sh(shared, "rev-parse", "origin/main"));
     expect(read(shared, "later.ts")).toBe("l\n");
+  });
+});
+
+describe("a level that moves the branch last (--ref-last, the personal Ship's Land)", () => {
+  test("cut off midway, it leaves HEAD where it was, and run again it finishes, keeping every edit", async () => {
+    const { shared, upstream } = setup({ "a.txt": "a\n", "b.txt": "b\n", "c.txt": "c\n", "d.txt": "d\n", "x.txt": "x\n" });
+    upstream({ "a.txt": "A\n", "b.txt": "B\n", "c.txt": "C\n", "d.txt": null });
+    const from = sh(shared, "rev-parse", "HEAD");
+    const to = sh(shared, "rev-parse", "origin/main");
+    // The person's own work: an edit in a file the landing does not touch, and a file staged on its own.
+    write(shared, "x.txt", "my edit\n");
+    write(shared, "y.txt", "staged\n");
+    sh(shared, "add", "y.txt");
+    let writes = 0;
+    await expect(levelCheckout(shared, "origin/main", { refLast: true, onWrite: () => { if (++writes === 2) throw new Error("killed"); } })).rejects.toThrow("killed");
+    // Never a staged revert: the branch did not move, whatever was written.
+    expect(sh(shared, "rev-parse", "HEAD")).toBe(from);
+    expect(sh(shared, "rev-parse", "main")).toBe(from);
+    const again = await levelCheckout(shared, "origin/main", { refLast: true });
+    expect(again.ok).toBe(true);
+    expect(sh(shared, "rev-parse", "HEAD")).toBe(to);
+    expect([read(shared, "a.txt"), read(shared, "b.txt"), read(shared, "c.txt")]).toEqual(["A\n", "B\n", "C\n"]);
+    expect(fs.existsSync(path.join(shared, "d.txt"))).toBe(false);
+    expect(read(shared, "x.txt")).toBe("my edit\n");
+    expect(execFileSync("git", ["-C", shared, "status", "--porcelain"], { encoding: "utf-8", env: ENV })).toBe(" M x.txt\nA  y.txt\n");
+  });
+
+  test("a commit made while it writes wins the swap, and everything it wrote is put back as it was", async () => {
+    const { shared, upstream } = setup({ "a.txt": "a\n", "b.txt": "b\n" });
+    upstream({ "a.txt": "A\n", "b.txt": "B\n" });
+    write(shared, "w.txt", "staged\n");
+    sh(shared, "add", "w.txt");
+    let committed = "";
+    const r = await levelCheckout(shared, "origin/main", { refLast: true, onWrite: () => {
+      if (committed) return;
+      write(shared, "z.txt", "z\n");
+      sh(shared, "add", "z.txt");
+      execFileSync("git", ["-C", shared, "commit", "-qm", "mine", "--", "z.txt"], { env: ENV });
+      committed = sh(shared, "rev-parse", "HEAD");
+    } });
+    expect(r.ok).toBe(false);
+    expect(r.reason).toContain(`HEAD moved to ${committed.slice(0, 9)} while levelling (a commit was made here), so nothing of`);
+    expect(sh(shared, "rev-parse", "HEAD")).toBe(committed);
+    expect([read(shared, "a.txt"), read(shared, "b.txt")]).toEqual(["a\n", "b\n"]);
+    expect(execFileSync("git", ["-C", shared, "status", "--porcelain"], { encoding: "utf-8", env: ENV })).toBe("A  w.txt\n");
+  });
+
+  test("a commit made while it writes keeps every file it touched, on disk and in the index; only the rest is put back", async () => {
+    const { shared, upstream } = setup({ "a.txt": "a\n", "b.txt": "b\n", "c.txt": "c\n" });
+    upstream({ "a.txt": "A\n", "b.txt": "B\n", "c.txt": "C\n" });
+    write(shared, "w.txt", "staged\n");
+    sh(shared, "add", "w.txt");
+    let committed = "";
+    const r = await levelCheckout(shared, "origin/main", { refLast: true, onWrite: (rel) => {
+      if (rel !== "c.txt") return;
+      // Once every file is written: the person edits a.txt on top of what the level wrote there, and commits it with
+      // c.txt exactly as the level wrote it.
+      write(shared, "a.txt", "A\nmine\n");
+      execFileSync("git", ["-C", shared, "commit", "-qm", "mine", "--", "a.txt", "c.txt"], { env: ENV });
+      committed = sh(shared, "rev-parse", "HEAD");
+    } });
+    expect(r.ok).toBe(false);
+    expect(sh(shared, "rev-parse", "HEAD")).toBe(committed);
+    // The commit's files stand as committed; b.txt, which it left alone, is put back.
+    expect([read(shared, "a.txt"), read(shared, "b.txt"), read(shared, "c.txt")]).toEqual(["A\nmine\n", "b\n", "C\n"]);
+    // Nothing staged or unstaged against the person's commit but their own staged file: no revert of it anywhere.
+    expect(execFileSync("git", ["-C", shared, "status", "--porcelain"], { encoding: "utf-8", env: ENV })).toBe("A  w.txt\n");
+  });
+  test("an edit merged in during the write survives a lost swap: what is put back is the file as its write found it", async () => {
+    const { shared, upstream } = setup({ "a.txt": "a\n", "b.txt": "one\ntwo\nthree\n" });
+    upstream({ "a.txt": "A\n", "b.txt": "ONE\ntwo\nthree\n" });
+    let committed = "";
+    const r = await levelCheckout(shared, "origin/main", { refLast: true, onWrite: (rel) => {
+      // After a.txt is written and before b.txt is, the person edits b.txt's last line, so the loop merges it.
+      if (rel === "a.txt") { write(shared, "b.txt", "one\ntwo\nthree mine\n"); return; }
+      // Then a commit of another file wins the swap.
+      write(shared, "z.txt", "z\n");
+      execFileSync("git", ["-C", shared, "add", "z.txt"], { env: ENV });
+      execFileSync("git", ["-C", shared, "commit", "-qm", "mine", "--", "z.txt"], { env: ENV });
+      committed = sh(shared, "rev-parse", "HEAD");
+    } });
+    expect(r.ok).toBe(false);
+    expect(sh(shared, "rev-parse", "HEAD")).toBe(committed);
+    expect([read(shared, "a.txt"), read(shared, "b.txt")]).toEqual(["a\n", "one\ntwo\nthree mine\n"]);
+  });
+});
+
+describe("a checkout whose commits shipped upstream under other shas (cause of the 2026-12-05 leftover deploys)", () => {
+  test("a squash-merged pair of local commits levels, keeping the edits made since", async () => {
+    const { shared, other } = setup({ "a.ts": "a\n", "b.ts": "b\n" });
+    write(shared, "a.ts", "a2\n");
+    sh(shared, "commit", "-qam", "one");
+    write(shared, "b.ts", "b2\n");
+    sh(shared, "commit", "-qam", "two");
+    // The same two commits land upstream as one squash, then newer work moves a.ts on.
+    write(other, "a.ts", "a2\n");
+    write(other, "b.ts", "b2\n");
+    sh(other, "commit", "-qam", "squash of one and two (#467)");
+    write(other, "a.ts", "a3\n");
+    sh(other, "commit", "-qam", "later");
+    sh(other, "push", "-q", "origin", "main");
+    sh(shared, "fetch", "-q");
+    write(shared, "b.ts", "b2\nmidturn\n");
+
+    const r = await levelCheckout(shared, "origin/main");
+    expect(r.ok).toBe(true);
+    expect(sh(shared, "rev-parse", "HEAD")).toBe(sh(shared, "rev-parse", "origin/main"));
+    expect(read(shared, "a.ts")).toBe("a3\n");
+    expect(status(shared)).toBe(" M b.ts");
+  });
+
+  test("a commit whose content upstream never held still refuses, naming its file", async () => {
+    const { shared, upstream } = setup({ "a.ts": "a\n" });
+    write(shared, "a.ts", "only-here\n");
+    sh(shared, "commit", "-qam", "local");
+    upstream({ "a.ts": "a-upstream\n" });
+    const r = await levelCheckout(shared, "origin/main");
+    expect(r.ok).toBe(false);
+    expect(r.conflicts).toEqual(["a.ts"]);
+  });
+});
+
+describe("findLeftovers (cast land leftovers)", () => {
+  test("names a file written before the freeze, passes one written after, and fails a checkout behind upstream", async () => {
+    const { findLeftovers, leftoverFailure } = await import("./leftovers.js");
+    const { shared, upstream } = setup({ "a.ts": "a\n" });
+    write(shared, "old.ts", "left\n");
+    const past = new Date(Date.now() - 3600e3);
+    fs.utimesSync(path.join(shared, "old.ts"), past, past);
+    const freeze = Date.now() - 60e3;
+    write(shared, "new.ts", "typing\n");
+
+    let r = await findLeftovers(shared, freeze, { upstream: "origin/main" });
+    expect(r.left.map((l) => l.path)).toEqual(["old.ts"]);
+    expect(r.newer).toEqual(["new.ts"]);
+    expect(leftoverFailure(r)).toContain("1 file(s)");
+
+    fs.rmSync(path.join(shared, "old.ts"));
+    expect(leftoverFailure(await findLeftovers(shared, freeze, { upstream: "origin/main" }))).toBeNull();
+
+    upstream({ "u.ts": "u\n" });
+    r = await findLeftovers(shared, freeze, { upstream: "origin/main" });
+    expect(leftoverFailure(r)).toContain("1 behind");
+  });
+});
+
+describe("findLeftovers against a recorded freeze", () => {
+  test("a frozen file that never shipped is left over even after a level merges into it; shipped content plus new edits is new work", async () => {
+    const { findLeftovers, recordFreeze } = await import("./leftovers.js");
+    const { shared, upstream } = setup({ "kept.ts": "one\ntwo\nthree\nfour\nfive\n", "shipped.ts": "a\nb\nc\nd\ne\n" });
+    write(shared, "kept.ts", "one\ntwo\nthree\nfour\nFIVE-local\n");
+    write(shared, "shipped.ts", "A\nb\nc\nd\ne\n");
+    await recordFreeze(shared);
+    write(shared, "later.ts", "after the freeze\n");
+    // The pass ships shipped.ts only; upstream also edits kept.ts elsewhere, so the level merges into it (fresh mtime).
+    upstream({ "shipped.ts": "A\nb\nc\nd\ne\n", "kept.ts": "ONE\ntwo\nthree\nfour\nfive\n" });
+    write(shared, "shipped.ts", "A\nb\nc\nd\nE-typed later\n");
+    const lv = await levelCheckout(shared, "origin/main");
+    expect(lv.ok).toBe(true);
+    expect(lv.merged).toContain("kept.ts");
+
+    const r = await findLeftovers(shared, null, { upstream: "origin/main" });
+    expect(r.left.map((l) => l.path)).toEqual(["kept.ts"]);
+    expect(r.newer.sort()).toEqual(["later.ts", "shipped.ts"]);
+  });
+});
+
+describe("isAncestor", () => {
+  test("a commit is its own ancestor, an older one is, a newer one is not, and git's own failure is never a no", async () => {
+    const { shared, upstream } = setup({ "a.txt": "a\n" });
+    const base = sh(shared, "rev-parse", "HEAD");
+    upstream({ "a.txt": "A\n" });
+    const tip = sh(shared, "rev-parse", "origin/main");
+    expect(await isAncestor(shared, base, base)).toBe(true);
+    expect(await isAncestor(shared, base, tip)).toBe(true);
+    expect(await isAncestor(shared, tip, base)).toBe(false);
+    // ct-102217: a commit the checkout lacks read as "not an ancestor", and the run called its worktree reset.
+    const missing = "e04b9a619ca51c70a9f8edc6a769d3f0add70f3f";
+    expect(await isAncestor(shared, missing, missing)).toBe(true);
+    const err = await isAncestor(shared, missing, tip).then(() => null, (e: Error) => e.message);
+    expect(err).toContain("git could not tell whether e04b9a619c");
+    expect(err).toMatch(/not a valid (commit|object) name|bad object/i);
   });
 });

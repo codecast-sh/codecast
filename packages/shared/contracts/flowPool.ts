@@ -4,6 +4,7 @@
 // a change takes when every station passes. The CLI's pool (`cast flow ls`,
 // `cast flow show`) and the web's (the Flows view, the flow widgets) read
 // flows through this one function. Pure.
+import { LIBRARY_FLOW_GRAPHS } from "./libraryFlowGraphs.generated";
 
 /** The id prefix a segment's stations take inside the graph that uses it (parser.ts SEGMENT_SEP). */
 export const SEGMENT_SEP = "__";
@@ -28,6 +29,16 @@ export type FlowNodeIn = {
   stop?: string;
   /** How many times a run may enter the node (a way back to the session, usually); the next visit ends the run. */
   max_visits?: number;
+  /** Seconds the node may run: a run card's deadline for its wait. */
+  timeout?: number;
+  /** An exit the machine caused, not the change (a check it could not run): running again can help. */
+  machine?: boolean;
+  /** Bookkeeping that finishes the stage before it (`fold=true`): drawn as part of that stage. */
+  fold?: boolean;
+  /** A side-route person's step: what makes a run ask, finishing "Asks you if …" (`asks_if="it edits CI"`). */
+  asks_if?: string;
+  /** A subagent: the station whose session may start it (drawn on that step, never as a step). */
+  subagent_of?: string;
 };
 export type FlowEdgeIn = { from: string; to: string; label?: string; condition?: string };
 
@@ -57,6 +68,9 @@ export type FoldedFlow = {
   ends: string[];
   /** The segments it uses, by slug. */
   uses: string[];
+  /** The main path's stations in the order a passing run reaches them, a fan-out's branches right after it. Absent on a
+   *  pool snapshot folded before it existed. */
+  path?: string[];
 };
 
 /** A flow in the pool: what a picker lists and what a graph draws. */
@@ -74,6 +88,39 @@ export const segmentTopOf = (id: string) => id.split(SEGMENT_SEP)[0];
 export function flowGraphAttr(source: string | null | undefined, key: string): string | null {
   const m = source?.match(new RegExp(`graph\\s*\\[[^\\]]*\\b${key}\\s*=\\s*(?:"([^"]*)"|([\\w.-]+))`));
   return m ? (m[1] ?? m[2] ?? null) : null;
+}
+
+/**
+ * One graph attribute as the flow runs with it, for a reader holding no parser: the source's own, else, for a variant
+ * that leaves it unset, the library flow its `extends` names (cli parser.ts inherit: a variant's graph attributes
+ * override its base's one by one). Codecast's own Change is only `graph [extends="change"]` plus its stations, and it
+ * takes a branch and is a line because the library's Change is. Only a bare name reads the library (the parser reads a
+ * name with `.cast` or a path as a file beside the variant), and a repository file of that name beside it, or a flow
+ * only the team's pool holds, is not known here: then the source's own attributes are all that reads. `extends` and
+ * `serves` are a file's own.
+ */
+export function flowRunAttr(source: string | null | undefined, key: string): string | null {
+  const own = flowGraphAttr(source, key);
+  if (own !== null || key === "extends" || key === "serves") return own;
+  const base = flowGraphAttr(source, "extends");
+  return base && /^[\w-]+$/.test(base) && Object.prototype.hasOwnProperty.call(LIBRARY_FLOW_GRAPHS, base) ? LIBRARY_FLOW_GRAPHS[base][key] ?? null : null;
+}
+
+/** The flows a DOT source composes as segments (`flow="<slug>"` on a node), by slug, each once, for a reader holding no parser. */
+export function flowSegmentSlugs(source: string | null | undefined): string[] {
+  const out = new Set<string>();
+  for (const m of (source ?? "").matchAll(/(?:^|[\s,;[])flow\s*=\s*(?:"([\w.-]+)"|([\w.-]+))/g)) out.add((m[1] ?? m[2]!).replace(/\.cast$/, ""));
+  return [...out];
+}
+
+/**
+ * Whether a flow's source takes a session's change, for a reader holding no parser: it takes a branch and is either a
+ * whole flow (`kind="line"`) or lands the branch itself (a station runs the ship segment), as a flow a session writes
+ * for its own change does.
+ */
+export function sourceTakesSessionChange(source: string | null | undefined): boolean {
+  if (!/\bbranch\b/.test(flowRunAttr(source, "takes") ?? "")) return false;
+  return flowRunAttr(source, "kind") === "line" || /\bflow\s*=\s*"?ship(?:"|[\s,;\]])/.test(source ?? "");
 }
 
 /** The nodes a source fills with steps it writes in place (`subgraph <node> { ... }`), for a reader holding no parser. */
@@ -135,18 +182,20 @@ export function foldFlow(nodes: ReadonlyArray<FlowNodeIn>, edges: ReadonlyArray<
   const top = new Map<string, FlowNodeIn>();
   const steps = new Map<string, number>();
   for (const n of nodes) {
+    // A subagent is a helper of its station's session, never a station (flowDiagram draws it on that step).
+    if (n.subagent_of) continue;
     const t = segmentTopOf(n.id);
     if (t === n.id) top.set(t, n);
     else if (!n.segment_exit && n.type !== "exit") steps.set(t, (steps.get(t) ?? 0) + 1);
   }
-  const outOf = new Map<string, Array<{ to: string; when: string | null; score: number }>>();
+  const outOf = new Map<string, Array<{ to: string; when: string | null; score: number; success: boolean }>>();
   for (const e of edges) {
     const from = segmentTopOf(e.from);
     const to = segmentTopOf(e.to);
     if (from === to) continue;
     const list = outOf.get(from) ?? [];
     const when = edgeWhen(e);
-    if (!list.some((x) => x.to === to && x.when === when)) list.push({ to, when, score: passScore(e) });
+    if (!list.some((x) => x.to === to && x.when === when)) list.push({ to, when, score: passScore(e), success: /\boutcome\s*=\s*success\b/.test(e.condition ?? "") });
     outOf.set(from, list);
   }
   const start = [...top.values()].find((n) => n.type === "start");
@@ -163,18 +212,34 @@ export function foldFlow(nodes: ReadonlyArray<FlowNodeIn>, edges: ReadonlyArray<
   for (const id of top.keys()) if (!seen.has(id)) order.push(id);
   // The main path: from the start, the edge a passing station takes; an end only when nothing else is left.
   const main = new Set<string>();
+  const path: string[] = [];
   // The subject's own stations (backend=subject: the session the change came from fixes what a stage found) are a way back, never the way on.
-  const rank = (x: { to: string; score: number }) => x.score - (top.get(x.to)?.type === "exit" ? 10 : 0) - (top.get(x.to)?.backend === "subject" ? 20 : 0);
+  // An end comes after any station, unless its edge is the station's only `outcome = success`: a station only another
+  // outcome reaches never outranks where a success goes.
+  const exit = (id: string) => top.get(id)?.type === "exit";
+  const best = (list: ReadonlyArray<{ to: string; score: number; success: boolean }>) => {
+    const ends = !list.some((x) => x.success && !exit(x.to));
+    const rank = (x: (typeof list)[number]) => x.score - (exit(x.to) && !(ends && x.success) ? 10 : 0) - (top.get(x.to)?.backend === "subject" ? 20 : 0);
+    return [...list].sort((a, b) => rank(b) - rank(a))[0]?.to;
+  };
   for (let at = start?.id; at && !main.has(at); ) {
     main.add(at);
-    // A fan-out runs every branch: all are on the path, and the path goes on where they join.
+    path.push(at);
+    // A fan-out runs every branch: each branch's stations are on the path up to the join, and the path goes on there.
     if (top.get(at)?.type === "parallel_fanout") {
-      const branches = (outOf.get(at) ?? []).map((x) => x.to);
-      for (const b of branches) main.add(b);
-      at = branches.flatMap((b) => (outOf.get(b) ?? []).map((x) => x.to)).find((t) => top.get(t)?.type === "parallel_fanin");
+      let join: string | undefined;
+      for (const first of (outOf.get(at) ?? []).map((x) => x.to)) {
+        for (let b: string | undefined = first; b && !main.has(b); ) {
+          if (top.get(b)?.type === "parallel_fanin") { join ??= b; break; }
+          main.add(b);
+          path.push(b);
+          b = best((outOf.get(b) ?? []).filter((x) => !main.has(x.to)));
+        }
+      }
+      at = join;
       continue;
     }
-    at = [...(outOf.get(at) ?? [])].filter((x) => !main.has(x.to)).sort((a, b) => rank(b) - rank(a))[0]?.to;
+    at = best((outOf.get(at) ?? []).filter((x) => !main.has(x.to)));
   }
   const label = (id: string) => top.get(id)?.label ?? id;
   const stations: FlowStation[] = [];
@@ -199,21 +264,67 @@ export function foldFlow(nodes: ReadonlyArray<FlowNodeIn>, edges: ReadonlyArray<
   }
   // A stop inside a segment ends the run there: the flow's end too.
   for (const n of nodes) if (n.type === "exit" && n.segment && !ends.includes(n.label)) ends.push(n.label);
-  return { stations, ends, uses: [...uses] };
+  return { stations, ends, uses: [...uses], path: path.filter((id) => top.get(id)?.type !== "start" && top.get(id)?.type !== "exit") };
 }
 
 /** A flow's main path in words: its passing stations joined by arrows, and how many sit on side routes. */
 export function flowPathWords(f: Pick<FoldedFlow, "stations">): { path: string; side: number } {
   const main = f.stations.filter((s) => s.main && s.kind !== "join");
-  // Branches of a fan-out read as one step, joined by "+".
+  // A fan-out reads as one step: its own name when the graph gives it one, else its branches joined by "+".
   const branchOf = new Set(f.stations.filter((s) => s.kind === "parallel").flatMap((s) => s.next.map((n) => n.toId)));
   const words: string[] = [];
   for (const s of main) {
     if (branchOf.has(s.id)) continue;
-    words.push(s.kind === "parallel" ? s.next.map((n) => n.to).join(" + ") : s.label);
+    words.push(s.kind === "parallel" && (!s.label || s.label === s.id) ? s.next.map((n) => n.to).join(" + ") : s.label);
   }
   const counted = f.stations.filter((s) => s.kind !== "join");
   return { path: words.join(" → "), side: counted.length - main.length };
+}
+
+/** The flow a workspace's sessions ship through when it has set none. */
+export const CHANGE_FLOW_SLUG = "change";
+
+/** Flows the library no longer ships, each with what replaced it: a run or a variant naming one is pointed there. */
+const RETIRED_FLOWS: Readonly<Record<string, string>> = {
+  "quick-change": `${CHANGE_FLOW_SLUG} (Ship), which asks a person only when the change edits CI`,
+};
+
+/** Why a flow name no longer resolves, in one line naming its replacement; null for a name the library never retired. */
+export const retiredFlowLine = (slug: string): string | null =>
+  Object.prototype.hasOwnProperty.call(RETIRED_FLOWS, slug) ? `${slug} is no longer in the library: use ${RETIRED_FLOWS[slug]}` : null;
+
+/** Can a session's own change run through it? A flow that takes a branch can (the run freezes the session's edits onto one). */
+export const takesSessionChange = (flow: { takes: ReadonlyArray<string> }) => flow.takes.includes("branch");
+
+/** The Ship of a personal workspace: reviewed, landed on main and deployed the way the project's docs say, with no pull request. */
+export const PERSONAL_FLOW_SLUG = "personal";
+
+/**
+ * A pool in its workspace's terms. A personal workspace (a directory no team shares, no --team) ships through
+ * `personal` in place of the shipped `change`, unless the repository has its own `change`, which still wins; a team's
+ * pool never offers the shipped `personal`.
+ */
+export function workspacePool<F extends { slug: string; where?: string }>(pool: ReadonlyArray<F>, personal: boolean): F[] {
+  const shipped = (slug: string) => (f: F) => f.slug === slug && f.where === "shipped";
+  // A repository's own `change` is its Ship in every workspace, so the shipped personal one is not offered beside it.
+  if (!personal || pool.some((f) => f.slug === CHANGE_FLOW_SLUG && f.where === "repo")) return pool.filter((f) => !shipped(PERSONAL_FLOW_SLUG)(f));
+  return pool.some(shipped(PERSONAL_FLOW_SLUG)) ? pool.filter((f) => !shipped(CHANGE_FLOW_SLUG)(f)) : pool.slice();
+}
+
+/** The flow a name runs in a pool: `change` is the personal Ship where the pool has no `change` (a personal workspace's, workspacePool). */
+export function shipFlowSlug(pool: ReadonlyArray<{ slug: string }>, slug: string): string {
+  return slug === CHANGE_FLOW_SLUG && !pool.some((f) => f.slug === CHANGE_FLOW_SLUG) && pool.some((f) => f.slug === PERSONAL_FLOW_SLUG) ? PERSONAL_FLOW_SLUG : slug;
+}
+
+/** The workspace's default flow out of a pool (flows.md FL4): the slug it set when that flow is in the pool and takes a
+ *  session's change, else Change (the personal Ship in a personal workspace's pool), else the first that does. The
+ *  web's pickers and a nameless `cast flow run` both read it. */
+export function defaultFlowOf<F extends { slug: string; takes: ReadonlyArray<string> }>(pool: ReadonlyArray<F>, workspaceSlug: string | null | undefined): F | null {
+  const ok = (slug: string | null | undefined) => {
+    const f = slug ? pool.find((p) => p.slug === shipFlowSlug(pool, slug)) : undefined;
+    return f && takesSessionChange(f) ? f : null;
+  };
+  return ok(workspaceSlug) ?? ok(CHANGE_FLOW_SLUG) ?? pool.find(takesSessionChange) ?? null;
 }
 
 /**

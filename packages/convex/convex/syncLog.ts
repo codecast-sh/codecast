@@ -12,6 +12,7 @@
 // Cargo (docs/architecture/sync-log-cargo.md): rows carry the changed fields as
 // a merge patch plus an access stamp; getRange projects each row per caller.
 import { v } from "convex/values";
+import { launchedHeadless } from "@codecast/shared/contracts/runsInParent";
 import { query } from "./_generated/server";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { ChangeEntity, ChangeScope } from "./changeLog";
@@ -193,6 +194,8 @@ export function buildCargo(
     if (v === undefined) unset.push(k);
     else patch[k] = v;
   }
+  // cli_flags never rides; the verdict clients read from it does (shared launchedHeadless).
+  if (table === "conversations" && "cli_flags" in fields) patch.headless_launch = launchedHeadless({ cli_flags: fields.cli_flags });
   const base = {
     unset: unset.length ? unset : undefined,
     full: opts.full || undefined,
@@ -296,9 +299,11 @@ export function teamScopeKey(teamId: string): SyncScopeKey {
 
 // The scopes an entity's actions land in, derived from ACCESS, not routing
 // (sync-log-cargo E4, review): owner always; each explicit grant in their own
-// user scope (a task's assignee, a conversation's session owners); the
+// scope (a task's assignee and a conversation's person owners in their user
+// scope; a team session's `team:<id>` grant in that team's scope); the
 // workspace key's team when the stored key is a team key, never for
-// conversations (their team activity is a separate graduated axis). A routing
+// conversations (their team activity is a separate graduated axis). A
+// conversation reaches a team scope only when the team owns it. A routing
 // team_id whose workspace is user:<owner> (private inside a team) therefore
 // never enters the team scope: no existence leak, no projected-delete probes,
 // and every reader who may read a row holds a scope it fans to, which is the
@@ -310,7 +315,8 @@ export function scopesForChange(entityType: ChangeEntity, scope: ChangeScope): S
   const scopes = [userScopeKey(scope.owner_user_id)];
   const addGrant = (g: string) => {
     if (g === scope.owner_user_id) return;
-    const key = userScopeKey(g);
+    // A team grant (everyone on the team owns the session) fans to the team.
+    const key = g.startsWith("team:") ? teamScopeKey(g.slice(5)) : userScopeKey(g);
     if (!scopes.includes(key)) scopes.push(key);
   };
   if (entityType === "conversations") {
@@ -319,7 +325,7 @@ export function scopesForChange(entityType: ChangeEntity, scope: ChangeScope): S
   }
   const ws = scope.workspace;
   if (typeof ws === "string" && ws.startsWith("team:")) scopes.push(teamScopeKey(ws.slice(5)));
-  if (entityType === "tasks") {
+  if (entityType === "tasks" || entityType === "docs") {
     for (const g of scope.grants ?? []) if (isUserGrant(g)) addGrant(g);
   }
   return scopes;
@@ -544,7 +550,7 @@ export async function revokeStaleScope(
 // row is inserted/deleted, so the member's client learns to start tracking
 // (bootstrap) or purge (revoke) the team scope without a reload. A removal also
 // lands in the TEAM's scope as a `member` row naming the departed user: their
-// conversations never fan out to the team scope (owner-only, E4), so nothing
+// conversations fan out to the team scope only when the team owns them (E4), so nothing
 // else tells the remaining members' clients that the rows they cached from
 // the team feed are no longer the team's to show. One row per removal, not
 // one per conversation.

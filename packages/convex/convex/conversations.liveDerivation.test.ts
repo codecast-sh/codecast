@@ -4,19 +4,20 @@ import {
   computeSessionsLiveness,
   collectInboxSessionsByIds,
   collectInboxSessionsPaginated,
-  tallyInboxRows,
   INBOX_PROJECTION_FIELDS,
   INBOX_LIVENESS_FIELDS,
   INBOX_FAST_FIELDS,
   _resetChildAuqProbeCacheForTests,
 } from "./conversations";
+import { tallyInboxRows } from "./lib/sessionsTally";
 import { INBOX_PINNED_CAP } from "./inboxProjection";
 import {
   AGENT_IDLE_GRACE_MS,
   STATUS_TRUST_TTL_MS,
   HEARTBEAT_ALIVE_MS,
 } from "./inboxFilters";
-import { digestProjection, inboxEpoch, INBOX_FACT_FIELDS, INBOX_PROJECTION_VERSION, deriveLiveAt, trustedStatusAt, rowLiveDeadlines, computeBucketStale, placeProjectableRow, rollupParentIdOf, type InboxBucket } from "@codecast/shared/contracts";
+import { digestProjection, inboxEpoch, INBOX_FACT_FIELDS, INBOX_PROJECTION_VERSION, deriveLiveAt, trustedStatusAt, computeBucketStale, rollupParentIdOf, type InboxBucket } from "@codecast/shared/contracts";
+import { rowLiveDeadlines, placeProjectableRow } from "@codecast/shared/contracts/inboxPlacement";
 import { makeFakeDb } from "./testDb";
 
 // The server half of sync-convergence (docs/architecture/sync-convergence.md):
@@ -117,8 +118,8 @@ describe("the replica's live derivation is the server's", () => {
     expect(checkedLive).toBeGreaterThanOrEqual(8);
     expect(checkedFlip).toBeGreaterThanOrEqual(5);
     expect(liveness.conversations_graced).toMatchObject({ agent_status_updated_at: EPOCH - 30_000, last_role_is_user: false, is_idle: false });
-    // Settled with a producing subagent: idle, and parked on the child.
-    expect(liveness.conversations_parent).toMatchObject({ is_idle: true, bucket: "dormant" });
+    // Settled with a producing subagent: idle, and working through the child.
+    expect(liveness.conversations_parent).toMatchObject({ is_idle: true, bucket: "working" });
     expect(liveness.conversations_parent.producing_until).toBeGreaterThan(EPOCH);
     expect(liveness.conversations_unanswered).toMatchObject({ last_role_is_user: true, agent_status: null });
     // Both ship the daemon's stale "working"; what they say is the verdict a

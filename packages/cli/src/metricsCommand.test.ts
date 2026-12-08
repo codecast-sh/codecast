@@ -1,7 +1,7 @@
 // `cast metrics` (external-data.md X7, X10): the watch body and what each verb posts.
 import { describe, expect, test } from "bun:test";
 import { SCOPE, useCliHarness } from "./externalDataCli.testHarness.js";
-import { formatHistoryLine, formatQueryResult, formatWatchLine, metricAddBody, type WatchRow } from "./metricsCommand.js";
+import { formatHistoryLine, formatPointRemoval, formatQueryResult, formatWatchLine, metricAddBody, parsePointTime, type WatchRow } from "./metricsCommand.js";
 
 describe("metricAddBody", () => {
   test("needs a source, one query and at most one direction", () => {
@@ -92,17 +92,31 @@ describe("formatHistoryLine", () => {
 
 describe("a reader watch, and a series with no line", () => {
   test("--reader with --args makes a reader query; no --above/--below makes a plain series, for any source", () => {
-    expect(metricAddBody("Dollars per intro", { source: "union", reader: "metrics.read", args: '{"key":"dollars_per_intro"}', unit: "$", every: "1h" })).toEqual({
-      source: "union", name: "Dollars per intro", query_kind: "reader", query: 'metrics.read {"key":"dollars_per_intro"}', unit: "$", interval_ms: 3600_000,
+    expect(metricAddBody("Dollars per intro", { source: "acme", reader: "metrics.read", args: '{"key":"dollars_per_intro"}', unit: "$", every: "1h" })).toEqual({
+      source: "acme", name: "Dollars per intro", query_kind: "reader", query: 'metrics.read {"key":"dollars_per_intro"}', unit: "$", interval_ms: 3600_000,
     });
-    expect(metricAddBody("Bounces", { source: "union", reader: "metrics.read", args: '{"key":"b"}', above: "5" })).toMatchObject({ threshold: 5, direction: "above" });
+    expect(metricAddBody("Bounces", { source: "acme", reader: "metrics.read", args: '{"key":"b"}', above: "5" })).toMatchObject({ threshold: 5, direction: "above" });
     expect(metricAddBody("Weekly actives", { source: "p", hogql: "select 1" })).toEqual({ source: "p", name: "Weekly actives", query_kind: "hogql", query: "select 1" });
-    expect(() => metricAddBody("x", { source: "union", reader: "metrics.read", args: "[1]" })).toThrow("--args is a JSON object");
-    expect(() => metricAddBody("x", { source: "union", hogql: "select 1", args: "{}" , above: "1" })).toThrow("--args goes with --reader");
+    expect(() => metricAddBody("x", { source: "acme", reader: "metrics.read", args: "[1]" })).toThrow("--args is a JSON object");
+    expect(() => metricAddBody("x", { source: "acme", hogql: "select 1", args: "{}" , above: "1" })).toThrow("--args goes with --reader");
   });
   test("a series prints its value in its unit and says it is a series", () => {
-    const line = formatWatchLine({ _id: "w", short_id: "mw-12", name: "Dollars per intro", query_kind: "reader", query: "metrics.read", direction: "below", unit: "$", interval_ms: 3600_000, status: "active", points: [{ at: 1, value: 410 }, { at: 2, value: 382 }], last_value: 382, last_at: 2, source_name: "union" } as WatchRow, 2);
+    const line = formatWatchLine({ _id: "w", short_id: "mw-12", name: "Dollars per intro", query_kind: "reader", query: "metrics.read", direction: "below", unit: "$", interval_ms: 3600_000, status: "active", points: [{ at: 1, value: 410 }, { at: 2, value: 382 }], last_value: 382, last_at: 2, source_name: "acme" } as WatchRow, 2);
     expect(line).toContain("$382");
     expect(line).toContain("(series)");
+  });
+});
+
+describe("cast metrics points rm --at", () => {
+  test("covers the minute, the second or the instant the time names, in UTC unless it names a zone", () => {
+    const at = Date.parse("2026-11-11T12:31:00Z");
+    expect(parsePointTime("2026-11-11T12:31")).toEqual({ from: at, to: at + 59_999 });
+    expect(parsePointTime("2026-11-11T12:31:07Z")).toEqual({ from: at + 7_000, to: at + 7_999 });
+    expect(parsePointTime("2026-11-11T12:31:07.250Z")).toEqual({ from: at + 7_250, to: at + 7_250 });
+    expect(parsePointTime("2026-11-11T13:31+01:00")).toEqual({ from: at, to: at + 59_999 });
+    for (const bad of ["2026-11-11", "yesterday", "2026-11-11T25:00"]) expect("error" in parsePointTime(bad)).toBe(true);
+  });
+  test("says each value it removed", () => {
+    expect(formatPointRemoval({ watch: "mw-16", removed: [{ at: Date.parse("2026-11-11T12:31:07Z"), value: 62.87 }] }).replace(/\x1b\[[0-9;]*m/g, "")).toBe("removed 1 value from mw-16\n  2026-11-11T12:31:07.000Z 62.87");
   });
 });

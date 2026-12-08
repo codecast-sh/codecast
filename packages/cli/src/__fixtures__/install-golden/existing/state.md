@@ -16,19 +16,22 @@ A user's own section sitting BETWEEN two codecast blocks. Nothing may move it.
 
 ## Referencing objects
 
-Every codecast object has a short ID. Written anywhere (messages, summaries, task comments, doc bodies, trigger prompts), it renders as a live reference: title, current state, and a link.
+Every codecast object has a short ID. Written anywhere (a message, comment, doc or prompt), it renders as a live reference: title, state and a link.
 
-| Object  | Short ID  | Where to find it |
-|---------|-----------|------------------|
-| Session | `jx7c6zk` | `cast feed`, `cast search`, `cast context` |
-| Task    | `ct-4102` | `cast task ls`, `cast task ready` |
-| Plan    | `pl-88`   | `cast plan ls` |
-| Trigger | `tr-42`   | `cast trigger ls` |
-| Doc     | `doc:<id>` | `cast doc ls`, `cast doc search` |
-| Call    | `cl-42`   | `cast calls` |
-| Flow    | `flow:change` | `cast flow ls` |
+- Session `jx7c6zk`: `cast feed`, `cast search`, `cast context`
+- Message `jx7c6zk:412` (a stretch `jx7c6zk:412-418`): the line numbers `cast read` prints; never a bare `L412`
+- Task `ct-4102`: `cast task ls`, `cast task ready`
+- Plan `pl-88`: `cast plan ls`
+- Trigger `tr-42`: `cast trigger ls`
+- Doc `doc:<id>`: `cast doc ls`, `cast doc search`
+- Call `cl-42`: `cast calls`
+- Flow `flow:change`: `cast flow ls`
+- Deploy `dp-1972`: `cast line deploy targets`
+- Issue `eg-2242`: `cast events groups`
+- Metric `mw-12`: `cast metrics ls`
+- Replay `rp-311@1:23`: `cast replay ls`
 
-Write the bare ID by default (`Filed under ct-4102.`); it reads as a sentence and renders in full. A flow ID alone on a line draws the flow, each step open to its prompt. Write `@[Title id]` (`@[Fix the auth race ct-4102]`) when the sentence needs the name. Never paste a 32-character internal ID: it renders as a blob, and every command takes the short one.
+Write the bare ID by default (`Filed under ct-4102.`); it reads as a sentence and renders in full. An ID alone on its line is a live card: a metric's chart, an issue's last 72h, a flow's steps. Write `@[Title id]` (`@[Fix the auth race ct-4102]`) when the sentence needs the name. Never paste a 32-character internal ID: it renders as a blob, and every command takes the short one.
 <!-- cast @VERSION@ -->
 <!-- /codecast-references -->
 
@@ -41,11 +44,11 @@ block by "everything to end of file" destroys this paragraph.
 
 Pin a short state on this session saying where the work stands. The human sees it above the composer and on the inbox card, so they learn the situation without reading back.
 
-**End every turn by declaring who acts next** with `--status`. It decides where the session files in the human's inbox, and it is how you keep from becoming noise:
+**End every turn by declaring who acts next** with `--status`. It decides where the session files in the human's inbox:
 
-- `blocked`: a human must act first (answer, grant, decide). Files under **Needs You** and claims their eyes, so declare it only when true.
-- `done`: delivered, nothing stalled; read at leisure.
-- `dormant`: a machine wakes you (a trigger you armed, a background task, another session's reply, a blocker on the task you hold: a PR, a decision, a time). Only when you can **name the wake** in the text; if you can't say what resumes you, you are `blocked`.
+- `blocked`: a human must act first, or you offer them named work, even optional (a choice, a follow-up, a step outside the session). Files under **Needs You**.
+- `done`: delivered, no work for them ("shout if you want changes" is fine); read at leisure.
+- `dormant`: a machine wakes you (a trigger you armed, a background task, another session's reply, a blocker on the task you hold: a PR, a decision, a time, or a wait you set on another task while holding yours). Only when you can **name the wake** in the text; if you can't say what resumes you, you are `blocked`.
 - `working` (the default): still moving.
 
 `done` and `dormant` cover only the turn that declares them, and a message from the human takes the pin down, so declare again at the end of each turn. Never park an ask in prose and go dormant: queue it with `cast decide`, then declare dormant.

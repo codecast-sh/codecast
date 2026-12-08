@@ -35,7 +35,9 @@ writeSkill("legacy-optin", "name: legacy-optin\ndescription: Old style\nuser_inv
 // A plain project command alongside the skills.
 const cmdDir = path.join(projectRoot, ".claude", "commands");
 fs.mkdirSync(cmdDir, { recursive: true });
-fs.writeFileSync(path.join(cmdDir, "deploy.md"), "---\ndescription: Deploy the app\n---\nrun it\n");
+// Named for this run: a user-level command of the same name (~/.claude/commands/deploy.md) wins over it.
+const projectCommand = `${path.basename(projectRoot)}-deploy`;
+fs.writeFileSync(path.join(cmdDir, `${projectCommand}.md`), "---\ndescription: Deploy the app\n---\nrun it\n");
 
 afterAll(() => fs.rmSync(projectRoot, { recursive: true, force: true }));
 
@@ -63,8 +65,8 @@ describe("readAvailableSkills user-invocable default", () => {
 
   test("project commands are listed alongside skills", async () => {
     const items = await byName(projectRoot);
-    expect(items.has("deploy")).toBe(true);
-    expect(items.get("deploy")).toBe("Deploy the app");
+    expect(items.has(projectCommand)).toBe(true);
+    expect(items.get(projectCommand)).toBe("Deploy the app");
   });
 
   test("without a project path, project-only skills are not surfaced", async () => {

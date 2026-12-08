@@ -12,6 +12,7 @@ const VARS = {
   task_title: 'Typed answers at a gate never ship',
   branch: 'codecast/gate-text',
   default_branch: 'main',
+  diff_base: 'origin/main',
   acceptance_criteria: 'A typed question is answered\n- and never lands the change',
   'line.principles': 'docs/principles.md',
   'line.prompting': 'docs/prompting.md',
@@ -40,14 +41,19 @@ describe('reading the verdict', () => {
     expect(verdictOfCommand(`cast task verdict ct-2 changes --note "Fails \\"x\\"."`)).toEqual({ task: 'ct-2', verdict: 'changes', note: 'Fails "x".' });
   });
 
+  test('a note written to a file by a heredoc, then read on stdin', () => {
+    const cmd = `S=/tmp/s; cat > $S/note.md <<'EOF'\nShip it?\n\nBody.\nEOF\nwc -c $S/note.md; cd /r && cast task verdict ct-3 approve --note - < $S/note.md 2>&1 | tail -5`;
+    expect(verdictOfCommand(cmd)).toEqual({ task: 'ct-3', verdict: 'approve', note: 'Ship it?\n\nBody.' });
+  });
+
   test('no verdict', () => {
     expect(verdictOfCommand('cast task show ct-1')).toBeNull();
   });
 });
 
-test('the card is decide.cast Ship card: the first line of the note asks, the part before --- is its document', () => {
+test('the card is decide.cast approval card: the first line of the note asks, the part before --- is its document', () => {
   const card = renderCard({ task_title: 'X works', branch: 'b' }, 'Ship the fix that makes X work?\nX works now.\n---\nnit a.ts:1 y -> rejected');
-  expect(card).toStartWith('Question: Ship the fix that makes X work?\n\nAnswers:\n1. Ship (Lands it on the main branch)');
+  expect(card).toStartWith('Question: Ship the fix that makes X work?\n\nAnswers:\n1. Approve merge (Merges it; it goes live with the next deploy)');
   expect(card).toEndWith('Document:\nX works now.');
   expect(findingLines(card)).toBe(0);
 });

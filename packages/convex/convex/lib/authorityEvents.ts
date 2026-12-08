@@ -9,33 +9,24 @@
 // A leaf like accessKeys.ts: conversationVisibility.ts (patchConversationVisibility) imports
 // it at load, so nothing here may reach a module that defines functions.
 import { Id } from "../_generated/dataModel";
-import { computeWorkspaceKey } from "./accessKeys";
+import { computeWorkspaceKey, workspaceKey } from "./accessKeys";
 import { sha256Hex } from "./hash";
 
-export const AUTHORITY_EVENT_KINDS = [
-  "permission_answered",
-  "permission_rule_saved",
-  "permission_rule_removed",
-  "share_link_minted",
-  "share_link_revoked",
-  "share_link_redeemed",
-  "conversation_visibility_changed",
-  "org_role_trust_changed",
-  "org_role_caps_changed",
-  "org_role_authority_changed",
-  "org_proposal_accepted",
-  "team_member_added",
-  "team_member_removed",
-  "team_member_role_changed",
-  "team_member_visibility_changed",
-  "staff_daemon_command",
-] as const;
-export type AuthorityEventKind = (typeof AUTHORITY_EVENT_KINDS)[number];
+// The kinds live in shared contracts, so `cast audit --help` names the same list.
+export { AUTHORITY_EVENT_KINDS, type AuthorityEventKind } from "@codecast/shared/contracts/authorityEvents";
+import type { AuthorityEventKind } from "@codecast/shared/contracts/authorityEvents";
 
-export type AuthorityEventInput = {
+/** Who acted: a person, or a team read key using itself. A key belongs to its
+ *  team, not to the admin who minted it, so its events are the team's. */
+type AuthorityActor =
+  | { actor_user_id: Id<"users">; actor_key_id?: never }
+  | { actor_key_id: Id<"team_read_keys">; actor_user_id?: never; team_id: Id<"teams"> };
+
+export type AuthorityEventInput = AuthorityActor & {
   kind: AuthorityEventKind;
-  actor_user_id: Id<"users">;
   actor_conversation_id?: Id<"conversations">;
+  /** The API token the person acted through, when not a signed-in window. */
+  actor_token_id?: Id<"api_tokens">;
   /** The conversation the event is about; its POST-change row decides the
    *  access key (a team-visible session's events are the team's, a private
    *  session's are the actor's). */
@@ -52,7 +43,7 @@ export type AuthorityEventInput = {
   share_table?: string;
   /** The raw link token; stored only as its sha256. */
   share_token?: string | null;
-  detail?: { before?: unknown; after?: unknown };
+  detail?: { before?: unknown; after?: unknown; via?: string };
 };
 
 export async function recordAuthorityEvent(ctx: { db: any }, ev: AuthorityEventInput): Promise<Id<"authority_events">> {
@@ -60,8 +51,9 @@ export async function recordAuthorityEvent(ctx: { db: any }, ev: AuthorityEventI
   const team_id = ev.team_id ?? conv?.team_id;
   return ctx.db.insert("authority_events", {
     kind: ev.kind,
-    actor_user_id: ev.actor_user_id,
+    ...(ev.actor_user_id === undefined ? { actor_key_id: ev.actor_key_id } : { actor_user_id: ev.actor_user_id }),
     ...(ev.actor_conversation_id ? { actor_conversation_id: ev.actor_conversation_id } : {}),
+    ...(ev.actor_token_id ? { actor_token_id: ev.actor_token_id } : {}),
     ...(conv ? { conversation_id: conv._id } : {}),
     ...(team_id ? { team_id } : {}),
     ...(ev.target_user_id ? { target_user_id: ev.target_user_id } : {}),
@@ -69,7 +61,9 @@ export async function recordAuthorityEvent(ctx: { db: any }, ev: AuthorityEventI
     ...(ev.share_table ? { share_table: ev.share_table } : {}),
     ...(ev.share_token ? { share_token_hash: await sha256Hex(ev.share_token) } : {}),
     detail: ev.detail ?? {},
-    workspace: computeWorkspaceKey({ user_id: ev.actor_user_id, team_id }, conv),
+    workspace: ev.actor_user_id === undefined
+      ? workspaceKey({ type: "team", teamId: ev.team_id })
+      : computeWorkspaceKey({ user_id: ev.actor_user_id, team_id }, conv),
     created_at: Date.now(),
   });
 }

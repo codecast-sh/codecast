@@ -1,6 +1,7 @@
 import { FOREIGN_TEXT_CAPS, fenceForeignText, inlineForeignText } from "@codecast/shared/contracts";
-import { requireArtifactEditor } from "./lib/liveArtifactAccess";
-import { isArtifactDocType } from "@codecast/shared/artifacts";
+import { refuseArtifactBodyWrite, requireArtifactEditor } from "./lib/liveArtifactAccess";
+import { ARTIFACT_SPECS, isArtifactDocType } from "@codecast/shared/artifacts";
+import { makeFunctionReference } from "convex/server";
 import { ensureLiveSearch } from "./liveSearch";
 import { FOREIGN_PLAN_CAPS, foreignProse, referenceGuidance, foreignTaskSource } from "@codecast/shared/tasks";
 import type { RegisteredQuery } from "convex/server";
@@ -46,6 +47,7 @@ export { markdownToDoc, writeDocBody, docRevision } from "./lib/docBody";
 import { docTitleFromContent, docTypeChangeAllowed, draftTextNodes, renderDocMentionExcerpt, setTitleHeading, withTitleHeading } from "@codecast/shared/docs";
 import { identityFieldsOf } from "./lib/sessionIdentityFields";
 import { conversationProjectRoot, knownCheckoutRoots } from "./projectPaths";
+import { refuseRoleCharterWrite } from "./lib/roleCharter";
 export { canAccessDoc };
 
 function generatePlanShortId(): string {
@@ -591,20 +593,6 @@ export const get = query({
   },
 });
 
-// A charter belongs to the humans (org-roles-standing.md T2): no session
-// carrying a standing or hand pointer may write one. Keyed on the STORED doc
-// type, so retyping the doc in the same call cannot slip past it, and on a
-// session the caller RUNS (resolveSessionConversation resolves only rows the
-// caller can see; the ownership check keeps a teammate's id from mattering).
-export async function refuseRoleCharterWrite(ctx: any, userId: Id<"users">, doc: any, sessionRef: string | undefined): Promise<void> {
-  if (doc.doc_type !== "charter" || !sessionRef) return;
-  const caller = await resolveSessionConversation(ctx, userId, sessionRef);
-  if (!caller || String(caller.user_id) !== String(userId)) return;
-  if (caller.standing_role_id || caller.org_role_id) {
-    throw new Error("A charter is written by people: a role's session or a hand may read it but not change it");
-  }
-}
-
 export const update = mutation({
   args: {
     api_token: v.string(),
@@ -631,6 +619,7 @@ export const update = mutation({
     const doc = await requireAccessibleDoc(ctx, auth.userId, args.id);
     await requireArtifactEditor(ctx, doc, auth.userId);
     await refuseRoleCharterWrite(ctx, auth.userId, doc, args.session_id);
+    if (args.content !== undefined) refuseArtifactBodyWrite(doc);
 
     const text = docTextUpdates(doc, { title: args.title || undefined, content: args.content });
     // A forced body equal to the stored markdown still rewrites the editor's
@@ -760,6 +749,7 @@ export const patch = mutation({
     const doc = await requireAccessibleDoc(ctx, auth.userId, args.id);
     await requireArtifactEditor(ctx, doc, auth.userId);
     await refuseRoleCharterWrite(ctx, auth.userId, doc, args.session_id);
+    refuseArtifactBodyWrite(doc);
 
     // Computed here from the stored text, so it needs no base, but only once
     // that text holds everything the editor has: before searching it, so a
@@ -2011,50 +2001,25 @@ export const expandMentions = query({
             .withIndex("by_short_id", (q: any) => q.eq("short_id", mention.shortId))
             .first();
           if (sess && (await canAccessConversation(ctx, userId, sess))) {
-            let md = `\n\n---\n### Session: ${sess.title || "Untitled"}\n`;
+            // A short card, not a transcript: the agent opens the session with
+            // `cast read` when it needs more than who this is and where it stands.
+            let md = `\n\n---\n### Session: ${inlineForeignText(sess.title || "Untitled")}\n`;
             md += `\`${(sess as any).short_id}\` | ${(sess as any).message_count || 0} messages | ${sess.status || "active"}`;
             if ((sess as any).project_path) md += ` | ${(sess as any).project_path}`;
             if ((sess as any).agent_type) md += ` | Agent: ${(sess as any).agent_type}`;
             md += `\n\n`;
-            if ((sess as any).idle_summary) {
-              md += `#### Summary\n\n${(sess as any).idle_summary}\n\n`;
-            }
-            // Fetch messages — get a mix of user and assistant
-            const messages = await ctx.db.query("messages")
-              .withIndex("by_conversation_id", (m: any) => m.eq("conversation_id", sess._id))
-              .order("asc")
-              .take(50);
-            const significant = messages.filter((m: any) =>
-              m.role === "user" || (m.role === "assistant" && (m.content?.length || 0) > 100)
-            );
-            if (significant.length > 0) {
-              md += `#### Conversation Highlights\n\n`;
-              // First user message in full
-              const firstUser = significant.find((m: any) => m.role === "user");
-              if (firstUser) {
-                md += `**User** (initial):\n${(firstUser as any).content?.slice(0, 800) || ""}${((firstUser as any).content?.length || 0) > 800 ? "..." : ""}\n\n`;
-              }
-              // Last few exchanges
-              const recent = significant.slice(-8);
-              for (const m of recent) {
-                if (m === firstUser) continue;
-                const role = (m as any).role === "user" ? "**User**" : "**Assistant**";
-                const content = (m as any).content || "";
-                const limit = (m as any).role === "user" ? 500 : 800;
-                md += `${role}:\n${content.slice(0, limit)}${content.length > limit ? "..." : ""}\n\n`;
-              }
-            }
+            if ((sess as any).idle_summary) md += `Summary: ${inlineForeignText((sess as any).idle_summary)}\n\n`;
             // Active task/plan context
             if ((sess as any).active_task_id) {
               const t = await ctx.db.get((sess as any).active_task_id);
               if (t && (await canAccessTask(ctx, userId, t))) {
-                md += `Active task: **${(t as any).title}** \`${(t as any).short_id}\`\n\n`;
+                md += `Active task: **${inlineForeignText((t as any).title)}** \`${(t as any).short_id}\`\n\n`;
               }
             }
             if ((sess as any).active_plan_id) {
               const p = await ctx.db.get((sess as any).active_plan_id);
               if (p && (await canAccessPlan(ctx, userId, p))) {
-                md += `Active plan: **${(p as any).title}** \`${(p as any).short_id}\`\n\n`;
+                md += `Active plan: **${inlineForeignText((p as any).title)}** \`${(p as any).short_id}\`\n\n`;
               }
             }
             md += `> \`cast read ${(sess as any).short_id}\` for full conversation transcript\n---\n`;
@@ -2453,6 +2418,8 @@ export const unshare = mutation({
   },
 });
 
+const purgeLiveDocRef = makeFunctionReference<"mutation", { doc_id: Id<"docs"> }>("liveArtifactPurge:purgeDoc");
+
 export const remove = mutation({
   args: {
     api_token: v.string(),
@@ -2463,7 +2430,15 @@ export const remove = mutation({
     if (!auth) throw new Error("Unauthorized");
 
     const doc = await ctx.db.get(args.id);
-    if (!doc || doc.user_id !== auth.userId) throw new Error("Doc not found");
+    if (!doc || !(await canAccessDoc(ctx, auth.userId, doc))) throw new Error("Doc not found");
+    if (doc.user_id !== auth.userId) {
+      throw new Error(isArtifactDocType(doc.doc_type)
+        ? `Only this ${doc.doc_type}'s owner can delete it for good; \`cast ${ARTIFACT_SPECS[doc.doc_type].cli} archive ${doc._id}\` takes it out of everyone's list (undo with unarchive)`
+        : "Only the document's owner can delete it");
+    }
+    // A board, sheet or dashboard keeps its elements, history and search row
+    // in the live_* tables: they go too, in pages, once the doc is gone.
+    if (isArtifactDocType(doc.doc_type)) await ctx.scheduler.runAfter(0, purgeLiveDocRef, { doc_id: args.id });
 
     const docId = args.id as string;
     const snapshots = await ctx.db

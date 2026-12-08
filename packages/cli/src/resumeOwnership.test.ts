@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { adoptConversationForResume, describeResumeOwnership } from "./resumeOwnership.js";
+import { QUEUED_RESUME_REFUSAL } from "@codecast/shared/contracts";
 
 const HERE = "c5900012aaaaaaaa";
 const LAPTOP = "4e2cfe0d258fb56c";
@@ -23,6 +24,16 @@ function deps(owner: string | null | Error, moveError?: Error) {
 }
 
 describe("adoptConversationForResume", () => {
+  it("refuses a session still waiting in the work queue, from the owner lookup or the server's move", async () => {
+    const looked = deps(new Error(QUEUED_RESUME_REFUSAL));
+    const fromLookup = await adoptConversationForResume(looked.deps, "/p");
+    expect(fromLookup).toEqual({ kind: "queued" });
+    expect(looked.moves).toEqual([]);
+    const moved = deps(LAPTOP, new Error(`[CONVEX M(devices:moveSessionToDevice)] Uncaught Error: ${QUEUED_RESUME_REFUSAL}`));
+    expect(await adoptConversationForResume(moved.deps, "/p")).toEqual({ kind: "queued" });
+    expect(describeResumeOwnership(fromLookup, "jx7a66w")).toBe(QUEUED_RESUME_REFUSAL);
+  });
+
   it("moves a session another machine owns onto this one, at the launch path", async () => {
     const d = deps(LAPTOP);
     const result = await adoptConversationForResume(d.deps, "/Users/a/.claude");

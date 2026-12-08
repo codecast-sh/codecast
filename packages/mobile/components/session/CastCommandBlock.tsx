@@ -25,8 +25,9 @@ import {
   type ParsedCastCommand,
 } from '@codecast/web/components/castCommand';
 import { decideOutputId } from '@codecast/web/components/conversation/classify';
-import { flowCommandTarget } from '@codecast/web/lib/line/flowCommandOutput';
-import { FlowCard, FlowRunCard } from './FlowCard';
+import { flowCommandTarget, pipelineCommandRepo } from '@codecast/web/lib/line/flowCommandOutput';
+import { editFromOutput } from '@codecast/web/lib/line/flowEditFence';
+import { FlowCard, FlowEditCard, FlowPipelineCard, FlowRunCard } from './FlowCard';
 import { stripAnsiCodes } from '@codecast/web/lib/ansi';
 import { THREAD_STATE_STATUS_META } from '@codecast/web/lib/threadState';
 import { parseThreadStateStatus } from '@codecast/shared/contracts';
@@ -36,7 +37,7 @@ type Tone = 'yellow' | 'cyan' | 'blue' | 'violet' | 'green' | 'orange' | 'magent
 
 const CATEGORY: Record<string, { icon: FeatherName; tone: Tone }> = {
   task: { icon: 'check-square', tone: 'yellow' },
-  plan: { icon: 'target', tone: 'cyan' },
+  plan: { icon: 'map', tone: 'cyan' },
   doc: { icon: 'file-text', tone: 'blue' },
   search: { icon: 'search', tone: 'violet' },
   feed: { icon: 'list', tone: 'green' },
@@ -101,7 +102,7 @@ export function CastCommandBlock({ cast, output, isError, image }: {
 
   const raw = open && (
     <RNView style={styles.raw}>
-      <RNText style={styles.rawCmd} selectable>$ {cast.raw}</RNText>
+      <RNText style={styles.rawCmd}>$ {cast.raw}</RNText>
       {vault?.hidesOutput
         ? <RNText style={styles.rawOut}>Value not shown</RNText>
         : output.trim()
@@ -116,16 +117,19 @@ export function CastCommandBlock({ cast, output, isError, image }: {
   if (cat === 'flow') {
     const target = flowCommandTarget(subcommand, args, output, !!isError);
     const said = target.dryRun ? stripAnsiCodes(output).trim() : '';
+    // `edit` draws the edit it made (pipeline.md PL5), `pipeline` the repository's pipeline (PL6).
+    const made = subcommand === 'edit' && !isError ? editFromOutput(output) : null;
+    const repo = subcommand === 'pipeline' ? pipelineCommandRepo(output, !!isError) : null;
     return (
       <RNView style={styles.row}>
         <TouchableOpacity activeOpacity={0.6} onPress={() => setOpen((o) => !o)} style={styles.head}>
           <Feather name="shuffle" size={12} color={color} />
           <RNText style={[styles.label, { color }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>flow {subcommand}</RNText>
-          {target.flow ? <RNText style={styles.summaryMuted} numberOfLines={1}>{target.flow}{target.dryRun ? ' · dry run' : ''}</RNText> : null}
+          {target.flow && !made && !repo ? <RNText style={styles.summaryMuted} numberOfLines={1}>{target.flow}{target.dryRun ? ' · dry run' : ''}</RNText> : null}
           {status}
         </TouchableOpacity>
-        {target.runId ? <FlowRunCard runId={target.runId} /> : target.flow && !isError && (subcommand === 'show' || subcommand === 'validate' || target.dryRun) ? <FlowCard slug={target.flow} /> : null}
-        {said && !open ? <RNText style={styles.rawOut} selectable>{said}</RNText> : null}
+        {made ? <FlowEditCard edit={made.edit} diff={made.diff} dryRun={target.dryRun} /> : repo ? <FlowPipelineCard repository={repo} /> : target.runId ? <FlowRunCard runId={target.runId} /> : target.flow && !isError && (subcommand === 'show' || subcommand === 'validate' || target.dryRun) ? <FlowCard slug={target.flow} /> : null}
+        {said && !open && !made ? <RNText style={styles.rawOut}>{said}</RNText> : null}
         {raw}
       </RNView>
     );
@@ -147,7 +151,7 @@ export function CastCommandBlock({ cast, output, isError, image }: {
         {sent.kind === 'dynamic' ? (
           // The shell filled in the real message ($(…), $VAR, a pipe); the
           // transcript holds only the recipe, so it is shown as typed.
-          <RNText style={styles.recipe} selectable>{sent.body}</RNText>
+          <RNText style={styles.recipe}>{sent.body}</RNText>
         ) : (
           <CollapsibleBody fadeColor={blendOver(accent + '0d', Theme.bg)}>
             <MarkdownContent text={sent.body} baseStyle={styles.bodyText} isUser={false} />
@@ -171,7 +175,7 @@ export function CastCommandBlock({ cast, output, isError, image }: {
           {status}
         </TouchableOpacity>
         {chat.kind === 'dynamic'
-          ? <RNText style={styles.recipe} selectable>{chat.body}</RNText>
+          ? <RNText style={styles.recipe}>{chat.body}</RNText>
           : !!chat.body && (
             <CollapsibleBody fadeColor={blendOver(accent + '0d', Theme.bg)}>
               <MarkdownContent text={chat.body} baseStyle={styles.bodyText} isUser={false} />

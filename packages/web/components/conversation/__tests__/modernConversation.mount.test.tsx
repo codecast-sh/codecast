@@ -213,6 +213,16 @@ describe("Modern composer", () => {
     expect(send.className).toContain("modern:opacity-35");
   });
 
+  test("the status line sits in the field's footer, holding no room under the field", () => {
+    const css = readFileSync(join(import.meta.dir, "..", "..", "..", "app", "globals.css"), "utf8");
+    // No Modern rule pads the docked frame: a band under the field would sit
+    // empty while idle, or move the field each time the status comes and goes.
+    expect(css).not.toMatch(/\.modern-style \[data-cc-composer-frame="dock"\][^{]*\{[^}]*padding/);
+    const meta = css.match(/\.modern-style \[data-cc-composer-stack="dock"\] > \[data-cc-composer-meta\] \{([^}]*)\}/)?.[1] ?? "";
+    expect(meta).toContain("position: absolute;");
+    expect(meta).toContain("bottom: 7px;");
+  });
+
   test("a bare, inline or hero composer is not the docked one", () => {
     for (const [props, variant] of [[{ bare: true }, "bare"], [{ inline: true }, "inline"], [{ hero: true }, "hero"]] as const) {
       const shell = draw(<ComposerShell {...props}><span /></ComposerShell>, "modern");
@@ -499,6 +509,16 @@ describe("Modern asks: the one loud card", () => {
     expect(card.querySelector("[data-decision-proceeding]")).toBeNull();
   });
 
+  test("a docked decision shows the start of its reasoning, and Expand sits in its header, away from the answer field", () => {
+    const card = draw(
+      <ModernDecisionDock question="Ship the renderer behind a flag?" excerpt="The flag costs a day. Without it a bad render reaches everyone." options={[{ label: "Ship now", index: 0 }]} held={() => false} onAnswer={noop} text="" onText={noop} onAnswerText={noop} onOpen={noop} answerable />,
+      "modern",
+    ).querySelector("[data-cc-ask]")!;
+    expect(text(card.querySelector("button[data-decision-excerpt]"))).toBe("The flag costs a day. Without it a bad render reaches everyone.");
+    expect(card.querySelector("form [data-decision-open]")).toBeNull();
+    expect(card.firstElementChild!.querySelector("[data-decision-open]")).not.toBeNull();
+  });
+
   test("the option an agent is going ahead with says so in the sheet's words, so it does not read as an answer given", () => {
     const card = draw(
       <ModernDecisionDock question="Run all week or only while in use?" options={[{ label: "Always on", index: 0 }, { label: "Paused when idle", index: 1 }]} recommended={1} proceedingWith={1} proceedingLabel="Paused when idle" held={() => false} onAnswer={noop} text="" onText={noop} onAnswerText={noop} onOpen={noop} answerable />,
@@ -530,6 +550,23 @@ describe("Modern asks: the one loud card", () => {
     expect(text(list.querySelector("[data-decision-others-more]"))).toBe("2 more");
     // The card grows; it never scrolls inside itself.
     expect(list.className).not.toContain("overflow");
+  });
+
+  test("the dock folds to one row: the Needs you mark, the question and its place; the question opens the decision and only the chevron unfolds it", () => {
+    const props = { question: "Ship the renderer behind a flag?", aside: "2 of 2", options: [{ label: "Ship now", index: 0 }], held: () => false, onAnswer: noop, text: "", onText: noop, onAnswerText: noop, onOpen: noop, answerable: true, others: [{ key: "decide:d1", position: 1, question: "Question 1?" }], onPick: noop, onCollapsed: noop };
+    const open = draw(<ModernDecisionDock {...props} />, "modern").querySelector("[data-cc-ask]")!;
+    expect(open.querySelector("[data-decision-collapse]")!.getAttribute("aria-expanded")).toBe("true");
+    // The question itself is the way to the whole decision, open or folded.
+    expect(open.querySelector("[data-cc-ask-question] button[data-decision-question-open]")).not.toBeNull();
+    const folded = draw(<ModernDecisionDock {...props} collapsed />, "modern").querySelector("[data-cc-ask]")!;
+    expect(folded.hasAttribute("data-decision-collapsed")).toBe(true);
+    expect(text(folded.querySelector("[data-decision-collapsed-question]"))).toBe("Ship the renderer behind a flag?");
+    expect(folded.querySelector("[data-decision-collapsed-question]")!.getAttribute("title")).toBe("Open: Ship the renderer behind a flag?");
+    expect(folded.textContent).toContain("2 of 2");
+    expect(folded.querySelector("[data-decision-collapse]")!.getAttribute("aria-expanded")).toBe("false");
+    for (const part of ["[data-cc-ask-question]", "[data-decision-options]", "input", "[data-decision-others]"]) expect(folded.querySelector(part)).toBeNull();
+    // A caller that cannot hold the fold gets no chevron.
+    expect(draw(<ModernDecisionDock {...props} onCollapsed={undefined} collapsed />, "modern").querySelector("[data-decision-collapse]")).toBeNull();
   });
 });
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { countLanded, patchSourceStats, withHourCount } from "./lib/sourceStats";
+import { countLanded, notePoll, patchSourceStats, POLL_STAMP_MS, withHourCount } from "./lib/sourceStats";
 import { addPoint, mergeVolume, recordingVolume } from "./sourceVolume";
 
 const NOW = Date.parse("2026-11-03T15:30:00Z");
@@ -98,5 +98,38 @@ describe("patchSourceStats keeps today's day equal to today's hours", () => {
     const { ctx, state } = fakeCtx({ _id: "stats", counters_day: "2026-10-04", events_today: 2, days: [{ day: "2026-11-04", events: 2, dropped: 0 }], hours });
     await patchSourceStats(ctx, source, (s) => ({ events_today: (s.events_today ?? 0) + 4 }), at);
     expect(todayOf(state.row, at)).toEqual({ day: 290, hours: 290 });
+  });
+});
+
+describe("notePoll", () => {
+  // Watches of one source come due together and each records a poll; every
+  // rewrite of the one stats row made them conflict until readings were lost.
+  function countingCtx(row: Record<string, unknown>) {
+    const state = { row, writes: 0 };
+    const db = {
+      query: () => ({ withIndex: () => ({ first: async () => state.row }) }),
+      patch: async (_id: unknown, next: Record<string, unknown>) => void ((state.writes += 1), (state.row = { ...state.row, ...next })),
+      insert: async () => { throw new Error("unexpected insert"); },
+    };
+    return { ctx: { db }, state };
+  }
+  const source = { _id: "src", workspace: "team:t" } as any;
+  const day = new Date(NOW).toISOString().slice(0, 10);
+
+  test("polls inside the stamp window read the row and write it once", async () => {
+    const { ctx, state } = countingCtx({ _id: "stats", counters_day: day, last_poll_at: NOW - 2 * POLL_STAMP_MS });
+    for (let i = 0; i < 5; i++) await notePoll(ctx, source, NOW + i * 1000);
+    expect(state.writes).toBe(1);
+    expect((state.row as any).last_poll_at).toBe(NOW);
+    await notePoll(ctx, source, NOW + POLL_STAMP_MS + 1);
+    expect(state.writes).toBe(2);
+  });
+
+  test("a poll that moves groups_open always writes", async () => {
+    const { ctx, state } = countingCtx({ _id: "stats", counters_day: day, last_poll_at: NOW, groups_open: 2 });
+    await notePoll(ctx, source, NOW + 1000, 1);
+    await notePoll(ctx, source, NOW + 2000, -3);
+    expect(state.writes).toBe(2);
+    expect((state.row as any).groups_open).toBe(0);
   });
 });

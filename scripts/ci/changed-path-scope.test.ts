@@ -32,6 +32,18 @@ describe("areaOf", () => {
     expect(areaOf("packages/mobile/app/index.tsx")).toBe("mobile");
     expect(areaOf("packages/browser-extension/background.js")).toBe("extension");
     expect(areaOf("packages/vscode-extension/src/extension.ts")).toBe("extension");
+    expect(areaOf(".claude-plugin/marketplace.json")).toBe("cli");
+    expect(areaOf("plugins/codecast-messaging/hooks/hooks.json")).toBe("cli");
+    expect(areaOf("plugins/codecast-messaging/scripts/session-start.sh")).toBe("cli");
+    expect(areaOf("plugins/codecast-messaging/.claude-plugin/plugin.json")).toBe("cli");
+  });
+
+  test("a plugin edit is not an unknown path: it runs the cli areas, not the full matrix", () => {
+    const scope = classifyChangedPaths(["plugins/codecast-messaging/hooks/hooks.json", ".claude-plugin/marketplace.json"]);
+    expect(scope.forcedBy).toEqual([]);
+    expect(scope.flags.cli).toBe(true);
+    expect(scope.flags.web).toBe(false);
+    expect(classifyChangedPaths(["plugins/codecast-messaging/README.md"]).forcedBy).toEqual([]);
   });
 
   test("maps prose at the repo root to docs", () => {
@@ -41,6 +53,8 @@ describe("areaOf", () => {
     expect(areaOf(".github/ISSUE_TEMPLATE/bug.md")).toBe("docs");
     expect(areaOf("QUARANTINE.md")).toBe("docs");
     expect(areaOf("plans/README.md")).toBe("docs");
+    expect(areaOf("plugins/codecast-messaging/README.md")).toBe("docs");
+    expect(areaOf("plugins/codecast-messaging/skills/codecast-messaging/SKILL.md")).toBe("docs");
   });
 
   test("claims nothing it does not recognise", () => {
@@ -100,9 +114,9 @@ describe("classifyChangedPaths", () => {
     );
   });
 
-  test("a convex change runs the convex, web, cli and mobile tests", () => {
+  test("a convex change runs the convex, web, cli, mobile and electron tests", () => {
     expect(ran(["packages/convex/convex/tasks.ts"])).toEqual(
-      ["build", "test-cli", "test-convex", "test-mobile", "test-web", "typecheck"],
+      ["build", "test-cli", "test-convex", "test-electron", "test-mobile", "test-web", "typecheck"],
     );
   });
 
@@ -115,7 +129,7 @@ describe("classifyChangedPaths", () => {
 
   test("a shared change runs every job that reads shared", () => {
     expect(ran(["packages/shared/contracts/inboxProjection.ts"])).toEqual(
-      ["build", "test-cli", "test-convex", "test-mobile", "test-shared", "test-web", "typecheck"],
+      ["build", "test-cli", "test-convex", "test-electron", "test-mobile", "test-shared", "test-web", "typecheck"],
     );
   });
 
@@ -173,16 +187,19 @@ describe("classifyChangedPaths", () => {
     expect(ran(["infra/convex-host/Caddyfile"])).toEqual([]);
   });
 
-  // The cli files that read the extension's manifest run in test-always.
-  test("an extension change runs build only", () => {
-    expect(ran(["packages/browser-extension/background.js"])).toEqual(["build"]);
+  // The CLI carries the extension to cloud hosts (browser/hostExtension.ts),
+  // so an extension change runs the cli tests too.
+  test("an extension change runs build and the cli tests", () => {
+    expect(ran(["packages/browser-extension/background.js"])).toEqual(["build", "test-cli"]);
   });
 
-  test("the electron tests rerun for the vendored @platform/desktop they require", () => {
+  // The installed-apps tests read shared's pageApp contract and convex's castData.
+  test("the electron tests rerun for the vendored @platform/desktop and the contracts they read", () => {
     expect(flags(["platform/packages/desktop/src/index.js"]).run_test_electron).toBe(true);
     expect(flags(["packages/electron/package.json"]).run_test_electron).toBe(true);
     expect(flags(["packages/web/components/DiffView.tsx"]).run_test_electron).toBe(false);
-    expect(flags(["packages/shared/contracts/agentClients.ts"]).run_test_electron).toBe(false);
+    expect(flags(["packages/shared/contracts/pageApp.ts"]).run_test_electron).toBe(true);
+    expect(flags(["packages/convex/convex/lib/castData.ts"]).run_test_electron).toBe(true);
   });
 
   test("an empty diff runs everything", () => {

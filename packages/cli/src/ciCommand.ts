@@ -1,0 +1,201 @@
+// `cast ci`: our own CI runner's verdict per commit (ct-102083). `record` stores a run's verdict.json and the job
+// logs beside it (each a gzipped tail in codecast's file storage); `show` and `log` read a commit's verdict back.
+// A runner's rows decide a target's deploys only when its deploy.toml names it (`ci_workflow = "runner:<name>"`).
+import fs from "node:fs";
+import path from "node:path";
+import zlib from "node:zlib";
+import type { Command } from "commander";
+import { apiPost, apiUpload, type PublishDeps } from "./castApi.js";
+import { commandGroup } from "./commandGroupLookup.js";
+import { checkoutRepository } from "./checkoutWords.js";
+import { logTail, parseRunnerVerdict, type RunnerVerdict } from "@codecast/shared/contracts/ciVerdict";
+
+const DOWNLOAD_TIMEOUT_MS = 120_000;
+/** `cast ci record` exit when the stored run stands over the one sent: nothing was written. */
+export const NOT_RECORDED_EXIT = 3;
+
+function repositoryOf(opt: string | undefined): string {
+  const repo = opt ?? checkoutRepository(process.env.CODECAST_CWD || process.cwd());
+  if (!repo) throw new Error("Not in a checkout with an origin remote; pass --repo owner/name.");
+  return repo;
+}
+
+/** A job's log, its tail gzipped, uploaded as this caller's own (record claims it): the storage id. */
+async function uploadLog(deps: PublishDeps, file: string): Promise<string> {
+  const body = zlib.gzipSync(logTail(fs.readFileSync(file)));
+  const r = await apiUpload(deps, "/cli/artifacts/upload", new Blob([new Uint8Array(body)], { type: "application/gzip" }), { exitOnError: false });
+  if (typeof r?.upload_id !== "string") throw new Error("log upload returned no id");
+  return r.upload_id;
+}
+
+/**
+ * Read verdict.json, upload each job's log beside it, and store the verdict. `logs: false` stores the verdict alone
+ * (a running verdict's heartbeat, which keeps its row fresh without uploading logs still being written).
+ */
+export async function recordVerdict(deps: PublishDeps, file: string, log: (line: string) => void = console.log, o: { logs?: boolean } = {}) {
+  const parsed = parseRunnerVerdict(JSON.parse(fs.readFileSync(file, "utf-8")));
+  if ("problems" in parsed) throw new Error(`${file} breaks the verdict contract:\n  ${parsed.problems.join("\n  ")}`);
+  const v: RunnerVerdict = parsed.verdict;
+  const dir = path.dirname(path.resolve(file));
+  const jobs = [];
+  for (const j of v.jobs) {
+    const logFile = j.log ? path.join(dir, j.log) : null;
+    const has = o.logs !== false && !!logFile && fs.existsSync(logFile);
+    if (o.logs !== false && logFile && !has) log(`${j.name}: no log at ${j.log}; recording the job without one`);
+    const { log: _l, ...rest } = j;
+    jobs.push({ ...rest, ...(has ? { log_storage_id: await uploadLog(deps, logFile!) } : {}) });
+  }
+  return apiPost(deps, "/cli/ci/record", {
+    repository: v.repository, sha: v.sha, name: v.name, run_kind: v.kind, host: v.host, run_id: v.run_id,
+    started_at: v.started_at, status: v.status, ...(v.conclusion ? { conclusion: v.conclusion } : {}), jobs,
+  }, { exitOnError: false, retries: 2 });
+}
+
+const MARK: Record<string, string> = { success: "ok  ", failure: "FAIL", skipped: "skip", infra: "INFR" };
+
+/** A commit's CI as lines: each runner verdict with its jobs and failing tests, then every other run in one line each. */
+export function showLines(r: any): string[] {
+  if (!r.sha) return [`No CI recorded on that commit in ${r.repository}.`];
+  const out = [`${r.repository} ${r.sha}`];
+  const recorded = new Set(r.runs.filter((x: any) => x.kind === "runner" && x.status === "completed").map((x: any) => x.run_kind ?? "main"));
+  for (const q of (r.requests ?? []).filter((x: any) => !recorded.has(x.run_kind))) {
+    out.push("", `${q.run_kind === "landing" ? `landing run of ${q.landing}` : "main run"} on ${q.lane}: ${q.status}${q.conclusion ? ` (${q.conclusion})` : ""}${q.host ? ` on ${q.host}` : ""}, attempt ${q.attempts}`);
+  }
+  for (const run of r.runs.filter((x: any) => x.kind === "runner")) {
+    out.push("", `${run.name} (${run.run_kind ?? "main"} run on ${run.host ?? "?"}, run ${run.run_id ?? "?"}): ${run.status === "completed" ? run.conclusion : run.status}`);
+    for (const j of run.jobs) {
+      out.push(`  ${MARK[j.conclusion] ?? j.conclusion.padEnd(4)} ${j.name}${j.counts ? "" : " (does not count)"}  ${j.seconds}s${j.has_log ? "" : "  no log"}${j.note ? `  ${j.note}` : ""}`);
+      for (const f of j.failing) out.push(`       ${f.file ?? "?"}${f.line ? `:${f.line}` : ""}  ${f.test ?? ""}${f.assertion ? `: ${f.assertion}` : ""}`);
+    }
+  }
+  const others = r.runs.filter((x: any) => x.kind !== "runner");
+  if (others.length) {
+    out.push("", "Other CI on this commit:");
+    for (const o of others) out.push(`  ${o.name} (${o.kind}): ${o.status === "completed" ? o.conclusion : o.status}${o.url ? `  ${o.url}` : ""}`);
+  }
+  return out;
+}
+
+export function registerCiCommand(program: Command, deps: PublishDeps): void {
+  const ci = program.command("ci").description(commandGroup("ci").description);
+  const fail = (err: unknown) => { console.error(err instanceof Error ? err.message : String(err)); process.exit(1); };
+
+  ci.command("record")
+    .description("Store a runner's verdict.json and upload the job logs beside it (exit 0 written, 3 the stored run stands, 1 refused)")
+    .requiredOption("--file <path>", "The run's verdict.json (logs are read relative to it)")
+    .option("--json", "Machine-readable output")
+    .action(async (opts) => {
+      try {
+        const r = await recordVerdict(deps, opts.file, opts.json ? () => {} : console.log);
+        if (opts.json) console.log(JSON.stringify(r));
+        else console.log(r.written ? `Recorded ${r.sha.slice(0, 12)}: ${r.status === "completed" ? r.conclusion : r.status}` : `Not recorded: the stored run ${r.run_id} on ${r.sha.slice(0, 12)} (${r.status === "completed" ? r.conclusion : r.status}) stands, since this one is older or the same run still in progress`);
+        if (!r.written) process.exit(NOT_RECORDED_EXIT);
+      } catch (err) { fail(err); }
+    });
+
+  ci.command("run")
+    .description("Run a commit's CI here, the jobs its ci.yml runs for the event (with .codecast/ci.toml), and record the verdict (exit 0 green, 1 red, 2 infra, 3 refused by the host's admission)")
+    .argument("<sha>", "The commit (a sha or a ref the repository resolves)")
+    .option("--repo <dir>", "The repository's checkout (default: this directory)")
+    .option("--event <event>", "push (a push to main, the default), pull_request (a landing candidate merged onto main), or workflow_dispatch (with --workflow)")
+    .option("--workflow <file>", "Run this workflow (repo-relative) on workflow_dispatch instead of ci.toml's, never recorded as the commit's CI (a CLI release)")
+    .option("--input <name=value>", "A workflow_dispatch input; repeat for each", (kv: string, acc: string[] = []) => [...acc, kv])
+    .option("--before <sha>", "A push's previous head (default: the commit's first parent)")
+    .option("--base <sha>", "A pull request's base (default: main's tip)")
+    .option("--landing <branch>", "A landing candidate's branch; implies --event pull_request")
+    .option("--only <jobs>", "Only these jobs and what they need (a partial run, never recorded)")
+    .option("--os <os>", "The lane: linux or darwin (default: this machine's)")
+    .option("--unsandboxed", "Run the steps as you, in a temp HOME, with no isolation (a laptop, or the macOS lane)")
+    .option("--out <dir>", "The verdict directory (default: ~/ci/runs/<sha>-<os> on a host, a temp dir unsandboxed)")
+    .option("--no-record", "Leave the verdict on disk; record nothing")
+    .option("--config <file>", "A ci.toml to use instead of the repository's own (before the repository commits one)")
+    .option("--repository <owner/name>", "The repository, when ci.toml does not name it and --repo is not its checkout")
+    .option("--lease <run-id>", "Run under a CI pool lease (the daemon's duty claims it): heartbeat it and finish it")
+    .option("--attempt <n>", "Which claim of the lease this is (the daemon passes it): an infra first attempt is queued again for another host", (v: string) => Number.parseInt(v, 10))
+    .action(async (sha, opts) => {
+      try {
+        const { runCi } = await import("./ciRun/command.js");
+        const { readSecrets } = await import("./secrets/command.js");
+        const { primaryValue } = await import("./secrets/inject.js");
+        const inputs: Record<string, string> = {};
+        for (const kv of (opts.input ?? []) as string[]) {
+          const eq = kv.indexOf("=");
+          if (eq < 1) throw new Error(`--input ${kv} is not name=value`);
+          inputs[kv.slice(0, eq)] = kv.slice(eq + 1);
+        }
+        const dispatch = !!opts.workflow || opts.event === "workflow_dispatch";
+        if (dispatch && !opts.workflow) throw new Error("--event workflow_dispatch needs --workflow <file>");
+        const { input: _input, ...rest } = opts;
+        const code = await runCi(sha, { ...rest, ...(dispatch ? { event: "workflow_dispatch", inputs } : {}), record: dispatch ? false : opts.record }, {
+          log: (l) => console.log(l),
+          post: (route, body) => apiPost(deps, route, body, { exitOnError: false, retries: 2 }),
+          repositoryOf: (dir) => checkoutRepository(dir),
+          record: async (file, o) => recordVerdict(deps, file, () => {}, o),
+          readVault: async (names) => {
+            const out: Record<string, string> = {};
+            for (const s of await readSecrets(deps, names, "run", "codecast CI run")) {
+              const v = primaryValue(s);
+              if ("value" in v) out[s.name] = v.value;
+            }
+            return out;
+          },
+        });
+        process.exit(code);
+      } catch (err) { fail(err); }
+    });
+
+  ci.command("run-inner", { hidden: true })
+    .description("The root half of a sandboxed run (cast ci run starts it)")
+    .argument("<job>", "The root-only job file")
+    .action(async (job) => {
+      try {
+        const { runInner } = await import("./ciRun/command.js");
+        process.exit(await runInner(job));
+      } catch (err) { fail(err); }
+    });
+
+  ci.command("request")
+    .description("Ask the repository's CI pool to run a commit (idempotent: a sha already asked for stands unless --again)")
+    .argument("<sha>", "The commit (a full 40-character sha)")
+    .option("--landing <branch>", "A landing candidate: test the branch merged onto the pool's branch")
+    .option("--again", "Run a finished commit again")
+    .option("--os <os>", "The lane: linux or darwin (default linux)")
+    .option("--repo <owner/name>", "Repository (default: this checkout's origin)")
+    .option("--json", "Machine-readable output")
+    .action(async (sha, opts) => {
+      try {
+        const r = await apiPost(deps, "/cli/ci/request", {
+          repository: repositoryOf(opts.repo), sha, ...(opts.os ? { lane: opts.os } : {}), ...(opts.landing ? { landing: opts.landing } : {}), ...(opts.again ? { again: true } : {}),
+        }, { exitOnError: false });
+        const kind = r.lease.landing ? `landing run of ${r.lease.landing}` : "main run";
+        console.log(opts.json ? JSON.stringify(r, null, 2) : `${r.requested ? "Requested" : "Already asked for"}: ${kind} of ${r.lease.sha.slice(0, 12)} on ${r.lease.lane}, ${r.status}${r.conclusion ? ` (${r.conclusion})` : ""}${r.lease.host ? ` on ${r.lease.host}` : ""}`);
+      } catch (err) { fail(err); }
+    });
+
+  ci.command("show")
+    .description("A commit's CI: the runner's jobs and failing tests, and every other run on it")
+    .argument("<sha>", "The commit (7 or more hex characters)")
+    .option("--repo <owner/name>", "Repository (default: this checkout's origin)")
+    .option("--json", "Machine-readable output")
+    .action(async (sha, opts) => {
+      try {
+        const r = await apiPost(deps, "/cli/ci/show", { repository: repositoryOf(opts.repo), sha }, { read: true, exitOnError: false });
+        console.log(opts.json ? JSON.stringify(r, null, 2) : showLines(r).join("\n"));
+      } catch (err) { fail(err); }
+    });
+
+  ci.command("log")
+    .description("Print a runner job's log (the tail codecast kept)")
+    .argument("<sha>", "The commit")
+    .argument("<job>", "The job name (test, deploy-scripts, ...)")
+    .option("--repo <owner/name>", "Repository (default: this checkout's origin)")
+    .action(async (sha, job, opts) => {
+      try {
+        const r = await apiPost(deps, "/cli/ci/log", { repository: repositoryOf(opts.repo), sha, job }, { read: true, exitOnError: false });
+        if (!r.url) throw new Error(`The runner recorded no log for ${job} on ${r.sha.slice(0, 12)}.`);
+        const res = await fetch(r.url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+        if (!res.ok) throw new Error(`log download failed: HTTP ${res.status}`);
+        process.stdout.write(zlib.gunzipSync(Buffer.from(await res.arrayBuffer())));
+      } catch (err) { fail(err); }
+    });
+}

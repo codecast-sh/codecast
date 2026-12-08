@@ -6,9 +6,8 @@ import { LogoIcon } from "../../Logo";
 import { useRouter } from "next/navigation";
 import { Fragment, useRef, useState, useMemo, useCallback, memo, useContext } from "react";
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
-import { useOverflows } from "../../../hooks/useOverflows";
+import { useLayoutFlag, useOverflows } from "../../../hooks/useOverflows";
 import { createPortal } from "react-dom";
-import { AvatarImg } from "../../../lib/avatarCache";
 import { BrowserTabPill } from "../../browser/BrowserTabPill";
 import { formatModel } from "../../../lib/conversationProcessor";
 import type { DecisionAnswerMessage } from "@codecast/shared/contracts";
@@ -27,16 +26,15 @@ import { InlineDiff, MessageIdentityProvider } from "../../InlineDiff";
 import { MessageReview } from "../../MessageReview";
 import { TOOLBAR_BTN, TOOLBAR_BTN_BASE, TOOLBAR_SHELL } from "../toolbarStyles";
 import { isBackgroundBashToolCall } from "../../monitorRows";
-import { useAction } from "convex/react";
-import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
-import { api as _typedApi } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { copyToClipboard } from "../../../lib/utils";
-import { usePendingMessageStatus } from "../../../hooks/useSyncPendingPermissions";
-import { extractAgentSetup, hasAgentSetupMarker, isHostedAgentType, stripPastedContent } from "@codecast/shared/contracts";
+import { usePendingMessageStatus, queuedToStartIn } from "../../../hooks/useSyncPendingPermissions";
+import { extractAgentSetup, hasAgentSetupMarker, isHostedAgentType, queuedWords, stripMentionContext, stripPastedContent } from "@codecast/shared/contracts";
 import { AgentToolSetupCard } from "./AgentToolSetupCard";
 import { SentFileBlock, type SentFileData } from "../../tools/SentFileBlock";
 import { useImageGallery, useGalleryMessageId } from "../../ImageGallery";
+import { ScreenRecordingCard } from "../../calls/ScreenRecordingCard";
+import type { ParsedScreenRecording } from "@codecast/shared/contracts";
 import { EntityIdPill, TextWithMentions } from "../../EntityIdPill";
 import { entityRemarkPlugins } from "../../../lib/remarkEntityIds";
 import { MESSAGE_MD_REHYPE, MESSAGE_MD_COMPONENTS, USER_MD_COMPONENTS, USER_MD_REMARK } from "../../messageMarkdown";
@@ -45,7 +43,8 @@ import { useInboxStore, isConvexId, retryPendingSend, type ForkChild } from "../
 import { useMessageBookmark } from "../../../hooks/useMessageBookmark";
 import { useCommentTools } from "../../../hooks/useCommentTools";
 import { BranchSelector } from "../../BranchSelector";
-import { Check, FileText, ListChecks, Target, Maximize2, ChevronDown, ChevronRight, ChevronUp, Split, Copy as CopyIcon, Link2, Bookmark as BookmarkIcon, Forward, MessageCircle, SquareDashedMousePointer, X, History } from "lucide-react";
+import type { MainLine } from "../../../lib/cleanThread";
+import { Check, FileText, ListChecks, Map as MapIcon, Maximize2, ChevronDown, ChevronRight, ChevronUp, Split, Copy as CopyIcon, Link2, Bookmark as BookmarkIcon, Forward, MessageCircle, SquareDashedMousePointer, X, History } from "lucide-react";
 import { sendableText } from "../../../lib/sendableText";
 import { useTeamFeature } from "../../../lib/teamFeatures";
 import { ContextMenu, useContextMenu, CtxItem, CtxSeparator } from "../../ui/context-menu";
@@ -56,12 +55,13 @@ import { PendingDeliveryNote } from "../../PendingDeliveryNote";
 import { useIsHostedConversation } from "../../../hooks/useConversationAgentType";
 import { ghostRestartContextFor, deriveRestartStage } from "../../../hooks/useSessionRestart";
 import { useConversationCommands } from "../../../hooks/useSessionCommands";
-import { requestSessionRestart } from "../../../lib/sessionCommands";
+import { recoveryProgressSince, requestSessionRestart } from "../../../lib/sessionCommands";
 import { CastCommandBlock } from "./castBlocks";
 import { RewindReview } from "../RewindToHere";
 import { useCanRewindFiles } from "../../../hooks/useCanRewindFiles";
 import { requestRewind } from "../../../lib/rewindFiles";
 import { AskUserQuestionBlock, ImageBlock, MonitorBlock, PlanModeBlock, ThinkingBlock } from "./interactiveBlocks";
+import { hideMarkerPoints, parseImageNotes } from "../../../lib/imageNotes";
 import { useImageSrc } from "../../../hooks/useImageSrc";
 import { FooterIconButton, FullscreenIcon, UserIcon } from "./shared";
 import { ModernReceiptWords } from "./ModernReceipt";
@@ -70,9 +70,9 @@ import { CastBrowserRowContext, HostedAskingContext, HostedCardShownContext } fr
 import { useConversationIdentityRow } from "../../../hooks/useLiveIdentityRow";
 import { AgentSpeaker } from "../../identity/AgentSpeaker";
 import { ScheduleWakeupBlock, TeammateMessageCard } from "./systemBlocks";
-import { BrowserWatchButton, SendMessageBlock, SkillBlock, TaskCreateUpdateBlock, TaskListBlock, TaskToolBlock, TeamCreateBlock, TodoWriteBlock, StructuredResultBlock, ToolBlock, WorkflowToolBlock } from "./toolBlocks";
+import { BrowserWatchButton, SimulatorWatchButton, SendMessageBlock, SkillBlock, TaskCreateUpdateBlock, TaskListBlock, TaskToolBlock, TeamCreateBlock, TodoWriteBlock, StructuredResultBlock, ToolBlock, WorkflowToolBlock } from "./toolBlocks";
 import { isAlwaysVisibleToolCall, isSayToolCall, parseApiErrorContent, parseCastCommand, parseContextBlocks, parseSkillBlocks, parseTeammateMessages, stripSystemTags } from "../classify";
-import { copyMessageLink, formatFullTimestamp, formatMessagePartsForCopy, formatRelativeTime, forwardMessageToChat, safeString, useRelativeTime } from "../../../lib/conversationFormat";
+import { copyMessageLink, formatFullTimestamp, formatMessagePartsForCopy, forwardMessageToChat, safeString, useRelativeTime } from "../../../lib/conversationFormat";
 import { MessageMarkdown, ReactMarkdown } from "../markdown";
 import { linkifyMentions } from "../../../lib/conversationMarkdown";
 import { renderAssistantBody } from "../../../lib/renderAssistantBody";
@@ -80,10 +80,11 @@ import { PENDING_BOOT_GRACE_MS, PENDING_HOSTED_STALL_MS, PENDING_IDLE_GRACE_MS, 
 import { ApiErrorCard } from "../sessionChrome";
 import { MessageDecisionReview } from "../../decisions/MessageDecisionReview";
 import { followRestoredConversation } from "../../../lib/followRestoredConversation";
-import type { CondensedReceipt, ImageData, MessageFeedDensity, ParsedContextBlock, ReceiptEntry, StoryBeat, TaskRecordMaps, ToolCall, ToolCallChangeSelection, ToolResult } from "../types";
+import type { CondensedReceipt, ImageData, MessageFeedDensity, ParsedContextBlock, ReceiptEntry, TaskRecordMaps, ToolCall, ToolCallChangeSelection, ToolResult } from "../types";
 import { COMPACT_TAIL_HEIGHT } from "../../../lib/conversationTurnDefaults";
 
-const api = _typedApi as any;
+export { StoryTimelineView, ThreadSummaryView } from "./narrativeViews";
+
 
 const USER_CONTENT_MAX_HEIGHT = 1800;
 
@@ -96,7 +97,7 @@ function clippedStyle(maxHeight: number): React.CSSProperties {
 
 const CONTEXT_TYPE_CONFIG: Record<string, { icon: typeof ListChecks; colorClass: string }> = {
   task: { icon: ListChecks, colorClass: "bg-sol-violet/10 text-sol-violet border-sol-violet/20 hover:bg-sol-violet/20" },
-  plan: { icon: Target, colorClass: "bg-sol-cyan/10 text-sol-cyan border-sol-cyan/20 hover:bg-sol-cyan/20" },
+  plan: { icon: MapIcon, colorClass: "bg-sol-cyan/10 text-sol-cyan border-sol-cyan/20 hover:bg-sol-cyan/20" },
   doc: { icon: FileText, colorClass: "bg-sol-violet/10 text-sol-violet border-sol-violet/20 hover:bg-sol-violet/20" },
 };
 
@@ -142,6 +143,7 @@ function SkillCard({ name, description, path }: { name?: string; description?: s
 // row's lineage, not from the content. A quiet line above the bubble: where
 // this thread came from, and that this turn is where it diverged.
 export function ForkSeedMark({ parentId, parentTitle, parentUsername, convLink }: { parentId: string; parentTitle?: string; parentUsername?: string; convLink: (id: string) => string }) {
+  "use no memo"; // convLink() reads the share tokens this tab has presented, and one can arrive after this draws; compiled, the first link would be kept.
   const label = parentTitle || (parentUsername ? `@${parentUsername}` : parentId.slice(0, 7));
   return (
     <div className="flex items-center gap-1.5 px-3 pt-1 text-meta text-sol-text-dim" data-cc-fork-seed>
@@ -202,22 +204,24 @@ function CancelPendingButton({ onClick, disabled, quiet = false }: { onClick: ()
 }
 
 
-function UserPromptImpl({ content, timestamp, messageId, conversationId, collapsed, userName, avatarUrl, onOpenComments, isHighlighted, shareSelectionMode, isSelectedForShare, onToggleShareSelection, onStartShareSelection, onForkFromMessage, forkChildren, messageUuid, images, onBranchSwitch, activeBranchId, loadingBranchId, isPending, isQueued, agentStatus, mainDivergentPreview, decision, bubble }: { content: string; decision?: DecisionAnswerMessage; /** Clean mode's chat bubble: right-aligned, no name row. */ bubble?: boolean; timestamp: number; messageId: string; conversationId?: Id<"conversations">; collapsed?: boolean; userName?: string; avatarUrl?: string | null; onOpenComments?: (messageId: string) => void; isHighlighted?: boolean; shareSelectionMode?: boolean; isSelectedForShare?: boolean; onToggleShareSelection?: (messageId: string) => void; onStartShareSelection?: (messageId: string) => void; onForkFromMessage?: (messageUuid: string) => void; forkChildren?: ForkChild[]; messageUuid?: string; images?: ImageData[]; onBranchSwitch?: (messageUuid: string, convId: string | null) => void; activeBranchId?: string | null; loadingBranchId?: string | null; isPending?: boolean; isQueued?: boolean; agentStatus?: LiveAgentStatus; mainDivergentPreview?: string }) {
+function UserPromptImpl({ content, timestamp, messageId, conversationId, collapsed, userName, avatarUrl, onOpenComments, isHighlighted, shareSelectionMode, isSelectedForShare, onToggleShareSelection, onStartShareSelection, onForkFromMessage, forkChildren, messageUuid, images, onBranchSwitch, activeBranchId, loadingBranchId, isPending, isQueued, agentStatus, mainLine, decision, bubble, screenRecording }: { content: string; decision?: DecisionAnswerMessage; /** A screen recording sent with these words: its player under them. */ screenRecording?: ParsedScreenRecording; /** Clean mode's chat bubble: right-aligned, no name row. */ bubble?: boolean; timestamp: number; messageId: string; conversationId?: Id<"conversations">; collapsed?: boolean; userName?: string; avatarUrl?: string | null; onOpenComments?: (messageId: string) => void; isHighlighted?: boolean; shareSelectionMode?: boolean; isSelectedForShare?: boolean; onToggleShareSelection?: (messageId: string) => void; onStartShareSelection?: (messageId: string) => void; onForkFromMessage?: (messageUuid: string) => void; forkChildren?: ForkChild[]; messageUuid?: string; images?: ImageData[]; onBranchSwitch?: (messageUuid: string, convId: string | null) => void; activeBranchId?: string | null; loadingBranchId?: string | null; isPending?: boolean; isQueued?: boolean; agentStatus?: LiveAgentStatus; mainLine?: MainLine }) {
   const relativeTime = useRelativeTime();
   // A hosted conversation has no machine or process: its pending notes speak
   // of the assistant picking the message up, not of delivery to an agent.
   const hostedConversation = useIsHostedConversation(conversationId);
   const [isExpanded, setIsExpanded] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
-  const [isTruncated, setIsTruncated] = useState(false);
   const [contentExpanded, setContentExpanded] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  // The notes this message pinned on its pictures, by [Image N]: each shows on hovering its marker.
+  const imageNotes = useMemo(() => parseImageNotes(content), [content]);
   // Rewind needs the fork that continues from here, so it is offered where forking is.
   const canRewind = useCanRewindFiles(conversationId, timestamp) && !!onForkFromMessage && !!messageUuid && !isPending && !isQueued;
   // The plan step's request id while the review is open: asked on the press, not on mount.
   const [rewinding, setRewinding] = useState<string | null>(null);
   const openRewind = () => { if (conversationId) setRewinding(requestRewind(conversationId, "plan", { message_ts: timestamp })); };
-  const rawContent = stripPastedContent(content)
+  // A mention's injected context is for the agent; the person sees what they typed.
+  const rawContent = hideMarkerPoints(stripMentionContext(stripPastedContent(content)))
     .replace(/<task-notification>[\s\S]*?<\/task-notification>/g, "")
     .replace(/\[Image[:\s][^\]]*\]/gi, "")
     .replace(/<image\b[^>]*\/?>\s*(?:<\/image>)?/gi, "")
@@ -230,14 +234,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
 
   const effectivelyCollapsed = collapsed && !isExpanded;
 
-  useWatchEffect(() => {
-    if (effectivelyCollapsed && contentRef.current) {
-      const el = contentRef.current;
-      setIsTruncated(el.scrollHeight > el.clientHeight);
-    } else {
-      setIsTruncated(false);
-    }
-  }, [effectivelyCollapsed, content]);
+  const isTruncated = useLayoutFlag(contentRef, (el) => el.scrollHeight > el.clientHeight, [content], effectivelyCollapsed) && effectivelyCollapsed;
 
   const isOverflowing = useOverflows(contentRef, USER_CONTENT_MAX_HEIGHT, [content, effectivelyCollapsed]);
 
@@ -340,8 +337,12 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
     }
   };
   const cloudPlacing = useInboxStore((s) => !!conversationId && s.sessions[conversationId]?.cloud_placement === "pending");
+  // Waiting in the work queue, in any window (its inbox row, or the opened conversation's).
+  const queuedToStart = useInboxStore((s) => !!conversationId && queuedToStartIn(s, conversationId));
+  const queuedPlace = useInboxStore((s) => (queuedToStart && conversationId ? s.workQueuePlaces?.[conversationId] ?? null : null));
   const bannerState = pendingBannerState(agentStatus, {
     cloudPlacing,
+    queuedToStart,
     retryEligible: retryVisible && pendingMessageCanRetry(content),
     restartInFlight: retrying,
     idleGraceElapsed,
@@ -360,9 +361,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
     !!(retrying && retryStartsSession && retryClickedAt && conversationId && isConvexId(conversationId)),
   );
   const retryProgress = useMemo(
-    () => (retryClickedAt
-      ? retryRows.filter((c) => (c.command === "kill_session" || c.command === "resume_session") && c.requested_at >= retryClickedAt - 10_000)
-      : undefined),
+    () => (retryClickedAt ? recoveryProgressSince(retryRows, retryClickedAt) : undefined),
     [retryRows, retryClickedAt],
   );
   const [retryWaitingLong, setRetryWaitingLong] = useState(false);
@@ -468,7 +467,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
   const { isBookmarked, toggleBookmark: handleToggleBookmark } = useMessageBookmark(conversationId, messageId);
 
   const handleCopy = () => {
-    setTimeout(() => { copyToClipboard(content).then(() => toast.success("Copied!")).catch(() => toast.error("Failed to copy")); });
+    setTimeout(() => { copyToClipboard(stripMentionContext(content)).then(() => toast.success("Copied!")).catch(() => toast.error("Failed to copy")); });
   };
 
   const handleCopyLink = () => copyMessageLink(conversationId, messageId);
@@ -669,9 +668,14 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
           return <MessageMarkdown content={displayContent} userText />;
         })()}
       </div> : null}
+      {!effectivelyCollapsed && screenRecording && (
+        <div className={`${indent} mt-2`}>
+          <ScreenRecordingCard recording={screenRecording} />
+        </div>
+      )}
       {!effectivelyCollapsed && images && images.filter(img => !img.tool_use_id).length > 0 && (
         <div className={`${indent} mt-2`}>
-          {images.filter(img => !img.tool_use_id).map((img, i) => <ImageBlock key={i} image={img} />)}
+          {images.filter(img => !img.tool_use_id).map((img, i) => <ImageBlock key={i} image={img} notes={imageNotes.get(i + 1)} />)}
         </div>
       )}
       {isTruncated && (
@@ -713,7 +717,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
           activeBranchId={activeBranchId ?? null}
           onSwitchBranch={(convId) => onBranchSwitch(messageUuid, convId)}
           loadingBranchId={loadingBranchId}
-          mainDivergentPreview={mainDivergentPreview}
+          mainLine={mainLine}
           onFork={onForkFromMessage ? () => onForkFromMessage(messageUuid) : undefined}
         />
       )}
@@ -744,6 +748,13 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
           is asleep says so the moment the message is sent (PendingDeliveryNote). */}
       {isPending && !holdReason && !messageReachedSession && (
       <PendingDeliveryNote state={bannerState} restartInFlight={retrying} conversationId={conversationId} onCancel={handleCancelPending} cancelling={cancelState !== "idle"}>
+      {bannerState === "waiting_to_start" && (
+        <div className="flex items-center flex-wrap gap-2 mt-2 pl-8 text-xs text-sol-text-muted" data-testid="pending-message-waiting-to-start">
+          <span className="w-1.5 h-1.5 rounded-full bg-sol-text-dim/70 flex-shrink-0" />
+          <span>Waiting to start · <Link href="/resources#queue" onClick={(e) => e.stopPropagation()} className="underline decoration-sol-text-dim/50 underline-offset-2 hover:decoration-current">{queuedWords(queuedPlace)}</Link></span>
+          <CancelPendingButton onClick={handleCancelPending} disabled={cancelState !== "idle"} />
+        </div>
+      )}
       {/* A hosted conversation says its wait once, in the composer's status line. */}
       {bannerState === "queued" && !hostedConversation && (
         <div className="flex items-center flex-wrap gap-2 mt-2 pl-8 text-xs text-sol-text-muted" data-testid="pending-message-queued">
@@ -839,155 +850,6 @@ export function AgentWorkingBubble() {
   );
 }
 
-function StorySpinner() {
-  return (
-    <svg className="w-3.5 h-3.5 animate-spin shrink-0" fill="none" viewBox="0 0 24 24">
-      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-    </svg>
-  );
-}
-
-// Subscribe to a cached narrative level and auto-(re)generate when missing or
-// stale — once per (conversation, message_count) so a still-stale-mid-run query
-// doesn't re-fire. Refresh button covers later regenerations.
-function useNarrativeLevel(
-  conversationId: Id<"conversations"> | undefined,
-  level: "story" | "summary",
-) {
-  const query = level === "story" ? api.storyMode.getStory : api.storyMode.getSummary;
-  const genAction = level === "story" ? api.storyMode.generateStory : api.storyMode.generateSummary;
-  const data = useQueryNoThrow(query, conversationId ? { conversation_id: conversationId } : "skip").data;
-  const generate = useAction(genAction);
-  const [generating, setGenerating] = useState(false);
-  const firedRef = useRef<string | null>(null);
-  const run = useCallback(() => {
-    if (!conversationId) return;
-    setGenerating(true);
-    generate({ conversation_id: conversationId }).catch(() => {}).finally(() => setGenerating(false));
-  }, [conversationId, generate]);
-  useWatchEffect(() => {
-    if (!conversationId || !data || !data.stale) return;
-    const key = `${conversationId}:${data.message_count}`;
-    if (firedRef.current === key) return;
-    firedRef.current = key;
-    run();
-  }, [conversationId, data?.stale, data?.message_count, run]);
-  const items = (data?.items ?? []) as StoryBeat[];
-  return { items, data, generating, run, loading: data === undefined };
-}
-
-function NarrativeSkeleton({ rows }: { rows: number }) {
-  return (
-    <div className="relative pl-8 animate-pulse">
-      <div className="absolute left-[9px] top-2 bottom-2 w-px bg-sol-border/40" />
-      {Array.from({ length: rows }).map((_, i) => (
-        <div key={i} className="relative pb-8">
-          <div className="absolute -left-[26px] top-1 w-[18px] h-[18px] rounded-full bg-sol-bg ring-2 ring-sol-border/50" />
-          <div className="h-3.5 w-40 rounded bg-sol-border/50 mb-3" />
-          <div className="space-y-1.5">
-            <div className="h-2.5 rounded bg-sol-border/40 w-full" />
-            <div className="h-2.5 rounded bg-sol-border/40 w-5/6" />
-            <div className="h-2.5 rounded bg-sol-border/40 w-2/3" />
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-const BeatRow = memo(function BeatRow({ beat, userName, avatarUrl, showPrompt, accent, onJump }: {
-  beat: StoryBeat;
-  userName?: string;
-  avatarUrl?: string | null;
-  showPrompt: boolean;
-  accent: "blue" | "violet";
-  onJump?: (messageId: string, timestamp: number) => void;
-}) {
-  const prompt = stripSystemTags(beat.anchor_prompt || "").trim();
-  const dotColor = accent === "violet" ? "bg-sol-violet" : "bg-sol-cyan";
-  return (
-    <div className="relative pl-8 pb-8 last:pb-2 group/beat">
-      <button
-        onClick={onJump ? () => onJump(beat.anchor_message_id, beat.anchor_timestamp) : undefined}
-        className={`absolute left-0 top-0.5 w-[18px] h-[18px] rounded-full flex items-center justify-center bg-sol-bg ring-2 ring-sol-border transition-all group-hover/beat:ring-sol-cyan hover:!ring-sol-cyan hover:scale-110`}
-        title="Jump to this point in the conversation"
-      >
-        <span className={`block w-2 h-2 rounded-full ${dotColor}`} />
-      </button>
-      {beat.heading && (
-        <h3 className="text-[15px] font-semibold text-sol-text leading-snug mb-2 mt-px tracking-tight">{beat.heading}</h3>
-      )}
-      {showPrompt && prompt && (
-        <div className="mb-3 flex items-start gap-2 rounded-lg border-l-2 border-sol-blue/70 bg-sol-blue/[0.07] pl-3 pr-3 py-2">
-          <AvatarImg
-            src={avatarUrl}
-            alt=""
-            className="w-4 h-4 rounded-full shrink-0 mt-px"
-            fallback={<span className="text-mark font-bold uppercase tracking-wider text-sol-blue shrink-0 mt-0.5">{(userName || "You").slice(0, 1)}</span>}
-          />
-          <span className="text-[12.5px] text-sol-text-secondary whitespace-pre-wrap break-words leading-snug">{prompt}</span>
-        </div>
-      )}
-      <div className="prose prose-invert prose-sm max-w-none text-sol-text/95 leading-relaxed">
-        <MessageMarkdown content={beat.body} />
-      </div>
-    </div>
-  );
-});
-
-function NarrativeFooter({ data, generating, run, unit }: { data: any; generating: boolean; run: () => void; unit: string }) {
-  return (
-    <div className="mt-2 pt-3 border-t border-sol-border/40 flex items-center gap-3 text-meta text-sol-text-dim">
-      <span>
-        {data?.message_count ? `Through ${data.message_count} messages` : unit}
-        {data?.generated_at ? ` · ${formatRelativeTime(data.generated_at)}` : ""}
-      </span>
-      {generating ? (
-        <span className="flex items-center gap-1.5"><StorySpinner /> updating…</span>
-      ) : data?.stale ? (
-        <button onClick={run} className="text-sol-cyan/80 hover:text-sol-cyan transition-colors font-medium">Update</button>
-      ) : null}
-    </div>
-  );
-}
-
-export function StoryTimelineView({ conversationId, userName, avatarUrl, onJump }: { conversationId?: Id<"conversations">; userName?: string; avatarUrl?: string | null; onJump?: (messageId: string, timestamp: number) => void }) {
-  const { items, data, generating, run, loading } = useNarrativeLevel(conversationId, "story");
-  if (loading || (items.length === 0 && (generating || data?.stale)))
-    return <div className="py-8"><div className="mb-5 flex items-center gap-2 text-[12px] text-sol-text-dim"><StorySpinner /> Composing the story of this session…</div><NarrativeSkeleton rows={4} /></div>;
-  if (items.length === 0) return <div className="py-12 text-center text-sm text-sol-text-dim">Nothing to retell yet.</div>;
-  return (
-    <div className="py-7">
-      <div className="relative">
-        <div className="absolute left-[9px] top-2 bottom-6 w-px bg-gradient-to-b from-sol-border via-[color-mix(in_srgb,var(--sol-border)_60%,transparent)] to-transparent" />
-        {items.map((b) => (
-          <BeatRow key={b.anchor_message_id} beat={b} userName={userName} avatarUrl={avatarUrl} showPrompt accent="blue" onJump={onJump} />
-        ))}
-      </div>
-      <NarrativeFooter data={data} generating={generating} run={run} unit="Story" />
-    </div>
-  );
-}
-
-export function ThreadSummaryView({ conversationId, userName, avatarUrl, onJump }: { conversationId?: Id<"conversations">; userName?: string; avatarUrl?: string | null; onJump?: (messageId: string, timestamp: number) => void }) {
-  const { items, data, generating, run, loading } = useNarrativeLevel(conversationId, "summary");
-  if (loading || (items.length === 0 && (generating || data?.stale)))
-    return <div className="py-8"><div className="mb-5 flex items-center gap-2 text-[12px] text-sol-text-dim"><StorySpinner /> Distilling the session…</div><NarrativeSkeleton rows={3} /></div>;
-  if (items.length === 0) return <div className="py-12 text-center text-sm text-sol-text-dim">Nothing to summarize yet.</div>;
-  return (
-    <div className="py-7">
-      <div className="relative">
-        <div className="absolute left-[9px] top-2 bottom-6 w-px bg-gradient-to-b from-sol-violet/50 via-[color-mix(in_srgb,var(--sol-border)_60%,transparent)] to-transparent" />
-        {items.map((b) => (
-          <BeatRow key={b.anchor_message_id} beat={b} userName={userName} avatarUrl={avatarUrl} showPrompt accent="violet" onJump={onJump} />
-        ))}
-      </div>
-      <NarrativeFooter data={data} generating={generating} run={run} unit="Summary" />
-    </div>
-  );
-}
-
 // A screenshot captured inside a collapsed tool group, surfaced on the receipt
 // chip as a small thumbnail. Clicking opens the shared lightbox (with arrow-key
 // browsing across every registered image) WITHOUT expanding the tool group.
@@ -1054,7 +916,7 @@ const CondensedToolsGroup = memo(function CondensedToolsGroup({ entries, expande
   const hostedSteps = isHostedAgentType(agentType);
   // Modern draws the receipt as a row (ModernReceiptWords); a hosted receipt keeps its plain words.
   const modernRow = useIsModernStyle() && !hostedSteps;
-  const { summary, counted, actions, created, madeLine, sources, screenshots, browserTabs, droveCastBrowser } = useMemo(() => {
+  const { summary, counted, actions, created, madeLine, sources, screenshots, browserTabs, droveCastBrowser, droveSim } = useMemo(() => {
     const actions: { name: string; input: string }[] = [];
     const shots: { id: string; image: ImageData }[] = [];
     // The browser tabs the folded tools drove, one per distinct tab in the
@@ -1062,6 +924,8 @@ const CondensedToolsGroup = memo(function CondensedToolsGroup({ entries, expande
     // group — the same reason screenshots ride along as thumbnails.
     const tabs = new Map<string, BrowserTabRef>();
     let droveCastBrowser = false;
+    // A folded `cast sim` keeps the session's simulator one click away too.
+    let droveSim = false;
     for (const entry of entries) {
       for (const tc of entry.tools) {
         const nested = extractNestedActions(tc);
@@ -1069,9 +933,11 @@ const CondensedToolsGroup = memo(function CondensedToolsGroup({ entries, expande
         let toolImages = images?.filter(img => img.tool_use_id === tc.id) ?? [];
         if (!toolImages.length) toolImages = globalImageMap?.[tc.id] ?? [];
         toolImages.forEach((image, i) => shots.push({ id: `${tc.id}:${i}`, image }));
-        const tab = browserTabOf(tc, parseCastCommand(tc), resultFor(tc)?.content, carriedBrowserRows);
+        const cast = parseCastCommand(tc);
+        const tab = browserTabOf(tc, cast, resultFor(tc)?.content, carriedBrowserRows);
         if (tab) tabs.set(`${tab.kind}:${tab.tabId}`, tab);
         if (tab?.kind === "cast") droveCastBrowser = true;
+        if (cast?.category === "sim") droveSim = true;
       }
     }
     const hosted = isHostedAgentType(agentType) ? hostedReceipt(entries.flatMap((e) => e.tools), resultFor, { asking: hostedAsking, cardShown: hostedCardShown }) : null;
@@ -1086,6 +952,7 @@ const CondensedToolsGroup = memo(function CondensedToolsGroup({ entries, expande
       screenshots: shots,
       browserTabs: [...tabs.values()],
       droveCastBrowser,
+      droveSim,
     };
   }, [entries, images, globalImageMap, resultFor, carriedBrowserRows, agentType, hostedAsking, hostedCardShown]);
   const header = (
@@ -1114,6 +981,7 @@ const CondensedToolsGroup = memo(function CondensedToolsGroup({ entries, expande
       {!modernRow && <span className="min-w-0 truncate tracking-tight">{expanded ? counted : summary}</span>}
       {!expanded && browserTabs.map((tab) => <BrowserTabPill key={`${tab.kind}:${tab.tabId}`} tab={tab} />)}
       {!expanded && droveCastBrowser && conversationId && <BrowserWatchButton conversationId={conversationId} />}
+      {!expanded && droveSim && conversationId && <SimulatorWatchButton conversationId={conversationId} />}
       {!expanded && screenshots.map(({ id, image }) => <CondensedImageThumb key={id} image={image} />)}
     </div>
   );
@@ -1233,16 +1101,20 @@ function AssistantBlockImpl({
   onBranchSwitch,
   activeBranchId,
   loadingBranchId,
-  mainDivergentPreview,
+  mainLine,
   model,
   onSendInlineMessage,
   isConversationActive,
   globalImageMap,
   globalFileMap,
   bubble,
+  live,
 }: {
   /** Clean mode's chat bubble: the agent's words in a left-aligned bubble under its name, shown whole. */
   bubble?: boolean;
+  /** A reply still being written (ReplyStreamTail): drawn the same, but its
+   *  messageId names no message yet, so the per-message actions stay off. */
+  live?: boolean;
   content?: string;
   timestamp: number;
   thinking?: string;
@@ -1278,7 +1150,7 @@ function AssistantBlockImpl({
   onBranchSwitch?: (messageUuid: string, convId: string | null) => void;
   activeBranchId?: string | null;
   loadingBranchId?: string | null;
-  mainDivergentPreview?: string;
+  mainLine?: MainLine;
   model?: string;
   onSendInlineMessage?: (content: string) => void;
   isConversationActive?: boolean;
@@ -1456,7 +1328,7 @@ function AssistantBlockImpl({
     : shouldShowHeader ? "-top-2" : "-top-7";
 
   return (
-    <div data-cc-message="assistant" id={`msg-${messageId}`} data-cc-bubble={bubble ? "" : undefined} data-cc-tools-only={onlyToolCalls ? "" : undefined} className={`group relative scroll-mt-20 ${bubble ? "mb-2" : onlyToolCalls ? "mb-0.5" : condensed ? "mb-2.5" : "mb-6"} transition-[background-color,box-shadow,border-color] ${isHighlighted ? "ring-2 ring-sol-yellow shadow-lg rounded-lg p-2 -m-2 message-highlight" : ""} ${shareSelectionMode ? "cursor-pointer" : ""} ${isSelectedForShare ? "bg-sol-cyan/10 rounded-lg p-2 -m-2 border-2 border-sol-cyan ring-2 ring-sol-cyan/30" : ""}`} onClick={shareSelectionMode ? (() => onToggleShareSelection?.(messageId)) : undefined} onContextMenu={shareSelectionMode ? undefined : (e) => ctxMenu.open(e, undefined)} title={!shouldShowHeader ? relativeTime(timestamp) : undefined}>
+    <div data-cc-message="assistant" id={live ? undefined : `msg-${messageId}`} data-cc-bubble={bubble ? "" : undefined} data-cc-tools-only={onlyToolCalls ? "" : undefined} className={`group relative scroll-mt-20 ${bubble ? "mb-2" : onlyToolCalls ? "mb-0.5" : condensed ? "mb-2.5" : "mb-6"} transition-[background-color,box-shadow,border-color] ${isHighlighted ? "ring-2 ring-sol-yellow shadow-lg rounded-lg p-2 -m-2 message-highlight" : ""} ${shareSelectionMode ? "cursor-pointer" : ""} ${isSelectedForShare ? "bg-sol-cyan/10 rounded-lg p-2 -m-2 border-2 border-sol-cyan ring-2 ring-sol-cyan/30" : ""}`} onClick={shareSelectionMode ? (() => onToggleShareSelection?.(messageId)) : undefined} onContextMenu={shareSelectionMode || live ? undefined : (e) => ctxMenu.open(e, undefined)} title={!shouldShowHeader ? relativeTime(timestamp) : undefined}>
       <ContextMenu state={ctxMenu}>
         {() => (
           <>
@@ -1490,7 +1362,7 @@ function AssistantBlockImpl({
           <ChevronUp className="w-3 h-3" /> Collapse turn
         </button>
       )}
-      {(hasContent || visibleThinking || hasToolCalls) && (
+      {(hasContent || visibleThinking || hasToolCalls) && !live && (
         <div data-cc-assistant-message-toolbar className={`absolute ${toolbarTop} right-0 transition-opacity duration-150 ${TOOLBAR_SHELL} ${shareSelectionMode ? "opacity-0 pointer-events-none" : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto"}`}>
           {/* Respond actions (quote into your reply) live on each block's left
               gutter — see MessageReview. This corner is META only: a plain row
@@ -1565,7 +1437,7 @@ function AssistantBlockImpl({
           </span>
           {/* The hosted assistant is the author, whatever model answered; its
               model stays in the tooltip above for a developer. */}
-          {model && !bubble && !isHostedAgentType(agentType) && <span className="text-sol-text-dim text-meta font-mono truncate" title={`Model: ${model}`}>{formatModel(model)}</span>}
+          {model && !bubble && !isHostedAgentType(agentType) && <span className="text-sol-text-dim text-meta font-mono truncate" title={`Model: ${model}`}>{formatModel(model, agentType)}</span>}
           <a
             href={`#msg-${messageId}`}
             className="text-sol-text-dim hover:text-sol-text-muted text-xs transition-colors"
@@ -1614,7 +1486,14 @@ function AssistantBlockImpl({
                   className="relative"
                   style={!bubble && !contentExpanded && isOverflowing ? clippedStyle(CONTENT_MAX_HEIGHT) : undefined}
                 >
-                  {conversationId ? (
+                  {live && conversationId ? (
+                    // MessageReview's own wrappers, without its quote and
+                    // comment handles, so the hand-off moves nothing; the body
+                    // knows its conversation as the real row's does.
+                    <MessageIdentityProvider conversationId={String(conversationId)} messageId={messageId} live>
+                      <div className="cc-msg-review"><div className="cc-content">{renderAssistantBody(displayContent)}</div></div>
+                    </MessageIdentityProvider>
+                  ) : conversationId ? (
                     <MessageIdentityProvider conversationId={String(conversationId)} messageId={messageId}>
                       <MessageReview
                         conversationId={conversationId}
@@ -1732,7 +1611,7 @@ function AssistantBlockImpl({
           activeBranchId={activeBranchId ?? null}
           onSwitchBranch={(convId) => onBranchSwitch(messageUuid, convId)}
           loadingBranchId={loadingBranchId}
-          mainDivergentPreview={mainDivergentPreview}
+          mainLine={mainLine}
           onFork={onForkFromMessage ? () => onForkFromMessage(messageUuid) : undefined}
         />
       )}

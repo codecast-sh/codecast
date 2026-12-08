@@ -126,91 +126,69 @@ describe("foldCheckoutsByRepository", () => {
     expect(foldCheckoutsByRepository(rows)).toEqual(rows);
   });
 
-  test("the same repo in two home directories keeps a path for each machine", () => {
-    expect(foldCheckoutsByRepository([
-      tally("/Users/a/src/app", 3, "acme/app"),
-      tally("/Users/m1/work/app", 2, "acme/app"),
-    ]).map((p) => p.path)).toEqual(["/Users/a/src/app", "/Users/m1/work/app"]);
-  });
-});
-
-describe("pathWithinLocalRoots", () => {
-  test("accepts a project nested below a reported project parent", () => {
-    expect(pathWithinLocalRoots(
-      "/Users/samvit/dev/union/union-mobile",
-      ["/Users/samvit/dev/union"],
-    )).toBe(true);
-  });
-
-  test("does not confuse sibling path prefixes", () => {
-    expect(pathWithinLocalRoots(
-      "/Users/samvit/dev/union-mobile-old",
-      ["/Users/samvit/dev/union-mobile"],
-    )).toBe(false);
-  });
-});
-
-describe("pickInheritedGitMeta", () => {
-  // Regression: a "New Session" off a task whose path was last recorded on
-  // another machine (/Users/ec2-user/...) used to inherit the path with NO
-  // git_remote_url, so the local daemon couldn't remap it to the local checkout
-  // and flashed "clone it first". The remote must be recovered from the task's
-  // source conversations, where a daemon stamped it.
-  test("recovers the remote + repo root from a foreign source conversation", () => {
-    expect(
-      pickInheritedGitMeta([
-        {
-          git_remote_url: "git@github.com:ashot/union-mobile.git",
-          git_root: "/Users/ec2-user/src/union-mobile",
-          updated_at: 1000,
-        },
-      ]),
-    ).toEqual({
-      git_remote_url: "git@github.com:ashot/union-mobile.git",
-      git_root: "/Users/ec2-user/src/union-mobile",
+  test("the same repo on several machines is one entry listing each machine's checkout", () => {
+    const [entry, ...rest] = foldCheckoutsByRepository([
+      tally("/Users/a/src/app", 3, "acme/app", 100),
+      tally("/Users/m1/work/app", 5, "acme/app", 400),
+      tally("/home/ubuntu/work/app", 1, "acme/app", 50),
+      tally("/Users/a/src/app-ct912", 4, "acme/app", 200),
+    ]);
+    expect(rest).toEqual([]);
+    expect(entry).toEqual({
+      // ~/src/app with its sibling worktree outvotes the other layouts (7 to 5).
+      path: "/Users/a/src/app",
+      repository: "acme/app",
+      count: 13,
+      lastActive: 400,
+      checkouts: ["/Users/a/src/app", "/Users/m1/work/app", "/home/ubuntu/work/app"],
     });
   });
-
-  test("picks the most-recently-active source that has a remote", () => {
-    expect(
-      pickInheritedGitMeta([
-        { git_remote_url: "git@github.com:ashot/old.git", git_root: "/a", updated_at: 10 },
-        { git_remote_url: "git@github.com:ashot/new.git", git_root: "/b", updated_at: 99 },
-        { git_remote_url: "git@github.com:ashot/mid.git", git_root: "/c", updated_at: 50 },
-      ]),
-    ).toEqual({ git_remote_url: "git@github.com:ashot/new.git", git_root: "/b" });
-  });
-
-  test("skips sources with no remote and falls back to started_at", () => {
-    expect(
-      pickInheritedGitMeta([
-        { git_root: "/no-remote", updated_at: 999 },
-        { git_remote_url: "git@github.com:ashot/real.git", git_root: "/real", started_at: 5 },
-      ]),
-    ).toEqual({ git_remote_url: "git@github.com:ashot/real.git", git_root: "/real" });
-  });
-
-  test("returns nulls when no source carries a remote", () => {
-    expect(pickInheritedGitMeta([])).toEqual({ git_remote_url: null, git_root: null });
-    expect(
-      pickInheritedGitMeta([{ git_root: "/x", updated_at: 1 }, { git_remote_url: null, git_root: "/y" }]),
-    ).toEqual({ git_remote_url: null, git_root: null });
-  });
 });
 
-describe("projectContainingPath", () => {
-  const p = (title: string, project_path?: string, isDefault?: boolean) => ({ title, project_path, ...(isDefault ? { line_profile: { default: true } } : {}) });
-
-  test("the deepest path holding the directory wins; a sibling prefix does not hold it", () => {
-    const rows = [p("Repo", "/src/repo"), p("Web", "/src/repo/packages/web/"), p("Other", "/src/repo-two"), p("None")];
-    expect(projectContainingPath(rows, "/src/repo/packages/web/app")?.title).toBe("Web");
-    expect(projectContainingPath(rows, "/src/repo")?.title).toBe("Repo");
-    expect(projectContainingPath(rows, "/src/repo-twofold")).toBeNull();
-    expect(projectContainingPath(rows, undefined)).toBeNull();
+describe("project folding for the picker", () => {
+  test("worktrees inside a repository's .git folder fold into the repository", () => {
+    const root = "/Users/a/src/union-mobile";
+    for (const wt of [`${root}/.git/worktrees/union-mobile-ct91614`, `${root}/.git/cast-line/run-42`, `${root}/.git/codecast/tree-merge`, `${root}/.git`]) {
+      expect(conversationProjectRoot({ git_root: wt })).toBe(root);
+      expect(normalizeProjectPath(wt)).toBe(root);
+      expect(conversationProjectRoot({ project_path: `${wt}/packages/app` })).toBe(root);
+    }
+    expect(conversationProjectRoot({ git_root: `${root}/.codecast/worktrees/wt1/sub` })).toBe(root);
   });
 
-  test("projects sharing the path are told apart by the profile default, else none", () => {
-    expect(projectContainingPath([p("Product", "/src/cc", true), p("Sync", "/src/cc")], "/src/cc/x")?.title).toBe("Product");
-    expect(projectContainingPath([p("Product", "/src/cc"), p("Sync", "/src/cc")], "/src/cc/x")).toBeNull();
+  test("a non-git subfolder counts toward the machine's project folder that holds it", () => {
+    const deviceRoots = ["/Users/a/src/video-runs", "/Users/a/src/video", "/Users/a/src/codecast"];
+    expect(conversationProjectRoot({ project_path: "/Users/a/src/video-runs/gen-04" }, deviceRoots)).toBe("/Users/a/src/video-runs");
+    expect(conversationProjectRoot({ project_path: "/Users/a/src/video/projects/ads-x/w49-climate-3" }, deviceRoots)).toBe("/Users/a/src/video");
+    // A checkout another session named is deeper than the device root: it wins.
+    expect(conversationProjectRoot({ project_path: "/Users/a/src/video/projects/x/y" }, [...deviceRoots, "/Users/a/src/video/projects/x"])).toBe("/Users/a/src/video/projects/x");
+    // A git_root is a checkout of its own and is never folded upward.
+    expect(conversationProjectRoot({ git_root: "/Users/a/src/video/projects/x", project_path: "/Users/a/src/video/projects/x" }, deviceRoots)).toBe("/Users/a/src/video/projects/x");
+    // Outside every root it stands as it is.
+    expect(conversationProjectRoot({ project_path: "/Users/a/Desktop/scratch" }, deviceRoots)).toBe("/Users/a/Desktop/scratch");
+  });
+
+  test("subfolder sessions and sibling worktrees tally as one repository row", () => {
+    const deviceRoots = ["/Users/a/src/video-runs", "/Users/a/src/union-mobile", "/Users/a/src/union-mobile-ct91614"];
+    const convs = [
+      { project_path: "/Users/a/src/video-runs/gen-04" },
+      { project_path: "/Users/a/src/video-runs/gen-05" },
+      { project_path: "/Users/a/src/video-runs" },
+      { git_root: "/Users/a/src/union-mobile", repository: "acme/union-mobile" },
+      { git_root: "/Users/a/src/union-mobile-ct91614", repository: "acme/union-mobile" },
+      { git_root: "/Users/a/src/union-mobile/.git/cast-line/r1", repository: "acme/union-mobile" },
+    ];
+    const known = new Set([...knownCheckoutRoots(convs), ...deviceRoots]);
+    const tallies = new Map<string, { path: string; count: number; lastActive: number; repository?: string }>();
+    for (const c of convs) {
+      const path = conversationProjectRoot(c, known)!;
+      const t = tallies.get(path) ?? { path, count: 0, lastActive: 0, repository: c.repository };
+      t.count += 1;
+      tallies.set(path, t);
+    }
+    expect(foldCheckoutsByRepository([...tallies.values()]).map((p) => [p.path, p.count])).toEqual([
+      ["/Users/a/src/video-runs", 3],
+      ["/Users/a/src/union-mobile", 3],
+    ]);
   });
 });

@@ -22,6 +22,7 @@ import { Linking } from 'react-native';
 import * as WebBrowser from 'expo-web-browser';
 import { router } from 'expo-router';
 import { mobileRouteForUrl } from '@/lib/linkRoutes';
+import { goToTab, isTabAddress, type TabRouter } from '@/lib/tabNavigation';
 import { Theme } from '@/constants/Theme';
 
 /** The web app's address, for a page the phone has no screen of its own for. */
@@ -38,6 +39,15 @@ export {
 } from '@/lib/linkRoutes';
 
 /**
+ * Open a route a link resolved to (mobileRouteForUrl). A page of its own is
+ * pushed over what is open; a tab is gone to, never stacked (lib/tabNavigation).
+ */
+export function openAppRoute(to: TabRouter & { push: (href: never) => void }, route: string): void {
+  if (isTabAddress(route)) goToTab(to, route);
+  else to.push(route as never);
+}
+
+/**
  * Open a tapped link. Never throws and never rejects — a dead link must not
  * take down the screen that rendered it.
  */
@@ -45,13 +55,17 @@ export async function openLink(url: string): Promise<void> {
   const trimmed = url?.trim();
   if (!trimmed) return;
 
-  // A bare "www.example.com" has no scheme; everything else keeps its own.
-  // Normalise first, so "www.codecast.sh/tasks/ct-42" is recognised as ours.
-  const absolute = /^[a-z][a-z0-9+.-]*:/i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  // A path ("/decisions/sd-12", what notifications and the server store) is
+  // an address in this app. A bare "www.example.com" has no scheme; everything
+  // else keeps its own. Normalise first, so "www.codecast.sh/tasks/ct-42" is
+  // recognised as ours.
+  const absolute = trimmed.startsWith('/')
+    ? `${WEB_ORIGIN}${trimmed}`
+    : /^[a-z][a-z0-9+.-]*:/i.test(trimmed) ? trimmed : `https://${trimmed}`;
 
   const route = mobileRouteForUrl(absolute);
   if (route) {
-    router.push(route as never);
+    openAppRoute(router, route);
     return;
   }
 
@@ -75,6 +89,19 @@ export async function openWebPage(absolute: string): Promise<void> {
 
   try {
     await Linking.openURL(absolute);
+  } catch {
+    // Nothing can open it: stay put rather than surfacing a native error.
+  }
+}
+
+/**
+ * Open a URL in the system browser (Safari), leaving the app. Only for the
+ * reader's own explicit ask, such as a published page's Open in browser:
+ * every other codecast destination opens its screen here.
+ */
+export async function openInBrowser(url: string): Promise<void> {
+  try {
+    await Linking.openURL(url);
   } catch {
     // Nothing can open it: stay put rather than surfacing a native error.
   }

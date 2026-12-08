@@ -18,6 +18,7 @@ export function inboxVisibilityFields(conv: {
   inbox_killed_at?: number | null;
   inbox_pinned_at?: number | null;
   inbox_adopted_at?: number | null;
+  inbox_dimmed_at?: number | null;
 }) {
   return {
     inbox_dismissed_at: conv.inbox_dismissed_at ?? null,
@@ -27,6 +28,7 @@ export function inboxVisibilityFields(conv: {
     inbox_killed_at: conv.inbox_killed_at ?? null,
     inbox_pinned_at: conv.inbox_pinned_at ?? null,
     inbox_adopted_at: conv.inbox_adopted_at ?? null,
+    inbox_dimmed_at: conv.inbox_dimmed_at ?? null,
   };
 }
 

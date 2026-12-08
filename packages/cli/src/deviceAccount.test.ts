@@ -5,6 +5,7 @@ import * as path from "node:path";
 import {
   accountSwitchRestartReason,
   deviceClaimSettled,
+  healedTokenRestartReason,
   previousAccountToClaim,
   readDeviceAccountBearer,
   readDeviceAccountStamp,
@@ -13,18 +14,18 @@ import {
 
 describe("device account switch", () => {
   test("a changed user id is a restart, the same id is not", () => {
-    expect(accountSwitchRestartReason("ashot", "aivery")).toMatch(/ashot/);
-    expect(accountSwitchRestartReason("ashot", "ashot")).toBeNull();
-    expect(accountSwitchRestartReason(null, "aivery")).toBeNull();
+    expect(accountSwitchRestartReason("dev", "ops")).toMatch(/dev/);
+    expect(accountSwitchRestartReason("dev", "dev")).toBeNull();
+    expect(accountSwitchRestartReason(null, "ops")).toBeNull();
   });
 
   test("the stamp names the previous account only when it differs", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "device-account-"));
     expect(readDeviceAccountStamp(dir)).toBeNull();
-    writeDeviceAccountStamp(dir, "ashot");
-    expect(readDeviceAccountStamp(dir)).toBe("ashot");
-    expect(previousAccountToClaim("ashot", "aivery")).toBe("ashot");
-    expect(previousAccountToClaim("aivery", "aivery")).toBeNull();
+    writeDeviceAccountStamp(dir, "dev");
+    expect(readDeviceAccountStamp(dir)).toBe("dev");
+    expect(previousAccountToClaim("dev", "ops")).toBe("dev");
+    expect(previousAccountToClaim("ops", "ops")).toBeNull();
     expect(fs.statSync(path.join(dir, "device-account.json")).mode & 0o077).toBe(0);
   });
 
@@ -33,12 +34,12 @@ describe("device account switch", () => {
   test("the stamp keeps the account's token encrypted and hands back the bearer", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "device-account-"));
     expect(readDeviceAccountBearer(dir)).toBeUndefined();
-    writeDeviceAccountStamp(dir, "ashot", "plain-secret-token");
+    writeDeviceAccountStamp(dir, "dev", "plain-secret-token");
     const raw = fs.readFileSync(path.join(dir, "device-account.json"), "utf8");
     expect(raw).not.toContain("plain-secret-token");
-    expect(readDeviceAccountStamp(dir)).toBe("ashot");
+    expect(readDeviceAccountStamp(dir)).toBe("dev");
     expect(readDeviceAccountBearer(dir)).toBe("plain-secret-token");
-    writeDeviceAccountStamp(dir, "ashot");
+    writeDeviceAccountStamp(dir, "dev");
     expect(readDeviceAccountBearer(dir)).toBeUndefined();
   });
 
@@ -49,5 +50,19 @@ describe("device account switch", () => {
     expect(deviceClaimSettled(undefined)).toBe(false);
     expect(deviceClaimSettled({ moved: 3, more: false })).toBe(true);
     expect(deviceClaimSettled({ moved: 0, more: false, error: "the two accounts do not share a team" })).toBe(true);
+  });
+});
+
+describe("healed token restart", () => {
+  const HERE = "newdev0000000001";
+  test("a daemon still presenting the pre-move token restarts once the heal wrote one bound here", () => {
+    expect(healedTokenRestartReason("cxb_old.olddev000000001", `cxb_new.${HERE}`, HERE)).toMatch(/olddev000000001/);
+  });
+  test("no restart before the heal lands, after it, or for unbound tokens", () => {
+    expect(healedTokenRestartReason("cxb_old.olddev000000001", "cxb_old.olddev000000001", HERE)).toBeNull();
+    expect(healedTokenRestartReason(`cxb_new.${HERE}`, `cxb_new.${HERE}`, HERE)).toBeNull();
+    expect(healedTokenRestartReason("plain", "plain2", HERE)).toBeNull();
+    expect(healedTokenRestartReason("cxb_old.olddev000000001", "cxb_other.thirddev00000001", HERE)).toBeNull();
+    expect(healedTokenRestartReason(null, `cxb_new.${HERE}`, HERE)).toBeNull();
   });
 });

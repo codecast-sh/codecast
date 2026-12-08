@@ -2,22 +2,34 @@ import React from 'react';
 import { StyleSheet } from 'react-native';
 import { Text as RNText } from '@/components/Themed';
 import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
-import { api as _api } from '@codecast/convex/convex/_generated/api';
+import { api } from '@codecast/convex/convex/_generated/api';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { findEntityInStore, entityTypeInStore } from '@codecast/web/lib/liveEntities';
 import { useSyncOrgProposal } from '@codecast/web/hooks/useSyncOrgProposals';
+import { usePriorityDetail, useSyncPriorityDetail } from '@codecast/web/hooks/usePriorityDetail';
 import { useRouter } from 'expo-router';
-import Feather from '@expo/vector-icons/Feather';
-import { Theme, useTheme } from '@/constants/Theme';
-import { isConvexId, isEntityId, entityTypeFromId, entityReferenceLabel, entityRoute, parseCallRef, callRefLabelSuffix, parseProposalChangeRef, proposalChangeLabelSuffix, parseReplayRef, replayRefLabelSuffix, CODECAST_BASE_URL, type EntityType } from '@codecast/shared/entities';
+import { Theme, useTheme, type Palette } from '@/constants/Theme';
+import { mixColor, solColor, webColor } from '@/lib/solColor';
+import { EntityKindIcon, TaskStatusMark, WebIcon } from '@/components/marks';
+import { ACCENT, DECISION_STATE, TYPE_ICON } from '@codecast/web/lib/entityCardAccent';
+import { deployLook } from '@codecast/web/lib/deploys/deployLook';
+import { isConvexId, isEntityId, entityTypeFromId, entityReferenceLabel, parseCallRef, callRefLabelSuffix, parseProposalChangeRef, proposalChangeLabelSuffix, parseReplayRef, replayRefLabelSuffix, type EntityType } from '@codecast/shared/entities';
 import { mobileEntityRoute } from '@/lib/linkRoutes';
-import { openLink, openWebPage } from '@/lib/links';
+import { openLink } from '@/lib/links';
 import { replayTitle } from '@codecast/web/components/ops/opsModel';
 import { identityLine, identityRowOf } from '@codecast/web/lib/sessionIdentity';
 import { useIdentityPrefs } from '@codecast/web/hooks/useIdentityPrefs';
 import { MobileIdentityFace } from '@/components/identity';
+import { useMessageLongPress } from '@/components/MessageLongPress';
+import { deployTitle } from '@codecast/web/lib/line/deployWords';
+import { repoObjectTitle } from '@codecast/web/lib/repoObjects';
+import { deployPillElapsed, deployPillState, deployPillSuffix, deployTone, runRefKey, type DeployTone } from '@codecast/web/lib/deploys/deployPill';
+import { usePrFace, useRefLifecycle } from '@codecast/web/hooks/useRefLifecycle';
+import { accentVar } from '@codecast/web/lib/externalEvents';
+import { ChangeWords } from '@/components/ChangeText';
+import { PriorityPillMarks } from '@/components/priorities/PriorityPillMarks';
+import { useNowWhen } from '@codecast/web/hooks/useCoarseNow';
 
-const api = _api as any;
 
 // Detection comes from the shared mention vocabulary, the same tables web reads
 // (packages/shared/entities). Mobile used to keep its own copy of the id regex
@@ -40,70 +52,25 @@ const TYPE_LABEL: Record<EntityType, string> = {
   call: 'Call',
   source: 'Source',
   replay: 'Replay',
+  issue: 'Issue',
+  metric: 'Metric',
   deploy: 'Deploy',
   role: 'Role',
   person: 'Person',
   secret: 'Secret',
   flow: 'Flow',
+  priority: 'Priority',
 };
 
-// Web pill palette: session=blue, plan=cyan, task=violet, doc=green,
-// project=neutral, trigger=orange. (Magenta is reserved for chat.)
-const TYPE_COLOR: Record<EntityType, string> = {
-  session: Theme.blue,
-  plan: Theme.cyan,
-  task: Theme.violet,
-  doc: Theme.green,
-  project: Theme.textMuted,
-  initiative: Theme.textMuted,
-  proposal: Theme.violet,
-  trigger: Theme.orange,
-  decision: Theme.yellow,
-  pr: Theme.green,
-  commit: Theme.yellow,
-  call: Theme.red,
-  source: Theme.orange,
-  replay: Theme.magenta,
-  deploy: Theme.green,
-  role: Theme.violet,
-  person: Theme.green,
-  secret: Theme.yellow,
-  flow: Theme.cyan,
-};
+// The pill's glyph is web's (components/marks): a kind's glyph and accent
+// (lib/entityCardAccent), a task's status disc, a decision's state, a pull
+// request's state (lib/prStateGlyph) and a deploy's (lib/deploys/deployLook).
+const PILL_GLYPH = 11;
 
-const TYPE_ICON: Record<EntityType, React.ComponentProps<typeof Feather>['name']> = {
-  session: 'message-square',
-  plan: 'target',
-  task: 'circle',
-  doc: 'file-text',
-  project: 'folder',
-  initiative: 'flag',
-  proposal: 'share-2',
-  trigger: 'zap',
-  decision: 'help-circle',
-  pr: 'git-pull-request',
-  commit: 'git-commit',
-  call: 'phone',
-  source: 'radio',
-  replay: 'film',
-  deploy: 'upload-cloud',
-  role: 'hexagon',
-  person: 'user',
-  secret: 'key',
-  flow: 'git-merge',
-};
-
-// Mobile stand-in for web's StatusCircle glyphs: the circle "fills in" as the
-// task progresses (disc = started, check/x = finished), tinted with the same
-// status colors the web board uses.
-const TASK_STATUS_ICON: Record<string, { icon: React.ComponentProps<typeof Feather>['name']; color: string }> = {
-  backlog: { icon: 'circle', color: Theme.textDim },
-  open: { icon: 'circle', color: Theme.blue },
-  in_progress: { icon: 'disc', color: Theme.accent },
-  in_review: { icon: 'disc', color: Theme.violet },
-  done: { icon: 'check-circle', color: Theme.green },
-  dropped: { icon: 'x-circle', color: Theme.textDim },
-};
+// A failure must be seen before it is read: about twice the tint every other pill wears.
+const FAILED_TINT = '33';
+export const toneColor = (t: Palette, tone: DeployTone) =>
+  ({ green: t.green, yellow: t.yellow, red: t.red, orange: t.orange, muted: t.textMuted, dim: t.textDim })[tone];
 
 /**
  * Pick the right `webGet` argument for an id: a full Convex id resolves by
@@ -124,7 +91,7 @@ function entityQueryArgs(type: EntityType, id: string): { short_id?: string; id?
  * not a bare id. Text-based so it sits inline in markdown prose as well as in
  * header rows. Tap navigates to the object's screen.
  */
-export function EntityPill({ shortId, type: typeProp, id: idProp, fallback, to }: {
+export function EntityPill({ shortId, type: typeProp, id: idProp, fallback, to, neutral = false }: {
   shortId?: string;
   type?: EntityType;
   id?: string;
@@ -132,9 +99,13 @@ export function EntityPill({ shortId, type: typeProp, id: idProp, fallback, to }
   /** The link the pill was drawn from, when it carries more than the id (a
    *  share token): the tap opens through it, so the token reaches the screen. */
   to?: string;
+  /** A reference nothing asks to act on (a Sleeping row's wait): grey, its
+   *  kind's colour, status glyph and change track all in the line's ink. */
+  neutral?: boolean;
 }) {
   const Theme = useTheme();
   const router = useRouter();
+  const messageLongPress = useMessageLongPress();
   const rawId = (idProp ?? shortId ?? '').trim();
   const looksConvex = isConvexId(rawId);
   // A full Convex id carries no type prefix (docs have no short id at all), so
@@ -176,6 +147,11 @@ export function EntityPill({ shortId, type: typeProp, id: idProp, fallback, to }
   // A replay, or a moment of it (`rp-12@1:23`): the replay is the row, the time rides the label.
   const replayRef = type === 'replay' ? parseReplayRef(rawId) : null;
   const replay = useQueryNoThrow(api.replays.webGetReplay, type === 'replay' && !named ? { ref: replayRef?.replay ?? rawId } : 'skip').data;
+  // An Ops issue (`eg-N`) and a metric watch (`mw-N`), named by their title and name.
+  const issue = useQueryNoThrow(api.ingest.webGetGroup, type === 'issue' && !named ? { ref: rawId } : 'skip').data;
+  const metric = useQueryNoThrow(api.metrics.webGetWatch, type === 'metric' && !named ? { ref: rawId } : 'skip').data;
+  // A deploy's state is the point of its pill, so it reads live whatever the store holds (`dp-N`, or its Actions run).
+  const deploy = useQueryNoThrow(api.deploys.get, type === 'deploy' ? { ref: rawId } : 'skip').data;
 
   // A proposal (`op-N`, or one change `op-N#k`) is store-fed, as on the web:
   // the feeder syncs its row and changes, and the pill reads the row's title back.
@@ -183,20 +159,38 @@ export function EntityPill({ shortId, type: typeProp, id: idProp, fallback, to }
   useSyncOrgProposal(proposalRef);
   const proposal = useInboxStore((s) => (proposalRef ? findEntityInStore(s, 'proposal', rawId) : undefined));
 
-  const served: any = type === 'proposal' ? proposal : type === 'task' ? task : type === 'plan' ? plan : isSession ? session : type === 'trigger' ? trigger : type === 'doc' ? doc : type === 'call' ? call : type === 'source' ? source : type === 'replay' ? replay : undefined;
+  // A priority (`pri-N`) is store-fed the same way: priorities.show into
+  // priorityDetails, laid over the workspace list's row. A refusal reads as
+  // no access, whatever the store held.
+  const priorityFeed = useSyncPriorityDetail(type === 'priority' && !named ? rawId : null);
+  const priorityRow = usePriorityDetail(type === 'priority' ? rawId : null);
+  const priorityRefused = type === 'priority' && priorityFeed.refused;
+  const priority = priorityRefused ? null : priorityRow;
 
-  const entity: any = served ?? seed;
+  const served: any = type === 'priority' ? priority : type === 'proposal' ? proposal : type === 'task' ? task : type === 'plan' ? plan : isSession ? session : type === 'trigger' ? trigger : type === 'doc' ? doc : type === 'call' ? call : type === 'source' ? source : type === 'replay' ? replay : type === 'issue' ? issue : type === 'metric' ? metric : type === 'deploy' ? deploy : undefined;
+
+  const entity: any = priorityRefused ? null : served ?? seed;
+  const deployState = type === 'deploy' && entity ? deployPillState(entity) : null;
+  const ticks = deployState === 'waiting' || deployState === 'going_out';
+  const now = useNowWhen((t) => (ticks ? deployPillElapsed(entity, t) ?? '' : ''), 15_000);
+  // A commit says where it stands as its change: the web's track and glyph (changes.md CH4).
+  const change = useRefLifecycle(type === 'commit' ? type : null, entity);
+  // A pull request's glyph is its state: open, draft, merged or closed.
+  // A pull request wears the face its web pill and chips wear (lib/prStateGlyph).
+  const prFace = usePrFace(type === 'pr' ? entity : null);
 
   // Unknown id shape, a Convex id resolving to no entity table, or the
   // transient state while resolveIdType is in flight.
   if (!type) return fallback !== undefined ? <>{fallback}</> : <RNText>{rawId}</RNText>;
+  // A GitHub Actions run is a deploy only once codecast says so; until then, and for every CI run, it stays its link.
+  if (type === 'deploy' && !entity && runRefKey(rawId)) return <>{fallback}</>;
 
-  const color = TYPE_COLOR[type];
+  const color = neutral ? Theme.textMuted : deployState ? toneColor(Theme, deployTone(entity, Date.now())) : webColor(ACCENT[type].text, Theme);
 
   // One label rule for every type, shared with web: the pill reads as the
   // object's NAME.
   const resolvedTitle: string | undefined =
-    (type === 'trigger' ? entity?.display_title : undefined) || (type === 'replay' ? replayTitle(entity) : undefined) || entity?.title || entity?.display_title || entity?.name;
+    (type === 'trigger' ? entity?.display_title : undefined) || (type === 'replay' ? replayTitle(entity) : undefined) || (deployState ? deployTitle(entity) : undefined) || ((type === 'commit' || type === 'pr') && entity ? repoObjectTitle(type, entity) : undefined) || entity?.title || entity?.display_title || entity?.name;
   // One change of a proposal (`op-55#3`) reads as the proposal's name and the
   // change's number. A proposal this phone does not hold has no name, so the
   // pill shows the reference as written, which already carries the number.
@@ -205,7 +199,9 @@ export function EntityPill({ shortId, type: typeProp, id: idProp, fallback, to }
     shortId: entity?.short_id,
     rawId,
     typeLabel: TYPE_LABEL[type],
-  }) + (entity ? callRefLabelSuffix(callRef) + replayRefLabelSuffix(replayRef) : '') + proposalChangeLabelSuffix(type === 'proposal' && entity ? parseProposalChangeRef(rawId) : null);
+  }) + (entity ? callRefLabelSuffix(callRef) + replayRefLabelSuffix(replayRef) : '') + proposalChangeLabelSuffix(type === 'proposal' && entity ? parseProposalChangeRef(rawId) : null)
+    // A priority reads as its title and how many critical milestones are done.
+    + (type === 'priority' && entity?.counts?.critical_total ? ` ${entity.counts.critical_done}/${entity.counts.critical_total}` : '');
   // A session that wears a character or a role is named as that person, the
   // same rule as the web pill: its face in place of the glyph, its name as the
   // label. A session nobody personified reads exactly as it did before.
@@ -222,28 +218,39 @@ export function EntityPill({ shortId, type: typeProp, id: idProp, fallback, to }
   // The type → screen table is shared with the link opener and the deep-link
   // handler (lib/links).
   const route = targetId ? mobileEntityRoute(type, targetId) : null;
-  // A replay pill keeps its moment (`rp-12@1:23`) and a proposal pill its
-  // change (`op-55#3`), which their screens open at. An id the phone cannot
-  // route (no screen for it) opens the web page in the in-app browser.
-  const webPage = !route && type === 'replay' && entity ? entityRoute('replay', rawId) : !route && (type === 'deploy' || type === 'flow') ? entityRoute(type, rawId) : null;
 
   return (
     <RNText
-      style={[styles.pill, { backgroundColor: color + '1a', color }]}
-      onPress={to ? () => void openLink(to) : route ? () => router.push(route as any) : webPage ? () => void openWebPage(`${CODECAST_BASE_URL}${webPage}`) : undefined}
+      style={[styles.pill, { backgroundColor: neutral ? Theme.textDim + '1f' : color + (deployState === 'failed' ? FAILED_TINT : '1a'), color }, prFace?.settled && styles.settled]}
+      accessibilityLabel={deployState ? `${label}, ${deployPillSuffix(entity, now)}` : prFace ? `${label}, ${prFace.phrase}` : type === 'priority' && entity ? [label, entity.owner, entity.rank != null ? `rank ${entity.rank}` : null].filter(Boolean).join(', ') : undefined}
+      onPress={to ? () => void openLink(to) : route ? () => router.push(route as any) : undefined}
+      onLongPress={messageLongPress ? () => messageLongPress([{ label: 'Copy ID', text: entity?.short_id ?? rawId }]) : undefined}
       suppressHighlighting
     >
       {type === 'task' ? (
+        <TaskStatusMark status={entity?.status} size={PILL_GLYPH} color={neutral ? Theme.textDim : undefined} />
+      ) : type === 'decision' ? (
+        <WebIcon icon={(DECISION_STATE[entity?.status ?? 'pending'] ?? DECISION_STATE.pending).icon} color={color} size={PILL_GLYPH} />
+      ) : prFace ? (
+        <WebIcon icon={prFace.Pr} color={color} size={PILL_GLYPH} />
+      ) : deployState ? (
         (() => {
-          const s = TASK_STATUS_ICON[entity?.status || 'open'] ?? TASK_STATUS_ICON.open;
-          return <Feather name={s.icon} size={10} color={s.color} />;
+          const look = deployLook(entity, Date.now());
+          // A failure wears web's heavier stroke; a replaced deploy fades.
+          return <WebIcon icon={look.Icon} color={deployState === 'replaced' ? mixColor(color, 50, Theme.bg) : color} size={PILL_GLYPH} strokeWidth={deployState === 'failed' ? 3 : undefined} />;
         })()
+      ) : type === 'priority' && entity ? (
+        <PriorityPillMarks row={entity} />
       ) : (
-        <MobileIdentityFace row={identityRow} size={12} fallback={<Feather name={TYPE_ICON[type]} size={10} color={color} />} />
+        <MobileIdentityFace row={identityRow} size={12} fallback={<EntityKindIcon type={type} size={PILL_GLYPH} color={color} />} />
       )}
-      {isSession && entity?.status === 'active' && <RNText style={{ color: Theme.greenBright, fontSize: 8 }}>{' '}●</RNText>}
+      {isSession && entity?.status === 'active' && <RNText style={{ color: neutral ? Theme.textDim : Theme.greenBright, fontSize: 8 }}>{' '}●</RNText>}
       {/* NBSP so the icon never strands on the previous line when the pill wraps */}
       {' '}{label}
+      {/* The glyph and tone carry a deploy's state; only how long one still waits or goes out follows its name. */}
+      {ticks && ` ${deployPillElapsed(entity, now) ?? ''}`}
+      {prFace?.After && <>{' '}<WebIcon icon={prFace.After} color={neutral ? Theme.textDim : solColor(accentVar(prFace.accent), Theme)} size={PILL_GLYPH} /></>}
+      {change && <ChangeWords lifecycle={neutral ? { ...change, now: { ...change.now, tone: 'muted' } } : change} />}
     </RNText>
   );
 }
@@ -258,4 +265,6 @@ const styles = StyleSheet.create({
     borderRadius: 4,
     overflow: 'hidden',
   },
+  // A settled pull request dims, as on the web.
+  settled: { opacity: 0.6 },
 });

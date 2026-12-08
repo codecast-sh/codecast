@@ -16,7 +16,10 @@ import { registerApi } from './commands/api';
 import { registerBisect } from './commands/bisect';
 import { registerCapture } from './commands/capture';
 import { registerCheck } from './commands/check';
+import { registerClimb } from './commands/climb';
+import { registerCorrections } from './commands/corrections';
 import { registerDoctor } from './commands/doctor';
+import { registerFakes } from './commands/fakes';
 import { registerGrade, registerRescore } from './commands/grade';
 import { registerIndex } from './commands/indexCmd';
 import { registerLabel } from './commands/label';
@@ -27,12 +30,15 @@ import { registerSnapshot } from './commands/snapshot';
 import { registerSnippet } from './commands/snippetCmd';
 import { registerStale } from './commands/stale';
 import { registerStatus } from './commands/status';
+import { restoreDataDirs } from './dataDirs';
 import { homePaths } from './paths';
 import { writeCheckoutPointer } from './provenance';
 
 export async function main(): Promise<number> {
   // The daemon's evals bridge runs the code of the checkout that last ran ./evals.
   writeCheckoutPointer();
+  // Freezes and snapshots are plain folders that cast datasync shares between machines (dataDirs.ts).
+  restoreDataDirs();
   const program = new Command()
     .name('evals')
     .description('Freeze codecast moments, replay the prompts in this tree against them, grade and publish the result')
@@ -78,6 +84,8 @@ ${fmt.cmd('./evals doctor')} says what is missing, docs/architecture/evals.md ha
   registerStatus(program);
   registerCheck(program, sources);
   registerStale(program);
+  registerCorrections(program, sources);
+  registerClimb(program, sources);
   registerLine(program, sources);
   registerEvals(program, sources);
   registerLabel(program, sources);
@@ -86,6 +94,7 @@ ${fmt.cmd('./evals doctor')} says what is missing, docs/architecture/evals.md ha
   registerRescore(program);
   registerCapture(program);
   registerDoctor(program);
+  registerFakes(program);
   registerSnippet(program);
   registerPublish(program);
   registerPin(program);

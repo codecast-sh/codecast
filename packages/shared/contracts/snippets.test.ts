@@ -6,9 +6,12 @@ import {
   FORKS_SNIPPET,
   guideText,
   guideTopics,
+  GUIDANCE_MAX_CHARS,
+  GUIDANCE_SECTION_MAX_CHARS,
   renderGuidanceFile,
   stubSectionBody,
 } from "./snippets";
+import { MESSAGING_POLICIES } from "./messagingPolicy";
 
 describe("snippet catalog", () => {
   it("has unique slugs", () => {
@@ -104,9 +107,29 @@ describe("delegated worker guidance", () => {
   it("keeps worker briefs and labeled launches out of the inbox", () => {
     expect(FORKS_SNIPPET).toContain("cast spawn --subagent -- - - <<'EOF'");
     const guide = guideText(snippetBySlug("forks")!);
-    expect(guide).toContain('cast spawn --subagent --label rollout "<task>" "<task>"');
     expect(guide).toContain("A label or a task/plan binding does not nest it");
     expect(FORKS_SNIPPET).not.toContain("Use it to hand off self-contained work — a parallel audit");
+  });
+
+  it("labels only what the human asked for or two or more sessions watched together", () => {
+    // Agents coined a label per spawn, mostly for --subagent workers that
+    // label counts skip, and people spent their time deleting labels holding
+    // zero or one session.
+    const guide = guideText(snippetBySlug("forks")!);
+    expect(guide).toContain("two or more independent inbox sessions");
+    expect(guide).toContain("Never label a single session or `--subagent` workers");
+    expect(guide).not.toMatch(/--subagent --label/);
+    expect(FORKS_SNIPPET).not.toContain("--label");
+  });
+});
+
+describe("the shared-log policy", () => {
+  // The installed body is the lead policy for everyone; only `cast guide
+  // messaging` carries the shared log, for agents whose plan chose it.
+  it("is served by cast guide messaging and never installed", () => {
+    const log = MESSAGING_POLICIES["shared-log"].guidance;
+    expect(guideText(snippetBySlug("messaging")!)).toContain(log);
+    expect(renderGuidanceFile("full", "0.0.0")).not.toContain(log);
   });
 });
 
@@ -115,12 +138,11 @@ describe("guidance size", () => {
   // repo. The body carries behavior and the reference (served by `cast guide`)
   // carries flags and rare paths; these budgets keep detail from creeping
   // back into the file. Raise one only with an eval showing the words pay
-  // (./evals check guidance). 37k: the decision card guidance, which took
-  // cards a cold reader could follow from 1 of 30 to 20 of 30 (./evals check decide).
+  // (./evals check guidance). The reason for each raise sits on GUIDANCE_MAX_CHARS.
   it("keeps the whole installed guidance and each section under budget", () => {
-    expect(renderGuidanceFile("full", "0.0.0").length).toBeLessThan(37_000);
+    expect(renderGuidanceFile("full", "0.0.0").length).toBeLessThan(GUIDANCE_MAX_CHARS);
     for (const topic of guideTopics()) {
-      expect(`${topic.slug} ${topic.section!.body.length < 4_000}`).toBe(`${topic.slug} true`);
+      expect(`${topic.slug} ${topic.section!.body.length < GUIDANCE_SECTION_MAX_CHARS}`).toBe(`${topic.slug} true`);
     }
   });
 

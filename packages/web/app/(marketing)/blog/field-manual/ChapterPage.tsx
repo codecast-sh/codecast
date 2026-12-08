@@ -6,7 +6,8 @@ import { BlogNav, SOL } from "../blogChrome";
 import { useRouteMeta } from "../../pageMeta";
 import { CHAPTERS, PARTS, SERIES_SLUG, SERIES_TITLE, chapterHref, getChapter } from "./chapters";
 import { getChapterContent } from "./chapterContent";
-import { ChapterMarkdown, chapterSections } from "./markdown";
+import { SiteMarkdown } from "../../content/SiteMarkdown";
+import { markdownSections } from "../../content/markdownText";
 import { BackLink, ChapterCard, SERIES_CSS, SeriesContents, accentOf, chapterNumber, rise } from "./parts";
 
 export default function ChapterPage() {
@@ -31,7 +32,7 @@ export default function ChapterPage() {
   const index = CHAPTERS.indexOf(chapter);
   const next = CHAPTERS[index + 1];
   const prev = CHAPTERS[index - 1];
-  const sections = chapterSections(source);
+  const sections = markdownSections(source);
 
   return (
     <main className="min-h-screen w-full overflow-x-clip" style={{ backgroundColor: SOL.base3 }}>
@@ -64,7 +65,7 @@ export default function ChapterPage() {
             </div>
           </header>
 
-          <ChapterMarkdown source={source} accent={accent} />
+          <SiteMarkdown source={source} look="article" accent={accent} wideImages />
 
           <div className="mt-16 pt-10 grid sm:grid-cols-2 gap-4" style={{ borderTop: `1px solid ${SOL.base2}` }}>
             {prev ? <div><div className="font-mono text-xs mb-2" style={{ color: SOL.base1 }}>Previous</div><ChapterCard chapter={prev} index={0} compact /></div> : <div />}

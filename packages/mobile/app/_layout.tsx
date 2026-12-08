@@ -1,14 +1,18 @@
 import '@/lib/polyfills';
 import { ComposeHost } from '@/components/session/NewSessionSheet';
+import { useShareInbox } from '@/lib/shareInbox';
 import { UndoBarHost } from '@/components/UndoBar';
 import { PopupHost } from '@/components/PopupHost';
+import { SelectTextHost } from '@/components/SelectTextSheet';
+import { CommentEditorHost } from '@/components/comments/CommentEditor';
 import { BiometricGate } from '@/components/BiometricGate';
 import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
 import { useFonts } from 'expo-font';
 import { Stack, useRouter, useSegments, usePathname } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import * as SecureStore from 'expo-secure-store';
-import { AppState } from 'react-native';
+import { AppState, Platform, TouchableOpacity } from 'react-native';
+import Feather from '@expo/vector-icons/Feather';
 import { StatusBar } from 'expo-status-bar';
 import { Component, useEffect, useLayoutEffect, useMemo, useRef, useState, lazy, Suspense, type ReactNode } from 'react';
 import 'react-native-reanimated';
@@ -23,13 +27,19 @@ import { resolveMobileLook } from '@/lib/mobileLook';
 import { ensureModernFaces } from '@/lib/modernFaces';
 import { followServerUiKey, useInboxStore } from '@codecast/web/store/inboxStore';
 import { convex } from '@/lib/convex';
+import { api } from '@codecast/convex/convex/_generated/api';
+import { bindCloseAdviceCall } from '@codecast/web/lib/closeAdviceBar';
 import { AuthProvider, useAuth } from '@/lib/auth';
+import { TextSizeProvider } from '@/hooks/useTextSize';
 import { convexAuthStorageKey } from '@/lib/cachePrincipal';
+import { createAuthStorage } from '@/lib/authStorage';
 import { usePushNotifications } from '@/hooks/usePushNotifications';
+import { noteRouteSegments } from '@/lib/tabNavigation';
 import { useLiveActivity } from '@/hooks/useLiveActivity';
 import { useViewerIdentity } from '@codecast/web/hooks/useTeamRoster';
 import { initAnalytics, identifyUser, resetUser, trackScreen, wrapRoot } from '@/lib/analytics';
 import { startCallKitBridge, republishVoipToken, notifyCallKitAuth } from '@/lib/calls/callKit';
+import { startPhoneScribe } from '@/lib/calls/phoneScribe';
 import { STORE_SHOTS } from '@/lib/storeShots/flag';
 import { bootMark } from '@/lib/bootProfile';
 import { BOOT_FONTS } from '@/lib/bootFonts';
@@ -45,7 +55,9 @@ import { appAlert } from '@/lib/popups';
 // as web's toast does.
 setTaskErrorReporter((msg) => appAlert('Task', msg));
 
+const TABS_SCREEN_OPTIONS = { headerShown: false, freezeOnBlur: true };
 const CallOverlay = lazy(() => import('@/components/calls/CallOverlay').then((m) => ({ default: m.CallOverlay })));
+const PhoneAutoScribe = lazy(() => import('@/components/calls/PhoneAutoScribe').then((m) => ({ default: m.PhoneAutoScribe })));
 
 class OverlayErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
@@ -54,30 +66,17 @@ class OverlayErrorBoundary extends Component<{ children: ReactNode }, { failed: 
 }
 
 
-// Keychain failures must degrade to "signed out", never hang auth: a rejected
-// getItem propagates into @convex-dev/auth's boot read, which is fired as
-// `void readStateFromStorage()` — the rejection is swallowed, isLoading stays
-// true forever, and the user is soft-locked on the skeleton inbox with no way
-// to reach the login screen.
-const secureStorage = {
-  getItem: async (key: string) => {
-    try {
-      return await SecureStore.getItemAsync(key);
-    } catch {
-      return null;
-    }
+// The keychain-backed token store. AFTER_FIRST_UNLOCK keeps sign-in readable
+// on a locked phone, so a huddle answered from the Lock Screen can join; see
+// lib/authStorage.
+const secureStorage = createAuthStorage(
+  SecureStore,
+  {
+    current: () => AppState.currentState,
+    onChange: (listener) => AppState.addEventListener('change', listener),
   },
-  setItem: async (key: string, value: string) => {
-    try {
-      await SecureStore.setItemAsync(key, value);
-    } catch {}
-  },
-  removeItem: async (key: string) => {
-    try {
-      await SecureStore.deleteItemAsync(key);
-    } catch {}
-  },
-};
+  { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK },
+);
 
 // Dev-only auth injection for simulator e2e harnesses (driven over the Hermes
 // inspector): writes a minted token pair into the SAME storage the auth
@@ -90,6 +89,15 @@ if (__DEV__) {
     return "ok";
   };
 }
+
+// Close advice on the undo bar (web lib/closeAdviceBar): the one server call.
+// In dev, `global.__closeAdviceOverride = (sessions) => ({ results })` answers
+// in its place, for a simulator check that must not ask prod about real rows.
+bindCloseAdviceCall((sessions, gesture) => {
+  const override = __DEV__ ? (global as any).__closeAdviceOverride : undefined;
+  if (typeof override === 'function') return Promise.resolve(override(sessions, gesture));
+  return convex.action(api.closeAdvice.adviseAfterClose, { sessions, gesture });
+});
 
 export {
   ErrorBoundary,
@@ -138,6 +146,7 @@ function RootLayout() {
   // binaries without the native module (guarded require → no-op).
 
   useEffect(() => { if (!STORE_SHOTS) startCallKitBridge(); }, []);
+  useEffect(() => { if (!STORE_SHOTS) startPhoneScribe(); }, []);
 
   // Splash stays up past fonts. AuthProvider releases it once the SQLite
   // cache has hydrated (clientStateInitialized) and local boot trust is
@@ -222,6 +231,9 @@ function RootLayout() {
 // tracked before initAnalytics runs is queued until it does.
 function RouteTracker() {
   const pathname = usePathname();
+  // Where the app is, for goToTab: code with no hook of its own (a tapped
+  // link, a notification) asks lib/tabNavigation which call reaches a tab.
+  noteRouteSegments(useSegments());
   useEffect(() => {
     if (STORE_SHOTS) return;
     // The trace listens first so it reads the socket as the return found it.
@@ -266,6 +278,26 @@ function solarizedNavTheme(scheme: ColorScheme, look: Look, late: boolean) {
   } as const;
 }
 
+// iOS 26 with react-native-screens 4.16: a tap on the native back button
+// disables it until the pop lands, and a pop onto a screen that hides its
+// header (a conversation) never turns it back on, so every screen opened from
+// a conversation after the first had a dead Back. This back pops from JS,
+// which skips that path. Drop it once a binary ships react-native-screens
+// 4.17 or later, which removed the disabling.
+const IOS_BACK = Platform.OS === 'ios';
+function backOptions({ navigation, theme }: { navigation: { goBack: () => void }; theme: { colors: { text: string } } }) {
+  if (!IOS_BACK) return {};
+  return {
+    // The native chevron drew in the text colour where a screen set no tint.
+    headerTintColor: theme.colors.text,
+    headerLeft: ({ canGoBack, tintColor }: { canGoBack?: boolean; tintColor?: string }) => canGoBack ? (
+      <TouchableOpacity onPress={() => navigation.goBack()} hitSlop={8} accessibilityRole="button" accessibilityLabel="Back" testID="header-back" style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}>
+        <Feather name="chevron-left" size={26} color={tintColor} />
+      </TouchableOpacity>
+    ) : null,
+  };
+}
+
 function RootLayoutNav() {
   const scheme = useActiveScheme();
   const look = useActiveLook();
@@ -280,70 +312,86 @@ function RootLayoutNav() {
         <ConvexAuthProvider client={convex} storage={secureStorage}>
           <AuthProvider>
             <ThemeProvider value={navTheme}>
-              <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
-              {STORE_SHOTS ? null : <AnalyticsIdentify />}
-              <AuthGate>
-                {/* Back is a bare chevron: the tab group has no title, so a labeled
-                    back button read "(tabs)" on every pushed screen. */}
-                <Stack screenOptions={{ headerBackButtonDisplayMode: 'minimal' }}>
-                  <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-                  <Stack.Screen name="auth/login" options={{ title: 'Login', headerShown: false }} />
-                  <Stack.Screen name="auth/signup" options={{ title: 'Sign Up', headerShown: false }} />
-                  {/* The session screen draws its own title bar, so the nav
-                      header is off from the first frame. reveal=1 is a session
-                      the new session sheet just started: pushed with no
-                      transition under the sheet, so it is already there when
-                      the sheet slides away. */}
-                  <Stack.Screen
-                    name="session/[id]"
-                    options={({ route }) => ({
-                      title: 'Conversation',
-                      headerShown: false,
-                      animation: (() => {
-                        const p = route.params as { reveal?: string } | undefined;
-                        return p?.reveal ? 'none' : 'default';
-                      })(),
-                      // A rightward drag on a conversation uncovers the inbox
-                      // behind it (components/inbox/ConversationSlideOut), so
-                      // the edge swipe is that panel's, not a pop.
-                      gestureEnabled: false,
-                    })}
-                  />
-                  <Stack.Screen name="terminal/[id]" options={{ headerShown: false }} />
-                  <Stack.Screen name="task/[id]" options={{ title: 'Task' }} />
-                  <Stack.Screen name="plan/[id]" options={{ title: 'Plan' }} />
-                  <Stack.Screen name="project/[id]" options={{ title: 'Project' }} />
-                  <Stack.Screen name="goal/[id]" options={{ title: 'Goal' }} />
-                  <Stack.Screen name="doc/[id]" options={{ title: 'Doc' }} />
-                  <Stack.Screen name="org/index" options={{ title: 'Org' }} />
-                  {/* A role's page is the session screen on its standing
-                      conversation, which draws its own header. */}
-                  <Stack.Screen name="org/[id]/index" options={{ headerShown: false }} />
-                  <Stack.Screen name="org/[id]/board" options={{ title: 'Board' }} />
-                  <Stack.Screen name="person/[id]" options={{ title: 'Person' }} />
-                  {/* Both draw their own header (a back chevron and a title),
-                      so the nav header would be a second one stacked on top. */}
-                  <Stack.Screen name="record" options={{ headerShown: false }} />
-                  <Stack.Screen name="calls" options={{ headerShown: false }} />
-                  <Stack.Screen name="recording/[id]" options={{ headerShown: false }} />
-                  <Stack.Screen
-                    name="call"
-                    options={{ presentation: 'fullScreenModal', headerShown: false, animation: 'slide_from_bottom' }}
-                  />
-                </Stack>
-                <ComposeHost />
-                <UndoBarHost />
-                <PopupHost />
-                {calls ? (
-                  <OverlayErrorBoundary>
-                    <Suspense fallback={null}>
-                      <CallOverlay />
-                    </Suspense>
-                  </OverlayErrorBoundary>
-                ) : null}
-                {/* Last, so the lock sits above every host before it. */}
-                <BiometricGate />
-              </AuthGate>
+              <TextSizeProvider>
+                <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
+                {STORE_SHOTS ? null : <AnalyticsIdentify />}
+                <AuthGate>
+                  {/* Back is a bare chevron: the tab group has no title, so a labeled
+                      back button read "(tabs)" on every pushed screen. */}
+                  <Stack screenOptions={(props) => ({ headerBackButtonDisplayMode: 'minimal', ...backOptions(props) })}>
+                    {/* Frozen only when two or more screens sit above it (a
+                        conversation, then a task): native-stack on Fabric never
+                        freezes the screen right below the focused one. Behind a
+                        single conversation the inbox is kept quiet by its held
+                        placement (hooks/useHeldMemo), not by this. No feeder
+                        lives in the tabs (StoreSyncBridge is above). */}
+                    <Stack.Screen name="(tabs)" options={TABS_SCREEN_OPTIONS} />
+                    <Stack.Screen name="auth/login" options={{ title: 'Login', headerShown: false }} />
+                    <Stack.Screen name="auth/signup" options={{ title: 'Sign Up', headerShown: false }} />
+                    {/* The session screen draws its own title bar, so the nav
+                        header is off from the first frame. reveal=1 is a session
+                        the new session sheet just started: pushed with no
+                        transition under the sheet, so it is already there when
+                        the sheet slides away. */}
+                    <Stack.Screen
+                      name="session/[id]"
+                      options={({ route }) => ({
+                        title: 'Conversation',
+                        headerShown: false,
+                        animation: (() => {
+                          const p = route.params as { reveal?: string } | undefined;
+                          return p?.reveal ? 'none' : 'default';
+                        })(),
+                        // A rightward drag on a conversation uncovers the inbox
+                        // behind it (components/inbox/ConversationSlideOut), so
+                        // the edge swipe is that panel's, not a pop.
+                        gestureEnabled: false,
+                      })}
+                    />
+                    <Stack.Screen name="terminal/[id]" options={{ headerShown: false }} />
+                    <Stack.Screen name="task/[id]" options={{ title: 'Task' }} />
+                    <Stack.Screen name="plan/[id]" options={{ title: 'Plan' }} />
+                    <Stack.Screen name="project/[id]" options={{ title: 'Project' }} />
+                    <Stack.Screen name="goal/[id]" options={{ title: 'Goal' }} />
+                    <Stack.Screen name="priority/[id]" options={{ title: 'Priority' }} />
+                    <Stack.Screen name="priorities" options={{ title: 'Priorities' }} />
+                    <Stack.Screen name="doc/[id]" options={{ title: 'Doc' }} />
+                    <Stack.Screen name="org/index" options={{ title: 'Org' }} />
+                    {/* A role's page is the session screen on its standing
+                        conversation, which draws its own header. */}
+                    <Stack.Screen name="org/[id]/index" options={{ headerShown: false }} />
+                    <Stack.Screen name="org/[id]/board" options={{ title: 'Board' }} />
+                    <Stack.Screen name="person/[id]" options={{ title: 'Person' }} />
+                    {/* Both draw their own header (a back chevron and a title),
+                        so the nav header would be a second one stacked on top. */}
+                    <Stack.Screen name="record" options={{ headerShown: false }} />
+                    <Stack.Screen name="calls" options={{ headerShown: false }} />
+                    <Stack.Screen name="recording/[id]" options={{ headerShown: false }} />
+                    <Stack.Screen
+                      name="call"
+                      options={{ presentation: 'fullScreenModal', headerShown: false, animation: 'slide_from_bottom' }}
+                    />
+                    {/* The call's board, over the call screen (components/calls/CallBoardButton). */}
+                    <Stack.Screen name="call-board" options={{ presentation: 'fullScreenModal', headerShown: false }} />
+                    <Stack.Screen name="call-thread" options={{ presentation: 'fullScreenModal', headerShown: false }} />
+                  </Stack>
+                  <ComposeHost />
+                  <UndoBarHost />
+                  <PopupHost />
+                  <SelectTextHost />
+                  <CommentEditorHost />
+                  {calls ? (
+                    <OverlayErrorBoundary>
+                      <Suspense fallback={null}>
+                        <CallOverlay />
+                        <PhoneAutoScribe />
+                      </Suspense>
+                    </OverlayErrorBoundary>
+                  ) : null}
+                  {/* Last, so the lock sits above every host before it. */}
+                  <BiometricGate />
+                </AuthGate>
+              </TextSizeProvider>
             </ThemeProvider>
           </AuthProvider>
         </ConvexAuthProvider>
@@ -381,6 +429,7 @@ function RealAuthGate({ children }: { children: React.ReactNode }) {
 
   usePushNotifications();
   useLiveActivity();
+  useShareInbox(isAuthenticated);
 
   // The PushKit token often arrives before sign-in on a cold start; publish
   // it once auth is up so invites route through APNs VoIP.

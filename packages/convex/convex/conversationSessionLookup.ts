@@ -102,10 +102,15 @@ export const otherShortIdMatches = async (
   return candidates.filter((c) => String(c._id) !== String(chosen._id));
 };
 
+// `rank` settles a short id that several accepted conversations share: the
+// lowest rank wins, newest first among equals. Without it the newest accepted
+// match wins, which shadows a long-lived session (a role's standing session, a
+// lead running for weeks) behind any newer one that happens to share its prefix.
 export const findConversationByAnyRefWhere = async (
   ctx: LookupCtx,
   ref: string,
-  accept: (conversation: LookupRecord) => boolean | Promise<boolean>
+  accept: (conversation: LookupRecord) => boolean | Promise<boolean>,
+  rank?: (conversation: LookupRecord) => number | Promise<number>
 ): Promise<LookupRecord | null> => {
   const trimmed = (ref ?? "").trim();
   if (!trimmed) return null;
@@ -127,9 +132,15 @@ export const findConversationByAnyRefWhere = async (
     }
   }
 
+  let best: { candidate: LookupRecord; rank: number } | null = null;
   for (const candidate of await shortIdCandidatesNewestFirst(ctx, trimmed)) {
-    if (await accept(candidate)) return candidate;
+    if (!(await accept(candidate))) continue;
+    if (!rank) return candidate;
+    const r = await rank(candidate);
+    if (!best || r < best.rank) best = { candidate, rank: r };
+    if (r === 0) break;
   }
+  if (best) return best.candidate;
 
   // session_id: directly on the conversation, or via the managed_sessions link.
   for (const candidate of await sessionIdCandidatesNewestFirst(ctx, trimmed)) {
@@ -160,6 +171,34 @@ export const findConversationByAnyRefWhere = async (
 
   return null;
 };
+
+// The shortest prefix of `conversation`'s id that no other conversation's id
+// starts with: its short id when nothing shares it, else one or more characters
+// longer (jx7fw61j). A session names itself this way in the
+// <session-message from> header, so a reply by that ref reaches it and not a
+// session that shares its short id.
+export const distinctShortRef = async (ctx: LookupCtx, conversation: LookupRecord): Promise<string> => {
+  const id = String(conversation._id);
+  const short = conversation.short_id ?? id.slice(0, 7);
+  const others = (await ctx.db
+    .query("conversations")
+    .withIndex("by_short_id", (q: any) => q.eq("short_id", short))
+    .take(16))
+    .map((c: LookupRecord) => String(c._id))
+    .filter((other: string) => other !== id && other.startsWith(short));
+  if (!others.length || !id.startsWith(short)) return short;
+  let n = short.length;
+  while (n < id.length && others.some((other: string) => other.startsWith(id.slice(0, n)))) n++;
+  return id.slice(0, n);
+};
+
+// The rank for a lookup that also accepts teammates' sessions: the caller's
+// own come first. A short id collides across people, and newest-first alone
+// lets a teammate's newer session take a command meant for the caller's own.
+export const callerFirst =
+  (authUserId: { toString(): string } | string) =>
+  (conversation: LookupRecord): number =>
+    hasMatchingUser(conversation, authUserId) ? 0 : 1;
 
 // Own-only resolver: the conversation must belong to the authenticated user. This is the
 // default for every caller except `cast send`'s target lookup (which is team-aware).

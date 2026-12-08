@@ -22,14 +22,16 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { TMUX_SESSION_SOCKET_PREFIX } from "@codecast/shared/contracts";
+import { LOCAL_AGENT_CLIENTS, TMUX_SESSION_SOCKET_PREFIX } from "@codecast/shared/contracts";
 import { readLocalConfig } from "./config/readLocalConfig.js";
 import { snapshotProcessTable, snapshotProcessTableAsync, tmuxServerRows, type ProcRow } from "./processTable.js";
 
 export const SESSION_SOCKET_PREFIX = TMUX_SESSION_SOCKET_PREFIX;
 
 /** Names of the tmux sessions agents run in (resumeCommand.ts MANAGED_TMUX_PREFIXES, plus workflow, task and wrapper panes). */
-const AGENT_SESSION_RE = /^(cc|cx|cu|gm|oc|pi|wf|ct|codecast)-[\w-]+$/;
+const AGENT_SESSION_RE = new RegExp(
+  `^(?:${[...Object.values(LOCAL_AGENT_CLIENTS).map((d) => d.tmuxPrefix), "wf", "ct", "codecast"].join("|")})-[\\w-]+$`,
+);
 
 export function tmuxSocketDir(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(env.TMUX_TMPDIR || "/tmp", `tmux-${process.getuid?.() ?? 0}`);
@@ -280,6 +282,16 @@ export async function listEveryServer(
     }
   }));
   return { stdout: joinListings(outputs), unanswered };
+}
+
+/**
+ * This environment with no inherited `TMUX`/`TMUX_PANE`. Run from inside a
+ * pane, those point every `tmux` command at that pane's server rather than the
+ * default one, and a child that starts tmux refuses to nest.
+ */
+export function outsideTmuxEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const { TMUX: _tmux, TMUX_PANE: _pane, ...rest } = env;
+  return rest;
 }
 
 /** The socket a `$TMUX` value names, by file name; "default" for the shared server or none. */

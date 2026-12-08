@@ -19,6 +19,8 @@ const Docs = lazyPage("@/app/docs/page", () => import("@/app/docs/page"));
 const Capabilities = lazyPage("@/app/capabilities/page", () => import("@/app/capabilities/page"));
 const AgentFeatures = lazyPage("@/app/agent-features/page", () => import("@/app/agent-features/page"));
 const Week = lazyPage("@/app/week/page", () => import("@/app/week/page"));
+const Priorities = lazyPage("@/app/priorities/page", () => import("@/app/priorities/page"));
+const Priority = lazyPage("@/app/priorities/[id]/page", () => import("@/app/priorities/[id]/page"));
 const DocDetail = lazyPage("@/app/docs/[id]/page", () => import("@/app/docs/[id]/page"));
 const Plans = lazyPage("@/app/plans/page", () => import("@/app/plans/page"));
 const Calls = lazyPage("@/app/calls/page", () => import("@/app/calls/page"));
@@ -44,6 +46,8 @@ const Crosstalk = lazyPage("@/app/crosstalk/page", () => import("@/app/crosstalk
 const SessionMap = lazyPage("@/app/map/page", () => import("@/app/map/page"));
 // A web page as a pane: the address rides the query string (?u= / ?watch=).
 const Browser = lazyPage("@/app/browser/page", () => import("@/app/browser/page"));
+const Simulator = lazyPage("@/app/simulator/page", () => import("@/app/simulator/page"));
+const Triage = lazyPage("@/app/triage/page", () => import("@/app/triage/page"));
 // One component for the Org screen and every object's sheet on it, so opening
 // a sheet reconciles instead of remounting the screen (the conversation and
 // the map keep their place).
@@ -80,6 +84,7 @@ const Decisions = lazyPage("@/app/decisions/page", () => import("@/app/decisions
 // The flows app: every flow, from a finding to a shipped, watched change (the-line-end-to-end.md LE13).
 const Flows = lazyPage("@/app/flows/page", () => import("@/app/flows/page"));
 const FlowSettings = lazyPage("@/app/flows/settings/page", () => import("@/app/flows/settings/page"));
+const FlowPipeline = lazyPage("@/app/flows/pipeline/page", () => import("@/app/flows/pipeline/page"));
 const FlowTrace = lazyPage("@/app/flows/trace/[ref]/page", () => import("@/app/flows/trace/[ref]/page"));
 // One flow's page, by its owner's handle (flows.md FL0).
 const Flow = lazyPage("@/app/flows/[flow]/page", () => import("@/app/flows/[flow]/page"));
@@ -100,6 +105,7 @@ const AdminDaemonLogs = lazyPage("@/app/admin/daemon-logs/page", () => import("@
 // Code review pages open in the shell like any other detail view.
 const PrView = lazyPage("@/app/pr/[owner]/[repo]/[number]/page", () => import("@/app/pr/[owner]/[repo]/[number]/page"));
 const CommitView = lazyPage("@/app/commit/[owner]/[repo]/[sha]/page", () => import("@/app/commit/[owner]/[repo]/[sha]/page"));
+const CommitCi = lazyPage("@/app/ci/[owner]/[repo]/[sha]/page", () => import("@/app/ci/[owner]/[repo]/[sha]/page"));
 // Browsing a repository. The file path a tree or blob is showing rides in the
 // query string (`?path=`), so every route here is a fixed set of segments.
 const RepoIndex = lazyPage("@/app/repo/page", () => import("@/app/repo/page"));
@@ -146,6 +152,7 @@ const ROUTES: RouteEntry[] = [
   { pattern: /^\/pr\/([^/]+)\/([^/]+)\/([^/]+)$/, paramNames: ["owner", "repo", "number"], component: PrView },
   { pattern: /^\/pr\/([^/]+)\/([^/]+)\/([^/]+)\/([^/]+)$/, paramNames: ["owner", "repo", "number", "view"], component: PrView },
   { pattern: /^\/commit\/([^/]+)\/([^/]+)\/([^/]+)$/, paramNames: ["owner", "repo", "sha"], component: CommitView },
+  { pattern: /^\/ci\/([^/]+)\/([^/]+)\/([^/]+)$/, paramNames: ["owner", "repo", "sha"], component: CommitCi },
   { pattern: /^\/repo\/([^/]+)\/([^/]+)\/tree\/([^/]+)$/, paramNames: ["owner", "name", "ref"], component: RepoTree },
   { pattern: /^\/repo\/([^/]+)\/([^/]+)\/blob\/([^/]+)$/, paramNames: ["owner", "name", "ref"], component: RepoBlob },
   { pattern: /^\/repo\/([^/]+)\/([^/]+)\/commits\/([^/]+)$/, paramNames: ["owner", "name", "ref"], component: RepoCommits },
@@ -170,6 +177,8 @@ const ROUTES: RouteEntry[] = [
   { pattern: /^\/capabilities$/, paramNames: [], component: Capabilities },
   { pattern: /^\/agent-features$/, paramNames: [], component: AgentFeatures },
   { pattern: /^\/week$/, paramNames: [], component: Week },
+  { pattern: /^\/priorities$/, paramNames: [], component: Priorities },
+  { pattern: /^\/priorities\/([^/]+)$/, paramNames: ["id"], component: Priority },
   { pattern: /^\/plans$/, paramNames: [], component: Plans },
   { pattern: /^\/goals$/, paramNames: [], component: Goals },
   { pattern: /^\/goals\/([^/]+)$/, paramNames: ["id"], component: Goal },
@@ -188,6 +197,8 @@ const ROUTES: RouteEntry[] = [
   { pattern: /^\/crosstalk$/, paramNames: [], component: Crosstalk },
   { pattern: /^\/map$/, paramNames: [], component: SessionMap },
   { pattern: /^\/browser$/, paramNames: [], component: Browser },
+  { pattern: /^\/simulator$/, paramNames: [], component: Simulator },
+  { pattern: /^\/triage$/, paramNames: [], component: Triage },
   { pattern: /^\/org$/, paramNames: [], component: OrgScope },
   { pattern: /^\/org\/([^/]+)$/, paramNames: ["id"], component: OrgScope },
   { pattern: /^\/org\/([^/]+)\/([^/]+)$/, paramNames: ["view", "id"], component: OrgScope },
@@ -229,6 +240,7 @@ const ROUTES: RouteEntry[] = [
   { pattern: /^\/line\/trace\/([^/]+)$/, paramNames: ["ref"], component: LineTrace },
   { pattern: /^\/line\/([^/]+)$/, paramNames: ["project"], component: LineWorkspace },
   { pattern: /^\/flows\/settings$/, paramNames: [], component: FlowSettings },
+  { pattern: /^\/flows\/pipeline$/, paramNames: [], component: FlowPipeline },
   { pattern: /^\/flows\/trace\/([^/]+)$/, paramNames: ["ref"], component: FlowTrace },
   { pattern: /^\/flows\/([^/]+)$/, paramNames: ["flow"], component: Flow },
   { pattern: /^\/threads$/, paramNames: [], component: Threads },

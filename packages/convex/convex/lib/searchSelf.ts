@@ -5,18 +5,24 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 
 // The session a worker's results belong under: a subagent's parent, or the
-// primary session of the workflow run a workflow sub ran in.
-export async function searchParentId(
-  ctx: QueryCtx,
-  conv: Doc<"conversations">,
-): Promise<Id<"conversations"> | undefined> {
-  if (conv.parent_conversation_id) return conv.parent_conversation_id;
-  if (conv.is_workflow_sub && conv.workflow_run_id) {
-    const run = await ctx.db.get(conv.workflow_run_id);
-    const parent = run?.primary_conversation_id ?? run?.spawner_conversation_id;
-    return parent && parent !== conv._id ? parent : undefined;
-  }
-  return undefined;
+// primary session of the workflow run a workflow sub ran in. One lookup per
+// query pass: a run's many stations share one read of the run, so folding a
+// page of workflow subs costs one read per run rather than one per sub, which kept
+// a web search's fold under the per-query read cap.
+export function searchParentLookup(ctx: QueryCtx) {
+  const runParents = new Map<string, Promise<Id<"conversations"> | undefined>>();
+  return async (conv: Doc<"conversations">): Promise<Id<"conversations"> | undefined> => {
+    if (conv.parent_conversation_id) return conv.parent_conversation_id;
+    if (!conv.is_workflow_sub || !conv.workflow_run_id) return undefined;
+    const runId = conv.workflow_run_id;
+    let parent = runParents.get(runId);
+    if (!parent) {
+      parent = ctx.db.get(runId).then((run) => run?.primary_conversation_id ?? run?.spawner_conversation_id);
+      runParents.set(runId, parent);
+    }
+    const parentId = await parent;
+    return parentId && parentId !== conv._id ? parentId : undefined;
+  };
 }
 
 // The session a search runs from, on the evidence the CLI sends: the agent's
@@ -50,6 +56,7 @@ export async function resolveSearchSelf(
 // page with what it just said.
 export function selfFamilyTest(ctx: QueryCtx, selfId: Id<"conversations">) {
   const memo = new Map<string, boolean>();
+  const parentOf = searchParentLookup(ctx);
   return async (conv: Doc<"conversations">): Promise<boolean> => {
     const key = conv._id.toString();
     const known = memo.get(key);
@@ -60,7 +67,7 @@ export function selfFamilyTest(ctx: QueryCtx, selfId: Id<"conversations">) {
       if (at._id === selfId) { inFamily = true; break; }
       const cached = memo.get(at._id.toString());
       if (cached !== undefined) { inFamily = cached; break; }
-      const parentId = await searchParentId(ctx, at);
+      const parentId = await parentOf(at);
       at = parentId ? await ctx.db.get(parentId) : null;
     }
     memo.set(key, inFamily);

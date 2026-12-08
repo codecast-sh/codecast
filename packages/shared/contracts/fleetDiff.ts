@@ -49,6 +49,10 @@
 // `CapabilityKind` is the wider library vocabulary; the kinds a machine
 // inventory can actually report are the narrower list `KIND_ORDER` ranks below.
 import type { CapabilityKind, ObservedScope } from "./capabilities";
+import { isMcpLoginClient, isRemoteMcpTransport, type McpLoginClient } from "./mcpLogin";
+import type { DeviceReport } from "./fleetReport";
+
+export type { DeviceReport, ReportedInventory } from "./fleetReport";
 
 /**
  * Marketplaces sit in the same grid as capabilities on purpose: a plugin that
@@ -60,43 +64,6 @@ import type { CapabilityKind, ObservedScope } from "./capabilities";
  * has it dropped, and a dropped row reads as a missing capability.
  */
 export type FleetRowKind = CapabilityKind | "marketplace";
-
-/**
- * What a machine says it has.
- *
- * Typed as `unknown` on purpose. This arrives as JSON parsed from a report sent
- * by another machine, possibly written by an older binary, so `Inventory` here
- * would be a promise the wire cannot keep. Every field is validated below, and
- * a real `Inventory` satisfies this shape unchanged.
- */
-export interface ReportedInventory {
-  items?: unknown;
-  marketplaces?: unknown;
-}
-
-/**
- * One machine's report.
- *
- * `inventory` absent (undefined, null, or a payload we cannot read) means this
- * device has told us nothing — a genuinely different fact from a device that
- * reported an EMPTY inventory, which is a machine that really has nothing
- * installed. The first produces `unknown` cells and does not count towards
- * agreement; the second counts fully and makes every row "absent here".
- *
- * A device may legitimately appear more than once: the server stores one report
- * per (device, client, project scope), so a caller handing us raw rows will pass
- * several for one machine. They are folded into a single column rather than
- * deduplicated, so nothing a machine reported is lost.
- */
-export interface DeviceReport {
-  deviceId: string;
-  deviceLabel?: string;
-  inventory?: ReportedInventory | null;
-  /** Column metadata — see `FleetDevice`. Carried through, never reasoned about. */
-  reportedAt?: number;
-  lastError?: string;
-  entryCount?: number;
-}
 
 /** One column of the grid, in the order the caller supplied. */
 export interface FleetDevice {
@@ -171,6 +138,17 @@ export interface FleetDiffCell {
   /** Every scope that declares it on this machine, narrowest first — the
    *  answer to "why is this here?". Scopes stack, so there can be several. */
   scopes: ObservedScope[];
+  /** MCP servers reached over the network: each agent CLI on this machine that
+   *  declares it, which can sign in to it (shared/contracts/mcpLogin.ts). */
+  signIn?: McpSignIn[];
+}
+
+export interface McpSignIn {
+  client: McpLoginClient;
+  /** The project to run the sign-in in, for a server only a project declares. */
+  cwd?: string;
+  /** The client last found it asking for a sign-in. */
+  needed: boolean;
 }
 
 export type RowStatus =
@@ -412,6 +390,22 @@ interface NormalizedItem {
   enabled: boolean;
   installed?: boolean;
   pin?: Pin;
+  signIn?: McpSignIn;
+}
+
+/** The directory an MCP config sits in names its project: `<root>/.mcp.json`, `<root>/.codex/config.toml`. */
+function projectRootOf(source: string): string | undefined {
+  const dir = source.replace(/\/[^/]*$/, "");
+  if (!dir.startsWith("/")) return undefined;
+  return /\/\.[^/]+$/.test(dir) ? dir.replace(/\/[^/]*$/, "") : dir;
+}
+
+function signInOf(kind: FleetRowKind, raw: Record<string, unknown>, meta: Record<string, string> | undefined, scope: ObservedScope): McpSignIn | undefined {
+  if (kind !== "mcp" || !meta?.url || !isRemoteMcpTransport(meta.transport)) return undefined;
+  const client = raw.client === undefined ? "claude" : raw.client;
+  if (!isMcpLoginClient(client)) return undefined;
+  const cwd = scope === "user" ? undefined : typeof raw.source === "string" ? projectRootOf(raw.source) : undefined;
+  return { client, ...(cwd ? { cwd } : {}), needed: meta.auth === "needed" };
 }
 
 function normalizeItem(raw: unknown): NormalizedItem | undefined {
@@ -435,6 +429,7 @@ function normalizeItem(raw: unknown): NormalizedItem | undefined {
     enabled: raw.enabled !== false,
     installed: typeof raw.installed === "boolean" ? raw.installed : undefined,
     pin: pinOf(kind, meta),
+    signIn: signInOf(kind, raw, meta, scopeOf(raw.scope)),
   };
 }
 
@@ -493,6 +488,7 @@ interface Fold {
   pinRank: number;
   installed?: boolean;
   scopes: Set<ObservedScope>;
+  signIn?: Map<McpLoginClient, McpSignIn>;
 }
 
 /**
@@ -659,6 +655,18 @@ export function buildFleetDiff(reports: DeviceReport[]): FleetDiff {
         fold.pinRank = rank;
       }
       fold.scopes.add(item.scope);
+      if (item.signIn) {
+        // One entry per client: a user-scope declaration (no project needed)
+        // wins over a project one, and any declaration asking for a sign-in counts.
+        fold.signIn ??= new Map();
+        const prior = fold.signIn.get(item.signIn.client);
+        const cwd = prior && !prior.cwd ? undefined : item.signIn.cwd;
+        fold.signIn.set(item.signIn.client, {
+          client: item.signIn.client,
+          ...(cwd ? { cwd } : {}),
+          needed: (prior?.needed ?? false) || item.signIn.needed,
+        });
+      }
     }
   }
 
@@ -776,6 +784,7 @@ function buildRow(accumulator: RowAccumulator, devices: FleetDevice[], comparabl
       pinKind: fold.pin?.kind,
       installed: fold.installed,
       scopes: sortedScopes(fold.scopes),
+      ...(fold.signIn ? { signIn: [...fold.signIn.values()] } : {}),
     };
   });
 

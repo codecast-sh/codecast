@@ -1,0 +1,7 @@
+// A synthetic team flow for awaitDeploy.personSent.test.ts: the shipped
+// change, with Deploy composed to send nothing, because a person sends
+// this team's production deploy.
+digraph change {
+  graph [extends="change", description="PR, CI and review, merge, then wait for the deploy a person sends"]
+  deploy [send=""]
+}

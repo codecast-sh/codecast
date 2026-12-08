@@ -1,4 +1,4 @@
-import { useState, useMemo, useRef } from "react";
+import { createContext, useContext, useState, useMemo, useRef } from "react";
 import Link from "next/link";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { useDragGatedLayoutPersist } from "../hooks/useDragGatedLayoutPersist";
@@ -24,7 +24,7 @@ import {
 } from "lucide-react";
 import { Button } from "./ui/button";
 import { FilePatchDiff } from "./DiffView";
-import { diffLineElements, revealDiffLine } from "./diff/pierre";
+import { landOnDiffRow, topDiffRow } from "./diffPaneRows";
 import { parsePatch, getFileStatus, type DiffLineAnchor } from "../lib/patchParser";
 import { cn, copyToClipboard } from "../lib/utils";
 import { copyText } from "../lib/copyText";
@@ -35,7 +35,6 @@ import { keyBelongsElsewhere } from "../shortcuts/keyOwnership";
 import { matchesAction, usePaneShortcutAction, useShortcutContext, withShortcut } from "../shortcuts";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { useFollowSurface } from "../hooks/useFollowSurface";
-import { landOn } from "../hooks/useDiffAddress";
 import { notifyFollowView } from "../lib/follow";
 import type { AnchorPlacement, CodeAnchorText } from "@codecast/shared/comments";
 
@@ -97,15 +96,25 @@ export interface FileDiffLayoutProps {
   // callback here is called with the file's ORIGINAL path.
   lineThreads?: FileLineThreads;
   // External "open this file" request (raw pre-strip path, e.g. from a comment
-  // rail jump). Honored whenever the value changes to a file in the list.
+  // rail jump or a file link in a shared session). Honored whenever the value
+  // or its nonce changes to a file in the list.
   focusFile?: string | null;
+  focusNonce?: number;
   // Where a file's own page is, when the surface has one (a commit at its sha,
   // a pull request at its head). The name in each file header becomes a link
   // there. Called with the file's ORIGINAL path.
   fileHref?: (filename: string) => string | undefined;
   // Lay the diff into the page instead of filling a pane. See DiffFlow.
   flow?: DiffFlow;
+  // An action in each file's header, after its name (the conversation diff's
+  // "Edit", which opens the local file in the editor). Called with the file's
+  // ORIGINAL path.
+  fileAction?: (filename: string, file: DiffFile) => React.ReactNode;
 }
+
+// Every layout's file header draws FileHeaderName, so the per-file action
+// rides a context to it rather than through each layout's props.
+const FileActionContext = createContext<FileDiffLayoutProps["fileAction"]>(undefined);
 
 /**
  * The page form of the diff. The files stack in the page's own flow and the
@@ -219,6 +228,7 @@ function FileHeaderName({
 }) {
   const path = file.originalFilename ?? file.filename;
   const href = fileHref?.(path);
+  const fileAction = useContext(FileActionContext);
   const dir = getFileDirectory(file.filename);
   const name = getFileName(file.filename);
   const label = (
@@ -243,6 +253,7 @@ function FileHeaderName({
         <span data-diff-file={path} className={cn("font-mono text-xs truncate min-w-0", className)}>{label}</span>
       )}
       <CopyButton text={path} />
+      {fileAction?.(path, file)}
     </>
   );
 }
@@ -478,6 +489,8 @@ function UnifiedDiffView({
   fileHref,
   fileMarks,
   onToggleViewed,
+  focusFile,
+  focusNonce,
   inHand,
 }: {
   files: DiffFile[];
@@ -488,6 +501,8 @@ function UnifiedDiffView({
   fileHref?: FileDiffLayoutProps["fileHref"];
   fileMarks?: FileDiffLayoutProps["fileMarks"];
   onToggleViewed?: FileDiffLayoutProps["onToggleViewed"];
+  focusFile?: string | null;
+  focusNonce?: number;
   inHand: InHand;
 }) {
   const pathOf = (f: DiffFile) => f.originalFilename ?? f.filename;
@@ -495,6 +510,11 @@ function UnifiedDiffView({
   // face down; a click on the chevron wins either way until the mark moves.
   const [folded, setFolded] = useState<Map<string, boolean>>(new Map());
   const isFolded = (path: string) => folded.get(path) ?? !!fileMarks?.(path)?.viewed;
+  useWatchEffect(() => {
+    if (focusFile && (folded.get(focusFile) ?? !!fileMarks?.(focusFile)?.viewed)) {
+      setFolded((prev) => new Map(prev).set(focusFile, false));
+    }
+  }, [focusFile, focusNonce]);
   const toggleViewed = onToggleViewed
     ? (path: string) => {
         setFolded((prev) => { const next = new Map(prev); next.delete(path); return next; });
@@ -948,7 +968,15 @@ const MOBILE_BREAKPOINT = 768;
 
 type ViewMode = "split" | "unified";
 
-export function FileDiffLayout({
+export function FileDiffLayout(props: FileDiffLayoutProps) {
+  return (
+    <FileActionContext.Provider value={props.fileAction}>
+      <FileDiffLayoutBody {...props} />
+    </FileActionContext.Provider>
+  );
+}
+
+function FileDiffLayoutBody({
   files,
   title,
   subtitle,
@@ -961,6 +989,7 @@ export function FileDiffLayout({
   commentContextFor,
   lineThreads,
   focusFile,
+  focusNonce,
   fileHref,
   fileMarks,
   onToggleViewed,
@@ -1018,8 +1047,8 @@ export function FileDiffLayout({
     }
   }, [strippedFiles, selectedFile]);
 
-  // External focus (e.g. a comment-rail jump): select the file in split view
-  // and scroll to its card in unified view.
+  // External focus (e.g. a comment-rail jump or a file link): select the file
+  // in split view and scroll to its card in unified view.
   useWatchEffect(() => {
     if (!focusFile) return;
     const index = strippedFiles.findIndex(
@@ -1028,8 +1057,11 @@ export function FileDiffLayout({
     if (index < 0) return;
     setSelectedFile(strippedFiles[index].filename);
     setCurrentFileIndex(index);
-    document.getElementById(`file-${index}`)?.scrollIntoView({ block: "start" });
-  }, [focusFile, strippedFiles]);
+    const scroll = () => document.getElementById(`file-${index}`)?.scrollIntoView({ block: "start" });
+    scroll();
+    const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame(scroll) : 0;
+    return () => { if (raf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf); };
+  }, [focusFile, focusNonce, strippedFiles]);
 
   useWatchEffect(() => {
     const index = strippedFiles.findIndex((f) => f.filename === selectedFile);
@@ -1301,6 +1333,8 @@ export function FileDiffLayout({
            
             fileMarks={fileMarks}
             onToggleViewed={onToggleViewed}
+            focusFile={focusFile}
+            focusNonce={focusNonce}
             inHand={inHand}
           />
         </div>
@@ -1436,48 +1470,5 @@ export function FileDiffLayout({
         </Group>
       </div>
     </div>
-  );
-}
-
-// Sticky file header height in a pane scroller: a row under it is not read.
-const PANE_HEADER_PX = 32;
-
-/** The diff row at the top of a pane's scroller: its new-side line, and the
- *  file card it sits in when every file is stacked (`file-<index>`). */
-function topDiffRow(root: HTMLElement): { line?: number; fileIndex?: number } | null {
-  const scroller = root.querySelector<HTMLElement>("[data-follow-diff-scroll]");
-  if (!scroller) return null;
-  const edge = scroller.getBoundingClientRect().top + PANE_HEADER_PX;
-  for (const { el, anchor } of diffLineElements(scroller)) {
-    if (anchor.side !== "RIGHT" || el.getBoundingClientRect().bottom <= edge) continue;
-    // The line sits in its diff's shadow root; the card is around the diff.
-    const host = (el.getRootNode() as ShadowRoot).host as HTMLElement | undefined;
-    const card = host?.closest<HTMLElement>("[id^='file-']");
-    const fileIndex = card ? Number(card.id.slice(5)) : undefined;
-    return { line: anchor.lineNumber, fileIndex: Number.isFinite(fileIndex) ? fileIndex : undefined };
-  }
-  return { line: undefined };
-}
-
-/** Bring a file (its card, when stacked) and a new-side line to the top of a
- *  pane's scroller, the nearest line before it when the diff leaves it out. */
-function landOnDiffRow(paneRef: React.RefObject<HTMLElement | null>, fileIndex: number | null, line: number | undefined): () => void {
-  return landOn(
-    () => paneRef.current?.querySelector<HTMLElement>("[data-follow-diff-scroll]"),
-    (scroller) => {
-      const scope = fileIndex === null ? scroller : scroller.querySelector<HTMLElement>(`[id="file-${fileIndex}"]`);
-      if (!scope || line === undefined) return scope === scroller ? (scroller.firstElementChild as HTMLElement | null) : scope;
-      let best: HTMLElement | null = null;
-      for (const { el, anchor } of diffLineElements(scope)) {
-        if (anchor.side !== "RIGHT") continue;
-        if (anchor.lineNumber > line) break;
-        best = el;
-      }
-      // A long diff draws only near the viewport: when the line (or, in a
-      // collapsed stretch, the nearest line before it) is not drawn yet,
-      // scroll there and look again.
-      return revealDiffLine(scope, { side: "RIGHT", lineNumber: line }, { orEarlier: true }) ? null : best ?? scope;
-    },
-    (el) => (el.matches("[data-line]") ? PANE_HEADER_PX : 0),
   );
 }

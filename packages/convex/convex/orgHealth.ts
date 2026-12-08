@@ -1,3 +1,4 @@
+import { unplacedOrUnread, type OrgUnplaced, type UnplacedUnread } from "./lib/orgCoverage";
 import { action, query } from "./functions";
 import { isWholeWorkspaceRole } from "@codecast/shared/contracts/orgLead";
 import { api } from "./_generated/api";
@@ -7,7 +8,7 @@ import { scopedFetch } from "./data";
 import { collectOrgSessions, computeScopeFeed, requireWorkspaceCaller, resolveScope, sessionsInScope, stateOf, waitingSinceOf, type OrgScan, type ResolvedScope } from "./org";
 import { findRoleRoutineInAnyStatus } from "./lib/orgRoutine";
 import { parseStandingSection } from "@codecast/shared/contracts/briefStanding";
-import { areaSignalsOf, areaStatusLine, areaStatusOf, emptyReached, handRouteOf, newestStandingFirst, type AreaGoal, type AreaInitiative, type AreaInput, type AreaReached, type AreaSession, type AreaStandingLine, type AreaWaitingSession, type RoleArea } from "@codecast/shared/contracts/orgAreas";
+import { areaSignalsOf, areaStatusLine, areaStatusOf, checkFaultOf, emptyReached, handRouteOf, newestStandingFirst, type AreaCheck, type AreaGoal, type AreaInitiative, type AreaInput, type AreaReached, type AreaSession, type AreaStandingLine, type AreaWaitingSession, type RoleArea } from "@codecast/shared/contracts/orgAreas";
 import { readWorkspaceInitiatives, servedInitiatives } from "./lib/roleInitiatives";
 import { seriesLookup } from "./lib/metricSeries";
 import { planProjectsOf } from "./orgRoles";
@@ -20,6 +21,10 @@ import { extractRepoFromRemoteUrl } from "@codecast/shared/contracts";
 import { activityPlanOf, computeStale, type ActivityCommit, type ActivitySession } from "./lib/orgActivity";
 import { isActiveTask } from "@codecast/shared/tasks";
 import { approxMessageBytes, isNavigableUserMessage } from "./userMessagesFilter";
+import { roleCharterOf } from "./lib/roleCharter";
+import { teamRooms } from "./chatAccess";
+import { roleReportsOf } from "./orgPeople";
+import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
 
 // org.health (docs/architecture/org-staffing.md S3): the flow signals the
 // capacity model needs, per role, per person and for the company, with the
@@ -237,7 +242,11 @@ export async function readWorkTasks(ctx: Ctx, userId: Id<"users">, teamId: Id<"t
  *  title; computeOrgHealth reads every task through this shape on both the
  *  fanned and the in-process path, so a field read here and missing from the
  *  list fails the tests rather than prod. */
-export const HEALTH_TASK_FIELDS = ["_id", "_creationTime", "short_id", "title", "status", "execution_status", "plan_id", "project_id", "updated_at", "conversation_ids"] as const;
+// The four board fields (source, promoted, assignee, triage_status) are what
+// isOnProjectBoard reads: the analyzer's activity part takes its tasks in this
+// shape too (orgInit analysisPart "worktasks"), and coverage counts only
+// board rows.
+export const HEALTH_TASK_FIELDS = ["_id", "_creationTime", "short_id", "title", "status", "execution_status", "plan_id", "project_id", "updated_at", "conversation_ids", "source", "promoted", "assignee", "triage_status"] as const;
 export type HealthTask = { [K in (typeof HEALTH_TASK_FIELDS)[number]]?: any };
 export function slimHealthTask(t: any): HealthTask {
   const out: HealthTask = {};
@@ -389,18 +398,24 @@ export async function readHealthDecisions(ctx: Ctx, teamId: Id<"teams"> | undefi
   for (const uid of memberIds) {
     const inbox: any[] = await ctx.db.query("decision_inbox").withIndex("by_user_status", (q: any) => q.eq("user_id", uid).eq("status", "pending")).take(HEALTH_CAPS.inbox_per_person);
     let oldest: number | null = null;
+    let n = 0;
     for (const row of inbox) {
       const d = await ctx.db.get(row.decision_id);
+      // A priority card is its person's alone (isPriorityCard): it is not a wait others see.
+      if (d && isPriorityCard(d)) continue;
+      n++;
       if (d?.status === "pending") oldest = oldest === null ? d.created_at : Math.min(oldest, d.created_at);
     }
-    peopleWaiting[String(uid)] = { n: inbox.length, oldest_min: oldest === null ? null : Math.floor((now - oldest) / 60_000) };
+    peopleWaiting[String(uid)] = { n, oldest_min: oldest === null ? null : Math.floor((now - oldest) / 60_000) };
   }
   return { decisionsOf, decisionsByDay, latency, decisionsTruncated, peopleWaiting };
 }
 
 export type OrgHealth = Awaited<ReturnType<typeof computeOrgHealth>>;
 
-export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number, opts?: { decisions?: HealthDecisions; work?: WorkTasks }) {
+export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"> | undefined, now: number, opts?: { decisions?: HealthDecisions; work?: WorkTasks; unplaced?: OrgUnplaced | UnplacedUnread | null }) {
+  const unplacedRead = opts?.unplaced ?? null;
+  const unplaced = unplacedRead && !("unread" in unplacedRead) ? unplacedRead : null;
   const cut7 = now - HEALTH_WINDOW_7D_MS;
   const scan: OrgScan = await collectOrgSessions(ctx, userId, teamId, now);
   const roles: any[] = scan.roles;
@@ -547,7 +562,7 @@ export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id
   // ── Chat mentions of roles (team only) ──────────────────────────────────
   const mentions = new Map<string, number>();
   if (teamId) {
-    const channels: any[] = await ctx.db.query("chat_channels").withIndex("by_team_name", (q: any) => q.eq("team_id", teamId)).take(HEALTH_CAPS.channels);
+    const channels: any[] = await teamRooms(ctx, teamId, HEALTH_CAPS.channels);
     for (const ch of channels) {
       if (ch.archived_at) continue;
       const msgs: any[] = await ctx.db.query("chat_messages").withIndex("by_channel_created", (q: any) => q.eq("channel_id", ch._id).gte("created_at", cut7)).order("desc").take(HEALTH_CAPS.messages_per_channel);
@@ -649,6 +664,12 @@ export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id
     const briefDoc = role.brief_doc_id ? await ctx.db.get(role.brief_doc_id) : null;
     const people = await computeReportingPeople(ctx, userId, role, briefDoc ? { content: briefDoc.content ?? "", updated_at: briefDoc.updated_at ?? briefDoc._creationTime ?? 0 } : null, null, now, now);
     const goalStalls = people.reduce((n, p) => n + p.goals.filter((g) => g.stalled || g.unmatched).length, 0);
+    // What of the area is stuck on the people who report to it (org-people.md
+    // P2): a decision in their queue past a day, a task of theirs in review
+    // past a day. Read with the caller's grants, like every row here.
+    const peopleWaiting = (await roleReportsOf(ctx, role, userId, now, { memberships: scan.memberships, roles }))
+      .filter((p) => p.waits.decisions_over_day > 0 || p.waits.review_over_day > 0)
+      .map((p) => ({ name: p.name, decisions: p.waits.decisions_over_day, review_stalls: p.waits.review_over_day }));
     const load: RoleLoad = {
       items_per_day: activity.wakes_7d.total / 7,
       decisions_per_day: decisions7 / 7,
@@ -734,9 +755,11 @@ export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id
     });
     const initiatives: AreaInitiative[] = servedInitiatives(initiativeRows, { role_id: rid, project_ids: items.projectIds }, undefined, initiativeSeries).map(({ _id, trends: _trends, target_date: _date, ...i }) => ({ id: _id, ...i }));
     const routine: any = standingRaw ? await findRoleRoutineInAnyStatus(ctx, role, standingRaw) : null;
+    const check: AreaCheck | null = routine ? { trigger_id: String(routine._id), short_id: routine.short_id ?? null, title: routine.title, status: routine.status, run_at: routine.run_at ?? null, last_run_at: routine.last_run_at ?? null, last_run_summary: routine.last_run_summary ?? null, interval_ms: routine.interval_ms ?? null, last_run_failed: !!routine.last_run_failed, canceled_on_kill: !!routine.canceled_on_kill_at } : null;
     const areaInput: AreaInput = {
       role_status: role.status,
       has_standing: !!standingRaw,
+      check_fault: checkFaultOf(check),
       standing_waits_on_person: standingWaits,
       standing_state_line: standingState?.state_line ?? null,
       waiting_unanswered: unseenWaits,
@@ -750,6 +773,7 @@ export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id
       age_days: activity.age_days,
       idle: activity.idle,
       program_ended: programEnded,
+      ...(peopleWaiting.length ? { people_waiting: peopleWaiting } : {}),
     };
     const areaStatus = areaStatusOf(areaInput);
     const area: RoleArea = {
@@ -764,7 +788,7 @@ export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id
       reached,
       sessions: sessionsReached,
       checked_at: role.checked_at ?? null,
-      check: routine ? { trigger_id: String(routine._id), short_id: routine.short_id ?? null, title: routine.title, status: routine.status, run_at: routine.run_at ?? null, last_run_at: routine.last_run_at ?? null, last_run_summary: routine.last_run_summary ?? null, interval_ms: routine.interval_ms ?? null } : null,
+      check,
       standing_conversation_id: standingConvId,
       standing_short_id: standingRaw?.short_id ?? null,
     };
@@ -779,7 +803,7 @@ export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id
       flow: { decisions_7d: flow.decisions_7d, median_recommend_min: flow.median_recommend_min, review_stalls: stalls, done_7d: done7, hands_window: hands.length, sends_7d: { to: toRows.map((r) => ({ handle: r.handle, n: r.n })), from: fromRows.map((r) => ({ handle: r.handle, n: r.n })) } },
       idle_days: activity.idle_days,
       age_days: activity.age_days,
-      has_charter: !!(role.charter_doc_id || (role.charter ?? "").trim()),
+      has_charter: !!(await roleCharterOf(ctx, role)),
       breaches: role.overload_streak ?? 0,
       program_ended: programEnded,
     });
@@ -859,13 +883,19 @@ export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id
     const c = capsFor(r);
     for (const k of DAILY_CAP_KEYS) { const cap = c[k]; const sum = caps_total[k]; caps_total[k] = sum === null || cap === undefined ? null : sum + cap; }
   }
+  const planIdByShort = new Map<string, string>(plans.map((p) => [p.short_id, String(p._id)]));
   const company = {
     caps_total,
     unowned_projects,
     watched_without_lead,
     unfiled_tasks: tasks.filter((t) => isOpen(t) && !t.project_id && !t.plan_id).length,
-    unfiled_plans: plans.filter((p) => !p.project_id && !PLAN_CLOSED.has(p.status) && (openByPlan.get(String(p._id)) ?? 0) > 0)
-      .map((p) => ({ id: String(p._id), title: p.title, short_id: p.short_id ?? undefined, open_tasks: openByPlan.get(String(p._id))! })),
+    // Counted per plan by index when the unplaced reading came with the call
+    // (healthReport, the area watch); the task sample misses a plan whose
+    // open tasks fall outside the capped read.
+    unfiled_plans: unplaced
+      ? unplaced.plans.filter((p) => p.open_tasks > 0).map((p) => ({ id: planIdByShort.get(p.short_id) ?? p.short_id, title: p.title, short_id: p.short_id, open_tasks: p.open_tasks }))
+      : plans.filter((p) => !p.project_id && !PLAN_CLOSED.has(p.status) && (openByPlan.get(String(p._id)) ?? 0) > 0)
+        .map((p) => ({ id: String(p._id), title: p.title, short_id: p.short_id ?? undefined, open_tasks: openByPlan.get(String(p._id))! })),
     plans_without_goal: plans.filter((p) => p.status === "active" && !(p.goal ?? "").trim()).map((p) => ({ id: String(p._id), title: p.title })),
     projects_without_charter: liveProjects.filter((p) => !(p.goal ?? "").trim()).map((p) => ({ id: String(p._id), title: p.title })),
     // The records the evidence says are finished (org-staffing.md S9): the
@@ -877,7 +907,7 @@ export async function computeOrgHealth(ctx: Ctx, userId: Id<"users">, teamId: Id
     workspace: teamId ? { kind: "team" as const, id: String(teamId) } : { kind: "user" as const, id: String(userId) },
     roles: roleRows,
     people,
-    company: { ...company, flags: capacityFlags({ kind: "company", ...company }) },
+    company: { ...company, flags: capacityFlags({ kind: "company", ...company }), ...(unplaced ? { unplaced } : {}), ...(unplacedRead && "unread" in unplacedRead ? { unplaced_unread: unplacedRead.unread } : {}) },
     truncated: { sessions: scan.truncated, tasks: tasksTruncated, plans: plans.length >= HEALTH_CAPS.plans, projects: projects.length >= HEALTH_CAPS.projects, decisions: decisionsTruncated },
     generated_at: now,
   };
@@ -921,11 +951,11 @@ export const healthWorkPart = query({
 });
 
 export const healthCorePart = query({
-  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), now: v.optional(v.number()), decisions: v.optional(v.any()), work: v.optional(v.any()) },
+  args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), now: v.optional(v.number()), decisions: v.optional(v.any()), work: v.optional(v.any()), unplaced: v.optional(v.any()) },
   handler: async (ctx, args): Promise<any> => {
     const userId = await requireWorkspaceCaller(ctx, args.api_token, args.team_id);
     if (!userId) return null;
-    return computeOrgHealth(ctx, userId, args.team_id, args.now ?? Date.now(), { decisions: args.decisions as HealthDecisions | undefined, work: args.work as WorkTasks | undefined });
+    return computeOrgHealth(ctx, userId, args.team_id, args.now ?? Date.now(), { decisions: args.decisions as HealthDecisions | undefined, work: args.work as WorkTasks | undefined, unplaced: args.unplaced as OrgUnplaced | UnplacedUnread | undefined });
   },
 });
 
@@ -933,12 +963,14 @@ export const healthReport = action({
   args: { api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")) },
   handler: async (ctx, args): Promise<any> => {
     const now = Date.now();
-    const [decisions, work] = await Promise.all([
+    const [decisions, work, unplaced] = await Promise.all([
       ctx.runQuery((api as any).orgHealth.healthDecisionsPart, { ...args, now }),
       ctx.runQuery((api as any).orgHealth.healthWorkPart, { ...args, now }),
+      // What reaches no goal (ct-95900), counted from whole tables in its own budget.
+      unplacedOrUnread(ctx.runQuery((api as any).orgUnplaced.part, { ...args, now })),
     ]);
     if (decisions === null || work === null) return null;
-    return ctx.runQuery((api as any).orgHealth.healthCorePart, { ...args, now, decisions, work });
+    return ctx.runQuery((api as any).orgHealth.healthCorePart, { ...args, now, decisions, work, unplaced });
   },
 });
 

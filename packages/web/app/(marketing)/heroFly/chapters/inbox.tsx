@@ -191,13 +191,14 @@ function InboxListAt({ now }: PartProps) {
       author={null}
       viewers={[]}
       spawnedByTitle={session.is_subagent ? SESSIONS.lead.title : null}
+      // The workers' rows sit right under the lead's card.
+      underParent={!!session.is_subagent}
       anchorIdentity={null}
       isUnread={extra?.isUnread}
       runHost={extra?.runHost}
       onSelect={(s) => setPicked(s._id)}
       onToggleFavorite={(id) => setStarred((m) => ({ ...m, [id]: !m[id] }))}
       onPin={noop}
-      onStash={noop}
     />
   );
   const row = (i: number) => (

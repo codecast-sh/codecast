@@ -6,6 +6,16 @@ const { spawn, execFile } = require("child_process");
 
 app.name = "Codecast";
 
+// Windows ties toasts, taskbar grouping and pinning to an AppUserModelID; the
+// installer's shortcuts carry the appId, so the running app must claim the
+// same one before any window or notification exists.
+if (process.platform === "win32") app.setAppUserModelId("sh.codecast.desktop");
+
+// --smoke-test=<dir>: boot, screenshot the main window, write a report, quit
+// (smokeTest.js). Background work that would outlive the check stays off.
+const { smokeTestOptions, runSmokeTest } = require("./smokeTest");
+const SMOKE_TEST = smokeTestOptions(process.argv);
+
 // Isolated profile for dev/test runs so a from-source instance can run beside
 // the installed app: its own singleton lock, service-worker cache, IndexedDB,
 // and localStorage. Must be set before anything reads userData paths.
@@ -54,6 +64,7 @@ for (const dir of ["downloads", "temp"]) {
 
 const { pickWindow, chooseLeader, BannerGate, notificationRoute } = require("./notificationRouter");
 const { createPaletteFace } = require("./paletteFace");
+const { createComposeShot } = require("./composeShot");
 const { createRendererLog } = require("./rendererLog");
 // The desktop's apps (Chat, Work): which routes live in a window of their own.
 // An ES module the web bundle imports too, so both sides read one table.
@@ -92,6 +103,12 @@ const { attachSpellMenu } = require("./spellMenu");
 
 let notificationRefs = [];
 
+// The inset traffic lights belong to macOS. Anywhere else a hidden title bar
+// means a window with no caption buttons at all, so it keeps the native frame.
+const INSET_TITLE_BAR = process.platform === "darwin"
+  ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 16, y: 12 } }
+  : {};
+
 // Set once osPermissions exists (below): the modern-API path. macOS refuses
 // Electron's legacy `Notification` from any process that has spoken to
 // UNUserNotificationCenter — this one does, at boot, to read its permission —
@@ -122,14 +139,16 @@ const PROD_URL = "https://codecast.sh";
 // so the Convex auth token only lives on https. Loading http here would
 // redirect anyway — point straight at https to skip the round-trip.
 const LOCAL_URL = LOCAL_DEV_URL;
-// The local dev site belongs to a from-source run. A packaged build does not
-// treat local.codecast.sh as the app: it is not one of its shell origins, the
-// sticky "local" choice is ignored, and Switch Environment (menu and global
-// shortcut) is absent. That name resolves through ordinary DNS, so on a
-// network that answers it with another address a build that trusted it would
-// hand the whole bridge to whatever was served there. The preload reads the
-// same decision from the environment, which every renderer inherits.
-const LOCAL_DEV_ALLOWED = !app.isPackaged;
+// The local dev site belongs to a from-source run, or to a packaged build whose
+// person turned it on (settings.json `localDev`, set the first time the web
+// menu's Switch to local is pressed: see requestEnvironmentSwitch). Any other
+// packaged build does not treat local.codecast.sh as the app: it is not one of
+// its shell origins, the sticky "local" choice is ignored, and Switch
+// Environment (menu and global shortcut) is absent. Trusting that name hands
+// the whole bridge to whatever this machine serves on it, which no customer
+// install needs. The preload reads the same decision from the environment,
+// which every renderer inherits.
+const LOCAL_DEV_ALLOWED = !app.isPackaged || loadFullSettings().localDev === true;
 if (LOCAL_DEV_ALLOWED) process.env[LOCAL_DEV_FLAG] = "1";
 else delete process.env[LOCAL_DEV_FLAG];
 // Env is sticky across restarts: the last toggled choice is persisted in
@@ -148,7 +167,7 @@ const SHELL_ORIGINS = shellOrigins({ localDev: LOCAL_DEV_ALLOWED, baseUrl: BASE_
 // that site on purpose (CODECAST_URL=https://local.codecast.sh).
 const LOCAL_CERT_TRUSTED = LOCAL_DEV_ALLOWED || originOf(process.env.CODECAST_URL) === LOCAL_URL;
 
-const { DEFAULT_SHORTCUTS, mergeShortcuts, diffOverrides } = require("./shortcutSettings");
+const { DEFAULT_SHORTCUTS, mergeShortcuts, diffOverrides, shortcutAvailable, defaultsFor } = require("./shortcutSettings");
 
 let mainWindow = null;
 let paletteWindow = null;
@@ -255,6 +274,105 @@ function saveSettings(shortcuts) {
   updateSettings({ shortcuts: diffOverrides(shortcuts) });
 }
 
+// ── Installed apps (docs/architecture/installed-apps.md) ──
+// Published pages installed as desktop apps. The host (installedApps/host.js)
+// answers the shell's apps.* bridge from the moment this file loads, and
+// builds its platform half once Electron is ready: native shims on macOS
+// (macHost.js), Electron windows on Windows, or on a Mac when
+// CODECAST_APPS_HOST=electron.
+const { createAppsHost } = require("./installedApps/host");
+const { createRegistry, safeStorageSealer } = require("./installedApps/registry");
+const { createConsentWindows } = require("./installedApps/consentWindow");
+const { nativeImaging } = require("./installedApps/icons");
+const { createAskAgent } = require("./installedApps/agentAsk");
+const APPS_HOST = process.platform === "darwin" && process.env.CODECAST_APPS_HOST !== "electron" ? "mac" : "electron";
+// A from-source run may serve pages from elsewhere (installedApps/e2e) and
+// keep its bundles and host apart; a packaged build takes none of that from
+// its environment (installedApps/sourceOverrides.js).
+const APPS_OVERRIDES = require("./installedApps/sourceOverrides").appsOverrides({ packaged: app.isPackaged });
+const APPS_PAGE_ORIGIN = APPS_OVERRIDES.pageOrigin;
+// Started with --background (a shim waking Codecast) or for an app
+// (--codecast-app=<slug> from a Start menu shortcut): the main window loads,
+// so the web app can feed facts, but does not come forward.
+let launchHidden = process.argv.includes("--background") || process.argv.some((a) => a.startsWith("--codecast-app="));
+const appsRegistry = createRegistry({ settings: settingsFile, sealer: safeStorageSealer(require("electron").safeStorage) });
+const appsConsent = createConsentWindows({
+  createWindow: (options) => {
+    const win = createShellWindow({ ...options, webPreferences: preloadPrefs() });
+    // The sheet asks over another app's window (a shim is its own process on
+    // macOS), so Codecast has to come forward with it.
+    if (process.platform === "darwin") win.once("ready-to-show", () => app.focus({ steal: true }));
+    return win;
+  },
+  url: (id) => `${currentBaseUrl}/apps/consent/${encodeURIComponent(id)}`,
+  display: (anchor) => (anchor ? screen.getDisplayMatching(anchor) : screen.getDisplayNearestPoint(screen.getCursorScreenPoint())).workArea,
+});
+const appsHost = createAppsHost({
+  registry: appsRegistry,
+  consent: appsConsent,
+  ipc: shellIpc,
+  broadcast: (channel, data) => {
+    for (const win of BrowserWindow.getAllWindows()) if (shellAuthority.isShell(win.webContents)) win.webContents.send(channel, data);
+  },
+  pageOrigin: APPS_PAGE_ORIGIN,
+  appsDir: path.join(app.getPath("userData"), "apps"),
+  imaging: nativeImaging(nativeImage),
+  shell,
+  shellAlive: () => !!mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isCrashed(),
+  // The last sign-in state the web app reported (apps.setSignedIn).
+  settings: settingsFile,
+  askAgent: createAskAgent(),
+  // There is no in-app route for one published page yet; the gallery holds it.
+  openInCodecast: () => routeToWindow("/pages"),
+  // cast.app.openInCodecast: the click came from the app's own process, so Codecast takes the foreground itself.
+  openRoute: (route) => {
+    const clean = sanitizeTabPath(route);
+    if (!clean) throw new Error("not a codecast path");
+    routeToWindow(clean);
+    if (process.platform === "darwin") app.focus({ steal: true });
+  },
+  showCodecast: () => {
+    launchHidden = false;
+    if (!mainWindow || mainWindow.isDestroyed()) return void createWindow();
+    mainWindow.show();
+    mainWindow.focus();
+  },
+  confirmUninstall: async (name) => {
+    const { response } = await dialog.showMessageBox({
+      type: "question",
+      message: `Uninstall ${name}?`,
+      buttons: ["Uninstall", "Cancel"],
+      defaultId: 1,
+      cancelId: 1,
+    });
+    return response === 0;
+  },
+  createPlatform: (deps) => {
+    if (APPS_HOST === "mac") {
+      const { createMacHost, shimBinaryPath } = require("./installedApps/macHost");
+      return createMacHost({
+        ...deps,
+        socketPath: path.join(app.getPath("userData"), "apps.sock"),
+        hostVersion: app.getVersion(),
+        shimBinaryPath: shimBinaryPath({ resourcesPath: process.resourcesPath, packaged: app.isPackaged }),
+        // A from-source run (installedApps/e2e) keeps its bundles out of
+        // ~/Applications/Codecast Apps, and names itself (Electron.app) as the
+        // host its shims check for and launch, never the installed Codecast.
+        ...APPS_OVERRIDES.mac,
+      });
+    }
+    const { createElectronHost } = require("./installedApps/electronHost");
+    return createElectronHost({
+      ...deps,
+      electron: { BrowserWindow, session, ipcMain, Tray, nativeImage, globalShortcut, shell, screen, app, powerMonitor },
+      appVersion: app.getVersion(),
+      notify: ({ title, body }, onClick) => showNativeNotification(title, body, onClick),
+      // A from-source run can keep app windows off screen (the integration test).
+      showWindows: app.isPackaged || process.env.CODECAST_APPS_SHOW !== "0",
+    });
+  },
+});
+appsHost.installIpc();
 
 // Single instance lock — clear stale locks from crashed/updated processes
 let gotLock = app.requestSingleInstanceLock();
@@ -277,6 +395,8 @@ if (!gotLock) {
 }
 if (gotLock) {
   app.on("second-instance", (_e, argv) => {
+    // A Start menu app shortcut (--codecast-app=<slug>) opens that app, not Codecast.
+    if (appsHost.handleArgv(argv)) return;
     const url = argv.find((a) => a.startsWith("codecast://"));
     if (url) handleDeepLink(url);
     if (mainWindow) {
@@ -298,6 +418,15 @@ if (app.isPackaged) {
 } else if (process.env.CODECAST_CLAIM_PROTOCOL) {
   app.setAsDefaultProtocolClient("codecast", process.execPath, [app.getAppPath()]);
   reportProtocolOwner();
+}
+
+// Windows and Linux hand a link that cold-starts the app over in argv (a
+// running app hears it through second-instance above); macOS uses open-url.
+// Held until the main window can take it.
+if (process.platform !== "darwin") {
+  deepLinkUrl = process.argv.find((a) => a.startsWith("codecast://")) ?? null;
+  // An installed app's own link (codecast://uninstall/<slug>) is main's to answer.
+  if (deepLinkUrl && appsHost.handleUrl(deepLinkUrl)) deepLinkUrl = null;
 }
 
 // The claim can lose quietly: Launch Services may keep links on another copy
@@ -332,6 +461,8 @@ function deepLinkTarget(url) {
 }
 
 function handleDeepLink(url) {
+  // codecast://uninstall/<slug> asks natively in main; install goes on to the web app.
+  if (appsHost.handleUrl(url)) return;
   const appWin = deepLinkTarget(url);
   if (appWin) {
     appWin.show();
@@ -388,8 +519,7 @@ function createWindow() {
     height: 800,
     minWidth: 800,
     minHeight: 600,
-    titleBarStyle: "hiddenInset",
-    trafficLightPosition: { x: 16, y: 12 },
+    ...INSET_TITLE_BAR,
     webPreferences: {
       ...preloadPrefs(),
       zoomFactor: zoom,
@@ -457,7 +587,9 @@ function createWindow() {
   startLoad();
 
   mainWindow.once("ready-to-show", () => {
-    mainWindow.show();
+    // A background or app launch keeps the first window out of sight (launchHidden).
+    if (launchHidden) launchHidden = false;
+    else mainWindow.show();
   });
 
   mainWindow.webContents.on("did-finish-load", () => {
@@ -557,8 +689,7 @@ function buildTabWindow(extraArgs = []) {
     height: 760,
     minWidth: 700,
     minHeight: 500,
-    titleBarStyle: "hiddenInset",
-    trafficLightPosition: { x: 16, y: 12 },
+    ...INSET_TITLE_BAR,
     webPreferences: {
       ...preloadPrefs(),
       zoomFactor: zoom,
@@ -972,8 +1103,7 @@ function createPeopleWindow() {
     // (desktopHeaderClass / --titlebar-inset) rather than measuring it — its
     // top row is at the window's corner by construction — and draws its own
     // drag region from the same class.
-    titleBarStyle: "hiddenInset",
-    trafficLightPosition: { x: 16, y: 12 },
+    ...INSET_TITLE_BAR,
     // Restored from the last session: a pinned buddy list stays pinned.
     alwaysOnTop: state.alwaysOnTop === true,
     webPreferences: {
@@ -1156,14 +1286,12 @@ const CALL_FLOAT_SEED = { width: 80, height: 80 };
 // the way of most windows' content, indented enough to clear a menu bar.
 const CALL_FLOAT_INSET = 28;
 // Every floating window follows the person between desktops with these
-// options, and NEVER with `visibleOnFullScreen`. On macOS that flag makes
-// Electron call app.dock.hide() on every application — it turns the whole
-// process into a background helper (LSUIElement), which deactivates the app:
-// the main window lost focus and the dock icon vanished each time the faces
-// or the strip appeared over the work. What the flag buys is showing over
-// ANOTHER app's full-screen space, and that is not worth the app losing the
-// keyboard to its own overlay. `skipTransformProcessType` is the documented
-// way to keep the process what it is.
+// options, and never without `skipTransformProcessType`. Without it, on macOS
+// the call turns the whole process into a background helper (LSUIElement)
+// and back, which deactivates the app: the main window lost focus and the
+// dock icon vanished each time the faces or the strip appeared over the work.
+// A window that must also show over a full-screen space (the palette, a
+// panel) adds `visibleOnFullScreen: true` to these options, keeping the skip.
 const WORKSPACES_OPTS = { visibleOnFullScreen: false, skipTransformProcessType: true };
 
 let callWindow = null;
@@ -1194,6 +1322,10 @@ app.on("before-quit", () => {
   // Sign-in lives in the web origin's storage, which Chromium writes lazily;
   // a token refreshed just before a quit or an update restart would be lost.
   session.defaultSession.flushStorageData();
+  // Installed apps in Electron windows (Windows) close with Codecast, keeping
+  // their bounds; an open consent sheet counts as a refusal. macOS shims keep
+  // running and reconnect.
+  appsHost.stop();
   // A staged update installs on the way out. Quitting is the human's own
   // restart; a staged bundle left behind would wait for a click nobody makes.
   applyStagedUpdateOnQuit();
@@ -1802,7 +1934,9 @@ shellIpc.handle("close-call-panel", (e, opts) => {
 
 // Any window may raise the huddle: the elsewhere pill, a second huddle
 // click. The call already lives here; this only makes the window visible.
-shellIpc.handle("show-call-panel", () => {
+shellIpc.handle("show-call-panel", () => raiseCallWindow());
+
+function raiseCallWindow() {
   if (!callWindowHostsRoom()) {
     const owner = routedWindows().find((win) => windowStates.get(win.webContents.id)?.inCall);
     if (!owner) return false;
@@ -1823,7 +1957,7 @@ shellIpc.handle("show-call-panel", () => {
   if (!isCallSize(callWindowSize)) setCallWindowShape(callWindow, savedCallWindowSize(), { reveal: true });
   else revealCallWindow(callWindow, callWindowSize);
   return true;
-});
+}
 
 shellIpc.on("report-call-panel-state", (e, state) => {
   if (!senderIsCallWindow(e)) return;
@@ -2021,7 +2155,19 @@ function routedWindows() {
 function toldWindows() {
   const out = routedWindows();
   if (callRingWindow && !callRingWindow.isDestroyed()) out.push(callRingWindow);
+  // The warm spare is no app window yet, but it runs the whole app hidden:
+  // it is told it is not shown, so it rests until it is claimed.
+  if (spareTabWindow && !spareTabWindow.isDestroyed()) out.push(spareTabWindow);
   return out;
+}
+
+// Whether a window is on screen for the person: shown and not minimized (the
+// spare never is). Windows run with backgroundThrottling off, which in Electron
+// also keeps document.visibilityState at "visible" whatever the window does,
+// so the role carries this and the page reports it (web lib/shellVisibility).
+function windowShown(win) {
+  if (win === spareTabWindow) return false;
+  return win.isVisible() && !(typeof win.isMinimized === "function" && win.isMinimized());
 }
 
 function describeWindows() {
@@ -2109,10 +2255,20 @@ function flushWindowRole() {
         // The app THIS window is. A cold app window also says so in its
         // preload arguments; a claimed warm spare only learns it here.
         app: appOf(win),
+        shown: windowShown(win),
       });
     }
   }
 }
+
+// A window shown, hidden, minimized or restored changes what it should do in
+// the background (its `shown` above), so every such change re-tells the roles.
+app.on("browser-window-created", (_e, win) => {
+  for (const ev of ["show", "hide", "minimize", "restore"]) win.on(ev, () => broadcastWindowRole());
+  // A page that loads (or reloads) after the last broadcast has not heard it:
+  // the warm spare, hidden from birth, gets no focus or show event to carry one.
+  win.webContents.on("did-finish-load", () => broadcastWindowRole());
+});
 
 app.on("browser-window-focus", (_e, win) => {
   lastFocusedAt.set(win.id, Date.now());
@@ -2155,6 +2311,9 @@ function sendNavigate(win, navPath, tabId) {
 // window at all (macOS keeps the app alive with every window closed), boot the
 // main window and let the deep-link buffer deliver the path on load.
 function openNotificationTarget(data) {
+  // A teammate's screen share (lib/calls/shareBanner): the share is on the
+  // call's stage, so the click opens the stage wherever the call lives.
+  if (data?.kind === "screen_share" && raiseCallWindow()) return;
   const route = notificationRoute(data);
   const pick = pickWindow(describeWindows(), { route, kind: data?.kind || null });
   if (!pick) {
@@ -2177,11 +2336,18 @@ function createPaletteWindow() {
   const winWidth = 1000;
   const winHeight = 680;
 
+  // A panel that never goes fullscreen and joins every space, fullscreen ones
+  // included. As a plain window, summoned while a fullscreen window was in
+  // front it took a fullscreen space of its own (black, since it is see-
+  // through, with the card shrunk into it), and over another app's fullscreen
+  // window it dragged the screen back to the desktop without the keyboard.
   paletteWindow = createShellWindow({
     width: winWidth,
     height: winHeight,
     x: Math.round((screenWidth - winWidth) / 2),
     y: Math.round(screenHeight * 0.18),
+    type: process.platform === "darwin" ? "panel" : undefined,
+    fullscreenable: false,
     frame: false,
     transparent: true,
     backgroundColor: "#00000000",
@@ -2201,6 +2367,7 @@ function createPaletteWindow() {
   const win = paletteWindow;
 
   pinWindowTitle(win, "Codecast Palette");
+  win.setVisibleOnAllWorkspaces(true, { ...WORKSPACES_OPTS, visibleOnFullScreen: true });
   win.loadURL(`${currentBaseUrl}/palette`);
 
   // Same rule as the main window: new-window links open in the default browser.
@@ -2428,7 +2595,8 @@ shellIpc.on("meeting-offer-hide", (e) => {
 // /share-cursors). Pure glass: never focused, never hit by the mouse, and
 // content protected so the capture it sits over leaves it out; otherwise
 // every viewer would get the sharer's copy of their arrow back in the video.
-// Built on the first cursor, not at launch.
+// It also draws the thin border that marks what is being shared, for as long
+// as the share is live. Built on the first share, not at launch.
 // ---------------------------------------------------------------------------
 function createShareCursorsWindow() {
   const win = createShellWindow({
@@ -2797,9 +2965,9 @@ shellIpc.handle("app:agentDock.compose", (e) => {
 // Frame a region of the screen: the system's own picker (`screencapture -i`),
 // so there is no capture code of ours to hold Screen Recording rights badly.
 // Resolves a PNG data URL, or null when the person pressed Esc.
-shellIpc.handle("app:agentDock.capture", async (e) => {
-  if (!senderIsAgentDock(e) || process.platform !== "darwin") return null;
-  const file = path.join(app.getPath("temp"), `codecast-dock-${crypto.randomUUID()}.png`);
+async function captureRegion() {
+  if (process.platform !== "darwin") return null;
+  const file = path.join(app.getPath("temp"), `codecast-shot-${crypto.randomUUID()}.png`);
   try {
     await execFileP("/usr/sbin/screencapture", ["-i", "-x", file]);
     if (!fs.existsSync(file)) return null;
@@ -2807,6 +2975,36 @@ shellIpc.handle("app:agentDock.capture", async (e) => {
   } finally {
     fs.rm(file, { force: true }, () => {});
   }
+}
+
+shellIpc.handle("app:agentDock.capture", async (e) => {
+  if (!senderIsAgentDock(e)) return null;
+  return captureRegion();
+});
+
+// A session from a screenshot (the screenshotSession shortcut and the tray):
+// see composeShot.js.
+
+/** The name of the app in front, or null. No permission needed. */
+async function frontAppName() {
+  if (process.platform !== "darwin") return null;
+  const front = await execFileP("/usr/bin/lsappinfo", ["front"]);
+  const asn = front.ok ? front.stdout.trim() : "";
+  if (!asn) return null;
+  const info = await execFileP("/usr/bin/lsappinfo", ["info", "-only", "name", asn]);
+  const name = info.ok ? /"LSDisplayName"="([^"]*)"/.exec(info.stdout)?.[1] : null;
+  return name || null;
+}
+
+const composeShot = createComposeShot({
+  capture: () => captureRegion(),
+  frontApp: () => frontAppName(),
+  show: () => showCompose(),
+});
+
+shellIpc.handle("app:compose.takeShot", (e) => {
+  if (!paletteWindow || paletteWindow.isDestroyed() || e.sender !== paletteWindow.webContents) return null;
+  return composeShot.take();
 });
 
 function summonAgentDock() {
@@ -2875,12 +3073,24 @@ function navigateMain(navPath) {
   );
 }
 
-function toggleEnvironment() {
+// The web menu's Switch to local / prod. A packaged build that has not opted
+// into the local site opts in and relaunches into it, since the origin list,
+// the dev certificate trust and the preload's flag are all fixed at startup.
+function requestEnvironmentSwitch(path) {
+  if (LOCAL_DEV_ALLOWED) return toggleEnvironment(path);
+  updateSettings({ localDev: true, env: "local" });
+  app.relaunch();
+  app.exit(0);
+}
+
+// `path` keeps the page the person was on (a same-app path only).
+function toggleEnvironment(path) {
   if (!LOCAL_DEV_ALLOWED || !mainWindow) return;
   currentBaseUrl = currentBaseUrl === PROD_URL ? LOCAL_URL : PROD_URL;
   const env = currentBaseUrl === PROD_URL ? "prod" : "local";
   updateSettings({ env });
-  mainWindow.loadURL(currentBaseUrl);
+  const keep = typeof path === "string" && path.startsWith("/") && !path.startsWith("//") ? path : "";
+  mainWindow.loadURL(currentBaseUrl + keep);
   mainWindow.webContents.once("did-finish-load", () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     mainWindow.webContents.executeJavaScript(
@@ -2951,6 +3161,7 @@ function setTrayMenu() {
     { type: "separator" },
     { label: "New Session", click: () => openFullSessionInMain() },
     { label: "New Quick Session", click: () => showCompose() },
+    ...(process.platform === "darwin" ? [{ label: "New Session from Screenshot", click: () => void composeShot.start() }] : []),
     { label: "Command Palette", click: () => togglePalette() },
     { type: "separator" },
     { label: "Dashboard", click: () => navigateMain("/dashboard") },
@@ -3090,6 +3301,8 @@ function buildAppMenu() {
         { label: "Tasks", click: () => routeToWindow("/tasks") },
         { label: "Docs", click: () => routeToWindow("/docs") },
         { label: "Plans", click: () => routeToWindow("/plans") },
+        // The code editor (Files); Cmd-P inside it goes to a file.
+        { label: "Files", click: () => routeToWindow("/files") },
         { type: "separator" },
         // Same chords as the renderer's nav.back/nav.forward, following the
         // person's rebinding (menuKeys.js): the page handles the key first and
@@ -3164,16 +3377,23 @@ function buildAppMenu() {
 //
 // This needs no launchd, no Squirrel, no daemon, and reports real download
 // progress to the renderer over the existing `update-status` IPC.
+//
+// Windows rides the same run with a different artifact: latest.yml names the
+// NSIS installer, which is downloaded, hash-checked and staged; "Restart now"
+// (or quitting) runs it silently once this process exits (winInstaller.js).
 // ---------------------------------------------------------------------------
-const DESKTOP_FEED = "https://dl.codecast.sh/desktop/latest-mac.yml";
 const DESKTOP_BASE = "https://dl.codecast.sh/desktop";
+const DESKTOP_FEED = `${DESKTOP_BASE}/latest-mac.yml`;
+const WIN_FEED = `${DESKTOP_BASE}/latest.yml`;
+const IS_WIN = process.platform === "win32";
 // Our Apple Developer Team ID — the swapped bundle MUST be signed by us.
 const EXPECTED_TEAM_ID = "WRG9THCK9Q";
 
 // Most recent {status,version,percent}, replayed to any window that loads after
 // it was emitted (boot/reload) so the banner never misses the download.
 let lastUpdateStatus = null;
-// { version, incomingPath, bundlePath } once a verified bundle is staged.
+// { version, incomingPath, bundlePath } once a verified bundle is staged, or
+// { version, installerPath } on Windows.
 let stagedUpdate = null;
 // The in-flight update run and its abort handle. A promise (not a boolean
 // flag) so a user-initiated retry can abort a wedged download, WAIT for it to
@@ -3201,9 +3421,17 @@ function installedBundlePath() {
   return bundle.endsWith(".app") ? bundle : null;
 }
 
+// Where an update must write: the .app on macOS, the install directory on
+// Windows (per-user under %LOCALAPPDATA%\Programs, unless an organization
+// installed it for the machine).
+function installLocation() {
+  return IS_WIN ? path.dirname(app.getPath("exe")) : installedBundlePath();
+}
+
 // Which feed entries and bundles the updater accepts (zip name, version
 // floor, bundle version equal to the feed's) lives in updatePolicy.js.
-const { cmpVersions, parseFeed, plistVersion, bundleRefusal } = require("./updatePolicy");
+const { cmpVersions, parseFeed, parseWinFeed, plistVersion, bundleRefusal } = require("./updatePolicy");
+const { installerLaunch, signatureCheck, signatureAccepted, EXPECTED_PUBLISHER: EXPECTED_WIN_PUBLISHER } = require("./winInstaller");
 
 // Network layer (redirect-following GET, feed fetch, resumable download with
 // inactivity timeouts and abort support) lives in updaterNet.js — pure Node,
@@ -3237,16 +3465,17 @@ function rmrf(p) {
 // the in-flight one may be a download wedged on a dead socket, and returning
 // silently here is what made the retry button do nothing.
 async function checkForDesktopUpdate(opts = {}) {
-  if (process.platform !== "darwin" || !app.isPackaged) {
+  if (!(process.platform === "darwin" || IS_WIN) || !app.isPackaged) {
     if (opts.manual) showNativeNotification("Updates unavailable", "Auto-update only runs in the installed desktop app.");
     return;
   }
   // An organization that turns automatic updates off ships versions itself;
   // a person asking from the menu still can.
   if (!opts.manual && managedAutoUpdate() === "off") return;
-  // A bundle this user cannot write (root-owned, installed by Codecast.pkg)
-  // is updated by whoever installed it; the swap would only fail.
-  const bundle = installedBundlePath();
+  // A bundle this user cannot write (root-owned, installed by Codecast.pkg,
+  // or a per-machine install on Windows) is updated by whoever installed it;
+  // the swap would only fail.
+  const bundle = installLocation();
   if (bundle && !isWritable(bundle)) {
     if (opts.manual) showNativeNotification("Updates come from your organization", "Codecast was installed by your organization and updates when it ships a new version.");
     return;
@@ -3293,15 +3522,17 @@ function managedAutoUpdate() {
 }
 
 async function runDesktopUpdateCheck(opts) {
-  const bundle = installedBundlePath();
+  const bundle = installLocation();
   if (!bundle) return;
 
   const abort = new AbortController();
   updateAbort = abort;
   const work = path.join(app.getPath("userData"), "update-stage");
   try {
-    const { version, zip, sha512 } = parseFeed(await fetchText(DESKTOP_FEED));
-    if (!version || !zip || !sha512) throw new Error("could not parse feed");
+    const feed = IS_WIN ? parseWinFeed(await fetchText(WIN_FEED)) : parseFeed(await fetchText(DESKTOP_FEED));
+    const { version, sha512 } = feed;
+    const artifact = IS_WIN ? feed.installer : feed.zip;
+    if (!version || !artifact || !sha512) throw new Error("could not parse feed");
     if (cmpVersions(version, app.getVersion()) <= 0 && !opts.force) {
       if (opts.manual) showNativeNotification("Codecast is up to date", `You're on the latest version (${app.getVersion()}).`);
       return;
@@ -3310,35 +3541,18 @@ async function runDesktopUpdateCheck(opts) {
     emitUpdateStatus({ status: "available", version });
     rmrf(work);
     fs.mkdirSync(work, { recursive: true });
-    const zipPath = path.join(work, zip);
+    const artifactPath = path.join(work, artifact);
 
     emitUpdateStatus({ status: "downloading", version, percent: 0 });
-    const got = await downloadResumable(`${DESKTOP_BASE}/${zip}`, zipPath, {
+    const got = await downloadResumable(`${DESKTOP_BASE}/${artifact}`, artifactPath, {
       signal: abort.signal,
       onProgress: (percent) => emitUpdateStatus({ status: "downloading", version, percent }),
     });
     if (got !== sha512) throw new Error("sha512 mismatch");
 
-    const extractDir = path.join(work, "extract");
-    fs.mkdirSync(extractDir, { recursive: true });
-    const ex = await execFileP("/usr/bin/ditto", ["-x", "-k", zipPath, extractDir]);
-    if (!ex.ok) throw new Error("extract failed");
-    const newApp = path.join(extractDir, "Codecast.app");
-    if (!fs.existsSync(newApp)) throw new Error("Codecast.app missing from archive");
-    if (!(await verifyBundleSignature(newApp))) throw new Error("signature/team verification failed");
-    const plist = await execFileP("/usr/bin/plutil", ["-convert", "xml1", "-o", "-", path.join(newApp, "Contents", "Info.plist")]);
-    const refusal = bundleRefusal({ feedVersion: version, bundleVersion: plist.ok ? plistVersion(plist.stdout) : null, runningVersion: app.getVersion(), force: opts.force });
-    if (refusal) throw new Error(refusal);
-
-    // Pre-stage a sibling copy on the SAME volume as the running bundle so the
-    // post-quit swap is just two atomic renames (minimal downtime, no half-state).
-    const incoming = path.join(path.dirname(bundle), ".Codecast.app.incoming");
-    rmrf(incoming);
-    const cp = await execFileP("/usr/bin/ditto", [newApp, incoming]);
-    if (!cp.ok) throw new Error("stage copy failed");
-    rmrf(work);
-
-    stagedUpdate = { version, incomingPath: incoming, bundlePath: bundle };
+    stagedUpdate = IS_WIN
+      ? await stageWindowsInstaller(artifactPath, version)
+      : await stageMacBundle({ zipPath: artifactPath, work, bundle, version, force: opts.force });
     emitUpdateStatus({ status: "ready", version });
     showNativeNotification(
       `Codecast ${version} is ready`,
@@ -3357,11 +3571,56 @@ async function runDesktopUpdateCheck(opts) {
   }
 }
 
+// Extract the verified zip, hold it to our team's signature and the feed's
+// version, and pre-stage a sibling copy on the SAME volume as the running
+// bundle so the post-quit swap is just two atomic renames (minimal downtime,
+// no half-state).
+async function stageMacBundle({ zipPath, work, bundle, version, force }) {
+  const extractDir = path.join(work, "extract");
+  fs.mkdirSync(extractDir, { recursive: true });
+  const ex = await execFileP("/usr/bin/ditto", ["-x", "-k", zipPath, extractDir]);
+  if (!ex.ok) throw new Error("extract failed");
+  const newApp = path.join(extractDir, "Codecast.app");
+  if (!fs.existsSync(newApp)) throw new Error("Codecast.app missing from archive");
+  if (!(await verifyBundleSignature(newApp))) throw new Error("signature/team verification failed");
+  const plist = await execFileP("/usr/bin/plutil", ["-convert", "xml1", "-o", "-", path.join(newApp, "Contents", "Info.plist")]);
+  const refusal = bundleRefusal({ feedVersion: version, bundleVersion: plist.ok ? plistVersion(plist.stdout) : null, runningVersion: app.getVersion(), force });
+  if (refusal) throw new Error(refusal);
+
+  const incoming = path.join(path.dirname(bundle), ".Codecast.app.incoming");
+  rmrf(incoming);
+  const cp = await execFileP("/usr/bin/ditto", [newApp, incoming]);
+  if (!cp.ok) throw new Error("stage copy failed");
+  rmrf(work);
+  return { version, incomingPath: incoming, bundlePath: bundle };
+}
+
+// The installer stays where it downloaded until it runs. Once Windows builds
+// are signed, it must also carry our publisher's valid signature.
+async function stageWindowsInstaller(installerPath, version) {
+  if (EXPECTED_WIN_PUBLISHER) {
+    const { command, args } = signatureCheck(installerPath);
+    const out = await execFileP(command, args);
+    if (!signatureAccepted(out.stdout)) throw new Error(`installer signature refused: ${out.stdout.trim()}`);
+  }
+  return { version, installerPath };
+}
+
 // Apply the staged update: a detached helper waits for THIS process to exit,
 // swaps the bundle via two atomic renames, clears quarantine, then (when asked)
 // relaunches us in the FOREGROUND. Our own exit is what lets the rename succeed.
+// On Windows the helper runs the staged installer instead.
 let updateInstallTriggered = false;
 function spawnUpdateSwap({ relaunch }) {
+  if (stagedUpdate.installerPath) {
+    try {
+      const { command, args } = installerLaunch({ pid: process.pid, installer: stagedUpdate.installerPath, relaunch });
+      spawn(command, args, { detached: true, stdio: "ignore", windowsHide: true }).unref();
+    } catch (e) {
+      console.error("update installer failed to spawn:", e?.message);
+    }
+    return;
+  }
   const { incomingPath, bundlePath } = stagedUpdate;
   const oldPath = path.join(path.dirname(bundlePath), ".Codecast.app.old");
   const pid = process.pid;
@@ -3428,10 +3687,12 @@ shellIpc.handle("show-notification", (_e, payload) => bannerGate.admit(describeW
 
 // OS-level permissions (notifications, microphone, camera, screen) read from
 // the OS itself — see osPermissions.js. Unpackaged dev runs register with
-// macOS under Electron's own bundle id, so System Settings opens that one.
+// macOS under Electron's own bundle id, so System Settings opens that one,
+// and macOS will not let that bundle ask for notifications at all.
 const osPermissions = createOsPermissions({
   electron: { systemPreferences, desktopCapturer, shell },
   bundleId: app.isPackaged ? "sh.codecast.desktop" : "com.github.Electron",
+  notificationsGrantable: app.isPackaged,
 });
 modernNotify = osPermissions.notify;
 // Clicks are heard from boot, not from this run's first banner: a banner
@@ -3515,14 +3776,25 @@ shellIpc.on("compose-submit", (_e, data) => {
   }
 });
 
+// The OS emoji picker (macOS Character Viewer, Windows emoji panel). It types
+// into whatever field has focus, so the page focuses its own field first;
+// false tells the page to show the keyboard shortcut instead.
+shellIpc.handle("app:showEmojiPanel", () => {
+  if (!app.isEmojiPanelSupported()) return false;
+  app.showEmojiPanel();
+  return true;
+});
+
 // Settings IPC
+shellIpc.handle("toggle-environment", (_event, path) => { requestEnvironmentSwitch(path); return true; });
 shellIpc.handle("get-shortcuts", () => loadSettings());
 // Richer readout for the settings UI: current bindings, the defaults (so the
 // web can offer "reset to default" without hardcoding them), and which
 // bindings failed to register (owned by another app / malformed).
 shellIpc.handle("get-shortcut-config", () => ({
   shortcuts: loadSettings(),
-  defaults: DEFAULT_SHORTCUTS,
+  // Only what this platform's shell can run: Settings offers a row per key here.
+  defaults: defaultsFor(process.platform),
   issues: shortcutIssues,
 }));
 shellIpc.handle("set-shortcut", (_e, key, accelerator) => {
@@ -3650,6 +3922,7 @@ const SHORTCUT_HANDLERS = {
   },
   togglePalette: () => togglePalette(),
   newSession: () => showCompose(),
+  screenshotSession: () => void composeShot.start(),
   toggleEnv: () => toggleEnvironment(),
   toggleAgentDock: () => summonAgentDock(),
 };
@@ -3670,8 +3943,10 @@ function registerShortcuts() {
     // A feature's key is held only while the feature is on: a dock that was
     // turned off must not take a chord away from every other app.
     if (key === "toggleAgentDock" && !loadAgentDock().enabled) continue;
-    // Switch Environment exists in a from-source run only (LOCAL_DEV_ALLOWED).
+    // Switch Environment exists only where the local site may load (LOCAL_DEV_ALLOWED).
     if (key === "toggleEnv" && !LOCAL_DEV_ALLOWED) continue;
+    // A feature this platform's shell does not have (shortcutSettings.js).
+    if (!shortcutAvailable(key, process.platform)) continue;
     let ok = false;
     // register() returns false when another app already holds the accelerator
     // and throws on a malformed one — both must land in issues, not crash.
@@ -3682,6 +3957,8 @@ function registerShortcuts() {
     }
     if (!ok) shortcutIssues[key] = acc;
   }
+  // unregisterAll above took the installed apps' shortcuts too.
+  appsHost.reregisterShortcuts();
 }
 
 // The app's own windows keep their warnings and errors on disk
@@ -3784,6 +4061,22 @@ app.whenReady().then(() => {
     website: "https://codecast.sh",
   });
   createWindow();
+  // Installed apps: re-seal macOS bundles before any shim connects, serve
+  // their socket, and open the app a shortcut launch asked for.
+  appsHost.start();
+  appsHost.handleArgv(process.argv);
+  if (SMOKE_TEST) {
+    runSmokeTest(mainWindow, {
+      ...SMOKE_TEST,
+      isLoaded: (url) => !isRecoveryUrl(url) && url.startsWith(currentBaseUrl),
+      // The web app hides #boot-shell once it has drawn (packages/web/index.html).
+      drawnProbe: `(() => { const b = document.getElementById("boot-shell"); return !b || b.dataset.hidden === "true" || getComputedStyle(b).display === "none"; })()`,
+      info: { version: app.getVersion(), platform: process.platform, arch: process.arch, packaged: app.isPackaged, baseUrl: currentBaseUrl },
+    }).then((report) => {
+      console.log(`smoke test: ${report.ok ? "ok" : `FAILED: ${report.error}`} (${SMOKE_TEST.dir})`);
+      app.exit(report.ok ? 0 : 1);
+    });
+  }
   createTray();
   buildAppMenu();
   createPaletteWindow();
@@ -3812,8 +4105,10 @@ app.whenReady().then(() => {
   // usually already staged + "ready" by the time the user notices the banner),
   // then re-check hourly. The actual install only happens on a deliberate
   // "Restart now" — see checkForDesktopUpdate / installUpdateAndRestart.
-  setTimeout(() => { checkForDesktopUpdate(); }, 8000);
-  setInterval(() => { checkForDesktopUpdate(); }, 60 * 60 * 1000);
+  if (!SMOKE_TEST) {
+    setTimeout(() => { checkForDesktopUpdate(); }, 8000);
+    setInterval(() => { checkForDesktopUpdate(); }, 60 * 60 * 1000);
+  }
 });
 
 app.on("activate", () => {

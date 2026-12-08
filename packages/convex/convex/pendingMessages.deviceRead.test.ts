@@ -1,0 +1,147 @@
+// The daemon's pending read (collectDeliverableForOwner) on the real schema and its indexes. Read as the account's 500
+// oldest rows, one device's stuck backlog hid every other device's messages: on Dec 1 a fleet of line hosts held
+// hours of pending Build briefs (about 28 KB each), and no other machine of the account delivered anything from 23:07Z
+// to 07:40Z. Convex caps a function at 4096 index reads and 16 MiB (sessionQueryCore.ts), which the read is held to.
+import { expect, test } from "bun:test";
+import { convexTest } from "convex-test";
+import schema from "./schema";
+import { collectDeliverableForOwner, pendingBacklogPage } from "./pendingMessages";
+import { UNOWNED_TARGET_DEVICE } from "./pendingMessageWrites";
+
+const modules = {
+  "./_generated/api.ts": () => import("./_generated/api"),
+  "./_generated/server.ts": () => import("./_generated/server"),
+};
+const BRIEF = "x".repeat(32 * 1024);
+const MiB = 1024 * 1024;
+
+// The read through a db that counts index reads and the bytes of every document they return.
+function measured(db: any) {
+  const spent = { reads: 0, bytes: 0 };
+  const count = <T>(doc: T): T => { if (doc) spent.bytes += JSON.stringify(doc).length; return doc; };
+  const range = (r: any): any => ({
+    take: async (n: number) => (await r.take(n)).map(count),
+    first: async () => count(await r.first()),
+    collect: async () => (await r.collect()).map(count),
+    order: (o: "asc" | "desc") => range(r.order(o)),
+  });
+  return {
+    spent,
+    db: {
+      get: async (id: any) => { spent.reads++; return count(await db.get(id)); },
+      query: (table: string) => ({ withIndex: (name: string, b: any) => { spent.reads++; return range(db.query(table).withIndex(name, b)); } }),
+    },
+  };
+}
+
+// Rows of one owner, inserted in order: the read takes the oldest first within each index.
+const conversation = (ctx: any, user: any, owner_device_id?: string) => ctx.db.insert("conversations", {
+  user_id: user, agent_type: "claude_code", session_id: crypto.randomUUID(), started_at: 1, updated_at: 1,
+  message_count: 0, is_private: false, status: "active", ...(owner_device_id ? { owner_device_id } : {}),
+} as any);
+let at = 0;
+const queue = (ctx: any, user: any, conversation_id: any, content: string, target?: string) => ctx.db.insert("pending_messages", {
+  conversation_id, from_user_id: user, owner_user_id: user, content, status: "pending", created_at: ++at, retry_count: 0,
+  ...(target !== undefined ? { target_device_id: target } : {}),
+} as any);
+const owner = (t: ReturnType<typeof convexTest>) => t.run((ctx) => ctx.db.insert("users", { name: "Owner" } as any));
+
+test("600 large stuck rows on another device: this device still gets its fresh row, inside Convex's read limits", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const fresh = await t.run(async (ctx) => {
+    for (let i = 0; i < 600; i++) await queue(ctx, user, await conversation(ctx, user, "line-host"), BRIEF, "line-host");
+    return queue(ctx, user, await conversation(ctx, user, "laptop"), "a fresh brief", "laptop");
+  });
+  const { rows, spent } = await t.run(async (ctx) => {
+    const m = measured(ctx.db);
+    const found = await collectDeliverableForOwner(m as any, user, "laptop");
+    return { rows: found.map((r: any) => r._id), spent: m.spent };
+  });
+  expect(rows).toEqual([fresh]);
+  expect(spent.bytes).toBeLessThan(16 * MiB);
+  expect(spent.reads).toBeLessThan(4096);
+}, 120_000);
+
+test("600 large stuck rows of this device's own: it drains them 200 at a time, oldest first, inside the same limits", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const firstRow = await t.run(async (ctx) => {
+    let first: any;
+    for (let i = 0; i < 600; i++) {
+      const id = await queue(ctx, user, await conversation(ctx, user, "laptop"), BRIEF, "laptop");
+      first ??= id;
+    }
+    return first;
+  });
+  const { rows, spent } = await t.run(async (ctx) => {
+    const m = measured(ctx.db);
+    const found = await collectDeliverableForOwner(m as any, user, "laptop");
+    return { rows: found.map((r: any) => r._id), spent: m.spent };
+  });
+  expect(rows).toHaveLength(200);
+  expect(rows[0]).toBe(firstRow);
+  expect(spent.bytes).toBeLessThan(16 * MiB);
+  expect(spent.reads).toBeLessThan(4096);
+}, 120_000);
+
+test("a conversation's row from before the stamp, past the account-wide read, still goes out before its newer one", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const old = await t.run(async (ctx) => {
+    for (let i = 0; i < 100; i++) await queue(ctx, user, await conversation(ctx, user, "line-host"), "stuck", "line-host");
+    const mine = await conversation(ctx, user, "laptop");
+    const before = await queue(ctx, user, mine, "queued before the stamp");
+    await queue(ctx, user, mine, "queued after", "laptop");
+    return before;
+  });
+  const rows = await t.run(async (ctx) => (await collectDeliverableForOwner(ctx as any, user, "laptop")).map((r: any) => r._id));
+  expect(rows).toEqual([old]);
+});
+
+test("an unowned conversation's row reaches the owner's devices through its stamp, past another device's backlog", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const unowned = await t.run(async (ctx) => {
+    for (let i = 0; i < 100; i++) await queue(ctx, user, await conversation(ctx, user, "line-host"), "stuck", "line-host");
+    return queue(ctx, user, await conversation(ctx, user), "first come", UNOWNED_TARGET_DEVICE);
+  });
+  const rows = await t.run(async (ctx) => (await collectDeliverableForOwner(ctx as any, user, "laptop")).map((r: any) => r._id));
+  expect(rows).toEqual([unowned]);
+});
+
+test("the backlog count groups rows by owner and device, with the oldest of each and no message text, a page at a time", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const first = await t.run(async (ctx) => {
+    const host = await conversation(ctx, user, "line-host");
+    const oldest = await queue(ctx, user, host, BRIEF, "line-host");
+    for (let i = 0; i < 2; i++) await queue(ctx, user, host, BRIEF, "line-host");
+    await queue(ctx, user, await conversation(ctx, user, "laptop"), "mine", "laptop");
+    await queue(ctx, user, await conversation(ctx, user), "unowned", UNOWNED_TARGET_DEVICE);
+    await ctx.db.patch(await queue(ctx, user, host, "delivered already", "line-host"), { status: "delivered" } as any);
+    return ((await ctx.db.get(oldest)) as any).created_at as number;
+  });
+  const totals = new Map<string, { count: number; oldest: number }>();
+  let cursor: string | null = null, pages = 0, said = "";
+  for (;;) {
+    const page: any = await t.run((ctx) => (pendingBacklogPage as any)._handler(ctx, { cursor, numItems: 2 }));
+    pages++;
+    said += JSON.stringify(page);
+    for (const g of page.groups) {
+      const key = `${g.owner_device_id}:${g.status}`, had = totals.get(key);
+      totals.set(key, { count: (had?.count ?? 0) + g.count, oldest: Math.min(had?.oldest ?? Infinity, g.oldest_created_at) });
+      expect(g.owner_user_id).toBe(String(user));
+    }
+    if (page.isDone) break;
+    cursor = page.continueCursor;
+  }
+  expect(pages).toBeGreaterThan(1);
+  expect(Object.fromEntries(totals)).toEqual({
+    "line-host:pending": { count: 3, oldest: first },
+    "laptop:pending": { count: 1, oldest: first + 3 },
+    "none:pending": { count: 1, oldest: first + 4 },
+  });
+  expect(said).not.toContain("xxxx");
+  expect(said).not.toContain("mine");
+});

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Command } from "commander";
 import { sessionIdFromEnv } from "./sessionIdentity.js";
-import { printSendStatus, registerSessionSendCommand } from "./sessionSendCommand.js";
+import { printSendResult, printSendStatus, registerSessionSendCommand } from "./sessionSendCommand.js";
 
 function command(env: NodeJS.ProcessEnv = {}, response: Record<string, unknown> = {}, failure?: Error) {
   const requests: Array<{ path: string; body: Record<string, unknown> }> = [];
@@ -155,6 +155,39 @@ describe("a refused send", () => {
 
 const plain = (lines: string[]) => lines.join("\n").replace(/\x1b\[[0-9;]*m/g, "");
 
+// The server tells a sender about a send only when there is something to do
+// (planStuckSendNotify: the target is gone, its terminal cannot take the
+// message, or its arrival was never confirmed), or when a send waiting on an
+// offline, busy or stuck target passes 60 minutes. A shorter wait is not
+// reported, so neither the help nor the receipt may promise a notice for it.
+describe("what a sender is told about a waiting message", () => {
+  const help = () => {
+    const program = new Command();
+    registerSessionSendCommand(program, { currentSession: () => null, post: async () => ({}), print: () => {} });
+    return program.commands.find((cmd) => cmd.name() === "send")!.description().replace(/\s+/g, " ");
+  };
+
+  test("the help promises a notice only past 60 minutes", () => {
+    expect(help()).not.toContain("your session is told why: the target is offline");
+    expect(help()).toContain("A send still waiting after 60 minutes is reported once");
+    expect(help()).toContain("cast send <session_id> --status");
+  });
+
+  test("the queued receipt promises no early notice either", async () => {
+    const cli = command({ CODEX_THREAD_ID: "t" }, { arrives: "when_online", target_live: false });
+    await cli.run("are you there?");
+    expect(plain(cli.output)).not.toContain("You'll be told");
+    expect(plain(cli.output)).toContain("cast send jx7c6zk --status");
+  });
+});
+
+test("a queued receipt with no session id to name ends without a command", () => {
+  const out: string[] = [];
+  printSendResult({ arrives: "when_online", from_short_id: "jx7abcd" }, (t) => out.push(t), { target: "", label: "@reviewer", fromSession: true });
+  expect(plain(out)).toContain("It is kept until then; a send still waiting after 60 minutes is reported once.");
+  expect(plain(out)).not.toContain("cast send");
+});
+
 describe("the receipt says when the message arrives", () => {
   const cases: Array<[string, string]> = [
     ["now", "sent to jx7c6zk from jx7abcd, arrives now"],
@@ -163,7 +196,7 @@ describe("the receipt says when the message arrives", () => {
     ["after_prompt", "sent to jx7c6zk from jx7abcd, arrives once someone answers the prompt open in it"],
     ["after_start", "sent to jx7c6zk from jx7abcd, arrives once it finishes starting"],
     ["on_resume", "sent to jx7c6zk from jx7abcd, arrives once its machine resumes it"],
-    ["when_online", "queued for jx7c6zk from jx7abcd, arrives when its machine comes back online. You'll be told if it is still waiting after a few minutes."],
+    ["when_online", "queued for jx7c6zk from jx7abcd, arrives when its machine comes back online. It is kept until then; a send still waiting after 60 minutes is reported once: cast send jx7c6zk --status shows where it stands."],
     ["held", "queued for jx7c6zk from jx7abcd, arrives only after a person clears its safety stop."],
     ["never", "queued for jx7c6zk from jx7abcd, arrives never: a run's log has no agent, so it stays on the run's record."],
   ];
@@ -229,6 +262,30 @@ describe("--status", () => {
       await expect(cli.run(...args)).rejects.toThrow(message);
       expect(cli.requests).toHaveLength(0);
     }
+  });
+
+  test("--json prints the rows as the server sent them, uncoloured", async () => {
+    const sends = [
+      { created_at: 1_000, status: "delivered", typed_in_at: 2_000, delivered_at: 3_000, intent: "request", preview: "can you take auth?" },
+      { created_at: 4_000, status: "undeliverable", reason: "terminal waiting for a human answer", intent: "inform", preview: "fyi" },
+    ];
+    const cli = command({ CODEX_THREAD_ID: "t" }, { sends });
+    await cli.run("--status", "--json");
+    expect(cli.requests).toEqual([{ path: "/cli/messages/status", body: { to: "jx7c6zk", from: "t" } }]);
+    expect(cli.output).toHaveLength(1);
+    expect(JSON.parse(cli.output[0])).toEqual({ to_short_id: "jx7c6zk", sends });
+  });
+
+  test("--json with no sends is an empty list, not a sentence", async () => {
+    const cli = command({ CODEX_THREAD_ID: "t" }, { sends: [] });
+    await cli.run("--status", "--json");
+    expect(JSON.parse(cli.output.join("\n"))).toEqual({ to_short_id: "jx7c6zk", sends: [] });
+  });
+
+  test("--json without --status is refused before anything is sent", async () => {
+    const cli = command({ CODEX_THREAD_ID: "t" });
+    await expect(cli.run("--json", "hello")).rejects.toThrow("--json goes with --status");
+    expect(cli.requests).toHaveLength(0);
   });
 
   test("one line per send: state, times, intent, preview", () => {

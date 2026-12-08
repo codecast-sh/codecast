@@ -1,15 +1,20 @@
 /* The decision document (docs/architecture/decisions-as-documents.md D4).
    A reading page, not a card: the question is set large in the serif the
    docs use, the meta is a definition grid that collapses to one column on a
-   phone, the ladder is a rail of hops, and the options are full width rows. */
+   phone, the ladder is a rail of hops, and the options are full width rows.
+   The question scales with the page's own width (a pane beside others is
+   narrow on a wide window), and a long question one step smaller, so it
+   leaves the rest of the decision on screen. */
+.decision-doc { container-type: inline-size; }
 .decision-doc .decision-question {
   font-family: var(--font-serif), serif;
   font-weight: 500;
-  font-size: clamp(1.4rem, 1.1rem + 1.4vw, 2rem);
+  font-size: clamp(1.2rem, 0.6rem + 2.4cqi, 2rem);
   line-height: 1.2;
   letter-spacing: -0.01em;
   text-wrap: balance;
 }
+.decision-doc .decision-question[data-long] { font-size: clamp(1.1rem, 0.5rem + 1.9cqi, 1.6rem); line-height: 1.25; }
 .decision-doc .decision-kicker {
   font-size: var(--fs-mark);
   text-transform: uppercase;
@@ -135,7 +140,13 @@
   }
   .decision-sheet-grid[data-split="true"] > .decision-sheet-context { max-width: var(--conv-col-w, 56rem); }
   .decision-sheet-grid[data-split="true"] > .decision-sheet-options { position: sticky; top: 0; }
+  /* The thread sits under the reasoning at the same measure, and the options
+     stand beside both, so they stay in view down the whole of a long thread. */
+  .decision-sheet-grid[data-split="true"] > .decision-sheet-thread { grid-column: 1; max-width: var(--conv-col-w, 56rem); }
+  .decision-sheet-grid[data-split="true"]:has(> .decision-sheet-thread:not(:empty)) > .decision-sheet-options { grid-column: 2; grid-row: 1 / span 2; }
 }
+/* A thread nobody has written in draws nothing, and takes no row. */
+.decision-sheet-thread:empty { display: none; }
 
 /* The compact card (the queue, a task, a gate) reads like the document page,
    at list density: the question set in the same serif, the context in the
@@ -165,6 +176,9 @@
 .decision-card .decision-card-body :where(pre) { margin: 0.4em 0; }
 .decision-card .decision-card-body > :first-child { margin-top: 0; }
 .decision-card .decision-card-body > :last-child { margin-bottom: 0; }
+/* The way to the whole body reads as a link: it is how the decision is read, not a footnote. */
+.decision-card .decision-read-more { color: var(--sol-blue); }
+.decision-card .decision-read-more:hover { color: var(--sol-text); }
 
 /* The call to action: the decision a task is held on. A tint and a warm edge,
    no shout — the card is already the only thing between the reader and the
@@ -185,4 +199,45 @@
   color: var(--sol-text);
   border: 1px solid color-mix(in srgb, var(--sol-text-dim) 35%, var(--sol-border));
   background: color-mix(in srgb, var(--sol-text-dim) 8%, transparent);
+}
+
+.decision-doc .decision-next-bar {
+  position: sticky; bottom: 0; z-index: 10;
+  padding: 0.75rem 0;
+  border-top: 1px solid color-mix(in srgb, var(--sol-border) 70%, transparent);
+  background: color-mix(in srgb, var(--sol-bg) 92%, transparent);
+  backdrop-filter: blur(8px);
+}
+
+/* The way through the queue, pinned to the top so it is never a scroll away. */
+.decision-doc { --decision-nav-h: 2.75rem; }
+.decision-doc .decision-nav {
+  position: sticky; top: 0; z-index: 11;
+  height: var(--decision-nav-h);
+  margin: -1.5rem -1rem 0; padding: 0 1rem;
+  background: color-mix(in srgb, var(--sol-bg) 92%, transparent);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid color-mix(in srgb, var(--sol-border) 50%, transparent);
+}
+.decision-doc.decision-doc-nav .cc-verdict-bar { top: var(--decision-nav-h); }
+
+/* The answered feed (AnsweredFeed): decisions read in a column, a day at a
+   time. The question keeps the document's serif at a feed's size, and a long
+   context folds under a fade until the reader opens it. */
+.decision-feed .decision-feed-day {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 1.25rem 0 0.6rem;
+  background: var(--sol-bg);
+}
+.decision-feed .decision-feed-day span { opacity: 0.7; }
+.decision-feed .decision-question { font-size: clamp(1.15rem, 1rem + 0.6vw, 1.4rem); }
+.decision-feed .decision-feed-folded {
+  max-height: 18rem;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, #000 70%, transparent);
 }

@@ -22,3 +22,22 @@ export function recoverSwallowedPrompt(
   }
   return { prompts: prompts ?? [], subagent };
 }
+
+// The machine a spawn names when its folder is on this machine. A worker runs
+// beside its spawner's checkout, and a folder outside home (a /tmp scratch
+// worktree) exists only here. Left unnamed, the server routes by path or to
+// the saved default machine, and the start lands on a machine without the
+// folder. Any other spawn keeps that routing: a folder in home is on every
+// machine, or folder sync fetches it to whichever machine takes it.
+export function spawnStartDevice(opts: {
+  device?: string;
+  worker: boolean;
+  cloud: boolean;
+  folderHere: boolean;
+  folderOutsideHome: boolean;
+  thisDevice: string;
+}): string | undefined {
+  if (opts.device) return opts.device;
+  if (opts.cloud || !opts.folderHere) return undefined;
+  return opts.worker || opts.folderOutsideHome ? opts.thisDevice : undefined;
+}

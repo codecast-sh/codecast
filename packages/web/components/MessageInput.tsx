@@ -3,8 +3,8 @@ import { awaitingOkIds } from "../lib/decisionQueue";
 import { hostedComposerWords, hostedLastExchange, type HostedLast } from "../lib/hostedComposer";
 import { HostedStatusLine } from "./conversation/HostedStatusLine";
 import { useIsHostedConversation } from "../hooks/useConversationAgentType";
-import { useAllowanceOut } from "./simple/usePlanFigures";
-import { useContext, useLayoutEffect, useRef, useState, useMemo, useCallback, memo, lazy, Suspense, type ReactElement } from "react";
+import { useSendHold } from "../hooks/useSendHold";
+import { useContext, useLayoutEffect, useRef, useState, useMemo, useCallback, memo, Suspense, type ReactElement } from "react";
 import { RevealInBandCtx } from "../lib/revealHost";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { useWatchEffect } from "../hooks/useWatchEffect";
@@ -13,20 +13,21 @@ import { armJointSend, disarmJointSend, jointSendReady, takeJointSend } from "..
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { createPortal } from "react-dom";
 import { compressImage } from "../lib/compressImage";
+import { seedComposer } from "../lib/composerPrefill";
 import { captureError } from "../lib/analytics";
 import { uploadBlobToStorage } from "../lib/uploadBlob";
-import { textareaCaretRect } from "../lib/textareaCaret";
 import { classifyApiErrorBanner, ACTIVE_AGENT_STATUSES, isHostedAgentType, type AgentStatus } from "@codecast/shared/contracts";
 import { useRunnerSilence } from "../hooks/useRunnerSilence";
 import { HOSTED_IMAGE_REFUSAL } from "@codecast/shared/contracts/assistant";
 import { useLimitRecovery } from "../hooks/useLimitRecovery";
 import { useCoarseNow, useNowWhen } from "../hooks/useCoarseNow";
-import { formatCountdown, HIBERNATED_COPY } from "@codecast/shared/contracts";
+import { formatCountdown, HIBERNATED_COPY, personalSettingOn } from "@codecast/shared/contracts";
 import { parseLimitResetAt } from "../lib/limitReset";
-import { pendingImageUploads, persistDraftImages, restoreDraftImages, settleDraftImageUpload } from "../lib/draftImages";
+import { pendingImageUploads, persistDraftImages, restoreDraftImages, settleDraftImageUpload, staleDraftPreviewIds } from "../lib/draftImages";
 import { cancelPendingSend } from "../lib/cancelPendingSend";
 import { cancelDraftWrite, scheduleDraftWrite } from "../lib/pendingDraftWrites";
 import { isResentCopyOfSentMessage } from "../lib/staleDraft";
+import { forgetSacred, readSacred, writeSacred } from "../lib/composerSacredInput";
 import type { SkillItem } from "../lib/conversationProcessor";
 import { KeyCap, ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { QUEUE_CHORD } from "../shortcuts/sendChords";
@@ -34,7 +35,7 @@ import { toast } from "sonner";
 import { toastWriteError } from "../lib/dispatchBinding";
 import { appendToDraft } from "../lib/quoteFormat";
 import { imagePlaceholderToken, insertImagePlaceholder, dropImagePlaceholder } from "../lib/imagePlaceholder";
-import { attachReviewForSend, attachReviewToMessage, batchSendWords, quotedImages } from "../lib/reviewActions";
+import { attachReviewForSend, attachReviewToMessage, batchSendWords, composerMarkers, dropComposerPins, quotedImages } from "../lib/reviewActions";
 import { useShallow } from "zustand/react/shallow";
 import { uploadMarkedImage } from "../lib/markedImage";
 import { enterReviewFromComposer } from "../lib/reviewNav";
@@ -47,56 +48,44 @@ import { useMutation, useConvex } from "convex/react";
 import { api as _typedApi } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { HandoffPicker, useOwnersFromStore } from "./OwnersBadge";
-import { usePendingMessageStatus } from "../hooks/useSyncPendingPermissions";
+import { ComposerOwnerStrip } from "./conversation/ComposerOwnerStrip";
+import { usePendingMessageStatus, useStuckSendGate } from "../hooks/useSyncPendingPermissions";
 import { useInboxStore, isConvexId, convHasPendingSend, viewerCommandsSession, type OptimisticImage } from "../store/inboxStore";
 import { useChangedState } from "../hooks/useChangedState";
 import { isParkedDispatchError } from "../store/mutativeMiddleware";
-import { windowOrgTree } from "../store/orgSlice";
-import { useCurrentUser } from "../hooks/useCurrentUser";
 import { soundSend } from "../lib/sounds";
 import type { MentionItem } from "./editor/MentionList";
-import { MentionMenu } from "./editor/MentionMenu";
-import { mergeMentionSuggestions, mentionViewTimes, orderMentionItems } from "../lib/mentionRanking";
-import { Maximize2, Minimize2, Split, Archive, ArrowRightLeft } from "lucide-react";
+import { Maximize2, Minimize2, Split, Archive, ArrowRightLeft, MonitorPlay, Paperclip } from "lucide-react";
+import { formatCallTime } from "@codecast/shared/contracts";
+import { isRecordingFile, useScreenRecordingAttach } from "../hooks/useScreenRecordingAttach";
+import { useFileAttach } from "../hooks/useFileAttach";
+import { ComposerAttachButton } from "./chat/ComposerAttachButton";
+import { DictateControls } from "./dictation/DictateControls";
+import { composerChord, isReplayedKey, replayKey, useComposerDictation } from "../lib/dictation/useDictation";
 import type { ComposeEditorHandle } from "./editor/ComposeEditor";
-import { useMentionQuery, useMentionServerSearch, sessionMentionTeamId, SERVER_MENTION_TYPES, matchScore, filterMentionItems, channelMentionItems } from "../hooks/useMentionQuery";
-import { mentionContextFor } from "../lib/mentionContext";
-import { parseChatDraftKey } from "../lib/chatDraftKey";
+import { useComposerAutocomplete, useComposerMentionScope, useExpandMentions } from "../hooks/useComposerAutocomplete";
 import { inFlightPending, isAliveIdleStatus, pendingRowHoldReason, type LiveAgentStatus } from "../lib/pendingBanner";
-import { expandEntityMentions } from "../lib/mentionExpansion";
-import { identityLine } from "../lib/sessionIdentity";
-import { identityPrefsNow } from "../hooks/useIdentityPrefs";
 import { ghostRestartContextFor, deriveRestartStage, restartPhaseOf } from "../hooks/useSessionRestart";
 import { useConversationCommands } from "../hooks/useSessionCommands";
-import { latestRestartRow, requestSessionRestart } from "../lib/sessionCommands";
+import { latestRestartRow, recoveryProgressSince, requestSessionRestart, sessionCommandStartedAt } from "../lib/sessionCommands";
 import { useSwipeToDismiss } from "../hooks/useSwipeToDismiss";
 import { WorkingStatusLine } from "./conversation/sessionChrome";
 import { LiveCompactionCard } from "./conversation/CompactionProgressCard";
 import { followRestoredConversation } from "../lib/followRestoredConversation";
-import { SLASH_QUERY_RE, SLASH_TRIGGER_RE, matchSlashSkills } from "../lib/sessionSkills";
-import { parseSideQuestion, withSideQuestionCommand } from "../lib/builtinCommands";
+import { parseSideQuestion } from "../lib/builtinCommands";
 import { useSharedDraft } from "../hooks/useSharedDraft";
 import { SharedCarets } from "./SharedCarets";
-import { useFileSearch } from "../lib/fsBrowse";
 import { findSecrets, type FoundSecret } from "@codecast/shared/contracts/secretShapes";
 import { ComposerCatch } from "./secrets/ComposerCatch";
 import { runningSubagents } from "../lib/runningSubagents";
 import { StopConfirm, type StopRequest } from "./conversation/StopConfirm";
 import { stopNeedsConfirm } from "../lib/stopNeedsConfirm";
+import { lazyNamed } from "../lib/lazyNamed";
+import { AttachedImage, AttachedImageNotes, AttachedImagePinCount } from "./ImageGallery";
 
 const api = _typedApi as any;
-const ComposeEditor = lazy(() => import("./editor/ComposeEditor").then((m) => ({ default: m.ComposeEditor })));
+const ComposeEditor = lazyNamed(() => import("./editor/ComposeEditor"), "ComposeEditor");
 
-// An @-mention query may contain spaces so multi-word titles are searchable: a
-// first token (possibly empty, so a bare "@" still opens recents) plus up to 4
-// more space-separated words, with an optional trailing space so the popup stays
-// open while you pause mid-phrase. Only an ASCII space extends it — a tab or
-// newline still terminates the mention. The 4-word cap stops it eating a whole
-// sentence, and once a phrase settles on zero matches the trigger latches shut
-// (mentionDeadEndRef below), so a stray "@foo bar baz" quietly falls back to
-// prose instead of re-searching on every keystroke.
-// MENTION_TRIGGER_RE matches at the cursor (text before the caret, $-anchored);
-// MENTION_QUERY_RE re-extracts the same body from the text after the "@".
 // Native textarea autosize (Chromium 123+ / the Electron desktop app): the
 // browser grows the field with content, replacing the JS write→measure→write
 // autosize that forced two full-page reflows per keystroke. Safari falls back
@@ -107,43 +96,12 @@ const ComposeEditor = lazy(() => import("./editor/ComposeEditor").then((m) => ({
 // that frame can spare, so a long draft never pushes the host's other rows
 // out of its clip. The element that carries the cap (the textarea, or the
 // expanded editor's box) wears data-composer-field so a host can measure it.
-// Chat's caret-anchored @ and # popup. Wide enough that a session row's name,
-// its meta run, its id and its age share one line.
-const CHAT_AC_WIDTH = 560;
-
-const MENTION_TRIGGER_RE = /@([\w./\\-]*(?: [\w./\\-]+){0,4} ?)$/;
-const MENTION_QUERY_RE = /^[\w./\\-]*(?: [\w./\\-]+){0,4} ?/;
-// A channel reference opens after whitespace or "(" and takes the slug
-// alphabet channel names are normalized to (convex chatText
-// normalizeChannelName), so "##" headings and "a#b" stay prose.
-const CHANNEL_TRIGGER_RE = /(?:^|[\s(])#([a-z0-9_-]*)$/i;
-const CHANNEL_QUERY_RE = /^[a-z0-9_-]*/i;
 
 
 // deriveRestartStage (the live label for a kill+restart in flight) lives in
 // hooks/useSessionRestart so the composer footer ladder, the on-message retry
 // bar, and the header restart strip all report the same real progress.
 
-// Live composer text by key: the session id, and the conversation id beside
-// it. A composer seeds from whichever of its keys was written last. Reading
-// the session key first brought back stale text: while session_id was
-// briefly unset the composer typed under the conversation key alone, and when
-// the id returned the remount restored the session key's older text, losing
-// the words typed in between.
-const sacredInputs = new Map<string, { text: string; seq: number }>();
-let sacredSeq = 0;
-function writeSacred(keys: string[], text: string): void {
-  const seq = ++sacredSeq;
-  for (const key of keys) sacredInputs.set(key, { text, seq });
-}
-function readSacred(keys: string[]): string | undefined {
-  let best: { text: string; seq: number } | undefined;
-  for (const key of keys) {
-    const entry = sacredInputs.get(key);
-    if (entry && (!best || entry.seq > best.seq)) best = entry;
-  }
-  return best?.text;
-}
 
 // True when a persisted draft is just a copy of a message already sent in this
 // conversation (see lib/staleDraft.ts) — refuse it at restore time. Reads the
@@ -233,6 +191,7 @@ const ForkReplyInput = memo(function ForkReplyInput({ userName, userAvatar, onFo
 /** Write the composer's text to its stored draft. An empty box with no image
  *  rows is a final (server-tombstoned) clear, so the draft dies everywhere and
  *  a server copy cannot resurrect on the next boot; with images it keeps them. */
+
 function commitDraftText(conversationId: string, text: string) {
   const store = useInboxStore.getState();
   const existing = store.getDraft(conversationId);
@@ -240,7 +199,7 @@ function commitDraftText(conversationId: string, text: string) {
   else store.setDraft(conversationId, { ...existing, draft_message: text || null });
 }
 
-export const MessageInput = memo(function MessageInput({ conversationId, status, embedded, onSendAndAdvance, onSendAndDismiss, autoFocusInput, initialDraft, isWaitingForResponse, isThinking, isConversationLive, isSessionDisconnected, isSessionStarting, isSessionReady, sessionId, agentType, agentStatus, deliveryStatus, pendingPermissionsCount, hasAskUserQuestion, selectedMessageContent, selectedMessageUuid, onClearSelection, onForkFromMessage, onForkTail, onSendEscape, onOpenNavigator, onPopulateInput, clearInputRef, permissionMode, permissionModePending, onCycleMode, onMessageSent, onLightboxChange, onDropFiles, onWorkflowLaunch, onSideQuestion, onEscapeClose, onGateSend, onGoalCommand, skills, filePaths, mentionItemsRef, onMentionQuery, onSubmitWithIntent, onDidSend, branchMapNode, threadStateNode, composerNode, sessionControl, composerFoot, bareComposer, hero, inline, chatMentionMode, mentionTeamId, composerPlaceholder, workingSinceTs, workingPhrase, escapeOwnedRef, escapeCloses, sharedDraft }: { conversationId: string; status?: string; embedded?: boolean; onSendAndAdvance?: () => void; onSendAndDismiss?: () => void; autoFocusInput?: boolean; initialDraft?: string; isWaitingForResponse?: boolean; isThinking?: boolean; isConversationLive?: boolean; isSessionDisconnected?: boolean; isSessionStarting?: boolean; isSessionReady?: boolean; sessionId?: string; agentType?: string; agentStatus?: AgentStatus; deliveryStatus?: string; pendingPermissionsCount?: number; hasAskUserQuestion?: boolean; selectedMessageContent?: string | null; selectedMessageUuid?: string | null; onClearSelection?: () => void; onForkFromMessage?: (uuid: string) => void; /** Branches the session from its latest message and returns the fork's id; the composer then sends into it. */ onForkTail?: () => Promise<string | null>; onSendEscape?: () => void; onOpenNavigator?: () => void; onPopulateInput?: React.MutableRefObject<((text: string, opts?: { append?: boolean }) => void) | null>; /** Filled with a function that empties the composer and deletes its draft: text, images and the stored row. */ clearInputRef?: React.MutableRefObject<(() => void) | null>; permissionMode?: string; permissionModePending?: boolean; onCycleMode?: () => void; onMessageSent?: () => void; onLightboxChange?: (active: boolean) => void; onDropFiles?: React.MutableRefObject<((files: File[]) => void) | null>; onWorkflowLaunch?: (goal: string) => Promise<void>; /** `/btw <question>`: a side answer about this session, never sent to the agent ("" for a bare `/btw`). Unset, `/btw` goes to the agent like any text. */ onSideQuestion?: (question: string) => Promise<string | null> | null; /** A panel open beside the composer (the Ask panel): an empty composer's Escape closes it instead of stopping the turn. */ onEscapeClose?: () => void; onGateSend?: (content: string, images?: Array<{ storageId?: string; previewUrl: string; mime: string; uploading: boolean }>) => void | Promise<void>; /** Codecast's own `/goal` command: true when it took the text (the composer then sends nothing). */ onGoalCommand?: (text: string) => boolean; skills?: SkillItem[]; filePaths?: string[]; mentionItemsRef?: React.MutableRefObject<MentionItem[]>; onMentionQuery?: (q: string) => void; onSubmitWithIntent?: (navigate: boolean) => void; onDidSend?: (info: { conversationId: string; content: string; clientId: string }) => void; branchMapNode?: React.ReactNode; threadStateNode?: React.ReactNode; composerNode?: React.ReactNode; /** The session's agent/model control, at the right of the status line. */ sessionControl?: React.ReactNode; /** The framed surface's toolbar (attach, voice, options). Renders as a row under the field, and send moves into it. */ composerFoot?: React.ReactNode; bareComposer?: boolean; /** The new-session page's centred card (ComposerShell hero): always expanded, foot inside the box. */ hero?: boolean; /** The full session composer laid out inside another surface (a Threads card): full width, not pinned to the bottom, tighter. */ inline?: boolean; chatMentionMode?: boolean; mentionTeamId?: string; composerPlaceholder?: string; workingSinceTs?: number; workingPhrase?: string; escapeOwnedRef?: React.MutableRefObject<boolean>; /** Escape closes the surface around the composer (the compose sheet), so the status line offers no Escape hint. */ escapeCloses?: boolean; /** A session's own composer: becomes one shared draft while anyone else has this session's composer open (hooks/useSharedDraft). */ sharedDraft?: boolean }) {
+export const MessageInput = memo(function MessageInput({ conversationId, status, embedded, onSendAndAdvance, onSendAndDismiss, autoFocusInput, initialDraft, isWaitingForResponse, isThinking, isConversationLive, isSessionDisconnected, isSessionStarting, isSessionReady, sessionId, agentType, agentStatus, deliveryStatus, pendingPermissionsCount, hasAskUserQuestion, selectedMessageContent, selectedMessageUuid, onClearSelection, onForkFromMessage, onForkTail, onSendEscape, onOpenNavigator, onPopulateInput, clearInputRef, permissionMode, permissionModePending, onCycleMode, onMessageSent, onLightboxChange, onDropFiles, onWorkflowLaunch, onSideQuestion, onEscapeClose, onGateSend, onGoalCommand, skills, filePaths, mentionItemsRef, onMentionQuery, onSubmitWithIntent, onDidSend, branchControl, branchMapNode, threadStateNode, composerNode, sessionControl, composerFoot, bareComposer, hero, inline, chatMentionMode, mentionTeamId, composerPlaceholder, workingSinceTs, workingPhrase, escapeOwnedRef, escapeCloses, sharedDraft, maxLength, acceptFiles, onDictatingChange }: { conversationId: string; status?: string; embedded?: boolean; onSendAndAdvance?: () => void; onSendAndDismiss?: () => void; autoFocusInput?: boolean; initialDraft?: string; isWaitingForResponse?: boolean; isThinking?: boolean; isConversationLive?: boolean; isSessionDisconnected?: boolean; isSessionStarting?: boolean; isSessionReady?: boolean; sessionId?: string; agentType?: string; agentStatus?: AgentStatus; deliveryStatus?: string; pendingPermissionsCount?: number; hasAskUserQuestion?: boolean; selectedMessageContent?: string | null; selectedMessageUuid?: string | null; onClearSelection?: () => void; onForkFromMessage?: (uuid: string) => void; /** Branches the session from its latest message and returns the fork's id; the composer then sends into it. */ onForkTail?: () => Promise<string | null>; onSendEscape?: () => void; onOpenNavigator?: () => void; onPopulateInput?: React.MutableRefObject<((text: string, opts?: { append?: boolean }) => void) | null>; /** Filled with a function that empties the composer and deletes its draft: text, images and the stored row. */ clearInputRef?: React.MutableRefObject<(() => void) | null>; permissionMode?: string; permissionModePending?: boolean; onCycleMode?: () => void; onMessageSent?: () => void; onLightboxChange?: (active: boolean) => void; onDropFiles?: React.MutableRefObject<((files: File[]) => void) | null>; onWorkflowLaunch?: (goal: string) => Promise<void>; /** `/btw <question>`: a side answer about this session, never sent to the agent ("" for a bare `/btw`). Unset, `/btw` goes to the agent like any text. */ onSideQuestion?: (question: string) => Promise<string | null> | null; /** A panel open beside the composer (the Ask panel): an empty composer's Escape closes it instead of stopping the turn. */ onEscapeClose?: () => void; onGateSend?: (content: string, images?: Array<{ storageId?: string; previewUrl: string; mime: string; uploading: boolean }>) => void | Promise<void>; /** Codecast's own `/goal` command: true when it took the text (the composer then sends nothing). */ onGoalCommand?: (text: string) => boolean; skills?: SkillItem[]; filePaths?: string[]; mentionItemsRef?: React.MutableRefObject<MentionItem[]>; onMentionQuery?: (q: string) => void; onSubmitWithIntent?: (navigate: boolean) => void; onDidSend?: (info: { conversationId: string; content: string; clientId: string }) => void; /** Opens the branch map; present only when the session has forks. Sits first among the status row's controls. */ branchControl?: React.ReactNode; branchMapNode?: React.ReactNode; threadStateNode?: React.ReactNode; composerNode?: React.ReactNode; /** The session's agent/model control, at the right of the status line. */ sessionControl?: React.ReactNode; /** The framed surface's toolbar (attach, voice, options). Renders as a row under the field, and send moves into it. */ composerFoot?: React.ReactNode; bareComposer?: boolean; /** The new-session page's centred card (ComposerShell hero): always expanded, foot inside the box. */ hero?: boolean; /** The full session composer laid out inside another surface (a Threads card): full width, not pinned to the bottom, tighter. */ inline?: boolean; chatMentionMode?: boolean; mentionTeamId?: string; composerPlaceholder?: string; workingSinceTs?: number; workingPhrase?: string; escapeOwnedRef?: React.MutableRefObject<boolean>; /** Escape closes the surface around the composer (the compose sheet), so the status line offers no Escape hint. */ escapeCloses?: boolean; /** A session's own composer: becomes one shared draft while anyone else has this session's composer open (hooks/useSharedDraft). */ sharedDraft?: boolean; /** A session's composer: files other than images are uploaded and reach the agent as a local path (hooks/useFileAttach). */ acceptFiles?: boolean; /** The most characters the receiver takes (team chat's limit). Past it the send is held, the text stays in the box, and the count shows beside send. */ maxLength?: number; /** Told when a recording in this box starts and ends (a comment box's foot says what Esc does meanwhile). */ onDictatingChange?: (dictating: boolean) => void }) {
   const sacredKey = sessionId || conversationId;
   const sacredKeyRef = useRef(sacredKey);
   const convIdRef = useRef(conversationId);
@@ -288,23 +247,14 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   const [composeMode, setComposeMode] = useState(false);
   const [composeHasContent, setComposeHasContent] = useState(false);
   const composeRef = useRef<ComposeEditorHandle>(null);
-  const { user: mentionUser } = useCurrentUser();
   // Hand-off: the composed text becomes the note that travels with the
   // assignment (OwnersBadge.HandoffPicker). Real sessions only — a comment
   // box, a workflow gate and a chat room have nobody to hand to.
   const [handoffOpen, setHandoffOpen] = useState(false);
   const owners = useOwnersFromStore(conversationId);
   const canHandoff = !bareComposer && !onGateSend && !onWorkflowLaunch && !chatMentionMode && isConvexId(conversationId) && !!owners.currentUser && owners.canManage !== false;
-  // Narrowed: MessageInput only needs the session's team_id (for mention scope), which
-  // never changes on a heartbeat. Subscribing to the whole row re-rendered the input
-  // (and its draft textarea) ~1×/s for a live session.
+  // The session's team, for the secret catch's vault (narrowed: never changes on a heartbeat).
   const composeTeamId = useInboxStore((s) => s.sessions[conversationId]?.team_id);
-  // A new session has no team until the server stamps it: mention from the
-  // team its directory files into meanwhile (sessionMentionTeamId).
-  const composePath = useInboxStore((s) => {
-    const row = s.sessions[conversationId];
-    return row && !row.team_id ? row.git_root || row.project_path || null : null;
-  });
   // Parked on a usage limit: the status line says so instead of "Ready", with
   // the reset counted down from the park stamp's banner (a primitive
   // signature, so heartbeats never re-render the composer for it).
@@ -331,21 +281,9 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     (t) => (limitParkedAt == null ? "" : limitResetAt != null ? formatCountdown(limitResetAt - t) + (t >= limitResetAt ? "!" : "") : "parked"),
     30_000,
   );
-  // Suggestion pills pref — off by default; the strip mounts only when on.
-  const suggestionsEnabled = useInboxStore((s) => s.clientState?.ui?.composer_suggestions === true);
-  const memberTeams = useInboxStore((s) => s.teams);
-  const mentionScope = useMemo(() => {
-    const teamId = mentionTeamId
-      ? String(mentionTeamId)
-      : sessionMentionTeamId(useInboxStore.getState(), { team_id: composeTeamId, project_path: composePath });
-    const isMember = teamId
-      ? (memberTeams || []).some((t: any) => String(t._id) === teamId)
-      : false;
-    if (teamId && isMember) return { kind: "team" as const, teamId };
-    const uid = mentionUser?._id ? String(mentionUser._id) : "";
-    return uid ? { kind: "personal" as const, userId: uid } : { kind: "any" as const };
-  }, [mentionTeamId, composeTeamId, composePath, memberTeams, mentionUser?._id]);
-  const composeMentionQuery = useMentionQuery(mentionScope);
+  // Suggested replies: the person's own setting, else the workspace's team default.
+  const suggestionsEnabled = useInboxStore((s) => personalSettingOn(s.clientState?.ui?.composer_suggestions, s.teams || [], s.clientState?.ui?.active_team_id, "composer_suggestions"));
+  const mentionScope = useComposerMentionScope(conversationId, mentionTeamId);
   const [pendingMessageId, setPendingMessageId] = useState<Id<"pending_messages"> | null>(null);
   const [sentAt, setSentAt] = useState<number | null>(null);
   // A hosted conversation has no machine to resume or restart: its turn
@@ -355,9 +293,17 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // (beginOptimisticSession), so hosted wording applies from the first frame.
   const storeHosted = useIsHostedConversation(conversationId);
   const hostedConversation = isHostedAgentType(agentType) || storeHosted;
-  // A hosted conversation whose month is used up says so at rest and holds
-  // Send, rather than letting a message travel only to come back refused.
-  const allowanceOut = useAllowanceOut(hostedConversation);
+  // A video dropped or pasted in is a screen recording for the session
+  // (hooks/useScreenRecordingAttach): the agent gets its words and frames.
+  // A new session's composer takes one too: it is bound to the session its
+  // first message creates. A hosted agent has no machine to cut frames on.
+  const screenRec = useScreenRecordingAttach(conversationId, !hostedConversation);
+  // Any other file dropped, pasted or picked is uploaded and reaches the agent
+  // as a path on its own machine (hooks/useFileAttach).
+  const fileAttach = useFileAttach();
+  // A hosted conversation whose month is used up, or a new session with no folder,
+  // holds Send rather than letting a message travel only to come back refused.
+  const { allowanceOut, sendHeldReason } = useSendHold(hostedConversation, conversationId, !onGateSend && !onWorkflowLaunch);
   // A pending decision row waits on the person (awaitingOkIds, the one home
   // the inbox and the card read too): the composer points at the card only
   // while there is one, and clears with the optimistic answer.
@@ -372,8 +318,11 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // an answered conversation rather than an ask still pending.
   const hostedLast = useInboxStore((s): HostedLast => (hostedConversation ? hostedLastExchange(s.messages[conversationId], s.sessionDecisions, conversationId, Date.now()) : null));
   const [stuckBannerRaised, setShowStuckBanner] = useState(false);
-  const showStuckBanner = stuckBannerRaised && !hostedConversation;
+  const { showStuckBanner, queuedToStart } = useStuckSendGate(conversationId, stuckBannerRaised && !hostedConversation);
   const [isResuming, setIsResuming] = useState(false);
+  // When this composer's gentle resume began: the start of the recovery whose
+  // command rows the footer reads (a restart's own row carries its start).
+  const [resumeStartedAt, setResumeStartedAt] = useState<number | null>(null);
   // Distinct from isResuming: true only while a destructive kill+restart is in flight, so the
   // footer can say "Killing & restarting" instead of the gentler "Waiting for connection".
   // A restart of this conversation in flight, from its sessionCommands row
@@ -404,9 +353,10 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // is actually happening instead of an indefinite spinner. Fed only during
   // recovery, so it costs nothing otherwise.
   const recoveryRows = useConversationCommands(conversationId, isRestarting || isResuming);
+  const recoveryStartedAt = isRestarting && restartRow ? sessionCommandStartedAt(restartRow) : isResuming ? resumeStartedAt : null;
   const restartProgress = useMemo(
-    () => recoveryRows.filter((c) => c.command === "kill_session" || c.command === "resume_session"),
-    [recoveryRows],
+    () => recoveryProgressSince(recoveryRows, recoveryStartedAt),
+    [recoveryRows, recoveryStartedAt],
   );
   // Flips on when a restart request has sat unclaimed long enough that the
   // owning daemon is probably offline — the one failure the command rows can't
@@ -426,235 +376,12 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   const markAsQueued = useInboxStore((s) => s.markOptimisticAsQueued);
   const sentContentRef = useRef<string | null>(null);
 
-  type AutocompleteTrigger = { type: "/" | "@" | "#"; startPos: number } | null;
-  type AcItem = Omit<MentionItem, "id"> & { id?: string; description?: string };
-  const [acTrigger, setAcTrigger] = useState<AutocompleteTrigger>(null);
-  const [acIndex, setAcIndex] = useState(0);
-  // The popup floats in a portal, fixed just above the composer's box and
-  // capped at the room up to the top of the window. Composers sit inside
-  // frames that clip (the new-session dialog, the dock, the palette's send
-  // step), and a popup inside such a frame either loses its top rows or, in
-  // the flow, pushes the box itself out of the frame. Chat anchors it at the
-  // @ itself, measured from the @'s pixel position inside the textarea, and
-  // keeps it within the box (a reply thread narrower than the popup caps it).
-  const [acBox, setAcBox] = useState<{ left: number; width: number; bottom: number; maxHeight: number } | null>(null);
-  useLayoutEffect(() => {
-    const ta = textareaRef.current;
-    const field = ta?.closest("form")?.firstElementChild;
-    if (!acTrigger || !ta || !field) return;
-    const place = () => {
-      const box = field.getBoundingClientRect();
-      let left = box.left;
-      let width = box.width;
-      if (chatMentionMode) {
-        width = Math.min(CHAT_AC_WIDTH, box.width);
-        if (acTrigger.type !== "/") {
-          const caret = textareaCaretRect(ta, acTrigger.startPos);
-          left = Math.max(box.left, Math.min(ta.getBoundingClientRect().left + caret.left - ta.scrollLeft, box.right - width));
-        }
-      }
-      setAcBox({ left, width, bottom: window.innerHeight - box.top + 6, maxHeight: Math.max(160, box.top - 18) });
-    };
-    place();
-    window.addEventListener("resize", place);
-    return () => window.removeEventListener("resize", place);
-  }, [chatMentionMode, acTrigger]);
-  const filePathsRef = useRef(filePaths);
-  filePathsRef.current = filePaths;
-
-  // Embedded composers (the new-session popup) have no ConversationView parent
-  // to build mention items, so @ would only surface the server-searched types.
-  // Fall back to the team-scoped mention query (mentionScope above) so people,
-  // tasks, docs, and plans resolve there too — people stay bounded to the team.
-  const localMentionItemsRef = useRef<MentionItem[]>([]);
-  const [, setLocalMentionTick] = useState(0);
-  const effectiveMentionItemsRef = mentionItemsRef ?? localMentionItemsRef;
-  const queryMentions = useCallback((q: string) => {
-    if (mentionItemsRef) { onMentionQuery?.(q); return; }
-    void composeMentionQuery(q).then((items) => {
-      localMentionItemsRef.current = items;
-      setLocalMentionTick((t) => t + 1);
-    });
-  }, [mentionItemsRef, onMentionQuery, composeMentionQuery]);
-
-  const acQuery = useMemo(() => {
-    if (!acTrigger) return "";
-    const rawQuery = message.slice(acTrigger.startPos + 1);
-    const queryRe = acTrigger.type === "@" ? MENTION_QUERY_RE : acTrigger.type === "#" ? CHANNEL_QUERY_RE : SLASH_QUERY_RE;
-    return (rawQuery.match(queryRe)?.[0] ?? "").trim().toLowerCase();
-  }, [acTrigger, message]);
-
-  // While an @-mention is being typed, also search the server — it reaches
-  // sessions/entities outside the local cache window. People are fully cached
-  // locally, so only the windowed types go over the wire.
-  const { items: acServerItems, loading: acServerLoading } = useMentionServerSearch(
-    acTrigger?.type === "@" ? acQuery : null,
-    // mentionScope, not raw composeTeamId: the scope is membership-checked, so
-    // a conversation routed to a team the viewer isn't in searches personal
-    // instead of tripping the server's membership guard.
-    { teamId: mentionScope.kind === "team" ? mentionScope.teamId : undefined, types: SERVER_MENTION_TYPES },
-  );
-
-  // The folder the session's agent runs in, whose files the @ list completes
-  // from (through this machine's daemon; empty when the session lives elsewhere).
-  const fileRoot = useInboxStore((s) => {
-    const row = s.sessions[conversationId];
-    return chatMentionMode ? null : row?.project_path || row?.git_root || null;
-  });
   const convex = useConvex();
-  const diskFiles = useFileSearch(convex, fileRoot, acTrigger?.type === "@" && acQuery ? acQuery : null);
-
-  // What this session or chat thread already names leads the @ and # lists
-  // (lib/mentionContext). Read once per opened trigger, not per keystroke:
-  // the transcript does not change while a mention is being typed.
-  const acTriggerKey = acTrigger && acTrigger.type !== "/" ? `${acTrigger.type}${acTrigger.startPos}` : null;
-  const acContext = useMemo(() => {
-    if (!acTriggerKey) return undefined;
-    const st = useInboxStore.getState();
-    return mentionContextFor(st, conversationId, st.currentUser?._id ? String(st.currentUser._id) : undefined);
-  }, [acTriggerKey, conversationId]);
-
-  const mentionState = useInboxStore.getState();
-  const localMentionItems = effectiveMentionItemsRef.current;
-  const mentionRoles = chatMentionMode ? windowOrgTree(mentionState)?.roles : undefined;
-  const mentionAnchors = chatMentionMode ? windowOrgTree(mentionState)?.anchors : undefined;
-  const recentMentionVisits = mentionState.recentVisits;
-  const lastMentionViews = mentionState._lastViewedAt;
-  const acCandidates = useMemo(() => {
-    if (acTrigger?.type !== "@") return [];
-    const roleItems: MentionItem[] = (mentionRoles ?? [])
-      .filter((r: any) => r.status !== "retired")
-      .map((r: any) => ({
-        id: String(r._id), type: "role", label: r.name, sublabel: `@${r.handle}`,
-        handle: r.handle, shortId: r.short_id, updatedAt: r.updated_at,
-      }));
-    // A role's standing agent is also a team member (a bot named after the
-    // role). The role is what the room addresses, so its bot is not offered
-    // beside it as a second "person" with a different handle.
-    const offered = new Set(roleItems.map((r) => r.id));
-    const roleBots = new Set((mentionAnchors ?? [])
-      .filter((a: any) => a.org_role_id && offered.has(String(a.org_role_id)))
-      .map((a: any) => String(a.bot_user_id)));
-    const people = roleBots.size
-      ? (localMentionItems ?? []).filter((m) => !(m.type === "person" && roleBots.has(m.id)))
-      : localMentionItems ?? [];
-    return mergeMentionSuggestions(
-      [...roleItems, ...people], acServerItems,
-      mentionViewTimes({ recentVisits: recentMentionVisits, _lastViewedAt: lastMentionViews }), Infinity, "", identityPrefsNow(), acContext,
-    );
-  }, [acTrigger?.type, mentionRoles, mentionAnchors, localMentionItems, acServerItems, recentMentionVisits, lastMentionViews, acContext]);
-
-  const acItems: AcItem[] = useMemo(() => {
-    if (!acTrigger) return [];
-    if (acTrigger.type === "#") {
-      const channels = channelMentionItems(useInboxStore.getState(), mentionScope)
-        .filter((c) => matchScore(c.label, acQuery) !== Infinity || (!!c.sublabel && matchScore(c.sublabel, acQuery) !== Infinity));
-      return orderMentionItems(mergeMentionSuggestions(channels, [], new Map(), 12, acQuery, identityPrefsNow(), acContext));
-    }
-    if (acTrigger.type === "/") {
-      // `/btw` opening the message is a side question (onSideQuestion); anywhere else it is the agent's command.
-      const sideQuestion = !!onSideQuestion && !messageRef.current.slice(0, acTrigger.startPos).trim();
-      return matchSlashSkills(sideQuestion ? withSideQuestionCommand(skills) : skills, acQuery)
-        .map(s => ({ label: s.name, description: s.description, type: "skill" as string }));
-    }
-    if (acTrigger.type === "@") {
-      // Chat mode's own vocabulary (docs/architecture/agent-channels.md C2):
-      // the org roles of the active workspace answer to @handle, and a
-      // session is inserted as its short id (chatMentionOffers decides which
-      // ones the room is offered).
-      const candidates = filterMentionItems(acCandidates, acQuery, chatMentionMode);
-      const items: AcItem[] = mergeMentionSuggestions(candidates, [], new Map(), acQuery ? 10 : 6, acQuery, identityPrefsNow());
-
-      // Files this session already touched lead, then the project's own files
-      // on disk (useFileSearch), both as paths relative to the folder the
-      // agent runs in, which is how it resolves an @path.
-      const rel = (p: string) => (fileRoot && p.startsWith(fileRoot + "/") ? p.slice(fileRoot.length + 1) : p);
-      const touched = (filePathsRef.current || [])
-        .filter(p => {
-          const name = p.split("/").pop() || p;
-          return matchScore(name, acQuery) !== Infinity || matchScore(p, acQuery) !== Infinity;
-        })
-        .map(rel);
-      const onDisk = acQuery && diskFiles ? diskFiles.files.filter((f) => matchScore(f, acQuery) !== Infinity) : [];
-      const fileMatches = [...new Set([...touched.slice(0, 4), ...onDisk, ...touched.slice(4)])]
-        .slice(0, 8)
-        .map(p => ({ label: p, description: undefined, type: "file" as string }));
-      items.push(...fileMatches);
-
-      return orderMentionItems(items);
-    }
-    return [];
-  }, [acTrigger, acQuery, skills, onSideQuestion, acCandidates, chatMentionMode, acContext, mentionScope, fileRoot, diskFiles]);
-
-  const clampedAcIndex = acItems.length > 0 ? Math.min(acIndex, acItems.length - 1) : 0;
-
-  // A multi-word @ query that has settled on zero matches is prose, not a
-  // mention: every word must hit, so typing more can never bring matches back.
-  // Close the trigger and remember where it died; handleMessageChange keeps it
-  // closed while the query only grows, and lets it reopen once the user
-  // deletes back past that point. Without this every further keystroke would
-  // reopen the popup on a spinner and fire another server search.
-  const mentionDeadEndRef = useRef<{ startPos: number; len: number } | null>(null);
-  useWatchEffect(() => {
-    if (!acTrigger || acTrigger.type !== "@" || acServerLoading) return;
-    if (acItems.length > 0 || !acQuery.includes(" ")) return;
-    mentionDeadEndRef.current = { startPos: acTrigger.startPos, len: acQuery.length };
-    setAcTrigger(null);
-  }, [acTrigger, acItems, acServerLoading, acQuery]);
-
-  const applyAutocomplete = useCallback((item: AcItem) => {
-    if (!acTrigger) return;
-    const before = message.slice(0, acTrigger.startPos);
-    const cursorPos = textareaRef.current?.selectionStart ?? message.length;
-    // A slash command replaces its whole token, so picking one with the
-    // caret mid-word leaves no stray tail behind.
-    const after = acTrigger.type === "/"
-      ? message.slice(acTrigger.startPos + 1).replace(SLASH_QUERY_RE, "").replace(/^ /, "")
-      : message.slice(cursorPos);
-
-    let inserted: string;
-    if (acTrigger.type === "/") {
-      inserted = `/${item.label} `;
-    } else if (acTrigger.type === "#") {
-      inserted = `#${item.label} `;
-    } else if (chatMentionMode && (item.type === "person" || item.type === "role") && item.handle) {
-      // The handle the server resolves, at the @ the user typed. The ref form
-      // (`@[Name id]`) is the session vocabulary; for people in chat it only
-      // notified when the label happened to contain the handle — and the
-      // anchor's label never did, which is how "@[Anchor] hi" woke nothing.
-      // A role is the same shape: `@growth` wakes it, `@[Growth or-3]` is prose.
-      inserted = `@${item.handle} `;
-    } else if (chatMentionMode && item.type === "session" && item.shortId) {
-      // Only the bare 7-char short id resolves to a session in chat.
-      inserted = `@${item.shortId} `;
-    } else if (item.type === "file" || item.type === "skill") {
-      inserted = `@${item.label} `;
-    } else {
-      // A session that wears a character or a role is named as that person:
-      // the reference reads "@[Ember jx7abcd]" and renders as its face and
-      // name (session-characters.md S3). A plain session keeps its title.
-      const persona = item.type === "session" && item.identity
-        ? identityLine(item.identity, item.label, identityPrefsNow()).name
-        : null;
-      const refTitle = persona ?? item.label;
-      const truncTitle = refTitle.length > 30 ? refTitle.slice(0, 30) + "..." : refTitle;
-      const id = item.shortId || (item.type === "doc" ? `doc:${item.id}` : "");
-      const ref = id ? `@[${truncTitle} ${id}]` : `@[${truncTitle}]`;
-      inserted = `${ref} `;
-    }
-
-    const newVal = before + inserted + after;
-    setMessage(newVal);
-    const newCursor = before.length + inserted.length;
-    setTimeout(() => {
-      if (textareaRef.current) {
-        textareaRef.current.selectionStart = textareaRef.current.selectionEnd = newCursor;
-      }
-    }, 0);
-    setAcTrigger(null);
-    setAcIndex(0);
-    textareaRef.current?.focus();
-  }, [acTrigger, message, chatMentionMode]);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const ac = useComposerAutocomplete({
+    conversationId, message, setMessage, textareaRef, mentionScope, chatMentionMode,
+    skills, sideQuestions: !!onSideQuestion, filePaths, mentionItemsRef, onMentionQuery,
+  });
 
   // Enrichment only (banner + kill guard); the composer renders without it, so a
   // server error must degrade the feature, not unmount the composer.
@@ -785,9 +512,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     () => restoreDraftImages(cached) as Array<{ file: File; previewUrl: string; storageId?: Id<"_storage">; uploading: boolean }>
   );
   const staleImageIds = useMemo(() => {
-    const ids = pastedImages
-      .filter(img => img.storageId && (!img.previewUrl || img.previewUrl.startsWith("blob:")))
-      .map(img => img.storageId!);
+    const ids = staleDraftPreviewIds(pastedImages);
     return ids.length > 0 ? ids : null;
   }, [pastedImages]);
   const resolvedImageUrls = useQueryNoThrow(
@@ -809,7 +534,6 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       return updated;
     });
   }, [resolvedImageUrls, conversationId]);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const shared = useSharedDraft({ conversationId, enabled: !!sharedDraft && !composeMode, seed: true, text: message, setText: setMessage, inputRef: textareaRef });
   // Root of the composer, used to find the stacking context the image lightbox
   // must portal into. In the regular conversation the lightbox goes to
@@ -826,6 +550,23 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   const dismissLightbox = useCallback(() => { setLightboxImageIndex(null); textareaRef.current?.focus(); }, []);
   useWatchEffect(() => { onLightboxChange?.(lightboxImageIndex !== null); }, [lightboxImageIndex, onLightboxChange]);
   const lightboxSwipe = useSwipeToDismiss(dismissLightbox);
+  // The composer's top edge while the lightbox is up, re-read every frame:
+  // the surface around the composer re-lays itself out once the lightbox
+  // opens (the new-session popup drops to the bottom of the screen), and the
+  // box grows as you type about the picture. The picture fills what is above.
+  const lightboxOpen = lightboxImageIndex !== null;
+  const [lightboxComposerTop, setLightboxComposerTop] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (!lightboxOpen) { setLightboxComposerTop(null); return; }
+    let frame = 0;
+    const read = () => {
+      const top = composerRootRef.current?.getBoundingClientRect().top;
+      if (top != null) setLightboxComposerTop((prev) => (prev === top ? prev : top));
+      frame = requestAnimationFrame(read);
+    };
+    read();
+    return () => cancelAnimationFrame(frame);
+  }, [lightboxOpen]);
   // Durable send: routes through the store's dispatch outbox so a reload
   // mid-send survives and is redriven on next load (idempotent on client_id).
   const sendMessage = useInboxStore((s) => s.sendMessage);
@@ -834,11 +575,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // a stalled convex.query (reconnecting socket / auth refresh) falls back to the
   // raw text within the timeout instead of stranding the whole message. See
   // lib/mentionExpansion.ts for why the cardinal "never drop a send" rule lives here.
-  const expandMentionsInMessage = useCallback((text: string): Promise<string> => {
-    return expandEntityMentions(text, (mentions) =>
-      convex.query(api.docs.expandMentions, { mentions }),
-    );
-  }, [convex]);
+  const expandMentionsInMessage = useExpandMentions();
   pastedImagesRef.current = pastedImages;
 
   // Re-attach to uploads a previous composer instance started: this component
@@ -893,24 +630,30 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     }
   }, [onPopulateInput]);
 
-  // A `?prefill=` deep link (phone notification → back into this session) seeds
-  // the composer with the draft it asked about, already quoted, cursor on the
-  // line beneath it. Only into a genuinely empty composer: text the user typed,
-  // a persisted draft, or an attached image all outrank the link, which is then
-  // dropped rather than queued behind them. Consumed once either way.
+  // A deep link back into this session seeds the composer, cursor at the end:
+  // `?prefill=` (phone notification) with the draft it asked about, quoted, and
+  // `?compose=` (a day view, a bookmark) with text to continue. A quote fills
+  // only an empty composer; text to continue goes after a draft already there
+  // (seedComposer). Consumed once either way, and only once the disk's drafts
+  // are in: a cold link lands before them, and would replace a kept draft.
   const prefillReq = useInboxStore((s) => s.composerPrefill);
+  const draftsHydrated = useInboxStore((s) => s.draftsHydrated);
   useWatchEffect(() => {
-    if (!prefillReq || prefillReq.convId !== conversationId) return;
+    if (!prefillReq || prefillReq.convId !== conversationId || !draftsHydrated) return;
     const store = useInboxStore.getState();
     store.setComposerPrefill(null);
     const row = store.getDraft(conversationId);
-    if (messageRef.current.trim() || row?.draft_message?.trim() || row?.draft_image_storage_ids?.length) return;
-    setMessage(prefillReq.text);
+    // The kept draft, unless it is a copy of a message already sent, which the
+    // composer hides rather than shows.
+    const kept = typeof row?.draft_message === "string" && !isStaleSentDraft(conversationId, row.draft_message) ? row.draft_message : "";
+    const next = seedComposer(messageRef.current.trim() ? messageRef.current : kept, !!row?.draft_image_storage_ids?.length, prefillReq);
+    if (next === null) return;
+    setMessage(next);
     setTimeout(() => {
       const el = textareaRef.current;
       if (el) { el.focus(); const end = el.value.length; el.setSelectionRange(end, end); }
     }, 0);
-  }, [prefillReq, conversationId, setMessage]);
+  }, [prefillReq, conversationId, setMessage, draftsHydrated]);
 
   // Set when a dispatch/restart learned the server row no longer exists: the
   // cached copy renders fine but every conversation-scoped mutation will fail.
@@ -930,6 +673,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   const handleForceResume = useCallback(async (opts?: { auto?: boolean }) => {
     if (isResuming || !canResume) return;
     setIsResuming(true);
+    setResumeStartedAt(Date.now());
     // Automatic recovery here is always the gentle, non-destructive resume (re-attach + redeliver).
     // The only automatic kill+restart lives in the confirmed-undeliverable effect below; this
     // path kills only on an explicit human click of a dead-message control — never on idleness.
@@ -1032,14 +776,15 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // the agent to be inactive, because a long-running/busy agent can trip "undeliverable" purely
   // from being busy past the retry budget, and must never be killed mid-task. Fires once.
   useWatchEffect(() => {
-    if (autoRestartTriggeredRef.current || hostedConversation) return;
+    if (autoRestartTriggeredRef.current || hostedConversation || queuedToStart) return;
     if (messageStatus?.status !== "undeliverable") return;
     if (isAgentActive || messageReachedSession) return;
     if (!conversationId || !isConvexId(conversationId)) return;
     autoRestartTriggeredRef.current = true;
     toast("Message couldn't be delivered — restarting session…");
+    const restartAt = Date.now();
     requestSessionRestart(conversationId, ghostRestartContext())
-      .then((res) => { handleRestartResult(res); setIsResuming(true); })
+      .then((res) => { handleRestartResult(res); setIsResuming(true); setResumeStartedAt(restartAt); })
       .catch((err) => {
         if (isParkedDispatchError(err)) return;
         const msg = err instanceof Error ? err.message : String(err);
@@ -1051,7 +796,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
           toastWriteError(err, "Session restart failed");
         }
       });
-  }, [messageStatus?.status, isAgentActive, messageReachedSession, conversationId, ghostRestartContext, handleRestartResult, hostedConversation]);
+  }, [messageStatus?.status, isAgentActive, messageReachedSession, conversationId, ghostRestartContext, handleRestartResult, hostedConversation, queuedToStart]);
 
   // The draft id with a debounced write in flight (lib/pendingDraftWrites).
   const draftPendingIdRef = useRef<string | null>(null);
@@ -1127,7 +872,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       // there with the heals applied.
       const flipText = draftTextForPersist();
       if (flipText && seededDraftRef.current !== null && flipText === seededDraftRef.current) {
-        sacredInputs.delete(sacredKeyRef.current);
+        forgetSacred(sacredKeyRef.current);
       } else {
         writeSacred([sacredKeyRef.current, convIdRef.current], flipText);
       }
@@ -1176,36 +921,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     if (savedDraftRef.current !== null) {
       isSelectionEditedRef.current = true;
     }
-    const cursorPos = textareaRef.current?.selectionStart ?? val.length;
-    const textBefore = val.slice(0, cursorPos);
-    const slashMatch = (skills?.length ?? 0) > 0 || onSideQuestion ? textBefore.match(SLASH_TRIGGER_RE) : null;
-    const hashMatch = slashMatch ? null : textBefore.match(CHANNEL_TRIGGER_RE);
-    if (slashMatch) {
-      setAcTrigger({ type: "/", startPos: cursorPos - slashMatch[1].length - 1 });
-      setAcIndex(0);
-    } else if (hashMatch) {
-      setAcTrigger({ type: "#", startPos: cursorPos - hashMatch[1].length - 1 });
-      setAcIndex(0);
-    } else {
-      const atMatch = textBefore.match(MENTION_TRIGGER_RE);
-      const startPos = atMatch ? cursorPos - atMatch[0].length : -1;
-      const dead = mentionDeadEndRef.current;
-      if (atMatch && dead && dead.startPos === startPos && (atMatch[1] || "").trim().length > dead.len) {
-        // Still extending a mention that already settled on nothing.
-        setAcTrigger(null);
-      } else if (atMatch) {
-        mentionDeadEndRef.current = null;
-        setAcTrigger({ type: "@", startPos });
-        setAcIndex(0);
-        queryMentions(atMatch[1] || "");
-      } else {
-        // No active @-mention: don't rebuild the mention index. buildMentionItems
-        // (in the parent) sorts/maps every session/task/doc/plan, and it only
-        // matters once the @ dropdown is open — doing it on every normal keystroke
-        // was pure waste on the typing hot path.
-        setAcTrigger(null);
-      }
-    }
+    ac.onTextChange(val);
     if (!sendingRef.current) {
       cancelPendingDraft();
       draftPendingIdRef.current = conversationId;
@@ -1215,7 +931,11 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
         commitDraftText(conversationId, val);
       });
     }
-  }, [conversationId, skills, onSideQuestion, queryMentions, cancelPendingDraft]);
+  }, [conversationId, ac.onTextChange, cancelPendingDraft]);
+  // Dictation writes through the same setter a keystroke does (useComposerDictation).
+  // Dictated words open no picker: an Enter held through the finish must send.
+  const { dictation, focusBox: focusComposerBox } = useComposerDictation(textareaRef, messageRef, (val) => { handleMessageChange(val); ac.close(); }, conversationId);
+  useWatchEffect(() => { onDictatingChange?.(dictation.active); }, [onDictatingChange, dictation.active]);
 
   const isSelectionActive = !!(selectedMessageContent && selectedMessageUuid);
   const savedDraftRef = useRef<string | null>(null);
@@ -1268,8 +988,8 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   }, [conversationId]);
   const [selectedQueueIndex, setSelectedQueueIndex] = useState<number | null>(null);
   // The ghost suggestion in the empty composer (components/ComposerSuggestion):
-  // the composer drives it through this handle from its keydown (Tab accepts,
-  // ↑/↓ cycle) and blanks its own placeholder while the ghost is showing.
+  // the composer drives it through this handle from its keydown (Tab accepts)
+  // and blanks its own placeholder while the ghost is showing.
   const suggestionRef = useRef<ComposerSuggestionHandle | null>(null);
   const [ghostText, setGhostText] = useState<string | null>(null);
   const ghostVisible = ghostText !== null;
@@ -1279,9 +999,9 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // gets to unwind that state instead of the whole dialog closing.
   useWatchEffect(() => {
     if (escapeOwnedRef) {
-      escapeOwnedRef.current = acTrigger !== null || selectedImageIndex !== null || selectedQueueIndex !== null || lightboxImageIndex !== null || handoffOpen;
+      escapeOwnedRef.current = ac.trigger !== null || selectedImageIndex !== null || selectedQueueIndex !== null || lightboxImageIndex !== null || handoffOpen || dictation.active;
     }
-  }, [escapeOwnedRef, acTrigger, selectedImageIndex, selectedQueueIndex, lightboxImageIndex, handoffOpen]);
+  }, [escapeOwnedRef, ac.trigger, selectedImageIndex, selectedQueueIndex, lightboxImageIndex, handoffOpen, dictation.active]);
   const setSessionHasQueuedMessages = useInboxStore((s) => s.setSessionHasQueuedMessages);
   useWatchEffect(() => {
     setSessionHasQueuedMessages(conversationId, queuedMessages.length > 0);
@@ -1299,17 +1019,19 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   const reviewComposer = useReviewComposer();
   const attachSend = reviewComposer?.conversationId === conversationId ? reviewComposer.attachSend : undefined;
   const handleSubmitRef = useRef<((e: React.FormEvent, forkTail?: boolean) => Promise<unknown>) | null>(null);
+  const handleKeyDownRef = useRef<((e: React.KeyboardEvent<HTMLTextAreaElement>) => void) | null>(null);
+  const sendFormRef = useRef<((e: React.FormEvent) => void) | null>(null);
   useWatchEffect(() => {
     if (!attachSend) return;
     attachSend(() => { void handleSubmitRef.current?.({ preventDefault: () => {} } as unknown as React.FormEvent); });
     return () => attachSend(null);
   }, [attachSend]);
-  const hasContent = (composeMode ? composeHasContent : message.trim().length > 0) || pastedImages.length > 0 || queuedMessages.length > 0;
+  const hasContent = (composeMode ? composeHasContent : message.trim().length > 0) || pastedImages.length > 0 || !!screenRec.recording || fileAttach.files.length > 0 || queuedMessages.length > 0;
   // A showing ghost suggestion is content too: it can run several lines, and
   // the collapsed pill (narrow, fully rounded) bends that into an ellipse.
-  const isExpanded = !!hero || composeMode || !!onSubmitWithIntent || !!onSendAndAdvance || isFocused || message.length > 0 || ghostVisible || pastedImages.length > 0 || queuedMessages.length > 0 || reviewCount > 0 || !!branchMapNode;
+  const isExpanded = !!hero || composeMode || !!onSubmitWithIntent || !!onSendAndAdvance || isFocused || message.length > 0 || ghostVisible || pastedImages.length > 0 || fileAttach.files.length > 0 || queuedMessages.length > 0 || reviewCount > 0 || !!branchMapNode;
 
-  const toggleCompose = useCallback(() => {
+  const switchCompose = useCallback(() => {
     if (composeMode) {
       const md = composeRef.current?.getMarkdown() || "";
       setMessage(md);
@@ -1323,6 +1045,15 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       setComposeMode(true);
     }
   }, [composeMode, setMessage]);
+  const switchComposeRef = useRef(switchCompose);
+  switchComposeRef.current = switchCompose;
+  // The rich editor takes the text as it stands, so a recording's last words
+  // land in the box before it switches; switching first would drop them into
+  // a textarea that is no longer shown. Cancelled meanwhile, it stays put.
+  const toggleCompose = useCallback(() => {
+    if (dictation.running()) dictation.finishThen(() => switchComposeRef.current());
+    else switchCompose();
+  }, [switchCompose, dictation]);
 
   // Measured after every keystroke (the Safari height fallback, the resize
   // observer): set only on a change.
@@ -1345,9 +1076,11 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // width against the room beside the controls rather than reading the
   // rendered height: tucking widens the field, which can make the same text
   // fit on one line again, and a height check would then pull the controls
-  // back up, wrap the text, and repeat forever. A measurement that undershoots
-  // (an unparsed font, say) only leaves the text wrapping beside the controls
-  // as before; it can never oscillate.
+  // back up, wrap the text, and repeat forever. The room must not depend on
+  // the outcome either: the expand button exists only while the box is
+  // multiline, so the room always reserves its slot. Counting it only when
+  // present grew the box (wrap, button arrives, room shrinks, tuck, one line,
+  // button leaves, room grows, untuck, wrap) in a loop every frame.
   const controlsRowRef = useRef<HTMLDivElement>(null);
   // Measured from a layout effect after every keystroke: set only on a change.
   const [fitsBesideControls, setFitsBesideControls] = useChangedState(true);
@@ -1366,10 +1099,17 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   const ghostTextRef = useRef<string | null>(null);
   ghostTextRef.current = ghostText;
   const measureFitsBesideControls = useCallback(() => {
-    const text = messageRef.current || ghostTextRef.current || textareaRef.current?.placeholder || "";
+    const typed = messageRef.current;
+    const text = typed || ghostTextRef.current || textareaRef.current?.placeholder || "";
     let fits = !text.includes("\n");
     const ctx = measureCtxRef.current;
-    const room = controlsRoomRef.current;
+    let room = controlsRoomRef.current;
+    // The ghost shares its line with its Tab chip (gap-2 between them). Only
+    // an empty box shows it, so this layout read never runs on a keystroke.
+    if (!typed && ghostTextRef.current && room != null) {
+      const chip = controlsRowRef.current?.querySelector<HTMLElement>("[data-composer-ghost] > :last-child");
+      if (chip) room -= chip.offsetWidth + 8;
+    }
     // One character of slack so subpixel rounding never lets the browser
     // wrap text we measured as fitting.
     if (fits && text && ctx && room != null) fits = ctx.measureText(text).width <= room - ctx.measureText("M").width;
@@ -1386,8 +1126,9 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     // The cluster's own box is useless here: tucked, it spans the row. Sum
     // the buttons instead (gap-1 between them), so the reading is the same in
     // either state. gap-x-2 sits between the field and the cluster.
-    const buttons = Array.from(sendRef.current?.children ?? []) as HTMLElement[];
-    const controls = buttons.reduce((w, b) => w + b.offsetWidth, 0) + Math.max(0, buttons.length - 1) * 4;
+    // The expand button is left out and its w-7 slot plus gap always counted.
+    const buttons = (Array.from(sendRef.current?.children ?? []) as HTMLElement[]).filter((b) => !b.querySelector("[data-composer-expand]") && !b.matches("[data-composer-expand]"));
+    const controls = buttons.reduce((w, b) => w + b.offsetWidth, 0) + Math.max(0, buttons.length - 1) * 4 + 28 + 4;
     controlsRoomRef.current = row.clientWidth - controls - 8;
     measureFitsBesideControls();
   }, [measureFitsBesideControls]);
@@ -1439,18 +1180,22 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     // An open dialog owns focus — never yank it down to the composer behind it.
     if (hasOpenModal(textareaRef.current) || inRevealBand) return;
     if (textareaRef.current) {
+      // The composer sits in the conversation's footer, always in view, so
+      // focus never needs to scroll it there; a scrolling focus laid out the
+      // whole conversation that had just been swapped in, on every switch.
+      const focus = () => textareaRef.current?.focus({ preventScroll: true });
       const isIdTransition = mountConvIdRef.current !== conversationId;
       mountConvIdRef.current = conversationId;
       if (isIdTransition) {
-        if (autoFocusInput) textareaRef.current.focus();
+        if (autoFocusInput) focus();
         return;
       }
       const len = textareaRef.current.value.length;
       if (len > 0) {
-        textareaRef.current.focus();
+        focus();
         textareaRef.current.setSelectionRange(len, len);
       } else if (autoFocusInput) {
-        textareaRef.current.focus();
+        focus();
       }
     }
   }, [autoFocusInput, conversationId]);
@@ -1512,6 +1257,8 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     // Renumber first: persistDraftImages below snapshots messageRef, so the
     // draft must already carry the corrected text.
     removeImagePlaceholder(index + 1);
+    const removed = pastedImagesRef.current[index];
+    if (removed) dropComposerPins(conversationId, [removed]);
     pastedImagesRef.current = pastedImagesRef.current.filter((_, i) => i !== index);
     setPastedImages(prev => {
       const img = prev[index];
@@ -1538,6 +1285,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // revoke=false transfers blob ownership to the pending bubble (so its
   // thumbnail keeps rendering after the composer clears on send).
   const clearAllImages = useCallback((revoke = true) => {
+    dropComposerPins(conversationId, pastedImagesRef.current);
     if (revoke) pastedImages.forEach(img => {
       pendingImageUploads.delete(img.previewUrl);
       URL.revokeObjectURL(img.previewUrl);
@@ -1553,7 +1301,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     pastedImagesRef.current = [];
     setSelectedImageIndex(null);
     setLightboxImageIndex(null);
-  }, [pastedImages]);
+  }, [pastedImages, conversationId]);
 
   useWatchEffect(() => {
     if (!clearInputRef) return;
@@ -1621,14 +1369,31 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     uploadImage(file);
   }, [hostedConversation, uploadImage]);
 
+  const takeFile = useCallback((file: File) => {
+    if (!acceptFiles) {
+      toast.error("Only images can be attached here", { id: "files-unsupported" });
+      return;
+    }
+    if (hostedConversation) {
+      toast.error("The assistant can't read files. Paste the text instead.", { id: "hosted-file-refusal" });
+      return;
+    }
+    fileAttach.attach(file);
+  }, [acceptFiles, hostedConversation, fileAttach.attach]);
+
+
   useWatchEffect(() => {
     if (onDropFiles) {
       onDropFiles.current = (files: File[]) => {
-        files.forEach(f => { if (f.type.startsWith("image/")) takeImage(f); });
+        files.forEach(f => {
+          if (isRecordingFile(f)) void screenRec.attach(f);
+          else if (f.type.startsWith("image/")) takeImage(f);
+          else takeFile(f);
+        });
       };
       return () => { if (onDropFiles) onDropFiles.current = null; };
     }
-  }, [onDropFiles, takeImage]);
+  }, [onDropFiles, takeImage, takeFile, screenRec.attach]);
 
   const handlePaste = useCallback((e: React.ClipboardEvent) => {
     const items = e.clipboardData?.items;
@@ -1639,9 +1404,15 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
         if (!hasImage) { e.preventDefault(); hasImage = true; }
         const file = items[i].getAsFile();
         if (file) takeImage(file);
+      } else if (items[i].kind === "file") {
+        const file = items[i].getAsFile();
+        if (!file) continue;
+        e.preventDefault();
+        if (isRecordingFile(file)) void screenRec.attach(file);
+        else takeFile(file);
       }
     }
-  }, [takeImage]);
+  }, [takeImage, takeFile, screenRec.attach]);
 
   // Set when a submit could not commit its send (the optimistic row + outbox
   // enqueue refused). Read synchronously right after handleSubmit() is called:
@@ -1714,11 +1485,13 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     return true;
   };
 
-  const handleSubmit = async (e: React.FormEvent, forkTail = false) => {
+  const handleSubmit = async (e: React.FormEvent, forkTail = false): Promise<unknown> => {
     e.preventDefault();
-    if (allowanceOut) return false;
+    // Every send (Send and stash, fork, the review panel's) waits for a recording's last words, then runs as pressed.
+    if (dictation.running()) return new Promise((sent) => dictation.finishThen(() => sent(handleSubmitRef.current?.(e, forkTail))));
+    if (sendHeldReason) { submitRefusedRef.current = true; return false; }
     submitRefusedRef.current = false;
-    setAcTrigger(null);
+    ac.close();
     // In compose mode, read content from the TipTap editor
     let message = composeMode && composeRef.current
       ? composeRef.current.getMarkdown()
@@ -1733,13 +1506,19 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       submitRefusedRef.current = true;
       return false;
     }
-    suggestionRef.current?.settleSend(message);
+    if (fileAttach.uploading) {
+      toast("A file is still uploading", { id: "file-uploading" });
+      submitRefusedRef.current = true;
+      return false;
+    }
+    // What the person typed, before quotes and joint parts fold in: the
+    // suggestion outcome is reported against it once the send is committed.
+    const typed = message;
     if (onGateSend) {
       // The pending batch rides a gate send the way it rides the main one:
       // the quotes, and a proposal's answers (org-staffing.md S39), lead the
       // text and are taken here, so a bare Enter with answers waiting is a
       // send. The gate's host receives the whole body and takes nothing.
-      const text = attachReviewToMessage(conversationId, message).trim();
       // Same reconcile as the main path: the durable draft is the record of
       // pasted images, memory can lose rows across a remount (jx7byyk).
       const gateDraftRows = restoreDraftImages(useInboxStore.getState().drafts[conversationId] ?? undefined);
@@ -1747,13 +1526,21 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       const gateDraftOnly = gateDraftRows.filter(
         row => row.storageId && !gateMemory.some(img => img.storageId === row.storageId)
       ) as typeof gateMemory;
-      const gateImages = [...gateMemory, ...gateDraftOnly].map(img => ({
+      const gatePictures = [...gateMemory, ...gateDraftOnly];
+      // Notes pinned on these pictures name them by place, and each pinned
+      // picture goes as its marked copy, as on the main send.
+      const gateMarked = composerMarkers(conversationId, gatePictures);
+      const text = fileAttach.take(attachReviewToMessage(conversationId, message, { composer: gatePictures })).trim();
+      const gateImages = gatePictures.map(img => ({
         storageId: img.storageId as string | undefined,
         previewUrl: img.previewUrl,
         mime: img.file?.type ?? "image/png",
         uploading: !!img.uploading,
       }));
       if (!text && gateImages.length === 0) return;
+      // Over the receiver's limit: nothing is taken, so the text is still in
+      // the box to trim. The count beside send says by how much.
+      if (maxLength != null && text.length > maxLength) return;
       if (refuseHostedImages(gateImages.length)) return;
       sendingRef.current = true;
       cancelPendingDraft();
@@ -1762,15 +1549,32 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       // In-flight uploads go to the receiver with their blob and registry
       // entry (it releases them once settled); the settled ones are done with
       // theirs.
+      // A pinned picture keeps its blob until its marked copy is drawn from it.
+      const markedUrls = new Set([...gateMarked.keys()].map(i => gatePictures[i].previewUrl));
       pastedImagesRef.current.forEach(img => {
-        if (img.uploading) return;
+        if (img.uploading || markedUrls.has(img.previewUrl)) return;
         pendingImageUploads.delete(img.previewUrl);
         URL.revokeObjectURL(img.previewUrl);
       });
       clearAllImages(false);
       useInboxStore.getState().clearDraftFinal(conversationId);
       sendingRef.current = false;
-      await onGateSend(text, gateImages);
+      // Each pinned picture is settled here and swapped for its marked copy
+      // (the original when its upload failed), so the receiver gets a stored
+      // picture with nothing left for it to release.
+      const sentImages = await Promise.all(gateImages.map(async (img, i) => {
+        const markers = gateMarked.get(i);
+        if (!markers) return img;
+        const stored = img.storageId ?? await (pendingImageUploads.get(img.previewUrl) ?? Promise.resolve(null));
+        // A failed upload goes on as it was: the receiver drops it and frees its blob.
+        if (!stored) return img;
+        const marked = await uploadMarkedImage(convex, { src: img.previewUrl, storageId: stored, markers });
+        pendingImageUploads.delete(img.previewUrl);
+        URL.revokeObjectURL(img.previewUrl);
+        return { storageId: marked, previewUrl: img.previewUrl, mime: "image/png", uploading: false };
+      }));
+      await onGateSend(text, sentImages);
+      suggestionRef.current?.settleSend(typed);
       return;
     }
     if (onWorkflowLaunch) {
@@ -1810,17 +1614,27 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     const forking = forkingFromSelection || (forkTail && !!onForkTail);
     // Each quoted picture is sent as a copy with its notes' points drawn on as
     // numbered markers; the bubble shows the original until that copy lands.
-    const quoted = forking ? [] : quotedImages(conversationId);
+    // Notes pinned on the composer's own pictures ride with those pictures,
+    // in their places: each goes as a copy with its markers drawn on.
+    const quoted = forking ? [] : quotedImages(conversationId, submitImages);
+    const marked = composerMarkers(conversationId, submitImages);
     // The quotes it takes ride the send as ids too, so the server stamps their
     // records sent (lib/quoteDraftWire; empty unless the person turned it on).
-    const review = attachReviewForSend(conversationId, message, quoted.length ? submitImages.length + 1 : undefined);
+    const review = attachReviewForSend(conversationId, message, { composer: submitImages, firstQuoted: quoted.length ? submitImages.length + 1 : undefined });
     message = review.text;
     const quoteIds = review.quoteIds;
     // "Send together" (lib/jointSend): others' live drafts fold in as named parts.
+    // A joint turn carries others' words, so none of it is marked this person's typed words.
+    const beforeJoint = message;
     if (!forking) message = takeJointSend(conversationId, message);
+    const typedWords = message === beforeJoint ? typed : undefined;
+    // An attached screen recording rides as its tag (a fork leaves it here).
+    if (!forking) message = screenRec.take(message);
+    // Attached files ride as tags the daemon turns into local paths.
+    if (!forking) message = fileAttach.take(message);
     const quotedOriginals: OptimisticImage[] = quoted.map(q => ({ media_type: "image/png", storage_id: q.storageId }));
     const quotedUploads = quoted.map(q => uploadMarkedImage(convex, q));
-    const hasUploadingImages = submitImages.some(img => img.uploading) || quotedUploads.length > 0;
+    const hasUploadingImages = submitImages.some(img => img.uploading) || quotedUploads.length > 0 || marked.size > 0;
     const canSend = message.trim() || submitImages.length > 0;
     if (!canSend) return;
 
@@ -1867,6 +1681,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       submitRefusedRef.current = true;
       return false;
     }
+    suggestionRef.current?.settleSend(typed);
     cancelPendingDraft();
     soundSend();
     setMessage("");
@@ -1899,8 +1714,8 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
             useInboxStore.getState().stampPendingDispatchContent(resolvedId, clientId, expandedContent);
           }
         }
-        if (quoteIds.length > 0) sendMessage(resolvedId, expandedContent, ids.length > 0 ? ids : undefined, clientId, quoteIds);
-        else sendMessage(resolvedId, expandedContent, ids.length > 0 ? ids : undefined, clientId);
+        // typed: what the person typed in this box, before quotes, mentions and attachments (server composerChannel).
+        sendMessage(resolvedId, expandedContent, ids.length > 0 ? ids : undefined, clientId, quoteIds.length > 0 ? quoteIds : undefined, typedWords);
         // Hand the resolved id + the send's clientId to the popup so it can paint
         // this same message optimistically in the MAIN window (send & open) without
         // a second send — same clientId means it dedupes against the server echo.
@@ -1928,13 +1743,19 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       // survives a session switch or composer remount. The user can already
       // type/send the next message.
       void (async () => {
-        const tasks = submitImages.map(img => ({
-          previewUrl: img.previewUrl,
-          mediaType: img.file.type,
-          promise: img.storageId
+        const tasks = submitImages.map((img, i) => {
+          const stored = img.storageId
             ? Promise.resolve<string | null>(img.storageId as string)
-            : (pendingImageUploads.get(img.previewUrl) ?? Promise.resolve<string | null>(null)),
-        }));
+            : (pendingImageUploads.get(img.previewUrl) ?? Promise.resolve<string | null>(null));
+          const markers = marked.get(i);
+          return {
+            previewUrl: img.previewUrl,
+            mediaType: markers ? "image/png" : img.file.type,
+            promise: markers
+              ? stored.then(storageId => storageId ? uploadMarkedImage(convex, { src: img.previewUrl, storageId, markers }) : null)
+              : stored,
+          };
+        });
         const settled = await Promise.all(tasks.map(t => t.promise.then(storageId => ({ ...t, storageId }))));
         const resolvedImages: OptimisticImage[] = [...settled
           .filter(t => t.storageId)
@@ -1995,7 +1816,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
             useInboxStore.getState().stampPendingDispatchContent(resolvedId, clientId, expanded);
           }
         }
-        sendMessage(resolvedId, expanded, undefined, clientId);
+        sendMessage(resolvedId, expanded, undefined, clientId, undefined, next);
         setSentAt(Date.now());
         sentContentRef.current = next;
         setShowStuckBanner(false);
@@ -2049,8 +1870,9 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
 
   // Hand off: the box empties the moment a teammate is picked (the marker is
   // drawn optimistically), and the text comes back only if the server refuses.
-  const handleHandoffPick = (target: { id: string; name: string }, keepSelf: boolean) => {
-    const raw = composeMode && composeRef.current ? composeRef.current.getMarkdown() : message;
+  const handleHandoffPick = (target: { id: string; name: string }, keepSelf: boolean): void => {
+    if (dictation.running()) return dictation.finishThen(() => handleHandoffPick(target, keepSelf));
+    const raw = composeMode && composeRef.current ? composeRef.current.getMarkdown() : messageRef.current;
     const text = raw.trim();
     sendingRef.current = true;
     cancelPendingDraft();
@@ -2102,7 +1924,8 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
 
   // ⌘↵ in a session: queue the composer's text behind the running turn.
   // `stop` also stops that turn, so the text goes in as soon as it has.
-  const queueComposerText = (stop = false) => {
+  const queueComposerText = (stop = false): void => {
+    if (dictation.running()) return dictation.finishThen(() => queueComposerText(stop));
     const text = messageRef.current.trim();
     if (!text || takeSideQuestion(text)) return;
     sendingRef.current = true;
@@ -2115,7 +1938,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       if (stop) {
         void useInboxStore.getState().stopAndSend(conversationId, text, clientId).catch((err) => toast.error(err instanceof Error ? err.message : "Could not stop and send"));
         onMessageSent?.();
-      } else if (canQueryServer && !hostedConversation) useInboxStore.getState().queueMessage(conversationId, text, clientId);
+      } else if (canQueryServer && !hostedConversation) useInboxStore.getState().queueMessage(conversationId, text, clientId, text);
       else setQueuedMessages(prev => [...prev, text]);
     } catch (error) {
       captureException(error);
@@ -2138,6 +1961,10 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // While dictating, a bare Esc cancels it, and every Enter chord but a new
+    // line and every Esc chord wait for the last words, then go through this
+    // handler again as the key they were.
+    if (dictation.running() && dictation.keyDown(e, replayKey(e, handleKeyDownRef), composerChord)) return;
     if (caught && e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
@@ -2149,34 +1976,9 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       setHandoffOpen(true);
       return;
     }
-    if (acTrigger && acItems.length > 0) {
-      if (e.key === "ArrowDown") {
-        e.preventDefault();
-        setAcIndex(i => Math.min(i + 1, acItems.length - 1));
-        return;
-      }
-      if (e.key === "ArrowUp") {
-        e.preventDefault();
-        setAcIndex(i => Math.max(i - 1, 0));
-        return;
-      }
-      if (e.key === "Tab" && !e.shiftKey) {
-        e.preventDefault();
-        applyAutocomplete(acItems[clampedAcIndex]);
-        return;
-      }
-      if (e.key === "Enter") {
-        e.preventDefault();
-        applyAutocomplete(acItems[clampedAcIndex]);
-        return;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        setAcTrigger(null);
-        return;
-      }
-    }
+    // A replayed Enter is the send pressed before any picker opened.
+    if (ac.trigger && isReplayedKey(e)) ac.close();
+    else if (ac.onKeyDown(e)) return;
     if (e.key === "Tab" && e.shiftKey) {
       e.preventDefault();
       onCycleMode?.();
@@ -2184,20 +1986,13 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       return;
     }
 
-    // The ghost suggestion in an empty composer: Tab takes it, ↓ steps through
-    // the alternatives (it wraps). Typing anything replaces it, so no key is
-    // spent on dismissing. ↑ is not the ghost's: from the input it climbs into
-    // the transcript (climbIntoTranscript below).
+    // The ghost suggestion in an empty composer: Tab takes it. Typing anything
+    // replaces it, so no key is spent on dismissing.
     const ghost = suggestionRef.current;
     if (ghost?.visible() && !message) {
       if (e.key === "Tab" && !e.shiftKey) {
         e.preventDefault();
         ghost.accept();
-        return;
-      }
-      if (e.key === "ArrowDown" && ghost.count() > 1) {
-        e.preventDefault();
-        ghost.cycle(1);
         return;
       }
     }
@@ -2473,14 +2268,27 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
   // must honor the compose-popup contract the same way plain Enter does in
   // handleKeyDown: send, then dismiss the popup with fire-and-forget intent.
   // Outside the popup (no onSubmitWithIntent) this is exactly handleSubmit.
-  const handleFormSubmit = (e: React.FormEvent) => {
+  const sendForm = (e: React.FormEvent) => {
     void handleSubmit(e);
     if (submitRefusedRef.current) return;
     onSubmitWithIntent?.(false);
   };
+  const handleFormSubmit = (e: React.FormEvent) => {
+    // Waits here, not in handleSubmit, so the popup is dismissed only once the
+    // send has gone; the send after it is sendForm itself, never this again.
+    e.preventDefault();
+    if (dictation.running()) dictation.finishThen(() => sendFormRef.current?.(e));
+    else sendForm(e);
+  };
 
   handleSubmitRef.current = handleSubmit;
-  const canSubmit = (hasContent || reviewCount > 0) && !allowanceOut;
+  handleKeyDownRef.current = handleKeyDown;
+  sendFormRef.current = sendForm;
+  // Length is compared before the trim, so a message under the limit (every
+  // ordinary keystroke) costs one number comparison here.
+  const typedLength = maxLength != null && message.length > maxLength ? message.trim().length : 0;
+  const overLimit = maxLength != null && typedLength > maxLength;
+  const canSubmit = (hasContent || reviewCount > 0) && !sendHeldReason && !overLimit;
   // When the send is carried entirely by attached quotes, tint the button cyan to
   // match the tray so it reads as "this sends the quotes".
   const quotesOnlySend = !hasContent && reviewCount > 0;
@@ -2507,7 +2315,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     onQueue: queueFromComposer,
     wrap: (button: ReactElement) => <ShortcutTooltip label="Send when this turn ends" accel={QUEUE_CHORD} side="top">{button}</ShortcutTooltip>,
   } : undefined;
-  const sendButton = <ComposerSendButton canSubmit={canSubmit} bare={bareComposer} quotesOnly={quotesOnlySend} title={allowanceOut ?? undefined} label={batchWords.button ?? undefined} stop={hostedStop ?? sessionStop} stopAndSend={stopAndSend} queueSend={queueSend} tip={(button, words, accel) => <ShortcutTooltip label={words} accel={accel} side="top">{button}</ShortcutTooltip>} />;
+  const sendButton = <>{overLimit && <span data-cc-over-limit role="status" title="Too long to send" className="text-meta tabular-nums text-sol-red whitespace-nowrap">{typedLength.toLocaleString()} / {maxLength!.toLocaleString()}</span>}<ComposerSendButton canSubmit={canSubmit} bare={bareComposer} quotesOnly={quotesOnlySend} title={sendHeldReason ?? undefined} label={batchWords.button ?? undefined} stop={hostedStop ?? sessionStop} stopAndSend={stopAndSend} queueSend={queueSend} tip={(button, words, accel) => <ShortcutTooltip label={words} accel={accel} side="top">{button}</ShortcutTooltip>} /></>;
   // Expand, stash, hand off and fork: beside the text, or in the surface's foot
   // row next to send when it brings one.
   const rowActions = (
@@ -2529,6 +2337,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
           <button
             type="button"
             onClick={toggleCompose}
+            data-composer-expand
             className={`w-7 h-7 rounded-full transition-colors flex items-center justify-center text-sol-text-dim/30 hover:text-sol-text-dim hover:bg-sol-bg/50 ${hostedConversation ? "max-md:hidden" : ""}`}
             aria-label="Expand editor"
           >
@@ -2574,6 +2383,8 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
           </button>
         </ShortcutTooltip>
       )}
+      {/* Just before send, in whichever row holds it; the rich editor has no mic. */}
+      {!composeMode && <DictateControls dictation={dictation} size={bareComposer ? "bare" : "dock"} onMenuClosed={focusComposerBox} />}
     </>
   );
 
@@ -2610,6 +2421,9 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
           {!bareComposer && lightboxImageIndex === null && agentStatus === "compacting" && (
             <LiveCompactionCard conversationId={conversationId} expanded={isExpanded} />
           )}
+          {!bareComposer && !hero && lightboxImageIndex === null && (
+            <ComposerOwnerStrip conversationId={conversationId} active={isFocused || hasContent} className={`mx-auto mb-1.5 ${inline ? "" : "px-4"} ${colWidth}`} />
+          )}
           {caught && (
             <div className={`mx-auto mb-2 ${inline ? "" : "px-4"} ${colWidth} ${lightboxImageIndex !== null ? "hidden" : ""}`}>
               <ComposerCatch text={caught.text} found={caught.found} teamId={composeTeamId ? String(composeTeamId) : null} onSend={releaseCaught} onCancel={cancelCaught} />
@@ -2630,7 +2444,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                 ) : ((isSessionStarting && !agentStatus) || isAgentStarting) && !showStuckBanner ? (
                   <span className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-sol-cyan/50 animate-pulse" />
-                    Starting session...
+                    {queuedToStart ? "Waiting to start" : "Starting session..."}
                   </span>
                 ) : pendingRowHoldReason(existingPending) ? (
                   // Held on purpose: the message's bubble says why, and nothing is being processed.
@@ -2638,10 +2452,10 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                 ) : (pendingMessageId || existingPending) && !showStuckBanner && (isAgentStarting || isAgentDelivering) ? (
                   <span className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-sol-cyan/50 animate-pulse" />
-                    {agentStatus === "resuming" ? "Resuming session..." : isAgentStarting ? "Starting session..." : "Delivering..."}
+                    {queuedToStart ? "Waiting to start" : agentStatus === "resuming" ? "Resuming session..." : isAgentStarting ? "Starting session..." : "Delivering..."}
                   </span>
                 ) : (pendingMessageId || existingPending) && !showStuckBanner && !agentStatus ? (
-                  runnerSilence ? (
+                  runnerSilence && !queuedToStart ? (
                     <span className="flex items-center gap-1.5">
                       <span className="w-2 h-2 rounded-full bg-sol-text-dim/50" />
                       Waiting for {runnerSilence}
@@ -2649,7 +2463,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                   ) : (
                     <span className="flex items-center gap-1.5">
                       <span className="w-2 h-2 rounded-full bg-sol-cyan/50 animate-pulse" />
-                      Processing...
+                      {queuedToStart ? "Waiting to start" : "Processing..."}
                     </span>
                   )
                 ) : limitPhase.phase === "recovering" && !showStuckBanner ? (
@@ -2778,6 +2592,9 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       // A hosted conversation has no Claude Code permission mode to cycle: its
       // status line owns the whole meta row.
       metaEnd={<>
+                {acceptFiles && !hostedConversation && !composerFoot && onDropFiles && (
+                  <ComposerAttachButton dropRef={onDropFiles} anyFile className="flex h-5 w-5 items-center justify-center rounded text-sol-text-dim hover:text-sol-text transition-colors" />
+                )}
                 {sessionControl}
                 {permissionMode && !hostedConversation && (
                   <div className="relative" data-composer-mode={permissionMode}>
@@ -2856,32 +2673,14 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
               the pinned state says where the work stands, the box is where you
               answer. Reading top to bottom, that is the order a person needs
               them in. */}
-          {threadStateNode}
+          {/* An opened picture lifts the whole composer over its backdrop; the
+              pinned state steps back with the rest of the chrome, or its band
+              paints across the backdrop. */}
+          {threadStateNode && <div className={lightboxImageIndex !== null ? "hidden" : undefined}>{threadStateNode}</div>}
           {composerNode}
-          {acTrigger && (acItems.length > 0 || (acTrigger.type === "@" && acServerLoading && !acQuery.includes(" "))) && (() => {
-            const chatKey = parseChatDraftKey(conversationId);
-            if (!acBox) return null;
-            return createPortal(
-              <div
-                className="fixed z-[10050]"
-                style={{ left: acBox.left, width: acBox.width, bottom: acBox.bottom }}
-              >
-                <MentionMenu
-                  style={{ maxHeight: acBox.maxHeight }}
-                  items={acItems}
-                  selectedIndex={clampedAcIndex}
-                  onHover={setAcIndex}
-                  onPick={(index) => applyAutocomplete(acItems[index])}
-                  query={acQuery}
-                  loading={acTrigger.type === "@" && acServerLoading}
-                  heading={acTrigger.type === "/" ? "Commands" : undefined}
-                  contextTitle={chatKey ? (chatKey.threadRootId ? "In this thread" : "In this channel") : "In this conversation"}
-                />
-              </div>,
-              document.body,
-            );
-          })()}
+          {ac.menu}
       </>}
+      tab={branchControl}
       fieldTop={<>
               {isSelectionActive && (
                 <div className="flex items-center gap-2 pb-1.5 mb-1.5 border-b border-sol-cyan/20 text-meta text-sol-cyan">
@@ -2891,7 +2690,8 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                 </div>
               )}
               {branchMapNode}
-              {!bareComposer && <ReviewBar conversationId={conversationId} />}
+              {/* Hidden under the image preview, which a growing tray shrank; AttachedImageNotes lists its notes instead. */}
+              {!bareComposer && lightboxImageIndex === null && <ReviewBar conversationId={conversationId} />}
               {!bareComposer && queuedMessages.length > 0 && (
                 <div className="flex flex-col gap-1 pb-2 mb-2 border-b border-sol-border/50">
                   {queuedMessages.map((qMsg, idx) => (
@@ -2935,6 +2735,40 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                   )}
                 </div>
               )}
+              {screenRec.recording && (
+                <div className="flex items-center gap-2 pb-2 mb-2 border-b border-sol-border/50">
+                  <div className="group relative flex h-16 items-center gap-2 rounded-lg bg-sol-bg px-3 ring-1 ring-sol-border/40" title={screenRec.recording.file.name}>
+                    <MonitorPlay className="h-4 w-4 shrink-0 text-sol-cyan" />
+                    <div className="min-w-0">
+                      <div className="text-sm text-sol-text">Screen recording</div>
+                      <div className="text-meta tabular-nums text-sol-text-dim">
+                        {formatCallTime(screenRec.recording.durationMs)}
+                        {!screenRec.recording.uploaded && <span className="ml-2 text-sol-yellow">uploading</span>}
+                      </div>
+                    </div>
+                    <button type="button" onClick={screenRec.remove} aria-label="Remove recording" className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-sol-bg-alt border border-sol-border flex items-center justify-center text-sol-text-secondary hover:text-sol-text transition-colors opacity-0 group-hover:opacity-100">
+                      <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+              )}
+              {fileAttach.files.length > 0 && (
+                <div className="flex items-center gap-2 pb-2 mb-2 border-b border-sol-border/50 flex-wrap">
+                  {fileAttach.files.map((f) => (
+                    <div key={f.key} className="group relative flex h-9 max-w-[240px] items-center gap-2 rounded-lg bg-sol-bg px-2.5 ring-1 ring-sol-border/40" title={f.file.name}>
+                      <Paperclip className={`h-3.5 w-3.5 shrink-0 ${f.storageId ? "text-sol-cyan" : "text-sol-yellow"}`} />
+                      <span className="truncate text-sm text-sol-text">{f.file.name}</span>
+                      <button type="button" onClick={() => fileAttach.remove(f.key)} aria-label={`Remove ${f.file.name}`} className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-sol-bg-alt border border-sol-border flex items-center justify-center text-sol-text-secondary hover:text-sol-text transition-colors opacity-0 group-hover:opacity-100">
+                        <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                        </svg>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
               {pastedImages.length > 0 && (
                 <div className="flex items-center gap-2 pb-2 mb-2 border-b border-sol-border/50 flex-wrap">
                   {pastedImages.map((img, idx) => (
@@ -2949,6 +2783,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                     >
                       <div className={`relative h-16 w-16 rounded-lg overflow-hidden bg-sol-bg shrink-0 transition-all ${selectedImageIndex === idx ? "ring-2 ring-sol-blue ring-offset-1 ring-offset-sol-bg" : ""}`}>
                         <img src={img.previewUrl} alt="Pasted" className="h-full w-full object-cover" />
+                        {!bareComposer && <AttachedImagePinCount conversationId={conversationId} picture={img} />}
                         {img.uploading && (
                           <div className="absolute inset-0 bg-black/40 flex items-center justify-center">
                             <svg className="w-5 h-5 animate-spin text-white" fill="none" viewBox="0 0 24 24">
@@ -2965,6 +2800,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                       </button>
                     </div>
                   ))}
+                  {!bareComposer && <AttachedImageNotes conversationId={conversationId} picture={lightboxImageIndex === null ? undefined : pastedImages[lightboxImageIndex]} />}
                   {selectedImageIndex !== null && (
                     <span className="text-meta text-sol-text-dim ml-1 flex items-center gap-2">
                       <span className="inline-flex items-center gap-1"><KeyCap size="xs">←</KeyCap><KeyCap size="xs">→</KeyCap> navigate</span>
@@ -2981,22 +2817,32 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
         // keep typing), and a viewport-centered tall image would run behind and
         // past it — worst in the compose dialog, where the composer sits
         // mid-screen. paddingBottom pushes the centering box up to the
-        // composer's top edge; the img maxHeight clamps to that space so a
-        // vertical image fits it instead of 70vh of viewport.
+        // composer's top edge; the img maxHeight clamps to that space, so a
+        // picture shows at its own size, or shrinks to fit above the composer.
         (() => {
-          const composerTop = composerRootRef.current?.getBoundingClientRect().top;
+          const composerTop = lightboxComposerTop;
           const reserved = composerTop != null ? Math.max(0, window.innerHeight - composerTop) : 0;
           const available = composerTop != null ? Math.max(120, composerTop - 24) : undefined;
           return (
         <div className="fixed inset-0 z-[10001] flex items-center justify-center" style={{ backgroundColor: `rgba(0,0,0,${0.8 * lightboxSwipe.backdropOpacity})`, paddingBottom: reserved, paddingTop: 12 }}>
           <div className="absolute inset-0" onClick={dismissLightbox} />
           <div className="relative" onClick={(e) => e.stopPropagation()} style={lightboxSwipe.style} {...lightboxSwipe.handlers}>
-            <img
-              src={pastedImages[lightboxImageIndex].previewUrl}
-              alt="Image preview"
-              className="max-w-[85vw] max-h-[70vh] object-contain rounded-lg shadow-2xl"
-              style={available != null ? { maxHeight: available } : undefined}
-            />
+            {bareComposer ? (
+              <img
+                src={pastedImages[lightboxImageIndex].previewUrl}
+                alt="Image preview"
+                className="max-w-[85vw] max-h-[70vh] object-contain rounded-lg shadow-2xl"
+                style={available != null ? { maxHeight: available } : undefined}
+              />
+            ) : (
+              <AttachedImage
+                conversationId={conversationId}
+                picture={pastedImages[lightboxImageIndex]}
+                onNoteDone={() => textareaRef.current?.focus()}
+                className="max-w-[85vw] max-h-[70vh] object-contain rounded-lg shadow-2xl"
+                style={available != null ? { maxHeight: available } : undefined}
+              />
+            )}
             {pastedImages.length > 1 && (
               <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex gap-1.5">
                 {pastedImages.map((_, i) => (
@@ -3018,7 +2864,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                       <ComposeEditor
                         ref={composeRef}
                         initialContent={message}
-                        onMentionQuery={composeMentionQuery}
+                        onMentionQuery={ac.mentionQuery}
                         onImagePaste={takeImage}
                         onSubmit={() => handleFormSubmit({ preventDefault: () => {} } as any)}
                         onExit={toggleCompose}
@@ -3056,8 +2902,8 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                     onKeyDown={handleKeyDown}
                     onPaste={handlePaste}
                     onFocus={() => setIsFocused(true)}
-                    onBlur={() => { setIsFocused(false); setAcTrigger(null); }}
-                    placeholder={ghostVisible ? "" : composerPlaceholder ?? (bareComposer ? "Comment…" : onGateSend ? "Send a message to continue the workflow..." : onWorkflowLaunch ? "Goal override (optional) — press send to run workflow..." : reviewCount > 0 ? (batchWords.placeholder ?? `Send ${batchWords.quotes} quote${batchWords.quotes !== 1 ? "s" : ""} as-is, or add a reply first...`) : hostedConversation ? (allowanceOut ? allowanceOut : hostedComposerWords(hostedLast, hostedAwaitsOk)) : agentStatus === "permission_blocked" ? ((pendingPermissionsCount ?? 0) > 0 ? "Approve or deny permission to continue..." : hasAskUserQuestion ? "Answer the question to continue..." : "Send a message...") : "Send a message...")}
+                    onBlur={() => { setIsFocused(false); ac.close(); }}
+                    placeholder={dictation.listening ? "Listening…" : ghostVisible ? "" : composerPlaceholder ?? (bareComposer ? "Comment…" : onGateSend ? "Send a message to continue the workflow..." : onWorkflowLaunch ? "Goal override (optional) — press send to run workflow..." : reviewCount > 0 ? (batchWords.placeholder ?? `Send ${batchWords.quotes} quote${batchWords.quotes !== 1 ? "s" : ""} as-is, or add a reply first...`) : hostedConversation ? (allowanceOut ? allowanceOut : hostedComposerWords(hostedLast, hostedAwaitsOk)) : agentStatus === "permission_blocked" ? ((pendingPermissionsCount ?? 0) > 0 ? "Approve or deny permission to continue..." : hasAskUserQuestion ? "Answer the question to continue..." : "Send a message...") : "Send a message...")}
                     dim={isSelectionActive && !isSelectionEditedRef.current}
                   />
                   {shared.active && <SharedCarets inputRef={textareaRef} text={message} rows={shared.others} editors={shared.editors} />}
@@ -3066,7 +2912,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
                       ref={suggestionRef}
                       conversationId={conversationId}
                       idle={!isWaitingForResponse && !isThinking && !(agentStatus && ACTIVE_AGENT_STATUSES.has(agentStatus))}
-                      hidden={!!message || pastedImages.length > 0}
+                      hidden={!!message || pastedImages.length > 0 || dictation.active}
                       onAccept={(t) => {
                         setMessage(t);
                         messageRef.current = t;

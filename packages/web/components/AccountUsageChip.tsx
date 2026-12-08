@@ -26,7 +26,7 @@ import { RecoveryModeSelect, RecoveryDecisionNote } from "./RecoveryModeSelect";
 import { useMachineAccountSwitch } from "../hooks/useMachineAccountSwitch";
 import { useTrackedStore } from "../store/inboxStore";
 import { exhaustionBannerCopy, isExhaustionCurrent, profileHasSetupToken, worstUsagePercent, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
-import { formatAgo, headroomScore, describeDecision, planTypeLabel } from "@codecast/shared/contracts";
+import { describeLastAction, formatAgo, headroomScore, describeDecision, planTypeLabel, profileLabel } from "@codecast/shared/contracts";
 import { planAgentType, resolveAccountChip } from "../lib/accountUsageChip";
 import { machineSwitchBlock, machineSwitchPendingCopy, profileIsCurrentLogin } from "../lib/machineAccountSwitch";
 import { usageTone } from "../lib/usageTone";
@@ -185,7 +185,7 @@ export function AccountUsageChip() {
   // Hooks run unconditionally; the placeholder device is never flipped because
   // the panel (and its switches) only render once a real device exists.
   const recovery = useAccountRecoveryToggles(
-    device ?? { device_id: "", auto_switch: false, auto_continue: undefined },
+    device ?? { auto_switch: false, auto_continue: undefined },
   );
   const sw = useMachineAccountSwitch({
     deviceId: device?.device_id,
@@ -309,7 +309,7 @@ export function AccountUsageChip() {
                 </span>
               )}
               <span className="min-w-0 flex-1 truncate text-meta text-sol-text-dim">
-                {e.p.name}
+                {profileLabel(e.p.name)}
                 {(e.p.subscription ?? e.p.tier) ? ` · ${e.p.subscription ? planTypeLabel(e.p.subscription) : e.p.tier}` : ""}
               </span>
               {e.provider === "claude" && sw.switching === e.p.name ? (
@@ -542,7 +542,7 @@ export function AccountUsageChip() {
         </div>
 
         <div className="shrink-0 border-t border-sol-border/60 px-3 py-2.5">
-          {/* Device-level mode — shown even when the current login isn't a
+          {/* The person's mode, shown even when the current login isn't a
               saved profile, so it is always reachable from here. */}
           <div className="flex items-center gap-2 px-2">
             <Zap className={`h-3.5 w-3.5 ${recovery.recovery.mode === "off" ? "text-sol-text-dim" : "text-sol-cyan"}`} />
@@ -561,7 +561,7 @@ export function AccountUsageChip() {
           )}
           {!exhausted && !state?.last_decision && state?.last_action && state.last_action_at && (
             <div className="mt-1.5 px-2 text-meta text-sol-text-dim">
-              Last action: {state.last_action.replace("switch:", "switched to ")}{" "}
+              Last action: {describeLastAction(state.last_action, profiles)}{" "}
               {formatAgo(now - state.last_action_at)}
             </div>
           )}

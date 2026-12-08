@@ -1,9 +1,11 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { ACTIVE_AGENT_STATUSES, DECLARED_VERDICT_STATUSES, SETTLE_VERDICT_STATUSES } from "@codecast/shared/contracts";
+import { ACTIVE_AGENT_STATUSES, DECLARED_VERDICT_STATUSES, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES } from "@codecast/shared/contracts";
 import * as policy from "../hibernation.js";
 import { functionBlock } from "./sourceRegion.js";
 import { withTmuxSession } from "../tmuxRoute.js";
+import { releasePromptHold } from "../pendingPromptHold.js";
+import { spendCompactionVerdict } from "../idleCompactionVerdict.js";
 
 const names = [
   "collectHibernationCandidates", "hibernationRefusalReason", "hibernateSessionNow", "runHibernationPass",
@@ -11,8 +13,8 @@ const names = [
   "trackSessionPaneForTests", "sessionParkStateForTests", "setSyncServiceForTests",
   "wakeStatusAfterPark", "clearHibernationPark", "forgetHibernationPark", "clearSessionTrackingForKill",
   "subagentParentSessionFromPath", "noteSubagentActivity", "subagentActiveAgoMs", "resetSubagentActivityForTests",
-  "sendAgentStatus", "markTurnStarted", "statusFlipStartsTurn", "reapOneTerminal", "withTmuxLock", "injectViaTmux",
-  "knownAgentStatus",
+  "sendAgentStatus", "markTurnStarted", "statusFlipStartsTurn", "statusFlipEndsTurn", "reapOneTerminal", "withTmuxLock", "injectViaTmux",
+  "knownAgentStatus", "liveHibernationRefusals", "noteHibernationRefusal",
 ] as const;
 
 type PublicNames = Extract<typeof names[number], keyof typeof import("../daemon.js")>;
@@ -37,7 +39,10 @@ export function createHibernationHarness() {
     throw new Error(`Unexpected IO: ${kind}`);
   };
   const deps = {
-    ...policy, path, ACTIVE_AGENT_STATUSES, DECLARED_VERDICT_STATUSES, SETTLE_VERDICT_STATUSES,
+    ...policy, path, ACTIVE_AGENT_STATUSES, DECLARED_VERDICT_STATUSES, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES,
+    // The real hold registry: a settle releases the hold a test placed, and is a no-op otherwise.
+    releasePromptHold,
+    spendCompactionVerdict,
     isSupersededAppServerSession: () => false,
     keystrokeInference: { cancel: () => {} },
     serializeSessionStatus: (_id: string, fn: () => Promise<unknown>) => fn(),
@@ -64,7 +69,7 @@ export function createHibernationHarness() {
     "sessionProcessCache", "resumeInFlight", "resumeInFlightStarted", "lastWorkingStatusSent", "turnStartedAt",
     "lastAgentStatusSentAt", "turnCompletedAtBySession",
     "pendingOpenTaskReports", "lastOpenTasksSentJson", "tmuxTargetLocks",
-    "hibernationInFlight", "hibernationEvidenceJobs", "hibernationRefusedAt", "expectedHibernationExits", "pendingHibernationStamps", "hibernationStampCleared", "lastTargetRefusal",
+    "hibernationInFlight", "hibernationEvidenceJobs", "hibernationRefusals","expectedHibernationExits", "pendingHibernationStamps", "hibernationStampCleared", "lastTargetRefusal",
   ].map((name) => `const ${name} = new Map();`).join("\n");
   const sets = ["managedHeartbeatSessions", "hibernatedSessions", "restartingSessionIds", "abandonedEvidenceJobs"]
     .map((name) => `const ${name} = new Set();`).join("\n");
@@ -74,6 +79,7 @@ export function createHibernationHarness() {
     ${sets}
     let syncServiceRef = null;
     const SUBAGENT_ACTIVITY_MAX_ENTRIES = 500;
+    let subagentCoverageLostAt = -Infinity;
     const WORKING_STATUS_THROTTLE_MS = 10_000;
     const TMUX_LOCK_WAIT_MS = 60_000;
     const HIBERNATION_ATTEMPT_TIMEOUT_MS = 15_000;

@@ -31,7 +31,7 @@ import {
 import { personName } from "./sessionTell";
 import { computeWorkspaceKey } from "./access";
 import { capsFor, trustOf } from "./orgCaps";
-import { listSessionOwnerIds, ownerRowsOf, ownerSetOf, type OwnerRowSnapshot } from "../sessionOwners";
+import { listSessionOwnerIds, listSessionTeamOwnerIds, ownerRowsOf, ownerSetOf, type OwnerRowSnapshot } from "../sessionOwners";
 
 type Ctx = { db: any };
 
@@ -67,7 +67,7 @@ export type OrgWrite = { table: string; id: string; before: Record<string, any>;
 
 const FIELDS: Record<string, string[]> = {
   // A role's own settings too (given name, the handles a rename left, its line, its two switches), so an undo takes back every one a role_edit or its own command moved.
-  org_roles: ["status", "name", "handle", "avatar", "charter", "tenure", "review_backend", "reports_to", "scope", "caps", "trust", "anchor_id", "authority", "given_name", "previous_handles", "line_workflow_slug", "hires_freely", "keeps_reports_inside"],
+  org_roles: ["status", "name", "handle", "avatar", "tenure", "review_backend", "reports_to", "also_reports_to", "scope", "caps", "trust", "anchor_id", "authority", "given_name", "previous_handles", "line_workflow_slug", "hires_freely", "keeps_reports_inside"],
   conversations: ["org_role_id", "standing_role_id", "anchor_id", "acting_user_id", "title", "title_is_custom", "seat_previous", "persistent", "status", "inbox_pinned_at"],
   anchors: ["org_role_id", "status"],
   users: ["bot_kind"],
@@ -76,11 +76,14 @@ const FIELDS: Record<string, string[]> = {
   tasks: ["status", "status_id", "assignee", "project_id", "closed_at", "review_verdict", "execution_status"],
   plans: ["status", "project_id", "owner_role_id"],
   projects: ["status", "description", "owner_role_id", "goal", "success_metrics", "priority", "non_goals", "risks", "budget"],
-  docs: ["project_id"],
+  // A role's charter is its doc's text (lib/roleCharter), so a charter edit is a write to that doc's content; no other doc's body is the log's.
+  docs: ["project_id", "content"],
   // A goal (I1, revised): its status (a create reads from nothing to proposed; an undone create is cancelled, never erased), who drives it, the projects that carry it, the goal it feeds, its metrics with the values a dropped metric took with it, and its intent record (I5).
   initiatives: ["status", "owner", "project_ids", "parent_initiative_id", "metrics", "scoreboard", "score_history", "why", "done_when", "milestones", "questions", "decisions", "sources"],
   // An accepted upgrade waits on the instance row for the host step (org-hire.md H9); until then the acceptance is the one thing an undo can withdraw.
   org_template_instances: ["pending_upgrade"],
+  // A person's profile (org-people.md P4); never their role, so an undo cannot touch what they may do.
+  team_memberships: ["title", "focus", "labels", "about", "profile_updated"],
 };
 
 // `keys` names fields outside FIELDS that a caller records itself (a session's owners).
@@ -89,6 +92,7 @@ function recordWrite(s: State, table: string, id: string, before: any, after: an
   const prior = s.writes.get(id) ?? { table, id, before: {}, after: {} };
   // An insert reads from the tombstone the undo will leave: a retired role, a done project, a cancelled goal (with nobody driving it and no projects), never an erasure.
   keys ??= before ? FIELDS[table] : table === "anchors" ? ["status", "org_role_id"] : table === "conversations" ? ["org_role_id", "standing_role_id", "anchor_id", "acting_user_id"] : table === "org_roles" || table === "projects" || table === "agent_tasks" ? ["status"] : table === "initiatives" ? ["status", "owner", "project_ids"] : [];
+  if (table === "docs" && (before ?? after)?.doc_type !== "charter") keys = keys.filter((key) => key !== "content");
   for (const key of keys) {
     const was = before ? before[key] ?? null : table === "org_roles" ? "retired" : table === "projects" ? "done" : table === "anchors" ? key === "status" ? "decommissioned" : null : table === "conversations" ? null : table === "initiatives" ? key === "status" ? "cancelled" : key === "project_ids" ? [] : null : "cancelled";
     const now = after?.[key] ?? null;
@@ -123,7 +127,7 @@ function recordingDb(db: any, s: State): any {
   return new Proxy(db, { get(target, prop) {
     if (prop === "delete") return async (...args: any[]) => {
       const id = args.at(-1);
-      if (target.normalizeId("session_owners", id)) await noteOwnersBefore(target, s, (await target.get(id))?.conversation_id);
+      if (target.normalizeId("session_owners", id) || target.normalizeId("session_team_owners", id)) await noteOwnersBefore(target, s, (await target.get(id))?.conversation_id);
       return target.delete(...args);
     };
     if (prop === "get") return async (id: string) => {
@@ -132,7 +136,7 @@ function recordingDb(db: any, s: State): any {
       return doc;
     };
     if (prop === "insert") return async (table: string, doc: any) => {
-      if (table === "session_owners") await noteOwnersBefore(target, s, doc.conversation_id);
+      if (table === "session_owners" || table === "session_team_owners") await noteOwnersBefore(target, s, doc.conversation_id);
       const id = await target.insert(table, doc);
       cache.set(id, { ...doc, _id: id });
       recordWrite(s, table, id, null, doc);
@@ -188,6 +192,13 @@ export const scopeRef = (scope: any) => ({ project_ids: (scope?.project_ids ?? [
 export async function labelsOf(ctx: Ctx, ids: Array<string | null | undefined | false>, read: (id: any) => Promise<any> = (id) => ctx.db.get(id)): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
   for (const id of new Set(ids.filter(Boolean) as string[])) {
+    // A team owner (`team:<id>`, sessionParent) reads as everyone on it.
+    if (id.startsWith("team:")) {
+      let team: any = null;
+      try { team = await read(id.slice(5)); } catch { team = null; }
+      out[id] = `Everyone on ${team?.name ?? "the team"}`;
+      continue;
+    }
     let doc: any = null;
     try { doc = await read(id); } catch { doc = null; }
     if (!doc) continue;
@@ -202,7 +213,10 @@ export async function labelsOf(ctx: Ctx, ids: Array<string | null | undefined | 
 /** Who a session reports to, as the log stores it. */
 export async function sessionParent(ctx: Ctx, conversation: { _id: any; org_role_id?: any }): Promise<OrgSessionParent> {
   const owners = (await listSessionOwnerIds(ctx as any, conversation._id)).map(String);
-  return { owner_user_ids: owners, ...(conversation.org_role_id ? { org_role_id: String(conversation.org_role_id) } : {}) };
+  // A team owner reads as `team:<id>` (sessionOwners.setSessionOwnerRows puts
+  // it back), so an undo returns a team session to its team.
+  const teams = (await listSessionTeamOwnerIds(ctx as any, conversation._id)).map((id) => `team:${String(id)}`);
+  return { owner_user_ids: [...owners, ...teams], ...(conversation.org_role_id ? { org_role_id: String(conversation.org_role_id) } : {}) };
 }
 
 // ── The batch: what a person did in one gesture ──────────────────────────────

@@ -1,5 +1,7 @@
 import { isContextRecoveryPrompt } from "./handoffPrompt";
 import type { AreaChange } from "./orgAreas";
+import { parseRoleCardInitiativeLine, parseRoleCardPersonLine, roleCardLines, type RoleCard } from "./roleCard";
+export { roleCardInitiativeLine, roleCardLines, roleCardPersonLine, type RoleCard, type RoleCardInitiative, type RoleCardPerson } from "./roleCard";
 // The summary Claude Code writes when it compacts a conversation, synced as a
 // user-role row. It covers everything before it, so a transcript rebuilt from
 // codecast starts at the latest one (cli jsonlGenerator), a full-context park
@@ -39,6 +41,10 @@ export function isCompactionSummaryMessage(rawContent: string | null | undefined
 // and the insert-time Sends counter (convex/lib/userSend.ts).
 
 export function stripPastedContent(text: string): string {
+  // Both patterns need this word, and the second has no fixed start for the
+  // engine to search for, so without the check it walks every character of
+  // every message it is given.
+  if (!text.includes("pasted_content")) return text;
   return text
     .replace(/<pasted_content(?=[\s>]|$)[^>]*(?:>|$)\r?\n?/g, "")
     .replace(/(?:\r?\n)?<\/pasted_content(?=[\s>]|$)[^>]*(?:>|$)/g, "");
@@ -65,9 +71,12 @@ const LEGACY_MENTION_CONTEXT_RE =
   /\n\n---\n(?=### (?:Task|Plan|Doc|Session|Trigger|Label): |[\s\S]{0,800}?<untrusted-[0-9a-f]+ source=)[\s\S]*?\n> `cast (?:task context|plan show|read|trigger log|doc read|sessions)[^\n]*\n---(?=\n|$)\n?/g;
 
 export function stripMentionContext(text: string): string {
-  return text
-    .replace(/\n*<mention-context>[\s\S]*?(?:<\/mention-context>\n?|$)/g, "")
-    .replace(LEGACY_MENTION_CONTEXT_RE, "");
+  // Each pattern runs only on a text that holds the words it has to start
+  // with: the tag, or the rule a legacy block opens on.
+  let out = text;
+  if (out.includes("<mention-context>")) out = out.replace(/\n*<mention-context>[\s\S]*?(?:<\/mention-context>\n?|$)/g, "");
+  if (out.includes("\n\n---\n")) out = out.replace(LEGACY_MENTION_CONTEXT_RE, "");
+  return out;
 }
 
 // Normalize the wrappers/control chars the daemon may prepend before a wire
@@ -75,9 +84,14 @@ export function stripMentionContext(text: string): string {
 // keystrokes (Ctrl-A/Ctrl-K) occasionally leak in as leading control chars,
 // and system/task reminders can be appended by the harness.
 export function stripInjectionNoise(text: string): string {
-  return stripMentionContext(stripPastedContent(text))
-    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "")
-    .replace(/<task-reminder>[\s\S]*?<\/task-reminder>/g, "")
+  // Every predicate on a message calls this, several per row per render, on
+  // texts that almost never hold what it removes. A reminder pattern runs only
+  // where its closing tag is present; the checks above do the same for the
+  // paste and mention patterns.
+  let out = stripMentionContext(stripPastedContent(text));
+  if (out.includes("</system-reminder>")) out = out.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "");
+  if (out.includes("</task-reminder>")) out = out.replace(/<task-reminder>[\s\S]*?<\/task-reminder>/g, "");
+  return out
     .replace(/^[\x00-\x1f\s]+/, "")
     // The clearing keystrokes sometimes leak a PRINTABLE character instead of a
     // control one, leaving "h<session-message from=…". Drop up to two such
@@ -450,53 +464,6 @@ export interface WaitingSession {
   state: string;
 }
 
-// Who a role is, as its trigger run reminds it (org-staffing.md S25): read
-// fresh at firing, so a run never works from a stale idea of its area.
-export interface RoleCard {
-  handle: string;
-  name: string;
-  /** A person's name, or "@handle" of the role it reports to. */
-  reports_to: string;
-  /** What it looks after, by title; empty when the role names no scope. */
-  scope: string[];
-  charter?: string;
-  /** The goals written on the projects it looks after. */
-  goals: string[];
-  /** The initiatives its work feeds (the ones it owns, and the ones its
-   *  projects carry), each with its metric read against the target and the
-   *  chain up to the top level goal, so the role knows what its area serves. */
-  initiatives?: RoleCardInitiative[];
-}
-export interface RoleCardInitiative {
-  short_id: string;
-  title: string;
-  /** Each metric as one line: "Weekly active teams: 412 of 1,000, behind (3 days ago)". */
-  metrics: string[];
-  /** The goals above it, nearest first, by title. */
-  chain: string[];
-}
-/** "Serves: Win the private network (in-4), under Reach 1k teams; Weekly active teams: 412 of 1,000, behind (3 days ago)" */
-export function roleCardInitiativeLine(i: RoleCardInitiative): string {
-  return `${i.title} (${i.short_id})${i.chain.length ? `, under ${i.chain.join(", under ")}` : ""}${i.metrics.length ? `; ${i.metrics.join("; ")}` : ""}`;
-}
-/** The card's body as labelled lines, the one wording a wake frame and a
- *  session's org context (`cast org where`) both print. */
-export function roleCardLines(r: RoleCard): string[] {
-  return [
-    r.scope.length ? `Looks after: ${r.scope.join(", ")}` : "Looks after no area of its own: it runs its routine and answers what it is asked.",
-    r.charter ? `Charter: ${r.charter}` : "",
-    r.goals.length ? `Goals: ${r.goals.join("; ")}` : "",
-    ...(r.initiatives ?? []).map((i) => `Serves: ${roleCardInitiativeLine(i)}`),
-  ].filter(Boolean);
-}
-function parseRoleCardInitiativeLine(line: string): RoleCardInitiative {
-  const [head, ...metrics] = line.split("; ");
-  const m = head.match(/^(.*?) \((in-\d+)\)(?:, under (.*))?$/);
-  return m
-    ? { title: m[1], short_id: m[2], chain: m[3] ? m[3].split(", under ") : [], metrics }
-    : { title: head, short_id: "", chain: [], metrics };
-}
-
 export interface ScheduledTaskFrame {
   title: string;
   task_id?: string;
@@ -538,7 +505,9 @@ export function formatScheduledTask(f: ScheduledTaskFrame): string {
   const change = c
     ? `\n<area-change ${tagAttrs(c.kind === "status"
         ? [["kind", c.kind], ["role", c.role_handle], ["name", c.role_name], ["from", c.from ?? undefined], ["to", c.to], ["since", String(c.since)]]
-        : [["kind", c.kind], ["project", c.project_id], ["title", c.project_title], ["since", String(c.since)]])}>${c.line.trim()}</area-change>\n\n`
+        : c.kind === "unowned_project"
+          ? [["kind", c.kind], ["project", c.project_id], ["title", c.project_title], ["since", String(c.since)]]
+          : [["kind", c.kind], ["record", c.record], ["title", c.record_title], ["since", String(c.since)]])}>${c.line.trim()}</area-change>\n\n`
     : "";
   const workers = f.workers?.length
     ? `\n${f.workers.map((w) => `<worker-report ${tagAttrs([["id", w.short_id], ["title", w.title], ["why", w.why], ["since", String(w.since)]])}>${w.state.trim()}</worker-report>`).join("\n")}\n\n`
@@ -580,6 +549,8 @@ export function parseScheduledTask(rawContent: string | null | undefined): Sched
     };
     const serves = rc[2].split("\n").filter((l) => l.startsWith("Serves: ")).map((l) => parseRoleCardInitiativeLine(l.slice("Serves: ".length)));
     if (serves.length) role.initiatives = serves;
+    const people = rc[2].split("\n").filter((l) => l.startsWith("Reports to it: ")).map((l) => parseRoleCardPersonLine(l.slice("Reports to it: ".length)));
+    if (people.length) role.people = people;
   }
   let waiting: WaitingSession | null = null;
   const w = body.match(/^\s*<waiting-session((?:\s+[a-z-]+="[^"]*")*)\s*>([\s\S]*?)<\/waiting-session>\s*/);
@@ -602,8 +573,11 @@ export function parseScheduledTask(rawContent: string | null | undefined): Sched
     body = body.slice(ch[0].length);
     const at = (k: string) => tagAttr(ch[1], k);
     const since = Number(at("since")) || 0;
-    change = at("kind") === "unowned_project"
+    const kind = at("kind");
+    change = kind === "unowned_project"
       ? { kind: "unowned_project", project_id: at("project"), project_title: at("title"), since, line: ch[2].trim() }
+      : kind === "plan_without_project" || kind === "project_without_goal"
+      ? { kind, record: at("record"), record_title: at("title"), since, line: ch[2].trim() }
       : { kind: "status", role_handle: at("role"), role_name: at("name"), from: (at("from") || null) as Extract<AreaChange, { kind: "status" }>["from"], to: at("to") as Extract<AreaChange, { kind: "status" }>["to"], since, line: ch[2].trim() };
   }
   const workers: WaitingSession[] = [];
@@ -794,4 +768,27 @@ export function escapeTagAttr(s: string): string {
 
 export function unescapeTagAttr(s: string): string {
   return s.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+}
+
+// --- A session whose work sits in another workspace's folder (convex folderMove.ts) ---
+
+/** A path as one shell word: bare when it is safe, else single-quoted. */
+function shellWord(s: string): string {
+  return /^[\w@%+=:,./~-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+/** The one notice telling a session's agent that its tool calls concentrate in
+ *  a repo another workspace owns, and the command that moves it there. */
+export function formatFolderDriftNotice(o: { dir: string; from: string; to: string }): string {
+  const command = `cast migrate move --dir ${shellWord(o.dir)}`;
+  return formatSessionMessage("unknown", [
+    `Most of this session's tool calls are in ${o.dir}, which belongs to ${o.to}, but this session sits in ${o.from}.`,
+    `If the work belongs there, run \`${command}\` as the last step of a turn: it moves this session's folder and who can see it, then restarts you there with your history.`,
+    `Ignore this if you're only reading that repo.`,
+  ].join(" "), { name: "codecast", intent: "inform" });
+}
+
+/** What a moved session's agent reads first in its new folder. */
+export function formatFolderMovedNotice(o: { dir: string; workspace: string }): string {
+  return formatSessionMessage("unknown", `This session moved to ${o.dir} (${o.workspace}). Pick up where you left off.`, { name: "codecast" });
 }

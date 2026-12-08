@@ -28,17 +28,20 @@
  * same act whether the machine happens to be awake.
  */
 
-import { codecastMachine } from "./codecastMachine.js";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as net from "node:net";
-import * as os from "node:os";
 import * as path from "node:path";
-import { agentSpawnPath } from "../agentSpawnPath.js";
-import type { RemoteHost } from "../remote/session-move.js";
+import { sshControlPath, sshDestination, sshIdentity, type RemoteHost } from "../remote/session-move.js";
 import { codecastPath } from "../codecastDir.js";
+import { hostProvider, hostSleeps, isMacHost } from "../hosts/providers/registry.js";
 import { HOST_TAILNET_COMMAND, localTailnet, readHostTailnet, tailnetDialAddress, type TailnetRecord } from "../cloud/tailnet.js";
 import type { WakePhase } from "@codecast/shared/contracts";
+import { isCiReservation } from "@codecast/shared/contracts";
+import type { HostLogins } from "../remote/agentAuth.js";
+import type { HostFacts, HostInspection } from "../hosts/providers/types.js";
+
+export { AwsCliFailed, instanceNameTag } from "../hosts/providers/aws.js";
 
 export type HostState = "running" | "stopped" | "pending" | "missing";
 
@@ -46,13 +49,15 @@ export interface CloudHost {
   /** Stable id: an EC2 instance id, or a Scaleway server uuid. */
   id: string;
   /** codecast: an EC2 machine in codecast's own account (`cast cloud`), woken and stopped through the backend. */
-  provider: "aws" | "scaleway-mac" | "codecast";
+  provider: "aws" | "scaleway-mac" | "codecast" | "namespace";
   region: string;
   profile?: string;
   platform?: "linux" | "darwin";
   /** SSH user for this image. Ubuntu images use `ubuntu`, Scaleway Macs `m1`. */
   user: string;
   keyPath: string;
+  proxyCommand?: string;
+  maxRunMinutes?: number;
   /** Last known address. Re-read on every boot: a stopped instance loses it. */
   address?: string;
   /** The host's node on the laptop's tailnet, learned over SSH by ensureUp.
@@ -67,6 +72,9 @@ export interface CloudHost {
    * first time a session is placed there (cloud/prepare.ts). Lets the daemon
    * map a wake request (a device id) back to an instance it can boot. */
   deviceId?: string;
+  /** The job this host's daemon is kept for (devices.reserved_for), as last read
+   *  from the server by openCloudHosts. Automatic host picks skip it. */
+  reservedFor?: string;
   /** The host's git device key (~/.codecast/git/id_ed25519.pub), as last read by the host git setup. */
   gitPubkey?: string;
   /** What the host's key could do against the origin last probed (cloud/hostGit.ts). */
@@ -77,6 +85,8 @@ export interface CloudHost {
   gitAutoGrantAt?: number;
   /** The human turned the SSH agent bridge on (`cast hosts forward-agent`). Missing = off. */
   forwardAgent?: boolean;
+  /** Which of this laptop's logins the daemon, prepare and provision push here (`cast hosts logins`). Missing = every login: hosts registered before the setting. A new host starts with NEW_HOST_LOGINS. */
+  logins?: HostLogins;
   /** Laptop folders the human approved for this host (`cast hosts reach`), mounted there at the same path while both are up (cloud/reach.ts). */
   reach?: import("../cloud/reach.js").ReachFolder[];
   /** The idle watchdog version `cast hosts provision` last installed (provisionLinux.ts). */
@@ -101,6 +111,15 @@ export interface CloudHost {
    *  computer --on laptop` (computer/remoteGrant.ts). Missing = off; only the
    *  person grants it, on the laptop (`cast computer remote grant`). */
   laptopComputer?: import("../computer/remoteGrant.js").ComputerHostGrant;
+  /** Sessions on this host may read and send the person's iMessage on this
+   *  laptop through `cast imsg` (imsg/remote.ts). Missing = off; only the
+   *  person grants it, on the laptop (`cast imsg remote grant`). */
+  laptopMessages?: import("../computer/remoteGrant.js").ComputerHostGrant;
+}
+
+/** A face other than the Chrome the person granted this host: reason to hold its link and keep its key. */
+export function hostHasLaptopGrant(cloud: Pick<CloudHost, "laptopComputer" | "laptopMessages">): boolean {
+  return !!cloud.laptopComputer || !!cloud.laptopMessages;
 }
 
 export interface HostGitAccessRecord {
@@ -119,17 +138,74 @@ export interface HostGitAccessRecord {
  */
 export function resolveCloudHost(hostArg?: string): CloudHost {
   const hosts = readHosts();
-  const pick = hostArg
-    ? hosts.find((h) => h.id === hostArg)
-    : hosts.find((h) => isEc2Host(h) && h.platform !== "darwin") ?? hosts[0];
-  if (!pick) {
-    throw new Error(
-      hostArg
-        ? `no cloud host ${hostArg} is registered (cast hosts ls)`
-        : "no cloud host is registered — cast hosts add <instance-id> --key <pem>, then cast hosts provision",
-    );
+  if (hostArg) {
+    const named = hosts.find((h) => h.id === hostArg);
+    if (!named) throw new Error(`no cloud host ${hostArg} is registered (cast hosts ls)`);
+    return named;
   }
-  return pick;
+  return defaultHostOf(hosts);
+}
+
+/** The default among hosts automatic placement may use: a Linux EC2 host, else the first. */
+function defaultHostOf(hosts: CloudHost[]): CloudHost {
+  const open = hosts.filter((h) => !h.reservedFor);
+  const pick = open.find((h) => isEc2Host(h) && h.platform !== "darwin") ?? open[0];
+  if (pick) return pick;
+  throw new Error(
+    hosts.length
+      ? `every registered cloud host is reserved for one job (${hosts.map((h) => `${h.id}: ${h.reservedFor}`).join(", ")}); name one to use it anyway`
+      : "no cloud host is registered — cast hosts add <instance-id> --key <pem>, then cast hosts provision",
+  );
+}
+
+/**
+ * The registered hosts automatic placement may use: those whose daemon is not
+ * reserved for one job (devices.reserved_for). Reads the reservations from the
+ * server and records each on its registry entry, so a laptop that cannot reach
+ * the server decides from the last answer. A host named by hand skips this.
+ */
+export async function openCloudHosts(): Promise<CloudHost[]> {
+  const hosts = readHosts();
+  if (hosts.some((h) => h.deviceId)) {
+    try {
+      const { convexClient } = await import("../remote/convexClient.js");
+      const cc = await convexClient({ timeoutMs: 5000 });
+      const devices: Array<{ device_id: string; reserved_for?: string }> = await cc.client.query(cc.api.devices.listDevices, { api_token: cc.token });
+      const reserved = new Map(devices.map((d) => [d.device_id, d.reserved_for?.trim() || undefined]));
+      for (const h of hosts) {
+        if (!h.deviceId || !reserved.has(h.deviceId)) continue;
+        const now = reserved.get(h.deviceId);
+        if (h.reservedFor !== now) patchHost(h.id, { reservedFor: now });
+        h.reservedFor = now;
+      }
+    } catch {
+      // The server is out of reach: the reservations last recorded stand.
+    }
+  }
+  return hosts.filter((h) => !h.reservedFor);
+}
+
+/**
+ * The registered hosts a laptop's credentials travel to (the Claude login, provider keys, the agent-login bundle):
+ * all but CI machines (isCiReservation), whose reservation is read from their device rows by openCloudHosts.
+ */
+export function credentialPushHosts(hosts: CloudHost[]): CloudHost[] {
+  return hosts.filter((h) => !isCiReservation({ reserved_for: h.reservedFor }));
+}
+
+/**
+ * The reachable hosts a laptop's own credentials and home may travel to: every reachable host but a CI machine. The
+ * reservations are re-read from the device rows first, so a host reserved "ci:…" is left out from the next push on.
+ */
+export async function reachableCredentialHosts(also: RemoteHost[] = []): Promise<RemoteHost[]> {
+  await openCloudHosts().catch(() => {});
+  return reachableRemoteHosts(also, sshReachable, credentialPushHosts(readHosts()));
+}
+
+/** resolveCloudHost with no host named, from fresh reservations. */
+export async function defaultCloudHost(): Promise<CloudHost> {
+  await openCloudHosts();
+  return defaultHostOf(readHosts());
 }
 
 /** The registered host whose daemon is this device, if we have learned it. */
@@ -165,9 +241,15 @@ export function writeHosts(hosts: CloudHost[]): void {
   fs.renameSync(tmp, p);
 }
 
+/** What a host registered from now on starts with: cloud and database credentials stay on the laptop until turned on (`cast hosts logins`). */
+export const NEW_HOST_LOGINS: HostLogins = { off: ["aws", "kube", "pgpass", "netrc", "git-credentials"] };
+
+/** Add or replace one entry. A host new to the registry gets the narrow login default unless the caller set one. */
 export function upsertHost(host: CloudHost): void {
-  const hosts = readHosts().filter((h) => h.id !== host.id);
-  hosts.push(host);
+  const all = readHosts();
+  const known = all.some((h) => h.id === host.id);
+  const hosts = all.filter((h) => h.id !== host.id);
+  hosts.push(known || host.logins ? host : { ...host, logins: structuredClone(NEW_HOST_LOGINS) });
   writeHosts(hosts);
 }
 
@@ -225,52 +307,13 @@ export function patchHost(id: string, patch: Partial<CloudHost>): CloudHost | un
   }
 }
 
-/** The aws CLI failed to RUN (not an AWS "no" — the binary or its execution). */
-export class AwsCliFailed extends Error {
-  constructor(detail: string) {
-    super(detail);
-    this.name = "AwsCliFailed";
-  }
-}
-
-function aws(args: string[], region: string, profile?: string): any {
-  try {
-    const out = execFileSync("aws", [...args, "--region", region, ...(profile ? ["--profile", profile] : []), "--output", "json"], {
-      encoding: "utf-8",
-      timeout: 120_000,
-      stdio: ["ignore", "pipe", "pipe"],
-      // agentSpawnPath, not process.env.PATH: under launchd the daemon gets a
-      // bare system PATH, and a child that cannot find `aws` used to cascade
-      // into "host no longer exists" (ENOENT → catch → "missing" → HostGone)
-      // — a wrong diagnosis three layers from the cause. Seen live when the
-      // web's "Move to Cloud Linux" ran this through the daemon.
-      env: { ...process.env, PATH: agentSpawnPath(), AWS_PAGER: "" },
-    });
-    return out.trim() ? JSON.parse(out) : null;
-  } catch (err) {
-    const e = err as NodeJS.ErrnoException & { stderr?: string | Buffer };
-    if (e.code === "ENOENT") {
-      throw new AwsCliFailed("the aws CLI is not installed (or not on any known PATH) on this machine");
-    }
-    const stderr = String(e.stderr ?? "").trim();
-    // The instance genuinely not existing is an ANSWER, not a failure —
-    // callers map it to "missing". Everything else (bad credentials, expired
-    // SSO, network) must surface as itself.
-    if (/InvalidInstanceID\.NotFound/.test(stderr)) return null;
-    throw new AwsCliFailed(stderr.split("\n")[0] || e.message || "aws CLI failed");
-  }
-}
-
 /** An EC2 machine, in the person's account or codecast's: it has a state, sleeps and wakes. */
 export function isEc2Host(host: Pick<CloudHost, "provider">): boolean {
-  return host.provider === "aws" || host.provider === "codecast";
+  return hostSleeps(host);
 }
 
 export function describeInstance(host: CloudHost): any {
-  const r = host.provider === "codecast"
-    ? codecastMachine("describe")
-    : aws(["ec2", "describe-instances", "--instance-ids", host.id], host.region, host.profile);
-  return r?.Reservations?.[0]?.Instances?.[0];
+  return hostProvider(host).describe(host);
 }
 
 /**
@@ -282,22 +325,8 @@ export function describeInstance(host: CloudHost): any {
  * and the resulting HostGone advice ("remove it with hosts rm") would have
  * had the user delete a perfectly good registration.
  */
-export function hostState(host: CloudHost): { state: HostState; address?: string } {
-  if (!isEc2Host(host)) return { state: "running", address: host.address };
-  const inst = describeInstance(host);
-  return inst ? instanceFacts(inst) : { state: "missing" };
-}
-
-function instanceFacts(inst: any): { state: HostState; address?: string } {
-  const name = inst.State?.Name;
-  const state: HostState =
-    name === "running" ? "running" : name === "stopped" ? "stopped" : name === "terminated" ? "missing" : "pending";
-  return { state, address: inst.PublicIpAddress };
-}
-
-/** The instance's Name tag, the name a person gave the box (union-line-1), or undefined. */
-export function instanceNameTag(inst: { Tags?: Array<{ Key?: string; Value?: string }> } | null | undefined): string | undefined {
-  return inst?.Tags?.find((t) => t.Key === "Name")?.Value?.trim() || undefined;
+export function hostState(host: CloudHost): HostFacts {
+  return hostProvider(host).state(host);
 }
 
 /**
@@ -314,95 +343,8 @@ export function instanceNameTag(inst: { Tags?: Array<{ Key?: string; Value?: str
  * A volumes call that fails only costs the disk size: the rest of the answer
  * still returns, and the caller prints the size as unknown.
  */
-export function inspectHost(host: CloudHost): {
-  state: HostState;
-  address?: string;
-  instanceType?: string;
-  name?: string;
-  platform?: "linux" | "darwin";
-  volumeGiB?: number;
-} {
-  if (!isEc2Host(host)) return { state: "running", address: host.address };
-  const inst = describeInstance(host);
-  if (!inst) return { state: "missing" };
-  let volumeGiB: number | undefined;
-  if (host.provider === "aws") try {
-    const vols = aws(
-      ["ec2", "describe-volumes", "--filters", `Name=attachment.instance-id,Values=${host.id}`],
-      host.region, host.profile,
-    );
-    const sizes: number[] = (vols?.Volumes ?? []).map((v: any) => Number(v.Size) || 0);
-    if (sizes.length) volumeGiB = sizes.reduce((a, b) => a + b, 0);
-  } catch { /* the disk size is the only field this loses */ }
-  const name = instanceNameTag(inst);
-  return { ...instanceFacts(inst), instanceType: inst.InstanceType, ...(name ? { name } : {}), platform: /^mac\d|^mac-/.test(inst.InstanceType ?? "") ? "darwin" : "linux", ...(volumeGiB === undefined ? {} : { volumeGiB }) };
-}
-
-/**
- * Make sure the host's security group admits SSH from wherever we are.
- *
- * The group used to pin port 22 to the laptop's /32. That failed twice in one
- * afternoon, and the second failure is the instructive one: on a mobile
- * network the address a web probe reports (checkip: 172.56.161.83) was NOT
- * the address the SSH flow left from (sshd saw 172.56.35.173) — carrier NAT
- * hands out egress addresses per flow, so no probe can learn the right /32
- * and the rule cannot be made to converge. Both times the symptom was an SSH
- * timeout that read as "the host is broken".
- *
- * So the rule is key-only SSH from anywhere — the ordinary EC2 posture. The
- * key is the boundary (the Ubuntu image ships with password auth off), and
- * nothing else on the box listens publicly: CDP and the screen stream bind to
- * loopback and are reached through that same SSH. Manual entries in the group
- * are left alone; only our own tagged rules are managed.
- */
-const AUTO_RULE_TAG = "codecast-auto";
-const ANYWHERE = "0.0.0.0/0";
-
-export function healSecurityGroup(host: CloudHost, onProgress: (m: string) => void = () => {}, described?: any): void {
-  if (host.provider !== "aws" || host.platform === "darwin") return;
-  try {
-    // A caller that has just described the instance (ensureUp) hands it over.
-    const inst = described ?? describeInstance(host);
-    const groupId = inst?.SecurityGroups?.[0]?.GroupId;
-    if (!groupId) return;
-
-    const sg = aws(["ec2", "describe-security-groups", "--group-ids", groupId], host.region, host.profile);
-    const sshRules = (sg?.SecurityGroups?.[0]?.IpPermissions ?? []).filter(
-      (p: any) => p.IpProtocol === "tcp" && p.FromPort === 22 && p.ToPort === 22,
-    );
-    const ranges: Array<{ CidrIp: string; Description?: string }> = sshRules.flatMap((p: any) => p.IpRanges ?? []);
-
-    if (!ranges.some((x) => x.CidrIp === ANYWHERE)) {
-      onProgress("allowing key-only SSH from anywhere (a pinned address cannot follow a laptop across networks)");
-      aws(
-        ["ec2", "authorize-security-group-ingress", "--group-id", groupId, "--ip-permissions",
-         JSON.stringify([{ IpProtocol: "tcp", FromPort: 22, ToPort: 22, IpRanges: [{ CidrIp: ANYWHERE, Description: AUTO_RULE_TAG }] }])],
-        host.region, host.profile,
-      );
-    }
-    // Retire the per-network /32s this code added before it learned better.
-    const stale = ranges.filter((x) => x.Description === AUTO_RULE_TAG && x.CidrIp !== ANYWHERE);
-    if (stale.length) {
-      aws(
-        ["ec2", "revoke-security-group-ingress", "--group-id", groupId, "--ip-permissions",
-         JSON.stringify([{ IpProtocol: "tcp", FromPort: 22, ToPort: 22, IpRanges: stale.map((x) => ({ CidrIp: x.CidrIp })) }])],
-        host.region, host.profile,
-      );
-    }
-  } catch {
-    // Healing is best-effort: if the rule is already right, SSH works anyway,
-    // and if AWS says no we will find out from the SSH wait loop's error.
-  }
-}
-
-export class HostGone extends Error {
-  constructor(host: CloudHost) {
-    super(
-      `host ${host.id} no longer exists (terminated, or deleted outside codecast).\n` +
-        `  Remove it with: cast hosts rm ${host.id}`,
-    );
-    this.name = "HostGone";
-  }
+export function inspectHost(host: CloudHost): HostInspection {
+  return hostProvider(host).inspect(host);
 }
 
 /**
@@ -419,36 +361,15 @@ export async function ensureUp(
   // Where the boot is, for a person watching it (WAKE_PHASES): a session
   // waiting on this host shows each one as it passes.
   onPhase: (phase: WakePhase) => void = () => {},
+  // A public key to let in through the provider for each attempt and then
+  // add to the host's authorized_keys: how a laptop that did not launch the
+  // host gets in the first time (hosts/adopt.ts).
+  opts: { grantKey?: string } = {},
 ): Promise<CloudHost> {
-  if (!isEc2Host(host)) return host;
+  const provider = hostProvider(host);
+  if (!provider.start) return host;
 
-  let inst = describeInstance(host);
-  let { state, address } = inst ? instanceFacts(inst) : { state: "missing" as HostState, address: undefined };
-  if (state === "missing") throw new HostGone(host);
-  const wasRunning = state === "running";
-
-  if (state === "stopped") {
-    onProgress(`starting ${host.id}`);
-    if (host.provider === "codecast") codecastMachine("start");
-    else aws(["ec2", "start-instances", "--instance-ids", host.id], host.region, host.profile);
-    state = "pending";
-    onPhase("booting");
-  }
-
-  const bootMinutes = host.platform === "darwin" ? 25 : 3;
-  const deadline = Date.now() + bootMinutes * 60_000;
-  while (state !== "running") {
-    if (Date.now() > deadline) throw new Error(`${host.id} did not reach "running" within ${bootMinutes} minutes`);
-    await new Promise((r) => setTimeout(r, 4000));
-    inst = describeInstance(host);
-    ({ state, address } = inst ? instanceFacts(inst) : { state: "missing" as HostState, address: undefined });
-    if (state === "missing") throw new HostGone(host);
-  }
-
-  if (!address) throw new Error(`${host.id} is running but has no public address`);
-  if (!wasRunning) onPhase("running");
-
-  healSecurityGroup(host, onProgress, inst);
+  const { address, wasRunning } = await provider.start(host, { onProgress, onPhase });
 
   // Running is not the same as accepting SSH: sshd comes up seconds later, and
   // a connection attempted in that window fails in a way that reads as a key
@@ -465,7 +386,7 @@ export async function ensureUp(
   // public address. A tailnet dial that fails once drops to public for the
   // rest of this wait: the tailnet is an optimisation, never the only way in.
   let dial = tailnetDialAddress(host.tailnet) ?? address;
-  const socketFor = (a: string) => path.join(os.tmpdir(), `cast-ssh-${host.user}-${a.replace(/[^\w.]/g, "_")}`);
+  const socketFor = (a: string) => sshControlPath({ user: host.user, address: a });
   let socket = socketFor(dial);
   // Evict a wedged master first. A master whose link died silently (mobile
   // network flap) still owns the socket, and every client that attaches to
@@ -474,28 +395,31 @@ export async function ensureUp(
   // round trip is evicted: `-O exit` ends a HEALTHY master too, and with it
   // every transfer riding it (the daemon's mirror push died with a silent
   // exit 255 each time a spawn woke the same host, 2026-09-29).
-  const masterRunning = spawnSync("ssh", ["-o", `ControlPath=${socket}`, "-O", "check", `${host.user}@${dial}`], { timeout: 5_000, stdio: "ignore" }).status === 0;
+  const masterRunning = spawnSync("ssh", ["-o", `ControlPath=${socket}`, "-O", "check", sshDestination({ ...host, address: dial })], { timeout: 5_000, stdio: "ignore" }).status === 0;
   if (masterRunning) {
-    const answered = spawnSync("ssh", ["-o", `ControlPath=${socket}`, "-o", "ControlMaster=no", "-o", "BatchMode=yes", `${host.user}@${dial}`, "true"], { timeout: 10_000, stdio: "ignore" }).status === 0;
-    if (!answered) spawnSync("ssh", ["-o", `ControlPath=${socket}`, "-O", "exit", `${host.user}@${dial}`], { timeout: 5_000, stdio: "ignore" });
+    const answered = spawnSync("ssh", ["-o", `ControlPath=${socket}`, "-o", "ControlMaster=no", "-o", "BatchMode=yes", sshDestination({ ...host, address: dial }), "true"], { timeout: 10_000, stdio: "ignore" }).status === 0;
+    if (!answered) spawnSync("ssh", ["-o", `ControlPath=${socket}`, "-O", "exit", sshDestination({ ...host, address: dial })], { timeout: 5_000, stdio: "ignore" });
   }
   // A host's first boot from a machine image streams its disk in from the
   // snapshot: cloud-init finished at 140s on 2026-09-29, past the old 150s.
   // A host that was already running has booted: if it does not answer within
   // a slow handshake or two its OS is gone (AWS "impaired", 2026-10-24), and a
   // caller with a fallback (cloud-first spawns) should not wait 6 minutes for it.
-  const sshDeadline = Date.now() + (wasRunning ? 90_000 : host.platform === "darwin" ? 25 * 60_000 : 6 * 60_000);
+  const bootLeash = host.platform === "darwin" ? 25 * 60_000 : 6 * 60_000;
+  let sshDeadline = Date.now() + (wasRunning ? 90_000 : bootLeash);
+  let rebooted = false;
   for (;;) {
     try {
+      if (opts.grantKey) provider.grantKey?.(host, opts.grantKey);
       execFileSync(
         "ssh",
-        ["-i", host.keyPath, "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=accept-new",
-         "-o", "ConnectTimeout=10", "-o", "BatchMode=yes",
+        [...sshIdentity(host), "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=accept-new",
+         "-o", `ConnectTimeout=${host.proxyCommand ? 30 : 10}`, "-o", "BatchMode=yes",
          // Keepalives on the MASTER: without them a dead link is never
          // noticed and the socket stays wedged for ControlPersist's lifetime.
          "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
          "-o", "ControlMaster=auto", "-o", `ControlPath=${socket}`, "-o", "ControlPersist=120",
-         `${host.user}@${dial}`, "true"],
+         sshDestination({ ...host, address: dial }), "true"],
         { timeout: 60_000, stdio: "ignore" },
       );
       break;
@@ -507,7 +431,21 @@ export async function ensureUp(
         socket = socketFor(dial);
         continue;
       }
-      if (Date.now() > sshDeadline) throw new Error(`${host.id} is running but never accepted SSH at ${address}`);
+      if (Date.now() > sshDeadline) {
+        // A running host whose OS hung (out of memory, a kernel stall) never
+        // answers again on its own, and its daemon is dead with it: every
+        // later wake would wait here and fail the same way. Restart it once.
+        if (!rebooted && provider.reboot && provider.impaired?.(host)) {
+          onProgress(`${host.id} is running but its OS is not responding (instance status impaired); rebooting it`);
+          provider.reboot(host);
+          rebooted = true;
+          onPhase("booting");
+          sshDeadline = Date.now() + bootLeash;
+          await new Promise((r) => setTimeout(r, 30_000));
+          continue;
+        }
+        throw new Error(`${host.id} is running but never accepted SSH at ${address}${rebooted ? " (even after a reboot)" : ""}`);
+      }
       onProgress("waiting for it to accept connections…");
       onPhase("ssh_wait");
       await new Promise((r) => setTimeout(r, 5000));
@@ -518,6 +456,7 @@ export async function ensureUp(
   // dial can prefer it (or stop preferring it, once the host leaves). A laptop
   // with no tailnet of its own could not use the answer, so it does not ask.
   onPhase("ssh_up");
+  if (opts.grantKey) authorizeKey(host, dial, socket, opts.grantKey);
   const tailnet = localTailnet() ? learnHostTailnet(host, dial, socket) : host.tailnet;
 
   // Only these fields: a field-level patch under the registry lock, so a
@@ -532,22 +471,27 @@ export async function ensureUp(
  * the host left the tailnet.
  */
 function learnHostTailnet(host: CloudHost, dial: string, socket: string): TailnetRecord | undefined {
-  const r = spawnSync("ssh", ["-i", host.keyPath, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+  const r = spawnSync("ssh", [...sshIdentity(host), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
     "-o", "ControlMaster=auto", "-o", `ControlPath=${socket}`, "-o", "ControlPersist=120",
-    `${host.user}@${dial}`, HOST_TAILNET_COMMAND], { encoding: "utf-8", timeout: 15_000, stdio: ["ignore", "pipe", "ignore"] });
+    sshDestination({ ...host, address: dial }), HOST_TAILNET_COMMAND], { encoding: "utf-8", timeout: 15_000, stdio: ["ignore", "pipe", "ignore"] });
   return r.status === 0 ? readHostTailnet(r.stdout) : host.tailnet;
+}
+
+/** Add `publicKey` to the host user's authorized_keys, once, over the open control socket. */
+function authorizeKey(host: CloudHost, dial: string, socket: string, publicKey: string): void {
+  const line = publicKey.trim();
+  const quoted = `'${line.replace(/'/g, `'\\''`)}'`;
+  const r = spawnSync("ssh", [...sshIdentity(host), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+    "-o", "ControlMaster=auto", "-o", `ControlPath=${socket}`, "-o", "ControlPersist=120",
+    sshDestination({ ...host, address: dial }),
+    `mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && (grep -qxF ${quoted} ~/.ssh/authorized_keys || echo ${quoted} >> ~/.ssh/authorized_keys)`],
+    { timeout: 20_000, stdio: "ignore" });
+  if (r.status !== 0) throw new Error(`${host.id}: could not add this machine's key to authorized_keys`);
 }
 
 /** Put a host to sleep. This is what makes idle cost nothing. */
 export function stopHost(host: CloudHost): void {
-  if (host.provider === "codecast") { codecastMachine("stop"); return; }
-  if (host.provider !== "aws") {
-    throw new Error(
-      `${host.id} is an Apple silicon Mac and cannot be stopped — Apple's licensing has a 24-hour ` +
-        `minimum lease, so the only "off" is deleting it. Use the Scaleway console.`,
-    );
-  }
-  aws(["ec2", "stop-instances", "--instance-ids", host.id], host.region, host.profile);
+  hostProvider(host).stop(host);
 }
 
 /**
@@ -558,9 +502,9 @@ export function stopHost(host: CloudHost): void {
  * stopped instance has released its IP, so the probe is both the liveness
  * check and the staleness filter.
  */
-export async function reachableRemoteHosts(also: RemoteHost[] = [], reach = sshReachable): Promise<RemoteHost[]> {
+export async function reachableRemoteHosts(also: RemoteHost[] = [], reach = sshReachable, registered: CloudHost[] = readHosts()): Promise<RemoteHost[]> {
   const [cloud, extra] = await Promise.all([
-    Promise.all(readHosts().filter((h) => h.address).map((h) => reachableRemoteHost(h, { toRemoteHost, sshReachable: reach }))),
+    Promise.all(registered.filter((h) => h.address).map((h) => reachableRemoteHost(h, { toRemoteHost, sshReachable: reach }))),
     Promise.all(also.map(async (h) => ((await reach(h)) ? h : null))),
   ]);
   return [...cloud, ...extra].filter((h): h is RemoteHost => h !== null);
@@ -575,16 +519,96 @@ export async function reachableRemoteHosts(also: RemoteHost[] = [], reach = sshR
 export async function reachableRemoteHost(
   host: CloudHost,
   deps: { toRemoteHost: (h: CloudHost) => RemoteHost; sshReachable: (h: RemoteHost) => Promise<boolean> },
+  now = Date.now(),
 ): Promise<RemoteHost | null> {
   const first = deps.toRemoteHost(host);
+  if (host.proxyCommand) return (await proxyHostUp(host, first, deps.sshReachable, now)) ? first : null;
   if (await deps.sshReachable(first)) return first;
   if (!host.address || first.address === host.address) return null;
   const pub = deps.toRemoteHost({ ...host, tailnet: undefined });
   return (await deps.sshReachable(pub)) ? pub : null;
 }
 
+const muxCheckArgs = (host: RemoteHost): string[] => ["-o", `ControlPath=${sshControlPath(host)}`, "-O", "check", sshDestination(host)];
+
+const MASTER_LOST_HOLD_OFF_MS = 90_000;
+const NSC_RUNNING_TTL_MS = 10_000;
+const NSC_NOT_RUNNING_TTL_MS = 30_000;
+
+const masterSeen = new Map<string, { alive: boolean; lostAt?: number }>();
+const proxyStateAt = new Map<string, { at: number; up: boolean }>();
+const proxyReads = new Map<string, Promise<boolean>>();
+
+function noteMaster(hostId: string, alive: boolean, now: number): void {
+  if (alive) masterSeen.set(hostId, { alive: true });
+  else if (masterSeen.get(hostId)?.alive) {
+    masterSeen.set(hostId, { alive: false, lostAt: now });
+    proxyStateAt.delete(hostId);
+  }
+}
+
+function masterLostLately(hostId: string, now: number): boolean {
+  const seen = masterSeen.get(hostId);
+  return !!seen && !seen.alive && seen.lostAt !== undefined && now - seen.lostAt < MASTER_LOST_HOLD_OFF_MS;
+}
+
+function cachedProxyRunning(hostId: string, now: number): boolean | undefined {
+  const seen = proxyStateAt.get(hostId);
+  return seen && now - seen.at < (seen.up ? NSC_RUNNING_TTL_MS : NSC_NOT_RUNNING_TTL_MS) ? seen.up : undefined;
+}
+
+function readProxyRunning(host: CloudHost, now: number): Promise<boolean> {
+  const pending = proxyReads.get(host.id);
+  if (pending) return pending;
+  const read = (async () => {
+    try { return !!(await hostProvider(host).describeAsync?.(host)); } catch { return false; }
+  })()
+    .then((up) => { proxyStateAt.set(host.id, { at: now, up }); return up; })
+    .finally(() => { proxyReads.delete(host.id); });
+  proxyReads.set(host.id, read);
+  return read;
+}
+
+async function controlMasterAlive(host: CloudHost, remote: RemoteHost, reach: (h: RemoteHost) => Promise<boolean>, now = Date.now()): Promise<boolean> {
+  const alive = await reach(remote);
+  noteMaster(host.id, alive, now);
+  return alive;
+}
+
+async function proxyHostUp(host: CloudHost, remote: RemoteHost, reach: (h: RemoteHost) => Promise<boolean>, now: number): Promise<boolean> {
+  if (await controlMasterAlive(host, remote, reach, now)) return true;
+  if (masterLostLately(host.id, now)) return false;
+  return cachedProxyRunning(host.id, now) ?? (await readProxyRunning(host, now));
+}
+
+export function dialsWithoutWaking(host: CloudHost, now = Date.now()): boolean {
+  if (!host.proxyCommand) return true;
+  const alive = spawnSync("ssh", muxCheckArgs(toRemoteHost(host)), { timeout: 5_000, stdio: "ignore", env: process.env }).status === 0;
+  noteMaster(host.id, alive, now);
+  if (alive) return true;
+  if (masterLostLately(host.id, now)) return false;
+  const cached = cachedProxyRunning(host.id, now);
+  if (cached === undefined) void readProxyRunning(host, now);
+  return cached ?? false;
+}
+
+export async function dialsWithoutWakingNow(host: CloudHost, now = Date.now()): Promise<boolean> {
+  return !host.proxyCommand || proxyHostUp(host, toRemoteHost(host), sshReachable, now);
+}
+
+export async function connectedRemoteHost(host: CloudHost, reach = sshReachable): Promise<RemoteHost | null> {
+  if (!host.proxyCommand) return probedRemoteHost(host, reach);
+  const remote = toRemoteHost(host);
+  return (await controlMasterAlive(host, remote, reach)) ? remote : null;
+}
+
 /** Does anything answer SSH there right now? Cheap, no AWS API call. */
 export function sshReachable(host: RemoteHost, timeoutMs = 4000): Promise<boolean> {
+  if (host.proxyCommand) {
+    return new Promise((resolve) => {
+      execFile("ssh", muxCheckArgs(host), { timeout: timeoutMs, env: process.env }, (err) => resolve(!err));
+    });
+  }
   return new Promise((resolve) => {
     const sock = net.connect({ host: host.address, port: 22 });
     const done = (up: boolean) => { sock.destroy(); resolve(up); };
@@ -601,13 +625,15 @@ export function sshReachable(host: RemoteHost, timeoutMs = 4000): Promise<boolea
  */
 export function toRemoteHost(host: CloudHost): RemoteHost {
   if (!host.address) throw new Error(`host ${host.id} has no address — start it first`);
-  const home = host.platform === "darwin" || host.provider === "scaleway-mac" ? `/Users/${host.user}` : `/home/${host.user}`;
+  const home = isMacHost(host) ? `/Users/${host.user}` : `/home/${host.user}`;
   return {
     address: tailnetDialAddress(host.tailnet) ?? host.address,
     user: host.user,
     keyPath: host.keyPath,
     remoteBaseDir: `${home}/work`,
     homeDir: home,
+    ...(host.proxyCommand ? { proxyCommand: host.proxyCommand } : {}),
+    ...(host.logins ? { logins: host.logins } : {}),
   };
 }
 
@@ -648,4 +674,7 @@ export async function probedRemoteHost(host: CloudHost, reach = sshReachable): P
 
 export function resetDialFailuresForTests(): void {
   tailnetFailedAt.clear();
+  proxyStateAt.clear();
+  proxyReads.clear();
+  masterSeen.clear();
 }

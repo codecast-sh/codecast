@@ -34,6 +34,7 @@ import {
   type SubagentCaps,
   type SubagentOutcome,
 } from "@codecast/shared/contracts";
+import { distinctShortRef } from "./conversationSessionLookup";
 
 /** Everything a queued row needs to start later exactly as it would have now. */
 export interface QueuedStart {
@@ -49,12 +50,21 @@ export interface QueuedStart {
   definition?: AgentDefinitionSpec;
   callerUserId?: string;
   prompt?: string;
+  // Who the brief is from, when that is not the caller: the person whose send
+  // started the spawning session's turn (actingPersonOf).
+  briefFromUserId?: string;
   createdAt: number;
+  // A queued fleet row's start may wait in the work queue when its caller's
+  // would have (spawnSessionCore's `queueable`: a `cast spawn --subagent`
+  // worker). A Ship or a line-chat reply starts as soon as its slot frees.
+  queueable?: boolean;
 }
 
 /** Start a spawned row: the start_session command and its seeded first turn. */
-export async function startSpawnedSession(ctx: any, runnerUserId: Id<"users">, conversationId: Id<"conversations">, start: QueuedStart): Promise<void> {
+export async function startSpawnedSession(ctx: any, runnerUserId: Id<"users">, conversationId: Id<"conversations">, start: QueuedStart, opts: { queueable?: boolean; targetIsDefault?: boolean } = {}): Promise<void> {
   await enqueueStartSession(ctx, runnerUserId, {
+    queueable: opts.queueable,
+    targetIsDefault: opts.targetIsDefault,
     conversationId,
     agentType: start.agentType,
     projectPath: start.projectPath,
@@ -77,7 +87,7 @@ export async function startSpawnedSession(ctx: any, runnerUserId: Id<"users">, c
   const prompt = (start.prompt ?? "").trim();
   if (prompt) {
     const conversation = await ctx.db.get(conversationId);
-    const author = start.callerUserId ? (start.callerUserId as Id<"users">) : runnerUserId;
+    const author = (start.briefFromUserId ?? start.callerUserId ?? runnerUserId) as Id<"users">;
     await enqueuePendingMessage(ctx, conversation, author, { content: prompt });
   }
 }
@@ -131,6 +141,9 @@ export const queueStatus = query({
 const WORKER_START_WINDOW_MS = 15 * 60_000;
 
 async function atRest(ctx: any, doc: any, now: number): Promise<boolean> {
+  // Still in the work queue (workQueue.ts): it has not started, so its start
+  // window has not begun either.
+  if (doc.start_queue_key !== undefined) return false;
   const session = await ctx.db
     .query("managed_sessions")
     .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", doc._id))
@@ -163,7 +176,7 @@ export async function drainFleet(ctx: any, userId: Id<"users">): Promise<string[
     await ctx.db.patch(doc._id, { subagent_slot: "running", subagent_slot_at: Date.now(), subagent_queued_start: undefined });
     // A row queued before this code knew how to start it has nothing to run;
     // it still takes the slot it was given, and its owner sees it idle.
-    if (start) await startSpawnedSession(ctx, doc.user_id, doc._id, start);
+    if (start) await startSpawnedSession(ctx, doc.user_id, doc._id, start, { queueable: !!start.queueable });
   }
   return started;
 }
@@ -195,14 +208,22 @@ export async function admitSubagent(
  * slot and no pending merge, and does nothing.
  */
 export async function subagentEnded(ctx: any, conv: any, outcome: SubagentOutcome): Promise<void> {
-  if (!conv?.parent_conversation_id) return;
+  const fresh = await releaseSubagentSlot(ctx, conv);
+  if (fresh) await settleWorktree(ctx, fresh, outcome);
+}
+
+/** A worker's process stopped without the worker ending (a Close): free its
+ *  slot and start what the queue now admits, settling nothing. Returns the
+ *  fresh row, or null when it is not a worker. */
+export async function releaseSubagentSlot(ctx: any, conv: any): Promise<any | null> {
+  if (!conv?.parent_conversation_id) return null;
   const fresh = await ctx.db.get(conv._id);
-  if (!fresh) return;
+  if (!fresh) return null;
   if (fresh.subagent_slot) {
     await ctx.db.patch(fresh._id, { subagent_slot: undefined, subagent_queued_start: undefined });
     await drainFleet(ctx, fresh.user_id);
   }
-  await settleWorktree(ctx, fresh, outcome);
+  return fresh;
 }
 
 /** A row's fleet facts as the inbox carries them: its slot, what it counts
@@ -258,7 +279,7 @@ async function recordMergeBack(ctx: any, worker: any, parent: any, status: Merge
   // the message would bring back a session someone retired.
   if (!note || !parent || parent.inbox_killed_at || parent.status === "completed") return;
   await enqueuePendingMessage(ctx, parent, parent.user_id, {
-    content: formatSessionMessage(worker.short_id ?? String(worker._id).slice(0, 7), note),
+    content: formatSessionMessage(await distinctShortRef(ctx, worker), note),
     from_conversation_id: worker._id,
   });
 }

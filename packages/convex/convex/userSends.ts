@@ -3,9 +3,13 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { internalMutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { recordSendFor } from "./lib/userSend";
+import { askClassifier } from "./lib/priorityClassifierHook";
 import { createTeamFeedFilter } from "./privacy";
 import { dayBounds } from "./lib/teamDay";
 import { isTestArtifactPath } from "@codecast/shared/contracts";
+import { verifyApiToken } from "./apiTokens";
+import { canAccessTask } from "./lib/access";
+import { featureCheck, readerFor, type Reader } from "./lib/priorityAccess";
 
 export const record = internalMutation({
   args: {
@@ -19,7 +23,8 @@ export const record = internalMutation({
   },
   handler: async (ctx, { conversation_id, message_id, by_person, timestamp, ...send }): Promise<void> => {
     const conversation = await ctx.db.get(conversation_id);
-    if (conversation) await recordSendFor(ctx, conversation, send, by_person, timestamp, message_id);
+    // A message the person typed (not a picked card option) is when the classifier first reads a session (lib/priorityClassifierHook).
+    if (conversation && (await recordSendFor(ctx, conversation, send, by_person, timestamp, message_id))) await askClassifier(ctx, conversation, "message");
   },
 });
 
@@ -42,7 +47,37 @@ export type PromptRow = {
   clipped: boolean;
   /** Set on a decision answer: the question, and whether an option was picked. */
   decision?: { question: string; picked: boolean };
-};
+} & PromptFacts;
+
+/** What the prompt's session was for, as references the page's chips resolve
+ *  live: its folder and branch, the priority (`pri-N`) and task (`ct-N`) it
+ *  serves, each only when the viewer may read it, and its pull request
+ *  (`owner/repo#N`). */
+export type PromptFacts = { project?: string; branch?: string; priority?: string; task?: string; pr?: string };
+
+/** Who may read a session's priority, as priorities.show decides it (lib/priorityAccess), built once per call and only when a session names one. */
+function priorityAccess(ctx: { db: any }, viewer: Id<"users">): (p: Doc<"priorities">) => Promise<boolean> {
+  let reader: Promise<Reader> | undefined;
+  const featureOn = featureCheck(ctx);
+  return async (p) => (await featureOn(p.workspace)) && (await (await (reader ??= readerFor(ctx, viewer))).canRead(p));
+}
+
+async function promptFactsOf(ctx: { db: any }, viewer: Id<"users">, canReadPriority: (p: Doc<"priorities">) => Promise<boolean>, c: Doc<"conversations">): Promise<PromptFacts> {
+  const facts: PromptFacts = {};
+  const folder = (c.git_root || c.project_path)?.split("/").filter(Boolean).pop();
+  if (folder) facts.project = folder;
+  if (c.git_branch) facts.branch = c.git_branch;
+  if (c.priority_id) {
+    const p: Doc<"priorities"> | null = await ctx.db.get(c.priority_id);
+    if (p && (await canReadPriority(p))) facts.priority = p.short_id;
+  }
+  if (c.active_task_id) {
+    const t: Doc<"tasks"> | null = await ctx.db.get(c.active_task_id);
+    if (t && (await canAccessTask(ctx, viewer, t))) facts.task = t.short_id;
+  }
+  if (c.pr_status) facts.pr = `${c.pr_status.repository}#${c.pr_status.number}`;
+  return facts;
+}
 
 // The Prompts page: every message the team's people typed into sessions on
 // one calendar day (in the viewer's zone), each with the session it went to.
@@ -65,6 +100,8 @@ export const teamDay = query({
       .take(DAY_SEND_CAP);
 
     const conversations = new Map<string, Doc<"conversations"> | null>();
+    const facts = new Map<string, PromptFacts>();
+    const canReadPriority = priorityAccess(ctx, viewer);
     // Agent accounts send in their own name; the page is people's prompts.
     const bots = new Map<string, boolean>();
     const rows: PromptRow[] = [];
@@ -78,7 +115,9 @@ export const teamDay = query({
       if (!c) continue;
       const mine = String(send.user_id) === String(viewer) || String(c.user_id) === String(viewer);
       if (!mine && !(String(c.team_id) === String(args.team_id) && filter.isVisible(c))) continue;
+      if (!facts.has(key)) facts.set(key, await promptFactsOf(ctx, viewer, canReadPriority, c));
       rows.push({
+        ...facts.get(key),
         _id: `ps:${send.message_id}`,
         team_id: args.team_id,
         date: args.date,
@@ -206,5 +245,60 @@ export const fullText = query({
     const send = await ctx.db.query("user_sends").withIndex("by_message", (q) => q.eq("message_id", args.message_id)).first();
     if (!send || String(send.user_id) !== String(viewer)) return null;
     return { text: send.text, clipped: send.clipped };
+  },
+});
+
+// ── `cast typed`: when the token's person typed, across every workspace ─────
+//
+// Timestamps, session short ids and character counts only, never text: a
+// script on another machine reads this as a productivity signal. Rows come
+// from the per-send log, so the same rule as the Typed chart decides what a
+// person typed (lib/userSend.classifyUserSend + isProgramLaunched). A decision
+// answer is marked by `kind`, so a reader can drop the picks (a tap).
+
+const TYPED_PAGE_MAX = 1000;
+const PASTED_BLOCK_RE = /<pasted_content(?=[\s>])[^>]*>[\s\S]*?<\/pasted_content[^>]*>/g;
+// A paste the log cut at SEND_TEXT_CAP has lost its closing tag: the rest is paste.
+const CUT_PASTE_RE = /<pasted_content(?=[\s>])[^>]*>[\s\S]*$/;
+
+export type TypedRow = {
+  at: number;
+  session: string;
+  chars: number;
+  kind: "message" | "decision_written" | "decision_picked";
+};
+
+/** One page of the person's sends at or after `since`, oldest first.
+ *  `next` is the cursor for the following page, null once the window is read. */
+export const typedSince = query({
+  args: { api_token: v.string(), since: v.number(), after: v.optional(v.number()), limit: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<{ messages: TypedRow[]; next: number | null }> => {
+    const auth = await verifyApiToken(ctx, args.api_token);
+    if (!auth) throw new Error("Unauthorized");
+    const limit = Math.max(1, Math.min(args.limit ?? TYPED_PAGE_MAX, TYPED_PAGE_MAX));
+    const sends: Doc<"user_sends">[] = await ctx.db
+      .query("user_sends")
+      .withIndex("by_user_timestamp", (q) =>
+        args.after !== undefined
+          ? q.eq("user_id", auth.userId).gt("timestamp", args.after)
+          : q.eq("user_id", auth.userId).gte("timestamp", args.since),
+      )
+      .order("asc")
+      .take(limit);
+    const conversations = new Map<string, Doc<"conversations"> | null>();
+    const messages: TypedRow[] = [];
+    for (const send of sends) {
+      const key = String(send.conversation_id);
+      if (!conversations.has(key)) conversations.set(key, await ctx.db.get(send.conversation_id));
+      const c = conversations.get(key);
+      if (!c || isTestArtifactPath(c.project_path ?? "")) continue;
+      messages.push({
+        at: send.timestamp,
+        session: c.short_id ?? key.slice(0, 7),
+        chars: send.text.replace(PASTED_BLOCK_RE, "").replace(CUT_PASTE_RE, "").trim().length,
+        kind: send.decision ? (send.decision.picked ? "decision_picked" : "decision_written") : "message",
+      });
+    }
+    return { messages, next: sends.length === limit ? sends[sends.length - 1].timestamp : null };
   },
 });

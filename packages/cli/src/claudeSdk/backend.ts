@@ -20,12 +20,24 @@ import type { SdkActivity, SdkImage, SdkPermissionAnswer, SdkPermissionRequest, 
 import { parsePollMessage } from "../pollMessage.js";
 import type { LivenessVerdict } from "@codecast/shared/contracts";
 
+/**
+ * A rebuild ordered into a folder other than the one this SDK session runs in
+ * (a folder move, ct-103570). Its transcript can't be resumed there, so the
+ * daemon drops the binding and reconstitutes the session in the new folder.
+ * The same folder by another spelling (a symlink) is not a move.
+ */
+export function resumeLeavesSdkFolder(bindingCwd: string | undefined, projectPath: unknown, forceReconstitute: boolean): boolean {
+  if (!forceReconstitute || !bindingCwd || typeof projectPath !== "string" || !projectPath) return false;
+  const real = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  return real(bindingCwd) !== real(projectPath);
+}
+
 export interface ClaudeSdkBackendDeps {
   log: (line: string) => void;
   /** argv that runs cast itself (resolveCastInvocation). */
   castArgv: () => string[];
   /** The account and provider-key prefix a tmux launch line would start with. */
-  shellPrefix: (account: string | undefined) => string;
+  shellPrefix: (account: string | undefined, agent: "claude" | "grok") => string;
   /** What the status hook would have posted. */
   activity: (conversationId: string, sessionId: string, activity: SdkActivity, launchToken: string | undefined) => void;
   /**
@@ -51,13 +63,21 @@ export interface ClaudeSdkBackendDeps {
    * Each as `["--model", "x"]`, empty when the transcript names none.
    */
   resumeModelEffort: (sessionId: string, cwd: string) => { model: string[]; effort: string[] };
-  /** Has Claude written a transcript for this session? A session nobody typed into has none, and starts fresh. */
-  transcriptExists: (sessionId: string, cwd: string) => boolean;
+  /**
+   * Where a new host runs when the folder the session ran in is gone: the folder the tmux resume
+   * would place it in (resolveResumeCwdOrRefuse: a torn-down worktree maps to its checkout), else a
+   * refusal naming why. Claude cannot start in a missing folder, so launching there fails every retry.
+   */
+  resumeCwd: (conversationId: string, sessionId: string, cwd: string) => Promise<{ cwd: string } | { refused: string }>;
+  /** Has the agent written a transcript for this session? A session nobody typed into has none, and starts fresh. */
+  transcriptExists: (sessionId: string, cwd: string, agent: "claude" | "grok") => boolean;
   /** Does the session's transcript already hold this prompt, written since `since` (ms)? Guards a resend of a message already sent. */
   /** Whether Claude already recorded the user line it was sent under `uuid` (a retried delivery after a host death or daemon restart). */
   transcriptHas: (sessionId: string, uuid: string) => Promise<boolean>;
   /** Claude moved to a new session in the same host (a /clear): the conversation now follows `next`. */
   sessionChanged: (conversationId: string, previous: string, next: string) => void;
+  /** A new host took the session up again after the old one stopped. The server may have reaped its row in the meantime, so it registers again. */
+  resumed: (conversationId: string, sessionId: string) => void;
   /** Claude Code is older than the backend needs; the daemon falls back to tmux. */
   tooOld: (conversationId: string, sessionId: string, version: string | null, minimum: string) => void;
 }
@@ -80,6 +100,8 @@ interface Binding {
 interface Live {
   client: SdkHostClient;
   prompts: Map<string, AbortController>;
+  /** Some activity reached the daemon live; until then the host's snapshot is the only record of it. */
+  heard: boolean;
 }
 
 /** Image tags the daemon writes into a message for each attachment it downloaded: `[Image /path]`. */
@@ -165,6 +187,19 @@ export class ClaudeSdkBackend {
     return this.bindings.has(conversationId) || this.starting.has(conversationId);
   }
 
+  /**
+   * Does a resume still run on the SDK? A forced rebuild into another folder
+   * (a folder move, ct-103570) drops the binding first, so the session is
+   * rebuilt there instead of restarting from the binding in the old folder.
+   */
+  async ownsIn(conversationId: string, projectPath: unknown, forceReconstitute: boolean): Promise<boolean> {
+    if (!this.owns(conversationId)) return false;
+    if (!resumeLeavesSdkFolder(this.specFor(conversationId)?.cwd, projectPath, forceReconstitute)) return true;
+    this.deps.log(`[claude-sdk] ${conversationId.slice(0, 12)} moved to ${String(projectPath)}: dropping its SDK binding to rebuild it there`);
+    await this.stop(conversationId, { forget: true }).catch((err) => this.deps.log(`[claude-sdk] stop failed: ${err instanceof Error ? err.message : String(err)}`));
+    return false;
+  }
+
   /** The conversation an SDK session belongs to. */
   conversationForSession(sessionId: string): string | undefined {
     for (const [conv, b] of this.bindings) if (b.sessionId === sessionId) return conv;
@@ -241,12 +276,14 @@ export class ClaudeSdkBackend {
 
   /** The model and effort the transcript last ran replace the launch's (an empty answer keeps them). */
   private withResumeModelEffort(spec: SdkLaunchSpec): SdkLaunchSpec {
+    // Grok keeps its model and effort in the session it loads; only Claude's resume reads them back.
+    if (spec.agent === "grok") return spec;
     const { model, effort } = this.deps.resumeModelEffort(spec.sessionId, spec.cwd);
     return { ...spec, args: withFlags(withFlags(spec.args, "--model", model), "--effort", effort) };
   }
 
   private async launch(conversationId: string, spec: SdkLaunchSpec, account?: string): Promise<SdkHostClient> {
-    const client = await launchSdkHost(spec, { castArgv: this.deps.castArgv(), shellPrefix: this.deps.shellPrefix(account), dir: this.dir, log: this.deps.log, noLaunchd: this.launchOpts.noLaunchd, startTimeoutMs: this.launchOpts.startTimeoutMs });
+    const client = await launchSdkHost(spec, { castArgv: this.deps.castArgv(), shellPrefix: this.deps.shellPrefix(account, spec.agent ?? "claude"), dir: this.dir, log: this.deps.log, noLaunchd: this.launchOpts.noLaunchd, startTimeoutMs: this.launchOpts.startTimeoutMs });
     this.adopt(conversationId, client);
     // Up means Claude answered initialize. A Claude that never does (a stuck MCP server, a login
     // wait) is a failed start, so the caller falls back to tmux or retries, instead of every
@@ -254,8 +291,12 @@ export class ClaudeSdkBackend {
     const ready = await initialized(client, this.launchOpts.initTimeoutMs ?? 180_000);
     if (!ready) {
       await this.stopHost(conversationId);
-      throw new Error("Claude Code did not finish starting in its SDK host");
+      throw new Error(`${spec.agent === "grok" ? "Grok" : "Claude Code"} did not finish starting in its host`);
     }
+    // The start's own boundary can be reported before this client connected; the snapshot holds it.
+    const live = this.live.get(conversationId);
+    const snapshot = client.state?.activity;
+    if (live && !live.heard && snapshot) this.deps.activity(conversationId, this.bindings.get(conversationId)?.sessionId ?? client.sessionId, snapshot, spec.env.CODECAST_LAUNCH_TOKEN);
     return client;
   }
 
@@ -276,7 +317,8 @@ export class ClaudeSdkBackend {
     const prompts = new Map<string, AbortController>();
     const previous = this.live.get(conversationId);
     if (previous && previous.client !== client) previous.client.close();
-    this.live.set(conversationId, { client, prompts });
+    const live: Live = { client, prompts, heard: false };
+    this.live.set(conversationId, live);
     const openPrompt = (request: SdkPermissionRequest) => {
       if (QUESTION_TOOLS.has(request.toolName) || prompts.has(request.requestId)) return;
       if (AUTO_ALLOW_TOOLS.has(request.toolName)) {
@@ -295,7 +337,10 @@ export class ClaudeSdkBackend {
         if (!r.ok) this.deps.log(`[claude-sdk] answer for ${request.toolName} ${request.requestId.slice(0, 8)} not taken: ${r.error}`);
       }).catch((err) => this.deps.log(`[claude-sdk] permission card failed: ${(err as Error).message}`));
     };
-    client.on("activity", (a) => this.deps.activity(conversationId, current(), a, this.bindings.get(conversationId)?.spec.env.CODECAST_LAUNCH_TOKEN));
+    client.on("activity", (a) => {
+      live.heard = true;
+      this.deps.activity(conversationId, current(), a, this.bindings.get(conversationId)?.spec.env.CODECAST_LAUNCH_TOKEN);
+    });
     client.on("permission", openPrompt);
     // A prompt that ended without its card (the turn was interrupted, Claude moved on) closes the card.
     client.on("permission_settled", (requestId, by) => {
@@ -347,14 +392,20 @@ export class ClaudeSdkBackend {
         throw new Error(`the Claude SDK session for ${conversationId} may not be resumed now`);
       }
       cleanupDeadHost(binding.hostId, this.dir);
-      const resume = this.deps.transcriptExists(binding.sessionId, binding.spec.cwd);
+      const resume = this.deps.transcriptExists(binding.sessionId, binding.spec.cwd, binding.spec.agent ?? "claude");
       this.deps.log(`[claude-sdk] ${resume ? "resuming" : "starting"} ${binding.sessionId.slice(0, 8)} for ${conversationId.slice(0, 12)} in a new host`);
+      const placed = fs.existsSync(binding.spec.cwd) ? { cwd: binding.spec.cwd } : await this.deps.resumeCwd(conversationId, binding.sessionId, binding.spec.cwd);
+      if ("refused" in placed) throw new Error(`the Claude SDK session for ${conversationId} cannot resume: ${placed.refused}`);
+      if (placed.cwd !== binding.spec.cwd) this.deps.log(`[claude-sdk] ${binding.sessionId.slice(0, 8)} ran in ${binding.spec.cwd}, which is gone; resuming in ${placed.cwd}`);
+      // The transcript and its model and effort are found under the folder the session ran in.
       const base = { ...binding.spec, sessionId: binding.sessionId, resume };
-      const spec = resume ? this.withResumeModelEffort(base) : base;
+      const spec = { ...(resume ? this.withResumeModelEffort(base) : base), cwd: placed.cwd };
       const account = await this.deps.resumeAccount(conversationId, binding.account);
       this.bindings.set(conversationId, { ...binding, hostId: spec.sessionId, spec, account });
       this.save();
-      return this.launch(conversationId, spec, account);
+      const client = await this.launch(conversationId, spec, account);
+      this.deps.resumed(conversationId, this.bindings.get(conversationId)?.sessionId ?? spec.sessionId);
+      return client;
     });
   }
 

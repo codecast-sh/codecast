@@ -8,14 +8,13 @@ import {
   inWorkingSet,
   inboxEpoch,
   isFoldExempt,
-  placeProjectableRow,
-  projectInbox,
   rollupParentIdOf,
   selectWorkingSet,
   type InboxBucket,
   type ProjectableInboxRow,
   type WorkingSetWindow,
 } from "./inboxProjection";
+import { placeProjectableRow, projectInbox } from "./inboxPlacement";
 import {
   GEN_DAY,
   GEN_HOUR,
@@ -31,6 +30,7 @@ import {
 // replayable from its seed.
 
 const EPOCH = inboxEpoch(1_800_000_000_000);
+const VIEWER = "users_viewer";
 const SEEDS = Array.from({ length: 60 }, (_, i) => 1000 + i);
 
 function shuffled<T>(items: T[], seed: number): T[] {
@@ -118,7 +118,7 @@ describe("the fold", () => {
     }
   });
 
-  it("the cut sits at a gap wider than 12h and nothing at or above the cut folds", () => {
+  it("the cut sits at a gap wider than 12h and nothing above the cut folds", () => {
     for (const seed of SEEDS) {
       const rows = genProjectableRows(seed, 100, EPOCH);
       const { members } = selectWorkingSet(rows, EPOCH);
@@ -128,9 +128,9 @@ describe("the fold", () => {
         continue;
       }
       const recentOnly = [...members.values()].filter((m) => !isFoldExempt(m.row));
-      // The cutoff is the activity time of the row AT the gap (it never folds
-      // itself); the nearest recent-only activity strictly above it is more
-      // than 12h away.
+      // The cutoff is the activity time of the first row past the gap (it
+      // folds with everything older); the nearest recent-only activity
+      // strictly above it is more than 12h away.
       expect(recentOnly.some((m) => m.row.updated_at === cutoff)).toBe(true);
       const above = recentOnly.filter((m) => m.row.updated_at > cutoff).map((m) => m.row.updated_at).sort((a, b) => a - b);
       expect(above[0] - cutoff).toBeGreaterThan(12 * GEN_HOUR);
@@ -141,7 +141,7 @@ describe("the fold", () => {
         const row = members.get(id)!.row;
         const lead = rollupParentIdOf(row);
         if (lead && members.has(lead)) expect(belowFold.has(lead)).toBe(true);
-        else expect(row.updated_at).toBeLessThan(cutoff);
+        else expect(row.updated_at).toBeLessThanOrEqual(cutoff);
       }
     }
   });
@@ -178,6 +178,11 @@ describe("truncation flags", () => {
         case "snoozed": return { ...base, inbox_snoozed_until: EPOCH + GEN_HOUR - i * 1000 };
         case "owned": return { ...base, updated_at: EPOCH - GEN_MIN - i * 1000, owned_by_me: true };
         case "adopted": return { ...base, is_subagent: true, parent_conversation_id: "run_log", inbox_adopted_at: EPOCH - GEN_HOUR - i * 1000 };
+        // Under the owners model: a subagent the viewer released and owns, seated by
+        // its release (released in the opposite order to its activity).
+        case "nested": return { ...base, is_subagent: true, parent_conversation_id: "parent", owners_model: true, user_id: VIEWER, implicit_owner: VIEWER, parent_released_at: EPOCH - GEN_HOUR + i * 1000, updated_at: EPOCH - GEN_MIN - i * 1000 };
+        // Under the owners model: a standing wait that escalated to the viewer, on a session filed out of the recent window.
+        case "escalated": return { ...base, owners_model: true, wait_up_person: VIEWER, inbox_dismissed_at: EPOCH - 60 * GEN_DAY, wait_up_at: EPOCH - GEN_MIN - i * 1000, wait_up_count: 3 };
       }
     });
   }
@@ -185,16 +190,16 @@ describe("truncation flags", () => {
   it("every window is silent AT its cap and fires at cap + 1, and only that window fires", () => {
     for (const w of WINDOWS) {
       const cap = INBOX_WINDOW_CAPS[w];
-      const atCap = selectWorkingSet(rowsIn(w, cap), EPOCH);
+      const atCap = selectWorkingSet(rowsIn(w, cap), EPOCH, VIEWER);
       // owned rows are recent-eligible too; the recent cap is the same size, so
       // it stays silent at the owned cap as well.
       expect(atCap.truncated).toEqual([]);
       expect(atCap.members.size).toBe(cap);
-      const over = selectWorkingSet(rowsIn(w, cap + 1), EPOCH);
+      const over = selectWorkingSet(rowsIn(w, cap + 1), EPOCH, VIEWER);
       const expected = w === "owned" ? ["recent", "owned"] : [w];
       expect(over.truncated).toEqual(expected);
       expect(over.members.size).toBe(cap);
-      for (const id of over.members.keys()) expect(inWorkingSet(over.members.get(id)!.row, EPOCH)).toContain(w);
+      for (const id of over.members.keys()) expect(inWorkingSet(over.members.get(id)!.row, EPOCH, VIEWER)).toContain(w);
     }
   });
 
@@ -202,9 +207,9 @@ describe("truncation flags", () => {
     for (const w of WINDOWS.filter((x) => x !== "owned")) {
       const cap = INBOX_WINDOW_CAPS[w];
       const rows = shuffled(rowsIn(w, cap + 25), 7);
-      const { members } = selectWorkingSet(rows, EPOCH);
+      const { members } = selectWorkingSet(rows, EPOCH, VIEWER);
       const key = (r: ProjectableInboxRow) =>
-        w === "recent" ? r.updated_at : w === "pinned" ? r.inbox_pinned_at! : w === "dismissed" ? r.inbox_dismissed_at! : w === "snoozed" ? r.inbox_snoozed_until! : w === "adopted" ? r.inbox_adopted_at! : r.inbox_stashed_at!;
+        w === "recent" ? r.updated_at : w === "pinned" ? r.inbox_pinned_at! : w === "dismissed" ? r.inbox_dismissed_at! : w === "snoozed" ? r.inbox_snoozed_until! : w === "adopted" ? r.inbox_adopted_at! : w === "nested" ? r.parent_released_at! : w === "escalated" ? r.wait_up_at! : r.inbox_stashed_at!;
       const kept = [...members.values()].map((m) => key(m.row)).sort((a, b) => b - a);
       const all = rows.map(key).sort((a, b) => b - a);
       expect(kept).toEqual(all.slice(0, cap));

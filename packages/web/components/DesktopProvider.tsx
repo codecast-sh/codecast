@@ -4,12 +4,14 @@ import { useRef, useState } from "react";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { useRouter } from "next/navigation";
 import { useLocation } from "react-router";
-import { useMutation, useConvexAuth } from "convex/react";
+import { useMutation, useConvexAuth, useConvex } from "convex/react";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { floorRequestDue, isBelowFloor } from "../lib/desktopFloor";
+import { updateCardState } from "../lib/desktopUpdateState";
 import { api } from "@codecast/convex/convex/_generated/api";
 import {
   isDesktop,
+  desktopApps,
   updateBadge,
   onDeepLink,
   checkDesktopUpdate,
@@ -27,6 +29,7 @@ import {
   reportDesktopWindowState,
   isDetachedTabWindow,
   isSatelliteWindow,
+  isPaletteWindow,
   navigateFromHere,
   onCallPanelHandback,
   onVoiceMirror,
@@ -42,6 +45,8 @@ import { useOsPermission } from "../hooks/useOsPermissions";
 import { soundChatMessage } from "../lib/sounds";
 import { useInboxStore } from "../store/inboxStore";
 import { showBrowserHandoffToast } from "./BrowserHandoffToast";
+import { parseInstallDeepLink } from "../lib/installedApps";
+import { installFromDesktop } from "../hooks/useInstalledApps";
 import { useNeedsInputCount } from "../hooks/useNeedsInputCount";
 import { usePresenceReporter } from "../hooks/usePresenceReporter";
 import { useNotificationDelivery } from "../hooks/useNotificationDelivery";
@@ -84,9 +89,11 @@ function sessionBannerTitle(n: { type?: unknown; conversation_id?: unknown; conv
  *  in the huddle, which this answers from the store's `phase` alone. */
 export function DesktopProvider() {
   const router = useRouter();
+  const convex = useConvex();
   const initRef = useRef(false);
   const [update, setUpdate] = useState<{ current: string; latest: string } | null>(null);
-  const [updating, setUpdating] = useState(false);
+  // This window asked for the update. A finished download does not clear it.
+  const [requested, setRequested] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [stalled, setStalled] = useState(false);
   // Real download progress from Electron's own auto-updater (works when
@@ -106,13 +113,17 @@ export function DesktopProvider() {
   // reaches a machine whose daemon runs from a source checkout: the daemon
   // command is forced, and forced runs skip the dev-mode gate.
   const shellVersion = useRef(desktopShellVersion()).current;
-  const { isAuthenticated } = useConvexAuth();
+  const { isAuthenticated, isLoading: authLoading } = useConvexAuth();
+  // Installed apps cover themselves while Codecast is signed out (installed-apps.md): main learns it from here.
+  useWatchEffect(() => {
+    if (!authLoading) desktopApps()?.setSignedIn?.(isAuthenticated);
+  }, [authLoading, isAuthenticated]);
   const floor = useQueryNoThrow(api.systemConfig.getMinDesktopVersion, shellVersion ? {} : "skip").data ?? null;
   const belowFloor = isBelowFloor(shellVersion, floor);
 
   const startUpdate = () => {
     setStalled(false);
-    setUpdating(true);
+    setRequested(true);
     setAttempt((a) => a + 1);
     // Newer desktop builds download in-process and report real progress over
     // IPC (the `ipc` state below), then swap + relaunch on "Restart". Older
@@ -123,7 +134,7 @@ export function DesktopProvider() {
     if (hasInProcessUpdater()) {
       checkForUpdate({ manual: false });
     } else {
-      requestDesktopUpdate({}).catch(() => setUpdating(false));
+      requestDesktopUpdate({}).catch(() => setRequested(false));
     }
   };
 
@@ -173,8 +184,7 @@ export function DesktopProvider() {
 
   useWatchEffect(() => {
     if (!notifications) return;
-    const isPalette = typeof window !== "undefined" && window.location.pathname === "/palette";
-    if (isPalette) return;
+    if (isPaletteWindow()) return;
     const canNotify = isDesktop() || hasBrowserNotificationPermission();
 
     if (!initializedRef.current) {
@@ -207,7 +217,9 @@ export function DesktopProvider() {
         const body = cleanNotificationBody(n.message) || n.message;
         // The same click target the bell computes: a chat banner lands on the
         // message, a task banner on the task — not just "the app, focused".
-        const route = notificationRoute(n.entity_type, n.entity_id, n.chat_message_id) ?? undefined;
+        // A notification's own in-app link wins, as it does in the bell (notificationHref); an absolute
+        // link (an artifact page, a trigger on the web) is not a route the desktop router can take.
+        const route = (n.link?.startsWith("/") ? n.link : undefined) ?? notificationRoute(n.entity_type, n.entity_id, n.chat_message_id) ?? undefined;
         // Chat's "already on screen" rule is channel + thread, not path. The
         // shell only sees `/chat/<id>`, so a thread reply while you sit on the
         // channel floor used to look like you were already reading it and the
@@ -371,6 +383,13 @@ export function DesktopProvider() {
     // the front and nothing happened.
     onDeepLink((urls) => {
       for (const url of urls) {
+        // codecast://install/<slug>: read the page's app info signed in and open the install sheet (installed-apps.md).
+        const install = parseInstallDeepLink(url);
+        if (install) {
+          const apps = desktopApps();
+          if (apps) void installFromDesktop(convex, apps, install.slug, install.gate);
+          continue;
+        }
         const arrival = planDeepLinkArrival(url, useInboxStore.getState().currentSessionId);
         if (arrival.kind === "navigate") goTo(arrival.path);
         else if (arrival.kind === "offer") showBrowserHandoffToast(arrival.path, goTo);
@@ -457,12 +476,17 @@ export function DesktopProvider() {
     };
   });
 
-  const ready = ipc?.status === "ready";
-  const downloading = ipc?.status === "downloading";
-  const errored = ipc?.status === "error";
+  // A failed run (dead socket, sha mismatch, unreachable server) surfaces the
+  // retry UI immediately — main.js aborts any wedged attempt on retry, so the
+  // button always does real work now.
+  const { ready, downloading, errored, updating, inProgress, showStalled } = updateCardState({
+    status: ipc?.status,
+    requested,
+    stalled,
+    known: update != null,
+  });
   const latest = ipc?.version ?? update?.latest ?? (belowFloor ? floor ?? undefined : undefined);
   const current = update?.current ?? shellVersion;
-  const inProgress = updating || downloading;
 
   // Below the floor: start on our own, once per window per interval. The
   // daemon path quits and relaunches the app to apply, so the relaunched
@@ -505,10 +529,6 @@ export function DesktopProvider() {
     return () => window.clearTimeout(id);
   }, [inProgress, ipc?.percent, attempt]);
 
-  // A failed run (dead socket, sha mismatch, unreachable server) surfaces the
-  // retry UI immediately — main.js aborts any wedged attempt on retry, so the
-  // button always does real work now.
-  const showStalled = stalled || (errored && (updating || update != null));
 
   // The banner sits over the composer, so it must never demand permanent
   // screen space: a download auto-collapses to a small pill after a few

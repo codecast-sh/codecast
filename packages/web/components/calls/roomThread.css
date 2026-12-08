@@ -411,19 +411,40 @@
   height: 1px;
   background: color-mix(in srgb, var(--sol-text) 10%, transparent);
 }
-/* The earlier group's label is a fold (a button with aria-expanded): it
-   fills the row like the plain label and its chevron turns when open. */
-.rt-divider[aria-expanded] {
-  width: 100%;
-  cursor: pointer;
-  text-align: left;
-  transition: color 120ms;
+/* The calls these same people had before (EarlierCalls): one row each,
+   on the names' edge, a link to the call's own page. */
+.rt-earlier-list {
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
 }
-.rt-divider[aria-expanded]:hover {
+.rt-earlier-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px 4px 28px;
+  border-radius: 6px;
+  color: var(--sol-text-muted);
+  transition: background-color 120ms, color 120ms;
+}
+.rt-earlier-row:hover {
+  background: color-mix(in srgb, var(--sol-text) 6%, transparent);
   color: var(--sol-text);
 }
-.rt-divider[aria-expanded="true"] .rt-chevron {
-  transform: rotate(90deg);
+.rt-earlier-title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rt-earlier-meta {
+  flex-shrink: 0;
+  color: var(--sol-text-dim);
+  font-size: var(--fs-mark);
+}
+.rt-earlier-more {
+  color: var(--sol-text-dim);
 }
 /* How selecting works: one quiet line in the list, after the recap and
    before the first turn it explains. The list's inset plus the 28px glyph
@@ -743,6 +764,19 @@ button.rt-event-agent:hover {
 .rt-line-cont {
   margin-top: 4px;
 }
+/* An agent's answer is what someone in the call asked for, among a stream of
+   spoken words: it sits on its own tinted card so it is found at a glance. */
+.rt-line-agent {
+  margin-left: -6px;
+  margin-right: -6px;
+  padding: 8px 8px 8px 6px;
+  border-radius: 8px;
+  border-left: 2px solid var(--sol-violet);
+  background: color-mix(in srgb, var(--sol-violet) 10%, transparent);
+}
+.rt-line-agent .rt-line-body {
+  font-weight: 500;
+}
 /* The body of a typed or agent line is the body step (declared with the
    list): the thread's own text, a notch over spoken words on both surfaces. */
 .rt-working {
@@ -991,7 +1025,7 @@ button.rt-event-agent:hover {
 }
 
 /* Modern (.modern-style): labels and controls in the interface sans; clocks and ids keep mono. */
-.modern-style :is(.rt-density-label, .rt-seg-btn-labeled, .rt-divider, .rt-recap-items-label) { font-family: var(--font-ui, system-ui, sans-serif); }
+.rt-density-label:is(.modern-style *), .rt-seg-btn-labeled:is(.modern-style *), .rt-divider:is(.modern-style *), .rt-recap-items-label:is(.modern-style *) { font-family: var(--font-ui, system-ui, sans-serif); }
 
 /* ── Modern (.modern-style on <html>): the thread's controls are the app's
    primitives (components/ui/modernLook.ts): the segmented tray with the live

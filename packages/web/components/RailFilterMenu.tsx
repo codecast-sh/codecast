@@ -16,11 +16,13 @@ import {
   type BucketItem,
 } from "../store/inboxStore";
 import { clickBucketChip, clickProjectChip } from "../store/chipFilterClicks";
-import { projectChipLabel, workProjectIdOfChipKey } from "../store/workProjects";
+import { axisKeyShowsCount, projectAxisNoun, workProjectIdOfChipKey } from "../store/workProjects";
+import { useProjectAxisLabel } from "../hooks/useProjectAxisLabel";
 import { useRouter } from "next/navigation";
 import { getLabelColor } from "../lib/labelColors";
 import { OWNS_MODIFIER_CLICK } from "../lib/openIntent";
 import { folderShortList, type FolderActivity } from "../lib/railFolderFilter";
+import { priorityMenuRows } from "../store/priorityChips";
 import { ContextMenu, useContextMenu, CtxItem, CtxHeader, CtxSeparator } from "./ui/context-menu";
 import {
   DropdownMenu,
@@ -42,9 +44,10 @@ type ChipCtxPayload =
 // every folder a session ever ran in (scratch folders named after prompts or
 // UUIDs included) in front of the person all the time.
 //
-// The menu leads with the five folders the person works in most over the last
-// 30 days (lib/railFolderFilter), then "All folders…", which swaps the menu to
-// the full list with a search field. Labels follow in their own group, with
+// The menu lists Codecast projects, then the five folders the person works in
+// most over the last 30 days (lib/railFolderFilter) with "All folders…", which
+// swaps the menu to the full list with a search field, then machines, then
+// Top 3 / 5 / 10 of the person's priorities. Labels come last, with
 // "New label…". Every chip capability survives in the menu:
 //   - click filters to one term; ⇧-click adds or removes a term and keeps the
 //     menu open; ⌥-click hides (the same keys work with Enter on the keyboard);
@@ -63,12 +66,21 @@ export function RailFilterMenu({
   projectCounts,
   projectPathByName,
   projectActivity,
+  machineCounts,
+  priorityCounts,
+  workspaceCounts,
   dropSessionOnLabel,
 }: {
   bucketCounts: Record<string, number>;
   projectCounts: Array<[string, number]>;
   projectPathByName: Record<string, string>;
   projectActivity?: Record<string, FolderActivity>;
+  /** `mc:<device>` keys on the same axis; empty when there's one machine. */
+  machineCounts: Array<[string, number]>;
+  /** `pr:<n>` keys (Top 3, 5, 10); empty when no session serves a top priority. */
+  priorityCounts: Array<[string, number]>;
+  /** `ws:` keys on the same axis; empty when every session is in one workspace. */
+  workspaceCounts: Array<[string, number]>;
   dropSessionOnLabel: (draggedId: string, bucketId: string | null) => void;
 }) {
   const s = useTrackedStore([
@@ -85,8 +97,9 @@ export function RailFilterMenu({
   const labels = useMemo(() => sortLabels(s.buckets), [s.buckets]);
   const router = useRouter();
   // The project axis holds Codecast projects (`pj:` keys, shown by their
-  // title, store/workProjects) and folders (where a session ran).
-  const chipLabel = (name: string) => projectChipLabel(name, s.projects);
+  // title, store/workProjects), folders (where a session ran), machines
+  // (`mc:` keys, shown by the device's name) and workspaces (`ws:` keys).
+  const chipLabel = useProjectAxisLabel();
   const workProjects = useMemo(() => projectCounts.filter(([name]) => workProjectIdOfChipKey(name)), [projectCounts]);
   const folders = useMemo(() => projectCounts.filter(([name]) => !workProjectIdOfChipKey(name)), [projectCounts]);
   const labelFilters = useMemo(
@@ -238,12 +251,13 @@ export function RailFilterMenu({
   }, []);
 
   // ── Folders ──────────────────────────────────────────────────────────────
-  const countByFolder = useMemo(() => new Map(projectCounts), [projectCounts]);
+  const priorityRows = useMemo(() => priorityMenuRows(priorityCounts, projectFilters), [priorityCounts, projectFilters]);
+  const countByFolder = useMemo(() => new Map([...projectCounts, ...machineCounts, ...priorityRows, ...workspaceCounts]), [projectCounts, machineCounts, priorityRows, workspaceCounts]);
   const shortFolders = useMemo(() => {
     const list = folderShortList(folders, projectActivity);
     // A folder in the filter always shows here, so it can be seen and undone
     // without a trip to "All folders…".
-    for (const t of projectFilters) if (!list.includes(t.id) && !workProjectIdOfChipKey(t.id)) list.push(t.id);
+    for (const t of projectFilters) if (!list.includes(t.id) && projectAxisNoun(t.id) === "folder") list.push(t.id);
     return list;
   }, [folders, projectActivity, projectFilters]);
   const allFolders = useMemo(() => {
@@ -264,9 +278,9 @@ export function RailFilterMenu({
   const extraCount = activeTerms.length - 1;
   const faceTitle = headName
     ? activeTerms
-        .map((t) => `${t.exclude ? "Hiding" : "Showing"} ${activeKind === "label" ? "label" : workProjectIdOfChipKey(t.id) ? "project" : "folder"} "${activeKind === "label" ? s.buckets[t.id]?.name ?? t.id : chipLabel(t.id)}"`)
+        .map((t) => `${t.exclude ? "Hiding" : "Showing"} ${activeKind === "label" ? "label" : projectAxisNoun(t.id)} "${activeKind === "label" ? s.buckets[t.id]?.name ?? t.id : chipLabel(t.id)}"`)
         .join(", ")
-    : "Filter by project, folder or label";
+    : "Filter by workspace, project, folder, machine, priority or label";
   const clearFilter = () => {
     const store = useInboxStore.getState();
     if (labelFilters.length > 0) store.setActiveBucketFilter(null);
@@ -293,11 +307,11 @@ export function RailFilterMenu({
         {...pickFolder(name)}
         onContextMenu={(e) => openCtx(e, { kind: "project", name })}
         className={ROW}
-        title={term ? (term.exclude ? "Hidden — click to clear" : "In the filter — click to clear") : `Filter to this ${workProjectIdOfChipKey(name) ? "project" : "folder"} — ⇧-click adds, ⌥-click hides`}
+        title={term ? (term.exclude ? "Hidden — click to clear" : "In the filter — click to clear") : `Filter to this ${projectAxisNoun(name)} — ⇧-click adds, ⌥-click hides`}
       >
         {stateIcon(term)}
         <span className={`truncate ${term ? "text-sol-text" : ""}`}>{chipLabel(name)}</span>
-        <span className={COUNT}>{countByFolder.get(name) ?? 0}</span>
+        {axisKeyShowsCount(name) && <span className={COUNT}>{countByFolder.get(name) ?? 0}</span>}
       </DropdownMenuItem>
     );
   };
@@ -451,6 +465,15 @@ export function RailFilterMenu({
                   <DropdownMenuSeparator />
                 </>
               )}
+              {workspaceCounts.length > 0 && (
+                <>
+                  {/* The workspace a session routes to (its team, or
+                      personal): "mine" spans every one the viewer is in. */}
+                  <DropdownMenuLabel className={groupLabel}>Workspaces</DropdownMenuLabel>
+                  {workspaceCounts.map(([name]) => folderItem(name))}
+                  <DropdownMenuSeparator />
+                </>
+              )}
               {workProjects.length > 0 && (
                 <>
                   {/* Codecast projects: the sessions working in them
@@ -481,6 +504,23 @@ export function RailFilterMenu({
                       <span className={COUNT}>{folders.length}</span>
                     </DropdownMenuItem>
                   )}
+                  <DropdownMenuSeparator />
+                </>
+              )}
+              {machineCounts.length > 0 && (
+                <>
+                  {/* The machine a session runs on (owner_device_id). */}
+                  <DropdownMenuLabel className={groupLabel}>Machines</DropdownMenuLabel>
+                  {machineCounts.map(([name]) => folderItem(name))}
+                  <DropdownMenuSeparator />
+                </>
+              )}
+              {priorityRows.length > 0 && (
+                <>
+                  {/* Sessions serving the viewer's N highest-ranked priorities
+                      in this workspace (store/priorityOrder). */}
+                  <DropdownMenuLabel className={groupLabel}>Priorities</DropdownMenuLabel>
+                  {priorityRows.map(([name]) => folderItem(name))}
                   <DropdownMenuSeparator />
                 </>
               )}
@@ -610,7 +650,7 @@ export function RailFilterMenu({
             : {
                 id: p.name,
                 name: chipLabel(p.name),
-                noun: workProjectIdOfChipKey(p.name) ? "project" : "folder",
+                noun: projectAxisNoun(p.name),
                 filters: projectFilters,
                 set: (id: string | null, exclude?: boolean) => store.setActiveProjectFilter(id, id ? projectPathByName[p.name] || null : null, exclude),
                 toggle: (exclude: boolean) => store.toggleProjectFilterTerm(p.name, projectPathByName[p.name] || null, exclude),

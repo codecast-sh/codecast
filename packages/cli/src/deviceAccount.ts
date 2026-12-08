@@ -8,6 +8,7 @@
 // signed in on this machine: a device id alone is public to teammates.
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { splitPresentedToken } from "@platform/auth/tokenFormat";
 import { bearerFromStored, storedFromBearer } from "./bearerToken.js";
 
 export const DEVICE_ACCOUNT_FILE = "device-account.json";
@@ -18,6 +19,25 @@ export function accountSwitchRestartReason(
 ): string | null {
   if (!runningUserId || !diskUserId || runningUserId === diskUserId) return null;
   return `account changed from ${runningUserId} to ${diskUserId}`;
+}
+
+/**
+ * A heal (deviceTokenHeal.ts) wrote a token bound to this machine while this
+ * process keeps presenting the old one with the device it was minted for. The
+ * old token still authenticates, so nothing else restarts the daemon, but
+ * every report naming this machine's real device is refused as another
+ * machine's. Both arguments are presented bearers (`config.auth_token`).
+ */
+export function healedTokenRestartReason(
+  runningBearer: string | null | undefined,
+  diskBearer: string | null | undefined,
+  hereDeviceId: string,
+): string | null {
+  if (!runningBearer || !diskBearer || runningBearer === diskBearer) return null;
+  const running = splitPresentedToken(runningBearer).deviceId;
+  if (!running || running === hereDeviceId) return null;
+  if (splitPresentedToken(diskBearer).deviceId !== hereDeviceId) return null;
+  return `token re-bound from device ${running} to this machine (${hereDeviceId})`;
 }
 
 export function readDeviceAccountStamp(dir: string): string | null {

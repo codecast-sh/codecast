@@ -197,6 +197,16 @@ describe("check_run", () => {
     expect(ctx.db._tables.pull_requests[0].shepherd_state).toBe("ci_pending");
     expect(ctx.db._tables.external_events).toHaveLength(0);
   });
+
+  // Polish round 8: a run a newer push superseded (cancelled on an older head) logged "CI failed" and woke the shepherd;
+  // one cancelled on the PR's head still stands in the way and is said.
+  test.each([["an older head", "1".repeat(40), false], ["the PR's head", HEAD, true]])("a run cancelled on %s: CI failed said is %p", async (_on, sha, said) => {
+    const ctx = context(checkRunPayload({ conclusion: "cancelled", head_sha: sha }), "completed", "check_run");
+    await (processCheckRunEvent as any)._handler(ctx, { event_id: "event_1" });
+    expect(ctx.db._tables.pull_requests[0].checks[0]).toMatchObject({ conclusion: "cancelled" });
+    expect((ctx.db._tables.external_events ?? []).some((e: any) => /^CI failed/.test(e.title))).toBe(said);
+    expect(ctx._scheduled.some((s: any) => s.args?.event_type === "pr_check_failed")).toBe(said);
+  });
 });
 
 describe("status", () => {

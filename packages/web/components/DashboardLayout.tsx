@@ -1,12 +1,13 @@
 import { SeatKillDialog } from "./org/SeatKillDialog";
 import { PendingAgentFeatures } from "./onboarding/usePendingAgentFeatures";
 import { LiveRunsCheck } from "../hooks/useLiveRunsCheck";
-import { useSyncMetricSeries } from "../hooks/useMetricSeries";
-import { useSessionCardBuckets, useSyncSessionCardBucket } from "../hooks/useSyncTimeline";
+import { useSyncMetricSeries, useSyncMetricWindows } from "../hooks/useMetricSeries";
+import { useSessionCardBuckets, useSyncSessionCardBucket, usePrefetchOpenPullRequestDetails } from "../hooks/useSyncTimeline";
 import { useSyncOpsSources } from "../hooks/useSyncOps";
+import { useSyncVisibleSessionOwners } from "../hooks/useSyncVisibleSessionOwners";
 import { useSyncSessionIndex } from "../hooks/useSyncSessionIndex";
 import { HuddleStartHost } from "./calls/HuddleStartHost";
-import { ReactNode, useState, useCallback, useRef, useMemo, memo, createContext, useContext, lazy, Suspense } from "react";
+import { ReactNode, useState, useCallback, useRef, useMemo, memo, createContext, useContext, Suspense } from "react";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { useDragGatedLayoutPersist } from "../hooks/useDragGatedLayoutPersist";
 import { useWatchEffect } from "../hooks/useWatchEffect";
@@ -22,6 +23,7 @@ import { useConvex, useMutation } from "convex/react";
 import { startWarmLoop } from "../hooks/inboxWarm";
 import { useAuthGate } from "@platform/auth/web";
 import { api } from "@codecast/convex/convex/_generated/api";
+import { useSyncBrowserTabs } from "../hooks/useSyncBrowserTabs";
 import { Panel, Group, Separator, usePanelRef } from "react-resizable-panels";
 import { Sidebar } from "./Sidebar";
 import { MobileDrawer } from "./MobileDrawer";
@@ -30,7 +32,7 @@ import { ErrorBoundary } from "./ErrorBoundary";
 import { ComposeHost } from "./ComposeHost";
 import { subscribeComposeOptimistic } from "../lib/composeBridge";
 import { NEW_SESSION_EVENT } from "../lib/utils";
-import { PanelLeft, PanelRight, Menu, MessageSquare, SquareTerminal, ChevronLeft, ChevronRight } from "lucide-react";
+import { PanelLeft, PanelRight, Menu, SquareTerminal, ChevronLeft, ChevronRight } from "lucide-react";
 import { SetupPromptBanner } from "./SetupPromptBanner";
 import { TeamDomainBanner } from "./TeamDomainBanner";
 import { SeatBanner } from "./team/SeatBanner";
@@ -66,21 +68,25 @@ import { useSyncTeamExternalEvents } from "../hooks/useSyncExternalEvents";
 import { useSyncIssueSyncSources } from "../hooks/useSyncIssueSyncSources";
 import { useAdoptTimezone } from "../hooks/useAdoptTimezone";
 import { useSyncAgentDefinitions } from "../hooks/useSyncAgentDefinitions";
+import { useSyncWorkQueuePlaces } from "../hooks/useWorkQueue";
 import { useSyncSecrets } from "../hooks/useSyncSecrets";
 import { useSyncInitiatives } from "../hooks/useInitiatives";
 import { useSyncOrgProposals } from "../hooks/useSyncOrgProposals";
 import { useSyncOrgTreeFeeder } from "../hooks/useSyncOrgTree";
 import { featurePageRedirect, useWorkspaceFeature } from "../lib/teamFeatures";
+import { useSyncInboxPriorities } from "../hooks/usePriorities";
+import { useSyncPriorityRanks } from "../hooks/useSyncPriorityRanks";
 import { useSyncSettings } from "../hooks/useSyncSettings";
 import { useIsSyncHost, useSyncReplication } from "../hooks/useSyncRole";
 import { useSessionCommandResults } from "../hooks/useSessionCommands";
+import { useSyncLandedReach } from "../hooks/useSessionShipState";
 import { useEnsureDispatch } from "../hooks/useEnsureDispatch";
 import { TmuxMissingBanner } from "./TmuxMissingBanner";
 import { FindBar } from "./FindBar";
 import { KeyboardShortcutsPanel, ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { AppLoader, SlowBootNote } from "./AppLoader";
 import { freshHomeLaunchPending, settleFreshHomeLaunch } from "../store/viewNav";
-import { useInboxStore, useTrackedStore, getProjectName, selectSessionRailOpen, selectCommentRailOpen, selectSessionRailUserClosed, selectNavCollapsed, selectNavHidden, bucketProjectPath, ownCheckoutPath, resolveSimpleView, resolveInboxCompact, resolveVisualStyle, resolveInboxHome, isModernFocused } from "../store/inboxStore";
+import { useInboxStore, useTrackedStore, selectSessionRailOpen, selectSessionRailUserClosed, selectNavCollapsed, selectNavHidden, bucketProjectPath, ownCheckoutPath, projectAxisKeys, projectOfFromState, priorityRankOfFromState, resolveSimpleView, resolveInboxCompact, resolveVisualStyle, resolveInboxHome, isModernFocused } from "../store/inboxStore";
 import { newConversationAgentType } from "../lib/defaultAgent";
 import { ConnectToast } from "./simple/ConnectToast";
 import { pathOnMyMachines, savedDefaultProject } from "../lib/machinePicker";
@@ -102,10 +108,14 @@ import { useThreadUnreadSync, useThreadUnreadByWorkspaceSync } from "../hooks/us
 import { ProfileSignInDialogHost } from "./ProfileSignInDialog";
 import { useChatToasts } from "../hooks/useChatToasts";
 import { ChatPrefetchFeeder } from "../hooks/useChatPrefetch";
+import { AddressedPrefetchFeeder } from "../hooks/useAddressedPrefetch";
 import { useSyncLineDecisionsEverywhere } from "../hooks/useSyncSessionDecisions";
 import { useSyncOpenDecisionDetails } from "../hooks/useSyncDecisionDetail";
+import { DecisionPagesFeeder, DecisionFramesPreload } from "./decisions/DecisionPagePrefetch";
+import { useSyncCallsAhead } from "../hooks/useSyncCalls";
+import { useSyncPlanDetailsAhead } from "../hooks/useSyncPlans";
 import { useSyncDocs } from "../hooks/useSyncDocs";
-import { isInboxRoute, isInboxSessionView, pageOwnsRailHighlight, railPointerOnNavigate, sessionFocusKind } from "../lib/inboxRouting";
+import { isInboxRoute, isInboxSessionView, railPointerOnNavigate, sessionListActiveIdOf } from "../lib/inboxRouting";
 import { useOpenSession } from "../hooks/useOpenSession";
 import { useIsModernFocused } from "../hooks/useVisualStyle";
 import { RecentSwitcherHost } from "./RecentSwitcher";
@@ -128,23 +138,15 @@ import { GlobalCloseGuardDialog } from "./CloseGuardDialog";
 import { useLocalAuth } from "../lib/localAuth";
 import { ModRuntimes } from "./mods/ModRuntimes";
 import { useSyncMods } from "../lib/mods/useMods";
-import { resolveCommentsEnabled } from "../lib/uiPrefDefaults";
+import { CommentsToggle } from "./CommentsToggle";
+import { lazyNamed } from "../lib/lazyNamed";
+import { InstalledAppsFacts } from "./installedApps/InstalledAppsFacts";
 
-const SettingsModal = lazy(() =>
-  import("./settings/SettingsModal").then((module) => ({ default: module.SettingsModal })),
-);
-const CallSyncEffects = lazy(() =>
-  import("./calls/CallSyncEffects").then((module) => ({ default: module.CallSyncEffects })),
-);
-const CallDock = lazy(() =>
-  import("./calls/CallDock").then((module) => ({ default: module.CallDock })),
-);
-const RecordingPill = lazy(() =>
-  import("./calls/RecordingPill").then((module) => ({ default: module.RecordingPill })),
-);
-const ElsewhereCallPill = lazy(() =>
-  import("./calls/ElsewhereCallPill").then((module) => ({ default: module.ElsewhereCallPill })),
-);
+const SettingsModal = lazyNamed(() => import("./settings/SettingsModal"), "SettingsModal");
+const CallSyncEffects = lazyNamed(() => import("./calls/CallSyncEffects"), "CallSyncEffects");
+const CallDock = lazyNamed(() => import("./calls/CallDock"), "CallDock");
+const RecordingPill = lazyNamed(() => import("./calls/RecordingPill"), "RecordingPill");
+const ElsewhereCallPill = lazyNamed(() => import("./calls/ElsewhereCallPill"), "ElsewhereCallPill");
 
 interface DashboardLayoutProps {
   children: ReactNode;
@@ -169,77 +171,12 @@ const DashboardNestCtx: React.Context<boolean> =
 
 const noop = () => {};
 
-type ShellState = ReturnType<typeof useInboxStore.getState>;
-
-/** The session the rail lights. Which pointer it reads comes from the shared
- *  helper (sessionFocusKind), so whatever MOVES this highlight (the workbench
- *  filter's eviction) reads the same answer. On conversation pages the id
- *  comes from the URL, so non-owner viewers (ViewerView), who never set
- *  currentSessionId, still get the right row lit. */
-function sessionListActiveIdOf(st: ShellState, pathname: string | null): string | null {
-  const isOnConversationPage = pathname?.includes("/conversation/") ?? false;
-  const conversationPageId = isOnConversationPage && pathname
-    ? pathname.replace('/conversation/', '').split(/[/?#]/)[0]
-    : null;
-  const focusKind = sessionFocusKind(pathname, st.currentConversation?.source);
-  return focusKind === "current"
-    ? (st.viewingDismissedId ?? st.currentSessionId)
-    : focusKind === "url"
-    ? (conversationPageId ?? st.currentSessionId)
-    : st.sidePanelSessionId;
-}
-
 // The session list, wherever the shell draws it (the rail, the right peek,
 // the phone drawer). It reads its own highlight pointers, so a session switch
 // re-renders the list, not the shell around it.
 const SessionRailList = memo(function SessionRailList({ pathname, onSessionSelect }: { pathname: string | null; onSessionSelect: (id: string) => void }) {
   const activeSessionId = useInboxStore((st) => sessionListActiveIdOf(st, pathname));
   return <SessionListPanel onSessionSelect={onSessionSelect} activeSessionId={activeSessionId} />;
-});
-
-// The teammate comment rail's header toggle. A conversation-scoped overlay, so
-// it shows only while a conversation is on screen. The comment tools are
-// opt-in (off by default), but a conversation that already has comments still
-// surfaces the toggle so you can open it to read and reply. A leaf: a comment
-// anywhere and every session switch wake this button, not the shell.
-const CommentsToggle = memo(function CommentsToggle({ isOnConversationPage, isOnInboxPage }: { isOnConversationPage: boolean; isOnInboxPage: boolean }) {
-  const s = useTrackedStore([
-    s => s.currentSessionId,
-    s => s.viewingDismissedId,
-    s => selectCommentRailOpen(s),
-    s => resolveCommentsEnabled(s.clientState.ui),
-    // The comments map REF (an O(1) Object.is compare), not a scan: comments
-    // is low-churn (heartbeats never touch it), so the ref is stable between
-    // comment syncs, and the "does the viewed conversation have comments"
-    // answer is derived below off the same ref.
-    s => s.comments,
-  ]);
-  const tipActions = useTipActions();
-  // Conversation ids that carry at least one comment, indexed once per
-  // comments-map change (not per render), so the check below is a Set lookup.
-  const commentedConvIds = useMemo(() => {
-    const set = new Set<string>();
-    for (const c of Object.values(s.comments) as { conversation_id?: string }[]) {
-      if (c.conversation_id) set.add(c.conversation_id);
-    }
-    return set;
-  }, [s.comments]);
-  const isViewingConversation = isOnConversationPage || (isOnInboxPage && !!(s.currentSessionId || s.viewingDismissedId));
-  const commentRailOpen = selectCommentRailOpen(s);
-  const viewedConvIds = [s.currentSessionId, s.viewingDismissedId].filter(Boolean) as string[];
-  const convHasComments = viewedConvIds.some((id) => commentedConvIds.has(id));
-  if (!isViewingConversation || !(resolveCommentsEnabled(s.clientState.ui) || convHasComments)) return null;
-  return (
-    <ShortcutTooltip label={commentRailOpen ? "Hide comments" : "Show comments"} action="sidebar.toggleComments">
-      <TopbarButton
-        onClick={(e) => { s.setCommentRailOpen(!commentRailOpen); tipActions.whisper('sidebar.toggleComments', e); }}
-        active={commentRailOpen}
-        aria-label={commentRailOpen ? "Hide comments" : "Show comments"}
-      >
-        <MessageSquare />
-      </TopbarButton>
-    </ShortcutTooltip>
-  );
 });
 
 // The shell's prop-less chrome, grouped into memo leaves: each part reads the
@@ -509,9 +446,13 @@ function HostFeeders() {
   useSyncIssueSyncSources();
   // Codecast mods: every mod the viewer can see; ModRuntimes runs the enabled ones.
   useSyncMods();
+  // The browser tabs the viewer's sessions have open: the inbox's Browser view.
+  useSyncBrowserTabs();
   // The workspace's metric series: the live numbers goals and projects read
   // wherever they are drawn (hooks/useMetricSeries), one subscription for all.
   useSyncMetricSeries();
+  // And the 30 days a goal read over a window needs (contracts/metricStanding).
+  useSyncMetricWindows();
   // The workspace's Ops sources (a handful of rows): the sidebar's Ops count
   // reads their health beside the alerting watches above, in every window.
   useSyncOpsSources();
@@ -535,6 +476,10 @@ function HostFeeders() {
   const orgOn = useWorkspaceFeature("org");
   useSyncOrgProposals(orgOn);
   useSyncOrgTreeFeeder(undefined, orgOn);
+  // The priorities the inbox's Priorities view sorts by, fed here whether or not this window draws the inbox panel.
+  useSyncInboxPriorities();
+  // The viewer's ranks in every workspace, for sessions serving another workspace's priority.
+  useSyncPriorityRanks();
   useSyncSettings();
   // Decisions open on every page, not only where they are listed: the Line's
   // decision inbox (every workspace with a line), and the page context of
@@ -544,7 +489,15 @@ function HostFeeders() {
   // Every run the store holds as live, checked against the server's live runs, so no surface shows an ended run as
   // live; a leaf of its own, so its wakes re-render nothing here.
   // Machine resource reports (one feeder per device): the pressure notice and /resources read them.
-  return <><LiveRunsCheck /><PendingAgentFeatures /><MachineResourceFeeders /><SessionCardPullRequestsFeeder /></>;
+  // Installed apps: each one's page facts (version, relation, policy) handed to the desktop's main process, which has no sign-in.
+  // The work queue's places: every inbox card's "Queued · Nth" reads them.
+  return <><LiveRunsCheck /><PendingAgentFeatures /><MachineResourceFeeders /><SessionCardPullRequestsFeeder /><InstalledAppsFacts /><DecisionPagesFeeder /><CallsAheadFeeder /><PlanDetailsAheadFeeder /><WorkQueuePlacesFeeder /></>;
+}
+
+// A leaf, so each change of place re-renders nothing else.
+function WorkQueuePlacesFeeder() {
+  useSyncWorkQueuePlaces();
+  return null;
 }
 
 // The pull requests every session card draws as chips (lib/sessionPullRequests):
@@ -559,6 +512,25 @@ function SessionCardPullRequestsFeeder() {
 const SessionCardBucketFeeder = memo(function SessionCardBucketFeeder({ ids }: { ids: readonly string[] }) {
   useSyncSessionCardBucket(ids);
   return null;
+});
+
+/** Sync host: the call list and the newest transcripts (hooks/useSyncCalls). A leaf, so the list's updates repaint nothing else. */
+const CallsAheadFeeder = memo(function CallsAheadFeeder() {
+  useSyncCallsAhead();
+  return null;
+});
+
+/** Sync host: the open plans' page joins (charter, comments, sessions), read ahead. A leaf, like the calls. */
+const PlanDetailsAheadFeeder = memo(function PlanDetailsAheadFeeder() {
+  useSyncPlanDetailsAhead();
+  return null;
+});
+
+/** Reads ahead that each window keeps for itself (its detail rows and frames
+ *  do not replicate): open pull requests' diffs, the leading decisions' reports. */
+const WindowPrefetch = memo(function WindowPrefetch() {
+  usePrefetchOpenPullRequestDetails();
+  return <DecisionFramesPreload />;
 });
 
 /** The store's feeders and write wiring for one window. An embedded pane
@@ -584,11 +556,22 @@ export function DashboardSyncEffects({ windowEffects = !PANE_EMBED }: { windowEf
         change while the document lives, but the rule stays visible. */}
     {windowEffects ? <WindowOnlyEffects /> : null}
     <SessionCommandResultsFeeder />
+    <LandedReachFeeder />
+    <VisibleOwnersFeeder />
     <InboxWarmLoop />
+    <WindowPrefetch />
     <LocalDeviceProbe />
     {isSyncHost ? <HostFeeders /> : null}
     {isSyncHost ? <ChatPrefetchFeeder /> : null}
+    {isSyncHost ? <AddressedPrefetchFeeder /> : null}
   </>;
+}
+
+/** The owners of the inbox cards on screen (owners model), one batched read
+ *  per window: which cards are drawn is this window's own. */
+function VisibleOwnersFeeder() {
+  useSyncVisibleSessionOwners();
+  return null;
 }
 
 /** Settles this window's daemon commands (restart, move, switch, hibernate)
@@ -597,6 +580,15 @@ export function DashboardSyncEffects({ windowEffects = !PANE_EMBED }: { windowEf
  *  request re-renders only this. */
 function SessionCommandResultsFeeder() {
   useSessionCommandResults();
+  return null;
+}
+
+/** How far each session's landed change has gone toward production, for the
+ *  inbox cards. deployReach is per-window, so every window feeds its own from
+ *  the runs replication gives it: never host-gated. Its own component, so a
+ *  new answer re-renders only this. */
+function LandedReachFeeder() {
+  useSyncLandedReach();
   return null;
 }
 
@@ -880,7 +872,6 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
       store.clearSidePanelSession();
     }
     if (selectSessionRailUserClosed(store)) return;
-    if (pageOwnsRailHighlight(pathname)) return;
     const isNowConvPage = pathname?.includes("/conversation/");
     // Arriving at a conversation page (from notification, link, etc.) — open side panel
     if (isNowConvPage && !isOnInboxPage) {
@@ -924,7 +915,8 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
     if (
       selected?.project_path &&
       seedable(selected.project_path) &&
-      (!activeProjectFilter || getProjectName(selected.git_root, selected.project_path) === activeProjectFilter)
+      // Any key the session answers to on the chip axis: its folder, project, machine or Top N.
+      (!activeProjectFilter || projectAxisKeys(selected, projectOfFromState(store), priorityRankOfFromState(store)).includes(activeProjectFilter))
     ) {
       return {
         path: selected.project_path,
@@ -1365,6 +1357,7 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
       {appWindow && <AppWindowBar app={appWindow} />}
       <header
         data-cc-topbar
+        data-zen-bar-hidden={zenBar && !zenPeek.open ? "" : undefined}
         {...zenPeek.barProps}
         ref={headerRef}
         className={`flex-shrink-0 border-b border-black/10 bg-sol-bg z-[100] modern:border-sol-border ${desktopClass} ${appWindow ? "hidden" : ""} ${zenBar ? `fixed inset-x-0 top-0 !z-[120] transition-transform duration-200 ease-out ${zenPeek.open ? "translate-y-0 shadow-lg" : "-translate-y-full pointer-events-none"}` : "relative"}`}

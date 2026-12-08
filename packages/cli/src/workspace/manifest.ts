@@ -9,6 +9,7 @@
 
 import * as fs from "node:fs";
 import { envNameProblem, secretNameProblem } from "@codecast/shared/contracts/secretRules";
+import { dataFolderFromManifest } from "@codecast/shared/contracts/dataSync";
 import type {
   BrowserSpec,
   HostSpec,
@@ -124,7 +125,7 @@ const HOST_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9.+:@_-]*$/;
 function validateHost(raw: unknown, file?: string): HostSpec | undefined {
   if (raw === undefined) return undefined;
   if (!isPlainObject(raw)) throw new ManifestError("'host' must be a table", file, "host");
-  const known = new Set(["packages", "services", "run", "simulators", "memory_gb"]);
+  const known = new Set(["packages", "services", "run", "simulators", "memory_gb", "data"]);
   for (const key of Object.keys(raw)) {
     if (!known.has(key)) throw new ManifestError(`unknown key in [host]: '${key}'`, file, `host.${key}`);
   }
@@ -143,7 +144,11 @@ function validateHost(raw: unknown, file?: string): HostSpec | undefined {
   if (memory !== undefined && (typeof memory !== "number" || !Number.isFinite(memory) || memory <= 0 || memory > 1024)) {
     throw new ManifestError("'host.memory_gb' must be a number of gigabytes", file, "host.memory_gb");
   }
-  return { packages, services, run: validateStringArray(raw["run"], "host.run", file), ...(simulators.length ? { simulators } : {}), ...(memory !== undefined ? { memory_gb: memory as number } : {}) };
+  const data = validateStringArray(raw["data"], "host.data", file);
+  data.forEach((entry, i) => {
+    if (!dataFolderFromManifest(entry)) throw new ManifestError(`'host.data[${i}]' must be a folder under $HOME written ~/..., at least two levels deep and outside credential and agent folders`, file, `host.data[${i}]`);
+  });
+  return { packages, services, run: validateStringArray(raw["run"], "host.run", file), ...(simulators.length ? { simulators } : {}), ...(memory !== undefined ? { memory_gb: memory as number } : {}), ...(data.length ? { data } : {}) };
 }
 
 /** Simulator platforms a cloud Mac can be provisioned for (sim/provision.ts). */
@@ -161,10 +166,10 @@ function validateSync(raw: unknown, file?: string): SyncSpec | undefined {
 function validateShip(raw: unknown, file?: string): ShipSpec | undefined {
   if (raw === undefined) return undefined;
   if (!isPlainObject(raw)) throw new ManifestError("'ship' must be a table", file, "ship");
-  const known = new Set(["mode", "check", "tests", "level", "deploy"]);
-  for (const key of Object.keys(raw)) {
-    if (!known.has(key)) throw new ManifestError(`unknown key in [ship]: '${key}'`, file, `ship.${key}`);
-  }
+  // A key a newer cast reads is ignored and named, not refused: refusing it broke `cast ws acquire` and every
+  // station on each machine still running an older cast, so a repo could not use a new key until the whole fleet updated.
+  const known = new Set(["mode", "check", "tests", "level", "deploy", "flow"]);
+  const ignored = Object.keys(raw).filter((key) => !known.has(key));
   const mode = raw["mode"] ?? "pr";
   if (mode !== "pr" && mode !== "direct") throw new ManifestError("'ship.mode' must be \"pr\" or \"direct\"", file, "ship.mode");
   const check = raw["check"] ?? "cast check";
@@ -172,6 +177,9 @@ function validateShip(raw: unknown, file?: string): ShipSpec | undefined {
   for (const key of ["tests", "level"] as const) {
     if (raw[key] !== undefined && typeof raw[key] !== "boolean") throw new ManifestError(`'ship.${key}' must be true or false`, file, `ship.${key}`);
   }
+  const flow = raw["flow"];
+  if (flow !== undefined && (typeof flow !== "string" || !flow.trim())) throw new ManifestError("'ship.flow' must name a flow", file, "ship.flow");
+  if (typeof flow === "string" && flow.trim() === "default") throw new ManifestError("'ship.flow' must name the flow a pass ships through: shipping never takes a workspace's default flow", file, "ship.flow");
   const deployRaw = raw["deploy"] ?? [];
   if (!Array.isArray(deployRaw)) throw new ManifestError("'ship.deploy' must be an array of tables ([[ship.deploy]])", file, "ship.deploy");
   const deploy = deployRaw.map((step, i): ShipDeployStep => {
@@ -189,7 +197,7 @@ function validateShip(raw: unknown, file?: string): ShipSpec | undefined {
     const when = typeof step["when"] === "string" ? [step["when"]] : validateStringArray(step["when"], `${at}.when`, file);
     return { name, when, run, stage };
   });
-  return { mode, check, tests: (raw["tests"] as boolean | undefined) ?? true, level: (raw["level"] as boolean | undefined) ?? false, deploy };
+  return { mode, check, tests: (raw["tests"] as boolean | undefined) ?? true, level: (raw["level"] as boolean | undefined) ?? false, deploy, ...(flow !== undefined ? { flow: (flow as string).trim() } : {}), ...(ignored.length ? { ignored } : {}) };
 }
 
 /** A repo-relative path or glob: no absolute paths, no `..`, nothing under .git. */

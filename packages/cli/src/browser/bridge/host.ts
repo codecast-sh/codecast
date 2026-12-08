@@ -60,9 +60,10 @@ import { serveBridge, type BridgeSocket } from "./transport.js";
 import { spawn, spawnSync } from "../../proc.js";
 import { isPidAlive } from "../../workspace/chrome.js";
 import { browserHome } from "../profile.js";
+import { isRemoteDevice } from "../../remote/device.js";
 import { withSession, type CdpEndpoint } from "../cdp.js";
 import {
-  BRIDGE_DEFAULT_PORT, BRIDGE_PROTOCOL, BRIDGE_STORE_URL, bridgeProof, CLOSE_BAD_TOKEN, CLOSE_EXTENSION_STANDBY, CLOSE_HANDSHAKE_TIMEOUT, CLOSE_SESSIONS_DROPPED, isNonce, isWebAuthnMethod, randomNonce, secretMatches, tabIdOfTarget,
+  BRIDGE_DEFAULT_PORT, BRIDGE_PROTOCOL, LINK_HOST_PORT_BASE, LINK_HOST_PORT_SPAN, BRIDGE_STORE_URL, bridgeProof, CLOSE_BAD_TOKEN, CLOSE_EXTENSION_STANDBY, CLOSE_HANDSHAKE_TIMEOUT, CLOSE_SESSIONS_DROPPED, isNonce, isWebAuthnMethod, randomNonce, secretMatches, tabIdOfTarget,
   targetIdOfTab, WEBAUTHN_REFUSAL, type BridgeGroup, type BridgeReply, type BridgeTab,
 } from "./protocol.js";
 import { eventMessage, RawJson, readEventFrame, readReplyFrame, replyId, replyMessage, TrafficMeter, UNRELAYED_EVENTS } from "./frames.js";
@@ -71,7 +72,7 @@ import { COOKIE_READS, filterCookieReply, methodRefusal, needsScope, scopeRefusa
 import { checkUrl, isInternalUrl, loadMachinePolicy, loadSitePolicy, type SitePolicy } from "../policy.js";
 import { humanInput } from "../humanInput.js";
 import { hashHostToken, matchHostClient, newHostClient, scopedSession, visibleSessions, type HostClients } from "./hostClients.js";
-import { extensionProfiles } from "./chromeProfiles.js";
+import { extensionProfiles, profileRef } from "./chromeProfiles.js";
 import { LEGACY_LINK_KEY, Links, TabIds, type ExtLink } from "./links.js";
 import { currentBuild, formatBuild, shouldReplaceHost } from "./hostBuild.js";
 import { fetchBridge, RETIRING_HEADER } from "./retiring.js";
@@ -93,6 +94,9 @@ export interface BridgeState {
   extensionConnected?: boolean;
   /** When the extension last proved itself: "paired" means this is set. */
   extensionSeenAt?: number;
+  /** The paired extension lives in this cloud host's own Chrome, which cast
+   *  launched and paired itself (hostExtension.ts), not in a human's Chrome. */
+  hostChrome?: boolean;
   /** The Chrome profile directory ("Default", "Profile 2") the extension was
    *  last paired in. Pages for the extension and Chrome launches name it
    *  (chromeProfiles.ts), so they never land in a profile without it. */
@@ -157,10 +161,23 @@ export function updateBridgeHostState(
   return true;
 }
 
-function defaultPort(): number {
-  const env = parseInt(process.env.CAST_BRIDGE_PORT ?? "", 10);
-  return Number.isFinite(env) && env > 0 ? env : BRIDGE_DEFAULT_PORT;
+/**
+ * The port a new bridge config takes. A laptop keeps the one the Web Store
+ * extension knows. A cloud host can hold several people's logins (a shared
+ * team box, a Mac with a second login), and the first user's bridge on the
+ * shared port turned every other user's away as an impostor, so there each
+ * user gets their own, from their uid. A host's extension is paired with its
+ * port explicitly (hostExtension.ts), so it needs no default to find it.
+ */
+export function defaultPort(env: NodeJS.ProcessEnv = process.env, remote = isRemoteDevice(), uid = process.getuid?.() ?? 0): number {
+  const fromEnv = parseInt(env.CAST_BRIDGE_PORT ?? "", 10);
+  if (Number.isFinite(fromEnv) && fromEnv > 0) return fromEnv;
+  return remote ? REMOTE_BRIDGE_PORT_BASE + (uid % REMOTE_BRIDGE_PORT_SPAN) : BRIDGE_DEFAULT_PORT;
 }
+
+/** Per-user bridge ports on a remote device: below the shared default and the laptop links' range (laptopLink.ts LINK_HOST_PORT_BASE). */
+export const REMOTE_BRIDGE_PORT_BASE = 40_000;
+export const REMOTE_BRIDGE_PORT_SPAN = 1_700;
 
 /** Create the token+port config on first use; never regenerates an existing token. */
 export function ensureBridgeConfig(): BridgeState {
@@ -840,6 +857,8 @@ export async function startBridgeHost(opts: {
   hostAllowsBrowser?: (host: string) => boolean;
   /** Serve one cloud host's `/computer` socket (computer/remoteServe.ts); absent, the face is refused. */
   computer?: (ws: BridgeSocket, caller: { host: string; session: string | null; tokenLive: () => boolean }) => void;
+  /** Serve one cloud host's `/imsg` socket (imsg/remote.ts); absent, the face is refused. */
+  imsg?: (ws: BridgeSocket, caller: { host: string; session: string | null; tokenLive: () => boolean }) => void;
   /** Take-back marks and each session's profile, as a previous host left them. */
   takenBack?: TakenBack;
   sessionProfiles?: Record<string, string>;
@@ -1697,7 +1716,14 @@ export async function startBridgeHost(opts: {
     if (!hostHeader) return false;
     const m = /^(\[[^\]]+\]|[^:]+)(?::(\d+))?$/.exec(hostHeader);
     if (!m) return false;
-    return LOOPBACK_HOSTS.has(m[1]) && (!m[2] || parseInt(m[2], 10) === port);
+    if (!LOOPBACK_HOSTS.has(m[1])) return false;
+    if (!m[2]) return true;
+    // A cloud host reaches this bridge through its laptop link, a reverse
+    // forward from a port of its own (laptopLink.ts linkHostPort), and its
+    // client names that port. The loopback name is what refuses a rebound
+    // page; the port only says which forward the request came through.
+    const asked = parseInt(m[2], 10);
+    return asked === port || (asked >= LINK_HOST_PORT_BASE && asked < LINK_HOST_PORT_BASE + LINK_HOST_PORT_SPAN);
   };
 
   /** Set once a retire is granted: the host is about to exit, so new work is turned away with a retry. */
@@ -1736,11 +1762,13 @@ export async function startBridgeHost(opts: {
       switch (url.pathname) {
         case "/json/version":
         case "/json/version/":
+          // The socket at the address the caller asked (isLoopbackHost passed it): a cloud host reaches this bridge
+          // through its laptop link on a port of its own, where this bridge's port is nothing to dial.
           return json(200, {
             Browser: `Chrome (cast bridge, extension ${defaultLink()?.meta.version ?? "?"})`,
             "Protocol-Version": "1.3",
             "User-Agent": defaultLink()?.meta.userAgent ?? "",
-            webSocketDebuggerUrl: withSession(`ws://127.0.0.1:${port}/devtools/browser/${callerToken}`, {
+            webSocketDebuggerUrl: withSession(`ws://${req.headers.get("host") ?? `127.0.0.1:${port}`}/devtools/browser/${callerToken}`, {
               port, session: url.searchParams.get("session") || undefined, profile: url.searchParams.get("profile") || undefined,
             }),
           });
@@ -2120,19 +2148,20 @@ export async function startBridgeHost(opts: {
     const url = new URL(req.url);
     const origin = req.headers.get("origin") ?? undefined;
     const pathToken = /^\/devtools\/browser\/([^/?]+)$/.exec(url.pathname)?.[1];
-    const role: "ext" | "cdp" | "computer" | null =
-      url.pathname === "/ext" ? "ext" : url.pathname === "/computer" ? "computer" : pathToken || url.pathname === "/devtools/browser" ? "cdp" : null;
+    const role: "ext" | "cdp" | "computer" | "imsg" | null =
+      url.pathname === "/ext" ? "ext" : url.pathname === "/computer" ? "computer" : url.pathname === "/imsg" ? "imsg" : pathToken || url.pathname === "/devtools/browser" ? "cdp" : null;
     const presented = url.searchParams.get("token") ?? pathToken;
 
     // A cloud host's own token only: this machine's processes talk to the
     // helper directly, so the machine token has no business on this face.
-    if (role === "computer") {
+    if (role === "computer" || role === "imsg") {
       const host = matchHostClient(opts.hostClients?.(), presented);
       if (!bridgeUpgradeOriginAllowed(origin) || !isLoopbackHost(req.headers.get("host") ?? undefined)) return new Response("forbidden\n", { status: 403 });
-      if (!host || !opts.computer) return (ws) => ws.close(CLOSE_BAD_TOKEN, "bad token");
+      const serve = opts[role];
+      if (!host || !serve) return (ws) => ws.close(CLOSE_BAD_TOKEN, "bad token");
       const hash = hashHostToken(presented!);
       const tokenLive = () => opts.hostClients?.()?.[host]?.hash === hash;
-      return (ws) => opts.computer!(ws, { host, session: url.searchParams.get("session") || null, tokenLive });
+      return (ws) => serve(ws, { host, session: url.searchParams.get("session") || null, tokenLive });
     }
 
     // CDP clients present the token in the URL (they are our own processes,
@@ -2280,16 +2309,36 @@ function hostClientsReader(): () => HostClients | undefined {
  * The cloud hosts' switches as hosts.json holds them now, and the `/computer`
  * face that serves a granted host's session (computer/remoteServe.ts).
  */
-async function remoteComputerFace(log: (line: string) => void): Promise<Pick<Parameters<typeof startBridgeHost>[0], "hostAllowsBrowser" | "computer">> {
-  const [{ readHosts, registryFile }, { serveComputerSocket }, { noticeDue }, { createComputerClient }, os, { execFile }] = await Promise.all([
+async function remoteComputerFace(log: (line: string) => void): Promise<Pick<Parameters<typeof startBridgeHost>[0], "hostAllowsBrowser" | "computer" | "imsg">> {
+  const [{ readHosts, registryFile }, { serveComputerSocket }, { noticeDue }, { createComputerClient }, os, { execFile }, { serveImsgSocket }, { runLocal }, { cliEndpoint }] = await Promise.all([
     import("../cloudHost.js"), import("../../computer/remoteServe.js"), import("../../computer/remoteGrant.js"), import("../../computer/run.js"), import("node:os"), import("../../proc.js"),
+    import("../../imsg/remote.js"), import("../../imsg/run.js"), import("../../secrets/signinBrowser.js"),
   ]);
   const hosts = fileReader(registryFile(), () => readHosts());
   const entry = (id: string) => hosts()?.find((h) => h.id === id);
   const laptop = os.hostname().replace(/\.local$/, "");
   const seen: Record<string, string> = {};
+  const seenImsg: Record<string, string> = {};
+  const notify = (text: string) => execFile("osascript", ["-e", `display notification "${text}" with title "codecast"`], () => {});
   return {
     hostAllowsBrowser: (id) => entry(id)?.laptopBrowser !== false,
+    imsg: (ws, caller) => serveImsgSocket(ws, {
+      host: caller.host,
+      session: caller.session,
+      laptop,
+      hostEntry: () => (caller.tokenLive() ? entry(caller.host) : undefined),
+      // The laptop's own sign-in asks the server about the host's session, read per call so a re-auth binds at once.
+      run: (verb, args, session) => {
+        const endpoint = cliEndpoint();
+        if (!endpoint) return Promise.reject(new Error(`${laptop} is signed out of codecast, so it cannot check this session's privacy: run cast auth there`));
+        return runLocal(verb, args, { endpoint: { getCliEndpoint: () => endpoint }, session });
+      },
+      log,
+      onFirstUse: (id) => {
+        if (!noticeDue(seenImsg, id) || process.platform !== "darwin") return;
+        notify(`A session on cloud host ${id} is using your Messages on this Mac. cast imsg remote revoke --host ${id} stops it.`);
+      },
+    }),
     computer: (ws, caller) => serveComputerSocket(ws, {
       host: caller.host,
       session: caller.session,
@@ -2347,7 +2396,7 @@ export async function runBridgeHost(): Promise<void> {
       profiles: fileReader(pairingPath(), () => readPairing().profiles),
       revokedProfiles: fileReader(pairingPath(), () => readPairing().revoked),
       pinnedProfile: pinned,
-      profileName: (dir) => extensionProfiles().all.find((p) => p.dir === dir)?.name,
+      profileName: (dir) => extensionProfiles().all.find((p) => profileRef(p) === dir)?.name,
       onProfile: log,
       onRetire: () => { void shutdown(`retired for a newer cast (this host is build ${build})`); },
     });

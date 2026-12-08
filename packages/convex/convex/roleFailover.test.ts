@@ -18,6 +18,7 @@ import { convexTest } from "convex-test";
 import { anyApi } from "convex/server";
 import schema from "./schema";
 import { ROLE_FAILOVER_QUIET_MS, hostTrouble, performRoleFailoverSweep, pickFailoverHost } from "./roleFailover";
+import { performReparentSessionToDevice } from "./devices";
 import { moveBackRefusal, roleFailoverLine, roleMoveBackState } from "@codecast/shared/contracts/roleFailover";
 
 const MIN = 60_000;
@@ -62,6 +63,7 @@ async function world(opts: { macQuietMs: number; cloudHost?: boolean; queued?: b
     } as any);
     const anchor = await ctx.db.insert("anchors", { scope_type: "team", team_id: seed.team, bot_user_id: bot, host_user_id: seed.ashot, conversation_id: conv, name: "Agent Quality", status: "active", org_role_id: role._id, created_at: now });
     await ctx.db.patch(role._id, { anchor_id: anchor });
+    await ctx.db.patch(conv, { standing_role_id: role._id, anchor_id: anchor } as any);
     if (opts.queued !== false) {
       await ctx.db.insert("pending_messages", { conversation_id: conv, from_user_id: seed.ashot, owner_user_id: seed.jason, content: "wake: check the area", status: "pending", origin: "scheduler", created_at: now - 30 * MIN, retry_count: 0 } as any);
     }
@@ -123,6 +125,17 @@ test("with no cloud host nothing moves, and the owner gets one line, once", asyn
   expect(lines[0].message).toBe("@agent-quality is stuck: Jason's MacBook went offline for over 1 hour with work waiting, and there is no always-on machine to move it to.");
   await sweep(w.t, w.now + 5 * MIN);
   expect(await notices(w.t, w.seed.ashot)).toHaveLength(1);
+});
+
+// The incident on Nov 15: a floor bump marked @agent-quality stuck, its host
+// updated minutes later, and the Stuck banner stayed for 16 hours.
+test("a stuck line clears once the host serves again", async () => {
+  const w = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN, cloudHost: false });
+  await sweep(w.t, w.now);
+  expect((await w.t.run((ctx: any) => ctx.db.get(w.role._id))).failover).toMatchObject({ reason: "offline" });
+  await macBack(w);
+  expect((await sweep(w.t, Date.now())).outcomes).toEqual([]);
+  expect((await w.t.run((ctx: any) => ctx.db.get(w.role._id))).failover).toBeUndefined();
 });
 
 test("a quiet host with nothing queued stays put", async () => {
@@ -190,6 +203,28 @@ test("the prior runner, not an admin, moves it back onto their own Mac", async (
   expect(after.role.failover).toBeUndefined();
 });
 
+test("keep here leaves the session where the move put it and clears the line", async () => {
+  const w = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN });
+  await failedOver(w);
+  const asJason = w.t.withIdentity({ subject: `${w.seed.jason}|test` });
+  await asJason.mutation(anyApi.roleFailover.keepHere, { role_id: String(w.role._id) });
+  const after = await w.t.run(async (ctx: any) => ({ conv: await ctx.db.get(w.conv), role: await ctx.db.get(w.role._id) }));
+  expect(after.conv.owner_device_id).toBe("cloud-1");
+  expect(after.role.failover).toBeUndefined();
+  await expect(w.asAshot.mutation(anyApi.roleFailover.keepHere, { role_id: String(w.role._id) })).rejects.toThrow(/no failover/);
+});
+
+// Sprout (Nov 2026): after the sweep moved it, other moves took the session
+// elsewhere and the Moved line kept naming a host it no longer ran on.
+test("moving the session anywhere but the failover's host clears the line", async () => {
+  const w = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN });
+  expect((await failedOver(w)).role.failover).toMatchObject({ to: { device_id: "cloud-1" } });
+  await w.t.run((ctx: any) => performReparentSessionToDevice(ctx, w.seed.ashot, { session_id: String(w.conv), device_id: "cloud-1" }));
+  expect((await w.t.run((ctx: any) => ctx.db.get(w.role._id))).failover).toMatchObject({ to: { device_id: "cloud-1" } });
+  await w.t.run((ctx: any) => performReparentSessionToDevice(ctx, w.seed.ashot, { session_id: String(w.conv), device_id: "ashot-mac" }));
+  expect((await w.t.run((ctx: any) => ctx.db.get(w.role._id))).failover).toBeUndefined();
+});
+
 test("roleMoveBackState: only a host the viewer may use, and only once it is back", () => {
   const now = 10_000_000;
   const f = { at: 0, reason: "offline" as const, owner_user_id: "a", from: { device_id: "mac", label: "Mac", user_id: "j" }, to: { device_id: "c", label: "c", user_id: "a" } };
@@ -234,4 +269,13 @@ test("the line names the account when the move changed it", () => {
   const f = { at: 0, reason: "offline" as const, owner_user_id: "u1", from: { device_id: "m", label: "Mac", user_id: "u2" }, to: { device_id: "c", label: "cloud-1", user_id: "u3" }, cross_user: true };
   expect(roleFailoverLine("eng", f, "u1", () => "Dana")).toContain("It now runs and bills under Dana.");
   expect(roleFailoverLine("eng", { ...f, cross_user: false }, "u1", () => "Dana")).not.toContain("bills");
+});
+
+test("a standing session that is a registered one is never failed over", async () => {
+  const w = await world({ macQuietMs: ROLE_FAILOVER_QUIET_MS + MIN });
+  await w.t.run((ctx: any) => ctx.db.patch(w.conv, { register_only: true }));
+  const out = await sweep(w.t, w.now);
+  expect(out.outcomes).toEqual([]);
+  expect((await w.t.run((ctx: any) => ctx.db.get(w.conv))).owner_device_id).toBe("jason-mac");
+  expect(await notices(w.t, w.seed.ashot)).toEqual([]);
 });

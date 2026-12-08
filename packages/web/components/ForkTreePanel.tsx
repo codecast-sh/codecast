@@ -6,13 +6,13 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { Split, Search, GitFork, ChevronRight } from "lucide-react";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { useInboxStore, isConvexId } from "../store/inboxStore";
-import { KeyCap } from "./KeyboardShortcutsHelp";
+import { KeyCap, ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { relativeTime } from "./BranchSelector";
 import { shareTokenArg } from "../lib/shareTokenScope";
 import { hoverFocus } from "../shortcuts/focusSource";
 import { buildNavigatorRows, MACHINE_KIND_LABEL, type NavigatorRow } from "../lib/messageNavigator";
 import { resolveSessionTitle } from "../lib/sessionTitle";
-import { MachineKindIcon, MachineSourceLabel } from "./MessageBrowserPopover";
+import { MachineKindIcon, MachineSourceLabel } from "./MessageNavPreview";
 import {
   useForkTree,
   branchDisplayCount,
@@ -593,7 +593,7 @@ function ForkTreeContent({
 //  - floating: a standalone bordered card with a shadow — used by the fixed
 //    fallback when there's no composer to meld into.
 export function ForkMapBox({
-  conversation, conversationId, currentBranchId, open, initialDrillId, className, getIgnore, onClose,
+  conversation, conversationId, currentBranchId, open, initialDrillId, className, onClose,
   onSwitchToConversation, onForkFromBranch, forkAnyMessage, onRewindCurrent, tray,
 }: {
   conversation: ForkConversationLike;
@@ -602,7 +602,6 @@ export function ForkMapBox({
   open: boolean;
   initialDrillId?: string | null;
   className?: string;
-  getIgnore?: () => HTMLElement | null;
   tray?: boolean;
   onClose: () => void;
   onSwitchToConversation: (convId: string) => void;
@@ -620,14 +619,15 @@ export function ForkMapBox({
     typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null,
   );
   useWatchEffect(() => () => restoreFocusRef.current?.focus?.(), []);
-  // Close on a press outside the box (and outside the toggle control, so a
-  // click on the header icon toggles rather than close-then-reopen).
+  // Close on a press outside the box and outside every control that toggles
+  // it ([data-branch-map-toggle]), so a press on one toggles rather than
+  // closing and reopening.
   useWatchEffect(() => {
     if (!open) return;
     const handle = (e: PointerEvent) => {
       const t = e.target as Node;
       if (boxRef.current?.contains(t)) return;
-      if (getIgnore?.()?.contains(t)) return;
+      if ((t as Element).closest?.("[data-branch-map-toggle]")) return;
       onClose();
     };
     // The press itself, in the capture phase: a surface that cancels its own
@@ -635,7 +635,7 @@ export function ForkMapBox({
     // event cannot keep the map open.
     const raf = requestAnimationFrame(() => document.addEventListener("pointerdown", handle, true));
     return () => { cancelAnimationFrame(raf); document.removeEventListener("pointerdown", handle, true); };
-  }, [open, onClose, getIgnore]);
+  }, [open, onClose]);
   // The tray grows the composer upward, and the session's column scrolls as a
   // whole once its fixed parts outgrow the window: with a task or plan detail
   // open above, the map's own header slid out of view and the composer below
@@ -702,6 +702,30 @@ export function ForkMapBox({
         onRewindCurrent={onRewindCurrent}
       />
     </div>
+  );
+}
+
+// The branch map's handle in the composer's status row: a branch icon and how
+// many sessions are in the family. A press opens the map upward into the
+// composer; it stays highlighted while the map is open.
+export function BranchMapButton({ heading, count, open, onToggle }: { heading: string; count: number; open: boolean; onToggle: () => void }) {
+  return (
+    <ShortcutTooltip label={heading} action="conv.toggleTree" side="top">
+      <button
+        type="button"
+        data-branch-map-toggle
+        aria-expanded={open}
+        aria-label={`Branch map: ${heading}`}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={onToggle}
+        className={`inline-flex items-center gap-1 h-5 px-1.5 rounded-md text-meta tabular-nums transition-colors ${
+          open ? "bg-sol-cyan/15 text-sol-cyan" : "text-sol-text-dim hover:text-sol-text hover:bg-sol-text/[0.06]"
+        }`}
+      >
+        <Split className="w-3 h-3" />
+        {count > 1 && count}
+      </button>
+    </ShortcutTooltip>
   );
 }
 

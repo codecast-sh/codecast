@@ -45,6 +45,20 @@ export function isStableContextFastPath(argv: string[]): boolean {
   return isSessionStartVerb(argv, "stable-context");
 }
 
+const RELAY_HOOK_COMMANDS: readonly string[] = ["register", "unregister", "relay"];
+
+export function isRelayHookArgv(argv: readonly string[]): boolean {
+  return RELAY_HOOK_COMMANDS.includes(argv[2] ?? "");
+}
+
+export function messagingOnly(config: { messaging_only?: boolean } | null | undefined): boolean {
+  return config?.messaging_only === true;
+}
+
+/** Why `cast start` (and the installer, which runs it) starts nothing here. */
+export const MESSAGING_ONLY_NO_DAEMON_MESSAGE =
+  "This machine is messaging-only, so the full daemon does not run here: cast relay delivers its messages. To run the daemon, set cast config messaging_only false.";
+
 export function isTaskContextFastPath(argv: string[]): boolean {
   return isSessionStartVerb(argv, "_task-context");
 }

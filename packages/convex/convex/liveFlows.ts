@@ -16,13 +16,14 @@ import { SESSION_SHORT_ID_RE } from "@codecast/shared/chat";
 import { atCap } from "@codecast/shared/contracts/orgCapacity";
 import { lineStartsOn } from "@codecast/shared/contracts/roleAutonomy";
 import { utcDay } from "./lib/orgCaps";
-import { flowAgents, WORKING_RUN_STATUSES } from "./lib/linePlacement";
+import { flowAgents, flowRunsAt, readOnlyPass, WORKING_RUN_STATUSES } from "./lib/linePlacement";
 import { barWords, byStartOrder, clearsBar, startValue, type FlowBar } from "./lib/linePriority";
 import { problemSourceOf } from "./workflows";
 import { isJudgeProblem } from "@codecast/shared/contracts/judgeReview";
 import { projectLeadOf } from "@codecast/shared/contracts/orgLead";
 import { flowRouteFor } from "./lib/flowRoute";
-import { agentAssignee, claimSlot, freeSlots, isReadyCause, lineLoadFor, lineOwnerOf, takeAdmissible, type LineLoad, type LineLoads, type RunPlace } from "./orgLine";
+import { graphOfVersion, versionToPin } from "./lib/runGraph";
+import { agentAssignee, claimSlot, freeSlots, isReadyCause, lineLoadFor, lineOwnerOf, loadWorking, takeAdmissible, type LineLoad, type LineLoads, type RunPlace } from "./orgLine";
 
 type Ctx = { db: any };
 
@@ -120,6 +121,23 @@ async function judgeRouteOf(ctx: Ctx, flow: any) {
 export type LivePlanned = { role_id: string; task_id: string; place?: RunPlace; live_flow_id: string };
 
 /**
+ * How many more runs the flow's parking stations let it start, and the words for the first that is full. A station
+ * that parks (`parks=true`) holds no machine slot, so slots alone admit without end while runs pile up there
+ * (Union's onefix Queue, Nov 23: 300+ waiting, 172 started in an hour). One that declares `room=N` holds at most N of
+ * the flow's working runs: at N the flow starts nothing, below it as many as are left.
+ */
+export async function queueRoom(ctx: Ctx, flow: any, nodes: readonly any[] | null | undefined): Promise<{ left: number; words: string | null }> {
+  let left = Infinity;
+  for (const n of nodes ?? []) {
+    if (!n?.parks || !(typeof n.room === "number" && n.room > 0)) continue;
+    const at = await flowRunsAt(ctx, flow.workspace, String(flow.workflow_id), String(n.id), n.room);
+    if (at >= n.room) return { left: 0, words: `${at} run${at === 1 ? " waits" : "s wait"} at ${n.label || n.id}` };
+    left = Math.min(left, n.room - at);
+  }
+  return { left, words: null };
+}
+
+/**
  * What one sweep pass starts from a live flow: its queue in order while
  * hands are left today and `room` allows, each on its area lead's machines
  * (lineLoadFor, shared through `loads` with the rest of the pass). A problem
@@ -130,12 +148,16 @@ export type LivePlanned = { role_id: string; task_id: string; place?: RunPlace; 
 export async function planLiveFlow(ctx: Ctx, flow: any, roles: any[], now: number, room: number, loads: LineLoads): Promise<{ starts: LivePlanned[]; waiting: string | null; queue: Array<LiveCandidate & { waiting: string | null }> }> {
   const handsCap = flow.caps?.hands_per_day;
   const handsLeft = handsCap == null ? Infinity : handsCap - flowHands(flow, now);
-  const take = Math.min(room, handsLeft);
+  // Only machines that can start every agent the flow's stations run take its problems (linePoolFor): the stations of
+  // the version its runs pin when they start (lib/runGraph.ts), never the row as another checkout last pushed it.
+  const pin = await versionToPin(ctx, flow.workflow_id);
+  const nodes = (await graphOfVersion(ctx, pin))?.nodes ?? (flow.workflow_id ? (await ctx.db.get(flow.workflow_id))?.nodes : null);
+  const needs = flowAgents(nodes);
   const hold = flowHold(flow, now);
-  const offWords = !flow.on ? "the flow is off" : hold ? holdWords(hold) : handsLeft <= 0 ? "hands cap reached" : null;
+  const full = !flow.on || hold || handsLeft <= 0 ? null : await queueRoom(ctx, flow, nodes);
+  const take = Math.min(room, handsLeft, full?.left ?? Infinity);
+  const offWords = !flow.on ? "the flow is off" : hold ? holdWords(hold) : handsLeft <= 0 ? "hands cap reached" : full?.words ?? null;
   const candidates = await liveFlowCandidates(ctx, flow, roles, Math.max(take, 0) + 16);
-  // Only machines that can start every agent the flow's stations run take its problems (linePoolFor).
-  const needs = flowAgents(flow.workflow_id ? (await ctx.db.get(flow.workflow_id))?.nodes : null);
   // A judge problem waits while the flow's family has no judge route (lib/flowRoute); every other problem has a graph.
   const judgeRoute = candidates.some((c) => isJudgeProblem(c.task.cause)) ? await judgeRouteOf(ctx, flow) : null;
   const starts: LivePlanned[] = [];
@@ -147,7 +169,7 @@ export async function planLiveFlow(ctx: Ctx, flow: any, roles: any[], now: numbe
     let load: LineLoad | null = null;
     if (!waiting) {
       load = await lineLoadFor(ctx, c.role, now, loads, roles, needs);
-      if (freeSlots(load) <= 0) waiting = `${load.working} run${load.working === 1 ? " is" : "s are"} working on @${c.role.handle}'s machine${load.pool ? "s" : ""}`;
+      if (freeSlots(load) <= 0) waiting = `${loadWorking(load)} run${loadWorking(load) === 1 ? " is" : "s are"} working on @${c.role.handle}'s machine${load.pool ? "s" : ""}`;
     }
     if (!waiting && load) {
       const place = claimSlot(load);
@@ -179,6 +201,7 @@ export type LiveFlowRow = {
   changed_at: number;
   /** The web's optimistic row this one supersedes, for a flow started there. */
   client_key: string | null;
+  /** The flow's working runs, at most LIVE_FLOW_SHOWN of them, newest first for each of its roles. */
   running: string[];
   queue: Array<{ task_id: string; waiting: string | null }>;
 };
@@ -188,18 +211,21 @@ export async function liveFlowView(ctx: Ctx, flow: any, now = Date.now()): Promi
   const roles: any[] = await ctx.db.query("org_roles").collect();
   const team = flowRoles(flow, roles);
   const loads: LineLoads = new Map();
-  // Every machine the flow's leads run on, counted once.
-  for (const r of team) if (r.status === "active") await lineLoadFor(ctx, r, now, loads, roles);
+  // Every machine the flow's leads run on, counted once: its runs are read once in this pass, whatever seat or key asks.
+  const pass = readOnlyPass(ctx);
+  for (const r of team) if (r.status === "active") await lineLoadFor(pass, r, now, loads, roles);
   // Leads seated in different folders of one checkout share its pool: count each pool, and each runner's own machine, once.
   const distinct = new Map([...loads.values()].map((l) => [l.pool ? l.pool.slots.map((sl) => sl.device).sort().join(",") : `runner:${l.runner}`, l]));
-  const totals = [...distinct.values()].reduce((t, l) => ({ working: t.working + l.working, cap: t.cap + l.cap }), { working: 0, cap: 0 });
+  const totals = [...distinct.values()].reduce((t, l) => ({ working: t.working + loadWorking(l), cap: t.cap + l.cap }), { working: 0, cap: 0 });
   const online = [...distinct.values()].reduce((n, l) => n + (l.pool?.slots.length ?? 0), 0);
   const machines = { online, total: online + [...distinct.values()].reduce((n, l) => n + (l.pool?.offline ?? 0), 0) };
-  const plan = await planLiveFlow(ctx, flow, roles, now, LIVE_FLOW_SHOWN, loads);
+  const plan = await planLiveFlow(pass, flow, roles, now, LIVE_FLOW_SHOWN, loads);
+  // As many runs as the view shows, newest first: never every working run of the flow's roles (Union holds hundreds at Queue).
   const running: string[] = [];
   for (const r of team) {
     for (const status of WORKING_RUN_STATUSES) {
-      const runs: any[] = await ctx.db.query("workflow_runs").withIndex("by_org_role_status", (q: any) => q.eq("org_role_id", r._id).eq("status", status)).collect();
+      if (running.length >= LIVE_FLOW_SHOWN) break;
+      const runs: any[] = await ctx.db.query("workflow_runs").withIndex("by_org_role_status", (q: any) => q.eq("org_role_id", r._id).eq("status", status)).order("desc").take(LIVE_FLOW_SHOWN - running.length);
       running.push(...runs.map((run) => String(run._id)));
     }
   }

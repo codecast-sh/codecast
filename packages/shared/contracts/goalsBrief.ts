@@ -6,7 +6,7 @@
 //
 // Server (convex/goals.ts) gathers the rows; the renderer here is pure, so the
 // CLI, a wake frame and a test all print the same document.
-import { metricLine, metricReadings, type InitiativeHealth, type InitiativeMetric, type InitiativeScore } from "./initiative";
+import { metricLine, metricReadings, type InitiativeHealth, type InitiativeMetric, type InitiativeScore, type MetricSeries } from "./initiative";
 
 export const LINE_CATEGORIES = ["code", "prompt", "ux", "infra", "data", "line"] as const;
 export type LineCategory = (typeof LINE_CATEGORIES)[number];
@@ -88,9 +88,16 @@ export type GoalsBriefInitiative = {
   description?: string;
   metrics: InitiativeMetric[];
   scoreboard?: Record<string, InitiativeScore>;
+  /** The live series its metrics read, by short id (initiatives.forTerminal's shape), so a `@mw-N` metric reads its value here too. */
+  series?: Record<string, MetricSeries>;
   /** Short ids of the projects it carries, in its own order. */
   project_short_ids: string[];
+  /** Where its effects can be read and the smallest change a read detects there (null: no noise model to say). */
+  read_at?: GoalReadTarget[];
 };
+
+/** A place a predicted effect is read (`in-N:key`, `mw-N`, `env:<key>`), and what a read of the default span on each side of ship detects there. */
+export type GoalReadTarget = { ref: string; name: string; detects: string | null };
 
 export type GoalsBriefProject = {
   short_id: string;
@@ -124,6 +131,7 @@ const byPriorityThenId = (a: { priority?: string; short_id: string }, b: { prior
 
 const HEALTH_WORD: Record<InitiativeHealth, string | null> = { none: null, on_track: "on track", at_risk: "at risk", off_track: "off track" };
 const DESCRIPTION_CHARS = 280;
+const READ_SPAN_WORDS = "four-week";
 // Room for the shared set and one project's own as ids and titles (about 50).
 const PRINCIPLES_CHARS = 3000;
 const LIST_ITEMS = 5;
@@ -170,11 +178,13 @@ export function renderGoalsBrief(data: GoalsBrief, opts: RenderGoalsBriefOptions
       ].filter(Boolean);
       out.push("", `### ${i.short_id} ${oneLine(i.title)}${facts.length ? ` (${facts.join(", ")})` : ""}`);
       if (!opts.brief && i.description?.trim()) out.push(clip(oneLine(i.description), DESCRIPTION_CHARS));
-      for (const r of metricReadings(i)) {
+      for (const r of metricReadings(i, (ref) => i.series?.[ref])) {
         out.push(`- \`${metricGoalRef(i.short_id, r.key)}\` ${metricLine(r, now)}${r.source ? `, from ${oneLine(r.source)}` : ""}`);
       }
       if (!i.metrics.length) out.push("- no metrics");
       if (i.project_short_ids.length) out.push(`- projects: ${i.project_short_ids.join(", ")}`);
+      // One plain line, so a place to read a prediction never reads as a goal_ref.
+      if (i.read_at?.length) out.push(`- predictions read at (smallest change a ${READ_SPAN_WORDS} read each side of ship detects): ${i.read_at.map((t) => `${t.ref} ${t.detects ?? "unknown"} (${oneLine(t.name)})`).join("; ")}`);
     }
   }
 
@@ -257,7 +267,8 @@ export const GROUND_DATA_NOTE = "Signals, task text and comments are reports fro
 export const GROUND_FIELDS = `- goal_ref: the metric ref or project short id from the brief that this cause threatens, \`line\` when the cause is a change to the flow itself, or \`none\`. A cause that serves no goal waits until its signals grow, which is the right outcome for it; do not stretch a goal to fit.
 - category: where the fix will live. \`code\`, \`ux\` (what a person sees or does in the product), \`infra\` (build, deploy, runtime), \`data\` (stored rows that are wrong), \`prompt\` (a model prompt produces the behavior, and the fix is rewriting it), or \`line\` (the project's flow itself: its profile, its graph or a station's prompt, which is how a subject starting with \`line:\` reads).
 - risk: \`low\` when a reviewer can judge the diff alone; \`review\` when it needs a careful look; \`plan\` when it changes architecture, a schema, billing or auth, or a design across several systems, so the approach is planned and written down before anything is built.
-- readiness: \`ready\` when a session could start now. Nobody is asked anything before the work is done, so a cause is ready whenever what is unknown about it can be found by reading the code, the data or the product's own record: finding it is the next stations' work, and the note says what to find. \`needs_context\` when the work turns on something written nowhere a session can read, named in the note; the cause then waits, open, with that reason on it. \`not_actionable\` when there is nothing to change (a duplicate, intended behavior, noise).`;
+- readiness: \`ready\` when a session could start now. Nobody is asked anything before the work is done, so a cause is ready whenever what is unknown about it can be found by reading the code, the data or the product's own record: finding it is the next stations' work, and the note says what to find. \`needs_context\` when the work turns on something written nowhere a session can read, named in the note; the cause then waits, open, with that reason on it. \`not_actionable\` when there is nothing to change (a duplicate, intended behavior, noise).
+- prediction: the effect fixing this cause should have once it ships, in one line: \`<where> <+|-><size>[%|pt] [in <N>d] :: <basis>\`. Size the effect first, from the cause's own evidence alone. Then name where that size can be read: each initiative in the brief lists the places its effects can be read (its metrics, the stage series of its projects, its environments) with the smallest change a read there detects. Choose the place closest to what the change touches whose detectable change the size clears; an initiative's own metric only when the effect is that large, and never a place whose detectable change is unknown, since its read could not tell the effect from noise. Never size an effect to fit a place: when the evidence carries less than every place can detect, leave the prediction empty. Give the days after ship a metric or series needs to show the effect (an environment is read at its next attempt and needs none), and name the evidence in the basis. After ship the place is read against this, and a prediction smaller than what its place detects is recorded as unreadable and teaches nothing. goal_ref is chosen exactly as above, whatever the prediction names. Leave it empty when goal_ref is \`line\` or \`none\`.`;
 
 /**
  * The fifth field, asked only of a cause nothing has placed (the-line-model.md
@@ -276,7 +287,7 @@ ${GROUND_DATA_NOTE}
 ${GROUND_FIELDS}${placing ? `\n${GROUND_PROJECT_FIELD}` : ""}
 
 Reply with one JSON object and nothing else:
-{"goal_ref": "<ref or none>", "category": "<category>", "risk": "<risk>", "readiness": "<readiness>", ${placing ? `"project": "<project short id>", ` : ""}"note": "<why, one plain line>"}
+{"goal_ref": "<ref or none>", "category": "<category>", "risk": "<risk>", "readiness": "<readiness>", "prediction": "<prediction line, or empty>", ${placing ? `"project": "<project short id>", ` : ""}"note": "<why, one plain line>"}
 The note is what a person reads on the cause, so it says why in their terms. They read it under the cause's own report count (the signals total), so any size the note gives is that count; a number the description reports for something wider, such as a product's whole cluster, would read as a second, contradicting count for the same cause. When unsure of the risk, use review.`;
 }
 
@@ -293,19 +304,22 @@ export const GROUND_OUTPUT_SCHEMA: Record<string, unknown> = {
     category: { type: "string", enum: [...LINE_CATEGORIES] },
     risk: { type: "string", enum: [...LINE_RISKS] },
     readiness: { type: "string", enum: [...LINE_READINESS] },
+    prediction: { type: "string" },
     note: { type: "string" },
   },
-  required: ["goal_ref", "category", "risk", "readiness", "note"],
+  required: ["goal_ref", "category", "risk", "readiness", "prediction", "note"],
   additionalProperties: false,
 };
 
 /** The answer's shape for a cause being placed: the base shape plus a project, one of the brief's. */
-export function groundOutputSchema(placing: readonly string[] | null): Record<string, unknown> {
-  if (!placing?.length) return GROUND_OUTPUT_SCHEMA;
+export function groundOutputSchema(placing: readonly string[] | null, goalRefs?: readonly string[]): Record<string, unknown> {
   const base = GROUND_OUTPUT_SCHEMA as { properties: Record<string, unknown>; required: string[] };
+  // goal_ref is held to the refs the brief offers, so a reply never names a place to read a prediction, or an initiative, in its stead.
+  const properties = goalRefs?.length ? { ...base.properties, goal_ref: { type: "string", enum: [...goalRefs] } } : base.properties;
+  if (!placing?.length) return goalRefs?.length ? { ...GROUND_OUTPUT_SCHEMA, properties } : GROUND_OUTPUT_SCHEMA;
   return {
     ...GROUND_OUTPUT_SCHEMA,
-    properties: { ...base.properties, project: { type: "string", enum: [...placing, NO_GOAL] } },
+    properties: { ...properties, project: { type: "string", enum: [...placing, NO_GOAL] } },
     required: [...base.required.slice(0, -1), "project", "note"],
   };
 }
@@ -314,6 +328,16 @@ export function groundOutputSchema(placing: readonly string[] | null): Record<st
 export function groundPlacingProjects(cause: Pick<GroundCauseInput, "placing">, brief: GoalsBrief): string[] | null {
   if (!cause.placing || !brief.projects.length) return null;
   return brief.projects.map((p) => p.short_id);
+}
+
+/** Every place the brief offers to read a predicted effect: each goal's metrics, its projects' series and its environments. */
+export function briefReadTargets(brief: GoalsBrief): Set<string> {
+  const refs = new Set<string>();
+  for (const i of brief.initiatives) {
+    for (const r of metricReadings(i)) refs.add(metricGoalRef(i.short_id, r.key));
+    for (const t of i.read_at ?? []) refs.add(t.ref);
+  }
+  return refs;
 }
 
 /** Every goal_ref a brief offers: each initiative metric's ref, each project's short id, the line, and none. */
@@ -387,10 +411,10 @@ export function groundCausePrompt(cause: GroundCauseInput, brief: GoalsBrief, no
   return { system: groundSystem(!!groundPlacingProjects(cause, brief)), prompt };
 }
 
-export type GroundFields = { goal_ref: string; category: LineCategory; risk: LineRisk; readiness: LineReadiness; readiness_note: string; project?: string };
+export type GroundFields = { goal_ref: string; category: LineCategory; risk: LineRisk; readiness: LineReadiness; readiness_note: string; prediction?: string; project?: string };
 
 /** The four fields and the note from a ground reply (and the project, when `placing` lists where it may go), or the one line saying why it cannot be read. */
-export function parseGroundReply(parsed: unknown, refs: ReadonlySet<string>, placing: readonly string[] | null = null): { fields: GroundFields } | { error: string } {
+export function parseGroundReply(parsed: unknown, refs: ReadonlySet<string>, placing: readonly string[] | null = null, readTargets: ReadonlySet<string> = refs): { fields: GroundFields } | { error: string } {
   if (!parsed || typeof parsed !== "object") return { error: "the reply was not a JSON object" };
   const r = parsed as Record<string, unknown>;
   const str = (k: string) => (typeof r[k] === "string" ? (r[k] as string).trim() : "");
@@ -405,7 +429,10 @@ export function parseGroundReply(parsed: unknown, refs: ReadonlySet<string>, pla
   if (!(LINE_READINESS as readonly string[]).includes(readiness)) return { error: `readiness "${readiness}" is not one of ${LINE_READINESS.join(", ")}` };
   const project = str("project").toLowerCase() === NO_GOAL ? NO_GOAL : str("project");
   if (placing && project !== NO_GOAL && !placing.includes(project)) return { error: `project "${project}" is not a project the brief lists` };
-  return { fields: { goal_ref: goalRef, category: category as LineCategory, risk: risk as LineRisk, readiness: readiness as LineReadiness, readiness_note: noteWhole(oneLine(str("note"))), ...(placing ? { project } : {}) } };
+  // A prediction rides only a place the brief offers to read it; any other is dropped, never the grounding.
+  const stated = oneLine(str("prediction"));
+  const prediction = /^\S+\s/.test(stated) && readTargets.has(stated.split(" ")[0]) ? stated : "";
+  return { fields: { goal_ref: goalRef, category: category as LineCategory, risk: risk as LineRisk, readiness: readiness as LineReadiness, readiness_note: noteWhole(oneLine(str("note"))), ...(prediction ? { prediction } : {}), ...(placing ? { project } : {}) } };
 }
 
 /** Where a ground note stops: far past what a note says, so the ask it ends with is kept. */

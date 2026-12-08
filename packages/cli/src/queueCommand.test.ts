@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { renderQueueReport, withQueuePositions, type QueueReport } from "./queueCommand.js";
+import { expect, spyOn, test } from "bun:test";
+import { renderQueueReport, runQueueCommand, serverStartQueue, withQueuePositions, type QueueReport } from "./queueCommand.js";
 
 const caps = { per_session: 10, per_machine: 2 };
 const now = 10 * 60_000;
@@ -17,6 +17,7 @@ test("the report shows each queue's load against its cap, what waits, and how to
   const report: QueueReport = {
     check: { cap: 6, running: [{ project: "cli", root: "/r", pid: 1, checking: true }], waiting: [{ project: "web", root: "/r", pid: 2, at: now - 120_000 }] },
     interactive_jobs: { cap: 8, running: [{ pid: 3, at: now - 3 * 60_000, what: "cast spawn --cloud x" }], waiting: [] },
+    slots: [{ name: "local_ci", cap: 2, running: [{ pid: 4, at: now - 5 * 60_000, what: "Local CI of ct-7" }], waiting: [{ pid: 5, at: now - 60_000, what: "Local CI of ct-8" }] }],
     workers: {
       device: "mac",
       rows: withQueuePositions([
@@ -31,6 +32,8 @@ test("the report shows each queue's load against its cap, what waits, and how to
   expect(text).toContain("waiting 2m: web @ /r");
   expect(text).toContain("Interactive jobs  1/8 running");
   expect(text).toContain("3m  pid 3  cast spawn --cloud x");
+  expect(text).toContain("Slot local_ci  1/2 running, 1 waiting");
+  expect(text).toContain("waiting 1m: pid 5  Local CI of ct-8");
   expect(text).toContain("Workers on this machine  1/2 running, 1 waiting");
   expect(text).toContain("jx7que1  queued, next, 1m  fix the thing");
   expect(text).toContain("(1 more on your other machines)");
@@ -38,7 +41,47 @@ test("the report shows each queue's load against its cap, what waits, and how to
 });
 
 test("a server that cannot be reached leaves the local queues readable", () => {
-  const text = renderQueueReport({ check: { cap: 6, running: [], waiting: [] }, interactive_jobs: { cap: 8, running: [], waiting: [] }, workers: { error: "offline" } }, now);
+  const text = renderQueueReport({ check: { cap: 6, running: [], waiting: [] }, interactive_jobs: { cap: 8, running: [], waiting: [] }, slots: [], workers: { error: "offline" } }, now);
   expect(text).toContain("Workers  unavailable: offline");
   expect(text).toContain("Typecheck watchers  0/6 running");
+});
+
+test("the start queue lists each waiting session's place, rank and wait", () => {
+  const base = { check: { cap: 6, running: [], waiting: [] }, interactive_jobs: { cap: 8, running: [], waiting: [] }, slots: [], workers: { error: "offline" } };
+  const text = renderQueueReport({
+    ...base,
+    start_queue: { rows: [
+      { id: "jx7aaaa111", short_id: "jx7aaaa", title: "ship the queue", place: 1, rank: 2, queued_at: now - 4 * 60_000 },
+      { id: "jx7bbbb222", short_id: "jx7bbbb", title: "tidy", place: 2, rank: null, queued_at: now - 60_000 },
+    ] },
+  }, now);
+  expect(text).toContain("Waiting to start  2 waiting for a machine with room");
+  expect(text).toContain("1st  jx7aaaa  rank 2, waiting 4m  ship the queue");
+  expect(text).toContain("2nd  jx7bbbb  no priority, waiting 1m  tidy");
+  expect(renderQueueReport({ ...base, start_queue: { rows: [] } }, now)).toContain("Waiting to start  nothing waiting");
+});
+
+test("with the work queue off, or no answer from the server, the report has no start queue section or json key", async () => {
+  const rows = [{ id: "jx7aaaa111", short_id: "jx7aaaa", title: "t", place: 1, rank: null, queued_at: now }];
+  expect(await serverStartQueue(async () => ({ on: true, rows }))).toEqual({ rows });
+  expect(await serverStartQueue(async () => ({ on: false, rows: [] }))).toBeUndefined();
+  // An older server answers without `on`; a failed call throws.
+  expect(await serverStartQueue(async () => ({ rows: [] }))).toBeUndefined();
+  expect(await serverStartQueue(async () => { throw new Error("offline"); })).toBeUndefined();
+  const local = () => ({ check: { cap: 6, running: [], waiting: [] }, interactive_jobs: { cap: 8, running: [], waiting: [] }, slots: [] });
+  const printed = async (json: boolean, startQueue: () => Promise<QueueReport["start_queue"]>) => {
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await runQueueCommand({ json }, { local, workers: async () => ({ error: "offline" }), startQueue });
+      return String(log.mock.calls[0]![0]);
+    } finally {
+      log.mockRestore();
+    }
+  };
+  const off = () => serverStartQueue(async () => ({ on: false, rows: [] }));
+  expect(await printed(false, off)).not.toContain("Waiting to start");
+  expect("start_queue" in JSON.parse(await printed(true, off))).toBe(false);
+  const on = () => serverStartQueue(async () => ({ on: true, rows }));
+  expect(await printed(false, on)).toContain("Waiting to start  1 waiting");
+  expect(JSON.parse(await printed(true, on)).start_queue).toEqual({ rows });
 });

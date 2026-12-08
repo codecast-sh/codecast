@@ -13,6 +13,12 @@ name: Cut signed CLI release
 #
 # Not covered here: npm publish and the Homebrew tap. Those remain laptop-only
 # mirrors in packages/cli/scripts/deploy.sh.
+#
+# The same workflow runs on codecast's own machines (`cast ci run --workflow`,
+# started by scripts/cut-cli-release.sh with vars.CLI_RELEASE_RUNNER=codecast,
+# .codecast/release/cut.toml): on a Mac that is not a throwaway VM. There the
+# driver, not this job, starts finalize, and every keychain change below is
+# undone when the job ends.
 
 on:
   workflow_dispatch:
@@ -26,6 +32,11 @@ on:
         description: How long the finalize workflow waits for the staging objects
         required: false
         default: "30"
+        type: string
+      source_commit:
+        description: The main commit to build (one with a green CI verdict); main's head when empty
+        required: false
+        default: ""
         type: string
 
 permissions:
@@ -51,11 +62,10 @@ jobs:
     steps:
       # The commit main pointed at when the cut was dispatched, not main when a
       # runner frees up: a macOS job can wait 15 minutes for one, and a CLI push
-      # in that window would change the closure the committed daemon build id
-      # stamp was made for (ct-93387).
+      # in that window would ship code the release did not cut (ct-93387).
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.source_commit || github.sha }}
           fetch-depth: 0
 
       - uses: ./.github/actions/setup-bun
@@ -64,8 +74,25 @@ jobs:
 
       - name: Resolve the release identity
         shell: bash
+        env:
+          REQUESTED_SOURCE: ${{ inputs.source_commit }}
         run: |
           set -euo pipefail
+          # A cut names a main commit CI already passed, so finalize finds its verdict
+          # at once: on a busy main a newer push cancels the pending CI run, and
+          # main's head may never get one (ct-102056).
+          if [[ -n "$REQUESTED_SOURCE" ]]; then
+            if [[ ! "$REQUESTED_SOURCE" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::source_commit must be a full lowercase 40-character SHA"
+              exit 1
+            fi
+            git fetch origin main
+            if [[ "$(git rev-parse HEAD)" != "$REQUESTED_SOURCE" ]] ||
+              ! git merge-base --is-ancestor "$REQUESTED_SOURCE" origin/main; then
+              echo "::error::source_commit $REQUESTED_SOURCE is not a commit of main"
+              exit 1
+            fi
+          fi
           previous=$(jq -r '.version' packages/cli/package.json)
           if [[ ! "$previous" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo "::error::packages/cli/package.json version is not a canonical semver: $previous"
@@ -89,7 +116,24 @@ jobs:
         shell: bash
         run: bun install --frozen-lockfile
 
+      # Codecast's release signs on Ashot's Main Mac, whose login keychain holds
+      # the Developer ID identity; the certificate is never exported. The runner
+      # gives each job a temp HOME, where `security` sees no keychains at all, so
+      # the job uses the account's real home for the rest of its steps.
+      - name: Use the signing Mac's login keychain
+        if: vars.CLI_RELEASE_RUNNER == 'codecast'
+        shell: bash
+        run: |
+          set -euo pipefail
+          home=$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory | awk '{print $2}')
+          if ! HOME="$home" security find-identity -v -p codesigning | grep -qF "$CODECAST_SIGN_IDENTITY"; then
+            echo "::error::this Mac's login keychain does not hold: $CODECAST_SIGN_IDENTITY"
+            exit 1
+          fi
+          echo "HOME=$home" >> "$GITHUB_ENV"
+
       - name: Import the signing identity into a throwaway keychain
+        if: vars.CLI_RELEASE_RUNNER != 'codecast'
         env:
           CERT_P12_BASE64: ${{ secrets.MACOS_SIGN_CERT_P12 }}
           CERT_PASSPHRASE: ${{ secrets.MACOS_SIGN_CERT_PASSPHRASE }}
@@ -105,6 +149,9 @@ jobs:
           cert="$RUNNER_TEMP/codecast-sign.p12"
           printf '%s' "$CERT_P12_BASE64" | base64 --decode > "$cert"
 
+          # A Mac that outlives the job (codecast's signing Mac) gets its search
+          # list back when the keychain is removed.
+          security list-keychains -d user | tr -d '"' | xargs > "$RUNNER_TEMP/keychains-before"
           security create-keychain -p "$keychain_password" "$keychain"
           security set-keychain-settings -lut 5400 "$keychain"
           security unlock-keychain -p "$keychain_password" "$keychain"
@@ -125,8 +172,28 @@ jobs:
             exit 1
           fi
 
+      # imsg's source, at the commit packages/cli/scripts/imsg-source-ref pins,
+      # read through a read-only deploy key on the private ashot/imsg repo
+      # (sd-5765). An empty pin ships without imsg (ct-106059).
+      - name: Read the imsg source pin
+        id: imsg
+        shell: bash
+        run: echo "ref=$(tr -d '[:space:]' < packages/cli/scripts/imsg-source-ref)" >> "$GITHUB_OUTPUT"
+
+      - name: Check out imsg
+        if: steps.imsg.outputs.ref != ''
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ashot/imsg
+          ref: ${{ steps.imsg.outputs.ref }}
+          ssh-key: ${{ secrets.IMSG_DEPLOY_KEY }}
+          path: .imsg-src
+          persist-credentials: false
+
       - name: Build and sign the binaries
         shell: bash
+        env:
+          IMSG_SOURCE: ${{ steps.imsg.outputs.ref != '' && format('{0}/.imsg-src', github.workspace) || '' }}
         run: |
           set -euo pipefail
           jq --arg version "$RELEASE_VERSION" '.version = $version' \
@@ -141,6 +208,10 @@ jobs:
         run: |
           if [[ -n "${SIGN_KEYCHAIN:-}" && -f "$SIGN_KEYCHAIN" ]]; then
             security delete-keychain "$SIGN_KEYCHAIN"
+          fi
+          if [[ -s "$RUNNER_TEMP/keychains-before" ]]; then
+            # shellcheck disable=SC2046
+            security list-keychains -d user -s $(cat "$RUNNER_TEMP/keychains-before")
           fi
 
       - name: Verify the signatures and embedded version
@@ -178,6 +249,22 @@ jobs:
             --identity "$CODECAST_SIGN_IDENTITY" \
             --team "$SIGN_TEAM_ID" \
             --version "$RELEASE_VERSION"
+          # The signed imsg published beside the CLI, whose sha256 the binaries
+          # carry as CODECAST_IMSG_PIN: hardened runtime, sh.codecast.imsg, this
+          # release's certificate and team, and the bytes imsg.json names.
+          # (ct-106059) With a pinned imsg source a release must carry imsg; with
+          # an empty pin it ships without and says so here.
+          if [[ -f ../web/binaries/imsg.json ]]; then
+            bun scripts/imsg-release.ts verify ../web/binaries \
+              --identity "$CODECAST_SIGN_IDENTITY" \
+              --team "$SIGN_TEAM_ID"
+          elif [[ -n "$(tr -d '[:space:]' < scripts/imsg-source-ref)" ]]; then
+            echo "::error::imsg-source-ref pins an imsg commit, but the build produced no imsg"
+            exit 1
+          else
+            echo "::warning::no imsg in this release: its CLI cannot turn Messages on"
+            echo "- **No imsg in this release**: \`cast imsg enable\` has nothing to download." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Verify macOS agent browser branding
         timeout-minutes: 5
@@ -189,6 +276,10 @@ jobs:
           cd packages/cli
           bun test src/browser/appIdentity.test.ts src/browser/appIdentity.native.test.ts --timeout 30000
           browser_keychain="$RUNNER_TEMP/browser-test.keychain-db"
+          # The test swaps the user's default keychain and search list; a Mac
+          # that outlives the job gets both back in the removal step.
+          security default-keychain -d user | tr -d '" ' > "$RUNNER_TEMP/default-keychain-before"
+          security list-keychains -d user | tr -d '"' | xargs > "$RUNNER_TEMP/browser-keychains-before"
           security create-keychain -p '' "$browser_keychain"
           security unlock-keychain -p '' "$browser_keychain"
           security default-keychain -d user -s "$browser_keychain"
@@ -247,6 +338,13 @@ jobs:
         if: always()
         shell: bash
         run: |
+          if [[ -s "$RUNNER_TEMP/default-keychain-before" ]]; then
+            security default-keychain -d user -s "$(cat "$RUNNER_TEMP/default-keychain-before")"
+          fi
+          if [[ -s "$RUNNER_TEMP/browser-keychains-before" ]]; then
+            # shellcheck disable=SC2046
+            security list-keychains -d user -s $(cat "$RUNNER_TEMP/browser-keychains-before")
+          fi
           if [[ -f "$RUNNER_TEMP/browser-test.keychain-db" ]]; then
             security delete-keychain "$RUNNER_TEMP/browser-test.keychain-db"
           fi
@@ -285,7 +383,9 @@ jobs:
             --arg source "$SOURCE_COMMIT" \
             --arg built "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --argjson artifacts "$manifest" \
-            '{version: $version, source_commit: $source, built: $built, artifacts: $artifacts}' \
+            --argjson imsg "$(if [[ -f imsg.json ]]; then jq -c . imsg.json; else echo null; fi)" \
+            '{version: $version, source_commit: $source, built: $built, artifacts: $artifacts}
+             + (if $imsg == null then {} else {imsg: $imsg} end)' \
             > "$RUNNER_TEMP/release-manifest.json"
           jq . "$RUNNER_TEMP/release-manifest.json"
           {
@@ -296,6 +396,10 @@ jobs:
             echo '```json'
             jq . "$RUNNER_TEMP/release-manifest.json"
             echo '```'
+            if [[ -f imsg.json ]]; then
+              echo
+              echo "- imsg: \`$(jq -r .sha256 imsg.json)\` at https://dl.codecast.sh/imsg/$(jq -r .sha256 imsg.json)/imsg"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the dry-run build for inspection
@@ -310,6 +414,8 @@ jobs:
             packages/web/binaries/codecast-darwin-x64
             packages/web/binaries/computer-helper.tar
             packages/web/binaries/computer-helper.json
+            packages/web/binaries/imsg
+            packages/web/binaries/imsg.json
             ${{ runner.temp }}/release-manifest.json
 
       - name: Upload the staging objects to R2
@@ -330,6 +436,8 @@ jobs:
           # cutoff second.
           uploaded_after=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           echo "UPLOADED_AFTER=$uploaded_after" >> "$GITHUB_ENV"
+          # Finalize's input when codecast's driver starts it (it reads the job's kept files).
+          echo "$uploaded_after" > "$RUNNER_TEMP/uploaded-after"
           sleep 2
           cd packages/web/binaries
           for artifact in \
@@ -343,9 +451,15 @@ jobs:
               --content-type application/octet-stream \
               --no-progress
           done
+          cd ../../cli
+          # imsg/<sha256>/imsg, skipped when that key already exists; nothing
+          # points at it until finalize publishes the binaries carrying the hash.
+          ./scripts/imsg-upload.sh ../web/binaries
 
+      # On codecast's machines the driver starts finalize itself, once this job
+      # is green, from the manifest and upload time the job kept.
       - name: Dispatch the finalize workflow
-        if: ${{ !inputs.dry_run }}
+        if: ${{ !inputs.dry_run && vars.CLI_RELEASE_RUNNER != 'codecast' }}
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash

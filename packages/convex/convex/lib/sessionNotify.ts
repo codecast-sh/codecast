@@ -5,9 +5,12 @@
 // notices) does not import the needs-input check, which reaches agentTasks
 // and the whole function graph behind it (ct-92329).
 import { internal } from "../_generated/api";
-import { IDLE_DIGEST_WINDOW_MS, isAssignedAwayFromOwnerSet } from "@codecast/shared/contracts";
+import { IDLE_DIGEST_WINDOW_MS, agentAnswersRow, isAssignedAwayFromOwnerSet, waitReachedPeople } from "@codecast/shared/contracts";
 import { enqueuePush } from "../pushRouter";
-import { listSessionOwnerIds } from "../sessionOwners";
+import { listSessionPartyIds } from "../sessionOwners";
+import { inboxOwnersOf, waitAudienceOf } from "./inboxOwners";
+import { cardRangFor } from "./decisionRing";
+import { sessionNotifyLevel } from "./sessionWatch";
 
 export type SessionNotifType =
   | "session_idle"
@@ -54,16 +57,26 @@ export async function deliverSessionNotification(
   message: string,
   // The digest's own delivery sets this: the fold-up alert must not be folded
   // up again.
-  opts?: { bypassDigest?: boolean },
+  // `watched`: the recipient subscribed to this session, which is the whole
+  // reason this row exists, so neither their mutes nor the digest hold it.
+  opts?: { bypassDigest?: boolean; watched?: boolean },
 ): Promise<boolean> {
   const user = await ctx.db.get(recipientId);
   if (!user) return false;
   if (sessionNotifOptedOut(user.notification_preferences as any, type)) return false;
+  // A session parked on a card that rang this person (lib/decisionPush.ts):
+  // "waiting for you" would be the same news again, without the question.
+  // Someone the card did not ring still hears the session wait.
+  if (type === "session_idle" && (await cardRangFor(ctx, conversationId, user))) return false;
+  if (!opts?.watched && SESSION_STATE_TYPES.has(type)) {
+    const conv = await ctx.db.get(conversationId);
+    if (conv && (await sessionNotifyLevel(ctx, user, conv)) === "muted") return false;
+  }
 
   // Open window → this row joins the fold-up and stays quiet. Closed window →
   // it alerts now and opens the next one.
   let quiet = false;
-  if (type === "session_idle" && !opts?.bypassDigest && idleDigestOn(user.notification_preferences)) {
+  if (type === "session_idle" && !opts?.bypassDigest && !opts?.watched && idleDigestOn(user.notification_preferences)) {
     const now = Date.now();
     const state = user.idle_digest_state;
     const windowEndsAt = (state?.last_alerted_at ?? 0) + IDLE_DIGEST_WINDOW_MS;
@@ -152,34 +165,63 @@ export async function deliverSessionNotification(
 // hear about it, not just the one cached in owner_user_id.
 export async function deliverSessionNotificationToParties(
   ctx: any,
-  conversation: { _id: any; user_id: any; owner_user_id?: any },
+  conversation: { _id: any; user_id: any; owner_user_id?: any; team_id?: any; message_count?: number; wait_up_count?: number; wait_up_person?: any },
   type: SessionNotifType,
   title: string,
   message: string,
+  // People already told about this episode as the session's subscribers.
+  skip?: ReadonlySet<string>,
 ): Promise<boolean> {
+  // Under the owners model (team feature session_owners) the alert follows
+  // the owners rule: the person owners hear, the implicit starter included,
+  // and a wait an agent owner answers rings nobody (shared agentAnswersRow)
+  // until it reaches them (wait_up_at). With no person owner left, the human
+  // who started it hears, so a wait is never swallowed.
+  const owners = await inboxOwnersOf(ctx, conversation);
+  if (owners) {
+    const row = { ...conversation, ...owners };
+    const isWait = type === "session_idle" || type === "permission_request";
+    if (isWait && agentAnswersRow(row)) return false;
+    // Exactly the people whose inbox lists it: the shared audience rule's
+    // people (its person owners, its starter, down to where its role's line
+    // ends or a workspace admin, never an agent account), so someone always
+    // hears it. Where that falls past the owners, the person a current
+    // escalation reached is the one its stamp names, so a wait handed on from
+    // a leaver never rings them again.
+    const escalatedTo = row.wait_up_person && waitReachedPeople(row) ? String(row.wait_up_person) : null;
+    const audience = await waitAudienceOf(ctx, conversation, { agentReachable: false });
+    const people = escalatedTo && (!audience || audience.person) ? [escalatedTo] : audience?.people ?? [];
+    let reached = false;
+    for (const id of new Set(people.map(String))) {
+      if (skip?.has(id)) continue;
+      if (await deliverSessionNotification(ctx, id, conversation._id, type, title, message)) reached = true;
+    }
+    return reached;
+  }
   // Recipients are the UNION of the canonical owner set and the owner_user_id
   // cache. The cache is a safety net, not a second source of truth: a legacy row
   // written before the session_owners backfill has a cached owner but no join
   // row, and it must not silently stop notifying them in the window between
   // deploy and backfill. Once backfilled the two agree, and the Set de-dupes.
-  const recipients = await listSessionOwnerIds(ctx, conversation._id);
+  const recipients = await listSessionPartyIds(ctx, conversation._id);
   if (conversation.owner_user_id) recipients.push(conversation.owner_user_id);
 
   // The alert follows the inbox row. A session whose owner set excludes the
   // account that runs it has been handed over (the same rule the inbox scan
   // applies), so the runner is not rung about work that is no longer theirs to
   // answer. An unowned session is the runner's own and always rings them.
-  const runnerAssignedAway = isAssignedAwayFromOwnerSet(recipients, conversation.user_id.toString());
-  let delivered = runnerAssignedAway
+  const runnerSkipped = isAssignedAwayFromOwnerSet(recipients, conversation.user_id.toString())
+    || !!skip?.has(conversation.user_id.toString());
+  let delivered = runnerSkipped
     ? false
     : await deliverSessionNotification(
       ctx, conversation.user_id, conversation._id, type, title, message,
     );
 
-  const seen = new Set<string>(runnerAssignedAway ? [] : [conversation.user_id.toString()]); // runner: done above
+  const seen = new Set<string>(runnerSkipped ? [] : [conversation.user_id.toString()]); // runner: done above
   for (const ownerId of recipients) {
     const key = ownerId.toString();
-    if (seen.has(key)) continue;
+    if (seen.has(key) || skip?.has(key)) continue;
     seen.add(key);
     if (await deliverSessionNotification(ctx, ownerId, conversation._id, type, title, message)) {
       delivered = true;

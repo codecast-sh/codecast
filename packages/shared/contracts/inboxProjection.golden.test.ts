@@ -8,11 +8,11 @@ import {
   digestProjection,
   fnv1a32,
   inboxSortTimeOfRow,
-  projectInbox,
   type InboxBucket,
   type InboxTruncation,
   type ProjectableInboxRow,
 } from "./inboxProjection";
+import { projectInbox } from "./inboxPlacement";
 import { expandFixtureRows, resolveEpochRelative, type FixtureRowSpec } from "./__fixtures__/inboxProjectionGen";
 
 // GOLDEN FIXTURES for the shared inbox projection (sync-convergence C3,
@@ -109,6 +109,24 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   // v26: a flow station the person adopted stands alone (adopted.json).
   26: "118ba0e91820a47d",
   27: "118ba0e91820a47d",
+  // v28: the first row past the fold's gap folds (the edge rows in fold,
+  // teammates and windows).
+  28: "817c90c9dd300267",
+  // v29: a server-seen wake and a daemon-less pinned dormant with a verified
+  // wake park, unless a turn opened after the pin, and a fresh pin speaks over
+  // a settled idle; a task blocker is exact, a wait lives 72h, a run follows
+  // its heartbeat (the pinned_dormant, pinned_done and dormant_claim rows in
+  // buckets.json).
+  29: "cc88df91db5d8a97",
+  // v30: the owners model on rows stamped owners_model (owners.json):
+  // nothing rides, and a wait an agent owner answers files as working.
+  30: "9781dfc51b7e955b",
+  // v31: a pinned block holds through hibernation, over a trigger, a done
+  // settle and an anchor's hiding (the hibernated_blocked rows in buckets.json).
+  31: "6bee8d665370845a",
+  // v32: the settle classifier's machine_wait parks behind a verified wake
+  // and stays needs_input without one (the machine_wait rows in buckets.json).
+  32: "9d3cb44d4441068b",
 };
 
 type Expected = {

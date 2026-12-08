@@ -23,6 +23,7 @@ export function ComposerShell({
   meta,
   metaEnd,
   between,
+  tab,
   fieldTop,
   children,
   foot,
@@ -53,6 +54,8 @@ export function ComposerShell({
   metaEnd?: ReactNode;
   /** Between the status line and the field (thread state, menus). */
   between?: ReactNode;
+  /** First of the status row's controls: the branch map's button. */
+  tab?: ReactNode;
   /** Inside the field, above the text row (queue, images, review quotes). */
   fieldTop?: ReactNode;
   /** The text row: usually a ComposerTextRow. */
@@ -68,7 +71,10 @@ export function ComposerShell({
   // "MODERN · COMPOSER"): only the conversation's docked one changes shape.
   const variant = bare ? "bare" : inline ? "inline" : hero ? "hero" : "dock";
   return (
-    <div ref={rootRef} data-sv-composer className={`shrink-0 pointer-events-none ${inline || hero ? "" : "sticky bottom-0"} ${lightboxOpen ? "z-[10002]" : "z-10"}`}>
+    // The z-index lifts the composer over an opened picture's backdrop only on
+    // a positioned box: the docked composer is sticky, and the hero and inline
+    // ones take `relative` while a picture is open, or the backdrop dims them.
+    <div ref={rootRef} data-sv-composer className={`shrink-0 pointer-events-none ${inline || hero ? (lightboxOpen ? "relative" : "") : "sticky bottom-0"} ${lightboxOpen ? "z-[10002]" : "z-10"}`}>
       {!lightboxOpen && !inline && !hero && <ComposerFade />}
       <div data-cc-composer-frame={variant} className={`${inline || hero ? "" : bare ? "pb-4" : "pb-3"} pointer-events-auto ${!lightboxOpen && !inline && !hero ? "bg-sol-bg" : ""}`}>
         <div data-cc-composer-stack={variant} className="relative">
@@ -83,6 +89,7 @@ export function ComposerShell({
                 {meta}
               </p>
               <div data-cc-composer-controls className="flex items-center gap-2">
+                {tab}
                 {metaEnd}
               </div>
             </div>
@@ -163,6 +170,11 @@ export function ComposerFoot({ start, end }: { start?: ReactNode; end: ReactNode
 /**
  * The autosizing composer textarea. `dim` greys the text while a rewrite
  * still holds the original message unedited.
+ *
+ * The one-line min-height is load-bearing. Deleting a whole draft makes Chrome
+ * lay the empty field-sizing box out at zero lines for an instant, before the
+ * placeholder line comes back; the transcript above grows by that line, clamps
+ * its scrollTop, and is left a line above the bottom when the box regrows.
  */
 export const ComposerTextarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement> & { dim?: boolean }>(
   function ComposerTextarea({ dim = false, ...props }, ref) {
@@ -172,7 +184,7 @@ export const ComposerTextarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttr
         {...props}
         rows={1}
         style={FIELD_SIZING_STYLE}
-        className={`block w-full [grid-area:1/1] bg-transparent text-sm placeholder:text-sol-text-dim focus:outline-none disabled:opacity-50 resize-none overflow-y-auto max-h-[var(--composer-max-h,45vh)] leading-relaxed py-1 ${dim ? "text-sol-text-dim italic" : "text-sol-text"}`}
+        className={`block w-full [grid-area:1/1] bg-transparent text-sm placeholder:text-sol-text-dim focus:outline-none disabled:opacity-50 resize-none overflow-y-auto min-h-[calc(1lh+0.5rem)] max-h-[var(--composer-max-h,45vh)] leading-relaxed py-1 ${dim ? "text-sol-text-dim italic" : "text-sol-text"}`}
       />
     );
   },

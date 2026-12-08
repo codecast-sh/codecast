@@ -4,6 +4,8 @@
 // line sent here is the wake, the same as web; the header's board button opens
 // everything in the role's scope. "workspace" is the root: the workspace agent.
 import { useCallback, useState } from 'react';
+import { useTextSize } from '@/hooks/useTextSize';
+import { sizeStyle } from '@/lib/textSize';
 import { ActivityIndicator, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useMutation } from 'convex/react';
@@ -15,7 +17,7 @@ import { Mono } from '@/constants/fonts';
 import { RoleFace } from '@/components/org/RoleFace';
 import { useSyncOrgTree } from '@/hooks/useSyncOrgTree';
 import { SessionScreen } from '../../session/[id]';
-import { parentName } from '@codecast/web/components/org/orgMeta';
+import { roleManagerNames } from '@codecast/web/components/org/orgMeta';
 import { canEditRole, scopeSeatOf } from '@codecast/web/lib/scopePage';
 import { ledgerLines, roleOnlineLedger } from '@codecast/web/components/consequential/roleOnline';
 import { autonomyOn } from '@codecast/shared/contracts/roleAutonomy';
@@ -23,6 +25,7 @@ import { appAlert } from '@/lib/popups';
 
 export default function RoleScreen() {
   const Theme = useTheme();
+  const textSize = useTextSize();
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
   const { tree, meId, ready } = useSyncOrgTree();
@@ -59,7 +62,7 @@ export default function RoleScreen() {
         headerBackTitle: 'Org',
         headerStyle: { backgroundColor: Theme.bgAlt },
         headerTintColor: Theme.text,
-        headerTitleStyle: { fontSize: 14, fontFamily: Mono.semiBold, color: Theme.textMuted },
+        headerTitleStyle: sizeStyle({ fontSize: 14, fontFamily: Mono.semiBold, color: Theme.textMuted }, textSize),
       }}
     />
   );
@@ -115,7 +118,7 @@ export default function RoleScreen() {
         <RNText style={styles.body}>
           {charter ? charter : owns.length > 0 ? `This seat owns ${owns.join(', ')}.` : 'This seat owns the whole workspace.'}
           {charter && owns.length > 0 ? ` It covers ${owns.join(', ')}.` : ''}
-          {' '}It reports to {parentName(tree, role.reports_to)}.
+          {' '}It reports to {roleManagerNames(tree, role)}.
         </RNText>
         {role.status === 'retired' ? (
           <RNText style={styles.note}>This seat is retired. Its board is still here.</RNText>

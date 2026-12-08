@@ -125,6 +125,31 @@ describe("CI deliveries drain per repository", () => {
     expect(green).toHaveLength(1);
   });
 
+  test("another completion on a PR already settled green asks GitHub nothing new", async () => {
+    const s = await setup();
+    for (let i = 0; i < 10; i++) await s.checkRun(1000 + i, HEAD, [12]);
+    expect(await s.drain()).toMatchObject({ settled: 1 });
+    // Later legs of the same matrix land in later drains; the fold stays green.
+    for (let i = 0; i < 10; i++) await s.checkRun(1100 + i, HEAD, [12]);
+    expect(await s.drain()).toMatchObject({ prs: 1, settled: 0 });
+    await s.checkRun(1200, HEAD, [12]);
+    expect(await s.drain()).toMatchObject({ prs: 1, settled: 0 });
+    expect(await s.named(":refreshMergeStates")).toHaveLength(1);
+  });
+
+  test("a check that runs and finishes inside one drain still asks once the PR settles again", async () => {
+    const s = await setup();
+    await s.checkRun(1000, HEAD, [12]);
+    expect(await s.drain()).toMatchObject({ settled: 1 });
+    // A new check is queued and completes before the next drain: the fold reads green before and after.
+    await s.deliver("check_run", {
+      check_run: { id: 1300, name: "job 1300", status: "queued", conclusion: null, head_sha: HEAD, html_url: "https://ci/1300",
+        pull_requests: [{ number: 12 }], check_suite: { id: 900 }, app: { slug: "github-actions" } },
+    });
+    await s.checkRun(1300, HEAD, [12]);
+    expect(await s.drain()).toMatchObject({ settled: 1 });
+  });
+
   test("a queue longer than one batch drains in more than one pass", async () => {
     const s = await setup();
     for (let i = 0; i < 80; i++) await s.checkRun(1000 + i, HEAD, [12]);

@@ -1,7 +1,9 @@
+import { isClosedSession } from "@codecast/shared/contracts";
 import { internalMutation } from "./functions";
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
-import { ACTIVE_AGENT_STATUSES, WORKER_SETTLE_WORDS, formatScheduledTask, isToolResultCarrier, parseUserMessage, threadStateFreshness, threadStateHeadline } from "@codecast/shared/contracts";
+import { WORKER_SETTLE_WORDS, formatScheduledTask, isToolResultCarrier, parseUserMessage, threadStateHeadline } from "@codecast/shared/contracts";
+import { workerSettleWhy } from "./lib/sessionSettle";
 import { isUserMessageNoise, stripMessageTags } from "./lib/userSend";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { drainFleet } from "./subagentFleet";
@@ -31,20 +33,6 @@ const SIBLING_SCAN_LIMIT = 100;
 const TYPED_SCAN_LIMIT = 40;
 /** How long before a settle a `cast send` to the parent still counts as the report. */
 export const REPORT_COVERS_SETTLE_MS = 5 * 60_000;
-
-/** What the worker settled on (a WORKER_SETTLE_WORDS key); null while it is
- *  still its own business (producing, or parked on a wake of its own). The
- *  daemon re-derives dormant, done and waiting from the declaration at every
- *  turn end, so the status alone decides; the pinned line only words a plain
- *  settle. */
-export function workerSettleWhy(w: WorkerRow, agentStatus: string | undefined, now: number): string | null {
-  if (!agentStatus || ACTIVE_AGENT_STATUSES.has(agentStatus)) return null;
-  if (agentStatus === "dormant" || agentStatus === "waiting") return null;
-  if (agentStatus === "stopped" || agentStatus === "permission_blocked" || agentStatus === "done") return agentStatus;
-  const blocked = w.thread_state_status === "blocked" && !!w.thread_state &&
-    threadStateFreshness(w, w.message_count ?? 0, now).freshness !== "stale";
-  return blocked ? "blocked" : "ended";
-}
 
 /** The worker told its parent the result itself at the end of this turn. */
 function reportedItself(w: WorkerRow, why: string, settledAt: number): boolean {
@@ -104,10 +92,16 @@ export async function performTellParent(
 ): Promise<{ told: number; reason?: string }> {
   const worker: WorkerRow | null = await ctx.db.get(args.conversation_id);
   if (!worker || !worker.message_count || !isSpawnedWorker(worker)) return { told: 0, reason: "not_worker" };
+  // A closed worker stopped because the person closed it: its "stopped" is the
+  // teardown, not news for its lead (closedSession.ts: machine reports treat a
+  // close like a kill).
+  if (isClosedSession(worker)) return { told: 0, reason: "closed" };
   const session = await statusOf(ctx, worker._id);
   // A newer status change owns its own check.
   if (args.status_ts !== undefined && session?.agent_status_updated_at !== args.status_ts) return { told: 0, reason: "superseded" };
   const parent = await ctx.db.get(worker.parent_conversation_id!);
+  // A closed lead still hears its worker: a worker woken by its own trigger or a
+  // send did real work, and its report is a wake for the lead (a real one).
   if (!parent || String(parent.user_id) !== String(worker.user_id) || parent.inbox_killed_at) return { told: 0, reason: "no_parent" };
 
   const now = Date.now();
@@ -119,7 +113,7 @@ export async function performTellParent(
   const candidates = [worker, ...siblings.filter((s) => String(s._id) !== String(worker._id))];
   const told: Array<{ worker: WorkerRow; why: string; typed?: string }> = [];
   for (const c of candidates) {
-    if (!c.message_count || !isSpawnedWorker(c) || c.hand_wake_notified_key === episodeOf(c)) continue;
+    if (!c.message_count || !isSpawnedWorker(c) || c.hand_wake_notified_key === episodeOf(c) || isClosedSession(c)) continue;
     const status = c === worker ? session : await statusOf(ctx, c._id);
     const why = workerSettleWhy(c, status?.agent_status, now);
     if (why && !reportedItself(c, why, status?.agent_status_updated_at ?? now)) told.push({ worker: c, why });

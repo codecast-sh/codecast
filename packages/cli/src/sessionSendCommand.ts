@@ -3,7 +3,7 @@ import { c } from "./colors.js";
 import { stdinText } from "./sendBody.js";
 import { sendArrivalPhrase, type SendArrival } from "@codecast/shared/contracts";
 
-type SendOptions = { from?: string; raw?: boolean; wake?: boolean; done?: boolean; fyi?: boolean; status?: boolean };
+type SendOptions = { from?: string; raw?: boolean; wake?: boolean; done?: boolean; fyi?: boolean; status?: boolean; json?: boolean };
 type SendIo = {
   currentSession(): string | null;
   post(path: string, body: Record<string, unknown>): Promise<any>;
@@ -23,10 +23,13 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
       "The text is injected into the target session as a new turn, attributed to\n" +
       "this session so the recipient (and the dashboard) can see who sent it. You\n" +
       "can message any session you can see in the feed (your own, or one shared\n" +
-      "with a team you're in). A message that has not reached the target after a\n" +
-      "few minutes stays queued, and your session is told why: the target is\n" +
-      "offline, or idle while its machine fails to deliver. Waiting on a busy\n" +
-      "session of your own is not reported.\n\n" +
+      "with a team you're in). A message the target cannot take yet stays queued\n" +
+      "and is delivered when it can: when it goes idle, or when its machine comes\n" +
+      "back. Your session is told when there is something for you to do: the\n" +
+      "target no longer exists, its terminal cannot take the message, or its\n" +
+      "arrival was never confirmed. A send still waiting after 60 minutes is\n" +
+      "reported once, and stays queued. cast send <session_id> --status shows\n" +
+      "where each send stands.\n\n" +
       "A send to a killed session stops and says what restarting it would cost,\n" +
       "unless it is your own worker; pass --wake when it truly has to act. The\n" +
       "refused message is kept in a file, and the refusal prints the one command\n" +
@@ -47,6 +50,7 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
       "  cast send jx7c6zk --done \"auth half merged in 1a2b3c; nothing left for you\"\n" +
       "  cast send jx7c6zk --fyi \"main is red from 9f8e7d, not your change\"\n" +
       "  cast send jx7c6zk --status               # your last sends there: typed in, delivered\n" +
+      "  cast send jx7c6zk --status --json        # the same rows for a script\n" +
       "  cast send jx7c6zk --raw \"/model opus\"   # slash command, no wrapper\n" +
       "  cast send jx7c6zk - <<'EOF'\n" +
       "  Multi-line briefing with headings and code blocks,\n" +
@@ -60,6 +64,7 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
     .option("--done", "Close the exchange: the recipient must not reply")
     .option("--fyi", "For information: the recipient need not reply")
     .option("--status", "Show your recent sends to this session: when each was typed in and delivered")
+    .option("--json", "With --status: the rows as JSON (created_at, status, typed_in_at, delivered_at, reason, intent, preview)")
     .option("--raw", "Deliver the text exactly as typed, without the session-message wrapper, for the agent's own slash commands (/model opus, /effort high). Own sessions only.")
     .action(async (sessionId: string, text: string | undefined, options: SendOptions) => {
       if (options.status) {
@@ -68,9 +73,12 @@ export function registerSessionSendCommand(program: Command, io: SendIo): void {
         if (extra) throw new Error(`--status shows past sends; it does not take --${extra}`);
         const from = (options.from ?? io.currentSession())?.trim();
         if (!from) throw new Error("Sender session not detected. Pass --from <your session id>.");
-        printSendStatus(await io.post("/cli/messages/status", { to: sessionId, from }), io.print, Date.now());
+        const result = await io.post("/cli/messages/status", { to: sessionId, from });
+        if (options.json) io.print(JSON.stringify({ to_short_id: result.to_short_id, sends: result.sends ?? [] }, null, 2));
+        else printSendStatus(result, io.print, Date.now());
         return;
       }
+      if (options.json) throw new Error("--json goes with --status: it prints past sends and sends nothing");
       if (options.done && options.fyi) throw new Error("Pick one of --done and --fyi");
       const intent = options.done ? "done" : options.fyi ? "inform" : undefined;
       if (intent && options.raw) throw new Error("--done and --fyi mark a message from a session; drop --raw");
@@ -115,7 +123,8 @@ export function printSendResult(result: any, print: (text: string) => void, opts
   const teamNote = result.cross_user ? ` ${c.dim}(teammate's session)${c.reset}` : "";
   const arrives = arrivalOf(result);
   if (arrives === "when_online") {
-    print(`${c.yellow}…${c.reset} queued for ${to}${fromNote}${teamNote}, arrives ${sendArrivalPhrase(arrives)}. You'll be told if it is still waiting after a few minutes.`);
+    const statusId = result.to_short_id || opts.target;
+    print(`${c.yellow}…${c.reset} queued for ${to}${fromNote}${teamNote}, arrives ${sendArrivalPhrase(arrives)}. It is kept until then; a send still waiting after 60 minutes is reported once${statusId ? `: cast send ${statusId} --status shows where it stands` : ""}.`);
   } else if (arrives === "held" || arrives === "with_owner" || arrives === "never") {
     print(`${c.yellow}…${c.reset} queued for ${to}${fromNote}${teamNote}, arrives ${sendArrivalPhrase(arrives)}.`);
   } else {

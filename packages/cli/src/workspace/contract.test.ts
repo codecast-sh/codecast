@@ -34,7 +34,7 @@ const baseManifest = (): WorkspaceManifest => ({
     generate: [],
     migrate: [],
   },
-  ports: { web: { base: 39000, range: 100 } },
+  ports: { web: { base: 29000, range: 100 } },
   services: {},
   env: { NODE_ENV: "development" },
   teardown: { run: [] },
@@ -69,8 +69,8 @@ function makeReadyWorkspace(name: string): Workspace {
     branch: `codecast/${name}`,
     resourceIndex: 0,
     manifest: baseManifest(),
-    ports: { web: 39000 },
-    env: { NODE_ENV: "development", PORT_WEB: "39000" },
+    ports: { web: 29000 },
+    env: { NODE_ENV: "development", PORT_WEB: "29000" },
     state: "ready",
   };
 }
@@ -224,24 +224,24 @@ describe("validateContract", () => {
   });
 
   test("an install that runs in a subdirectory is probed there, not at the root", async () => {
-    // Union's install is `cd outreach && bun install`: its node_modules is outreach/node_modules.
+    // Acme's install is `cd server && bun install`: its node_modules is server/node_modules.
     const ws = makeReadyWorkspace("m3b");
-    ws.manifest.setup.install = ["cd outreach && bun install --frozen-lockfile"];
+    ws.manifest.setup.install = ["cd server && bun install --frozen-lockfile"];
     fs.rmSync(path.join(ws.path, "node_modules"), { recursive: true, force: true });
-    fs.mkdirSync(path.join(ws.path, "outreach/node_modules"), { recursive: true });
+    fs.mkdirSync(path.join(ws.path, "server/node_modules"), { recursive: true });
     expect((await validateContract(ws)).checks.find((c) => c.name === "deps-installed")?.ok).toBe(true);
 
     // node_modules at the root says nothing about the subdirectory's install.
-    fs.rmSync(path.join(ws.path, "outreach/node_modules"), { recursive: true, force: true });
+    fs.rmSync(path.join(ws.path, "server/node_modules"), { recursive: true, force: true });
     fs.mkdirSync(path.join(ws.path, "node_modules"), { recursive: true });
     const missing = (await validateContract(ws)).checks.find((c) => c.name === "deps-installed");
     expect(missing?.ok).toBe(false);
-    expect(missing?.reason).toContain("outreach/node_modules");
+    expect(missing?.reason).toContain("server/node_modules");
   });
 
   test("missing manifest env var → broken", async () => {
     const ws = makeReadyWorkspace("m4");
-    ws.env = { PORT_WEB: "39000" }; // dropped NODE_ENV
+    ws.env = { PORT_WEB: "29000" }; // dropped NODE_ENV
     const r = await validateContract(ws);
     const envCheck = r.checks.find((c) => c.name === "env-vars");
     expect(envCheck?.ok).toBe(false);
@@ -275,7 +275,7 @@ describe("validateContract", () => {
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.once("listening", resolve);
-      server.listen(39000, "127.0.0.1");
+      server.listen(29000, "127.0.0.1");
     });
     try {
       const r = await validateContract(ws);

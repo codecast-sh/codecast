@@ -38,7 +38,7 @@
   "forks": {
     "config": {
       "forks_enabled": true,
-      "forks_version": "8"
+      "forks_version": "9"
     },
     "stdout": "* Forks & Sessions — installed in ~/.claude/CLAUDE.md\n",
     "wroteClaudeMd": true,
@@ -100,7 +100,7 @@
     "stdout": "* Thread State — installed in ~/.claude/CLAUDE.md\n",
     "wroteClaudeMd": true,
     "otherFiles": {
-      ".claude/hooks/thread-state.sh": "dcdc1ed7ad870295",
+      ".claude/hooks/thread-state.sh": "738dd9e85c1d9dfb",
       ".claude/settings.json": "6d57b0e7e2769331"
     }
   },
@@ -134,7 +134,7 @@
   "vault": {
     "config": {
       "vault_enabled": true,
-      "vault_version": "1"
+      "vault_version": "2"
     },
     "stdout": "* Vault — installed in ~/.claude/CLAUDE.md\n",
     "wroteClaudeMd": true,
@@ -161,7 +161,7 @@
   "check": {
     "config": {
       "check_enabled": true,
-      "check_version": "1"
+      "check_version": "2"
     },
     "stdout": "* Typecheck — installed in ~/.claude/CLAUDE.md\n",
     "wroteClaudeMd": true,
@@ -170,7 +170,7 @@
   "decide": {
     "config": {
       "decide_enabled": true,
-      "decide_version": "5"
+      "decide_version": "6"
     },
     "stdout": "* Decision queue — installed in ~/.claude/CLAUDE.md\n",
     "wroteClaudeMd": true,
@@ -197,7 +197,7 @@
       ".claude/agents/implementer.md": "952adc7a9e5ec50d",
       ".claude/agents/reviewer.md": "ed6462a9e2f2f8d9",
       ".claude/settings.json": "d3b7568f317c3f0f",
-      ".claude/skills/codecast-orchestrate/SKILL.md": "33ac1f8703ef8d69",
+      ".claude/skills/codecast-orchestrate/SKILL.md": "f00c9f7df4a39924",
       ".codecast/orchestration/scripts/agent-complete.sh": "02834fb294e9cb68",
       ".codecast/orchestration/scripts/reground.sh": "0032a90b8d285b09"
     }
@@ -205,7 +205,7 @@
   "skills": {
     "config": {
       "skills_enabled": true,
-      "skills_version": "3"
+      "skills_version": "8"
     },
     "stdout": "* Skills — installed in ~/.claude/skills/cast-*/SKILL.md\n",
     "wroteClaudeMd": false,
@@ -214,19 +214,20 @@
       ".claude/skills/cast-bakeoff/SKILL.md": "239dea95d76a77ba",
       ".claude/skills/cast-conflicts/SKILL.md": "4a63a90a825ac77c",
       ".claude/skills/cast-dashboard/SKILL.md": "d773eac32b2c7fd5",
+      ".claude/skills/cast-deploy/SKILL.md": "bc4e4d75c941f529",
       ".claude/skills/cast-eod/SKILL.md": "6af05f0d09b5b709",
       ".claude/skills/cast-from-call/SKILL.md": "c6a14a0dad51e599",
-      ".claude/skills/cast-handoff/SKILL.md": "88b146158c6bff9b",
+      ".claude/skills/cast-handoff/SKILL.md": "5a53e47b8052da05",
       ".claude/skills/cast-learn/SKILL.md": "fad1dd5e32cec40e",
-      ".claude/skills/cast-lessons/SKILL.md": "c6c32b387a43b94f",
+      ".claude/skills/cast-lessons/SKILL.md": "6421f3b9fe6ac4b8",
       ".claude/skills/cast-loop/SKILL.md": "114f522e3c81dd5c",
-      ".claude/skills/cast-mod/SKILL.md": "c435138911e91142",
+      ".claude/skills/cast-mod/SKILL.md": "7d08734ca6145bda",
       ".claude/skills/cast-morning/SKILL.md": "90faab6e129bae46",
       ".claude/skills/cast-motion/SKILL.md": "91c1c51a1439554f",
       ".claude/skills/cast-org/SKILL.md": "7b61ebffcc66bf51",
-      ".claude/skills/cast-pass/SKILL.md": "92740ffb8af09b37",
+      ".claude/skills/cast-pass/SKILL.md": "67f6bc01714f1951",
       ".claude/skills/cast-pickup/SKILL.md": "2d52de61a84e9eda",
-      ".claude/skills/cast-plan/SKILL.md": "19ef6efafd48ba1a",
+      ".claude/skills/cast-plan/SKILL.md": "76010f0efab8ed03",
       ".claude/skills/cast-research/SKILL.md": "d2e0b79a7994edb4",
       ".claude/skills/cast-rethink/SKILL.md": "4a911ffb2d682a85",
       ".claude/skills/cast-review/SKILL.md": "cd57a6e1b6ccde85",

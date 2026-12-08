@@ -13,12 +13,13 @@ import { Text as RNText } from '@/components/Themed';
 import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { Mono, uiFace } from '@/constants/fonts';
 import { appAlert } from '@/lib/popups';
-import { openWebPage, WEB_ORIGIN } from '@/lib/links';
+import { WEB_ORIGIN } from '@/lib/links';
 import { CollapsibleBody } from '@/components/CollapsibleBody';
 import { ActionButton, LinkRow, ObjectHeader, ObjectMissing, SectionLabel, FactChip, objectStyles } from '@/components/objects/ObjectParts';
 import { HourStrip, Vital, ago, clock, groupKindLook, groupStatusColor, opsStyles } from '@/components/ops/OpsRows';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { STATUS_CONFIG } from '@/components/TaskItem';
+import { TaskStatusMark } from '@/components/marks';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { sampleWho, shortUrl } from '@codecast/web/components/ops/sampleText';
 import { detailGone, useOpsGroup, useOpsReplay, useOpsSamples, useOpsSources, useSyncOpsGroup, useSyncOpsReplay, useSyncOpsSources } from '@codecast/web/hooks/useSyncOps';
@@ -87,7 +88,6 @@ function IssueBody({ g }: { g: OpsGroup }) {
         shortId={g.short_id}
         title={g.title}
         link={`${WEB_ORIGIN}/ops/issues/${ref}`}
-        menu={[{ label: 'Open on the web', onPress: () => { void openWebPage(`${WEB_ORIGIN}/ops/issues/${ref}`); } }]}
       />
       <ScrollView ref={scroller} style={objectStyles.container} contentContainerStyle={objectStyles.content}>
         <RNText style={objectStyles.title} selectable>{g.title}</RNText>
@@ -124,7 +124,7 @@ function IssueBody({ g }: { g: OpsGroup }) {
             <SectionLabel>Task</SectionLabel>
             <RNView style={opsStyles.card}>
               <LinkRow
-                icon={taskLook.icon}
+                mark={<TaskStatusMark status={taskStatus} size={14} />}
                 color={taskLook.color}
                 title={taskTitle && taskTitle !== g.title ? taskTitle : taskShort || 'Open its task'}
                 meta={taskShort ? (taskTitle && taskTitle !== g.title ? `${taskShort} · ${taskLook.label}` : taskLook.label) : undefined}

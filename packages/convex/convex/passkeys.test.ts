@@ -13,7 +13,8 @@ import schema from "./schema";
 import { hashToken } from "./apiTokens";
 import { allModules } from "./testModules.testkit";
 import { softAuthenticator, type SoftAuthenticator } from "./passkeys.testkit";
-import { isPresenceRequired, type PresenceAction } from "@codecast/shared/contracts/secrets";
+import { androidAppOrigin, originsFor } from "./passkeys";
+import { approvesSecretRead, isPresenceRequired, type PresenceAction } from "@codecast/shared/contracts/secrets";
 
 setDefaultTimeout(60_000);
 
@@ -71,6 +72,7 @@ async function confirm(t: any, as: any, auth: SoftAuthenticator, action: Presenc
 async function askFirstSecret(t: any, as: (u: string) => any, ana: string, acme: string, name = "stripe-live") {
   const made = await as(ana).action(api.secrets.create, { name, kind: "key", payload: { value: STRIPE }, team_id: acme });
   await as(ana).mutation(api.secrets.setAskFirst, { ref: name, ask_first: true });
+  await as(ana).mutation(api.secrets.setTouchId, { ref: name, touch_id: true });
   return made.id as string;
 }
 
@@ -196,6 +198,27 @@ test("the local dev origins take no ceremony on a deployment that has not opted 
     await ctx.db.patch(p._id, { rp_id: "localhost" });
   });
   expect(await as(ana).action(api.passkeys.presenceBegin, { action: "reveal", target: live, origin: ORIGIN })).toMatchObject({ needs_passkey: true });
+});
+
+test("the phone app runs the ceremony itself: iOS answers as the web's origin, Android as the app's certificate", async () => {
+  const { t, as, ana, acme } = await seed();
+  const live = await askFirstSecret(t, as, ana, acme);
+  const android = androidAppOrigin("F9:B9:DA:55:6A:22:2A:B8:94:40:B3:91:FF:CE:8A:95:73:C8:93:7B:BA:2E:4C:F7:4F:22:D5:BA:4E:1D:A2:85");
+  expect(android).toBe("android:apk-key-hash:-bnaVWoiKriUQLOR_86KlXPIk3u6Lkz3TyLVuk4dooU");
+  expect(originsFor("codecast.sh")).toEqual([ORIGIN, android]);
+  expect(originsFor("localhost")).toEqual([]);
+  const auth = await softAuthenticator();
+  // The phone names no origin: the ceremony is the web's relying party.
+  const begun = await as(ana).action(api.passkeys.registrationBegin, {});
+  expect(begun.options.rp.id).toBe("codecast.sh");
+  expect(await t.action(api.passkeys.registrationFinish, { challenge_id: begun.challenge_id, response: await auth.register(begun.options, android), name: "Codecast on Pixel 9" })).toMatchObject({ first: true });
+  for (const origin of [android, ORIGIN]) {
+    const asked = await as(ana).action(api.passkeys.presenceBegin, { action: "reveal", target: live });
+    expect((await t.action(api.passkeys.presenceFinish, { challenge_id: asked.challenge_id, response: await auth.assert(asked.options, origin) })).granted).toBe(true);
+  }
+  const otherApp = androidAppOrigin("00:".repeat(31) + "00");
+  const asked = await as(ana).action(api.passkeys.presenceBegin, { action: "reveal", target: live });
+  expect((await t.action(api.passkeys.presenceFinish, { challenge_id: asked.challenge_id, response: await auth.assert(asked.options, otherApp) })).error).toMatch(/could not be verified/);
 });
 
 test("a dev deployment that opts in takes the local origins", async () => {
@@ -388,6 +411,20 @@ test("approving an Ask first read takes a grant for that decision; Deny takes no
   expect((await approval()).status).toBe("approved");
   expect(JSON.stringify(await t.run((ctx: any) => ctx.db.get(second)))).not.toContain(grant);
   expect((await read()).secrets[0].payload).toEqual({ value: STRIPE });
+});
+
+test("an Ask first read is an access decision whatever the asking session is called", async () => {
+  const { t, ana, acme, as } = await seed();
+  await askFirstSecret(t, as, ana, acme);
+  await t.run(async (ctx: any) => {
+    const conv = await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", "sess-ana-1")).first();
+    await ctx.db.patch(conv._id, { title: "Deploy and rebase main" });
+  });
+  await t.action(api.secrets.cliRead, { api_token: ANA_TOKEN, refs: ["stripe-live"], conversation: "jx7ana1", purpose: "get" });
+  const row = await t.run((ctx: any) => ctx.db.query("session_decisions").order("desc").first());
+  expect(row.question).toBe("Deploy and rebase main asks to use stripe-live");
+  expect(row.category).toBe("access");
+  expect(approvesSecretRead(row, 0)).toBe(true);
 });
 
 test("an Ask first decision cannot be edited by its asker, and only such a decision opens an approve challenge", async () => {

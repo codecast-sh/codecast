@@ -10,9 +10,12 @@ import {
   keychainArgs,
   launchChrome,
   stopChrome,
+  automationChromeBinary,
+  chromeForTestingDir,
   type ChromeInstance,
 } from "./chrome.js";
 import { isPortFree } from "./ports.js";
+import { loadScaledMs } from "../test-helpers/machineLoad.js";
 
 const CHROME_PATH = findChromeBinary();
 const HAVE_CHROME = CHROME_PATH !== null;
@@ -47,18 +50,27 @@ afterEach(async () => {
 
 describe("keychainArgs", () => {
   test("a macOS home without a login keychain gets the mock keychain flag", () => {
-    expect(keychainArgs({ HOME: tmpDir }, "darwin")).toEqual(["--use-mock-keychain"]);
+    expect(keychainArgs(null, { HOME: tmpDir }, "darwin")).toEqual(["--use-mock-keychain"]);
   });
 
   test("a macOS home with a login keychain keeps the real keychain", () => {
     const dir = path.join(tmpDir, "Library", "Keychains");
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, "login.keychain-db"), "");
-    expect(keychainArgs({ HOME: tmpDir }, "darwin")).toEqual([]);
+    expect(keychainArgs(null, { HOME: tmpDir }, "darwin")).toEqual([]);
+  });
+
+  test("Chrome for Testing gets the mock keychain even in a home with a login keychain", () => {
+    const dir = path.join(tmpDir, "Library", "Keychains");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "login.keychain-db"), "");
+    const cft = "/u/.codecast/chrome-for-testing/158/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
+    expect(keychainArgs(cft, { HOME: tmpDir }, "darwin")).toEqual(["--use-mock-keychain"]);
+    expect(keychainArgs("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", { HOME: tmpDir }, "darwin")).toEqual([]);
   });
 
   test("other platforms never pass the flag", () => {
-    expect(keychainArgs({ HOME: tmpDir }, "linux")).toEqual([]);
+    expect(keychainArgs(null, { HOME: tmpDir }, "linux")).toEqual([]);
   });
 });
 
@@ -104,6 +116,62 @@ describe("findChromeBinary / probes", () => {
     }
   });
 });
+
+describe("automationChromeBinary", () => {
+  const platformName = process.arch === "arm64" ? "mac-arm64" : "mac-x64";
+  const install = (version: string) => {
+    const p = path.join(chromeForTestingDir(tmpDir), version, `chrome-${platformName}`, "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, "");
+    return p;
+  };
+  const run = (platform: NodeJS.Platform = "darwin") => {
+    const installs: string[] = [];
+    const binary = automationChromeBinary({ home: tmpDir, platform, install: (dir) => installs.push(dir) });
+    return { binary, installs };
+  };
+
+  test("macOS runs codecast's newest Chrome for Testing, never the human's Chrome", () => {
+    install("998.0.1.0");
+    const newest = install("999.0.2.0");
+    expect(run()).toEqual({ binary: newest, installs: [] });
+  });
+
+  test("a copy a major version behind the human's Chrome still runs, and a newer one downloads", () => {
+    if (humanChromeMajor() < 2) return;
+    const old = install("1.0.0.0");
+    expect(run()).toEqual({ binary: old, installs: [chromeForTestingDir(tmpDir)] });
+  });
+
+  test("with none installed it downloads one and runs the human's Chrome meanwhile", () => {
+    expect(run()).toEqual({ binary: findChromeBinary(), installs: [chromeForTestingDir(tmpDir)] });
+  });
+
+  test("an explicit binary override and other platforms keep the system probe and download nothing", () => {
+    install("999.0.2.0");
+    const fake = path.join(tmpDir, "fake-chrome");
+    fs.writeFileSync(fake, "");
+    const prev = process.env.CHROME_PATH;
+    process.env.CHROME_PATH = fake;
+    try {
+      expect(run()).toEqual({ binary: fake, installs: [] });
+    } finally {
+      if (prev === undefined) delete process.env.CHROME_PATH;
+      else process.env.CHROME_PATH = prev;
+    }
+    expect(run("linux")).toEqual({ binary: findChromeBinary(), installs: [] });
+  });
+});
+
+/** The installed Google Chrome's major version, 0 without one. */
+function humanChromeMajor(): number {
+  try {
+    const plist = fs.readFileSync("/Applications/Google Chrome.app/Contents/Info.plist", "utf-8");
+    return Number(plist.match(/<key>CFBundleShortVersionString<\/key>\s*<string>(\d+)/)?.[1]) || 0;
+  } catch {
+    return 0;
+  }
+}
 
 // ---------------------------------------------------------------------------
 // isPidAlive (cheap helper, no Chrome needed)
@@ -325,7 +393,7 @@ describe.if(HAVE_CHROME)("launchChrome — real Chrome", () => {
     );
     expect(typeof (res as { Browser?: string }).Browser).toBe("string");
     expect((res as { Browser: string }).Browser).toMatch(/Chrome|Chromium/i);
-  }, 20000);
+  }, loadScaledMs(20000));
 
   test("two simultaneous instances get distinct ports and PIDs", async () => {
     const portA = await pickPort(39700);
@@ -356,7 +424,7 @@ describe.if(HAVE_CHROME)("launchChrome — real Chrome", () => {
     )) as { Browser?: string };
     expect(verA.Browser).toBeTruthy();
     expect(verB.Browser).toBeTruthy();
-  }, 25000);
+  }, loadScaledMs(25000));
 
   test.each([3000, 0])("stopChrome terminates the process with a %ims grace period", async (timeoutMs) => {
     const port = await pickPort(39800);
@@ -371,7 +439,7 @@ describe.if(HAVE_CHROME)("launchChrome — real Chrome", () => {
     expect(isPidAlive(inst.pid)).toBe(false);
     // CDP port released.
     expect(await isPortFree(port)).toBe(true);
-  }, 20000);
+  }, loadScaledMs(20000));
 
   test("launch errors with explicit bad binary path", async () => {
     await expect(

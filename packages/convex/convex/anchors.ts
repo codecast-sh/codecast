@@ -11,6 +11,7 @@ import { enqueuePendingMessage, formatSessionMessage, getAuthenticatedUserId } f
 import { isHeadOfPeopleRole, roleGrants } from "./lib/orgAccess";
 import { standingReportsToFields } from "./lib/standingSeat";
 import { stampSeatOwners } from "./sessionOwners";
+import { withOwnersAudit } from "./lib/ownersAudit";
 import { seatPlace } from "./lib/seatPlace";
 import { DECISION_DISCUSSION_GUIDANCE, bootstrapMessage, roleBootstrapOf, type RoleBootstrap } from "./lib/anchorBootstrap";
 import { installationForTeam } from "./lib/slackOutbound";
@@ -159,7 +160,9 @@ export type ProvisionStandingAgentOpts = {
   persona?: string;
   project_path?: string;
   model?: string;
-  agent_type?: "claude_code" | "codex" | "cursor" | "gemini" | "opencode" | "pi" | "grok" | "muse";
+  agent_type?: "claude_code" | "codex" | "cursor" | "gemini" | "opencode" | "pi" | "grok" | "muse" | "antigravity";
+  // The machine a new standing session starts on (a fresh restart keeps the old seat's).
+  target_device_id?: string;
   bootstrap?: boolean;
   // Role provisioning: the role row and the extra bootstrap frame. `adopt` is
   // an existing conversation row that BECOMES the standing session
@@ -169,7 +172,9 @@ export type ProvisionStandingAgentOpts = {
   // the acting person, delivered ahead of the bootstrap, that names the new
   // job and what did not change. Only an adopted session needs it; a fresh
   // session has no history to explain.
-  role?: { _id: Id<"org_roles">; bootstrap: RoleBootstrap; adopt?: any; announce?: string };
+  // `actor`: the person seating the role, named in the audit of an adopted
+  // session's owners (lib/ownersAudit); the host when absent.
+  role?: { _id: Id<"org_roles">; bootstrap: RoleBootstrap; adopt?: any; announce?: string; actor?: Id<"users"> };
 };
 
 // An adopted thread looks like the role (S16): its title becomes the role's
@@ -266,8 +271,11 @@ export async function provisionStandingAgent(
     && String(adoptedAnchor.team_id ?? "") === String(teamId ?? "") && String(adoptedAnchor.scope_user_id ?? "") === String(scopeUserId ?? "")) {
     await ctx.db.patch(adoptedAnchor._id, { org_role_id: args.role!._id, updated_at: now });
     await ctx.db.patch(adoptedAnchor.bot_user_id, { bot_kind: "role" });
-    await ctx.db.patch(args.role!.adopt._id, { standing_role_id: args.role!._id, ...seat, persistent: true, updated_at: now, ...seatTitlePatch(args.role!.adopt, name) });
-    await stampSeatOwners(ctx, args.role!.adopt._id, seatRole?.reports_to, hostUserId);
+    // The session becomes the seat: its role and owners follow the role's line.
+    await withOwnersAudit(ctx, args.role!.adopt, { user_id: args.role!.actor ?? hostUserId }, "seat_adopted", async () => {
+      await ctx.db.patch(args.role!.adopt._id, { standing_role_id: args.role!._id, ...seat, persistent: true, updated_at: now, ...seatTitlePatch(args.role!.adopt, name) });
+      await stampSeatOwners(ctx, args.role!.adopt._id, seatRole, hostUserId);
+    });
     await announceSeating(ctx, args.role!.adopt._id, hostUserId, args.role!.announce);
     if (args.bootstrap !== false) {
       await enqueuePendingMessage(ctx, await ctx.db.get(args.role!.adopt._id), hostUserId, {
@@ -335,6 +343,7 @@ export async function provisionStandingAgent(
 
     const agentType = args.agent_type ?? "claude_code";
     const conversationId = await ctx.db.insert("conversations", {
+      runs_in_parent: false,
       user_id: hostUserId,
       acting_user_id: botUserId,
       anchor_id: anchorId,
@@ -366,6 +375,7 @@ export async function provisionStandingAgent(
       conversationId,
       agentType: fromConvexAgentType(agentType),
       projectPath: args.project_path,
+      targetDeviceId: args.target_device_id,
       sessionId,
       model: args.model,
       createdAt: now,
@@ -379,22 +389,28 @@ export async function provisionStandingAgent(
   // head of people must be visible to every member, or the org page shows
   // the anchor with no session for everyone but the hirer. Visibility goes
   // through the chokepoint so linked work items get their key recomputed.
-  if (adopt) {
-    const markers = { acting_user_id: botUserId, anchor_id: anchorId, standing_role_id: args.role!._id, ...seat, persistent: true, updated_at: now, ...seatTitlePatch(adopt, name) };
-    if (args.scope_type === "team" && adopt.is_private !== false) {
-      await patchConversationVisibility(ctx, adopt, { ...(await buildShareUpdate(ctx, adopt, adopt.user_id)), ...markers });
-    } else {
-      await ctx.db.patch(conversationId, markers);
+  // An adopted session's role and owners change to the seat's: one audited
+  // owners change (lib/ownersAudit). A new session is born with them.
+  const seatIt = async () => {
+    if (adopt) {
+      const markers = { acting_user_id: botUserId, anchor_id: anchorId, standing_role_id: args.role!._id, ...seat, persistent: true, updated_at: now, ...seatTitlePatch(adopt, name) };
+      if (args.scope_type === "team" && adopt.is_private !== false) {
+        await patchConversationVisibility(ctx, adopt, { ...(await buildShareUpdate(ctx, adopt, adopt.user_id)), ...markers });
+      } else {
+        await ctx.db.patch(conversationId, markers);
+      }
+      await announceSeating(ctx, conversationId, hostUserId, args.role!.announce);
     }
-    await announceSeating(ctx, conversationId, hostUserId, args.role!.announce);
-  }
 
-  await ctx.db.patch(anchorId, {
-    conversation_id: conversationId,
-    status: "active",
-    updated_at: now,
-  });
-  if (seatRole) await stampSeatOwners(ctx, conversationId, seatRole.reports_to, hostUserId);
+    await ctx.db.patch(anchorId, {
+      conversation_id: conversationId,
+      status: "active",
+      updated_at: now,
+    });
+    if (seatRole) await stampSeatOwners(ctx, conversationId, seatRole, hostUserId);
+  };
+  if (adopt) await withOwnersAudit(ctx, adopt, { user_id: args.role!.actor ?? hostUserId }, "seat_adopted", seatIt);
+  else await seatIt();
 
   if (args.bootstrap !== false) {
     const conversation = await ctx.db.get(conversationId);
@@ -723,7 +739,9 @@ export const decommissionAnchor = mutation({
 // Retire one anchor: kill its host session, drop its channel bindings and
 // roster seats, and mark the row. Shared by the admin verb above and by team
 // deletion, which retires every anchor the team owned.
-export async function decommissionAnchorRow(ctx: any, anchor: any): Promise<void> {
+// `keepChannels` leaves the anchor's channel bindings for a caller that moves
+// them to the anchor replacing this one (a fresh role restart).
+export async function decommissionAnchorRow(ctx: any, anchor: any, opts?: { keepChannels?: boolean }): Promise<void> {
   if (anchor.conversation_id) {
     const conv = await ctx.db.get(anchor.conversation_id);
     if (conv) {
@@ -734,7 +752,7 @@ export async function decommissionAnchorRow(ctx: any, anchor: any): Promise<void
       await killConversation(ctx, conv.user_id, { conversation_id: anchor.conversation_id, mark_completed: true }, { retiring: true, cause: "anchor_retire" });
     }
   }
-  const chans = await ctx.db
+  const chans = opts?.keepChannels ? [] : await ctx.db
     .query("anchor_channels")
     .withIndex("by_anchor", (q: any) => q.eq("anchor_id", anchor._id))
     .collect();

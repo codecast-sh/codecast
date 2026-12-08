@@ -14,7 +14,7 @@ import { clientAcceptsBracketedPaste, deliverTextIntoPane, deliveryTimeoutMsFor,
 import { blockAt, functionBlock } from "./test-helpers/sourceRegion";
 import { TmuxDeliveryExhaustedError, TmuxDeliveryJournal, TmuxDeliveryUncertainError } from "./tmuxDeliveryJournal";
 import { DeliveryEchoLedger } from "./deliveryEchoLedger";
-import { stampDeliveryId, withoutDeliveryId } from "@codecast/shared/contracts";
+import { canonicalSlashCommand, stampDeliveryId, withoutDeliveryId } from "@codecast/shared/contracts";
 import { parseTranscriptFor } from "./parser";
 import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice, parseDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
 import { typedMenuReply, typedPollAnswer } from "./typedPollAnswer";
@@ -24,16 +24,19 @@ import { stepTimer } from "./stepTimer";
 import { setKnownValuesForTest } from "./knownValueRedaction";
 import { CloudAgentHoldError, CloudAgentUnsentError } from "./cloudAgents/types";
 import { SwapHeldError } from "./herdTake";
-import { TerminalHoldError } from "./terminalHold";
+import { BlankStartHoldError, PromotionHoldError, RunLimitHoldError, TerminalHoldError } from "./terminalHold";
 import { ForeignWriterHoldError } from "./foreignSessionWriter";
 import { BackendSwitchHoldError } from "./claudeSdk/switchBackend";
 import { ghosttyPane } from "./ghostty";
+import { orcaPane } from "./orca";
 import { unreachableTerminalOf } from "../../shared/contracts/deliveryHold";
-import { CLAUDE_OVERPAINTED_RULE, CLAUDE_TURN_STATUS_LINE, isClaudeRewindDialog } from "./tmuxPaneState.js";
+import { CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, CLAUDE_OVERPAINTED_RULE, CLAUDE_TURN_STATUS_LINE, composerScrolledPastCaret, isClaudeRewindDialog } from "./tmuxPaneState.js";
 import * as interactivePrompt from "./interactivePrompt";
 import { planSessionTeardown } from "./sessionProcessMatcher";
 import { planHandoffTarget } from "./planHandoff";
 import { waitForHandHost } from "./handHostGrace";
+import { materializeFileTags } from "../../shared/contracts/fileAttachment";
+import { createHibernationHarness } from "./test-helpers/hibernationHarness";
 
 
 // The fixture lifts delivery code out of daemon.ts by name; the pane classifiers
@@ -46,7 +49,8 @@ const session = (body: string) => `<session-message from="jxsrc01">\n${body}\n</
 const menu = "Ship the change?\n❯ 1. Deploy\n  2. Deny\nEnter to select · Esc to cancel";
 const cursorMenu = "Ship the change?\n❯ 1. Deploy\n  2. Deny";
 const confirmation = "Confirm deployment\nPress Enter to continue · Esc to cancel";
-const box = (text = "", busy = false) => `────────────────────────────────────────\n❯ ${text}\n────────────────────────────────────────\n${busy ? "esc to interrupt" : "? for shortcuts"}`;
+const rule = "────────────────────────────────────────";
+const box = (text = "", busy = false, topRule = rule) => `${topRule}\n❯ ${text}\n${rule}\n${busy ? "esc to interrupt" : "? for shortcuts"}`;
 const fail = (name: string) => () => { throw new Error(`Unexpected effect: ${name}`); };
 
 let fixtureFactory: ((...args: any[]) => any) | undefined;
@@ -54,13 +58,14 @@ let fixtureFactory: ((...args: any[]) => any) | undefined;
 function fixture(transport = "tmux", cached = true) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "codecast-prompt-guard-"));
   scratch.push(directory);
-  const state = { menu: menu as string | null, composer: "", history: "", busy: false, captureFailure: false, captures: 0, ghosttyScriptable: true };
+  const state = { menu: menu as string | null, composer: "", history: "", busy: false, topRule: undefined as string | undefined, captureFailure: false, captures: 0, ghosttyScriptable: true };
   const events: string[] = [];
   const bodies: string[] = [];
   const commands: string[] = [];
   const captureSizes: number[] = [];
   const reaped: number[] = [];
-  const hooks = { resume: fail("resume") as (...args: unknown[]) => unknown, capture: () => {}, input: (_event: string) => {}, loaded: () => {}, exec: async (_args: string[]) => {}, prepare: async (): Promise<unknown> => null, markWrite: undefined as undefined | ((id: string) => Promise<unknown>) };
+  const killed: string[] = [];
+  const hooks = { resume: fail("resume") as (...args: unknown[]) => unknown, capture: () => {}, input: (_event: string) => {}, loaded: () => {}, exec: async (_args: string[]) => {}, prepare: async (): Promise<unknown> => null, markWrite: undefined as undefined | ((id: string) => Promise<unknown>), promote: async (_conversationId: string): Promise<void> => {} };
   const timers: Array<{ fn: () => unknown; ms: number; cancelled: boolean }> = [];
   const clock = { now: 1_000_000, steps: 0 };
   const step = (ms = 0) => {
@@ -78,7 +83,7 @@ function fixture(transport = "tmux", cached = true) {
     hooks.capture();
     state.captures++;
     if (state.captureFailure) throw new Error("fixture capture unavailable");
-    return state.menu ?? `${state.history}\n${box(state.composer, state.busy)}`;
+    return state.menu ?? `${state.history}\n${box(state.composer, state.busy, state.topRule)}`;
   };
   const input = (event: string, text?: string) => {
     events.push(event);
@@ -180,7 +185,7 @@ function fixture(transport = "tmux", cached = true) {
     tmuxExec, execAsync, redactSecrets, stepTimer,
     // The delivery catch also holds a cloud agent's message; a hold re-drives the scan.
     // No cloud agent owns this fixture's conversation, so every one goes to the pane.
-    CloudAgentHoldError, CloudAgentUnsentError, SwapHeldError, TerminalHoldError, ForeignWriterHoldError, BackendSwitchHoldError, backendSwitchHeld: () => false, pollPendingNow: () => {},
+    CloudAgentHoldError, CloudAgentUnsentError, SwapHeldError, TerminalHoldError, RunLimitHoldError, ForeignWriterHoldError, BackendSwitchHoldError, BlankStartHoldError, PromotionHoldError, backendSwitchHeld: () => false, pollPendingNow: () => {},
     cloudAgents: { deliver: async () => null, forConversation: () => undefined, interrupt: async () => null },
     // A recovery continue restarts a pane that holds its own credential first;
     // this fixture's machine has no fleet store, so no pane is restarted.
@@ -198,8 +203,12 @@ function fixture(transport = "tmux", cached = true) {
     ensureTmuxPaneWide: async () => {}, glyphlessPromptPattern: () => null,
     classifyGlyphlessClientPaneState: fail("glyphless classification"), paneHasNoAgent: async () => false,
     acceptTrustPrompt: fail("trust input"), answerResumeCwdPicker: fail("cwd input"), DEAD_PANE_ERROR: "dead",
-    CLAUDE_OVERPAINTED_RULE,
+    CLAUDE_OVERPAINTED_RULE, composerScrolledPastCaret,
+    // An agent is alive in the pane and it is not a headless run: the unknown-screen path's two questions.
+    panePresenceVerdict: async () => "live", paneHeadlessAgent: async () => null,
     CLAUDE_TURN_STATUS_LINE,
+    CLAUDE_COMPOSER_SCROLLED_ABOVE,
+    CLAUDE_COMPOSER_SCROLLED_BELOW,
     log: () => {}, logDelivery: () => {}, logConvexFailure: fail("convex failure"),
     // Free variables of the lifted delivery path. The real helper where it is
     // importable; for the two that live in daemon.ts, the answer this fixture's
@@ -241,7 +250,7 @@ function fixture(transport = "tmux", cached = true) {
       statuses.push({ messageId: id, status: "injected" });
       injectedMessageTs.set(id, { ts: clock.now, conversationId: "conv", confirmed: false, pasted: false });
     },
-    clearUnresolvablePane: () => {}, noteUnresolvablePane: fail("rebuild"),
+    clearUnresolvablePane: () => {}, killTmuxSessionAndTree: async (name: string) => { killed.push(name); },
     // herdr's API answers, but no pane holds the agent's tty: the injector's
     // real failure when it cannot find the pane a person resumed the session in.
     findHerdrPaneForTty: async () => null, herdrRequest: fail("herdr request"),
@@ -253,10 +262,27 @@ function fixture(transport = "tmux", cached = true) {
       sendKeys: async (_tty: string, keys: string[]) => { for (const key of keys) input(["\r", "Return"].includes(key) ? "Enter" : key); },
       readScreen: async () => capture(),
     }),
+    // Orca's CLI: one live terminal for the agent's pane; `send --text` writes raw bytes.
+    orcaPaneKeyOf: () => "tab-1:leaf-2",
+    orcaPane: (paneKey: string | undefined, bracketed: boolean, log: (line: string) => void) => orcaPane(paneKey, bracketed, log, {
+      cli: () => "/Applications/Orca.app/Contents/Resources/bin/orca",
+      run: async (_cli: string, args: string[]) => {
+        if (args[1] === "list") return JSON.stringify({ ok: true, result: { terminals: [{ handle: "term_t", tabId: "tab-1", leafId: "leaf-2", writable: true }] } });
+        if (args[1] === "read") return JSON.stringify({ ok: true, result: { terminal: { latestCursor: "100", tail: args.includes("--cursor") ? capture().split("\n") : [] } } });
+        const text = args[args.indexOf("--text") + 1];
+        if (text === "\r") input("Enter");
+        else if (text.startsWith("\x1b[200~")) input("paste", text.slice(6, -6));
+        else if (/^[0-9]$/.test(text)) input(text);
+        else input("paste", text);
+        return JSON.stringify({ ok: true, result: {} });
+      },
+    }),
     hasOpenBackgroundWork: () => false, subagentActiveAgoMs: () => Infinity,
     planSessionTeardown, acquireSessionProcessOwnership: async () => "owned",
     reapPidTree: async (pid: number) => { reaped.push(pid); return 1; }, sessionProcessCache: new Map(),
     workflowAgentTranscriptPathFor: async () => null, isSessionCircuitOpen: () => false,
+    // No session here is a subagent transcript (subagentPromotion.ts).
+    holdForInProcessSubagent: (file: unknown, conversationId: string) => hooks.promote(conversationId),
     // No session here last ran by hand in another terminal (handHostGrace.ts).
     waitForHandHost, deadClaims: new Map(), registryRegistrationFor: () => null, MACHINE_BOOTED_AT: 0,
     resetSessionDeliveryFailures: () => {}, materializedSessions: new Set(), postDeliveryHealthCheck: async () => {},
@@ -267,11 +293,13 @@ function fixture(transport = "tmux", cached = true) {
     restoreSuspendedAgent: async () => false,
     prepareTmuxDelivery: async () => hooks.prepare(), TmuxDeliveryUncertainError, TmuxDeliveryExhaustedError,
     DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice,
+    // No message here carries a web-attached file tag, so nothing is fetched.
+    materializeFileTags, downloadAttachedFile: fail("downloadAttachedFile"),
     // The receipt journal the inject path opens when a delivery identity rides
     // along: a private one per fixture, so no test reads the machine's.
     tmuxDeliveryJournal: () => (journal ??= new TmuxDeliveryJournal(path.join(directory, "delivery.sqlite"))),
     deliveryEchoLedger: () => (echoes ??= new DeliveryEchoLedger(path.join(directory, "echoes.sqlite"))),
-    stampDeliveryId, withoutDeliveryId,
+    stampDeliveryId, withoutDeliveryId, canonicalSlashCommand,
     parseTranscriptFor,
     selfHealIfTimersStalled: () => {}, assertLegacyDeliveryEnvelope: () => {},
     messagesInFlight: new Map(), conversationDeliveryActive: new Set(), injectedMessageTs,
@@ -283,23 +311,23 @@ function fixture(transport = "tmux", cached = true) {
   };
   if (!fixtureFactory) {
     const names = [
-      "parsePollMessage", "pollDeclineText", "pollMenuSteps", "extractTmuxLiveRegion", "newestPaintedFrame", "isCodexTrustDialog", "isCodexUpdateDialog", "isCursorLoginScreen", "isCodexLoginScreen", "isAgentLoginScreen", "signedOutError", "composerReadHeight", "isClaudeBypassWarning",
-      "classifyTmuxLiveState", "livenessFromTmuxState", "isResumeCwdPicker", "turnStartedAtFor", "paneTextAfterLastMatch",
+      "parsePollMessage", "pollDeclineText", "pollMenuSteps", "extractTmuxLiveRegion", "newestPaintedFrame", "isCodexTrustDialog", "isCodexUpdateDialog", "isCursorLoginScreen", "isCodexLoginScreen", "isGrokLoginScreen", "agentAtLoginScreen", "isAgentLoginScreen", "signedOutError", "composerReadHeight", "isClaudeBypassWarning",
+      "classifyTmuxLiveState", "backgroundAgentPanelOnPane", "claudeTurnRunningOnPane", "livenessFromTmuxState", "isResumeCwdPicker", "turnStartedAtFor", "paneTextAfterLastMatch",
       "isDeliveryVerdict", "assertPromptAbsent", "inputGuard", "captureTmuxLiveState", "autoContinueArmedOnPane", "ensureTmuxReady", "withTmuxLock", "drainTmuxComposer", "tmuxComposerText", "tmuxComposerDraft",
       "tmuxWatchablePrefix", "promptIsOwnText", "holdScreen", "surfaceHeldDialog", "tmuxComposerPayloadMatcher", "tmuxComposerHoldsPayload", "composerShowsOnlyPayloadTail", "matchAtFullWindowSize", "awaitTmuxComposerPayload", "normalizePromptText",
-      "captureTmuxComposerPane", "stripAnsi", "stripTmuxFaintText", "tmuxComposerRegion", "tmuxPromptStillHasInput", "tmuxPromptShowsPastePlaceholder", "pasteChipLines", "pasteChipContradicts",
+      "captureTmuxComposerPane", "stripAnsi", "stripTmuxFaintText", "lineEndingAt", "skipSuggestionMenu", "composerTextStart", "tmuxComposerRegion", "tmuxPromptStillHasInput", "tmuxPromptShowsPastePlaceholder", "pasteChipLines", "pasteChipContradicts",
       "tmuxPaneShowsBlockingPrompt", "takeTmuxSubmitVerdict", "recordTmuxSubmitVerdict", "verifyTmuxSubmitAfterPaste", "runTmuxSubmitVerify",
       "deliverIntoPane", "paneInteractiveQuestion", "paneInteractivePrompt", "transcriptEchoes", "injectViaTmux", "injectViaTmuxInner",
-      "planHighlightStep", "selectRowHasLabel", "selectHighlightedOption", "isClaudeIdleResumeDialog", "isIdleResumeOptionRow",
+      "planHighlightStep", "selectRowHasLabel", "highlightFailureCount", "trustHighlightHold", "selectHighlightedOption", "isClaudeIdleResumeDialog", "isIdleResumeOptionRow",
       "buildAppleScript", "captureAppleScriptPane", "injectViaAppleScript", "writeTerminalInjectionScript",
       "findKittyWindowId", "mapKeyForKitty", "kittySendText", "writeKittyInjectionPayload", "injectViaKitty",
-      "findWezTermPaneId", "weztermSendText", "weztermSendKeys", "injectViaWezTerm", "injectViaGhostty", "herdrKey", "injectViaHerdr", "noteUnreachableAgent", "injectThroughPane", "normalizeTty", "getTerminalLabel", "injectViaTerminal",
+      "findWezTermPaneId", "weztermSendText", "weztermSendKeys", "injectViaWezTerm", "injectViaGhostty", "herdrKey", "injectViaHerdr", "noteUnreachableAgent", "noteUnresolvablePane", "injectThroughPane", "normalizeTty", "getTerminalLabel", "terminalLacksInjector", "injectViaTerminal",
       "deliverMessage", "deliverMessageIntoSession", "launchPromptCarried", "settleLaunchPrompt", "injectedMarkSettled", "rependAfterAttempt",
       "autoResumeSessionInner", "probeStartedPane", "classifyStartedPane", "paneContentAfterLaunchEcho", "heldFatal",
     ];
     const constants = [
-      "RESUME_CWD_PICKER_RE", "HOLD_SCREEN_ROWS", "DRAIN_MAX_CYCLES", "TMUX_WINDOW_WIDTH", "TMUX_WINDOW_HEIGHT", "TMUX_SIZE_ARGS", "TMUX_ONLY_TERMINALS", "DELIVERY_TIMEOUT_MS", "IN_FLIGHT_GRACE_MS", "TRUST_PROMPT_RE",
-      "PANE_TITLE_WORKING", "PANE_REBUILD_THRESHOLD", "PANE_REBUILD_WINDOW_MS", "PANE_REBUILD_MIN_GAP_MS", "unresolvablePanes", "SUBMIT_VERDICT_TTL_MS", "submitVerdicts", "INJECTED_MARK_SETTLE_CAP_MS",
+      "RESUME_CWD_PICKER_RE", "COMPOSER_RULE", "HOLD_SCREEN_ROWS", "UNREADABLE_SCREEN_HOLD_REASON", "MID_TURN_COMMAND_HOLD_REASON", "TURN_SPINNER_OR_INTERRUPT", "DRAIN_MAX_CYCLES", "TMUX_WINDOW_WIDTH", "TMUX_WINDOW_HEIGHT", "TMUX_SIZE_ARGS", "INJECTABLE_TERMINALS", "DELIVERY_TIMEOUT_MS", "IN_FLIGHT_GRACE_MS", "TRUST_PROMPT_RE",
+      "PANE_TITLE_WORKING", "PANE_REBUILD_THRESHOLD", "PANE_REBUILD_WINDOW_MS", "PANE_REBUILD_MIN_GAP_MS", "unresolvablePanes", "UNRESOLVABLE_PANE_ERRORS", "highlightFailures", "highlightPane", "HIGHLIGHT_HOLD_AFTER_FAILURES", "HIGHLIGHT_HOLD_REASON", "SUBMIT_VERDICT_TTL_MS", "submitVerdicts", "INJECTED_MARK_SETTLE_CAP_MS",
       "ANSI_ESCAPE_RE", "MACHINE_WAKE_IDLE_RESUME_CHOICE", "LAUNCH_PROMPT_CARRY_MS", "LAUNCH_PROMPT_SETTLE_MS", "LAUNCH_SCRIPTS_DIRNAME", "STARTED_FATAL_CONFIRM_MS", "fatalPaneSince",
     ].map(name => {
       const line = source.split("\n").find(l => new RegExp(`^(?:export )?\\s*const ${name} =`).test(l));
@@ -326,6 +354,7 @@ function fixture(transport = "tmux", cached = true) {
     };
     const code = [
       blockAt(source, source.indexOf("class InputBlockedError")).text,
+      blockAt(source, source.indexOf("class UnreadableScreenError")).text,
       blockAt(source, source.indexOf("const WEZTERM_KEY_SEQUENCES:")).text.replace(/},?$/, "};"),
       "class UndeliverableMessageError extends Error {}",
       source.slice(fatalStart, source.indexOf("];", fatalStart) + 2),
@@ -340,11 +369,11 @@ function fixture(transport = "tmux", cached = true) {
       "const handlePendingMessagesUpdate = handlePendingMessageBatch;",
     ].join("\n").replace(/^export /gm, "");
     fixtureFactory = new Function(...Object.keys(deps), new Bun.Transpiler({ loader: "ts" }).transformSync(code) +
-      "; return { deliverMessage, injectViaTmux, injectViaTerminal, handlePendingMessagesUpdate, scheduleMessageRetry, parsePollMessage, parseInteractivePrompt, buildAppleScript, inputGuard, assertPromptAbsent, InputBlockedError, autoResumeSessionInner, probeStartedPane, resumeReadiness, resumeWarnings, propagation: [propagation0, propagation1, propagation2, propagation3] };") as (...args: any[]) => any;
+      "; return { deliverMessage, injectViaTmux, injectViaTerminal, handlePendingMessagesUpdate, scheduleMessageRetry, parsePollMessage, parseInteractivePrompt, buildAppleScript, inputGuard, assertPromptAbsent, InputBlockedError, autoResumeSessionInner, probeStartedPane, resumeReadiness, resumeWarnings, propagation: [propagation0, propagation1, propagation2, propagation3], MID_TURN_COMMAND_HOLD_REASON };") as (...args: any[]) => any;
   }
   const api = fixtureFactory(...Object.values(deps));
   return {
-    ...api, reaped, state, events, bodies, holds, commands, captureSizes, hooks, timers, clock, prompt, launchPromptCarries, directory, pendingInteractivePrompts, lastEmittedSyntheticPrompt, closed, statuses, deps,
+    ...api, reaped, killed, state, events, bodies, holds, commands, captureSizes, hooks, timers, clock, prompt, launchPromptCarries, directory, pendingInteractivePrompts, lastEmittedSyntheticPrompt, closed, statuses, deps,
     deliver: (body: string, id = "update") => api.deliverMessage("conv", body, deps.conversationCache, syncService, id, {}),
     scan: async (rows: Array<{ _id: string; content: string; delivery_force?: boolean }>) => {
       for (const row of rows) messages.set(row._id, { ...row, conversation_id: "conv" });
@@ -614,6 +643,63 @@ describe("machine prompt delivery safety", () => {
     expect(f.events).not.toContain("Escape");
   });
 
+  // jx7ey2y, 2026-11-20: the web's "/model opus" was typed into the turn a
+  // resumed session's "continue" had started. Claude Code queued it and never
+  // ran it, so the session stayed on Fable and every resume relaunched it there.
+  describe("a slash command sent mid-turn", () => {
+    const queue = [{ _id: "model", content: "/model opus" }, { _id: "next", content: "continue" }];
+    const midTurn = () => {
+      const f = fixture();
+      f.state.menu = null;
+      f.pendingInteractivePrompts.clear();
+      f.state.busy = true;
+      return f;
+    };
+
+    test("waits out the turn, then goes in ahead of the message queued behind it", async () => {
+      const f = midTurn();
+      await f.scan(queue);
+      // Nothing typed. The command is held with its reason, without spending a retry.
+      expect(f.bodies).toEqual([]);
+      expect(f.state.composer).toBe("");
+      expect(f.events).toEqual(["hold:model"]);
+      expect(f.holds).toEqual([{ id: "model", holdReason: f.MID_TURN_COMMAND_HOLD_REASON }]);
+      expect(f.timers.filter((t: { ms: number; cancelled: boolean }) => t.ms === 1000 && !t.cancelled)).toEqual([]);
+      // While the turn runs the conversation is skipped, so "continue" stays behind it.
+      await f.scan(queue);
+      expect(f.bodies).toEqual([]);
+      expect(f.events).toEqual(["hold:model"]);
+      // The turn settles: the status write releases the hold and runs the scan again.
+      let redriven = 0;
+      setPendingRedrive(() => { redriven++; });
+      f.state.busy = false;
+      const status = createHibernationHarness();
+      status.trackSessionPaneForTests("sid", "target", { status: "thinking" });
+      status.sendAgentStatus({ updateSessionAgentStatus: async () => true }, "conv", "sid", "idle");
+      expect(redriven).toBe(1);
+      expect(promptHoldRemainingMs("conv")).toBe(0);
+      await f.scan(queue);
+      expect(f.bodies).toEqual(["/model opus", "continue"]);
+    });
+
+    test("is not held on an idle pane that only reads busy", async () => {
+      // An idle compaction leaves the turn status line painted over the
+      // composer's top rule (jx7aztd). That pane reads busy, but no turn runs
+      // there, and a command held on it would wait for hours.
+      const f = midTurn();
+      f.state.busy = false;
+      f.state.topRule = `✽─Jitterbugging… ───1──4──13${"─".repeat(40)}`;
+      await f.scan([queue[0]]);
+      expect(f.bodies).toEqual(["/model opus"]);
+    });
+
+    test("goes in mid-turn when the sender chose Send anyway", async () => {
+      const f = midTurn();
+      await f.scan([{ ...queue[0], delivery_force: true }]);
+      expect(f.bodies).toEqual(["/model opus"]);
+    });
+  });
+
   for (const cached of [true, false]) test.each([
     menu,
     menu.replace("Enter to select", '    Explanation: "? for shortcuts" is quoted.\nEnter to select'),
@@ -679,6 +765,52 @@ describe("machine prompt delivery safety", () => {
     await f.scan([{ _id: "held", content: "please continue", delivery_force: true }]);
     expect(f.bodies).toEqual(["please continue"]);
     expect(f.events.filter((e: string) => e.startsWith("hold:"))).toEqual(["hold:held"]);
+  });
+
+  // jx783qs (2026-11-17): a pane the classifier could not read held its
+  // session's messages for 11 hours under "waiting for terminal input
+  // confirmation", which told the sender nothing. The hold now says the screen
+  // is unreadable and carries it, so the sender can look and Send anyway.
+  test("a screen the classifier cannot read is named and shown on the held message", async () => {
+    const f = fixture();
+    f.pendingInteractivePrompts.clear();
+    f.state.menu = "  a screen with no composer, no rule and no dialog footer\n  that no rule in the classifier knows";
+    await f.scan([{ _id: "held", content: "please continue" }]);
+    expect(f.bodies).toEqual([]);
+    // The hold re-pends on its own timer, at the hold pace rather than the retry ladder.
+    await f.timers.find((timer: { ms: number }) => timer.ms === 5000)!.fn();
+    expect(f.holds[0]?.holdReason).toBe("the terminal shows a screen Codecast can't read");
+    expect(f.holds[0]?.holdScreen).toContain("that no rule in the classifier knows");
+    // Send anyway on that screen writes the message instead of holding it again.
+    f.hooks.input = (event: string) => { if (event === "paste") f.state.menu = null; };
+    await f.scan([{ _id: "held", content: "please continue", delivery_force: true }]);
+    expect(f.bodies).toEqual(["please continue"]);
+  });
+
+  // A held delivery whose pane screen cannot be read used to be held for ever:
+  // the unreadable-screen error was wrapped as an unverified-input hold and
+  // rethrown before the pane-rebuild count ran, so nothing ever replaced the pane.
+  test("a pane whose screen stays unreadable is rebuilt after the streak, not held for ever", async () => {
+    const f = fixture();
+    f.pendingInteractivePrompts.clear();
+    f.state.menu = "  a screen with no composer, no rule and no dialog footer\n  that no rule in the classifier knows";
+    const resumes: unknown[][] = [];
+    f.hooks.resume = (...args: unknown[]) => { resumes.push(args); return true; };
+    // Each hold re-pends on its own timer; the scanner then takes the message again.
+    const retry = async () => {
+      await f.timers.find((timer: { ms: number; cancelled: boolean }) => timer.ms === 5000 && !timer.cancelled)!.fn();
+      f.timers.length = 0;
+      f.clock.now += 20_000;
+    };
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      await f.scan([{ _id: "held", content: "please continue" }]);
+      await retry();
+    }
+    expect(f.killed).toEqual([]);
+    expect(resumes).toEqual([]);
+    await f.scan([{ _id: "held", content: "please continue" }]);
+    expect(f.killed).toEqual(["target"]);
+    expect(resumes).toHaveLength(1);
   });
 
   // The held screen syncs beside the message and goes to daemon.log, so a
@@ -960,7 +1092,7 @@ describe("machine prompt delivery safety", () => {
     await expect(f.probeStartedPane(entry, f.assertPromptAbsent)).rejects.toThrow("human answer");
   });
 
-  for (const transport of ["kitty", "WezTerm", "ghostty", "iTerm.app", "Apple_Terminal"]) {
+  for (const transport of ["kitty", "WezTerm", "ghostty", "Orca", "iTerm.app", "Apple_Terminal"]) {
     for (const format of [session]) test.each([menu, confirmation])(`${transport}: ${format.name} literal dialog stays composer text: %s`, async literal => {
       const f = fixture(transport);
       f.state.menu = null;
@@ -1002,7 +1134,7 @@ describe("machine prompt delivery safety", () => {
     });
   }
 
-  test.each(["kitty", "WezTerm", "ghostty", "iTerm.app"])("%s rechecks after paste before submitting", async transport => {
+  test.each(["kitty", "WezTerm", "ghostty", "Orca", "iTerm.app"])("%s rechecks after paste before submitting", async transport => {
     const f = fixture(transport);
     f.state.menu = null;
     f.hooks.input = (event: string) => { if (event === "paste") f.state.menu = menu; };
@@ -1038,7 +1170,9 @@ describe("machine prompt delivery safety", () => {
   // sender saw only "Connecting...". It is held now, naming the terminal, at a
   // slow recheck that spends no retries, and the person's process is left alone.
   // Ghostty is typed into through AppleScript, so it holds only when that is out of reach.
-  test.each([["Alacritty", "Alacritty"], ["ghostty", "Ghostty"]])("a live agent in %s is held with the terminal named, never retried or replaced", async (transport, label) => {
+  // A terminal with no injector at all (VS Code's) once went down the iTerm2
+  // AppleScript path and failed every attempt, as Orca did before it had one.
+  test.each([["Alacritty", "Alacritty"], ["ghostty", "Ghostty"], ["vscode", "vscode"]])("a live agent in %s is held with the terminal named, never retried or replaced", async (transport, label) => {
     const f = fixture(transport);
     f.state.ghosttyScriptable = false;
     f.hooks.resume = () => { throw new Error("resumed beside the person's own process"); };
@@ -1054,6 +1188,23 @@ describe("machine prompt delivery safety", () => {
     expect(unreachableTerminalOf(f.holds[0]?.holdReason)).toBe(label);
     expect(f.reaped).toEqual([]);
     expect(f.bodies).toEqual([]);
+  });
+
+  // pl-1134: a subagent a person took over runs as its own process only once
+  // the copy inside its parent's process has stopped. Until then the message
+  // is held with that reason, at the hold's pace, before any process lookup
+  // or resume could start a second copy.
+  test("a subagent whose in-process copy still runs is held, never looked up or resumed", async () => {
+    const f = fixture();
+    f.hooks.promote = async () => { throw new PromotionHoldError("waiting for its parent to stop it"); };
+    f.hooks.resume = () => { throw new Error("resumed beside the in-process copy"); };
+    await f.scan([{ _id: "update", content: "take it from here", retry_count: 0 } as any]);
+    const rechecks = f.timers.filter((t: { ms: number }) => t.ms < 180_000);
+    expect(rechecks.map((t: { ms: number }) => t.ms)).toEqual([10_000]);
+    await rechecks[0].fn();
+    expect(f.holds).toEqual([{ id: "update", holdReason: "waiting for its parent to stop it" }]);
+    expect(f.bodies).toEqual([]);
+    expect(f.reaped).toEqual([]);
   });
 
   test("AppleScript defaults preserve human submit and explicit poll scripts", () => {
@@ -1086,6 +1237,29 @@ describe("machine prompt delivery safety", () => {
       // Terminal, from the local echo: an "injected" row waits on ingest, and the
       // healer re-pends it for a second paste when ingest stalls (jx74wc8).
       expect(f.statuses).toContainEqual(expect.objectContaining({ messageId: "update", status: "delivered" }));
+    });
+
+    // A spawn's delivery is already running when the start carries its brief,
+    // and tries the cloud rail on every tick of its wait. That rail failing for
+    // a local conversation must not erase the carry's echo record, or the
+    // brief's transcript turn never carries its row id and the server cannot
+    // name its sender.
+    test.each([true, false])("leaves the launch's echo record for the transcript turn to pair (session linked: %s)", async cached => {
+      const f = fixture("tmux", cached);
+      f.state.menu = null;
+      const ledger = f.deps.deliveryEchoLedger();
+      f.deps.cloudAgents.deliver = async () => {
+        if (!f.launchPromptCarries.size) {
+          carry(f, { taken: true });
+          ledger.expect({ messageId: "update", conversationId: "conv", payload: "the brief" });
+        }
+        return null;
+      };
+      await expect(f.deliver("the brief")).resolves.toBe(true);
+      expect(f.bodies).toEqual([]);
+      // The ledger keeps the real clock, not the fixture's.
+      const stamped = ledger.stamp("conv", [{ messageUuid: "u1", role: "human", content: "the brief", timestamp: Date.now() + 1000 }]);
+      expect(stamped[0].deliveryIds).toEqual(["update"]);
     });
 
     test("keeps the carry when the delivered mark fails, so the retry settles it instead of pasting", async () => {

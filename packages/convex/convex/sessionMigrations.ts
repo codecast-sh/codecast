@@ -48,12 +48,19 @@ import { verifyApiToken } from "./apiTokens";
 import { Id } from "./_generated/dataModel";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { enqueueTargetedResume, findPullableConversation, performMoveSessionToDevice, performReassignToDevice } from "./devices";
+import { templateHostOf } from "./lib/templateHost";
+export { templateHostOf };
 import { findSharedCheckoutOccupant } from "./cloudPlacement";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { resolveLabelConvIds } from "./buckets";
 import { isDaemonManagedRow, listLiveManagedSessions } from "./lib/liveSessions";
-import { DAEMON_COMMAND_TTL_MS, fromConvexAgentType } from "@codecast/shared/contracts";
+import { DAEMON_COMMAND_TTL_MS, isClosedSession } from "@codecast/shared/contracts";
 import { invalidBringPaths } from "@codecast/shared/contracts/moveRehearsal";
+import {
+  type MigrationDirection, type MigrationStatus, IN_FLIGHT_STATUSES, TERMINAL_STATUSES, type PlannedRow, type SkippedRow, type PlanConversation, type TemplateHost, planMigration, summarizeBatch, STALE_MIGRATION_MS, isStaleMigration, DEFAULT_WAIT_FOR_IDLE_MS, MAX_WAIT_FOR_IDLE_MS, DEFAULT_CONCURRENCY, MAX_CONCURRENCY, MAX_BATCH_ROWS,
+} from "./lib/sessionMigrationPlan";
+// planMigration is the one planning rule; resourceOffload plans its offloads through it from here.
+export { planMigration };
 
 export async function getAuthenticatedUserId(ctx: { db: any }, apiToken?: string): Promise<Id<"users"> | null> {
   const sessionUserId = await getAuthUserId(ctx as any);
@@ -64,175 +71,6 @@ export async function getAuthenticatedUserId(ctx: { db: any }, apiToken?: string
   }
   return null;
 }
-
-// ── Pure planning ────────────────────────────────────────────────────────────
-
-export type MigrationDirection = "to_cloud" | "to_local";
-
-export type MigrationStatus =
-  | "queued"
-  | "waiting_idle"
-  | "quiescing"
-  | "transferring"
-  | "switching"
-  | "resuming"
-  | "done"
-  | "failed"
-  | "cancelled";
-
-/** Statuses a runner is still advancing. */
-export const IN_FLIGHT_STATUSES: ReadonlySet<MigrationStatus> = new Set<MigrationStatus>([
-  "waiting_idle",
-  "quiescing",
-  "transferring",
-  "switching",
-  "resuming",
-]);
-
-export const TERMINAL_STATUSES: ReadonlySet<MigrationStatus> = new Set<MigrationStatus>([
-  "done",
-  "failed",
-  "cancelled",
-]);
-
-type PlanDevice = {
-  device_id: string;
-  is_remote?: boolean;
-  last_seen: number;
-  label?: string;
-};
-
-type PlanConversation = {
-  _id: string;
-  session_id?: string;
-  title?: string;
-  short_id?: string;
-  owner_device_id?: string;
-  agent_type?: string;
-  status?: string;
-  inbox_killed_at?: number;
-  is_subagent?: boolean;
-  /** Why it cannot move on its own (heldReason), set by annotateHeld before planning. */
-  held?: string | null;
-  cloud_placement?: string;
-  migration?: { batch_id: string } | null;
-};
-
-export type PlannedRow = {
-  conversation_id: string;
-  session_id?: string;
-  title?: string;
-  short_id?: string;
-  direction: MigrationDirection;
-  from_device_id?: string;
-  to_device_id: string;
-  executor_device_id: string;
-  /** The executor is offline: the row waits in its queue and starts when that
-   *  machine's daemon checks in (reissueWaitingMigrations). Its label. */
-  waits_for?: string;
-};
-
-export type SkippedRow = { conversation_id: string; short_id?: string; title?: string; reason: string };
-
-/** The ONE rule for which direction a row moves and which daemon does the work. */
-export function planMigration(opts: {
-  conversations: PlanConversation[];
-  devices: PlanDevice[];
-  targetDeviceId: string;
-  now: number;
-}): { rows: PlannedRow[]; skipped: SkippedRow[] } {
-  const { now } = opts;
-  const byId = new Map(opts.devices.map((d) => [d.device_id, d]));
-  const target = byId.get(opts.targetDeviceId);
-  const online = (d: PlanDevice | undefined) => !!d && now - d.last_seen < DEVICE_ONLINE_MS;
-  const mostRecentOnlineLocal = opts.devices
-    .filter((d) => !d.is_remote && online(d))
-    .sort((a, b) => b.last_seen - a.last_seen)[0];
-  const rows: PlannedRow[] = [];
-  const skipped: SkippedRow[] = [];
-  const seen = new Set<string>();
-  for (const c of opts.conversations) {
-    const skip = (reason: string) => skipped.push({ conversation_id: c._id, short_id: c.short_id, title: c.title, reason });
-    if (seen.has(c._id)) continue;
-    seen.add(c._id);
-    if (!target) { skip("the destination device is not registered"); continue; }
-    // An ended session can still come home: its files and transcript are on the host.
-    if (c.status === "completed" && target.is_remote) { skip("the session has ended"); continue; }
-    if (c.inbox_killed_at) { skip("the session was killed"); continue; }
-    if (c.held) { skip(c.held); continue; }
-    if (c.migration) { skip(`already migrating (${c.migration.batch_id})`); continue; }
-    if (c.cloud_placement === "pending") { skip("still being placed on the cloud host"); continue; }
-    if (fromConvexAgentType(c.agent_type) !== "claude") { skip("only Claude Code sessions can be transferred"); continue; }
-    if (!c.session_id) { skip("the session has no transcript yet"); continue; }
-    const owner = c.owner_device_id ? byId.get(c.owner_device_id) : undefined;
-    if (c.owner_device_id === opts.targetDeviceId) { skip(`already on ${target.label ?? "that device"}`); continue; }
-    if (target.is_remote) {
-      if (owner?.is_remote) { skip("moving between two cloud hosts is not supported"); continue; }
-      // The transcript and worktree live on the OWNER: only it can push them,
-      // so an offline owner's row waits for it. An unowned row (legacy) is a
-      // best-effort push from the freshest laptop.
-      const executor = owner ?? mostRecentOnlineLocal;
-      if (!executor) { skip("no online local machine can run the transfer (start the codecast daemon on your laptop)"); continue; }
-      rows.push({
-        conversation_id: c._id, session_id: c.session_id, title: c.title, short_id: c.short_id,
-        direction: "to_cloud", from_device_id: c.owner_device_id, to_device_id: target.device_id, executor_device_id: executor.device_id,
-        ...(online(executor) ? {} : { waits_for: executor.label ?? "its machine" }),
-      });
-    } else {
-      if (!owner?.is_remote) { skip("only sessions on a cloud host can be brought back (use Run on this device for a laptop-to-laptop move)"); continue; }
-      // The destination runs the transfer, so an offline destination's row
-      // waits for it rather than being refused: a laptop whose heartbeat is
-      // late under load is still the machine that will pull it.
-      rows.push({
-        conversation_id: c._id, session_id: c.session_id, title: c.title, short_id: c.short_id,
-        direction: "to_local", from_device_id: c.owner_device_id, to_device_id: target.device_id, executor_device_id: target.device_id,
-        ...(online(target) ? {} : { waits_for: target.label ?? "the destination" }),
-      });
-    }
-  }
-  return { rows, skipped };
-}
-
-/** A batch's roll-up from its rows: what the list card shows. */
-export function summarizeBatch(rows: Array<{ status: MigrationStatus }>, cancelledAt?: number | null): {
-  total: number; done: number; failed: number; cancelled: number; active: number; queued: number;
-  state: "running" | "done" | "partial" | "failed" | "cancelled" | "empty";
-} {
-  const counts = { total: rows.length, done: 0, failed: 0, cancelled: 0, active: 0, queued: 0 };
-  for (const r of rows) {
-    if (r.status === "done") counts.done++;
-    else if (r.status === "failed") counts.failed++;
-    else if (r.status === "cancelled") counts.cancelled++;
-    else if (r.status === "queued") counts.queued++;
-    else counts.active++;
-  }
-  let state: "running" | "done" | "partial" | "failed" | "cancelled" | "empty";
-  if (counts.total === 0) state = "empty";
-  else if (counts.active > 0 || counts.queued > 0) state = "running";
-  else if (counts.done === counts.total) state = "done";
-  else if (counts.done === 0 && counts.cancelled === counts.total) state = "cancelled";
-  else if (counts.done === 0 && cancelledAt && counts.failed === 0) state = "cancelled";
-  else if (counts.done === 0) state = "failed";
-  else state = "partial";
-  return { ...counts, state };
-}
-
-/**
- * A fenced in-flight row whose runner has gone quiet this long is treated as
- * crashed: the fence is lifted so the session can be served again where it
- * still lives, and the row fails with a reason a human can act on.
- */
-export const STALE_MIGRATION_MS = 30 * 60 * 1000;
-
-export function isStaleMigration(row: { status: MigrationStatus; updated_at: number }, now: number): boolean {
-  return IN_FLIGHT_STATUSES.has(row.status) && now - row.updated_at > STALE_MIGRATION_MS;
-}
-
-export const DEFAULT_WAIT_FOR_IDLE_MS = 10 * 60 * 1000;
-export const MAX_WAIT_FOR_IDLE_MS = 6 * 60 * 60 * 1000;
-export const DEFAULT_CONCURRENCY = 2;
-export const MAX_CONCURRENCY = 4;
-export const MAX_BATCH_ROWS = 200;
 
 function newBatchId(): string {
   const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -292,22 +130,38 @@ export async function reissueWaitingMigrations(ctx: { db: any }, userId: Id<"use
  * session like any other; one without (a Task subagent inside its parent's
  * process) moves with its parent. A workflow step stays: its runner watches it
  * through a handle on the machine it started on, and a moved step reads as a
- * dead station.
+ * dead station. The runs are read by key from the conversations judged: a
+ * step is spawned nested under its run's own session, so the parent's live runs
+ * (every one, by_primary_status: a person's session that launched several points
+ * at its newest alone) and its pointer name the run, and a step the runner
+ * reported by its session id names it itself. An account holds thousands of
+ * live runs (parked at a queue for weeks), too many to scan.
  */
 export type MovabilityFacts = { live: Set<string>; stepRefs: Set<string>; runParents: Set<string> };
 
-export async function movabilityFacts(ctx: { db: any }, userId: Id<"users">): Promise<MovabilityFacts> {
+export async function movabilityFacts(ctx: { db: any }, userId: Id<"users">, convs: ReadonlyArray<{ workflow_run_id?: string; parent_conversation_id?: string }>): Promise<MovabilityFacts> {
   const live = new Set(
     (await listLiveManagedSessions(ctx, userId)).filter((s) => s.conversation_id && isDaemonManagedRow(s)).map((s) => String(s.conversation_id)),
   );
+  const runs = new Map<string, any>();
+  const byId = async (id: string | undefined) => { if (id && !runs.has(String(id))) runs.set(String(id), await ctx.db.get(id)); };
+  const parentsRead = new Set<string>();
+  for (const c of convs) {
+    await byId(c.workflow_run_id);
+    const parentId = c.parent_conversation_id ? String(c.parent_conversation_id) : null;
+    if (!parentId || parentsRead.has(parentId)) continue;
+    parentsRead.add(parentId);
+    await byId((await ctx.db.get(parentId))?.workflow_run_id);
+    for (const status of ["running", "paused"] as const) {
+      for (const r of await ctx.db.query("workflow_runs").withIndex("by_primary_status", (q: any) => q.eq("primary_conversation_id", parentId).eq("status", status)).collect()) runs.set(String(r._id), r);
+    }
+  }
   const stepRefs = new Set<string>();
   const runParents = new Set<string>();
-  for (const status of ["running", "paused"] as const) {
-    const runs = await ctx.db.query("workflow_runs").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", status)).collect();
-    for (const run of runs) {
-      if (run.primary_conversation_id) runParents.add(String(run.primary_conversation_id));
-      for (const n of run.node_statuses ?? []) if (n.status === "running" && n.session_id) stepRefs.add(n.session_id);
-    }
+  for (const run of runs.values()) {
+    if (!run || String(run.user_id) !== String(userId) || (run.status !== "running" && run.status !== "paused")) continue;
+    if (run.primary_conversation_id) runParents.add(String(run.primary_conversation_id));
+    for (const n of run.node_statuses ?? []) if (n.status === "running" && n.session_id) stepRefs.add(n.session_id);
   }
   return { live, stepRefs, runParents };
 }
@@ -324,15 +178,18 @@ export function heldReason(c: { _id: string; session_id?: string; is_subagent?: 
   return null;
 }
 
-export async function annotateHeld<T extends { _id: string }>(ctx: { db: any }, userId: Id<"users">, convs: T[]): Promise<Array<T & { held: string | null }>> {
-  const facts = await movabilityFacts(ctx, userId);
-  return convs.map((c) => ({ ...c, held: heldReason(c as any, facts) }));
+export async function annotateHeld<T extends { _id: string; workflow_run_id?: string; parent_conversation_id?: string; standing_role_id?: string }>(ctx: { db: any }, userId: Id<"users">, convs: T[]): Promise<Array<T & { held: string | null; template_host: TemplateHost | null }>> {
+  const facts = await movabilityFacts(ctx, userId, convs);
+  const out: Array<T & { held: string | null; template_host: TemplateHost | null }> = [];
+  for (const c of convs) out.push({ ...c, held: heldReason(c as any, facts), template_host: await templateHostOf(ctx, c) });
+  return out;
 }
+
 
 /**
  * The live, movable-in-principle sessions of a user, by owner device: every
  * conversation each device owns (plus the unowned ones) that has not ended or
- * been killed, and every live session's conversation, subagents included (a
+ * been killed or closed, and every live session's conversation, subagents included (a
  * worker with its own process moves on its own; heldReason says which).
  * Bounded per device so a long history stays one small pass. Shared by the web
  * roster and the CLI selectors.
@@ -347,7 +204,7 @@ export async function collectMigrationCandidates(ctx: { db: any }, userId: Id<"u
       .order("desc")
       .take(300);
     for (const c of rows) {
-      if (c.status === "completed" || c.inbox_killed_at || c.is_subagent) continue;
+      if (c.status === "completed" || c.inbox_killed_at || isClosedSession(c) || c.is_subagent) continue;
       out.push(c);
     }
   }
@@ -360,7 +217,7 @@ export async function collectMigrationCandidates(ctx: { db: any }, userId: Id<"u
     if (!s.conversation_id || seen.has(String(s.conversation_id))) continue;
     seen.add(String(s.conversation_id));
     const c = await ctx.db.get(s.conversation_id);
-    if (!c || c.user_id !== userId || c.status === "completed" || c.inbox_killed_at) continue;
+    if (!c || c.user_id !== userId || c.status === "completed" || c.inbox_killed_at || isClosedSession(c)) continue;
     out.push(c);
   }
   return out;
@@ -426,6 +283,8 @@ export async function performCreateBatch(
     to_device_id: string;
     wait_for_idle_ms?: number;
     interrupt_on_timeout?: boolean;
+    /** Back from a cloud host: bring the conversation, leave the host checkout's files there. */
+    leave_files?: boolean;
     concurrency?: number;
     /** Paths every row's move brings beside its checkout (a resource offload names them per session instead). */
     bring_paths?: string[];
@@ -500,6 +359,7 @@ export async function performCreateBatch(
     updated_at: now,
     wait_for_idle_ms: waitForIdle,
     ...(args.interrupt_on_timeout === undefined ? {} : { interrupt_on_timeout: args.interrupt_on_timeout }),
+    ...(args.leave_files ? { leave_files: true } : {}),
     concurrency,
     executor_device_ids: executors,
   });
@@ -547,6 +407,7 @@ export const createBatch = mutation({
     to_device_id: v.string(),
     wait_for_idle_ms: v.optional(v.number()),
     interrupt_on_timeout: v.optional(v.boolean()),
+    leave_files: v.optional(v.boolean()),
     concurrency: v.optional(v.number()),
     bring_paths: v.optional(v.array(v.string())),
     dry_run: v.optional(v.boolean()),
@@ -663,6 +524,7 @@ export const runnerBatch = query({
       cancelled_at: batch.cancelled_at ?? null,
       wait_for_idle_ms: batch.wait_for_idle_ms,
       interrupt_on_timeout: batch.interrupt_on_timeout ?? true,
+      leave_files: !!batch.leave_files,
       concurrency: batch.concurrency,
       rows: rows.map((r: any) => ({
         migration_id: r._id,
@@ -739,6 +601,7 @@ export async function performBeginSession(
   }
   if (conv.status === "completed" && row.direction === "to_cloud") return fail("the session has ended");
   if (conv.inbox_killed_at) return fail("the session was killed");
+  if (isClosedSession(conv)) return fail("the session was closed");
   if (conv.owner_device_id === row.to_device_id) return fail("already on the destination");
   if (!conv.session_id) return fail("the session has no transcript yet");
 
@@ -1076,6 +939,26 @@ export const confirmSession = mutation({
   },
 });
 
+/**
+ * The destination's resume reported after the runner stopped waiting for it
+ * (a loaded machine can take longer than RESUME_CONFIRM_TIMEOUT_MS): the move
+ * landed, so its row says done rather than the "not confirmed" failure.
+ */
+export async function settleLateResume(ctx: { db: any }, command: { _id: any; user_id: any; args?: string }, now = Date.now()) {
+  let conversationId: string | undefined;
+  try { conversationId = JSON.parse(command.args ?? "{}").conversation_id; } catch { return; }
+  if (!conversationId) return;
+  const rows = await ctx.db
+    .query("session_migrations")
+    .withIndex("by_conversation", (q: any) => q.eq("conversation_id", conversationId))
+    .collect();
+  for (const row of rows) {
+    if (row.resume_command_id?.toString() !== command._id.toString() || row.status === "done") continue;
+    if (row.user_id.toString() !== command.user_id.toString()) continue;
+    await ctx.db.patch(row._id, { status: "done" as const, stage: "running on the destination", error: undefined, finished_at: now, updated_at: now });
+  }
+}
+
 /** Any step failed: lift the fence, record why. The session stays where it was. */
 export async function performFailSession(
   ctx: { db: any },
@@ -1266,13 +1149,40 @@ export const runHere = mutation({
   },
 });
 
+/** The conversation's migration row that is still queued or running, if any (a queued row holds no fence yet). */
+async function openMigrationOf(ctx: { db: any }, userId: Id<"users">, conversationId: Id<"conversations">) {
+  const rows = await ctx.db
+    .query("session_migrations")
+    .withIndex("by_conversation", (q: any) => q.eq("conversation_id", conversationId))
+    .collect();
+  for (const row of rows) {
+    if (row.user_id.toString() !== userId.toString() || TERMINAL_STATUSES.has(row.status)) continue;
+    if (row.status === "queued" && (await loadBatch(ctx, userId, row.batch_id))?.cancelled_at) continue;
+    return row as { batch_id: string; to_device_id: string };
+  }
+  return null;
+}
+
 export async function performRunHere(ctx: any, userId: Id<"users">, args: { conversation_id: string; device_id: string; request_id?: string }) {
   const conv = await findPullableConversation(ctx, userId, args.conversation_id);
   if (!conv) throw new Error("not your conversation (you can only move a session you run or own, or one visible to your team)");
   const devices = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
   const owner = devices.find((d: any) => d.device_id === conv.owner_device_id);
   const target = devices.find((d: any) => d.device_id === args.device_id);
-  if (owner?.is_remote && conv.cloud_placement !== "pending" && target && !target.is_remote && conv.user_id.toString() === userId.toString()) {
+  // A move already under way answers for a second press toward the same
+  // machine (the press is the person asking where it stands, and the header
+  // shows that). Toward another machine it must be cancelled first.
+  const open = await openMigrationOf(ctx, userId, conv._id);
+  if (open) {
+    if (open.to_device_id === args.device_id) {
+      return { ok: true as const, command_id: null, device_id: args.device_id, label: target?.label ?? "", batch_id: open.batch_id };
+    }
+    const heading = devices.find((d: any) => d.device_id === open.to_device_id);
+    throw new Error(`already moving to ${heading?.label ?? "another machine"}; cancel that move first`);
+  }
+  // A row still waiting in the work queue never ran, so there is nothing to
+  // migrate: the reassign below starts it on the target (workQueue.startQueuedOn).
+  if (conv.start_queue_key === undefined && owner?.is_remote && conv.cloud_placement !== "pending" && target && !target.is_remote && conv.user_id.toString() === userId.toString()) {
     const batch = await performCreateBatch(ctx, userId, { conversation_ids: [conv._id.toString()], to_device_id: args.device_id, interrupt_on_timeout: false });
     if (batch.batch_id) return { ok: true as const, command_id: batch.command_ids[0], device_id: args.device_id, label: target.label ?? "", batch_id: batch.batch_id };
     throw new Error(batch.skipped[0]?.reason ?? "this session cannot be brought back right now");

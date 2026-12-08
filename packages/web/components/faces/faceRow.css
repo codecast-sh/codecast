@@ -946,8 +946,12 @@
   flex-shrink: 0;
   align-items: center;
   gap: 4px;
+  padding: 2px 8px 2px 6px;
+  border-radius: 999px;
   font-size: 12px;
+  font-weight: 600;
   color: var(--sol-violet);
+  background: color-mix(in srgb, var(--sol-violet) 16%, transparent);
 }
 .engagement-card-private svg {
   width: 12px;
@@ -962,6 +966,7 @@
 .engagement-card-hearing {
   color: var(--sol-text-muted);
 }
+.engagement-card-hearing[data-hearing="unheard"],
 .engagement-card-hearing[data-hearing="away"],
 .engagement-card-hearing[data-hearing="busy"] {
   color: var(--sol-yellow);
@@ -1421,6 +1426,18 @@
   margin-top: 16px;
   padding-top: 3px;
 }
+/* Your own card: the status switch, and Huddle beside it. */
+.face-card-self {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 16px;
+}
+.face-card-self .face-card-actions[data-switch] {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-top: 0;
+}
 .face-card-status {
   flex: 1 1 0;
   position: relative;
@@ -1699,4 +1716,4 @@
 /* Modern (.modern-style): cards and their lines are words, in the interface sans; count
    badges keep mono. */
 .modern-style .engagement-card :is(.walkie-stage, .ring-card-line),
-.modern-style :is(.face-card, .face-row-size-word) { font-family: var(--font-ui); }
+.face-card:is(.modern-style *), .face-row-size-word:is(.modern-style *) { font-family: var(--font-ui); }

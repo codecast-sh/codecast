@@ -1,3 +1,4 @@
+import { isClosedSession } from "@codecast/shared/contracts";
 /**
  * Parking a session on the cloud host: the leaf every creator goes through.
  *
@@ -21,6 +22,7 @@ import { Id } from "./_generated/dataModel";
 import { DEVICE_ONLINE_MS, pathUnderRoot } from "./deviceRouting";
 import { releasePreviousOwner } from "./sessionRelease";
 import { policyWorkspaceOf, requireTeamPolicyAllows } from "./lib/teamPolicyGuard";
+import { assertNotRegisterOnly } from "./lib/registerOnly";
 import {
   CLOUD_START_RUN_MS,
   cloudHostManaged,
@@ -312,8 +314,13 @@ export async function parkOnCloudHost(
   cloudDeviceId: string,
   opts: { projectPath?: string | null; gitRoot?: string | null; force?: boolean; workspace?: CloudWorkspaceMode; startFrom?: CloudStartFrom; leaveOut?: string[] } = {},
 ): Promise<Id<"daemon_commands"> | null> {
+  assertNotRegisterOnly(conv);
   // Every cloud park passes here (web creates, dispatch, moves, re-parks).
   await requireTeamPolicyAllows(ctx, { workspace: policyWorkspaceOf("conversations", conv) }, "cloud_hosts_disabled");
+  // Cloud placement never waits in the work queue (workQueue.ts): a queued
+  // row parked on a host leaves it, so placement's own start is not taken
+  // for a change to the queued one.
+  if (conv.start_queue_key !== undefined) await ctx.db.patch(conv._id, { start_queue_key: undefined, start_queue: undefined });
   const projectPath = opts.projectPath ?? conv.project_path ?? null;
   const gitRoot = opts.gitRoot ?? conv.git_root ?? null;
   // The mode the row was created with rides every re-park (a folder re-pick,
@@ -464,7 +471,7 @@ export async function reissueStrandedCloudSpawns(ctx: Ctx, userId: Id<"users">, 
       if (!conv.cloud_placement_token) continue;
       if (conv.cloud_placement_failed_at) continue;
       if (!conv.project_path && !conv.git_root) continue;
-      if (conv.inbox_killed_at || conv.status === "completed") continue;
+      if (conv.inbox_killed_at || isClosedSession(conv) || conv.status === "completed") continue;
       if (await liveCloudSpawnFor(ctx, userId, conv._id)) continue;
       await enqueueCloudSpawn(ctx, userId, {
         conversationId: conv._id,

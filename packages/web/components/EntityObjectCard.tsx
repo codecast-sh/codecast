@@ -1,32 +1,18 @@
 import React, { useCallback, useId, useRef, useState } from "react";
+import { PriorityCard } from "./priorities/PriorityRef";
 import {
   ChevronDown,
-  FileText,
-  Flag,
-  Folder,
   FolderOpen,
   GitBranch,
-  GitCommitHorizontal,
-  GitPullRequest,
-  MessageSquare,
-  Network,
-  Phone,
-  Film,
-  Rocket,
-  Workflow,
-  Signpost,
-  Radio,
-  Target,
-  Zap,
-  Hexagon,
-  UserRound,
-  KeyRound,
+  Map as MapIcon,
 } from "lucide-react";
 import { taskVisual } from "./TaskStatusBadge";
+import { Mark } from "./Mark";
+import { taskStatusMarkId } from "../lib/marks/work";
 import { stripMarkdown, docContentPreview, docBodyMarkdown } from "../lib/notificationText";
 import { flowSlugOf, parseCallRef, parseReplayRef, replayRefStart, type EntityType } from "../lib/entityLinks";
 import { renderFlowCard } from "../lib/fenceRenderers";
-import { ACCENT, type Accent } from "../lib/entityCardAccent";
+import { ACCENT, TYPE_ICON, type Accent } from "../lib/entityCardAccent";
 import { SessionMark } from "./identity";
 import { cleanUserMessage } from "./sessionMessage";
 import { cleanTitle } from "../lib/conversationProcessor";
@@ -52,10 +38,15 @@ import {
   taskPeople,
   useEntityResolution,
 } from "../lib/entityDisplay";
-import { prState, repoObjectRefOf, repoObjectTitle } from "../lib/repoObjects";
+import { repoObjectRefOf, repoObjectTitle } from "../lib/repoObjects";
+import { PR_STATE_META, prStateKey } from "../lib/prView";
+import { accentVar } from "../lib/externalEvents";
 import { DocDates } from "./DocDates";
 import { FileDiffList } from "./FileDiffView";
+import { PullRequestFiles } from "./pr/PullRequestFiles";
 import { RevealButton, RevealOpenLink, type RevealTarget } from "./ObjectReveal";
+import { CopyLinkButton } from "./CopyLinkButton";
+import { sharePageUrl } from "../lib/utils";
 import { ProposalBody, ProposalMeta } from "./org/ProposalCard";
 import { useOrgHover } from "./org/proposalContexts";
 import { useProposalChanges } from "./org/proposalHooks";
@@ -83,28 +74,6 @@ import { useRoleAuthor } from "../hooks/useLiveIdentityRow";
 // detail needs no extra queries — webGet already carries the deep fields
 // (doc content, plan tasks, task comments).
 
-const TYPE_ICON: Record<EntityType, any> = {
-  session: MessageSquare,
-  task: Target, // replaced by the status disc at render time
-  plan: Target,
-  doc: FileText,
-  trigger: Zap,
-  project: Folder,
-  initiative: Flag,
-  proposal: Network,
-  decision: Signpost,
-  pr: GitPullRequest,
-  commit: GitCommitHorizontal,
-  call: Phone,
-  replay: Film,
-  deploy: Rocket,
-  source: Radio,
-  role: Hexagon,
-  person: UserRound,
-  secret: KeyRound,
-  flow: Workflow,
-};
-
 /** An object's mark as its card and every list of it draw it: a task's
  *  status disc, a session's author, a pull request's state, else the kind's
  *  glyph in its accent. */
@@ -114,10 +83,14 @@ export function EntityKindIcon({ type, entity, className = "h-3.5 w-3.5" }: { ty
   }
   if (type === "task") {
     const v = taskVisual(entity?.status);
-    return <v.icon className={`${className} ${v.color}`} />;
+    return <Mark id={taskStatusMarkId(entity?.status)}><v.icon className={`${className} ${v.color}`} /></Mark>;
   }
   const Icon = TYPE_ICON[type];
-  return <Icon className={`${className} ${type === "pr" ? prState(entity?.state).color : ACCENT[type].text}`} />;
+  if (type === "pr") {
+    const state = prStateKey(entity ?? {});
+    return <Mark id={`pr.${state}`}><Icon className={className} style={{ color: accentVar(PR_STATE_META[state].accent) }} /></Mark>;
+  }
+  return <Mark id={`entity.${type === "initiative" ? "goal" : type}`}><Icon className={`${className} ${ACCENT[type].text}`} /></Mark>;
 }
 
 /** The words a call reference names (`cl-42:15-25`), as turns; null for a whole call. */
@@ -162,7 +135,7 @@ export function CardMetaLine({ type, entity }: { type: EntityType; entity: any }
     if (priority) {
       push(
         <span className={`inline-flex items-center gap-0.5 whitespace-nowrap ${priority.color}`}>
-          <priority.icon className="h-2.5 w-2.5" />
+          <Mark id={`task.priority.${entity.priority}`} labeled><priority.icon className="h-2.5 w-2.5" /></Mark>
           {priority.label}
         </span>,
         "priority",
@@ -171,7 +144,7 @@ export function CardMetaLine({ type, entity }: { type: EntityType; entity: any }
     if (entity.plan?.title) {
       push(
         <span className="inline-flex min-w-0 items-center gap-1 text-sol-cyan">
-          <Target className="h-2.5 w-2.5 flex-shrink-0" />
+          <Mark id="entity.plan"><MapIcon className="h-2.5 w-2.5 flex-shrink-0" /></Mark>
           <span className="truncate">{entity.plan.title}</span>
         </span>,
         "plan",
@@ -203,8 +176,8 @@ export function CardMetaLine({ type, entity }: { type: EntityType; entity: any }
     push(<span className={`whitespace-nowrap font-medium ${color}`}>{describeTaskCadence(entity)}</span>, "cadence");
     push(<span className="whitespace-nowrap">{taskStateLabel(entity, Date.now())}</span>, "state");
   } else if (type === "pr") {
-    const state = prState(entity.state);
-    push(<span className={`whitespace-nowrap font-medium ${state.color}`}>{state.label}</span>, "state");
+    const state = PR_STATE_META[prStateKey(entity)];
+    push(<span className="whitespace-nowrap font-medium" style={{ color: accentVar(state.accent) }}>{state.label}</span>, "state");
     if (entity.author_github_username) push(<span className="truncate">{entity.author_github_username}</span>, "author", true);
     if (entity.head_ref) {
       push(
@@ -531,7 +504,7 @@ function CardDetail({ type, entity }: { type: EntityType; entity: any }) {
     return (
       <div className="space-y-2.5">
         {entity.body ? <CardMarkdown content={entity.body} /> : <p className="text-meta italic text-sol-text-dim">No description.</p>}
-        <FileDiffList files={entity.files} emptyText="No file changes synced yet" className="overflow-hidden rounded border border-sol-border/40" />
+        <PullRequestFiles id={entity._id} files={entity.files} emptyText="No file changes synced yet" className="overflow-hidden rounded border border-sol-border/40" />
       </div>
     );
   }
@@ -585,6 +558,7 @@ export function ObjectCardFrame({
   flatBody,
   snippet,
   detail,
+  copyRef,
 }: {
   accent: Accent;
   count: number;
@@ -618,6 +592,8 @@ export function ObjectCardFrame({
   snippet?: React.ReactNode;
   /** The full inline browse — what expanding reveals. */
   detail: React.ReactNode;
+  /** What a copy of the whole card takes (lib/copyRefs): its reference, never its text. */
+  copyRef?: string;
 }) {
   const detailId = useId();
   const [expanded, setExpanded] = useState(false);
@@ -688,8 +664,9 @@ export function ObjectCardFrame({
       style={expanded && count > 1 ? { gridColumn: "1 / -1" } : undefined}
       // The surface stays the same open or closed; only the border raise and
       // the chevron say the card is open, so expanding never recolors it.
-      className={`entity-card group/card relative min-w-0 cursor-pointer overflow-hidden rounded-md border bg-sol-card ${expanded ? accent.borderOpen : accent.border} ${accent.borderHover} text-left transition-colors focus-visible:outline-none focus-visible:ring-1 ${accent.ring}`}
+      className={`entity-card group/card relative min-w-0 cursor-pointer select-text overflow-hidden rounded-md border bg-sol-card ${expanded ? accent.borderOpen : accent.border} ${accent.borderHover} text-left transition-colors focus-visible:outline-none focus-visible:ring-1 ${accent.ring}`}
       data-entity-card={kind}
+      data-copy-ref={copyRef}
     >
       {/* A flat card renders as its own surface — no header strip; the
           open/expand controls float over the top-right corner on hover.
@@ -698,6 +675,7 @@ export function ObjectCardFrame({
       {flat && (
         <>
           <div className="absolute right-1.5 top-1.5 z-[1] flex items-center gap-0.5 rounded bg-sol-card/80 opacity-0 backdrop-blur-sm transition-opacity focus-within:opacity-100 group-hover/card:opacity-100">
+            {resolved && !expanded && <CopyLinkButton url={sharePageUrl(href)} className={`rounded p-0.5 text-sol-text-dim ${accent.hoverText}`} />}
             {resolved && !expanded && <RevealButton target={reveal} className={`text-sol-text-dim ${accent.hoverText}`} />}
             {!expanded && !hideOpen && <RevealOpenLink href={href} label={openLabel} onOpen={openObject} variant="compact" />}
             <ChevronDown
@@ -726,6 +704,7 @@ export function ObjectCardFrame({
           </div>
           <div className="ml-auto mt-[1px] flex flex-shrink-0 items-center gap-1.5">
             {header.timeAgo && !compact && <span className="text-meta text-sol-text-dim">{header.timeAgo}</span>}
+            {resolved && !expanded && <CopyLinkButton url={sharePageUrl(href)} className={`rounded p-0.5 ${revealChrome}`} />}
             {resolved && !expanded && <RevealButton target={reveal} className={revealChrome} />}
             {resolved && !expanded && !hideOpen && <RevealOpenLink href={href} label={openLabel} onOpen={openObject} variant="compact" />}
             <ChevronDown
@@ -769,6 +748,7 @@ export function ObjectCardFrame({
               <div className="mt-2.5 flex items-center justify-between border-t border-[color-mix(in_srgb,var(--sol-border)_55%,transparent)] pt-1.5">
                 <span className="font-mono text-meta text-sol-text-dim">{footerId}</span>
                 <span className="flex items-center gap-3">
+                  <CopyLinkButton url={sharePageUrl(href)} className={`inline-flex items-center gap-1 text-meta text-sol-text-muted ${accent.hoverText} hover:underline`}>Copy link</CopyLinkButton>
                   <RevealButton target={reveal} withLabel className={`text-meta text-sol-text-muted ${accent.hoverText} hover:underline`} />
                   {!hideOpen && <RevealOpenLink href={href} label={openLabel} onOpen={openObject} variant="compact" />}
                 </span>
@@ -803,10 +783,11 @@ function ProposalEntityCard({ rawId, entity, served, count, href }: { rawId: str
       hideOpen={onScreen}
       kind="proposal"
       footerId={entity?.short_id ?? rawId}
+      copyRef={entity?.short_id ?? rawId}
       resolved={!!entity}
       served={served}
       header={{
-        icon: <Icon className={`h-3.5 w-3.5 ${ACCENT.proposal.text}`} />,
+        icon: <Mark id="entity.proposal"><Icon className={`h-3.5 w-3.5 ${ACCENT.proposal.text}`} /></Mark>,
         title: entity?.title ?? <span className="font-mono text-sol-text-dim">{rawId}</span>,
         meta: entity ? <ProposalMeta proposal={entity} changes={changes} /> : undefined,
         // No age: what waits is the meta line's, and a narrow pane needs the width for the title.
@@ -866,6 +847,8 @@ export function EntityObjectCard({ refId, count, unresolved }: {
     const slug = flowSlugOf(rawId);
     if (slug) return <div className="min-w-0" data-entity-card="flow">{renderFlowCard(slug, <EntityIdPill shortId={rawId} type="flow" />)}</div>;
   }
+  // A priority alone on its line reads as the card its pill opens: what is next and its button, Share and Open.
+  if (type === "priority" && entity) return <div className="min-w-0 max-w-md overflow-hidden rounded-lg border border-sol-border" data-entity-card="priority"><PriorityCard row={entity} /></div>;
   const isRepoObject = type === "pr" || type === "commit";
   // Same rule as the pill: a repository reference that names nothing codecast
   // knows is the text it was written as, not a "not available" card. One
@@ -890,6 +873,7 @@ export function EntityObjectCard({ refId, count, unresolved }: {
       onOpen={isSession ? openObject : undefined}
       openLabel={openLabel}
       footerId={(isRepoObject ? repoObjectRefOf(type, entity) : null) ?? (type === "call" ? rawId : entity?.short_id) ?? rawId}
+      copyRef={refId}
       resolved={!!entity}
       served={served}
       // A session reads as its inbox card — flat, no header strip.

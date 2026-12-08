@@ -552,6 +552,13 @@ describe("formatReadResult fits a page an agent can read whole", () => {
     expect(out).toContain("the last 5 of about 9000 lines, counted back from the end; earlier: cast read jx7abcd -10:-6");
   });
 
+  test("a tail read that stepped over a trailing compaction says where it is", () => {
+    const out = strip(formatReadResult({ conversation: { ...conversation, message_count: 179 }, messages: [said(175, "a"), said(176, "SHIP")], skipped_compaction: 3 }));
+    expect(out).toContain("lines 175-176 of 179; then a compaction: cast read jx7abcd 177:179; earlier: cast read jx7abcd 155:174");
+    const back = strip(formatReadResult({ conversation: { ...conversation, message_count: 9000, message_count_exact: false }, messages: [said(-4, "SHIP")], skipped_compaction: 3 }));
+    expect(back).toContain("line -4 of about 9000; then a compaction: cast read jx7abcd -3:");
+  });
+
   test("a grep read counts its matches and pages on from the last one", () => {
     const out = strip(formatReadResult({ conversation, messages: [said(4, "retry cap"), said(31, "retry cap")], grep: { matches: 2, searched: 900, more: true } }, { grep: "retry cap" }));
     expect(out).toContain('2+ messages contain "retry cap"; more: cast read jx7abcd 32: --grep "retry cap"');
@@ -672,5 +679,51 @@ describe("formatReadResult with a shared short id", () => {
     expect(out).toContain("cast read jx78gqj0   Test PR 16123 on Mac");
     expect(out).toContain("cast read jx78gqjj 2 --full");
     expect(out).toContain("   jx78gqjj | ");
+  });
+});
+
+// Under the owners model (team feature session_owners) a wait an agent owner
+// answers is the agent's: `cast sessions` files it under WORKING, "with
+// @role", while work_state stays the session's own for agents watching it.
+describe("formatMonitor files an agent-answered wait under WORKING", () => {
+  test("with_owner moves the row from NEEDS YOU to WORKING and names the owner; without it the row is NEEDS YOU", () => {
+    const waiting = session({ work_state: "needs_input" });
+    const withOwner = strip(formatMonitor(result([{ ...waiting, with_owner: "@growth" }], { needs_input: 0, working: 1 })));
+    expect(withOwner).toContain("WORKING (1)");
+    expect(withOwner).not.toContain("NEEDS YOU");
+    expect(withOwner).toContain("with @growth");
+    const plain = strip(formatMonitor(result([waiting], { needs_input: 1 })));
+    expect(plain).toContain("NEEDS YOU (1)");
+    expect(plain).not.toContain("with @");
+  });
+});
+
+// The rail splits Dormant into Working (its workers run), Shipping (its change
+// is between CI and live) and Sleeping (a wait), and says under each row what
+// that is. The snapshot splits the same way, from the server's `activity`.
+describe("formatMonitor splits DORMANT as the rail does", () => {
+  const dormant = (id: string, activity: any) => session({ id: `conversations_${id}`, title: id, work_state: "dormant", activity });
+
+  test("sub-groups in the rail's order, each row with its under-line", () => {
+    const out = strip(formatMonitor(result([
+      dormant("sleeper", { state: "sleeping", flavor: "waiting", words: "waiting on @ashot" }),
+      dormant("shipper", { state: "shipping", flavor: null, words: "CI running · #263" }),
+      dormant("lead", { state: "working", flavor: null, words: "3 subagents · reviewing" }),
+    ], { dormant: 3 })));
+    const at = (s: string) => out.indexOf(s);
+    expect(at("DORMANT (3)")).toBeGreaterThan(-1);
+    expect(at("WORKING (1)")).toBeGreaterThan(at("DORMANT (3)"));
+    expect(at("SHIPPING (1)")).toBeGreaterThan(at("WORKING (1)"));
+    expect(at("SLEEPING (1)")).toBeGreaterThan(at("SHIPPING (1)"));
+    expect(at("↳ 3 subagents · reviewing")).toBeGreaterThan(at("WORKING (1)"));
+    expect(at("↳ CI running · #263")).toBeGreaterThan(at("SHIPPING (1)"));
+    expect(at("↳ waiting on @ashot")).toBeGreaterThan(at("SLEEPING (1)"));
+  });
+
+  test("a server that sends no activity keeps one DORMANT list", () => {
+    const out = strip(formatMonitor(result([dormant("old", undefined)], { dormant: 1 })));
+    expect(out).toContain("DORMANT (1)");
+    expect(out).not.toContain("SLEEPING");
+    expect(out).not.toContain("↳");
   });
 });

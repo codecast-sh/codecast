@@ -30,6 +30,19 @@ export type AgentPromptMode = "append" | "replace";
  *  (the trigger `--safe` fence: write tools removed, mutating commands denied). */
 export type AgentDefinitionMode = "apply" | "propose";
 
+/** A helper the session can hand work to (Claude Code's custom subagents,
+ *  `claude --agents`): a flow declares one per station (`subagent_of=`), and
+ *  the station's session starts it with its own prompt and a fresh context. */
+export interface AgentSubagentSpec {
+  /** [a-z0-9-]: the name the session calls it by. */
+  name: string;
+  /** When to use it, as the session reads it in its tool list. */
+  description: string;
+  prompt: string;
+  model?: string;
+  tools?: string[];
+}
+
 export interface AgentDefinitionSpec {
   /** [a-z0-9-], unique inside the workspace. The `--as` value. */
   name: string;
@@ -56,6 +69,8 @@ export interface AgentDefinitionSpec {
    *  finishes done (never when blocked, failed or killed). Absent = on for an
    *  isolated definition. */
   merge_back?: boolean;
+  /** Helpers the session may start (claude only; other clients drop them). */
+  subagents?: AgentSubagentSpec[];
 }
 
 export interface AgentChainStep {
@@ -105,6 +120,12 @@ export function validateAgentDefinition(def: AgentDefinitionSpec): string[] {
   if (def.system_prompt && def.system_prompt.length > MAX_AGENT_SYSTEM_PROMPT) problems.push(`system prompt is longer than ${MAX_AGENT_SYSTEM_PROMPT} characters`);
   if (def.prompt_mode && def.prompt_mode !== "append" && def.prompt_mode !== "replace") problems.push(`prompt_mode must be append or replace`);
   if (def.mode && def.mode !== "apply" && def.mode !== "propose") problems.push(`mode must be apply or propose`);
+  for (const sub of def.subagents ?? []) {
+    const subName = validateAgentDefinitionName(sub.name);
+    if (subName) problems.push(`subagent ${sub.name || "(unnamed)"}: ${subName}`);
+    if (!sub.description?.trim()) problems.push(`subagent ${sub.name}: description is required`);
+    if (!sub.prompt?.trim()) problems.push(`subagent ${sub.name}: prompt is required`);
+  }
   return problems;
 }
 
@@ -170,6 +191,7 @@ export interface ResolvedAgentLaunch {
   mergeBack: boolean;
   /** Definition facts the resolved client cannot honor, for a one line warning. */
   dropped: string[];
+  subagents?: AgentSubagentSpec[];
 }
 
 /** Explicit flags win over the definition, the definition wins over the
@@ -209,6 +231,7 @@ export function resolveAgentLaunch(
     isolated: def?.isolated === true,
     mergeBack: def?.isolated === true && def?.merge_back !== false,
     dropped,
+    ...(def?.subagents?.length ? { subagents: def.subagents } : {}),
   };
 }
 

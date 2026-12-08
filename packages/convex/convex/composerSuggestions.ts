@@ -8,6 +8,10 @@ import { verifyApiToken } from "./apiTokens";
 import { CHEAP_MODEL, parseJsonBlock, postMessages, replyText, type SurfaceRequest } from "./lib/anthropic";
 import { openaiFetch } from "./lib/openai";
 import { NO_TEAM_CONTENT_GATE, vendorAllowedFor, vendorRefusalFromDb, type VendorGate } from "./lib/vendorGuard";
+import { MAX_SUGGESTIONS, MAX_SUGGESTION_CHARS, outcomeArgs, suggestionsProvider, writeSuggestionOutcome } from "./lib/suggestionOutcomeWrite";
+import { rankInputs } from "./lib/suggestionInputRanking";
+import { isConversationOwner } from "./privacy";
+export { MAX_SUGGESTIONS, MAX_SUGGESTION_CHARS };
 
 // Suggested replies for the composer ("suggestion pills"). Fourth member of
 // the Haiku family (titleGeneration, idleSummary, sessionInsights): an
@@ -18,15 +22,17 @@ import { NO_TEAM_CONTENT_GATE, vendorAllowedFor, vendorRefusalFromDb, type Vendo
 // like a model.
 
 const PROFILE_TTL_MS = 12 * 60 * 60 * 1000;
-const MAX_SUGGESTIONS = 3;
-// The model's confidence that the developer would send a pill. Below the
-// floor a pill is dropped; a third pill needs the higher bar.
+// One reply (MAX_SUGGESTIONS, lib/suggestionOutcomeWrite), drawn as ghost
+// text in the empty composer. Alternatives behind a key were tried (Nov 2026)
+// and matched what people typed in 0 of 180 eval replays, so the suggester
+// makes its one prediction or none.
+// The model's probability that the developer sends the reply. Below it the
+// ghost stays empty: a wrong ghost costs a glance and teaches people to stop
+// reading it, and silence is right when the session gives no basis.
 const MIN_CONFIDENCE = 0.5;
-const THIRD_PILL_CONFIDENCE = 0.7;
 // A pill may carry a full working prompt (a reusable multi-sentence
 // directive), not just a verdict — so the cap is "not a pasted wall", not
 // "fits on one line". The row truncates visually; the send carries it whole.
-const MAX_SUGGESTION_CHARS = 1000;
 
 // A message row that carries a real human-readable turn (mirrors
 // idleSummary.isSummarizableMessage without the low-signal filter, which we
@@ -122,6 +128,25 @@ export const getComposerSuggestions = query({
   },
 });
 
+// The feeder for the client store (web store/clientSyncRegistry,
+// `composerSuggestions`): this conversation's suggestion row, as a list of at
+// most one, for its owner only. getComposerSuggestions above stays for clients
+// built before the store read it.
+export const forConversation = query({
+  args: { conversation_id: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    const id = ctx.db.normalizeId("conversations", args.conversation_id);
+    if (!userId || !id) return [];
+    const row = await ctx.db
+      .query("composer_suggestions")
+      .withIndex("by_conversation_id", (q) => q.eq("conversation_id", id))
+      .first();
+    if (!row || row.user_id !== userId) return [];
+    return [{ _id: row._id, conversation_id: row.conversation_id, anchor_message_uuid: row.anchor_message_uuid, suggestions: row.suggestions, generated_at: row.generated_at }];
+  },
+});
+
 export const getSuggestionContext = internalQuery({
   args: { conversation_id: v.id("conversations") },
   handler: async (ctx, args) => {
@@ -137,6 +162,17 @@ export const getSuggestionContext = internalQuery({
       .take(SUGGESTION_CONTEXT_ROWS);
 
     return contextFromRows(raw.reverse(), conversation);
+  },
+});
+
+// Who may ask for a suggestion: anyone who owns the session (its author, the
+// person it was assigned to, a session owner), the same set the web reads as
+// is_own and shows the composer ghost to.
+export const viewerOwnsConversation = internalQuery({
+  args: { conversation_id: v.id("conversations"), user_id: v.id("users") },
+  handler: async (ctx, args) => {
+    const conversation = await ctx.db.get(args.conversation_id);
+    return !!conversation && (await isConversationOwner(ctx, args.user_id, conversation));
   },
 });
 
@@ -214,9 +250,9 @@ export const getRecentUserInputs = internalQuery({
     for (const conv of conversations) {
       if (out.length >= 400) break;
       if (isMachineDrivenConversation(conv)) continue;
-      // The miner sends this corpus to Anthropic, so a regulated team's
-      // conversation stays out of it while Anthropic has no BAA.
-      if (await vendorRefusalFromDb(ctx, { conversationId: conv._id }, "anthropic")) continue;
+      // The miner sends this corpus to the suggester's vendor, so a regulated
+      // team's conversation stays out of it while that vendor has no BAA.
+      if (await vendorRefusalFromDb(ctx, { conversationId: conv._id }, suggestionsProvider())) continue;
       // Filter BEFORE take: most user-role rows are tool-result carriers (the
       // agent's tool outputs come back as role "user"), and an unfiltered
       // window fills up with them, crowding out every typed prompt. Same
@@ -331,31 +367,11 @@ export const storeSuggestionProfile = internalMutation({
   },
 });
 
-// Client-reported fate of a shown pill. Owner-gated; append-only. A dismissal
-// covers the whole row, so the client sends one event per pill it hid.
+// The name phone builds released before Nov 2026 still call: the same write
+// as suggestionOutcomes.record. It takes no words of the person's.
 export const recordSuggestionOutcome = mutation({
-  args: {
-    conversation_id: v.id("conversations"),
-    anchor_message_uuid: v.string(),
-    suggestion: v.string(),
-    outcome: v.union(v.literal("sent"), v.literal("edited"), v.literal("dismissed")),
-  },
-  handler: async (ctx, args) => {
-    const userId = await getAuthUserId(ctx);
-    if (!userId) return;
-    // Pills are shown to the session's owner only (getComposerSuggestions), so
-    // only the owner can report what became of one.
-    const conv = await ctx.db.get(args.conversation_id);
-    if (!conv || String(conv.user_id) !== String(userId)) return;
-    await ctx.db.insert("suggestion_outcomes", {
-      user_id: userId,
-      conversation_id: args.conversation_id,
-      anchor_message_uuid: args.anchor_message_uuid,
-      suggestion: args.suggestion.slice(0, MAX_SUGGESTION_CHARS),
-      outcome: args.outcome,
-      created_at: Date.now(),
-    });
-  },
+  args: outcomeArgs,
+  handler: async (ctx, args) => writeSuggestionOutcome(ctx, args),
 });
 
 export const storeSuggestions = internalMutation({
@@ -372,7 +388,10 @@ export const storeSuggestions = internalMutation({
       .withIndex("by_conversation_id", (q) => q.eq("conversation_id", args.conversation_id))
       .first();
     if (existing) {
+      // The row belongs to whoever asked last: a session with several owners
+      // keeps one row, and its readers show it only to its user_id.
       await ctx.db.patch(existing._id, {
+        user_id: args.user_id,
         anchor_message_uuid: args.anchor_message_uuid,
         suggestions: args.suggestions,
         generated_at: args.generated_at,
@@ -383,129 +402,27 @@ export const storeSuggestions = internalMutation({
   },
 });
 
-// Boundary trim for mined n-grams: leading/trailing glue words carry no
-// meaning, so "add a regression test to" and "a regression test" collapse
-// toward the same core phrase before counting.
-const PHRASE_STOPWORDS = new Set([
-  "the", "a", "an", "and", "or", "but", "to", "of", "in", "on", "for", "with",
-  "at", "by", "is", "are", "was", "were", "be", "it", "this", "that", "i",
-  "we", "you", "me", "my", "your", "our", "as", "so", "do", "does", "did",
-  "can", "could", "should", "would", "will", "have", "has", "had", "not",
-  "its", "if", "then", "than", "also", "just", "like",
-]);
-
-// Recurring multi-word fragments across the user's inputs — the "things I say
-// to models" ("add a regression test", "work hard on this", "make it
-// beautiful"). Exact-equal whole-input matching misses these: the phrase
-// recurs, the sentence around it never does. Each phrase counts once per
-// input so one rambling message can't inflate it; when a longer phrase has
-// support close to a contained shorter one, the longer (more specific) wins.
-export function minePhrases(inputs: string[]): Array<{ text: string; count: number }> {
-  const counts = new Map<string, number>();
-  for (const input of inputs) {
-    const words = input
-      .toLowerCase()
-      .replace(/https?:\/\/\S+/g, " ")
-      .replace(/\[image[^\]]*\]/g, " ")
-      .replace(/[^a-z0-9' -]+/g, " ")
-      .split(/\s+/)
-      .filter(Boolean);
-    const seen = new Set<string>();
-    for (let n = 3; n <= 7; n++) {
-      for (let i = 0; i + n <= words.length; i++) {
-        const gram = words.slice(i, i + n);
-        let lo = 0;
-        let hi = gram.length;
-        while (lo < hi && PHRASE_STOPWORDS.has(gram[lo])) lo++;
-        while (hi > lo && PHRASE_STOPWORDS.has(gram[hi - 1])) hi--;
-        const core = gram.slice(lo, hi);
-        if (core.length < 3) continue;
-        const text = core.join(" ");
-        if (text.length >= 10) seen.add(text);
-      }
-    }
-    for (const p of seen) counts.set(p, (counts.get(p) || 0) + 1);
-  }
-  const candidates = [...counts.entries()]
-    .filter(([, c]) => c >= 3)
-    .map(([text, count]) => ({ text, count }))
-    .sort((a, b) => b.text.length - a.text.length);
-  const kept: Array<{ text: string; count: number }> = [];
-  for (const cand of candidates) {
-    const container = kept.find((k) => k.text.includes(cand.text));
-    if (container && container.count >= cand.count * 0.8) continue;
-    kept.push(cand);
-  }
-  return kept
-    .sort((a, b) => b.count - a.count || b.text.length - a.text.length)
-    .slice(0, 25);
-}
-
-// Rank raw inputs into the profile: mined recurring phrases, repeated whole
-// multi-word inputs (with a recency boost), and the newest distinct inputs in
-// order (style evidence even when nothing repeats). One- and two-word inputs
-// ("continue", "go", "do it") are deliberately excluded from `frequent` —
-// they dominate any frequency count but carry nothing worth suggesting.
-export function rankInputs(rows: Array<{ text: string; ts: number }>, now: number): {
-  frequent: Array<{ text: string; count: number }>;
-  phrases: Array<{ text: string; count: number }>;
-  recent: string[];
-} {
-  const byKey = new Map<string, { text: string; count: number; lastTs: number }>();
-  for (const r of rows) {
-    const key = r.text.toLowerCase().replace(/\s+/g, " ");
-    const e = byKey.get(key);
-    if (e) {
-      e.count++;
-      if (r.ts > e.lastTs) {
-        e.lastTs = r.ts;
-        e.text = r.text;
-      }
-    } else {
-      byKey.set(key, { text: r.text, count: 1, lastTs: r.ts });
-    }
-  }
-  const day = 24 * 60 * 60 * 1000;
-  const score = (e: { count: number; lastTs: number }) =>
-    e.count + (now - e.lastTs < 7 * day ? 1.5 : 0) + (now - e.lastTs < day ? 1 : 0);
-  const frequent = [...byKey.values()]
-    .filter((e) => e.count >= 2 && e.text.trim().split(/\s+/).length >= 3)
-    .sort((a, b) => score(b) - score(a))
-    .slice(0, 15)
-    .map((e) => ({ text: e.text, count: e.count }));
-
-  const phrases = minePhrases(rows.map((r) => r.text));
-
-  const seen = new Set<string>();
-  const recent: string[] = [];
-  for (const r of [...rows].sort((a, b) => b.ts - a.ts)) {
-    const key = r.text.toLowerCase().replace(/\s+/g, " ");
-    if (seen.has(key)) continue;
-    seen.add(key);
-    recent.push(r.text);
-    if (recent.length >= 12) break;
-  }
-  return { frequent, phrases, recent };
-}
-
 // Normalization used to compare a suggestion against historical messages.
 export function normalizeForMatch(text: string): string {
   return text.toLowerCase().replace(/\s+/g, " ").replace(/[.!?…]+$/, "").trim();
 }
 
 // Output guards: press-send-ready strings only. Refusal/meta prose from the
-// model must never render as a pill. Selectivity lives here too: candidates
-// carry a model-reported confidence, anything under MIN_CONFIDENCE is
-// dropped, and the row shows at most TWO pills — a third only above
-// THIRD_PILL_CONFIDENCE (an explicit multi-choice moment). Legacy bare
-// strings score 0.6.
-// `bannedVerbatim` holds the user's own historical messages and mined
-// examples (normalized): a suggestion equal to one is a replayed quote, the
-// exact failure the pattern mining exists to prevent — drop it.
+// model must never render as a suggestion. Selectivity lives here too:
+// each candidate carries a model-reported probability, the likeliest shows
+// only at MIN_CONFIDENCE or above, and at most MAX_SUGGESTIONS come back.
+// Legacy bare strings score 0.6.
+// `bannedVerbatim` holds the user's own historical messages, mined examples
+// and what they typed after past suggestions (normalized): a suggestion that
+// repeats one, word for word or nearly (nearlyRepeats), is a replayed quote,
+// the exact failure the pattern mining exists to prevent — drop it. A
+// suggestion that repeats one of `resendable` (the reusable prompts the user
+// sends again on purpose) is exempt.
 export function sanitizeSuggestions(
   parsed: unknown,
   lastUserText: string | null,
   bannedVerbatim?: Set<string>,
+  resendable: string[] = [],
 ): string[] {
   const rawList: unknown[] = Array.isArray(parsed) ? parsed : [];
   const seen = new Set<string>();
@@ -521,18 +438,46 @@ export function sanitizeSuggestions(
     const key = normalizeForMatch(text);
     if (GENERIC_NUDGES.has(key)) continue;
     if (seen.has(key) || key === lastKey) continue;
-    if (bannedVerbatim?.has(key)) continue;
+    if (bannedVerbatim && nearlyRepeats(key, bannedVerbatim) && !nearlyRepeats(key, resendable)) continue;
     seen.add(key);
     const rawConf = (item as any)?.confidence;
     const conf = typeof rawConf === "number" && rawConf >= 0 && rawConf <= 1 ? rawConf : 0.6;
     scored.push({ text, conf });
   }
-  const kept = scored.filter((s) => s.conf >= MIN_CONFIDENCE).sort((a, b) => b.conf - a.conf);
-  const out = kept.slice(0, 2).map((s) => s.text);
-  if (kept.length > 2 && kept[2].conf >= THIRD_PILL_CONFIDENCE && out.length < MAX_SUGGESTIONS) {
-    out.push(kept[2].text);
+  return scored
+    .filter((s) => s.conf >= MIN_CONFIDENCE)
+    .sort((a, b) => b.conf - a.conf)
+    .slice(0, MAX_SUGGESTIONS)
+    .map((s) => s.text);
+}
+
+// Whether normalized text `key` repeats one of `others`: the same, an
+// unbroken run of REPEAT_RUN words in common, or (for texts of five words or
+// more) REPEAT_OVERLAP of their distinct words shared. A replay with a word
+// changed or a clause added still counts.
+const REPEAT_RUN = 8;
+const REPEAT_OVERLAP = 0.8;
+export function nearlyRepeats(key: string, others: Iterable<string>): boolean {
+  const words = key.split(" ").filter(Boolean);
+  const runs = (w: string[]) => {
+    const out = new Set<string>();
+    for (let i = 0; i + REPEAT_RUN <= w.length; i++) out.add(w.slice(i, i + REPEAT_RUN).join(" "));
+    return out;
+  };
+  const mine = runs(words);
+  const set = new Set(words);
+  for (const other of others) {
+    if (other === key) return true;
+    const theirs = other.split(" ").filter(Boolean);
+    for (const r of runs(theirs)) if (mine.has(r)) return true;
+    if (words.length >= 5 && theirs.length >= 5) {
+      const otherSet = new Set(theirs);
+      let shared = 0;
+      for (const w of set) if (otherSet.has(w)) shared++;
+      if (shared / (set.size + otherSet.size - shared) >= REPEAT_OVERLAP) return true;
+    }
   }
-  return out;
+  return false;
 }
 
 export type MinedProfile = {
@@ -636,6 +581,23 @@ export async function minePatternsWithLLM(
   return mined ? { ...mined, usage: completion.usage } : null;
 }
 
+// One past suggestion and what the developer did with it, as the suggester
+// reads it back (recentOutcomes).
+export type SuggestionOutcome = {
+  outcome: "sent" | "edited" | "ignored";
+  suggestion: string;
+  // What they sent instead, read from the transcript (edited and ignored).
+  reply?: string;
+};
+
+const clip = (t: string, n: number) => (t.length > n ? t.slice(0, n) + " […]" : t);
+
+export function renderOutcome(o: SuggestionOutcome): string {
+  if (o.outcome === "sent") return `- took as written: "${clip(o.suggestion, 200)}"`;
+  if (o.outcome === "edited") return `- took and rewrote: "${clip(o.suggestion, 200)}"\n    they sent: "${clip(o.reply ?? "", 200)}"`;
+  return `- passed over: "${clip(o.suggestion, 200)}"\n    typed instead: "${clip(o.reply ?? "", 200)}"`;
+}
+
 export function buildPrompt(
   context: {
     conversation: {
@@ -654,6 +616,7 @@ export function buildPrompt(
     patterns: Array<{ pattern: string; example: string; count: number }>;
     prompts: Array<{ text: string; count: number }>;
     recent: string[];
+    outcomes?: SuggestionOutcome[];
   },
 ): string {
   const turns = context.turns;
@@ -694,6 +657,10 @@ export function buildPrompt(
         .join("\n")
     : "- none";
 
+  const outcomesText = profile.outcomes?.length
+    ? profile.outcomes.map(renderOutcome).join("\n")
+    : "- none recorded yet";
+
   const c = context.conversation;
   const meta = [
     c.title && `- session: ${c.title}`,
@@ -707,11 +674,11 @@ export function buildPrompt(
 
   return `You predict what a developer will type next into their coding-agent session. You see the session so far, plus a profile of this developer's HABITS — the things they recurrently ask for, learned across their history. Your job is to apply those habits to THIS conversation's specifics and predict the message they will send next.
 
-Return ONLY a JSON array: [{"text": string, "confidence": number}] — 0 to 2 entries (a third only for an explicit multi-choice moment). "confidence" is your probability (0..1) that the developer would send this pill, as written or lightly edited, rather than type something else; omit anything below ${MIN_CONFIDENCE}. No wrapper object, no markdown, no commentary.
+Return ONLY a JSON array: [] or [{"text": string, "confidence": number}] — your one prediction or nothing. "confidence" is your probability (0..1) that the developer sends it, as written or lightly edited, rather than anything else. It shows as dim text in their empty composer, one key from being theirs; return [] unless you would put it at ${MIN_CONFIDENCE} or more. No wrapper object, no markdown, no commentary.
 
 The test for every suggestion: the developer reads it and thinks "I was just about to type that." You are predicting what THEY would type, not what would be sensible to do next — a reasonable engineering step they would never have asked for is a miss, however good it is.
 
-A wrong pill costs the developer a glance; a right one saves them typing the message. So when the session gives you a real basis for what they will say next, make your best prediction. Return [] when the reply depends on something the session does not show.
+A wrong suggestion costs the developer a glance; a right one saves them typing the message. So when the session gives you a real basis for what they will say next, make your best prediction. Return [] when the reply depends on something the session does not show.
 
 Read the moment — the agent's final message decides everything:
 - The agent asked a direct question with a small answer space (yes or no, which of these, confirm this) → suggest the most likely answers, phrased the way this developer would phrase them. This is where predictable replies live.
@@ -725,14 +692,15 @@ The profile has two kinds of evidence, and they work differently:
 - HABITS are generalized tendencies, each with one example quote for voice. Apply the TENDENCY to what is on the table right now, filling in this session's actual subject — the feature, file, bug, or decision in front of them. The example shows HOW they talk, not WHAT to say: a suggestion that repeats a habit's example is wrong by definition, because it is about some other conversation. A habit predicts only at the kind of moment it shows up in; a habit you could attach to any moment says nothing about this one.
 - REUSABLE PROMPTS are standing instructions this developer deliberately sends again and again, in nearly the same words, whenever the moment fits — a quality bar, a way of working, an iteration loop. These you MAY suggest close to verbatim: keep their wording and force, and adapt only what the moment needs (name the actual feature, file, or task in front of them; drop a clause that does not apply). When the agent has just finished or proposed something and one of these prompts is what this developer typically sends next, it is the best suggestion you can make. Prefer the full prompt over a shortened gist: the length is part of what makes it work.
 
-Voice: copy the developer's register from the prompts, examples and recent messages — casing, punctuation, brevity, bluntness. If they write terse lowercase commands, so do you. Every suggestion must read like THEY typed it, about THIS conversation, and be sendable exactly as written; each will be sent with one click.
+The suggestion record (below the recent messages) shows your own past predictions for this developer and what became of them: which they took as written, which they took and rewrote, and which they passed over to type their own reply. Learn from it which kinds of replies they take and how they reword them. When they typed their own reply, that text shows what they wanted instead; learn the direction it took, never send those words back.
+
+Voice: copy the developer's register from the prompts, examples and recent messages — casing, punctuation, brevity, bluntness. If they write terse lowercase commands, so do you. Every suggestion must read like THEY typed it, about THIS conversation, and be sendable exactly as written; each is one key away from being sent.
 
 Hard rules:
 - Every pill must be a message this developer would plausibly send at this exact moment; a generic step that would fit any session is not one.
 - Never suggest a bare continuation nudge — "continue", "go", "proceed", "do it", "yes", or anything the developer could type in one keystroke. A suggestion earns its place by carrying content: a concrete directive, answer, or decision specific to this moment.
-- Never replay a habit's example quote or an ordinary past message verbatim or near-verbatim; only its habit transfers. Reusable prompts are the one exception — they are meant to be resent.
+- Never replay a habit's example quote, an ordinary past message, or a reply from the suggestion record verbatim or near-verbatim; only its habit transfers. Reusable prompts are the one exception — they are meant to be resent.
 - Every suggestion is the developer speaking to the agent: never the agent's voice ("I'll handle…", "Sending you…"), and never the developer restating or summarizing what the agent just said — people do not type recaps back to the agent.
-- Suggestions must differ in intent, not phrasing.
 - Length follows the moment: a verdict or an answer stays short; a full working prompt can run several sentences. Never pad, never truncate a reusable prompt to make it look tidy.
 - Never repeat what has already been said, asked, or done in the session; never contradict the developer's last instruction. Do not suggest a reusable prompt the developer already sent in this session unless the agent has since completed a full round of work that invites it again.
 - Never invent file paths, commands, names, or ids that do not appear in the session.
@@ -748,6 +716,9 @@ ${promptsText}
 
 Their most recent messages, for voice only (newest first):
 ${recentText}
+
+What they did with recent suggestions (newest first):
+${outcomesText}
 
 Conversation:
 ${excerpt}`;
@@ -811,6 +782,9 @@ export type StoredProfile = {
   prompts?: Array<{ text: string; count: number }>;
   recent: string[];
   generated_at: number;
+  // Read fresh from suggestion_outcomes at suggest time, not stored with the
+  // mined profile: the record moves with every send.
+  outcomes?: SuggestionOutcome[];
 };
 
 function profileForPrompt(profile: StoredProfile) {
@@ -820,6 +794,7 @@ function profileForPrompt(profile: StoredProfile) {
     patterns: profile.patterns ?? [],
     prompts: profile.prompts ?? [],
     recent: profile.recent,
+    outcomes: profile.outcomes ?? [],
   };
 }
 
@@ -876,11 +851,14 @@ export async function predictSuggestions(
     ...profile.frequent.map((f) => normalizeForMatch(f.text)),
     ...(profile.patterns ?? []).map((p) => normalizeForMatch(p.example)),
     ...context.turns.filter((t) => t.role === "user").map((t) => normalizeForMatch(t.content)),
+    // What they typed after past suggestions teaches direction, never words.
+    ...(profile.outcomes ?? []).flatMap((o) => (o.reply && o.outcome !== "sent" ? [normalizeForMatch(o.reply)] : [])),
   ]);
   // …except a reusable prompt, which the user resends on purpose. The
   // last-user-message check in sanitizeSuggestions still stops an
   // immediate echo.
-  for (const p of profile.prompts ?? []) bannedVerbatim.delete(normalizeForMatch(p.text));
+  const resendable = (profile.prompts ?? []).map((p) => normalizeForMatch(p.text));
+  for (const p of resendable) bannedVerbatim.delete(p);
 
   const completion = await complete({ provider, prompt: req.prompt, maxTokens: req.max_tokens, gate });
   if (!completion) return { suggestions: [], error: "provider_failed" };
@@ -888,7 +866,7 @@ export async function predictSuggestions(
   if (parsed === null) return { suggestions: [], error: "invalid_json", raw: completion.text };
   const lastUser = [...context.turns].reverse().find((t) => t.role === "user");
   return {
-    suggestions: sanitizeSuggestions(parsed, lastUser?.content ?? null, bannedVerbatim),
+    suggestions: sanitizeSuggestions(parsed, lastUser?.content ?? null, bannedVerbatim, resendable),
     raw: completion.text,
   };
 }
@@ -909,7 +887,11 @@ export const generateComposerSuggestions = action({
       conversation_id: args.conversation_id,
     });
     if (!context) return { status: "skipped", reason: "missing_conversation" };
-    if (context.conversation.user_id !== user._id) {
+    const owns = await ctx.runQuery(internal.composerSuggestions.viewerOwnsConversation, {
+      conversation_id: args.conversation_id,
+      user_id: user._id,
+    });
+    if (!owns) {
       throw new Error("Only the session owner can generate suggestions");
     }
     // Suggestions predict a reply to the AGENT; if the developer spoke last,
@@ -929,7 +911,7 @@ export const generateComposerSuggestions = action({
     }
 
     // A regulated team's session gets no suggestions while the provider has no BAA (lib/vendorGuard).
-    const provider = process.env.SUGGESTIONS_PROVIDER === "openai" ? "openai" : "anthropic";
+    const provider = suggestionsProvider();
     const gate = { ctx, scope: { conversationId: args.conversation_id } };
     if (!(await vendorAllowedFor(ctx, gate.scope, provider))) return { status: "skipped", reason: "vendor_not_covered" };
 
@@ -941,8 +923,9 @@ export const generateComposerSuggestions = action({
       profile = await refreshProfile(ctx, user._id, now);
     }
 
+    const outcomes = await ctx.runQuery(internal.suggestionOutcomes.recent, { user_id: user._id });
     try {
-      const predicted = await predictSuggestions(context, profile, provider, gate);
+      const predicted = await predictSuggestions(context, { ...profile, outcomes }, provider, gate);
       if (predicted.error) return { status: "error", reason: predicted.error };
       const suggestions = predicted.suggestions;
 

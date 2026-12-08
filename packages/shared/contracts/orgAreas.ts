@@ -8,14 +8,16 @@
 // Pure: no reads, no clock. The server hands it the counts it already holds.
 import type { InitiativeLink, InitiativeRow, MetricReading } from "./initiative";
 
-export const AREA_STATUSES = ["waiting_on_you", "stuck", "overloaded", "quiet", "on_track", "paused", "not_started"] as const;
+export const AREA_STATUSES = ["down", "waiting_on_you", "stuck", "overloaded", "off", "quiet", "on_track", "paused", "not_started"] as const;
 export type AreaStatus = (typeof AREA_STATUSES)[number];
 
 /** The status as one or two words a person reads. */
 export const AREA_STATUS_WORDS: Record<AreaStatus, string> = {
+  down: "down",
   waiting_on_you: "waiting on you",
   stuck: "stuck",
   overloaded: "overloaded",
+  off: "check off",
   quiet: "quiet",
   on_track: "on track",
   paused: "paused",
@@ -25,16 +27,18 @@ export const AREA_STATUS_WORDS: Record<AreaStatus, string> = {
 /** Whether a status asks a person for anything; the panel sorts nothing by
  *  it, the watch fires on the two that last. */
 export const AREA_STATUS_ATTENTION: Record<AreaStatus, "person" | "head" | "none"> = {
+  down: "head",
   waiting_on_you: "person",
   stuck: "head",
   overloaded: "head",
+  off: "none",
   quiet: "none",
   on_track: "none",
   paused: "none",
   not_started: "none",
 };
 
-export type AreaSignalCode = "waiting_sessions" | "review_stall" | "blocked_sessions" | "overloaded" | "idle" | "program_ended" | "raised";
+export type AreaSignalCode = "waiting_sessions" | "review_stall" | "blocked_sessions" | "overloaded" | "idle" | "program_ended" | "raised" | "people_waiting";
 
 /** One sentence that changes what a person would do about the area. */
 export type AreaSignal = { code: AreaSignalCode; text: string; severity: "info" | "warn" | "blocker" };
@@ -141,7 +145,30 @@ export type AreaCheck = {
   last_run_at: number | null;
   last_run_summary: string | null;
   interval_ms: number | null;
+  /** Its last run failed; absent on rows from before the field. */
+  last_run_failed?: boolean;
+  /** It was stopped by killing its session, not by a person's cancel. */
+  canceled_on_kill?: boolean;
 };
+
+/** Why the role's check does not wake it, or null when it does. "down"
+ *  is a fault nobody chose: no check at all, one that stopped, or one whose
+ *  last run failed; it presses on the Head of People (AREA_STATUS_ATTENTION).
+ *  A kill stops it too, and that is down: nobody chose to stop the check.
+ *  "off" is a check a person cancelled: their call (S25), shown, never
+ *  pressed. A paused check is the person's hold and reads as neither. The
+ *  label fits a chip; the reason is the whole of it. */
+export type CheckFault = { status: "down" | "off"; label: string; reason: string };
+export function checkFaultOf(check: AreaCheck | null): CheckFault | null {
+  if (!check) return { status: "down", label: "no check", reason: "it has no check" };
+  if (check.status === "completed" && check.canceled_on_kill) return { status: "down", label: "check stopped", reason: "its check stopped when its session was killed" };
+  if (check.status === "completed" || check.status === "cancelled") return { status: "off", label: "check off", reason: "its check was cancelled" };
+  const why = String(check.last_run_summary ?? "").split("\n")[0].replace(/^Failed:\s*/, "").trim().slice(0, 160);
+  const because = (lead: string) => (why ? `${lead}: ${why}` : lead);
+  if (check.status === "failed") return { status: "down", label: "check stopped", reason: because("its check stopped after failing") };
+  if (check.last_run_failed) return { status: "down", label: "last check failed", reason: because("its last check failed") };
+  return null;
+}
 
 export type RoleArea = {
   status: AreaStatus;
@@ -170,6 +197,8 @@ export type RoleArea = {
 export type AreaInput = {
   role_status: "active" | "paused" | "retired";
   has_standing: boolean;
+  /** Why its check does not wake it (checkFaultOf); null or absent when it does. */
+  check_fault?: Pick<CheckFault, "status" | "reason"> | null;
   /** The standing session has declared it waits on a person, or is asking one. */
   standing_waits_on_person: boolean;
   /** What it pinned when it did, first line. */
@@ -194,17 +223,28 @@ export type AreaInput = {
   age_days: number;
   idle: boolean;
   program_ended: { ended: string; then: "retire" | "review" } | null;
+  /** The people who report to the role with something of the area stuck on
+   *  them (org-people.md P2): decisions in their queue past a day, tasks
+   *  assigned to them in review past a day. Only people with one of either. */
+  people_waiting?: Array<{ name: string; decisions: number; review_stalls: number }>;
 };
 
 const n = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+
+const peopleWaitWords = (p: { decisions: number; review_stalls: number }) =>
+  [p.decisions ? n(p.decisions, "decision") : "", p.review_stalls ? `${n(p.review_stalls, "task")} in review` : ""].filter(Boolean).join(" and ");
 
 /** The status the signals add up to, most pressing first. */
 export function areaStatusOf(a: AreaInput): AreaStatus {
   if (a.role_status === "paused") return "paused";
   if (!a.has_standing) return "not_started";
+  if (a.check_fault?.status === "down") return "down";
   if (a.standing_waits_on_person) return "waiting_on_you";
-  if (a.waiting_unanswered > 0 || a.review_stalls > 0 || a.blocked_sessions > 0) return "stuck";
+  if (a.waiting_unanswered > 0 || a.review_stalls > 0 || a.blocked_sessions > 0 || a.people_waiting?.length) return "stuck";
   if (a.overloaded) return "overloaded";
+  // A check a person turned off: nothing presses, but nothing wakes the role
+  // either, so it never reads as on track.
+  if (a.check_fault?.status === "off") return "off";
   if (a.idle) return "quiet";
   return "on_track";
 }
@@ -214,12 +254,15 @@ export function areaStatusLine(a: AreaInput, status: AreaStatus): string {
   switch (status) {
     case "paused": return "Paused: its checks hold until you resume it.";
     case "not_started": return "Not started: it has no session yet.";
+    case "down": return `Down: ${a.check_fault?.reason ?? "its check does not run"}.`;
+    case "off": return `Check off: ${a.check_fault?.reason ?? "it has no check running"}.`;
     case "waiting_on_you": return a.standing_state_line ? `Waiting on you: ${a.standing_state_line}` : "Waiting on you.";
     case "stuck": {
       const parts: string[] = [];
       if (a.waiting_unanswered > 0) parts.push(`${n(a.waiting_unanswered, "session")} under it waiting unanswered`);
       if (a.review_stalls > 0) parts.push(`${n(a.review_stalls, "task")} stuck in review`);
       if (a.blocked_sessions > 0) parts.push(`${n(a.blocked_sessions, "task")} blocked`);
+      for (const p of a.people_waiting ?? []) parts.push(`${peopleWaitWords(p)} on ${p.name}`);
       return `Stuck: ${parts.join(", ")}.`;
     }
     case "overloaded": {
@@ -243,6 +286,7 @@ export function areaSignalsOf(a: AreaInput): AreaSignal[] {
   else if (a.waiting_total > 0) out.push({ code: "waiting_sessions", severity: "info", text: `${n(a.waiting_total, "session")} under it ${a.waiting_total === 1 ? "is" : "are"} waiting on someone.` });
   if (a.review_stalls > 0) out.push({ code: "review_stall", severity: "warn", text: `${n(a.review_stalls, "task")} ${a.review_stalls === 1 ? "has" : "have"} sat in review for more than a day with nobody owning the verdict.` });
   if (a.blocked_sessions > 0) out.push({ code: "blocked_sessions", severity: "warn", text: `${n(a.blocked_sessions, "task")} still open whose session reported blocked or missing context.` });
+  if (a.people_waiting?.length) out.push({ code: "people_waiting", severity: "warn", text: `Waiting more than a day on people who report to it: ${a.people_waiting.map((p) => `${p.name} (${peopleWaitWords(p)})`).join(", ")}.` });
   if (a.overloaded) {
     const why = a.reached ? reachedSentence(a.reached) : "";
     out.push({ code: "overloaded", severity: "warn", text: `More reaches it than one role can answer: ${a.overloaded_by.join(", ")}.${why ? ` ${why}` : ""}` });
@@ -264,11 +308,16 @@ export function newestStandingFirst<L extends { written_at: number | null }>(lin
  *  trigger frame as its own block (machineMessages AreaChange). */
 export type AreaChange =
   | { kind: "status"; role_handle: string; role_name: string; from: AreaStatus | null; to: AreaStatus; since: number; line: string }
-  | { kind: "unowned_project"; project_id: string; project_title: string; since: number; line: string };
+  | { kind: "unowned_project"; project_id: string; project_title: string; since: number; line: string }
+  /** Work that reaches no goal (ct-95901): an open plan filed under no project, or an active project with open work that no open goal carries. `record` is its short id. */
+  | { kind: "plan_without_project"; record: string; record_title: string; since: number; line: string }
+  | { kind: "project_without_goal"; record: string; record_title: string; since: number; line: string };
 
 /** One line that says the change in words, for the frame and the thread. */
 export function areaChangeLine(c: AreaChange): string {
   if (c.kind === "unowned_project") return `The project "${c.project_title}" has work and no role looking after it.`;
+  if (c.kind === "plan_without_project") return `The plan "${c.record_title}" (${c.record}) is open and filed under no project, so it reaches no goal. ${c.line}`.trim();
+  if (c.kind === "project_without_goal") return `The project "${c.record_title}"${c.record ? ` (${c.record})` : ""} has open work and no open goal carries it. ${c.line}`.trim();
   const was = c.from ? `, was ${AREA_STATUS_WORDS[c.from]}` : "";
   return `${c.role_name} (@${c.role_handle}) has read ${AREA_STATUS_WORDS[c.to]} at two checks in a row${was}. ${c.line}`.trim();
 }

@@ -12,8 +12,10 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import {
   AGENT_MODEL_CONFIG,
   agentSupportsExecutionTransport,
-  isStashHidden,
+  isMachineWake,
+  wakeHideFields,
 } from "@codecast/shared/contracts";
+import { hideViewerClosesOnWake } from "./lib/viewerTriage";
 import type { Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
 import { insertRiskResendPendingMessage, reviveConversationOnDelivery } from "./pendingMessageWrites";
@@ -28,7 +30,7 @@ export const EXECUTION_PROTOCOL_CAPABILITIES = [
   "runtime-inspection-v1",
 ] as const;
 
-type AgentClientId = "claude" | "codex" | "cursor" | "gemini" | "opencode" | "pi" | "grok" | "muse";
+type AgentClientId = "claude" | "codex" | "cursor" | "gemini" | "opencode" | "pi" | "grok" | "muse" | "antigravity";
 type RuntimeTransport = "tmux" | "app-server" | "external";
 type RuntimeCapability = (typeof EXECUTION_PROTOCOL_CAPABILITIES)[number];
 type SuccessorPolicy = "drain-current" | "cancel-unstarted";
@@ -151,6 +153,7 @@ function strictConversationAgent(agentType: unknown): AgentClientId {
     case "pi":
     case "grok":
     case "muse":
+    case "antigravity":
       return agentType;
     default:
       return fail("INVALID_EXECUTION_AGENT", `unsupported conversation agent ${String(agentType)}`);
@@ -2086,19 +2089,21 @@ export async function abandonAmbiguousAndResendInDb(
     imageStorageIds: message.image_storage_ids,
     clientId: fence.newClientId,
     origin: message.origin,
+    // Who sent it decides whether it shows a hidden session (isMachineWake).
+    human: message.human,
     createdAt: fence.now,
     delivery: allocation,
+    quiet: message.quiet,
     resendOfDeliveryId: fence.deliveryId,
   });
-  const machineWake = message.origin === "scheduler";
+  // The same hide rule as the send it resends (enqueuePendingMessage): wakeHideFields.
   await ctx.db.patch(fence.conversationId, {
     updated_at: fence.now,
     has_pending_messages: true,
     ...(conversation.status === "completed" ? { status: "active" as const } : {}),
-    ...(conversation.inbox_dismissed_at ? { inbox_dismissed_at: undefined } : {}),
-    ...(conversation.inbox_stashed_at && !(machineWake && isStashHidden(conversation)) ? { inbox_stashed_at: undefined } : {}),
-    ...(conversation.inbox_killed_at ? { inbox_killed_at: undefined } : {}),
+    ...wakeHideFields(conversation, { machine: isMachineWake(message) }),
   });
+  if (isMachineWake(message)) await hideViewerClosesOnWake(ctx, conversation);
   return {
     originalDeliveryId: fence.deliveryId,
     messageId,
@@ -2529,6 +2534,7 @@ const agentClientValidator = v.union(
   v.literal("pi"),
   v.literal("grok"),
   v.literal("muse"),
+  v.literal("antigravity"),
 );
 const transportValidator = v.union(
   v.literal("tmux"),

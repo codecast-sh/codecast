@@ -24,13 +24,16 @@ import {
   type MoveResult,
   type RemoteHost,
   type SyncVerification,
+  sshDestination,
+  sshIdentity,
+  sshShell,
 } from "./session-move.js";
 import { reorientationNotice, type ReorientationFacts } from "../sessionMoveNotice.js";
 import { deviceInfo, deviceId } from "./device.js";
-import { ensureUp, hostState, isEc2Host, readHosts as readCloudHosts, toRemoteHost } from "../browser/cloudHost.js";
+import { ensureUp, hostState, isEc2Host, openCloudHosts, readHosts as readCloudHosts, toRemoteHost } from "../browser/cloudHost.js";
 import { sshTmuxAttachCommand } from "@codecast/shared/contracts";
 import { learnHostDeviceId } from "../cloud/prepare.js";
-import { commandGroup } from "../commandGroups.js";
+import { commandGroup } from "../commandGroupLookup.js";
 import { defaultConfigDir } from "../config/configDir.js";
 
 /**
@@ -45,7 +48,7 @@ import { defaultConfigDir } from "../config/configDir.js";
  */
 async function resolveTransferHost(hostId?: string): Promise<{ host: RemoteHost; cloudId?: string; deviceId?: string }> {
   const cloud = readCloudHosts();
-  const pick = hostId ? cloud.find((h) => h.id === hostId) : cloud.find((h) => isEc2Host(h));
+  const pick = hostId ? cloud.find((h) => h.id === hostId) : (await openCloudHosts()).find((h) => isEc2Host(h));
   if (pick) {
     const up = await ensureUp(pick, (m) => console.log(`  ${m}`));
     const host = toRemoteHost(up);
@@ -220,7 +223,7 @@ export function registerRemoteCommand(program: Command): void {
       for (const h of cloud) {
         try {
           const s = hostState(h);
-          console.log(`  ${h.id}  ${h.user}@${s.address ?? "(asleep — wakes on use)"}  ${h.provider} ${s.state}  [default]`);
+          console.log(`  ${h.id}  ${h.user}@${s.address ?? "(asleep — wakes on use)"}  ${h.provider} ${s.state}  ${h.reservedFor ? `[reserved: ${h.reservedFor}]` : "[default]"}`);
         } catch (err) {
           console.log(`  ${h.id}  ${h.user}@?  ${h.provider} state unknown — ${(err as Error).message}`);
         }
@@ -297,7 +300,7 @@ export function registerRemoteCommand(program: Command): void {
     .option("--destroy", "Also request Scaleway host deletion (if past 24h commitment)")
     .action(async (_opts: { host?: string; destroy?: boolean }) => {
       const { host } = await resolveTransferHost(_opts.host);
-      const SSH = `ssh -i ${host.keyPath} -o StrictHostKeyChecking=accept-new ${host.user}@${host.address}`;
+      const SSH = sshShell([...sshIdentity(host), "-o", "StrictHostKeyChecking=accept-new", sshDestination(host)]);
       console.log(`tearing down ${host.user}@${host.address}`);
       const { execSync } = await import("../proc.js");
       execSync(`${SSH} 'rm -f ~/.claude/.credentials.json ~/.codecast/config.json; pkill -f "index.ts _daemon" 2>/dev/null; echo "credentials wiped, daemon stopped"'`, { stdio: "inherit" });
@@ -332,14 +335,14 @@ export function registerRemoteCommand(program: Command): void {
         const devices = await client.query(api.devices.listDevices, { api_token: token });
         macDevice = targetDevice
           ? devices.find((d: any) => d.device_id === targetDevice)
-          : devices.find((d: any) => d.is_remote && d.online);
+          : devices.find((d: any) => d.is_remote && d.online && !d.reserved_for);
         if (macDevice || Date.now() > pickDeadline) break;
         console.log("  waiting for the remote daemon to come online…");
         await new Promise((r) => setTimeout(r, 5000));
       }
       if (!macDevice && !targetDevice) {
         const devices = await client.query(api.devices.listDevices, { api_token: token });
-        macDevice = devices.find((d: any) => d.is_remote);
+        macDevice = devices.find((d: any) => d.is_remote && !d.reserved_for);
       }
       if (!macDevice) {
         console.error(targetDevice ? `Device ${targetDevice} not found` : "No online remote device found (is the remote daemon provisioned? `cast browser hosts provision`)");

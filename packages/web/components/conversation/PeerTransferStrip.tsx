@@ -32,7 +32,7 @@ export function PeerTransferStrip({ conversationId, onRetry }: { conversationId:
   const label = stalled ? "Transfer stopped"
     : failed ? "Fetch failed"
     : cancelling ? "Cancelling"
-    : pt.phase === "asking" ? "Asking your machines"
+    : pt.phase === "asking" ? "Looking for this session on your other machines"
     : pt.phase === "unpacking" ? "Unpacking"
     : `Receiving from ${pt.from ?? "another machine"}`;
   const receiving = pt.phase === "receiving" && !failed && !cancelling;

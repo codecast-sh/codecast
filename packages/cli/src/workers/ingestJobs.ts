@@ -12,8 +12,11 @@ import { readCodexModelBeforeOffset } from '../codexTranscriptModel.js';
 import { isCursorRoleHeaderLine, parseCursorTranscriptFile, parseMirrorTranscriptFile, parseTranscriptFor, parseCodexSessionFile, parseSessionFile, extractSlug, extractParentUuid, extractSidechain, extractCwd, extractSummaryTitle, extractTeamInfo, detectCliFlags, extractPiCwd, extractGrokCwd, isGrokInternalSession, extractMuseCwd } from '../parser.js';
 import { extractCodexCwd, extractCodexSessionMetadata, extractCodexForkRoot, isCompletedStandaloneCodexReview, isCompletedNativeCodexReviewChild } from '../codexSessionMeta.js';
 import { recoverImagesFromBackup, classifyOpencodeTranscriptTail, classifyPiTranscriptTail, classifyGrokTranscriptTail, classifyMuseTranscriptTail, classifyCursorTranscriptTail } from './ingestMetadata.js';
+import { classifyAntigravityTranscriptTail } from '../antigravityTranscript.js';
+import { antigravityDataDirFromTranscript } from '../antigravityPaths.js';
 import { INGEST_WINDOW_ROWS, INGEST_MAX_BYTES, hasClockFreeReceipts, isWindowedIngest, type IngestJob, type IngestIdentity, type IngestResult } from './ingestTypes.js';
 import { validateIngestResult } from './ingestValidation.js';
+import { codecastPath } from '../codecastDir.js';
 import { findCursorCliChat } from './cursorObservation.js';
 import { classifyMirrorTranscriptTail, mirrorHistoryId, mirrorMessageUuid, readMetaJson } from '../cloudAgents/transcript.js';
 import { MetadataWindowExhausted, readCompleteMetadataHead, readCompleteMetadataTail } from './ingestMetadataWindow.js';
@@ -159,8 +162,36 @@ async function optional<T>(read: () => Promise<T>, warnings: string[], label: st
     return undefined;
   }
 }
-function strictLines(content: string) {
-  for (const line of content.split('\n')) if (line.trim()) JSON.parse(line);
+// The first line of a window of complete lines that is not JSON, by its index in the window, with what JSON.parse said.
+function unreadableLine(content: string): { index: number; error: string } | null {
+  for (const [index, line] of content.split('\n').entries()) {
+    if (!line.trim()) continue;
+    try { JSON.parse(line); } catch (error) { return { index, error: (error as Error).message }; }
+  }
+  return null;
+}
+// A window's first `lines` lines as the file holds them: a byte count re-encoded from the decoded text can differ.
+async function windowLines(file: string, offset: number, bytes: number, lines: number): Promise<Buffer> {
+  const fd = await fs.promises.open(file, 'r');
+  try {
+    const buf = Buffer.alloc(bytes);
+    const { bytesRead } = await fd.read(buf, 0, bytes, offset);
+    let end = 0;
+    for (let i = 0; i < lines; i++) {
+      const nl = buf.indexOf(0x0a, end);
+      if (nl < 0 || nl >= bytesRead) throw new Error('ingest window changed during read');
+      end = nl + 1;
+    }
+    return buf.subarray(0, end);
+  } finally { await fd.close(); }
+}
+// A line skipped for good, kept byte for byte under the CLI's state directory; the daemon logs the returned warning once.
+function setAside(job: IngestJob, raw: Buffer, error: string): string {
+  const file = codecastPath('quarantine', `${job.sessionId}@${job.offset}.jsonl`);
+  let kept = `kept in ${file}`;
+  try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, raw); }
+  catch (e) { kept = `not kept: ${(e as Error).message}`; }
+  return `skipped a line that will never parse at byte ${job.offset} (${raw.length} bytes, ${kept}): ${error}`;
 }
 export async function readIngestJob(job: IngestJob, checkpoint: () => void = () => {}): Promise<IngestResult> {
   checkpoint();
@@ -216,7 +247,20 @@ export async function readIngestJob(job: IngestJob, checkpoint: () => void = () 
     }
     if (content) {
       if (job.client === 'gemini') JSON.parse(content);
-      else if (job.client !== 'cursor') strictLines(content);
+      else if (job.client !== 'cursor') {
+        // A complete line that does not parse never will: a writer cut off mid-record (killed, or out of disk) whose
+        // file was appended to later leaves the next record on the same line ("Expected '}'"). Refusing the window over
+        // it stopped the session's sync for good, retried with a stack logged each time (25,475 on a line host, Dec 1).
+        // So the lines before it are read as usual, and a window that starts with it skips just that line.
+        const torn = unreadableLine(content);
+        if (torn && !isWindowedIngest(job)) throw new SyntaxError(torn.error);
+        if (torn) {
+          const kept = await windowLines(job.file, job.offset, result.bytesConsumed, Math.max(torn.index, 1));
+          result.bytesConsumed = kept.length;
+          if (torn.index) content = `${content.split('\n').slice(0, torn.index).join('\n')}\n`;
+          else { meta.warnings.push(setAside(job, kept, torn.error)); content = ''; }
+        }
+      }
       if (job.client === 'codex') {
         const state = {model:job.modelKnown ? job.model : await readCodexModelBeforeOffset(job.file,job.offset,INGEST_MAX_BYTES)};
         result.messages = parseCodexSessionFile(content,state); result.model = state.model;
@@ -288,6 +332,25 @@ export async function readIngestJob(job: IngestJob, checkpoint: () => void = () 
     }
     if (job.client === 'pi') { meta.cwd = extractPiCwd(content); meta.turn = classifyPiTranscriptTail(content); }
     if (job.client === 'muse') { meta.cwd = extractMuseCwd(content); meta.turn = classifyMuseTranscriptTail(content); }
+    if (job.client === 'antigravity') {
+      // The working directory is not in agy's transcript; it is the
+      // conversation's row in conversation_summaries.db beside brain/. A
+      // conversation another one started (a subagent) carries its parent's id
+      // and is skipped like grok's internal sessions.
+      // Any failure to read it (agy mid-write, a schema it changed) costs the
+      // cwd, never the transcript.
+      const dataDir = antigravityDataDirFromTranscript(job.file);
+      let summary: Awaited<ReturnType<typeof import('./ingestDatabase.js').readAntigravitySummary>>;
+      if (dataDir) {
+        try {
+          const {readAntigravitySummary} = await import('./ingestDatabase.js');
+          summary = await readAntigravitySummary(path.join(dataDir,'conversation_summaries.db'),job.sessionId);
+        } catch (error) { meta.warnings.push(`antigravity summary: ${error instanceof Error ? error.message : String(error)}`); }
+      }
+      if (summary?.cwd) meta.cwd = summary.cwd;
+      if (summary?.parentConversationId || (summary?.nestingDepth ?? 0) > 0) meta.internal = true;
+      meta.turn = classifyAntigravityTranscriptTail(content);
+    }
     if (job.client === 'grok') {
       const summary = await optional(() => whole(path.join(path.dirname(job.file),'summary.json')),meta.warnings,'grok summary');
       if (summary !== undefined) { meta.cwd = extractGrokCwd(summary); meta.internal = isGrokInternalSession(summary); }

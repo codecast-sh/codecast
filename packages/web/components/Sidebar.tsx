@@ -1,8 +1,8 @@
 import { CallsNavRow } from "./sidebar/CallsNav";
 import { workspaceNameOf, workspaceColorOf } from "../lib/projectColors";
-import { useCallsAvailable, useTeamFeature, useWorkspaceFeature, useWorkspaceFeatureState } from "../lib/teamFeatures";
+import { useAnyWorkspaceFeature, useCallsAvailable, useTeamFeature, useWorkspaceFeature, useWorkspaceFeatureState } from "../lib/teamFeatures";
 import { usePathname, useRouter } from "next/navigation";
-import { lazy, Suspense, useState, useMemo, useCallback, useRef, memo } from "react";
+import { Suspense, useState, useMemo, useCallback, useRef, memo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { railFocused, railFocusOffered } from "../lib/railFocus";
 import { useWatchEffect } from "../hooks/useWatchEffect";
@@ -37,6 +37,7 @@ import { AppPopOutButton } from "./desktop/AppPopOutButton";
 import { WorkbenchSection } from "./WorkbenchSection";
 import { PinnedRail } from "./sidebar/PinnedRail";
 import { RailHeading, SectionRow, NeedsInputCount } from "./sidebar/navPrimitives";
+import { useFlowsSectionRows } from "./sidebar/flowsRows";
 import { ChatNavRow, ChatDrillList } from "./sidebar/ChatNav";
 import { TeamSwitcher } from "./TeamSwitcher";
 import { ErrorBoundary } from "./ErrorBoundary";
@@ -48,10 +49,9 @@ import { usePoppedOut } from "../hooks/usePoppedOut";
 import { useIsModernStyle, useIsModernFocused } from "../hooks/useVisualStyle";
 import { ModernSidebar } from "./sidebar/ModernSidebar";
 import { inActiveWorkspace } from "../lib/workspaceScope";
+import { lazyNamed } from "../lib/lazyNamed";
 
-const LiveNowRail = lazy(() =>
-  import("./calls/LiveNow").then((module) => ({ default: module.LiveNowRail })),
-);
+const LiveNowRail = lazyNamed(() => import("./calls/LiveNow"), "LiveNowRail");
 
 const api = _api as any;
 
@@ -177,6 +177,7 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
   const flowsOn = useWorkspaceFeature("line");
   const flowsOffer = useWorkspaceFeatureState("line") === "offer";
   const changesOn = useTeamFeature("changes");
+  const prioritiesOn = useAnyWorkspaceFeature("priorities");
   const chatOn = useTeamFeature("chat");
   const callsOn = useCallsAvailable();
   const isTasks = pathname === "/tasks" || pathname?.startsWith("/tasks/");
@@ -366,6 +367,8 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
     onSelect: () => applyView(v),
   })), [applyView, deleteSavedView, updateSavedView, activeTeamId, pinned]);
   const taskViewItems = useMemo(() => viewItems(taskViews, activeTaskViewId), [viewItems, taskViews, activeTaskViewId]);
+  // Inside Flows its sections nest under the Flows row (flowsRows.tsx).
+  const flowsSectionRows = useFlowsSectionRows(onMobileClose);
   const docViewItems = useMemo(() => viewItems(docViews, activeDocViewId), [viewItems, docViews, activeDocViewId]);
   const activeDecisionViewId = isDecisions ? currentViewId(decisionPrefs) ?? activeViewId(decisionViews.map((v: any) => ({ id: v._id, prefs: v.prefs })), decisionPrefs) : undefined;
   const decisionViewItems = useMemo(() => (isDecisions ? viewItems(decisionViews, activeDecisionViewId) : []), [isDecisions, viewItems, decisionViews, activeDecisionViewId]);
@@ -624,6 +627,7 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
         {!isNarrow && pinnedRail}
         <SidebarNavView
           flowsOn={flowsOn}
+          flowsSections={flowsSectionRows}
           railMore={railMoreOffered ? { focused: railIsFocused, onToggle: () => useInboxStore.getState().updateClientUI({ rail_everything: railIsFocused }) } : undefined}
           isNarrow={isNarrow}
           scope={scope}
@@ -683,6 +687,7 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
             ops: pathname === "/ops" || pathname?.startsWith("/ops/"),
             triggers: isTriggers,
             ...orgRows,
+            priorities: pathname === "/priorities",
             changes: pathname === "/changes",
             deploys: pathname === "/deploys",
             windows: !!isWindows,
@@ -692,6 +697,7 @@ export const Sidebar = memo(function Sidebar({ directoryFilter, isMobileOpen = f
           orgOn={orgOn}
           offers={{ org: orgOffer, line: flowsOffer }}
           changesOn={changesOn}
+          prioritiesOn={prioritiesOn}
           // A person in no team has one workspace and nothing to switch: no block.
           workspaceHeader={teams && teams.length > 0 ? (
             <ErrorBoundary name="TeamSwitcher" level="inline">

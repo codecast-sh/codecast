@@ -28,6 +28,9 @@ import * as path from "path";
 import { readProfileIndexFile } from "./readForUpdate.js";
 import { atomicWriteFile } from "./atomicWrite.js";
 import { createMtimeGatedCache } from "./mtimeGatedCache.js";
+import { parseRateLimitFingerprint, parseScopedRateLimitWindow, type RateLimitFingerprint } from "./ccRateLimitHeaders.js";
+import { attributeFingerprint } from "./ccMintIdentity.js";
+export { parseRateLimitFingerprint, parseScopedRateLimitWindow, type RateLimitFingerprint };
 import { renderProviderEnvFile, sourceFilePrefix } from "./providerKeyLaunch.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { fleetStatePath, fleetStoreDir, readFleetState, type FleetState } from "./ccFleetState.js";
@@ -42,6 +45,7 @@ import {
   type CcKeychainItem,
 } from "./ccKeychain.js";
 import { isRemoteDevice } from "./remote/device.js";
+import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { submitAdoptJob } from "./ccAdoptLogin.js";
 import { fallbackProfiles } from "@codecast/shared/contracts";
 import type { UsageRetryState } from "./usageRetry.js";
@@ -204,8 +208,10 @@ export function profileMeta(profile: CcProfile): Omit<CcProfileMeta, "name" | "a
   return {
     email: profile.oauthAccount?.emailAddress,
     uuid: profile.oauthAccount?.accountUuid,
-    tier: oauth.rateLimitTier,
-    subscription: oauth.subscriptionType,
+    // Claude Code writes null for these on some accounts; the index and the
+    // heartbeat carry absent, never null.
+    tier: oauth.rateLimitTier ?? undefined,
+    subscription: oauth.subscriptionType ?? undefined,
     saved_at: profile.saved_at,
   };
 }
@@ -1281,72 +1287,6 @@ export function accountLaunchInfo(name: string): AccountLaunchInfo | null {
   return { file, stored_at: meta.stored_at, expires_at: meta.refresh_expires_at };
 }
 
-/** Whether Claude Code at `claudeBin` honors CLAUDE_SECURESTORAGE_CONFIG_DIR.
- *  A version that ignores it silently runs every pinned session on the keychain
- *  login, so the daemon asks once per binary: with the store pointed at an empty
- *  directory, `auth status` must report no login. Cached by binary identity.
- *
- *  Three answers, not two. A binary that reports a login from an empty store is
- *  proved "unsupported"; a probe that crashed, timed out or printed something
- *  other than JSON proves nothing and answers "unknown". Only a proved answer is
- *  cached: a first run of a freshly installed 215MB binary waits on Gatekeeper,
- *  and on 2026-09-17 that timeout was recorded as a permanent "unsupported",
- *  keyed by size+mtime so the binary was never asked again. The daemon then
- *  deleted every profile store on every beat, and each browser sign-in a person
- *  completed was erased seconds later. */
-export type SecureStorageVerdict = "supported" | "unsupported" | "unknown";
-
-export async function probeSecureStorageSupport(
-  claudeBin: string,
-  opts: { env?: NodeJS.ProcessEnv; execImpl?: (bin: string, args: string[], env: NodeJS.ProcessEnv) => Promise<string> } = {},
-): Promise<SecureStorageVerdict> {
-  const cachePath = path.join(defaultConfigDir(), "cc-store", ".support.json");
-  let identity = claudeBin;
-  try {
-    const st = fs.statSync(claudeBin);
-    identity = `${claudeBin}:${st.size}:${Math.floor(st.mtimeMs)}`;
-  } catch {}
-  try {
-    const cached = JSON.parse(fs.readFileSync(cachePath, "utf-8"));
-    if (cached?.identity === identity && typeof cached.supported === "boolean") {
-      return cached.supported ? "supported" : "unsupported";
-    }
-  } catch {}
-  const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-store-probe-"));
-  let verdict: SecureStorageVerdict = "unknown";
-  try {
-    const env = { ...(opts.env ?? process.env), CLAUDE_SECURESTORAGE_CONFIG_DIR: probeDir };
-    const exec =
-      opts.execImpl ??
-      (async (bin: string, args: string[], e: NodeJS.ProcessEnv) => {
-        const { execFile } = await import("./proc.js");
-        // `auth status` exits non-zero when nobody is signed in — which is the
-        // answer we are hoping for — so the output is the verdict, not the code.
-        return new Promise<string>((resolve, reject) => {
-          execFile(bin, args, { env: e, encoding: "utf-8", timeout: 30_000 }, (err, stdout) =>
-            err && !stdout ? reject(err) : resolve(stdout),
-          );
-        });
-      });
-    const out = await exec(claudeBin, ["auth", "status", "--json"], env);
-    const loggedIn = JSON.parse(out)?.loggedIn;
-    // Anything but a real boolean is a binary that answered in a shape we do
-    // not understand — that is an unknown, never a negative.
-    if (loggedIn === false) verdict = "supported";
-    else if (loggedIn === true) verdict = "unsupported";
-  } catch {
-    verdict = "unknown";
-  } finally {
-    fs.rmSync(probeDir, { recursive: true, force: true });
-  }
-  if (verdict === "unknown") return verdict;
-  try {
-    fs.mkdirSync(path.dirname(cachePath), { recursive: true, mode: 0o700 });
-    atomicWriteFile(cachePath, JSON.stringify({ identity, supported: verdict === "supported" }), { mode: 0o600 });
-  } catch {}
-  return verdict;
-}
-
 // A setup-token is a static one-year token in a 0600 file, sourced into one
 // session. It outranks the keychain and the store, nothing rotates, and it
 // can only make model requests. Identity and usage stay on the profile.
@@ -1512,9 +1452,14 @@ function fleetLaunchFile(): string {
   return path.join(defaultConfigDir(), "cc-fleet.env");
 }
 
+/** This machine holds at least one copy from an account pool (ccPool.ts). */
+function holdsPoolCopies(): boolean {
+  return Object.values(readProfileIndex().profiles).some((m) => !!m.pool_share_id);
+}
+
 /** A cloud host holding pool copies (ccPool.ts, accountPool.deviceMayHold). */
 export function drawsPool(): boolean {
-  return isRemoteDevice() && Object.values(readProfileIndex().profiles).some((m) => !!m.pool_share_id);
+  return isRemoteDevice() && holdsPoolCopies();
 }
 
 /** Sessions on this machine launch on the fleet store. A remote runs a pushed
@@ -1672,14 +1617,22 @@ export async function putFleetOn(name: string, now = Date.now()): Promise<FleetS
  * refreshed by maintainActiveCcToken), and rewrites the store after any
  * rotation. Returns what it did, for the log.
  */
-export async function maintainFleetStore(now = Date.now()): Promise<string | null> {
+export async function maintainFleetStore(now = Date.now(), opts: { teamMachine?: boolean } = {}): Promise<string | null> {
   if (!fleetStoreEnabled()) return null;
   // A host carries only pool copies. Read the launch before launchProfileName
   // drops one whose profile has no share id: the switch meant that email's copy.
   const recorded = isRemoteDevice() ? readLaunchRecord()?.profile : undefined;
   const name = launchProfileName(now) ?? (isRemoteDevice() ? undefined : activeProfileName());
   if (!name) {
-    if (!isRemoteDevice()) return null;
+    // A teammate's user on a team machine, signed into no Claude account of
+    // its own and holding pool copies, starts on the pool as a host does
+    // rather than waiting for someone to sign it in. Only there: team copies
+    // reach every teammate's laptop too, and a laptop whose login read fails
+    // once must never move onto a colleague's account.
+    if (!isRemoteDevice()) {
+      const teamMachine = opts.teamMachine ?? !!teamHostHeartbeat();
+      if (!(teamMachine && holdsPoolCopies() && !(await readActiveCredentialAsync()))) return null;
+    }
     const copy = recorded ? poolCopyForAccount(recorded) : null;
     if (copy) {
       try {
@@ -1837,79 +1790,6 @@ export function extractSetupToken(text: string): string | null {
   return raw;
 }
 
-// ---------------------------------------------------------------------------
-// Account attribution for a scope-less token. A setup-token can't read its own
-// profile or usage, but every model response carries the account's unified
-// rate-limit windows. Two credentials whose 5h AND 7d reset timestamps match
-// to the second belong to the same account — that is how a freshly minted
-// token is proven to belong to the profile it was minted for before it is
-// stored (the browser may have been signed into a different account; the
-// token itself can't say whose it is).
-// ---------------------------------------------------------------------------
-
-export interface RateLimitFingerprint {
-  five_hour_reset: number | null;
-  seven_day_reset: number | null;
-  five_hour_utilization: number | null;
-  seven_day_utilization: number | null;
-}
-
-export function parseRateLimitFingerprint(headers: { get(name: string): string | null }): RateLimitFingerprint {
-  const num = (name: string): number | null => {
-    const raw = headers.get(name);
-    if (raw == null || raw === "") return null;
-    const n = Number(raw);
-    return Number.isFinite(n) ? n : null;
-  };
-  return {
-    five_hour_reset: num("anthropic-ratelimit-unified-5h-reset"),
-    seven_day_reset: num("anthropic-ratelimit-unified-7d-reset"),
-    five_hour_utilization: num("anthropic-ratelimit-unified-5h-utilization"),
-    seven_day_utilization: num("anthropic-ratelimit-unified-7d-utilization"),
-  };
-}
-
-/** Same account iff both reset timestamps are known and identical. Utilization
- *  is deliberately ignored — it moves between two probes seconds apart. */
-export function sameAccountFingerprint(a: RateLimitFingerprint, b: RateLimitFingerprint): boolean {
-  return (
-    a.five_hour_reset != null &&
-    a.seven_day_reset != null &&
-    a.five_hour_reset === b.five_hour_reset &&
-    a.seven_day_reset === b.seven_day_reset
-  );
-}
-
-/** Which SAVED profile a scope-less token belongs to, judged from the usage
- *  snapshots (each carries that account's window reset times, fetched with the
- *  profile's own credential). The 7d reset is stable for a week and must match;
- *  the 5h reset must match too while the snapshot's window is still open (a
- *  closed window has rolled since, so its stale reset proves nothing). Exactly
- *  one hit names the owner; none or several = unknown. */
-export function attributeFingerprint(
-  fp: RateLimitFingerprint,
-  profiles: Record<string, { uuid?: string; email?: string }>,
-  usage: Record<string, CcUsageSnapshot>,
-  now: number,
-): string | null {
-  if (fp.seven_day_reset == null) return null;
-  const near = (ms: number | undefined, s: number | null): boolean =>
-    ms != null && s != null && Math.abs(ms / 1000 - s) <= 2;
-  const hits: string[] = [];
-  for (const [name, meta] of Object.entries(profiles)) {
-    const snap = usage[meta.uuid || meta.email || ""];
-    if (!snap || !near(snap.weekly?.resets_at, fp.seven_day_reset)) continue;
-    const sessionOpen = snap.session?.resets_at != null && snap.session.resets_at > now;
-    if (sessionOpen && !near(snap.session?.resets_at, fp.five_hour_reset)) continue;
-    hits.push(name);
-  }
-  return hits.length === 1 ? hits[0] : null;
-}
-
-export function attributeFingerprintToProfile(fp: RateLimitFingerprint, now: number = Date.now()): string | null {
-  return attributeFingerprint(fp, readProfileIndex().profiles, readUsageCache().accounts, now);
-}
-
 const CC_MESSAGES_URL = process.env.CODECAST_CC_MESSAGES_URL || "https://api.anthropic.com/v1/messages";
 // Haiku 4.5, not 5.5: on a subscription token claude-haiku-5-5 answers a bare
 // call 429 with no window headers (three accounts, 2026-10-07).
@@ -1921,7 +1801,8 @@ async function probeModel(
   bearerToken: string,
   model: string,
   fetchImpl: typeof fetch = fetch,
-): Promise<{ status: number; fp: RateLimitFingerprint; body: () => Promise<string> }> {
+  system?: string,
+): Promise<{ status: number; fp: RateLimitFingerprint; scoped: CcUsageWindow | null; windowed: boolean; body: () => Promise<string> }> {
   const res = await fetchImpl(CC_MESSAGES_URL, {
     method: "POST",
     headers: {
@@ -1931,10 +1812,14 @@ async function probeModel(
       "content-type": "application/json",
       "user-agent": "codecast-account-probe",
     },
-    body: JSON.stringify({ model, max_tokens: 1, messages: [{ role: "user", content: "hi" }] }),
+    body: JSON.stringify({ model, max_tokens: 1, messages: [{ role: "user", content: "hi" }], ...(system && { system }) }),
     signal: AbortSignal.timeout(20000),
   });
-  return { status: res.status, fp: parseRateLimitFingerprint(res.headers), body: () => res.text().catch(() => "") };
+  const fp = parseRateLimitFingerprint(res.headers);
+  // A refusal for a spent window names the windows it was judged on. One that
+  // names none was refused for another reason and says nothing about them.
+  const windowed = fp.five_hour_reset != null || fp.seven_day_reset != null || !!res.headers.get("anthropic-ratelimit-unified-status");
+  return { status: res.status, fp, scoped: parseScopedRateLimitWindow(res.headers), windowed, body: () => res.text().catch(() => "") };
 }
 
 export async function fetchRateLimitFingerprint(bearerToken: string, fetchImpl?: typeof fetch): Promise<RateLimitFingerprint> {
@@ -1942,7 +1827,9 @@ export async function fetchRateLimitFingerprint(bearerToken: string, fetchImpl?:
   // A limit-parked account answers 429 — with the same window headers, which
   // is all the fingerprint needs (2026-09-01: a mint for an exhausted account
   // was thrown away because the probe treated its 429 as a failure).
-  if ((status < 200 || status >= 300) && !(fp.five_hour_reset != null && fp.seven_day_reset != null)) {
+  // The 7d reset is the part an identity check needs; an account with no
+  // 5-hour window never sends the 5h one.
+  if ((status < 200 || status >= 300) && fp.seven_day_reset == null) {
     throw new CcAccountError(`Account probe failed: HTTP ${status} ${(await body()).slice(0, 160)}`);
   }
   return fp;
@@ -1950,7 +1837,13 @@ export async function fetchRateLimitFingerprint(bearerToken: string, fetchImpl?:
 
 // The model whose own weekly window the usage endpoint reports as
 // `weekly_scoped` (the /usage screen's third bar).
-const CC_SCOPED_PROBE_MODEL = process.env.CODECAST_CC_SCOPED_PROBE_MODEL || "claude-fable-5-1";
+const CC_SCOPED_PROBE_MODEL = process.env.CODECAST_CC_SCOPED_PROBE_MODEL || "claude-fable-5-2";
+// A subscription token reaches the scoped model only as Claude Code. Asked
+// bare, the API answers an empty 429 whatever the window holds; with Claude
+// Code's system line it answers with the model's own window headers. Without
+// it six token accounts read no Fable meter while every one was at 100%, and
+// auto-switch hopped a Fable session across all of them (2026-11-21).
+export const CC_SCOPED_PROBE_SYSTEM = "You are Claude Code, Anthropic's official CLI for Claude.";
 
 /**
  * A usage reading for an account whose saved login is dead but whose setup
@@ -1963,12 +1856,19 @@ const CC_SCOPED_PROBE_MODEL = process.env.CODECAST_CC_SCOPED_PROBE_MODEL || "cla
  *
  * The token can make model requests, and those answer the question directly.
  * One call on the probe model gives both unified windows from the headers. If
- * those windows admit requests, one call on the scoped model tells whether its
- * window is spent: a refusal there, with the unified windows open, can only be
- * the model's own window. A success means it is not spent, and the endpoint's
- * percent is unknowable, so an older reading below 100 is kept and a pegged one
- * is dropped. When the unified windows refuse, the scoped call proves nothing
- * and the previous scoped reading stands.
+ * those windows admit requests, one call on the scoped model asks about its
+ * window. An answer that carries the model's window is the reading itself. A
+ * refusal that names rate-limit windows, with the unified ones open, can only
+ * be the model's own window: it is spent. A success without the window means
+ * it is not spent and its percent is unknowable, so an older reading below 100
+ * is kept and a pegged one is dropped. When the unified windows refuse, the
+ * scoped call proves nothing and the previous scoped reading stands.
+ *
+ * A refusal that names no window proves nothing either. The API answers a bare
+ * request for the scoped model with an empty 429 whatever the window holds: on
+ * 2026-11-17 six token accounts read "Fable 100%" with no reset time while one
+ * of them ran Fable sessions at 31% of that window. Such a reading is dropped
+ * unless it came with a reset time that has not passed.
  */
 export async function fetchTokenUsageSnapshot(
   token: string,
@@ -1990,10 +1890,15 @@ export async function fetchTokenUsageSnapshot(
     if (prevScoped) snap.weekly_scoped = prevScoped;
     return snap;
   }
-  const scoped = await probeModel(token, CC_SCOPED_PROBE_MODEL, opts.fetchImpl);
-  if (scoped.status === 429) {
-    const reset = prevScoped?.resets_at && prevScoped.resets_at > now ? prevScoped.resets_at : undefined;
-    snap.weekly_scoped = { percent: 100, ...(reset && { resets_at: reset }), label: prevScoped?.label ?? "Fable" };
+  const scoped = await probeModel(token, CC_SCOPED_PROBE_MODEL, opts.fetchImpl, CC_SCOPED_PROBE_SYSTEM);
+  const label = prevScoped?.label ?? "Fable";
+  const liveReset = prevScoped?.resets_at && prevScoped.resets_at > now ? prevScoped.resets_at : undefined;
+  if (scoped.scoped) {
+    snap.weekly_scoped = { ...scoped.scoped, label };
+  } else if (scoped.status === 429 && scoped.windowed) {
+    snap.weekly_scoped = { percent: 100, ...(liveReset && { resets_at: liveReset }), label };
+  } else if (scoped.status === 429) {
+    if (prevScoped && (prevScoped.percent < 100 || liveReset)) snap.weekly_scoped = prevScoped;
   } else if (scoped.status >= 200 && scoped.status < 300) {
     if (prevScoped && prevScoped.percent < 100) snap.weekly_scoped = prevScoped;
   } else if (prevScoped) {
@@ -2930,15 +2835,20 @@ function mergeLiveUsage(
   // two accounts look alike, after which neither can be told apart again. A
   // window whose stored reset has since passed reads as rolled (livePercent),
   // which is the safe way to be stale — it never invents a limit.
+  // Usage only rises inside a window, so a lower reading is an older one: an
+  // idle session re-posts the numbers of its last request, hours old. With the
+  // machine's sessions on another account, frame read 13% at 44% (2026-11-18).
+  const older = (live: CcUsageWindow | undefined, polled: CcUsageWindow | undefined): boolean =>
+    !!live && !!polled && live.percent < polled.percent &&
+    (polled.resets_at === undefined ? polled.percent >= 100 : polled.resets_at > snap.fetched_at);
+  // A post with nothing newer is dropped whole: filing it would stamp the old
+  // numbers as fresh and hold the poll off.
+  if ((!snap.session || older(snap.session, prev?.session)) && (!snap.weekly || older(snap.weekly, prev?.weekly))) return null;
   const carryReset = (
     live: CcUsageWindow | undefined,
     polled: CcUsageWindow | undefined,
   ): CcUsageWindow | undefined => {
-    if (!live) return polled;
-    if (
-      polled && polled.percent >= 100 && live.percent < polled.percent &&
-      (polled.resets_at === undefined || polled.resets_at > snap.fetched_at)
-    ) return polled;
+    if (!live || older(live, polled)) return polled;
     return polled?.resets_at !== undefined
       ? { ...live, resets_at: polled.resets_at }
       : { percent: live.percent };
@@ -3136,9 +3046,10 @@ function accountsPayload(active: ReturnType<typeof activeAccountIdentity>): Acco
       const setup = access_refused_at ? null : accountTokenInfo(name);
       return {
         name,
-        email,
-        tier,
-        subscription,
+        // An index written before profileMeta dropped nulls can still hold them.
+        email: email ?? undefined,
+        tier: tier ?? undefined,
+        subscription: subscription ?? undefined,
         // This machine's probe. The server keeps whichever reading is newer, and the holder's when they tie.
         usage: publishableUsage(usage[uuid || email || ""]),
         ...(tok ? { token: { stored_at: tok.stored_at, expires_at: tok.expires_at } } : {}),

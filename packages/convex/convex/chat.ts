@@ -31,7 +31,8 @@ import { canSendProductMessage, enqueuePendingMessage, getAuthenticatedUserId, t
 import { canOwnerOrTeamAccess, isConversationOwner, isTeamAdmin, isTeamMember } from "./privacy";
 import { activeTeamMembershipFor } from "./lib/access";
 import { requireTeamFeature, teamHasFeature } from "./teamFeatures";
-import { canAccessChannel, canReadChannelAnonymously, channelAgentRows, channelMemberIds, chatReadOriginArgs, isChannelMember, isCommunity, isRestricted, sessionChatScope, sessionDmRefusal, sessionMayReadChannel, primeSessionListing, grantSessionRoom, grantTargetOf, type ChatReadOrigin, type SessionChatScope } from "./chatAccess";
+import { canAccessChannel, canReadChannelAnonymously, channelAgentRows, channelMemberIds, chatReadOriginArgs, isChannelMember, isCommunity, isRestricted, sessionChatScope, sessionDmRefusal, sessionMayReadChannel, primeSessionListing, grantSessionRoom, grantTargetOf, teamRooms, teamRoomsAndDms, type ChatReadOrigin, type SessionChatScope } from "./chatAccess";
+import { dmAnchorFor, dmExchange, dmSessionLineAnswered } from "./chatDm";
 import {
   dmKeyFor,
   isAgentTurnInFlight,
@@ -52,7 +53,7 @@ import {
 import { HUDDLE_DIGEST_CLIENT_ID_PREFIX, isHostedAgentType, parseRoomKey } from "@codecast/shared/contracts";
 import { RateLimitError, checkRateLimit } from "./rateLimit";
 import { matchHandle, resolveChatMentions, teamRoster } from "./lib/mentionResolve";
-import { agentPosterKey, dayBucket, hourBucket, reserveQuotas, takeQuota, takeQuotas } from "./lib/chatQuota";
+import { agentPosterKey, hourBucket, mentionWakeQuotas, reserveQuotas, takeAgentPostQuota, takeQuotas } from "./lib/chatQuota";
 import { chatAttachmentValidator } from "./lib/chatAttachment";
 import { displayName } from "./lib/displayNames";
 import { purgeUserTeam, touchThread } from "./threadReads";
@@ -85,7 +86,7 @@ import {
   notifyLevelAllows,
   oneLine,
   plainPreview,
-  searchSnippet, holdsQueryPhrases, emailLocalHandle, memberHandle } from "./chatText";
+  searchSnippet, holdsQueryPhrases, emailLocalHandle, memberHandle, sessionLineTitle } from "./chatText";
 import { peopleOf } from "@codecast/shared/team/memberKind";
 import { parseQueryTerms } from "@codecast/shared/search";
 import { chatMentionClientId, chatRelayClientId, parseChatMentionClientId, parseChatRelayClientId } from "./lib/chatWakeIds";
@@ -158,16 +159,6 @@ const ANCHOR_WAKE_LIMIT = 6;
 // collectively hammer one host.
 const ANCHOR_HOST_WAKE_LIMIT = 30;
 const ANCHOR_REPLY_LIMIT = 60;
-
-// The agent noise rules (docs/architecture/agent-channels.md C2/C3), counted
-// in chat_agent_quota. A role or session posts at most this many lines per
-// channel per UTC day, starts at most this many thread roots, and a mention
-// wakes at most this often per sender and per target per hour — over the cap
-// the send is refused (posts) or the mention folds (wakes).
-const AGENT_POSTS_PER_CHANNEL_DAY = 30;
-const AGENT_ROOTS_PER_CHANNEL_DAY = 5;
-export const MENTION_WAKES_PER_SENDER_HOUR = 10;
-export const MENTION_WAKES_PER_TARGET_HOUR = 30;
 
 // A push-to-talk burst costs what a send costs, so it is capped like one — the
 // start is the send. The transcript patch that follows fires every few seconds
@@ -425,6 +416,8 @@ async function requireTeamForWrite(
 
 // patchChat lives in lib/chatRows; re-exported for the modules that import it from here.
 export { patchChat };
+// The mention-wake caps live in lib/chatQuota; the web sim reads them from here.
+export { MENTION_WAKES_PER_SENDER_HOUR, MENTION_WAKES_PER_TARGET_HOUR } from "./lib/chatQuota";
 
 // ── Identity ────────────────────────────────────────────────────────────────
 
@@ -463,17 +456,7 @@ export const listChannels = query({
       return { team_id: null, channels: [], reads: [], rail: [] };
     }
 
-    const teamChannels = await ctx.db
-      .query("chat_channels")
-      .withIndex("by_team_name", (q: any) => q.eq("team_id", teamId))
-      .take(MAX_CHANNELS_PER_TEAM);
-    // One membership read serves every restricted room on the page: which
-    // private rooms and DMs the caller is inside.
-    const myMemberRows = await ctx.db
-      .query("chat_channel_members")
-      .withIndex("by_user", (q: any) => q.eq("user_id", userId))
-      .collect();
-    const myRestricted = new Set(myMemberRows.map((r) => r.channel_id.toString()));
+    const { channels: teamChannels, memberOf: myRestricted } = await teamRoomsAndDms(ctx, userId, teamId, MAX_CHANNELS_PER_TEAM);
     // A private room the caller is not in must not exist for them — not as a
     // name in the rail, not as a row in the cache.
     const visibleToPerson = teamChannels.filter(
@@ -1030,7 +1013,10 @@ export const searchMessages = query({
   },
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx as any, args.api_token);
-    if (!userId || !args.q.trim()) return { results: [] };
+    // Words, a filter, or both. Filters alone ("from:@ana", "in:#design")
+    // list that sender's or room's newest lines.
+    const words = args.q.trim();
+    if (!userId || (!words && !args.from_user_id && !args.channel_id)) return { results: [] };
     let teamId: Id<"teams">;
     try {
       teamId = await resolveTeamForRead(ctx, userId, args.team_id);
@@ -1056,13 +1042,27 @@ export const searchMessages = query({
     // A session's search drops its person's DM hits post-index too.
     const narrowed = !!args.from_user_id || parseQueryTerms(args.q).phrases.length > 0 || !!scope;
     const take = limit * (narrowed ? 6 : 2);
-    const hits = await ctx.db
-      .query("chat_messages")
-      .withSearchIndex("search_content", (q: any) => {
-        const scoped = q.search("content", args.q).eq("team_id", teamId);
-        return args.channel_id ? scoped.eq("channel_id", args.channel_id) : scoped;
-      })
-      .take(take);
+    const fromId = args.from_user_id;
+    const hits = words
+      ? await ctx.db
+          .query("chat_messages")
+          .withSearchIndex("search_content", (q: any) => {
+            const scoped = q.search("content", words).eq("team_id", teamId);
+            return args.channel_id ? scoped.eq("channel_id", args.channel_id) : scoped;
+          })
+          .take(take)
+      : fromId
+        ? await ctx.db
+            .query("chat_messages")
+            .withIndex("by_team_user_created", (q) => q.eq("team_id", teamId).eq("user_id", fromId))
+            .order("desc")
+            .filter((q) => (args.channel_id ? q.eq(q.field("channel_id"), args.channel_id) : q.eq(1, 1)))
+            .take(take)
+        : await ctx.db
+            .query("chat_messages")
+            .withIndex("by_channel_created", (q) => q.eq("channel_id", args.channel_id!))
+            .order("desc")
+            .take(take);
 
     // The channel NAME travels with each hit: a result list is read far from the
     // rail (a terminal, a notification), where a channel id names nothing. A DM
@@ -1215,13 +1215,11 @@ export const createChannel = mutation({
       return { channel_id: existingName._id, client_id: args.client_id, created: false, team_id: teamId, team_name: teamName, workspace_guessed: workspaceGuessed };
     }
 
-    const count = await ctx.db
-      .query("chat_channels")
-      .withIndex("by_team_name", (q: any) => q.eq("team_id", teamId))
-      .take(MAX_CHANNELS_PER_TEAM + 1);
-    // `>=`, not `>`: the rail reads exactly MAX_CHANNELS_PER_TEAM rows, so a team
-    // holding the cap already has as many channels as anyone can see. One more
-    // would exist and accept messages while never appearing in any rail.
+    const count = await teamRooms(ctx, teamId, MAX_CHANNELS_PER_TEAM + 1);
+    // `>=`, not `>`: the rail reads exactly MAX_CHANNELS_PER_TEAM named rooms, so
+    // a team holding the cap already has as many as anyone can see. One more
+    // would exist and accept messages while never appearing in any rail. DMs
+    // reach the rail through their members, so they never count here.
     if (count.length >= MAX_CHANNELS_PER_TEAM) {
       chatFail("INVALID", `A team may have at most ${MAX_CHANNELS_PER_TEAM} channels`);
     }
@@ -1303,20 +1301,28 @@ export const openDm = mutation({
     // The session asking (chatSendOrigin), the same stamp sendMessage takes.
     origin: v.optional(v.literal("agent")),
     origin_session_id: v.optional(v.string()),
+    // Opened to read (`cast chat read --channel @person`). A session its
+    // person let read their DMs (sessionChatScope null) reads the person's
+    // own room with these people, not its own.
+    read: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await requireCaller(ctx, args.api_token);
-    const { teamId } = await requireTeamForWrite(ctx, userId, args.team_id);
-    const { speaker, session } = args.origin === "agent"
+    const readsAsPerson = args.origin === "agent" && !!args.read && !(await sessionChatScope(ctx, userId, args));
+    const { speaker, session, roleTeam } = args.origin === "agent" && !readsAsPerson
       ? await sessionSpeaker(ctx, userId, args.origin_session_id)
-      : { speaker: userId, session: null };
+      : { speaker: userId, session: null, roleTeam: undefined };
+    // A role speaks in its own team, whichever team the person is looking at
+    // (the same rule as `cast anchor say`); otherwise the caller's team.
+    const { teamId } = await requireTeamForWrite(ctx, userId, roleTeam ?? args.team_id);
     const { room, others, sessionRoom } = await openPeopleRoom(ctx, {
       teamId, speaker, session, ids: args.member_ids ?? [], handles: args.handles ?? [], limitedUser: userId, clientId: args.client_id,
     });
     // Re-opening is joining: the caller may have left the read row behind. No
     // chat_added here: an empty DM room is not an event. The first MESSAGE
     // notifies (chat_dm), which is the moment something was actually said.
-    if (speaker === userId) await upsertRead(ctx, userId, teamId, room.channel._id, Date.now(), undefined, undefined);
+    // A session reading as its person leaves the person's unread marks alone.
+    if (speaker === userId && !readsAsPerson) await upsertRead(ctx, userId, teamId, room.channel._id, Date.now(), undefined, undefined);
     const names = await Promise.all(others.map(async (id) => displayName(await ctx.db.get(id))));
     // Whose room this is: the session's own, a role's (its bot speaks), or the person's.
     const room_of = sessionRoom ? "session" : speaker !== userId ? "role" : "person";
@@ -1324,20 +1330,23 @@ export const openDm = mutation({
   },
 });
 
-/** Who a session's chat lines speak as when it opens a DM: its role's bot,
- *  or (no role) the caller, with the session itself as the room's party. Same
+/** Who a session's chat lines speak as when it opens a DM: its role's bot
+ *  (with the role's team, where its room lives), or (no role) the caller,
+ *  with the session itself as the room's party. Same
  *  rule as postChatMessage, including the ownership check on the
  *  caller-supplied session id. */
 async function sessionSpeaker(
   ctx: MutationCtx,
   callerId: Id<"users">,
   sessionRef: string | undefined,
-): Promise<{ speaker: Id<"users">; session: Doc<"conversations"> | null }> {
+): Promise<{ speaker: Id<"users">; session: Doc<"conversations"> | null; roleTeam?: Id<"teams"> }> {
   if (!sessionRef) return { speaker: callerId, session: null };
   const conv = await findConversationByAnyRefWhere(ctx, sessionRef, (c) => isConversationOwner(ctx, callerId, c));
   if (!conv) return { speaker: callerId, session: null };
   const voice = await sessionVoice(ctx, callerId, conv, "new-dm");
-  return voice ? { speaker: voice.user_id, session: null } : { speaker: callerId, session: conv };
+  return voice
+    ? { speaker: voice.user_id, session: null, roleTeam: voice.anchor.team_id ?? undefined }
+    : { speaker: callerId, session: conv };
 }
 
 /** The role bot a session's lines speak as, or null to speak as the caller.
@@ -2004,9 +2013,33 @@ export const markRead = mutation({
     const userId = await requireCaller(ctx, args.api_token);
     const channel = await loadChannel(ctx, userId, args.channel_id);
 
-    const now = Date.now();
-    let readAt = now;
-    if (!args.last_read_message_id) {
+    // A marker can be gone (deleted since the client painted it) or name a row
+    // in another room (a stale cache). Gone reads as "everything up to now";
+    // another room's row must not move this mark, so that call changes nothing.
+    // Neither throws: a read mark is bookkeeping, and refusing it only reports
+    // the client's cache back to it as a failed write.
+    const marker = args.last_read_message_id ? await ctx.db.get(args.last_read_message_id) : null;
+    if (marker && marker.channel_id.toString() !== channel._id.toString()) {
+      const existing = await ctx.db
+        .query("chat_reads")
+        .withIndex("by_user_channel", (q: any) => q.eq("user_id", userId).eq("channel_id", channel._id))
+        .first();
+      return {
+        channel_id: channel._id,
+        last_read_at: existing?.last_read_at ?? 0,
+        notifications_cleared: 0,
+        pushes_cancelled: 0,
+      };
+    }
+    let readAt = Date.now();
+    if (marker) {
+      // The marker's own stamp, unclamped. Stamps are server-written and
+      // strictly monotonic per channel, which puts a same-millisecond send up
+      // to a few ms in the FUTURE of Date.now() — clamping to now would leave
+      // that row eternally unread. A client cannot forge the stamp: it can only
+      // name a row, and only one in this channel.
+      readAt = marker.created_at;
+    } else {
       // "Everything up to now" includes a line sent this same millisecond,
       // whose stamp the per-channel monotonic clock may have pushed a few ms
       // past Date.now(); a mark at `now` would leave it unread for good.
@@ -2017,21 +2050,8 @@ export const markRead = mutation({
         .first();
       if (newest && newest.created_at > readAt) readAt = newest.created_at;
     }
-    if (args.last_read_message_id) {
-      const marker = await ctx.db.get(args.last_read_message_id);
-      // A message from another channel must not be able to move this mark.
-      if (!marker || marker.channel_id.toString() !== channel._id.toString()) {
-        chatFail("INVALID", "That message is not in this channel");
-      }
-      // The marker's own stamp, unclamped. Stamps are server-written and
-      // strictly monotonic per channel, which puts a same-millisecond send up
-      // to a few ms in the FUTURE of Date.now() — clamping to now would leave
-      // that row eternally unread. A client cannot forge the stamp: it can only
-      // name a row, and only one in this channel.
-      readAt = marker.created_at;
-    }
     await upsertRead(
-      ctx, userId, channel.team_id, channel._id, readAt, args.last_read_message_id, undefined,
+      ctx, userId, channel.team_id, channel._id, readAt, marker?._id, undefined,
     );
 
     const { cleared, pushes } = await cancelChatPushes(ctx, userId, channel._id, readAt);
@@ -2331,8 +2351,11 @@ export const sendMessage = mutation({
     let relay: RelayResult = { delivered: false, skipped: null, session_short_id: null, conversation_id: null };
     if (message) {
       try {
+        // A line at the top of a DM that answers a session's line there goes
+        // to that session, as a reply on that line would.
+        const answered = root ? null : await dmSessionLineAnswered(ctx, channel, message);
         relay = await maybeRelayToOriginSession(ctx, {
-          channel, message, root, senderId: userId, senderName: actorName,
+          channel, message, root: root ?? answered, senderId: userId, senderName: actorName, inline: !!answered,
         });
       } catch (error) {
         relay = {
@@ -2553,7 +2576,7 @@ export async function postChatMessage(
     if (conv) {
       originSession = {
         id: conv._id.toString(),
-        title: conv.title ? oneLine(conv.title, 80) : undefined,
+        title: sessionLineTitle(conv.title),
         agent_type: conv.agent_type,
       };
     }
@@ -2746,7 +2769,7 @@ export const repairMissingOriginSession = internalMutation({
     );
     if (!conversation) throw new Error("Session is not owned by the message author");
     const sessionId = conversation._id.toString();
-    const title = conversation.title ? oneLine(conversation.title, 80) : undefined;
+    const title = sessionLineTitle(conversation.title);
     if (
       message.origin_session_id === sessionId
       && message.origin_session_title === title
@@ -3725,25 +3748,6 @@ export async function resolveChannelAnchor(
   return anchor?.status === "active" ? anchor : null;
 }
 
-// The anchor that is a member of a DM room, if any. Shared by wake routing and
-// by access (the anchor's host may read the rooms its anchor is in).
-export async function dmAnchorFor(
-  ctx: ReadCtx,
-  channel: Doc<"chat_channels">,
-): Promise<Doc<"anchors"> | null> {
-  if (channel.kind !== "dm") return null;
-  for (const memberId of await channelMemberIds(ctx, channel._id)) {
-    const member = await ctx.db.get(memberId);
-    if (!member?.is_bot) continue;
-    const anchor = await ctx.db
-      .query("anchors")
-      .withIndex("by_bot_user", (q: any) => q.eq("bot_user_id", memberId))
-      .first();
-    if (anchor && anchor.status === "active") return anchor;
-  }
-  return null;
-}
-
 // Does the anchor follow this thread — i.e. does a plain reply here reach it?
 //
 //  - Naming it once arms the thread (`anchor_follow: true`). From then on EVERY
@@ -3828,6 +3832,9 @@ async function maybeRelayToOriginSession(
     /** A session that posted in this thread without starting it: a person's
      *  reply reaches it too (threadPosters), as a participant. */
     participant?: string;
+    /** The line is at the top of a DM and answers `root` there
+     *  (dmSessionLineAnswered): the session answers at the top too. */
+    inline?: boolean;
   },
 ): Promise<RelayResult> {
   const no = (skipped: string | null) => ({ delivered: false, skipped, session_short_id: null, conversation_id: null });
@@ -3911,15 +3918,20 @@ async function maybeRelayToOriginSession(
   await wakeCaps?.();
 
   const nonce = crypto.randomUUID().replace(/-/g, "").slice(0, 12);
-  const { entries, channelEntries } = await collectChatExcerpt(ctx, {
-    channel: opts.channel,
-    root,
-    message: opts.message,
-    senderName: opts.senderName,
-    threadRootId: root._id,
-    // The session's own earlier lines read as its own words.
-    isSelf: (row) => !!row.origin_session_id && row.origin_session_id === String(conversation._id),
-  });
+  // The session's own earlier lines read as its own words.
+  const isSelf = (row: Doc<"chat_messages">) => !!row.origin_session_id && row.origin_session_id === String(conversation._id);
+  const { entries, channelEntries } = opts.inline
+    // An answer at the top of a DM quotes the exchange alone: the session's
+    // line and the person's lines since, which were all addressed to it.
+    ? { entries: await dmExchange(ctx, opts.channel, root, opts.message, isSelf, opts.senderName), channelEntries: [] }
+    : await collectChatExcerpt(ctx, {
+      channel: opts.channel,
+      root,
+      message: opts.message,
+      senderName: opts.senderName,
+      threadRootId: root._id,
+      isSelf,
+    });
   // A DM the session is not part of opens to it one thread at a time
   // (chatAccess): the wake carries the thread, never the room's other lines.
   const roomOpen = opts.channel.kind !== "dm" || await sessionMayReadChannel(
@@ -3945,10 +3957,17 @@ async function maybeRelayToOriginSession(
       // A relay to the thread's starter opens the thread (openSessionReply
       // below); an answer to a mention the session made opens nothing.
       threadOpen: roomOpen || !mentionReply,
+      inline: opts.inline,
     }),
     client_id: key,
   });
-  await openSessionReply(ctx, { channel: opts.channel, threadRootId: root._id, wakeId, grant: mentionReply ? false : "thread" });
+  await openSessionReply(ctx, {
+    channel: opts.channel,
+    threadRootId: opts.inline ? undefined : root._id,
+    grantThreadId: root._id,
+    wakeId,
+    grant: mentionReply ? false : "thread",
+  });
   return {
     delivered: true,
     skipped: null,
@@ -4255,7 +4274,7 @@ async function wakeAnchorTurn(
 
 // ── Agent noise rules (docs/architecture/agent-channels.md C2/C3) ────────────
 
-// Refuse the line when this poster is over its daily cap in this channel.
+// Refuse the line when this poster is over its cap in this channel (C3).
 // Counted before the insert; the mutation rolls back as a whole on a throw, so
 // a refused line does not spend the count it was refused for.
 async function enforceAgentPostQuota(
@@ -4264,41 +4283,11 @@ async function enforceAgentPostQuota(
   posterKey: string,
   isRoot: boolean,
 ): Promise<void> {
-  const day = dayBucket();
-  const where = channel.kind === "dm" ? "this conversation" : `#${channel.name}`;
-  if (isRoot) {
-    const roots = await takeQuota(ctx, `root:${channel._id}:${posterKey}`, day, AGENT_ROOTS_PER_CHANNEL_DAY);
-    if (!roots.ok) {
-      chatFail(
-        "RATE_LIMITED",
-        `An agent may start at most ${AGENT_ROOTS_PER_CHANNEL_DAY} threads per day in ${where}; reply in an existing thread instead (--thread <root>)`,
-      );
-    }
-  }
-  const posts = await takeQuota(ctx, `post:${channel._id}:${posterKey}`, day, AGENT_POSTS_PER_CHANNEL_DAY);
-  if (!posts.ok) {
-    chatFail(
-      "RATE_LIMITED",
-      `An agent may post at most ${AGENT_POSTS_PER_CHANNEL_DAY} lines per day in ${where}; the cap resets at midnight UTC`,
-    );
-  }
+  const refusal = await takeAgentPostQuota(ctx, channel, posterKey, isRoot);
+  if (refusal) chatFail("RATE_LIMITED", refusal);
 }
 
 type MentionWakeResult = { roles: number; sessions: number; folded: number; skipped: string[] };
-
-// The hourly wake caps (C2): one more wake from `senderKey` and one more into
-// `targetKey`, both or neither; over either the wake folds. Checked per target
-// so one folded target does not fold the rest, and spent only after each check
-// that can skip the target: a wake that cannot happen must not spend hourly
-// credit. The mention rail (sender: the person) and the mention-reply relay
-// (sender: the replying session) both count against these keys, so an agent
-// answering an agent costs what a fresh mention costs.
-function mentionWakeQuotas(senderKey: string, targetKey: string): { key: string; limit: number }[] {
-  return [
-    { key: `mention_from:${senderKey}`, limit: MENTION_WAKES_PER_SENDER_HOUR },
-    { key: `mention_to:${targetKey}`, limit: MENTION_WAKES_PER_TARGET_HOUR },
-  ];
-}
 
 // Wake the roles and sessions a line named. This is the ONE exception to "an
 // agent line wakes nobody": an explicit mention is a request for that party's

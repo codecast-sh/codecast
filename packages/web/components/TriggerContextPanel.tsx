@@ -164,11 +164,9 @@ export function TriggerContextPanel({
     setExpanded(true);
   };
 
-  // The run history rides the detail, except on a run's own page, where
-  // browsing the runs is the point of the strip and shouldn't cost a click.
-  // Hidden when the only run is the one being viewed.
-  const showRuns = !!focused && !!runs && (runs.length > 1 || (runs.length === 1 && runs[0]._id !== conversationId))
-    && (expanded || isRunOf(focused, conversationId, sessionId, agentTaskId));
+  // The run history rides the expanded detail, so collapsing the header hides
+  // it. Hidden when the only run is the one being viewed.
+  const showRuns = expanded && !!focused && !!runs && (runs.length > 1 || (runs.length === 1 && runs[0]._id !== conversationId));
 
   return (
     <div data-cc-context-panel className="contents">

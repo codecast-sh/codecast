@@ -8,6 +8,12 @@ import { query } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { canAccessConversation, canAccessTask, workspaceGrantsAccess } from "./lib/access";
+import { commitBySha, commitFacts, pushSummary } from "./deployTargetsState";
+import { sessionPriorityReader } from "./lib/sessionPriority";
+import type { SessionPriorityRef } from "@codecast/shared/contracts/priorities";
+import { parseWorkspaceKey } from "./lib/accessKeys";
+import { workspaceOfArgs } from "./lib/workspaceArg";
+import { runShipperConversation } from "./lib/runDeploy";
 
 export const whereIs = query({
   args: { ref: v.string() },
@@ -21,23 +27,67 @@ export const whereIs = query({
 });
 
 const RECENT = 80;
+/** A personal workspace's page reads every deploy this recent, up to PERSONAL_RECENT_MAX. */
+const PERSONAL_WINDOW_MS = 30 * 86_400_000;
+const PERSONAL_RECENT_MAX = 500;
+/** How far back a personal workspace is read for each repository's newest deploy and newest live one. */
+const PERSONAL_SCAN = 2000;
+
+/**
+ * The deploys a personal workspace's page reads: every one of the last 30 days (capped), and for each repository its
+ * newest deploy and newest live one whatever their age, so a busy project never pushes a quiet one off the page.
+ */
+async function personalDeploys(ctx: { db: any }, workspace: string, now: number): Promise<Doc<"deploys">[]> {
+  const since = now - PERSONAL_WINDOW_MS;
+  const out = new Map<string, Doc<"deploys">>();
+  const newest = new Set<string>();
+  const newestLive = new Set<string>();
+  let scanned = 0;
+  let recent = 0;
+  for await (const d of ctx.db.query("deploys").withIndex("by_workspace_created", (q: any) => q.eq("workspace", workspace)).order("desc")) {
+    if (++scanned > PERSONAL_SCAN) break;
+    const repo = d.repository ?? "";
+    const keep = (d.created_at >= since && recent++ < PERSONAL_RECENT_MAX)
+      || (!newest.has(repo) && newest.add(repo))
+      || (d.status === "live" && !newestLive.has(repo) && newestLive.add(repo));
+    if (d.status === "live") newestLive.add(repo);
+    newest.add(repo);
+    if (keep) out.set(String(d._id), d);
+  }
+  return [...out.values()];
+}
 /** The commits a deploy row lists by name; the rest are counted. */
 const COMMIT_ROWS = 40;
+/** The sessions a deploy row names: every one its commits carry, up to this. */
+const SESSION_ROWS = 80;
 
-/** A team's newest deploys, every target, each with the sessions whose commits it carried and the tasks it took out. */
+/**
+ * A workspace's deploys, every target, each with the sessions whose commits it carried and the tasks it took out: a
+ * team's newest RECENT, a person's own by personalDeploys.
+ */
 export const recentForTeam = query({
-  args: { team_id: v.id("teams") },
+  args: { team_id: v.optional(v.id("teams")), workspace: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
-    const workspace = `team:${args.team_id}`;
+    const workspace = workspaceOfArgs(args);
     if (!(await workspaceGrantsAccess(ctx, userId, workspace))) return [];
-    const rows: Doc<"deploys">[] = await ctx.db.query("deploys").withIndex("by_workspace_created", (q) => q.eq("workspace", workspace)).order("desc").take(RECENT);
-    const convs = new Map<string, { title: string | null } | null>();
+    const ws = parseWorkspaceKey(workspace);
+    const rows: Doc<"deploys">[] = ws?.type === "personal"
+      ? await personalDeploys(ctx, workspace, Date.now())
+      : await ctx.db.query("deploys").withIndex("by_workspace_created", (q) => q.eq("workspace", workspace)).order("desc").take(RECENT);
+    // A session the viewer may read, with its owner and the priority it serves.
+    const priorityOf = await sessionPriorityReader(ctx, userId, ws?.type === "team" ? ws.teamId : null);
+    const convs = new Map<string, { title: string | null; user_id: string; priority: SessionPriorityRef | null } | null>();
     const tasks = new Map<string, { short_id: string | null; title: string | null } | null>();
     const convOf = async (id: Id<"conversations">) => {
       const k = String(id);
-      if (!convs.has(k)) { const c = await ctx.db.get(id); convs.set(k, c && (await canAccessConversation(ctx, userId, c)) ? { title: (c.title || c.subtitle || null) as string | null } : null); }
+      if (!convs.has(k)) {
+        const c = await ctx.db.get(id);
+        convs.set(k, c && (await canAccessConversation(ctx, userId, c))
+          ? { title: (c.title || c.subtitle || null) as string | null, user_id: String(c.user_id), priority: await priorityOf(c) }
+          : null);
+      }
       return convs.get(k);
     };
     const taskOf = async (id: Id<"tasks">) => {
@@ -48,12 +98,31 @@ export const recentForTeam = query({
     const out = [];
     for (const d of rows) {
       const sessionIds = [...new Set((d.commits ?? []).flatMap((c) => (c.conversation_id ? [String(c.conversation_id)] : [])))];
+      // A flow run's deploy names its run's task, and, when it knew no commit, the session that shipped it.
+      const shipRun = d.ship_run ? await ctx.db.get(d.ship_run) : null;
+      const shipper = !sessionIds.length && shipRun ? await runShipperConversation(ctx, shipRun) : null;
+      if (shipper) sessionIds.push(String(shipper));
       const sessions = [];
-      for (const id of sessionIds.slice(0, 12)) {
+      for (const id of sessionIds.slice(0, SESSION_ROWS)) {
         const c = await convOf(id as Id<"conversations">);
-        if (c) sessions.push({ conversation_id: id, short_id: id.slice(0, 7), title: c.title });
+        if (!c) continue;
+        // The tasks this session's commits in the deploy name, every commit counted (not only the listed rows): how the
+        // page credits a flow's station session ("Review · ct-N") to the session that pressed Ship.
+        const taskIdsHere = String(shipper) === id
+          ? (shipRun?.task_id ? [String(shipRun.task_id)] : [])
+          : [...new Set((d.commits ?? []).flatMap((x) => (String(x.conversation_id) === id ? (x.task_ids ?? []).map(String) : [])))];
+        const task_short_ids: string[] = [];
+        for (const t of taskIdsHere) {
+          const short = (await taskOf(t as Id<"tasks">))?.short_id;
+          if (short) task_short_ids.push(short);
+        }
+        sessions.push({ conversation_id: id, short_id: id.slice(0, 7), title: c.title, user_id: c.user_id, priority: c.priority, task_short_ids });
       }
-      const taskIds = [...new Set([...d.carries.map((c) => String(c.task_id)), ...(d.commits ?? []).flatMap((c) => (c.task_ids ?? []).map(String))])];
+      const taskIds = [...new Set([
+        ...d.carries.map((c) => String(c.task_id)),
+        ...(d.commits ?? []).flatMap((c) => (c.task_ids ?? []).map(String)),
+        ...(shipRun?.task_id ? [String(shipRun.task_id)] : []),
+      ])];
       const taskRows = [];
       for (const id of taskIds.slice(0, 12)) {
         const t = await taskOf(id as Id<"tasks">);
@@ -77,6 +146,8 @@ export const recentForTeam = query({
         source: d.source,
         started_by: d.started_by?.name ?? null,
         note: d.note ?? null,
+        // The targets view feeds the same store rows (teamDeploys) and a row is replaced whole: both send what the push was.
+        ...pushSummary(d),
         commits: d.commits?.length ?? 0,
         // What it took out, change by change: each commit with the session that wrote it and the tasks it names.
         commit_rows: await Promise.all((d.commits ?? []).slice(0, COMMIT_ROWS).map(async (c) => ({
@@ -94,5 +165,33 @@ export const recentForTeam = query({
       });
     }
     return out;
+  },
+});
+
+/**
+ * One deploy's listed commits (the first COMMIT_ROWS, as recentForTeam lists them) with their lines, pull request and
+ * branch, read from their rows on main and their pull requests (commitFacts). Its own query, asked per card the page
+ * shows: those rows are large, and recentForTeam is held by every viewer of the page.
+ */
+export const deployLines = query({
+  args: { deploy_id: v.id("deploys") },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return { rows: [] };
+    const d = await ctx.db.get(args.deploy_id);
+    if (!d || !(await workspaceGrantsAccess(ctx, userId, d.workspace))) return { rows: [] };
+    const convs = new Map<string, Promise<Doc<"conversations"> | null>>();
+    // A session's branch is read only for a viewer who may read the session.
+    const readable = (id: Id<"conversations">) => {
+      const k = String(id);
+      if (!convs.has(k)) convs.set(k, ctx.db.get(id).then(async (c) => (c && (await canAccessConversation(ctx, userId, c)) ? c : null)));
+      return convs.get(k)!;
+    };
+    const rows: Array<{ sha: string; insertions?: number; deletions?: number; pr_number: number | null; branch: string | null }> = [];
+    for (const c of (d.commits ?? []).slice(0, COMMIT_ROWS)) {
+      const row = d.repository ? await commitBySha(ctx, d.repository, c.sha) : null;
+      rows.push({ sha: c.sha, ...(row ? await commitFacts(ctx, row, c.conversation_id ? await readable(c.conversation_id) : null) : { pr_number: null, branch: null }) });
+    }
+    return { rows };
   },
 });

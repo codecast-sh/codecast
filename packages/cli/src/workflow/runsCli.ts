@@ -9,6 +9,11 @@
 import { apiPost, isOlderBackendRefusal, type PublishDeps } from "../castApi.js";
 import { c, fmt } from "../colors.js";
 import { formatAge } from "../decideCommand.js";
+import { ownRestartOf } from "@codecast/shared/contracts/runRestart";
+import { awaySendsOf, failedDeploysOf, stuckTargetsOf } from "@codecast/shared/contracts/deployStop";
+import { sessionEndWords } from "@codecast/shared/contracts/sessionEnd";
+import { failedBeforeOutsideMerge, isCarriedOutcome, outsideMergeLine, type OutsideMergeRun } from "@codecast/shared/contracts/stationOutcome";
+import { runFlow } from "../taskShow.js";
 
 export interface RunNode {
   node_id: string;
@@ -28,11 +33,14 @@ export interface RunListRow {
   status: string;
   fail_reason?: string;
   runner_device?: string;
+  /** The runner machine's name, when the server knows it (an older one sends none). */
+  runner_device_name?: string;
   current_node_id?: string;
   current_node_label?: string;
   task_short_id?: string;
   plan_short_id?: string;
   workflow_name?: string;
+  workflow_slug?: string;
   workflow_label?: string;
   gate_decision_short_id?: string;
   gate_decision_status?: string;
@@ -93,18 +101,36 @@ function duration(ms: number): string {
 
 const STATUS_MARK: Record<string, string> = { completed: "✓", failed: "✗", running: "▸", pending: "·" };
 
+/**
+ * The options a gate's routes offer, by gate and key ("[S] Approve merge :: …" out of decide__decide is s →
+ * Approve merge): a gate's outcome is the key a person picked, which reads as the option's words.
+ */
+export function gateAnswers(edges: ReadonlyArray<{ from: string; label?: string | null }>): Map<string, Map<string, string>> {
+  const out = new Map<string, Map<string, string>>();
+  for (const e of edges) {
+    const m = /^\s*\[(\w)\]\s*([^:]*?)\s*(?:::|$)/.exec(e.label ?? "");
+    if (!m) continue;
+    if (!out.has(e.from)) out.set(e.from, new Map());
+    out.get(e.from)!.set(m[1].toLowerCase(), m[2]);
+  }
+  return out;
+}
+
 /** `cast workflow show`: the run, then each station it reached in order, with its session, time and outcome. */
-export function formatRunDetail(run: RunListRow, labels: Map<string, string> = new Map(), now: number = Date.now()): string {
-  const flow = run.workflow_label ?? run.workflow_name ?? "workflow";
+export function formatRunDetail(run: RunListRow, labels: Map<string, string> = new Map(), now: number = Date.now(), answers: Map<string, Map<string, string>> = new Map()): string {
+  const flow = runFlow(run);
   const bound = run.task_short_id ?? run.plan_short_id;
   const lines = [`${c.bold}${flow}${c.reset}${bound ? ` ${bound}` : ""}  ${run.status}  ${fmt.muted(run._id)}`];
   const facts = [
     `started ${formatAge(now - run.created_at)}`,
     `updated ${formatAge(now - run.updated_at)}`,
-    run.runner_device ? `machine ${run.runner_device.slice(0, 12)}` : null,
+    run.runner_device ? `machine ${run.runner_device_name ?? run.runner_device.slice(0, 12)}` : null,
   ].filter(Boolean);
   lines.push(`  ${fmt.muted(facts.join(", "))}`);
-  if (run.fail_reason) lines.push(`  ${c.red}failed:${c.reset} ${run.fail_reason}`);
+  if (run.fail_reason) lines.push(`  ${c.red}failed:${c.reset} ${sessionEndWords(run.fail_reason)}`);
+  // Its pull request merged outside the run (deployCarries.recordOutsideMerge): the stations that failed before it are moot.
+  const outside = outsideMergeLine(run as OutsideMergeRun);
+  if (outside) lines.push(`  ${outside}.`);
   if (run.gate_decision_short_id) {
     lines.push(`  gate ${run.gate_decision_short_id} ${run.gate_decision_status ?? ""}${run.gate_answer ? `: ${run.gate_answer}` : ""}`.trimEnd());
   }
@@ -120,23 +146,100 @@ export function formatRunDetail(run: RunListRow, labels: Map<string, string> = n
   const width = Math.max(...nodes.map((n) => name(n).length));
   for (const n of nodes) {
     const took = n.started_at !== undefined ? duration((n.completed_at ?? now) - n.started_at) : null;
-    const bits = [
+    const moot = failedBeforeOutsideMerge(run as OutsideMergeRun, n);
+    const bits = (moot ? [`${outside![0].toLowerCase()}${outside!.slice(1)}`, took] : [
       n.status,
       took ? (n.completed_at ? took : `${took} so far`) : null,
-      n.outcome ? `outcome ${n.outcome}` : null,
+      n.outcome ? (answers.get(n.node_id)?.get(n.outcome.toLowerCase()) ? `answered ${answers.get(n.node_id)!.get(n.outcome.toLowerCase())}` : isCarriedOutcome(n.outcome) ? "ended red, carried on" : `outcome ${n.outcome}`) : null,
       n.visits && n.visits > 1 ? `${n.visits} visits` : null,
       n.session_id ? `session ${n.session_id}` : null,
-    ].filter(Boolean);
-    const mark = STATUS_MARK[n.status] ?? " ";
+    ]).filter(Boolean);
+    // A station that ended red and the run went on past it (contracts/stationOutcome.ts) passed nothing; one that
+    // failed before a person merged the change outside the run is moot.
+    const mark = moot ? "-" : isCarriedOutcome(n.outcome) ? "~" : STATUS_MARK[n.status] ?? " ";
     const here = n.node_id === run.current_node_id && run.status !== "completed" ? " <" : "";
     lines.push(`  ${mark} ${name(n).padEnd(width)}  ${bits.join(", ")}${here}`);
+    const waiting = n.status === "running" ? waitingWords(run.waiting_on_session, n.node_id) : null;
+    if (waiting) lines.push(`    ${waiting}`);
   }
   return lines.join("\n");
+}
+
+/** What a station waits on in a session (the run's waiting_on_session): a person, when the session asked one, else the session itself. */
+function waitingWords(on: unknown, nodeId: string): string | null {
+  const w = on as { node_id?: string; conversation_id?: string; note?: string; blocked?: boolean } | null | undefined;
+  if (!w || w.node_id !== nodeId || !w.conversation_id) return null;
+  const session = w.conversation_id.slice(0, 7);
+  const line = (w.note ?? "").split("\n").map((l) => l.trim()).find((l) => l && !l.startsWith("#")) ?? "";
+  const said = line.length > 200 ? `${line.slice(0, 199)}…` : line;
+  return w.blocked ? `${c.yellow}waiting for a person:${c.reset} ${said || "(no detail)"} (asked by session ${session})` : `waiting on session ${session}${said ? `: ${said}` : ""}`;
 }
 
 function fail(message: string): never {
   console.error(message);
   process.exit(1);
+}
+
+/**
+ * How a failed run goes on, the same restart the session heard and the run page offers: for a change already on main
+ * (its merge recorded, or a Deploy stop naming the deploys that failed) the deploy that takes it live, as the run page's
+ * Open Deploys does, since running it again would land nothing; else the resume its stop names in the graph's own words
+ * (`stop`, read before any $var was filled in, so a reviewer's finding or a merge's output quoted into the reason names
+ * none), else the restart the runner's own words for the stop name (a worktree something reset or rebased:
+ * shared/contracts/runRestart.ts), else for a run that ships a change a fresh run once the change is fixed (Ship
+ * again), else a resume at the station it stopped at. A run bound to no task cannot be resumed.
+ */
+export function restartHint(run: { task_short_id?: string | null; workflow_slug?: string | null; takes_change?: boolean | null; current_node_id?: string | null; fail_reason?: string | null; merge?: { sha?: string | null; outside?: boolean | null; by?: string | null } | null }, stop?: string | null): string {
+  const landed = landedHint(run);
+  if (landed) return landed;
+  const task = run.task_short_id;
+  if (!task) return "it is bound to no task, so it cannot be resumed: start it again";
+  const at = /`cast workflow resume \S*\s*--at ([\w-]+)`/.exec(stop ?? "")?.[1];
+  if (at) return `resume it: cast workflow resume ${task} --at ${at}`;
+  const own = ownRestartOf(run.fail_reason);
+  if (own) return `to ship the run's worktree as it stands now, run it again: ${own}`;
+  if (run.takes_change && run.workflow_slug) return `once the change is fixed, run it again: cast flow run ${run.workflow_slug} --task ${task}`;
+  if (run.current_node_id) return `try it again from where it stopped: cast workflow resume ${task} --at ${run.current_node_id}`;
+  return `try it again from its start: cast workflow resume ${task} --at start`;
+}
+
+/**
+ * A landed change's way on: the next deploy of each target its Deploy stop names (failed, or not live). A stop that
+ * names none (a run cancelled while it waited, a flow with no deploy targets) says only what is true: it is on main.
+ */
+function landedHint(run: { fail_reason?: string | null; merge?: { sha?: string | null; outside?: boolean | null; by?: string | null } | null }): string | null {
+  const failed = [...failedDeploysOf(run.fail_reason), ...awaySendsOf(run.fail_reason)];
+  if (!run.merge?.sha && !failed.length) return null;
+  const targets = failed.length ? failed.map((f) => f.target) : stuckTargetsOf(run.fail_reason);
+  // Its pull request merged outside the run (deployCarries.recordOutsideMerge): the change is someone else's merge, on main all the same.
+  const outside = run.merge?.outside ? `, merged outside the run${run.merge.by ? ` by ${run.merge.by}` : ""}` : "";
+  const onMain = `it is on main${run.merge?.sha ? ` as ${run.merge.sha.slice(0, 7)}` : ""}${outside}, so running it again lands nothing`;
+  if (!targets.length) return `${onMain}; where it is live: cast line deploy targets`;
+  const see = targets.length === 1 ? `cast line deploy targets --target ${targets[0]}` : "cast line deploy targets";
+  return `${onMain}: the next ${targets.join(" and ")} deploy${targets.length > 1 ? "s take" : " takes"} it live (${see})`;
+}
+
+/**
+ * The graph's own words for the stop a failed run ended at: the run's own node when its graph keeps a stop, else the
+ * shipped template's stop node, judged per node: only when the run's graph has that node with the template's label
+ * (a variant that extends the template keeps its stop nodes, whatever stations it adds). A repo's own node at that id
+ * (another label, or a node the template lacks) names no restart rather than the library's (a stored row keeps no
+ * stop). Without the run's nodes (the server could not say), the template's stop stands.
+ */
+export async function stopWords(run: { workflow_slug?: string | null; current_node_id?: string | null }, nodes?: Array<{ id: string; label?: string | null; stop?: string | null }> | null): Promise<string | null> {
+  if (!run.current_node_id) return null;
+  const own = nodes?.find((n) => n.id === run.current_node_id);
+  if (nodes && !own) return null;
+  if (own?.stop) return own.stop;
+  const { BUILTIN_WORKFLOW_TEMPLATES } = await import("./templates.js");
+  const src = run.workflow_slug ? (BUILTIN_WORKFLOW_TEMPLATES as Record<string, string>)[run.workflow_slug] : undefined;
+  if (!src) return null;
+  try {
+    const shipped = (await import("./parser.js")).parseWorkflowSource(src).nodes.get(run.current_node_id);
+    return shipped && (!own || (shipped.label ?? shipped.id) === (own.label ?? own.id)) ? shipped.stop ?? null : null;
+  } catch {
+    return null;
+  }
 }
 
 /** `cast workflow show <run>`. */
@@ -150,8 +253,8 @@ export async function showRun(deps: PublishDeps, ref: string, options: { session
   // Station labels live on the graph the run executes; only its owner reads that, and the ids stand alone without it.
   const got = await apiPost(deps, "/cli/workflow-runs/get", { run_id: run._id }, { read: true, exitOnError: false }).catch(() => null);
   const labels = new Map<string, string>((got?.workflow?.nodes ?? []).map((n: { id: string; label?: string }) => [n.id, n.label ?? n.id]));
-  console.log(formatRunDetail(run, labels));
-  if (run.status === "failed") console.log(fmt.muted(`\n  try it again: cast workflow resume ${run.task_short_id ?? "<ct-N>"} --at <station>`));
+  console.log(formatRunDetail(run, labels, Date.now(), gateAnswers(got?.workflow?.edges ?? [])));
+  if (run.status === "failed") console.log(fmt.muted(`\n  ${restartHint(run, await stopWords(run, got?.workflow?.nodes ?? null))}`));
   else if (run.status === "running" || run.status === "paused" || run.status === "pending") console.log(fmt.muted(`\n  stop it: cast workflow cancel ${ref}`));
 }
 

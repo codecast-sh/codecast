@@ -1,8 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { withUnplaced } from "./lib/orgCoverage";
+import { readUnplaced } from "./orgUnplaced";
 import { makeFakeDb } from "./testDb";
-import { ANALYSIS_CAPS, computeAnalysisActivity, computeAnalysisInputs, computeAnalysisOrg, computeAnalysisSignals, computeAnalysisWork, landingRecordsOf, mergeAnalysisInputs, performApplyDecision, readLanding, readStatedGoals, sessionUseOf, withLanding } from "./orgInit";
+import { ANALYSIS_CAPS, computeAnalysisActivity, computeAnalysisInputs, computeAnalysisOrg, computeAnalysisSignals, computeAnalysisWork, landingRecordsOf, mergeAnalysisInputs, performApplyDecision, readActivityWork, readLanding, sessionUseOf, withLanding } from "./orgInit";
+import { readPeopleEvidence } from "./lib/orgPeopleEvidence";
+import { readGoalCandidates, readStatedGoals } from "./orgSaid";
+import type { AskModel } from "./lib/statedGoals";
 import { orgProposalBlock } from "@codecast/shared/contracts/orgProposal";
-
+import { charterText, giveCharter } from "./roleCharter.testkit";
 // Org init (docs/architecture/org-init.md O1, O2): the analyzer's inputs are
 // bounded and access checked, and applying an answered proposal is idempotent.
 
@@ -91,6 +96,14 @@ function fixtures(extra: Record<string, any[]> = {}) {
 }
 
 const ctxOf = (db: any) => ({ db }) as any;
+/** A stand-in for the stated goals' model read: picks each candidate whose text says "goal" or "initiatives", quoting it whole. */
+const goalAsk: AskModel = async (req) => {
+  const goals = req.prompt.split(/\n\n(?=\[\d+\] )/).flatMap((block) => {
+    const m = /^\[(\d+)\] [^\n]*\n([\s\S]*)$/.exec(block);
+    return m && /goal|initiatives/i.test(m[2]) ? [{ i: Number(m[1]), quote: m[2] }] : [];
+  });
+  return JSON.stringify({ goals });
+};
 
 describe("org.analysisInputs", () => {
   test("reads the workspace inside the window, capped, with private rows and other workspaces left out", async () => {
@@ -294,7 +307,7 @@ describe("org.analysisInputs", () => {
         { _id: "cm_goal_dm", team_id: TEAM, channel_id: "chat_channels_dm", user_id: MATE, content: "My goal is a raise.", created_at: NOW - 18 * D },
       ],
     });
-    const r = await computeAnalysisInputs(ctxOf(db), ME as any, TEAM, NOW);
+    const r = await computeAnalysisInputs(ctxOf(db), ME as any, TEAM, NOW, goalAsk);
     expect(r.channels.map((c: any) => c.name)).toEqual(["general", "me-mate"]);
     expect(r.said.calls).toEqual([
       { id: "cl-7", title: "Quick sync", started_at: NOW - 6 * H, ended_at: NOW - 6 * H + 120_000, participants: ["Me", "Mate"], summary: null, summary_status: "skipped", action_items: [], lines: [
@@ -310,11 +323,11 @@ describe("org.analysisInputs", () => {
     expect(r.said.truncated).toBe(false);
     // The goals people stated: the written line first, then the call's own turn, joined, with where to read it.
     expect(r.said.goals).toEqual({ truncated: false, lines: [
-      { at: NOW - 20 * D, by: "Mate", line: "Core initiatives:\n- Make revenue\n- Grow the funnel", where: "#general" },
-      { at: NOW - 2 * D + 1000, by: "Mate", line: "Our goal is 250 dollars or less per introduction.", where: "cl-1" },
+      { at: NOW - 20 * D, by: "Mate", line: "Core initiatives:\n- Make revenue\n- Grow the funnel", where: "#general", kind: "chat" },
+      { at: NOW - 2 * D + 1000, by: "Mate", line: "Our goal is 250 dollars or less per introduction.", where: "cl-1", kind: "call" },
     ] });
     // A personal workspace reads no team chat and no calls.
-    const mine = await computeAnalysisInputs(ctxOf(db), ME as any, undefined, NOW);
+    const mine = await computeAnalysisInputs(ctxOf(db), ME as any, undefined, NOW, goalAsk);
     expect(mine.said).toEqual({ calls: [], chat: [], truncated: false, goals: { lines: [], truncated: false } });
   });
 
@@ -467,16 +480,63 @@ describe("org.analysisInputs", () => {
     expect(r.sessions.long_running.rows[2]).toMatchObject({ helpers: 3, routines: [] });
   });
 
+  test("stated goal candidates: members' answered decisions and the plans' recorded decisions, highest signal first", async () => {
+    const db = fixtures({
+      session_decisions: [
+        { _id: "sd_ans", conversation_id: S1, session_id: "s1", user_id: ME, team_id: TEAM, short_id: "sd-2", question: "How should the buy budget split?", options: [{ label: "Rank by expected fee" }, { label: "Even split" }], status: "answered", answer_index: 0, answer_text: "breadth gets about 20%", resolved_by: ME, resolved_at: NOW - 2 * D, answered_by: { kind: "user", id: ME }, created_at: NOW - 3 * D },
+        // A role's policy answered it, it is still open, it is old, and a teammate's private session asked it: none is a person's direction the caller can read.
+        { _id: "sd_policy", conversation_id: S1, session_id: "s1", user_id: ME, team_id: TEAM, short_id: "sd-3", question: "Auto?", options: [{ label: "Yes" }], status: "answered", answer_index: 0, resolved_at: NOW - D, answered_by: { kind: "policy", id: "x" }, created_at: NOW - D },
+        { _id: "sd_open", conversation_id: S1, session_id: "s1", user_id: ME, team_id: TEAM, short_id: "sd-4", question: "Open?", options: [{ label: "Yes" }], status: "pending", created_at: NOW - D },
+        { _id: "sd_old", conversation_id: S1, session_id: "s1", user_id: ME, team_id: TEAM, short_id: "sd-5", question: "Old?", options: [{ label: "Yes" }], status: "answered", answer_index: 0, resolved_by: ME, resolved_at: NOW - 40 * D, created_at: NOW - 41 * D },
+        { _id: "sd_priv", conversation_id: "conversations_s2", session_id: "s2", user_id: MATE, team_id: TEAM, short_id: "sd-6", question: "Private?", options: [{ label: "Yes" }], status: "answered", answer_index: 0, resolved_by: MATE, resolved_at: NOW - D, created_at: NOW - D },
+      ],
+      plans: [
+        { _id: PLAN, user_id: ME, team_id: TEAM, workspace: WS, project_id: P, short_id: "pl-1", title: "Launch", status: "active", goal: "Ship it", created_at: 1, updated_at: NOW - 3 * H, entries: [
+          { type: "decision", timestamp: NOW - D, content: "Breadth gets 20% of the budget", rationale: "fee is the objective", author: "Me" },
+          { type: "progress", timestamp: NOW - D, content: "Merged ct-2" },
+          { type: "decision", timestamp: NOW - 50 * D, content: "Too old" },
+        ], decision_log: [{ timestamp: NOW - 3 * D, decision: "Cold calls wait on screening" }] },
+      ],
+    });
+    const read = await readGoalCandidates(ctxOf(db), ME as any, TEAM, NOW);
+    expect(read.candidates.filter((c) => c.kind === "decision" || c.kind === "plan")).toEqual([
+      { kind: "decision", at: NOW - 2 * D, by: "Me", where: "sd-2", text: "Asked: How should the buy budget split?\nAnswered: Rank by expected fee: breadth gets about 20%" },
+      { kind: "plan", at: NOW - D, by: "Me", where: "pl-1", text: "Breadth gets 20% of the budget\nWhy: fee is the objective" },
+      { kind: "plan", at: NOW - 3 * D, by: "Me", where: "pl-1", text: "Cold calls wait on screening" },
+    ]);
+    // A long running session's opening brief joins after them, before chat and calls.
+    const goals = await readStatedGoals(read, [{ id: "c", short_id: "jxlong", owner: "Mate", started_at: NOW - 9 * D, first_message: "Own the goal: every listing gets a buyer in a week." }], "Acme", goalAsk);
+    expect(goals.lines.map((l) => l.where)).toEqual(["jxlong"]);
+    expect((await readGoalCandidates(ctxOf(db), ME as any, undefined, NOW)).candidates).toEqual([]);
+  });
+
+  test("unplaced: a plan with no project counts the work agents filed under it (Union pl-1048, 2026-11-18)", async () => {
+    const agentTask = (n: number, status: string) => ({ _id: `tasks_a${n}`, user_id: ME, team_id: TEAM, workspace: WS, plan_id: "plans_loose", short_id: `ct-a${n}`, source: "agent", triage_status: "active", title: `Agent step ${n}`, task_type: "task", status, created_at: NOW - D, updated_at: NOW - H });
+    const db = fixtures({
+      plans: [
+        { _id: PLAN, user_id: ME, team_id: TEAM, workspace: WS, project_id: P, short_id: "pl-1", title: "Launch", status: "active", created_at: 1, updated_at: NOW - 3 * H },
+        { _id: "plans_loose", user_id: ME, team_id: TEAM, workspace: WS, short_id: "pl-2", title: "Remove the extraction layer", status: "active", created_at: NOW - D, updated_at: NOW - H, current_session_id: S1 },
+      ],
+      tasks: [
+        agentTask(1, "open"), agentTask(2, "in_progress"), agentTask(3, "done"), agentTask(4, "dropped"),
+        // A mined suggestion is nobody's claim: not counted.
+        { ...agentTask(5, "open"), triage_status: "suggested" },
+      ],
+    });
+    const u = await readUnplaced(ctxOf(db), ME as any, TEAM, NOW);
+    expect(u.plans.map((p) => [p.short_id, p.open_tasks, p.done_tasks, p.driver?.short_id])).toEqual([["pl-2", 2, 1, "jx1"]]);
+  });
+
   test("the three slices merge to the one process read, and the org slice never reads tasks", async () => {
     const db = fixtures();
     const ctx = ctxOf(db);
-    const whole = await computeAnalysisInputs(ctx, ME as any, TEAM, NOW);
+    const whole = await computeAnalysisInputs(ctx, ME as any, TEAM, NOW, goalAsk);
     const work = await computeAnalysisWork(ctx, ME as any, TEAM);
     const signals = await computeAnalysisSignals(ctx, ME as any, TEAM, NOW);
     const org = await computeAnalysisOrg(ctx, ME as any, TEAM, NOW, JSON.parse(JSON.stringify(work.handoff)));
     const activity = await computeAnalysisActivity(ctx, ME as any, TEAM, NOW);
     const landing = await readLanding(ctx, ME as any, TEAM, NOW, activity.repos, landingRecordsOf(activity.activity));
-    expect(mergeAnalysisInputs(ME as any, TEAM, "Acme", work, org, signals, NOW, withLanding(activity.activity, landing), activity.coverage, await readStatedGoals(ctx, ME as any, TEAM, NOW))).toEqual(whole);
+    expect({ ...mergeAnalysisInputs(ME as any, TEAM, "Acme", work, org, signals, NOW, withLanding(activity.activity, landing), withUnplaced(activity.coverage, await readUnplaced(ctx, ME as any, TEAM, NOW)), await readStatedGoals(await readGoalCandidates(ctx, ME as any, TEAM, NOW), org.sessions.long_running.rows, "Acme", goalAsk)), people: await readPeopleEvidence(ctx, ME as any, TEAM, NOW, await readActivityWork(ctx, ME as any, TEAM, NOW)) }).toEqual(whole);
     expect(work.handoff.latest_event).toBe(NOW - H);
     expect(Object.keys(whole.truncated).sort()).toEqual(["docs", "insights", "plans", "projects", "tasks", "templates"]);
     // The activity block is its own slice (S9): areas, people and stale lists.
@@ -634,14 +694,14 @@ describe("cast org apply", () => {
     const a = await performApplyDecision(ctx, ME as any, "sd-10", { provision: false });
     expect(a).toMatchObject({ status: "applied", role: { handle: "growth", short_id: "or-1" } });
     const growth = await db.get("org_roles_1" as any) ?? (await db.query("org_roles").withIndex("by_short_id", (q: any) => q.eq("short_id", "or-1")).first());
-    expect(growth).toMatchObject({ name: "Head of Growth", scope: { project_ids: [P], plan_ids: [] }, reports_to: { kind: "user", user_id: ME }, charter: "Owns growth.", caps: { wakes_per_day: 12 } });
+    expect({ ...growth, charter: await charterText(db, growth) }).toMatchObject({ name: "Head of Growth", scope: { project_ids: [P], plan_ids: [] }, reports_to: { kind: "user", user_id: ME }, charter: "Owns growth.", caps: { wakes_per_day: 12 } });
 
     const b = await performApplyDecision(ctx, ME as any, "sd-11", { provision: false });
     expect(b).toMatchObject({ status: "applied", role: { handle: "landing" } });
     const landing = await db.query("org_roles").withIndex("by_short_id", (q: any) => q.eq("short_id", "or-2")).first();
     expect(landing.reports_to).toEqual({ kind: "role", role_id: growth._id });
     expect(landing.scope).toEqual({ project_ids: [], plan_ids: [PLAN] });
-    expect(landing.charter).toContain("Report weekly, not daily.");
+    expect(await charterText(db, landing)).toContain("Report weekly, not daily.");
 
     expect(await performApplyDecision(ctx, ME as any, "sd-12", { provision: false })).toMatchObject({ status: "skipped" });
     expect(await performApplyDecision(ctx, ME as any, "sd-13", { provision: false })).toMatchObject({ status: "unanswered" });
@@ -658,12 +718,13 @@ describe("cast org apply", () => {
   test("a handle the person already gave a role by hand is refused, never adopted", async () => {
     const db = fixtures({
       org_roles: [
-        { _id: "org_roles_hand", short_id: "or-3", scope_type: "team", team_id: TEAM, host_user_id: ME, name: "Growth (mine)", handle: "growth", scope: { project_ids: [Q], plan_ids: [] }, reports_to: { kind: "user", user_id: MATE }, charter: "My own words.", status: "active", created_by: ME, created_at: 1, updated_at: 1 },
+        { _id: "org_roles_hand", short_id: "or-3", scope_type: "team", team_id: TEAM, host_user_id: ME, name: "Growth (mine)", handle: "growth", scope: { project_ids: [Q], plan_ids: [] }, reports_to: { kind: "user", user_id: MATE }, status: "active", created_by: ME, created_at: 1, updated_at: 1 },
       ],
       session_decisions: [
         proposalDecision("sd_a", "sd-40", { kind: "role", name: "Head of Growth", handle: "growth", scope: { projects: ["pr-1"] }, charter: "Owns growth.", caps: { wakes_per_day: 12 } }, { status: "answered", answer_index: 0 }),
       ],
     });
+    await giveCharter(db, "org_roles_hand", "My own words.");
     const ctx = ctxOf(db);
     const r = await performApplyDecision(ctx, ME as any, "sd-40", { provision: false });
     // Read the message once: bun's toMatchObject with an asymmetric matcher
@@ -674,7 +735,7 @@ describe("cast org apply", () => {
     expect(message).toContain("pick another handle, or skip");
     // The hand made role is untouched: scope, parent, charter and caps.
     const hand = await db.get("org_roles_hand" as any);
-    expect(hand).toMatchObject({ scope: { project_ids: [Q], plan_ids: [] }, reports_to: { kind: "user", user_id: MATE }, charter: "My own words." });
+    expect({ ...hand, charter: await charterText(db, hand) }).toMatchObject({ scope: { project_ids: [Q], plan_ids: [] }, reports_to: { kind: "user", user_id: MATE }, charter: "My own words." });
     expect(hand.caps).toBeUndefined();
     // Not stamped: answering with a new handle makes the same decision apply.
     expect((await db.get("sd_a" as any)).applied_at).toBeUndefined();

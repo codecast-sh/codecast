@@ -14,10 +14,10 @@ import * as path from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
 import { CdpConnection, CdpError, listTargets } from "../cdp.js";
 import { freePort } from "../instance.js";
-import { bridgeHostPlistXml, probeHost, proveBridgeHost, startBridgeHost, type RunningHost } from "./host.js";
+import { bridgeHostPlistXml, defaultPort, probeHost, proveBridgeHost, REMOTE_BRIDGE_PORT_BASE, startBridgeHost, type RunningHost } from "./host.js";
 import { CLOSE_EXTENSION_STANDBY, CLOSE_HANDSHAKE_TIMEOUT } from "./protocol.js";
 import { dial, FakeExtension, TEST_TOKEN as TOKEN } from "./host.testutil.js";
-import { BRIDGE_PROTOCOL, BRIDGE_STORE_URL, bridgeProof, CLOSE_BAD_TOKEN, randomNonce, secretMatches, tabIdOfTarget, targetIdOfTab } from "./protocol.js";
+import { BRIDGE_DEFAULT_PORT, BRIDGE_PROTOCOL, BRIDGE_STORE_URL, bridgeProof, CLOSE_BAD_TOKEN, randomNonce, secretMatches, tabIdOfTarget, targetIdOfTab } from "./protocol.js";
 
 let host: RunningHost | null = null;
 
@@ -421,6 +421,15 @@ describe("bridge host auth", () => {
     const hz = await fetch(`http://127.0.0.1:${h.port}/healthz`);
     expect(await hz.text()).toMatch(/^cast-bridge/);
   });
+
+  // A cloud host reaches a laptop's bridge through its link, a reverse forward from a port of its own, and dials the
+  // socket /json/version names: this bridge's own port there was refused (connect ECONNREFUSED 127.0.0.1:41729, Dec 1).
+  test("/json/version names the socket at the address the client asked, a laptop link's port included", async () => {
+    const h = await freshHost();
+    const linked = await fetch(`http://127.0.0.1:${h.port}/json/version?token=${TOKEN}`, { headers: { host: "127.0.0.1:42851" } });
+    expect(linked.status).toBe(200);
+    expect(((await linked.json()) as any).webSocketDebuggerUrl).toBe(`ws://127.0.0.1:42851/devtools/browser/${TOKEN}`);
+  });
 });
 
 describe("bridge host as a CDP endpoint", () => {
@@ -444,6 +453,38 @@ describe("bridge host as a CDP endpoint", () => {
     const ver = await conn.send("Browser.getVersion");
     expect(ver.userAgent).toBe("FakeChrome/1");
     conn.close();
+  });
+
+  // A cloud host drives its laptop's Chrome through the laptop link: a reverse forward from a port of the host's own
+  // to this bridge, the only way it can reach it. Discovery and the CDP socket both have to go through that forward;
+  // the socket named at this bridge's own port was refused on Dec 1 (connect ECONNREFUSED 127.0.0.1:41729).
+  test("a client that reaches the bridge through a forward from a link port discovers and drives a tab through it", async () => {
+    const h = await freshHost();
+    await new FakeExtension([]).connect(h.port);
+    let carried = 0;
+    const forward = net.createServer((client) => {
+      carried++;
+      const upstream = net.connect(h.port, "127.0.0.1");
+      client.pipe(upstream).pipe(client);
+      client.on("error", () => upstream.destroy());
+      upstream.on("error", () => client.destroy());
+    });
+    let linkPort = 0;
+    for (let p = 42_000 + Math.floor(Math.random() * 7_000); !linkPort && p < 50_000; p++) {
+      linkPort = await new Promise<number>((resolve) => {
+        forward.once("error", () => resolve(0));
+        forward.listen(p, "127.0.0.1", () => resolve(p));
+      });
+    }
+    try {
+      const conn = await CdpConnection.fromPort(cdpEndpoint(linkPort));
+      const { targetId } = await conn.send("Target.createTarget", { url: "https://agent.example/" });
+      expect(targetId).toBeTruthy();
+      expect(carried).toBeGreaterThanOrEqual(2);
+      conn.close();
+    } finally {
+      forward.close();
+    }
   });
 
   test("a socket that names a session discovers only that session's tabs; sharing is an explicit grant", async () => {
@@ -958,5 +999,22 @@ describe("bridge host guardrails", () => {
     expect(ext.seen.slice(before).filter((m) => m.op === "cdp" && m.method === "Page.navigate")).toEqual([]);
     conn.close();
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("the bridge's default port", () => {
+  test("a laptop keeps the port the Web Store extension knows", () => {
+    expect(defaultPort({}, false, 501)).toBe(BRIDGE_DEFAULT_PORT);
+  });
+  test("each user on a cloud host gets their own, so a second login's bridge is never turned away", () => {
+    const a = defaultPort({}, true, 501);
+    const b = defaultPort({}, true, 502);
+    expect(a).not.toBe(b);
+    expect(a).not.toBe(BRIDGE_DEFAULT_PORT);
+    expect(a).toBeGreaterThanOrEqual(REMOTE_BRIDGE_PORT_BASE);
+    expect(a).toBeLessThan(BRIDGE_DEFAULT_PORT);
+  });
+  test("CAST_BRIDGE_PORT wins everywhere", () => {
+    expect(defaultPort({ CAST_BRIDGE_PORT: "47311" }, true, 501)).toBe(47311);
   });
 });

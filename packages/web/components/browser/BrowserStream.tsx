@@ -21,6 +21,13 @@
 // action beside the frames and the arrow glides there, rings on a press and
 // captions what is typed. It hides while the human has the wheel: one hand on
 // the page at a time, and the human's is the real pointer.
+//
+// A simulator (source "sim") streams the same way with two differences. Its
+// screen is a touchscreen a person came to touch, so input is on from the
+// start with no wheel to take, and nothing grabs the keyboard until the
+// screen is clicked. And the agent's finger stays drawn while the person
+// touches too, with a badge while the agent is acting, since both hands share
+// the one device.
 
 import { useCallback, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { useConvex } from "convex/react";
@@ -34,10 +41,14 @@ import {
   watchErrorStatus,
   watchExitStatus,
   watchUnreachableStatus,
+  glassClip,
   type BrowserStreamReport,
+  type SimCapture,
+  type SimDeviceState,
   type WatchConnection,
   type WatchHandlers,
   type WatchInputEvent,
+  type WatchSource,
   type WatchStatus,
   type WatchTabInfo,
 } from "../../lib/browserWatch";
@@ -64,7 +75,20 @@ export function BrowserStream({
   onTitle,
   onUrl,
   onReleaseControl,
+  source = "browser",
+  inputRef,
+  frameRef,
+  onCapture,
 }: {
+  /** What to stream: the session's browser tab, or the simulator it holds. */
+  source?: WatchSource;
+  /** Filled with a sender while the stream is open, for a host's own buttons
+   *  (a simulator's Home and Lock). */
+  inputRef?: React.MutableRefObject<((events: WatchInputEvent[]) => void) | null>;
+  /** The newest frame as a data URL, for a host that saves what is on screen. */
+  frameRef?: React.MutableRefObject<string | null>;
+  /** A screenshot or recording the host asked a simulator for. */
+  onCapture?: (capture: SimCapture) => void;
   sessionUuid?: string | null;
   tmuxSession?: string | null;
   machine?: SessionMachine | null;
@@ -93,6 +117,11 @@ export function BrowserStream({
   // agent's normalized points into the letterboxed content rect with it.
   const [frameSize, setFrameSize] = useState<{ width: number; height: number } | null>(null);
   const [nav, setNav] = useState<{ url: string; at: number } | null>(null);
+  const [device, setDevice] = useState<SimDeviceState | null>(null);
+  const [transport, setTransport] = useState<"local" | "relay" | null>(null);
+  // Read at call time, so a host passing a fresh closure never redials.
+  const onCaptureRef = useRef(onCapture);
+  onCaptureRef.current = onCapture;
   const connRef = useRef<WatchConnection | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const boxRef = useRef<HTMLDivElement | null>(null);
@@ -142,10 +171,17 @@ export function BrowserStream({
       onFrame(dataUrl, w, h) {
         if (cancelled) return;
         setFrame(dataUrl);
+        if (frameRef) frameRef.current = dataUrl;
         if (w && h) setFrameSize((prev) => (prev && prev.width === w && prev.height === h ? prev : { width: w, height: h }));
       },
       onTab(t) {
         if (!cancelled) setTab(t);
+      },
+      onDevice(d) {
+        if (!cancelled) setDevice(d);
+      },
+      onCapture(c) {
+        if (!cancelled) onCaptureRef.current?.(c);
       },
       onAction(a) {
         if (cancelled) return;
@@ -166,12 +202,14 @@ export function BrowserStream({
       },
       };
       if (endpoint) {
-        connRef.current = connectBrowserWatch(endpoint, { sessionUuid, tmuxSession, control: true }, handlers);
-      } else if (machine?.device_id && browserRelayKey({ sessionUuid, tmuxSession })) {
+        setTransport("local");
+        connRef.current = connectBrowserWatch(endpoint, { sessionUuid, tmuxSession, control: true, source }, handlers);
+      } else if (machine?.device_id && browserRelayKey({ sessionUuid, tmuxSession, source })) {
         // The agent's machine is yours but not this one: watch through the
         // relay instead of the loopback socket.
+        setTransport("relay");
         connRef.current = connectBrowserWatchRelay(
-          { convex, deviceId: machine.device_id, sessionUuid, tmuxSession, machineName },
+          { convex, deviceId: machine.device_id, sessionUuid, tmuxSession, source, machineName },
           handlers,
         );
       } else {
@@ -186,6 +224,7 @@ export function BrowserStream({
     };
   }, [
     convex,
+    source,
     ghost,
     sessionUuid,
     tmuxSession,
@@ -208,12 +247,25 @@ export function BrowserStream({
   // "still a picture" would be the churn this app has a rule against.
   const hasFrame = !!frame;
   useWatchEffect(() => {
-    onState({ status, tab, controlAvailable, hasFrame, nav });
-  }, [status, tab, controlAvailable, hasFrame, nav, onState]);
+    onState({ status, tab, controlAvailable, hasFrame, nav, device, transport });
+  }, [status, tab, controlAvailable, hasFrame, nav, device, transport, onState]);
 
   const live = status.kind === "live";
-  const driving = live && control && controlAvailable;
+  const sim = source === "sim";
+  // A device's screen has rounded corners; the frame is square. Clip the
+  // letterboxed picture to the glass so it reads as the device, not a photo.
+  const boxSig = useDerivedSize(boxRef, (w, h) => `${Math.round(w)}x${Math.round(h)}`, () => "0x0");
+  const deviceClip = sim && frameSize ? glassClip(boxSig, frameSize, tab?.title ?? "") : undefined;
+  const driving = live && controlAvailable && (control || sim);
   const paused = status.kind === "paused";
+
+  useWatchEffect(() => {
+    if (!inputRef) return;
+    inputRef.current = driving ? (events) => connRef.current?.sendInput(events) : null;
+    return () => {
+      inputRef.current = null;
+    };
+  }, [inputRef, driving]);
 
   return (
     <div ref={boxRef} className="absolute inset-0">
@@ -221,20 +273,21 @@ export function BrowserStream({
         <img
           ref={imgRef}
           src={frame}
-          alt={tab?.title ? `Live view of ${tab.title}` : "Live view of the agent's browser tab"}
+          alt={tab?.title ? `Live view of ${tab.title}` : sim ? "Live view of the agent's simulator" : "Live view of the agent's browser tab"}
           className={`absolute inset-0 w-full h-full object-contain transition-opacity ${
             paused ? "opacity-40" : ""
           }`}
+          style={deviceClip ? { clipPath: deviceClip } : undefined}
           draggable={false}
         />
       )}
       {frame && (
-        <GhostCursor store={ghost} boxRef={boxRef} imgRef={imgRef} frameSize={frameSize} hidden={driving} />
+        <GhostCursor store={ghost} boxRef={boxRef} imgRef={imgRef} frameSize={frameSize} hidden={driving && !sim} badge={sim} />
       )}
       {driving && (
-        <ControlSurface imgRef={imgRef} connRef={connRef} onRelease={onReleaseControl} />
+        <ControlSurface imgRef={imgRef} connRef={connRef} onRelease={sim ? undefined : onReleaseControl} touch={sim} />
       )}
-      {driving && <DrivingHint />}
+      {driving && !sim && <DrivingHint />}
       {paused && frame && (
         <span className="absolute bottom-2 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-sol-bg/80 border border-sol-border/40 text-meta font-mono tracking-wider text-sol-text-dim">
           paused
@@ -266,6 +319,7 @@ function GhostCursor({
   imgRef,
   frameSize,
   hidden,
+  badge = false,
 }: {
   store: GhostStore;
   boxRef: React.RefObject<HTMLDivElement | null>;
@@ -278,6 +332,9 @@ function GhostCursor({
    *  live is not hidden here: with no actions arriving the arrow freezes where
    *  it was and fades on the idle window, like an agent that went still. */
   hidden: boolean;
+  /** Say in words that the agent is acting, while its cursor is fresh: on a
+   *  shared device the person should hold off until it settles. */
+  badge?: boolean;
 }) {
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   // A fade is a question of time, not of a new action: wake exactly when the
@@ -301,6 +358,15 @@ function GhostCursor({
 
   return (
     <div className="absolute inset-0 overflow-hidden pointer-events-none" aria-hidden="true">
+      {badge && (
+        <span
+          data-sv-agent-badge
+          className="absolute top-2 left-1/2 -translate-x-1/2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sol-bg/90 border border-sol-violet/50 text-meta font-mono text-sol-violet whitespace-nowrap"
+          style={{ opacity: visible ? 1 : 0, transition: "opacity 300ms ease" }}
+        >
+          agent driving
+        </span>
+      )}
       <div
         data-sv-ghost-cursor
         data-visible={visible ? "true" : "false"}
@@ -347,6 +413,11 @@ function readVisibility(): boolean {
 
 const CDP_MOD = { alt: 1, ctrl: 2, meta: 4, shift: 8 } as const;
 
+/** A fingertip, the way Simulator.app draws the pointer over a device. */
+const TOUCH_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28"><circle cx="14" cy="14" r="11" fill="rgba(128,128,128,0.35)" stroke="rgba(255,255,255,0.8)" stroke-width="1.5"/></svg>',
+)}") 14 14, pointer`;
+
 function eventModifiers(e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }): number {
   return (
     (e.altKey ? CDP_MOD.alt : 0) |
@@ -367,20 +438,28 @@ function ControlSurface({
   imgRef,
   connRef,
   onRelease,
+  touch = false,
 }: {
   imgRef: React.RefObject<HTMLImageElement | null>;
   connRef: React.RefObject<WatchConnection | null>;
+  /** A touchscreen: always on, so it draws no "you have the wheel" ring and
+   *  takes the keyboard only when clicked. */
+  touch?: boolean;
   /** Esc hands the keyboard back instead of reaching the page. A capture
    *  surface with no way out is a trap, and Esc is the way out people try. */
   onRelease?: () => void;
 }) {
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const lastMoveAt = useRef(0);
+  // A touchscreen shows nothing where a finger lands; a ring at each press
+  // says the tap went through, the way the agent's own ring does.
+  const [rings, setRings] = useState<{ id: number; x: number; y: number }[]>([]);
+  const ringId = useRef(0);
 
   // Keys should land in the page the moment control turns on, without an
   // extra "click to focus" step the user has no way to discover.
   useMountEffect(() => {
-    surfaceRef.current?.focus();
+    if (!touch) surfaceRef.current?.focus();
   });
 
   const toNorm = useCallback(
@@ -407,6 +486,14 @@ function ControlSurface({
   const onPointerDown = (e: React.PointerEvent) => {
     e.preventDefault();
     surfaceRef.current?.focus();
+    // A drag that leaves the frame still ends: the release comes here.
+    if (touch) {
+      (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+      const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      const id = ++ringId.current;
+      setRings((r) => [...r.slice(-3), { id, x: e.clientX - box.left, y: e.clientY - box.top }]);
+      setTimeout(() => setRings((r) => r.filter((x) => x.id !== id)), 450);
+    }
     const p = toNorm(e.clientX, e.clientY);
     if (!p) return;
     send([{ kind: "mouse", type: "mousePressed", ...p, button: mouseButton(e.button), clickCount: Math.max(1, e.detail), modifiers: eventModifiers(e) }]);
@@ -464,9 +551,13 @@ function ControlSurface({
       ref={surfaceRef}
       tabIndex={0}
       role="application"
-      aria-label="You have the wheel of the agent's browser tab: clicks and typing go to the page, Esc hands it back"
-      className="absolute inset-0 cursor-crosshair outline-none ring-2 ring-inset ring-sol-cyan/60 focus:ring-sol-cyan"
-      style={{ boxShadow: "inset 0 0 28px color-mix(in srgb, var(--sol-cyan) 18%, transparent)" }}
+      aria-label={
+        touch
+          ? "The simulator's screen: click to tap, drag to swipe, scroll to scroll, type once clicked"
+          : "You have the wheel of the agent's browser tab: clicks and typing go to the page, Esc hands it back"
+      }
+      className={touch ? "absolute inset-0 outline-none" : "absolute inset-0 cursor-crosshair outline-none ring-2 ring-inset ring-sol-cyan/60 focus:ring-sol-cyan"}
+      style={touch ? { cursor: TOUCH_CURSOR } : { boxShadow: "inset 0 0 28px color-mix(in srgb, var(--sol-cyan) 18%, transparent)" }}
       onPointerDown={onPointerDown}
       onPointerUp={onPointerUp}
       onPointerMove={onPointerMove}
@@ -474,6 +565,15 @@ function ControlSurface({
       onKeyDown={onKeyDown}
       onPaste={onPaste}
       onContextMenu={(e) => e.preventDefault()}
-    />
+    >
+      {rings.map((r) => (
+        <span
+          key={r.id}
+          data-sv-touch-ring
+          className="absolute w-9 h-9 -ml-[18px] -mt-[18px] rounded-full border-2 border-sol-cyan pointer-events-none cc-ghost-ripple"
+          style={{ left: r.x, top: r.y }}
+        />
+      ))}
+    </div>
   );
 }

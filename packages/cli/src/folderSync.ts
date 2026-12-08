@@ -20,6 +20,7 @@
 
 import { execFile, lastErrorLine, spawn } from "./proc.js";
 import * as fs from "node:fs";
+import { folderOnThisMachine } from "@codecast/shared/team/folderLists";
 import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
@@ -93,11 +94,20 @@ function realPathOf(p: string): string {
 }
 
 /** The recorded path as it would sit on this machine: another user's home
- *  prefix (/Users/m1, /home/m1) becomes this one's. */
-export function localFolderFor(recorded: string, home: string): string {
-  const m = recorded.match(/^\/(?:Users|home)\/[^/]+(\/.*)?$/);
-  if (!m || !home) return recorded;
-  return m[1] ? path.join(home, m[1]) : home;
+ *  prefix (/Users/m1, /home/m1) becomes this one's. The same rule names "the
+ *  same folder" in the person's sync lists (shared/team/folderLists.ts). */
+export const localFolderFor = folderOnThisMachine;
+
+/** Why a folder recorded on another machine can never be copied here (outside
+ *  home, private): the check a fetch makes before it asks any machine. */
+export function folderCantTravel(recorded: string, home: string): string | null {
+  return path.isAbsolute(recorded) ? refusedFolder(localFolderFor(recorded, home), home) : null;
+}
+
+/** A folder outside home (a /tmp scratch worktree) exists on one machine only.
+ *  A private one (~/.claude) is in every machine's home, so it is not. */
+export function folderOutsideHome(dir: string, home: string): boolean {
+  return !!home && placeRefusal(realPathOf(dir), realPathOf(home)) === "outside";
 }
 
 export type FolderPlan =

@@ -12,6 +12,14 @@ mock.module("convex/react", () => ({ ...convexReact, useAction: () => () => {} }
 mock.module("next/link", () => ({ default: ({ children, ...props }: any) => <a {...props}>{children}</a> }));
 mock.module("../../repo/RepoWindowControl", () => ({ RepoWindowControl: () => null }));
 mock.module("../../comments/CommentAvatar", () => ({ CommentAvatar: () => null }));
+// The production band's hooks boot the store (localStorage, IndexedDB), which this DOM-less process has none of.
+mock.module("../../../hooks/usePrDeploy", () => ({ usePrDeploy: () => ({}) }));
+// The run review reads the store too: this header renders with no run.
+mock.module("../../../hooks/useSyncWorkflows", () => ({ usePullRequestRun: () => null }));
+mock.module("../../../lib/ship/changePage", () => ({ reviewOnHead: () => null, reviewEarlier: () => null }));
+mock.module("../../pr/PRDeploy", () => ({ PRDeployBand: () => null, PRReachChip: () => null, PRShipsTo: () => null }));
+// An open PR's shepherd sits in its Shipping strip, whose run read needs Convex: the strip here is the shepherd it is handed.
+mock.module("../../pr/PRShipStrip", () => ({ PRShipStrip: ({ shepherd }: any) => <>{shepherd}</> }));
 // The session pill resolves titles from the live store; here it is the link
 // it becomes, named by the title the header hands it.
 mock.module("../../EntityIdPill", () => ({

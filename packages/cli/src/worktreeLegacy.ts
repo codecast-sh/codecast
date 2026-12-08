@@ -79,12 +79,34 @@ export interface WorktreeResult {
   portIndex: number;
 }
 
+/**
+ * Whether git sees `dir` as the top of a checkout of its own. A folder a killed
+ * `git worktree add` left behind has no .git link, so git run inside it reaches
+ * the checkout it sits in: a line hand working in one ran `git reset --hard
+ * origin/main` twice on its line host's main checkout on Dec 1 (Union
+ * ct-104207).
+ */
+export function ownCheckout(dir: string): boolean {
+  try {
+    const top = execFileSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return fs.realpathSync(top) === fs.realpathSync(dir);
+  } catch {
+    return false;
+  }
+}
+
+/** Why an existing folder at a worktree's path cannot be taken for that worktree. */
+export function halfMadeWorktree(worktreePath: string, name: string): string {
+  return `${worktreePath} exists but git does not see it as a checkout of its own (a half-made worktree, with no .git link); remove it (cast ws destroy ${name}) and start again`;
+}
+
 export function createWorktreeLegacy(repoRoot: string, name: string, log: (message: string) => void): WorktreeResult | { error: string } {
   const worktreeDir = path.join(repoRoot, CODECAST_WORKTREE_DIR);
   const worktreePath = path.join(worktreeDir, name);
   const branchName = `codecast/${name}`;
 
   if (fs.existsSync(worktreePath)) {
+    if (!ownCheckout(worktreePath)) return { error: halfMadeWorktree(worktreePath, name) };
     const existingBranch = (() => {
       try {
         return execSync(`git rev-parse --abbrev-ref HEAD`, {

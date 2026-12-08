@@ -85,6 +85,26 @@ export const ReaderFaces = memo(function ReaderFaces({ conversationId, messageId
   );
 });
 
+/** One reader's face as a control: hover names them and where they stopped, a click takes you to the message they are reading. */
+export function ReaderFace({ row, size = 18, onJump }: { row: PresenceRow; size?: number; onJump?: (messageId: string) => void }) {
+  const now = useCoarseNow(30_000);
+  const target = row.anchor?.message_id;
+  return (
+    <HoverCard card={<ReaderCard row={row} now={now} />} side="top" align="end" className="w-64" triggerClassName="inline-flex" focusable>
+      <button
+        type="button"
+        data-sv-reader-face
+        aria-label={row.user_name}
+        disabled={!target || !onJump}
+        onClick={() => target && onJump?.(target)}
+        className="inline-flex rounded-full enabled:cursor-pointer disabled:cursor-default"
+      >
+        <PresenceAvatar person={row} size={size} title="" />
+      </button>
+    </HoverCard>
+  );
+}
+
 type Direction = "above" | "below";
 
 export const ReadingMarks = memo(function ReadingMarks({

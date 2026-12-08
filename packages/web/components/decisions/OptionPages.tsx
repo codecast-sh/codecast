@@ -2,7 +2,7 @@
 
 import { ArrowUpRight, Check, Columns2 } from "lucide-react";
 import { useTrackedStore, type SessionDecisionItem } from "../../store/inboxStore";
-import { pageFrameSrc, pageShareUrl } from "../../lib/publishedPageUrls";
+import { pageFrameSrc, pageOpenUrl } from "../../lib/publishedPageUrls";
 import { PageThumb } from "../PageThumb";
 import { usePageInfo } from "../../hooks/usePageInfo";
 import { openBrowserPane } from "../../lib/stage";
@@ -98,7 +98,7 @@ function OptionPageCard({ index, label, slug, picked, decisionId, onAnswer }: { 
         <button type="button" onClick={openPane} className="flex items-center gap-1 text-sol-text-dim hover:text-sol-blue transition-colors shrink-0" title="Open in a pane">
           <Columns2 className="w-3 h-3" />pane
         </button>
-        <a href={pageShareUrl(slug)} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 text-sol-text-dim hover:text-sol-blue transition-colors shrink-0 no-underline" title="Open in full">
+        <a href={pageOpenUrl(slug)} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 text-sol-text-dim hover:text-sol-blue transition-colors shrink-0 no-underline" title="Open in full">
           full<ArrowUpRight className="w-3 h-3" />
         </a>
       </div>

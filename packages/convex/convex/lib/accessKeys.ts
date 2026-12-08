@@ -8,7 +8,8 @@
 // live in access.ts, which re-exports this file so callers see one layer.
 import { Id } from "../_generated/dataModel";
 import { isTeamMember, teamVisibleConvTeam } from "../privacy";
-import { listSessionOwnerIds } from "../sessionOwners";
+import { listSessionOwnerIds, listSessionTeamOwnerIds } from "../sessionOwners";
+import { mayBeTeamOwned } from "./viewerTriage";
 
 type AccessCtx = { db: any };
 
@@ -20,7 +21,7 @@ type AccessCtx = { db: any };
 // disagree by construction. `access_owner` is user_id; `access_key` is the
 // workspace key (stored, else computed; never for conversations, whose team
 // rule is graduated visibility and never reaches this layer); `access_grants`
-// are explicit per-user grants: a task's assignee, and a conversation's
+// are explicit per-user grants: a task's assignee, a doc's readers, and a conversation's
 // session owners other than its runner (checkConversationAccess admits every
 // owner, so the sync log must authorize and fan to them too).
 export type AccessStamp = {
@@ -29,14 +30,21 @@ export type AccessStamp = {
   access_grants?: string[];
 };
 
+// Tables whose rows only their owner reads, whatever workspace they are filed under.
+const OWNER_ONLY_TABLES: ReadonlySet<string> = new Set(["priority_pass_runs", "priority_pass_schedules", "priority_classifications", "thread_state_events", "priority_corrections", "priority_rechecks", "priority_unfiled"]);
+
 /** Pure stamp from a document that already carries its stored workspace key. */
 export function accessStampFromDoc(table: string, doc: any): AccessStamp | null {
   if (!doc?.user_id) return null;
   const stamp: AccessStamp = { access_owner: String(doc.user_id) };
+  if (OWNER_ONLY_TABLES.has(table)) return stamp;
   if (table !== "conversations" && typeof doc.workspace === "string" && doc.workspace) {
     stamp.access_key = doc.workspace;
   }
   if (table === "tasks" && isUserGrant(doc.assignee)) stamp.access_grants = [String(doc.assignee)];
+  if (table === "docs" && Array.isArray(doc.readers) && doc.readers.length) {
+    stamp.access_grants = [...new Set<string>(doc.readers.map(String))].sort();
+  }
   return stamp;
 }
 
@@ -54,12 +62,14 @@ export function isUserGrant(assignee: unknown): assignee is string {
  */
 export async function accessStampFor(ctx: AccessCtx, table: string, doc: any): Promise<AccessStamp | null> {
   const stamp = accessStampFromDoc(table, doc);
-  if (!stamp) return null;
+  if (!stamp || OWNER_ONLY_TABLES.has(table)) return stamp;
   if (table === "conversations") {
-    const grants = (await listSessionOwnerIds(ctx, doc._id))
-      .map(String)
-      .filter((id) => id !== stamp.access_owner)
-      .sort();
+    // Person owners grant to themselves; an owning team grants to whoever
+    // holds its key, so a member who joins later reads it with no re-stamp.
+    const grants = [
+      ...(await listSessionOwnerIds(ctx, doc._id)).map(String).filter((id) => id !== stamp.access_owner),
+      ...(mayBeTeamOwned(doc) ? await listSessionTeamOwnerIds(ctx, doc._id) : []).map((id) => `team:${String(id)}`),
+    ].sort();
     if (grants.length) stamp.access_grants = [...new Set(grants)];
   } else if (!stamp.access_key) {
     stamp.access_key = await resolveWorkspaceKey(ctx, doc);
@@ -80,7 +90,7 @@ export function authorizedFor(
 ): boolean {
   if (!stamp?.access_owner) return false;
   if (stamp.access_owner === userId) return true;
-  if (stamp.access_grants?.includes(userId)) return true;
+  if (stamp.access_grants?.some((g) => g === userId || heldKeys.has(g))) return true;
   if (stamp.access_key && heldKeys.has(stamp.access_key)) return true;
   return false;
 }

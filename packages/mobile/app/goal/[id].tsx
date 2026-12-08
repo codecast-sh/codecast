@@ -20,7 +20,8 @@ import { goalScopeProjectIds, initiativeEnded, initiativeProgress, subInitiative
 import { sessionsUnder } from '@codecast/web/components/org/goalsLayout';
 import type { OrgTree } from '@codecast/web/components/org/orgTypes';
 import { agoOf } from '@codecast/web/lib/threadState';
-import { INITIATIVE_STATUSES, INITIATIVE_UPDATE_HEALTHS, metricReadings, type InitiativeRow, type InitiativeUpdateHealth } from '@codecast/shared/contracts/initiative';
+import { mdeWords, standingWord } from '@codecast/shared/contracts/metricStanding';
+import { INITIATIVE_STATUSES, INITIATIVE_UPDATE_HEALTHS, metricAgainst, metricReadings, type InitiativeRow, type InitiativeUpdateHealth } from '@codecast/shared/contracts/initiative';
 import { isOnProjectBoard, projectTaskCounts } from '@codecast/shared/tasks';
 import { TaskItemRow, showTaskActions } from '@/components/TaskItem';
 import { PlanItemRow } from '@/components/PlanItem';
@@ -29,6 +30,7 @@ import { CollapsibleBody } from '@/components/CollapsibleBody';
 import { appPrompt, showActionSheet } from '@/lib/popups';
 import { FactChip, LinkRow, MoreToggle, ObjectHeader, ObjectMissing, ProgressBlock, SectionLabel, SessionsBlock, objectStyles, targetChip } from '@/components/objects/ObjectParts';
 import { goalStatusVisual, healthVisual, projectStatusVisual, sessionRowsFor } from '@/components/objects/objectStatus';
+import { EntityKindIcon, GoalStatusMark, HealthDot, ProjectStatusMark } from '@/components/marks';
 
 const TASKS_SHOWN = 8;
 
@@ -126,8 +128,8 @@ function GoalBody({ goal, goals }: { goal: InitiativeRow; goals: InitiativeRow[]
         )}
         <RNText style={objectStyles.title}>{goal.title}</RNText>
         <RNView style={objectStyles.chips}>
-          <FactChip icon={status.icon} label={status.label} color={status.color} onPress={pickStatus} testID="goal-status" />
-          {goal.health !== 'none' && <FactChip icon={health.icon} label={health.label} color={health.color} />}
+          <FactChip mark={<GoalStatusMark status={goal.status} size={11} />} label={status.label} color={status.color} onPress={pickStatus} testID="goal-status" />
+          {goal.health !== 'none' && <FactChip mark={<HealthDot health={goal.health} />} label={health.label} color={health.color} />}
           {ownerRole && <FactChip icon="user-o" label={`@${ownerRole.handle}`} color={Theme.textSecondary} link onPress={() => router.push(`/org/${ownerRole.short_id}` as never)} />}
           {ownerName && <FactChip icon="user-o" label={ownerName} color={Theme.textSecondary} />}
           {target && <FactChip icon="calendar-o" label={target.label} color={target.color} />}
@@ -146,13 +148,13 @@ function GoalBody({ goal, goals }: { goal: InitiativeRow; goals: InitiativeRow[]
             <SectionLabel>Measured by</SectionLabel>
             <RNView style={styles.metrics}>
               {readings.map((r) => {
-                const color = r.standing === 'met' ? Theme.green : r.standing === 'behind' ? Theme.yellow : Theme.textMuted;
+                const color = r.standing === 'met' ? Theme.green : r.standing === 'behind' ? Theme.yellow : r.standing === 'within_noise' ? Theme.blue : Theme.textMuted;
                 return (
                   <RNView key={r.key} style={styles.metric} testID={`goal-metric-${r.key}`}>
                     <RNText style={styles.metricName} numberOfLines={2}>{r.name}{r.guardrail ? ' · guardrail' : ''}</RNText>
                     <RNText style={[styles.metricValue, { color: r.value === null ? Theme.textDim : Theme.text }]} numberOfLines={1}>{r.value ?? '—'}</RNText>
                     <RNText style={[styles.metricTarget, { color }]} numberOfLines={1}>
-                      {`target ${r.target}${r.value !== null && r.standing !== 'unknown' ? ` · ${r.standing}` : ''}`}
+                      {`${metricAgainst({ ...r, value: null })}${r.target_unread ? ` · unknown: ${r.target_unread}` : r.value !== null && r.standing !== 'unknown' ? ` · ${standingWord(r.standing, r.trajectory)}` : ''}${r.band?.mde ? ` · detects ${mdeWords(r.band.mde)} in 4 wk` : ''}`}
                     </RNText>
                     {r.progress !== null && (
                       <RNView style={styles.metricBar}><RNView style={[styles.metricFill, { width: `${Math.min(1, r.progress) * 100}%` as any, backgroundColor: color }]} /></RNView>
@@ -184,7 +186,7 @@ function GoalBody({ goal, goals }: { goal: InitiativeRow; goals: InitiativeRow[]
             <RNView style={objectStyles.list}>
               {children.map((g) => {
                 const v = goalStatusVisual(g.status, Theme);
-                return <LinkRow key={g._id} icon="flag-o" color={v.color} title={g.title} meta={v.label} onPress={() => router.push(`/goal/${g.short_id || g._id}` as never)} />;
+                return <LinkRow key={g._id} mark={<EntityKindIcon type="initiative" size={13} color={v.color} />} color={v.color} title={g.title} meta={v.label} onPress={() => router.push(`/goal/${g.short_id || g._id}` as never)} />;
               })}
             </RNView>
           </RNView>
@@ -197,7 +199,7 @@ function GoalBody({ goal, goals }: { goal: InitiativeRow; goals: InitiativeRow[]
               {projects.map((p) => {
                 const v = projectStatusVisual(p.status, Theme);
                 const n = projectTaskCounts(Object.values(tasks) as any, [p._id]);
-                return <LinkRow key={p._id} icon={v.icon} color={v.color} title={p.title} meta={n.total ? `${n.done}/${n.total}` : undefined} onPress={() => router.push(`/project/${p.short_id || p._id}` as never)} testID={`goal-project-${p.short_id}`} />;
+                return <LinkRow key={p._id} mark={<ProjectStatusMark status={p.status} size={13} />} color={v.color} title={p.title} meta={n.total ? `${n.done}/${n.total}` : undefined} onPress={() => router.push(`/project/${p.short_id || p._id}` as never)} testID={`goal-project-${p.short_id}`} />;
               })}
             </RNView>
           ) : <RNText style={objectStyles.empty}>No project carries this goal yet</RNText>}

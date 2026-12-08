@@ -7,34 +7,38 @@
 // the default is wrong.
 import { StyleSheet, TouchableOpacity, View as RNView, Modal, ScrollView, KeyboardAvoidingView, Platform } from 'react-native';
 import { TextInput, Text as RNText } from '@/components/Themed';
-import { Component, useState, useRef, useMemo, type ReactNode } from 'react';
+import { Component, useEffect, useState, useRef, useMemo, type ReactNode } from 'react';
 import { router as appRouter, useRouter } from 'expo-router';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Theme, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { useInboxStore, type BucketItem, sortLabels } from '@codecast/web/store/inboxStore';
 import {
-  AGENT_MODEL_CONFIG, AGENT_PICKER_OPTIONS, compareMachineChips, featuredModelOptions, fromConvexAgentType, isHostedAgentType, launchRailOptions, toConvexAgentType,
+  AGENT_MODEL_CONFIG, AGENT_PICKER_OPTIONS, compareMachineChips, featuredModelsFor, fromConvexAgentType, isHostedAgentType, launchRailOptions, toConvexAgentType,
   type AgentClientId, type DeviceModelInventory,
 } from '@codecast/shared/contracts';
-import { defaultMachineId, intendedMachineId, listedMachines, savedDefaultProject } from '@codecast/web/lib/machinePicker';
+import { defaultMachineId, intendedMachineId, listedMachines, projectOfPath, savedDefaultProject } from '@codecast/web/lib/machinePicker';
+import { firstServableProject, machineLacksProject, projectPathOnPick, routeProjectPick } from '@codecast/web/lib/sessionMachines';
 import { ModelEffortSheet } from '@/components/ModelEffortSheet';
 import { OptionSheet } from '@/components/OptionSheet';
 import { appAlert, showActionSheet } from '@/lib/popups';
 import { SettingsSwitch } from '@/components/settings/SettingsUI';
 import { useAgentsByUse, useDefaultAgentType, useOnlyHostedAgent, usePinnedPickerOptions } from '@codecast/web/hooks/usePinnedAgents';
 import { startHostedConversation } from '@codecast/web/lib/startHostedConversation';
+import { sayIfStartUnlinked } from '@codecast/web/lib/priorityStartLink';
+import { useStartFolderPath } from '@/hooks/useStartFolderPath';
 import { AssistantStart } from '@/components/hosted/AssistantStart';
 import { RecentScreenshots } from '@/components/session/RecentScreenshots';
 import { checkoutMatches, displayPath, expandHome, newFolderPath } from '@/lib/folderSearch';
 import { MessageComposer, dispatchComposerSend, useComposerImages, IMAGE_ONLY_CONTENT } from '@/components/session/MessageComposer';
 import { useComposerField, nativeComposerText } from '@/lib/composerField';
 import { GestureHandlerRootView } from '@/lib/gestureHandler';
-import { useScopedRecentProjects } from '@codecast/web/hooks/useScopedRecentProjects';
+import { useNewSessionProjects } from '@codecast/web/hooks/useNewSessionProjects';
 import { labelHexColor } from '@/lib/labelColors';
 import { type Device, deviceDisplayName } from '@/components/DevicesSection';
 import { AgentGlyph } from '@/components/AgentLogo';
 import { mobileCreateErrorMessage, mobileCreateFailureDisposition } from '@/lib/durableCreatePolicy';
-import { awaitSessionLanding, closeCompose, useCompose } from '@/lib/compose';
+import { awaitSessionLanding, closeCompose, linkedCreateArgs, useCompose, type ComposeImage, type ComposeTask } from '@/lib/compose';
+import { bindComposeStart, bindComposeTask, type SessionStart } from '@codecast/web/store/composeSlice';
 
 // A sheet that throws closes itself rather than taking the app down with it
 // (it sits at the root); the next opening mounts a fresh one.
@@ -55,13 +59,23 @@ class SheetBoundary extends Component<{ children: ReactNode }, { failed: boolean
 export function ComposeHost() {
   const open = useCompose((s) => s.open);
   const seed = useCompose((s) => s.seed);
+  const sharedImages = useCompose((s) => s.images);
+  const start = useCompose((s) => s.start);
+  const task = useCompose((s) => s.task);
   const opens = useCompose((s) => s.opens);
   const router = useRouter();
+  // Nothing until the first opening: each opening mounts a fresh sheet
+  // anyway, and a closed one ran every hook and store subscription in it from
+  // boot on.
+  if (opens === 0) return null;
   return (
     <SheetBoundary key={opens}>
       <NewSessionSheet
         visible={open}
         seed={seed}
+        sharedImages={sharedImages}
+        start={start}
+        task={task}
         onClose={closeCompose}
         onSessionCreated={(conversationId, focus) => {
           // reveal=1: no push animation (app/_layout). focus=1: an empty start
@@ -86,6 +100,7 @@ const agentAccents: Record<AgentClientId, string> = {
   pi: Theme.cyan,
   grok: Theme.text,
   muse: Theme.greenBright,
+  antigravity: Theme.violet,
   codecast: Theme.cyan,
 };
 
@@ -153,7 +168,7 @@ function SettingRow({ label, value, dot, onPress, code }: {
   );
 }
 
-function NewSessionSheet({ visible, seed, onClose, onSessionCreated }: { visible: boolean; seed?: string | null; onClose: () => void; onSessionCreated: (conversationId: string, focus: boolean) => void }) {
+function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, onSessionCreated }: { visible: boolean; seed?: string | null; sharedImages: ComposeImage[]; start?: SessionStart | null; task?: ComposeTask | null; onClose: () => void; onSessionCreated: (conversationId: string, focus: boolean) => void }) {
   const Theme = useTheme();
   // The agent is the viewer's default (lib/defaultAgent: the hosted assistant
   // with no machine) until they pick one here. Where only
@@ -204,10 +219,11 @@ function NewSessionSheet({ visible, seed, onClose, onSessionCreated }: { visible
   // The first message. The sheet remounts on every opening (ComposeHost), so
   // the seed is the box's starting text.
   const field = useComposerField(seed ?? '');
-  const images = useComposerImages(field.setValue);
-  // Machine picker. `deviceId` holds an EXPLICIT pick only: left null, routing
-  // picks the machine (deviceRouting) and the folder list stays the union across
-  // online devices — the behaviour before this row existed.
+  const images = useComposerImages(field.setValue, { files: true });
+  // Images the opening came with (shared to the app) start attached; the
+  // sheet remounts on every opening, so this runs once for each.
+  useEffect(() => { if (sharedImages.length) images.attachImages(sharedImages); }, []);
+  // `deviceId`: an explicit pick or where a project pick moved; null lets routing choose.
   const [deviceId, setDeviceId] = useState<string | null>(null);
   // Store-fed (StoreSyncBridge mounts useSyncDevices), so the row paints at open.
   const rawDevices = useInboxStore((s) => s.machineRoster) as MachineDevice[];
@@ -219,8 +235,7 @@ function NewSessionSheet({ visible, seed, onClose, onSessionCreated }: { visible
   // the folder being typed so a machine holding that checkout wins — the same
   // rung routing uses. The ladder is deterministic (stable tie-breaks), so no
   // feedback loop is needed to pin the highlight against heartbeats.
-  // The folder list for the picked machine (or the union with no pick), from
-  // the store: the same ladder web's ProjectSwitcher uses.
+  // The person's project list across every machine, the one web draws.
   // The person's saved defaults and last hand pick (account-wide, Settings >
   // New sessions) decide before any heuristic; one that cannot serve falls through.
   const ui = {
@@ -230,16 +245,18 @@ function NewSessionSheet({ visible, seed, onClose, onSessionCreated }: { visible
   };
   const savedProject = savedDefaultProject({ default_project: ui.defaultProject }, rawDevices);
   // The machine intent names, judged against the folder the person chose or
-  // saved (not the recents list, which is itself scoped to this machine).
+  // saved.
   const intendedDeviceId = deviceId ? null : intendedMachineId(rawDevices, {
     projectPath: (pathPick ?? savedProject ?? "").trim() || null,
     defaultDevice: ui.defaultDevice,
     lastPicked: ui.lastPicked,
   });
   const scopedDeviceId = deviceId ?? intendedDeviceId;
-  const pickedDevice = useMemo(() => (scopedDeviceId ? devices.find((d) => d.device_id === scopedDeviceId) ?? null : null), [devices, scopedDeviceId]);
-  const recentProjects = useScopedRecentProjects({ scopedDeviceId, routedDevice: pickedDevice, active: visible });
-  const projectPath = pathPick ?? savedProject ?? recentProjects[0]?.path ?? "";
+  const recentProjects = useNewSessionProjects({ machines: rawDevices, active: visible });
+  const startPath = useStartFolderPath(start);
+  const fittingProject = useMemo(() => firstServableProject(rawDevices, recentProjects, scopedDeviceId), [recentProjects, rawDevices, scopedDeviceId]);
+  const projectPath = pathPick ?? startPath ?? savedProject ?? fittingProject?.path ?? "";
+  const currentProject = useMemo(() => projectOfPath(projectPath, recentProjects), [projectPath, recentProjects]);
   const defaultDeviceId = intendedDeviceId ?? defaultMachineId(rawDevices, {
     ownerDeviceId: null,
     projectPath: projectPath.trim() || null,
@@ -337,14 +354,17 @@ function NewSessionSheet({ visible, seed, onClose, onSessionCreated }: { visible
     const path = projectPath.trim() || undefined;
     // Bound to this render's picks, so a retry after the sheet has reset still
     // re-sends exactly what the user launched with.
+    // A Start's create says so when the server could not put the session on its milestone (web's toast, an alert here).
     const create = (stubId: string) =>
-      store.createSession({
+      sayIfStartUnlinked(store.createSession({
         agent_type,
         project_path: path,
         git_root: path,
         session_id: stubId,
         ...launchStampsForCreate(),
-      });
+        // A milestone's Start (lib/compose): linked to its priority, milestone, plan and first open task at creation, as on web.
+        ...linkedCreateArgs(start ?? null, task ?? null),
+      }), start, (message) => appAlert("Not on the milestone", message));
     let stubId: string;
     try {
       const started = store.beginOptimisticSession({
@@ -357,13 +377,17 @@ function NewSessionSheet({ visible, seed, onClose, onSessionCreated }: { visible
       stubId = started.stubId;
       // Before materialize, so the marker is on the stub rows before any rekey.
       stampLabelIntent(stubId);
+      // The stub keeps what the create links, so a heal that re-issues it links the same (web's bindComposeStart).
+      if (start) bindComposeStart(store, stubId, start);
+      if (task) bindComposeTask(store, stubId, task);
       watchSessionCreate(stubId, started.materialize(), create);
     } catch (error) {
       setSubmitError(mobileCreateErrorMessage("session", error));
       return;
     }
-    const empty = !text && firstImages.length === 0;
-    if (!empty) dispatchComposerSend(stubId, text || IMAGE_ONLY_CONTENT, firstImages);
+    const content = images.withAttachments(text);
+    const empty = !content && firstImages.length === 0;
+    if (!empty) dispatchComposerSend(stubId, content || IMAGE_ONLY_CONTENT, firstImages, text);
     finishSessionCreate(stubId, empty);
   };
 
@@ -375,7 +399,7 @@ function NewSessionSheet({ visible, seed, onClose, onSessionCreated }: { visible
   // heartbeats (DeviceModelInventory), keyed by client id inside `clients` —
   // never a flat id list. The literal narrowing matches the keys the contract
   // declares; a future dynamic client extends both together.
-  const inventoryIds = agentId === "opencode" || agentId === "pi"
+  const inventoryIds = agentId === "opencode" || agentId === "pi" || agentId === "antigravity"
     ? selectedDevice?.model_inventory?.clients?.[agentId]
     : undefined;
   const rail = useMemo(() => {
@@ -387,7 +411,7 @@ function NewSessionSheet({ visible, seed, onClose, onSessionCreated }: { visible
     // reflects what will actually launch. Default + the live featured head,
     // mirroring web's ModelEffortMenu — the curated aliases are dropped so the
     // same model can't appear twice under two keys.
-    const featured = featuredModelOptions(inventoryIds ?? []);
+    const featured = featuredModelsFor(agentId, inventoryIds ?? []);
     if (featured.length === 0) return base;
     return {
       models: [...base.models.filter((m) => m.key === "default"), ...featured],
@@ -448,8 +472,12 @@ function NewSessionSheet({ visible, seed, onClose, onSessionCreated }: { visible
       .map((p) => ({ path: p.path, label: folderName(p.path), dim: p.suggested }));
     return current ? [{ path: current, label: folderName(current) }, ...rest] : rest;
   }, [recentProjects, machineRoots, query, folderQuery, projectPath]);
+  // A listed project moves the machine row to one holding it (routeProjectPick); a typed path stays.
   const pickFolder = (path: string) => {
-    setProjectPath(path);
+    const listed = recentProjects.find((p) => p.path === path);
+    const route = listed ? routeProjectPick(rawDevices, listed, { selectedDeviceId }) : null;
+    if (route?.moved) setDeviceId(route.deviceId);
+    setProjectPath(route?.path ?? path);
     setFolderQuery("");
     setFolderSearching(false);
     setSubmitError(null);
@@ -526,19 +554,15 @@ function NewSessionSheet({ visible, seed, onClose, onSessionCreated }: { visible
             </RNView>
           ) : (<>
           <RNView style={modalStyles.prompt}>
-            {/* Starting an agent session needs no words, so send is always live. */}
+            {/* Starting a session needs no words: send is live unless a file is still uploading. */}
             <MessageComposer
               field={field}
               images={images}
               placeholder={`Ask ${agentOptions.find((a) => a.id === agentId)?.label ?? 'the agent'}`}
-              canSend
-              onSend={handleSubmit}
+              canSend={!images.filesUploading}
+              onSend={images.filesUploading ? () => {} : handleSubmit}
               cardStyle={modalStyles.promptCard}
               inputStyle={modalStyles.promptInput}
-            />
-            <RecentScreenshots
-              attachedUris={images.selectedImages.map((img) => img.uri)}
-              onAttach={(shot) => images.attachImages([shot])}
             />
           </RNView>
           {/* The viewer's pinned agents (users.pinned_agents, registry order)
@@ -644,6 +668,12 @@ function NewSessionSheet({ visible, seed, onClose, onSessionCreated }: { visible
               </RNView>
             </RNView>
           </RNView>
+          {/* Today's screenshots, offered under the choices so they never
+              read as already attached to the prompt. */}
+          <RecentScreenshots
+            attachedUris={images.selectedImages.map((img) => img.uri)}
+            onAttach={(shot) => images.attachImages([shot])}
+          />
           </>)}
 
           {labels.length > 0 && (
@@ -693,19 +723,17 @@ function NewSessionSheet({ visible, seed, onClose, onSessionCreated }: { visible
           options={devices.map((d) => ({
             key: d.device_id,
             label: deviceDisplayName(d),
-            hint: d.online ? undefined : "Offline",
+            hint: machineLacksProject(d, currentProject) ? `No ${folderName(currentProject!.path)}` : d.online ? undefined : "Offline",
             dim: !d.online,
             leading: <RNView style={[modalStyles.machineDot, { backgroundColor: d.online ? Theme.green : Theme.textMuted0 }]} />,
           }))}
           selectedKey={selectedDeviceId ?? null}
           onSelect={(id) => {
-            // Scoping the folder list to another machine can drop the current
-            // path (it may have no such checkout), so clear it and let the
-            // field fall back to the new list's top folder.
             setDeviceId(id === defaultDeviceId ? null : id);
             // "Last used" for the next new session, on every device.
             useInboxStore.getState().updateClientUI({ last_picked_device_id: id });
-            setProjectPath(null);
+            const picked = devices.find((d) => d.device_id === id);
+            if (picked && currentProject) setProjectPath(projectPathOnPick(picked, currentProject));
             setSubmitError(null);
           }}
         />

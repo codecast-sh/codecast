@@ -1,10 +1,13 @@
 import { internalMutation, mutation, query } from "./functions";
+import { chainReaches, currentManagers, dropLegacyEntry, mayEditManagersAs, rolePeopleIds, writeManagers } from "./orgPeople";
 import { roleRunner } from "./lib/seatPlace";
 import { internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { applyPause, applyResume, applyRunNow, applyTaskUpdate, cancelTasksOriginatingFrom, ensureRoleEventTriggers, insertTask } from "./agentTasks";
+import { applyPause, applyReactivate, applyResume, applyRunNow, applyTaskUpdate, cancelTasksOriginatingFrom, patchTask, ensureRoleEventTriggers, insertTask, refreshArmedTriggerKind } from "./agentTasks";
+import { handRoleTriggersToRunner } from "./lib/agentTaskRows";
 import { HEAD_OF_PEOPLE_JOB } from "@codecast/shared/contracts/headOfPeoplePrompt";
 import { defaultAvatarFor, isAvatarKey } from "@codecast/shared/contracts/orgAvatars";
+import { retiredFlowLine } from "@codecast/shared/contracts/flowPool";
 import { DEFAULT_LINE_SLUG, LINE_SLUG_RE, andList, lineSlugOf, orgAuthorityGrantsError, authorityWords, orgEveryToMs, orgTenureError, type OrgAuthorityGrant } from "@codecast/shared/contracts/orgProposal";
 import { WAKE_TUNE, briefBudget, briefOverBudgetMessage, msToEvery, roleWakeOf, wakeTuneRefusal, type RoleWake } from "@codecast/shared/contracts/rolePlaybook";
 import { intervalMs } from "@codecast/shared/contracts/orgTemplateManifest";
@@ -15,13 +18,13 @@ import { cleanCharacterName } from "@codecast/shared/contracts/sessionCharacter"
 import { v } from "convex/values";
 import { requireWorkspaceFeature } from "./lib/teamFeatureGuard";
 import { Id } from "./_generated/dataModel";
-import { getAuthenticatedUserId } from "./pendingMessages";
+import { getAuthenticatedActor, getAuthenticatedUserId } from "./pendingMessages";
 import { nextShortId } from "./counters";
 import { HEAD_OF_PEOPLE_HANDLE, isHeadOfPeopleRole, headOfPeopleIn, liveRolesByHandle, requireRole, resolveRoleRef, rolesInBoundary, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
 import { performRehomeSessions, performReparentSession, personName, roleMayHoldSession } from "./sessionOwnership";
 import { sessionsOwnedBy } from "./lib/orgOwnership";
 import { notifySessionAssigned, notifySessionOwnershipChanged } from "./sessionAssignmentNotifications";
-import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { recordAuthorityEvent } from "./lib/authorityEvents";
 
 // The agent session that asked for a trust, cap or authority change, for its
@@ -45,17 +48,22 @@ import { syncRoleAgenda } from "./orgAgenda";
 import { syncInboxLook } from "./orgInbox";
 import { roleMergeAllowance } from "./lib/regretRead";
 import { announceSeating, decommissionAnchorRow, provisionStandingAgent, roleBootstrapOf, seatTitlePatch, userCanAdminAnchor, workspaceAnchorFor } from "./anchors";
-import { enqueuePendingMessage, formatSessionMessage, tellRole, performSessionSend } from "./pendingMessages";
+import { clearHasPendingIfQuiet, enqueuePendingMessage, formatSessionMessage, tellRole, performSessionSend } from "./pendingMessages";
+import { isFencedPendingMessage } from "./executionBindings";
+import { byQueueOrder, queueOrder } from "./lib/sessionQueue";
 import { standingReportsToFields } from "./lib/standingSeat";
 import { stampSeatOwners } from "./sessionOwners";
-import { enqueueKillAndResume, performSetThreadState } from "./conversations";
+import { doorArgs, sharedOwnersReads, withOwnersAudit } from "./lib/ownersAudit";
+import { enqueueKillAndResume, performSetThreadState, resolveRestartTarget } from "./conversations";
 import { performReparentSessionToDevice } from "./devices";
-import { ACTIVE_AGENT_STATUSES, normalizeThreadState, parseThreadStateStatus } from "@codecast/shared/contracts";
+import { ACTIVE_AGENT_STATUSES, isBootstrapPrompt, normalizeThreadState, parseThreadStateStatus } from "@codecast/shared/contracts";
 import { siteUrl } from "./lib/siteUrl";
 import { movedFields, type OrgLogFields } from "@codecast/shared/contracts/orgChange";
 import { labelsOf, noteOrgChange, noteRoleChange, recordSubject, roleSubject, whereOfRecord, whereOfRole, withOrgChange } from "./lib/orgChangeLog";
 import { capsFor, countersNow, roleStartsOnItsOwn, trustOf } from "./lib/orgCaps";
 import { cliDocWriter, docRevision, writeDocBody } from "./lib/docBody";
+import { defaultCharter, insertCharterDoc, roleCharterOf, writeRoleCharter } from "./lib/roleCharter";
+import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { COMPANY_REVIEW_EVERY_MS, COMPANY_REVIEW_PROMPT, COMPANY_REVIEW_TITLE, ROLE_CHECK_EVERY_MS, ROLE_CHECK_PROMPT, findRoleNeedsInputTrigger, findRoleRoutine, findRoleRoutineInAnyStatus, isLiveTrigger, liveRoutinesOf, roleRoutineFor } from "./lib/orgRoutine";
 import { autonomyChangeWords, defaultTrustFor, switchFromStageWord, trustForSwitch } from "@codecast/shared/contracts/roleAutonomy";
 
@@ -418,7 +426,6 @@ async function performCreateRoleCore(
     scope,
     reports_to,
     status: "active",
-    charter: args.charter?.trim() || undefined,
     review_backend: normalizeBackend(args.review_backend),
     // The switch (org-staffing.md S23.1): on for every role a person hires.
     trust: defaultTrustFor({ handle }),
@@ -430,8 +437,12 @@ async function performCreateRoleCore(
     created_at: now,
     updated_at: now,
   });
+  // The charter's one home is its doc (lib/roleCharter), made with the role.
+  const { scopeNames, parentName } = await roleBootstrapOf(ctx, await ctx.db.get(id));
+  const charter = args.charter?.trim() || defaultCharter({ name }, scopeNames, parentName);
+  await ctx.db.patch(id, { charter_doc_id: await insertCharterDoc(ctx, userId, { name, team_id: args.team_id }, charter) });
   const created = await ctx.db.get(id);
-  await noteRoleChange(ctx, userId, "role", null, created);
+  await noteRoleChange(ctx, userId, "role", null, { ...created, charter });
   // The practical face (S13): drawn after the hire commits, so the generator
   // sees the role and every sibling icon as they stand.
   await (ctx as any).scheduler?.runAfter(0, internal.roleIcons.generateForRole, { role_id: id });
@@ -498,12 +509,24 @@ async function updateRole(
     overlaps = checked.overlaps;
     reports_outside = checked.outside_children;
   }
-  if (args.charter !== undefined) patch.charter = args.charter.trim() || undefined;
   if (args.status !== undefined) patch.status = args.status;
+  // The charter is its doc's text (lib/roleCharter): the edit writes the doc,
+  // and the log reads the text before and after.
+  const charterBefore = args.charter !== undefined ? await roleCharterOf(ctx, role) : undefined;
+  if (args.charter !== undefined) {
+    const created = await writeRoleCharter(ctx as any, userId, role, args.charter, args.from_session);
+    if (created) patch.charter_doc_id = created;
+  }
   // The areas this edit touches, and who owned each before it (S32).
   const touched = patch.scope ? areasOf([role, { scope: patch.scope }]) : [];
   const ownersBefore = touched.length ? await ownerSnapshot(ctx, role, touched) : null;
   await ctx.db.patch(role._id, patch);
+  // The standing session is titled after the role at seating: a rename carries
+  // it along, unless a person has titled that thread something else since.
+  if (patch.name && patch.name !== role.name) {
+    const standing = await standingConversationOf(ctx, role);
+    if (standing && standing.title === role.name) await ctx.db.patch(standing._id, { title: patch.name, updated_at: patch.updated_at });
+  }
   const handoffs = ownersBefore ? await handOverAreaMoves(ctx, userId, areaMoves(touched, ownersBefore, await ownerSnapshot(ctx, role, touched)), "scope") : [];
   // The log entry (F1): the charter is free text in this slice, so the edit
   // lands as a task_history style row on the role until it becomes a doc.
@@ -520,7 +543,8 @@ async function updateRole(
     });
   }
   const updated = await ctx.db.get(role._id);
-  await noteRoleChange(ctx, userId, patch.scope ? "scope" : "role_edit", role, updated);
+  const charterAfter = charterBefore !== undefined ? await roleCharterOf(ctx, updated) : undefined;
+  await noteRoleChange(ctx, userId, patch.scope ? "scope" : "role_edit", { ...role, charter: charterBefore }, { ...updated, charter: charterAfter });
   // A live role that GAINS scope takes over the sessions in it that report to
   // its host and to no role (org-roles-run-work.md R1). Here, in the one role
   // update, so every door that widens a scope inherits the takeover and the
@@ -534,17 +558,6 @@ async function updateRole(
   return { ...updated, ...(overlaps ? { overlaps } : {}), ...(reports_outside.length ? { reports_outside } : {}), ...(took ? { took_over: { ...took, phrase: takeoverPhrase(updated.handle, took, true) } } : {}), ...(handoffs.length ? { handoffs } : {}) };
 }
 
-// Walk up from `start` through role parents; true when `needle` is an
-// ancestor (or `start` itself). Bounded so a corrupt chain cannot spin.
-async function roleChainReaches(ctx: Ctx, start: any, needle: string): Promise<boolean> {
-  let cur: any = start;
-  for (let depth = 0; cur && depth < MAX_ROLE_DEPTH; depth++) {
-    if (cur._id.toString() === needle) return true;
-    if (cur.reports_to?.kind !== "role") return false;
-    cur = await ctx.db.get(cur.reports_to.role_id);
-  }
-  return false;
-}
 
 export async function performReparentRole(
   ctx: Ctx,
@@ -563,7 +576,7 @@ async function performReparentRoleCore(
   const reports_to = await resolveReportsTo(ctx, userId, role, args.reports_to);
   if (reports_to.kind === "role") {
     const parent = await ctx.db.get(reports_to.role_id);
-    if (await roleChainReaches(ctx, parent, role._id.toString())) {
+    if (await chainReaches(ctx, role.team_id, reports_to, { kind: "role", role_id: role._id })) {
       throw new Error(`Cycle: ${parent.short_id} already reports to ${role.short_id}`);
     }
     // Containment (F1) holds across a move too, under a parent that keeps
@@ -573,6 +586,10 @@ async function performReparentRoleCore(
     if (outside.project_ids.length || outside.plan_ids.length) {
       await refuseOutside(ctx, outside, `Outside the scope of @${parent.handle}`);
     }
+  } else if (await chainReaches(ctx, role.team_id, reports_to, { kind: "role", role_id: role._id })) {
+    // A person may report to a role (org-people.md P2): a role cannot move
+    // under someone who already reports up to it.
+    throw new Error(`Cycle: that person already reports up to @${role.handle}`);
   }
   const now = Date.now();
   // The move lands in the role's history: org.health reads the newest row as
@@ -581,7 +598,10 @@ async function performReparentRoleCore(
   const before = role.reports_to;
   const same = before?.kind === reports_to.kind
     && String(reports_to.kind === "role" ? before.role_id : before.user_id) === String(reports_to.kind === "role" ? reports_to.role_id : reports_to.user_id);
-  await ctx.db.patch(role._id, { reports_to, updated_at: now });
+  // A move redraws one line and keeps the role's other managers (org-people.md
+  // P3); the new line leaves the others' list if it was there.
+  const also = (role.also_reports_to ?? []).filter((p: ReportsTo) => !samePartyRef(p, reports_to));
+  await ctx.db.patch(role._id, { reports_to, also_reports_to: also.length ? also : undefined, updated_at: now });
   if (!same) {
     await ctx.db.insert("org_role_history", {
       role_id: role._id,
@@ -598,6 +618,53 @@ async function performReparentRoleCore(
   await stampStandingReportsTo(ctx, moved, userId);
   await noteRoleChange(ctx, userId, "move", role, moved, { door: args.from_session ? "cli" : "chart", gesture: args.from_session ? "command" : "drag" });
   return moved;
+}
+
+const samePartyRef = (a: ReportsTo, b: ReportsTo) =>
+  a.kind === b.kind && String(a.kind === "user" ? a.user_id : a.role_id) === String(b.kind === "user" ? (b as any).user_id : (b as any).role_id);
+
+export const MAX_ROLE_MANAGERS = 6;
+
+/**
+ * Set everyone a role reports to, all equal (org-people.md P3): the first is
+ * the line the chart draws it on (`reports_to`), the rest `also_reports_to`.
+ * Each is inside the role's workspace, none closes a loop through people or
+ * roles, and the standing session's owners become every person among them.
+ */
+export async function performSetRoleManagers(
+  ctx: Ctx,
+  userId: Id<"users">,
+  args: { role_id: string; managers: ReportsTo[]; note?: string; from_session?: string },
+): Promise<any> {
+  return withOrgChange(ctx, userId, { kind: "move" }, async () => {
+    const role = await requireRole(ctx, userId, args.role_id, "admin");
+    const list = args.managers.filter((p, i) => args.managers.findIndex((q) => samePartyRef(p, q)) === i);
+    if (!list.length) throw new Error("A role reports to at least one person or role");
+    if (list.length > MAX_ROLE_MANAGERS) throw new Error(`A role reports to at most ${MAX_ROLE_MANAGERS} managers`);
+    const extras: ReportsTo[] = [];
+    for (const p of list.slice(1)) {
+      const resolved = await resolveReportsTo(ctx, userId, role, p);
+      if (resolved.kind === "role" && String(resolved.role_id) === String(role._id)) throw new Error("A role cannot report to itself");
+      if (await chainReaches(ctx, role.team_id, resolved, { kind: "role", role_id: role._id })) throw new Error(`Cycle: that manager already reports up to @${role.handle}`);
+      extras.push(resolved);
+    }
+    const before = role.also_reports_to ?? [];
+    const changed = before.length !== extras.length || extras.some((p) => !before.some((q: ReportsTo) => samePartyRef(p, q)));
+    await ctx.db.patch(role._id, { also_reports_to: extras.length ? extras : undefined });
+    if (changed) {
+      await ctx.db.insert("org_role_history", {
+        role_id: role._id, user_id: userId, actor_type: "user", action: "move", field: "also_reports_to",
+        old_value: JSON.stringify(before), new_value: JSON.stringify(extras), created_at: Date.now(),
+      });
+    }
+    const moved = await performReparentRoleCore(ctx, userId, { role_id: args.role_id, reports_to: list[0], note: args.note, from_session: args.from_session });
+    // The core keeps the others; put back the exact list asked for.
+    const others = extras.filter((p) => !samePartyRef(p, moved.reports_to));
+    await ctx.db.patch(role._id, { also_reports_to: others.length ? others : undefined });
+    const final = await ctx.db.get(role._id);
+    await stampStandingReportsTo(ctx, final, userId);
+    return final;
+  });
 }
 
 export type UnseatChoice = "keep" | "retire";
@@ -697,8 +764,12 @@ async function performRetireRoleCore(ctx: any, userId: Id<"users">, args: Retire
     .collect();
   // An open decision follows its session (S28): the retired role leaves the
   // route, and the card goes to the people who now answer for the session.
+  // The role coming off is an owners change of each (lib/ownersAudit).
+  const shared = sharedOwnersReads(ctx);
   for (const conv of filed) {
-    await ctx.db.patch(conv._id, { org_role_id: undefined, org_role_hold: undefined });
+    await withOwnersAudit(ctx, conv, { user_id: userId }, "role_retired", () => ctx.db.patch(conv._id, { org_role_id: undefined, org_role_hold: undefined }), {
+      rowsUnchanged: true, read: shared.read, ownersModel: await shared.ownersModel(conv),
+    });
     await reroutePendingDecisionsForConversation(ctx, conv._id, now);
   }
   // Child roles re-home to the retired role's own parent, the way its sessions
@@ -1023,6 +1094,8 @@ export async function performSetLine(
   const role = await requireRole(ctx, userId, args.role_id, "admin");
   if (role.status === "retired") throw new Error("That role is retired");
   const slug = normalizeLineSlug(args.slug);
+  const retired = retiredFlowLine(slug);
+  if (retired) throw new Error(retired);
   const previous = lineSlugOf(role);
   const now = Date.now();
   if (slug !== previous) {
@@ -1064,6 +1137,27 @@ export const reparent = mutation({
   },
 });
 
+// A person's managers changed (orgPeople.reparentPerson): each role they
+// joined or left brings its morning agenda in line with who reports to it.
+export const syncAgendas = internalMutation({
+  args: { role_ids: v.array(v.id("org_roles")) },
+  handler: async (ctx, { role_ids }) => {
+    for (const id of new Set(role_ids.map(String))) {
+      const role = await ctx.db.get(id as Id<"org_roles">);
+      if (role) await syncRoleAgenda(ctx, role, await standingConversationOf(ctx, role), Date.now());
+    }
+  },
+});
+
+// Everyone a role reports to, as a whole list (org-people.md P3): `cast org
+// reparent @role --to a,b` and the role page's managers control.
+export const setManagers = mutation({
+  args: { api_token: v.optional(v.string()), role_id: v.string(), managers: v.array(reportsToValidator), note: v.optional(v.string()), from_session: v.optional(v.string()) },
+  handler: async (ctx, { api_token, ...args }) => {
+    return performSetRoleManagers(ctx, await requireCaller(ctx, api_token), args);
+  },
+});
+
 export const retire = mutation({
   args: { api_token: v.optional(v.string()), from_session: v.optional(v.string()), role_id: v.string(), standing_session: v.optional(v.union(v.literal("keep"), v.literal("retire"))) },
   handler: async (ctx, { api_token, from_session, ...args }) => {
@@ -1098,14 +1192,18 @@ export const reparentSession = mutation({
     from_session: v.optional(v.string()),
   },
   handler: async (ctx, { api_token, conversation_id, ...args }) => {
-    const authUserId = await requireCaller(ctx, api_token);
-    const result = await performReparentSession(ctx, authUserId, { session_id: conversation_id, ...args });
+    const actor = await getAuthenticatedActor(ctx, api_token);
+    if (!actor) throw new Error("Authentication failed: invalid token or session");
+    const authUserId = actor.userId;
+    // The chart's drag and the owners menu of a team without the session
+    // owners feature: each click lands here (web useOwners.toggle).
+    const result = await performReparentSession(ctx, authUserId, { session_id: conversation_id, ...args, ...doorArgs(actor.tokenId, "reparent") });
     // The ownership menu now reaches the core through here (org-staffing.md
     // S11), so this path must notify the assignee exactly as addSessionOwner
     // did: the "assigned to you" push and inbox row, and the ownership-changed
     // notice. Without these an owner added from the chart or the menu would
     // hear nothing. notifySessionAssigned skips the actor and an empty set.
-    await notifySessionAssigned(ctx, result.conversation_id, result.added, authUserId, args.note?.trim());
+    await notifySessionAssigned(ctx, result.conversation_id, [...result.added, ...result.shared_with], authUserId, args.note?.trim());
     await notifySessionOwnershipChanged(ctx, result.conversation_id, result, authUserId);
     return result;
   },
@@ -1113,7 +1211,7 @@ export const reparentSession = mutation({
 
 // ── Standing agent (org-roles-standing.md T1, T2, T4) ────────────────────────
 
-const BACKENDS = new Set(["claude", "claude_code", "codex", "cursor", "gemini", "opencode", "pi", "grok", "muse"]);
+const BACKENDS = new Set(["claude", "claude_code", "codex", "cursor", "gemini", "opencode", "pi", "grok", "muse", "antigravity"]);
 function normalizeBackend(raw: string | undefined): string | undefined {
   const b = (raw ?? "").trim().toLowerCase();
   if (!b) return undefined;
@@ -1124,24 +1222,6 @@ function normalizeBackend(raw: string | undefined): string | undefined {
 
 export const TRUST_STAGES = ["understand", "decide", "direct"] as const;
 
-// Scope is opt in (org-staffing.md S26): a role that names no projects and no
-// plans looks after no area, and only the Head of People then stands for the
-// whole workspace.
-export function charterTemplate(role: { name: string; handle: string; charter?: string | null }, scopeNames: string[], parentName: string): string {
-  const job = scopeNames.length
-    ? `${role.name} looks after the work in its area on behalf of ${parentName}: it keeps the area's plans and tasks moving, reports what changed and why, and raises what needs a person with a recommendation.`
-    : `${role.name} works on behalf of ${parentName}: it runs its routine, answers what it is asked, and raises what needs a person with a recommendation.`;
-  const none = isHeadOfPeopleRole(role) ? `- the whole workspace, apart from what a lead looks after` : `- no area of its own`;
-  return [
-    `# Charter: ${role.name} (@${role.handle})`,
-    ``,
-    role.charter?.trim() || job,
-    ``,
-    `## Area`,
-    scopeNames.length ? scopeNames.map((n) => `- ${n}`).join("\n") : none,
-  ].join("\n");
-}
-
 function briefTemplate(role: { name: string }): string {
   return [
     `${role.name}: new, has not run yet`,
@@ -1150,15 +1230,15 @@ function briefTemplate(role: { name: string }): string {
   ].join("\n");
 }
 
-async function insertRoleDoc(ctx: Ctx, userId: Id<"users">, role: any, docType: "charter" | "brief", title: string, content: string): Promise<Id<"docs">> {
+async function insertBriefDoc(ctx: Ctx, userId: Id<"users">, role: any, content: string): Promise<Id<"docs">> {
   const now = Date.now();
   return await ctx.db.insert("docs", {
     user_id: userId,
     team_id: role.team_id ?? undefined,
-    title,
+    title: `Brief: ${role.name}`,
     content,
-    doc_type: docType,
-    source: docType === "charter" ? "human" : "agent",
+    doc_type: "brief",
+    source: "agent",
     created_at: now,
     updated_at: now,
   });
@@ -1191,7 +1271,7 @@ async function requireAdoptable(ctx: Ctx, userId: Id<"users">, role: any, ref: s
     if (access === "team" && String(c.user_id) === String(await roleRunner(ctx, role)) && await roleMayHoldSession(ctx, role, c) && await userCanAdminRole(ctx, userId, role)) return true;
     const anchor = c.anchor_id && !c.standing_role_id ? await ctx.db.get(c.anchor_id) : null;
     return !!anchor && anchor.status !== "decommissioned" && (await userCanAdminAnchor(ctx, userId, anchor));
-  });
+  }, callerFirst(userId));
   if (!conv) throw new Error("Session not found, or you are not one of its owners");
   if (conv.org_role_id) throw new Error("That session already reports to a role, so it cannot become a role's standing session");
   // A pointer at a live role refuses; one left by a seat retired before
@@ -1212,41 +1292,51 @@ async function requireAdoptable(ctx: Ctx, userId: Id<"users">, role: any, ref: s
 export async function performProvisionRole(
   ctx: any,
   userId: Id<"users">,
-  args: { role_id: string; model?: string; project_path?: string; agent_type?: string; adopt_conversation_id?: string; announce?: string },
+  args: ProvisionRoleArgs,
 ): Promise<any> {
   return withOrgChange(ctx, userId, { kind: "adopt" }, () => performProvisionRoleCore(ctx, userId, args));
 }
 
+// `fresh` always starts a new session: a project's session is never seated.
+// `host_user_id` runs and bills the new session when it is not the caller (a
+// restart keeps the seat on its runner); the caller is still who is authorized.
+// `target_device_id` places a new session on that machine. `carry_from` is
+// a fresh restart's old seat: its triggers and queued turns move onto the new
+// session before the role's routines arm there (carrySeat).
+type ProvisionRoleArgs = { role_id: string; model?: string; project_path?: string; agent_type?: string; adopt_conversation_id?: string; announce?: string; fresh?: boolean; host_user_id?: Id<"users">; target_device_id?: string; carry_from?: Id<"conversations"> };
+
 async function performProvisionRoleCore(
   ctx: any,
   userId: Id<"users">,
-  args: { role_id: string; model?: string; project_path?: string; agent_type?: string; adopt_conversation_id?: string; announce?: string },
+  args: ProvisionRoleArgs,
 ): Promise<any> {
   const role = await requireRole(ctx, userId, args.role_id, "admin");
   if (role.status === "retired") throw new Error("That role is retired");
-  const projectSession = args.adopt_conversation_id ? undefined : await projectSessionToSeat(ctx, role);
+  const projectSession = args.adopt_conversation_id || args.fresh ? undefined : await projectSessionToSeat(ctx, role);
   const adopt = args.adopt_conversation_id
     ? await requireAdoptable(ctx, userId, role, args.adopt_conversation_id)
     : projectSession ? await requireAdoptable(ctx, userId, role, projectSession).catch(() => undefined) : undefined;
   const bootstrap = await roleBootstrapOf(ctx, role);
   const { scopeNames, parentName } = bootstrap;
   const patch: Record<string, any> = { updated_at: Date.now() };
-  if (!role.charter_doc_id) patch.charter_doc_id = await insertRoleDoc(ctx, userId, role, "charter", `Charter: ${role.name}`, charterTemplate(role, scopeNames, parentName));
-  if (!role.brief_doc_id) patch.brief_doc_id = await insertRoleDoc(ctx, userId, role, "brief", `Brief: ${role.name}`, briefTemplate(role));
+  if (!role.charter_doc_id) patch.charter_doc_id = await insertCharterDoc(ctx, userId, role, defaultCharter(role, scopeNames, parentName));
+  if (!role.brief_doc_id) patch.brief_doc_id = await insertBriefDoc(ctx, userId, role, briefTemplate(role));
   if (!role.trust) patch.trust = defaultTrustFor(role);
   const agentType = args.agent_type ? (normalizeBackend(args.agent_type) === "claude" ? "claude_code" : normalizeBackend(args.agent_type)) : undefined;
-  const provisioned = await provisionStandingAgent(ctx, userId, {
+  const provisioned = await provisionStandingAgent(ctx, args.host_user_id ?? userId, {
     scope_type: role.scope_type,
     team_id: role.team_id ?? undefined,
     name: role.name,
     project_path: args.project_path ?? adopt?.project_path ?? undefined,
     model: args.model,
     agent_type: agentType as any,
-    role: { _id: role._id, bootstrap, adopt, announce: adopt ? args.announce : undefined },
+    target_device_id: args.target_device_id,
+    role: { _id: role._id, bootstrap, adopt, announce: adopt ? args.announce : undefined, actor: userId },
   });
   patch.anchor_id = provisioned.anchor_id;
   await ctx.db.patch(role._id, patch);
   const standing = await standingConversationOf(ctx, { ...role, ...patch });
+  if (standing && args.carry_from) await carrySeat(ctx, role, args.carry_from, standing);
   // The role's one scheduled wake (org-staffing.md S25): a recurring trigger
   // on its standing session, the same row a person arms with `cast trigger`.
   if (standing) await ensureRoleRoutine(ctx, { ...role, ...patch }, standing);
@@ -1313,12 +1403,17 @@ export async function roleRoutineOf(ctx: Ctx, role: any, standing: any): Promise
 async function refreshRoutine(ctx: Ctx, role: any, standing: any, live: any | null): Promise<any | null> {
   const spec = roleRoutineFor(role);
   if (live && live.prompt !== spec.prompt) await applyTaskUpdate(ctx, live, { prompt: spec.prompt }, { userId: standing.user_id, source: "cli" });
-  if (live && String(live.role_id ?? "") !== String(role._id)) await ctx.db.patch(live._id, { role_id: role._id });
+  // Stamped with the role only when its owner already runs the seat: a
+  // teammate's trigger armed under the check's title must not become the
+  // role's and follow the seat to the runner's machine (roleTriggerRunnerOf).
+  if (live && String(live.role_id ?? "") !== String(role._id) && String(live.user_id) === String(standing.user_id)) await ctx.db.patch(live._id, { role_id: role._id });
   return live;
 }
 
 export async function ensureRoleRoutine(ctx: Ctx, role: any, standing: any, everyMs?: number): Promise<{ id: Id<"agent_tasks">; short_id?: string; created: boolean }> {
   const spec = roleRoutineFor(role);
+  // The seat's triggers fire as whoever runs it now (roleTriggerRunnerOf).
+  await handRoleTriggersToRunner(ctx, standing._id);
   // The morning agenda (S33) and the Head of People's inbox look (S43) arm with the routine, from every door.
   await syncRoleAgenda(ctx, role, standing);
   await syncInboxLook(ctx, role, standing);
@@ -1393,7 +1488,7 @@ export async function performStaff(
   const seatAnchor = existing?.anchor_id ? await ctx.db.get(existing.anchor_id) : null;
   const already_existed = !!seatAnchor && seatAnchor.status !== "decommissioned";
   if (already_existed && args.adopt_conversation_id) {
-    const named = await findConversationByAnyRefWhere(ctx, args.adopt_conversation_id, async () => true);
+    const named = await findConversationByAnyRefWhere(ctx, args.adopt_conversation_id, async () => true, callerFirst(userId));
     if (!named || String(named._id) !== String(seatAnchor.conversation_id)) {
       throw new Error("The Head of People already runs in another session; retire it first to use this one");
     }
@@ -1427,7 +1522,7 @@ export async function performStaff(
       }
     }
     if (adoptId) {
-      const adopting = await findConversationByAnyRefWhere(ctx, adoptId, async () => true);
+      const adopting = await findConversationByAnyRefWhere(ctx, adoptId, async () => true, callerFirst(userId));
       previousTitle = adopting?.title ?? null;
     }
   }
@@ -1714,10 +1809,13 @@ export async function stampStandingReportsTo(ctx: Ctx, role: any, actor?: Id<"us
   const standing = await standingConversationOf(ctx, role);
   if (!standing) return false;
   const { org_role_id } = standingReportsToFields(role);
-  const moved = String(standing.org_role_id ?? "") !== String(org_role_id ?? "");
-  if (moved) await ctx.db.patch(standing._id, { org_role_id });
-  const owners = await stampSeatOwners(ctx, standing._id, role.reports_to, actor ?? role.host_user_id);
-  return moved || owners;
+  // The seat's owners follow the role: one audited owners change.
+  return withOwnersAudit(ctx, standing, { user_id: actor ?? role.host_user_id }, "role_moved", async () => {
+    const moved = String(standing.org_role_id ?? "") !== String(org_role_id ?? "");
+    if (moved) await ctx.db.patch(standing._id, { org_role_id });
+    const owners = await stampSeatOwners(ctx, standing._id, role, actor ?? role.host_user_id);
+    return moved || owners;
+  });
 }
 
 // pause — flush holds; hands get one interrupt; the spawn path refuses new
@@ -1788,13 +1886,160 @@ async function performResumeRoleCore(ctx: any, userId: Id<"users">, args: { role
   return await ctx.db.get(role._id);
 }
 
-// restart — kill and resume the standing session.
-export async function performRestartRole(ctx: any, userId: Id<"users">, args: { role_id: string }): Promise<any> {
+// restart — kill and resume the standing session. `fresh` starts a new
+// conversation instead, seeded the way a first standing session is, and
+// retires the old one: its anchor decommissioned, its seat markers cleared,
+// and its thread kept as the role's previous standing session. The new
+// session runs where the old one ran (its runner and its machine, not the
+// caller's), keeps the old seat's Slack channels, and a project whose
+// canonical session was the old seat points at the new one. What the old seat
+// was waiting on moves with the role (carrySeat): its triggers in the state
+// they stood in and its queued turns. The kill then takes only what was the
+// old process's own. A fresh restart cannot be undone from the org history:
+// the old session is already killed.
+const FRESH_SEAT_START_MS = 2 * 60_000;
+
+async function latestRestartSeated(ctx: any, role: any, conv: any): Promise<boolean> {
+  const row = await ctx.db.query("org_changes").withIndex("by_subject", (q: any) => q.eq("subject.id", String(role._id))).order("desc").first();
+  return !!row?.effects?.restarted_fresh && String(row.after?.standing_session?.conversation_id ?? "") === String(conv._id);
+}
+
+/** A seat's start still on its way: under two minutes old, and neither the
+ *  row nor its start command reports that it failed. */
+async function seatStartPending(ctx: any, conv: any): Promise<boolean> {
+  const startedAt = conv.started_at ?? 0;
+  if (conv.session_error || Date.now() - startedAt >= FRESH_SEAT_START_MS) return false;
+  const executed: any[] = await ctx.db.query("daemon_commands").withIndex("by_user_pending", (q: any) => q.eq("user_id", conv.user_id).gte("executed_at", startedAt)).collect();
+  return !executed.some((c) => c.command === "start_session" && c.error && String(JSON.parse(c.args ?? "{}").conversation_id ?? "") === String(conv._id));
+}
+
+/** The machine a seat ran on, while it is online; else routing chooses. */
+async function onlineDeviceOf(ctx: any, conv: any): Promise<string | undefined> {
+  if (!conv.owner_device_id) return undefined;
+  const devices: any[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", conv.user_id)).collect();
+  const device = devices.find((d) => d.device_id === conv.owner_device_id);
+  return device && Date.now() - device.last_seen < DEVICE_ONLINE_MS ? device.device_id : undefined;
+}
+
+/** The turns a session has not taken yet: sent and waiting, or parked. */
+async function queuedTurnsOf(ctx: any, conversationId: Id<"conversations">): Promise<any[]> {
+  const rows: any[] = [];
+  for (const status of ["pending", "held"] as const) {
+    rows.push(...await ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversationId).eq("status", status)).collect());
+  }
+  return rows.sort(byQueueOrder);
+}
+
+/** A trigger a role's own fault stopped (failed slots, or completed with a
+ *  killed session) rather than a person's cancel. */
+const faultStopped = (t: any) => t.status === "failed" || (t.status === "completed" && !!t.canceled_on_kill_at);
+
+// A fresh restart's old seat hands its work to the new one before the role's
+// routines arm there, so they find their own rows instead of arming new ones.
+// Every live trigger the old seat armed (inline, its runs posting back, or a
+// --spawn whose runs report to it) points at the new seat. The role's own
+// check, agenda, inbox look and event triggers move in whatever state they
+// stand: one the person cancelled stays cancelled, one they paused stays
+// paused, one a fault stopped comes back armed (S25). Its queued turns, a
+// person's parked message included, wait behind the new seat's opening; an
+// opening the old seat never took is the new one's twin and stays. A turn
+// typed into the old pane or failed there goes with the kill, and finished
+// triggers stay on the old thread.
+async function carrySeat(ctx: any, role: any, fromId: Id<"conversations">, to: any): Promise<void> {
+  const from = String(fromId);
+  const repoint = (t: any) => ({
+    ...(String(t.originating_conversation_id ?? "") === from ? { originating_conversation_id: to._id } : {}),
+    ...(String(t.target_conversation_id ?? "") === from ? { target_conversation_id: to._id } : {}),
+    ...(String(t.created_by_conversation_id ?? "") === from ? { created_by_conversation_id: to._id } : {}),
+  });
+  const inline: any[] = await ctx.db.query("agent_tasks").withIndex("by_originating_conversation", (q: any) => q.eq("originating_conversation_id", fromId)).collect();
+  for (const trigger of inline) {
+    const rolesOwn = String(trigger.role_id ?? "") === String(role._id) && trigger.status !== "cancelled";
+    if (!isLiveTrigger(trigger) && !rolesOwn) continue;
+    await patchTask(ctx, trigger, repoint(trigger));
+    if (rolesOwn && faultStopped(trigger)) await applyReactivate(ctx, (await ctx.db.get(trigger._id))!);
+  }
+  const spawned: any[] = await ctx.db.query("agent_tasks").withIndex("by_created_by_conversation", (q: any) => q.eq("created_by_conversation_id", fromId)).collect();
+  for (const trigger of spawned) if (isLiveTrigger(trigger)) await patchTask(ctx, trigger, repoint(trigger));
+  await refreshArmedTriggerKind(ctx, to._id);
+
+  const queued = (await queuedTurnsOf(ctx, fromId)).filter((row) => !isBootstrapPrompt(row.content));
+  if (!queued.length) return;
+  const ahead: any[] = await ctx.db.query("pending_messages").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", to._id)).collect();
+  const after = Math.max(Date.now(), ...ahead.map(queueOrder)) + 1;
+  for (const [i, row] of queued.entries()) {
+    await ctx.db.patch(row._id, { conversation_id: to._id, owner_user_id: to.user_id, kill_generation: to.pending_kill_generation ?? 0, queue_at: after + i });
+  }
+  if (queued.some((row) => row.status === "pending")) await ctx.db.patch(to._id, { has_pending_messages: true });
+  await clearHasPendingIfQuiet(ctx, fromId);
+}
+
+export async function performRestartRole(ctx: any, userId: Id<"users">, args: { role_id: string; fresh?: boolean }): Promise<any> {
   const role = await requireRole(ctx, userId, args.role_id, "admin");
   const conv = await standingConversationOf(ctx, role);
   if (!conv) throw new Error("This role has no standing session yet (cast role create provisions one, or run cast role provision)");
-  await enqueueKillAndResume(ctx, conv.user_id, conv);
-  return { role_id: role._id, conversation_id: conv._id, short_id: conv.short_id };
+  if (!args.fresh) {
+    // A restart is a person's gesture: it brings a closed, stashed or killed
+    // seat back to the list the way a session's Restart does.
+    const { conv: seat } = await resolveRestartTarget(ctx, conv.user_id, conv._id, {});
+    await enqueueKillAndResume(ctx, conv.user_id, seat);
+    return { role_id: role._id, conversation_id: conv._id, short_id: conv.short_id };
+  }
+  if (role.status === "retired") throw new Error("That role is retired");
+  // A fresh seat would start its routines and opening as if the role ran.
+  if (role.status === "paused") throw new Error(`@${role.handle} is paused: resume it first (cast role resume @${role.handle}), then restart it fresh`);
+  const shortOf = (c: any) => c.short_id ?? String(c._id).slice(0, 7);
+  // A second press: the seat a fresh restart started moments ago, whose start
+  // is still on its way, is already the fresh session. The role's latest log
+  // row must be that restart, so an old previous_standing never matches. A
+  // seat that failed to start, or never did, is restarted again for real.
+  if (role.previous_standing_conversation_id && String(role.previous_standing_conversation_id) !== String(conv._id)
+    && !conv.message_count && await seatStartPending(ctx, conv)
+    && await latestRestartSeated(ctx, role, conv)) {
+    const prev = await ctx.db.get(role.previous_standing_conversation_id);
+    return { role_id: role._id, conversation_id: conv._id, short_id: shortOf(conv), fresh: true, already_fresh: true, previous_conversation_id: role.previous_standing_conversation_id, previous_short_id: prev ? shortOf(prev) : undefined };
+  }
+  // The new seat is hosted by the old seat's runner, who must still be on the team.
+  if (role.scope_type === "team" && role.team_id) {
+    const member = await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", conv.user_id).eq("team_id", role.team_id)).first();
+    if (!member) throw new Error(`${personName(await ctx.db.get(conv.user_id))}, who runs @${role.handle}'s seat, is no longer on the team: run cast role move @${role.handle} on a team member's machine first, then restart it fresh`);
+  }
+  // A message on the fenced delivery path holds a place in the old session's
+  // own sequence, so it cannot move to another session.
+  const fenced = (await queuedTurnsOf(ctx, conv._id)).filter(isFencedPendingMessage).length;
+  if (fenced) throw new Error(`@${role.handle}'s seat has ${fenced} queued message${fenced === 1 ? "" : "s"} that cannot move to a new session: let ${fenced === 1 ? "it" : "them"} deliver, or cancel ${fenced === 1 ? "it" : "them"}, then restart it fresh`);
+  return withOrgChange(ctx, userId, { kind: "adopt" }, async () => {
+    const now = Date.now();
+    const anchor = await ctx.db.get(role.anchor_id);
+    const retiring = anchor && anchor.status !== "decommissioned" ? anchor : null;
+    const previous = { conversation_id: String(conv._id), short_id: shortOf(conv) };
+    await noteOrgChange(ctx, userId, whereOfRole(role), { kind: "adopt", subject: roleSubject(role), before: { standing_session: previous }, effects: { restarted_fresh: { previous } } });
+    const channels: any[] = anchor ? await ctx.db.query("anchor_channels").withIndex("by_anchor", (q: any) => q.eq("anchor_id", anchor._id)).collect() : [];
+    // The old anchor steps aside so the role can hold a new one; its session
+    // is killed only once its work has moved (carrySeat).
+    if (retiring) await ctx.db.patch(retiring._id, { status: "decommissioned", updated_at: now });
+    await ctx.db.patch(conv._id, { standing_role_id: undefined, anchor_id: undefined, acting_user_id: undefined, updated_at: now });
+    await ctx.db.patch(role._id, { previous_standing_conversation_id: conv._id, updated_at: now });
+    const provisioned = await performProvisionRole(ctx, userId, {
+      role_id: String(role._id),
+      project_path: conv.project_path ?? undefined,
+      model: conv.model ?? anchor?.model ?? undefined,
+      // A backend a device can start (not the hosted assistant's).
+      agent_type: BACKENDS.has(conv.agent_type) ? conv.agent_type : undefined,
+      fresh: true,
+      host_user_id: conv.user_id,
+      target_device_id: await onlineDeviceOf(ctx, conv),
+      carry_from: conv._id,
+    });
+    if (retiring) await decommissionAnchorRow(ctx, retiring, { keepChannels: true });
+    for (const ch of channels) await ctx.db.patch(ch._id, { anchor_id: provisioned.anchor_id });
+    if (provisioned.conversation_id) {
+      // Any workspace, past the access chokepoint: each project already named this seat as its session.
+      const pointing: any[] = await ctx.db.query("projects").withIndex("by_default_session", (q: any) => q.eq("default_session_id", conv._id)).collect();
+      for (const project of pointing) await ctx.db.patch(project._id, { default_session_id: provisioned.conversation_id });
+    }
+    return { role_id: role._id, conversation_id: provisioned.conversation_id, short_id: provisioned.short_id, fresh: true, previous_conversation_id: conv._id, previous_short_id: previous.short_id };
+  });
 }
 
 // move — run a role on the caller's machine: its standing session is pulled
@@ -1986,7 +2231,7 @@ export async function performBriefEdit(ctx: any, userId: Id<"users">, args: { ro
   const briefDoc = briefDocId ? await ctx.db.get(briefDocId) : null;
   let revision = docRevision(content, 0);
   if (!briefDoc) {
-    briefDocId = await insertRoleDoc(ctx, userId, role, "brief", `Brief: ${role.name}`, content);
+    briefDocId = await insertBriefDoc(ctx, userId, role, content);
     await ctx.db.patch(role._id, { brief_doc_id: briefDocId, updated_at: now });
   } else {
     // `base` is the revision `cast brief` handed out: a person editing the
@@ -2072,7 +2317,9 @@ export async function applyRoutineTune(
       ...(wanted.precheck !== before.precheck ? { precheck: wanted.precheck ?? "" } : {}),
       ...(wanted.focus !== before.focus ? { role_focus: wanted.focus ?? "" } : {}),
       tune_why: change.why,
-    }, { userId, source: "cli" });
+      // A person's tune: the cadence and focus are the role's admins' to set,
+      // the precheck runs on the seat's machine (applyTaskUpdate, assertMayRewrite).
+    }, { userId, source: "cli", person: true });
     if (!result.ok) throw new Error("The check cannot be changed right now; try again when this run has ended");
     await ctx.db.patch(routine._id, { tuned_at: now });
     const tuned = await ctx.db.get(routine._id);
@@ -2169,7 +2416,7 @@ export const resume = mutation({
   handler: async (ctx, { api_token, ...args }) => performResumeRole(ctx, await requireCaller(ctx, api_token), args),
 });
 export const restart = mutation({
-  args: { api_token: v.optional(v.string()), role_id: v.string() },
+  args: { api_token: v.optional(v.string()), role_id: v.string(), fresh: v.optional(v.boolean()) },
   handler: async (ctx, { api_token, ...args }) => performRestartRole(ctx, await requireCaller(ctx, api_token), args),
 });
 export const move = mutation({
@@ -2235,7 +2482,10 @@ export const wake = mutation({
   handler: async (ctx, { api_token, ...args }) => performWakeRole(ctx, await requireCaller(ctx, api_token), args),
 });
 // Who reports to a role (org-roles-run-work.md R6). A person may add or
-// remove themself; an admin of the role may name anyone in its boundary.
+// remove themself; an admin of the role may name anyone in its boundary. In a
+// team the fact is each person's managers list (orgPeople.writeManagers,
+// org-people.md P3), so the role and the person read one home; a personal
+// role, which has no memberships, keeps its own list.
 export async function performSetReports(
   ctx: Ctx,
   userId: Id<"users">,
@@ -2244,39 +2494,62 @@ export async function performSetReports(
   const role = await requireRole(ctx, userId, args.role_id, "access");
   if (role.status === "retired") throw new Error("That role is retired");
   const admin = await userCanAdminRole(ctx, userId, role);
+  const held = (role.team_id
+    ? await rolePeopleIds(role, await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", role.team_id)).collect(), await ctx.db.query("org_roles").withIndex("by_team", (q: any) => q.eq("team_id", role.team_id)).collect())
+    : (role.reports_user_ids ?? []).map(String)) as string[];
   // `set` is the whole list as a surface holds it (the Settings tab): the
-  // difference against the stored row is taken here, where the row is, so
-  // the same per person rule below covers it.
-  const held = (role.reports_user_ids ?? []) as Id<"users">[];
+  // difference against what is stored is taken here, so the same per person
+  // rule below covers it.
   const wanted = args.set ? new Set(args.set.map(String)) : null;
-  const add = wanted ? args.set!.filter((uid) => !held.some((h) => String(h) === String(uid))) : args.add ?? [];
-  const remove = wanted ? held.filter((uid) => !wanted.has(String(uid))) : args.remove ?? [];
+  const add = (wanted ? args.set!.filter((uid) => !held.includes(String(uid))) : args.add ?? []).filter((uid) => !held.includes(String(uid)));
+  const remove = (wanted ? held.filter((uid) => !wanted.has(uid)) : (args.remove ?? []).map(String)).filter((uid) => held.includes(String(uid))) as Id<"users">[];
   if (add.length + remove.length === 0) return role;
-  const names = new Map<string, string>();
   for (const uid of [...add, ...remove]) {
-    if (String(uid) !== String(userId) && !admin) throw new Error("Only an admin of the role may change who reports to it; you may add or remove yourself");
+    // The same rule as the person's page (orgPeople.mayEditManagersAs): one of
+    // their managers may add or remove a role they answer for.
+    if (String(uid) !== String(userId) && !admin && !(role.team_id && (await mayEditManagersAs(ctx, userId, await currentManagers(ctx, role.team_id, uid), [{ kind: "role", role_id: role._id }])))) {
+      throw new Error("Only an admin of the role, one of the person's managers, or the person may change who reports to it");
+    }
     const u = await ctx.db.get(uid);
     if (!u || u.is_bot) throw new Error("Only a person can report to a role");
     if (role.team_id ? !(await isTeamMember(ctx as any, uid, role.team_id)) : String(uid) !== String(role.scope_user_id)) {
       throw new Error(`${u.name ?? u.email ?? "That person"} is not in this workspace`);
     }
-    names.set(String(uid), u.name || u.email?.split("@")[0] || "someone");
   }
-  const current = new Set<string>((role.reports_user_ids ?? []).map(String));
-  for (const uid of remove) current.delete(String(uid));
-  const added = add.filter((uid) => !current.has(String(uid)));
-  for (const uid of added) current.add(String(uid));
+  const me: ReportsTo = { kind: "role", role_id: role._id };
+  if (role.team_id) {
+    for (const uid of add) {
+      // A person the role already reports up to (a founder asking a role they
+      // manage to keep their goals) is not its report: the role keeps their
+      // goals on its own list, and no loop enters anyone's managers.
+      if (await chainReaches(ctx, role.team_id, me, { kind: "user", user_id: uid })) {
+        const fresh: any = await ctx.db.get(role._id);
+        await ctx.db.patch(role._id, { reports_user_ids: [...(fresh?.reports_user_ids ?? []), uid] });
+      } else {
+        await writeManagers(ctx, role.team_id, uid, [...(await currentManagers(ctx, role.team_id, uid)), me]);
+      }
+    }
+    for (const uid of remove) {
+      await writeManagers(ctx, role.team_id, uid, (await currentManagers(ctx, role.team_id, uid)).filter((p) => !samePartyRef(p, me)));
+      // An entry the older list kept only for goals is not in their managers.
+      await dropLegacyEntry(ctx, role._id, uid);
+    }
+  } else {
+    const kept = held.filter((uid) => !remove.some((r) => String(r) === uid));
+    await ctx.db.patch(role._id, { reports_user_ids: [...kept, ...add.map(String)] as Id<"users">[] });
+  }
   const now = Date.now();
-  await ctx.db.patch(role._id, { reports_user_ids: Array.from(current) as Id<"users">[], updated_at: now });
+  const after = [...held.filter((uid) => !remove.some((r) => String(r) === uid)), ...add.map(String)];
+  await ctx.db.patch(role._id, { updated_at: now });
   await ctx.db.insert("org_role_history", {
     role_id: role._id, user_id: userId, actor_type: "user", action: "reports", field: "reports_user_ids",
-    old_value: JSON.stringify((role.reports_user_ids ?? []).map(String)), new_value: JSON.stringify(Array.from(current)), created_at: now,
+    old_value: JSON.stringify(held), new_value: JSON.stringify(after), created_at: now,
   });
   // The morning agenda (S33) follows who reports: armed with the first
   // person, paused with the last.
   const updated = await ctx.db.get(role._id);
   const agenda = await syncRoleAgenda(ctx, updated, await standingConversationOf(ctx, updated), now);
-  return { ...updated, agenda };
+  return { ...updated, reports: after, agenda };
 }
 
 export const setReports = mutation({

@@ -8,6 +8,7 @@ import {
   Activity, Globe, LayoutList, MonitorDot, Palette, User, Volume2,
 } from "lucide-react";
 import { api } from "@codecast/convex/convex/_generated/api";
+import { personalSettingOn } from "@codecast/shared/contracts";
 import { Input } from "../../../components/ui/input";
 import { Button } from "../../../components/ui/button";
 import { Textarea } from "../../../components/ui/textarea";
@@ -137,6 +138,7 @@ function AppearanceSection() {
         />
       </SettingsField>
       {visualStyle === "modern" && <ModernFocusedField />}
+      {visualStyle === "modern" && <ModernExperimentalField />}
       <ColorThemeField />
       {visualStyle === "minimal" && <BubbleColorField />}
     </SettingsSection>
@@ -154,6 +156,21 @@ function ModernFocusedField() {
       description="A shorter rail, one Filter menu in place of the chips, spawned workers folded under the agent that started them, one banner at a time, and no session list beside the inbox board."
     >
       <Switch id="modern-focused" checked={on} onCheckedChange={(v) => updateUI({ modern_focused: v })} aria-label="Modern focused" />
+    </SettingsRow>
+  );
+}
+
+/** Modern's Experimental switch (useIsModernExperimental), shown only
+ *  under Modern: what is being tried before it becomes Modern's own. */
+function ModernExperimentalField() {
+  const on = useInboxStore((s) => s.clientState.ui?.modern_experimental === true);
+  const updateUI = useInboxStore((s) => s.updateClientUI);
+  return (
+    <SettingsRow
+      label={<label htmlFor="modern-experimental">Experimental</label>}
+      description="One-press starts for each workspace in the rail, and a start row in the new-session composer that switches workspace, saves a start as that workspace's default and follows the workspace your prompt names."
+    >
+      <Switch id="modern-experimental" checked={on} onCheckedChange={(v) => updateUI({ modern_experimental: v })} aria-label="Modern experimental" />
     </SettingsRow>
   );
 }
@@ -249,21 +266,28 @@ const INTERFACE_TOGGLES: Array<{
   locked?: (ui: ClientUI | undefined) => { on: boolean; why: string } | undefined;
   /** The value when it is not a plain stored boolean (a default that depends
    *  on the style). Overrides `defaultOn`. */
-  resolve?: (ui: ClientUI | undefined) => boolean;
+  resolve?: (ui: ClientUI | undefined, teams: TeamsWithFeatures) => boolean;
 }> = [
   { prefKey: "simple_view", label: "Simple view", desc: "Calmer conversations and inbox cards — secondary badges, counts and meta rows drop away", defaultOn: true, locked: (ui) => (resolveVisualStyle(ui) === "minimal" && resolveSimpleView(ui) ? { on: true, why: "Always on in the Minimal style" } : undefined) },
   { prefKey: "inbox_compact", label: "Compact session list", desc: "One line per session in the inbox: the title, its state and when it last moved. Works in every style, and is how Minimal lists sessions unless you turn it off", resolve: resolveInboxCompact },
   { prefKey: "inbox_image_thumbs", label: "Image thumbnails", desc: "Show a small thumbnail on inbox session rows when a session contains images", resolve: resolveImageThumbs },
   { prefKey: "show_agent_icon", label: "Agent icon", desc: "Show each session's agent client (Claude Code, opencode, …) next to its title in the inbox", defaultOn: true },
-  { prefKey: "show_characters", label: "Characters", desc: "Roles wear an animal face and a name. Off, each role shows an icon of what it looks after and its title, and no session wears a character", resolve: resolveShowCharacters },
-  { prefKey: "personify_sessions", label: "Personify every session", desc: "Give every session an animal face and a name, not just the ones you name yourself. Roles always have one", defaultOn: false, locked: (ui) => (!resolveShowCharacters(ui) ? { on: false, why: "Off while Characters is off" } : undefined) },
+  { prefKey: "show_characters", label: "Characters", desc: "Roles wear a portrait and a name. Off, each role shows an icon of what it looks after and its title, and no session wears a character", resolve: resolveShowCharacters },
+  { prefKey: "personify_sessions", label: "Personify every session", desc: "Give every session a portrait and a name, not just the ones you name yourself. Roles always have one", defaultOn: false, locked: (ui) => (!resolveShowCharacters(ui) ? { on: false, why: "Off while Characters is off" } : undefined) },
   { prefKey: "show_model_badge", label: "Model badge", desc: "Show each session's model in the inbox session list" },
   { prefKey: "show_device_icon", label: "Machine icon", desc: "Mark inbox sessions that run somewhere else: a cloud icon for a cloud machine, a small device icon for another of your machines", defaultOn: true },
   { prefKey: "show_branch_pill", label: "Branch pill", desc: "Show a pill on inbox cards when a session sits off the default branch: its branch, or the short commit when its checkout is detached", resolve: resolveShowBranchPill },
   { prefKey: "comments_enabled", label: "Comments", desc: "Show the tools to leave comments on conversations. You can always read and reply to comments others leave, even with this off.", resolve: resolveCommentsEnabled },
   { prefKey: "auto_open_browser_panes", label: "Open agent pane offers", desc: "When an agent offers a page (cast browser pane), open it beside the conversation you are reading instead of waiting for a click" },
-  { prefKey: "composer_suggestions", label: "Suggested replies", desc: "One-tap reply suggestions above the composer when a session waits on you, predicted from the session and how you usually reply" },
+  { prefKey: "composer_suggestions", label: "Suggested replies", desc: "One-tap reply suggestions above the composer when a session waits on you, predicted from the session and how you usually reply", resolve: resolveComposerSuggestions },
 ];
+
+type TeamsWithFeatures = Parameters<typeof personalSettingOn>[1];
+
+/** Suggested replies: your own choice, else the workspace's team default. */
+function resolveComposerSuggestions(ui: ClientUI | undefined, teams: TeamsWithFeatures): boolean {
+  return personalSettingOn(ui?.composer_suggestions, teams, ui?.active_team_id, "composer_suggestions");
+}
 
 function InterfaceSection() {
   return (
@@ -278,7 +302,7 @@ function InterfaceSection() {
 
 function PrefToggleRow(t: (typeof INTERFACE_TOGGLES)[number]) {
   const enabled = useInboxStore((s) => {
-    if (t.resolve) return t.resolve(s.clientState?.ui);
+    if (t.resolve) return t.resolve(s.clientState?.ui, s.teams || []);
     const v = s.clientState?.ui?.[t.prefKey];
     return t.defaultOn ? v !== false : v === true;
   });

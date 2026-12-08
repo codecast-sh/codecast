@@ -10,6 +10,8 @@ import { recordExternalEvent } from "./externalEvents";
 import { foldChecksState, foldShepherdState, isTaskLinkable, prUrl } from "./lib/gitRefs";
 import { QUIET_REASONS, TERMINAL_REASONS, buildWakePrompt, isCurrentWakeReason, pickWakeReason, type CommentLine } from "./lib/prWakePrompt";
 import { syncPullRequestSessions } from "./lib/prSessions";
+import { pullRequestMoved } from "./lib/priorityLinks";
+import { GITHUB_API_BASE, fetchMergeState, type MergeStateResult } from "./prMergeState";
 
 const SHEPHERD_MAX_RUNTIME_MS = 30 * 60 * 1000;
 const WAKE_RETRY_MS = 20 * 1000;
@@ -21,8 +23,6 @@ const mergeStateRetryMs = (attempt: number) => 15_000 * 2 ** attempt;
 const MAX_MERGE_STATE_ATTEMPTS = 4;
 const RETIRE_RETRY_MS = 5 * 60 * 1000;
 const MAX_RETIRE_ATTEMPTS = 12;
-
-const GITHUB_API_BASE = "https://api.github.com";
 
 type Ctx = { db: any; scheduler?: any };
 type PR = Doc<"pull_requests">;
@@ -103,6 +103,9 @@ export async function patchPullRequest(
   if (after.state === "merged" || after.state === "closed") {
     await closeOutShepherd(ctx, after, after.state);
   }
+  // Merged or closed, or reopened after either: its milestones follow it.
+  const settled = (state: string | undefined) => state === "merged" || state === "closed";
+  if (before.state !== after.state && (settled(after.state) || settled(before.state))) await pullRequestMoved(ctx, after);
   // Tasks waiting on this PR settle in a transaction of their own, from every
   // path that moves it (webhook, refresh, reconcile): task-graph.md TG2.
   if (after.waiting_task_ids?.length && (after.state !== before.state || after.checks_state !== before.checks_state)) {
@@ -646,61 +649,6 @@ export const applyMergeState = internalMutation({
   },
 });
 
-type MergeStateResult = { ok: boolean; reason?: string; retry?: boolean };
-
-/** Ask GitHub for one pull request's merge state and write it down. */
-async function fetchMergeState(
-  ctx: any,
-  prId: Id<"pull_requests">,
-  tokenFor: (pr: PR) => Promise<string | null>,
-): Promise<MergeStateResult> {
-  const pr: PR | null = await ctx.runQuery(internal.prShepherd.getPR, { pr_id: prId });
-  if (!pr) return { ok: false, reason: "no_pr" };
-  if (pr.state !== "open") return { ok: false, reason: "not_open" };
-
-  const token = await tokenFor(pr);
-  if (!token) return { ok: false, reason: "no_token" };
-
-  const [owner, repo] = pr.repository.split("/");
-  const headers = {
-    Authorization: `Bearer ${token}`,
-    Accept: "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28",
-  };
-
-  const response = await fetch(`${GITHUB_API_BASE}/repos/${owner}/${repo}/pulls/${pr.number}`, { headers });
-  if (!response.ok) {
-    return { ok: false, reason: `github ${response.status}` };
-  }
-  const data = await response.json();
-
-  let behindBy: number | undefined;
-  const baseRef = data.base?.ref;
-  const headRef = data.head?.ref;
-  if (baseRef && headRef) {
-    const compare = await fetch(
-      `${GITHUB_API_BASE}/repos/${owner}/${repo}/compare/${encodeURIComponent(baseRef)}...${encodeURIComponent(headRef)}`,
-      { headers },
-    );
-    if (compare.ok) {
-      const compareData = await compare.json();
-      behindBy = compareData.behind_by;
-    }
-  }
-
-  const result = await ctx.runMutation(internal.prShepherd.applyMergeState, {
-    pr_id: prId,
-    mergeable: data.mergeable ?? null,
-    mergeable_state: data.mergeable_state,
-    head_sha: data.head?.sha,
-    base_sha: data.base?.sha,
-    draft: !!data.draft,
-    requested_reviewers: (data.requested_reviewers ?? []).map((r: any) => r.login),
-    behind_by: behindBy,
-  });
-  return { ok: true, retry: result.retry };
-}
-
 export const refreshMergeState = internalAction({
   args: {
     pr_id: v.id("pull_requests"),
@@ -729,24 +677,70 @@ export const refreshMergeState = internalAction({
 const MERGE_STATE_BATCH_SIZE = 100;
 const MERGE_STATE_BATCH_CONCURRENCY = 4;
 
-/** Schedule merge state refreshes for many pull requests at once. */
+/**
+ * The push a base-branch sweep answers to. A busy repository pushes to main
+ * several times a minute (littlebird, 2026-11-24: ~9 push webhooks a minute,
+ * most under 30s apart), and each sweep re-reads every open PR aimed at it and
+ * rewrites its ~110 KB row because `behind_by` moved: 450 MB an hour of writes
+ * that tripped the deployment's write limit and refused message deliveries, and
+ * two GitHub calls per PR that ran the installation out of its rate limit. A
+ * sweep whose push is no longer the branch head stands down, since the newer
+ * push scheduled a sweep of its own.
+ */
+export type SweepBase = { branch: string; sha: string };
+const sweepBaseValidator = v.object({ branch: v.string(), sha: v.string() });
+
+/**
+ * Base-push sweeps run on a shared clock. Every push inside one window
+ * schedules its sweep for the window's end, and there all but the sweep for
+ * the branch's head stand down, so a branch is swept at most once a window
+ * however often it is pushed. A fixed delay only merged pushes that landed
+ * within it: littlebird's main, pushed every minute or two, still ran ~72
+ * full sweeps an hour (2026-12-02: 6,900 of 8,900 merge state reads, two
+ * GitHub calls each), which kept its installation out of its 5,000 an hour
+ * rate limit and failed PR file syncs with it.
+ */
+export const BASE_SWEEP_WINDOW_MS = 10 * 60 * 1000;
+
+/** The first window end at least `minDelayMs` from `now`. Pure. Scheduled with runAt, so every push in a window
+ *  names the same instant; a runAfter of the difference drifts by however late the scheduler reads its clock. */
+export function baseSweepAt(now: number, minDelayMs: number): number {
+  return Math.ceil((now + minDelayMs) / BASE_SWEEP_WINDOW_MS) * BASE_SWEEP_WINDOW_MS;
+}
+
+/** Schedule merge state refreshes for many pull requests at once. A base-push sweep runs at its window's end. */
 export async function scheduleMergeStateRefreshes(
   ctx: { scheduler: any },
   prIds: Id<"pull_requests">[],
   delayMs: number,
+  base?: SweepBase,
 ): Promise<void> {
   for (let i = 0; i < prIds.length; i += MERGE_STATE_BATCH_SIZE) {
-    await ctx.scheduler.runAfter(delayMs, internal.prShepherd.refreshMergeStates, {
+    const args = {
       pr_ids: prIds.slice(i, i + MERGE_STATE_BATCH_SIZE),
       attempt: 0,
-    });
+      ...(base ? { base } : {}),
+    };
+    if (base) await ctx.scheduler.runAt(baseSweepAt(Date.now(), delayMs), internal.prShepherd.refreshMergeStates, args);
+    else await ctx.scheduler.runAfter(delayMs, internal.prShepherd.refreshMergeStates, args);
   }
+}
+
+/** True when GitHub's head of `base.branch` is a later commit than the push this sweep was scheduled for. */
+async function basePushedSince(pr: PR, base: SweepBase, token: string): Promise<boolean> {
+  const response = await fetch(`${GITHUB_API_BASE}/repos/${pr.repository}/branches/${encodeURIComponent(base.branch)}`, {
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
+  }).catch(() => null);
+  if (!response?.ok) return false;
+  const head = (await response.json().catch(() => null))?.commit?.sha;
+  return typeof head === "string" && head !== base.sha;
 }
 
 export const refreshMergeStates = internalAction({
   args: {
     pr_ids: v.array(v.id("pull_requests")),
     attempt: v.number(),
+    base: v.optional(sweepBaseValidator),
   },
   handler: async (ctx, args): Promise<void> => {
     // Every PR in a batch shares a repository, so a token found for one PR
@@ -761,6 +755,12 @@ export const refreshMergeStates = internalAction({
       if (!tokens.has(key)) tokens.set(key, asked);
       return await asked;
     };
+
+    if (args.base && args.attempt === 0 && args.pr_ids.length > 0) {
+      const first: PR | null = await ctx.runQuery(internal.prShepherd.getPR, { pr_id: args.pr_ids[0] });
+      const token = first ? await tokenFor(first) : null;
+      if (first && token && (await basePushedSince(first, args.base, token))) return;
+    }
 
     const queue = [...args.pr_ids];
     const unanswered: Id<"pull_requests">[] = [];

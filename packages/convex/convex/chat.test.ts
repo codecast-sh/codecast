@@ -1,6 +1,6 @@
 import { describe, expect, setSystemTime, test } from "bun:test";
 import { getFunctionName } from "convex/server";
-import { makeFakeDb } from "./testDb";
+import { makeFakeDb, schemaIndexes, type FakeDbOptions } from "./testDb";
 import {
   addChannelMembers,
   appendVoiceTranscript,
@@ -25,8 +25,6 @@ import {
   markAllThreadsRead,
   markRead,
   markThreadRead,
-  MENTION_WAKES_PER_SENDER_HOUR,
-  MENTION_WAKES_PER_TARGET_HOUR,
   openDm,
   listChannelMembers,
   removeChannelMember,
@@ -51,7 +49,7 @@ import { listMine, markAllRead, markRead as markThreadReadMine, unreadCount } fr
 import { backfillThreadReads } from "./threadReads";
 import { PREFERENCE_MAP } from "./notificationRouter";
 import { ENTITY_TYPE, NOTIFICATION_TYPE } from "./lib/notificationTypes";
-import { dayBucket, hourBucket } from "./lib/chatQuota";
+import { dayBucket, hourBucket, MENTION_WAKES_PER_SENDER_HOUR, MENTION_WAKES_PER_TARGET_HOUR } from "./lib/chatQuota";
 import { follow as followChannel, unfollow as unfollowChannel } from "./orgChannels";
 import { addChannelAgents, removeChannelAgent } from "./chatAgents";
 import { endRound, onRoundTurnEnded, skipFloor } from "./chatRounds";
@@ -134,7 +132,7 @@ function readRow(userId: string, level: "all" | "mentions" | "none", channelId =
   };
 }
 
-function context(authenticatedUser: string | null, seed: Record<string, any[]> = {}) {
+function context(authenticatedUser: string | null, seed: Record<string, any[]> = {}, dbOpts: FakeDbOptions = {}) {
   const db = makeFakeDb({
     users: users(),
     teams: teams(),
@@ -154,7 +152,7 @@ function context(authenticatedUser: string | null, seed: Record<string, any[]> =
     pending_messages: [],
     conversations: [],
     ...seed,
-  });
+  }, dbOpts);
   const emitted: Array<{ reference: unknown; args: any }> = [];
   const scheduled: Array<{ delay: number; reference: unknown; args: any }> = [];
   // run*/dispatch: a threads.* reference runs the real handler over this same
@@ -656,19 +654,45 @@ describe("unread state", () => {
     const older = await call(sendMessage, alice, { channel_id: CHANNEL, content: "older" });
     messagesIn(ctx)[0].created_at = 1_000;
     await call(markRead, ctx, { channel_id: CHANNEL });
-    const at = ctx.db._tables.chat_reads[0].last_read_at;
+    const bobRead = () => ctx.db._tables.chat_reads.find((r: any) => r.user_id === BOB && r.channel_id === CHANNEL);
+    const at = bobRead().last_read_at;
     await call(markRead, ctx, { channel_id: CHANNEL, last_read_message_id: older.message_id });
-    expect(ctx.db._tables.chat_reads[0].last_read_at).toBe(at);
+    expect(bobRead().last_read_at).toBe(at);
   });
 
-  test("a message from another channel cannot move this channel's mark", async () => {
-    const ctx = context(ALICE);
-    const elsewhere = await call(sendMessage, ctx, {
+  test("a message from another channel cannot move this channel's mark, and is not refused", async () => {
+    const ctx = context(BOB);
+    const alice = as(ctx, ALICE);
+    await call(sendMessage, alice, { channel_id: CHANNEL, content: "here" });
+    messagesIn(ctx)[0].created_at = 1_000;
+    await call(markRead, ctx, { channel_id: CHANNEL });
+    const bobRead = () => ctx.db._tables.chat_reads.find((r: any) => r.user_id === BOB && r.channel_id === CHANNEL);
+    const before = { ...bobRead() };
+    const elsewhere = await call(sendMessage, alice, {
       channel_id: OTHER_CHANNEL, content: "over here",
     });
-    await expect(call(markRead, ctx, {
+    const result = await call(markRead, ctx, {
       channel_id: CHANNEL, last_read_message_id: elsewhere.message_id,
-    })).rejects.toThrow("not in this channel");
+    });
+    const after = bobRead();
+    expect(after.last_read_at).toBe(before.last_read_at);
+    expect(after.last_read_message_id).toBe(before.last_read_message_id);
+    expect(result.last_read_at).toBe(before.last_read_at);
+  });
+
+  test("a marker deleted since the client painted it marks read like the no-marker call", async () => {
+    const ctx = context(BOB);
+    const alice = as(ctx, ALICE);
+    await call(sendMessage, ctx, { channel_id: CHANNEL, content: "joins the channel" });
+    const gone = await call(sendMessage, alice, { channel_id: CHANNEL, content: "purged" });
+    await call(sendMessage, alice, { channel_id: CHANNEL, content: "newest" });
+    stampTimeline(ctx, 1_000);
+    await ctx.db.delete(gone.message_id);
+    expect((await railFor(ctx)).unread).toBe(1);
+
+    await call(markRead, ctx, { channel_id: CHANNEL, last_read_message_id: gone.message_id });
+    expect((await railFor(ctx)).unread).toBe(0);
+    expect(ctx.db._tables.chat_reads[0].last_read_message_id).not.toBe(gone.message_id);
   });
 });
 
@@ -820,6 +844,67 @@ describe("createChannel", () => {
   });
 });
 
+describe("a team with hundreds of DMs", () => {
+  // A DM's name is "", so by name every DM sorts ahead of every room. Union
+  // held 190 DMs: the rail's first 200 rows by name ended in the g's, #team
+  // vanished for everyone, and no one could create a channel (Nov 2026). Read
+  // in the schema's real index order, since order is the whole bug.
+  const dms = Array.from({ length: 250 }, (_, i) => ({
+    _id: `dm-${i}`, team_id: TEAM, name: "", kind: "dm", dm_key: `dm:${i}`,
+    created_by: BOB, created_at: 1, updated_at: 1,
+  }));
+  const seed = () => ({
+    chat_channels: [
+      ...channels(),
+      ...dms,
+      { _id: "room-team", team_id: TEAM, name: "team", created_by: BOB, created_at: 1, updated_at: 1 },
+      { _id: "room-zz", team_id: TEAM, name: "zz-private", kind: "private", created_by: BOB, created_at: 1, updated_at: 1 },
+      { _id: "dm-elsewhere", team_id: OTHER_TEAM, name: "", kind: "dm", dm_key: "dm:x", created_by: ALICE, created_at: 1, updated_at: 1 },
+    ],
+    chat_channel_members: [
+      { _id: "cm-1", channel_id: "dm-249", user_id: ALICE, added_by: BOB, added_at: 1 },
+      { _id: "cm-2", channel_id: "dm-elsewhere", user_id: ALICE, added_by: ALICE, added_at: 1 },
+    ],
+  });
+  const indexed = { indexes: schemaIndexes(schema as any) };
+
+  test("the rail lists every room, the caller's own DMs, and nobody else's", async () => {
+    const ids = (await call(listChannels, context(ALICE, seed(), indexed), { team_id: TEAM })).channels.map((c: any) => c._id);
+    expect(ids).toEqual(expect.arrayContaining([CHANNEL, OTHER_CHANNEL, "room-team", "dm-249"]));
+    expect(ids).toHaveLength(4);
+  });
+
+  test("past the cap, the rail keeps the caller's DMs with the newest lines", async () => {
+    const s = seed();
+    s.chat_channel_members = dms.map((d, i) => ({ _id: `cm-all-${i}`, channel_id: d._id, user_id: ALICE, added_by: BOB, added_at: 1 }));
+    // The 200 with lines are every even DM and the odd ones below 150: no
+    // slice of the member rows from either end, so only ranking finds them.
+    const lined = dms.map((d) => Number(d._id.slice(3))).filter((i) => i % 2 === 0 || i < 150);
+    const lines = lined.map((i) => ({ _id: `line-${i}`, channel_id: `dm-${i}`, user_id: BOB, content: "hi", created_at: 10_000 + i }));
+    const ids = (await call(listChannels, context(ALICE, { ...s, chat_messages: lines }, indexed), { team_id: TEAM })).channels
+      .filter((c: any) => c.kind === "dm").map((c: any) => c._id);
+    expect(ids.sort()).toEqual(lined.map((i) => `dm-${i}`).sort());
+  });
+
+  test("an old DM the caller never opened outlasts hundreds of newer rooms", async () => {
+    const many = Array.from({ length: 520 }, (_, i) => ({ ...dms[0], _id: `dm-${i}`, dm_key: `dm:${i}` }));
+    const ctx = context(ALICE, {
+      ...seed(),
+      chat_channels: [...channels(), ...many],
+      chat_channel_members: many.map((d, i) => ({ _id: `cm-${i}`, channel_id: d._id, user_id: ALICE, added_by: BOB, added_at: i, _creationTime: i })),
+      chat_messages: [{ _id: "line-0", channel_id: "dm-0", user_id: BOB, content: "still here", created_at: 49_000 }],
+    }, indexed);
+    const ids = (await call(listChannels, ctx, { team_id: TEAM })).channels.map((c: any) => c._id);
+    expect(ids).toContain("dm-0");
+  });
+
+  test("DMs never count against the cap on named rooms", async () => {
+    const ctx = context(BOB, seed(), indexed);
+    const made = await call(createChannel, ctx, { team_id: TEAM, name: "deals" });
+    expect(made.created).toBe(true);
+  });
+});
+
 describe("searchMessages", () => {
   test("results carry the channel, the author, a snippet and a permalink", async () => {
     const ctx = context(ALICE);
@@ -882,6 +967,22 @@ describe("searchMessages", () => {
     const bobs = await call(searchMessages, ctx, { team_id: TEAM, q: "standup", from_user_id: BOB });
     expect(bobs.results.length).toBe(1);
     expect(bobs.results[0].user_id).toBe(BOB);
+  });
+
+  test("a filter with no words lists that sender's newest lines", async () => {
+    const ctx = context(ALICE);
+    setSystemTime(new Date(1_000_000));
+    await call(sendMessage, ctx, { channel_id: CHANNEL, content: "alice line" });
+    setSystemTime(new Date(2_000_000));
+    await call(sendMessage, as(ctx, BOB), { channel_id: CHANNEL, content: "older bob line" });
+    setSystemTime(new Date(3_000_000));
+    await call(sendMessage, as(ctx, BOB), { channel_id: CHANNEL, content: "newer bob line" });
+    setSystemTime();
+    const bobs = await call(searchMessages, ctx, { team_id: TEAM, q: "", from_user_id: BOB });
+    expect(bobs.results.map((r: any) => r.snippet)).toEqual(["newer bob line", "older bob line"]);
+    const room = await call(searchMessages, ctx, { team_id: TEAM, q: " ", channel_id: CHANNEL });
+    expect(room.results.length).toBe(3);
+    expect((await call(searchMessages, ctx, { team_id: TEAM, q: "" })).results).toEqual([]);
   });
 
   test("a DM hit carries kind and dm_key so the client can name it", async () => {
@@ -1369,6 +1470,65 @@ describe("the anchor in a thread", () => {
     expect(outsider.session_relay.skipped).toBe("no_access");
     expect(ctx.db._tables.pending_messages.length).toBe(2);
   });
+
+  test("a person's line at the top of a DM answers the session that posted there last", async () => {
+    // A session running as Bob DMs Alice a question; Alice answers at the top
+    // of the DM, not in its thread. The answer reaches the session, which
+    // answers at the top too, and its thinking row waits there.
+    const DM = "chat_channels_dm_pair" as any;
+    const seed = anchorTeamSeed({
+      conversations: [
+        { _id: CONV, user_id: BOB, title: "Anchor", status: "active", updated_at: 1 },
+        { _id: "conv-bob", user_id: BOB, session_id: "sess-bob", short_id: "jx7bobb", title: "<pasted_content id=\"375a\">\nRequested by Alice", agent_type: "claude_code", status: "active", updated_at: 1, team_id: TEAM, is_private: false },
+      ],
+      chat_channels: [...channels(), {
+        _id: DM, team_id: TEAM, name: "", kind: "dm", dm_key: dmKeyFor(String(TEAM), [ALICE, BOB].map(String)),
+        workspace: `restricted:${DM}`, created_by: BOB, created_at: 1_000, updated_at: 1_000,
+      }],
+      chat_channel_members: [
+        { _id: "cm-a", channel_id: DM, user_id: ALICE, added_by: BOB, added_at: 1 },
+        { _id: "cm-b", channel_id: DM, user_id: BOB, added_by: BOB, added_at: 1 },
+      ],
+    });
+    const ctx = context(BOB, seed);
+    const asked = await call(sendMessage, ctx, {
+      channel_id: DM, content: "Copy the 66 keys into the vault?", origin: "agent", origin_session_id: "sess-bob",
+    });
+    // The line wears the session's title as a person reads it.
+    expect(messagesIn(ctx).find((m: any) => String(m._id) === String(asked.message_id)).origin_session_title).toBe("Requested by Alice");
+
+    const alice = as(ctx, ALICE);
+    await call(sendMessage, alice, { channel_id: DM, content: "hm, let me look" });
+    const answer = await call(sendMessage, alice, { channel_id: DM, content: "do it" });
+    expect(answer.session_relay).toMatchObject({ delivered: true, session_short_id: "jx7bobb" });
+    // Each of Alice's lines reaches it, as two replies in a thread would; the
+    // later one quotes the whole exchange since the session's line.
+    const queued = ctx.db._tables.pending_messages;
+    expect(queued.map((p: any) => String(p.conversation_id))).toEqual(["conv-bob", "conv-bob"]);
+    const wake = queued[1].content;
+    expect(wake).toContain("Alice messaged you directly.");
+    expect(wake).toContain("You (earlier): Copy the 66 keys into the vault?");
+    expect(wake).toContain("Alice: hm, let me look");
+    expect(wake).toContain("Alice: do it");
+    expect(wake).toContain(`cast chat send --channel ${DM} "<your reply>"`);
+    expect(wake).not.toContain("--thread");
+    const thinking = messagesIn(ctx).filter((m: any) => m.agent_status === "thinking");
+    expect(thinking.length).toBe(1);
+    expect(thinking[0].thread_root_id).toBeUndefined();
+    expect(thinking[0].origin_session_id).toBe("conv-bob");
+
+    // The session answers at the top: its thinking row closes, and Alice's
+    // next line answers that answer, so it reaches the session again.
+    await call(sendMessage, ctx, { channel_id: DM, content: "Done: 66 copied.", origin: "agent", origin_session_id: "sess-bob" });
+    expect(messagesIn(ctx).filter((m: any) => m.agent_status === "thinking" && !m.deleted_at).length).toBe(0);
+
+    // Bob's own line in between means Alice is talking to Bob, not the session.
+    await call(sendMessage, ctx, { channel_id: DM, content: "thanks, I'll check it later" });
+    const toBob = await call(sendMessage, alice, { channel_id: DM, content: "sounds good" });
+    expect(toBob.session_relay.delivered).toBe(false);
+    expect(ctx.db._tables.pending_messages.length).toBe(2);
+  });
+
 
   test("a person's reply reaches a session that answered mid-thread, not only the thread's starter", async () => {
     const seed = anchorTeamSeed({
@@ -3465,6 +3625,49 @@ describe("agent channels: roles and sessions in chat", () => {
       .rejects.toMatchObject({ data: { code: "RATE_LIMITED" } });
   });
 
+  test("in a DM an agent's caps count since a person last wrote there, so a person's line restarts them", async () => {
+    const DM = "chat_channels_dm" as any;
+    const dmSeed = (extra: Record<string, any[]> = {}) => seed({
+      chat_channels: [...channels(), {
+        _id: DM, team_id: TEAM, name: "", kind: "dm", dm_key: dmKeyFor(String(TEAM), [ALICE, BOB].map(String)),
+        workspace: `restricted:${DM}`, created_by: ALICE, created_at: 1_000, updated_at: 1_000,
+      }],
+      chat_channel_members: [
+        { _id: "cm-a", channel_id: DM, user_id: ALICE, added_by: ALICE, added_at: 1 },
+        { _id: "cm-b", channel_id: DM, user_id: BOB, added_by: ALICE, added_at: 1 },
+      ],
+      ...extra,
+    });
+    const ctx = context(ALICE, dmSeed());
+    const agent = { channel_id: DM, origin: "agent" as const, origin_session_id: "sess-alice" };
+    const roots: string[] = [];
+    for (let i = 0; i < 5; i++) roots.push((await call(sendMessage, ctx, { ...agent, content: `root ${i}` })).message_id);
+    await expect(call(sendMessage, ctx, { ...agent, content: "root 6" }))
+      .rejects.toMatchObject({ data: { code: "RATE_LIMITED", message: expect.stringContaining("at most 5 threads in this conversation until a person writes in it") } });
+    for (let i = 0; i < 25; i++) await call(sendMessage, ctx, { ...agent, content: `reply ${i}`, thread_root_id: roots[0] });
+    await expect(call(sendMessage, ctx, { ...agent, content: "line 31", thread_root_id: roots[0] }))
+      .rejects.toMatchObject({ data: { code: "RATE_LIMITED", message: expect.stringContaining("at most 30 lines in this conversation until a person writes in it") } });
+
+    // Bob answers: both counts start again.
+    await call(sendMessage, as(ctx, BOB), { channel_id: DM, content: "and the eval for case 12?" });
+    await call(sendMessage, ctx, { ...agent, content: "case 12 passes" });
+    await call(sendMessage, ctx, { ...agent, content: "details", thread_root_id: roots[0] });
+
+    // An agent's line is not a person's: neither an anchor's reply nor a bot
+    // writing through chat.send restarts the count.
+    const capped = context(ALICE, dmSeed({
+      chat_messages: [
+        { _id: "dm-person", team_id: TEAM, channel_id: DM, user_id: BOB, content: "status?", created_at: 100, updated_at: 100 },
+        { _id: "dm-anchor", team_id: TEAM, channel_id: DM, user_id: BOT, author_kind: "agent", content: "green", created_at: 200, updated_at: 200 },
+        { _id: "dm-bot", team_id: TEAM, channel_id: DM, user_id: BOT, author_kind: "user", content: "digest", created_at: 300, updated_at: 300 },
+        { _id: "dm-session", team_id: TEAM, channel_id: DM, user_id: BOB, origin: "agent", content: "noted", created_at: 400, updated_at: 400 },
+      ],
+      chat_agent_quota: [{ _id: "q1", key: `post:${DM}:${ALICE}:sess-alice`, bucket: "since:100", count: 30, updated_at: 1 }],
+    }));
+    await expect(call(sendMessage, capped, { ...agent, content: "one more", thread_root_id: "dm-person" }))
+      .rejects.toMatchObject({ data: { code: "RATE_LIMITED", message: expect.stringContaining("until a person writes in it") } });
+  });
+
   test("an agent line rings the bell but never pushes a phone", async () => {
     const ctx = context(ALICE, seed({ chat_reads: [readRow(BOB, "all")] }));
     await call(sendMessage, ctx, { channel_id: CHANNEL, content: "machine line", origin: "agent", origin_session_id: "sess-alice" });
@@ -4424,6 +4627,26 @@ describe("session thinking rows", () => {
     // In a channel the hand is still its host, so an @role line reaches the role.
     const line = await call(sendMessage, ctx, { channel_id: CHANNEL, content: "filed", ...asHand });
     expect(messagesIn(ctx).find((m: any) => m._id === line.message_id)).toMatchObject({ user_id: BOB, author_kind: "user" });
+  });
+
+  test("a role's DM lives in the role's team, not the team its host is looking at", async () => {
+    const ctx = context(BOB, seed({
+      conversations: [
+        ...seed().conversations,
+        { _id: "conv-hand", user_id: BOB, session_id: "sess-hand", org_role_id: ROLE, title: "Build · ct-1", status: "active", updated_at: 1, team_id: TEAM, is_private: false },
+      ],
+      session_owners: [...seed().session_owners, { _id: "so-h", conversation_id: "conv-hand", user_id: BOB, added_at: 1 }],
+      team_memberships: [...memberships(), { _id: "m-bob-other", user_id: BOB, team_id: OTHER_TEAM, role: "member" }],
+    }));
+    ctx.db._tables.users.find((u: any) => u._id === BOB).active_team_id = OTHER_TEAM;
+    const asHand = { origin: "agent" as const, origin_session_id: "sess-hand" };
+
+    for (const args of [{ handles: ["alice"] }, { team_id: OTHER_TEAM, handles: ["alice"] }]) {
+      const dm = await call(openDm, ctx, { ...args, ...asHand });
+      expect(dm.team_id).toBe(TEAM);
+      const room = ctx.db._tables.chat_channels.find((c: any) => String(c._id) === String(dm.channel_id));
+      expect(room.team_id).toBe(TEAM);
+    }
   });
 
   test("a room member thinks at channel level; its turn ending closes the row only once it read the line", async () => {

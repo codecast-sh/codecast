@@ -123,6 +123,19 @@ describe("agent logins step (readyHostHome step 1)", () => {
     expect(agentLoginsBundleFor(host, undefined, { ...sources(), userId: "u1" }).bundle.codexTrustPaths).toEqual([]);
   });
 
+  test("agentLoginsBundleFor and pushAgentLoginsNow honour the host's login setting (#99)", () => {
+    fs.mkdirSync(path.join(home, ".aws"));
+    fs.writeFileSync(path.join(home, ".aws", "credentials"), "[default]\naws_access_key_id = AKIA\n");
+    fs.writeFileSync(path.join(home, ".netrc"), "machine x login a password b\n");
+    expect(agentLoginsBundleFor(host, undefined, { ...sources(), userId: "u1" }).bundle.files.map((f) => f.path).sort()).toEqual(["~/.aws/credentials", "~/.netrc"]);
+    const narrow = { ...host, logins: { off: ["aws", "netrc"] } };
+    expect(agentLoginsBundleFor(narrow, undefined, { ...sources(), userId: "u1" }).bundle.files).toEqual([]);
+    const pushed: Array<{ files: Array<{ path: string }> }> = [];
+    pushAgentLoginsNow(narrow, { config, deps: { pushClaude: () => ({ pushed: true }), push: (_h, b) => { pushed.push(b); return { pushed: true, kept: [], files: 0, deleted: 0, env: [], trust: 0 }; }, sources } });
+    expect(pushed).toHaveLength(1);
+    expect(pushed[0].files).toEqual([]);
+  });
+
   test("pushAgentLoginsNow: every source skipped still pushes a files=[] bundle, non-fatally, and reports the Claude push beside it", () => {
     fs.mkdirSync(path.join(home, ".codex"));
     fs.writeFileSync(path.join(home, ".codex", "auth.json"), JSON.stringify({ OPENAI_API_KEY: null, tokens: {} }));
@@ -250,21 +263,21 @@ describe("shared checkout helpers (ct-49428)", () => {
     expect(parseAcquireOutput(ROOT_WORKSPACE_NAME, `bun install v1\n${out}\n`)).toEqual({ name: ROOT_WORKSPACE_NAME, path: "/home/ubuntu/work/r", branch: "codecast/cloud-abc123", ports: { web: 3221 }, created: false });
   });
 
-  test("fetchRootOccupant applies the shared rule to cloud.hostSessions and honours excludeId", async () => {
+  test("fetchRootOccupant applies the shared rule to cloud.hostSessionsPage and honours excludeId", async () => {
     const rows = [
       { conversation_id: "conv_iso", short_id: "iso0001", title: "isolated", status: "active", cloud_workspace: "isolated", project_path: "/home/ubuntu/work/r/.codecast/worktrees/x" },
       { conversation_id: "conv_sh", short_id: "sh00001", title: "shared one", status: "active", cloud_workspace: "shared", cloud_checkout_path: "/home/ubuntu/work/r", project_path: "/home/ubuntu/work/r" },
     ];
     const queries: unknown[] = [];
-    const client = { query: async (_fn: unknown, args: unknown) => { queries.push(args); return rows; } };
-    const api = { cloud: { hostSessions: "hostSessions" } };
+    const client = { query: async (_fn: unknown, args: unknown) => { queries.push(args); return { rows, cursor: null, done: true }; } };
+    const api = {};
     expect(await fetchRootOccupant(client, api, "tok", "box", "/home/ubuntu/work/r")).toEqual({ conversation_id: "conv_sh", short_id: "sh00001", title: "shared one" });
-    expect(queries).toEqual([{ api_token: "tok", device_id: "box" }]);
+    expect(queries).toEqual([{ api_token: "tok", device_id: "box", cursor: null }]);
     expect(await fetchRootOccupant(client, api, "tok", "box", "/home/ubuntu/work/r", "conv_sh")).toBeNull();
     expect(await fetchRootOccupant(client, api, "tok", "box", "/home/ubuntu/work/other")).toBeNull();
     // hostSessions returns session_error as a boolean: a failed pending claim frees the root through it.
     const failed = [{ ...rows[1], cloud_placement: "pending", session_error: true }];
-    const failedClient = { query: async () => failed };
+    const failedClient = { query: async () => ({ rows: failed, cursor: null, done: true }) };
     expect(await fetchRootOccupant(failedClient, api, "tok", "box", "/home/ubuntu/work/r")).toBeNull();
   });
 

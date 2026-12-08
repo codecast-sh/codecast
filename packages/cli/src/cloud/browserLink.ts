@@ -31,7 +31,7 @@
 
 import * as os from "node:os";
 import { spawn, type ChildProcess } from "../proc.js";
-import { patchHost, readHosts, reachableRemoteHost, sshReachable, toRemoteHost, type CloudHost } from "../browser/cloudHost.js";
+import { patchHost, readHosts, hostHasLaptopGrant, reachableRemoteHost, sshReachable, toRemoteHost, type CloudHost } from "../browser/cloudHost.js";
 import type { RemoteHost } from "../remote/session-move.js";
 import { bridgeAddressStale, heldSshArgs } from "./agentBridge.js";
 import { HeldConnections } from "./heldConnection.js";
@@ -94,9 +94,9 @@ export function browserLinkArgs(host: RemoteHost, bridgePort: number, device: st
  */
 export function browserLinkRefusal(cloud: CloudHost, bridge: BridgeState | null, opts: { explicit?: boolean } = {}): string | null {
   if (cloud.shared) return "the host is shared with teammates: their sessions would drive this human's Chrome";
-  // The link carries the Chrome and, once the person grants it, the apps
-  // (computer/remoteGrant.ts): either one is reason to hold it.
-  const computer = !!cloud.laptopComputer;
+  // The link carries the Chrome and, once the person grants them, the apps
+  // (computer/remoteGrant.ts) and Messages (imsg/remote.ts): any one is reason to hold it.
+  const computer = hostHasLaptopGrant(cloud);
   if (cloud.laptopBrowser === false && !computer) return `turned off for this host; turning it on is your person's call: ${askToRun("Let this cloud host use your Chrome?", `cast browser extension link --host ${cloud.id}`)}`;
   if (!bridge?.token) return "this laptop's bridge is not set up: any `cast browser` command here sets it up";
   if (!bridge.extensionSeenAt && !computer) return "this laptop's Chrome extension was never paired: any `cast browser` command here puts the pairing card in front of your person";

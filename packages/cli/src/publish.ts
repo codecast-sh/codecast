@@ -9,12 +9,8 @@
 // in publishCommand.ts; this file owns IO: fs walks, HTTP, Chrome screenshots,
 // the fs.watch loop, and output.
 
-import * as crypto from "node:crypto";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { spawn } from "./proc.js";
-import { findChromeBinary, keychainArgs } from "./workspace/chrome.js";
 import { stdinText } from "./sendBody.js";
 import { inlineDecisionKit, usesDecisionKit } from "./decisionKit.js";
 import type { Command } from "commander";
@@ -38,17 +34,22 @@ import {
   type AccessFlagValues,
   type ArtifactLsRow,
 } from "./publishCommand.js";
-import { apiPost, apiUpload, type PublishDeps } from "./castApi.js";
+import { apiPost, type PublishDeps } from "./castApi.js";
+import { uploadLargeFiles, uploadMedia } from "./publishUpload.js";
+export { INLINE_BUDGET_BYTES, pathsToUpload, uploadLargeFiles, uploadMedia, uploadMediaFile } from "./publishUpload.js";
 import { CAST_PLAYER_GUIDE, describePageAnchor, pageEmbedUrl, pageIsMotion, pageUsesPlayer, parsePageAnchor } from "@codecast/shared/contracts";
-import { commandGroup } from "./commandGroups.js";
+import { commandGroup } from "./commandGroupLookup.js";
 import { addVerbHelp, type VerbHelpSpec } from "./verbHelp.js";
 import { verbTypoNextStep } from "./commandSuggestion.js";
+import { runPublishUnwatch, runPublishWatch } from "./publishWatch.js";
 import { jsonText, parseKeyValue, readInlinePageData, readPageData, runPublishData, runPublishState, type StateWrite } from "./publishData.js";
 import { PAGE_DATA_FILE } from "@codecast/shared/contracts/pageData";
 import { captureMotionThumb, renderMotion, splitMotionOutputs, staleRenderNote } from "./publishMotion.js";
+import { captureThumb } from "./publishThumb.js";
+import { appInstallLine, declaredApp, localAppIconProblem, parsePageTarget, runPublishApps, runPublishInstall, runPublishUninstall, type GateKeys } from "./publishApps.js";
+import type { PageApp } from "@codecast/shared/contracts/pageApp";
 
 const WATCH_DEBOUNCE_MS = 400;
-const THUMB_TIMEOUT_MS = 10_000;
 
 // ── bundle walk ──────────────────────────────────────────────────────────────
 
@@ -66,75 +67,9 @@ export function walkBundleDir(dir: string): string[] {
   return filterBundlePaths(out);
 }
 
-// ── thumbnail capture ────────────────────────────────────────────────────────
-
-/** The same Chrome discovery every launcher uses (CHROME_PATH, app bundles, PATH). */
-export const findChrome = findChromeBinary;
-
-/** The headless command line for one thumbnail. Pure, so the flag set is
- * testable without spawning a browser. The throwaway profile dir keeps the
- * capture off the human's real profile (which a running Chrome holds locked)
- * and, with the keychain flag, off the macOS keychain when the home has none. */
-export function thumbArgs(entryHtmlAbsPath: string, outPng: string, profileDir: string, extraArgs: string[] = []): string[] {
-  return [
-    "--headless=new",
-    `--screenshot=${outPng}`,
-    `--user-data-dir=${profileDir}`,
-    "--window-size=1200,630",
-    "--hide-scrollbars",
-    "--disable-gpu",
-    "--no-first-run",
-    ...keychainArgs(),
-    ...extraArgs,
-    `file://${entryHtmlAbsPath}`,
-  ];
-}
-
-/** A whole PNG: the signature up front and the IEND chunk closing it, so a
- * screenshot still being written never passes for a finished one. */
-export function isCompletePng(bytes: Buffer): boolean {
-  return bytes.length > 20 && bytes.readUInt32BE(0) === 0x89504e47 && bytes.subarray(-8, -4).toString("latin1") === "IEND";
-}
-
-/** Headless-Chrome 1200x630 screenshot of a local html file → base64 png.
- * ANY failure (no Chrome, timeout, bad exit) returns null silently — a
- * thumbnail must never block or delay a publish beyond its timeout.
- *
- * The shot is taken the moment the file is whole, not when Chrome exits:
- * Chrome 154 writes the screenshot and then never quits, in every headless
- * mode, so waiting on its exit turned every capture into a timeout. Chrome is
- * killed with SIGKILL either way (SIGTERM is ignored while it starts under load). */
-export async function captureThumb(entryHtmlAbsPath: string, opts: { extraArgs?: string[]; timeoutMs?: number } = {}): Promise<string | null> {
-  try {
-    const chrome = findChrome();
-    if (!chrome) return null;
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-thumb-"));
-    const outPng = path.join(tmpDir, "thumb.png");
-    const child = spawn(chrome, thumbArgs(entryHtmlAbsPath, outPng, path.join(tmpDir, "profile"), opts.extraArgs), { stdio: "ignore" });
-    try {
-      const deadline = Date.now() + (opts.timeoutMs ?? THUMB_TIMEOUT_MS);
-      let exited = false;
-      child.once("exit", () => { exited = true; });
-      child.once("error", () => { exited = true; });
-      while (Date.now() < deadline) {
-        const bytes = fs.existsSync(outPng) ? fs.readFileSync(outPng) : null;
-        if (bytes && isCompletePng(bytes)) return bytes.toString("base64");
-        if (exited) return null;
-        await new Promise((r) => setTimeout(r, 100));
-      }
-      return null;
-    } finally {
-      child.kill("SIGKILL");
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  } catch {
-    return null;
-  }
-}
-
 // ── publish payload assembly ─────────────────────────────────────────────────
 
-interface PublishPayload {
+export interface PublishPayload {
   title: string;
   source_path: string;
   kind?: "markdown" | "bundle";
@@ -249,6 +184,7 @@ export function printPublishResult(
   title: string,
   access?: Record<string, unknown>,
   showsVideo?: boolean,
+  app?: PageApp | null,
 ): void {
   console.log(`${fmt.success(icons.check)} ${fmt.highlight(title)}  ${versionLine(result)}`);
   console.log(`  ${fmt.accent(result.url)}`);
@@ -265,6 +201,9 @@ export function printPublishResult(
   }
   if (result.data) {
     console.log(`  ${fmt.label("data:")} ${result.data.queries} live quer${result.data.queries === 1 ? "y" : "ies"} in ${result.data.workspace}; check them with \`cast publish data ${result.url.split("/").pop()}\``);
+  }
+  if (app) {
+    console.log(`  ${fmt.label("app:")} ${appInstallLine(result.url.split("/").pop()!, app)}`);
   }
   if (showsVideo) {
     console.log(`  ${fmt.label("video:")} plays in the cast player; \`cast publish video\` covers chapters and styling it to the page`);
@@ -318,6 +257,7 @@ async function runLs(deps: PublishDeps, json: boolean): Promise<void> {
   }
   const rows: ArtifactLsRow[] = result.artifacts ?? [];
   for (const line of formatArtifactTable(rows)) console.log(line);
+  if (result.truncated) console.log(fmt.muted(`  showing the ${rows.length} most recently updated pages; any page opens by slug or path with cast publish open`));
 }
 
 async function runRm(deps: PublishDeps, target: string, json: boolean): Promise<void> {
@@ -348,17 +288,7 @@ async function runRollback(deps: PublishDeps, target: string, versionArg: string
 }
 
 async function runOpen(deps: PublishDeps, target: string, json: boolean): Promise<void> {
-  const result = await apiPost(deps, "/cli/artifacts/list", {}, { read: true });
-  const rows: ArtifactLsRow[] = result.artifacts ?? [];
-  const abs = fs.existsSync(target) ? path.resolve(target) : null;
-  const suffix = target.startsWith("/") ? target : `/${target}`;
-  const row = rows.find(
-    (r: any) => r.slug === target || r.source_path === abs || r.source_path === target || r.source_path?.endsWith(suffix),
-  );
-  if (!row) {
-    console.error(fmt.error(`No published page matches "${target}" — see cast publish ls`));
-    process.exit(1);
-  }
+  const row = await resolveRow(deps, target);
   if (json) {
     console.log(JSON.stringify(row, null, 2));
     return;
@@ -377,21 +307,24 @@ async function runOpen(deps: PublishDeps, target: string, json: boolean): Promis
 // backend surface.
 
 /** Find one of the caller's artifacts by slug, absolute path, or path suffix. */
-async function resolveRow(deps: PublishDeps, target: string): Promise<ArtifactLsRow> {
-  const result = await apiPost(deps, "/cli/artifacts/list", {}, { read: true });
-  const rows: ArtifactLsRow[] = result.artifacts ?? [];
-  const abs = fs.existsSync(target) ? path.resolve(target) : null;
-  const suffix = target.startsWith("/") ? target : `/${target}`;
-  const matches = rows.filter(
-    (r: any) => r.slug === target || r.source_path === abs || r.source_path === target || r.source_path?.endsWith(suffix),
-  );
-  if (matches.length > 1) {
-    console.error(fmt.error(`"${target}" matches ${matches.length} published pages — use a slug:`));
+export async function resolveRow(deps: PublishDeps, target: string): Promise<ArtifactLsRow> {
+  // The server resolves the target itself: fetching the whole list to filter
+  // here went over Convex's read limit on accounts with thousands of pages.
+  const abs = fs.existsSync(target) ? path.resolve(target) : undefined;
+  const result = await apiPost(deps, "/cli/artifacts/list", { target, ...(abs ? { path: abs } : {}) }, { read: true });
+  const matches: ArtifactLsRow[] = result.artifacts ?? [];
+  const total: number = result.matched ?? matches.length;
+  if (total > 1) {
+    console.error(fmt.error(`"${target}" matches ${total} published pages — use a slug:`));
     for (const m of matches) console.error(`  ${m.slug}  ${m.title}`);
+    if (total > matches.length) console.error(fmt.muted(`  … and ${total - matches.length} more`));
     process.exit(1);
   }
   if (!matches.length) {
-    console.error(fmt.error(`No published page matches "${target}" — see cast publish ls`));
+    const why = result.scan_limited
+      ? "only your newest 2000 pages were searched by path suffix; pass the slug or the absolute path"
+      : "see cast publish ls";
+    console.error(fmt.error(`No published page matches "${target}" — ${why}`));
     process.exit(1);
   }
   return matches[0];
@@ -563,6 +496,16 @@ async function runLinks(deps: PublishDeps, target: string, json: boolean): Promi
   console.log(`${fmt.label("live:")}   ${row.url}?live=1 ${fmt.muted("(auto-reloads on new versions)")}`);
 }
 
+// ── installed apps ──────────────────────────────────────────────────────────
+
+/** The page an install verb names: a URL or slug as given (with the gate keys a URL carries), else one of your pages by path. */
+async function resolveAppTarget(deps: PublishDeps, target: string): Promise<{ slug: string; title?: string; gate: GateKeys }> {
+  const named = fs.existsSync(target) ? null : parsePageTarget(target);
+  if (named) return named;
+  const row = await resolveRow(deps, target);
+  return { slug: row.slug, title: row.title, gate: {} };
+}
+
 // ── publish + watch ──────────────────────────────────────────────────────────
 
 interface PublishOptions {
@@ -609,85 +552,15 @@ export function publishRequestBody(
   };
 }
 
-// Media already uploaded this run, so --watch republishes don't rehash big files.
-const uploadedMedia = new Map<string, string>();
-
-/** Upload one video or audio file to media hosting (R2, keyed by its content
- * hash) and return its public URL; the same bytes already there upload nothing.
- * `label` names the file in progress lines and errors. */
-export async function uploadMediaFile(deps: PublishDeps, abs: string, label: string): Promise<{ url: string; bytes: number; existed: boolean }> {
-  const size = fs.statSync(abs).size;
-  const hash = crypto.createHash("sha256");
-  for await (const chunk of fs.createReadStream(abs)) hash.update(chunk as Buffer);
-  const ext = path.extname(abs).slice(1).toLowerCase();
-  const signed = await apiPost(deps, "/cli/media/sign", { sha256: hash.digest("hex"), size, ext }, { exitOnError: false });
-  if (!signed.exists) {
-    process.stderr.write(fmt.muted(`uploading ${label} (${formatBytes(size)})\n`));
-    const put = await fetch(signed.upload_url, {
-      method: "PUT",
-      headers: { "Content-Type": signed.content_type ?? "application/octet-stream", "Cache-Control": "public, max-age=31536000, immutable" },
-      body: await fs.openAsBlob(abs),
-    });
-    if (!put.ok) throw new Error(`Upload of ${label} failed (${put.status}): ${(await put.text()).slice(0, 200)}`);
-  }
-  return { url: signed.url as string, bytes: size, existed: !!signed.exists };
-}
-
-/** Upload each media file to R2 (skipped when the same bytes are already there)
- * and add it to the bundle as a path that the server redirects to the upload. */
-export async function uploadMedia(deps: PublishDeps, payload: PublishPayload): Promise<void> {
-  for (const m of payload.media ?? []) {
-    const stat = fs.statSync(m.abs);
-    const cacheKey = `${m.abs}:${stat.size}:${stat.mtimeMs}`;
-    let url = uploadedMedia.get(cacheKey);
-    if (!url) {
-      url = (await uploadMediaFile(deps, m.abs, m.path)).url;
-      uploadedMedia.set(cacheKey, url);
-    }
-    payload.files!.push({ path: m.path, media_url: url, size: stat.size });
-  }
-}
-
-/** File bytes the publish body carries inline. The server decodes them inside a
- * 64 MB heap, so past this the biggest files go up first as raw uploads. */
-export const INLINE_BUDGET_BYTES = 4 * 1024 * 1024;
-
-/** Paths to upload ahead of the publish, biggest first, until the inline rest fits the budget. The entry page always stays inline. */
-export function pathsToUpload(files: Array<{ path: string; size: number }>, entryPath: string | null, budget = INLINE_BUDGET_BYTES): string[] {
-  let inline = files.reduce((sum, f) => sum + f.size, 0);
-  const out: string[] = [];
-  for (const f of [...files].sort((a, b) => b.size - a.size)) {
-    if (inline <= budget) break;
-    if (f.path === entryPath) continue;
-    out.push(f.path);
-    inline -= f.size;
-  }
-  return out;
-}
-
-export async function uploadLargeFiles(deps: PublishDeps, payload: PublishPayload): Promise<void> {
-  if (payload.kind !== "bundle" || !payload.files) return;
-  const inline = payload.files.filter((f) => f.content_b64 !== undefined);
-  const bytes = new Map(inline.map((f) => [f.path, Buffer.from(f.content_b64!, "base64")]));
-  const entry = payload.entryHtmlPath ? path.relative(payload.source_path, payload.entryHtmlPath).split(path.sep).join("/") : null;
-  const chosen = new Set(pathsToUpload(inline.map((f) => ({ path: f.path, size: bytes.get(f.path)!.byteLength })), entry));
-  for (const f of payload.files) {
-    if (!chosen.has(f.path)) continue;
-    const b = bytes.get(f.path)!;
-    process.stderr.write(fmt.muted(`uploading ${f.path} (${formatBytes(b.byteLength)})\n`));
-    const { upload_id } = await apiUpload(deps, `/cli/artifacts/upload?path=${encodeURIComponent(f.path)}`, new Blob([b]), { exitOnError: false });
-    delete f.content_b64;
-    f.upload_id = upload_id;
-  }
-}
-
 export async function publishOnce(
   deps: PublishDeps,
   absPath: string,
   options: PublishOptions,
   extra: { access?: Record<string, unknown>; sessionRef?: string; withThumb: boolean; forceNew: boolean; exitOnError: boolean },
-): Promise<{ result: any; title: string; showsVideo: boolean; skipped: NonNullable<PublishPayload["skipped"]> }> {
+): Promise<{ result: any; title: string; showsVideo: boolean; skipped: NonNullable<PublishPayload["skipped"]>; app: PageApp | null }> {
   const payload = buildPublishPayload(absPath, options.title);
+  const iconProblem = await localAppIconProblem(payload);
+  if (iconProblem) throw new Error(iconProblem);
   await uploadMedia(deps, payload);
   await uploadLargeFiles(deps, payload);
   let thumbB64: string | undefined;
@@ -701,7 +574,7 @@ export async function publishOnce(
     { exitOnError: extra.exitOnError },
   );
   const page = payload.content ?? (payload.entryHtmlPath ? fs.readFileSync(payload.entryHtmlPath, "utf-8") : "");
-  return { result, title: payload.title, showsVideo: pageUsesPlayer(page), skipped: payload.skipped ?? [] };
+  return { result, title: payload.title, showsVideo: pageUsesPlayer(page), skipped: payload.skipped ?? [], app: declaredApp(payload.data) };
 }
 
 const EDGE_WARM_TIMEOUT_MS = 3_000;
@@ -751,9 +624,10 @@ async function runPublish(deps: PublishDeps, target: string, options: PublishOpt
   let result: any;
   let title: string;
   let showsVideo = false;
+  let app: PageApp | null = null;
   try {
     let skipped: NonNullable<PublishPayload["skipped"]>;
-    ({ result, title, showsVideo, skipped } = await publishOnce(deps, absPath, options, {
+    ({ result, title, showsVideo, skipped, app } = await publishOnce(deps, absPath, options, {
       access,
       sessionRef,
       withThumb: true,
@@ -773,7 +647,7 @@ async function runPublish(deps: PublishDeps, target: string, options: PublishOpt
   } else if (options.url) {
     console.log(result.url);
   } else {
-    printPublishResult(result, title, access, showsVideo);
+    printPublishResult(result, title, access, showsVideo, app);
   }
   await warmEdge(deps, result, access);
   if (options.open && result?.url) await open(result.url).catch(() => {});
@@ -838,8 +712,8 @@ async function runPublish(deps: PublishDeps, target: string, options: PublishOpt
 
 // ── registration ─────────────────────────────────────────────────────────────
 
-const PUBLISH_VERBS = ["ls", "rm", "rollback", "open", "versions", "comments", "viewers", "links", "set", "data", "state", "video"];
-const PUBLISH_USAGE = "Usage: cast publish <file.html|file.md|dir> [--title T] [--task ct-N]; or a subcommand: ls | rm | rollback | open | versions | comments | viewers | links | set | data | state | video (each takes <slug|path>; cast publish --help)";
+const PUBLISH_VERBS = ["ls", "rm", "rollback", "open", "versions", "comments", "viewers", "links", "set", "data", "state", "watch", "unwatch", "video", "install", "uninstall", "apps"];
+const PUBLISH_USAGE = "Usage: cast publish <file.html|file.md|dir> [--title T] [--task ct-N]; or a subcommand: ls | rm | rollback | open | versions | comments | viewers | links | set | data | state | watch | unwatch | video | install | uninstall | apps (each takes <slug|path>; cast publish --help)";
 
 const GATE_FLAGS = ["--password", "--password-stdin", "--no-password", "--email-gate", "--no-email-gate", "--expires", "--edit-mode", "--session", "--no-session", "--comments", "--no-comments"];
 
@@ -857,16 +731,31 @@ export const PUBLISH_VERB_HELP: Record<string, VerbHelpSpec> = {
   data: { usage: "cast publish data <slug|path> [query-id] [--refresh] [--json]", summary: "A page's live queries and their latest rows", flags: ["--refresh", "--json"] },
   state: {
     usage: "cast publish state <slug|path> [collection] [--set key=<json> | --insert <json> | --patch key=<json> | --delete key | --clear] [--json]",
-    summary: "A page's state collections and their rows; one write first when a write flag is given (as the owner)",
+    summary: "A page's state collections, their rows and who watches them; one write first when a write flag is given (as your account would in the app, stamped with this session)",
     flags: ["--set", "--insert", "--patch", "--delete", "--clear", "--json"],
   },
+  watch: {
+    usage: "cast publish watch <slug|url|path> [collection...] [--prompt <text>] [--spawn]",
+    summary: "Wake this session when people change the page's state: each burst of writes is one turn listing what changed",
+    flags: ["--prompt", "--spawn"],
+    note: "An event trigger (cast trigger ls shows it). --prompt replaces the default brief; --spawn runs each wake in a fresh session instead.",
+  },
+  unwatch: { usage: "cast publish unwatch <slug|url|path> [--all]", summary: "Stop this session's watch of a page (--all: every watch of yours on it)", flags: ["--all"] },
+  install: {
+    usage: "cast publish install <slug|url|path> [--json]",
+    summary: "Open Codecast's install sheet for a page on this computer, where the person picks its permissions and confirms",
+    flags: ["--json"],
+    note: "The CLI never installs or grants anything. A URL's gate keys (?k=, ?e=, ?m=) go along; your own pages need none.",
+  },
+  uninstall: { usage: "cast publish uninstall <slug|url|path> [--json]", summary: "Open Codecast's confirm to uninstall a page installed as an app; it stays until the person confirms", flags: ["--json"] },
+  apps: { usage: "cast publish apps [--json]", summary: "The pages installed as apps on this computer, with the version and permissions each was granted", flags: ["--json"] },
   video: { usage: "cast publish video", summary: "How a page plays video in the cast player: chapters, styling, and hosting", note: "Run it bare to print the guide. A page with a <video> or <cast-player> publishes like any other." },
 };
 
 export function registerPublishCommand(program: Command, deps: PublishDeps): void {
   addVerbHelp(program.command("publish"), PUBLISH_VERB_HELP)
     .description(commandGroup("publish").description)
-    .argument("[target]", "file.html, file.md, or a directory; or a subcommand: ls | rm | rollback | open | versions | comments | viewers | links | set | data | video")
+    .argument("[target]", "file.html, file.md, or a directory; or a subcommand: ls | rm | rollback | open | versions | comments | viewers | links | set | data | state | watch | unwatch | video | install | uninstall | apps")
     .argument("[args...]", "subcommand arguments")
     .option("--title <title>", stdinText("Override the page title (default: <title> tag / first heading / filename)"))
     .option("--new", "Publish under a fresh URL even if this path was published before")
@@ -897,6 +786,9 @@ export function registerPublishCommand(program: Command, deps: PublishDeps): voi
     .option("--patch <key=json>", "state: merge an object into a row")
     .option("--delete <key>", "state: delete one row")
     .option("--clear", "state: delete every row of the collection")
+    .option("--prompt <text>", stdinText("watch: the brief each wake starts with (default: answer on the page)"))
+    .option("--spawn", "watch: run each wake in a fresh session instead of this one")
+    .option("--all", "unwatch: stop every watch of yours on the page, not only this session's")
     .action(async (target: string | undefined, args: string[], options: PublishOptions) => {
       const json = !!options.json;
       if (!target) {
@@ -905,6 +797,17 @@ export function registerPublishCommand(program: Command, deps: PublishDeps): voi
       }
       if (target === "ls") return runLs(deps, json);
       if (target === "video" && !fs.existsSync(target)) return void console.log(CAST_PLAYER_GUIDE);
+      if (target === "apps" && !fs.existsSync(target)) return runPublishApps(deps.getCliEndpoint().siteUrl, json);
+      if ((target === "install" || target === "uninstall") && !fs.existsSync(target)) {
+        if (!args[0]) {
+          console.error(fmt.error(`Usage: ${PUBLISH_VERB_HELP[target].usage}`));
+          process.exit(1);
+        }
+        const page = await resolveAppTarget(deps, args[0]);
+        const { siteUrl } = deps.getCliEndpoint();
+        if (target === "install") return runPublishInstall(page, siteUrl, json);
+        return runPublishUninstall(page.slug, siteUrl, json);
+      }
       if (target === "rm") {
         if (!args[0]) {
           console.error(fmt.error("Usage: cast publish rm <slug|path>"));
@@ -971,6 +874,16 @@ export function registerPublishCommand(program: Command, deps: PublishDeps): voi
           process.exit(1);
         }
         return runPublishState(deps, args[0], args[1], write, { json });
+      }
+      if ((target === "watch" || target === "unwatch") && !fs.existsSync(target)) {
+        if (!args[0]) {
+          console.error(fmt.error(`Usage: ${PUBLISH_VERB_HELP[target].usage}`));
+          process.exit(1);
+        }
+        const page = fs.existsSync(args[0]) ? path.resolve(args[0]) : args[0];
+        const o = options as { prompt?: string; spawn?: boolean; all?: boolean };
+        if (target === "watch") return runPublishWatch(program, deps, page, args.slice(1), { prompt: o.prompt, spawn: o.spawn });
+        return runPublishUnwatch(program, deps, page, { all: o.all });
       }
       if (target === "open" && !fs.existsSync(target)) {
         if (!args[0]) {

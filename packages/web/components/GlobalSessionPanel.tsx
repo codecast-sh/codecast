@@ -3,6 +3,7 @@ import { InboxDecisionQueue } from "./decisions/InboxDecisionQueue";
 import { forkTreeRootId } from "../lib/forkTreeRoot";
 import React, { useState, useCallback, useRef, memo, useMemo } from "react";
 import { useWatchEffect } from "../hooks/useWatchEffect";
+import { useHiddenBucketsOpen } from "../hooks/useHiddenBucketsOpen";
 import { useConvex, useMutation, useQuery } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
@@ -13,25 +14,29 @@ import { BulkSessionMenuItems, InboxSelectionBar, MoveToDeviceSubmenu } from "./
 import { labelSessions } from "../lib/labelSessions";
 import { selectionGesture, selectionIdsFor, useInboxSelection } from "../lib/inboxSelection";
 import { useEventListener } from "../hooks/useEventListener";
+import { rowDropAt, useAdoptDrag } from "../hooks/useAdoptDrag";
+import { AdoptHint } from "./inbox/AdoptHint";
 import { copyToClipboard, formatShortDate } from "../lib/utils";
 import { LoginCodePaste } from "./LoginCodePaste";
-import type { ThreadStateStatus } from "@codecast/shared/contracts";
 import { ORG_STATE_META } from "./org/orgMeta";
 import { StatusDot } from "./StatusDot";
 import type { WorkState } from "@codecast/shared/contracts";
-import { useInboxStore, useTrackedStore, InboxSession, InboxViewMode, flatViewComparator, flatViewSessions, chipMatchesSession, computeManualSortKey, isConvexId, placeInboxRows, placementDecisionsSig, getProjectName, pendingSendWakeSig, freshReviveRequestIds, isSessionHidden, convBucketMap, sessionUnreadMap, sessionUnreadWakeSig, chipBucketFilters, chipFilterOpts, chipProjectFilters, passesFilterTerms, projectAxisKeys, projectOfFromState, groupSessionsForLabelView, groupSessionsByPlan, groupSessionsForOrgLens, isOrgLensMode, orgLensAvailable, orgLensSourcesOf, orgLensWakeSig, ORG_LENS_MODES, sessionWorkState, selectFavoriteSessions, isFavoriteInStore, sortLabels, computeChipCounts, BucketItem } from "../store/inboxStore";
+import { useInboxStore, useTrackedStore, InboxSession, InboxViewMode, flatViewComparator, flatViewSessions, chipMatchesSession, chipFilterSection, computeManualSortKey, isConvexId, placeInboxRows, placementDecisionsSig, getProjectName, pendingSendWakeSig, isSessionHidden, convBucketMap, sessionUnreadMap, sessionUnreadWakeSig, chipBucketFilters, chipFilterOpts, chipProjectFilters, passesFilterTerms, priorityRankOfFromState, cardPriorityRankOf, priorityChipRows, projectAxisKeys, projectOfFromState, groupSessionsForLabelView, groupSessionsByPlan, groupSessionsByMachine, groupSessionsForOrgLens, isOrgLensMode, orgLensAvailable, orgLensSourcesOf, orgLensWakeSig, ORG_LENS_MODES, sessionWorkState, personSessionWorkState, selectFavoriteSessions, isFavoriteInStore, sortLabels, computeChipCounts, BucketItem } from "../store/inboxStore";
+import { inboxFoldsOf } from "../store/inboxFolds";
 import { hiddenBucketTree, killAllIds } from "../store/hiddenBucketTree";
-import { sessionsWakeSig, teamInboxIdsOf, resolveInboxViewMode, resolveShowOld, resolveShowSubagents, sectionHeaderCount, classifySession, inboxNestParentOf, isSpawnedWorker, nestsWorkers, NEW_SESSION_HOLD_MS, ensureHydrated } from "../store/inboxStore";
+import { sessionsWakeSig, teamInboxIdsOf, resolveInboxViewMode, resolveInboxOldestFirst, manualOrderKeysForDrop, resolveShowOld, classifySession, inboxNestParentOf, drawnUnderParentIds, flatHeaderCount, isSpawnedWorker, nestsWorkers, NEW_SESSION_HOLD_MS, ensureHydrated } from "../store/inboxStore";
 import { loadMoreKilledSessions } from "../hooks/killedShelf";
-import { makeCollectionSig } from "../store/wakeSig";
-import { useCoarseNow } from "../hooks/useCoarseNow";
+import { makeCollectionSig, shellUiSig } from "../store/wakeSig";
+import { INBOX_CLOCK_MS, useCoarseNow } from "../hooks/useCoarseNow";
 import { LivePulseDot } from "./SessionActivityLine";
 import { useTriggerKillNotice } from "../hooks/useTriggerKillNotice";
-import { AUTO_CONTINUE_WINDOW_MS, fleetAccount, isFleetProfile, actedBlockedConversations, skippedBlockedWorkers, blockedHeadlineCause, isBlockedConversation, isCurrentBlock, isSubagentConversation, isUsageExhausted, LOGIN_FLOW_STALE_MS, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
-import { contextShareOf, formatIdle, formatShare, formatTokens, restartPlan, restartReloadsContext } from "@codecast/convex/convex/wakeCost";
-import { withSafetyBlock } from "@codecast/shared/contracts";
+import { useKillWithReview } from "../hooks/useKillWithReview";
+import { actedBlockedConversations, skippedBlockedWorkers, blockedHeadlineCause, LOGIN_FLOW_STALE_MS, runsOwnFleet, type CcUsage } from "@codecast/convex/convex/ccAccountsShared";
+import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
+import { contextShareOf, formatShare, formatTokens, restartPlan, restartReloadsContext } from "@codecast/convex/convex/wakeCost";
+import { groupSharedBlockers, isClosedSession } from "@codecast/shared/contracts";
 import { contextWindowTokens, restartShareOfRemaining, formatCountdown } from "@codecast/shared/contracts";
-import { fallbackProfiles, rankByHeadroom, exhaustedLabel, USER_RESTS, describeDecision, pendingProposal, type UserRest } from "@codecast/shared/contracts";
+import { USER_RESTS, describeDecision, pendingProposal, type UserRest } from "@codecast/shared/contracts";
 import { sessionLiveAt } from "../lib/liveness";
 import { TooltipProvider } from "./ui/tooltip";
 import { cleanTitle } from "../lib/conversationProcessor";
@@ -45,7 +50,10 @@ import { scrollRowIntoView } from "../lib/scrollRowIntoView";
 import { useTriggers, fetchTriggerRuns } from "../hooks/useSyncTriggers";
 import { TriggerRunList, useTriggerRuns, openRunInStore, type TriggerRun } from "./TriggerRunHistory";
 import { TriggerRowItem, TriggerHomeHeader, SchedChildArrow, SchedHealthDot, SchedFireBadge } from "./TriggerRow";
-import { DormantClaimRow, DormantWakeRow } from "./inbox/DormantWakeRows";
+import { DormantClaimRow } from "./inbox/DormantWakeRows";
+import { ActivityUnderLine, type RowActivity } from "./inbox/ActivityLine";
+import { movedWeight as movedWeightOf } from "../lib/railActivity";
+import { useRailDormantSplit } from "../hooks/useRailDormantSplit";
 import { WAKE_BADGE, RUNNING_BADGE_TONE } from "../lib/triggerBadges";
 import { schedAccent, type SchedAccent } from "../lib/triggerAccent";
 // Who is speaking on each row (docs/architecture/session-characters.md S3).
@@ -58,30 +66,40 @@ import { isUnderRole } from "@codecast/shared/contracts";
 import { AuthErrorBadge } from "./AuthErrorBadge";
 import { toast } from "sonner";
 import { toastWriteError } from "../lib/dispatchBinding";
-import { animatedHideSessions, fileSessionsAsRest } from "../store/undoActions";
+import { animatedCloseSessions, animatedHideSessions, fileSessionsAsRest } from "../store/undoActions";
 
 import { soundKill } from "../lib/sounds";
 import { latestSessionCommand, requestAccountSwitchCommand, switchPending } from "../lib/sessionCommands";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
-import { X, ChevronsRight, ChevronRight, ChevronDown, Star, Workflow, Play, Pause, Settings2, ArrowUpRight, Zap, Copy, ArrowUp, ArrowDown } from "lucide-react";
+import { X, ChevronsRight, ChevronRight, ChevronDown, Star, Workflow, Play, Pause, Settings2, ArrowUpRight, Zap, Copy, ArrowUp, ArrowDown, Globe } from "lucide-react";
 import { InboxViewPicker } from "./InboxViewPicker";
-import { ContinueAccountPicker } from "./ContinueAccountPicker";
+import { BlockedLaneRow } from "./BlockedLaneRow";
+import { SharedBlockerCard } from "./inbox/SharedBlockerCard";
+import { blockedLanes, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
+import { useAccountPool, useSyncAccountPool } from "../hooks/useSyncAccountPool";
 import { localDeviceIdOf } from "../hooks/useLocalDeviceId";
 import { InboxViewOptions, type CardBarsMode } from "./InboxViewOptions";
 import { CardWorkersLine } from "./inbox/SessionCardParts";
-import { foldedRunning } from "../lib/foldedSubagents";
+import { railRowSelector } from "../lib/subagentRows";
+import { blockedInboxSessions, sectionWindow, staleInboxSessions, useCardSubagents } from "../hooks/useCardSubagents";
 import { resolveCardBars } from "../lib/uiPrefDefaults";
 import { inboxViewModes } from "../store/inboxViewModes";
+import { browserTabsByConversation, groupSessionsByBrowser, type BrowserTabRow } from "../store/browserTabsView";
+import { SessionBrowserTabs } from "./inbox/SessionBrowserTabs";
 import { SessionCard } from "./inbox/SessionCard";
 import { SectionHeader } from "./inbox/SectionHeader";
+import { HiddenBucketHead } from "./inbox/HiddenBucketHead";
 import { hostedStopOf, hostedStopsSig, lastAskOf, lastNoticeKind, splitHostedStops } from "../lib/hostedNotice";
 import { actionFor } from "./conversation/HostedNotice";
 import { useThinkingAvailable } from "./simple/assistantPromise";
 import { useUpgradesOpen } from "./simple/billing";
 import type { NoticeKind } from "@codecast/shared/contracts/assistant";
 import { LabelChipsRow } from "./LabelChipsRow";
+import { DeviceIcon, deviceDisplayName, useRosterMachines } from "./DeviceBadge";
+import { Mark } from "./Mark";
+import { machineIdOfChipKey, workspaceRefOfChipKey } from "../store/workProjects";
 import { RailFilterMenu } from "./RailFilterMenu";
-import { useIsModernFocused } from "../hooks/useVisualStyle";
+import { useIsModernFocused, useIsModernStyle } from "../hooks/useVisualStyle";
 import { isParkedDispatchError } from "../store/mutativeMiddleware";
 import { useTitlebarHead } from "../hooks/useTitlebarHead";
 import { useMountEffect } from "../hooks/useMountEffect";
@@ -89,7 +107,9 @@ import { Button } from "./ui/button";
 import { ListHeadNewSession } from "./inbox/NewSessionButton";
 import { CompactPlanRow, PlanAskButton, PlanGroupFacts, PlanGroupMark, PlanTierHeader, RestingPlans } from "./inbox/PlanGroupParts";
 import { PLAN_TIERS, planTierFolded, planTierKey, planTierOf } from "../store/inboxStore";
-import { PLAN_STATE_STATUS } from "../lib/sessionStatus";
+import { prioritiesAnywhere, priorityOrderSig, priorityPlaceReader, rankLabelOf, sortByPriority } from "../store/priorityOrder";
+import { useAnyWorkspaceFeature, useWorkspaceFeature } from "../lib/teamFeatures";
+import { INBOX_SECTION_DECLARED_STATUS } from "../lib/sessionStatus";
 import type { PlanItem } from "../store/inboxStore";
 import { windowOrgTree } from "../store/orgSlice";
 import { useSyncPlansWithArgs } from "../hooks/useSyncPlans";
@@ -261,6 +281,12 @@ export function SignInCta({
 // account's setup-token). Account switching itself lives in
 // settings/auto-switch, not in this banner. Own component so its account
 // query stays out of the hot panel render.
+/** Feeds the account pool while a blocked lane waits: only then does the banner read it. */
+function AccountPoolFeeder() {
+  useSyncAccountPool();
+  return null;
+}
+
 function BlockedSessionsBanner({
   blocked,
   onOpen,
@@ -280,18 +306,18 @@ function BlockedSessionsBanner({
   // replay the entrance with the attention glow so the incident lands.
   fresh?: boolean;
 }) {
-  const [expanded, setExpanded] = useState(false);
-  const [includeSubs, setIncludeSubs] = useState(false);
+  // Opens expanded when workers are all that is blocked: they start unticked,
+  // so the rows are the only place anything can be continued.
+  const [expanded, setExpanded] = useState(() => actedBlockedConversations(blocked, false).length === 0 && skippedBlockedWorkers(blocked, false).length > 0);
   // Which account the continue runs on: "" = the account the machine is signed
   // into now, null = not chosen yet — the default, which is the account the
   // machine PROPOSED when it is asking, else the current one.
-  const [onAccount, setOnAccount] = useState<string | null>(null);
+  const [onAccount, setOnAccount] = useState<Record<string, string>>({});
   // The newest account switch in flight from any surface: a fleet revive and
   // a machine switch would fight over the same credential, so it holds both.
   const switchRow = useInboxStore((st) => latestSessionCommand(st.sessionCommands, (r) => r.kind === "switch"));
-  // Which sessions the continue restarts. null = the default pick: parks inside
-  // the auto-continue window, since an older park already sat through a reset
-  // nobody came back for. The first tick or untick makes it an explicit set.
+  // Which sessions the continue restarts. null = all of them; the first tick or
+  // untick makes it an explicit set.
   const [picked, setPicked] = useState<Set<string> | null>(null);
   const acknowledgeMutation = useMutation(api.accountSwitch.acknowledgeBlocked);
   // The X is a durable, cross-device snooze (24h) — a banner that resurrects
@@ -303,6 +329,9 @@ function BlockedSessionsBanner({
   // Read for any blocked session, not just fleets of two: a single parked
   // session can be the one the machine is asking about.
   const accountData = useQuery(api.accountSwitch.listAccountProfiles, blocked.length > 0 ? {} : "skip");
+  // Which of your accounts are narrowed off which machines: a lane that waits
+  // names the one that would end the wait (AccountPoolFeeder feeds it).
+  const accountPool = useAccountPool();
   // The window probes once (LocalDeviceProbe); the banner reads that answer.
   const localDeviceId = useInboxStore(localDeviceIdOf);
   // How many tokens one percent of a usage window is worth, fitted across the
@@ -335,7 +364,7 @@ function BlockedSessionsBanner({
   // halves — "Continue 1 · dismiss 37 workers" — and the incident shrinks to
   // what was acted on instead of carrying rows nobody will ever revive.
   const subagents = skippedBlockedWorkers(blocked, false);
-  const skippedWorkers = skippedBlockedWorkers(blocked, includeSubs);
+  const subagentIds = new Set(subagents.map((sess) => sess._id));
   const safetyBlocked = blocked.filter((sess) => sess.pending_api_error_kind === "safety");
   const safetyCount = safetyBlocked.length;
   // Full context windows: a "continue" cannot reach them, only /compact or
@@ -343,13 +372,16 @@ function BlockedSessionsBanner({
   // rest; for these rows the restart is a /compact (the same send the card's
   // own button makes), so the banner never asks for a second decision.
   const isContextFull = (sess: InboxSession) => sess.pending_api_error_kind === "context";
-  const contextBlocked = blocked.filter((sess) => isContextFull(sess) && !isSubagentConversation(sess));
-  const contextCount = contextBlocked.length;
-  // Workers join the acted set only through the checkbox — never because they
-  // are all that is blocked. Continuing an in-process worker cannot reach it;
-  // it resumes a standalone copy that reruns its brief for nobody (the
-  // 2026-08-20 fleet: 53 copies running stale briefs in the shared checkout).
-  // Left unticked, the banner offers nothing to continue and says so.
+  const contextBlocked = blocked.filter((sess) => isContextFull(sess) && !runsInParentProcess(sess));
+  // Workers are drawn in their machine rows but start unticked, and join the
+  // acted set only when a person ticks one — never because they are all that
+  // is blocked. Continuing an in-process worker cannot reach it; it resumes a
+  // standalone copy that reruns its brief for nobody (the 2026-08-20 fleet: 53
+  // copies running stale briefs in the shared checkout).
+  const revivable = actedBlockedConversations(blocked, true);
+  const defaultPick = new Set(revivable.filter((sess) => !subagentIds.has(sess._id)).map((sess) => sess._id));
+  const includeSubs = [...(picked ?? defaultPick)].some((id) => subagentIds.has(id));
+  const skippedWorkers = includeSubs ? [] : subagents;
   const acted = actedBlockedConversations(blocked, includeSubs);
   const authCount = acted.filter((sess) => sess.pending_api_error_kind === "auth").length;
   const connCount = acted.filter((sess) => sess.pending_api_error_kind === "connection").length;
@@ -369,13 +401,48 @@ function BlockedSessionsBanner({
   // that answers "which sessions?" most usefully: fresh casualties on top).
   const blockedSorted = [...blocked].sort((a, b) => blockAt(b) - blockAt(a));
 
+  // A worker row is ticked like any other. The first ticked worker brings the
+  // workers into the acted set, and unticking the last one leaves them out
+  // again, where a whole-incident continue dismisses them.
   const togglePick = (id: string) => {
     const next = new Set(chosenIds);
     if (next.has(id)) next.delete(id);
     else next.add(id);
     setPicked(next);
   };
-  const setAllPicked = (on: boolean) => setPicked(new Set(on ? pickable.map((sess) => sess._id) : []));
+  // Tick or untick every pickable row in a group at once.
+  const togglePickAll = (ids: string[]) => {
+    const next = new Set(chosenIds);
+    const all = ids.every((id) => next.has(id));
+    for (const id of ids) {
+      if (all) next.delete(id);
+      else next.add(id);
+    }
+    setPicked(next);
+  };
+  const pickAllRow = (rows: InboxSession[]) => {
+    const ids = rows.filter((sess) => pickableIds.has(sess._id)).map((sess) => sess._id);
+    if (ids.length < 2) return null;
+    const ticked = ids.filter((id) => chosenIds.has(id)).length;
+    return (
+      <label className="flex w-full cursor-pointer items-center gap-2 py-1 text-meta text-sol-text-dim hover:text-sol-text">
+        <input
+          type="checkbox"
+          checked={ticked === ids.length}
+          ref={(el) => {
+            if (el) el.indeterminate = ticked > 0 && ticked < ids.length;
+          }}
+          disabled={busy !== null}
+          onChange={() => togglePickAll(ids)}
+          className="h-3 w-3 shrink-0 accent-amber-500"
+          aria-label="Include every session in the restart"
+        />
+        <span className="tabular-nums">{ticked} of {ids.length}</span>
+      </label>
+    );
+  };
+  // Rows show their cause only when the causes differ; otherwise the headline says it.
+  const mixedCauses = new Set(blocked.map((sess) => sess.pending_api_error_kind)).size > 1;
 
   // The sign-in CTA's executor: the online primary (non-remote) machine — the
   // one whose keychain holds the login and whose browser the OAuth flow opens
@@ -385,106 +452,59 @@ function BlockedSessionsBanner({
     .filter((sess) => sess.pending_api_error_kind === "auth")
     .map((sess) => sess._id);
 
-  // The account picker's inventory. Accounts are DEVICE-SPECIFIC: a saved
-  // profile is a keychain snapshot on one machine, so the only accounts worth
-  // offering are the ones saved on the machines that will EXECUTE the revive —
-  // each blocked session's online owner, or the primary standing in for an
-  // offline or remote owner (the same routing insertSwitchCommands applies).
-  // Options are keyed by email (the identity); a profile name is that
-  // machine's alias and may differ or be absent elsewhere. The whole banner
-  // asks ONE question — which account does the fleet continue on? — so
-  // accounts render as a single select, ranked by live headroom.
   const devices = accountData?.devices ?? [];
   const deviceById = new Map(devices.map((d) => [d.device_id, d]));
-  const executorFor = (sess: InboxSession) => {
+  // A remote on a pushed copy of the primary's login is revived through the
+  // primary; a cloud host on its own fleet store (the line pool) runs and is
+  // judged on its own accounts, the routing insertSwitchCommands applies.
+  const executorFor = (sess: { owner_device_id?: string | null }) => {
     const owner = sess.owner_device_id ? deviceById.get(sess.owner_device_id) : undefined;
-    return owner && owner.online && !owner.is_remote ? owner : loginDevice;
+    return owner && owner.online && (!owner.is_remote || runsOwnFleet({ is_remote: true, cc_accounts: owner })) ? owner : loginDevice;
   };
-  const executors = [...new Map(acted.map((sess) => executorFor(sess)).filter((d) => !!d).map((d) => [d!.device_id, d!])).values()];
-  // The account each machine's sessions run on: the launch profile after a
-  // token switch, else the keychain login (fleetAccount).
-  const fleetEmailOf = (d: (typeof executors)[number]) => fleetAccount(d, now).email;
-  const activeEmails = [...new Set(executors.map(fleetEmailOf).filter((e): e is string => !!e))];
-  const activeEmail = activeEmails.length === 1 ? activeEmails[0] : undefined;
-  type AccountOption = { key: string; name: string; email?: string; usage?: CcUsage; missingOn: string[] };
-  const accountOptions: AccountOption[] = [];
-  const parkedModels = [...new Set(acted.map((sess) => sess.model).filter((m): m is string => !!m))];
-  const unavailable = new Map<string, string>();
-  for (const device of executors) {
-    for (const p of device.profiles) {
-      if (!p.email || p.email === fleetEmailOf(device) || unavailable.has(p.email)) continue;
-      const why = p.reserved_for
-        ? `reserved for ${p.reserved_for}`
-        : p.access_refused_at
-          ? "access refused"
-          : p.login_expired_at && !(p.setup_token && p.setup_token.expires_at > now)
-            ? "signed out"
-            : isUsageExhausted(p.usage, now, parkedModels)
-              ? exhaustedLabel(p.usage, now)
-              : null;
-      if (why) unavailable.set(p.email, why);
-    }
-  }
-  for (const device of executors) {
-    // The account a machine runs now is "this account", not a switch. A dead
-    // login without a live token and a pegged window are not offers (the same
-    // fallbackProfiles rule auto-switch uses): suggesting one is how the
-    // banner named an account whose week was already full.
-    for (const p of fallbackProfiles(device.profiles, fleetEmailOf(device), now, parkedModels)) {
-      const key = p.email ? `email:${p.email}` : `name:${p.name}`;
-      const existing = accountOptions.find((t) => t.key === key);
-      if (!existing) accountOptions.push({ key, name: p.name, email: p.email, usage: p.usage, missingOn: [] });
-      else if (!existing.usage && p.usage) existing.usage = p.usage;
-    }
-  }
-  for (const opt of accountOptions) {
-    opt.missingOn = executors
-      .filter((d) => !d.profiles.some((p) => (opt.email ? p.email === opt.email : p.name === opt.name)))
-      .map((d) => d.label);
-  }
-  const rankedAccounts = rankByHeadroom(accountOptions, now);
-  for (const opt of accountOptions) if (opt.email) unavailable.delete(opt.email);
-  // Usage of what the executing machines run now — the account that parked
-  // these sessions, not whatever the machine at the desk is signed into.
-  const fleetUsageOf = (d: (typeof executors)[number]) => d.profiles.find((p) => isFleetProfile(p, d, now))?.usage;
-  const activeUsage = executors.map(fleetUsageOf).find((u) => !!u);
-  // What each executing machine runs now, for the picker's "Now" section: the
-  // same fleetAccount answer the header chip shows for this machine.
-  const pickerMachines = executors.map((d) => ({
-    deviceId: d.device_id,
-    label: d.label,
-    isLocal: d.device_id === localDeviceId,
-    email: fleetEmailOf(d),
-    usage: fleetUsageOf(d),
-    sessions: acted.filter((sess) => executorFor(sess)?.device_id === d.device_id).length,
-  }));
-  // The proposed account is the default pick, so the primary button approves
-  // exactly what the machine asked for — the same account the sentence names.
+  // Accounts belong to machines, so the banner answers per group of machines
+  // that hold the same ones (lib/blockedLanes): a laptop can switch while the
+  // line hosts wait for their own pool to reset.
+  const lanes = blockedLanes({ sessions: revivable, executorFor: (sess) => executorFor(sess as InboxSession), pool: accountPool, now });
+  const laneOf = new Map(lanes.flatMap((lane) => lane.sessionIds.map((id) => [id, lane] as const)));
+  // The person's machine: every lane recovers under its mode (hostRecovery.recoveryFleet).
+  const recoveryDevice = devices.find((d) => !d.is_remote);
+  // The proposal belongs to the lane whose machines hold the account it names.
   const proposalKey = proposal?.target_email ? `email:${proposal.target_email}` : null;
-  const proposedOption = proposalKey ? rankedAccounts.find((t) => t.key === proposalKey) : undefined;
-  // Ask mode selects the account the fresh ranking named. One current login
-  // stays, unless it is spent. Machines that disagree have no account to stay
-  // on: the button moves everyone onto the saved account with the most room
-  // that every executor has.
-  const activeExhausted = isUsageExhausted(activeUsage, now);
-  const sharedAccounts = rankedAccounts.filter((t) => t.missingOn.length === 0);
-  const splitDefault = activeEmails.length > 1 ? (sharedAccounts[0] ?? rankedAccounts[0])?.key ?? "" : "";
-  const accountKey = onAccount ?? proposedOption?.key ?? (splitDefault || (activeExhausted ? rankedAccounts[0]?.key ?? "" : ""));
-  const selectedAccount = rankedAccounts.find((t) => t.key === accountKey);
+  const proposedLane = proposalKey ? lanes.find((lane) => lane.accounts.some((a) => a.key === proposalKey)) : undefined;
+  // Which account a lane continues on: "" = what its machines run now. Unset,
+  // it is the proposal in its lane, else the account with the most room every
+  // machine of the lane has when the current one is spent or they disagree.
+  const laneTarget = (lane: BlockedLane): LaneAccount | undefined => {
+    const fallback = lane.state === "switch" || lane.fleetEmails.length > 1 ? (lane.accounts.find((a) => a.missingOn.length === 0) ?? lane.accounts[0])?.key ?? "" : "";
+    const key = onAccount[lane.key] ?? (lane === proposedLane ? proposalKey! : fallback);
+    return lane.accounts.find((a) => a.key === key);
+  };
+  const setLaneAccount = (lane: BlockedLane, key: string) => setOnAccount((m) => ({ ...m, [lane.key]: key }));
+  // Only a lane that can continue has anything to restart; a waiting lane's
+  // sessions are not offered as ticks that could never act.
+  const actionLanes = lanes.filter((lane) => lane.state === "continue" || lane.state === "switch");
+  const actionIds = new Set(actionLanes.flatMap((lane) => lane.sessionIds));
+  // The lane the cost line prices: the biggest one a continue reaches.
+  const leadLane = [...actionLanes].sort((a, b) => b.sessionIds.length - a.sessionIds.length)[0];
+  const leadTarget = leadLane ? laneTarget(leadLane) : undefined;
   // The meters that matter are the ones the continue will run against: the
   // picked account when the picker moved, else the account the machines are on.
-  const targetUsage = selectedAccount?.usage ?? activeUsage;
+  const targetUsage = leadTarget?.usage ?? leadLane?.fleetUsage;
   // "What is left" is only meaningful with its horizon: the room refills at the
   // reset, so a share of a window that rolls in eight minutes reads differently
   // from the same share with four hours to go.
   const resetsAt = targetUsage?.session?.resets_at;
   const resetsNote = resetsAt && resetsAt > now ? `, which resets in ${formatCountdown(resetsAt - now)}` : "";
+  const switchesAccount = (sess: InboxSession) => {
+    const lane = laneOf.get(sess._id);
+    return !!lane && !!laneTarget(lane);
+  };
   // What the restart costs before any new work: each session that comes back
   // on another account or a cold cache reads its whole context again, at
   // twice the input price. A partial pick is a scoped revive: the server acts
   // on exactly these and dismisses nothing, so the unticked rows stay blocked.
   const reloads = (sess: InboxSession) =>
-    restartReloadsContext(sess, now, { switchingAccount: !!selectedAccount, activeSince: executorFor(sess)?.active_since });
+    restartReloadsContext(sess, now, { switchingAccount: switchesAccount(sess), activeSince: executorFor(sess)?.active_since });
   // What the session's model can hold. Null for a model whose window the
   // catalog does not claim to know, and the row then shows tokens alone.
   const contextWindowOf = (sess: InboxSession) => contextWindowTokens(sess.model, sess.agent_type);
@@ -494,25 +514,26 @@ function BlockedSessionsBanner({
   // continue will run on, which the picker may have changed.
   const shareOfRemaining = (contextTokens: number) =>
     restartShareOfRemaining(contextTokens, targetUsage, calibration, now);
-  // Everything the one button can restart: the continue set plus the full
-  // context windows it compacts.
-  const pickable = [...acted, ...contextBlocked];
+  // Everything a button can restart: the continue set where a lane can act,
+  // plus the full context windows it compacts.
+  const pickable = [...revivable.filter((sess) => actionIds.has(sess._id)), ...contextBlocked];
   const pickableIds = new Set(pickable.map((sess) => sess._id));
-  const { chosenIds, chosen, reloadTokens, reloadShare, leftUnticked: olderUnticked } = restartPlan(pickable, {
+  const { chosenIds, chosen, reloadTokens } = restartPlan(pickable, {
     now,
-    windowMs: AUTO_CONTINUE_WINDOW_MS,
-    parkedAt: blockAt,
-    picked,
-    switchingAccount: !!selectedAccount,
+    picked: picked ?? defaultPick,
+    switchingAccount: !!leadTarget,
     rowFor: (sess) => sess,
     activeSinceFor: (sess) => executorFor(sess)?.active_since,
   });
   const chosenCompact = chosen.filter(isContextFull);
   const chosenContinue = chosen.filter((sess) => !isContextFull(sess));
-  // A partial pick of the continue set is a scoped revive: the server acts on
-  // exactly those ids and dismisses nothing.
-  const scoped = chosenContinue.length !== acted.length;
-  const allPicked = chosen.length === pickable.length;
+  // One lane holding every acted session, all ticked, is the whole incident:
+  // its continue may dismiss the skipped workers. Anything less is a scoped
+  // revive that acts on exactly its ids and dismisses nothing.
+  // The workers it would dismiss must sit in that same lane: a machine's
+  // button never clears sessions on another machine.
+  const actedLanes = new Set([...acted, ...skippedWorkers].map((sess) => laneOf.get(sess._id)));
+  const wholeIncident = actedLanes.size === 1 && chosenContinue.length === acted.length;
   // The headline figure and the words after it. One place, because the fallback
   // has to change both: "18% of what is left in the 5h window" when the rate is
   // fitted, "2.1M tokens of context" when it is not.
@@ -526,20 +547,20 @@ function BlockedSessionsBanner({
   const restartTotalSuffix =
     remainingShare !== null
       ? remainingShare === Infinity
-        ? ` — nothing restarts until it resets${resetsNote}`
-        : ` of what is left in this account's 5h window${resetsNote}`
-      : ` tokens of context${formatShare(reloadShare) ? ` — ${formatShare(reloadShare)} of what those sessions hold` : ""}`;
+        ? ""
+        : " of the 5h window left"
+      : " tokens";
 
   // The tooltip has to say where the percentage came from, because nobody
   // publishes it: Anthropic reports a window as a percent and never as a size,
   // so the rate behind it is fitted from our own traffic and is an estimate.
   const restartCostTip =
-    "A session that comes back on another account, or after its prompt cache expired (one hour), reads its whole context again before it does new work. Untick the ones nobody is waiting for." +
+    `A session that comes back on another account, or after its prompt cache expired (one hour), reads its whole context again before it does new work${resetsNote ? ` (the window${resetsNote.replace(", which", "")})` : ""}. Untick the ones nobody is waiting for.` +
     (remainingShare !== null
       ? ` The share is an estimate: Anthropic reports a window as a percentage and never as a size, so codecast measures its own traffic against the meters (${calibration?.samples ?? 0} recent readings) to price a reload against what is left.`
       : "");
 
-  const switchTarget = (opt: AccountOption) => (opt.email ? { email: opt.email } : { profile: opt.name });
+  const switchTarget = (opt: LaneAccount) => (opt.email ? { email: opt.email } : { profile: opt.name });
 
 
   // Every way the banner closes goes through here: snooze 24h AND drop the
@@ -577,8 +598,12 @@ function BlockedSessionsBanner({
   // and the snooze — so the banner resurfaces for a retry. If a daemon is merely
   // unreachable, the stamps age out (BLOCKED_REVIVE_TTL_MS) and those sessions
   // honestly return to blocked.
-  const runRevive = async (target: { email?: string; profile?: string } | undefined) => {
-    const ids = chosenContinue.map((sess) => sess._id);
+  const runRevive = async (
+    target: { email?: string; profile?: string } | undefined,
+    sessions: InboxSession[],
+    { scoped, close }: { scoped: boolean; close: boolean },
+  ) => {
+    const ids = sessions.map((sess) => sess._id);
     const store = useInboxStore.getState();
     const nonce = Math.random().toString(36).slice(2, 10);
     const clientIds: Record<string, string> = {};
@@ -593,7 +618,7 @@ function BlockedSessionsBanner({
     // reconciliation the dismiss button relies on).
     const skippedIds = scoped ? [] : skippedWorkers.map((sess) => sess._id);
     if (skippedIds.length > 0) store.markBlockedAcknowledged(skippedIds);
-    closeBanner();
+    if (close) closeBanner();
     const targetLabel = target?.email ?? target?.profile;
     try {
       const res = await requestAccountSwitchCommand({
@@ -607,7 +632,7 @@ function BlockedSessionsBanner({
       const unswitchable = (res as { unswitchable?: number; unswitchable_devices?: string[] }).unswitchable ?? 0;
       const unswitchableDevices = (res as { unswitchable_devices?: string[] }).unswitchable_devices ?? [];
       if (unswitchable > 0) {
-        const stranded = chosenContinue
+        const stranded = sessions
           .filter((sess) => unswitchableDevices.includes(executorFor(sess)?.label ?? ""))
           .map((sess) => sess._id);
         for (const id of stranded) store.removeOptimisticMessage(id, clientIds[id]);
@@ -632,45 +657,49 @@ function BlockedSessionsBanner({
       if (isParkedDispatchError(err)) return;
       for (const id of ids) store.removeOptimisticMessage(id, clientIds[id]);
       store.clearBlockedReviveRequested(ids);
-      updateDismissed("blocked_sessions_banner", 0);
+      if (close) updateDismissed("blocked_sessions_banner", 0);
     }
   };
 
-  // ONE verb, one decision. Every blocked session needs the same thing — a
-  // "continue" — so the banner offers exactly that, on a choice of account.
-  // Which DELIVERY each session needs (a plain message, or a restart first
-  // because its process holds a dead token, or a credential swap) is the
-  // machinery's problem, resolved here per click, never a menu the user picks
-  // from. The button therefore always acts on the whole acted set and always
-  // says the full count.
-  const handleContinue = () => {
+  // One verb per lane. Every session a lane can reach needs the same thing — a
+  // "continue" — on that lane's account. Which DELIVERY each session needs (a
+  // plain message, a restart first because its process holds a dead token, a
+  // credential swap) is the machinery's problem, resolved per click, never a
+  // menu the user picks from. The banner closes once no other lane is left to
+  // act on; a lane that only waits is not a reason to keep it open.
+  const handleLaneContinue = (lane: BlockedLane | null) => {
+    const sessions = lane ? chosenContinue.filter((sess) => laneOf.get(sess._id) === lane) : [];
+    const close = actionLanes.length <= 1;
     if (chosenCompact.length > 0) {
       const store = useInboxStore.getState();
       for (const sess of chosenCompact) store.sendMessage(sess._id, "/compact");
       store.markBlockedReviveRequested(chosenCompact.map((sess) => sess._id));
     }
-    if (chosenContinue.length > 0) void runRevive(selectedAccount ? switchTarget(selectedAccount) : undefined);
-    else closeBanner();
+    const target = lane ? laneTarget(lane) : undefined;
+    if (sessions.length > 0) void runRevive(target ? switchTarget(target) : undefined, sessions, { scoped: !wholeIncident, close });
+    else if (close) closeBanner();
   };
-  // "all" only when the button truly covers the headline count. When workers
-  // are skipped the button says what happens to BOTH halves — the skipped
-  // workers are dismissed by the same click, and a button that only said
+  // The button counts what it continues: the ticked rows. When the click also
+  // dismisses the unticked workers it says so, since a button that only said
   // "Continue 1" would hide that the other 37 rows are about to go.
-  const dismissLabel = skippedWorkers.length > 0 && !scoped ? ` · dismiss ${skippedWorkers.length} worker${skippedWorkers.length === 1 ? "" : "s"}` : "";
-  const countLabel = !allPicked
-    ? `${chosen.length} of ${pickable.length}`
-    : skippedWorkers.length > 0 && !scoped
-    ? `${pickable.length}${dismissLabel}`
-    : pickable.length === 1 ? (blocked.length === 1 ? "it" : "1 eligible session") : pickable.length === blocked.length ? `all ${pickable.length}` : `${pickable.length}`;
-  const dismissTitle = skippedWorkers.length > 0 && !scoped
-    ? `; the ${skippedWorkers.length} skipped worker${skippedWorkers.length === 1 ? " is" : "s are"} dismissed from the blocked set, not continued (tick the box above to continue them instead)`
+  const dismissing = skippedWorkers.length > 0 && wholeIncident;
+  const dismissLabel = dismissing ? ` · dismiss ${skippedWorkers.length} worker${skippedWorkers.length === 1 ? "" : "s"}` : "";
+  const laneCountLabel = (lane: BlockedLane) => {
+    const ticked = chosenContinue.filter((sess) => laneOf.get(sess._id) === lane).length;
+    return ticked === 0 ? "" : `${ticked}${lane.sessionIds.some((id) => !subagentIds.has(id)) ? dismissLabel : ""}`;
+  };
+  const dismissTitle = dismissing
+    ? `; the ${skippedWorkers.length} skipped worker${skippedWorkers.length === 1 ? " is" : "s are"} dismissed from the blocked set, not continued (tick their rows to continue them instead)`
     : "";
   const compactTitle = chosenCompact.length > 0
     ? `${chosenCompact.length === 1 ? "The full session gets" : `The ${chosenCompact.length} full sessions get`} /compact instead (it keeps a summary and continues). `
     : "";
-  const continueTitle = compactTitle + (selectedAccount
-    ? `Switch ${executors.length === 1 ? executors[0].label : "the machines owning these sessions"} to ${selectedAccount.email ?? selectedAccount.name}, restart the blocked sessions, and continue them on it`
-    : `Send "continue" to each blocked session on the current account — ${authCount > 0 ? `${authCount === acted.length ? "they are" : `the ${authCount} signed out are`} restarted first (their processes hold an expired login); ` : ""}a session pinned to another account, or whose process still holds a spent login, is restarted on this one${limitCount > 0 && authCount === 0 ? "; the rest resume once the limit resets" : ""}`) + dismissTitle;
+  const laneContinueTitle = (lane: BlockedLane) => {
+    const target = laneTarget(lane);
+    return compactTitle + (target
+      ? `Switch ${lane.label} to ${target.email ?? target.name}, restart the blocked sessions there, and continue them on it`
+      : `Send "continue" to each blocked session on ${lane.label}'s current account — ${authCount > 0 ? `${authCount === acted.length ? "they are" : `the ${authCount} signed out are`} restarted first (their processes hold an expired login); ` : ""}a session pinned to another account, or whose process still holds a spent login, is restarted on this one${limitCount > 0 && authCount === 0 ? "; the rest resume once the limit resets" : ""}`) + dismissTitle;
+  };
 
   // The permanent decision: clear the banner flag on these sessions so they
   // leave the blocked set for good (only a NEW banner re-flags them). Local
@@ -685,27 +714,76 @@ function BlockedSessionsBanner({
     }
   };
 
+  // "3 sessions and 19 workers": the headline and each machine count the same way.
+  const countLabelOf = (rows: InboxSession[], join = " and ") => {
+    const workers = rows.filter(runsInParentProcess).length;
+    const plural = (k: number, w: string) => `${k} ${w}${k === 1 ? "" : "s"}`;
+    return [rows.length - workers > 0 || workers === 0 ? plural(rows.length - workers, "session") : null, workers > 0 ? plural(workers, "worker") : null].filter(Boolean).join(join);
+  };
+  // Sessions are listed under the machine they run on; one that no machine
+  // row holds (a safety stop) is listed on its own below the rows.
+  const unlaned = blockedSorted.filter((sess) => !laneOf.has(sess._id));
+  // markWorkers: tag worker rows, needed only where workers and sessions mix.
+  const sessionRow = (sess: InboxSession, canPick: boolean, markWorkers: boolean) => (
+    <div key={sess._id} className="group flex w-full items-center gap-2 py-1 hover:bg-amber-500/10 transition-colors">
+      {canPick && (
+        <input
+          type="checkbox"
+          checked={chosenIds.has(sess._id)}
+          disabled={busy !== null}
+          onChange={() => togglePick(sess._id)}
+          className="h-3 w-3 shrink-0 accent-amber-500"
+          title={subagentIds.has(sess._id) && !chosenIds.has(sess._id) ? "Subagent worker, left out by default: its parent has usually moved on" : isContextFull(sess) ? "Compacted by the continue (its context is full)" : "Restarted by the continue"}
+          aria-label="Include this session in the restart"
+        />
+      )}
+      <button onClick={() => onOpen?.(sess)} className="flex min-w-0 flex-1 items-center gap-2 text-left" title="Open this session">
+        {mixedCauses && <AuthErrorBadge kind={sess.pending_api_error_kind} agentType={sess.agent_type} />}
+        <span className={`min-w-0 flex-1 truncate text-meta ${runsInParentProcess(sess) && !chosenIds.has(sess._id) ? "text-sol-text-dim" : "text-sol-text"}`}>
+          {cleanTitle(sess.title || "") || "Untitled session"}
+        </span>
+        {markWorkers && runsInParentProcess(sess) && <span className="shrink-0 text-meta text-sol-text-dim">worker</span>}
+        <span className="shrink-0 text-meta text-sol-text-dim">{getProjectName(sess.git_root, sess.project_path)}</span>
+        {canPick && sess.context_tokens && reloads(sess) && formatShare(shareOfRemaining(sess.context_tokens)) ? (
+          <span
+            className="shrink-0 text-meta tabular-nums text-amber-600 dark:text-amber-500"
+            title={`${formatTokens(sess.context_tokens)} tokens${contextWindowOf(sess) ? ` of the ${formatTokens(contextWindowOf(sess)!)} its model holds` : ""}${formatShare(contextShareOf(sess)) ? ` (${formatShare(contextShareOf(sess))} full)` : ""}, reloaded in full on restart`}
+          >
+            {formatShare(shareOfRemaining(sess.context_tokens))}
+          </span>
+        ) : null}
+        <span className="shrink-0 text-meta tabular-nums text-sol-text-dim" title={`Stopped ${new Date(blockAt(sess)).toLocaleString()}`}>
+          {fmtDuration(Math.max(0, now - blockAt(sess)))}
+        </span>
+      </button>
+      <button
+        onClick={() => handleAcknowledge([sess._id])}
+        className="shrink-0 rounded p-0.5 text-sol-text-dim opacity-0 group-hover:opacity-100 hover:bg-sol-bg-alt hover:text-sol-text transition-opacity"
+        title="Never restart this session: remove it from this list (a line step's session is stopped, so its run moves on)"
+        aria-label="Dismiss this session"
+      >
+        <X className="h-3 w-3" />
+      </button>
+    </div>
+  );
+
   return (
     <div className={`m-2 rounded-md border border-amber-500/30 bg-amber-500/[0.06] px-3 py-2.5 cc-blocked-banner-in ${fresh ? "cc-blocked-banner-glow" : ""}`}>
+      {lanes.some((lane) => lane.state === "wait") && <AccountPoolFeeder />}
       <div className="flex items-start gap-2">
         <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
-          <button
-            onClick={() => setExpanded((v) => !v)}
-            className="flex items-center gap-1 text-left text-xs font-semibold text-sol-text hover:text-amber-500 transition-colors"
-            title={expanded ? "Hide the affected sessions" : "Show which sessions are blocked"}
-          >
-            <ChevronRight className={`h-3 w-3 shrink-0 transition-transform ${expanded ? "rotate-90" : ""}`} />
+          <span className="text-xs font-semibold text-sol-text">
             {/* Headline names the LARGEST slice — a fleet that is mostly
                 signed out shouldn't read "blocked on usage limits" because a
                 couple of stragglers also hit a limit. */}
-            {blocked.length} session{blocked.length === 1 ? "" : "s"} blocked on {headlineOn}
-          </button>
+            {countLabelOf(blocked)} blocked on {headlineOn}
+          </span>
           {latestBlockAt > 0 && (
             <span
               className="ml-auto text-meta tabular-nums text-sol-text-dim whitespace-nowrap"
               title={`${blocked.length > 1 ? "Most recent block: " : "Blocked "}${new Date(latestBlockAt).toLocaleString()}`}
             >
-              {blocked.length > 1 ? "latest " : ""}{fmtDuration(Math.max(0, now - latestBlockAt))} ago
+              {fmtDuration(Math.max(0, now - latestBlockAt))} ago
             </span>
           )}
         </div>
@@ -718,82 +796,6 @@ function BlockedSessionsBanner({
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
-      {/* The breakdown items always sum to the headline count: when the
-          checkbox excludes subagents from the acted set, the excluded
-          slice appears here as its own item instead of silently vanishing
-          from the math. Every button below reuses these exact counts. */}
-      <div className="mt-0.5 text-meta leading-snug text-sol-text-muted">
-        {[
-          limitCount > 0 ? `${limitCount} hit a usage limit` : null,
-          throttleCount > 0 ? `${throttleCount} rate limited by a burst (retried a few at a time)` : null,
-          connCount > 0 ? `${connCount} dropped mid-response` : null,
-          fatalCount > 0 ? `${fatalCount} failed on an api error` : null,
-          authCount > 0 ? `${authCount} signed out` : null,
-          safetyCount > 0 ? `${safetyCount} need${safetyCount === 1 ? "s" : ""} safety review (excluded from automatic recovery)` : null,
-          contextCount > 0 ? `${contextCount} ran out of context (compacted on continue)` : null,
-          // The suffix names a consequence of the continue button, so it
-          // only appears while that button does (a fleet of nothing but
-          // workers offers no continue, only "Dismiss all").
-          skippedWorkers.length > 0
-            ? `${skippedWorkers.length} subagent worker${skippedWorkers.length === 1 ? "" : "s"} skipped${acted.length > 0 ? " (dismissed on continue)" : ""}`
-            : null,
-        ]
-          .filter(Boolean)
-          .join(" · ")}
-      </div>
-      {pickable.length > 0 && (
-        <div
-          className="mt-0.5 text-meta leading-snug text-sol-text-muted"
-          title={restartCostTip}
-        >
-          {chosen.length === 0
-            ? "nothing ticked to restart"
-            : reloadTokens > 0
-              ? (
-                  // The total is the number the decision turns on — untick a
-                  // session and this is what moves — so it carries the weight
-                  // of the line instead of sitting inside a grey sentence.
-                  // It is stated against the account's REMAINING window
-                  // wherever the rate has been fitted, because that is the
-                  // limit these sessions are parked on; the share of their
-                  // own context windows is the fallback when it has not.
-                  <>
-                    {`restarting ${chosen.length} spends about `}
-                    <span className="font-semibold text-amber-700 dark:text-amber-400 text-[13px]">
-                      {restartTotal}
-                    </span>
-                    {restartTotalSuffix}
-                  </>
-                )
-              : `restarting ${chosen.length}`}
-          {olderUnticked > 0 && ` · ${olderUnticked} parked over ${formatIdle(AUTO_CONTINUE_WINDOW_MS)} ago left unticked`}
-          {" "}
-          {!allPicked && (
-            <button onClick={() => setAllPicked(true)} className="ml-1.5 underline decoration-dotted hover:text-sol-text">
-              tick all
-            </button>
-          )}
-          {!expanded && pickable.length > 1 && (
-            <button onClick={() => setExpanded(true)} className="ml-1.5 underline decoration-dotted hover:text-sol-text">
-              choose
-            </button>
-          )}
-        </div>
-      )}
-      {subagents.length > 0 && (
-        <label
-          className="mt-1 flex w-fit cursor-pointer items-center gap-1.5 text-meta text-sol-text-dim hover:text-sol-text"
-          title="Subagent workers are skipped by default — their parent session has usually moved on, so reviving them spends the account on work nobody is waiting for. Left unticked, the continue button dismisses them from the blocked set instead."
-        >
-          <input
-            type="checkbox"
-            checked={includeSubs}
-            onChange={(e) => setIncludeSubs(e.target.checked)}
-            className="h-3 w-3 shrink-0 accent-amber-500"
-          />
-          include the {subagents.length} skipped worker{subagents.length === 1 ? "" : "s"}
-        </label>
-      )}
       {/* The big sign-in CTA belongs only to a LOGIN incident — the same
           condition that makes the headline read "blocked on login". In a
           mixed fleet (limits + a few signed out) the remedy the banner leads
@@ -808,28 +810,27 @@ function BlockedSessionsBanner({
           <Zap className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sol-yellow" />
           <div className="min-w-0">
             <span className="font-semibold">Switch accounts?</span> {describeDecision(proposal)}
-            {!proposedOption ? (
+            {!proposedLane ? (
               <span className="ml-1.5 text-meta text-sol-text-dim">
-                {proposal.target_name ?? proposal.target_email} is not saved on{" "}
-                {executors.length === 1 ? executors[0].label : "the machines owning these sessions"} — pick another
-                account below, or save it there once.
+                {proposal.target_email ?? proposal.target_name} is not saved on the machines running these sessions — pick
+                another account below, or save it there once.
               </span>
-            ) : accountKey === proposedOption.key ? (
+            ) : laneTarget(proposedLane)?.key === proposalKey ? (
               <button
-                onClick={() => setOnAccount("")}
+                onClick={() => setLaneAccount(proposedLane, "")}
                 disabled={busy !== null}
                 className="ml-1.5 text-meta text-sol-text-dim underline decoration-dotted hover:text-sol-text disabled:opacity-60"
-                title="Continue the sessions on the account this machine is signed into now, without switching"
+                title="Continue the sessions on the account their machines run now, without switching"
               >
-                stay on {activeEmail ?? "this account"}
+                stay on {proposedLane.fleetEmails.length === 1 ? proposedLane.fleetEmails[0] : "the current accounts"}
               </button>
             ) : (
               <button
-                onClick={() => setOnAccount(proposedOption.key)}
+                onClick={() => setLaneAccount(proposedLane, proposalKey!)}
                 disabled={busy !== null}
                 className="ml-1.5 text-meta text-sol-text-dim underline decoration-dotted hover:text-sol-text disabled:opacity-60"
               >
-                use {proposedOption.email ?? proposedOption.name}
+                use {proposal.target_email ?? proposal.target_name}
               </button>
             )}
           </div>
@@ -838,132 +839,77 @@ function BlockedSessionsBanner({
       {authCount > 0 && limitCount === 0 && connCount === 0 && fatalCount === 0 && safetyCount === 0 && loginDevice && (
         <SignInCta device={loginDevice} authSessionIds={actedAuthIds} disabled={busy !== null} />
       )}
-      {expanded && (
-        <div className="mt-2 max-h-56 overflow-y-auto scrollbar-auto rounded border border-amber-500/15 bg-sol-bg/40 divide-y divide-sol-border/30">
-          {pickable.length > 1 && (
-            <label className="sticky top-0 z-10 flex cursor-pointer items-center gap-2 bg-sol-bg/95 px-2 py-1 text-meta text-sol-text-dim hover:text-sol-text">
-              <input
-                type="checkbox"
-                checked={allPicked}
-                ref={(el) => { if (el) el.indeterminate = chosen.length > 0 && !allPicked; }}
-                disabled={busy !== null}
-                onChange={() => setAllPicked(!allPicked)}
-                className="h-3 w-3 shrink-0 accent-amber-500"
-                aria-label="Tick every session"
-              />
-              {allPicked ? `all ${pickable.length} ticked` : `${chosen.length} of ${pickable.length} ticked`}
-            </label>
-          )}
-          {blockedSorted.map((sess) => (
-            <div
-              key={sess._id}
-              className="group flex w-full items-center gap-2 px-2 py-1.5 hover:bg-amber-500/10 transition-colors"
-            >
-              <input
-                type="checkbox"
-                checked={chosenIds.has(sess._id) && pickableIds.has(sess._id)}
-                disabled={!pickableIds.has(sess._id) || busy !== null}
-                onChange={() => togglePick(sess._id)}
-                className="h-3 w-3 shrink-0 accent-amber-500 disabled:opacity-40"
-                title={!pickableIds.has(sess._id) ? "Not restartable from here (a skipped worker or a safety stop)" : isContextFull(sess) ? "Compact this session with the continue below (its context is full)" : "Restart this session with the continue below"}
-                aria-label="Include this session in the restart"
-              />
-              <button
-                onClick={() => onOpen?.(sess)}
-                className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                title="Open this session"
+      {lanes.length > 0 && (
+        <div className="mt-2 flex flex-col gap-1.5">
+          {lanes.map((lane) => {
+            const rows = blockedSorted.filter((sess) => laneOf.get(sess._id) === lane);
+            const canAct = lane.state === "continue" || lane.state === "switch";
+            const workers = rows.filter(runsInParentProcess).length;
+            const plain = rows.length - workers;
+            const countLabel = countLabelOf(rows, " · ");
+            return (
+              <BlockedLaneRow
+                key={lane.key}
+                lane={lane}
+                now={now}
+                chosen={chosenContinue.filter((sess) => laneOf.get(sess._id) === lane).length + (lane === leadLane ? chosenCompact.length : 0)}
+                target={laneTarget(lane)}
+                recommendedKey={lane === proposedLane ? proposalKey ?? undefined : undefined}
+                localDeviceId={localDeviceId}
+                busy={busy !== null}
+                continueLabel={`${laneTarget(lane) ? "Switch & continue" : "Continue"} ${laneCountLabel(lane)}`.trim()}
+                continueTitle={laneContinueTitle(lane)}
+                onPick={(key) => setLaneAccount(lane, key)}
+                onContinue={() => handleLaneContinue(lane)}
+                recoveryDevice={recoveryDevice}
+                countLabel={countLabel}
               >
-                <AuthErrorBadge kind={sess.pending_api_error_kind} agentType={sess.agent_type} />
-                <span className={`min-w-0 flex-1 truncate text-meta ${isSubagentConversation(sess) && !includeSubs ? "text-sol-text-dim" : "text-sol-text"}`}>
-                  {cleanTitle(sess.title || "") || "Untitled session"}
-                </span>
-                {isSubagentConversation(sess) && (
-                  <span className="shrink-0 rounded border border-sol-border/50 px-1 text-meta text-sol-text-dim" title={includeSubs ? "Subagent worker — included in the revive" : "Subagent worker — dismissed by the continue button unless included above"}>
-                    sub
-                  </span>
+                {expanded && (
+                  <>
+                    {lane === leadLane && chosen.length > 0 && reloadTokens > 0 && (
+                      <div className="mt-1 text-meta leading-snug text-sol-text-muted" title={restartCostTip}>
+                        {"Restart rereads "}
+                        <span className="font-medium text-amber-700 dark:text-amber-400">{restartTotal}</span>
+                        {restartTotalSuffix}
+                      </div>
+                    )}
+                    <div className="mt-1 max-h-48 overflow-y-auto scrollbar-auto divide-y divide-sol-border/30">
+                      {canAct && pickAllRow(rows)}
+                      {rows.map((sess) => sessionRow(sess, canAct, workers > 0 && plain > 0))}
+                    </div>
+                  </>
                 )}
-                <span className="shrink-0 text-meta text-sol-text-dim">{getProjectName(sess.git_root, sess.project_path)}</span>
-                                {sess.context_tokens ? (
-                  <span
-                    className={`shrink-0 text-meta tabular-nums ${reloads(sess) ? "text-amber-600 dark:text-amber-500" : "text-sol-text-dim"}`}
-                    title={`${formatTokens(sess.context_tokens)} tokens${
-                      contextWindowOf(sess) ? ` of the ${formatTokens(contextWindowOf(sess)!)} its model holds` : " of context"
-                    }${formatShare(contextShareOf(sess)) ? ` (${formatShare(contextShareOf(sess))} full)` : ""}${reloads(sess)
-                      ? ", reloaded in full on restart"
-                      : "; its cache is still warm, so a restart reads it cheaply"}`}
-                  >
-                    {/* Every figure in this banner answers the same question —
-                        what restarting spends against the limit these sessions
-                        are parked on. A row that will not reload spends nothing
-                        there, so it shows its size instead. */}
-                    {(reloads(sess) && formatShare(shareOfRemaining(sess.context_tokens))) ||
-                      formatTokens(sess.context_tokens)}
-                  </span>
-                ) : null}
-                <span
-                  className="shrink-0 text-meta tabular-nums text-sol-text-dim"
-                  title={`Blocked ${new Date(blockAt(sess)).toLocaleString()}`}
-                >
-                  {fmtDuration(Math.max(0, now - blockAt(sess)))} ago
-                </span>
-              </button>
-              <button
-                onClick={() => handleAcknowledge([sess._id])}
-                className="shrink-0 rounded p-0.5 text-sol-text-dim opacity-0 group-hover:opacity-100 hover:bg-sol-bg-alt hover:text-sol-text transition-opacity"
-                title="Never restart this session — remove it from the blocked set permanently"
-                aria-label="Dismiss this session from the banner permanently"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </div>
-          ))}
+              </BlockedLaneRow>
+            );
+          })}
         </div>
       )}
-      {/* The whole action surface: [Continue all N] on [account ▾] … dismiss.
-          One solid button, one quiet select, one quiet escape hatch — nothing
-          folded away, nothing competing. */}
+      {expanded && unlaned.length > 0 && (
+        <div className="mt-1.5 divide-y divide-sol-border/30">{pickAllRow(unlaned)}{unlaned.map((sess) => sessionRow(sess, pickableIds.has(sess._id), true))}</div>
+      )}
       <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5">
+        <button
+          onClick={() => setExpanded((v) => !v)}
+          className="text-meta text-sol-text-dim hover:text-sol-text"
+        >
+          {expanded ? "Hide list" : "Show list"}
+        </button>
         {safetyCount > 0 && (
           <button onClick={() => safetyCount === 1 ? onOpen?.(safetyBlocked[0]) : setExpanded(true)} className="rounded border border-amber-500/40 px-3 py-1 text-meta font-semibold text-amber-700 dark:text-amber-500 hover:bg-amber-500/10 modern:h-6 modern:rounded-control modern:border-sol-amber/40 modern:py-0 modern:font-medium modern:text-sol-amber modern:hover:bg-sol-amber/10">
             Review {safetyCount === 1 ? "safety stop" : `${safetyCount} safety stops`}
           </button>
         )}
-        {pickable.length > 0 && <>
-        <Button
-          variant="amber"
-          size="xs"
-          onClick={handleContinue}
-          disabled={busy !== null || chosen.length === 0}
-          title={continueTitle}
-        >
-          {busy !== null
-            ? selectedAccount
-              ? "Switching…"
-              : "Continuing…"
-            : selectedAccount
-              ? `Switch & continue ${countLabel}`
-              : `Continue ${countLabel}`}
-        </Button>
-        {rankedAccounts.length > 0 && (
-          <ContinueAccountPicker
-            machines={pickerMachines}
-            accounts={rankedAccounts}
-            unavailable={[...unavailable]}
-            value={selectedAccount?.key ?? ""}
-            recommendedKey={proposedOption?.key}
-            onChange={setOnAccount}
-            disabled={busy !== null}
-            now={now}
-          />
+        {chosenCompact.length > 0 && actionLanes.length === 0 && (
+          <Button variant="amber" size="xs" onClick={() => handleLaneContinue(null)} disabled={busy !== null} title={compactTitle}>
+            Compact {chosenCompact.length}
+          </Button>
         )}
-        </>}
         <button
           onClick={() => handleAcknowledge(blocked.map((sess) => sess._id))}
-          disabled={busy !== null}
-          title="Never restart these — clear all of them from the blocked set permanently"
+          title="Never restart these: clear all of them from the blocked set permanently (line steps' sessions are stopped, so their runs move on)"
           className="ml-auto rounded px-2 py-1 text-meta text-sol-text-dim hover:text-sol-text transition-colors disabled:opacity-60"
         >
-          {blocked.length === 1 ? "Dismiss it" : `Dismiss all ${blocked.length}`}
+          {blocked.length === 1 ? "Dismiss" : "Dismiss all"}
         </button>
       </div>
     </div>
@@ -1041,10 +987,10 @@ const CardBarStrip = memo(function CardBarStrip({ session, rows, activeSessionId
         isActive ? "bg-sol-cyan/[0.10]" : ""
       } ${paused ? "opacity-55 hover:opacity-90" : ""}`}
     >
-      <SchedChildArrow label={label} className={primary ? undefined : "text-sol-blue/70"} />
+      <SchedChildArrow slot label={label} className={primary ? undefined : "text-sol-blue/70"} />
       {primary && (
         <>
-          <Zap className="w-2.5 h-2.5 shrink-0 text-sol-amber/70" fill="currentColor" strokeWidth={0} />
+          <Mark id="entity.trigger"><Zap className="w-2.5 h-2.5 shrink-0 text-sol-amber/70" fill="currentColor" strokeWidth={0} /></Mark>
           <SchedHealthDot accent={schedAccent(primary.task)} task={primary.task} />
           <span data-sched-title className={`text-meta text-sol-text-muted ${rows.length === 1 ? "truncate min-w-0" : "shrink-0 whitespace-nowrap"}`}>
             {rows.length === 1 ? taskDisplayTitle(primary.task) : `${rows.length} triggers`}
@@ -1074,7 +1020,7 @@ const CardBarStrip = memo(function CardBarStrip({ session, rows, activeSessionId
       {primary ? (
         <SchedFireBadge task={primary.task} className="ml-auto" />
       ) : (
-        <span className="ml-auto flex h-3.5 w-3.5 shrink-0 items-center justify-center" title="Running"><LivePulseDot still className="w-2 h-2" /></span>
+        <Mark id="inbox.running" className="ml-auto h-3.5 w-3.5"><LivePulseDot still className="w-2 h-2" /></Mark>
       )}
     </button>
   );
@@ -1138,17 +1084,10 @@ function WorkflowBar({ session, isActive }: { session: InboxSession; isActive: b
         disabled={opening}
         aria-busy={opening}
         onClick={open}
-        title="Jump to where this workflow started in the conversation"
       >
         <div className="flex gap-1.5 min-w-0">
-          <span className="flex items-center mt-[2px] shrink-0 text-sol-cyan/70" role="img" aria-label={ariaLabel}>
-            <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-              <title>{ariaLabel}</title>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M6 4v12h12" />
-              <path strokeLinecap="round" strokeLinejoin="round" d="M14 12l4 4-4 4" />
-            </svg>
-          </span>
-          <div className="min-w-0 flex-1">
+          <SchedChildArrow slot label={ariaLabel} className="text-sol-cyan/70" />
+          <div className="min-w-0 flex-1" title="Jump to where this workflow started in the conversation">
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="text-mark font-semibold uppercase tracking-wider text-sol-cyan/70 shrink-0">Workflow</span>
               <span className="text-xs truncate min-w-0 text-sol-text-muted font-normal">{session.workflow_run_name || "workflow run"}</span>
@@ -1202,20 +1141,13 @@ export function MonitorBars({ session, isActive }: {
             className="w-full text-left cursor-pointer pr-3 pl-2 py-1 hover:bg-sol-blue/[0.05] transition-colors"
             disabled={openingKey !== null}
             aria-busy={openingKey === row.toolUseId}
-            title="Jump to this task in the conversation"
             onClick={() => { void openWatchMessage(row); }}
           >
             <div className="flex gap-1.5 min-w-0">
               {/* Same corner arrow the schedule/subagent child rows carry, in
                   monitor blue: this watch runs inside the card above. */}
-              <span className="flex items-center mt-[2px] shrink-0 text-sol-blue/70" role="img" aria-label={ariaLabel}>
-                <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                  <title>{ariaLabel}</title>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M6 4v12h12" />
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M14 12l4 4-4 4" />
-                </svg>
-              </span>
-              <div className="min-w-0 flex-1">
+              <SchedChildArrow slot label={ariaLabel} className="text-sol-blue/70" />
+              <div className="min-w-0 flex-1" title="Jump to this task in the conversation">
                 {/* Header line: identity eyebrow, what's being watched, and the
                     live badge with how long the watch has been standing. */}
                 <div className="flex items-center gap-1.5 min-w-0">
@@ -1320,26 +1252,25 @@ function RetryStoppedButton({ rows }: { rows: InboxSession[] }) {
   );
 }
 
-function CardBars({ session, mode, scheduleRows, activeSessionId, wake, onOpen, onOpenSchedule }: {
+function CardBars({ session, mode, scheduleRows, activeSessionId, wake, activity, now, onOpen, onOpenSchedule }: {
   session: InboxSession;
   mode: CardBarsMode;
   scheduleRows: TriggerRow[];
   activeSessionId?: string | null;
-  // "parked": the card sits in the Dormant bucket, so it wears one wake line
-  // (DormantWakeRow) in place of every other bar, in every mode.
   // "claim": the card sits in Needs You while its pinned state declares
   // dormant — the row renders the claimed wake as unverified so the
   // contradiction explains itself.
-  wake?: "parked" | "claim";
+  wake?: "claim";
+  activity?: RowActivity; // A Dormant-bucket card's one line saying what it is really doing, in place of every bar.
+  now: number;
   onOpen: (session: InboxSession) => void;
   onOpenSchedule: (row: TriggerRow) => void;
 }) {
   const isActive = session._id === activeSessionId;
-  const bound = scheduleRows.map((r) => ({ ...r, openId: session._id }));
-  // A parked card always says what wakes it, in one line, whatever the mode.
-  if (wake === "parked") {
-    return <DormantWakeRow session={session} rows={bound} isActive={isActive} onOpen={onOpen} onOpenSchedule={onOpenSchedule} />;
+  if (activity) {
+    return <ActivityUnderLine session={session} activity={activity} now={now} isActive={isActive} onOpen={onOpen} onOpenSchedule={onOpenSchedule} />;
   }
+  const bound = scheduleRows.map((r) => ({ ...r, openId: session._id }));
   if (mode === "hidden") return null;
   const dormantRow = wake === "claim" ? (
     <DormantClaimRow
@@ -1541,10 +1472,12 @@ function TriggerDock({ rows, unreadCount, nextRunAt, activeSessionId, onOpen, on
         aria-label={`Triggers: ${rows.length} armed`}
         className="w-full flex items-center gap-1.5 overflow-hidden px-3 py-1.5 bg-sol-bg hover:bg-sol-bg-alt/60 transition-colors"
       >
-        <svg className={`w-3 h-3 shrink-0 ${attention ? "text-sol-red" : "text-sol-amber"}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-          <circle cx="12" cy="12" r="9" />
-          <path d="M12 7.5V12l3 2" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
+        <Mark id="entity.trigger" labeled>
+          <svg className={`w-3 h-3 shrink-0 ${attention ? "text-sol-red" : "text-sol-amber"}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 7.5V12l3 2" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </Mark>
         <span className="shrink-0 whitespace-nowrap text-mark font-semibold uppercase tracking-wider text-sol-amber">
           Triggers <span className="text-sol-amber/60 modern:text-sol-amber tabular-nums">{rows.length}</span>
         </span>
@@ -1631,6 +1564,9 @@ const STALE_PROMPT_SNOOZE_MS = 7 * 24 * 60 * 60 * 1000;
 // Stable empty list so the favorites memo keeps a constant ref when not in the
 // favorites view (a fresh [] each render would defeat downstream memoization).
 const EMPTY_FAVORITES: InboxSession[] = [];
+const NO_MACHINE_CHIPS: Array<[string, number]> = [];
+const NO_PRIORITY_CHIPS: Array<[string, number]> = [];
+const NO_WORKSPACE_CHIPS: Array<[string, number]> = [];
 // The Dismissed bucket only renders sessions dismissed within this window — a bulk
 // sweep can dismiss thousands, and an unbounded list is noise.
 const DISMISSED_VISIBLE_MS = 45 * 24 * 60 * 60 * 1000;
@@ -1643,6 +1579,9 @@ const DISMISSED_VISIBLE_MS = 45 * 24 * 60 * 60 * 1000;
 // (fires on scroll AND container resize with zero per-frame work); a
 // per-render node check re-attaches it when a resort replaces the card's DOM
 // node without any scroll event.
+// A move of the open row this soon after a send from here counts as caused by it.
+const SEND_MOVE_WINDOW_MS = 15_000;
+
 function SessionBeacon({
   containerRef,
   targetId: activeSessionId,
@@ -1666,6 +1605,17 @@ function SessionBeacon({
   // where it was.
   const inViewRef = useRef(false);
   const observedIdRef = useRef<string | null | undefined>(null);
+  // When the person last sent into the target from this window. A move that
+  // their own send caused (Needs input to Working) leaves the list where it
+  // is: the pill points at the row instead, so the list does not jump under
+  // the reader the moment they press Enter.
+  const sentAtRef = useRef(0);
+  useMountEffect(() => useInboxStore.subscribe((st, prev) => {
+    const id = observedIdRef.current;
+    if (!id || st.pendingMessages[id] === prev.pendingMessages[id]) return;
+    const before = new Set((prev.pendingMessages[id] ?? []).map((m) => m._id));
+    if ((st.pendingMessages[id] ?? []).some((m) => m._isOptimistic && !m._isLocalQueue && !before.has(m._id))) sentAtRef.current = Date.now();
+  }));
 
   // No dep array on purpose: the parent re-renders exactly when the list
   // restructures, which is when the active card's node can change identity.
@@ -1674,11 +1624,12 @@ function SessionBeacon({
   useWatchEffect(() => {
     const container = containerRef.current;
     const el = container && activeSessionId
-      ? container.querySelector(`[data-session-id="${activeSessionId}"]`)
+      ? container.querySelector(railRowSelector(activeSessionId))
       : null;
     if (el === observedRef.current) return;
     ioRef.current?.disconnect();
-    const follow = !!el && !!container && observedIdRef.current === activeSessionId && inViewRef.current;
+    const movedBySend = Date.now() - sentAtRef.current < SEND_MOVE_WINDOW_MS;
+    const follow = !!el && !!container && observedIdRef.current === activeSessionId && inViewRef.current && !movedBySend;
     observedRef.current = el;
     observedIdRef.current = activeSessionId;
     if (!el || !container) {
@@ -1744,11 +1695,6 @@ function SessionBeacon({
 // Memoized (see the export at the bottom of the file): the layout re-renders
 // often with identical props, and every un-memoized pass here rebuilt ~100
 // cards' worth of elements.
-// The declared status a status section's header already says, so a card under
-// it does not repeat it as a chip.
-const SECTION_DECLARED_STATUS: Record<string, ThreadStateStatus | undefined> = {
-  needs_input: "blocked", done: "done", new_results: "done", dormant: "dormant",
-};
 
 function SessionListPanelImpl({
   onSessionSelect,
@@ -1758,7 +1704,8 @@ function SessionListPanelImpl({
   activeSessionId?: string | null;
 }) {
   const s = useTrackedStore([
-    s => s.clientState.ui,
+    // Every ui pref but another page's own view controls (a /priorities press re-renders /priorities alone).
+    s => shellUiSig(s.clientState.ui),
     // Team-mode active set + viewer identity — gate the scope pre-filter below.
     s => teamInboxIdsOf(s),
     s => s.currentUser?._id,
@@ -1780,7 +1727,7 @@ function SessionListPanelImpl({
     s => s.extraProjectFilters,
     s => s.buckets,
     s => s.bucketAssignments,
-    s => s.collapsedSections,
+    s => inboxFoldsOf(s),
     s => s.currentSessionId,
     s => s.pendingSessionCreates,
     s => s.newSessionHolds,
@@ -1807,8 +1754,17 @@ function SessionListPanelImpl({
     // task collection churns far more than the few facts a lens reads).
     s => orgLensWakeSig(s),
     // Every plan a "By plan" group may name, from any workspace: only while the lens is up.
-    s => (resolveInboxViewMode(s.clientState.ui) === "plan" ? allPlansSig(s.plans) : ""),
+    s => (resolveInboxViewMode(s) === "plan" ? allPlansSig(s.plans) : ""),
+    // Each session's priority link and each priority's owner, rank, title and milestones: every card's
+    // priority chip, the Priorities view's sort and the filter's Top N read them.
+    s => priorityOrderSig(s),
+    // The view mode itself: Priorities reads as grouped while the workspace has the feature off.
+    s => resolveInboxViewMode(s),
+    // Open browser tabs per session (the Browser view): changes only when a daemon reports.
+    s => s.browserTabs,
   ]);
+  // Which sections are folded: the person's, shared with their phone.
+  const folds = inboxFoldsOf(s);
   const titlebarRef = useTitlebarHead<HTMLDivElement>();
   const router = useRouter();
   const handleKillDismissed = useCallback((id: string) => {
@@ -1857,13 +1813,6 @@ function SessionListPanelImpl({
     useInboxStore.getState().setTriggerStripRequest({ convId: session._id, taskId: null, expand: false, nonce: Date.now() });
   }, [onSessionSelect]);
 
-  // A Decisions card opens the answer view on a plain click; ⌘/shift-click
-  // still selects, as on every other card.
-  const handleQuestionSelect = useCallback((session: InboxSession, e?: React.MouseEvent) => {
-    if (e && selectionGesture(e)) handleSelect(session, e);
-    else router.push(`/decisions?s=${session._id}`);
-  }, [handleSelect, router]);
-
   // The multi-selection (lib/inboxSelection): ids that still have a row here.
   const selectedIdsRaw = useInboxSelection((sel) => sel.ids);
   const selectedSet = useMemo(() => new Set(selectedIdsRaw), [selectedIdsRaw]);
@@ -1902,7 +1851,10 @@ function SessionListPanelImpl({
   // the shared computation, never a filter bypass. Read here only to render
   // the toggle; the counting read happens inside computeInboxVisible.
   const showAllSessions = resolveShowOld(s.clientState.ui);
-  const focusedId = activeSessionId ?? s.currentSessionId;
+  // Only the session on stage holds its place (sessionListActiveIdOf): a
+  // remembered currentSessionId behind the home feed or another page would
+  // keep a teammate's session in this rail after the viewer left it.
+  const focusedId = activeSessionId ?? null;
   const inboxScope = s.clientState.ui?.inbox_scope ?? "mine";
   const meId = s.currentUser?._id?.toString?.() ?? null;
   // The wake signature ignores updated_at, so the panel no longer re-renders on
@@ -1911,7 +1863,7 @@ function SessionListPanelImpl({
   // is time-driven, not field-driven — so feed it a coarse clock to keep that
   // sweep alive without coupling it back to heartbeat churn. 15s is well under the
   // minutes-scale TTL. See useCoarseNow / store/wakeSig.ts.
-  const coarseNow = useCoarseNow(15_000);
+  const coarseNow = useCoarseNow(INBOX_CLOCK_MS);
   // THE PLACEMENT CHOKEPOINT (store placeInboxRows, sync-convergence C5):
   // scope → shared working-set selection → fold → shared per-row placement →
   // sections, in ONE call every counting surface shares. Team mode renders the
@@ -2016,39 +1968,54 @@ function SessionListPanelImpl({
   // is_favorite out, so a placed row still carries the flag from before the toggle.
   // Resolved to a scalar so each card memoizes on it.
   const cardIsFavorite = (sess: InboxSession) => isFavoriteInStore(s, sess._id);
-  const { bucketCounts, projectCounts, projectPathByName, projectActivity } = useMemo(
+  // Top N ranks, built as the keyboard walk builds them (chipFilterOpts), so the list and the walk agree.
+  const priorityRanksKey = priorityOrderSig(s);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const priorityRankOf = useMemo(() => priorityRankOfFromState(useInboxStore.getState()), [priorityRanksKey]);
+  const { bucketCounts, projectCounts, projectPathByName, projectActivity, machineCounts, workspaceCounts } = useMemo(
     // Project chips resolve each session's project off the store's sessions,
     // tasks and plans (store/workProjects, memoized on their refs).
-    () => computeChipCounts(activeSessions, bucketByConv, projectOfFromState(useInboxStore.getState())),
-    [activeSessions, bucketByConv],
+    // The Decisions section's rows count too: the filter draws them.
+    () => computeChipCounts([...placedQuestions, ...activeSessions], bucketByConv, projectOfFromState(useInboxStore.getState())),
+    [placedQuestions, activeSessions, bucketByConv],
+  );
+  // Whether the menus offer Top N (shown without counts): a card counts when it or a nested session ranks there.
+  const priorityCounts = useMemo(
+    () => priorityChipRows([...placedQuestions, ...activeSessions], cardPriorityRankOf(priorityRankOf, globalSubByParent)),
+    [placedQuestions, activeSessions, priorityRankOf, globalSubByParent],
+  );
+  // Machines are offered (as chips and as a grouping) only when the viewer can
+  // name them: their own roster. A teammate's machine has no name here.
+  const machines = useRosterMachines();
+  const namedMachine = useCallback((deviceId: string) => machines.has(deviceId), [machines]);
+  const namedMachineCounts = useMemo(
+    () => machineCounts.filter(([key]) => namedMachine(machineIdOfChipKey(key)!)),
+    [machineCounts, namedMachine],
   );
 
   // ONE filter pipeline for every list the panel renders. Project and bucket
   // chips are mutually exclusive (the setters clear each other) but apply both
   // defensively. Mid-create stubs pass the bucket filter so the session you
   // just summoned inside a focused bucket doesn't vanish before assignment.
+  // A matching row nested under a card the chip drops stands in its place
+  // (chipFilterSection, which the keyboard order shares).
   const filterByChip = useCallback(
-    (items: InboxSession[]) =>
-      items.filter((sess) =>
-        chipMatchesSession(sess, chipFilterOpts(s, bucketByConv)),
-      ),
-    [s.activeProjectFilter, s.activeBucketFilter, s.chipFilterExclude, s.extraBucketFilters, s.extraProjectFilters, bucketByConv],
+    (items: InboxSession[]) => {
+      const opts = chipFilterOpts(s, bucketByConv);
+      if (!opts.projectFilters?.length && !opts.bucketFilters?.length) return items;
+      return chipFilterSection(items, globalSubByParent, (sess) => chipMatchesSession(sess, opts));
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [s.activeProjectFilter, s.activeBucketFilter, s.chipFilterExclude, s.extraBucketFilters, s.extraProjectFilters, bucketByConv, globalSubByParent, priorityRanksKey],
   );
 
-  // The Stashed / Killed buckets' open state is ephemeral and CLOSED by
-  // default: closed on every load, and re-closed whenever the chip filter
-  // (label, layout, project) changes — filterByChip's identity is that filter.
-  // It used to live in the synced clientState (show_stashed / show_dismissed),
-  // so one auto-reveal left the bucket open on every device, forever.
-  const CLOSED_BUCKETS = { snoozed: false, stashed: false, dismissed: false };
-  const [openBuckets, setOpenBuckets] = useState(CLOSED_BUCKETS);
-  const [bucketsFilter, setBucketsFilter] = useState(() => filterByChip);
-  if (bucketsFilter !== filterByChip) {
-    // The state holds a FUNCTION: pass it through a thunk, or React runs it
-    // as an updater with the previous filter as its argument.
-    setBucketsFilter(() => filterByChip);
-    setOpenBuckets(CLOSED_BUCKETS);
-  }
+  // The Stashed / Killed buckets' open state is ephemeral and closed by
+  // default, re-closed when the chip filter (label, project) changes. It used
+  // to live in the synced clientState (show_stashed / show_dismissed), so one
+  // auto-reveal left the bucket open on every device, forever.
+  const [openBuckets, setOpenBuckets] = useHiddenBucketsOpen(
+    JSON.stringify([chipProjectFilters(s), chipBucketFilters(s)]),
+  );
 
   const filteredPinned = useMemo(() => filterByChip(pinned), [filterByChip, pinned]);
   const filteredNew = useMemo(() => filterByChip(newSessions), [filterByChip, newSessions]);
@@ -2071,6 +2038,16 @@ function SessionListPanelImpl({
   // section reads first. The chokepoint already lifted rows from outside the
   // rail's scope; they still honor the active chip here.
   const statusQuestions = useMemo(() => filterByChip(placedQuestions), [filterByChip, placedQuestions]);
+  // The active chip by session id, undefined with no chip: the Decisions
+  // section keeps the asks whose session passes it.
+  const chipMatchesId = useMemo(() => {
+    const opts = chipFilterOpts(s, bucketByConv);
+    if (!opts.projectFilters?.length && !opts.bucketFilters?.length) return undefined;
+    return (id: string) => {
+      const sess = useInboxStore.getState().sessions[id];
+      return !!sess && chipMatchesSession(sess, opts);
+    };
+  }, [filterByChip]);
   // The placed sections ARE the status view: the buckets are mutually
   // exclusive (questions rows never sit in another section), and trigger
   // absorption is no longer a client pass — an armed inject trigger or a live
@@ -2078,12 +2055,16 @@ function SessionListPanelImpl({
   // reach the shared classifier), identically on every client and the server.
   // The header number is the chokepoint's section COUNT (flat cards plus
   // members nested under a same-bucket lead — what the tally and the CLI
-  // report) while no chip narrows the list and the nested rows are on screen;
-  // shared sectionHeaderCount, so this panel and mobile can't drift.
-  const showSubagents = resolveShowSubagents(s.clientState.ui);
+  // report) while no chip narrows the list and the nested rows are on screen
+  // (useCardSubagents countOf, over the shared sectionHeaderCount mobile reads).
+  const { mode: subagentRows, showSubagents, filter: subagentFilter, keptSubIds, rowsUnder, nestedCardsOf, cardSubagents, countOf, withoutShortRowOpen } = useCardSubagents({
+    ui: s.clientState.ui, decisions: s.sessionDecisions, liveKeys: [s.pendingMessages, s.blockedReviveRequestedAt, stopsSig],
+    placed, now: coarseNow, activeSessionId, onOpen: handleSelect,
+  });
   // Modern focused folds the workers an agent spawned under its card (nestsWorkers).
   const nestWorkers = nestsWorkers(s.clientState.ui);
   const modernFocused = useIsModernFocused();
+  const modern = useIsModernStyle();
   // In the flat views a nested worker is a hoisted row of its own, drawn as
   // the compact sub row.
   const nestedWorkerIds = useMemo(() => {
@@ -2092,14 +2073,25 @@ function SessionListPanelImpl({
     return ids;
   }, [globalSubByParent]);
   const subRowOf = (sub: InboxSession) => (isUnderRole(sub) ? "role" : isSpawnedWorker(sub) ? "worker" : undefined);
-  const countOf = (shown: InboxSession[], full: InboxSession[], n: number) =>
-    sectionHeaderCount(shown, full, n, showSubagents);
+  // Every card names its priority's rank and title in every view (chipRankOf); the Priorities view also sorts each status
+  // section by it as the keyboard walk does (visualOrderSessions), Pinned keeps its order, Decisions sorts its own.
+  const priorityKey = prioritiesAnywhere(s) ? priorityOrderSig(s) : "";
+  // Links read off the live rows: the placed rows can be older copies of a session whose link just changed.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const priorityPlaceOf = useMemo(() => (priorityKey ? priorityPlaceReader(useInboxStore.getState()) : null), [priorityKey]);
+  const chipRankOf = (session: InboxSession) => (priorityPlaceOf ? rankLabelOf(priorityPlaceOf(session)) : undefined);
+  const sortPlaceOf = resolveInboxViewMode(s) === "priorities" ? priorityPlaceOf : null;
+  const byPriority = useCallback((rows: InboxSession[]) => (sortPlaceOf ? sortByPriority(rows, sortPlaceOf) : rows), [sortPlaceOf]);
   const statusPinned = filteredPinned;
-  const statusNew = filteredNew;
-  const statusNeedsInput = filteredNeedsInput;
-  const statusDone = filteredDone;
-  const statusDormant = filteredDormant;
-  const statusWorking = filteredWorking;
+  const statusNew = useMemo(() => byPriority(filteredNew), [byPriority, filteredNew]);
+  // Sessions stuck on the same machine's setup (the Chrome extension, the Mac
+  // grants) are one thing to do: one card each, its sessions inside it.
+  const allNeedsInput = useMemo(() => byPriority(filteredNeedsInput), [byPriority, filteredNeedsInput]);
+  const { groups: sharedBlockers, rest: statusNeedsInput } = useMemo(() => groupSharedBlockers(allNeedsInput), [allNeedsInput]);
+  const statusStopped = useMemo(() => byPriority(filteredStopped), [byPriority, filteredStopped]);
+  const statusDone = useMemo(() => byPriority(filteredDone), [byPriority, filteredDone]);
+  const statusDormant = useMemo(() => byPriority(filteredDormant), [byPriority, filteredDormant]);
+  const statusWorking = useMemo(() => byPriority(filteredWorking), [byPriority, filteredWorking]);
   // The label / plan lenses dissolve the status sections back to one flat
   // active set; questions rows rejoin it so an asking session still shows
   // under its label.
@@ -2207,23 +2199,32 @@ function SessionListPanelImpl({
     }
     return out;
   }, []);
+  // Snoozed rows sleep in Sleeping, after its own rows: their line says until when. A row snoozed with
+  // its card rides that card (placeInboxRows nests it in subsByParent), drawn as the subagent rows setting says.
+  const filteredSnoozed = useMemo(() => filterByChip(snoozedList), [filterByChip, snoozedList]);
+  const statusSleeping = useMemo(() => byPriority([...filteredDormant, ...filteredSnoozed]), [byPriority, filteredDormant, filteredSnoozed]);
+  const dormantSplit = useRailDormantSplit(statusSleeping, coarseNow, scheduleBarRowsFor);
+  const railWorking = useMemo(() => (dormantSplit.working.length ? byPriority([...filteredWorking, ...dormantSplit.working]) : statusWorking), [dormantSplit.working, byPriority, filteredWorking, statusWorking]);
+  const movedWeight = (rows: InboxSession[]) => movedWeightOf(rows, showSubagents ? (sub) => sub._id === activeSessionId || keptSubIds.has(sub._id) : null, globalSubByParent, placed.nestedSectionOf);
+  const plus = (base: number | undefined, n: number) => (base === undefined ? undefined : base + n);
+  // Snoozed cards weigh in Sleeping's number with, as Full rows, the rows drawn under them that no other section counts.
+  const snoozedWeight = filteredSnoozed.reduce((n, r) => n + 1 + (!showSubagents ? 0 : (globalSubByParent.get(r._id) ?? []).filter((sub) => !placed.nestedSectionOf.has(sub._id) && (sub._id === activeSessionId || keptSubIds.has(sub._id))).length), 0);
   const filteredDismissed = useMemo(() => {
     // Only surface dismissed sessions ACTIVE within the window — keyed on last
     // activity (updated_at), NOT when they were dismissed. A bulk cleanup dismisses
     // thousands of stale sessions all at once (dismissed_at = today), so filtering
     // by dismissal time would still show them all; filtering by recency hides that
     // old noise while keeping things you recently worked on but set aside. Hidden
-    // ones stay searchable and reachable by direct link. A KILL is exempt: it is
+    // ones stay searchable and reachable by direct link. A KILL or a CLOSE is exempt: it is
     // the user's own act, never bulk noise, and the shelf pages old kills in on
     // purpose — an activity window would hide exactly what "Load more" fetched.
     const cutoff = Date.now() - DISMISSED_VISIBLE_MS;
     const filtered = filterByChip(dismissedList).filter(
-      (sess) => !!sess.inbox_killed_at || (sess.updated_at ?? 0) >= cutoff,
+      (sess) => !!sess.inbox_killed_at || isClosedSession(sess) || (sess.updated_at ?? 0) >= cutoff,
     );
     const retiredAt = (sess: InboxSession) => sess.inbox_dismissed_at || sess.inbox_killed_at || sess.dismissed_at || sess.updated_at || 0;
     return filtered.sort((a, b) => retiredAt(b) - retiredAt(a));
   }, [filterByChip, dismissedList]);
-  const filteredSnoozed = useMemo(() => filterByChip(snoozedList), [filterByChip, snoozedList]);
   const filteredStashed = useMemo(() => {
     // Same recency window as Dismissed for the same noise reason.
     const cutoff = Date.now() - DISMISSED_VISIBLE_MS;
@@ -2276,29 +2277,9 @@ function SessionListPanelImpl({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [navSetsKey]);
 
-  // Stale working set: EVERY non-hidden session untouched for >30d, minus
-  // pinned (explicit keep) and the one you're viewing. Stashed sessions are an
-  // explicit keep too — the sweep must not retire what the user deliberately
-  // set aside. Computed from the full session map — NOT the active buckets —
-  // on purpose: subagents nested under a parent are held out of those buckets,
-  // but dismissing their parent promotes them to top-level, so they must be in
-  // the dismiss set too or they refill the inbox after a sweep.
-  // Sorted newest-first so the borderline ones (the sessions most worth a
-  // second look before a sweep) lead the review list.
+  // Stale working set: what the sweep would dismiss (staleInboxSessions).
   const staleCutoff = coarseNow - STALE_SESSION_MS;
-  const staleSessions = useMemo(() => {
-    return (Object.values(s.sessions) as InboxSession[])
-      .filter(
-        (sess) =>
-          !isSessionHidden(sess) &&
-          !sess.is_pinned &&
-          !sess.inbox_snoozed_until &&
-          sess._id !== activeSessionId &&
-          // An unstamped row is unknown, not ancient: never offer it for dismissal.
-          !!sess.updated_at && sess.updated_at < staleCutoff,
-      )
-      .sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0));
-  }, [s.sessions, activeSessionId, staleCutoff]);
+  const staleSessions = useMemo(() => staleInboxSessions(s.sessions, activeSessionId, staleCutoff, meId), [s.sessions, activeSessionId, staleCutoff, meId]);
   // The snooze is a persisted pref, not component state: a "Not now" used to
   // evaporate on every reload, so the prompt kept coming back.
   const stalePromptSnoozedAt = s.clientState.ui?.inbox_stale_prompt_snoozed_at ?? 0;
@@ -2319,28 +2300,16 @@ function SessionListPanelImpl({
   // never count — claude only, dismissed excluded), plus the same window
   // (isCurrentBlock, judged on when the block landed), so the count shown
   // always matches what a revive would act on.
-  const blockedSessions = useMemo(() => {
-    const now = Date.now();
-    // A session the user just told to continue/switch (fresh revive stamp) is
-    // out of the blocked set immediately — the pill count drops and the banner
-    // clears on the click, not on the daemon round trip. The server flag only
-    // resets once the agent resumes; if that never happens the stamp expires
-    // and the session re-enters here (coarseNow keeps the TTL live).
-    const reviving = freshReviveRequestIds(s.blockedReviveRequestedAt, now);
-    return (Object.values(s.sessions) as InboxSession[]).filter(
-      (sess) =>
-        !isSessionHidden(sess) &&
-        !reviving.has(sess._id) &&
-        isCurrentBlock(sess, now),
-    ).map(withSafetyBlock).filter(
-      (sess) => isBlockedConversation(sess.agent_type != null ? sess : { ...sess, agent_type: "claude_code" }),
-    );
-  }, [s.sessions, s.blockedReviveRequestedAt, coarseNow]);
+  // (blockedInboxSessions; coarseNow keeps a revive stamp's TTL live).
+  const blockedSessions = useMemo(
+    () => blockedInboxSessions(s.sessions as Record<string, InboxSession>, s.blockedReviveRequestedAt, Date.now(), meId),
+    [s.sessions, s.blockedReviveRequestedAt, coarseNow, meId],
+  );
   // A fleet of nothing but blocked subagent workers doesn't earn the amber
   // pill: their parents have moved on, so there's no one waiting on a revive.
-  // The banner itself still handles the all-subs case when it's forced open.
+  // It gets the quiet pill instead, the way back to the banner after its X.
   const blockedHasNonSub = useMemo(
-    () => blockedSessions.some((sess) => !isSubagentConversation(sess)),
+    () => blockedSessions.some((sess) => !runsInParentProcess(sess)),
     [blockedSessions],
   );
   // A LIVE 0→N transition of the blocked set is a fresh incident: replay the
@@ -2419,36 +2388,43 @@ function SessionListPanelImpl({
   // Reset each render; renderSection (a closure over this) consumes it in call order.
   let globalRenderedCards = 0;
   // Three-way view mode; the legacy boolean is honored when the mode is unset.
-  const viewMode: InboxViewMode = resolveInboxViewMode(s.clientState.ui);
+  const viewMode: InboxViewMode = resolveInboxViewMode(s);
   const flatView = viewMode === "time" || viewMode === "recent";
   // Manual drag-order overlay, only consulted in "time" mode (see comparator).
   const manualOrder = s.clientState.ui?.inbox_manual_order;
+  const oldestFirst = resolveInboxOldestFirst(s.clientState.ui);
   // The two flat views reuse the already-computed sortedSessions (every
   // non-dismissed session) and only swap the comparator: "recent" ranks by last
   // activity (updated_at, reshuffles as work happens), "time" by creation
   // (started_at, a stable chronology, with any manual drag pins overlaid).
   // Shared flatViewComparator so this render and the keyboard-nav order
-  // (computeVisualOrder) can't drift. It still honors the show_subagents toggle:
-  // when subagents are hidden, the same sessions the grouped view nests away
-  // (subsByParent / globalSubByParent) are excluded here — except the selected
-  // one, which always renders.
+  // (computeVisualOrder) can't drift. Unless subagents are Full rows, the rows
+  // the grouped view nests away are left out but the selected one; in Full rows
+  // the ones the filter drops (keptSubIds). Short rows draw under each card
+  // here as in the grouped view.
   // Render and keyboard-nav share the same frozen order during recent-mode j/k
   // (see recentFreezeOrder) so the list can't move out from under the cursor.
   const recentFreezeOrder = s.recentFreezeOrder;
+  const fullKeptIds = showSubagents ? keptSubIds : null;
   const flatList = useMemo(
-    () =>
-      flatViewSessions(sortedSessions, globalSubByParent, {
+    () => {
+      const chipOpts = chipFilterOpts(s, bucketByConv);
+      return flatViewSessions(sortedSessions, globalSubByParent, {
         mode: viewMode === "recent" ? "recent" : "time",
         showSubagents,
         nestWorkers,
         focusedId: activeSessionId,
         manualOrder,
         freezeOrder: viewMode === "recent" ? recentFreezeOrder : null,
-        chipMatches: (sess) =>
-          chipMatchesSession(sess, chipFilterOpts(s, bucketByConv)),
-      }),
-    [sortedSessions, showSubagents, globalSubByParent, activeSessionId, viewMode, manualOrder, recentFreezeOrder, s.activeProjectFilter, s.activeBucketFilter, s.chipFilterExclude, s.extraBucketFilters, s.extraProjectFilters, bucketByConv],
+        oldestFirst,
+        keepSub: fullKeptIds ? (sess) => fullKeptIds.has(sess._id) : undefined,
+        chipMatches: (sess) => chipMatchesSession(sess, chipOpts),
+      });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sortedSessions, showSubagents, globalSubByParent, activeSessionId, viewMode, manualOrder, recentFreezeOrder, oldestFirst, fullKeptIds, s.activeProjectFilter, s.activeBucketFilter, s.chipFilterExclude, s.extraBucketFilters, s.extraProjectFilters, bucketByConv, priorityRanksKey],
   );
+  const flatShown = useMemo(() => withoutShortRowOpen(flatList), [flatList, withoutShortRowOpen]);
   const totalSubagentCount = useMemo(() => {
     let count = 0;
     for (const subs of globalSubByParent.values()) count += subs.length;
@@ -2494,11 +2470,35 @@ function SessionListPanelImpl({
   // feeder runs only while the lens is up.
   const planWsArgs = useWorkspaceArgs();
   useSyncPlansWithArgs(viewMode === "plan" ? planWsArgs : "skip");
+  // The priorities the Priorities view sorts by are fed by the sync host's feeders (useSyncInboxPriorities).
+  const prioritiesOn = useWorkspaceFeature("priorities");
+  // Top 3 / 5 / 10 rank across every workspace the viewer holds (store/priorityChips), so they show while any has Priorities on.
+  const topNOn = useAnyWorkspaceFeature("priorities");
   const workspacePlans = useWorkspaceCollection<PlanItem>("plans", planLensSig);
   const planView = useMemo(() => {
     if (viewMode !== "plan") return null;
     return groupSessionsByPlan(lensRows, { plans: s.plans, placements: placed.placements, sessions: s.sessions, restingFrom: workspacePlans, now: coarseNow });
   }, [viewMode, lensRows, workspacePlans, placed, coarseNow, s.plans]);
+  // "By machine" lens: one group per machine the sessions run on; offered only
+  // once they run on more than one.
+  const machineView = useMemo(() => {
+    if (viewMode !== "machine") return null;
+    return groupSessionsByMachine(lensRows, namedMachine);
+  }, [viewMode, lensRows, namedMachine]);
+  // "Browser" view: only the sessions with a browser tab open, most recently
+  // driven first, each card followed by its tabs.
+  const browserTabsByConv = useMemo(() => browserTabsByConversation(s.browserTabs as Record<string, BrowserTabRow>, coarseNow), [s.browserTabs, coarseNow]);
+  // Whichever session holds the tab is listed, stashed rows and workers
+  // included (they are most of the browser work), flat; the chips still narrow it.
+  const browserView = useMemo(
+    () => {
+      if (viewMode !== "browser") return null;
+      const chipOpts = chipFilterOpts(s, bucketByConv);
+      return groupSessionsByBrowser(Object.values(s.sessions).filter((x) => chipMatchesSession(x, chipOpts)), browserTabsByConv);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [viewMode, browserTabsByConv, s.sessions, s.activeProjectFilter, s.activeBucketFilter, s.chipFilterExclude, s.extraBucketFilters, s.extraProjectFilters, bucketByConv, priorityRanksKey],
+  );
   // Offer the "By plan" option only when a plan is actually in play, mirroring how
   // "By label" appears only with buckets.
   const hasPlanSessions = useMemo(() => activeSessions.some((x) => !!x.active_plan), [activeSessions]);
@@ -2523,7 +2523,7 @@ function SessionListPanelImpl({
     let count = 0;
     for (const row of items) {
       for (const x of [row, ...(globalSubByParent.get(row._id) ?? [])]) {
-        const ws = sessionWorkState(x);
+        const ws = personSessionWorkState(x);
         states[ws] = (states[ws] ?? 0) + 1;
         count++;
       }
@@ -2547,8 +2547,8 @@ function SessionListPanelImpl({
   // The groupings offered as tabs, published so Ctrl+, cycles exactly these.
   const showViewTabs = !favoritesView;
   const viewModes = useMemo(
-    () => inboxViewModes({ hasLabels: visibleBuckets.length > 0, hasPlans: hasPlanSessions, orgLenses, hasTriggers: scheduleRowsView.length > 0 }),
-    [visibleBuckets.length, hasPlanSessions, orgLenses, scheduleRowsView.length],
+    () => inboxViewModes({ hasPriorities: prioritiesOn, hasLabels: visibleBuckets.length > 0, hasPlans: hasPlanSessions, orgLenses, hasTriggers: scheduleRowsView.length > 0, hasMachines: namedMachineCounts.length > 1, hasBrowser: browserTabsByConv.size > 0 || viewMode === "browser" }),
+    [prioritiesOn, visibleBuckets.length, hasPlanSessions, orgLenses, scheduleRowsView.length, namedMachineCounts.length, browserTabsByConv.size > 0 || viewMode === "browser"],
   );
   const viewModesKey = showViewTabs ? viewModes.join(",") : "";
   useWatchEffect(() => {
@@ -2562,17 +2562,24 @@ function SessionListPanelImpl({
     if (!favoritesView) return null;
     const projectFilters = chipProjectFilters(s);
     const scoped = projectFilters.length
-      ? allFavorites.filter((x) => passesFilterTerms(projectFilters, projectAxisKeys(x, projectOfFromState(useInboxStore.getState()))))
+      ? allFavorites.filter((x) => passesFilterTerms(projectFilters, projectAxisKeys(x, projectOfFromState(useInboxStore.getState()), priorityRankOf)))
       : allFavorites;
     const pinned = scoped.filter((x) => x.is_pinned).sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0));
     const rest = scoped.filter((x) => !x.is_pinned);
     const { projectGroups } = groupSessionsForLabelView(rest, {}, {});
     return { pinned, projectGroups, count: scoped.length };
-  }, [favoritesView, allFavorites, s.activeProjectFilter, s.chipFilterExclude, s.extraProjectFilters]);
+  }, [favoritesView, allFavorites, s.activeProjectFilter, s.chipFilterExclude, s.extraProjectFilters, priorityRankOf]);
   const favChipCounts = useMemo(
-    () => (favoritesView ? computeChipCounts(allFavorites, bucketByConv, projectOfFromState(useInboxStore.getState())) : null),
-    [favoritesView, allFavorites, bucketByConv],
+    () => (favoritesView ? { ...computeChipCounts(allFavorites, bucketByConv, projectOfFromState(useInboxStore.getState())), priorityCounts: priorityChipRows(allFavorites, priorityRankOf) } : null),
+    [favoritesView, allFavorites, bucketByConv, priorityRankOf],
   );
+  // Machines are a filter only once sessions run on more than one.
+  const machineChipsAll = favoritesView ? favChipCounts!.machineCounts.filter(([key]) => namedMachine(machineIdOfChipKey(key)!)) : namedMachineCounts;
+  const machineChips = machineChipsAll.length > 1 ? machineChipsAll : NO_MACHINE_CHIPS;
+  // Workspaces likewise, once sessions span more than one, or while one is in
+  // the filter, so it can be seen and undone.
+  const workspaceChipsAll = favoritesView ? favChipCounts!.workspaceCounts : workspaceCounts;
+  const workspaceChips = workspaceChipsAll.length > 1 || chipProjectFilters(s).some((t) => workspaceRefOfChipKey(t.id)) ? workspaceChipsAll : NO_WORKSPACE_CHIPS;
 
   // Shared drop sink for every label target — chips AND the "by label" view's
   // sections. bucketId null = remove the label (dropping onto a project group
@@ -2593,9 +2600,7 @@ function SessionListPanelImpl({
   // While a card is in flight, an empty drop section still renders its header,
   // so "drag onto Done" works when nothing is filed there yet.
   const [sessionDragActive, setSessionDragActive] = useState(false);
-  useEventListener("dragstart", (e) => { if (e.dataTransfer?.types.includes("codecast/session-id")) setSessionDragActive(true); });
-  useEventListener("dragend", () => setSessionDragActive(false));
-  useEventListener("drop", () => setSessionDragActive(false));
+  const adoptDrag = useAdoptDrag(setSessionDragActive);
 
   // Drag-to-reorder in the "time" view. There's no separate grip handle — the
   // whole card is already draggable (the card→label "file it" drag, tagged
@@ -2625,24 +2630,9 @@ function SessionListPanelImpl({
     // one block, in their on-screen order.
     const moving = new Set(selectionIdsFor(draggedId));
     if (moving.has(targetId)) return;
-    const block = flatList.filter((sess) => moving.has(sess._id) && !nestedUnder(sess));
-    const targetRow = flatList.find((sess) => sess._id === targetId);
-    if (!targetRow) return;
-    const targetParent = nestedUnder(targetRow);
-    const rest = flatList.filter((sess) => !moving.has(sess._id) && !nestedUnder(sess));
-    const restKeys = rest.map((sess) => manualOrder?.[sess._id] ?? sess.started_at ?? sess.updated_at ?? 0);
-    const targetIdx = rest.findIndex((sess) => sess._id === (targetParent ?? targetId));
-    if (targetIdx < 0) return;
-    let insertIndex = (targetParent ? "after" : pos) === "before" ? targetIdx : targetIdx + 1;
-    // One write for the whole block, so the drag is one undo entry.
-    const keys: Record<string, number> = {};
-    for (const sess of block) {
-      const key = computeManualSortKey(restKeys, insertIndex);
-      keys[sess._id] = key;
-      restKeys.splice(insertIndex++, 0, key);
-    }
-    useInboxStore.getState().setSessionManualOrders(keys);
-  }, [flatList, manualOrder]);
+    const keys = manualOrderKeysForDrop(flatList, { moving, targetId, pos, manualOrder, nestedUnder, oldestFirst });
+    if (keys) useInboxStore.getState().setSessionManualOrders(keys);
+  }, [flatList, manualOrder, oldestFirst]);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const scrolledToRef = useRef<string | null>(null);
 
@@ -2681,7 +2671,7 @@ function SessionListPanelImpl({
         armed.length === 1
           ? `Stashed — schedule "${armed[0].title}" stays armed`
           : `Stashed — ${armed.length} schedules stay armed`,
-        { description: "It keeps firing here quietly — the session comes back to your queue only if a run flags needs-attention. Dismiss or kill would cancel it.", duration: 8000 },
+        { description: "It keeps firing here quietly — the session comes back to your queue only if a run flags needs-attention. Kill would cancel it.", duration: 8000 },
       );
     }
   }, []);
@@ -2691,14 +2681,33 @@ function SessionListPanelImpl({
   // hook surfaces both side effects; the same hook backs the palette and the
   // keyboard chords, so every kill surface says the same thing.
   const { killWithNotice, killManyWithNotice, restoreWithNotice } = useTriggerKillNotice();
-  // Dismiss: "done with it" — clears the session from the inbox into the Dismissed
-  // group. The server tears the (usually idle) agent down on the inbox_dismissed_at
-  // transition, so this is codecast's kill gesture, surfaced as the PRIMARY remove
-  // action. Undoable via the toast.
-  const handleAnimatedDismiss = killWithNotice;
-  // On a stashed card the destructive slot kills (server tears the agent down
-  // on the transition) — the row moves down into Killed.
-  const handleKillStashed = killWithNotice;
+  const closedKill = useKillWithReview(killManyWithNotice);
+  const closedKillOf = closedKill.kill;
+  // A hidden bucket's "Kill N": the review names every running agent the
+  // button counted, and the kill sends only the rows a parent's cascade won't
+  // reach (killAllIds), so a running child of a running parent isn't killed twice.
+  const liveKill = useKillWithReview(
+    useCallback((ids: string[]) => {
+      const sessions = useInboxStore.getState().sessions;
+      killManyWithNotice(killAllIds(ids.map((id) => sessions[id]).filter((s) => !!s)));
+    }, [killManyWithNotice]),
+  );
+  const liveKillOf = liveKill.kill;
+  const handleCloseShelfX = useCallback((id: string) => {
+    const row = useInboxStore.getState().sessions[id];
+    if (row && isClosedSession(row)) closedKillOf([id]);
+    else handleKillDismissed(id);
+  }, [closedKillOf, handleKillDismissed]);
+  // Close: "done looking at it", the card's one remove. A session mid-turn is
+  // set aside and finishes; any other stops and files under Closed, keeping
+  // its triggers and queue (store closeSession). Undoable via the toast.
+  const handleAnimatedClose = useCallback((id: string) => { void animatedCloseSessions([id]); }, []);
+  const handleAnimatedCloseMany = useCallback((ids: string[]) => { void animatedCloseSessions(ids); }, []);
+  // On a stashed card the destructive slot is a Kill (server tears
+  // the agent down on the transition; the row moves down into Closed). It is
+  // the same reviewed Kill as everywhere: a session Close set aside mid-turn
+  // sits here, so a bare press would cut that turn off and cancel triggers.
+  const handleKillStashed = useCallback((id: string) => closedKillOf([id]), [closedKillOf]);
   // Right-click menu: ONE cursor-anchored instance serves every card in the
   // panel; cards only report the click. Verbs reuse the exact handlers the
   // hover toolbar uses, so animations and trigger notices stay identical.
@@ -2727,30 +2736,16 @@ function SessionListPanelImpl({
     },
     [openCharacterPicker],
   );
-  // "Kill all" on the Stashed header — two-step confirm (arm, then fire within
-  // 3s) since it tears down every stashed agent at once. Kills each row its
-  // parent's cascade won't reach (killAllIds), so nothing in the bucket survives.
-  const [killAllArmed, setKillAllArmed] = useState(false);
-  const killAllTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const handleKillAllStashed = useCallback(() => {
-    if (killAllTimerRef.current) clearTimeout(killAllTimerRef.current);
-    if (!killAllArmed) {
-      setKillAllArmed(true);
-      killAllTimerRef.current = setTimeout(() => setKillAllArmed(false), 3000);
-      return;
-    }
-    setKillAllArmed(false);
-    // The kill's own entry toast announces it, with its Undo.
-    killManyWithNotice(killAllIds(filteredStashed));
-  }, [killAllArmed, filteredStashed, killManyWithNotice]);
 
-  // A new grouping is a new list: it opens at its first group, not at the
-  // scroll offset the old layout happened to have.
+  // A new grouping or direction is a new list: it opens at its first row, not
+  // at the scroll offset the old layout happened to have.
   useWatchEffect(() => {
     scrollContainerRef.current?.scrollTo({ top: 0 });
-  }, [viewMode]);
+  }, [viewMode, oldestFirst]);
 
-  // Auto-scroll to active session, retrying when sessions load and revealing hidden sections
+  // Auto-scroll to the active session, retrying as sessions load. A collapsed
+  // section or bucket never opens for it: it peeks the open card instead
+  // (renderSection, renderHiddenBucket).
   useWatchEffect(() => {
     if (!activeSessionId || !scrollContainerRef.current) {
       scrolledToRef.current = null;
@@ -2759,65 +2754,12 @@ function SessionListPanelImpl({
     if (scrolledToRef.current === activeSessionId) return;
 
     const container = scrollContainerRef.current;
-    const el = container.querySelector(`[data-session-id="${activeSessionId}"]`);
+    const el = container.querySelector(railRowSelector(activeSessionId));
     if (el) {
       scrollRowIntoView(container, el);
       scrolledToRef.current = activeSessionId;
-      return;
     }
-
-    // Card not rendered — try to reveal it by uncollapsing its section. A
-    // subagent (or nested teammate) renders under its parent's card, so the
-    // parent's membership decides which section hosts the row.
-    const activeRow = s.sessions[activeSessionId];
-    const parentId = activeRow ? inboxNestParentOf(sortedSessions, nestWorkers)(activeRow) : null;
-    const inList = (items: InboxSession[]) => items.some(i => i._id === activeSessionId || (!!parentId && i._id === parentId));
-    const sections: [InboxSession[], string][] = flatView
-      ? [[flatList, "all"]]
-      : viewMode === "bucket" && bucketView
-        ? [
-            ...bucketView.labelGroups.map(({ bucket, items }) => [items, `bucket_${bucket._id}`] as [InboxSession[], string]),
-            ...bucketView.projectGroups.map(({ name, items }) => [items, `bucketproj_${name}`] as [InboxSession[], string]),
-          ]
-        : viewMode === "plan" && planView
-        ? [
-            ...planView.planGroups.map(({ key, items }) => [items, `plan_${key}`] as [InboxSession[], string]),
-            ...planView.projectGroups.map(({ name, items }) => [items, `planproj_${name}`] as [InboxSession[], string]),
-          ]
-        : orgLensView
-        ? [
-            ...orgLensView.groups.map(({ key, items }) => [items, `${orgLensView.mode}_${key}`] as [InboxSession[], string]),
-            ...orgLensView.projectGroups.map(({ name, items }) => [items, `${orgLensView.mode}proj_${name}`] as [InboxSession[], string]),
-          ]
-        : viewMode === "trigger"
-        ? [
-            // Trigger sub rows are always visible (their rows don't collapse),
-            // so only the project fallthrough tier can need a reveal here.
-            ...triggerView.projectGroups.map(({ name, items }) => [items, `trigproj_${name}`] as [InboxSession[], string]),
-          ]
-        : [
-            [statusQuestions, "questions"],
-            [statusPinned, "pinned"], [statusNew, "new"], [statusNeedsInput, "needs_input"],
-            [statusDone, "done"], [statusWorking, "working"], [statusDormant, "dormant"],
-          ];
-    for (const [items, key] of sections) {
-      if (inList(items) && s.collapsedSections[key]) {
-        s.toggleCollapsedSection(key);
-        return;
-      }
-    }
-    if (inList(filteredSnoozed) && !openBuckets.snoozed) {
-      setOpenBuckets((o) => ({ ...o, snoozed: true }));
-      return;
-    }
-    if (inList(filteredStashed) && !openBuckets.stashed) {
-      setOpenBuckets((o) => ({ ...o, stashed: true }));
-      return;
-    }
-    if (inList(filteredDismissed) && !openBuckets.dismissed) {
-      setOpenBuckets((o) => ({ ...o, dismissed: true }));
-    }
-  }, [activeSessionId, sortedSessions, s.collapsedSections, openBuckets, viewMode]);
+  }, [activeSessionId, sortedSessions, globalSubByParent, folds, openBuckets, viewMode]);
 
   // Shared renderer for the two hidden buckets at the bottom of the list —
   // Stashed (set aside, agent alive) above Killed (retired, agent torn down;
@@ -2825,29 +2767,45 @@ function SessionListPanelImpl({
   // server's kill transition additionally stamps inbox_killed_at).
   // Identical chrome; they differ only in the destructive slot: a stashed card
   // kills (moves down a bucket), a killed card's X removes the row outright.
-  // Both hide entirely when empty and render COLLAPSED by default — the
-  // auto-reveal effect above opens one only when the active session is inside.
+  // Both hide entirely when empty and render COLLAPSED by default; a closed
+  // one still peeks the active session's card when it holds it.
   const renderHiddenBucket = (opts: {
     label: string;
     items: InboxSession[];
     expanded: boolean;
     onToggle: () => void;
-    variant: "stashed" | "dismissed" | "snoozed";
+    variant: "stashed" | "dismissed";
     onKill: (id: string) => void;
     headerAction?: React.ReactNode;
+    /** The head says "Kill N" for the bucket's running agents instead of
+     *  "N running": one control that both counts them and stops them. Idle
+     *  rows stay, except the subagents of a killed parent, which its kill
+     *  takes down with it. */
+    killLive?: boolean;
     /** Rendered under the rows once every locally-known row is shown (the
      *  Killed bucket's "Load more"). A bucket with a footer stays mounted when
      *  empty — the footer is how its rows arrive. */
     footer?: React.ReactNode;
   }) => {
-    const { label, items, expanded, onToggle, variant, onKill, headerAction, footer } = opts;
+    const { label, items, expanded, onToggle, variant, onKill, headerAction, killLive, footer } = opts;
     if (items.length === 0 && !footer) return null;
     // A hidden bucket is not a dead bucket: a stashed agent keeps running, and
     // an armed schedule can keep driving a killed/stashed conversation. Same
     // predicate as the card's green dot (isLive) so header and rows can't
     // disagree; coarseNow keeps the live derivation on the panel's ticker.
     const isBucketLive = (sess: InboxSession) => sessionLiveAt(sess, coarseNow);
-    const liveCount = items.filter(isBucketLive).length;
+    const liveRows = items.filter(isBucketLive);
+    const liveCount = liveRows.length;
+    // The reviewed Kill every kill surface shows when something is in flight.
+    const killLiveButton = killLive && liveCount > 0 ? (
+      <button
+        onClick={() => liveKillOf(liveRows.map((r) => r._id))}
+        className="px-1.5 py-0.5 rounded text-mark font-semibold uppercase tracking-wider transition-all shrink-0 text-sol-text-dim opacity-40 hover:opacity-100 hover:text-sol-red hover:bg-sol-red/10 modern:h-6 modern:rounded-control modern:px-2 modern:py-0 modern:text-meta modern:font-medium modern:normal-case modern:tracking-normal"
+        title={`Kill the ${liveCount} running ${label.toLowerCase()} session${liveCount === 1 ? "" : "s"}`}
+      >
+        Kill {liveCount}
+      </button>
+    ) : null;
     const { topLevel, subsByTop: subMap } = hiddenBucketTree(items);
     // Activity floats: running rows (or idle parents with a running subagent)
     // sort to the top of the opened bucket, so background work is one glance
@@ -2855,63 +2813,50 @@ function SessionListPanelImpl({
     // existing newest-first order within each half.
     const rowLive = (sess: InboxSession) =>
       isBucketLive(sess) || (subMap.get(sess._id) ?? []).some(isBucketLive);
-    if (variant !== "snoozed") topLevel.sort((a, b) => Number(rowLive(b)) - Number(rowLive(a)));
+    topLevel.sort((a, b) => Number(rowLive(b)) - Number(rowLive(a)));
+    // Closed, the bucket still draws the open session's card (or the card
+    // hosting it) under its head, as a collapsed section does (renderSection).
+    const peek = !expanded && activeSessionId
+      ? topLevel.filter((sess) => sess._id === activeSessionId
+        || [...(subMap.get(sess._id) ?? []), ...(globalSubByParent.get(sess._id) ?? [])].some((sub) => sub._id === activeSessionId))
+      : [];
     return (
-      <div className="border-t border-sol-border/30">
-        <div data-sv-hidden-head className="w-full bg-sol-bg border-b border-sol-border/30 flex items-center">
-          <button
-            onClick={onToggle}
-            className="flex-1 min-w-0 pl-3 py-1.5 flex items-center text-left"
-          >
-            <span data-sv-hidden-label className="text-mark font-semibold uppercase tracking-wider text-sol-text-dim">
-              {/* The count wears the section headers' markup (SectionHeader). */}
-              {label}{items.length > 0 ? ` (${items.length})` : null}
-            </span>
-            {liveCount > 0 && (
-              <span className="ml-1.5 shrink-0 inline-flex items-center whitespace-nowrap gap-1 px-1.5 py-0 rounded-full text-meta font-semibold bg-sol-green/10 text-sol-green border border-sol-green/30 normal-case tracking-normal modern:h-5 modern:rounded-control modern:border-transparent modern:font-medium">
-                <LivePulseDot still />
-                {liveCount} running
-              </span>
-            )}
-          </button>
-          {headerAction}
-          <button onClick={onToggle} className="shrink-0 pl-2 pr-3 py-1.5">
-            <svg className={`w-3 h-3 transition-transform text-sol-text-dim ${expanded ? "rotate-180" : ""}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-            </svg>
-          </button>
-        </div>
-        {expanded && topLevel.length > 0 && (() => {
+      <div className={modern ? undefined : "border-t border-sol-border/30"}>
+        <HiddenBucketHead modern={modern} label={label} count={showSubagents ? items.length : topLevel.length} variant={variant} expanded={expanded} onToggle={onToggle} liveCount={killLiveButton ? 0 : liveCount} action={killLiveButton ?? headerAction} />
+        {(expanded || peek.length > 0) && topLevel.length > 0 && (() => {
           // Cap the hidden bucket too — KILLED/STASHED can hold hundreds of rows
           // when expanded ("show killed/stashed" on). Same per-bucket cap + show-more
           // as renderSection; keeps the active row mounted past the cap.
           const hkey = `hidden_${variant}`;
           const hlimit = sectionLimits[hkey] ?? SECTION_RENDER_CAP;
-          let visibleTop = topLevel.length > hlimit ? topLevel.slice(0, hlimit) : topLevel;
+          let visibleTop = !expanded ? peek : topLevel.length > hlimit ? topLevel.slice(0, hlimit) : topLevel;
           if (visibleTop.length < topLevel.length && activeSessionId) {
             const active = topLevel.find((sess) => sess._id === activeSessionId);
             if (active && !visibleTop.includes(active)) visibleTop = [...visibleTop, active];
           }
-          const hHidden = topLevel.length - visibleTop.length;
+          const hHidden = expanded ? topLevel.length - visibleTop.length : 0;
           globalRenderedCards += visibleTop.length;
           return (
           <div>
-            {visibleTop.map((session) => (
-              <div key={session._id} className="border-b border-sol-border/30">
+            {visibleTop.map((session) => {
+              const bucketSubs = subMap.get(session._id) ?? [];
+              const rows = rowsUnder(session, [...bucketSubs, ...(workersNeedingYouByParent.get(session._id) ?? [])]);
+              return (
+              <div key={session._id} className={expanded ? "border-b border-sol-border/30" : "relative border-b border-sol-border/30 inbox-peek"}>
                 <SessionCard
                   session={session}
                   isSelected={selectedSet.has(session._id)}
                   isActive={session._id === activeSessionId}
                   globalIndex={-1}
-                  {...foldedRunning(standingRoleIdOf(session) ? undefined : subMap.get(session._id), showSubagents, coarseNow, activeSessionId)}
                   onSelect={handleSelect}
                   onCardContextMenu={handleCardContextMenu}
                   onPickCharacter={handlePickCharacter}
-                  onRestore={variant === "snoozed" ? s.wakeSnoozedSession : restoreWithNotice}
+                  onRestore={restoreWithNotice}
                   onKill={onKill}
                   variant={variant}
                   forkColorKey={forkColorKeyOf(session)}
                   sessionLabel={labelByConv[session._id] ?? null}
+                  priorityRank={chipRankOf(session)}
                   isUnread={!!unreadByConv[session._id]}
                   isFavorite={cardIsFavorite(session)}
                 />
@@ -2920,25 +2865,27 @@ function SessionListPanelImpl({
                     buckets carry the same bars as the live sections; without
                     them an expanded bucket hides that a card is a loop. */}
                 {/* The workers this agent spawned fold under its card (Modern
-                    focused, nestsWorkers); the line keeps them counted while folded,
-                    and names any that wait on you even when the option lists
-                    them. */}
-                {(!showSubagents || workersNeedingYouByParent.has(session._id)) && (
+                    focused, nestsWorkers). In Full rows they are cards of
+                    their own, and this line names any that wait on you;
+                    short rows draw those among the card's subagents. */}
+                {showSubagents && workersNeedingYouByParent.has(session._id) && (
                   <CardWorkersLine
                     count={workerCountByParent.get(session._id) ?? 0}
                     needsYou={workersNeedingYouByParent.get(session._id) ?? []}
                     onOpen={handleSelect}
                   />
                 )}
+                {cardSubagents(session, rows)}
                 <CardBars
                   session={session}
                   mode={cardBars}
                   scheduleRows={scheduleBarRowsFor(session)}
                   activeSessionId={activeSessionId}
+                  now={coarseNow}
                   onOpen={handleSelect}
                   onOpenSchedule={openScheduleTarget}
                 />
-                {(subMap.get(session._id) ?? []).filter((sub) => showSubagents || sub._id === activeSessionId).map((sub) => (
+                {nestedCardsOf(session, bucketSubs, rows).map((sub) => (
                   <SessionCard
                     key={sub._id}
                     session={sub}
@@ -2949,17 +2896,20 @@ function SessionListPanelImpl({
                     onSelect={handleSelect}
                   onCardContextMenu={handleCardContextMenu}
                   onPickCharacter={handlePickCharacter}
-                    onRestore={variant === "snoozed" ? s.wakeSnoozedSession : restoreWithNotice}
+                    onRestore={restoreWithNotice}
                     onKill={onKill}
                     variant={variant}
                     subRow={subRowOf(sub)}
+                    underParent
                     sessionLabel={labelByConv[sub._id] ?? null}
+                    priorityRank={chipRankOf(sub)}
                     isUnread={!!unreadByConv[sub._id]}
                     isFavorite={cardIsFavorite(sub)}
                   />
                 ))}
               </div>
-            ))}
+              );
+            })}
             {hHidden > 0 && (
               <button
                 onClick={() => setSectionLimits((prev) => ({ ...prev, [hkey]: (prev[hkey] ?? SECTION_RENDER_CAP) + SECTION_RENDER_STEP }))}
@@ -2968,7 +2918,7 @@ function SessionListPanelImpl({
                 Show {Math.min(hHidden, SECTION_RENDER_STEP)} more · {hHidden} hidden
               </button>
             )}
-            {hHidden === 0 && footer}
+            {expanded && hHidden === 0 && footer}
           </div>
           );
         })()}
@@ -2981,7 +2931,7 @@ function SessionListPanelImpl({
     label: string,
     items: InboxSession[],
     color: string,
-    sectionVariant?: "working",
+    sectionVariant?: "working" | "shipping",
     flat?: boolean,
     opts?: {
       // Label/project sections pass an id-based key so a label named e.g.
@@ -3018,13 +2968,24 @@ function SessionListPanelImpl({
       // A status section: it always shows its first SECTION_CARD_FLOOR cards,
       // even when the sections above it spent the global budget.
       floor?: boolean;
+      // Cards drawn above the section's rows (Needs You's shared blocker cards).
+      lead?: React.ReactNode;
     },
   ) => {
     const isDropTarget = !!opts?.onDropSession;
-    if (items.length === 0 && !(isDropTarget && sessionDragActive)) return null;
+    if (items.length === 0 && !opts?.lead && !(isDropTarget && sessionDragActive)) return null;
     const key = opts?.key ?? label.toLowerCase().replace(/\s+/g, "_");
-    const collapsed = !!s.collapsedSections[key];
+    const collapsed = !!folds[key];
+    const hostsActive = (i: InboxSession) => i._id === activeSessionId
+      || (globalSubByParent.get(i._id) || []).some((sub) => sub._id === activeSessionId);
+    // A collapsed section still draws the open session's card (or the card
+    // hosting it) under its header: a peek that locates the session without
+    // opening the section, gone as soon as another session opens.
+    const peek = collapsed && activeSessionId ? items.filter(hostsActive) : [];
     const isDragOverSection = dragOverSectionKey === key;
+    // The flat views draw a nested row under its card (underParent): it rides
+    // that card's slot, and one its session owns adds to no count.
+    const flatUnderParent = flat ? drawnUnderParentIds(items, globalSubByParent, nestWorkers) : null;
     const dropProps = isDropTarget
       ? {
           onDragOver: (e: React.DragEvent) => {
@@ -3059,7 +3020,7 @@ function SessionListPanelImpl({
       >
         <SectionHeader
           label={label}
-          count={opts?.count ?? items.length}
+          count={opts?.count ?? (flatUnderParent ? flatHeaderCount(items, flatUnderParent, meId) : items.length)}
           color={color}
           sectionKey={key}
           collapsed={collapsed}
@@ -3073,25 +3034,31 @@ function SessionListPanelImpl({
           nameLabel={opts?.nameLabel}
           hideCount={opts?.nameLabel}
         />
-        {!collapsed && (() => {
+        {!collapsed && opts?.lead}
+        {(!collapsed || peek.length > 0) && (() => {
           const sectionCap = sectionLimits[key] ?? SECTION_RENDER_CAP;
           // Take from the shared global budget (consumed in render order, so the
           // top-priority sections fill first); the active row is force-kept below
           // even when the budget is spent.
           const globalRemaining = Math.max(0, GLOBAL_CARD_BUDGET + globalCardExtra - globalRenderedCards);
           const limit = Math.max(Math.min(sectionCap, globalRemaining), opts?.floor ? Math.min(items.length, SECTION_CARD_FLOOR) : 0);
-          let visibleItems = items.length > limit ? items.slice(0, limit) : items;
+          let visibleItems = collapsed ? peek : sectionWindow(items, limit, Math.max(limit, globalRemaining), flatUnderParent);
           // Never let the active row (or the parent hosting the active subagent)
           // fall past the cap — it must stay mounted for auto-scroll and so the
           // session being viewed never vanishes from the list.
+          // A flat view lists the open subagent as a row of its own right
+          // after its parent, so both are kept, in list order.
           if (visibleItems.length < items.length && activeSessionId) {
-            const needed = items.find(
-              (i) => i._id === activeSessionId
-                || (globalSubByParent.get(i._id) || []).some((sub) => sub._id === activeSessionId),
-            );
-            if (needed && !visibleItems.includes(needed)) visibleItems = [...visibleItems, needed];
+            const shown = new Set(visibleItems);
+            const needed = items.filter((i) => !shown.has(i) && hostsActive(i));
+            if (needed.length) visibleItems = [...visibleItems, ...needed];
           }
-          const hiddenCount = items.length - visibleItems.length;
+          // Hidden cards, counted the way the cap counts them (a row drawn
+          // under its card rides that card's slot); rows alone when only a
+          // card's nested rows ran past the budget, so Show more stays.
+          const kept = new Set(visibleItems);
+          const hidden = items.filter((i) => !kept.has(i));
+          const hiddenCount = collapsed ? 0 : hidden.filter((i) => !flatUnderParent?.has(i._id)).length || hidden.length;
           globalRenderedCards += visibleItems.length;
           // The flat views hoist a role's session under its role's card as a
           // row of its own (hoistNestedUnderParent), so it takes the small row
@@ -3103,10 +3070,12 @@ function SessionListPanelImpl({
             // rows (they're in sortedSessions), so suppress the nested rendering
             // to avoid showing them twice.
             const allSubs = flat ? [] : (globalSubByParent.get(session._id) || []);
-            // The selected subagent always renders — even when subagents are
-            // globally hidden or fall past the "+N more" cutoff. The row being
-            // viewed must never vanish from the list.
-            const subs = showSubagents ? allSubs : allSubs.filter((sub) => sub._id === activeSessionId);
+            const subRows = rowsUnder(session);
+            // The selected subagent always renders — whatever the mode and
+            // filter, and past the "+N more" cutoff — as a nested card, unless
+            // its short row under this card stands in, highlighted
+            // (nestedCardsOf). The row being viewed must never vanish.
+            const subs = nestedCardsOf(session, allSubs, subRows);
             const subsExpanded = !!expandedSubSessions[session._id];
             let visibleSubs = subs.length <= 2 || subsExpanded ? subs : subs.slice(0, 2);
             if (visibleSubs.length < subs.length && !visibleSubs.some((sub) => sub._id === activeSessionId)) {
@@ -3118,36 +3087,50 @@ function SessionListPanelImpl({
             const reorderHere = reorderable && reorderOver?.id === session._id;
             const holdLeft = (s.newSessionHolds[session._id] ?? 0) - Date.now();
             const justStarted = key === "new" && Date.now() - (session.started_at ?? 0) < 4000;
+            const dropAt = (e: React.DragEvent<HTMLDivElement>, draggedId: string | null) => rowDropAt(e, session._id, draggedId, { reorderable, sectionDrop: isDropTarget });
             return (
               <div
                 key={session._id}
                 style={holdStyleOf(session._id)}
-                className={`relative border-b border-sol-border/30${holdLeft > 0 ? " inbox-held" : ""}${justStarted ? " animate-inbox-row-in" : ""}${landedIds.has(session._id) ? " inbox-landed" : ""}`}
-                onDragOver={reorderable ? (e) => {
+                className={`relative border-b border-sol-border/30${holdLeft > 0 ? " inbox-held" : ""}${justStarted ? " animate-inbox-row-in" : ""}${landedIds.has(session._id) ? " inbox-landed" : ""}${collapsed ? " inbox-peek" : ""}`}
+                onDragOver={(e) => {
                   if (!e.dataTransfer.types.includes("codecast/session-id")) return;
+                  const draggedId = adoptDrag.draggedRef.current;
+                  const { zone, top, height } = dropAt(e, draggedId);
+                  if (zone !== "adopt") adoptDrag.leave(session._id);
+                  if (!zone) return; // the drag falls through to the section (filing it)
                   e.preventDefault();
                   e.dataTransfer.dropEffect = "move";
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const pos = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
-                  setReorderOver((cur) => (cur?.id === session._id && cur.pos === pos ? cur : { id: session._id, pos }));
-                } : undefined}
-                onDragLeave={reorderable ? (e) => {
+                  if (zone === "adopt") {
+                    setDragOverSectionKey(null);
+                    setReorderOver((cur) => (cur?.id === session._id ? null : cur));
+                    return adoptDrag.hover(e, session._id, draggedId!, top, height);
+                  }
+                  setReorderOver((cur) => (cur?.id === session._id && cur.pos === zone ? cur : { id: session._id, pos: zone }));
+                }}
+                onDragLeave={(e) => {
                   if (e.currentTarget.contains(e.relatedTarget as Node)) return;
                   setReorderOver((cur) => (cur?.id === session._id ? null : cur));
-                } : undefined}
+                  adoptDrag.leave(session._id);
+                }}
                 onDragEnd={reorderable ? () => setReorderOver(null) : undefined}
-                onDrop={reorderable ? (e) => {
+                onDrop={(e) => {
                   const draggedId = e.dataTransfer.getData("codecast/session-id");
                   if (!draggedId) return;
-                  e.preventDefault();
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const pos = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
-                  handleReorderDrop(draggedId, session._id, pos);
-                } : undefined}
+                  const { zone } = dropAt(e, draggedId);
+                  if (zone === "adopt") {
+                    setDragOverSectionKey(null);
+                    adoptDrag.drop(e, session._id, draggedId);
+                  } else if (zone && reorderable) {
+                    e.preventDefault();
+                    handleReorderDrop(draggedId, session._id, zone);
+                  }
+                }}
               >
                 {reorderHere && (
                   <div className={`absolute left-0 right-0 h-0.5 bg-sol-cyan z-10 pointer-events-none ${reorderOver!.pos === "before" ? "top-0" : "bottom-0"}`} />
                 )}
+                {adoptDrag.over?.id === session._id && <AdoptHint over={adoptDrag.over} />}
                 <SessionCard
                   session={session}
                   isSelected={selectedSet.has(session._id)}
@@ -3156,20 +3139,24 @@ function SessionListPanelImpl({
                   onSelect={opts?.onSelect ?? handleSelect}
                   onCardContextMenu={handleCardContextMenu}
                   onPickCharacter={handlePickCharacter}
-                  onDismiss={handleAnimatedDismiss}
-                  onStash={handleAnimatedStash}
+                  onClose={handleAnimatedClose}
                   onDefer={s.deferSession}
                   onPin={s.pinSession}
                   variant={sectionVariant || "default"}
-                  sectionStatus={SECTION_DECLARED_STATUS[key]}
+                  sectionStatus={INBOX_SECTION_DECLARED_STATUS[key]}
                   forkColorKey={forkColorKeyOf(session)}
                   roleSessions={roleSessionsByLead.get(session._id)}
                   subRow={flatNestParentOf && isUnderRole(session) && flatNestParentOf(session) ? "role" : flat && nestedWorkerIds.has(session._id) ? "worker" : undefined}
+                  underParent={!!flatUnderParent?.has(session._id)}
                   sessionLabel={labelByConv[session._id] ?? null}
+                  priorityRank={chipRankOf(session)}
                   isUnread={!!unreadByConv[session._id]}
                   isFavorite={cardIsFavorite(session)}
-                  {...foldedRunning(standingRoleIdOf(session) ? undefined : globalSubByParent.get(session._id), showSubagents, coarseNow, activeSessionId)}
                 />
+                {cardSubagents(session, subRows)}
+                {key === "browser" && browserTabsByConv.has(session._id) && (
+                  <SessionBrowserTabs tabs={browserTabsByConv.get(session._id)!.tabs} sessionUuid={session.session_id ?? null} />
+                )}
                 {/* The bars stack under their card the way subagent rows do —
                     schedule rows keep the dock roster's full anatomy (name,
                     gist, cadence, countdown, hover verbs); click selects the
@@ -3185,7 +3172,9 @@ function SessionListPanelImpl({
                   mode={cardBars}
                   scheduleRows={viewMode !== "trigger" || key === "dormant" ? scheduleBarRowsFor(session) : []}
                   activeSessionId={activeSessionId}
-                  wake={key === "dormant" ? "parked" : key === "needs_input" ? "claim" : undefined}
+                  wake={key === "needs_input" ? "claim" : undefined}
+                  activity={key === "working" || key === "shipping" || key === "dormant" ? dormantSplit.activity.get(session._id) : undefined}
+                  now={coarseNow}
                   onOpen={handleSelect}
                   onOpenSchedule={openScheduleTarget}
                 />
@@ -3200,11 +3189,12 @@ function SessionListPanelImpl({
                     onSelect={handleSelect}
                   onCardContextMenu={handleCardContextMenu}
                   onPickCharacter={handlePickCharacter}
-                    onDismiss={handleAnimatedDismiss}
-                    onStash={handleAnimatedStash}
+                    onClose={handleAnimatedClose}
                     variant={sectionVariant || "default"}
                     subRow={subRowOf(sub)}
+                    underParent
                     sessionLabel={labelByConv[sub._id] ?? null}
+                    priorityRank={chipRankOf(sub)}
                     isUnread={!!unreadByConv[sub._id]}
                     isFavorite={cardIsFavorite(sub)}
                   />
@@ -3270,7 +3260,7 @@ function SessionListPanelImpl({
             <X className="w-3 h-3 text-sol-text-dim group-hover:text-sol-text" />
           </button>
         )}
-        {showViewTabs && <InboxViewPicker value={viewMode} onChange={s.setInboxViewMode} modes={viewModes} />}
+        {showViewTabs && <InboxViewPicker value={viewMode} onChange={s.setInboxViewMode} modes={viewModes} oldestFirst={oldestFirst} onOldestFirstChange={s.setInboxOldestFirst} />}
         {/* Modern focused: one Filter menu (labels, projects, the folders
             worked in most, every folder one step away); every other style
             keeps the chip row. */}
@@ -3280,6 +3270,9 @@ function SessionListPanelImpl({
             projectCounts={favoritesView ? favChipCounts!.projectCounts : projectCounts}
             projectPathByName={favoritesView ? favChipCounts!.projectPathByName : projectPathByName}
             projectActivity={favoritesView ? favChipCounts!.projectActivity : projectActivity}
+            machineCounts={machineChips}
+            workspaceCounts={workspaceChips}
+            priorityCounts={!topNOn ? NO_PRIORITY_CHIPS : favoritesView ? favChipCounts!.priorityCounts : priorityCounts}
             dropSessionOnLabel={dropSessionOnLabel}
           />
         ) : (
@@ -3287,6 +3280,10 @@ function SessionListPanelImpl({
             bucketCounts={favoritesView ? favChipCounts!.bucketCounts : bucketCounts}
             projectCounts={favoritesView ? favChipCounts!.projectCounts : projectCounts}
             projectPathByName={favoritesView ? favChipCounts!.projectPathByName : projectPathByName}
+            projectActivity={favoritesView ? favChipCounts!.projectActivity : projectActivity}
+            machineCounts={machineChips}
+            workspaceCounts={workspaceChips}
+            priorityCounts={!topNOn ? NO_PRIORITY_CHIPS : favoritesView ? favChipCounts!.priorityCounts : priorityCounts}
             dropSessionOnLabel={dropSessionOnLabel}
           />
         )}
@@ -3297,18 +3294,31 @@ function SessionListPanelImpl({
         <div data-sv-head-tools className="flex items-center flex-shrink-0 ml-auto gap-1.5">
           {/* Permanent trigger for the blocked-fleet actions: visible whenever
               ANY session is parked on a limit/login banner, no matter how the
-              banner itself was snoozed. Panel chrome, so it never scrolls away. */}
-          {blockedSessions.length > 0 && blockedHasNonSub && (
+              banner itself was snoozed. Panel chrome, so it never scrolls away.
+              Workers alone wait on nobody, so they get the quiet form: still the
+              way back to the banner, never the alarm. */}
+          {blockedSessions.length > 0 && (
             <button
               key={blockedIncidentTs}
               data-cc-keep
+              data-blocked-pill={blockedHasNonSub ? "alert" : "workers"}
               onClick={openBlockedBanner}
-              title={`${blockedSessions.length} session${blockedSessions.length === 1 ? "" : "s"} blocked on usage, login, connection, API errors, a full context window, or safety review — view blockers`}
-              className={`flex items-center gap-1 px-1.5 py-[3px] rounded-[5px] text-meta font-semibold bg-amber-500/10 text-amber-500 border border-amber-500/30 hover:bg-amber-500/20 transition-colors ${blockedIncidentTs > 0 ? "cc-blocked-pill-pulse" : ""} modern:h-6 modern:rounded-control modern:border-transparent modern:bg-sol-amber/10 modern:px-2 modern:py-0 modern:font-medium modern:text-sol-amber modern:hover:bg-sol-amber/15`}
+              aria-label={
+                blockedHasNonSub
+                  ? `${blockedSessions.length} session${blockedSessions.length === 1 ? "" : "s"} blocked on usage, login, connection, API errors, a full context window, or safety review — view blockers`
+                  : `${blockedSessions.length} subagent worker${blockedSessions.length === 1 ? "" : "s"} blocked — view them`
+              }
+              className={
+                blockedHasNonSub
+                  ? `flex items-center gap-1 px-1.5 py-[3px] rounded-[5px] text-meta font-semibold bg-amber-500/10 text-amber-500 border border-amber-500/30 hover:bg-amber-500/20 transition-colors ${blockedIncidentTs > 0 ? "cc-blocked-pill-pulse" : ""} modern:h-6 modern:rounded-control modern:border-transparent modern:bg-sol-amber/10 modern:px-2 modern:py-0 modern:font-medium modern:text-sol-amber modern:hover:bg-sol-amber/15`
+                  : "flex items-center gap-1 px-1.5 py-[3px] rounded-[5px] text-meta text-sol-text-dim border border-sol-border/60 hover:text-sol-text hover:border-sol-border transition-colors modern:h-6 modern:rounded-control modern:px-2 modern:py-0"
+              }
             >
-              <svg className="w-2.5 h-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                <path d="M6 3h12M6 21h12M8 3v3.5c0 2 4 4 4 5.5s-4 3.5-4 5.5V21M16 3v3.5c0 2-4 4-4 5.5s4 3.5 4 5.5V21" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
+              <Mark id={blockedHasNonSub ? "inbox.blocked" : "inbox.blocked_workers"}>
+                <svg className="w-2.5 h-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                  <path d="M6 3h12M6 21h12M8 3v3.5c0 2 4 4 4 5.5s-4 3.5-4 5.5V21M16 3v3.5c0 2-4 4-4 5.5s4 3.5 4 5.5V21" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </Mark>
               {blockedSessions.length}
             </button>
           )}
@@ -3317,8 +3327,10 @@ function SessionListPanelImpl({
             teamScope={inboxScope === "team"}
             onTeamScope={(on) => s.updateClientUI({ inbox_scope: on ? "team" : "mine" })}
             subagentCount={!favoritesView ? totalSubagentCount : 0}
-            showSubagents={showSubagents}
-            onShowSubagents={(on) => s.updateClientUI({ show_subagents: on })}
+            subagentRows={subagentRows}
+            onSubagentRows={(value) => s.updateClientUI({ subagent_rows: value })}
+            subagentFilter={subagentFilter}
+            onSubagentFilter={(value) => s.updateClientUI({ subagent_filter: value })}
             oldCount={!favoritesView ? oldCount : 0}
             showOld={showAllSessions}
             onShowOld={(on) => s.setShowOldSessions(on)}
@@ -3336,7 +3348,7 @@ function SessionListPanelImpl({
       <div className="relative flex-1 min-h-0">
       {/* Rows keep the sticky section heading's height clear when scrolled
           to. */}
-      <div ref={scrollContainerRef} className="h-full overflow-y-auto scrollbar-auto [&_[data-session-id]]:scroll-mt-8">
+      <div ref={scrollContainerRef} className="h-full overflow-y-auto scrollbar-auto [&_[data-session-id]]:scroll-mt-8 [&_[data-sv-subagent-row]]:scroll-mt-8">
         {favoritesView ? (
           favoriteGroups && favoriteGroups.count > 0 ? (
             <>
@@ -3435,7 +3447,7 @@ function SessionListPanelImpl({
           </div>
         )}
         {flatView ? (
-          renderSection("All", flatList, "text-sol-cyan", undefined, true, { reorderable: viewMode === "time" })
+          renderSection("All", flatShown, "text-sol-cyan", undefined, true, { reorderable: viewMode === "time" })
         ) : viewMode === "bucket" && bucketView ? (
         <>
         {bucketView.labelGroups.map(({ bucket, items }) => (
@@ -3456,7 +3468,7 @@ function SessionListPanelImpl({
         {PLAN_TIERS.map((tier) => {
           const groups = planView.planGroups.filter((g) => planTierOf(g.standing.state) === tier);
           if (!groups.length) return null;
-          const tierCollapsed = planTierFolded(tier, s.collapsedSections);
+          const tierCollapsed = planTierFolded(tier, folds);
           return (
             <div key={tier}>
               <PlanTierHeader tier={tier} count={groups.length} collapsed={tierCollapsed} onToggle={() => s.toggleCollapsedSection(planTierKey(tier))} />
@@ -3469,7 +3481,7 @@ function SessionListPanelImpl({
                   progress={group.plan?.progress}
                   movedAt={group.standing.movedAt}
                   now={coarseNow}
-                  status={tier === "quiet" ? PLAN_STATE_STATUS[group.standing.state].status : undefined}
+                  state={tier === "quiet" ? group.standing.state : undefined}
                   active={!!focusedId && group.items.some((x) => x._id === focusedId)}
                   onClick={() => handleSelect(group.items[0])}
                 />
@@ -3491,7 +3503,7 @@ function SessionListPanelImpl({
         {/* Plans with open work that no session here is on: folded until opened. */}
         <RestingPlans
           plans={planView.restingPlans}
-          collapsed={!s.collapsedSections.plan_resting_open}
+          collapsed={!folds.plan_resting_open}
           onToggle={() => s.toggleCollapsedSection("plan_resting_open")}
           onOpen={(plan) => router.push(`/plans/${plan._id}`)}
           now={coarseNow}
@@ -3501,6 +3513,31 @@ function SessionListPanelImpl({
         {planView.projectGroups.map(({ name, items }) => (
           <div key={`planproj-${name}`}>
             {renderSection(name, items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `planproj_${name}` })}
+          </div>
+        ))}
+        </>
+        ) : viewMode === "browser" && browserView ? (
+          renderSection("Browser", browserView, "text-sol-cyan", undefined, true, { key: "browser", icon: <Globe className="w-3 h-3 shrink-0" /> })
+        ) : viewMode === "machine" && machineView ? (
+        <>
+        {machineView.machineGroups.map(({ deviceId, items }) => {
+          const device = machines.get(deviceId);
+          return (
+            <div key={deviceId}>
+              {renderSection(deviceDisplayName(device), items, "text-sol-text", undefined, undefined, {
+                key: `machine_${deviceId}`,
+                monoLabel: true,
+                icon: device ? <DeviceIcon d={device} className="w-3 h-3 shrink-0" /> : undefined,
+                ...groupTally(items),
+              })}
+            </div>
+          );
+        })}
+        {/* Sessions no machine owns yet group by folder, the fallback tier
+            every lens shares. */}
+        {machineView.projectGroups.map(({ name, items }) => (
+          <div key={`machineproj-${name}`}>
+            {renderSection(name, items, name === "other" ? "text-sol-text-dim" : getLabelColor(name).text, undefined, undefined, { key: `machineproj_${name}` })}
           </div>
         ))}
         </>
@@ -3563,12 +3600,12 @@ function SessionListPanelImpl({
                   onSelect={handleSelect}
                   onCardContextMenu={handleCardContextMenu}
                   onPickCharacter={handlePickCharacter}
-                  onDismiss={handleAnimatedDismiss}
-                  onStash={handleAnimatedStash}
+                  onClose={handleAnimatedClose}
                   onDefer={s.deferSession}
                   onPin={s.pinSession}
                   forkColorKey={forkColorKeyOf(session)}
                   sessionLabel={labelByConv[session._id] ?? null}
+                  priorityRank={chipRankOf(session)}
                   isUnread={!!unreadByConv[session._id]}
                   isFavorite={cardIsFavorite(session)}
                   subRow="trigger"
@@ -3607,20 +3644,32 @@ function SessionListPanelImpl({
             opens the full-width answer view anchored on that question, and
             answering advances to the next — same flow for one or many. */}
         <InboxDecisionQueue
-          collapsed={!!s.collapsedSections.questions}
+          collapsed={!!folds.questions}
           onToggle={() => s.toggleCollapsedSection("questions")}
           activeSessionId={activeSessionId}
-          extraSessions={placedQuestions}
-          onSelectSession={handleQuestionSelect}
+          extraSessions={statusQuestions}
+          onSelectSession={handleSelect}
+          matches={chipMatchesId}
+          priorityPlaceOf={priorityPlaceOf ?? undefined}
+          sortByRank={!!sortPlaceOf}
         />
-        {renderSection("Pinned", statusPinned, "text-sol-magenta", undefined, undefined, { floor: true, count: countOf(statusPinned, pinned, placed.counts.pinned) })}
-        {renderSection("New", statusNew, "text-sol-blue", undefined, undefined, { key: "new", floor: true, count: countOf(statusNew, newSessions, placed.counts.newSessions) })}
+        {renderSection("Pinned", statusPinned, "text-sol-magenta", undefined, undefined, { floor: true, count: countOf(statusPinned, pinned, "pinned") })}
+        {renderSection("New", statusNew, "text-sol-blue", undefined, undefined, { key: "new", floor: true, count: countOf(statusNew, newSessions, "newSessions") })}
         {/* Needs You, Done and Dormant take a dragged card: the drop is the
             user's rest verdict (setSessionRest), the same stamp the context
             menu and the dormant chord write. Working is not a target — nobody
             can file a row as "the agent is producing". */}
-        {renderSection("Needs You", statusNeedsInput, "text-sol-yellow", undefined, undefined, { key: "needs_input", floor: true, count: countOf(statusNeedsInput, needsInput, placed.counts.needsInput), onDropSession: dropSessionOnRest.needs_input })}
-        {renderSection(STOPPED_SECTION.label, filteredStopped, "text-sol-red", undefined, undefined, {
+        {renderSection("Needs You", statusNeedsInput, "text-sol-yellow", undefined, undefined, {
+          key: "needs_input",
+          floor: true,
+          // Each shared blocker card counts once, in place of its sessions.
+          count: (countOf(allNeedsInput, needsInput, "needsInput") ?? allNeedsInput.length) - (allNeedsInput.length - statusNeedsInput.length) + sharedBlockers.length,
+          onDropSession: dropSessionOnRest.needs_input,
+          lead: sharedBlockers.length > 0 && sharedBlockers.map((group) => (
+            <SharedBlockerCard key={group.key} group={group} activeSessionId={activeSessionId} onOpen={handleSelect} />
+          )),
+        })}
+        {renderSection(STOPPED_SECTION.label, statusStopped, "text-sol-red", undefined, undefined, {
           key: "hosted_stopped",
           floor: true,
           headerAction: <RetryStoppedButton rows={filteredStopped} />,
@@ -3628,14 +3677,16 @@ function SessionListPanelImpl({
         {/* Sections read top-down as "who acts next": you (Questions, Needs
             Input, Done to review), the agent right now (Working), then a
             machine event (Dormant). Nothing below Dormant is anyone's move. */}
-        {renderSection("Done", statusDone, "text-sol-cyan", undefined, undefined, { floor: true, count: countOf(statusDone, done, placed.counts.done), onDropSession: dropSessionOnRest.done })}
-        {renderSection("Working", statusWorking, "text-sol-green", "working", undefined, { floor: true, count: countOf(statusWorking, working, placed.counts.working) })}
-        {/* Dormant is the section nobody needs to watch: one quiet line per
-            session (the compact list's layout, whatever the person's own
-            setting) plus the line saying what wakes it and when. */}
+        {renderSection("Done", statusDone, "text-sol-cyan", undefined, undefined, { floor: true, count: countOf(statusDone, done, "done"), onDropSession: dropSessionOnRest.done })}
+        {renderSection("Working", railWorking, "text-sol-green", "working", undefined, { floor: true, count: plus(countOf(statusWorking, working, "working"), movedWeight(dormantSplit.working)) })}
+        <div className="inbox-compact" data-dormant-section>{/* Shipping and Sleeping: one quiet compact line per session, whatever the layout. */}
+          <div data-sv-rail>
+            {renderSection("Shipping", dormantSplit.shipping, "text-sol-text-muted", "shipping", undefined, { key: "shipping", floor: true, count: countOf(statusDormant, dormant, "dormant") === undefined ? undefined : movedWeight(dormantSplit.shipping) })}
+          </div>
+        </div>
         <div className="inbox-compact" data-dormant-section>
           <div data-sv-rail>
-            {renderSection("Dormant", statusDormant, "text-sol-text-dim", undefined, undefined, { key: "dormant", floor: true, count: countOf(statusDormant, dormant, placed.counts.dormant), onDropSession: dropSessionOnRest.dormant })}
+            {renderSection("Sleeping", dormantSplit.sleeping, "text-sol-text-dim", undefined, undefined, { key: "dormant", floor: true, count: plus(countOf(statusDormant, dormant, "dormant"), snoozedWeight - movedWeight([...dormantSplit.working, ...dormantSplit.shipping])), onDropSession: dropSessionOnRest.dormant })}
           </div>
         </div>
         </>
@@ -3646,63 +3697,44 @@ function SessionListPanelImpl({
           </div>
         )}
         {renderHiddenBucket({
-          label: "Snoozed",
-          items: filteredSnoozed,
-          expanded: openBuckets.snoozed,
-          onToggle: () => setOpenBuckets((o) => ({ ...o, snoozed: !o.snoozed })),
-          variant: "snoozed",
-          onKill: handleKillStashed,
-        })}
-        {renderHiddenBucket({
           label: "Stashed",
           items: filteredStashed,
           expanded: openBuckets.stashed,
           onToggle: () => setOpenBuckets((o) => ({ ...o, stashed: !o.stashed })),
           variant: "stashed",
           onKill: handleKillStashed,
-          headerAction: (
-            <button
-              onClick={handleKillAllStashed}
-              className={`px-1.5 py-0.5 rounded text-mark font-semibold uppercase tracking-wider transition-all shrink-0 modern:h-6 modern:rounded-control modern:px-2 modern:py-0 modern:text-meta modern:font-medium modern:normal-case modern:tracking-normal ${
-                killAllArmed
-                  ? "text-sol-bg bg-sol-red hover:bg-sol-red/90"
-                  : "text-sol-text-dim opacity-40 hover:opacity-100 hover:text-sol-red hover:bg-sol-red/10"
-              }`}
-              title="Kill all stashed"
-            >
-              {killAllArmed ? `Kill ${filteredStashed.length}?` : "Kill all"}
-            </button>
-          ),
+          killLive: true,
         })}
         {renderHiddenBucket({
-          // "Killed" is honest for what dominates this bucket. It is keyed on
-          // inbox_dismissed_at, and both real kill surfaces write that stamp:
-          // the web's kill action optimistically (hideSessionInDraft mode
-          // "kill"), and `cast kill` durably (cliSetSessionVisibility, which
-          // patches inbox_dismissed_at and then stamps inbox_killed_at via
-          // applyHideTransition). The dismissed reconcile crawl
-          // (collectHiddenSessionsLite) has no shouldShowInInbox filter, so a
-          // `cast kill`ed row keeps arriving here. The non-kill dismissals that
-          // also land here (agentTasks' auto-tidy, dismissStaleInboxSessions)
-          // are the minority — and renaming this to "Dismissed" would mean
-          // pressing Kill, reading a "Killed" toast, and watching the row drop
-          // into "Dismissed". See inboxFilters.ts on why conflating the two
-          // loses the one difference that matters operationally.
-          label: "Killed",
+          // "Closed" names the card's own gesture, Close, which files the
+          // rows here; a Kill (the menu, `cast kill`) lands here too. The
+          // bucket is keyed on inbox_dismissed_at, which both write: the web
+          // optimistically (hideSessionInDraft mode "kill"), and `cast kill`
+          // durably (cliSetSessionVisibility, which patches inbox_dismissed_at
+          // and then stamps inbox_killed_at via applyHideTransition). The
+          // dismissed reconcile crawl (collectHiddenSessionsLite) has no
+          // shouldShowInInbox filter, so a `cast kill`ed row keeps arriving
+          // here. See inboxFilters.ts on why conflating the stashed and the
+          // closed loses the one difference that matters operationally.
+          label: "Closed",
           items: filteredDismissed,
           expanded: openBuckets.dismissed,
           onToggle: () => setOpenBuckets((o) => ({ ...o, dismissed: !o.dismissed })),
           variant: "dismissed",
-          onKill: handleKillDismissed,
+          // A closed row's X is a Kill like the menu's (its review, a role seat's retire
+          // question); a killed row's X only takes it off the list, as before.
+          onKill: handleCloseShelfX,
+          killLive: true,
           // The rows above are this replica's cached kills (recent by kill time)
           // plus what the shelf already paged in; older or never-cached kills
           // are one click away. Chip filters apply to shelf rows like any other.
           // For an account no machine has connected to yet, the list waits for
-          // something to hold: an empty "Killed" under a newcomer's first
-          // screen offers nothing.
-          footer: noMachineYet && filteredDismissed.length === 0 && s.killedShelf.ids.length === 0 ? undefined : s.killedShelf.complete ? (
+          // something to hold: an empty "Closed" under a newcomer's first
+          // screen offers nothing, and neither does an empty one under a chip
+          // (a project's page): older kills page in for the whole inbox.
+          footer: (noMachineYet && filteredDismissed.length === 0 && s.killedShelf.ids.length === 0) || (chipMatchesId && filteredDismissed.length === 0) ? undefined : s.killedShelf.complete ? (
             s.killedShelf.ids.length > 0 && (
-              <div className="w-full px-3 py-1.5 text-meta text-sol-text-dim/60 border-b border-sol-border/30">No older kills</div>
+              <div className="w-full px-3 py-1.5 text-meta text-sol-text-dim/60 border-b border-sol-border/30">No older closed sessions</div>
             )
           ) : (
             <button
@@ -3710,7 +3742,7 @@ function SessionListPanelImpl({
               disabled={s.killedShelf.loading}
               className="w-full px-3 py-1.5 text-meta font-medium text-sol-text-dim hover:text-sol-cyan disabled:hover:text-sol-text-dim disabled:opacity-60 transition-colors text-left border-b border-sol-border/30"
             >
-              {s.killedShelf.loading ? "Loading older kills…" : "Load older kills"}
+              {s.killedShelf.loading ? "Loading older…" : "Load older closed sessions"}
             </button>
           ),
         })}
@@ -3748,11 +3780,14 @@ function SessionListPanelImpl({
       <CursorPopover state={characterPicker}>
         {(rows) => <CharacterPicker rows={rows} onDone={closeCharacterPicker} />}
       </CursorPopover>
+      {closedKill.dialog}
+      {liveKill.dialog}
       <ContextMenu state={sessionCtxMenu}>
         {({ session, isForeign, sessions }) => sessions.length > 1 ? (
           <BulkSessionMenuItems
             sessions={sessions}
             onStash={handleAnimatedStashMany}
+            onClose={handleAnimatedCloseMany}
             onKill={killManyWithNotice}
             onClear={clearSelection}
           />
@@ -3762,7 +3797,8 @@ function SessionListPanelImpl({
             isForeign={isForeign}
             onOpen={() => handleSelect(session)}
             onStash={() => handleAnimatedStash(session._id)}
-            onKill={() => handleAnimatedDismiss(session._id)}
+            onClose={() => handleAnimatedClose(session._id)}
+            onKill={() => killWithNotice(session._id)}
             onPickCharacter={() => {
               // Hand off under the cursor: close the menu, open the picker where
               // the menu stood, on the same targets the menu was acting on.

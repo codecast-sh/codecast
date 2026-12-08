@@ -1,0 +1,26 @@
+{
+  "name": "guidance priority-pasted",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:priority-pasted"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:priority-pasted",
+    "title": "guidance priority-pasted"
+  },
+  "asOf": "2026-11-29T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/priority-pasted.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "d78ca486-03a6-4e93-aba8-3f196986cd58",
+  "createdAt": "2026-11-30T07:41:44.736Z"
+}

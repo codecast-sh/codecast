@@ -113,22 +113,23 @@ describe("un-flagged listInboxSessions payload — golden shape", () => {
       "anchor_id", "armed_trigger_kind", "auq_open", "author_avatar", "author_name",
       "awaiting_input", "browser_pane_offer", "cc_account", "character_avatar", "character_name", "claude_backend", "cloud_context_too_large", "cloud_placement", "cloud_placement_progress", "cloud_seed", "cloud_workspace", "codex_account", "context_tokens", "daemon_alive_until", "drawn_icon", "effort", "flow_name", "flow_run_id", "forked_from", "git_branch", "git_remote_url", "git_root",
       "handed_off_from_conversation_id", "handed_off_from_details", "handed_off_to_conversation_id", "handed_off_to_details",
-      "has_pending", "hibernated_at", "hosted_stop", "icon", "icon_color", "idle_summary", "image_preview_url",
-      "implementation_session", "inbox_adopted_at", "inbox_deferred_at", "inbox_dismissed_at", "inbox_killed_at",
+      "has_pending", "headless_launch", "hibernated_at", "hosted_stop", "icon", "icon_color", "idle_summary", "image_preview_url",
+      "implementation_session", "inbox_adopted_at", "inbox_closed_at", "inbox_deferred_at", "inbox_dimmed_at", "inbox_dismissed_at", "inbox_killed_at",
       "inbox_pinned_at", "inbox_rest", "inbox_rest_at", "inbox_snoozed_until", "inbox_stash_hidden", "inbox_stashed_at", "is_anchor", "is_connected",
       "is_deferred", "is_favorite", "is_idle", "is_pinned", "is_private",
       "is_subagent", "is_unresponsive", "is_workflow_primary", "is_workflow_sub", "last_comment_at",
       "last_comment_author", "last_comment_author_id", "last_comment_excerpt", "last_heartbeat", "last_model_call_at",
-      "last_role_is_user", "last_turn_origin", "last_user_message", "local_mirror", "loop_state", "merge_back", "message_count", "migration_batch_id", "model",
+      "last_role_is_user",
+      "last_turn_at", "last_turn_origin", "last_user_message", "local_mirror", "loop_state", "merge_back", "message_count", "migration_batch_id", "model",
       "open_comment_threads", "open_tasks", "open_tasks_at", "org_role_id", "owned_by_me", "owner_device_id",
-      "owner_user_id", "parent_conversation_id", "parent_message_uuid", "pending_api_error",
-      "pending_api_error_at", "pending_api_error_kind", "permission_mode", "pr_status", "producing_until",
-      "project_id", "project_path", "rewind_staged", "role", "session_error", "session_id", "settle_verdict", "spawned_by_conversation_id",
-      "standing_role_id", "started_at", "status", "subagent_caps", "subagent_slot", "subagent_slot_at", "subagent_slot_device", "subtitle", "team_id", "team_visibility", "thread_state", "thread_state_at",
-      "thread_state_msg_count", "thread_state_status", "title", "tmux_session",
-      "transcript_revision", "turn_completed_at", "updated_at", "user_id", "user_rest", "workflow_run_activity",
+      "owner_user_id", "parent_conversation_id", "parent_message_uuid", "parent_released_at", "parked_wake_kind", "pending_api_error",
+      "pending_api_error_at", "pending_api_error_kind", "permission_mode", "pin_predates_user_message", "pr_status", "priority_id", "priority_step_key", "producing_until",
+      "project_id", "project_path", "rewind_staged", "role", "runs_in_parent", "session_error", "session_id", "settle_verdict", "spawned_by_conversation_id",
+      "standing_role_id", "start_queue_key", "started_at", "status", "subagent_caps", "subagent_slot", "subagent_slot_at", "subagent_slot_device", "subtitle", "team_answered_at", "team_answered_by", "team_id", "team_session", "team_visibility", "thread_state", "thread_state_at",
+      "thread_state_msg_count", "thread_state_status", "title", "tmux_session", "tool_blocker",
+      "transcript_revision", "turn_completed_at", "updated_at", "user_id", "user_rest", "waiting_on", "workflow_run_activity",
       "workflow_run_agents_done", "workflow_run_agents_total", "workflow_run_id",
-      "workflow_run_name", "workflow_run_started_at", "workflow_run_status", "worktree_branch",
+      "workflow_run_kind", "workflow_run_name", "workflow_run_started_at", "workflow_run_status", "worktree_branch",
       "worktree_name",
     ]);
   });
@@ -137,10 +138,10 @@ describe("un-flagged listInboxSessions payload — golden shape", () => {
     const tables = {
       conversations: [
         conv("a", { updated_at: EPOCH - MIN }),
-        // The row AT the gap is the cut and never folds itself; the one below
-        // it does.
-        conv("edge", { updated_at: EPOCH - 20 * H }),
-        conv("older", { updated_at: EPOCH - 21 * H }),
+        // The oldest row before the 12h gap stays; the first row past it is
+        // the cut and folds.
+        conv("edge", { updated_at: EPOCH - 11 * H }),
+        conv("older", { updated_at: EPOCH - 24 * H }),
       ],
     };
     const dflt = await computeInboxSessions({ db: db(tables) }, ME as any, {});
@@ -332,5 +333,21 @@ describe("session identity on the row (session-characters.md S1, S6)", () => {
     expect(sessions.find((s: any) => s._id === "conversations_quiet").bucket).toBe("hidden");
     expect(sessions.find((s: any) => s._id === "conversations_finished").bucket).toBe("hidden");
     expect(sessions.some((s: any) => s._id === "conversations_nested")).toBe(true);
+  });
+});
+
+// A tool call flushes a batch that moves only churn (updated_at, message_count,
+// last_user_message_at, last_message_at, last_message_role, activity). None of
+// it may change the web's base list row, or every tool call resends the list
+// to every tab (the inboxSplit incident class). The legacy pin rule rides the
+// row as a bit (pin_predates_user_message), never as last_user_message_at.
+describe("a tool-result flush leaves the web base list row unchanged", () => {
+  const WEB = { includeLiveness: false, fastFieldsInOverlay: true, splitHot: true };
+  test("only churn moved, so the row is identical", async () => {
+    const pinned = { thread_state: "Waiting on CI", thread_state_status: "dormant", thread_state_at: EPOCH - 10 * MIN, parked_wake_kind: "blocker" };
+    const before = conv("a", { ...pinned, updated_at: EPOCH - 5 * MIN, last_user_message_at: EPOCH - 5 * MIN, last_message_at: EPOCH - 5 * MIN, last_message_role: "user" });
+    const after = { ...before, updated_at: EPOCH - MIN, message_count: before.message_count + 2, last_user_message_at: EPOCH - MIN, last_message_at: EPOCH - MIN, last_message_role: "assistant", activity: { tool: "Bash", at: EPOCH - MIN } };
+    const rowOf = async (c: any) => (await computeInboxSessions({ db: db({ conversations: [c] }) }, ME as any, WEB)).sessions.find((s: any) => s._id === "conversations_a");
+    expect(await rowOf(after)).toEqual(await rowOf(before));
   });
 });

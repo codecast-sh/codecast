@@ -83,9 +83,9 @@ describe("set", () => {
   });
 
   test("an absent key is added after the table's last entry", () => {
-    const out = edit(REPO, { op: "set", key: "commands.ship", value: "bun ship" }, { op: "set", key: "team", value: "Union" });
+    const out = edit(REPO, { op: "set", key: "commands.ship", value: "bun ship" }, { op: "set", key: "team", value: "Acme" });
     expect(out).toContain('eval  = "bun scripts/line.ts eval --base $default_branch --dir $run_dir"\nship = "bun ship"\n');
-    expect(out).toContain('watch_days = 7\nteam = "Union"\n');
+    expect(out).toContain('watch_days = 7\nteam = "Acme"\n');
     expect(footprint(REPO, out).removed).toEqual([]);
   });
 
@@ -150,6 +150,13 @@ describe("unknown keys are refused", () => {
   test("by the loader for whole-text writes, with nothing to write", () => {
     expect(() => editLineProfile({ root: "/r", current: REPO, content: `${REPO}\n[line.extra]\nx = 1\n` })).toThrow(LineProfileError);
     expect(() => editLineProfile({ root: "/r", current: REPO, content: "[line]\nwatch_days = -1\n" })).toThrow(/watch_days must be a positive integer/);
+  });
+
+  test("a key the file already carries from a newer cast does not block a write", () => {
+    const newer = `${REPO}\n[line.extra]\nx = 1\n`;
+    const out = editLineProfile({ root: "/r", current: newer, edits: [{ op: "set", key: "watch_days", value: 9 }] });
+    expect(out.changed).toBe(true);
+    expect(out.resolved.warnings.some((w) => w.includes('"extra"'))).toBe(true);
   });
 
   test("a value of the wrong type fails the loader with its message", () => {

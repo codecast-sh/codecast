@@ -3,7 +3,6 @@
 // through the exported core functions and the mutation handlers against the
 // fake db, the same way sessionDecisions.test.ts drives the ask rail.
 import { describe, expect, test } from "bun:test";
-import { makeFakeDb } from "./testDb";
 import {
   pauseAtGateCore,
   respondToGateFromCli,
@@ -12,6 +11,7 @@ import {
   cancelFromCli,
   createFromCli,
   listRunsCore,
+  listRunsFromCli,
   graphOfRun,
   pollGateResponse,
   updateProgress,
@@ -19,79 +19,7 @@ import {
 import { resolve, withdraw, withdrawCore, GATE_PRESENT_AGAIN, answerCore, askCore, settleClientResolution, edit } from "./sessionDecisions";
 import { hashToken } from "./apiTokens";
 
-const HOST = "users_host" as any; // owns the run and the asking session
-const MATE = "users_mate" as any; // a teammate who can read the task
-const STRANGER = "users_stranger" as any; // no team membership
-const TEAM = "teams_acme" as any;
-const TOKEN = "gate-test-token";
-const RUN = "workflow_runs_run";
-const TASK = "tasks_t1";
-const NOW = 1_800_000_000_000;
-
-const choices = [
-  { key: "A", label: "[A] Approve", description: "ships now", target: "exit" },
-  { key: "B", label: "[B] Revise", description: "another round", target: "implement" },
-];
-
-async function seed(extra: Record<string, any[]> = {}) {
-  const tables: Record<string, any[]> = {
-    users: [
-      { _id: HOST, name: "Host" },
-      { _id: MATE, name: "Mate" },
-      { _id: STRANGER, name: "Stranger" },
-    ],
-    teams: [{ _id: TEAM, name: "Acme" }],
-    team_memberships: [
-      { _id: "m1", user_id: HOST, team_id: TEAM, role: "admin" },
-      { _id: "m2", user_id: MATE, team_id: TEAM, role: "member" },
-    ],
-    api_tokens: [
-      { _id: "token_host", user_id: HOST, token_hash: await hashToken(TOKEN) },
-      { _id: "token_stranger", user_id: STRANGER, token_hash: await hashToken("stranger-token") },
-    ],
-    org_roles: [],
-    session_owners: [],
-    directory_team_mappings: [],
-    conversations: [
-      // The session that started the run: the asker (L4 step 1).
-      { _id: "conversations_spawner", session_id: "sess-spawner", user_id: HOST, team_id: TEAM, message_count: 2 },
-      { _id: "conversations_primary", session_id: `wf-${RUN}`, user_id: HOST, team_id: TEAM, message_count: 1, workflow_run_id: RUN, is_workflow_primary: true },
-    ],
-    tasks: [{ _id: TASK, short_id: "ct-7", user_id: HOST, team_id: TEAM, workspace: `team:${TEAM}`, title: "Ship the thing", status: "in_progress", task_type: "task", priority: "medium", workflow_run_id: RUN }],
-    workflows: [{ _id: "workflows_line", user_id: HOST, name: "line", slug: "line", nodes: [{ id: "review", label: "Review", shape: "hexagon", type: "human" }], edges: [] }],
-    workflow_runs: [{
-      _id: RUN, user_id: HOST, workflow_id: "workflows_line", task_id: TASK, status: "running", node_statuses: [],
-      workspace: `team:${TEAM}`, team_id: TEAM,
-      spawner_conversation_id: "conversations_spawner", primary_conversation_id: "conversations_primary",
-      created_at: NOW, updated_at: NOW,
-    }],
-    messages: [],
-    session_decisions: [],
-    decision_inbox: [],
-    decision_grants: [],
-    decision_stacks: [],
-    docs: [],
-    counters: [],
-    pending_messages: [],
-    daemon_commands: [],
-    ...extra,
-  };
-  const db = makeFakeDb(tables);
-  const ctx = { db, scheduler: { runAfter: async () => null }, async runMutation() { return null; } } as any;
-  return { ctx, tables, db };
-}
-
-const asUser = (ctx: any, userId: string) => ({ ...ctx, auth: { async getUserIdentity() { return { subject: `${userId}|session` }; } } });
-
-async function pause(ctx: any, extra: Record<string, any> = {}) {
-  return pauseAtGateCore(ctx, { userId: HOST }, {
-    run_id: RUN as any,
-    node_id: "review",
-    prompt: "Ship the branch?\nThe reviewer approved with two notes.",
-    choices,
-    ...extra,
-  });
-}
+import { HOST, MATE, STRANGER, TEAM, TOKEN, RUN, TASK, NOW, choices, seed, asUser, pause } from "./workflow_runs.gate.testkit";
 
 describe("pauseAtGate asks through the decision rail (the-line.md L4)", () => {
   test("creates a blocking decision bound to the task at its station, with the options and the run", async () => {
@@ -172,6 +100,60 @@ describe("pauseAtGate asks through the decision rail (the-line.md L4)", () => {
     tables.workflow_runs[0].spawner_conversation_id = undefined;
     await pause(ctx);
     expect(tables.session_decisions[0].conversation_id).toBe("conversations_primary");
+  });
+
+  // flows.md FL4: a run started over ssh on another machine has no spawner; its card opens on the session that
+  // made the change (another account's, here), never on the run's own log. The server finds that session itself.
+  const maker = (over: Record<string, unknown> = {}) => ({ _id: "conversations_maker", session_id: "sess-maker", user_id: MATE, team_id: TEAM, is_private: false, message_count: 40, ...over });
+  const handoff = (conversation_id: string) => ({ _id: `task_comments_${conversation_id}`, task_id: TASK, author: "Mate", text: "Handoff: done\n\nverified", comment_type: "review", conversation_id, created_at: NOW });
+
+  test("a run with no spawner asks from the session bound to its task", async () => {
+    const { ctx, tables } = await seed();
+    tables.workflow_runs[0].spawner_conversation_id = undefined;
+    tables.conversations.push(maker({ active_task_id: TASK }));
+    tables.tasks[0].conversation_ids = ["conversations_maker"];
+    await pause(ctx);
+    expect(tables.session_decisions[0].conversation_id).toBe("conversations_maker");
+    expect(tables.session_decisions[0].user_id).toBe(MATE);
+  });
+
+  test("a nobody's run (a subagent's, or --no-subject) never asks the task's session in place of a spawner (ct-101911)", async () => {
+    const { ctx, tables } = await seed();
+    tables.workflow_runs[0].spawner_conversation_id = undefined;
+    tables.workflow_runs[0].no_subject = true;
+    tables.conversations.push(maker({ active_task_id: TASK }));
+    tables.tasks[0].conversation_ids = ["conversations_maker"];
+    await pause(ctx);
+    expect(tables.session_decisions[0].conversation_id).toBe("conversations_primary");
+  });
+
+  test("with nobody bound, it asks from the session that handed the task off, linked to the task or not", async () => {
+    const { ctx, tables } = await seed({ task_comments: [handoff("conversations_maker")] });
+    tables.workflow_runs[0].spawner_conversation_id = undefined;
+    tables.conversations.push(maker());
+    await pause(ctx);
+    expect(tables.session_decisions[0].conversation_id).toBe("conversations_maker");
+  });
+
+  test("a session the runner cannot read, or one reviewing the task, asks nothing of it", async () => {
+    for (const conv of [
+      maker({ user_id: STRANGER, team_id: undefined, is_private: true }),
+      maker({ review_of_task_id: TASK }),
+    ]) {
+      const { ctx, tables } = await seed({ task_comments: [handoff("conversations_maker")] });
+      tables.workflow_runs[0].spawner_conversation_id = undefined;
+      tables.conversations.push(conv);
+      await pause(ctx);
+      expect(tables.session_decisions[0].conversation_id).toBe("conversations_primary");
+    }
+  });
+
+  test("the spawner still asks when the run has one", async () => {
+    const { ctx, tables } = await seed({ task_comments: [handoff("conversations_maker")] });
+    tables.conversations.push(maker({ active_task_id: TASK }));
+    tables.tasks[0].conversation_ids = ["conversations_maker"];
+    await pause(ctx);
+    expect(tables.session_decisions[0].conversation_id).toBe("conversations_spawner");
   });
 });
 
@@ -388,11 +370,14 @@ describe("a run that is over (runOver)", () => {
     tables.workflow_runs[0].current_node_id = "build_hold";
     tables.workflow_runs[0].node_statuses = [{ node_id: "build_hold", status: "running", started_at: NOW }];
     await (cancel as any)._handler(asUser(ctx, HOST), { id: RUN });
+    // The cancel closed the station the run was in (lib/runEnd.ts); nothing a late report says changes it.
+    const closed = structuredClone(tables.workflow_runs[0].node_statuses);
+    expect(closed).toEqual([{ node_id: "build_hold", status: "failed", outcome: "stopped", started_at: NOW, completed_at: expect.any(Number) }]);
     const r = await report(ctx, { node_id: "build_hold", node_status: "completed", outcome: "success" });
     expect(r).toEqual({ ended: { status: "failed", reason: "Cancelled by user" } });
     expect(await report(ctx, { node_id: "build", node_status: "running" })).toEqual(r);
     expect(tables.workflow_runs[0]).toMatchObject({ status: "failed", fail_reason: "Cancelled by user", current_node_id: "build_hold" });
-    expect(tables.workflow_runs[0].node_statuses).toEqual([{ node_id: "build_hold", status: "running", started_at: NOW }]);
+    expect(tables.workflow_runs[0].node_statuses).toEqual(closed);
   });
 
   test("a gate a stopped run reaches asks nobody, and the card its presenter posted on the way goes with the run", async () => {
@@ -445,6 +430,15 @@ describe("runs belong to the workspace (the-line.md L8)", () => {
     expect(await listRunsCore(ctx, STRANGER, { run_id: RUN })).toEqual([]);
     expect(await listRunsCore(ctx, MATE, { run_id: "not-a-run" })).toEqual([]);
     await expect(listRunsCore(ctx, STRANGER, { team_id: TEAM })).rejects.toThrow();
+    // The CLI's read names the machine that runs it, one of the owner's; any other stays an id. The web's list reads no
+    // device row, whose heartbeat would re-run it.
+    const cliRun = async () => ((await (listRunsFromCli as any)._handler(ctx, { api_token: TOKEN, run_id: RUN })).runs[0]);
+    tables.workflow_runs[0].runner_device = "9ab14acad2604760";
+    tables.devices = [{ _id: "devices_0", user_id: STRANGER, device_id: "9ab14acad2604760", label: "macOS - theirs", platform: "darwin", last_seen: NOW }];
+    expect((await cliRun()).runner_device_name).toBeUndefined();
+    tables.devices.push({ _id: "devices_1", user_id: HOST, device_id: "9ab14acad2604760", label: "macOS - jb-m5-max", platform: "darwin", last_seen: NOW });
+    expect((await cliRun()).runner_device_name).toBe("jb-m5-max");
+    expect((await listRunsCore(ctx, MATE, { run_id: RUN }))[0]).not.toHaveProperty("runner_device_name");
     void tables;
   });
 
@@ -507,6 +501,17 @@ describe("runs belong to the workspace (the-line.md L8)", () => {
     const r = await (createFromCli as any)._handler(ctx, { api_token: TOKEN, workflow_name: "line", task_id: "ct-7" });
     expect(tables.workflow_runs.find((x) => x._id === r.run_id).spawner_conversation_id).toBe("conversations_spawner");
     expect(r.spawner_conversation_id).toBe("conversations_spawner");
+  });
+
+  test("createFromCli marks a run nobody's when told (a subagent's, or --no-subject), and no run otherwise", async () => {
+    const { ctx, tables } = await seed();
+    tables.workflow_runs[0].status = "completed";
+    const r = await (createFromCli as any)._handler(ctx, { api_token: TOKEN, workflow_name: "line", task_id: "ct-7", no_subject: true });
+    expect(tables.workflow_runs.find((x) => x._id === r.run_id).no_subject).toBe(true);
+    const plain = await seed();
+    plain.tables.workflow_runs[0].status = "completed";
+    const p = await (createFromCli as any)._handler(plain.ctx, { api_token: TOKEN, workflow_name: "line", task_id: "ct-7" });
+    expect(plain.tables.workflow_runs.find((x) => x._id === p.run_id).no_subject).toBeUndefined();
   });
 
   test("createFromCli refuses a second run while the cause's run is live (LE1.4), and --force overrides", async () => {

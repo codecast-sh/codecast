@@ -1,9 +1,12 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { Bot, X } from "lucide-react";
-import { toastWriteError } from "../../lib/dispatchBinding";
+import { Bot, ChevronRight, X } from "lucide-react";
+import { useWatchEffect } from "../../hooks/useWatchEffect";
+import { sendBotToMeeting } from "../../lib/meetingBots";
 import { useInboxStore } from "../../store/inboxStore";
 import { useMeetingBots } from "../../hooks/useMeetingBots";
+import { MeetingCalendarList } from "./MeetingCalendarList";
 import { MEETING_BOT_FINAL, type MeetingBot, type MeetingBotStatus } from "../../store/meetingBotsSlice";
 
 // A Recall.ai bot sent to a meeting on another platform (convex meetingBots.ts).
@@ -80,21 +83,62 @@ function MeetingBotRow({ bot }: { bot: MeetingBot }) {
   );
 }
 
+/** Bots worth unfolding the section for: one going into or in a meeting, and
+ *  a refusal. A calendar bot sits "scheduled" a day ahead of every meeting
+ *  Join all covers, so a scheduled bot never opens it. */
+const NEEDS_A_LOOK = new Set<MeetingBotStatus>(["joining", "waiting_room", "in_call", "recording", "failed"]);
+
+/** The Calls page's meeting section: the link field with the bots it sent,
+ *  and the calendar's meetings. It stays folded to its heading until opened,
+ *  unless a bot is joining, in a meeting or refused, or it was opened as
+ *  /calls?bot=1 (the palette and New menu's "Send a bot to a meeting"), where
+ *  it opens and takes the cursor. */
+export function MeetingBotsSection() {
+  const asked = useSearchParams()?.get("bot") === "1";
+  const live = useMeetingBots().filter((b) => NEEDS_A_LOOK.has(b.status));
+  const [chosen, setChosen] = useState<boolean | null>(null);
+  // Once it opens by itself it stays open until the person folds it, so a bot
+  // that fails or ends while they watch keeps its row on screen.
+  if (chosen === null && (asked || live.length > 0)) setChosen(true);
+  const open = chosen ?? (asked || live.length > 0);
+  const lead = live[0] ? STATUS[live[0].status] : null;
+  return (
+    <section className="mt-3 border-t border-sol-border/20 pt-2.5" aria-label="Meetings">
+      <button
+        type="button"
+        onClick={() => setChosen(!open)}
+        aria-expanded={open}
+        className="flex w-full items-center gap-1.5 text-mark font-medium uppercase tracking-wide text-sol-text-dim transition-colors hover:text-sol-text"
+      >
+        <Bot className="h-3 w-3" aria-hidden="true" />
+        <span className="flex-1 text-left">Meetings</span>
+        {!open && lead && <span className={`normal-case tracking-normal ${lead.tone}`}>{lead.words}</span>}
+        <ChevronRight className={`h-3 w-3 transition-transform ${open ? "rotate-90" : ""}`} aria-hidden="true" />
+      </button>
+      {open && (
+        <>
+          <MeetingBotField />
+          <MeetingCalendarList />
+        </>
+      )}
+    </section>
+  );
+}
+
 /** "Meeting link" with Send bot, and the bots it sent. */
 export function MeetingBotField() {
   const [link, setLink] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+  const asked = useSearchParams()?.get("bot") === "1";
+  useWatchEffect(() => {
+    if (asked) inputRef.current?.focus();
+  }, [asked]);
   const bots = useMeetingBots();
   const send = () => {
     const url = link.trim();
     if (!url) return;
-    const clientKey = crypto.randomUUID();
-    const store = useInboxStore.getState();
     setLink("");
-    store.sendMeetingBot(url, clientKey).catch((err: unknown) => {
-      store.discardMeetingBotStub(clientKey);
-      setLink((now) => now || url);
-      toastWriteError(err, "the bot could not be sent");
-    });
+    sendBotToMeeting(url, () => setLink((now) => now || url));
   };
   return (
     <div className="mt-2.5">
@@ -106,13 +150,14 @@ export function MeetingBotField() {
         }}
       >
         <input
+          ref={inputRef}
           type="text"
           inputMode="url"
           autoComplete="off"
           spellCheck={false}
           value={link}
           onChange={(e) => setLink(e.target.value)}
-          placeholder="Meeting link"
+          placeholder="Zoom, Meet or Teams link"
           aria-label="Meeting link"
           className="min-w-0 flex-1 rounded-md border border-sol-border/40 bg-sol-bg px-2 py-1.5 text-xs text-sol-text placeholder:text-sol-text-dim focus:border-sol-cyan/60 focus:outline-none"
         />

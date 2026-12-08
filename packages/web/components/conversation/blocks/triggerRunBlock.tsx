@@ -7,7 +7,7 @@ import { ChevronDown, ChevronRight, CornerDownLeft, Zap } from "lucide-react";
 import { WORKER_SETTLE_WORDS, parseScheduledTask, roleCardInitiativeLine, withoutStashedRunNote, type ScheduledTaskFrame, type WaitingSession } from "@codecast/shared/contracts";
 import { AREA_STATUS_WORDS } from "@codecast/shared/contracts/orgAreas";
 import { ShortcutTooltip } from "../../KeyboardShortcutsHelp";
-import { fmtDuration } from "../../triggerCadence";
+import { waitingWords } from "../../triggerCadence";
 import { CollapsibleBody } from "../../CollapsibleBody";
 import { EntityIdPill } from "../../EntityIdPill";
 import { entityRemarkPlugins } from "../../../lib/remarkEntityIds";
@@ -33,23 +33,6 @@ function FoldToggle({ label, open, onToggle }: { label: string; open: boolean; o
   );
 }
 
-/** Why a session waits, in the reader's words, by the kind the run names. */
-const WAITING_WORDS: Record<string, string> = {
-  blocked: "is blocked",
-  decision: "asks for a decision",
-  waiting: "is waiting on an answer",
-  awaiting_input: "asked a question",
-  permission_blocked: "waits on a permission",
-  stopped: "has stopped",
-  unresponsive: "is not responding",
-};
-
-/** Why a session waits and for how long, in words: "is blocked for 9m". */
-function waitingWords(w: WaitingSession, firedAt: number): string {
-  const why = WAITING_WORDS[w.why] ?? `is waiting (${w.why.replace(/_/g, " ")})`;
-  return w.since > 0 && firedAt > w.since ? `${why} for ${fmtDuration(firedAt - w.since)}` : why;
-}
-
 /** The session a trigger fired for (org-staffing.md S28): which one waits,
  *  why, since when, and the first line of what it pinned. */
 function WaitingSessionLine({ waiting: w, firedAt, words, wordsClass = "text-sol-text-muted" }: { waiting: WaitingSession; firedAt: number; words?: string; wordsClass?: string }) {
@@ -71,6 +54,8 @@ function WaitingSessionLine({ waiting: w, firedAt, words, wordsClass = "text-sol
 /** The change the area watch fired for (org-staffing.md S29), in a few words on the closed line. */
 function changeWords(c: NonNullable<ScheduledTaskFrame["change"]>): string {
   if (c.kind === "unowned_project") return `"${c.project_title}" has no owner`;
+  if (c.kind === "plan_without_project") return `${c.record} "${c.record_title}" has no project`;
+  if (c.kind === "project_without_goal") return `"${c.record_title}" serves no goal`;
   return `@${c.role_handle} has read ${AREA_STATUS_WORDS[c.to]} at two checks in a row`;
 }
 
@@ -78,6 +63,7 @@ function changeWords(c: NonNullable<ScheduledTaskFrame["change"]>): string {
  *  the person (ConversationView turnEndedSilent). A wake it answered needs
  *  no mark: the answer is the next thing on screen. */
 function RoleWakeBlock({ frame, timestamp, unanswered = false }: { frame: ScheduledTaskFrame; timestamp: number; unanswered?: boolean }) {
+  "use no memo"; // formatRelativeTime() reads the clock as this renders; compiled, the time shown would stop moving.
   const [open, setOpen] = useState(false);
   const role = frame.role!;
   const w = frame.waiting;
@@ -142,6 +128,7 @@ const WORKER_TONE: Record<string, string> = {
 /** One worker's report: who, what it settled on and its pinned line, on one
  *  quiet row that opens in place to the whole line. */
 function WorkerReportRow({ worker: w, timestamp, first }: { worker: WaitingSession; timestamp: number; first: boolean }) {
+  "use no memo"; // formatRelativeTime() reads the clock as this renders; compiled, the time shown would stop moving.
   const [open, setOpen] = useState(false);
   const toggle = () => w.state && setOpen(!open);
   return (
@@ -191,6 +178,7 @@ function HostedRoutineRunLine({ frame, timestamp }: { frame: ScheduledTaskFrame;
 }
 
 export function ScheduledTaskBlock({ content: rawContent, timestamp, hosted = false, unanswered = false }: { content: string; timestamp: number; hosted?: boolean; unanswered?: boolean }) {
+  "use no memo"; // formatRelativeTime() reads the clock as this renders; compiled, the time shown would stop moving.
   const [showPlumbing, setShowPlumbing] = useState(false);
   const [showPrompt, setShowPrompt] = useState(false);
   const content = rawContent.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();

@@ -16,14 +16,18 @@
 import { useRecordCallRecordingOpen } from "../../lib/accessLogOpen";
 import { isCallLive } from "../../lib/calls/callStatus";
 import { DeleteCallButton } from "../../components/calls/DeleteCallButton";
-import { useTeamFeature } from "../../lib/teamFeatures";
+import { useWorkspaceCallsOn } from "../../lib/teamFeatures";
+import { callOnlyMine, personalViewerOf } from "../../lib/calls/personalCalls";
 import { useContext, useMemo, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
+import { DocTypeMark } from "../../components/docs/DocTypeMark";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { ShareControl } from "../../components/ShareControl";
 import { KeyCap } from "../../components/KeyCap";
-import { policyTeamOf } from "@codecast/shared/contracts";
+import { hasVoiceSpeakers, policyTeamOf } from "@codecast/shared/contracts";
+import { SpeakerAttribution, SpeakerStrip } from "../../components/calls/SpeakerAttribution";
+import { useNamedSegments } from "../../components/calls/speakerRoster";
 import { GuestInvite } from "../../components/calls/GuestDoor";
 import { GuestTag, ParticipantTag } from "../../components/calls/GuestTag";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
@@ -43,7 +47,7 @@ import { termsOf, useCallSearch } from "../../hooks/useCallSearch";
 import { usePaneShortcutAction } from "../../shortcuts/ShortcutProvider";
 import type { ClickedLine } from "../../components/calls/TranscriptTurns";
 import type { CallMoment } from "../../components/calls/RoomThreadRows";
-import { buildPassages, flatTurns, type ThreadRow } from "../../components/calls/roomThreadModel";
+import { buildPassages, flatTurns, type ThreadRow, type TranscriptSegment } from "../../components/calls/roomThreadModel";
 import { turnsAnchor } from "../../components/calls/transcriptTurnModel";
 import { copyCallFrameLink, copyCallLink } from "../../lib/calls/callLinks";
 import { copyText } from "../../lib/copyText";
@@ -60,8 +64,7 @@ import {
 } from "../../lib/calls/callVideo";
 import { deleteRecordingRun, toVideoFile, useCallRecordings, useRoomRecordingOn } from "../../hooks/useRoomRecording";
 import { LiveNowSection, RecordMeetingButton, SeatedHuddleRecord } from "../../components/calls/CallsPageAside";
-import { MeetingBotField } from "../../components/calls/MeetingBotField";
-import { MeetingCalendarList } from "../../components/calls/MeetingCalendarList";
+import { MeetingBotsSection } from "../../components/calls/MeetingBotField";
 import {
   CallVideoNoticeLine,
   CallVideoPlaceholder,
@@ -120,7 +123,7 @@ import "../../components/calls/callMedia.css";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useMediaMoment } from "../../hooks/useMediaMoment";
-import { useCoarsePointer } from "../../hooks/useIsPhone";
+import { useCoarsePointer } from "../../hooks/useCoarsePointer";
 import { callLineEl, seekCallMedia, showCallLine, useCallMomentLanding, type CallMediaTarget } from "../../hooks/useCallMomentLanding";
 import { RecordingMark } from "../../components/calls/RecordingMark";
 import { RecorderMic } from "../../components/calls/RecorderMic";
@@ -165,7 +168,7 @@ function CallListRow({ call, selected, place, below }: { call: any; selected: bo
   // (`filmed` comes off the record, so the list reads no recordings), and
   // one being filmed right now says REC by its clock, from the room's flag
   // the stage reads.
-  const filmed = !recording && !!call.filmed;
+  const filmed = (!recording || !!call.screen) && !!call.filmed;
   const filmingNow = useRoomRecordingOn(live && !recording ? call.room_key : null);
   const people: any[] = call.participants || [];
   // Nobody spoke and nothing was filmed: only typed lines keep it listed.
@@ -375,6 +378,10 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
   // A recording has no room: nobody can join it, nobody else can see it, and
   // the room chat those affordances open would have no second person in it.
   const recording = isRecRoomKey(call?.room_key);
+  // A recording with a picture: a screen recording somebody sent to a
+  // session (convex screenRecordings). Its video is a call file like a
+  // huddle's, so the player and the line seeks are the huddle's.
+  const filmable = !recording || !!call?.screen;
   // No room behind it at all (a recording, or a meeting a bot attended on
   // another platform): nobody to join. A meeting still has a chat (its own,
   // relayed by the bot, and its agents' replies) and a video (the bot's, once
@@ -413,7 +420,7 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
   // the moment Record is pressed, so it turns on reactively), and so does the
   // room's live flag. A huddle nobody filmed never subscribes, and a live one
   // would otherwise re-run the question on every line said.
-  const callRecs = useCallRecordings(!recording && call && (call.filmed || roomRecording) ? String(call._id) : null);
+  const callRecs = useCallRecordings(filmable && call && (call.filmed || roomRecording) ? String(call._id) : null);
   const videoFiles = useMemo(() => (callRecs?.recordings ?? []).map(toVideoFile), [callRecs]);
   const hasVideo = useMemo(() => playableFiles(videoFiles).length > 0, [videoFiles]);
   // A regulated team's audit log gets one entry when this call's recording is opened here (lib/accessLogOpen).
@@ -442,9 +449,17 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
   // The passages are the thread's model of the words, so the flat turn list
   // the selection indexes is exactly what the thread renders, in order.
   const segments = call?.segments;
+  // A voice note whose lines carry voice keys: turns by speaker, a speaker
+  // row under the audio, and every name one press from the picker. The
+  // thread decides the same way (RoomThread), so the turn indices agree.
+  const voices = recording && hasVoiceSpeakers(segments);
+  // Each line named as its voice is now: the turns, the thread's previews and
+  // aria labels, and an excerpt sent to an agent all read these.
+  const named = useNamedSegments<TranscriptSegment>(call, segments, voices);
+  const threadCall = useMemo(() => (call && named !== segments ? { ...call, segments: named } : call), [call, named, segments]);
   const turns = useMemo(
-    () => flatTurns(buildPassages(segments ?? [], (rows ?? []).map((r) => r.at), { recording })),
-    [segments, rows, recording],
+    () => flatTurns(buildPassages(named ?? [], (rows ?? []).map((r) => r.at), { recording: recording && !voices })),
+    [named, rows, recording, voices],
   );
   // Where the call's media is (ms since the call started) and whether it is
   // playing: the audio of a recording, or the video of a recorded huddle.
@@ -464,7 +479,8 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
 
   useMountEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") clearSelection();
+      // An Esc a popover or menu already took (the speaker picker) is theirs.
+      if (e.key === "Escape" && !e.defaultPrevented) clearSelection();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -610,7 +626,7 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
     const chosen =
       which === "selection" && selLo !== null
         ? turns.slice(selLo, (selHi as number) + 1).flatMap((t) => t.segments)
-        : (call.segments ?? []);
+        : (named ?? []);
     return {
       segments: chosen,
       transcriptId: String(call._id),
@@ -747,6 +763,18 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
             // The thread's head shows the sessions the call feeds: once is enough.
             inThread={recording ? undefined : new Set((call.routes || []).filter((r: any) => r.kind === "session").map((r: any) => String(r.target)))}
           />
+          {/* The call's board (callStage): what the room and its agents drew
+              together, kept after the call. */}
+          {call.board && (
+            <Link
+              href={`/docs/${call.board.doc_id}`}
+              className="flex items-center gap-1 rounded-md bg-sol-cyan/10 px-1.5 py-0.5 font-mono text-meta text-sol-cyan hover:bg-sol-cyan/15"
+              title={call.board.title}
+            >
+              <DocTypeMark type="board" size={12} />
+              board
+            </Link>
+          )}
           {sentTick && <span className="text-sol-green">{sentTick}</span>}
     </>
   );
@@ -791,6 +819,7 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
   const onSend = turns.length > 0 ? () => openFeedTargetPicker({ title: "Send the whole call to…", gesture: "send", withNote: true, onPick: onPick("all") }) : null;
 
   return (
+    <SpeakerAttribution call={call} enabled={voices}>
     <div ref={detailRef} className="flex h-full min-h-0 min-w-0 flex-col">
       {/* Header: what this call was, who spoke, the ways in. */}
       <PageHeader
@@ -824,12 +853,12 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
           stacked on a laptop, side by side on a wide screen when there is a
           picture to stand beside the words. */}
       <div className="call-media">
-      <div className="call-media-body" data-side={!recording && (hasVideo || videoExpected) ? "" : undefined}>
+      <div className="call-media-body" data-side={filmable && (hasVideo || videoExpected) ? "" : undefined}>
       <div className="call-media-side">
       {/* The huddle's video, in step with the thread, or what to know about
           it while there is none to play: being filmed, saving, failed,
           deleted. */}
-      {!recording && (hasVideo || videoNotice || recordingDeleted) && callRecs && (
+      {filmable && (hasVideo || videoNotice || recordingDeleted) && callRecs && (
         <div className="shrink-0 space-y-2 px-6 pt-4">
           {videoNotice && <CallVideoNoticeLine notice={videoNotice} quiet={!live} onDelete={() => removeRun(videoNotice.run)} />}
           {hasVideo && (
@@ -907,6 +936,11 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
             onTimeUpdate={(e) => media.onTime(e.currentTarget.currentTime * 1000, !e.currentTarget.paused)}
             onPause={(e) => media.onTime(e.currentTarget.currentTime * 1000, false)}
           />
+          {voices && (
+            <div className="mt-2.5">
+              <SpeakerStrip segments={segments} />
+            </div>
+          )}
         </div>
       )}
       </div>
@@ -918,7 +952,7 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
       <div ref={threadRef} className="call-media-thread">
       <RoomThread
         roomKey={call.room_key}
-        call={call}
+        call={threadCall}
         rows={rows}
         liveTranscriptId={live ? id : null}
         surface="page"
@@ -1021,6 +1055,7 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
         </div>
       )}
     </div>
+    </SpeakerAttribution>
   );
 }
 
@@ -1032,7 +1067,7 @@ export default function CallsPage() {
   // reads it as it is and never rewrites the bar: the cached list answers it
   // on the first frame, the server for a call older than the cached page.
   const shortRef = selectedId && /^cl-\d+$/i.test(selectedId) ? selectedId.toLowerCase() : null;
-  const callsOn = useTeamFeature("calls");
+  const callsOn = useWorkspaceCallsOn();
   // Always asked, whatever the ACTIVE team's calls feature says: recordings
   // are personal — they land here from every team and from none — and the
   // server already answers with exactly what this viewer may read (a huddle
@@ -1042,9 +1077,18 @@ export default function CallsPage() {
   // Local first: the history paints from the cached list on the first frame
   // and the live answer only keeps it current. A skeleton is honest only
   // while nothing is cached and nothing has answered.
-  const { calls, ready: callsReady, error: callsError, retry: retryCalls } = useCallList(100);
+  // Personal lists only the calls nobody else can read (callOnlyMine), its
+  // page walked from the viewer's own calls; a team workspace lists
+  // everything the viewer may read. A link to any readable call still opens,
+  // whichever list it is in.
+  const personalViewer = useInboxStore(personalViewerOf);
+  const { calls: readable, ready: callsReady, error: callsError, retry: retryCalls } = useCallList(100, personalViewer);
+  const calls = useMemo(
+    () => (personalViewer === null ? readable : readable.filter((r) => callOnlyMine(r, personalViewer))),
+    [readable, personalViewer],
+  );
   const places = useCallPlaces(calls);
-  const cachedShort = shortRef ? calls.find((r) => r.short_id === shortRef)?._id : undefined;
+  const cachedShort = shortRef ? readable.find((r) => r.short_id === shortRef)?._id : undefined;
   const byShort = useQueryNoThrow(
     api.transcripts.webGetCallRef,
     shortRef && !cachedShort ? { ref: shortRef } : "skip",
@@ -1112,13 +1156,17 @@ export default function CallsPage() {
   const hideList = selectedId ? () => setListOpen(false) : undefined;
   // What a voice note is and who sees it is on the button's title and the
   // row's privacy chip, not in a paragraph here.
-  const records = <><SeatedHuddleRecord /><RecordMeetingButton />{callsOn && <><MeetingBotField /><MeetingCalendarList /></>}</>;
+  const records = <><SeatedHuddleRecord /><RecordMeetingButton />{callsOn && <MeetingBotsSection />}</>;
   // Huddles off: a state with its way to act, Settings › Team.
   const huddlesOff = !callsOn && (
     <button
       type="button"
       onClick={() => useInboxStore.getState().openSettingsModal("team")}
-      title="Huddles are off for this team. A team admin turns them on in Settings › Team. Your voice notes stay here either way."
+      title={
+        personalViewer === null
+          ? "Huddles are off for this team. A team admin turns them on in Settings › Team. Your voice notes stay here either way."
+          : "Huddles are off in every team of yours, and Personal borrows them from one. A team admin turns them on in Settings › Team. Your voice notes stay here either way."
+      }
       className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-sol-yellow/40 px-2 py-0.5 text-meta text-sol-yellow transition-colors hover:bg-sol-yellow/10"
     >
       Huddles off · Settings
@@ -1245,7 +1293,7 @@ export default function CallsPage() {
             )}
             <div className="relative min-h-0 flex-1">
               {callId ? (
-                <CallDetail id={callId} preview={calls.find((r) => String(r._id) === callId)} lead={listToggle} />
+                <CallDetail id={callId} preview={readable.find((r) => String(r._id) === callId)} lead={listToggle} />
               ) : callId === undefined ? (
                 <CallDetailSkeleton lead={listToggle} />
               ) : selectedId ? (

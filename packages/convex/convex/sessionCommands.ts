@@ -1,10 +1,10 @@
-import { REWIND_FILES_OPS } from "@codecast/shared/contracts";
+import { REWIND_FILES_OPS, hasDirectBackend } from "@codecast/shared/contracts";
 import { mutation, query } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
 import { noteWriteCause } from "./lifecycleEvents";
-import { canReadSessionCommand, enqueueHibernateSession, extractDaemonCommandConversationId, requireSessionCommandTarget, findSessionCommandByRequest, validateSessionCommandRequestId, sessionCommandRow, recentConversationCommands } from "./daemonCommandUtils";
+import { canReadSessionCommand, enqueueHibernateSession, extractDaemonCommandConversationId, requireSessionCommandTarget, findSessionCommandByRequest, sessionCommandsByRequest, AMBIGUOUS_SESSION_COMMAND_ERROR, validateSessionCommandRequestId, sessionCommandRow, recentConversationCommands } from "./daemonCommandUtils";
 
 // The commands a web store action can bind a request id to (hibernate, a
 // restart's resume, a device move, an account switch, an edit of a line's
@@ -26,7 +26,7 @@ export const hibernate = mutation({
 });
 
 /**
- * Move a Claude conversation between the terminal (tmux) and the Agent SDK,
+ * Move a Claude or Grok conversation between the terminal (tmux) and a direct host,
  * keeping its session id and transcript. The runner's daemon does the move
  * (switch_claude_backend, cli/src/claudeSdk/switchBackend.ts) and reports on
  * the request's row: it refuses while a turn runs unless `interrupt` says the
@@ -38,13 +38,14 @@ export const switchBackend = mutation({
     backend: v.union(v.literal("sdk"), v.literal("tmux")),
     interrupt: v.optional(v.boolean()),
     request_id: v.string(),
+    api_token: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    const user = await getAuthUserId(ctx);
+    const user = await getAuthUserId(ctx) ?? (args.api_token ? (await verifyApiToken(ctx, args.api_token))?.userId : null);
     if (!user) throw new Error("Not authenticated");
     validateSessionCommandRequestId(args.request_id);
     const conv = await requireSessionCommandTarget(ctx, user, args.conversation_id);
-    if ((conv.agent_type || "claude_code") !== "claude_code") throw new Error("Only Claude sessions have a backend to switch");
+    if (!hasDirectBackend(conv.agent_type)) throw new Error("Only Claude and Grok sessions have a backend to switch");
     if (!conv.session_id) throw new Error("This session has not started yet");
     const existing = await findSessionCommandByRequest(ctx, conv.user_id, args.request_id);
     if (existing) {
@@ -128,16 +129,24 @@ export const results = query({
     const user = await getAuthUserId(ctx) ?? (args.api_token ? (await verifyApiToken(ctx, args.api_token))?.userId : null);
     if (!user) return [];
     if ((args.request_ids?.length ?? 0) + (args.command_ids?.length ?? 0) > 100) throw new Error("At most 100 command results at once");
-    const byRequest = await Promise.all((args.request_ids ?? []).map(id => findSessionCommandByRequest(ctx, user, id)));
-    const byId = await Promise.all((args.command_ids ?? []).map(id => ctx.db.get(id)));
+    // Two rows under one request id fail closed for that request alone: its row
+    // settles with an error, and every other request in the batch still settles.
+    // A thrown batch kept a window's restarts, moves and switches unsettled for
+    // as long as one ambiguous request stayed in it (2026-11-29 to 11-30).
+    const byRequest = await Promise.all((args.request_ids ?? []).map(id => sessionCommandsByRequest(ctx, user, id)));
+    const byId = await Promise.all((args.command_ids ?? []).map(async id => {
+      const command = await ctx.db.get(id);
+      return command?.request_id !== undefined ? await sessionCommandsByRequest(ctx, command.user_id, command.request_id) : command ? [command] : [];
+    }));
     const rows = [];
-    for (const command of [...byRequest, ...byId]) {
+    for (const matches of [...byRequest, ...byId]) {
+      const command = matches[0];
       if (!command || !STORE_COMMANDS.has(command.command)) continue;
       if (!(await canReadSessionCommand(ctx, user, command))) continue;
-      if (command.request_id !== undefined && byId.includes(command)) {
-        await findSessionCommandByRequest(ctx, command.user_id, command.request_id);
-      }
-      rows.push(sessionCommandRow(command));
+      const row = sessionCommandRow(command);
+      rows.push(matches.length > 1
+        ? { ...row, executed_at: row.executed_at ?? row.requested_at, result: null, error: AMBIGUOUS_SESSION_COMMAND_ERROR }
+        : row);
     }
     return rows;
   },

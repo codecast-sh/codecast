@@ -5,8 +5,9 @@
 // reaches agentTasks, sessionDecisions and the whole function graph behind
 // them (ct-92329). Nothing here may import a module that defines functions
 // other than pendingMessages.
+import { isClosedHidden, isClosedSession } from "@codecast/shared/contracts";
 import type { Id } from "../_generated/dataModel";
-import { findConversationByAnyRefWhere } from "../conversationSessionLookup";
+import { callerFirst, distinctShortRef, findConversationByAnyRefWhere } from "../conversationSessionLookup";
 import { checkConversationAccess, isVisibilityShareable, teamVisibleConvTeam } from "../privacy";
 import { effectiveMembershipVisibility } from "../teamVisibility";
 import { enqueuePendingMessage, formatSessionMessage } from "../pendingMessages";
@@ -26,7 +27,7 @@ export async function findOwnableConversation(
   return findConversationByAnyRefWhere(ctx, sessionId, async (candidate) => {
     const access = await checkConversationAccess(ctx, authUserId, candidate);
     return access === "owner" || access === "team";
-  });
+  }, callerFirst(authUserId));
 }
 
 // A person's name as the product shows it: display name, then login, then
@@ -71,16 +72,22 @@ export async function tellSession(
   fromSession: string | undefined,
   moveKey: string,
   batch?: { actor: any; sender: any | null },
+  // `keepsWait`: the line leaves the session's pinned wait standing. A line
+  // from a person otherwise answers it (enqueuePendingMessage), and a move
+  // that hands the wait to a new owner must not. `name` signs the line in
+  // place of the acting person's (Codecast, for a move no person made);
+  // `intent: "inform"` marks a line that asks nothing of the agent.
+  opts: { keepsWait?: boolean; name?: string; intent?: "inform" } = {},
 ): Promise<"told" | "deferred"> {
   const actor = batch ? batch.actor : await ctx.db.get(authUserId);
   const fromRef = fromSession?.trim();
   const sender = batch ? batch.sender : fromRef ? await findOwnableConversation(ctx, authUserId, fromRef) : null;
-  const fromShortId = sender ? (sender.short_id ?? sender._id.toString().slice(0, 7)) : "unknown";
+  const fromShortId = sender ? await distinctShortRef(ctx, sender) : "unknown";
   return sayIntoSession(ctx, authUserId, conversation, {
-    content: formatSessionMessage(fromShortId, body, { name: personName(actor) }),
+    content: formatSessionMessage(fromShortId, body, { name: opts.name ?? personName(actor), ...(opts.intent ? { intent: opts.intent } : {}) }),
     client_id: `reparent:${conversation._id}:${moveKey}:${Date.now()}`,
     sender,
-    human: !sender,
+    human: !sender && !opts.keepsWait,
   });
 }
 
@@ -98,15 +105,18 @@ export async function sayIntoSession(
   const crossUser = conversation.user_id.toString() !== authUserId.toString();
   const cost = wakeCost({ ...conversation, ...wakeFieldsOf(conversation) }, Date.now());
   const defer = !conversation.standing_role_id && (cost.killed || cost.cacheCold);
+  // A closed session (its seat included) is not woken for a product line: the
+  // line is held and rides its next turn (closedSession.ts, machine notices).
+  const hold = line.hold || isClosedSession(conversation) || isClosedHidden(conversation);
   await enqueuePendingMessage(ctx, conversation, authUserId, {
     content: line.content,
     client_id: line.client_id,
     from_conversation_id: crossUser && line.sender ? line.sender._id : undefined,
     human: line.human,
     defer,
-    hold: line.hold,
+    hold,
   });
-  return defer || line.hold ? "deferred" : "told";
+  return defer || hold ? "deferred" : "told";
 }
 
 // The role's standing session: the row the role speaks from.

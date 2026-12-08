@@ -4,9 +4,11 @@
 // flowChange.ts so the runner reads it without loading the freeze.
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { spawnSync } from "../proc.js";
+import type { UnpushedCommit } from "./unpushedCommits.js";
 
 export type FrozenChange = {
-  source: "session" | "branch" | "task" | "pr";
+  source: "session" | "branch" | "task" | "pr" | "checkout";
   /** The session whose edits these are (its codecast id when it syncs). */
   session?: string;
   /** That session's full conversation id: the run's subject, which hears what each stage found (flows.md FL4). */
@@ -15,24 +17,84 @@ export type FrozenChange = {
   only?: string[];
   /** The commit message title the change was frozen under. */
   title?: string;
+  /** The commit the change sits on: the fetched upstream it was replayed onto, else the checkout's HEAD. */
   base: string;
   tip: string;
+  /** Origin's tip of the branch when the change was last frozen, if origin has it: origin holds a fix only once it
+   *  moves off this, so a copy pushed before a local rebase never replaces the change. */
+  remote_tip?: string;
+  /** A change frozen again from a checkout carries what its subject left in the run's worktree on top of the freeze
+   *  (refreezeSessionChange): the freeze's own tip, under it, so the next refreeze carries it too. */
+  frozen_tip?: string;
+  /** The files that carry changes over `frozen_tip`. Kept apart from `paths`, which a checkout's refreeze reads from the shared checkout. */
+  carried?: string[];
+  /** When the change was last frozen (ms; writeFrozenChange stamps it): what this checkout fetched of the branch after it is news. */
+  frozen_at?: number;
+  /**
+   * Set when the change could not be replayed onto upstream, so it stays on HEAD, behind that upstream commit: it
+   * `conflict`s there in `conflicts`, or the checkout's history is `unreplayable` (a merge commit). `reason` says it whole.
+   */
+  behind?: { upstream: string; why: "conflict" | "unreplayable"; conflicts: string[]; reason: string };
+  /** Set when that upstream commit already holds every file of the change at its frozen content: nothing is left to land. */
+  landed?: string;
+  /** The checkout's own unpushed commits the change carries under its files, newest first (unpushedCommits.ts). */
+  unpushed?: UnpushedCommit[];
   branch: string;
   worktree: string;
   paths: string[];
-  /** Files another session also wrote: they carry that session's edits too. */
-  shared: Array<{ path: string; also: string[] }>;
+  /** Files another session also wrote that go in whole, carrying its edits too, with why they could not be cut to this session's own lines (ownLines.ts). */
+  shared: Array<{ path: string; also: string[]; why?: string }>;
   /** Files the session wrote that stay out: credentials, with why. */
   held: Array<{ path: string; why: string }>;
+  /** A checkout's change: the session that wrote each file, which hears findings that name it. A file no session's edit names has no entry. */
+  writers?: Record<string, { conversation: string; session: string }>;
+  /** The run works on another machine (`cast flow run --device`): the branch is on origin, and the run fetches it again
+   *  after each fix rather than reading the subject's checkout, which is not on that machine. */
+  pushed?: boolean;
+  /** The run a placed change belongs to (set on the run's machine), which `cast flow refreeze <run>` names. */
+  run?: string;
 };
 
 const CHANGE_FILE = "change.json";
+/** The run's worktree as a git tree when a brief last went out (flowChange.ts snapshotRunTree). */
+export const BRIEF_TREE = "brief-tree";
+/** Where files the session left in the run's worktree that the change holds out are kept, so the next stage checks the change alone. */
+export const heldDir = (runDir: string) => path.join(runDir, "held");
 
-/** Leave the change where the run's stations read it: `$run_dir/change.json`. */
+/** What a refreeze held out of the change and set aside, said to the session in its next brief; empty when nothing. */
+export function heldWords(runDir: string, held: Array<{ path: string; why: string }>): string {
+  if (!held.length) return "";
+  return `Held out of the change and moved from the run's worktree to ${heldDir(runDir)}: ${held.map((h) => `${h.path} (${h.why})`).join("; ")}`;
+}
+
+/**
+ * The files a branch changes against the repository's main line: `git diff --name-only <merge-base>..<branch>`,
+ * where main is origin's HEAD, else origin/main, origin/master, main or master. Empty when none of that can be read,
+ * which a station gated on paths (when=) reads as unknown, so it runs.
+ */
+export function branchChangePaths(top: string, branch: string): string[] {
+  const git = (...args: string[]) => {
+    const r = spawnSync("git", ["-C", top, ...args], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] });
+    return r.status === 0 ? r.stdout.trim() : null;
+  };
+  const head = git("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD");
+  const main = [head, "origin/main", "origin/master", "main", "master"].find((b) => b && b !== branch && git("rev-parse", "--verify", "--quiet", b) !== null);
+  const base = main ? git("merge-base", main, branch) : null;
+  const out = base ? git("diff", "--name-only", `${base}..${branch}`) : null;
+  return out ? out.split("\n").filter(Boolean) : [];
+}
+
+/**
+ * Leave the change where the run's stations read it: `$run_dir/change.json`, stamped with when (`frozen_at`). A
+ * change written afresh (a run's start, or a refreeze that took the session's edits) ends any brief's record of the
+ * worktree: a run directory is reused by the next run of the same flow and task, and a record from a stopped attempt
+ * would carry its stations' output.
+ */
 export function writeFrozenChange(runDir: string, change: FrozenChange): string {
   fs.mkdirSync(runDir, { recursive: true });
   const file = path.join(runDir, CHANGE_FILE);
-  fs.writeFileSync(file, JSON.stringify(change, null, 2) + "\n");
+  fs.rmSync(path.join(runDir, BRIEF_TREE), { force: true });
+  fs.writeFileSync(file, JSON.stringify({ ...change, frozen_at: Date.now() }, null, 2) + "\n");
   return file;
 }
 
@@ -46,11 +108,40 @@ export function readFrozenChange(runDir: string | undefined): FrozenChange | nul
   }
 }
 
+/** Where the asking machine keeps a change it placed on another machine (placedChange.ts), apart from change.json, which a run here reads as its own. */
+const PLACED_CHANGE_FILE = "placed-change.json";
+
+export function writePlacedChange(runDir: string, change: FrozenChange): string {
+  fs.mkdirSync(runDir, { recursive: true });
+  const file = path.join(runDir, PLACED_CHANGE_FILE);
+  fs.writeFileSync(file, JSON.stringify(change));
+  return file;
+}
+
+export function readPlacedChange(runDir: string): FrozenChange | null {
+  try { return JSON.parse(fs.readFileSync(path.join(runDir, PLACED_CHANGE_FILE), "utf-8")) as FrozenChange; } catch { return null; }
+}
+
 /** How the run takes the subject's fix back, as the briefs say it ($change_return): its edits, or the branch it names. */
 export function changeReturnWords(change: Partial<FrozenChange>): string {
+  // A placed run (cast flow run --device) cannot read the subject's checkout: the subject freezes its edits again itself,
+  // onto the run's branch without touching the shared tree, its index or HEAD, and pushes it for the run to fetch.
+  if (change.pushed && change.source === "session") return `This run works on another machine, so it cannot read your edits: when the fix is in place, run \`cast flow refreeze ${change.run ?? "<run id>"}\` in this checkout (it commits your edits to the run's branch ${change.branch} without switching or touching this tree, and pushes it), then end your turn; the run fetches the branch again`;
+  if (change.pushed && change.source !== "pr") return `This run works on another machine: commit the fix to branch ${change.branch} in a checkout where that branch is checked out (its own worktree, never by switching a shared tree) and push it (git push origin ${change.branch}); when you end your turn the run fetches that branch again`;
   if (change.source === "pr") return `Push the fix to the pull request's branch ${change.branch}; when you end your turn the run fetches that branch again`;
-  if (change.source === "branch" || change.source === "task") return `Commit the fix to branch ${change.branch}; when you end your turn the run reads that branch again`;
+  if (change.source === "branch" || change.source === "task") return `Commit the fix to branch ${change.branch} and push it (with --force-with-lease if you rebased it), since the run may be on another machine and read the branch from origin; when you end your turn the run reads that branch again`;
+  if (change.source === "checkout") return "When you end your turn the run freezes the shared checkout's change again, your edits included";
   return "When you end your turn the run freezes this session's edits again";
+}
+
+/** One line on a change left behind upstream, or null when it sits on upstream. */
+export function behindWords(change: Pick<FrozenChange, "behind">): string | null {
+  const b = change.behind;
+  if (!b) return null;
+  const at = `upstream ${b.upstream.slice(0, 10)}`;
+  return b.why === "conflict"
+    ? `the change conflicts with ${at} in ${b.conflicts.join(", ") || "its files"}, so it runs on this checkout's HEAD; Ship's rebase hands the conflict back`
+    : `the change could not be replayed onto ${at} (${b.reason}), so it runs on this checkout's HEAD`;
 }
 
 /** The variables a run starts with when a change was frozen for it: every station works on that change. */
@@ -64,8 +155,14 @@ export function frozenChangeContext(runDir: string | undefined): Record<string, 
       branch: change.branch,
       ...(change.session ? { change_session: change.session } : {}),
       ...(change.conversation ? { change_conversation: change.conversation } : {}),
-      change_files: (change.paths ?? []).join(" "),
+      // No paths is a change whose files were not read: left unset, so `touches` reads it as unknown.
+      ...(change.paths?.length ? { change_files: [...new Set([...change.paths, ...(change.carried ?? [])])].join(" ") } : {}),
+      // Where a reviewer's diff starts: a session's change sits on the upstream it was cut onto, which the local default branch may lag.
+      ...((change.source === "session" || change.source === "checkout") && change.base ? { diff_base: change.base } : {}),
       change_return: changeReturnWords(change),
+      // A change of uncommitted edits is frozen from the edits alone, so a fix the session commits is gone from them.
+      // Only the personal flow's briefs read it ($change_keep); empty for a change on a branch.
+      ...(change.source === "session" || change.source === "checkout" ? { change_keep: "Leave the fix as uncommitted edits in this checkout, and do not commit or push it: the run commits it itself, and a fix you commit is one it cannot take." } : {}),
     };
   } catch {
     return {};

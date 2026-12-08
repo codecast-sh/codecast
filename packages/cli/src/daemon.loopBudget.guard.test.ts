@@ -95,6 +95,12 @@ const ROWS: Row[] = [
   // read-modify-write of the usage cache has to stay off the loop.
   { file: D, name: "handleStatusLinePost", kind: "function", minLines: 20, mustContain: "ingestStatusLineUsage" },
   { file: "ccAccounts.ts", name: "ingestStatusLineUsage", kind: "function", minLines: 15, mustContain: "liveUsageKey" },
+  // Live replies: every line of a streaming reply, while the person's terminal
+  // waits on the answer, and the settings file checked before every launch.
+  { file: D, name: "handleHookIngressHttp", kind: "function", minLines: 60, mustContain: "REPLY_STREAM_HOOK_PATH" },
+  { file: "replyStream.ts", name: "receive", kind: "method", minLines: 15, mustContain: "this.pump" },
+  { file: "replyStream.ts", name: "pump", kind: "method", minLines: 25, mustContain: "this.deps.push" },
+  { file: "replyStream.ts", name: "ensureReplyStreamSettings", kind: "function", minLines: 10, mustContain: "fsp.rename" },
   // Attribution itself reads nothing: it is handed the profiles and the
   // snapshots the caller already loaded asynchronously.
   { file: "ccAccounts.ts", name: "liveUsageKey", kind: "function", minLines: 8, mustContain: "attributeFingerprint" },
@@ -141,8 +147,6 @@ const ROWS: Row[] = [
   { file: "statusSpool.ts", name: "appendStatusSpool", kind: "function", minLines: 4, mustContain: "appendFile" },
   { file: "statusSpool.ts", name: "listStatusSpools", kind: "function", minLines: 10, mustContain: "SPOOL_EXT" },
   { file: "statusSpool.ts", name: "sweepStatusSpools", kind: "function", minLines: 20, mustContain: "SPOOL_TTL_MS" },
-  { file: D, name: "handlePlanFile", kind: "function", from: MAIN, minLines: 15, mustContain: "syncPlanFromPlanMode" },
-  { file: D, name: "findMostRecentSessionId", kind: "function", from: MAIN, minLines: 5, mustContain: "listFilesByMtime" },
   { file: D, name: "onClaudeTranscript", find: "const onClaudeTranscript", kind: "call", from: MAIN, minLines: 40, mustContain: "chooseSessionTranscript" },
   { file: "claudeCloud.ts", name: "poll", kind: "method", minLines: 10, mustContain: "mirrorSession" },
   { file: "claudeCloud.ts", name: "mirrorSession", kind: "method", minLines: 30, mustContain: "appendFile" },
@@ -175,6 +179,9 @@ const ROWS: Row[] = [
   // The panel detach path; closeSync is the daemon shutdown path and stays sync.
   { file: "terminal/controlClient.ts", name: "close", kind: "method", minLines: 10, mustContain: "verifyRestore" },
   { file: "terminal/controlClient.ts", name: "verifyRestore", kind: "method", minLines: 5, mustContain: "restoreRepairs" },
+  // The credential-store probe runs on every beat through ensureProfileStores.
+  { file: "ccStoreProbe.ts", name: "probeSecureStorageSupport", kind: "function", minLines: 20, mustContain: "fs.promises" },
+  { file: "ccStoreProbe.ts", name: "readCurrent", kind: "function", minLines: 5, mustContain: "fs.promises.readFile" },
   // Timers outside daemon.ts.
   { file: "browser/focusSentinel.ts", name: "startFocusSentinel", kind: "function", minLines: 20, mustContain: "frontAsnAsync" },
   { file: "browser/focusSentinel.ts", name: "commandOfPidAsync", kind: "function", minLines: 3, mustContain: "execFileAsync" },

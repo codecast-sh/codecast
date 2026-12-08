@@ -19,6 +19,7 @@
 // notices a team switch) and shared by every subcommand.
 
 import { workspaceFeatureEnabled, type TeamFeatureKey, type TeamFeatures } from "@codecast/shared/contracts";
+import { isConvexId } from "@codecast/shared/entities";
 
 export type Workspace =
   | { kind: "team"; teamId: string; name?: string }
@@ -92,8 +93,11 @@ export function matchTeam(
 
 /**
  * Resolve the workspace for a READ. An explicit team wins; otherwise the
- * canonical pointer; otherwise personal. Never throws — a read that lands in
- * the wrong place costs a re-run.
+ * canonical pointer; otherwise personal. An unmatched value shaped like a team
+ * id passes through, since the roster can lag a new membership and a read that
+ * lands in the wrong place costs only a re-run. An unmatched name raises
+ * WorkspaceUnresolved with the real teams: the server can only refuse it as a
+ * malformed id.
  */
 export function resolveWorkspaceForRead(
   roster: WorkspaceRoster,
@@ -103,7 +107,8 @@ export function resolveWorkspaceForRead(
     const hit = matchTeam(roster, explicitTeam);
     if (hit) return { kind: "team", teamId: hit._id, name: hit.name };
     if (namesPersonalWorkspace(explicitTeam)) return { kind: "personal" };
-    return { kind: "team", teamId: explicitTeam };
+    if (!isConvexId(explicitTeam.trim())) throw new WorkspaceUnresolved(unknownTeamMessage(roster, explicitTeam));
+    return { kind: "team", teamId: explicitTeam.trim() };
   }
   if (roster.activeTeamId) {
     const hit = roster.teams.find((t) => t._id === roster.activeTeamId);

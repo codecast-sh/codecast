@@ -67,35 +67,65 @@ export const INBOX_FACT_FIELDS = [
 // rename) it is one of these, or the next list or byIds push would remove it
 // again. A convex test pins this set to what those three functions write.
 export const INBOX_ROW_FIELDS = [
-  "_id", "session_id", "user_id", "team_id", "status", "is_private", "team_visibility",
+  "_id", "session_id", "user_id", "team_id", "status", "tool_call_open_at", "is_private", "team_visibility", "team_answered_by", "team_answered_at",
   "title", "subtitle", "started_at", "history_import", "agent_type", "model", "effort", "cc_account", "codex_account", "transcript_revision",
   "project_path", "git_root", "git_branch", "git_remote_url", "worktree_name", "worktree_branch",
   // A staged "Rewind to here" in the checkout (treeSnapshots.reportRewindStaged): the
   // conversation header reads it live from the row, for a fork's parent too.
   "rewind_staged",
+  // The priority the pass mapped this session to, and its milestone: the inbox's Priorities order.
+  "priority_id", "priority_step_key",
   "parent_conversation_id", "parent_message_uuid", "spawned_by_conversation_id", "forked_from", "project_id",
   "is_subagent", "is_workflow_sub", "is_workflow_primary", "agent_team_name", "agent_name",
   "handed_off_from_conversation_id", "handed_off_from_details", "handed_off_to_conversation_id", "handed_off_to_details",
   "implementation_session",
-  "inbox_pinned_at", "is_pinned", "inbox_dismissed_at", "inbox_stashed_at", "inbox_stash_hidden",
-  "inbox_snoozed_until", "inbox_killed_at", "inbox_adopted_at", "is_deferred", "inbox_deferred_at", "inbox_rest", "inbox_rest_at", "user_rest",
+  "inbox_pinned_at", "is_pinned", "inbox_dismissed_at", "inbox_stashed_at", "inbox_stash_hidden", "inbox_dimmed_at",
+  "inbox_snoozed_until", "inbox_killed_at", "inbox_closed_at", "inbox_adopted_at", "headless_launch", "runs_in_parent", "is_deferred", "inbox_deferred_at", "inbox_rest", "inbox_rest_at", "user_rest",
   "settle_verdict", "is_favorite",
-  "has_pending", "last_user_message", "pending_api_error", "pending_api_error_at", "pending_api_error_kind", "session_error", "hosted_stop",
+  "has_pending", "last_user_message", "pending_api_error", "pending_api_error_at", "pending_api_error_kind", "session_error", "hosted_stop", "tool_blocker",
   "idle_summary", "thread_state", "thread_state_at", "thread_state_msg_count", "thread_state_status",
   "open_comment_threads", "last_comment_at", "last_comment_author", "last_comment_author_id", "last_comment_excerpt",
-  "active_plan", "active_task", "agent_task_id", "armed_trigger_kind", "loop_state", "pr_status",
-  "workflow_run_id", "workflow_run_name", "workflow_run_status", "workflow_run_started_at",
+  "active_plan", "active_task", "agent_task_id", "armed_trigger_kind", "parked_wake_kind", "waiting_on", "last_turn_at", "pin_predates_user_message", "loop_state", "pr_status",
+  "workflow_run_id", "workflow_run_name", "workflow_run_status", "workflow_run_kind", "workflow_run_started_at",
   "workflow_run_activity", "workflow_run_agents_done", "workflow_run_agents_total",
   // An adopted flow station's flow (enrichInboxSessionRow).
   "flow_name", "flow_run_id",
   "anchor_id", "is_anchor", "last_turn_origin", "org_role_id", "standing_role_id", "role", "acting_user_id",
   "character_avatar", "character_name", "drawn_icon", "icon", "icon_color", "image_preview_url", "browser_pane_offer",
-  "owner_device_id", "owner_user_id", "author_avatar", "local_mirror", "migration_batch_id",
+  "owner_device_id", "owner_user_id",
+  // The owners model (team feature session_owners), stamped only on a row it
+  // applies to (underOwnersModel): the marker, the implicit starter (the one
+  // owner a row can name without reading owner rows), the session that owns
+  // it, whether a role started it, the last owner write (an ENRICH trigger),
+  // when a person dragged it under a parent (its placement in the inbox),
+  // and its current wait's escalation: when, the message count it covers, and
+  // the person it reached that no owner row names (waitReachedPeople). Who
+  // else owns it is the owners read, never the row.
+  "owners_model", "implicit_owner", "owner_session_id", "role_started", "owners_changed_at", "adopted_at", "wait_up_at", "wait_up_count", "wait_up_person",
+  // When a person took it over from its parent, on or off the model: from
+  // then on it is theirs to hear (shared answersToParent), and under the
+  // model it takes the nested seat.
+  "parent_released_at",
+  // The waiting episode the needs-input push last covered ("<count>:<kind>"):
+  // an escalated wait's kind (shared escalatedAsks).
+  "needs_input_notified_key",
+  "author_avatar", "local_mirror", "migration_batch_id",
   "cloud_placement", "cloud_seed", "cloud_workspace", "cloud_context_too_large", "cloud_placement_progress",
   "subagent_slot", "subagent_slot_at", "subagent_slot_device", "subagent_caps", "merge_back",
+  // Set while the session waits in the work queue (workQueue.ts), whoever views it.
+  "start_queue_key",
   // The viewer stamps (stampInboxViewerFields).
-  "owned_by_me", "author_name", "author_email", "assigned_ping", "owner_name", "owner_email",
+  "owned_by_me", "team_session", "author_name", "author_email", "assigned_ping", "owner_name", "owner_email",
 ] as const;
+
+// The row fields only a row under the owners model carries (underOwnersModel),
+// so an un-flagged row has exactly the shape it had before the model: the
+// list omits them off the model, and cargo never lands them there. A missing
+// field reads as null everywhere (underOwnersModel is `=== true`).
+export const INBOX_MODEL_ONLY_ROW_FIELDS: ReadonlySet<string> = new Set([
+  "owners_model", "implicit_owner", "owner_session_id", "role_started", "owners_changed_at",
+  "adopted_at", "wait_up_at", "wait_up_count", "wait_up_person", "needs_input_notified_key",
+]);
 
 const INBOX_ROW_FIELD_SET: ReadonlySet<string> = new Set(INBOX_ROW_FIELDS);
 /** Whether a key belongs on an inbox row's body (INBOX_ROW_FIELDS): what a

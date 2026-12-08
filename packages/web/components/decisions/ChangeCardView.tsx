@@ -1,6 +1,8 @@
 "use client";
 
 import { useTaskHref } from "../../lib/taskHrefContext";
+import { answererNameOf } from "../../lib/decisionLinks";
+export { answererNameOf };
 import { Suspense, lazy, useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import Link from "next/link";
 import { Check, ChevronRight, GitPullRequest, Minus, X } from "lucide-react";
@@ -29,12 +31,15 @@ import { KeyCap } from "../KeyboardShortcutsHelp";
 import { useDecisionDraft, useDecisionDraftText } from "../../hooks/useDecisionDraft";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { hasOpenModal } from "../../shortcuts";
+import { SwitchReview } from "../consequential/ConsequentialSwitch";
+import { cardShipLedger } from "../consequential/ledgers";
 import { formatTimeAgo } from "../../lib/messageNavigator";
 import { lookup } from "../../lib/liveEntities";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useGoalChip } from "../../hooks/useGoalChip";
 import { lineRefHref } from "../../lib/line/lineWorkspaceUrl";
 import "./changeCard.css";
+import { replyPieces, squash } from "../../lib/conversationFence";
 import type { ChangeGuide } from "@codecast/shared/contracts/changeGuide";
 import { ChangeGuideWalkthrough } from "../tasks/ChangeGuideWalkthrough";
 import { keyScopeHasFocus, keysOwnedElsewhere } from "../../shortcuts/keyOwnership";
@@ -292,15 +297,6 @@ export function cardOutcome(decision: Pick<SessionDecisionItem, "status" | "opti
   };
 }
 
-/** Who answered a decision, in the words a card's outcome line uses: a person's name ("you" for the viewer), a role's, or "policy". */
-export function answererNameOf(detail: Pick<DecisionDetailItem, "decision" | "asked_users" | "holder_role" | "ladder">, meId: string | null | undefined): string {
-  const by = detail.decision.answered_by;
-  if (!by) return "a person";
-  if (by.kind === "policy") return "policy";
-  if (by.kind === "role") return detail.holder_role?.name ?? detail.ladder.find((h) => h.role_id === by.id)?.role?.name ?? "a role";
-  return detail.asked_users.find((u) => u._id === by.id)?.name ?? (by.id === meId ? "you" : "a person");
-}
-
 function outcomeLine(tone: string, head: string, tail: string, note?: string) {
   return (
     <div className={`cc-outcome cc-tone-${tone}`} data-cc-outcome>
@@ -508,40 +504,12 @@ export function CheckRow({ check, detail }: { check: CardCheck; detail?: string 
   );
 }
 
-const squash = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 
 /** Whether an example's input says anything its Before does not: one whose Before is the input's opening (or any run of it) only repeats it, so it is dropped. */
 export function exampleInputAdds(input: string, before: string): boolean {
   const i = squash(input);
   const b = squash(before);
   return !!i && !(b && i.includes(b));
-}
-
-// A reply split into its sentences and list items, separators kept, so the
-// text renders as written and a changed piece can be marked.
-const PIECE = /((?<=[.!?])\s+(?=\S)|\s+-\s+|\n+)/;
-
-const wordsOf = (t: string) => new Set(squash(t).split(" ").filter(Boolean));
-/** Two pieces say the same thing when most of their words are shared ("Add the button" and "Added the button"). */
-const samePiece = (a: Set<string>, b: Set<string>) => {
-  let shared = 0;
-  for (const w of a) if (b.has(w)) shared++;
-  return shared / (a.size + b.size - shared) >= 0.5;
-};
-
-/** The pieces of `text` with `changed` set on each one `other` does not say.
- *  Nothing is marked when most pieces changed: a reply marked nearly whole
- *  says nothing a reader cannot see. */
-export function changedPieces(text: string, other: string): Array<{ text: string; changed: boolean }> {
-  const parts = text.split(PIECE);
-  const theirs = other.split(PIECE).filter((_, i) => i % 2 === 0).map(wordsOf).filter((w) => w.size > 0);
-  const out = parts.map((t, i) => {
-    const mine = i % 2 === 0 ? wordsOf(t) : null;
-    return { text: t, changed: !!mine && mine.size > 0 && !theirs.some((w) => samePiece(mine, w)) };
-  });
-  const pieces = out.filter((p, i) => i % 2 === 0 && squash(p.text));
-  const changed = pieces.filter((p) => p.changed).length;
-  return changed > 0 && changed <= pieces.length / 2 ? out : out.map((p) => ({ ...p, changed: false }));
 }
 
 /** A note cut short where it was stored ends at its last whole sentence, so it never stops mid-thought. */
@@ -552,8 +520,10 @@ export function wholeSentences(note: string): string {
   return end > 0 ? t.slice(0, end + 1) : t;
 }
 
-function SideText({ text, other, tone }: { text: string; other: string; tone: "before" | "after" }) {
-  const pieces = useMemo(() => changedPieces(text, other), [text, other]);
+const NO_MARKS: string[] = [];
+/** A reply with what matters marked (see replyPieces). */
+function SideText({ text, other, tone, marks = NO_MARKS }: { text: string; other: string; tone: "before" | "after"; marks?: string[] }) {
+  const pieces = useMemo(() => replyPieces(text, other, marks), [text, other, marks]);
   return <>{pieces.map((p, i) => (p.changed ? <mark key={i} className={`cc-changed cc-changed-${tone}`}>{p.text}</mark> : <span key={i}>{p.text}</span>))}</>;
 }
 
@@ -561,8 +531,8 @@ function SideText({ text, other, tone }: { text: string; other: string; tone: "b
 const longSide = (t: string) => t.length > 220 || t.split("\n").length > 4;
 
 /** One before and after pair: two tiles of one height, the input as a small "for:" caption inside Before that opens in full, the note under both. What one side says that the other does not is marked. `clamp` holds each side to four lines with a toggle that opens both. The Evals pages show eval flips with it too. */
-/** `afterLabel`: "Expected" when the after side is what the fix should do, not what a replay observed. */
-export function ExamplePair({ ex, clamp = false, afterLabel = "After" }: { ex: ChangeCard["examples"][number]; clamp?: boolean; afterLabel?: string }) {
+/** `afterLabel`: "Expected" when the after side is what the fix should do, not what a replay observed. `marks`: phrases to mark on each side in place of the computed difference. */
+export function ExamplePair({ ex, clamp = false, beforeLabel = "Before", afterLabel = "After", marks }: { ex: ChangeCard["examples"][number]; clamp?: boolean; beforeLabel?: string; afterLabel?: string; marks?: { before: string[]; after: string[] } }) {
   const [open, setOpen] = useState(false);
   const [all, setAll] = useState(false);
   const [noteOpen, setNoteOpen] = useState(false);
@@ -572,18 +542,18 @@ export function ExamplePair({ ex, clamp = false, afterLabel = "After" }: { ex: C
     <div className="cc-example">
       <div className="cc-pair">
         <div className="cc-side cc-before">
-          <span className="cc-side-label">Before</span>
+          <span className="cc-side-label">{beforeLabel}</span>
           {/* What the pair answers belongs to the pair, not above it as a quote competing with the tiles. */}
           {exampleInputAdds(ex.input, ex.before) && (
             <button type="button" className={`cc-example-input ${open ? "is-open" : ""}`} onClick={() => setOpen((o) => !o)} aria-expanded={open} title={open ? undefined : "Show the full input"}>
               <span className="cc-example-for">for:</span> {ex.input}
             </button>
           )}
-          <span className={`cc-side-text ${clamped ? "is-clamped" : ""}`}><SideText text={ex.before} other={ex.after} tone="before" /></span>
+          <span className={`cc-side-text ${clamped ? "is-clamped" : ""}`}><SideText text={ex.before} other={ex.after} tone="before" marks={marks?.before} /></span>
         </div>
         <div className="cc-side cc-after">
           <span className="cc-side-label">{afterLabel}</span>
-          <span className={`cc-side-text ${clamped ? "is-clamped" : ""}`}><SideText text={ex.after} other={ex.before} tone="after" /></span>
+          <span className={`cc-side-text ${clamped ? "is-clamped" : ""}`}><SideText text={ex.after} other={ex.before} tone="after" marks={marks?.after} /></span>
         </div>
       </div>
       {clamp && (longSide(ex.before) || longSide(ex.after)) && (
@@ -991,6 +961,8 @@ export function ChangeCardAnswer({
   // cursor leaves the card.
   const [armed, setArmed] = useState<ChangeVerdict | "dismiss" | null>(null);
   useWatchEffect(() => { if (!keys) setArmed(null); }, [keys]);
+  // A real Ship's confirm (components/consequential): open until the person ships or backs out.
+  const [reviewing, setReviewing] = useState(false);
   const recommended = decision.card?.recommend.verdict;
   const why = decision.card?.recommend.why;
   // Any failing check (the proof counts as one, cardChecks) leaves Ship the
@@ -1007,7 +979,7 @@ export function ChangeCardAnswer({
   // An advisory ask's agent went on with its default before anyone answered.
   const pending = decision.status === "pending";
   const wentAhead = pending && !decision.blocking ? verdictAt(decision.default_option) : undefined;
-  // An answer on record that a new pick replaces (advisoryAnswerOpen).
+  // An answer on record that a new pick replaces (answerOpenToChange).
   const current = pending ? undefined : verdictAt(decision.answer_index);
 
   // The card's suggested note (its author's ask) is where a Revise starts; the person edits or sends it.
@@ -1022,21 +994,30 @@ export function ChangeCardAnswer({
     if (!t) { setError(true); noteRef.current?.focus(); return; }
     onAnswer({ index: indexes.revise, text: `Revise: ${t}` });
   }, [note, onAnswer, indexes.revise]);
-  // Ship on a real line run starts the ship itself (commit, push, PR, maybe merge), so it is never one press: the first
-  // press arms it, by key or by click, and a second press (or Enter) ships.
+  // Ship on a real line run starts the ship itself (commit, push, PR, maybe merge), so it is never one press: every
+  // Ship press, by click, digit or the line's return, opens the shared confirm, and only its confirm ships. The
+  // review is modal, so the person cannot move to another decision with it half done.
+  // A trial card's Ship only records the choice (the server refuses to ship a trial change).
   const realShip = !!(decision.task_id && decision.workflow_run_id && !decision.trial);
+  // The row leaves the list as it answers, so a toast says what was sent.
+  const sent = useCallback((v: ChangeVerdict) => {
+    if (line) toast.success(`${verdictLabel(v)} sent`, { description: decision.card?.cause.title });
+  }, [line, decision.card]);
   const pick = useCallback((v: ChangeVerdict) => {
     if (v === "revise") return openNote();
-    // Ship on a line run's card is the One Ship control's press (ship.ts):
-    // the same action the task, session and PR buttons run, which answers
-    // the card on its own rail and records the ship run against it.
-    // A trial card's Ship only records the choice (the server refuses to ship a trial change).
-    if (v === "ship" && decision.task_id && decision.workflow_run_id && !decision.trial) {
-      useInboxStore.getState().startShip({ kind: "task", id: decision.task_id }, `ship-${Date.now().toString(36)}`, decision._id);
-    } else onAnswer({ index: indexes[v] });
-    // The row leaves the list as it answers, so a toast says what was sent.
-    if (line) toast.success(`${verdictLabel(v)} sent`, { description: decision.card?.cause.title });
-  }, [onAnswer, indexes, openNote, line, decision.card, decision.task_id, decision.workflow_run_id, decision.trial, decision._id]);
+    if (v === "ship" && realShip) return setReviewing(true);
+    onAnswer({ index: indexes[v] });
+    sent(v);
+  }, [onAnswer, indexes, openNote, realShip, sent]);
+  // Ship on a line run's card is the One Ship control's press (ship.ts):
+  // the same action the task, session and PR buttons run, which answers
+  // the card on its own rail and records the ship run against it.
+  const ship = useCallback(() => {
+    setReviewing(false);
+    if (!decision.task_id) return;
+    useInboxStore.getState().startShip({ kind: "task", id: decision.task_id }, `ship-${Date.now().toString(36)}`, decision._id);
+    sent("ship");
+  }, [decision.task_id, decision._id, sent]);
   const commit = useCallback(() => {
     if (armed === "dismiss") { onDismiss?.(); toast(`Dismissed`, { description: decision.card?.cause.title }); }
     else if (armed) pick(armed);
@@ -1054,7 +1035,7 @@ export function ChangeCardAnswer({
         return;
       }
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable || target.tagName === "SELECT")) return;
-      if (armed && (line || armed === "ship") && (e.key === "Enter" || e.key === "Escape")) {
+      if (armed && line && (e.key === "Enter" || e.key === "Escape")) {
         e.preventDefault(); e.stopImmediatePropagation();
         if (e.key === "Enter") commit(); else setArmed(null);
         return;
@@ -1063,7 +1044,7 @@ export function ChangeCardAnswer({
       const verdict = (Object.keys(indexes) as ChangeVerdict[]).find((v) => indexes[v] === n);
       if (verdict && verdict !== current) {
         e.preventDefault(); e.stopImmediatePropagation();
-        if ((line || (realShip && verdict === "ship")) && verdict !== "revise") setArmed(verdict); else { setArmed(null); pick(verdict); }
+        if (line && verdict !== "revise") setArmed(verdict); else { setArmed(null); pick(verdict); }
         return;
       }
       if ((e.key === "x" || e.key === "X") && onDismiss) {
@@ -1073,7 +1054,7 @@ export function ChangeCardAnswer({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [keys, keyScope, indexes, current, pick, sendRevise, onDismiss, setNoteOpen, line, armed, commit, realShip]);
+  }, [keys, keyScope, indexes, current, pick, sendRevise, onDismiss, setNoteOpen, line, armed, commit]);
 
   const compact = size !== "full";
   const order: ChangeVerdict[] = (["ship", "revise", "drop"] as ChangeVerdict[]).sort((a, b) => indexes[a] - indexes[b]);
@@ -1105,9 +1086,9 @@ export function ChangeCardAnswer({
         {order.map((v) => (
           <button
             key={v}
-            onClick={() => (v === "ship" && realShip ? (armed === "ship" ? commit() : setArmed("ship")) : pick(v))}
-            onBlur={() => { if (armed === "ship" && v === "ship" && realShip) setArmed(null); }}
-            aria-pressed={v === "ship" && realShip ? armed === "ship" : undefined}
+            onClick={() => pick(v)}
+            aria-haspopup={v === "ship" && realShip ? "dialog" : undefined}
+            aria-expanded={v === "ship" && realShip ? reviewing : undefined}
             disabled={current === v}
             data-verdict={v}
             className={`cc-verdict cc-tone-${VERDICT_TONE[v]} ${recommended === v && !current ? "is-recommended" : ""} ${current === v ? "is-current" : ""} ${wentAhead === v ? "is-taken" : ""} ${v === "revise" && noteOpen ? "is-open" : ""} ${armed === v ? "is-armed" : ""} ${v === "ship" && weakShip && !current ? "is-weak" : ""}`}
@@ -1116,13 +1097,13 @@ export function ChangeCardAnswer({
             {showKeys && indexes[v] < 9 && current !== v && <KeyCap size="xs">{String(indexes[v] + 1)}</KeyCap>}
             {describe && !line ? (
               <span className="cc-verdict-stack">
-                <span className="cc-verdict-word">{v === "ship" && realShip && armed === "ship" ? "Press again to ship" : verdictLabel(v)}{recommended === v && !current && armed !== v && <span className="cc-verdict-rec">recommended</span>}</span>
+                <span className="cc-verdict-word">{verdictLabel(v)}{recommended === v && !current && armed !== v && <span className="cc-verdict-rec">recommended</span>}</span>
                 {v === "revise" && suggested
                   ? <span className="cc-verdict-desc cc-verdict-ask" title={suggested} data-cc-ask>{suggested}</span>
                   : decision.options[indexes[v]]?.description && <span className="cc-verdict-desc">{decision.options[indexes[v]]?.description}</span>}
                 {v === "ship" && weakShip && !current && <span className="cc-verdict-desc cc-text-red" data-cc-fails>Ships with {failing} {failing === 1 ? "check" : "checks"} red</span>}
               </span>
-            ) : <span>{v === "ship" && realShip && armed === "ship" ? "Press again to ship" : verdictLabel(v)}</span>}
+            ) : <span>{verdictLabel(v)}</span>}
             {/* The row has no caption, so the tint and ring on the card's own
                 answer say it; the word stays for screen readers and the tooltip. */}
             {line && recommended === v && !current && !wentAhead && <span className="sr-only" data-cc-suggested>suggested</span>}
@@ -1142,6 +1123,7 @@ export function ChangeCardAnswer({
           </button>
         )}
       </div>
+      {reviewing && <SwitchReview ledger={cardShipLedger({ title: decision.card?.cause.title ?? decision.question, failing })} onClose={() => setReviewing(false)} onConfirm={ship} />}
       {line && armed && (
         <p className={`cc-armed cc-tone-${armed === "dismiss" ? "red" : VERDICT_TONE[armed]}`} data-cc-armed>
           <KeyCap size="xs">return</KeyCap><span>{armed === "dismiss" ? "close without answering" : verdictLabel(armed)}</span>

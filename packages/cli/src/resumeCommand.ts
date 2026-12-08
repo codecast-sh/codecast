@@ -6,7 +6,7 @@ import {
   chooseClaudeTailMessagesForTokenBudget,
   type ExportResult,
 } from "./jsonlGenerator.js";
-import { AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, findModelOption, type AgentClientId, localAgentClient } from "@codecast/shared/contracts";
+import { AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, findModelOption, splitJoinedModelEffort, type AgentClientId, localAgentClient } from "@codecast/shared/contracts";
 import { appendModelEffortFlags } from "./launchCommand.js";
 
 import { CLAUDE_UUID_RE } from "./syncScope.js";
@@ -57,6 +57,8 @@ export function isValidResumeSessionId(agentType: AgentClientId, sessionId: stri
   if (agentType === "opencode") return OPENCODE_SESSION_ID_RE.test(sessionId);
   if (agentType === "grok") return CLAUDE_UUID_RE.test(sessionId);
   if (agentType === "muse") return CLAUDE_UUID_RE.test(sessionId);
+  // agy conversation ids are UUIDs (the brain/<uuid> directory name).
+  if (agentType === "antigravity") return CLAUDE_UUID_RE.test(sessionId);
   if (agentType === "gemini") return true;
   return SHELL_SAFE_SESSION_ID_RE.test(sessionId);
 }
@@ -231,7 +233,7 @@ export function combineClaudeResumeFlags(
  * (AGENT_CLIENTS[agentType].resumeCmd); this function only layers the
  * codex/grok/muse config flags on top and gates claude out.
  */
-const RESUME_CARRIES_LAUNCH_FLAGS: ReadonlySet<AgentClientId> = new Set(["codex", "grok", "muse", "cursor"]);
+const RESUME_CARRIES_LAUNCH_FLAGS: ReadonlySet<AgentClientId> = new Set(["codex", "grok", "muse", "cursor", "antigravity"]);
 
 export function buildNonClaudeResumeCommand(
   agentType: AgentClientId,
@@ -261,11 +263,14 @@ export function buildNonClaudeResumeCommand(
   } else {
     base = client.resumeCmd(sessionId);
   }
+  const joined = splitJoinedModelEffort(agentType, opts.model);
+  const effectiveModel = joined ? joined.model : opts.model;
+  const effectiveEffort = opts.effort ?? joined?.effort;
   const modelFlags: string[] = [];
   appendModelEffortFlags(modelFlags, {
     agentType,
-    modelAlias: opts.model ? findModelOption(agentType, opts.model)?.cliAlias : undefined,
-    requestedEffort: opts.effort,
+    modelAlias: effectiveModel ? findModelOption(agentType, effectiveModel)?.cliAlias : undefined,
+    requestedEffort: effectiveEffort,
   });
   const withFlags = (args?: string | null, permFlags?: string | null): string => {
     let extra = args || "";
@@ -312,7 +317,7 @@ export function resolveResumeAgentType(
   agentTypeHint: AgentClientId | undefined,
   sessionFileAgentType: AgentClientId | undefined,
 ): AgentClientId {
-  if (agentTypeHint === "cursor" || agentTypeHint === "opencode" || agentTypeHint === "pi" || agentTypeHint === "grok" || agentTypeHint === "muse") return agentTypeHint;
+  if (agentTypeHint === "cursor" || agentTypeHint === "opencode" || agentTypeHint === "pi" || agentTypeHint === "grok" || agentTypeHint === "muse" || agentTypeHint === "antigravity") return agentTypeHint;
   return sessionFileAgentType ?? "claude";
 }
 
@@ -424,19 +429,23 @@ export function chooseClaudeAutoTrim(data: ExportResult): number | undefined {
 }
 
 /**
- * Extract the first user message's `permissionMode` from a JSONL transcript
- * head. Used by the daemon's auto-resume to preserve bypass when the original
- * session was launched in bypass mode.
+ * The latest `permissionMode` a transcript records, so auto-resume keeps the
+ * mode the session ended in.
  */
 export function extractJsonlPermissionMode(jsonlContent: string): string | undefined {
-  const firstUserLine = jsonlContent.split("\n").find(l => l.includes('"type":"user"'));
-  if (!firstUserLine) return undefined;
-  try {
-    const parsed = JSON.parse(firstUserLine);
-    return typeof parsed.permissionMode === "string" ? parsed.permissionMode : undefined;
-  } catch {
-    return undefined;
+  const lines = jsonlContent.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes('"permissionMode"')) continue;
+    try {
+      const mode = JSON.parse(lines[i]).permissionMode;
+      if (typeof mode === "string") return mode;
+    } catch {}
   }
+  return undefined;
+}
+
+export function latestJsonlPermissionModeFromFile(jsonlPath: string): string | undefined {
+  return lastFlagFromFileWindows(jsonlPath, (window) => extractJsonlPermissionMode(window) ?? "") || undefined;
 }
 
 /**

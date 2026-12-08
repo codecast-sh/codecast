@@ -1,11 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
+import { createHash } from "node:crypto";
+import { spawnSync } from "../proc.js";
 import { parseWorkflowFile, parseWorkflowSource, resolveFlowSource, type ResolveFlow } from "./parser.js";
 import { resolveWorkflowSource } from "./templates.js";
 import type { WorkflowGraph } from "./types.js";
 import { repoLineForRun } from "../repoLine.js";
-import { materializePushedFlow } from "./flowPool.js";
+import { materializePushedFlow, repoFlowsDir } from "./flowPool.js";
 import { codecastPath } from "../codecastDir.js";
+import { flowCopyRepo } from "./flowCopy.js";
 
 // The graph `cast workflow run-daemon` executes for a run (the-line.md L9).
 //
@@ -51,11 +54,15 @@ export function materializeLibraryRun(versions: LibraryVersion[], cacheRoot = co
 
 /** Each version's graph file, in the order given. */
 function materializeLibraryFiles(versions: LibraryVersion[], cacheRoot = codecastPath("flows")): string[] {
-  const key = `v-${versions.map((v) => v.version_id.replace(/[^\w-]/g, "")).join("-")}`.slice(0, 200);
+  // A run with its segments' versions can name more than fit a directory's name: those are named by a hash of them all,
+  // so two runs that share the first few versions never write into one directory.
+  const ids = versions.map((v) => v.version_id.replace(/[^\w-]/g, "")).join("-");
+  const key = ids.length <= 198 ? `v-${ids}` : `v-h${createHash("sha256").update(ids).digest("hex").slice(0, 40)}`;
   return versions.map((v) => materializePushedFlow({ _id: key, slug: v.snapshot.name, name: v.snapshot.name, source: v.snapshot.source, nodes: v.snapshot.nodes, origin: { file: v.snapshot.file, files: v.snapshot.files } }, cacheRoot));
 }
 
-/** A library run's graph: a base the flow names by slug reads the version the run recorded, written beside the others. */
+/** A library run's graph: a base or a segment the flow names by slug reads the version the run recorded, written beside
+ *  the others, ahead of anything on this machine; one it recorded no version of resolves here (resolveFlowSource). */
 export function parseLibraryRun(versions: LibraryVersion[], cacheRoot = codecastPath("flows")): WorkflowGraph {
   const files = materializeLibraryFiles(versions, cacheRoot);
   const bySlug = new Map(versions.slice(1).flatMap((v, i) => (v.slug ? [[v.slug, files[i + 1]] as const] : [])));
@@ -86,7 +93,7 @@ export function daemonRunGraph(
     if (wf.name) graph.name = wf.name;
     return { graph, file: null };
   }
-  const origin = (run.fresh_branch || resume) && deviceId && wf?.origin?.device_id === deviceId ? path.join(wf.origin.root, wf.origin.file) : null;
+  const origin = (run.fresh_branch || resume) && deviceId && wf?.origin?.device_id === deviceId && !foreignOrigin(wf, cwd, deviceId) ? path.join(wf.origin.root, wf.origin.file) : null;
   if (origin && fs.existsSync(origin)) {
     const graph = parseWorkflowFile(origin);
     if (run.goal_override) graph.goal = run.goal_override;
@@ -104,10 +111,19 @@ function graphElsewhere(run: DaemonRun, wf: DaemonRow, cwd: string, deviceId?: s
     if (run.goal_override) graph.goal = run.goal_override;
     return graph;
   }
+  // The row holds whichever checkout pushed its slug last (one row per user and slug), so a row pushed from a
+  // checkout of another repo on this machine is that repo's flow: Union's `change` once answered codecast's runs.
+  // Such a run resolves the name in its own checkout, its repo flow else the shipped one.
+  if (foreignOrigin(wf, cwd, deviceId)) {
+    const own = ownFlowByName(wf?.slug || run.workflow_name, cwd);
+    if (own) {
+      if (run.goal_override) own.goal = run.goal_override;
+      return own;
+    }
+  }
   // The pushed source is the whole graph; the stored node copy keeps only the
-  // attributes its table names (a stop exit's words, a segment's routing are
-  // not among them). Read the source when it stands alone, or from the file
-  // this machine pushed it from.
+  // attributes its table names (graphPayload.ts). Read the source when it
+  // stands alone, or from the file this machine pushed it from.
   const fromSource = sourceGraph(wf, cwd, deviceId);
   if (fromSource) {
     if (run.goal_override) fromSource.goal = run.goal_override;
@@ -177,6 +193,35 @@ function sourceGraph(wf: DaemonRow, cwd: string, deviceId?: string): WorkflowGra
   } catch {
     return null;
   }
+}
+
+/** Whether the row's graph was pushed from a checkout on this machine of another repo than the run's. Unknown (either side not a git checkout here) is not foreign. */
+function foreignOrigin(wf: DaemonRow, cwd: string, deviceId?: string): boolean {
+  if (!deviceId || !wf?.origin || wf.origin.device_id !== deviceId) return false;
+  const theirs = repoOf(wf.origin.root);
+  const ours = repoOf(cwd);
+  return !!theirs && !!ours && theirs !== ours;
+}
+
+/** A checkout's repo, as its shared git directory: every worktree of one repo names the same one. A repo flow's
+ *  default-branch copy (flowCopy.ts) is of the repo it was read from. */
+function repoOf(dir: string): string | null {
+  if (!fs.existsSync(dir)) return null;
+  const copied = flowCopyRepo(dir);
+  if (copied) return copied;
+  const r = spawnSync("git", ["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  const common = r.status === 0 ? r.stdout.trim() : "";
+  return common ? fs.realpathSync(common) : null;
+}
+
+/** A flow by name as a checkout resolves it: its `.codecast/flows/<name>.cast`, else the shipped template. */
+function ownFlowByName(name: string | null | undefined, cwd: string): WorkflowGraph | null {
+  if (!name) return null;
+  const dir = repoFlowsDir(cwd);
+  const file = dir ? path.join(dir, `${name}.cast`) : null;
+  if (file && fs.existsSync(file)) return parseWorkflowFile(file);
+  const shipped = resolveWorkflowSource(name, cwd);
+  return shipped ? parseWorkflowSource(shipped.source, shipped.dir) : null;
 }
 
 function stackFromSource(source: string | undefined): string | undefined {

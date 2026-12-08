@@ -5,6 +5,8 @@
 // first. The paging is web's own (useScopeFeedStream); only
 // the rows are drawn here. "workspace" is the root: the whole workspace.
 import { useCallback, useMemo } from 'react';
+import { useTextSize } from '@/hooks/useTextSize';
+import { sizeStyle } from '@/lib/textSize';
 import { ActivityIndicator, FlatList, Image, ScrollView, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
@@ -18,14 +20,14 @@ import { useFeedLoading } from '@/hooks/useSyncWorkspaceData';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { filterToWorkspace } from '@codecast/web/lib/workspaceScope';
 import { mobileRouteForUrl } from '@/lib/linkRoutes';
-import { openLink } from '@/lib/links';
+import { openAppRoute, openLink } from '@/lib/links';
 import { solColor } from '@/lib/solColor';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { useScopeFeedStream } from '@codecast/web/hooks/useScopeFeedStream';
 import { useRoleBrief, type ScopeRef } from '@codecast/web/hooks/useScopeQueries';
 import { compactAge } from '@codecast/web/lib/threadState';
 import { FEED_NEUTRAL_TONE, feedKindsFor, feedStateTone, roleStanding, scopeQueryRef, scopeSeatOf } from '@codecast/web/lib/scopePage';
-import { parentName, standingLineOf } from '@codecast/web/components/org/orgMeta';
+import { roleManagerNames, standingLineOf } from '@codecast/web/components/org/orgMeta';
 import { FEED_KIND_META, type FeedKind, type FeedRow } from '@codecast/web/components/org/scope/scopeTypes';
 import type { OrgRole, OrgTree } from '@codecast/web/components/org/orgTypes';
 import { parseStandingSection, projectsWithLines, standingLineAgeDays, standingLineFor, standingLineStale } from '@codecast/shared/contracts/briefStanding';
@@ -47,6 +49,7 @@ const KIND_ICON: Record<FeedKind, React.ComponentProps<typeof FontAwesome>['name
 
 export default function ScopeBoardScreen() {
   const Theme = useTheme();
+  const textSize = useTextSize();
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
   const { tree, ready } = useSyncOrgTree();
@@ -79,7 +82,7 @@ export default function ScopeBoardScreen() {
         headerBackTitle: 'Back',
         headerStyle: { backgroundColor: Theme.bgAlt },
         headerTintColor: Theme.text,
-        headerTitleStyle: { fontSize: 14, fontFamily: Mono.semiBold, color: Theme.textMuted },
+        headerTitleStyle: sizeStyle({ fontSize: 14, fontFamily: Mono.semiBold, color: Theme.textMuted }, textSize),
       }}
     />
   );
@@ -110,8 +113,8 @@ export default function ScopeBoardScreen() {
               {role ? <RoleFace role={role} size={44} /> : <RNView style={[styles.anchorFace, chipTint(Theme.orange)]}><FontAwesome name="sitemap" size={18} color={Theme.orange} /></RNView>}
               <RNView style={{ flex: 1, minWidth: 0 }}>
                 <RNText style={styles.name} numberOfLines={1}>{name}</RNText>
-                <RNText style={styles.dim} numberOfLines={1}>
-                  {role ? `reports to ${parentName(tree, role.reports_to)}` : 'Everything in the workspace, as one scope.'}
+                <RNText style={styles.dim} numberOfLines={3}>
+                  {role ? `reports to ${roleManagerNames(tree, role)}` : 'Everything in the workspace, as one scope.'}
                   {role?.status === 'paused' ? ' · paused' : ''}
                 </RNText>
               </RNView>
@@ -205,7 +208,8 @@ function Board({ scope, head }: { scope: ScopeRef; head: React.ReactElement }) {
   const open = useCallback((row: FeedRow) => {
     if (row.kind === 'session') { router.push(`/session/${row.id}`); return; }
     const route = mobileRouteForUrl(row.href);
-    if (route) router.push(route as never);
+    // A row's link can resolve to a tab; openAppRoute goes there without stacking one.
+    if (route) openAppRoute(router, route);
     // A page the phone has no screen for (an artifact, a decision) opens on the web.
     else void openLink(/^https?:/i.test(row.href) ? row.href : `https://codecast.sh${row.href}`);
   }, [router]);

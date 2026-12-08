@@ -1,0 +1,26 @@
+{
+  "name": "guidance priority-relayed",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:priority-relayed"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:priority-relayed",
+    "title": "guidance priority-relayed"
+  },
+  "asOf": "2026-11-29T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/priority-relayed.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "4b399e1f-cd7e-4edc-9148-642841d528a9",
+  "createdAt": "2026-11-30T07:41:44.411Z"
+}

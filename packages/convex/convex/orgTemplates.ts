@@ -28,6 +28,7 @@ import { seatPlace } from "./lib/seatPlace";
 import { trustOf } from "./lib/orgCaps";
 import type { OrgTemplateBindArgs, OrgTemplateBindResult, OrgTemplateBindSecret } from "@codecast/shared/contracts/orgTemplateBind";
 import { truncateStr } from "@codecast/shared/render";
+import { roleCharterOf } from "./lib/roleCharter";
 
 /** The one value beside a workspace key that grants visibility: a template every workspace may hire. */
 export const CODECAST_TEMPLATE_ACCESS = "codecast";
@@ -186,7 +187,7 @@ export type UpsertInstanceArgs = {
   /** The workspace the caller pinned; the project decides it, so a different one is refused. */
   team_id?: Id<"teams">;
   instance_key: string; instance: string; template_id: string; version: string; digest: string; project_id: Id<"projects">;
-  role_id?: Id<"org_roles">; host?: { machine: string; dir: string }; phase?: "awaiting_host" | "ready" | "upgrading" | "retired"; update_policy?: "manual" | "canary" | "stable";
+  role_id?: Id<"org_roles">; host?: { machine: string; dir: string; device_id?: string }; phase?: "awaiting_host" | "ready" | "upgrading" | "retired"; update_policy?: "manual" | "canary" | "stable";
   config?: Record<string, string>; bindings?: Record<string, { host: string; path_hash: string; bound_at: number }>; ledgers?: Record<string, { taskId: string; shortId: string }>;
   routines?: Record<string, { triggerId?: string; external?: boolean; retired?: boolean }>;
   /** Each setup item's title, price and how-to guide with the instance's values filled in, rendered by the host at bind. */
@@ -281,7 +282,7 @@ export async function performWriteLoaderCharter(ctx: Ctx, userId: Id<"users">, a
   if (!row || row.phase !== "awaiting_host" || row.workspace !== (await resolveWorkspaceKey(ctx as any, project))) throw new Error(`No hire of ${args.instance} on this project is awaiting its host step; change the charter from the role page`);
   if (String(row.role_id) !== String(args.role_id)) throw new Error(`The hire ${args.instance} is for another role`);
   if (!/^\/[^\n']*[^/\n']$/.test(args.dir)) throw new Error("dir must be the project's absolute folder on the host");
-  const own = ((await ctx.db.get(args.role_id))?.charter ?? "").trim();
+  const own = await roleCharterOf(ctx, (await ctx.db.get(args.role_id)) ?? {});
   const charter = withTemplateLoader(own, args.dir, args.instance);
   if (charter === own) return { role_id: args.role_id, charter };
   await performUpdateRole(ctx, userId, { role_id: String(args.role_id), charter, human_decision: `hire:${String(row._id)}` });
@@ -718,7 +719,7 @@ export const requestBind = mutation({
 export const upsertInstance = mutation({
   args: {
     api_token: v.optional(v.string()), team_id: v.optional(v.id("teams")), instance_key: v.string(), instance: v.string(), template_id: v.string(), version: v.string(), digest: v.string(), project_id: v.id("projects"),
-    role_id: v.optional(v.id("org_roles")), host: v.optional(v.object({ machine: v.string(), dir: v.string() })),
+    role_id: v.optional(v.id("org_roles")), host: v.optional(v.object({ machine: v.string(), dir: v.string(), device_id: v.optional(v.string()) })),
     phase: v.optional(v.union(v.literal("awaiting_host"), v.literal("ready"), v.literal("upgrading"), v.literal("retired"))),
     update_policy: v.optional(v.union(v.literal("manual"), v.literal("canary"), v.literal("stable"))),
     config: v.optional(v.record(v.string(), v.string())),

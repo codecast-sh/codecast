@@ -97,6 +97,7 @@ export async function collectIntervalsInWindow(
   userId: Id<"users">,
   from: number,
   to: number,
+  liveConversations?: ReadonlySet<string>,
 ): Promise<ScopedInterval[]> {
   const intervals: ScopedInterval[] = [];
   const seen = new Set<string>();
@@ -131,9 +132,13 @@ export async function collectIntervalsInWindow(
 
   // A conversation this window does not own (it was updated on another day)
   // still owns its session everywhere, so the fallback sources must skip it.
+  // `liveConversations`, when given, already answers which of them exist (see
+  // `fallbackConversationIds`), so a day whose events name thousands of
+  // conversations costs no `get` each here.
   const conversationLives = async (id: Id<"conversations"> | undefined) => {
     if (!id) return false;
     if (seen.has(String(id))) return true;
+    if (liveConversations) return liveConversations.has(String(id));
     const row = await ctx.db.get(id);
     if (row) seen.add(String(id));
     return !!row;
@@ -192,6 +197,40 @@ export async function collectIntervalsInWindow(
   }
 
   return intervals;
+}
+
+/**
+ * The distinct conversations the fallback sources (events and insights) of
+ * [from, to) name. Whether each still exists decides if the fallback counts
+ * it, and a heavy day names thousands: one `get` apiece in the rollup's own
+ * transaction ran past Convex's 4096-read ceiling (Nov 30 2026 failed every
+ * hourly sweep). The sweep resolves them in chunks instead and passes the
+ * live ones to `rollupActivityDay`.
+ */
+export async function fallbackConversationIds(
+  ctx: { db: any },
+  userId: Id<"users">,
+  from: number,
+  to: number,
+): Promise<Id<"conversations">[]> {
+  const ids = new Set<Id<"conversations">>();
+  const events = ctx.db
+    .query("team_activity_events")
+    .withIndex("by_actor_timestamp", (q: any) =>
+      q.eq("actor_user_id", userId).gte("timestamp", from).lt("timestamp", to),
+    );
+  for await (const e of events) {
+    if (e.related_conversation_id && (e.event_type === "session_completed" || e.event_type === "session_started")) {
+      ids.add(e.related_conversation_id);
+    }
+  }
+  const insights = ctx.db
+    .query("session_insights")
+    .withIndex("by_actor_generated_at", (q: any) =>
+      q.eq("actor_user_id", userId).gte("generated_at", from).lt("generated_at", to),
+    );
+  for await (const ins of insights) ids.add(ins.conversation_id);
+  return [...ids];
 }
 
 type DayAcc = {
@@ -259,8 +298,9 @@ export async function rollupActivityDay(
   ctx: { db: any },
   userId: Id<"users">,
   dayStart: number,
+  liveConversations?: ReadonlySet<string>,
 ): Promise<{ rows: number; sessions: number }> {
-  const intervals = await collectIntervalsInWindow(ctx, userId, dayStart, dayStart + DAY);
+  const intervals = await collectIntervalsInWindow(ctx, userId, dayStart, dayStart + DAY, liveConversations);
 
   // One filter per team the day touched: a teammate sees only what the owner
   // shares with that team, and the shared counters are that view, pre-summed.

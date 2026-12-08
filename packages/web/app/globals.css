@@ -120,10 +120,12 @@
    header's width, the query container on [data-sv-convhead]) so it still
    holds a readable run of words. Level 6 folds the chips the overflow menu
    already repeats (the parent link and the branch map). Level 7 is the last:
-   the title drops its floor and gives up its last words first, and then the
-   action cluster gives way from its start (justify-end clips its leftmost
-   live pills), so share and the session menu, which repeats what the row
-   sheds, stay on screen in the narrowest pane.
+   the title drops its floor and gives up its last words first, the status's
+   wake line (what wakes a dormant session) keeps only its arrow and when,
+   and then the action cluster gives way from its start
+   (justify-end clips its leftmost live pills), so Ship, share and the session
+   menu, which repeats what the row sheds, stay on screen in the narrowest
+   pane.
 
    The row NEVER wraps. A header that grows to two lines is a bug, not a
    fallback: it moves the whole transcript down, and it reads as a broken
@@ -152,15 +154,25 @@
   min-width: clamp(6rem, 32cqi, 22rem);
 }
 [data-sv-convhead] [data-squeeze~="7"] .cc-panel__title { min-width: 0; }
+/* A rename in progress never yields: with no floor the input shrank to
+   nothing beside the chips, the row never overflowed, and the squeeze never
+   shed anything for it, so the person typed into an invisible box. */
+[data-sv-convhead] [data-cc-conv-rename] { min-width: clamp(10rem, 40cqi, 24rem); }
 /* Past the title, the action cluster gives way from its start, never the
    menu at its end (see the level ladder above). The title still yields
    first: its shrink weight dwarfs the cluster's. */
 [data-sv-convhead] [data-squeeze~="7"] .cc-panel__title { flex-shrink: 1000; }
+[data-sv-convhead] [data-squeeze~="7"] [data-dormant-wake] { min-width: max-content; flex-shrink: 0; }
+[data-sv-convhead] [data-squeeze~="7"] [data-dormant-wake] :is([data-dormant-what], [data-dormant-sep]) { display: none; }
 [data-sv-convhead] [data-squeeze~="7"] [data-cc-conv-actions] {
   flex-shrink: 1;
   min-width: 0;
   justify-content: flex-end;
 }
+/* Ship is never what gives way: in the narrowest pane its chip moves to the
+   end of the cluster, before the session menu, where nothing clips it. */
+[data-sv-convhead] [data-squeeze~="7"] [data-cc-conv-actions] > [data-run-through] { order: 1; }
+[data-sv-convhead] [data-squeeze~="7"] [data-cc-conv-actions] > [aria-label="Session menu"] { order: 2; }
 /* The in-conversation search box sizes to the header, not the window: a
    narrow pane in a wide window keeps the narrow box. */
 [data-sv-convhead] [data-cc-conv-search-input] { width: 6rem; }
@@ -255,7 +267,8 @@
 }
 [data-sv-convhead] [data-cc-runner] [data-runner-device],
 [data-sv-convhead] [data-cc-runner] [data-daemon-pill],
-[data-sv-convhead] [data-cc-runner] [data-tmux-pill] {
+[data-sv-convhead] [data-cc-runner] [data-tmux-pill],
+[data-sv-convhead] [data-cc-runner] [data-sdk-pill] {
   border: 0 !important;
   border-radius: 0 !important;
   box-shadow: none !important;
@@ -277,6 +290,54 @@
 /* The machine segment already names the machine; the tmux segment keeps
    only its glyph and dot. */
 [data-sv-convhead] [data-cc-runner]:has([data-runner-device]) [data-tmux-pill] .cq-sq2 { display: none; }
+
+/* The owners segment (components/OwnersMenu, the session_owners model): the
+   owners' faces in order. No face is ringed. */
+[data-cc-runner] [data-owners-seg] { cursor: pointer; transition: background-color .12s; }
+[data-cc-runner] [data-owners-seg]:hover,
+[data-cc-runner] [data-owners-seg].is-open { background: color-mix(in srgb, var(--sol-text) 7%, transparent); }
+.own-stack { display: inline-flex; align-items: center; gap: 5px; }
+[data-owners-menu] .own-plus:hover { background: color-mix(in srgb, var(--sol-text) 8%, transparent); }
+/* The owners sheet (a phone's header has no owners segment): touch sized whatever the pointer. */
+[data-owners-sheet] [data-owners-menu] .own-row { min-height: 44px; }
+[data-owners-sheet] [data-owners-menu] .own-x, [data-owners-sheet] [data-owners-menu] .own-plus { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }
+[data-owners-sheet] [data-owners-menu] [data-owners-foot] button { min-height: 44px; }
+[data-owners-sheet] [data-owners-menu] input { font-size: 16px; }
+.own-chip { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 7px 0 4px; border-radius: 6px; background: color-mix(in srgb, var(--sol-text) 6%, transparent); font-size: var(--fs-meta); color: var(--sol-text-muted); }
+/* Dictation's live dot (components/dictation/DictateControls): the microphone
+   is listening. A recording keeps 10px for it left of ✕ in every phase, so the
+   row does not move as the mic opens; on a touch screen it sits inside ✕'s
+   44px instead (below), so the row stays as wide as the idle mic and caret.
+   It fades in and out slowly, and holds still under reduced motion. Not a
+   list row: the composer has one of these, while it records. */
+[data-dictate-recording] { position: relative; padding-left: 10px; }
+[data-dictate-live] { position: absolute; left: 2px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 9999px; background: var(--sol-red); pointer-events: none; z-index: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  [data-dictate-live] { animation: dictateLive 1.8s ease-in-out infinite; }
+}
+@keyframes dictateLive { 50% { opacity: 0.25; } }
+/* A comment box's foot while it records: a hint, not a button. */
+.cc-comment-btn[data-dictation-esc-hint], .cc-comment-btn[data-dictation-esc-hint]:hover { cursor: default; background: transparent; color: var(--sol-text-dim); }
+/* Touch: 44px rows and icon buttons; a framed button keeps its look and takes
+   a 44px hit area around it. The terminal's copy title grows its bar to 44px. */
+@media (pointer: coarse) {
+  [data-owners-menu] .own-row { min-height: 44px; }
+  [data-owners-menu] .own-x, [data-owners-menu] .own-plus { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }
+  [data-owners-menu] [data-owners-foot] button, [data-cc-owner-strip] button, [data-cc-agents-list] button, [data-cc-runner] [data-owners-seg] { position: relative; }
+  [data-owners-menu] [data-owners-foot] button::after, [data-cc-owner-strip] button::after, [data-cc-agents-list] button::after, [data-cc-runner] [data-owners-seg]::after { content: ""; position: absolute; inset: -10px -2px; }
+  [data-terminal-bar]:has([data-terminal-attach]) { height: 44px !important; }
+  [data-terminal-attach] { min-height: 44px; }
+  [data-cc-agents-band] > button { min-height: 44px; }
+  /* Dictation (components/dictation/DictateControls): mic, caret, ✕ and the
+     slot beside it (the finishing spinner) take 44px of width each, so the row
+     is as wide idle as recording and no target
+     overlaps send; the height comes from a 44px hit area, so the composer's
+     row keeps its height. The language menu's rows are 44px. */
+  [data-dictate-target], [data-dictate-slot] { position: relative; min-width: 44px; }
+  [data-dictate-target]::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 44px; transform: translateY(-50%); }
+  [data-dictation-menu] [role="menuitemcheckbox"] { min-height: 44px; }
+  [data-dictate-recording] { padding-left: 0; }
+}
 
 /* Status tabs swap a multi-pill segmented control for a single compact dropdown
    once the header is too tight to show every pill on one row alongside the
@@ -486,17 +547,6 @@ html, body {
      (tailwind amber-600). One token so every surface's links match. */
   --sol-link: #d97706;
 
-  /* Syntax highlighting - Light mode optimized */
-  --hljs-keyword: #859900;
-  --hljs-string: #2aa198;
-  --hljs-number: #d33682;
-  --hljs-function: #268bd2;
-  --hljs-comment: #93a1a1;
-  --hljs-type: #b58900;
-  --hljs-variable: #cb4b16;
-  --hljs-attr: #b58900;
-  --hljs-tag: #268bd2;
-  --hljs-built-in: #dc322f;
 }
 
 /* The homepage hero renders real product views in light Classic whatever the
@@ -522,9 +572,6 @@ html, body {
   --sol-text-muted0: #839496;
 
   --logo-c: #93a1a1;
-
-  /* Syntax highlighting - Dark mode (same accent colors work well) */
-  --hljs-comment: #586e75;
 }
 
 .minimal-style {
@@ -640,6 +687,42 @@ html, body {
   --border: 60 2% 21%;
   --input: 60 2% 21%;
   --ring: 45 4% 60%;
+}
+
+/* Syntax colors: the theme's own accents, so code in a transcript, a diff
+   and the editor all follow the colour theme (lib/code/theme.ts reads these).
+   A var() resolves on the element that declares it, so the map is declared
+   on every element that redefines the palette; a colour theme writes its
+   tokens inline on <html>, which :root covers. Comments take the dim ink,
+   which every theme tunes to read on its own background. */
+:root,
+.hero-sandbox,
+.dark,
+.minimal-style {
+  --hljs-keyword: var(--sol-green);
+  --hljs-string: var(--sol-cyan);
+  --hljs-number: var(--sol-magenta);
+  --hljs-function: var(--sol-blue);
+  --hljs-comment: var(--sol-text-dim);
+  --hljs-type: var(--sol-yellow);
+  --hljs-variable: var(--sol-orange);
+  --hljs-attr: var(--sol-yellow);
+  --hljs-tag: var(--sol-blue);
+  --hljs-built-in: var(--sol-red);
+  /* Diff tints, the one set every diff draws (Pierre's cards, the editor's
+     merge and review views, the git peek): a line's wash, opaque over the
+     page, and the stronger mark on the words that changed in it. */
+  --diff-add-line: color-mix(in srgb, var(--sol-green) 10%, var(--sol-bg));
+  --diff-del-line: color-mix(in srgb, var(--sol-red) 8%, var(--sol-bg));
+  --diff-add-word: color-mix(in srgb, var(--sol-green) 25%, transparent);
+  --diff-del-word: color-mix(in srgb, var(--sol-red) 22%, transparent);
+}
+/* On a dark page the same wash all but disappears, so it is a little stronger. */
+.dark {
+  --diff-add-line: color-mix(in srgb, var(--sol-green) 12%, var(--sol-bg));
+  --diff-del-line: color-mix(in srgb, var(--sol-red) 10%, var(--sol-bg));
+  --diff-add-word: color-mix(in srgb, var(--sol-green) 30%, transparent);
+  --diff-del-word: color-mix(in srgb, var(--sol-red) 25%, transparent);
 }
 
 @layer components {
@@ -836,6 +919,25 @@ html, body {
     background-color: hsl(var(--background));
     color: hsl(var(--foreground));
   }
+  /* Controls are not text. A drag or double-click across the palette, a menu,
+     a row of tabs or a button must not paint a selection over their labels.
+     Content (messages, docs, code, ids, dialogs, cards) keeps selecting, and a
+     control that wraps real content opts back in with `select-text`, which
+     beats this layer. Editable fields always select. */
+  :is(
+    button, [role="button"], summary, label, kbd, nav,
+    [role="menu"], [role="menubar"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"],
+    [role="listbox"], [role="option"], [role="tablist"], [role="tab"], [role="toolbar"],
+    [role="switch"], [role="checkbox"], [role="radio"], [role="slider"], [role="separator"],
+    [cmdk-group-heading]
+  ) {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  :is(input, textarea, [contenteditable]:not([contenteditable="false"])) {
+    -webkit-user-select: text;
+    user-select: text;
+  }
   /* No ligatures where a person types. JetBrains Mono draws pairs like ??
      and !! as contextual alternates: the first character becomes an empty
      spacer glyph and the pair is drawn in the last cell. Chrome reshapes a
@@ -944,16 +1046,6 @@ html, body {
   }
 }
 
-/* When the desktop window is backgrounded (see installIdleAnimationPause), freeze
-   every running animation so the GPU compositor can idle instead of repainting
-   the per-session pulse/ping/spin dots at the display refresh rate. JS and the
-   live-query socket keep running, so data stays fresh; animations resume on focus. */
-html[data-idle] *,
-html[data-idle] *::before,
-html[data-idle] *::after {
-  animation-play-state: paused !important;
-}
-
 @keyframes messageSlideIn {
   from {
     opacity: 0;
@@ -966,6 +1058,25 @@ html[data-idle] *::after {
     opacity: 1;
     transform: translateY(0);
   }
+}
+
+/* A transcript row that only flies past on a fast scroll
+   (lib/virtualList/scrollSeek) draws as faint lines in the conversation column
+   rather than bare background, so a fling reads as the transcript moving and
+   not as it vanishing. One pseudo-element painting three gradients: no
+   animation, no layer, and a row too short for a line draws nothing. */
+.seek-row::before {
+  content: "";
+  position: absolute;
+  inset: 14px 0;
+  margin: 0 auto;
+  width: calc(100% - 3rem);
+  max-width: calc(var(--conv-col-w, 56rem) - 3rem);
+  --seek-line: linear-gradient(to bottom, var(--sol-bg-highlight) 0 10px, transparent 10px);
+  background:
+    var(--seek-line) 0 0 / 94% 78px repeat-y,
+    var(--seek-line) 0 26px / 100% 78px repeat-y,
+    var(--seek-line) 0 52px / 61% 78px repeat-y;
 }
 
 .animate-message-in {
@@ -1092,6 +1203,17 @@ html[data-idle] *::after {
   pointer-events: none;
   background-color: color-mix(in srgb, var(--hold-dest) 13%, transparent);
   animation: inboxLanded 1400ms cubic-bezier(0.33, 0, 0.2, 1) both;
+}
+/* The open session's card peeking out of its collapsed section: a dashed rule
+   down its left edge marks it as on loan from the closed section. */
+.inbox-peek::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 0;
+  border-left: 2px dashed var(--sol-text-muted);
+  pointer-events: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .animate-inbox-row-in { animation: schedRosterFade 140ms ease-out !important; }
@@ -1482,18 +1604,11 @@ diffs-container {
   --diffs-modified-color-override: var(--sol-blue);
   --diffs-bg-context-override: transparent;
   --diffs-bg-context-gutter-override: transparent;
-  --diffs-bg-addition-override: color-mix(in srgb, var(--sol-green) 10%, var(--sol-bg));
-  --diffs-bg-deletion-override: color-mix(in srgb, var(--sol-red) 8%, var(--sol-bg));
-  --diffs-bg-addition-emphasis-override: color-mix(in srgb, var(--sol-green) 25%, transparent);
-  --diffs-bg-deletion-emphasis-override: color-mix(in srgb, var(--sol-red) 22%, transparent);
+  --diffs-bg-addition-override: var(--diff-add-line);
+  --diffs-bg-deletion-override: var(--diff-del-line);
+  --diffs-bg-addition-emphasis-override: var(--diff-add-word);
+  --diffs-bg-deletion-emphasis-override: var(--diff-del-word);
   --diffs-bg-separator-override: var(--sol-bg-alt);
-}
-
-.dark diffs-container {
-  --diffs-bg-addition-override: color-mix(in srgb, var(--sol-green) 12%, var(--sol-bg));
-  --diffs-bg-deletion-override: color-mix(in srgb, var(--sol-red) 10%, var(--sol-bg));
-  --diffs-bg-addition-emphasis-override: color-mix(in srgb, var(--sol-green) 30%, transparent);
-  --diffs-bg-deletion-emphasis-override: color-mix(in srgb, var(--sol-red) 25%, transparent);
 }
 
 /* --row-h is set from JS (undoActions.ts) to the row's measured height just
@@ -1844,8 +1959,10 @@ diffs-container {
 .simple-view [data-sv-sticky] .text-sm { font-size: var(--fs-ui); }
 
 /* The message body indent under the avatar row flattens — the card itself
-   is the container now. */
-.simple-view [data-sv-feed] [id^="msg-"] .pl-8 {
+   is the container now. A reply still being written (ReplyStreamTail) has no
+   msg- id yet and must sit exactly where its message will. */
+.simple-view [data-sv-feed] [id^="msg-"] .pl-8,
+.simple-view [data-sv-feed] [data-cc-message="assistant"] .pl-8 {
   padding-left: 0;
 }
 
@@ -2139,6 +2256,12 @@ diffs-container {
   border-radius: 0;
   background: var(--sv-card-bg) !important;
 }
+/* Shipping and Sleeping are compact sections inside a floating-card list:
+   their rows keep the cards' 6px inset, so the icon and title columns run
+   straight down the rail. */
+:root:not(.minimal-style) .simple-view:not(.inbox-compact) .inbox-compact [data-sv-rail] [data-session-id] {
+  margin-inline: 6px;
+}
 :root .inbox-compact [data-sv-rail] [data-session-id]:hover {
   --sv-card-bg: var(--sv-row-hover-bg);
 }
@@ -2237,6 +2360,13 @@ diffs-container {
   grid-row: 1;
   margin: 0;
   min-width: 0;
+}
+/* In the Priorities view the card's rank stays on the one line, before the
+   status: the order the list is sorted by. */
+.inbox-compact [data-sv-rail] [data-sv-meta] > [data-priority-rank] {
+  display: inline-flex;
+  grid-row: 1;
+  margin: 0;
 }
 /* When the cluster is squeezed only the plan and task chips give way; the
    dots are empty spans with no content width and would collapse first. */
@@ -2405,7 +2535,19 @@ diffs-container {
 .titlebar-head.titlebar-head--under {
   padding-top: 28px !important;
 }
-:is(.electron-drag-region, .titlebar-head) :is(button, a, input, textarea, select, [role="button"], [role="tab"], [role="combobox"], [role="menuitem"], [contenteditable="true"]) {
+/* One selector per control (rightmost), so each is tested only by elements of
+   its kind; a list on the right is tested against every element. Every rule
+   that sets app-region on a control says no-drag, so weight does not matter. */
+:is(.electron-drag-region, .titlebar-head) button,
+:is(.electron-drag-region, .titlebar-head) a,
+:is(.electron-drag-region, .titlebar-head) input,
+:is(.electron-drag-region, .titlebar-head) textarea,
+:is(.electron-drag-region, .titlebar-head) select,
+:is(.electron-drag-region, .titlebar-head) [role="button"],
+:is(.electron-drag-region, .titlebar-head) [role="tab"],
+:is(.electron-drag-region, .titlebar-head) [role="combobox"],
+:is(.electron-drag-region, .titlebar-head) [role="menuitem"],
+:is(.electron-drag-region, .titlebar-head) [contenteditable="true"] {
   -webkit-app-region: no-drag;
 }
 /* Anything that floats over the titlebar. A drag region eats pointer events
@@ -3022,7 +3164,15 @@ diffs-container {
   content: "↳";
   color: var(--sol-cyan);
   font-weight: 700;
+}
+/* The quote mark and the reply arrow share one fixed slot, so the quote and
+   the note start at the same x in proportional fonts too. */
+.cc-review-tray-quote > .cc-comment-quote-mark,
+.cc-review-tray-note::before {
+  display: inline-block;
+  width: 1em;
   margin-right: 0.35rem;
+  text-align: center;
 }
 .cc-review-tray-x {
   flex: none;
@@ -3496,6 +3646,16 @@ diffs-container {
   100% { background: transparent; }
 }
 
+/* -- Vault: find in note (components/vault/VaultFindBar) ----------------- */
+::highlight(vault-find-hit) {
+  background-color: color-mix(in srgb, var(--sol-yellow) 30%, transparent);
+  color: var(--sol-text);
+}
+::highlight(vault-find-current) {
+  background-color: var(--sol-orange);
+  color: var(--sol-bg);
+}
+
 /* -- Vault: wiki links in the reading view ------------------------------- */
 .vault-prose .wiki-link,
 .cm-live .wiki-link {
@@ -3653,6 +3813,18 @@ diffs-container {
   border-radius: 4px;
   margin: 4px 0;
 }
+/* An object page's header is one row exactly as tall as a conversation's
+   (the same --cc-panel-head-h the session header's .cc-panel__head reads),
+   whatever its icons and facts would otherwise stretch it to (ct-87448;
+   lib/__tests__/densityRules.guard.test.ts holds this). */
+.object-head-row {
+  display: flex;
+  align-items: center;
+  height: var(--cc-panel-head-h);
+  min-height: 0;
+  padding-block: 0;
+}
+.object-head-row > * { flex: 1 1 auto; min-width: 0; }
 /* Scope page header: in a narrow pane the reports-to link (also on the
    Settings tab) steps aside, so the name and state line keep their width. */
 .scope-head-cq { container-type: inline-size; }
@@ -4222,7 +4394,7 @@ diffs-container {
 .modern-style diffs-container {
   --diffs-header-font-family: var(--font-mono), monospace;
 }
-.modern-style :is(.fs-link, .cc-railx-row-where) {
+.fs-link:is(.modern-style *), .cc-railx-row-where:is(.modern-style *) {
   font-family: var(--font-mono), monospace;
 }
 
@@ -6599,7 +6771,8 @@ diffs-container {
   width: 100%;
   line-height: normal;
 }
-:is(p, li, h1, h2, h3, h4, h5, h6):has(.object-reveal-slot[data-reveal-inline])::after {
+/* One selector per tag, not :is(p, li, h1…): each is then tested only by its tag. */
+p:has(.object-reveal-slot[data-reveal-inline])::after, li:has(.object-reveal-slot[data-reveal-inline])::after, h1:has(.object-reveal-slot[data-reveal-inline])::after, h2:has(.object-reveal-slot[data-reveal-inline])::after, h3:has(.object-reveal-slot[data-reveal-inline])::after, h4:has(.object-reveal-slot[data-reveal-inline])::after, h5:has(.object-reveal-slot[data-reveal-inline])::after, h6:has(.object-reveal-slot[data-reveal-inline])::after {
   content: "";
   display: block;
   clear: both;
@@ -6646,6 +6819,11 @@ diffs-container {
 .page-embed:focus-within .page-embed__stage {
   box-shadow: 0 1px 3px rgb(0 0 0 / .06), 0 10px 26px -10px rgb(0 0 0 / .22);
 }
+/* Filling a box its host sizes (a board element): the host draws the edge. */
+.page-embed--fill { margin: 0; height: 100%; }
+.page-embed--fill > span { height: 100%; }
+.page-embed--fill .page-embed__stage,
+.page-embed--fill:hover .page-embed__stage { box-shadow: none; border-radius: 0; transition: none; }
 .page-embed[data-loaded] .page-embed__stage { transition: height 260ms var(--embed-ease), box-shadow 200ms ease; }
 .page-embed__stage[data-resizing] { transition: box-shadow 200ms ease; }
 /* Pinning notes rings the page yellow a few pixels off it, so the mode is
@@ -6834,32 +7012,16 @@ diffs-container {
 }
 
 /* A role's standing session on the role page (initiatives-projects-role-page.md
-   I3). The role's header above already carries the face, the name and the
-   state, so the session's own header rests on one row: the one state word
-   that is true (a stall notice takes its place), the live signals marked
-   data-cc-keep (a huddle, a struggling daemon, an open search) and the seat's
-   two controls; the session menu waits behind the expander too. It is the
-   same header with the same actions, all still in the DOM; "open" shows the
-   whole row again, less the face and the title the role's header already
-   says. A rename in progress is never hidden. */
-[data-seat-head="rest"] [data-sv-convhead] .cq-squeeze-row > :not([data-seat-label], [data-cc-conv-status], [data-cc-conv-actions], input),
-[data-seat-head="rest"] [data-sv-convhead] [data-cc-conv-actions] > :not([data-cc-keep]),
-[data-seat-head="rest"] [data-sv-convhead] [data-cc-conv-actions] > button[data-cc-keep],
-[data-seat-head="rest"][data-seat-stall] [data-sv-convhead] [data-cc-conv-status] {
-  display: none;
+   I3) keeps the whole session header. It reads as the role's by its face and
+   name in the title's place and a faint wash of the role's state colour
+   (--seat-tint, set by ScopePage), under the state stripe above it. */
+[data-seat] [data-sv-convhead] {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--seat-tint, var(--sol-violet)) 7%, var(--sol-bg-alt)) 0%, var(--sol-bg-alt) 100%);
 }
-/* At rest with nothing to say the row folds away whole: the role's header
-   carries the state, Session view and the expander. A stall, a search or a
-   rename keeps it up. */
-[data-seat-head="rest"]:not([data-seat-stall]) [data-sv-convhead]:not(:has(input)) {
+/* The role's face leads its title, so the classic look's session face after
+   the title would say it twice. */
+[data-seat] [data-sv-convhead] .cq-squeeze-row > h1 + span:has(> span > [data-identity]) {
   display: none;
-}
-[data-seat-head="open"] [data-sv-convhead] .cq-squeeze-row > h1,
-[data-seat-head="open"] [data-sv-convhead] .cq-squeeze-row > :has(+ h1) {
-  display: none;
-}
-[data-seat-head] [data-sv-convhead] .cc-panel__head {
-  min-height: 32px;
 }
 /* Inside the framed page the object's own header is already on the strip,
    so drop it. A session's composer collapses to a thin bar until focused
@@ -6881,6 +7043,28 @@ diffs-container {
   max-height: 22px !important;
   padding-block: 2px !important;
   font-size: var(--fs-meta);
+}
+/* A reference in running text is a run of words, not a box: it takes the
+   line's own height, its title wraps at the column edge like the words
+   around it, and a wrapped reference keeps its tint and rounding on each
+   piece. Its icon hangs on the text's baseline at the text's size, so a
+   line holding one is exactly as tall as a line without (ct-87448;
+   lib/__tests__/densityRules.guard.test.ts holds this). */
+.entity-ref--flow {
+  display: inline;
+  /* The break between the icon and the title is the link's to allow, and it
+     never does; the title itself wraps (.entity-ref__label below). */
+  white-space: nowrap;
+  line-height: inherit;
+  padding-block: 0;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.entity-ref--flow .entity-ref__label { white-space: normal; }
+.entity-ref--flow .entity-ref__icon {
+  vertical-align: -0.125em;
+  height: 1em;
+  margin-right: 0.2em;
 }
 /* A pill that can reveal is split in two: the label is the link, and the
    caret after it is its own button that opens the full page in a band under
@@ -7014,7 +7198,7 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
    week story's button are left out: their story draws the ring around the
    whole row or card (.chg-story below). The filter field shows focus by its
    border alone. */
-.chg-root :is(button, a, [role=tab]):not(.chg-row [data-story-trigger]):not(button[data-story-key]):focus-visible {
+.chg-root :is(button, a, [role=tab]):focus-visible {
   outline: 1px solid color-mix(in srgb, var(--sol-text) 40%, transparent);
   outline-offset: 2px;
 }
@@ -7106,37 +7290,18 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   background-size: 200% 100%;
   animation: ccShimmer 2.4s linear infinite;
 }
-/* The cursor's tint marks a closed row; an open one is marked by its drawer,
-   and a tint across the drawer would read as a hover state. A card (the lead,
-   the week's biggest story) keeps its own fill and takes a hairline inside its
-   border instead, its drop shadow kept. */
-.chg-row.chg-story[data-focused="true"]:not(:has(> .chg-drawer[data-state="open"])) { background: color-mix(in srgb, var(--sol-text) 5%, transparent); }
-.chg-story.bg-sol-card[data-focused="true"] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sol-text) 22%, transparent), var(--tw-shadow, 0 0 transparent); }
-/* A row's head is one control: the whole of it answers the pointer. Its open
-   drawer is reading matter, so it neither points nor tints the row on hover. */
-.chg-row [data-story-trigger] { cursor: pointer; }
-.chg-row .chg-drawer { cursor: auto; }
-.chg-row:not([data-focused="true"]):hover:not(:has(.chg-drawer:hover)) { background: color-mix(in srgb, var(--sol-text) 3%, transparent); transition: background-color 120ms; }
-/* A row's worded risks: the first two show, each clamped at two lines, then
-   "+N more". Its open drawer lifts the clamp and shows them all. */
-.chg-risk-extra { display: none; }
-.chg-row:has(> .chg-drawer[data-state="open"]) .chg-risk-clamp { display: block; -webkit-line-clamp: unset; overflow: visible; }
-.chg-row:has(> .chg-drawer[data-state="open"]) .chg-risk-more { display: none; }
+/* A closed card is one control: it answers the pointer, and the cursor (j/k,
+   a click) wears a faint tint. The open card keeps its own fill. */
+.chg-entry:not([data-open]):hover { background: color-mix(in srgb, var(--sol-text) 3%, transparent); }
+.chg-entry:not([data-open])[data-focused="true"] { background: color-mix(in srgb, var(--sol-text) 5%, transparent); }
 /* References on the page (sessions, pull requests) are quiet ink, not the
    loudest thing on it; they still answer as links on hover and focus. */
 .chg-root .entity-ref { background: transparent; color: color-mix(in srgb, var(--sol-text) 62%, transparent); font-weight: 400; }
 .chg-root .entity-ref:hover, .chg-root .entity-ref:focus-visible { color: var(--sol-text); background: color-mix(in srgb, var(--sol-text) 6%, transparent); }
 .chg-story { scroll-margin: 24px 0 96px; }
-/* A row rings when its own trigger has focus, not when a link in its open
-   drawer does: that link wears its own ring, and two would say two things. */
-.chg-row:has(> [data-story-trigger]:focus-visible, > * > [data-story-trigger]:focus-visible), .chg-story:focus-visible { outline: 1px solid color-mix(in srgb, var(--sol-text) 40%, transparent); outline-offset: 2px; }
-/* An opening drawer is at its full height at once, and its contents rise in.
-   Its height never animates: the story that opens keeps its place only if
-   the page measures the drawers at their real size, and a background tab
-   parks an animation on its first frame, which for a height is a drawer
-   shut. A drawer that closes goes at once. */
-.chg-drawer { overflow: hidden; }
-.chg-drawer[data-state="open"] > * { animation: chgRise 180ms ease-out both; }
+/* A change rings when it holds keyboard focus itself, not when a link inside
+   it does: that link wears its own ring, and two would say two things. */
+.chg-story:focus-visible { outline: 1px solid color-mix(in srgb, var(--sol-text) 30%, transparent); outline-offset: 0; }
 /* Transform with a partial fade: a background tab parks an animation on its
    first frame, and a region parked invisible is a page nobody can read. */
 @keyframes chgRise { from { opacity: 0.35; transform: translateY(4px); } to { opacity: 1; transform: none; } }
@@ -7152,8 +7317,7 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
 @keyframes chgPulse { 0% { opacity: 1; } 35% { opacity: 0.3; } 100% { opacity: 1; } }
 .chg-pulse { animation: chgPulse 700ms ease-out 1; }
 @media (prefers-reduced-motion: reduce) {
-  .chg-rise, .chg-slide-next, .chg-slide-prev, .chg-prose-in, .chg-roll, .chg-pulse, .chg-pending-bar, .chg-drawer[data-state="open"] > * { animation: none; }
-  .chg-row:not([data-focused="true"]):hover:not(:has(.chg-drawer:hover)) { transition: none; }
+  .chg-rise, .chg-slide-next, .chg-slide-prev, .chg-prose-in, .chg-roll, .chg-pulse, .chg-pending-bar { animation: none; }
 }
 
 /* A quote inside a user's message (ReplyQuote): a ruled, quieter block above the
@@ -7312,15 +7476,17 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
    reads in the sans at 15/24, each text block held to about 80 characters
    (68ch of Instrument Sans) inside the one column token (.conv-col); code,
    tables and images keep the column's width. [data-sv-feed] lifts these
-   above simple view's own sizes, which Modern sits on. */
+   above simple view's own sizes, which Modern sits on. A run card (.sj) drawn
+   in a reply keeps its own lists and spacing: a prose indent on its stages
+   put step names under their marks. */
 .modern-style [data-sv-feed] [data-cc-prose] {
   font-size: var(--fs-read);
   line-height: 24px;
 }
-.modern-style [data-sv-feed] [data-cc-prose] :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6, dl) {
+.modern-style [data-sv-feed] [data-cc-prose] :is(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6, dl):where(:not(.sj *)) {
   max-width: 68ch;
 }
-.modern-style [data-sv-feed] [data-cc-prose] p {
+.modern-style [data-sv-feed] [data-cc-prose] p:where(:not(.sj *)) {
   margin: 0 0 12px;
 }
 .modern-style [data-sv-feed] [data-cc-prose] :is(h1, h2, h3, h4, h5, h6) {
@@ -7337,16 +7503,16 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   line-height: 20px;
   color: var(--sol-text-secondary);
 }
-.modern-style [data-sv-feed] [data-cc-prose] :is(ul, ol) {
+.modern-style [data-sv-feed] [data-cc-prose] :is(ul, ol):where(:not(.sj *)) {
   margin: 0 0 12px;
   padding-left: 22px;
 }
-.modern-style [data-sv-feed] [data-cc-prose] li {
+.modern-style [data-sv-feed] [data-cc-prose] li:where(:not(.sj *)) {
   margin: 4px 0;
   padding-left: 2px;
 }
-.modern-style [data-sv-feed] [data-cc-prose] li > :is(ul, ol) { margin: 4px 0 0; }
-.modern-style [data-sv-feed] [data-cc-prose] li > p { margin: 0 0 4px; }
+.modern-style [data-sv-feed] [data-cc-prose] li > :is(ul, ol):where(:not(.sj *)) { margin: 4px 0 0; }
+.modern-style [data-sv-feed] [data-cc-prose] li > p:where(:not(.sj *)) { margin: 0 0 4px; }
 .modern-style [data-sv-feed] [data-cc-prose] li::marker { color: var(--sol-text-dim); }
 .modern-style [data-sv-feed] [data-cc-prose] strong { color: var(--sol-text); font-weight: 600; }
 .modern-style [data-sv-feed] [data-cc-prose] blockquote {
@@ -7357,8 +7523,8 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   font-style: normal;
 }
 .modern-style [data-sv-feed] [data-cc-prose] hr { margin: 20px 0; border-color: var(--sol-border); }
-.modern-style [data-sv-feed] [data-cc-prose] :is(p, ul, ol, blockquote, table, h1, h2, h3, h4, h5, h6):first-child { margin-top: 0; }
-.modern-style [data-sv-feed] [data-cc-prose] :is(p, ul, ol, blockquote, table):last-child { margin-bottom: 0; }
+.modern-style [data-sv-feed] [data-cc-prose] :is(p, ul, ol, blockquote, table, h1, h2, h3, h4, h5, h6):first-child:where(:not(.sj *)) { margin-top: 0; }
+.modern-style [data-sv-feed] [data-cc-prose] :is(p, ul, ol, blockquote, table):last-child:where(:not(.sj *)) { margin-bottom: 0; }
 /* Inline code: mono, one step under its sentence, on a faint tint. */
 .modern-style [data-sv-feed] [data-cc-prose] :not(pre) > code {
   font-family: var(--font-mono), monospace;
@@ -7453,7 +7619,9 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
    components/conversation/blocks/ModernRow.tsx): one line of 16px icon, a
    verb, the object in mono and a quiet result at the right, then a chevron
    when the row opens. Rows sit tight with no card around each; what opens
-   lands on a tinted panel under the words. A failed row turns red and its
+   lands on a tinted panel under the words. A row is its 20px line and 2px
+   above and below: 24px, the smallest target a stacked row can be (WCAG
+   2.5.8), and no taller (ct-87448; densityRules.guard.test.ts holds it). A failed row turns red and its
    result says what failed. */
 .modern-style [data-sv-feed] [data-cc-row] {
   margin-top: 0;
@@ -7473,9 +7641,9 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   align-items: baseline;
   gap: 8px;
   min-width: 0;
-  min-height: 28px;
+  min-height: 24px;
   margin: 0 -8px;
-  padding: 4px 8px;
+  padding: 2px 8px;
   border: 0;
   border-radius: var(--radius-control, 6px);
   background: transparent;
@@ -7583,7 +7751,7 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   background: transparent;
   font-family: var(--font-mono), monospace;
   font-size: var(--fs-meta);
-  line-height: 20px;
+  line-height: 18px; /* the 12px mono on the 13px verb's baseline stays inside its 20px line */
   font-weight: 400;
   font-style: normal;
   color: var(--sol-text-muted);
@@ -7591,6 +7759,13 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   word-break: normal;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* The head never wraps, so a reference in it would shrink beside a long object
+   and break its title over several lines. It holds one line; the object after
+   it takes the cut. */
+.modern-style [data-sv-feed] [data-cc-row-head] > .entity-ref {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .modern-style [data-sv-feed] [data-cc-row-head] [data-cc-row-text] {
   flex: 0 1 auto;
@@ -7613,7 +7788,7 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   border-radius: 0;
   background: transparent;
   font-size: var(--fs-meta);
-  line-height: 20px;
+  line-height: 18px;
   font-weight: 400;
   font-style: normal;
   letter-spacing: normal;
@@ -7631,7 +7806,7 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   background: transparent;
   font-family: var(--font-ui);
   font-size: var(--fs-meta);
-  line-height: 20px;
+  line-height: 18px;
   font-weight: 400;
   letter-spacing: normal;
   text-transform: none;
@@ -7758,11 +7933,15 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   gap: 5px;
   padding: 0 9px;
 }
-.modern-style [data-sv-convhead] [data-cc-image-pill] > svg { width: 13px; height: 13px; }
+.modern-style [data-sv-convhead] [data-cc-image-pill] > svg { width: 14px; height: 14px; }
+/* Inside the runner the backend glyph is a segment: the same 14px glyph as
+   the machine, and the same spacing as the seam between machine and owner. */
+.modern-style [data-sv-convhead] [data-cc-runner] [data-sdk-pill] { height: auto; padding: 0 7px 0 4px; background: transparent; }
 .modern-style [data-sv-convhead] [data-cc-runner] { background: color-mix(in srgb, var(--sol-text) 6%, transparent); }
 .modern-style [data-sv-convhead] [data-cc-runner] [data-runner-device] { height: 100% !important; }
 .modern-style [data-sv-convhead] [data-cc-runner] [data-runner-device] > span { align-items: center; }
 .modern-style [data-sv-convhead] [data-cc-runner] > * + * { border-left-color: transparent; }
+.modern-style [data-sv-convhead] [data-cc-runner] [data-owners-seg] { padding: 0 7px 0 6px; gap: 5px; }
 .modern-style [data-sv-convhead] [data-cc-conv-actions] { gap: 4px; }
 /* Actions are 28px ghost buttons with a 16px glyph. */
 .modern-style [data-sv-convhead] [data-cc-conv-actions] > :is(button, a):not([data-cc-image-pill]),
@@ -7791,40 +7970,47 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
    a soft shadow; the controls (model and effort, the permission mode, and on
    the new-session page checkout and machine) sit as quiet text buttons in
    its footer, and Send is a filled accent disc at the right, dimmed until
-   there is something to send (ComposerSendButton). The status line moves
-   under the field. All of it is layout from the composer's own data
-   attributes (ComposerShell): nothing on the keystroke path changes, and
-   the field never moves on focus, because it is already full width. */
+   there is something to send (ComposerSendButton). The status line sits in
+   that footer after the controls, so it takes no room of its own and its
+   coming and going moves nothing. All of it is layout from the composer's
+   own data attributes (ComposerShell): nothing on the keystroke path
+   changes, and the field never moves on focus, because it is already full
+   width. */
 .modern-style [data-cc-composer-stack="dock"] { --cc-col-px: 8px; }
 @media (min-width: 640px) {
   .modern-style [data-cc-composer-stack="dock"] { --cc-col-px: 16px; }
 }
-.modern-style [data-cc-composer-frame="dock"] { padding-bottom: 32px; }
 .modern-style [data-cc-composer-stack="dock"] > :is(form, [data-cc-composer-meta]) {
   max-width: var(--conv-col-w, 56rem);
 }
+/* The meta row laid over the field's footer: controls, then the status. */
 .modern-style [data-cc-composer-stack="dock"] > [data-cc-composer-meta] {
   position: absolute;
-  top: calc(100% + 6px);
+  bottom: 7px;
   left: 0;
   right: 0;
   margin: 0 auto;
-  min-height: 20px;
+  height: 30px;
+  justify-content: flex-start;
+  pointer-events: none;
 }
+.modern-style [data-cc-composer-stack="dock"] > [data-cc-composer-meta] > * { pointer-events: auto; }
 .modern-style [data-cc-composer-stack="dock"] > [data-cc-composer-meta] > p {
+  flex: 1 1 auto;
   min-width: 0;
-  padding-left: 15px;
+  margin-right: 12px;
+  padding-left: 10px;
   font-size: var(--fs-meta);
-  line-height: 20px;
+  line-height: 30px;
   color: var(--sol-text-dim);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .modern-style [data-cc-composer-stack="dock"] [data-cc-composer-controls] {
-  position: absolute;
-  left: calc(var(--cc-col-px) + 8px);
-  bottom: calc(100% + 13px);
+  order: -1;
+  flex: none;
+  margin-left: 8px;
   height: 30px;
   gap: 6px;
 }
@@ -7845,10 +8031,23 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
 .modern-style :is([data-cc-composer-box="dock"], [data-cc-composer-box="hero"]):focus-within {
   border-color: color-mix(in srgb, var(--sol-cyan) 40%, var(--sol-border));
 }
+/* Opaque, with a fade at its left edge, so a long status line runs out
+   under the send buttons instead of through them. */
 .modern-style [data-cc-composer-box="dock"] [data-cc-composer-send] {
   position: relative;
   z-index: 1;
   margin-bottom: -38px;
+  background: var(--sol-card);
+}
+.modern-style [data-cc-composer-box="dock"] [data-cc-composer-send]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 100%;
+  width: 24px;
+  background: linear-gradient(to right, transparent, var(--sol-card));
+  pointer-events: none;
 }
 /* The triage verbs under the composer: quiet, on the composer's edges. */
 .modern-style [data-triage-bar] > div > div {
@@ -7885,7 +8084,7 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  margin: -4px 0;
+  margin: -2px 0;
 }
 .modern-style [data-sv-feed] [data-cc-row-head] [data-cc-path] { vertical-align: top; }
 .modern-style [data-sv-feed] :is([data-cc-block], [data-cc-session-msg], [data-cc-row="brief"], [data-cc-row="chat"], [data-cc-row="huddle"]) {
@@ -7902,6 +8101,19 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
 .modern-style [data-sv-feed] [data-cc-row="divider"] > [data-cc-row-head]:not([aria-expanded]) { cursor: default; }
 .modern-style [data-sv-feed] [data-cc-row="divider"] > [data-cc-row-head]:not([aria-expanded]):hover { background: transparent; }
 .modern-style [data-sv-feed] [data-cc-row="divider"] [data-cc-row-sub] { max-width: none; }
+/* A switch (machine, agent, a revive, a fresh context) marks where the thread
+   turned, so it stays a captioned rule: gradient lines run in to its caption. */
+.modern-style [data-sv-feed] [data-cc-row="divider"] > [data-cc-row-head] { align-items: center; gap: 10px; }
+.modern-style [data-sv-feed] [data-cc-row="divider"] > [data-cc-row-head]:hover { background: transparent; }
+.modern-style [data-sv-feed] [data-cc-row="divider"] > [data-cc-row-head] [data-cc-divider] > [data-cc-row-rule] {
+  display: block;
+  flex: 1 1 24px;
+  min-width: 24px;
+  align-self: center;
+}
+.modern-style [data-sv-feed] [data-cc-row="divider"] > [data-cc-row-head] :is([data-cc-row-icon], [data-cc-row-lead] > svg) { align-self: center; margin-top: 0; }
+.modern-style [data-sv-feed] [data-cc-row="divider"] > [data-cc-row-head] [data-cc-row-meta] { order: 0; }
+.modern-style [data-sv-feed] [data-cc-row="divider"] > [data-cc-row-head]::after { align-self: center; margin-top: 0; }
 .modern-style [data-sv-feed] [data-cc-ask] + [data-cc-ask] { margin-top: 8px; }
 /* A workflow gate posted before decisions existed asks with its own choices: the asks' Needs you edge while open. */
 .modern-style [data-sv-feed] [data-cc-gate="open"] { border-left: 2px solid var(--sol-class-yellow); }
@@ -8021,20 +8233,22 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
    a person reads: the alpha steps from 50 up resolve to the solid token.
    Steps below 50 are left alone, they mark separators and resting icons.
    :where() keeps this at single-class weight, so hover:, dark: and modern:
-   variants on the same element still win. */
-.modern-style :where([class~="text-sol-text-dim/50"], [class~="text-sol-text-dim/55"], [class~="text-sol-text-dim/60"], [class~="text-sol-text-dim/70"], [class~="text-sol-text-dim/80"]) {
+   variants on the same element still win. Each rule is keyed by the class
+   itself (rightmost), so only elements carrying it test the rule; an
+   attribute or :is() list on the right is tested against every element. */
+.text-sol-text-dim\/50:where(.modern-style *), .text-sol-text-dim\/55:where(.modern-style *), .text-sol-text-dim\/60:where(.modern-style *), .text-sol-text-dim\/70:where(.modern-style *), .text-sol-text-dim\/80:where(.modern-style *) {
   color: var(--sol-text-dim);
 }
-.modern-style :where([class~="text-sol-text-muted/50"], [class~="text-sol-text-muted/70"], [class~="text-sol-text-muted/80"], [class~="text-sol-text-muted/85"]) {
+.text-sol-text-muted\/50:where(.modern-style *), .text-sol-text-muted\/70:where(.modern-style *), .text-sol-text-muted\/80:where(.modern-style *), .text-sol-text-muted\/85:where(.modern-style *) {
   color: var(--sol-text-muted);
 }
-.modern-style :where([class~="text-sol-text/60"], [class~="text-sol-text/70"], [class~="text-sol-text/75"]) {
+.text-sol-text\/60:where(.modern-style *), .text-sol-text\/70:where(.modern-style *), .text-sol-text\/75:where(.modern-style *) {
   color: var(--sol-text-muted);
 }
-.modern-style :where([class~="text-sol-cyan/50"], [class~="text-sol-cyan/60"], [class~="text-sol-cyan/70"], [class~="text-sol-cyan/80"], [class~="text-sol-cyan/90"]) {
+.text-sol-cyan\/50:where(.modern-style *), .text-sol-cyan\/60:where(.modern-style *), .text-sol-cyan\/70:where(.modern-style *), .text-sol-cyan\/80:where(.modern-style *), .text-sol-cyan\/90:where(.modern-style *) {
   color: var(--sol-cyan);
 }
-.modern-style :where([class~="text-sol-amber/60"], [class~="text-sol-amber/70"]) {
+.text-sol-amber\/60:where(.modern-style *), .text-sol-amber\/70:where(.modern-style *) {
   color: var(--sol-amber);
 }
 /* An ops pill sets its ink inline and paints its ground as 14% of that ink.
@@ -8046,16 +8260,17 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
 /* Raw Tailwind palette text (text-amber-400, text-red-400 and the like) was
    picked for dark grounds and lands near 2:1 to 3.5:1 on Modern's near-white.
    On the light theme it resolves to the theme's own accent of that hue, which
-   is tuned to pass. Single-class weight: hover: and dark: variants still win. */
-:where(.modern-style:not(.dark)) :is(.text-red-300, .text-red-400, .text-red-500, .text-rose-300, .text-rose-400, .text-rose-500) { color: var(--sol-red); }
-:where(.modern-style:not(.dark)) :is(.text-amber-300, .text-amber-400, .text-amber-500) { color: var(--sol-amber); }
-:where(.modern-style:not(.dark)) :is(.text-yellow-300, .text-yellow-400, .text-yellow-500, .text-lime-300, .text-lime-400, .text-lime-500) { color: var(--sol-yellow); }
-:where(.modern-style:not(.dark)) :is(.text-orange-300, .text-orange-400, .text-orange-500) { color: var(--sol-orange); }
-:where(.modern-style:not(.dark)) :is(.text-green-300, .text-green-400, .text-green-500, .text-emerald-300, .text-emerald-400, .text-emerald-500) { color: var(--sol-green); }
-:where(.modern-style:not(.dark)) :is(.text-blue-300, .text-blue-400, .text-blue-500, .text-sky-300, .text-sky-400, .text-sky-500) { color: var(--sol-blue); }
-:where(.modern-style:not(.dark)) :is(.text-cyan-300, .text-cyan-400, .text-cyan-500, .text-teal-300, .text-teal-400, .text-teal-500) { color: var(--sol-cyan); }
-:where(.modern-style:not(.dark)) :is(.text-violet-300, .text-violet-400, .text-violet-500, .text-purple-300, .text-purple-400, .text-purple-500, .text-indigo-300, .text-indigo-400, .text-indigo-500) { color: var(--sol-violet); }
-:where(.modern-style:not(.dark)) :is(.text-pink-300, .text-pink-400, .text-pink-500, .text-fuchsia-300, .text-fuchsia-400, .text-fuchsia-500) { color: var(--sol-magenta); }
+   is tuned to pass. Single-class weight: hover: and dark: variants still win.
+   Keyed by each class, so only elements carrying one test the rule. */
+.text-red-300:where(.modern-style:not(.dark) *), .text-red-400:where(.modern-style:not(.dark) *), .text-red-500:where(.modern-style:not(.dark) *), .text-rose-300:where(.modern-style:not(.dark) *), .text-rose-400:where(.modern-style:not(.dark) *), .text-rose-500:where(.modern-style:not(.dark) *) { color: var(--sol-red); }
+.text-amber-300:where(.modern-style:not(.dark) *), .text-amber-400:where(.modern-style:not(.dark) *), .text-amber-500:where(.modern-style:not(.dark) *) { color: var(--sol-amber); }
+.text-yellow-300:where(.modern-style:not(.dark) *), .text-yellow-400:where(.modern-style:not(.dark) *), .text-yellow-500:where(.modern-style:not(.dark) *), .text-lime-300:where(.modern-style:not(.dark) *), .text-lime-400:where(.modern-style:not(.dark) *), .text-lime-500:where(.modern-style:not(.dark) *) { color: var(--sol-yellow); }
+.text-orange-300:where(.modern-style:not(.dark) *), .text-orange-400:where(.modern-style:not(.dark) *), .text-orange-500:where(.modern-style:not(.dark) *) { color: var(--sol-orange); }
+.text-green-300:where(.modern-style:not(.dark) *), .text-green-400:where(.modern-style:not(.dark) *), .text-green-500:where(.modern-style:not(.dark) *), .text-emerald-300:where(.modern-style:not(.dark) *), .text-emerald-400:where(.modern-style:not(.dark) *), .text-emerald-500:where(.modern-style:not(.dark) *) { color: var(--sol-green); }
+.text-blue-300:where(.modern-style:not(.dark) *), .text-blue-400:where(.modern-style:not(.dark) *), .text-blue-500:where(.modern-style:not(.dark) *), .text-sky-300:where(.modern-style:not(.dark) *), .text-sky-400:where(.modern-style:not(.dark) *), .text-sky-500:where(.modern-style:not(.dark) *) { color: var(--sol-blue); }
+.text-cyan-300:where(.modern-style:not(.dark) *), .text-cyan-400:where(.modern-style:not(.dark) *), .text-cyan-500:where(.modern-style:not(.dark) *), .text-teal-300:where(.modern-style:not(.dark) *), .text-teal-400:where(.modern-style:not(.dark) *), .text-teal-500:where(.modern-style:not(.dark) *) { color: var(--sol-cyan); }
+.text-violet-300:where(.modern-style:not(.dark) *), .text-violet-400:where(.modern-style:not(.dark) *), .text-violet-500:where(.modern-style:not(.dark) *), .text-purple-300:where(.modern-style:not(.dark) *), .text-purple-400:where(.modern-style:not(.dark) *), .text-purple-500:where(.modern-style:not(.dark) *), .text-indigo-300:where(.modern-style:not(.dark) *), .text-indigo-400:where(.modern-style:not(.dark) *), .text-indigo-500:where(.modern-style:not(.dark) *) { color: var(--sol-violet); }
+.text-pink-300:where(.modern-style:not(.dark) *), .text-pink-400:where(.modern-style:not(.dark) *), .text-pink-500:where(.modern-style:not(.dark) *), .text-fuchsia-300:where(.modern-style:not(.dark) *), .text-fuchsia-400:where(.modern-style:not(.dark) *), .text-fuchsia-500:where(.modern-style:not(.dark) *) { color: var(--sol-magenta); }
 /* A span of words faded with a static opacity step (a suffix, a unit, a
    second name) keeps its parent's ink at full strength in Modern. Fills,
    overlays and dots are left alone, and hover: and group-hover: steps still win. */
@@ -8139,4 +8354,44 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
    earlier messages is loading, and not otherwise. */
 .modern-style [data-cc-edge="up"]:not([data-loading]) {
   visibility: hidden;
+}
+
+/* A mod theme's live backdrop (components/theme/ThemeBackdrop.tsx). The scene
+   sits under every layer; the window's own backgrounds turn see-through and
+   the theme's bg covers the scene once, at the theme's tint. Panels (bg-alt,
+   card) keep their own colors, which a backdrop theme gives an alpha, and
+   blur what shows through them when the theme asks for glass. Floating
+   layers (dialogs, menus, popovers) stay solid so they read over anything. */
+.cc-theme-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+.cc-theme-backdrop iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color-scheme: normal;
+}
+.cc-theme-backdrop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--sol-bg) var(--theme-backdrop-tint, 15%), transparent);
+}
+html[data-theme-backdrop] body,
+html[data-theme-backdrop] :is(.bg-sol-bg, [class*="bg-sol-bg/"], .bg-background, .stage-cell) {
+  background-color: transparent;
+}
+/* The card's color laid over the opaque bg: a solid surface in the theme's own color. */
+html[data-theme-backdrop] :is([role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper] > *) {
+  background-color: var(--sol-bg);
+  background-image: linear-gradient(var(--sol-card), var(--sol-card));
+}
+html[data-theme-backdrop="glass"] :is(.bg-sol-bg-alt, .bg-sol-card) {
+  backdrop-filter: blur(var(--theme-glass)) saturate(1.2);
 }

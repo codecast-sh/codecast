@@ -12,6 +12,12 @@
 //     (workflows.upsertWorkflowFor).
 //   - A variant's base (`extends`) is the base flow's current version at the
 //     run's start, so an edit to the spine reaches its variants.
+//   - A segment (`flow="<slug>"`) the workspace published is pinned at the
+//     save: each version names the segment versions current then (segments),
+//     a run records them after the flow and its bases, and its runner reads
+//     each segment from there on any machine. A segment nobody published
+//     (shipped, or only in a repo) resolves on the host as before (cli
+//     parser.ts resolveFlowSource).
 //   - `runs_from = "repo"` pins a flow to its checkout's file; unset is the
 //     resolution from before the library, byte for byte (cli daemonGraph.ts).
 import { ConvexError, v } from "convex/values";
@@ -19,9 +25,10 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { internalMutation, mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
-import { flowGraphAttr } from "@codecast/shared/contracts/flowPool";
+import { flowGraphAttr, flowSegmentSlugs, publishableFlowSource } from "@codecast/shared/contracts/flowPool";
 import { workspaceGrantsAccess } from "./lib/access";
-import { recordGraphVersion } from "./workflows";
+import { recordGraphVersion, type SegmentPins } from "./workflows";
+import { LIBRARY_LINE, graphOfVersion, holdsGraph, libraryVersionOf, newestOfLine, nextSeq, placeLine, versionToPin } from "./lib/runGraph";
 import { extendsFile, isExtendsPath } from "./lib/flowRoute";
 
 type Snapshot = NonNullable<Doc<"workflow_versions">["snapshot"]>;
@@ -45,7 +52,10 @@ export function snapshotOfRow(row: Doc<"workflows">): Snapshot {
 
 /** A content hash for a version no parser hashed (the web's edit): FNV-1a over its content, 16 hex digits. */
 export function contentHash(s: Snapshot): string {
-  const text = JSON.stringify([s.source, s.nodes, s.edges, s.files]);
+  return textHash(JSON.stringify([s.source, s.nodes, s.edges, s.files]));
+}
+
+function textHash(text: string): string {
   let h1 = 0x811c9dc5, h2 = 0x01000193;
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
@@ -55,28 +65,96 @@ export function contentHash(s: Snapshot): string {
   return "w" + h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(7, "0").slice(0, 7);
 }
 
-/**
- * A version of the row as it now stands, when its graph moved: with its
- * content for a library flow (a run reads it), the hashes only otherwise,
- * as before the library. `origin` is what a push from a file says; a write
- * with none (the web's) is hashed by content.
- */
-export async function recordWorkflowVersion(ctx: any, workflowId: Id<"workflows">, userId: Id<"users">, origin: { graph_hash: string; nodes: Array<{ id: string; h: string }> } | undefined, now = Date.now()) {
-  const row: Doc<"workflows"> | null = await ctx.db.get(workflowId);
-  if (!row) return null;
-  if (row.runs_from !== "library") return origin ? await recordGraphVersion(ctx, workflowId, userId, origin, now) : null;
-  const snapshot = snapshotOfRow(row);
-  if (JSON.stringify(snapshot).length > SNAPSHOT_MAX_BYTES) throw new ConvexError(`${row.slug} is too big to keep as a library version (over ${SNAPSHOT_MAX_BYTES} bytes)`);
-  return await recordGraphVersion(ctx, workflowId, userId, origin ?? { graph_hash: contentHash(snapshot), nodes: [] }, now, snapshot);
+/** A graph's content, kept once per row per content (workflow_version_graphs): the versions that pushed it share the row. */
+async function keptGraph(ctx: any, workflowId: Id<"workflows">, snapshot: Snapshot): Promise<Id<"workflow_version_graphs">> {
+  const key = textHash(JSON.stringify(snapshot));
+  const kept = await ctx.db.query("workflow_version_graphs").withIndex("by_workflow_key", (q: any) => q.eq("workflow_id", workflowId).eq("key", key)).first();
+  return kept?._id ?? await ctx.db.insert("workflow_version_graphs", { workflow_id: workflowId, key, snapshot });
 }
 
-/** The newest version that holds its content: the one a run starting now reads. */
-async function currentVersion(ctx: any, workflowId: Id<"workflows">): Promise<Doc<"workflow_versions"> | null> {
-  for await (const ver of ctx.db.query("workflow_versions").withIndex("by_workflow_at", (q: any) => q.eq("workflow_id", workflowId)).order("desc")) {
-    if (ver.snapshot) return ver;
+/**
+ * A version of the row as it now stands, when its graph moved: with its
+ * content for a library flow (a run reads it, a restore writes it back);
+ * otherwise with its graph kept apart (workflow_version_graphs), which only the
+ * run that pins it reads (lib/runGraph.ts). `origin` is what a push from a file
+ * says; a write with none (the web's, a shipped template's) is hashed by
+ * content and has no line. Returns the version recorded, which the row now
+ * stands at, except after a web settings edit (`keepFile`) of a row that
+ * stands at a file's version.
+ */
+export async function recordWorkflowVersion(ctx: any, workflowId: Id<"workflows">, userId: Id<"users">, origin: { graph_hash: string; nodes: Array<{ id: string; h: string }>; device_id?: string; root?: string; file?: string; files?: Snapshot["files"] } | undefined, now = Date.now(), keepFile = false) {
+  const row: Doc<"workflows"> | null = await ctx.db.get(workflowId);
+  if (!row) return null;
+  if (row.runs_from !== "library") {
+    // The push's own file, never the origin an earlier push from another checkout left on the row.
+    const snapshot: Snapshot = { ...snapshotOfRow(row), file: origin?.file || `${row.slug}.cast`, files: origin?.files ?? [], ...(row.model_stylesheet ? { model_stylesheet: row.model_stylesheet } : {}) };
+    const pushed_from = origin?.device_id && origin.root ? { device_id: origin.device_id, root: origin.root } : undefined;
+    const graph = JSON.stringify(snapshot).length <= SNAPSHOT_MAX_BYTES ? () => keptGraph(ctx, workflowId, snapshot) : undefined;
+    const recorded = await recordGraphVersion(ctx, workflowId, userId, origin ?? { graph_hash: contentHash(snapshot), nodes: [] }, now, undefined, { ...(pushed_from ? { line: placeLine(pushed_from), pushed_from } : {}), graph });
+    // A web settings edit never detaches a flow from its file: the row keeps standing at the file's version, which
+    // carries the checkout its runs read. A push from no file (a CLI's shipped template) stands where it pushed.
+    if (keepFile && !pushed_from && (await standsOnFile(ctx, row))) return recorded;
+    return await standAt(ctx, row, recorded);
   }
-  return null;
+  const snapshot = snapshotOfRow(row);
+  if (JSON.stringify(snapshot).length > SNAPSHOT_MAX_BYTES) throw new ConvexError(`${row.slug} is too big to keep as a library version (over ${SNAPSHOT_MAX_BYTES} bytes)`);
+  const segments = await segmentPins(ctx, row, snapshot.source);
+  return await standAt(ctx, row, await recordGraphVersion(ctx, workflowId, userId, origin ?? { graph_hash: contentHash(snapshot), nodes: [] }, now, snapshot, { line: LIBRARY_LINE, segments }));
 }
+
+/**
+ * Each segment a library flow's source composes that its workspace published, at the version a run starting now would
+ * read (a library flow's current version, a published one's standing version, the graph the pool serves): what a save
+ * pins. A segment pinned to its repo (`runs_from = "repo"`) is the checkout's file, so it is never pinned.
+ */
+async function segmentPins(ctx: any, row: Doc<"workflows">, source: string): Promise<SegmentPins> {
+  const out: SegmentPins = [];
+  for (const slug of flowSegmentSlugs(source)) {
+    if (slug === row.slug) continue;
+    const seg = await publishedSegment(ctx, row, slug);
+    const ver = seg ? await versionToPin(ctx, seg._id) : null;
+    if (seg && ver && holdsGraph(ver)) out.push({ slug, workflow_id: seg._id, version_id: ver._id });
+  }
+  return out;
+}
+
+/** The flow a slug names as a row's segment: the owner's library flow, else the workspace's library flow, else the
+ *  workspace's newest published flow of that slug (the one its pool lists). */
+async function publishedSegment(ctx: any, row: Doc<"workflows">, slug: string): Promise<Doc<"workflows"> | null> {
+  const own: Doc<"workflows"> | null = await ctx.db.query("workflows").withIndex("by_user_slug", (q: any) => q.eq("user_id", row.user_id).eq("slug", slug)).first();
+  if (own && own._id !== row._id && own.runs_from === "library") return own;
+  const pool: Doc<"workflows">[] = row.workspace ? await ctx.db.query("workflows").withIndex("by_workspace", (q: any) => q.eq("workspace", row.workspace)).collect() : [];
+  const named = pool.filter((w) => w.slug === slug && w._id !== row._id && w.runs_from !== "repo").sort((a, b) => b.updated_at - a.updated_at);
+  return named.find((w) => w.runs_from === "library") ?? named.find((w) => publishableFlowSource(w.source)) ?? null;
+}
+
+/** Whether the row stands at a version pushed from a file. */
+async function standsOnFile(ctx: any, row: Doc<"workflows">): Promise<boolean> {
+  const at: Doc<"workflow_versions"> | null = row.version_id ? await ctx.db.get(row.version_id) : null;
+  return !!at?.pushed_from;
+}
+
+/** The row now stands at this version (workflows.version_id): a run started with no version named pins it. */
+async function standAt<T extends { id: Id<"workflow_versions"> }>(ctx: any, row: Doc<"workflows">, version: T): Promise<T> {
+  if (String(row.version_id) !== String(version.id)) await ctx.db.patch(row._id, { version_id: version.id });
+  return version;
+}
+
+const currentVersion = libraryVersionOf;
+
+/**
+ * The version a flow pinned to its repo stands at: its file's newest push from
+ * the place the row last named, else its newest push from any file. Null when
+ * no version came from a file.
+ */
+async function fileVersionOf(ctx: any, row: Doc<"workflows">): Promise<Doc<"workflow_versions"> | null> {
+  const o = row.origin;
+  const own = o?.device_id && o.root ? await newestOfLine(ctx, row._id, placeLine({ device_id: o.device_id, root: o.root })) : null;
+  if (own) return own;
+  const recent: Doc<"workflow_versions">[] = await ctx.db.query("workflow_versions").withIndex("by_workflow_at", (q: any) => q.eq("workflow_id", row._id)).order("desc").take(FILE_VERSION_WINDOW);
+  return recent.find((v) => v.pushed_from) ?? null;
+}
+const FILE_VERSION_WINDOW = 200;
 
 /** The base flow a library flow extends: the owner's flow whose file the `extends` path names, from the same checkout when two match. */
 async function baseOf(ctx: any, row: Doc<"workflows">): Promise<Doc<"workflows"> | null> {
@@ -97,8 +175,9 @@ async function baseOf(ctx: any, row: Doc<"workflows">): Promise<Doc<"workflows">
 }
 
 /**
- * The library versions a run on this flow executes, the flow first and then
- * each base it extends: the run records them at its start
+ * The library versions a run on this flow executes, the flow first, then
+ * each base it extends, then each segment those versions pinned and the
+ * segments those pinned in turn: the run records them at its start
  * (workflow_runs.flow_versions). Nothing for a flow that does not run from
  * the library, or has no version with content yet: that run resolves its
  * graph as before.
@@ -110,11 +189,36 @@ export async function runFlowVersions(ctx: any, workflowId: Id<"workflows"> | un
   for (let at: Doc<"workflows"> | null = row; at && out.length < 8; at = await baseOf(ctx, at)) {
     if (out.some((x) => x.workflow_id === at!._id)) break;
     const ver = await currentVersion(ctx, at._id);
-    if (!ver) return at === row ? {} : { flow_versions: out };
+    if (!ver) {
+      if (at === row) return {};
+      break;
+    }
     out.push({ workflow_id: at._id, version_id: ver._id });
   }
-  return { flow_versions: out };
+  return { flow_versions: await withSegments(ctx, out) };
 }
+
+/** The versions after each segment their versions pinned, breadth first, each flow and slug once (a runner reads a
+ *  segment by slug, cli daemonGraph.ts parseLibraryRun). A pin whose version keeps no graph is left to the host. */
+async function withSegments(ctx: any, versions: FlowVersions): Promise<FlowVersions> {
+  const out = [...versions];
+  const flows = new Set(out.map((x) => String(x.workflow_id)));
+  const slugs = new Set<string>();
+  for (const x of out) slugs.add(((await ctx.db.get(x.workflow_id)) as Doc<"workflows"> | null)?.slug ?? "");
+  for (let i = 0; i < out.length && out.length < MAX_RUN_VERSIONS; i++) {
+    const ver: Doc<"workflow_versions"> | null = await ctx.db.get(out[i]!.version_id);
+    for (const pin of ver?.segments ?? []) {
+      if (flows.has(String(pin.workflow_id)) || slugs.has(pin.slug) || out.length >= MAX_RUN_VERSIONS) continue;
+      const seg: Doc<"workflow_versions"> | null = await ctx.db.get(pin.version_id);
+      if (!holdsGraph(seg)) continue;
+      flows.add(String(pin.workflow_id));
+      slugs.add(pin.slug);
+      out.push({ workflow_id: pin.workflow_id, version_id: pin.version_id });
+    }
+  }
+  return out;
+}
+const MAX_RUN_VERSIONS = 24;
 
 type FlowVersions = Array<{ workflow_id: Id<"workflows">; version_id: Id<"workflow_versions"> }>;
 
@@ -182,15 +286,15 @@ export const repinLiveRuns = internalMutation({
   },
 });
 
-/** What a runner materializes for a run that recorded library versions (getForDaemon's `library`), in the order it writes them: the flow, then its bases. */
+/** What a runner materializes for a run that recorded library versions (getForDaemon's `library`), in the order it writes them: the flow, then its bases, then its segments. A segment published outside the library keeps its graph apart (graphOfVersion). */
 export async function libraryOfRun(ctx: any, run: Pick<Doc<"workflow_runs">, "flow_versions">): Promise<{ library?: { versions: Array<{ workflow_id: string; version_id: string; slug: string | null; snapshot: Snapshot }> } }> {
   if (!run.flow_versions?.length) return {};
   const versions = [];
   for (const fv of run.flow_versions) {
-    const ver: Doc<"workflow_versions"> | null = await ctx.db.get(fv.version_id);
-    if (!ver?.snapshot) return {};
+    const snapshot = await graphOfVersion(ctx, await ctx.db.get(fv.version_id));
+    if (!snapshot) return {};
     const row: Doc<"workflows"> | null = await ctx.db.get(fv.workflow_id);
-    versions.push({ workflow_id: String(fv.workflow_id), version_id: String(fv.version_id), slug: row?.slug ?? null, snapshot: ver.snapshot });
+    versions.push({ workflow_id: String(fv.workflow_id), version_id: String(fv.version_id), slug: row?.slug ?? null, snapshot });
   }
   return { library: { versions } };
 }
@@ -211,12 +315,14 @@ async function flowFor(ctx: any, userId: Id<"users">, ref: string): Promise<Doc<
 }
 
 async function versionsOf(ctx: any, row: Doc<"workflows">) {
-  const vs: Doc<"workflow_versions">[] = await ctx.db.query("workflow_versions").withIndex("by_workflow_at", (q: any) => q.eq("workflow_id", row._id)).order("asc").take(500);
+  // The newest 500, oldest first.
+  const vs: Doc<"workflow_versions">[] = (await ctx.db.query("workflow_versions").withIndex("by_workflow_at", (q: any) => q.eq("workflow_id", row._id)).order("desc").take(500)).reverse();
   const names = new Map<string, string | null>();
   for (const ver of vs) if (!names.has(String(ver.by))) names.set(String(ver.by), ((await ctx.db.get(ver.by)) as any)?.name ?? null);
   const current = row.runs_from === "library" ? [...vs].reverse().find((x) => x.snapshot)?._id : undefined;
+  // Its own number (seq, which a card's label and a restore name), else its place among the newest 500.
   return vs.map((ver, i) => ({
-    n: i + 1, id: ver._id, at: ver.at, by: names.get(String(ver.by)) ?? null, graph_hash: ver.graph_hash, changed: ver.changed,
+    n: ver.seq ?? i + 1, id: ver._id, at: ver.at, by: names.get(String(ver.by)) ?? null, graph_hash: ver.graph_hash, changed: ver.changed,
     restorable: !!ver.snapshot, current: ver._id === current,
   })).reverse();
 }
@@ -242,15 +348,23 @@ async function restoreCore(ctx: any, userId: Id<"users">, ref: string, version: 
     updated_at: now,
   });
   // The same graph as that version: a new row in the history, so the restore is itself a version.
-  const id = await ctx.db.insert("workflow_versions", { workflow_id: row._id, graph_hash: ver.graph_hash, nodes: ver.nodes, changed: [], by: userId, at: now, snapshot: s });
-  return { slug: row.slug, restored: want.n, version: list.length + 1, version_id: id };
+  const seq = await nextSeq(ctx, row._id);
+  const id = await ctx.db.insert("workflow_versions", { workflow_id: row._id, graph_hash: ver.graph_hash, nodes: ver.nodes, changed: [], by: userId, at: now, snapshot: s, line: LIBRARY_LINE, seq, ...(ver.segments ? { segments: ver.segments } : {}) });
+  await ctx.db.patch(row._id, { version_id: id });
+  return { slug: row.slug, restored: want.n, version: seq, version_id: id };
 }
 
 /** Where a flow's runs read its graph: the library's current version, or the checkout's file. A switch to the library keeps the flow as it stands as its first version with content. */
 async function pinCore(ctx: any, userId: Id<"users">, ref: string, to: "library" | "repo", now = Date.now()) {
   const row = await flowFor(ctx, userId, ref);
   await ctx.db.patch(row._id, { runs_from: to, updated_at: now });
-  if (to === "library" && !(await currentVersion(ctx, row._id))) await recordWorkflowVersion(ctx, row._id, userId, row.origin ? { graph_hash: row.origin.graph_hash, nodes: row.origin.nodes } : undefined, now);
+  // The row stands where its runs now read: the library's current version, or its file's newest push.
+  const standing = to === "library" ? await currentVersion(ctx, row._id) : await fileVersionOf(ctx, row);
+  if (standing) await standAt(ctx, row, { id: standing._id });
+  // A library flow never pushed from a file since it was saved there: its file, as the row last named it, is a version
+  // of its own, so its runs read that checkout.
+  else if (to === "repo") { if (row.origin?.device_id && row.origin.root) await recordWorkflowVersion(ctx, row._id, userId, row.origin, now); }
+  else await recordWorkflowVersion(ctx, row._id, userId, row.origin ? { graph_hash: row.origin.graph_hash, nodes: row.origin.nodes } : undefined, now);
   return { slug: row.slug, runs_from: to };
 }
 

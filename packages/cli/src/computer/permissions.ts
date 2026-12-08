@@ -35,6 +35,7 @@ import { stampComputerRaise } from "./instance.js";
 import { spawnObserved, type ObservedLaunch } from "./launchObserver.js";
 import { launchesThroughOpen, noDesktopSessionReason, runOpen } from "./desktopSession.js";
 import type { ComputerPermissionId, ComputerPermissionStatus, ComputerPermissionStatusResult } from "./types.js";
+import { messagesEnabled } from "../imsg/settings.js";
 
 /**
  * How long to wait for the helper's answer, measured rather than guessed
@@ -273,7 +274,7 @@ export async function openPermissionSettings(permissionId?: ComputerPermissionId
 
   closeExistingSetupHelpers();
   const appPath = base.helperAppPath ?? helperAppPath();
-  const args = permissionId ? ["--permission", permissionId] : ["--permissions"];
+  const args = setupWindowArgs(permissionId);
   await stampComputerRaise();
   // LaunchServices, not a disclaimed spawn: this mode puts a window on screen,
   // and `open` is what gives a bundled app a normal activation. Synchronously,
@@ -281,6 +282,13 @@ export async function openPermissionSettings(permissionId?: ComputerPermissionId
   // it refuses one, that exit code is the only account of why (ct-49674).
   runOpen(["-n", appPath, "--args", ...args], "open the permission settings window");
   return { ...base, launchedHelper: true };
+}
+
+/** The helper's setup window: one grant, or all of them, with the Messages
+ *  rows only on a Mac where Messages is on. */
+export function setupWindowArgs(permissionId?: ComputerPermissionId, messages: boolean = messagesEnabled()): string[] {
+  if (permissionId) return ["--permission", permissionId];
+  return messages ? ["--permissions", "--messages"] : ["--permissions"];
 }
 
 /**
@@ -310,7 +318,11 @@ export interface PermissionResetResult extends ComputerPermissionStatusResult {
   bundleId: string;
 }
 
-/** Clear both TCC rows for the helper's stable identity. macOS keeps them
+/** Every TCC service the helper can hold: its own two, and Messages' Full
+ *  Disk Access and Automation (imsg/service.ts). */
+export const HELPER_TCC_SERVICES = ["Accessibility", "ScreenCapture", "SystemPolicyAllFiles", "AppleEvents"] as const;
+
+/** Clear the helper's TCC rows for its stable identity. macOS keeps them
  *  after an uninstall, so a stale deny needs an explicit way out. */
 export async function resetPermissions(): Promise<PermissionResetResult> {
   // Linux keeps no grants, so there is nothing to clear: report the state.
@@ -320,7 +332,7 @@ export async function resetPermissions(): Promise<PermissionResetResult> {
   if (status.helperUnavailableReason) throw new ComputerError("accessibility_error", status.helperUnavailableReason);
   const bundleId = readBundleId(status.helperAppPath ?? helperAppPath());
   closeExistingSetupHelpers();
-  for (const service of ["Accessibility", "ScreenCapture"]) resetTcc(service, bundleId);
+  for (const service of HELPER_TCC_SERVICES) resetTcc(service, bundleId);
   return { ...(await getPermissionStatus()), bundleId };
 }
 

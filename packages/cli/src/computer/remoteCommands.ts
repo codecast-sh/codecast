@@ -54,7 +54,7 @@ export async function revokeRemote(o: { host: string }): Promise<void> {
   if (!host) die(`no cloud host ${o.host} here (cast hosts ls)`);
   patchHost(host.id, { laptopComputer: undefined });
   // Nothing left on the link: its key goes too, and the daemon closes it.
-  if (host.laptopBrowser === false) {
+  if (host.laptopBrowser === false && !host.laptopMessages) {
     revokeHostClient(host.id);
   }
   console.log(`${fmt.success(icons.check)} ${host.id} no longer drives this Mac's apps; its live sessions are cut off within seconds`);

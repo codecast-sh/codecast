@@ -1,12 +1,10 @@
 /**
  * The command groups that load only when you name them.
  *
- * fastPath.ts describes the shape of the problem: ES imports are hoisted, so a
- * static `import` in index.ts is paid by every invocation, including the ones
- * that never reach the command it registers. index.ts is 18k lines and its
- * static graph was 260 source files and 5.5 MB — `cast --help`, `cast state`
- * and a mistyped verb each loaded the browser engine, the worktree backends,
- * the ssh host plumbing and the capability walkers before printing anything.
+ * ES imports are hoisted (fastPath.ts), so a static `import` in index.ts is
+ * paid by every invocation: `cast --help`, `cast state` and a mistyped verb once
+ * each loaded the browser engine, worktree backends, ssh plumbing and
+ * capability walkers before printing anything.
  *
  * So a group is split in two. Here: the token, its aliases, the positional
  * terms the root help prints, and the description — enough to render
@@ -29,45 +27,15 @@
  *
  * Adding a group is one entry: its token, its description moved here out of the
  * module, and a `load()` that imports the register function, in place of the
- * `registerXCommand(program)` line index.ts had (`cast computer`, ct-49521, and
- * `cast guide`, ct-49544, joined that way). A register function under
- * `computer/` or in `guide.ts` that index.ts also calls directly fails
- * commandGroups.guard.test.ts. ct-49546, ct-49848, ct-49849.
+ * `registerXCommand(program)` line index.ts had (ct-49521, ct-49544). A register
+ * function under `computer/` or in `guide.ts` that index.ts also calls directly
+ * fails commandGroups.guard.test.ts. ct-49546, ct-49848, ct-49849.
  */
 
 import type { Command } from "commander";
-import type { PublishDeps } from "./castApi.js";
-import type { FlowDeps } from "./flowCommand.js";
-import type { RestrictionKey } from "./config/managedPolicy.js";
-
-/** Everything any group's register function asks for: the backend deps every
- *  command needs, plus the one lookup `cast integrations` adds. A register
- *  function destructures the keys it uses, so a wider object is harmless.
- *  Type-only imports, so this stays a leaf at runtime. */
-export interface GroupDeps extends PublishDeps {
-  resolveProjectId: (ref: string) => Promise<string>;
-  /** What `cast flow` reads beyond the backend: the caller's session, its cwd and the team's pool. */
-  flow: FlowDeps;
-}
-
-export interface CommandGroup {
-  /** The first token that names this group. */
-  token: string;
-  /** Alternate first tokens. The first also shows in the root help term. */
-  aliases?: readonly string[];
-  /** Hidden from the root help, as the real command is. */
-  hidden?: boolean;
-  /** Positional terms, exactly as the root help prints them. */
-  args?: readonly string[];
-  /** Whether the real command declares options, which the term shows. */
-  hasOptions?: boolean;
-  /** The group's description. The single copy; the group module reads it back. */
-  description: string;
-  /** The dynamic import of the real registration. Never make this static. */
-  load: () => Promise<(program: Command, deps: GroupDeps) => void>;
-  /** A managed policy restriction that turns the group off, but for the verbs in `allow` (reading, tearing down). */
-  policy?: { key: RestrictionKey; allow?: readonly string[] };
-}
+import type { CommandGroup, GroupDeps } from "./commandGroupTypes.js";
+import { DATA_COMMAND_GROUPS } from "./commandGroupsData.js";
+export type { CommandGroup, GroupDeps } from "./commandGroupTypes.js";
 
 export const COMMAND_GROUPS: readonly CommandGroup[] = [
   // Live artifacts (liveArtifactCommand.ts): one module, three groups, verbs from the shared specs.
@@ -85,6 +53,17 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
     token: "data",
     description: "Read and edit dashboards: data views people and agent sessions build together",
     load: () => import("./liveArtifactCommand.js").then((m) => m.registerDataCommand),
+  },
+  {
+    token: "datasync",
+    description: `Folders outside your repos that every machine of yours shares, such as a tool's local data
+
+  cast datasync        the shared folders: where, declared by which repo, how much
+  cast datasync now    sync them now (the daemon does every minute)
+  cast datasync add <dir>   share a folder under $HOME without a repo declaring it
+
+A repo declares one in .codecast/workspace.toml: [host] data = ["~/.local/share/<tool>/<dir>"].`,
+    load: () => import("./dataSync/command.js").then((m) => m.registerDataSyncCommand),
   },
   {
     token: "sharing",
@@ -157,7 +136,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
   },
   {
     token: "flow",
-    description: "Flows: the team's library (ls, show, run, import, publish, validate), its live flows (show, on, off), and a flow's profile, finders, steps, trials, deploys, judges and moments",
+    description: "Flows: the team's library (ls, show, run, import, publish, validate), this repository's pipeline, its live flows (show, on, off), and a flow's profile, finders, steps, trials, deploys, judges and moments",
     load: () => Promise.all([import("./flowCommand.js"), import("./lineCommand.js"), import("./flowVersionsCommand.js")]).then(([f, l, fv]) => (program: Command, deps: GroupDeps) => {
       const flow = f.registerFlowCommands(program, deps.flow);
       l.registerLineSubcommands(flow, deps);
@@ -183,6 +162,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
   cast devices                          every machine of yours and every team machine opened to you
   cast devices show <device>            one machine: version, sharing, settings, keys, repos
   cast devices share <device> [team]    let a team start sessions on it (they run as you); unshare closes it
+  cast devices reserve <device> <job>   keep it for one job: only work sent by name lands there; unreserve opens it
   cast devices update <device>|--all    update codecast there now
   cast devices rm <device>|--stale      clear offline machines from the list
   cast devices set <device> hooks off   a snippet or machine setting; stable solo|team|off
@@ -211,9 +191,12 @@ Subcommands:
   cast publish comments <slug|path>        Read viewer comments; --resolve <id> | --resolve-all
   cast publish viewers <slug|path>         View count + who opened it (email gate)
   cast publish links <slug|path>           share / manage / edit / source / live URLs
-  cast publish set <slug|path> [flags]     Change gates or title WITHOUT republishing`,
+  cast publish set <slug|path> [flags]     Change gates or title WITHOUT republishing
+  cast publish install <slug|url|path>     Open Codecast's install sheet for a page on this computer
+  cast publish uninstall <slug|url|path>   Open Codecast's confirm to uninstall an installed page
+  cast publish apps                        Pages installed as apps on this computer`,
     load: () => import("./publish.js").then((m) => m.registerPublishCommand),
-    policy: { key: "public_sharing_disabled", allow: ["ls", "rm", "comments", "viewers"] },
+    policy: { key: "public_sharing_disabled", allow: ["ls", "rm", "comments", "viewers", "install", "uninstall", "apps"] },
   },
   {
     token: "cap",
@@ -295,11 +278,24 @@ Examples:
     load: () => import("./signalCommand.js").then((m) => m.registerSignalCommand),
   },
   {
+    token: "deploy",
+    args: ["[targets...]"],
+    hasOptions: true,
+    description: `Release: send every deploy target main has moved past, in the order .codecast/deploy.toml declares, and wait until each is live
+
+  cast deploy                   every release target main moved past, and the push targets it waits on
+  cast deploy cli mobile        just those targets, whatever their policy
+  cast deploy --dry-run         what it would send, wait for and leave alone, and why
+  cast deploy --files "<paths>" only the targets these files touch`,
+    load: () => import("./deployCommand.js").then((m) => m.registerDeployCommand),
+  },
+  {
     token: "line",
     hidden: true,
     description: "The older name for cast flow's working commands: the same subcommands, the same output",
     load: () => import("./lineCommand.js").then((m) => m.registerLineCommand),
   },
+  { token: "advise-close", hidden: true, args: ["<session>"], hasOptions: true, description: "Whether closing a session from the inbox loses anything (Close advice teams)", load: () => import("./closeAdviceCommand.js").then((m) => m.registerAdviseCloseCommand) },
   {
     token: "mod",
     aliases: ["mods"],
@@ -332,6 +328,7 @@ mod's folder (cast mod types rewrites it).`,
 Short ids render as live pills wherever codecast shows prose.`,
     load: () => import("./objCommand.js").then((m) => m.registerObjCommand),
   },
+  { token: "priorities", description: "What you are driving at, inferred from your own sessions, and how far along each is", load: () => import("./prioritiesCommand.js").then((m) => m.registerPrioritiesCommand) },
   {
     token: "shortcuts",
     aliases: ["hotkeys"],
@@ -362,6 +359,23 @@ refused unless --steal (take it) or --keep-both (yours fires first).`,
 (in-N:key); a project's goal_ref is its short id. --task reads the brief a problem
 is grounded against: its own project's, else its workspace's.`,
     load: () => import("./goalsCommand.js").then((m) => m.registerGoalsCommand),
+  },
+  {
+    token: "env",
+    aliases: ["envs"],
+    description: `Environments: the worlds a repo declares (.codecast/envs.toml) that predict a goal, by level L0..L5, and the attempts run on them
+
+  cast env ls | run <key> [--candidate <label>] [--split dev|held] | show <key|ea-N> | link <key> --to L5:<metric> ...
+  cast goal envs <in-N> set L0=<key> L2=<key>`,
+    load: () => import("./envCommand.js").then((m) => m.registerEnvCommand),
+  },
+  {
+    token: "climb",
+    description: `The climb's stations: hill-climb one goal metric through its environments (the climb flow, cast flow run climb --task <ct-N>)
+
+  cast climb gauge|admit|screen|confirm|guard --dir <run_dir/climb>   each exits 0 go on, 3 nothing to promote, 4 spending limit reached
+  cast climb status --dir <dir> [--summary|--json] | refuse <cand-N> -m <why> | experiment --goal <in-N> --metric <key> --lift 0.08`,
+    load: () => import("./climbCommand.js").then((m) => m.registerClimbCommand),
   },
   {
     token: "expectations",
@@ -417,12 +431,11 @@ Subcommands:
   cast state clear               Remove it
   cast state show <session>      Print another session's state
 
---status is your answer to WHO ACTS NEXT, and it decides where the session
-files in the inbox when your turn ends:
+--status answers WHO ACTS NEXT and files the session in the inbox at turn end:
   working   still moving (default)
-  blocked   a human must act to unblock you            → Needs You
-  done      delivered; nothing stalled, review at leisure → Done
-  dormant   a machine wakes you; name the wake in the text → Dormant
+  blocked   a human must act, or you offer them named work, even optional → Needs You
+  done      delivered, no work for them (a You: line is refused) → Done
+  dormant   a machine wakes you; name the wake in the text → Sleeping
 done and dormant cover exactly the turn that declares them: after the next
 wake, declare again or the session returns to Needs You.
 
@@ -485,6 +498,19 @@ Examples:
     load: () => import("./sayCommand.js").then((m) => m.registerSayCommand),
   },
   {
+    token: "text",
+    description: `Text your own person from codecast's number, when they paired a phone
+
+  cast text me "Deploy is green; nothing needs you."
+  cast text me - <<'EOF'
+  ...
+  EOF
+
+Only your own person's paired phone, never anyone else. Refused when they have
+not paired a phone or texted STOP.`,
+    load: () => import("./textCommand.js").then((m) => m.registerTextCommand),
+  },
+  {
     token: "integrations",
     aliases: ["integration"],
     description: `Connect Slack, GitHub, Linear, Gmail and Notion; sync issues into tasks`,
@@ -535,84 +561,13 @@ Subcommands:
   cast ship run --task ct-42 --dry-run  Print what Ship would do, start nothing
   cast ship checkout --dry-run          Plan shipping everything uncommitted in this shared checkout, by session
   cast ship checkout --plan             Ship that plan: commit, replay onto upstream, level, check, deploy, push
+  cast ship land                        Land a flow run's checked commit on main with no pull request (a direct repository's ship command)
   cast ship mark --surface backend      Mark HEAD of this checkout as deployed
   cast ship mark --surface web --sha <sha> --version 1.2.3`,
     load: () => import("./shipCommand.js").then((m) => m.registerShipCommand),
   },
-  {
-    token: "sources",
-    description: `Sources: the feeds of errors, jobs, checks and metrics from a running product
-
-  cast sources ls
-  cast sources add sdk|http <name>        Prints its ingest key and records it in codecast.json
-  cast sources add sentry <name> --org <slug> [--projects a,b]
-  cast sources add posthog <name> [--project-id <id>]
-  cast sources add app <name> --base-url <url>   The product's connector (cast connector), no secret
-  cast sources show|pause|resume|rm|test <source>
-  cast sources set <source> --moment-storage host|codecast   Change one setting, keep the rest
-  cast sources set <source> --moment-retention 30d|keep     How long codecast keeps moment bodies
-  cast sources set <source> --judge-on api|subscription     Where its judges make model calls
-  cast sources key rotate <source>
-
-add and key rotate record the source in the checkout's codecast.json (--write
-<path>, --no-write), which the product commits and reads instead of env vars.
-An app source is called with codecast's signature, so it needs no secret.
-Sentry and PostHog read through the workspace's connection, which holds the
-host and token: cast integrations connect <provider>`,
-    load: () => import("./sourcesCommand.js").then((m) => m.registerSourcesCommand),
-  },
-  {
-    token: "events",
-    description: `Events: what a running product reported, grouped, with the transitions that wake triggers
-
-  cast events ls [--source s] [--since 2h] [-w]     Transitions: new, regressed, spike, check failed...
-  cast events groups [--status open] [--kind error]
-  cast events show eg-N
-  cast events resolve eg-N [--in <release>]
-  cast events ignore eg-N`,
-    load: () => import("./eventsCommand.js").then((m) => m.registerEventsCommand),
-  },
-  {
-    token: "timeline",
-    description: "A workspace's work as major events, oldest first: tasks opened and closed, changes landed",
-    hasOptions: true,
-    load: () => import("./timelineCommand.js").then((m) => m.registerTimelineCommand),
-  },
-  {
-    token: "replay",
-    description: `Replays: what a person did before something broke, as text, as frames of the page and as a repro
-
-  cast replay ls [--source s] [--group eg-N]
-  cast replay show rp-N [--at 1:23]
-  cast replay snap rp-N@1:23 | rp-N@1:00-2:30 [--every 10s]
-  cast replay repro rp-N [--base-url https://app] [--out file]
-  cast replay import --source <posthog|sentry> [--since 30d|all] [--status|--stop]`,
-    load: () => import("./replayCommand.js").then((m) => m.registerReplayCommand),
-  },
-  {
-    token: "metrics",
-    description: `Metrics: watched numbers that alert when they cross a line, and HogQL passthrough
-
-  cast sources ls                                    the source names --source takes
-  cast metrics ls
-  cast metrics add <name> --source <source> --hogql "<q>" --above|--below <n> [--every 1h]
-  cast metrics show|rm mw-N
-  cast metrics backfill [mw-N] [--source <source>]   fill a chart with past values now
-  cast metrics query "<hogql>" --source <source>
-
---source is a posthog or app source's name as cast sources ls prints it, not the provider.`,
-    load: () => import("./metricsCommand.js").then((m) => m.registerMetricsCommand),
-  },
-  {
-    token: "connector",
-    description: `App connector: read and act through the readers and actions your product declares
-
-  cast connector ls | readers|actions|calls|refresh <source>
-  cast connector read <source> <reader> [--arg k=v] [--args -]
-  cast connector do <source> <action> [--arg k=v] [--yes] [--idempotency-key k]
-  cast connector grant|revoke <source> <action>   (a person grants in the browser; this prints where)`,
-    load: () => import("./connectorCommand.js").then((m) => m.registerConnectorCommand),
-  },
+  // Outside data and the person's own data (commandGroupsData.ts): sources, events, mail, iMessage, activity.
+  ...DATA_COMMAND_GROUPS,
   {
     token: "vault",
     aliases: ["secrets"],
@@ -761,22 +716,12 @@ Examples:
   cast guide tasks --json    Machine-readable {topic, version, build_id, body}`,
     load: () => import("./guide.js").then((m) => m.registerGuideCommand),
   },
+  { token: "release", description: "What the Release Captain must act on now: cast release sweep [--team <t>] [--json] [--new] [--quiet] lists each exception with the command that acts, and exits 0 only when one exists (a precheck)", load: () => import("./releaseSweepCommand.js").then((m) => m.registerReleaseCommand) },
+  { token: "repo", description: "A repository's lease across machines: cast repo lease --repo <owner/name> [--holder <text>] -- <cmd...> runs cmd in its turn behind every merge that asked first", load: () => import("./land/repoLeaseCommand.js").then((m) => m.registerRepoCommand) },
+  { token: "slot", description: "Named slots on this machine: at most a few holders of one name at once, none while memory is short (cast config <name>.per_machine <n>)", load: () => import("./slotCommand.js").then((m) => m.registerSlotCommand) },
+  { token: "force-update", args: ["[version]"], hasOptions: true, description: "Set the minimum CLI version machines update to: every machine (platform staff) or a team's (its admins and its Release Captain raise it, its admins lower or clear it)", load: () => import("./forceUpdate.js").then((m) => m.registerForceUpdateCommand) },
+  { token: "ci", description: "codecast's own CI: cast ci run <sha> [--repo <dir>] [--landing <branch>] [--unsandboxed] | request <sha> [--landing <branch>] [--again] [--os <lane>] | record --file <dir>/verdict.json | show <sha> [--json] | log <sha> <job>", load: () => import("./ciCommand.js").then((m) => m.registerCiCommand) },
+  { token: "register", hasOptions: true, description: "Register this agent session for messaging only (run from a Claude Code SessionStart hook)", load: () => import("./relay/commands.js").then((m) => m.registerRegisterCommand) },
+  { token: "unregister", hasOptions: true, description: "End this agent session's messaging-only registration (run from a Claude Code SessionEnd hook)", load: () => import("./relay/commands.js").then((m) => m.registerUnregisterCommand) },
+  { token: "relay", hasOptions: true, description: "Deliver messages to registered herdr and paseo agent sessions on this machine", load: () => import("./relay/commands.js").then((m) => m.registerRelayCommand) },
 ];
-
-const BY_TOKEN = new Map<string, CommandGroup>();
-for (const group of COMMAND_GROUPS) {
-  BY_TOKEN.set(group.token, group);
-  for (const alias of group.aliases ?? []) BY_TOKEN.set(alias, group);
-}
-
-/** The group a first token names, by token or by alias. */
-export function groupForToken(token: string | undefined): CommandGroup | undefined {
-  return token === undefined ? undefined : BY_TOKEN.get(token);
-}
-
-/** One group's spec, for the group module reading its own description back. */
-export function commandGroup(token: string): CommandGroup {
-  const group = BY_TOKEN.get(token);
-  if (!group) throw new Error(`no command group named "${token}"`);
-  return group;
-}

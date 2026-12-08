@@ -65,6 +65,30 @@ export function readPool(env: NodeJS.ProcessEnv = process.env): PoolDevice[] {
   }
 }
 
+/** UIDeviceOrientation: 1 portrait, 2 upside down, 3 landscape left, 4 landscape right. */
+export type SimOrientation = 1 | 2 | 3 | 4;
+
+/** Which way a device is turned, kept beside its lock: the stream helper
+ *  (sim/simstream.m) writes it when it turns the device and reads it to stand
+ *  each frame upright. */
+export function orientationPath(udid: string, dir = lockDir()): string {
+  return path.join(dir, `${udid}.orientation`);
+}
+
+export function readOrientation(udid: string, dir = lockDir()): SimOrientation {
+  try {
+    const o = Number(fs.readFileSync(orientationPath(udid, dir), "utf-8").trim());
+    return o === 2 || o === 3 || o === 4 ? o : 1;
+  } catch {
+    return 1;
+  }
+}
+
+/** The device was booted or shut down: it starts upright again. */
+export function forgetOrientation(udid: string, dir = lockDir()): void {
+  fs.rmSync(orientationPath(udid, dir), { force: true });
+}
+
 export function writePool(devices: PoolDevice[], home: string = process.env.HOME || os.homedir()): void {
   const file = poolFile(home);
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -133,7 +157,8 @@ function readNum(file: string): number | undefined {
   }
 }
 
-export function readLock(udid: string, dir = lockDir()): Omit<PoolEntry, "index" | "name" | "udid"> {
+/** `withOwner: false` skips the `ps` that names the owner's program: the daemon polls this. */
+export function readLock(udid: string, dir = lockDir(), opts: { withOwner?: boolean } = {}): Omit<PoolEntry, "index" | "name" | "udid"> {
   const p = lockPath(udid, dir);
   if (!fs.existsSync(p)) return { state: "free" };
   const pid = readNum(path.join(p, "pid"));
@@ -145,7 +170,7 @@ export function readLock(udid: string, dir = lockDir()): Omit<PoolEntry, "index"
     pid,
     session,
     since: readNum(path.join(p, "since")),
-    owner: alive && pid ? path.basename(psField(pid, "comm")) || undefined : undefined,
+    owner: alive && pid && opts.withOwner !== false ? path.basename(psField(pid, "comm")) || undefined : undefined,
   };
 }
 
@@ -199,6 +224,19 @@ export function acquire(opts: { pool?: PoolDevice[]; preferred?: number; owner?:
     return { device, index: i, ...(reclaimed ? { reclaimed } : {}) };
   }
   return null;
+}
+
+/**
+ * The pool simulator one of these sessions holds, read without spawning
+ * anything, so the daemon can ask on a timer (sim/watch.ts).
+ */
+export function heldBySession(sessions: string[], pool = readPool(), dir = lockDir()): PoolEntry | undefined {
+  if (!sessions.length) return undefined;
+  for (const [index, d] of pool.entries()) {
+    const lock = readLock(d.udid, dir, { withOwner: false });
+    if (lock.state === "held" && lock.session && sessions.includes(lock.session)) return { ...d, index, ...lock };
+  }
+  return undefined;
 }
 
 /**

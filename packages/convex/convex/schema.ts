@@ -1,3 +1,4 @@
+import { changeApprovalRecordValidator } from "./lib/changeApprovalRecordValidator";
 import { permissionRemovalValidator } from "./lib/permissionRemoval";
 import { ruleRequestValidator } from "./lib/permissionRuleRequest";
 import { distributionValidator, updateStateValidator } from "./lib/deviceUpdate";
@@ -15,6 +16,7 @@ import { changeGuideStepValidator, changeGuideValidator } from "./lib/changeGuid
 import { followViewValidator } from "./lib/followView";
 import { TASK_EFFORTS, TASK_PRIORITIES, TASK_STATUS_CATEGORIES, TASK_STATUS_COLORS } from "@codecast/shared/tasks";
 import { taskWaitValidator } from "./lib/taskWaitValidator";
+import { messagingPolicyValidator } from "./lib/messagingPolicyValidator";
 import { DOC_TYPES } from "@codecast/shared/docs";
 import { LINE_CATEGORIES } from "@codecast/shared/contracts/goalsBrief";
 import { proseAnchorValidator } from "./lib/proseAnchorValidator";
@@ -23,27 +25,38 @@ import { codeAnchorValidator } from "./lib/codeAnchorValidator";
 import { lineSlotsValidator } from "./lib/lineSlotsValidator";
 import { workflowEdgeValidator, workflowNodeValidator, workflowSnapshotValidator } from "./lib/workflowGraphValidators";
 import { ccAccountsValidator, ccAutoSwitchStateValidator, ccLoginFlowValidator, ccMintFlowValidator } from "./ccAccountsShared";
+import { mcpLoginFlowValidator } from "./lib/mcpLoginFlow";
 import { cloudAgentBlocksValidator, cloudSessionSyncFields, deviceSettingsValidator, modelInventoryValidator } from "./deviceSettingsShared";
 import { metricValidator } from "./lib/metricSeries";
+import { callSpeakerValidator } from "./lib/callSpeakers";
 import { capabilityTables, teamKitTables } from "./capabilitiesSchema";
 import { externalAuthorValidator } from "./lib/externalAuthor";
 import { chatAttachmentValidator } from "./lib/chatAttachment";
+import { storyScreenValidator } from "./lib/storyScreens";
 import { publishedLineProfileValidator } from "./lib/lineProfileValidator";
 import { signalPlacedValidator } from "./lib/signalPlacedValidator";
+import { predictedValidator, realisedValidator } from "./lib/predictionValidators";
 import { callTables } from "./callsSchema";
 import { googleOAuthTables } from "./googleOAuthSchema";
+import { mcpTables } from "./mcpSchema";
+import { pageAppValidator } from "./lib/pageAppValidator";
 import { roleIconValidator } from "./lib/roleIconValidator";
+import { deliveryTargetValidator } from "./lib/registerOnly";
 import { assistantTables } from "./assistantSchema";
 import { castMachineTables } from "./castMachinesSchema";
+import { daemonCommandClaimTables } from "./daemonCommandClaimsSchema";
+import { dataSyncTables } from "./dataSyncSchema";
 import { oauthConnectorTables } from "./oauthConnectorsSchema";
 import { issueSyncTables, taskExternalValidator, taskCommentExternalValidator } from "./issueSyncSchema";
 import { agentTables } from "./agentSchema";
 import { expectationTables } from "./expectationsSchema";
 import { machineResourceTables } from "./machineResourcesSchema";
+import { deviceStartQueueFields, startQueueFields, subagentFleetFields } from "./startQueuesSchema";
 import { teamHostTables } from "./teamHostsSchema";
 import { accountPoolTables } from "./accountPoolSchema";
 import { managedDeviceTables, teamPolicyValidator } from "./managedDevicesSchema";
 import { externalEventDataValidator, ingestTables } from "./ingestSchema";
+import { envTables, goalEnvValidator } from "./envSchema";
 import { momentsTables } from "./momentsSchema";
 import { liveArtifactTables } from "./liveArtifactsSchema";
 import { pageStateTables } from "./pageStateSchema";
@@ -54,15 +67,20 @@ import { orgRoleTokenTables } from "./orgRoleTokensSchema";
 import { liveFlowTables } from "./liveFlowsSchema";
 import { flowMapTables } from "./flowMapSchema";
 import { sessionFlowTables } from "./sessionFlowsSchema";
+import { priorityTables } from "./prioritiesSchema";
+import { folderMoveFields, folderTables } from "./foldersSchema";
 import { landedChangeTables } from "./landedChangesSchema";
 import { slackTables } from "./slackSchema";
+import { channelTables } from "./channelsSchema";
 import { callRoomTables } from "./callRoomSchema";
 import { passkeyTables } from "./passkeysSchema";
 import { accessLogTables } from "./accessLogSchema";
+import { teamReadKeyTables } from "./teamReadKeysSchema";
 import { dataDeletionTables } from "./dataDeletionsSchema";
 import { eventFilterValidator, pendingEventValidator } from "./lib/eventFilterValidator";
 import { decisionValidator, intentSourceValidator, milestoneValidator, questionValidator, scoreValidator } from "./lib/initiativeValidators";
 import { orgChangeReplyValidator, orgLogSubjectValidator } from "./lib/orgLogValidators";
+import { ENTITY_TYPE } from "./lib/notificationTypes";
 
 // Derived from the single source of truth in @codecast/shared/contracts so the
 // schema, validators, the CLI daemon, and the browser store can never drift.
@@ -133,15 +151,18 @@ export default defineSchema({
   // own module so the capability functions and their tests share one source;
   // spread here because a deploy only ships what this file names.
   ...capabilityTables,
+  ...folderTables,
   ...teamKitTables,
   ...machineResourceTables,
   ...teamHostTables,
   ...accountPoolTables,
   ...managedDeviceTables,
   ...googleOAuthTables,
+  ...mcpTables,
   ...oauthConnectorTables,
   // External data: sources, groups, samples, replays, metric watches, app calls (external-data.md).
   ...ingestTables,
+  ...envTables,
   ...momentsTables,
   ...liveArtifactTables,
   ...pageStateTables,
@@ -152,10 +173,13 @@ export default defineSchema({
   ...liveFlowTables,
   ...flowMapTables,
   ...sessionFlowTables,
+  ...priorityTables,
   ...landedChangeTables,
   ...slackTables,
+  ...channelTables,
   ...passkeyTables,
   ...accessLogTables,
+  ...teamReadKeyTables,
   ...dataDeletionTables,
   ...authTables,
   users: defineTable({
@@ -173,6 +197,8 @@ export default defineSchema({
     // writes "admin"). It grants nothing outside that team; platform-wide
     // operator access is `staff`.
     role: v.optional(v.union(v.literal("member"), v.literal("admin"))),
+    // How every machine of this person recovers a stopped session; device cc_auto_* rows apply only while unset (withPersonRecovery).
+    cc_recovery_mode: v.optional(v.union(v.literal("ask"), v.literal("auto"), v.literal("resume"), v.literal("off"))),
     // Codecast operator: reads every user's daemon logs, sends daemon
     // commands, sets system config. Granted only by migrations:setStaff.
     staff: v.optional(v.boolean()),
@@ -186,6 +212,17 @@ export default defineSchema({
     // refuses a bot as the owner value (bots may still CALL it to park
     // sessions on humans).
     is_bot: v.optional(v.boolean()),
+    // Experiments switched on for this one person by hand (internal mutation
+    // experiments:set); the names live in shared contracts, e.g.
+    // PRIORITY_CARDS_EXPERIMENT in packages/shared/contracts/priorityCard.ts.
+    experiments: v.optional(v.array(v.string())),
+    // Whether this person may be recognized by voice in voice notes
+    // (voiceprints.ts). Absent is off: consent comes before collection, so
+    // with it off nothing about their voice is stored and they are never
+    // suggested as a speaker. Written only by the person (setVoiceIdEnabled).
+    voice_id_enabled: v.optional(v.boolean()),
+    // Whether this person may dictate into text boxes (dictation.ts). Absent is off.
+    dictation_enabled: v.optional(v.boolean()),
     // "anchor" is an anchor's synthetic identity. "slack" is the bridge identity
     // a Slack workspace speaks through when a Slack person has no codecast
     // account (slackSync): one per installation, named after the workspace, and
@@ -215,6 +252,11 @@ export default defineSchema({
     // (devices.last_input_at), so pushes hold until you leave the computer.
     // Read in pushRouter.readPresence.
     machine_wide_presence: v.optional(v.boolean()),
+    // Opt-in: this person's own sessions may read every direct message the
+    // person is in (Slack-mirrored DMs included), as the person would. Off, a
+    // session reads only the DMs it was brought into (chatAccess). Never
+    // extends to an anchor or role session, which answer other people.
+    sessions_read_dms: v.optional(v.boolean()),
     // Codecast-owned default model per agent client (client id → shared-contract
     // option key, e.g. { claude: "fable" }). enqueueStartSession applies it when
     // a launch carries no explicit per-session model, so every managed session
@@ -225,6 +267,9 @@ export default defineSchema({
     // The agent clients this user's pickers show (registry ids). Absent means
     // the registry default (pinnedAgentIds in shared/contracts/agentClients).
     pinned_agents: v.optional(v.array(v.string())),
+    // The registry ids pinned_agents was chosen from, written with it. A client
+    // missing here was added later and follows its own default.
+    pinned_agents_known: v.optional(v.array(v.string())),
     notification_preferences: v.optional(v.object({
       team_session_start: v.boolean(),
       mention: v.boolean(),
@@ -268,6 +313,9 @@ export default defineSchema({
       // dropped (tasks.ts notifyTaskStatus). Absent reads as OFF: status
       // moves are the board's, like Linear's opt-in "status changes".
       task_status_changes: v.optional(v.boolean()),
+      // A laptop or daemon under sustained load (machine_overloaded,
+      // daemon_overloaded). Absent reads as ON.
+      machine_alerts: v.optional(v.boolean()),
     })),
     // Cooldown stamp for the email digest — at most one digest per cooldown
     // window, and items created before this stamp are never re-emailed.
@@ -339,6 +387,11 @@ export default defineSchema({
     ...cloudSessionSyncFields,
     team_share_paths: v.optional(v.array(v.string())),
     muted_members: v.optional(v.array(v.id("users"))),
+    // Projects and folders (a session's git_root, else project_path) whose
+    // sessions ring nobody here unless a session's own setting says otherwise
+    // (lib/sessionWatch.ts).
+    muted_projects: v.optional(v.array(v.id("projects"))),
+    muted_folders: v.optional(v.array(v.string())),
     team_conversations_last_seen: v.optional(v.number()),
     cli_version: v.optional(v.string()),
     cli_platform: v.optional(v.string()),
@@ -476,6 +529,16 @@ export default defineSchema({
     // The library flow a session's change is offered first (flows.md FL4): a
     // flow's slug, set by an admin on /flows. Unset: the shipped `change`.
     default_flow: v.optional(v.string()),
+    // The team's CLI floor: members' machines below it update themselves (a device takes the highest floor that applies).
+    min_cli_version: v.optional(v.string()),
+    // When it was last raised: the release sweep names a machine still below it half an hour later.
+    min_cli_version_at: v.optional(v.number()),
+    // Installed apps (docs/architecture/installed-apps.md), set by an admin
+    // in Team settings (teams.setAppsPolicy): may members install the team's
+    // pages as desktop apps (unset: yes), and may those apps get full access
+    // (unset: no). Read by the page route's ?app=1 (artifacts.appInfoFor).
+    apps_install: v.optional(v.boolean()),
+    apps_full_access: v.optional(v.boolean()),
     // The role that answers for the team: Slack, team chat, @anchor and
     // decision talk (anchors.workspaceAgentRoleOf). Set by an admin in Team
     // settings. Unset: the Head of People.
@@ -615,13 +678,37 @@ export default defineSchema({
     // The member this person reports to in the org chart (orgPeople.ts), a
     // member of the same team. Routing for the chart and the inbox's By
     // reports lens only: it grants no access to anyone's sessions.
+    // Superseded by `managers`: read as a one item list on rows written
+    // before it (orgPeople.managersOf), cleared by the next write.
     reports_to_user_id: v.optional(v.id("users")),
+    // Everyone this person reports to, people and roles, all equal
+    // (docs/architecture/org-people.md P2, P3): an escalation reaches every
+    // one of them and the first answer wins. Written whole by
+    // orgPeople.performSetManagers. Routing only; it grants nobody anything.
+    managers: v.optional(v.array(v.union(
+      v.object({ kind: v.literal("user"), user_id: v.id("users") }),
+      v.object({ kind: v.literal("role"), role_id: v.id("org_roles") }),
+    ))),
     // Decision areas (decisionAreas.ts): whether this member takes the team's
     // decisions, and the projects they decide for. Routing only; an
     // unaddressed decision about one of these projects may be shared to them
     // (decisionRouting.ts).
     takes_decisions: v.optional(v.boolean()),
     focus_project_ids: v.optional(v.array(v.id("projects"))),
+    // Whether this member may pause, lift and roll back the team's production (deploys.md DP17), granted by an
+    // admin; admins hold it without the flag. Separate from any deploy grant.
+    production_pause: v.optional(v.boolean()),
+    // What this person does here (docs/architecture/org-people.md P4,
+    // shared/contracts/personProfile.ts): a title and a one line focus every
+    // session reads at start, labels from the team's vocabulary, and a longer
+    // markdown `about` read on demand (`cast org person`). Written by the
+    // person or an admin (orgPeople.setProfile); `profile_updated` says who
+    // and when.
+    title: v.optional(v.string()),
+    focus: v.optional(v.string()),
+    labels: v.optional(v.array(v.string())),
+    about: v.optional(v.string()),
+    profile_updated: v.optional(v.object({ by: v.id("users"), at: v.number() })),
   })
     .index("by_user_id", ["user_id"])
     .index("by_team_id", ["team_id"])
@@ -645,32 +732,6 @@ export default defineSchema({
     computed_at: v.number(),
     refresh_started_at: v.optional(v.number()),
   }).index("by_user_path", ["user_id", "path"]),
-
-  directory_team_mappings: defineTable({
-    user_id: v.id("users"),
-    path_prefix: v.string(),
-    // The team a share rule sends sessions to. Absent on a "never share"
-    // rule, which has no team: it exists to keep its folder out of every
-    // share, the repository rule included (privacy.ts matchDirectoryMapping).
-    team_id: v.optional(v.id("teams")),
-    auto_share: v.boolean(),
-    // A lock the owner wrote by hand: sessions in this folder are never
-    // shared by any rule. Beats a repository rule from another checkout.
-    private: v.optional(v.boolean()),
-    // Sessions started before this instant stay private. Absent means every
-    // session in the directory is shared, past included. A new mapping is
-    // stamped with its creation time unless the member includes the past.
-    share_since: v.optional(v.number()),
-    // The repository the mapped checkout is a clone of (repositoryKeyOfRemote),
-    // stamped from the sessions recorded there. Sessions in any other clone
-    // or linked worktree of it resolve to this mapping when no path rule
-    // covers them (privacy.ts matchDirectoryMapping).
-    repository: v.optional(v.string()),
-    created_at: v.number(),
-  })
-    .index("by_user_id", ["user_id"])
-    .index("by_user_team", ["user_id", "team_id"])
-    .index("by_team_id", ["team_id"]),
 
   // The SET of team members who OWN a session — the humans whose inboxes it
   // appears in and who receive its notifications. A session has zero or more
@@ -702,6 +763,45 @@ export default defineSchema({
     .index("by_conversation", ["conversation_id"])
     // Membership check / dedupe — is this user already an owner of this session?
     .index("by_conversation_user", ["conversation_id", "user_id"]),
+
+  // A session owned by EVERYONE on a team: every person who is a member of
+  // team_id counts as an owner, worked out at read time from team_memberships
+  // (sessionOwners.ts), so a member who joins later is included and one who
+  // leaves drops out with no row to keep in step. Part of the same owner set
+  // as session_owners: it puts the session in every member's inbox, sends them
+  // its notifications and lets them steer and triage it as co-owners do. The
+  // access stamp turns it into a `team:<id>` grant. One row per conversation
+  // and team.
+  session_team_owners: defineTable({
+    conversation_id: v.id("conversations"),
+    team_id: v.id("teams"),
+    added_by: v.id("users"),
+    added_at: v.number(),
+    note: v.optional(v.string()),
+  })
+    .index("by_conversation", ["conversation_id"])
+    .index("by_team", ["team_id", "added_at"]),
+
+  // One person's own triage of a team session (a session_team_owners row
+  // owns it): their dismiss, stash, snooze and pin. Everyone on the team holds
+  // the session, so these are per person, never the conversation's stamps,
+  // which would hide it from the whole team (lib/viewerTriage.ts). Done and
+  // kill stay on the conversation: they end it for everyone.
+  session_viewer_triage: defineTable({
+    user_id: v.id("users"),
+    conversation_id: v.id("conversations"),
+    inbox_dismissed_at: v.optional(v.number()),
+    inbox_closed_at: v.optional(v.number()),
+    inbox_stashed_at: v.optional(v.number()),
+    inbox_stash_hidden: v.optional(v.boolean()),
+    inbox_dimmed_at: v.optional(v.number()),
+    inbox_snoozed_until: v.optional(v.number()),
+    inbox_pinned_at: v.optional(v.number()),
+    updated_at: v.number(),
+  })
+    .index("by_user", ["user_id"])
+    .index("by_user_conversation", ["user_id", "conversation_id"])
+    .index("by_conversation", ["conversation_id"]),
 
   // A viewer's hide of a session they neither run nor own: a teammate's row on
   // the team board. The owner's own triage lives on the conversation
@@ -750,6 +850,7 @@ export default defineSchema({
       v.literal("pi"),
       v.literal("grok"),
       v.literal("muse"),
+      v.literal("antigravity"),
       // The hosted assistant (plan pl-840): Convex actions run its turns and
       // no device ever claims the row (convex/assistant).
       v.literal("codecast"),
@@ -786,6 +887,18 @@ export default defineSchema({
     // (`--account`). An automatic pin follows the machine's account on the
     // next resume (resumePinFor); a chosen one never moves.
     cc_account_auto: v.optional(v.boolean()),
+    // Set when recovery moved this session ALONE onto an account with room on
+    // the model whose week parked it ("Fable limit") while the fleet runs
+    // another model (lib/modelLimitPins.ts). A resume keeps that pin while
+    // `cc_account` still names `profile` and the account proves room on
+    // `family` (resumePinFor). `tried`: the accounts it was pinned to for
+    // `family`, never picked again for it within a week.
+    cc_account_model_pin: v.optional(v.object({
+      family: v.string(),
+      profile: v.string(),
+      at: v.number(),
+      tried: v.optional(v.array(v.object({ profile: v.string(), at: v.number() }))),
+    })),
     // The Codex account profile this session's PROCESS is running on, recorded
     // by the daemon that launched it. Not a pin like cc_account: Codex reads
     // ~/.codex/auth.json once at start and holds that grant for life, so a
@@ -802,15 +915,23 @@ export default defineSchema({
     // was stalled.
     transcript_revision: v.optional(v.number()),
     is_private: v.boolean(),
+    // The team that owns this session as a whole (a session_team_owners row),
+    // kept by that table's two writers (sessionOwners add/removeSessionTeamOwnerRow).
+    // A copy for one index: the team's inbox window, newest activity first.
+    team_owner_team_id: v.optional(v.id("teams")),
+    // A team session (session_team_owners): who last wrote in it and when, so
+    // the row reads "<name> answered" after everyone was asked for input
+    // (lib/teamSessionAnswer.ts).
+    team_answered_by: v.optional(v.id("users")),
+    team_answered_at: v.optional(v.number()),
     team_visibility: v.optional(v.union(v.literal("summary"), v.literal("full"), v.literal("private"))),
     status: v.union(v.literal("active"), v.literal("completed")),
     share_token: v.optional(v.string()),
     // The owner lets anonymous viewers of the share link suggest messages
     // (guestSuggestions.ts). Each one waits for the owner to send it.
     guest_suggestions: v.optional(v.boolean()),
-    // false: teammates send straight in even while the owner is in the
-    // session. Absent: a teammate's message waits as a suggestion while an
-    // owner is attending the session (teamSuggestions.ts).
+    // Unread: kept only because older rows carry it. A teammate's message
+    // always waits as a suggestion while an owner is attending (teamSuggestions.ts).
     team_suggestions: v.optional(v.boolean()),
     parent_message_uuid: v.optional(v.string()),
     parent_conversation_id: v.optional(v.id("conversations")),
@@ -946,6 +1067,23 @@ export default defineSchema({
     // message takes the pin down and leaves the report and its time standing.
     thread_state_result: v.optional(v.string()),
     thread_state_result_at: v.optional(v.number()),
+    // The priority the priorities pass mapped this session to, and the step of
+    // it the session serves (prioritiesSchema.ts). Written by the pass, by the
+    // person (`priority_set_by: "person"`), by a known link at creation
+    // ("link", lib/priorityLinks) or by the classifier ("classifier",
+    // priorityClassifier.ts). Precedence: person > link > classifier and pass:
+    // the pass never moves the person's or a link's, and may revise the
+    // classifier's, a first guess. It drives the priority line under
+    // the pinned state. `priority_not` lists
+    // the priorities the person said it is not part of: the pass never maps
+    // it to one of them again.
+    priority_id: v.optional(v.id("priorities")),
+    priority_step_key: v.optional(v.string()),
+    priority_set_by: v.optional(v.union(v.literal("pass"), v.literal("person"), v.literal("link"), v.literal("classifier"))),
+    // Filed onto a priority in another workspace than the session's own (lib/prioritySessionVisibility
+    // placedAcrossWorkspaces): written with the link, true or absent. The pass of neither workspace reads or moves it.
+    priority_across: v.optional(v.boolean()),
+    priority_not: v.optional(v.array(v.id("priorities"))),
     // The page an agent offered as a pane (`cast browser pane <url>`). One
     // latest offer, never a list: an agent that started three dev servers is
     // telling the reader about the newest, and a queue of dead addresses reads
@@ -976,10 +1114,27 @@ export default defineSchema({
     // Mirrors the web idle-sound's notified-keys map so one episode pushes
     // once but each new turn can push again.
     needs_input_notified_key: v.optional(v.string()),
+    // The waiting episode last announced to the session's subscribers
+    // (sessionWatch.notifyNeedsInputWatchers), same shape as the key above.
+    watch_notified_key: v.optional(v.string()),
+    // "Every message" subscribers hear a session in coalesced batches
+    // (sessionWatch.flushWatchedActivity): the open batch's flush time, and the
+    // last message time a flush covered.
+    watch_flush_due_at: v.optional(v.number()),
+    watch_flushed_at: v.optional(v.number()),
     // The settle episode that last woke whoever this session reports to: a
     // hand's role (org-roles-standing.md T3), or a spawned worker's parent
     // (workerSettle.ts), so one settle tells once, not once per check.
     hand_wake_notified_key: v.optional(v.string()),
+    // Under the session_owners team feature: when the session's current wait
+    // reached its people (server time), because its agent owner (its role, or
+    // the session it works for) could not be told or passed it up; the
+    // message count it covers, so the next message hands the session's waits
+    // back to the agent (shared waitReachedPeople); and who it reached when no
+    // person owns it (shared waitAudience), whose inbox lists it meanwhile.
+    wait_up_at: v.optional(v.number()),
+    wait_up_count: v.optional(v.number()),
+    wait_up_person: v.optional(v.id("users")),
     // When a spawned worker last `cast send`-ed its parent, cleared by any new
     // input to the worker. A worker that reported its own result does not also
     // get a settle wake sent on its behalf (workerSettle.ts).
@@ -1001,14 +1156,22 @@ export default defineSchema({
     // dismiss clears it (the row moves to Dismissed).
     inbox_stashed_at: v.optional(v.number()),
     inbox_snoozed_until: v.optional(v.number()),
-    // "Stash and hide": the stash survives machine wakes. A trigger firing into
-    // a plain stash pulls the row back into the inbox ("something happened,
-    // show me"); into a hidden stash it keeps working out of sight. Asks still
-    // surface both (blocked declaration, --needs-attention, a stall). Honored
+    // The stash survives machine wakes: every Stash writes it, so a trigger
+    // firing into a stashed session keeps it working out of sight. Asks still
+    // surface it (blocked declaration, --needs-attention, a stall), and so does
+    // a person's own send. A stash without it (one made before Stash meant
+    // this, a call chat's) clears on any send. Honored
     // only while inbox_stashed_at is set — every stash write sets it (true or
     // cleared), so a clear of the stamp needs no companion clear here.
     inbox_stash_hidden: v.optional(v.boolean()),
+    // Dim: the row stays in its inbox section, quieted until its next turn
+    // opens or the agent pins (shared isDimmed derives it; a stale stamp is inert).
+    inbox_dimmed_at: v.optional(v.number()),
     inbox_killed_at: v.optional(v.number()),
+    // A Close (web/phone): equal to the inbox_dismissed_at it stamped while the
+    // row stays closed (shared isClosedSession). Never cleared: an un-hide clears
+    // the dismissed stamp, which ends the equality.
+    inbox_closed_at: v.optional(v.number()),
     pending_kill_generation: v.optional(v.number()),
     inbox_deferred_at: v.optional(v.number()),
     // The user's own rest verdict — where they filed the row (Needs You,
@@ -1047,11 +1210,33 @@ export default defineSchema({
     last_user_message_at: v.optional(v.number()),
     // Who started the latest turn: a person's own send ("person") or a
     // machine-delivered one (a wake, a session message, a program's send).
-    // Written by messages.ts through lib/userSend.turnOrigin; tool results and
+    // Written by messages.ts through lib/userSend.turnOpener; tool results and
     // noise leave it alone. A standing session's turn a person started files
     // in the inbox like any session's (inboxProjection placeInboxRow).
     last_turn_origin: v.optional(v.union(v.literal("person"), v.literal("machine"))),
+    // The person whose send started that turn, set only while last_turn_origin
+    // is "person" (lib/userSend.turnOpenerPatch). A brief the session writes
+    // while working on it is theirs (actingPersonOf), not its runner's.
+    last_turn_by: v.optional(v.id("users")),
+    // When the latest turn opened, of any origin: the message time of the
+    // newest turn opener (lib/userSend.turnOpenerPatch). A pin older than it
+    // is not the agent's word on that turn, so the inbox does not park on it
+    // (inboxPlacement rowPinPredatesTurn).
+    last_turn_at: v.optional(v.number()),
+    // When a person last sent the session something that starts a turn, a bare
+    // "yes" included (lib/userSend.pinTurnKind; last_turn_origin skips those).
+    // A Ship run reads it to see a person take its subject over (cli
+    // workflow/subjectPark.ts).
+    last_person_turn_at: v.optional(v.number()),
+    tool_blocker: v.optional(v.object({ tool: v.string(), at: v.number() })), // setup only a person can do, open until the next turn opens (contracts openToolBlocker)
     is_subagent: v.optional(v.boolean()),
+    // True when this session has no process of its own: it runs inside its
+    // parent's (a Claude Code Task/Agent subagent transcript under
+    // <session>/subagents/, or a codex child running inside its lead). Every
+    // process gate reads it through runsInParentProcess (@codecast/shared
+    // contracts/runsInParent). Written true or false on every new row; absent
+    // only on legacy rows until runsInParentBackfill stamps them.
+    runs_in_parent: v.optional(v.boolean()),
     // Started with nobody watching (`cast spawn --unattended`, a role's hand).
     // Read through isUnattendedConversation (@codecast/shared), which also
     // counts workers, workflow stations, trigger runs and standing sessions.
@@ -1244,18 +1429,8 @@ export default defineSchema({
       v.literal("merged"),
       v.literal("archived")
     )),
-    // The subagent fleet (subagentFleet.ts, shared/contracts/subagentFleet):
-    // a `cast spawn --subagent` row holds a slot ("running") or waits for one
-    // ("queued"); absent once the worker ends or for rows the fleet never
-    // counted. `subagent_slot_at` orders the queue, `subagent_slot_device` is
-    // the machine it counts against, `subagent_caps` the limits it was
-    // spawned under, and `subagent_queued_start` the start a queued row runs
-    // when a slot frees.
-    subagent_slot: v.optional(v.union(v.literal("running"), v.literal("queued"))),
-    subagent_slot_at: v.optional(v.number()),
-    subagent_slot_device: v.optional(v.string()),
-    subagent_caps: v.optional(v.object({ per_session: v.number(), per_machine: v.number() })),
-    subagent_queued_start: v.optional(v.any()),
+    ...subagentFleetFields,
+    ...startQueueFields,
     // Bring this isolated worker's changes into its parent's checkout when it
     // finishes done (agent definition merge_back, or cast spawn --merge-back).
     merge_back_on_done: v.optional(v.boolean()),
@@ -1286,6 +1461,38 @@ export default defineSchema({
     // read per execution. Absent = "none". Semantic (not churn), so it rides
     // the sync log.
     armed_trigger_kind: v.optional(v.union(v.literal("none"), v.literal("standing"), v.literal("once"))),
+    // Denormalized: the wake a parked session has that the server can see —
+    // "blocker" (an open task in its active task's blocked_by), "run" (a live
+    // routine run it spawned on its own work and machine), or "wait" (only
+    // waits stand, on its active task or set on another; lib/parkedWake.ts). Kept
+    // true by makeParkedWakeDb beneath every wrapped mutation, so the inbox
+    // projection counts it as a verified wake off the row alone. Absent =
+    // "none". Semantic, so it rides the sync log.
+    parked_wake_kind: v.optional(v.union(v.literal("none"), v.literal("run"), v.literal("blocker"), v.literal("wait"))),
+    // The tasks this session parked on by setting a wait while holding
+    // another (taskWaits.addWaitCore / joinWait, `parked: true`), newest last,
+    // at most PARKED_ON_CAP. A wait there that still owes this session a wake
+    // is a "wait" above; the recompute drops a task once nothing there is
+    // owed, and the field with it.
+    parked_on_task_ids: v.optional(v.array(v.id("tasks"))),
+    // What the session's dormant pin waits on (`cast state --status dormant
+    // --on <ref>`, contracts/waitingOn): a session's conversation id (a short
+    // id collides across workspaces; `label` holds it for display), a task's
+    // short id, a pull request's "owner/repo#N" or a person's "@handle".
+    // Cleared by any later pin without --on, and by the wake it waits for
+    // (lib/waitingOn.ts). Absent = no declared wait. A person's wait holds
+    // the card it asked them (decision_id), whose answer is the wake, and the
+    // card that went to the session's own person when it sat a day
+    // unanswered (escalation_id; lib/personWait.ts).
+    waiting_on: v.optional(v.object({
+      kind: v.union(v.literal("person"), v.literal("session"), v.literal("task"), v.literal("pr")),
+      ref: v.string(),
+      label: v.optional(v.string()),
+      at: v.number(),
+      decision_id: v.optional(v.id("session_decisions")),
+      escalation_id: v.optional(v.id("session_decisions")),
+    })),
+    ...folderMoveFields,
     // The pull request this session shepherds, folded for the inbox card and
     // the thread state panel. Single writer: prShepherd.refreshConversationPrStatus.
     // state mirrors pull_requests.shepherd_state.
@@ -1338,6 +1545,10 @@ export default defineSchema({
     // only manages sessions whose owner_device_id matches its own device id.
     // "Move to remote" flips this from the local device to the Mac's device.
     owner_device_id: v.optional(v.string()),
+    register_only: v.optional(v.boolean()),
+    registered_at: v.optional(v.number()),
+    delivery_target: v.optional(deliveryTargetValidator),
+    ended_at: v.optional(v.number()),
     // DENORMALIZED CACHE of the PRIMARY (first-added, still-present) owner. The
     // canonical owner store is the session_owners join table — a session may have
     // SEVERAL owners and this single field cannot express that, so never branch
@@ -1391,6 +1602,27 @@ export default defineSchema({
     // it. Absent on rows from before the stamp: read as filed, and
     // `migrations:releaseFolderHeldSessions` sorts them by the org log.
     org_role_hold: v.optional(v.union(v.literal("bound"), v.literal("filed"))),
+    // Under the session_owners team feature (shared contracts/sessionOwners):
+    // a role started it on its own (spawn.recordHandStart: a hand, a line
+    // run), so it has no implicit starter owner. Stamped on every team; read
+    // only where the feature is on. `ownerMigrations:backfillRoleStarted`
+    // stamps sessions from before the field.
+    role_started: v.optional(v.boolean()),
+    // When a person took it over from the session it works for: the parent
+    // (parent_conversation_id) no longer owns it, until someone puts it back
+    // (restore_parent).
+    parent_released_at: v.optional(v.number()),
+    // The role an owners change took off it (a take-over, or the role's ×):
+    // the owners menu suggests it first. Cleared when that role owns it again.
+    released_role_id: v.optional(v.id("org_roles")),
+    // When a person dragged this standalone session under its parent
+    // (parent_conversation_id): the inbox places it with that parent.
+    // Placement only: whether it has a process of its own is runs_in_parent.
+    // Cleared on detach.
+    adopted_at: v.optional(v.number()),
+    // Stamped on every owner write under the feature (people, role, parent
+    // release), so a client holding the owners refetches them.
+    owners_changed_at: v.optional(v.number()),
     // RETIRED (org-staffing.md S28): the escalation stamp `cast escalate` wrote.
     // Nothing reads or writes it. It stays in the schema only until
     // `migrations:clearEscalationStamps` has run in prod (rows still carry it,
@@ -1482,12 +1714,19 @@ export default defineSchema({
     .index("by_forked_from", ["forked_from"])
     .index("by_git_branch", ["git_branch"])
     .index("by_parent_conversation_id", ["parent_conversation_id"])
+    // A parent's adopted workers (adopted_at, a session a person dragged under
+    // it): the inbox read sends every one on the parent's card, past the
+    // newest-children cap. Both keys change only on an adopt or a detach.
+    .index("by_parent_adopted", ["parent_conversation_id", "adopted_at"])
     // Sparse and STATIC key (spawned_by never changes after creation, so no
     // write amplification — the cost that killed by_user_updated_at above).
     // Powers the hide cascade: killing/stashing a team lead must find its
     // teammates (spawned_by + agent_team_name), which by_parent_conversation_id
     // can't see. See cascadeHideToNestedChildren (cleanup.ts).
     .index("by_spawned_by", ["spawned_by_conversation_id"])
+    // The waits that reached a person no owner row names (wait_up_person): the
+    // inbox scan's window for them.
+    .index("by_wait_up_person", ["wait_up_person", "wait_up_at"])
     .index("by_handed_off_from", ["handed_off_from_conversation_id"])
     .index("by_user_pinned", ["user_id", "inbox_pinned_at"])
     // The adopted window (scanInboxConversations): nested rows the person
@@ -1504,6 +1743,11 @@ export default defineSchema({
     // same index — a parked parent's children carry its stamp (the hide
     // cascade) and every caller discards them.
     .index("by_user_plain_updated", ["user_id", "is_subagent", "inbox_pinned_at", "inbox_dismissed_at", "inbox_stashed_at", "inbox_snoozed_until", "updated_at"])
+    // The owners model's nested window (scanInboxConversations): the subagents
+    // a person released from their parent, newest release first. Only the
+    // releaseParent write sets parent_released_at, so the range holds nothing
+    // else and each key is written once.
+    .index("by_user_subagent_released", ["user_id", "is_subagent", "parent_released_at"])
     .index("by_user_live_dismissed", ["user_id", "is_subagent", "inbox_killed_at", "inbox_dismissed_at"])
     .index("by_user_live_stashed", ["user_id", "is_subagent", "inbox_killed_at", "inbox_stashed_at"])
     .index("by_user_profile_pinned", ["user_id", "profile_pinned_at"])
@@ -1512,7 +1756,12 @@ export default defineSchema({
     // on demand — the inbox scan excludes killed rows, so this is their one
     // server channel.
     .index("by_user_killed", ["user_id", "inbox_killed_at"])
+    // The Closed shelf's closes (listClosedSessions), newest-first.
+    .index("by_user_closed", ["user_id", "inbox_closed_at"])
+    // A team's team sessions by activity: every member's inbox window of them.
+    .index("by_team_owner_updated", ["team_owner_team_id", "inbox_killed_at", "updated_at"])
     .index("by_owner_device", ["user_id", "owner_device_id"])
+    .index("by_owner_device_register_only", ["user_id", "owner_device_id", "register_only", "ended_at"])
     // A device's live rows (cloud.hostSessions): a host that has run thousands
     // of stations reads only the ones still active, not its whole history.
     .index("by_owner_device_status", ["user_id", "owner_device_id", "status"])
@@ -1528,7 +1777,13 @@ export default defineSchema({
     // Sparse and written only at a worker's start, queue and end: the fleet's
     // running and queued rows for one user (subagentFleet.ts).
     .index("by_user_subagent_slot", ["user_id", "subagent_slot", "subagent_slot_at"])
+    // Sparse: only rows waiting in the work queue, in drain order (workQueue.ts).
+    .index("by_user_start_queue", ["user_id", "start_queue_key"])
     .index("by_restored_from", ["restored_from_conversation_id"])
+    // Sparse and written only by the priorities pass: the sessions one
+    // priority holds (priorityPassRun.ts, priorities.ts). No updated_at key,
+    // so a heartbeat never rewrites an entry.
+    .index("by_priority", ["priority_id"])
     // `persistent` and `anchor_id` are plain fields with no index: anchors
     // resolve their conversation via anchors.conversation_id, and no query
     // scans conversations by either field. Indexes on written-to tables are
@@ -1542,6 +1797,12 @@ export default defineSchema({
     .index("by_org_role", ["org_role_id"])
     // Sparse: the one row that IS a role's standing session (T1).
     .index("by_standing_role", ["standing_role_id"])
+    // Sparse: the sessions holding a task (active_task_id). Powers
+    // parked_wake_kind's recompute when that task's blockers move (lib/parkedWake.ts).
+    .index("by_active_task", ["active_task_id"])
+    // Sparse: the sessions a dormant pin parks on a session or task (waiting_on).
+    // A session settling or a task closing wakes only these (lib/waitingOn.ts).
+    .index("by_waiting_on", ["waiting_on.kind", "waiting_on.ref"])
     .searchIndex("search_title_v2", {
       searchField: "title",
       filterFields: ["user_id"],
@@ -1583,6 +1844,9 @@ export default defineSchema({
     // interrupts the turn and moves anyway. 0 = interrupt immediately.
     wait_for_idle_ms: v.number(),
     interrupt_on_timeout: v.optional(v.boolean()),
+    // A move back from a cloud host that brings the conversation and leaves
+    // the host checkout's files where they are (other sessions' work there).
+    leave_files: v.optional(v.boolean()),
     // Sessions transferred in parallel per executor (SSH transfers).
     concurrency: v.number(),
     // The local daemons that run this batch, one command each.
@@ -1800,8 +2064,16 @@ export default defineSchema({
       v.object({ kind: v.literal("user"), user_id: v.id("users") }),
       v.object({ kind: v.literal("role"), role_id: v.id("org_roles") }),
     ),
+    // Everyone else the role reports to, each a full manager equal to
+    // `reports_to` (docs/architecture/org-people.md P3). `reports_to` is only
+    // the line the chart draws it on; routing reads all of them through
+    // shared/contracts/orgLead.roleManagers. Written with reports_to by
+    // orgRoles.performSetRoleManagers.
+    also_reports_to: v.optional(v.array(v.union(
+      v.object({ kind: v.literal("user"), user_id: v.id("users") }),
+      v.object({ kind: v.literal("role"), role_id: v.id("org_roles") }),
+    ))),
     status: v.union(v.literal("active"), v.literal("paused"), v.literal("retired")),
-    charter: v.optional(v.string()), // short free text for now; a doc later
     anchor_id: v.optional(v.id("anchors")), // reserved: the standing session
     // Chat channels whose lines ride the role's wake frame (agent-channels.md
     // C1/C2 pull mode). Edited by orgChannels.follow/unfollow.
@@ -2008,6 +2280,8 @@ export default defineSchema({
     .index("by_scope_user", ["scope_user_id"])
     .index("by_team_handle", ["team_id", "handle"])
     .index("by_scope_user_handle", ["scope_user_id", "handle"])
+    // Every team's @release, for a CLI release telling other teams (teamCliFloor.tellOtherTeams).
+    .index("by_handle", ["handle"])
     .index("by_short_id", ["short_id"]),
 
   // The audit trail of a role's scope (docs/architecture/scopes-and-feed.md
@@ -2275,7 +2549,7 @@ export default defineSchema({
     digest: v.string(),
     project_id: v.id("projects"),
     role_id: v.optional(v.id("org_roles")),
-    host: v.optional(v.object({ machine: v.string(), dir: v.string() })),
+    host: v.optional(v.object({ machine: v.string(), dir: v.string(), device_id: v.optional(v.string()) })),
     phase: v.union(v.literal("awaiting_host"), v.literal("ready"), v.literal("upgrading"), v.literal("retired")),
     update_policy: v.union(v.literal("manual"), v.literal("canary"), v.literal("stable")),
     // An accepted upgrade change (H9) waits here for the host step (bind --to).
@@ -2653,6 +2927,15 @@ export default defineSchema({
     conversation_id: v.optional(v.id("conversations")),
     message_index: v.optional(v.number()),
     tags: v.optional(v.array(v.string())),
+    // The repository the decision governs ("owner/name", getRepoKeyFromRemote)
+    // and the paths in it, repo-relative files or directories ending in "/".
+    // `cast decisions --touching` matches a diff against these, so a reviewer
+    // finds the decisions a change could break.
+    repo: v.optional(v.string()),
+    files: v.optional(v.array(v.string())),
+    // A later decision that reversed this one. A superseded decision binds
+    // nothing; it stays for the history.
+    superseded_by: v.optional(v.id("decisions")),
     // "automatic" when consolidated from a session insight (projectMemory.ts);
     // absent when a person or agent recorded it with `cast decisions add`.
     source: v.optional(v.literal("automatic")),
@@ -2845,6 +3128,11 @@ export default defineSchema({
     // Optional only for backward compat with rows created before this field existed (backfilled
     // to from_user_id, which they're equal to); enqueuePendingMessage always sets it on new rows.
     owner_user_id: v.optional(v.id("users")),
+    // The device that delivers this row as it was queued: its conversation's owner_device_id, or "none" for an unowned
+    // conversation (pendingMessageWrites.ts). A daemon reads its own rows through it before any other device's, since
+    // the account's 500 oldest rows read whole let one device's stuck backlog hide every other device's messages
+    // (Dec 1). A hint for the read only: the live conversation decides who delivers. Unset on rows from before it.
+    target_device_id: v.optional(v.string()),
     // The sender's own conversation, captured so the cron can tell the sending session when a
     // cross-user message can't be delivered (the "remote not responding" feedback path).
     from_conversation_id: v.optional(v.id("conversations")),
@@ -2868,6 +3156,15 @@ export default defineSchema({
     // the echo can tell a person's message from one a program queued in
     // their name (a spawn brief, an account-switch "continue").
     human: v.optional(v.boolean()),
+    // "composer": a signed-in person sent this from the web or phone composer
+    // (a session login, never an API token). Server-set at those sends only;
+    // absent reads as a program (lib/messageProvenance.ts). Unlike `human`,
+    // no caller can declare it.
+    channel: v.optional(v.literal("composer")),
+    // With channel "composer": the words the person typed in the box, before
+    // the composer folded in quotes, mention context or attachments. The part
+    // of the message that is theirs (lib/messageProvenance.typedPart).
+    typed_text: v.optional(v.string()),
     status: v.union(
       v.literal("pending"),
       v.literal("injected"),
@@ -2897,6 +3194,9 @@ export default defineSchema({
     // queue where it can be moved or merged, and released (releaseQueued)
     // when the turn ends. Ordinary sends never release these.
     queued: v.optional(v.boolean()),
+    // Work a session handed another out of sight (enqueuePendingMessage.quiet): a hidden
+    // stash survives it, and survives its risk resend too (executionBindings), which reads it here.
+    quiet: v.optional(v.boolean()),
     delivered_at: v.optional(v.number()),
     // The transcript message this row's echo produced. Stamped when the echo
     // adopts the row (content rewrite, client_id, images, from_user_id). Lets a
@@ -2948,12 +3248,16 @@ export default defineSchema({
     resend_of_delivery_id: v.optional(v.string()),
   })
     .index("by_conversation_id", ["conversation_id"])
+    // The rows a session's queue held around a moment (originator.queuedNear): a terminal line's words checked
+    // against what the queue sent then, without reading a long-lived session's whole queue.
+    .index("by_conversation_created", ["conversation_id", "created_at"])
     .index("by_conversation_status", ["conversation_id", "status"])
     .index("by_conversation_status_kill_generation", ["conversation_id", "status", "kill_generation"])
     .index("by_user_status", ["from_user_id", "status"])
     // The daemon polls by the TARGET owner (owner_user_id), not the sender, so a teammate's
     // message lands in the right daemon's queue. Replaces by_user_status for delivery routing.
     .index("by_owner_status", ["owner_user_id", "status"])
+    .index("by_owner_status_device", ["owner_user_id", "status", "target_device_id"])
     // Lets the global retryStuckMessages cron read ONLY the handful of non-terminal
     // rows instead of `.filter()`-scanning the entire table (which read-conflicts
     // with every addMessages pending-write → OCC stampede → 60s sync timeouts).
@@ -3005,6 +3309,7 @@ export default defineSchema({
         v.literal("pi"),
         v.literal("grok"),
         v.literal("muse"),
+        v.literal("antigravity"),
       ),
       transport: v.union(v.literal("tmux"), v.literal("app-server"), v.literal("external")),
       project_path: v.string(),
@@ -3095,6 +3400,7 @@ export default defineSchema({
       v.literal("pi"),
       v.literal("grok"),
       v.literal("muse"),
+      v.literal("antigravity"),
     ),
     transport: v.union(v.literal("tmux"), v.literal("app-server"), v.literal("external")),
     project_path: v.string(),
@@ -3142,6 +3448,7 @@ export default defineSchema({
       v.literal("pi"),
       v.literal("grok"),
       v.literal("muse"),
+      v.literal("antigravity"),
     )),
     runtime_id: v.optional(v.string()),
     handle: v.optional(v.string()),
@@ -3303,6 +3610,12 @@ export default defineSchema({
     // An operator's hold on this device's line slots (linePool.holdLine): its checkouts stay in the pool with no room,
     // whatever the heartbeat reports, for a machine that cannot finish a run (no Codex for Review) and cannot be reached.
     line_hold: v.optional(v.object({ why: v.string(), at: v.number() })),
+    // The one job this machine is kept for (e.g. "Union line"), set by its owner in Settings → Machines or
+    // `cast devices reserve`. Automatic placement never picks it (deviceRouting.pickOwnerDevice and every
+    // other picker go through isReservedDevice): work reaches it only by name (a --device pick, a move, a
+    // line slot) or because it already runs there. Absent means any work may land here.
+    reserved_for: v.optional(v.string()),
+    ...deviceStartQueueFields,
     // Git-plane health per repo with live sessions on this device (gitPlane.ts),
     // heartbeat-reported: is origin a real rendezvous URL, does fetch succeed,
     // how far HEAD sits from upstream. Metadata only — never file content or
@@ -3358,14 +3671,12 @@ export default defineSchema({
     // sign-in, expired, turned off for the account: CloudAgentSetupBlock),
     // heartbeat-reported, so Settings does not call it connected.
     cloud_agent_blocks: v.optional(cloudAgentBlocksValidator),
-    // Auto-switch on usage limits: when on, limit-parked sessions trigger a
-    // server-side check that switches this machine to the best saved profile
-    // and revives them, retrying until unblocked or every account is spent.
-    // Web-set (setAutoSwitchAccounts); the heartbeat never writes these.
+    // Auto-switch on usage limits: limit-parked sessions switch this machine to the best saved profile and revive,
+    // retrying until unblocked or every account is spent. Legacy per-machine form of users.cc_recovery_mode
+    // (read only while that is unset); the heartbeat never writes these.
     cc_auto_switch: v.optional(v.boolean()),
     // Same-account resume once the limit window resets (no switch). Only an
-    // explicit true turns it on; unset is off (recoveryModeOf).
-    // Web-set (setAutoContinueAccounts). Shares cc_auto_switch_state.
+    // explicit true turns it on; unset is off (recoveryModeOf). Shares cc_auto_switch_state.
     cc_auto_continue: v.optional(v.boolean()),
     // Ask before changing accounts. When on, a limit that would trigger an
     // account switch instead records a PROPOSAL (cc_auto_switch_state
@@ -3379,6 +3690,8 @@ export default defineSchema({
     // The in-flight browser sign-in round trip (web CTA → daemon `claude auth
     // login` → outcome). Web-set to pending; daemon-set to confirmed/rejected.
     cc_login_flow: v.optional(ccLoginFlowValidator),
+    // The in-flight MCP server sign-in on this machine (convex/mcpLogin.ts).
+    mcp_login_flow: v.optional(mcpLoginFlowValidator),
     // Deprecated rollout field. Per-session account tokens are always enabled;
     // retained while existing device rows and older clients still carry it.
     cc_session_tokens: v.optional(v.boolean()),
@@ -3424,6 +3737,12 @@ export default defineSchema({
   })
     .index("by_user_id", ["user_id"])
     .index("by_user_device", ["user_id", "device_id"]),
+
+  relay_heartbeats: defineTable({
+    user_id: v.id("users"),
+    device_id: v.string(),
+    last_seen: v.number(),
+  }).index("by_user_device", ["user_id", "device_id"]),
 
   // The last transfer outcome per ordered pair of one owner's machines
   // (peerLinks.ts): from = the source that served, to = the requester.
@@ -3593,14 +3912,22 @@ export default defineSchema({
     // commits a millisecond apart): what orders main, so a target's waiting
     // queue is the commits after its live sha (deploys.md DP12).
     main_at: v.optional(v.number()),
+    // The GitHub login that pushed it onto the default branch (the push webhook's pusher, which GitHub
+    // authenticates; author_login is derived from an email anyone can set). Red main wakes only its sessions.
+    pushed_by: v.optional(v.string()),
   })
     .index("by_repository_main", ["repository", "main_at"])
     .index("by_conversation_id", ["conversation_id"])
+    // Whether any of a session's commits reached main, in one read (priorityRead's shipped).
+    .index("by_conversation_main", ["conversation_id", "main_at"])
     .index("by_timestamp", ["timestamp"])
     .index("by_sha", ["sha"])
     .index("by_repository", ["repository"])
     .index("by_repository_timestamp", ["repository", "timestamp"])
-    .index("by_team_timestamp", ["team_id", "timestamp"]),
+    .index("by_team_timestamp", ["team_id", "timestamp"])
+    // Walked one row per repository to list the repositories a team's
+    // activity names (repos.ts repositoriesForUser).
+    .index("by_team_repository", ["team_id", "repository"]),
 
   // Per-edit file changes materialized at message ingest (materializeFileChanges
   // in messages.ts). Lets the diff viewer show the full session diff without
@@ -3743,6 +4070,9 @@ export default defineSchema({
     updated_at: v.number(),
     merged_at: v.optional(v.number()),
     closed_at: v.optional(v.number()),
+    // The commit the merge put on the base branch (a squash, a merge commit, or the last rebased commit): what a
+    // deploy must hold for the change to be live (deployReach.ts).
+    merge_commit_sha: v.optional(v.string()),
     // Live state mirrored from GitHub by the webhook processors and the merge
     // state refresh (githubWebhooks / prShepherd). Every field is optional so
     // rows that predate it stay valid.
@@ -3804,7 +4134,7 @@ export default defineSchema({
     // ct- ids parsed from title, body and head_ref.
     task_ids: v.optional(v.array(v.id("tasks"))),
     // Tasks with a wait still waiting on this PR (task-graph.md TG2), so a
-    // state or checks move settles only them. Added by taskWaits.writeWaits,
+    // state or checks move settles only them. Added by lib/waitWrite.writeWaits,
     // pruned by taskWaits.settlePr.
     waiting_task_ids: v.optional(v.array(v.id("tasks"))),
     // Shepherd: the session that owns this PR until it merges. One standing
@@ -3820,6 +4150,10 @@ export default defineSchema({
     shepherd_last_wake_at: v.optional(v.number()),
     shepherd_last_wake_reason: v.optional(v.string()),
     shepherd_wake_count: v.optional(v.number()),
+    // The `approval` status codecast last worked out for the head (changeApprovals.ts): its state and words, the
+    // judged diff's key and files, the run behind the pull request, and the first head that run pushed.
+    // "unposted": worked out, but the app could not post it (the reason is the description).
+    approval: v.optional(changeApprovalRecordValidator),
   })
     .index("by_team_id", ["team_id"])
     .index("by_github_pr_id", ["github_pr_id"])
@@ -3831,7 +4165,38 @@ export default defineSchema({
     .index("by_repository_head", ["repository", "head_sha"])
     .index("by_shepherd_conversation", ["shepherd_conversation_id"])
     // A team's pull requests touched in a trailing window (page data readers).
-    .index("by_team_updated", ["team_id", "updated_at"]),
+    .index("by_team_updated", ["team_id", "updated_at"])
+    // Walked one row per repository (repos.ts repositoriesForUser).
+    .index("by_team_repository", ["team_id", "repository"]),
+
+  // A person's approval of a change to judged paths (ct-100350, changeApprovals.ts): a Ship press in codecast that
+  // listed the judged files beside the button, or a person's Ship on a run's card. Bound to the judged diff's key (its
+  // patch id, lib/judgedDiff.ts), so it carries while that diff is unchanged. A press is untied (no pr_number,
+  // judged_key) until the run it started pushes its first head; Revise or Drop on the run's card revokes.
+  change_approvals: defineTable({
+    repository: v.string(),
+    pr_number: v.optional(v.number()),
+    judged_key: v.optional(v.string()),
+    files: v.array(v.string()),
+    user_id: v.id("users"),
+    // "engineer_yes": for a change Cam asked for, an engineer's in-person yes before the build; like a press, it covers
+    // the judged files of the diff it was first tied to, never a mechanism.
+    source: v.union(v.literal("ship_press"), v.literal("card"), v.literal("engineer_yes")),
+    conversation_id: v.optional(v.id("conversations")),
+    workflow_run_id: v.optional(v.id("workflow_runs")),
+    task_id: v.optional(v.id("tasks")),
+    decision_id: v.optional(v.id("session_decisions")),
+    head_sha: v.optional(v.string()),
+    revoked_at: v.optional(v.number()),
+    created_at: v.number(),
+  })
+    .index("by_pr_key", ["repository", "pr_number", "judged_key"])
+    .index("by_run", ["workflow_run_id"])
+    // A landing's approvals: keyed by its run and the diff key, never a pull request number.
+    .index("by_run_key", ["workflow_run_id", "judged_key"])
+    // And the task's: another run of the same task (one that stopped, then ran again) carries its approval of the same diff.
+    .index("by_task_key", ["task_id", "judged_key"])
+    .index("by_conversation", ["conversation_id", "created_at"]),
 
   // A change guide a model wrote for a pull request whose author wrote none
   // (prGuides.ts, the PR page's Guide tab). One row per write, the newest
@@ -4234,6 +4599,9 @@ export default defineSchema({
     version: v.optional(v.string()),
     // The CI run or the page that shows the deploy.
     url: v.optional(v.string()),
+    // The GitHub Actions run that carried it (actionsRunKey of url, `<id>` or `<id>/attempts/<n>`), stamped wherever
+    // url is written: how a run's marker finds its deploy and a run link in a message resolves to it.
+    workflow_run: v.optional(v.string()),
     // What went out, with the session whose Codecast-Session trailer each commit carries.
     commits: v.optional(v.array(v.object({ sha: v.string(), subject: v.string(), author: v.optional(v.string()), conversation_id: v.optional(v.id("conversations")), task_ids: v.optional(v.array(v.id("tasks"))) }))),
     // The fixes it carried (contracts/deploys DeployCarry).
@@ -4256,11 +4624,38 @@ export default defineSchema({
     // Files under the target's sources that were uncommitted when it went out:
     // the sha names every commit up to it, and these went too.
     dirty: v.optional(v.number()),
+    // The hostname of the machine that pushed it.
+    machine: v.optional(v.string()),
+    // Which push path sent it. The dev watcher's pushes are not deploys: they are dev_pushes.
+    pushed_via: v.optional(v.literal("deploy.sh")),
+    // What it put on the target that was not there before, and what it took off, as names (`fn:<module>:<export>`,
+    // `http:<METHOD> <path>`, `index:<table>.<index>`, `table:<table>`). At most 500 each, 200 characters a name.
+    // Present exactly when the push's diff ran (possibly empty).
+    adds: v.optional(v.array(v.string())),
+    drops: v.optional(v.array(v.string())),
+    // When the push's diff read prod: a clean deploy that kept a name proves it committed only for pushes made before
+    // this (deploys.adderOf).
+    changes_read_at: v.optional(v.number()),
     // The `cast ship checkout` pass that sent it (DP11).
     ship_pass_id: v.optional(v.id("ship_passes")),
     // The line-deploy run that carries it through its steps (DP8): each
     // step's state is that run's station, read from the run, never copied here.
     run_id: v.optional(v.id("workflow_runs")),
+    // The personal flow run whose end recorded it (lib/runDeploy.ts): one deploy per run.
+    ship_run: v.optional(v.id("workflow_runs")),
+    // A deploy codecast sends through its GitHub app (deploys.md DP17): queued until nothing runs or waits for the
+    // target's workflow, sending while it dispatches, sent once GitHub took it (the run's webhook then names it).
+    dispatch: v.optional(v.object({
+      state: v.union(v.literal("queued"), v.literal("sending"), v.literal("sent")),
+      at: v.number(),
+      inputs: v.optional(v.record(v.string(), v.string())),
+    })),
+    // A cancel codecast made itself (a pause or a rollback stopping a run before rollout): the only cancel that counts
+    // as a pause. Any other cancelled run is neutral.
+    cancel: v.optional(v.object({ by: v.string(), at: v.number(), why: v.string() })),
+    // A deploy still open when a newer one of its target went live, closed as cancelled: that deploy's short id.
+    // A later report of its own (live, failed) still lands on it.
+    superseded_by: v.optional(v.string()),
     created_at: v.number(),
     live_at: v.optional(v.number()),
     finished_at: v.optional(v.number()),
@@ -4270,7 +4665,48 @@ export default defineSchema({
     .index("by_workspace_created", ["workspace", "created_at"])
     .index("by_source_created", ["source_id", "created_at"])
     .index("by_repository_created", ["repository", "created_at"])
-    .index("by_workspace_target_created", ["workspace", "target", "created_at"]),
+    .index("by_workspace_target_created", ["workspace", "target", "created_at"])
+    .index("by_workflow_run", ["workflow_run"])
+    .index("by_ship_run", ["ship_run"]),
+
+  // A dev watcher's push (scripts/gated-push.ts) of someone's working tree to a
+  // target, which is not a deploy: nobody asked for it, it carries no fix and
+  // ends no deploy's window, so it never enters `deploys`. One row per pusher,
+  // machine, repository and sha between deploys of the target: a save lands on
+  // its pusher's row from that machine that began after the target's live
+  // deploy went live, and is a row of its own otherwise
+  // (deploys.recordDevPush). Read for who added a name (deploys.adderOf), for
+  // the notice that a push dropped someone's work, and for the uncommitted
+  // work a target runs on top of its live deploy (deployTargetsState).
+  dev_pushes: defineTable({
+    // Access: the key the deploy of the same push would carry (`team:<id>`).
+    workspace: v.string(),
+    // Routing: the team whose deploys these are.
+    team_id: v.optional(v.id("teams")),
+    repository: v.optional(v.string()),
+    target: v.string(),
+    sha: v.string(),
+    // The hostname of the machine that pushed.
+    machine: v.optional(v.string()),
+    started_by: v.optional(v.object({
+      kind: v.union(v.literal("person"), v.literal("role"), v.literal("line"), v.literal("source"), v.literal("cli")),
+      name: v.string(),
+      user_id: v.optional(v.id("users")),
+      role_id: v.optional(v.id("org_roles")),
+    })),
+    // Uncommitted files under the target's sources at the last save.
+    dirty: v.number(),
+    // The net change of the row's saves against what the target ran before the row began, by name (as deploys.adds):
+    // a save's add of a name the row dropped takes it off drops, and its drop of a name the row added takes it off adds.
+    adds: v.array(v.string()),
+    drops: v.array(v.string()),
+    created_at: v.number(),
+    // The last save.
+    live_at: v.number(),
+    updated_at: v.number(),
+  })
+    .index("by_workspace_target_live", ["workspace", "target", "live_at"])
+    .index("by_workspace_target_machine_sha", ["workspace", "target", "machine", "sha", "created_at"]),
 
   // Read-through cache of repository content fetched with the GitHub App
   // token for the source browser and history pages: branch lists, trees,
@@ -4329,7 +4765,9 @@ export default defineSchema({
   })
     .index("by_user_root", ["user_id", "root"])
     .index("by_repository", ["repository"])
-    .index("by_team_id", ["team_id"]),
+    .index("by_team_id", ["team_id"])
+    // Whether a team holds a checkout of a repository (workflows.ts workspaceFactsForCli).
+    .index("by_team_repository", ["team_id", "repository"]),
 
   // A read the repo pages asked for that only a teammate's checkout can
   // answer: no installation covers the repository and the daemon has not
@@ -4440,7 +4878,26 @@ export default defineSchema({
     // One person's sends across every team and their personal workspace,
     // newest first: the Messages feed (userSends.mine).
     .index("by_user_timestamp", ["user_id", "timestamp"])
+    // One session's sends in order: what the person typed there, which the priorities classifier reads.
+    .index("by_conversation_timestamp", ["conversation_id", "timestamp"])
     .searchIndex("search_text", { searchField: "text", filterFields: ["user_id"] }),
+
+  // One person's typed sends in one session on one UTC day, in quarter-hour
+  // slots: the user_sends rows of that person, session and day that are not
+  // an option pick, counted. The priority strip reads these rather than every
+  // send (lib/sessionSendDaily.ts). Written beside each user_sends row,
+  // deleted with the session, emptied by a send rebuild (sendBackfill) and
+  // rebuilt from user_sends by sessionSendBackfill.
+  session_send_daily: defineTable({
+    user_id: v.id("users"),
+    conversation_id: v.id("conversations"),
+    day_start: v.number(),
+    quarters: v.array(v.number()),
+    total: v.number(),
+    last_at: v.number(),
+  })
+    .index("by_user_day", ["user_id", "day_start"])
+    .index("by_conversation_user_day", ["conversation_id", "user_id", "day_start"]),
 
   // Per-day token and spend counters (the "Tokens" and "Spend" chart
   // metrics). One row per (user, team, UTC day), 24 UTC-hour buckets each;
@@ -4625,18 +5082,32 @@ export default defineSchema({
     generated_at: v.number(),
   }).index("by_conversation_id", ["conversation_id"]),
 
-  // Append-only record of what happened to each shown suggestion: sent as-is,
-  // edited first, or dismissed. This is the ground truth for judging (and
-  // later calibrating) the suggester — the model's self-reported confidence
-  // is uncalibrated until measured against these.
+  // Append-only record of what the person did with the suggestion shown for
+  // one agent turn: sent it as-is, edited it first, or passed it over for
+  // their own words ("dismissed" is a retired literal on old rows). It holds
+  // no text of theirs: what they sent is read from the transcript after the
+  // anchor (getRecentOutcomes), so deleting or redacting the session reaches
+  // it. Rows belong to their conversation (conversationRows) and account
+  // (accountDelete).
   suggestion_outcomes: defineTable({
     user_id: v.id("users"),
     conversation_id: v.id("conversations"),
     anchor_message_uuid: v.string(),
+    // The suggestion taken; for "ignored", the one on show when they typed.
     suggestion: v.string(),
-    outcome: v.union(v.literal("sent"), v.literal("edited"), v.literal("dismissed")),
+    outcome: v.union(v.literal("sent"), v.literal("edited"), v.literal("ignored"), v.literal("dismissed")),
+    // What was offered for the turn. Absent on rows recorded before Nov 2026,
+    // which never reported "ignored" and so stay out of the take rate.
+    shown: v.optional(v.array(v.string())),
+    // How many trailing characters of the sent message the person typed (a
+    // count, not the words): what the composer folded in ahead of them, such
+    // as quotes and proposal answers, is not theirs.
+    typed_length: v.optional(v.number()),
     created_at: v.number(),
-  }),
+  })
+    .index("by_user_created", ["user_id", "created_at"])
+    .index("by_conversation_id", ["conversation_id"])
+    .index("by_created", ["created_at"]),
 
   // Per-user mined composer-input corpus: how this user actually talks to
   // their agents. `phrases` are recurring multi-word fragments mined across
@@ -4793,6 +5264,9 @@ export default defineSchema({
       v.literal("none"),
     )),
     risk_lines: v.optional(v.record(v.string(), v.string())),
+    // Screenshots and pages its sessions made (lib/storyScreens), shown
+    // whether or not prose placed them. Gated and cleared like the body.
+    screens: v.optional(v.array(storyScreenValidator)),
     prose_status: v.union(
       v.literal("pending"),
       v.literal("written"),
@@ -4893,6 +5367,8 @@ export default defineSchema({
       // waiting inside the window. Names no conversation on purpose — it
       // points at the inbox, not at one session out of several.
       v.literal("sessions_need_input"),
+      // New messages in a session the recipient subscribed to every message of.
+      v.literal("session_activity"),
       // A teammate opened one of their machines to a team you are on, so you
       // can now start sessions there (devices.performSetDeviceShares).
       v.literal("device_shared"),
@@ -4901,6 +5377,11 @@ export default defineSchema({
       v.literal("card_waiting"),
       v.literal("change_shipped"),
       v.literal("cause_reopened"),
+      // A deploy took off what the recipient's uncommitted push had put on its
+      // target (deploys.noticeDroppedWork). Entity is the dropping deploy.
+      v.literal("deploy_dropped_work"),
+      // Production is still paused and the recipient lifts it (deployPause.remindPauses), in working hours.
+      v.literal("production_paused"),
       // The last blocker of a task assigned to the recipient cleared and no
       // session owns it (taskWaits.onUnblocked, task-graph.md TG2).
       v.literal("task_unblocked"),
@@ -4912,6 +5393,8 @@ export default defineSchema({
       v.literal("decision_passed"),
       v.literal("decision_escalated"),
       v.literal("decision_assigned"),
+      // A card waiting on the recipient: every card one session asked in one turn (lib/decisionPush.ts).
+      v.literal("decision_waiting"),
       // A comment in the thread of a decision the recipient owns or takes part in (decisionThread.ts).
       v.literal("decision_comment"),
       // Finding a team by work email (teamDiscovery.ts): someone asked to
@@ -4959,7 +5442,9 @@ export default defineSchema({
       // A weekly card by its week key: opens /week on that week.
       v.literal("weekly_card"),
       // A metric watch by its short id: opens /ops/metrics/mw-N.
-      v.literal("metric_watch")
+      v.literal("metric_watch"),
+      // A deploy by its short id: opens /deploys?deploy=dp-N.
+      v.literal("deploy")
     )),
     entity_id: v.optional(v.string()),
     // The exact chat message a chat notification points at. entity_id names the
@@ -4992,7 +5477,9 @@ export default defineSchema({
     // Session-state notifications (ready / needs permission / error) replace
     // per (recipient, conversation) instead of stacking — this is the lookup
     // for the row(s) being superseded.
-    .index("by_recipient_conversation", ["recipient_user_id", "conversation_id"]),
+    .index("by_recipient_conversation", ["recipient_user_id", "conversation_id"])
+    // One person's notices about one thing: an approval card's notice is not repeated while one is unread (changeApprovalCards).
+    .index("by_recipient_entity", ["recipient_user_id", "entity_id"]),
 
   // "A human is at a desktop surface" — one row per user, heartbeat-written by
   // the web/Electron client while visible (pushRouter.reportPresence). This is
@@ -5227,6 +5714,17 @@ export default defineSchema({
     // the node that asked. finalizeAnswer resumes the run.
     workflow_run_id: v.optional(v.id("workflow_runs")),
     gate_node_id: v.optional(v.string()),
+    // What a person's Ship on this card approves (changeApprovals.ts): the run's pull request, the judged diff's key
+    // and its judged files as they stood when it was asked. Absent when the run had no pull request yet.
+    // whole_key: the run's card also approves the whole diff it showed, which covers a mechanism.
+    // `asked`: the people an approval card asked when codecast posted it (changeApprovalCards.postApprovalCard), the only
+    // ones whose answer counts: a pass or an escalation rewrites asked_user_ids, never this. `held`: posted while the pull
+    // request was held, so its approval clears the hold (changeApprovalRows mayClearHold). A landing's card names its run and
+    // `sha` and no pr_number.
+    approval: v.optional(v.object({ repository: v.string(), pr_number: v.optional(v.number()), sha: v.optional(v.string()), judged_key: v.string(), whole_key: v.optional(v.string()), files: v.array(v.string()), run_id: v.optional(v.id("workflow_runs")), reason: v.optional(v.string()), asked: v.optional(v.array(v.id("users"))), held: v.optional(v.boolean()) })),
+    // An approval card codecast itself posted for a pull request's status (changeApprovals.ts): silent, one person's,
+    // and settled by settleCardApproval from `approval` above.
+    approval_card: v.optional(v.boolean()),
     form: v.optional(
       v.object({
         fields: v.array(
@@ -5244,6 +5742,11 @@ export default defineSchema({
     // A change card (the-line-end-to-end.md LE10, shared/contracts/changeCard.ts):
     // the web renders it natively in place of a report. Validated on ask.
     card: v.optional(v.any()),
+    // A priority change card (shared/contracts/priorityCard.ts PriorityCard):
+    // the changes a priorities pass run proposes, with what answering writes
+    // from (its held plan) and, once answered, its outcome. The decision row
+    // is the proposal's one home (priorityCardPost.ts, lib/priorityCardApply.ts).
+    priority_card: v.optional(v.any()),
     // A command the asker wants a person to run (`cast decide --run`,
     // shared/contracts/commandRun.ts): the card shows it, a person's Run
     // executes it on the session's machine (daemon run_cast) and the result
@@ -5264,6 +5767,8 @@ export default defineSchema({
         items: v.array(v.object({ label: v.string(), lines: v.array(v.string()), note: v.optional(v.string()) })),
       })),
     })),
+    // An Ask first read of secrets one of which has Touch ID on (secrets.ts askFirstGate): its Approve confirms with a passkey.
+    touch_id: v.optional(v.boolean()),
     // true = the agent ended its turn and is parked on this answer.
     // false = advisory: the agent proceeded with default_option and the
     // human's answer can override it later.
@@ -5278,6 +5783,11 @@ export default defineSchema({
     // would have done.
     trial: v.optional(v.boolean()),
     default_option: v.optional(v.number()),
+    // How much getting it answered matters, 1-5, as the asker judged it, and
+    // its one-line why (shared/contracts/decisionImpact.ts). Orders the lists
+    // inside the blocking tiers; unset counts as the middle.
+    impact: v.optional(v.number()),
+    impact_reason: v.optional(v.string()),
     // answered / dismissed are the human's verdicts; withdrawn is the agent
     // taking its own question back (`cast decide cancel`) — the facts changed
     // and there is nothing left to decide.
@@ -5298,7 +5808,7 @@ export default defineSchema({
     task_id: v.optional(v.id("tasks")),
     station: v.optional(v.string()),
     // Tasks with a wait on this decision (task-graph.md TG2), so answering,
-    // dismissing or reopening it finds them. Added by taskWaits.writeWaits,
+    // dismissing or reopening it finds them. Added by lib/waitWrite.writeWaits,
     // never pruned (a reopen must find its met waits again):
     // each task is re-read and only its waits on this decision move.
     waiting_task_ids: v.optional(v.array(v.id("tasks"))),
@@ -5322,7 +5832,8 @@ export default defineSchema({
     ),
     // Sent up to the owner's manager, else the workspace admins (escalateCore):
     // who sent it, why, when, and whom it went to. It sorts first for them; a later pass or unassign clears it.
-    escalated: v.optional(v.object({ by: v.id("users"), at: v.number(), note: v.string(), to: v.array(v.id("users")) })),
+    // No `by`: codecast escalated it because `waiting` changes wait on it (lib/cardWaiters.ts).
+    escalated: v.optional(v.object({ by: v.optional(v.id("users")), at: v.number(), note: v.string(), to: v.array(v.id("users")), waiting: v.optional(v.number()) })),
     // Asked of named people (`cast decide --to`): Share out leaves it with them (decisionRouting.ts).
     addressed: v.optional(v.boolean()),
     // The people it is visible to; materialized one row each in decision_inbox.
@@ -5578,16 +6089,27 @@ export default defineSchema({
       v.literal("team_member_role_changed"),
       v.literal("team_member_visibility_changed"),
       v.literal("staff_daemon_command"),
+      v.literal("team_read_key_minted"),
+      v.literal("team_read_key_revoked"),
+      v.literal("team_read_key_used"),
+      v.literal("session_owners_changed"),
+      v.literal("session_wait_passed_up"),
     ),
-    actor_user_id: v.id("users"),
+    // One of the two: the person who acted, or the team read key that was used.
+    actor_user_id: v.optional(v.id("users")),
+    actor_key_id: v.optional(v.id("team_read_keys")),
     actor_conversation_id: v.optional(v.id("conversations")),
+    // The API token the person acted through (the CLI, a script), when not a
+    // signed-in app window.
+    actor_token_id: v.optional(v.id("api_tokens")),
     conversation_id: v.optional(v.id("conversations")),
     team_id: v.optional(v.id("teams")),
     target_user_id: v.optional(v.id("users")),
     role_id: v.optional(v.string()),
     share_table: v.optional(v.string()),
     share_token_hash: v.optional(v.string()),
-    detail: v.object({ before: v.optional(v.any()), after: v.optional(v.any()) }),
+    // `via`: the door the change came through (`cli:own`, `app:reparent`, `binding`).
+    detail: v.object({ before: v.optional(v.any()), after: v.optional(v.any()), via: v.optional(v.string()) }),
     workspace: v.string(),
     created_at: v.number(),
   })
@@ -5742,6 +6264,17 @@ export default defineSchema({
     last_webhook_at: v.optional(v.number()),
     last_sync_at: v.optional(v.number()),
     last_error: v.optional(v.string()),
+    // Repositories whose pull requests get codecast's `approval` status (changeApprovals.ts), set by an admin
+    // (changeApprovals.setGate). "shadow" posts it as `approval (shadow)`, which no ruleset requires; "required" posts
+    // `approval`. `judges`: the judges file's entries as last read from the default branch, for Ship's confirm.
+    approval_gate: v.optional(v.array(v.object({
+      repository: v.string(),
+      judges_path: v.string(),
+      mode: v.union(v.literal("shadow"), v.literal("required")),
+      judges: v.optional(v.array(v.string())),
+      // Main's engineers file beside the judges file, as last read: who is told of a merged Captain revert.
+      engineers: v.optional(v.array(v.object({ user_id: v.string(), name: v.string() }))),
+    }))),
     created_at: v.number(),
     updated_at: v.number(),
   })
@@ -5952,6 +6485,11 @@ export default defineSchema({
     // color and gates run auto-fold: a failed previous run must stay visible in
     // the inbox (escalation), only a clean run folds when the next one starts.
     last_run_failed: v.optional(v.boolean()),
+    // A recurring trigger's firings in a row that failed after all their
+    // retries (agentTasks.retriesSpentFields): it goes on at its next slot
+    // until FAILED_SLOTS_TO_STOP, then ends failed. A clean run, a precheck
+    // skip or a re-arm clears it.
+    failed_slots: v.optional(v.number()),
     // Agent's explicit escalation from `cast trigger complete --needs-attention`:
     // the run neither auto-folds nor collapses under the schedule's standing row —
     // it stays a real inbox card until the user triages it.
@@ -6006,6 +6544,8 @@ export default defineSchema({
     .index("by_status_event_type", ["status", "event_filter.event_type"])
     // A chat line asks only for the triggers watching its channel (lib/triggerMatch).
     .index("by_channel_status", ["event_filter.channel_id", "status"])
+    // A page-state write asks only for the triggers watching its page (lib/triggerMatch).
+    .index("by_page_status", ["event_filter.page_id", "status"])
     .index("by_short_id", ["short_id"])
     // Anchor lookups for conversation-scoped visibility (webListForConversation):
     // a trigger armed from a session is findable from that session even when a
@@ -6183,6 +6723,8 @@ export default defineSchema({
     .index("by_team_id", ["team_id"])
     .index("by_workspace", ["workspace"])
     .index("by_short_id", ["short_id"])
+    // A fresh role restart moves projects off the seat it retires.
+    .index("by_default_session", ["default_session_id"])
     // Trial projects that start their own runs (lineTrial.dispatch).
     .index("by_trial_dispatch_cap", ["line_trial.dispatch.cap_usd"])
     // Trial projects (lineTrial.priceRunsTick prices their runs).
@@ -6250,6 +6792,8 @@ export default defineSchema({
     // `scoreboard` by key, the template scoreboard's own shape, written by
     // the same recordScores path `cast org template report` uses.
     metrics: v.optional(v.array(metricValidator)),
+    // The environments that predict it, ordered by level (contracts/envs GoalEnv).
+    envs: v.optional(v.array(goalEnvValidator)),
     scoreboard: v.optional(v.record(v.string(), scoreValidator)),
     // The intent record (I5, lib/initiativeValidators): every reported value
     // by metric key oldest first, written only with `scoreboard`; why it
@@ -6501,6 +7045,8 @@ export default defineSchema({
     has_otp: v.optional(v.boolean()),
     // Ask first: an agent's read needs a person's approval per session (secret_approvals).
     ask_first: v.optional(v.boolean()),
+    // Touch ID: revealing it, approving an Ask first read of it and turning a guard off take a passkey.
+    touch_id: v.optional(v.boolean()),
     // How many previous values secret_versions holds for it, kept by every write that moves one.
     version_count: v.optional(v.number()),
   })
@@ -6766,6 +7312,10 @@ export default defineSchema({
         v.literal("reference"),
         v.literal("blocker"),
         v.literal("note"),
+        // The shared log's entries (cast plan comment --type fail|interface);
+        // a fact is stored as "discovery".
+        v.literal("fail"),
+        v.literal("interface"),
       ),
       timestamp: v.number(),
       session_id: v.optional(v.string()),
@@ -6773,11 +7323,16 @@ export default defineSchema({
       author: v.optional(v.string()),
       rationale: v.optional(v.string()),
       path_or_url: v.optional(v.string()),
+      // The writer's checkout when it wrote: short HEAD, "+dirty" with uncommitted changes.
+      commit: v.optional(v.string()),
     }))),
     session_ids: v.optional(v.array(v.id("conversations"))),
     current_session_id: v.optional(v.id("conversations")),
     created_from_conversation_id: v.optional(v.id("conversations")),
     created_from_insight_id: v.optional(v.id("session_insights")),
+    // The call this plan was pulled from (a transcripts row). Set by `cast
+    // plan create --from-call`.
+    from_call: v.optional(v.id("transcripts")),
     doc_id: v.optional(v.id("docs")),
     plan_version: v.optional(v.number()),
     drive_state: v.optional(
@@ -6818,6 +7373,8 @@ export default defineSchema({
       v.literal("quorum"),
     )),
     join_k: v.optional(v.number()),
+    // How the plan's agents share findings; absent = "lead" (lib/messagingPolicyValidator).
+    messaging_policy: v.optional(messagingPolicyValidator),
     orchestration_metadata: v.optional(
       v.object({
         wave_count: v.optional(v.number()),
@@ -6865,6 +7422,15 @@ export default defineSchema({
     .index("by_created_from_conversation_id", ["created_from_conversation_id"])
     .index("by_project_id", ["project_id"])
     .index("by_doc_id", ["doc_id"]),
+
+  // How far each session has read its plan's shared log (plans with
+  // messaging_policy "shared-log"): planLog.unread delivers each fact, fail and
+  // interface entry once per session, then moves read_at past it.
+  plan_log_reads: defineTable({
+    conversation_id: v.id("conversations"),
+    plan_id: v.id("plans"),
+    read_at: v.number(),
+  }).index("by_conversation_plan", ["conversation_id", "plan_id"]),
 
   tasks: defineTable({
     user_id: v.id("users"),
@@ -6929,7 +7495,7 @@ export default defineSchema({
     blocks: v.optional(v.array(v.string())),
     // The task graph (docs/architecture/task-graph.md). Waits are blockers on
     // something that is not a task (TG2); every write goes through
-    // taskWaits.writeWaits, which keeps waiting_since set exactly while one
+    // lib/waitWrite.writeWaits, which keeps waiting_since set exactly while one
     // is waiting. Events find their tasks through the target's back
     // reference (waiting_task_ids on the PR or decision), never a scan.
     waits: v.optional(v.array(taskWaitValidator)),
@@ -7153,6 +7719,12 @@ export default defineSchema({
     resolved_at: v.optional(v.number()),
     // The change card's published page (LE10).
     card_slug: v.optional(v.string()),
+    // The effect on a goal metric this change is expected to have, and what
+    // the metric did after ship (shared/contracts/predictedEffect.ts). A goal
+    // reads its predictions from here, by the goal each one serves
+    // (by_workspace_prediction).
+    predicted: v.optional(predictedValidator),
+    realised: v.optional(realisedValidator),
   })
     .index("by_user_id", ["user_id"])
     .index("by_user_status", ["user_id", "status"])
@@ -7183,6 +7755,8 @@ export default defineSchema({
     // Sparse in practice: only causes in watch (LE12) carry watch_until;
     // signals.sweepWatches reads the ended ones.
     .index("by_watch_until", ["watch_until"])
+    .index("by_prediction_due", ["predicted.due_at"])
+    .index("by_workspace_prediction", ["workspace", "predicted.goal"])
     // Sparse in effect: a problem whose fix landed on its default branch (tasks.landed). The deploy stage reads a
     // workspace's landed fixes here beside the line runs' merges (deploys.md DP2).
     .index("by_workspace_landed", ["workspace", "landed.at"])
@@ -7241,6 +7815,7 @@ export default defineSchema({
       v.literal("ux"),
       v.literal("cohesion"),
       v.literal("request"),
+      v.literal("flowstop"),
     ),
     fingerprint: v.string(),
     title: v.string(),
@@ -7478,6 +8053,7 @@ export default defineSchema({
     client_key: v.optional(v.string()),
     // ACCESS axis — see tasks.workspace.
     workspace: v.optional(v.string()),
+    readers: v.optional(v.array(v.id("users"))), // read grants beyond the workspace (a private huddle's board: callStage.grantRoomBoard)
     title: v.string(),
     content: v.string(),
     // Derived from @codecast/shared/docs DOC_TYPES so the schema and every
@@ -7633,11 +8209,17 @@ export default defineSchema({
     task_id: v.optional(v.id("tasks")),
     plan_id: v.optional(v.id("plans")),
     station: v.optional(v.string()),
+    // The current version's installed-app manifest, parsed from the "app"
+    // block of its declaration (docs/architecture/installed-apps.md). Absent:
+    // the page declares none and installs with the defaults.
+    app: v.optional(pageAppValidator),
     created_at: v.number(),
     updated_at: v.number(),
   })
     .index("by_slug", ["slug"])
     .index("by_user", ["user_id"])
+    // The gallery reads each owner's newest pages first (artifacts.listForWeb).
+    .index("by_user_updated", ["user_id", "updated_at"])
     .index("by_user_path", ["user_id", "source_path"])
     .index("by_task", ["task_id"])
     .index("by_plan", ["plan_id"])
@@ -7660,6 +8242,8 @@ export default defineSchema({
     // Name of the link/team collaborator who published this version via the
     // in-browser editor; absent for owner publishes.
     edited_by: v.optional(v.string()),
+    // This version's installed-app manifest, snapshotted from artifacts.app.
+    app: v.optional(pageAppValidator),
   }).index("by_artifact", ["artifact_id", "version"]),
 
   // Files of a bundle artifact, one row per (version, path). Pruned with their
@@ -7829,6 +8413,25 @@ export default defineSchema({
     view_count: v.number(),
   }).index("by_artifact_email", ["artifact_id", "email"]),
 
+  // The reply Claude Code is writing right now, as its MessageDisplay hook
+  // hands the daemon each finished line (convex/replyStreams.ts; the contract
+  // is @codecast/shared/contracts/replyStream). One row per conversation,
+  // reused, one writer, written only while someone has the conversation open.
+  // Kept apart from `messages`: the web hides it once the real message lands.
+  reply_streams: defineTable({
+    conversation_id: v.id("conversations"),
+    user_id: v.id("users"),
+    message_id: v.string(),
+    text: v.string(),
+    seq: v.number(),
+    started_at: v.number(),
+    updated_at: v.number(),
+    // Until when a page showing the conversation has asked for it
+    // (replyStreamLease.watch); pushes are written only before then, and the
+    // row is pruned an hour after.
+    watch_until: v.optional(v.number()),
+  }).index("by_conversation", ["conversation_id"]).index("by_watch_until", ["watch_until"]),
+
   // Live screen of one tmux pane on one machine — the transport that lets the
   // terminal split watch a pane the browser cannot reach on loopback (an agent
   // running on your Mac mini while you sit at a laptop). See
@@ -7944,6 +8547,31 @@ export default defineSchema({
     pending_input: v.optional(v.string()),
     updated_at: v.number(),
   }).index("by_user_device_key", ["user_id", "device_id", "key"]),
+
+  // The browser tabs each session has open right now, as its machine's daemon
+  // sees them (convex/browserTabs.ts): `cast browser` tabs read from the
+  // browser itself, Claude in Chrome tabs from the transcript. One row per
+  // (user, device, session) that has a tab; the daemon's report is that
+  // device's whole set, so a session that closed its last tab loses its row.
+  session_browser_tabs: defineTable({
+    user_id: v.id("users"),
+    device_id: v.string(),
+    session_id: v.string(),
+    conversation_id: v.optional(v.id("conversations")),
+    tabs: v.array(v.object({
+      id: v.string(),
+      title: v.string(),
+      url: v.string(),
+      // "chrome": a cast tab in the person's own Chrome; "agent": the agent
+      // Chrome cast manages; "pane": the desktop app's pane; "claude": a
+      // Claude in Chrome tab.
+      where: v.string(),
+    })),
+    last_used_at: v.number(),
+    // When the daemon last vouched for the row. A row whose daemon stopped
+    // reporting reads as gone after BROWSER_TABS_STALE_MS.
+    reported_at: v.number(),
+  }).index("by_user", ["user_id"]).index("by_user_device", ["user_id", "device_id"]).index("by_conversation", ["conversation_id"]),
 
   // Remote mirror of a local markdown vault: one row per registered vault the
   // user turned mirroring on for (`cast vault mirror <dir> --on`). The daemon on
@@ -8066,6 +8694,9 @@ export default defineSchema({
     anchor: v.optional(v.object({ message_id: v.string(), offset: v.number() })),
     anchor_at: v.optional(v.number()),
     claims: v.optional(v.array(v.object({ user_id: v.id("users"), text: v.string(), at: v.number(), how: v.optional(v.string()) }))),
+    // compose: rows only. This person's box has joined the shared draft, focused
+    // or not; cursor_pos is set only while it is focused.
+    in_draft: v.optional(v.boolean()),
     updated_at: v.number(),
   })
     .index("by_doc", ["doc_id"])
@@ -8157,6 +8788,10 @@ export default defineSchema({
     started_at: v.number(),
     ended_at: v.optional(v.number()),
     title: v.optional(v.string()),
+    // The call's board: a board doc made when the first agent joined (or a
+    // person pressed Board on the stage), pinned on the stage and kept up by
+    // the agents in the room (callStage.ensureCallBoard). Outlives the pins.
+    board_doc_id: v.optional(v.id("docs")),
     // A transcript IS the durable call object (the calls page, cast calls).
     // Who spoke — accumulated from segment speaker ids as they append, so it
     // reflects actual voices, not seat leases.
@@ -8208,8 +8843,18 @@ export default defineSchema({
         // Session routes: when the last context lane chunk went out; the next
         // waits CONTEXT_MIN_GAP_MS unless a line names the agent.
         context_at: v.optional(v.number()),
+        // Session routes: "scribe" marks the call's Scribe, the silent agent
+        // keeping its board (transcriptsScribe.inviteScribe). At most one per call.
+        role: v.optional(v.literal("scribe")),
       }),
     ),
+    // A claim on the call's one Scribe slot while its inviter starts the
+    // agent (transcriptsScribe.inviteScribe). Cleared when the agent's route lands
+    // (addRoute with role "scribe") or Scribe is removed; a claim older than
+    // SCRIBE_CLAIM_TTL_MS no longer holds the slot, judged when read.
+    // `removed`: somebody showed Scribe out (removeScribe) at `at`, by `by`;
+    // an automatic invite is refused until a person invites Scribe again.
+    scribe_claim: v.optional(v.object({ by: v.id("users"), at: v.number(), removed: v.optional(v.literal(true)) })),
     // Monotonic per-transcript segment counter (writer-owned; the scribe is
     // the only appender, so no contention).
     last_seq: v.number(),
@@ -8240,6 +8885,30 @@ export default defineSchema({
     // keep. Best effort by design — the transcript is the artifact, and a
     // failed upload must never cost anyone their words.
     recording_storage_id: v.optional(v.id("_storage")),
+    // A SCREEN RECORDING: a video somebody recorded on their own screen while
+    // talking and sent to a session (screenRecordings.ts). The file is its
+    // call_recordings row (kind "screen") once uploaded; until then this
+    // holds the object key the client is uploading to. `no_audio` marks a
+    // video with no sound track (the microphone was off), so the surfaces
+    // can say that instead of "no words".
+    // `conversation_id` is the session it was sent to: who can read that
+    // session can read the recording (canReadRoomlessCall), and it stays out
+    // of everyone's call history, triggers and pushes (a message in a
+    // session, not a call anybody held).
+    screen_recording: v.optional(v.object({
+      conversation_id: v.optional(v.id("conversations")),
+      r2_key: v.string(),
+      requested_at: v.number(),
+      mime: v.string(),
+      width: v.optional(v.number()),
+      height: v.optional(v.number()),
+      no_audio: v.optional(v.boolean()),
+      // When its one transcription was scheduled (screenRecordings.startProcessing).
+      processing_at: v.optional(v.number()),
+      // When a message carrying its tag was queued into its session: the
+      // unsent sweep keeps it from then on.
+      sent_at: v.optional(v.number()),
+    })),
     // Reading the words back OUT of that audio, for a recorder that had no
     // recognizer of its own. A phone cannot stream microphone audio to the live
     // recognizer — React Native has no AudioContext — so its recording arrives
@@ -8299,6 +8968,13 @@ export default defineSchema({
     // prose (`cl-42`, `cl-42:15-25` for turns 15 to 25), like ct-/pl-.
     // Optional only for rows older than the backfill.
     short_id: v.optional(v.string()),
+    // Who each voice cluster of a diarized voice note is, one entry per
+    // `spk:<n>` its lines carry (docs/architecture/speaker-attribution.md):
+    // a teammate, a typed name, or unknown; suggested by a voice match or said
+    // by a person. The one home of a speaker's identity: lines keep their key
+    // and every surface names them through resolveLineSpeaker. Absent on
+    // huddles (structural attribution) and on recordings not yet diarized.
+    speakers: v.optional(v.array(callSpeakerValidator)),
   })
     .index("by_short_id", ["short_id"])
     .index("by_share_token", ["share_token"])
@@ -8326,7 +9002,62 @@ export default defineSchema({
     // filters by the calls the viewer may read, so access never rides on it).
     .searchIndex("search_text", { searchField: "text", filterFields: ["transcript_id"] }),
 
+  // A person's voice, one row per sample, for recognizing them in voice notes
+  // (docs/architecture/speaker-attribution.md, voiceprints.ts). Stored only
+  // for a person who turned recognition on (users.voice_id_enabled); turning
+  // it off deletes every row. Readable by its owner alone, and then only the
+  // count and dates (voiceprints.myVoiceprint): the samples themselves are
+  // read server-side, as match candidates, and never sent to any client.
+  // `engine` names the speaker engine whose embedding space `vector` (or the
+  // engine-side handle `ref`) belongs to, so a later engine never compares
+  // against another's samples.
+  voiceprints: defineTable({
+    user_id: v.id("users"),
+    engine: v.string(),
+    vector: v.optional(v.array(v.float64())),
+    ref: v.optional(v.string()),
+    seconds: v.number(),
+    source: v.object({
+      transcript_id: v.id("transcripts"),
+      key: v.string(),
+      kind: v.union(v.literal("assigned"), v.literal("self")),
+    }),
+    created_at: v.number(),
+  })
+    .index("by_user", ["user_id"])
+    .index("by_user_engine", ["user_id", "engine"]),
+
   ...callTables,
+
+  // A repository's own flows (`.codecast/flows`), as the viewer's checkouts of
+  // it report them (repoFlows.ts, shared/contracts/repoFlows.ts): the flows
+  // `cast flow run` takes there ahead of the shipped and published ones. One
+  // row per person and checkout (`root`, its git top level): a repository's
+  // worktrees hold different flows. The owner alone reads it. `flows` holds
+  // each graph parsed, its nodes the parser's FlowNodeIn, which grows with
+  // the parser, so they are not pinned field by field here.
+  checkout_flows: defineTable({
+    user_id: v.id("users"),
+    root: v.string(),
+    repository: v.string(),
+    hash: v.string(),
+    flows: v.array(v.object({
+      slug: v.string(),
+      name: v.string(),
+      kind: v.union(v.literal("line"), v.literal("segment")),
+      label: v.string(),
+      description: v.union(v.string(), v.null()),
+      takes: v.array(v.string()),
+      nodes: v.array(v.any()),
+      edges: v.array(v.object({ from: v.string(), to: v.string(), label: v.optional(v.string()), condition: v.optional(v.string()) })),
+      decided_from: v.optional(v.string()),
+      facts: v.optional(v.record(v.string(), v.string())),
+    })),
+    updated_at: v.number(),
+  })
+    .index("by_user_root", ["user_id", "root"])
+    // A session in a checkout that never reported reads its repository's newest report.
+    .index("by_user_repository_updated", ["user_id", "repository", "updated_at"]),
 
   workflows: defineTable({
     user_id: v.id("users"),
@@ -8372,6 +9103,10 @@ export default defineSchema({
     // current version, on every machine; "repo" = the checkout's file (pinned).
     // Unset: the resolution from before the library (daemonGraph.ts).
     runs_from: v.optional(v.union(v.literal("library"), v.literal("repo"))),
+    // The version the row stands at now (ct-98653): the one its last push or save left, which a run started with no
+    // version named pins. A place that pushes a graph again keeps its old version, so the newest version by time can
+    // be another checkout's.
+    version_id: v.optional(v.id("workflow_versions")),
     created_at: v.number(),
     updated_at: v.number(),
   })
@@ -8381,8 +9116,8 @@ export default defineSchema({
     .index("by_user_slug", ["user_id", "slug"]),
 
   // Every version of a pushed graph (line-workspace.md LW4: every save is a
-  // version of the step): one row per new graph_hash a push of the row
-  // brought, with each station's hash and the stations that moved, so a
+  // version of the step): one row per new graph_hash, or per new place that
+  // pushed it, with each station's hash and the stations that moved, so a
   // step's history reads its saves whether or not a run has read them yet.
   workflow_versions: defineTable({
     workflow_id: v.id("workflows"),
@@ -8394,8 +9129,34 @@ export default defineSchema({
     at: v.number(),
     // The version itself (ct-70169): a run in the library runs it, and a restore writes it back.
     snapshot: v.optional(workflowSnapshotValidator),
+    // A flow outside the library keeps its graph apart (ct-98653), so a list of versions never loads it: a run
+    // reads the version it started on (workflow_runs.graph_version_id, convex lib/runGraph.ts).
+    graph_id: v.optional(v.id("workflow_version_graphs")),
+    // The checkout on a machine the push read its file from; absent for a push from no file.
+    pushed_from: v.optional(v.object({ device_id: v.string(), root: v.string() })),
+    // The versions a run pinned to this one resumes with (lib/runGraph.ts): "place:<device>:<root>" for a push from
+    // a file, "library" for a library flow. Only a later version of its line supersedes a pinned run. A push from no
+    // file has none: its run resumes with its own pinned graph. Unset too on versions from before ct-98653.
+    line: v.optional(v.string()),
+    // Its number in the row's history (`v<seq>`), from ct-98653 on.
+    seq: v.optional(v.number()),
+    // A library version's segments (`flow="<slug>"`) the workspace keeps in its library, each at the version that was
+    // current when this one was saved (flowVersions.ts segmentPins): a run on it records them and its runner reads
+    // each segment from there, never a host's index or checkout. Unset on versions saved before, and on a flow none of
+    // whose segments the library holds: those resolve their segments on the host, as before.
+    segments: v.optional(v.array(v.object({ slug: v.string(), workflow_id: v.id("workflows"), version_id: v.id("workflow_versions") }))),
   })
-    .index("by_workflow_at", ["workflow_id", "at"]),
+    .index("by_workflow_at", ["workflow_id", "at"])
+    .index("by_workflow_line", ["workflow_id", "line", "at"]),
+
+  // A pushed graph's content, once per row per content (`key`, a hash of the
+  // whole snapshot): the versions that pushed the same graph share it.
+  workflow_version_graphs: defineTable({
+    workflow_id: v.id("workflows"),
+    key: v.string(),
+    snapshot: workflowSnapshotValidator,
+  })
+    .index("by_workflow_key", ["workflow_id", "key"]),
 
   // A person's verdict on one decision a line step made (line-workspace.md
   // LW4): the step at `node_id` in run `run_id` decided right or wrong, with
@@ -8561,9 +9322,16 @@ export default defineSchema({
     // The session that ran `cast workflow run`: session nodes spawn under it
     // (spawned_by, and so its org role) whichever process executes the run.
     spawner_conversation_id: v.optional(v.id("conversations")),
+    // The spawner is only the project lead's standing session, given to a run no session started (createFromCli):
+    // the intent check (flows.md FL11) reads such a run as one no session started.
+    spawner_stand_in: v.optional(v.boolean()),
+    // The run is nobody's (`cast workflow run --no-subject`, or started by a subagent, ct-101911): its gates never
+    // ask the session the task's change came from in place of a spawner.
+    no_subject: v.optional(v.boolean()),
     // The run is waiting on the session its change came from (flows.md FL4): the station that sent it work, since
-    // when, and what it sent, cut short. Cleared when the session settles and when the run ends.
-    waiting_on_session: v.optional(v.object({ node_id: v.string(), conversation_id: v.string(), since: v.number(), note: v.string() })),
+    // when, and what it sent, cut short. Cleared when the session settles and when the run ends. `blocked`: the session
+    // pinned blocked and the run waits for a person, the note then its pin.
+    waiting_on_session: v.optional(v.object({ node_id: v.string(), conversation_id: v.string(), since: v.number(), note: v.string(), blocked: v.optional(v.boolean()) })),
     // The role whose line started the run (the sweep, LE6). Its open cards
     // count by this, so a role with no standing session, or one whose
     // standing session changed, still holds its slots (learning-loop.md LL5).
@@ -8597,17 +9365,51 @@ export default defineSchema({
     // Public sharing: "anyone with the link" (publicShare.ts).
     share_token: v.optional(v.string()),
     // The line's merge step landed (the-line.md L12): what went where, when.
-    merge: v.optional(v.object({ sha: v.string(), branch: v.string(), into: v.string(), at: v.number(), pr_url: v.optional(v.string()) })),
+    // `authorized`: on a merge no role is behind, the person whose word allowed it and why (orgLineMerge.personAuthorized).
+    // `outside`: the run ended before its own merge and someone else merged its pull request (`by`, their GitHub login,
+    // when GitHub said); deployCarries.recordOutsideMerge.
+    merge: v.optional(v.object({ sha: v.string(), branch: v.string(), into: v.string(), at: v.number(), pr_url: v.optional(v.string()), authorized: v.optional(v.object({ user_id: v.id("users"), why: v.string() })), outside: v.optional(v.boolean()), by: v.optional(v.string()) })),
+    // The run's own graph cleared it to land with no card (orgLineMerge.clearForMerge): when, the script station that
+    // wrote it and its words, the runner's account, and the attempt (runAttempt). Valid only in that attempt; every
+    // resume, reask and land-again drops it.
+    merge_cleared: v.optional(v.object({ at: v.number(), node_id: v.string(), why: v.string(), by: v.id("users"), attempt: v.number() })),
+    // The CI station's verdict as it reported it from its own running node (orgLineMerge.recordCiVerdict): green or
+    // not on which pull-request head, in which attempt. A clearance to land needs a green one on the head it merges.
+    // `ci_changed`: the pull request edits CI's own config, so a clearance also needs a person's Ship on the run's card.
+    ci_verdict: v.optional(v.object({ node_id: v.string(), green: v.boolean(), head_sha: v.string(), ci_changed: v.optional(v.boolean()), at: v.number(), attempt: v.number() })),
+    // The reviewer's verdict as its own session reported it (orgLineMerge.recordReviewVerdict): on which head, in which round.
+    // `mechanism`: the reviewer's answer to whether the change is a mechanism (UL5); absent is not said.
+    review_verdict: v.optional(v.object({ node_id: v.string(), verdict: v.string(), head_sha: v.string(), round: v.optional(v.string()), mechanism: v.optional(v.boolean()), at: v.number(), attempt: v.number() })),
+    // The pull request the run's PR station opened (orgLineMerge.recordRunPr) and the first head it pushed: a Ship
+    // press is tied to the judged diff at that head (changeApprovals.ts).
+    pr: v.optional(v.object({ repository: v.string(), number: v.number(), first_head_sha: v.string(), head_sha: v.string(), at: v.number() })),
+    // The landing commit the run pushed for CI and fast-forwards main to, with no pull request (orgLineMerge.recordRunLanding):
+    // the first sha it pushed, which a Ship press is tied to, and the sha now, moved by each re-push and by a recorded
+    // rebase from it (a carry onto a newer main). `approval` is the status codecast last worked out for `sha`.
+    landing: v.optional(v.object({ repository: v.string(), first_sha: v.string(), sha: v.string(), at: v.number(), approval: v.optional(changeApprovalRecordValidator) })),
+    // The Ship press that started the run, when a person's press in codecast did (changeApprovals.recordPress).
+    pressed_approval_id: v.optional(v.id("change_approvals")),
+    // The Merge station's own rebases of a reviewed head, pushed to be tested again (orgLineMerge.recordStationRebase):
+    // a review of `from` covers `to`, which differs only by the default branch it sits on. The newest few.
+    station_rebases: v.optional(v.array(v.object({ from: v.string(), to: v.string(), at: v.number(), attempt: v.number() }))),
     graph_hash: v.optional(v.string()), // LE14: content hash of the graph the runner executed (parser.graphHash)
     graph_nodes: v.optional(v.array(v.object({ id: v.string(), h: v.string() }))), // LE14: each station's hash in that graph (parser.graphNodeHashes)
     // The machine whose runner drives the run (its device id): where the run
     // is resumed when that runner dies (cli workflow/runResume.ts).
     runner_device: v.optional(v.string()),
+    // A run placed on another of its owner's machines (`cast flow run --device`): the change it works on, pushed to
+    // origin, which that machine fetches and freezes in its own checkout before the run starts (cli workflow/placedChange.ts).
+    placed_change: v.optional(v.any()),
     // The last time a person asked for the run to be resumed (the trace's Resume).
     resume_requested_at: v.optional(v.number()),
     // A rerun from the trial page: its runner sets the earlier run's branch
     // aside and starts from origin/main (cli lineTrialBranch.ts).
     fresh_branch: v.optional(v.boolean()),
+    // The version of its workflows row the run started on, or the one its runner reported loading since
+    // (lib/runGraph.ts, ct-98653). The row is one per (user, slug), rewritten by every checkout and team that
+    // pushes the slug, so the run's stations, agents and supersession read this, never the row. Unset on a run
+    // from before pins, which reads the row.
+    graph_version_id: v.optional(v.id("workflow_versions")),
     // The library versions the run executes, its flow and the base it extends (flowVersions.ts).
     flow_versions: v.optional(v.array(v.object({ workflow_id: v.id("workflows"), version_id: v.id("workflow_versions") }))),
     // When a failed run was last resumed at a station as a new attempt: its
@@ -8617,6 +9419,11 @@ export default defineSchema({
     // (cast workflow resume --queue): the line's sweep resumes it there, ahead
     // of new starts (orgLine.planSweep), onto the current flow when asked.
     resume_queued: v.optional(v.object({ at: v.string(), current_flow: v.optional(v.boolean()), by: v.id("users"), since: v.number() })),
+    // The run's last stop at a stop exit (flowStops.ts): the station to resume it at, the key a shared exit's stop files
+    // under, and the incident that holds it (its task waits on it; the run resumes at stop_station when it closes).
+    stop_station: v.optional(v.string()),
+    stop_fingerprint: v.optional(v.string()),
+    incident_task_id: v.optional(v.id("tasks")),
     // When a re-pin moved the live run onto newer flow versions (flowVersions.repinLiveRuns). Its runner holds the
     // graph it loaded at start, so the run's machine restarts the runner once the run waits at a gate (daemon
     // resumeOrphanedWorkflowRuns); the new runner's first report clears it.
@@ -8639,19 +9446,40 @@ export default defineSchema({
     .index("by_workspace_updated", ["workspace", "updated_at"])
     // A status asked of a workspace reads that status's runs, never the newest few filtered.
     .index("by_workspace_status_updated", ["workspace", "status", "updated_at"])
+    // A flow's runs standing at given stations, all of them (workflow_runs.runsAtStations): a line's queue reads who waits.
+    .index("by_workspace_status_node", ["workspace", "status", "current_node_id"])
+    // Sparse in effect: the runs holding a place at a capped station (workflow_runs.admitToStation counts them).
+    .index("by_workspace_status_place", ["workspace", "status", "station_place.node_id"])
     .index("by_task", ["task_id"])
     .index("by_plan", ["plan_id"])
     // LE6: a role's line runs still in flight hold its card slots.
     .index("by_spawner_status", ["spawner_conversation_id", "status"])
+    // A session's runs newest first, up to a moment: the priorities pass reads what a session started (priorityPassInputs.startedRuns).
+    .index("by_spawner", ["spawner_conversation_id"])
+    // A session's own runs by status: a session that launched several holds a pointer to its newest alone, and the
+    // stations of each live one are nested under it (sessionMigrations.movabilityFacts, orgLineMerge's reviewer).
+    .index("by_primary_status", ["primary_conversation_id", "status"])
     .index("by_org_role_status", ["org_role_id", "status"])
     // Sparse in effect: only runs whose fix merged carry merge.at. The deploy
     // stage's waiting set and a marker's carries read a workspace's merges
     // here, never its runs whole (deploys.md DP2).
     .index("by_workspace_merged", ["workspace", "merge.at"])
+    // Sparse in effect: a live deploy finds the runs that merged the commits it carries by their full merge sha, in
+    // whichever workspace each run sits (deployCarries.completeLiveRuns).
+    .index("by_merge_sha", ["merge.sha"])
+    // Read by nothing: kept one deploy so the merge's non-interactive convex push deletes no large index.
+    .index("by_workspace_merge_sha", ["workspace", "merge.sha"])
     // A session flow's runs (session_flows): the runs on one graph in one workspace, newest first.
     .index("by_workspace_graph", ["workspace", "graph_hash", "updated_at"])
     // Sparse in effect: only runs queued to resume carry resume_queued, read oldest first by the sweep.
-    .index("by_resume_queued", ["resume_queued.since"]),
+    .index("by_resume_queued", ["resume_queued.since"])
+    // Sparse in effect: the runs an incident holds, resumed when it closes (flowStops.settleIncidentRuns).
+    .index("by_incident_status", ["incident_task_id", "status"])
+    // The run behind a pull request (changeApprovals.ts).
+    .index("by_pr", ["pr.repository", "pr.number"])
+    // Sparse in effect: a repository's runs with a landing commit by status, read live by the approval sweep
+    // (changeApprovals.sweepLandings).
+    .index("by_landing", ["landing.repository", "status"]),
 
   client_state: defineTable({
     user_id: v.id("users"),
@@ -8785,40 +9613,10 @@ export default defineSchema({
 
   entity_subscriptions: defineTable({
     user_id: v.id("users"),
-    entity_type: v.union(
-      v.literal("task"),
-      v.literal("doc"),
-      v.literal("plan"),
-      v.literal("conversation"),
-      v.literal("artifact"),
-      // Chat notifications never fan out over this table — the sender computes the
-      // recipient list and re-checks channel access for each one, because a chat
-      // preview carries real message text. This member exists only so the
-      // notification and subscription entity unions stay one shape. Should a row
-      // ever appear, `emit` re-checks team membership for a chat_channel entity
-      // and both membership-removal paths (`teams.removeMember` and
-      // `teams.removeFromTeam`) delete the rows of a departing member.
-      v.literal("chat_channel"),
-      // Device alerts go straight to the machine's owner, so nothing subscribes
-      // to a device either. Present for the same reason: one shape.
-      v.literal("device"),
-      // A code comment names its recipients directly. Same reason: one shape.
-      v.literal("code"),
-      // A role, by short id: a goal stall notice to a person who reports to
-      // it. Direct recipients only, like a device — nothing subscribes to a
-      // role. Present for the same reason: one shape.
-      v.literal("org_role"),
-      // A team, for join requests. Direct recipients only. Same reason.
-      v.literal("team"),
-      // A machine, for the overload alert. Direct recipients only. Same reason.
-      v.literal("machine"),
-      // A passkey, for its owner's add and remove notices. Same reason.
-      v.literal("passkey"),
-      // A weekly card, for its owner's Monday notice. Same reason.
-      v.literal("weekly_card"),
-      // A metric watch, for its alert to the people it names. Same reason.
-      v.literal("metric_watch")
-    ),
+    // The notification entity union (lib/notificationTypes.ts), so the two
+    // stay one shape. Only task, doc, plan, conversation and artifact rows are
+    // subscribed to; the rest name their recipients directly.
+    entity_type: ENTITY_TYPE,
     entity_id: v.string(),
     reason: v.union(
       v.literal("creator"),
@@ -8833,6 +9631,12 @@ export default defineSchema({
     // retroactive sweep. Membership rules (thread inbox) read this; identity
     // alone never implies attention.
     via: v.optional(v.union(v.literal("human"), v.literal("agent"))),
+    // A conversation only: how loudly this person hears the session
+    // (lib/sessionWatch.ts). Separate from `muted`, which is thread following.
+    notify: v.optional(v.union(v.literal("all"), v.literal("needs_input"), v.literal("muted"))),
+    notify_at: v.optional(v.number()),
+    // The row exists only for the setting, so clearing it deletes the row.
+    notify_created: v.optional(v.boolean()),
     muted: v.boolean(),
     created_at: v.number(),
   })
@@ -9031,8 +9835,11 @@ export default defineSchema({
     .index("by_team_name", ["team_id", "name"])
     .index("by_client_id", ["client_id"])
     .index("by_dm_key", ["dm_key"])
+    // A team's named rooms without its DMs (chatAccess.teamRooms): by name
+    // alone every DM ("") sorts first and fills any cap.
+    .index("by_team_kind_name", ["team_id", "kind", "name"])
     // The community rail: every channel the public can read, with no team to
-    // key on. Nothing else queries by kind.
+    // key on.
     .index("by_kind_name", ["kind", "name"]),
 
   // Who is inside a private channel or DM — the session_owners shape: one row
@@ -9278,6 +10085,9 @@ export default defineSchema({
     sync_local_only: v.optional(v.boolean()),
   })
     .index("by_channel_created", ["channel_id", "created_at"])
+    // A sender's newest lines across the team: chat search's "from:@person"
+    // with no words.
+    .index("by_team_user_created", ["team_id", "user_id", "created_at"])
     .index("by_thread_created", ["thread_root_id", "created_at"])
     .index("by_channel_client_id", ["channel_id", "client_id"])
     // A session's open "thinking" rows (chatSessionReplies): found when its
@@ -9303,8 +10113,8 @@ export default defineSchema({
   // this hour. `key` names what is counted ("post:<channel>:<poster>",
   // "root:<channel>:<poster>", "mention_from:<user>", "mention_from:<user>:<session>"
   // for a mention reply charged to the replying session, "mention_to:<target>")
-  // and `bucket` is the window it counts in (a UTC day "2026-09-12" or hour
-  // "2026-09-12T14"). One row per (key, bucket); old buckets are simply never
+  // and `bucket` is the window it counts in (a UTC day "2026-09-12", an hour
+  // "2026-09-12T14", or in a DM the person's latest line "since:<created_at>"). One row per (key, bucket); old buckets are simply never
   // read again. Separate from `rate_limits`, whose window is one minute.
   chat_agent_quota: defineTable({
     key: v.string(),
@@ -9525,6 +10335,8 @@ export default defineSchema({
   ...expectationTables,
   ...assistantTables,
   ...castMachineTables,
+  ...daemonCommandClaimTables,
+  ...dataSyncTables,
 
 }, {
   // The `messages` table is in the millions of rows, and the default

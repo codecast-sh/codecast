@@ -126,13 +126,16 @@ test("in the queue an advisory card opens as the sheet, with its place in the qu
   unmount();
 });
 
-test("the sheet seats the reasoning and the options as the two cells of one grid, so a wide pane can set them side by side", async () => {
+test("the sheet seats the reasoning, the options and the thread as cells of one grid, so a wide pane can set the options beside the other two", async () => {
   const { pane, unmount } = await mount(<SessionDecisionCard item={item(true)} stepper={null} />);
   const grid = pane.querySelector(".decision-sheet-grid")!;
   expect(grid.getAttribute("data-split")).toBe("true");
-  expect(grid.children).toHaveLength(2);
+  expect(grid.children).toHaveLength(3);
   expect(grid.children[0].classList.contains("decision-sheet-context")).toBe(true);
   expect(grid.children[1].classList.contains("decision-sheet-options")).toBe(true);
+  // The thread's cell: empty, so drawn as nothing, until someone writes in the thread.
+  expect(grid.children[2].classList.contains("decision-sheet-thread")).toBe(true);
+  expect(grid.children[2].childElementCount).toBe(0);
   unmount();
 });
 
@@ -141,7 +144,9 @@ test("a question with no reasoning keeps one column", async () => {
   const { pane, unmount } = await mount(<SessionDecisionCard item={bare} stepper={null} />);
   const grid = pane.querySelector(".decision-sheet-grid")!;
   expect(grid.getAttribute("data-split")).toBe("false");
-  expect(grid.children).toHaveLength(1);
+  // The options, and the thread's cell after them, which draws nothing while empty.
+  expect([...grid.children].map((c) => c.className.split(" ")[0])).toEqual(["decision-sheet-options", "decision-sheet-thread"]);
+  expect(grid.children[1].childElementCount).toBe(0);
   unmount();
 });
 
@@ -277,7 +282,7 @@ test("what is typed as an answer is still there after stepping to another ask an
   document.body.appendChild(pane);
   const root = createRoot(pane);
   await act(() => root.render(<MemoryRouter>{modern(<Thread conversationId="c1" asks={[ask(1), ask(2)]} />)}</MemoryRouter>));
-  const box = () => pane.querySelector<HTMLInputElement>('input[aria-label="Answer in your own words"]')!;
+  const box = () => pane.querySelector<HTMLInputElement>('input[data-decision-words]')!;
   const setValue = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!;
   await act(() => { setValue.call(box(), "neither, pause it at night"); box().dispatchEvent(new dom.window.Event("input", { bubbles: true })); });
   expect(box().value).toBe("neither, pause it at night");
@@ -320,6 +325,23 @@ test("an advisory ask stepped to in the sheet, then folded, stays folded when th
   await act(() => root.unmount());
 });
 
+test("stepping the queue through one thread's asks moves the card to the queue's current ask", async () => {
+  const pane = document.createElement("div");
+  document.body.appendChild(pane);
+  const root = createRoot(pane);
+  const asks = [ask(1), ask(2), ask(3)];
+  const draw = (n: number) => act(() => root.render(<MemoryRouter><ThreadDecisionCard conversationId="c1" asks={asks}
+    fallback={asks[n - 1]} stepper={{ item: asks[n - 1], position: n, total: 3, onDone: () => {}, onSkip: () => {}, onExit: () => {} } as any} /></MemoryRouter>));
+  const question = () => pane.querySelector("h1.decision-question")!.textContent;
+  await draw(2);
+  expect(question()).toBe("Question 2?");
+  await draw(3);
+  expect(question()).toBe("Question 3?");
+  await draw(1);
+  expect(question()).toBe("Question 1?");
+  await act(() => root.unmount());
+});
+
 test("a permission ask behind an ordinary one is never a row or a step: it waits for its own card in the transcript", async () => {
   const { useInboxStore } = await import("../../../store/inboxStore");
   const before = useInboxStore.getState().sessionDecisions;
@@ -348,5 +370,137 @@ test("the rows opened past the first few stay open from one ask to the next", as
   await press(pane.querySelector('[data-decision-other="decide:d6"]'));
   expect(pane.querySelector("[data-cc-ask-question]")!.textContent).toBe("Question 6?");
   expect(rows()).toBe(5);
+  await act(() => root.unmount());
+});
+
+// A run's gate takes only its options (Revise and Drop carry a note): typed
+// words reach the run as a reply it cannot route, so a gate has no box for
+// them, and nothing on it asks the session.
+test("on a run gate, there is no own-words box and nothing asks the session", async () => {
+  const { useInboxStore } = await import("../../../store/inboxStore");
+  useInboxStore.getState().syncTable("sessionDecisions", [{
+    _id: "d5", short_id: "sd-5", conversation_id: "c1", status: "pending", blocking: true, created_at: Date.now() - 60_000,
+    question: "Ship it?", options: [{ label: "Ship" }, { label: "Wait" }], workflow_run_id: "run1",
+  } as any]);
+  const gate = { ...item(true), key: "decide:d5", decisionId: "d5", question: "Ship it?" };
+  const stepper: any = { position: 1, total: 1, onDone: () => {}, onSkip: () => {}, onPrev: () => {} };
+  const { pane, unmount } = await mount(<SessionDecisionCard item={gate} stepper={stepper} />);
+  expect(pane.querySelector("[data-decision-ask]")).toBeNull();
+  expect([...pane.querySelectorAll("button")].some((b) => b.textContent?.includes("Or answer in your own words"))).toBe(false);
+  await act(() => { document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "t", bubbles: true })); });
+  expect(pane.querySelector("textarea")).toBeNull();
+  expect(pane.querySelector("[data-session-decision]")).not.toBeNull();
+  unmount();
+});
+
+// Off a run, Return sends the typed words as the answer and the card moves on.
+test("on an ordinary decision, Return answers with the typed words", async () => {
+  const { useInboxStore } = await import("../../../store/inboxStore");
+  useInboxStore.getState().syncTable("sessionDecisions", [{
+    _id: "d6", short_id: "sd-6", conversation_id: "c1", status: "pending", blocking: true, created_at: Date.now() - 60_000,
+    question: "Which shim?", options: [{ label: "Swift" }, { label: "Fork" }],
+  } as any]);
+  const calls: string[] = [];
+  const real = useInboxStore.getState();
+  useInboxStore.setState({
+    commentOnDecision: (async (_id: string, text: string) => { calls.push(`comment:${text}`); }) as any,
+    askDecisionSession: (async () => { calls.push("ask"); }) as any,
+    answerDecision: (async (_id: string, input: any) => { calls.push(`answer:${input.text}`); }) as any,
+  });
+  const card = { ...item(true), key: "decide:d6", decisionId: "d6", question: "Which shim?" };
+  const done: string[] = [];
+  const stepper: any = { position: 1, total: 1, onDone: () => done.push("done"), onSkip: () => {}, onPrev: () => {} };
+  const { pane, unmount } = await mount(<SessionDecisionCard item={card} stepper={stepper} />);
+  const typeAndPress = async (text: string, mods: KeyboardEventInit = {}) => {
+    if (!pane.querySelector("textarea")) {
+      await act(() => { pane.querySelector<HTMLElement>("[data-session-decision]")!.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "t", bubbles: true })); });
+    }
+    const box = pane.querySelector("textarea")!;
+    const setValue = Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value")!.set!;
+    await act(() => { setValue.call(box, text); box.dispatchEvent(new dom.window.Event("input", { bubbles: true })); });
+    await act(async () => { box.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, ...mods })); await new Promise((r) => setTimeout(r, 0)); });
+  };
+  await typeAndPress("go with Swift, revisit after the spike");
+  expect(calls).toEqual(["answer:go with Swift, revisit after the spike"]);
+  expect(done).toEqual(["done"]);
+  useInboxStore.setState({ commentOnDecision: real.commentOnDecision, askDecisionSession: real.askDecisionSession, answerDecision: real.answerDecision });
+  useInboxStore.getState().clearDraft("decision:d6");
+  unmount();
+});
+
+// The docked card answers the same way: Return sends the words as the answer.
+test("on the docked card, Return answers with the typed words", async () => {
+  const { useInboxStore } = await import("../../../store/inboxStore");
+  const calls: string[] = [];
+  const real = useInboxStore.getState();
+  useInboxStore.setState({
+    commentOnDecision: (async (_id: string, text: string) => { calls.push(`comment:${text}`); }) as any,
+    askDecisionSession: (async () => { calls.push("ask"); }) as any,
+    answerDecision: (async (_id: string, input: any) => { calls.push(`answer:${input.text}`); }) as any,
+  });
+  const pane = document.createElement("div");
+  document.body.appendChild(pane);
+  const root = createRoot(pane);
+  // Its own conversation: the test before answered c1's card from the sheet, which opens c1's next ask as the sheet.
+  await act(() => root.render(<MemoryRouter>{modern(<Thread conversationId="c7" asks={[{ ...ask(7), conversationId: "c7" }]} />)}</MemoryRouter>));
+  const box = () => pane.querySelector<HTMLInputElement>("input[data-decision-words]")!;
+  expect(box().placeholder).toBe("Answer in your own words");
+  const setValue = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!;
+  await act(() => { setValue.call(box(), "go with 1"); box().dispatchEvent(new dom.window.Event("input", { bubbles: true })); });
+  await act(async () => { box().form!.requestSubmit(); await new Promise((r) => setTimeout(r, 0)); });
+  expect(calls).toEqual(["answer:go with 1"]);
+  useInboxStore.setState({ commentOnDecision: real.commentOnDecision, askDecisionSession: real.askDecisionSession, answerDecision: real.answerDecision });
+  useInboxStore.getState().clearDraft("decision:d7");
+  await act(() => root.unmount());
+});
+
+// The docked card shares the pane with the transcript, so its thread is one
+// row there, never the comments themselves: drawn whole, a long reply stood
+// the card taller than the window. The row opens the sheet, which has it all.
+test("the docked card draws its thread as one row; pressing it opens the sheet at the thread and reads it", async () => {
+  const { useInboxStore } = await import("../../../store/inboxStore");
+  const before = useInboxStore.getState().decisionComments;
+  const realMark = useInboxStore.getState().markThreadRead;
+  const read: any[][] = [];
+  const reply = `The failed review is run 47080523142.\n\n${"- one more line of a long reply\n".repeat(80)}`;
+  useInboxStore.setState({ decisionComments: {
+    q1: { _id: "q1", decision_id: "d8", content: "where can I see this review?", created_at: Date.now() - 120_000, author_kind: "user", author_user_id: "u2", author_name: "Amey" },
+    q2: { _id: "q2", decision_id: "d8", content: reply, created_at: Date.now() - 60_000, author_kind: "agent", agent_status: "done", author_name: "Slackbot work", decision_session_id: "c8" },
+  }, markThreadRead: ((...args: any[]) => { read.push(args); }) as any } as any);
+  const pane = document.createElement("div");
+  document.body.appendChild(pane);
+  const root = createRoot(pane);
+  await act(() => root.render(<MemoryRouter>{modern(<Thread conversationId="c8" asks={[{ ...ask(8), conversationId: "c8" }]} />)}</MemoryRouter>));
+  const card = () => pane.querySelector<HTMLElement>("[data-session-decision]")!;
+  expect(card().classList.contains("decision-fold")).toBe(true);
+  // One scroller in the view, the transcript's: the dock grows to what it holds and never scrolls inside itself.
+  expect(card().className).not.toContain("overflow");
+  expect(card().className).not.toContain("max-h");
+  const row = pane.querySelector<HTMLElement>("[data-decision-thread-peek]")!;
+  expect(row.getAttribute("data-decision-thread-peek")).toBe("2");
+  expect(row.textContent).toContain("Slackbot work");
+  // Docked, nothing is read yet.
+  expect(read).toEqual([]);
+  // None of the thread's own drawing is on the dock.
+  expect(pane.querySelector("[data-decision-thread]")).toBeNull();
+  expect(pane.textContent).not.toContain("one more line of a long reply - one more line of a long reply - one more line of a long reply - one more line of a long reply - one more line of a long reply - one more line of a long reply - one more line of a long reply - one more line of a long reply - one more line");
+  // The sheet loads its thread beside itself and scrolls to it over two frames; both settle inside the act.
+  // jsdom has no scrollIntoView, so the one put here also says what was brought into view.
+  const proto = dom.window.HTMLElement.prototype as any;
+  const shown: Element[] = [];
+  proto.scrollIntoView = function (this: Element) { shown.push(this); };
+  await act(async () => { row.click(); await new Promise((r) => setTimeout(r, 100)); });
+  expect(card().classList.contains("decision-sheet")).toBe(true);
+  // The sheet holds the whole thread, and opening from the row lands on it.
+  expect(pane.querySelector("[data-decision-thread]")!.textContent).toContain("where can I see this review?");
+  expect(shown.length).toBe(1);
+  expect(shown[0] === pane.querySelector("[data-decision-thread]")).toBe(true);
+  // It reads in its own cell under the reasoning, not inside the options' narrow column.
+  expect(pane.querySelector(".decision-sheet-grid > .decision-sheet-thread > [data-decision-thread]")).not.toBeNull();
+  expect(pane.querySelector(".decision-sheet-options [data-decision-thread]")).toBeNull();
+  // Opened from the row, the thread is read, so the row's "new" count does not outlive the reading.
+  expect(read).toEqual([["decision", "decision:d8"]]);
+  delete proto.scrollIntoView;
+  useInboxStore.setState({ decisionComments: before, markThreadRead: realMark } as any);
   await act(() => root.unmount());
 });

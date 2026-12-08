@@ -13,7 +13,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { Command } from "commander";
 import { fmt } from "../colors.js";
-import { commandGroup } from "../commandGroups.js";
+import { commandGroup } from "../commandGroupLookup.js";
 import { execFileAsync } from "../proc.js";
 import { formatAgeShort } from "../publishCommand.js";
 import { PRUNABLE, processCwds, scanRepo, type FileVerdict, type RepoScan, type RosterRow, type TreeReport, type TreeVerdict } from "./scan.js";
@@ -50,10 +50,10 @@ function allRepoRoots(): string[] {
 }
 
 /**
- * The sessions this device runs. cloud:hostSessions reads every row the
- * device ever owned, which times out on a laptop with a long history; then
- * the inbox listing (`cast sessions`) stands in. It omits subagent rows, whose
- * trees are still caught by a running process or recent edits.
+ * The sessions this device runs, paged from cloud:hostSessionsPage. When
+ * that read fails the inbox listing (`cast sessions`) stands in. It omits
+ * subagent rows, whose trees are still caught by a running process or
+ * recent edits.
  */
 export async function readRoster(): Promise<{ rows: RosterRow[] | null; status: string }> {
   // The Convex client logs (slow-query warnings) to stdout, which would corrupt --json.
@@ -64,8 +64,9 @@ export async function readRoster(): Promise<{ rows: RosterRow[] | null; status: 
     const { convexClient } = await import("../remote/convexClient.js");
     const { deviceId } = await import("../remote/device.js");
     const convex = await convexClient({ timeoutMs: 30_000 });
-    const rows = await convex.client.query(convex.api.cloud.hostSessions, { api_token: convex.token, device_id: deviceId() });
-    return { rows: (rows ?? []) as RosterRow[], status: "ok" };
+    const { fetchHostSessions } = await import("../cloud/hostSessions.js");
+    const rows = await fetchHostSessions<RosterRow>((name, args) => convex.client.query(name as any, args as any), convex.token, deviceId());
+    return { rows, status: "ok" };
   } catch (err) {
     first = String((err as Error)?.message ?? err).split("\n").filter(Boolean).pop() ?? "failed";
   } finally {
@@ -80,20 +81,8 @@ export async function readRoster(): Promise<{ rows: RosterRow[] | null; status: 
 
 /** The runs live on this machine (workflow/liveRuns.ts), or null when the server cannot say: every run tree is then kept. */
 async function liveRunIds(): Promise<Set<string> | null> {
-  const log = console.log;
-  console.log = console.error;
-  try {
-    const { convexClient } = await import("../remote/convexClient.js");
-    const { deviceId } = await import("../remote/device.js");
-    const { liveRunIdsOf } = await import("../workflow/liveRuns.js");
-    const convex = await convexClient({ timeoutMs: 30_000 });
-    const data = await convex.client.mutation(convex.api.workflow_runs.liveRunsForDevice, { api_token: convex.token, device: deviceId() });
-    return liveRunIdsOf(data && !("error" in data) ? data : null);
-  } catch {
-    return null;
-  } finally {
-    console.log = log;
-  }
+  const { liveRunIdsOf, readLiveRunsOnDevice } = await import("../workflow/liveRuns.js");
+  return liveRunIdsOf(await readLiveRunsOnDevice());
 }
 
 /**
@@ -127,17 +116,17 @@ async function scanLocal(opts: ScanOpts): Promise<LandScan> {
 const HOST_SCAN_BUDGET_MS = 5 * 60_000;
 
 async function onHosts(args: string): Promise<HostScan[]> {
-  const { readHosts, toRemoteHost } = await import("../browser/cloudHost.js");
-  const { sshBase } = await import("../remote/session-move.js");
+  const { dialsWithoutWakingNow, readHosts, toRemoteHost } = await import("../browser/cloudHost.js");
+  const { sshBase, sshDestination } = await import("../remote/session-move.js");
   // Asynchronous ssh, so the hosts scan side by side: a synchronous one ran
   // them in turn, each allowed 15 minutes, and a caller's timeout killed the
   // whole scan before anything printed.
   return Promise.all(readHosts().map(async (h) => {
     const label = `${h.user}@${h.address ?? "?"}`;
-    if (!h.address) return { id: h.id, label, error: "no address (asleep?): cast hosts wake it first" };
+    if (!h.address || !(await dialsWithoutWakingNow(h))) return { id: h.id, label, error: "no address (asleep?): cast hosts wake it first" };
     const remote = toRemoteHost(h);
     try {
-      const { stdout } = await execFileAsync("ssh", [...sshBase(remote), `${remote.user}@${remote.address}`, `bash -lc 'cast land ${args} --json'`], { encoding: "utf-8", timeout: HOST_SCAN_BUDGET_MS, maxBuffer: 256 * 1024 * 1024, env: process.env });
+      const { stdout } = await execFileAsync("ssh", [...sshBase(remote), sshDestination(remote), `bash -lc 'cast land ${args} --json'`], { encoding: "utf-8", timeout: HOST_SCAN_BUDGET_MS, maxBuffer: 256 * 1024 * 1024, env: process.env });
       const out = String(stdout);
       return { id: h.id, label, result: JSON.parse(out.slice(out.indexOf("{"))) as LandScan };
     } catch (err: any) {
@@ -348,19 +337,22 @@ A scan that cannot run prints { "error": "..." } on stdout and exits 1.
     .command("level")
     .description("Move this checkout onto its upstream in place: rewrite only files nobody here changed, keep every local edit")
     .option("--to <ref>", "the commit to level onto (default: the upstream, origin/main)")
+    .option("--checkout <path>", "the checkout to level, a linked worktree included (default: the main checkout of this directory)")
+    .option("--ref-last", "move the branch after the index and files, not before: one cut off midway leaves HEAD where it was, and running it again finishes it (the personal Ship's Land; a commit made meanwhile puts everything back)")
     .option("--no-fetch", "use the upstream ref already on disk")
     .option("--dry-run", "report what would be written, write nothing")
     .option("--json", "machine-readable output")
-    .action(async (opts: { to?: string; fetch?: boolean; dryRun?: boolean; json?: boolean }) => {
+    .action(async (opts: { to?: string; checkout?: string; refLast?: boolean; fetch?: boolean; dryRun?: boolean; json?: boolean }) => {
       const { levelCheckout } = await import("./level.js");
       const { upstreamRef } = await import("./shipCheckout.js");
-      const root = await repoRootOf(process.cwd());
+      // --checkout names the checkout to level (a linked worktree included); else the main checkout of this one.
+      const root = opts.checkout ? path.resolve(opts.checkout) : await repoRootOf(process.cwd());
       const target = opts.to ?? await upstreamRef(root);
       if (!opts.to && opts.fetch !== false) {
         const [remote, ...branch] = target.split("/");
         await execFileAsync("git", ["-C", root, "fetch", "--quiet", remote, branch.join("/")]).catch(() => {});
       }
-      const r = await levelCheckout(root, target, { dryRun: opts.dryRun });
+      const r = await levelCheckout(root, target, { dryRun: opts.dryRun, ...(opts.refLast ? { refLast: true } : {}) });
       if (opts.json) { console.log(JSON.stringify(r, null, 2)); if (!r.ok) process.exitCode = 1; return; }
       if (r.from === r.to) { console.log(`Already level with ${target} (${r.to.slice(0, 9)})`); return; }
       const verb = opts.dryRun ? "Would level" : r.ok ? "Levelled" : "Did not level";
@@ -370,6 +362,41 @@ A scan that cannot run prints { "error": "..." } on stdout and exits 1.
         for (const c of r.conflicts) console.log(`  ${fmt.path(c)}`);
         process.exitCode = 1;
       }
+    });
+
+  land
+    .command("leftovers")
+    .description("After a ship: fail, naming each file and why, when the checkout is off its upstream or still holds a file whose content at the freeze never reached upstream")
+    .option("--record", "record the freeze now: what every changed file holds, which a later run judges against (run it as the pass freezes the checkout)")
+    .option("--since <time>", "judge by file time instead of the recorded freeze: an ISO time, a unix time, or an age like 90m")
+    .option("--checkout <path>", "the checkout to read (default: the main checkout of this directory)")
+    .option("--no-fetch", "use the upstream ref already on disk")
+    .option("--json", "machine-readable output")
+    .action(async (opts: { record?: boolean; since?: string; checkout?: string; fetch?: boolean; json?: boolean }) => {
+      const { findLeftovers, leftoverFailure, parseSince, recordFreeze } = await import("./leftovers.js");
+      const { upstreamRef } = await import("./shipCheckout.js");
+      const root = opts.checkout ? path.resolve(opts.checkout) : await repoRootOf(process.cwd());
+      if (opts.record) {
+        const rec = await recordFreeze(root);
+        console.log(opts.json ? JSON.stringify(rec, null, 2) : `Recorded the freeze: ${Object.keys(rec.blobs).length} changed file(s) at ${new Date(rec.at).toISOString()}`);
+        return;
+      }
+      const upstream = await upstreamRef(root);
+      if (opts.fetch !== false) {
+        const [remote, ...branch] = upstream.split("/");
+        await execFileAsync("git", ["-C", root, "fetch", "--quiet", remote, branch.join("/")]).catch(() => {});
+      }
+      const r = await findLeftovers(root, opts.since ? parseSince(opts.since) : null, { upstream });
+      const failure = leftoverFailure(r);
+      if (failure) process.exitCode = 1;
+      if (opts.json) { console.log(JSON.stringify({ ...r, failure }, null, 2)); return; }
+      if (!failure) {
+        console.log(`Shipped clean: level with ${upstream}; ${r.newer.length} file(s) changed since the freeze are new work`);
+        return;
+      }
+      console.log(fmt.error(`Not shipped clean: ${failure}`));
+      for (const l of r.left) console.log(`  ${fmt.path(l.path)}  ${l.why}`);
+      if (r.newer.length) console.log(`${r.newer.length} file(s) changed since the freeze are new work and stay for the next pass`);
     });
 
   addScanOptions(land.command("prune").argument("[trees...]", "worktree paths to prune (default: every stale, landed and empty tree)").description("Archive and release the stale, landed and empty trees (or just the named ones)"))

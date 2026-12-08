@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { askCore, listForUserCore } from "./sessionDecisions";
-import { ESCALATE_NOTE_REQUIRED, escalateCore, passCore, unassignCore } from "./decisionHandoff";
+import { ESCALATE_NOTE_REQUIRED, escalateCore, handoffPartyCore, passCore, unassignCore } from "./decisionHandoff";
 
 // Pass and escalate with a note (decisionHandoff.ts): the note is stored and
 // reaches the new owner, escalation goes to the owner's manager else the
@@ -179,5 +179,63 @@ describe("unassign", () => {
     expect(row.escalated).toBeUndefined();
     // Back to whom it was first asked of, not to the teammate who escalated it.
     expect(row.asked_user_ids).toEqual([HOST]);
+  });
+});
+
+describe("handoff party", () => {
+  test("the card's team's people, without bots, and whom Escalate reaches", async () => {
+    const { ctx, tables } = seed();
+    await ask(ctx);
+    const row = tables.session_decisions[0];
+    expect(String(row.team_id)).toBe(TEAM);
+    const party = await handoffPartyCore(ctx, HOST, String(row._id));
+    expect(party?.team_id).toBe(TEAM);
+    expect(party?.people.map((p) => p._id).sort()).toEqual([ADMIN, HOST, MATE, MGR].sort());
+    expect(party?.escalate_to).toEqual([MGR]);
+  });
+
+  test("an owner whose one manager is a role escalates to that role only while a session can hear it, as escalateCore does", async () => {
+    const { ctx, tables } = seed();
+    tables.teams[0].features = { org: true };
+    tables.anchors = [{ _id: "anchors_ops", conversation_id: "conversations_ops", status: "active" }];
+    tables.org_roles.push({ _id: "org_roles_ops", team_id: TEAM, name: "Ops lead", handle: "ops", status: "active", anchor_id: "anchors_ops" });
+    tables.team_memberships.find((m) => m.user_id === HOST).managers = [{ kind: "role", role_id: "org_roles_ops" }];
+    await ask(ctx);
+    const id = String(tables.session_decisions[0]._id);
+    expect((await handoffPartyCore(ctx, HOST, id))?.escalate_role).toEqual({ _id: "org_roles_ops", name: "Ops lead", handle: "ops" });
+    // Its standing session decommissioned: escalateCore falls through to the people above, and so does the panel.
+    tables.anchors[0].status = "decommissioned";
+    const party = await handoffPartyCore(ctx, HOST, id);
+    expect(party?.escalate_role).toBeNull();
+    expect(party?.escalate_to.length).toBeGreaterThan(0);
+  });
+
+  test("a pass is judged against the card's team, the one the picker lists", async () => {
+    const { ctx, tables } = seed();
+    await ask(ctx);
+    const OTHER = "teams_union" as any;
+    tables.teams.push({ _id: OTHER });
+    tables.users.push({ _id: "users_far", name: "Far" });
+    tables.team_memberships.push({ _id: "m6", user_id: "users_far", team_id: OTHER, role: "member" }, { _id: "m7", user_id: HOST, team_id: OTHER, role: "member" });
+    const row = tables.session_decisions[0];
+    row.team_id = OTHER; // a session in Acme working Union's task: the card is Union's
+    expect((await handoffPartyCore(ctx, HOST, String(row._id)))?.people.map((p) => p._id).sort()).toEqual([HOST, "users_far"].sort());
+    expect(await passCore(ctx, HOST, String(row._id), { kind: "user", id: MATE })).toEqual({ error: "Mate is not on this decision's team" });
+    expect(await passCore(ctx, HOST, String(row._id), { kind: "user", id: "users_far" })).toEqual({ passed: true });
+  });
+
+  test("a member of the card's team who cannot read its session reads nothing", async () => {
+    const { ctx, tables } = seed();
+    await ask(ctx);
+    tables.conversations[0].is_private = true;
+    expect(await handoffPartyCore(ctx, MATE, String(tables.session_decisions[0]._id))).toBeNull();
+    expect(await handoffPartyCore(ctx, HOST, String(tables.session_decisions[0]._id))).not.toBeNull();
+  });
+
+  test("someone outside the card's team reads nothing", async () => {
+    const { ctx, tables } = seed();
+    await ask(ctx);
+    tables.users.push({ _id: "users_out", name: "Outsider" });
+    expect(await handoffPartyCore(ctx, "users_out" as any, String(tables.session_decisions[0]._id))).toBeNull();
   });
 });

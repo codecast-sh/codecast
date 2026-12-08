@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DRAIN_MAX_CYCLES, awaitTmuxComposerPayload, composerReadHeight, drainTmuxComposer, tmuxComposerHoldsPayload, tmuxComposerText, tmuxWatchablePrefix } from "./daemon.js";
+import { DRAIN_MAX_CYCLES, awaitTmuxComposerPayload, drainTmuxComposer, tmuxComposerHoldsPayload, tmuxComposerText, tmuxWatchablePrefix } from "./daemon.js";
 
 // ct-40212 / ct-47277: a painted composer does not prove stdin is being read,
 // and a foreign probe character typed to prove it can outrace any screen-based
@@ -473,9 +473,9 @@ describe("awaitTmuxComposerPayload — real client composers", () => {
 // copies and this one matching a bare prefix, so the composer the gate refused
 // as doubled was the same composer this one waved through to Enter.
 describe("tmuxComposerHoldsPayload", () => {
-  const withFooter = (draft: string) => `${BOX(draft)}  ashot\n  shift+tab to cycle`;
+  const withFooter = (draft: string) => `${BOX(draft)}  dev\n  shift+tab to cycle`;
 
-  test.each(["hi", "on", "ashot"])("%s in the footer is not a duplicate draft", (payload) => {
+  test.each(["hi", "on", "dev"])("%s in the footer is not a duplicate draft", (payload) => {
     expect(tmuxComposerHoldsPayload(withFooter(payload), payload)).toBe(true);
     expect(tmuxComposerHoldsPayload(withFooter(""), payload)).toBe(false);
     expect(tmuxComposerHoldsPayload(withFooter(`${payload} ${payload}`), payload)).toBe(false);
@@ -640,94 +640,5 @@ describe("tmuxComposerText", () => {
   test("empty composer reads blank; glyphless pane reads null", () => {
     expect(tmuxComposerText(`❯ \n${"─".repeat(20)}`)?.trim()).toBe("");
     expect(tmuxComposerText("nothing")).toBeNull();
-  });
-});
-
-// A short window (the web terminal split sized to its panel) makes Claude Code
-// scroll a wrapped composer to the cursor, so only the payload's last lines are
-// on screen and its start, which the gate reads, is not. The gate held Enter
-// for as long as the viewer stayed open (2026-09-24). A visible tail cannot be
-// told apart from a paste that lost its start, so the gate shows itself the
-// whole composer at full size and hands the size back.
-describe("awaitTmuxComposerPayload in a short window", () => {
-  const LONG = "we want to make changing the sharing and syncing settings of sessions agentic - so add this to cast cli as something that sessions can do";
-  const TAIL = "to cast cli as something that sessions can do";
-
-  const shortPane = (full: string, tail: string, fullHeight: boolean) => {
-    const calls: Args[] = [];
-    let manual = false;
-    const exec = async (args: Args) => {
-      calls.push(args);
-      if (args[0] === "display-message") return { stdout: manual || fullHeight ? "220|50\n" : "100|16\n" };
-      if (args[0] === "resize-window") manual = true;
-      if (args[0] === "set-option") manual = false;
-      return { stdout: args[0] === "capture-pane" ? BOX(manual || fullHeight ? full : tail) : "" };
-    };
-    return { calls, exec: exec as any, isManual: () => manual };
-  };
-
-  test("a scrolled composer is read at full size, then the size goes back", async () => {
-    const pane = shortPane(LONG, TAIL, false);
-    expect(await awaitTmuxComposerPayload("t:0.0", LONG, {
-      allowRePaste: false, budgetMs: 2_000,
-      rePaste: async () => { throw new Error("must not repeat the paste"); },
-      exec: pane.exec,
-    })).toBe("matched");
-    expect(pane.calls.some(c => c[0] === "resize-window")).toBe(true);
-    expect(pane.isManual()).toBe(false);
-  });
-
-  test("a tail at full size is a paste that lost its start, and is refused", async () => {
-    const pane = shortPane(TAIL, TAIL, true);
-    await expect(awaitTmuxComposerPayload("t:0.0", LONG, {
-      allowRePaste: false, budgetMs: 1_000,
-      rePaste: async () => { throw new Error("must not repeat the paste"); },
-      exec: pane.exec,
-    })).rejects.toThrow("INJECT_UNVERIFIED");
-    expect(pane.calls.some(c => c[0] === "resize-window")).toBe(false);
-  });
-
-  // Grok's composer grows with the window to about half its height and draws a
-  // scrollbar in its box once a draft outgrows it. A 3 KB scheduled task sat
-  // whole in an idle 220x50 composer showing only its last 23 rows, was written
-  // three times and then dropped (jx75w1x, 2026-11-14): the window was already
-  // "full size", so the whole composer was never read.
-  test("a grok composer taller than a full-size window is read at the payload's height", async () => {
-    const lines = Array.from({ length: 40 }, (_, i) => `${i + 1}. step number ${i + 1} of the scheduled task, long enough to read as a real line`);
-    const payload = lines.join("\n");
-    const grokBox = (rows: string[], scrollbar: boolean) => [
-      " ╭" + "─".repeat(60) + "╮",
-      ...rows.map((row, i) => ` │ ${i === 0 ? "❯" : " "} ${row.padEnd(150)}${scrollbar ? (i === 0 ? "▴" : i === rows.length - 1 ? "▾" : i < 3 ? "█" : "─") : " "} │`),
-      " ╰" + "─".repeat(60) + "╯",
-      " Ctrl+x:shortcuts",
-    ].join("\n");
-    const calls: Args[] = [];
-    let height = 50;
-    const exec = (async (args: Args) => {
-      calls.push(args);
-      if (args[0] === "display-message") return { stdout: `220|${height}\n` };
-      if (args[0] === "resize-window") height = Number(args[args.indexOf("-y") + 1]);
-      if (args[0] === "set-option") height = 50;
-      const fits = Math.floor(height / 2) - 2;
-      return { stdout: args[0] === "capture-pane" ? grokBox(lines.slice(-fits), fits < lines.length) : "" };
-    }) as any;
-    expect(composerReadHeight(payload)).toBeGreaterThanOrEqual(2 * lines.length + 4);
-    expect(await awaitTmuxComposerPayload("t:0.0", payload, {
-      allowRePaste: false, budgetMs: 2_000,
-      rePaste: async () => { throw new Error("must not repeat the paste"); },
-      exec,
-    })).toBe("matched");
-    expect(calls.some(c => c[0] === "resize-window")).toBe(true);
-    expect(height).toBe(50);
-  });
-
-  test("a scrolled composer whose full view is not the payload is refused", async () => {
-    const pane = shortPane(`draft ${LONG}`, TAIL, false);
-    await expect(awaitTmuxComposerPayload("t:0.0", LONG, {
-      allowRePaste: false, budgetMs: 1_000,
-      rePaste: async () => { throw new Error("must not repeat the paste"); },
-      exec: pane.exec,
-    })).rejects.toThrow(/INJECT_UNVERIFIED|AGENT_STDIN_NOT_READY/);
-    expect(pane.isManual()).toBe(false);
   });
 });

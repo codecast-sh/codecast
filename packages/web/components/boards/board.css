@@ -182,7 +182,72 @@ html.light .board-root {
   white-space: nowrap;
   cursor: default;
   pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
+/* Theme frames (pl-1145): the "new" mark, the object's chip. */
+.board-frame-new {
+  font-size: var(--fs-mark);
+  font-weight: 600;
+  line-height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
+  color: var(--sol-violet);
+  background: color-mix(in srgb, var(--sol-violet) 14%, transparent);
+}
+.board-frame-chip { display: inline-flex; align-items: center; min-width: 0; font-weight: 500; cursor: pointer; }
+/* Reflow and Collapse sit at the title's height, clear of the frame's right edge and of each other.
+   They show while the pointer is anywhere in the frame's box or the band above it (useFrameHover),
+   and while the frame is selected: a touch screen has no hover, and a tap on the title selects it. */
+.board-frame-tools {
+  position: absolute;
+  right: 12px;
+  bottom: 100%;
+  display: flex;
+  gap: 8px;
+  padding-bottom: 6px;
+  transform-origin: 100% 100%;
+  transform: scale(max(1, calc(0.7 / var(--z))));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease-out;
+}
+.board-frame-tools .board-bar-btn { background: var(--sol-card); border: 1px solid var(--sol-border); box-shadow: var(--board-chrome-shadow); }
+.board-frame-tools .board-bar-btn:hover { background: var(--sol-bg-alt); }
+.board-frame.is-hovered > .board-frame-tools,
+.board-frame.is-selected > .board-frame-tools,
+.board-frame-tools:focus-within { opacity: 1; pointer-events: auto; }
+@media (pointer: coarse) {
+  .board-frame-tools .board-bar-btn { min-width: 44px; height: 44px; }
+}
+.board-root.is-readonly .board-frame-tools { display: none; }
+/* A folded frame: one pill reading "<chip or title> (n)", with the chevron that opens it. */
+.board-frame-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px 0 8px;
+  border-radius: 12px;
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: default;
+}
+.board-frame-pill-chev {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  color: inherit;
+}
+button.board-frame-pill-chev:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+.board-frame-pill-title { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
+.board-frame-pill-count { flex: none; color: var(--sol-text-dim); font-weight: 500; }
 
 .board-image { border-radius: 4px; overflow: hidden; background: var(--sol-bg-alt); }
 .board-image img { width: 100%; height: 100%; object-fit: contain; display: block; pointer-events: none; }
@@ -220,6 +285,51 @@ html.light .board-root {
 /* Selected alone, a card's own controls (open, open beside, expand) work. */
 .board-card.is-interactive .board-card-inner a,
 .board-card.is-interactive .board-card-inner button { pointer-events: auto; }
+
+/* A published page: a header strip over the live page. The page takes no pointer until it is entered. */
+.board-page {
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--sol-card);
+  box-shadow: 0 0 0 1px var(--sol-border), 0 6px 20px -8px rgb(0 0 0 / 0.3);
+  transition: box-shadow 0.15s ease-out;
+}
+.board-page.is-live {
+  box-shadow: 0 0 0 2px var(--board-sel), 0 0 0 7px color-mix(in srgb, var(--board-sel) 16%, transparent), 0 10px 28px -10px rgb(0 0 0 / 0.35);
+}
+.board-page-head {
+  flex: none;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--sol-border);
+  background: var(--sol-bg-alt);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.board-page-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: var(--sol-text); }
+.board-page-caption { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--sol-text-muted); }
+.board-page-act {
+  flex: none;
+  height: 26px;
+  min-width: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--sol-text-muted);
+  font-size: 12px;
+  transition: background-color 0.1s ease-out, color 0.1s ease-out;
+}
+.board-page-act:hover { background: var(--sol-bg-highlight); color: var(--sol-text); }
+.board-page-body { position: relative; flex: 1 1 0; min-height: 0; pointer-events: none; }
+.board-page.is-live .board-page-body { pointer-events: auto; }
 
 .board-connector-label {
   position: absolute;
@@ -441,6 +551,30 @@ html.light .board-root {
   border-radius: 10px;
   box-shadow: var(--board-chrome-shadow);
   animation: board-pop 140ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+/* A face sticker (stamp @handle): a photo or role face in a white ring, the first name in a pill under it. */
+.board-sticker { overflow: visible; }
+.board-sticker-face {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  background: #fff;
+  box-shadow: 0 0 0 3px #fff;
+}
+.board-sticker-face > img { width: 100%; height: 100%; border-radius: 9999px; object-fit: cover; }
+.board-sticker-initial {
+  display: flex; align-items: center; justify-content: center;
+  width: 100%; height: 100%; border-radius: 9999px;
+  background: var(--sol-bg-highlight); color: var(--sol-text-muted); font-weight: 600;
+}
+.board-sticker-name {
+  position: absolute; left: 50%; bottom: -14px; transform: translateX(-50%);
+  padding: 1px 7px; border-radius: 9999px; background: #fff; color: #1f2937;
+  font-size: 12px; font-weight: 600; white-space: nowrap; line-height: 16px;
+  max-width: 60px; overflow: hidden; text-overflow: ellipsis;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
 }
 .board-stamp-menu { display: block; padding: 6px; }
 /* The illustration picker: a search field over a scrolling grid of the painted set, then emoji. */

@@ -14,7 +14,9 @@ import { resolveActor } from "./lib/actor";
 import { computeOrgHealth } from "./orgHealth";
 import { userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
 import { requireWorkspaceCaller } from "./org";
-import { applyOrgChange, type ApplyResult, type Boundary } from "./orgInit";
+import { applyOrgChange, memberByRef, roleByRef, type ApplyResult, type Boundary } from "./orgInit";
+import { ownProfilesOnly, proposedProfile } from "@codecast/shared/contracts/orgPersonProfile";
+import { personName } from "./lib/sessionTell";
 import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { filesOnlyOwnSessions } from "./lib/orgSessionFiling";
 import { STABILITY } from "@codecast/shared/contracts/orgCapacity";
@@ -23,6 +25,7 @@ import { setInboxStatus } from "./sessionDecisions";
 import { scheduleDecisionSettle } from "./taskWaits";
 import {
   andList,
+  applyCharterEdits,
   changeSentence,
   describeOrgChange, orgChangeDependencies, orgChangeTakesOver,
   editedOrgChange,
@@ -56,6 +59,7 @@ import {
 } from "@codecast/shared/contracts/orgProposal";
 import { orgAppliedDiff } from "@codecast/shared/contracts/orgChange";
 import { humanizeConvexError } from "@codecast/shared/contracts/convexErrors";
+import { roleCharterOf } from "./lib/roleCharter";
 
 // Staffing proposals (docs/architecture/org-staffing.md S4): a set of changes
 // to the chart with a rationale each, authored by an agent or a person and
@@ -101,9 +105,14 @@ export async function findChange(ctx: Ctx, ref: string): Promise<{ change: Chang
   return proposal ? { change, proposal } : null;
 }
 
-async function requireAdmin(ctx: Ctx, userId: Id<"users">, proposal: ProposalRow): Promise<void> {
+/** A team admin decides any change; anyone else only changes that are their
+ *  own: their sessions filed, or their own profile (org-people.md P5).
+ *  `rows` are the changes being decided, the whole proposal when absent. */
+async function requireAdmin(ctx: Ctx, userId: Id<"users">, proposal: ProposalRow, rows?: ReadonlyArray<ChangeRow>): Promise<void> {
   if (await userCanAdminRole(ctx, userId, hostShape(proposal))) return;
-  if (!(await filesOnlyOwnSessions(ctx, userId, await changesOf(ctx, proposal._id)))) throw new Error(`Only ${proposal.short_id}'s author, the workspace owner or a team admin can decide it`);
+  const deciding = rows ?? await changesOf(ctx, proposal._id);
+  if (ownProfilesOnly(String(userId), deciding) || await filesOnlyOwnSessions(ctx, userId, deciding)) return;
+  throw new Error(`Only ${proposal.short_id}'s author, the workspace owner or a team admin can decide it${deciding.some((r) => r.change.kind === "person_profile") ? "; a profile change, also the person it describes" : ""}`);
 }
 
 // ── Create ──────────────────────────────────────────────────────────────────
@@ -119,7 +128,28 @@ async function requireAdmin(ctx: Ctx, userId: Id<"users">, proposal: ProposalRow
  * than at accept, where it could only fail; a ref that is not a short id is
  * left as written for the apply step to resolve.
  */
-async function checkedRecordChange<T extends OrgChange>(ctx: Ctx, change: T, wsKey: string): Promise<T> {
+async function checkedRecordChange<T extends OrgChange>(ctx: Ctx, change: T, seat: Boundary): Promise<T> {
+  // A profile names a member of this team. Who it is and the profile as it
+  // stands travel with the change, so the card reads before and after, and the
+  // person it describes can approve it (requireAdmin).
+  if (change.kind === "person_profile") {
+    if (!seat.team_id) throw new Error("A profile lives on a team membership; propose it in a team workspace");
+    const user = await memberByRef(ctx, seat.scope_user_id as Id<"users">, seat, change.person);
+    const m: any = user ? await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", user._id).eq("team_id", seat.team_id)).first() : null;
+    if (!m || user.is_bot) throw new Error(`person_profile: ${change.person} is not a member of this team`);
+    return { ...change, user_id: String(user._id), name: personName(user), before: proposedProfile(m) };
+  }
+  // A charter edit is checked against the charter as it stands now, so a
+  // passage that is missing or an edit that breaks the cap is the author's
+  // to fix before the person sees it, not a refusal at their approval. A
+  // role this proposal creates has no charter yet; its apply checks it.
+  if (change.kind === "charter_edit") {
+    const role = roleByRef(await rolesInBoundary(ctx, seat), change.handle);
+    const edited = role ? applyCharterEdits(await roleCharterOf(ctx, role), change.edits) : null;
+    if (edited?.error !== undefined) throw new Error(`@${role.handle}'s charter: ${edited.error}`);
+    return change;
+  }
+  const wsKey = workspaceKey(seat.team_id ? { type: "team", teamId: seat.team_id } : { type: "personal", userId: seat.scope_user_id! });
   if (change.kind !== "plan_status" && change.kind !== "task_status" && change.kind !== "project_status" && change.kind !== "initiative_projects" && change.kind !== "initiative_owner" && change.kind !== "initiative_shape") return change;
   const table = change.kind === "plan_status" ? "plans" : change.kind === "task_status" ? "tasks" : change.kind === "project_status" ? "projects" : "initiatives";
   const ref = (change.kind === "plan_status" ? change.plan : change.kind === "task_status" ? change.task : change.kind === "project_status" ? change.project : change.initiative).trim();
@@ -229,9 +259,9 @@ export async function performCreateProposal(
   }
 
   const changes = [];
-  const wsKey = workspaceKey(args.team_id ? { type: "team", teamId: args.team_id } : { type: "personal", userId });
+  const seat: Boundary = args.team_id ? { team_id: args.team_id } : { scope_user_id: userId };
   const checked: OrgChange[] = [];
-  for (const c of spec.changes) checked.push(await checkedRecordChange(ctx, c.change, wsKey));
+  for (const c of spec.changes) checked.push(await checkedRecordChange(ctx, c.change, seat));
   // A task the author did not place under its plan may still sit under one
   // this proposal closes: the records say so, and the refusal is the parser's.
   const covered = orgRecordRedundancyErrors(checked.map((change) => ({ change })));
@@ -519,7 +549,7 @@ export async function performDecideChange(
   const found = await findChange(ctx, args.change_id);
   if (!found) throw new Error(`Change not found: ${args.change_id}`);
   const { change, proposal } = found;
-  await requireAdmin(ctx, userId, proposal);
+  await requireAdmin(ctx, userId, proposal, [change]);
   if (proposal.status !== "open") throw new Error(`${proposal.short_id} is ${proposal.status}`);
   if (!decidable(change)) throw new Error(`${proposal.short_id}#${change.seq} is already ${change.status}`);
   // A failed change applies once it changes: the person's edits here, or its author's revise.
@@ -577,7 +607,7 @@ export async function performAcceptAll(ctx: Ctx & { runMutation?: (ref: any, arg
   if (!proposal) throw new Error(`Proposal not found: ${args.proposal}`);
   // `lead`: a hire a lead above approved (performDecideHire), whose authority
   // is the line, already checked; never set by a client.
-  if (!args.lead) await requireAdmin(ctx, userId, proposal);
+  if (!args.lead) await requireAdmin(ctx, userId, proposal, args.seqs ? (await changesOf(ctx, proposal._id)).filter((c) => args.seqs!.includes(c.seq)) : undefined);
   if (proposal.status !== "open") throw new Error(`${proposal.short_id} is ${proposal.status}`);
   const now = Date.now();
   // `kinds` narrows the sweep ("Accept group" on the pane's records card,
@@ -649,11 +679,11 @@ export async function performAcceptAll(ctx: Ctx & { runMutation?: (ref: any, arg
 export async function performDecideAsk(ctx: Ctx & { runMutation?: (ref: any, args: any) => Promise<any> }, userId: Id<"users">, args: { proposal: string; ask: number; verdict: "accept" | "skip"; seen?: OrgVerdictSeen; from_session?: string; api_token?: string; provision?: boolean; leave_sessions?: boolean }): Promise<any> {
   const proposal = await findProposal(ctx, args.proposal);
   if (!proposal) throw new Error(`Proposal not found: ${args.proposal}`);
-  await requireAdmin(ctx, userId, proposal);
-  if (proposal.status !== "open") throw new Error(`${proposal.short_id} is ${proposal.status}`);
   const rows = await changesOf(ctx, proposal._id);
   const asks = resolveOrgAsks(proposal.asks, rows);
   const ask = asks[args.ask];
+  await requireAdmin(ctx, userId, proposal, ask ? rows.filter((c) => ask.seqs.includes(c.seq)) : rows);
+  if (proposal.status !== "open") throw new Error(`${proposal.short_id} is ${proposal.status}`);
   // A revise that empties an earlier ask moves every later one up a place,
   // so a position that no longer exists is a moved list before it is a bad
   // index, and the seqs the card held say which ask the person read.
@@ -1014,7 +1044,7 @@ export async function performReviseProposal(ctx: Ctx, userId: Id<"users">, args:
       writes.push(() => ctx.db.patch(c._id, { status: "removed", revision }));
     } else if (op.op === "amend") {
       const c = undecided(op.seq, "amend");
-      const merged = editedChange(c.change, op.edits);
+      const merged = await checkedRecordChange(ctx, editedChange(c.change, op.edits), boundaryOf(proposal));
       release(c.change, c.seq);
       claim(merged, c.seq, "amend");
       const was = describeOrgChange(c.change);
@@ -1028,7 +1058,7 @@ export async function performReviseProposal(ctx: Ctx, userId: Id<"users">, args:
       writes.push(() => ctx.db.patch(c._id, patch));
     } else {
       const added = normalizeOrgSpecChange(op.change);
-      added.change = await checkedRecordChange(ctx, added.change, workspaceKey(proposal.team_id ? { type: "team", teamId: proposal.team_id } : { type: "personal", userId: proposal.scope_user_id ?? userId }));
+      added.change = await checkedRecordChange(ctx, added.change, boundaryOf(proposal));
       const seq = nextSeq++;
       claim(added.change, seq, "add");
       const line = describeOrgChange(added.change);
@@ -1169,7 +1199,8 @@ export async function performReply(
 ): Promise<any> {
   const proposal = await findProposal(ctx, args.proposal);
   if (!proposal) throw new Error(`Proposal not found: ${args.proposal}`);
-  await requireAdmin(ctx, userId, proposal);
+  const answered = (await changesOf(ctx, proposal._id)).filter((c) => (args.items ?? []).some((i) => i.seqs.includes(c.seq) || (i.change_ids ?? []).includes(String(c._id))));
+  await requireAdmin(ctx, userId, proposal, answered.length ? answered : undefined);
   if (proposal.status !== "open") {
     // The same answers arriving again (a window's outbox replaying a reply
     // whose first delivery closed the proposal) ask for what already

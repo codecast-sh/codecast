@@ -2,10 +2,11 @@
 //
 // A room is a string key, never a row (see call_members in schema.ts). Three
 // shapes, each anchored to something the product already scopes:
-//   dm:<id>:<id>[:<id>…] a set of people (two or more), user ids sorted
+//   dm:<id>[:<id>…]      a set of people (one or more), user ids sorted
 //                        ascending so every side derives the identical key
 //                        without coordination; a chat DM or group thread
-//                        huddles in the room of its member set
+//                        huddles in the room of its member set, and a set
+//                        of one is a huddle with yourself
 //   channel:<channelId>  a chat channel's standing room (private channels
 //                        admit their members only)
 //   session:<convId>     a huddle about one conversation/session
@@ -54,6 +55,12 @@
 // stays with the people who were in it (transcripts.canReadCall). The team is the outer wall and
 // nothing on either layer moves it: no door ever admits a non-teammate.
 //
+// An OWNER-ONLY room (isOwnerOnlyRoom) behaves as a private huddle for everyone
+// but its owner, and nothing stores it: a people room of one is its person's,
+// and a session room is its owner's whenever the team cannot read the
+// session. Derived from the key and the conversation on every read, so no
+// unlock, no new huddle in an empty room and no client flag can open it.
+//
 // Who may WIDEN a room is a third question and it turns on neither layer: the
 // answer is being INSIDE it. Any live occupant may ring a teammate in
 // (authorizeRoomInviter), which is the same gesture as admitting a knocker —
@@ -68,7 +75,8 @@
 // every calls.* mutation and the token mint — the media server trusts our JWT,
 // so this module is the entire security boundary for who can listen in.
 import type { Doc, Id } from "./_generated/dataModel";
-import { createTeamFeedFilter, isTeamMember } from "./privacy";
+import { isTeamMember } from "./privacy";
+import { callTeamsOf, isOwnerOnlyRoom, sessionIsOwnerOnly } from "./callRoomOwnership";
 import { canAccessChannel, isCommunity, isRestricted } from "./chatAccess";
 import { teamFeatureOffMessage, teamHasFeature } from "./teamFeatures";
 import { checkGuestRoster, endGuestAdmissions, roomHasGuestLinks } from "./lib/callGuestAdmission";
@@ -101,6 +109,7 @@ export {
   type ParsedRoomKey,
 } from "@codecast/shared/contracts";
 import { featureVendorRefusal } from "./lib/vendorGuard";
+import { canAccessConversation } from "./lib/access";
 
 /** The lease is the truth: a row older than the stale window is not in the
  *  room, whatever else it says. One filter for every reader (occupancy,
@@ -214,9 +223,16 @@ export async function recRoutingTeam(
 export async function canReadRoomlessCall(
   ctx: any,
   userId: Id<"users">,
-  t: Pick<Doc<"transcripts">, "room_key" | "started_by" | "team_id" | "participants" | "rec_shared" | "recorded_people">,
+  t: Pick<Doc<"transcripts">, "room_key" | "started_by" | "team_id" | "participants" | "rec_shared" | "recorded_people" | "screen_recording">,
 ): Promise<boolean> {
   if (String(t.started_by) === String(userId)) return true;
+  // A screen recording is part of the session it was sent to, like an image
+  // in a message there: the session's readers read it, and the team's call
+  // sharing never reaches it.
+  if (t.screen_recording) {
+    const conv = t.screen_recording.conversation_id ? await ctx.db.get(t.screen_recording.conversation_id) : null;
+    return !!conv && (await canAccessConversation(ctx, userId, conv));
+  }
   const heard =
     parseRoomKey(t.room_key)?.kind === "meet" &&
     ((t.participants ?? []).some((p) => String(p.id) === String(userId)) ||
@@ -225,24 +241,57 @@ export async function canReadRoomlessCall(
   return (await isTeamMember(ctx, userId, t.team_id)) && (await teamHasFeature(ctx, t.team_id, "calls"));
 }
 
+/** The team a room that is one person's alone bills to: a people room of one,
+ *  or a session with no team (or a team its owner has left). One of their
+ *  teams that can hold calls: the team the room's live seats already bill to,
+ *  so switching workspace mid-huddle never splits its seats, rings and record
+ *  across teams; else `prefer` (the session's team); else the active team;
+ *  else the first. With none, the team a recording would file under, so
+ *  authorizeRoom's feature gate says why calls are off. */
+async function borrowedCallTeam(
+  ctx: any,
+  userId: Id<"users">,
+  roomKey: string,
+  prefer?: Id<"teams"> | null,
+): Promise<Id<"teams"> | null> {
+  const { teams } = await callTeamsOf(ctx, userId);
+  const seats: Doc<"call_members">[] = await ctx.db
+    .query("call_members")
+    .withIndex("by_room", (q: any) => q.eq("room_key", roomKey))
+    .collect();
+  const occupied = liveMembers(seats, Date.now())[0]?.team_id;
+  const user = await ctx.db.get(userId);
+  for (const candidate of [occupied, prefer, user?.active_team_id]) {
+    if (candidate && teams.some((t) => String(t) === String(candidate))) return candidate;
+  }
+  return teams[0] ?? (await recRoutingTeam(ctx, userId));
+}
+
 // A team every one of `users` belongs to, walking the first user's
-// memberships. A people room bills its rows to that team; a set with no
-// common team has no room.
+// memberships. A people room bills its rows to that team: the first common
+// one that can hold calls (callTeamsOf), else the first common one, so
+// authorizeRoom's feature gate says why calls are off. A set with no common
+// team has no room.
 async function sharedTeam(
   ctx: any,
   users: Id<"users">[],
 ): Promise<Id<"teams"> | null> {
   const [first, ...rest] = users;
+  const sharedByAll = async (teamId: Id<"teams">) => {
+    for (const other of rest) {
+      if (!(await isTeamMember(ctx, other, teamId))) return false;
+    }
+    return true;
+  };
+  for (const teamId of (await callTeamsOf(ctx, first)).teams) {
+    if (await sharedByAll(teamId)) return teamId;
+  }
   const memberships = await ctx.db
     .query("team_memberships")
     .withIndex("by_user_id", (q: any) => q.eq("user_id", first))
     .collect();
   for (const m of memberships) {
-    let all = true;
-    for (const other of rest) {
-      if (!(await isTeamMember(ctx, other, m.team_id))) { all = false; break; }
-    }
-    if (all) return m.team_id;
+    if (await sharedByAll(m.team_id)) return m.team_id;
   }
   return null;
 }
@@ -414,7 +463,8 @@ export async function stampRoomWordsPublic(
 // A people room is DELIBERATELY not checked against its key's users, at any
 // size: a live `dm:` huddle of three admits a fourth teammate exactly as a
 // 1:1 admits a third. That is the decided product — there is no principled
-// line at two people, and a group wanting privacy locks the room. Do not
+// line at two people. A people huddle starts private by default (calls.joinRoom),
+// which shuts this door; one its starter opened to the team admits walk-ins. Do not
 // "fix" this by requiring parsed.users.includes(userId); that rule lives one
 // layer down, in authorizeRoomMembership, where it still governs history and
 // the authority to ring people in.
@@ -455,6 +505,9 @@ export async function openRoomDoor(
   // outside it, so `ignoreLock` (would I be let in if I knocked?) is no.
   const state = await readRoomState(ctx, roomKey);
   if (state?.private || (!opts.ignoreLock && state?.locked)) return null;
+  // Nor does a room that is one person's: its owner enters by membership,
+  // and anyone else only by being rung in.
+  if (await isOwnerOnlyRoom(ctx, roomKey)) return null;
   return teamId;
 }
 
@@ -463,7 +516,7 @@ export async function openRoomDoor(
  *  room restarting from empty is a NEW huddle, which starts unlocked with
  *  nobody waiting outside. */
 export async function clearRoomState(ctx: any, roomKey: string): Promise<void> {
-  for (const table of ["call_room_state", "call_knocks"] as const) {
+  for (const table of ["call_room_state", "call_knocks", "call_stage_pins"] as const) {
     const rows = await ctx.db
       .query(table)
       .withIndex("by_room", (q: any) => q.eq("room_key", roomKey))
@@ -544,6 +597,10 @@ export async function authorizeRoomInviter(
   if (!parsed || parsed.kind === "channel") return auth;
   const seat = await liveSeat(ctx, userId, roomKey);
   if (!seat) return auth;
+  // A room that became one person's while a walk-in sat in it (the session
+  // went private, its owner left the team) is widened only by someone who
+  // was rung in; the owner rings by membership above.
+  if ((await isOwnerOnlyRoom(ctx, roomKey)) && !(await acceptedInviteGrant(ctx, userId, roomKey))) return auth;
   const off = await callsOffReason(ctx, seat.team_id);
   return off ? { ok: false, reason: off } : { ok: true, teamId: seat.team_id, parsed };
 }
@@ -618,7 +675,12 @@ export async function authorizeRoomMembership(
       // Third parties cannot join a people room even inside the same team.
       return { ok: false, reason: "not a member of this dm" };
     }
-    const teamId = await sharedTeam(ctx, parsed.users as Id<"users">[]);
+    // A room of one is a huddle with yourself: there is nobody to share a
+    // team with, so it bills to one of yours that can hold calls.
+    const teamId =
+      parsed.users.length === 1
+        ? await borrowedCallTeam(ctx, userId, roomKey)
+        : await sharedTeam(ctx, parsed.users as Id<"users">[]);
     if (!teamId) return { ok: false, reason: "no shared team" };
     return { ok: true, teamId, parsed };
   }
@@ -674,16 +736,16 @@ export async function authorizeRoomMembership(
   );
   if (!conversation) return { ok: false, reason: "conversation not found" };
   if (String(conversation.user_id) === String(userId)) {
-    if (!conversation.team_id) {
-      return { ok: false, reason: "conversation has no team" };
+    // team_id is routing: the session's team bills its room while the owner
+    // is on it. A session with no team, or a team the owner has left, borrows
+    // one of theirs; such a room is the owner's alone (isOwnerOnlyRoom), so the
+    // borrowed team's members get no door into it.
+    if (conversation.team_id && (await isTeamMember(ctx, userId, conversation.team_id))) {
+      return { ok: true, teamId: conversation.team_id, parsed };
     }
-    // team_id is routing: owning the session opens its room only while the
-    // owner is on that team (a client-chosen team_id, or a member removed
-    // since, names a team they cannot speak in).
-    if (!(await isTeamMember(ctx, userId, conversation.team_id))) {
-      return { ok: false, reason: "not a team member" };
-    }
-    return { ok: true, teamId: conversation.team_id, parsed };
+    const teamId = await borrowedCallTeam(ctx, userId, roomKey, conversation.team_id);
+    if (!teamId) return { ok: false, reason: "no team to hold this huddle" };
+    return { ok: true, teamId, parsed };
   }
   if (!conversation.team_id) {
     return { ok: false, reason: "conversation has no team" };
@@ -702,8 +764,7 @@ export async function authorizeRoomMembership(
     )
     .unique();
   if (!membership) return { ok: false, reason: "not a team member" };
-  const feedFilter = await createTeamFeedFilter(ctx, conversation.team_id);
-  if (!feedFilter.isVisible(conversation)) {
+  if (await sessionIsOwnerOnly(ctx, conversation)) {
     return { ok: false, reason: "conversation not team-visible" };
   }
   return { ok: true, teamId: conversation.team_id, parsed };

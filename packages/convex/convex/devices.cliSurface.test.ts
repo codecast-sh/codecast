@@ -3,6 +3,7 @@ import { hashToken } from "./apiTokens";
 import { enqueueAgentToolSetupCommand, listAgentBoxes, setDeviceShares, watchedCommandOutcome } from "./devices";
 import { setCloudAutoscale } from "./cloud";
 import { makeFakeDb } from "./testDb";
+import { deviceDisplayName } from "@codecast/shared/contracts";
 
 // `cast devices` and `cast hosts autoscale` reach these with the CLI's
 // api_token, where the web reaches the same writes through dispatch. Each test
@@ -27,7 +28,7 @@ async function fixtures() {
     ],
     devices: [
       { _id: "d1", user_id: OWNER, device_id: "boxdev", label: "Union AWS 128GB", platform: "linux", last_seen: now, cli_version: "1.1.178" },
-      { _id: "d2", user_id: OWNER, device_id: "cloudhost", label: "Linux - ip-1", platform: "linux", is_remote: true, last_seen: now },
+      { _id: "d2", user_id: OWNER, device_id: "cloudhost", label: "Linux - ip-1", platform: "linux", is_remote: true, last_seen: now, cloud_host: { name: "codecast-linux-offload", managed_by: "laptop", state: "running", instance_id: "i-0abc1234", region: "us-west-2", at: now, hourly_usd: 0.5, images: [{ id: "ami-1", name: "base", created: "2026-12-01" }], logins_held: [{ id: "claude", reason: "expired" }], last_action: { action: "start", status: "failed", detail: "wake output", at: now } } },
     ],
     device_shares: [],
     daemon_commands: [],
@@ -53,6 +54,18 @@ describe("cast devices share over an api token", () => {
     expect(boxes.map((b: any) => [b.device_id, b.runner_name, b.cli_version])).toEqual([["boxdev", "Jason", "1.1.178"]]);
     await run(setDeviceShares, ctx, { api_token: OWNER_TOKEN, device_id: "boxdev", team_ids: [] });
     expect(await run(listAgentBoxes, ctx, { api_token: MATE_TOKEN })).toEqual([]);
+  });
+
+  test("a shared cloud host reaches the teammate under the name its owner sees", async () => {
+    // Settings and `cast devices` name a cloud host by its laptop's report
+    // (cloud_host.name); a teammate listing it without that report saw a
+    // generic "Cloud Linux" and could not find the machine they were told about.
+    const ctx = ctxFor(await fixtures());
+    await run(setDeviceShares, ctx, { api_token: OWNER_TOKEN, device_id: "cloudhost", team_ids: [TEAM] });
+    const [box] = await run(listAgentBoxes, ctx, { api_token: MATE_TOKEN });
+    expect(deviceDisplayName(box)).toBe("codecast-linux-offload");
+    // The owner's costs, images, held logins and wake output stay theirs.
+    expect(Object.keys(box.cloud_host).sort()).toEqual(["at", "instance_id", "instance_type", "managed_by", "name", "region", "state"]);
   });
 
   test("only the owner can share, and only with a team they are on", async () => {

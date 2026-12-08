@@ -1,0 +1,29 @@
+import { describe, expect, test } from "bun:test";
+import { dormantWakeOf } from "./dormantWake";
+import { sessionActivity } from "./sessionActivity";
+import { sessionActivityWords } from "./sessionActivityWords";
+
+const NOW = 1_800_000_000_000;
+
+// A session waiting in the work queue has no process, so nothing it armed or
+// claimed can wake it: the queue's drain does, when a machine has room. Read as
+// a claim, its line said "nothing scheduled · back to you in 1h 55m" under a
+// warning, which was false and hid its place.
+describe("dormantWakeOf: a session waiting in the work queue", () => {
+  const queued = { start_queue_key: 42, agent_status: "dormant", updated_at: NOW - 5 * 60_000, thread_state: "Waiting on the reviewer" };
+
+  test("its wake is its place in the queue, never a claim", () => {
+    expect(dormantWakeOf(queued, [], [], NOW, 1)).toEqual({ kind: "queued", place: 1 });
+    expect(dormantWakeOf(queued, [], [], NOW)).toEqual({ kind: "queued", place: null });
+    // The same row out of the queue is the agent's unverified claim again.
+    expect(dormantWakeOf({ ...queued, start_queue_key: null }, [], [], NOW).kind).toBe("claim");
+    // The person's own filing still outranks it.
+    expect(dormantWakeOf({ ...queued, user_rest: "dormant" }, [], [], NOW, 1)).toEqual({ kind: "parked" });
+  });
+
+  test("its rail line sleeps as queued and says its place", () => {
+    const a = sessionActivity({ row: queued, triggers: [], queuePlace: 1, now: NOW });
+    expect(a).toMatchObject({ state: "sleeping", flavor: "queued", wake: { kind: "queued", place: 1 } });
+    expect(sessionActivityWords(a, NOW)).toBe("Queued · 1st");
+  });
+});

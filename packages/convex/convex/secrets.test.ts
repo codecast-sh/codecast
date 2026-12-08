@@ -2,66 +2,17 @@
 // the workspaces the caller holds, a ciphertext is bound to its workspace, an
 // agent's read is recorded against its session, and a request filled by a
 // person wakes the asking session without the value in the message.
-import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { convexTest } from "convex-test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { anyApi } from "convex/server";
-import schema from "./schema";
 import { hashToken } from "./apiTokens";
-import { allModules } from "./testModules.testkit";
 import { decryptSecret, encryptSecret } from "./secrets";
-import { APPROVE_FOR_SESSION, SECRET_APPROVAL_TTL_MS, isPresenceRequired } from "@codecast/shared/contracts/secrets";
-import { seedPresence } from "./passkeys.testkit";
+import { SECRET_APPROVAL_TTL_MS, isPresenceRequired } from "@codecast/shared/contracts/secrets";
 import { formatVaultDeclined, parseVaultReady } from "@codecast/shared/contracts";
+import { ANA_TOKEN, BEN_TOKEN, CAT_TOKEN, STRIPE, answer, api, read, seed, tallyUses, touch, useVaultTestEnv } from "./secrets.testkit";
 import { isHumanOnlyCategory } from "./lib/decisionCategory";
 
 setDefaultTimeout(60_000);
-
-const api = anyApi as any;
-const KEY_ENV = "CONNECTION_SECRETS_KEY";
-const ANA_TOKEN = "a".repeat(64);
-const BEN_TOKEN = "b".repeat(64);
-const CAT_TOKEN = "c".repeat(64);
-const STRIPE = "sk_" + "test_51HsecretVALUEdoNotLeak9876";
-
-let previousKey: string | undefined;
-beforeAll(() => {
-  previousKey = process.env[KEY_ENV];
-  process.env[KEY_ENV] = "test-deployment-key-0123456789abcdef";
-});
-afterAll(() => {
-  if (previousKey === undefined) delete process.env[KEY_ENV];
-  else process.env[KEY_ENV] = previousKey;
-});
-
-const backends: any[] = [];
-afterEach(async () => {
-  for (const t of backends.splice(0)) await t.finishAllScheduledFunctions?.(() => {}).catch?.(() => {});
-});
-
-async function seed() {
-  const t = convexTest(schema, allModules);
-  backends.push(t);
-  const now = Date.now();
-  const ids = await t.run(async (ctx) => {
-    const acme = await ctx.db.insert("teams", { name: "Acme", created_at: now, invite_code: "a" } as any);
-    const beta = await ctx.db.insert("teams", { name: "Beta", created_at: now, invite_code: "b" } as any);
-    const ana = await ctx.db.insert("users", { name: "Ana" } as any);
-    const ben = await ctx.db.insert("users", { name: "Ben" } as any);
-    const cat = await ctx.db.insert("users", { name: "Cat" } as any);
-    for (const u of [ana, ben]) await ctx.db.insert("team_memberships", { user_id: u, team_id: acme, role: "member", joined_at: now } as any);
-    await ctx.db.insert("team_memberships", { user_id: cat, team_id: beta, role: "member", joined_at: now } as any);
-    for (const [u, tok] of [[ana, ANA_TOKEN], [ben, BEN_TOKEN], [cat, CAT_TOKEN]] as const) {
-      await ctx.db.insert("api_tokens", { user_id: u, token_hash: await hashToken(tok), name: "cli", created_at: now, last_used_at: now } as any);
-    }
-    const conv = await ctx.db.insert("conversations", {
-      user_id: ana, team_id: acme, agent_type: "claude_code", session_id: "sess-ana-1", short_id: "jx7ana1", title: "Wire up billing",
-      started_at: now, updated_at: now, message_count: 3, is_private: false, status: "active", project_path: "/repo",
-    } as any);
-    return { acme, beta, ana, ben, cat, conv };
-  });
-  const as = (u: string) => t.withIdentity({ subject: `${u}|test` });
-  return { t, ...ids, as };
-}
+useVaultTestEnv();
 
 const allText = async (t: any) => JSON.stringify(await t.run(async (ctx: any) => ({
   pending: await ctx.db.query("pending_messages").collect(),
@@ -144,6 +95,7 @@ test("cliRead records one read per secret naming the session, and bumps use", as
   await as(ana).action(api.secrets.create, { name: "staging", kind: "login", payload: { username: "admin", password: "pw-staging-1" }, sites: ["example.com"], team_id: acme });
   const r = await t.action(api.secrets.cliRead, { api_token: ANA_TOKEN, refs: ["stripe-test", "staging"], conversation: "jx7ana1", purpose: "run" });
   expect(r.secrets.map((s: any) => [s.name, s.payload])).toEqual([["stripe-test", { value: STRIPE }], ["staging", { username: "admin", password: "pw-staging-1" }]]);
+  await tallyUses(t);
   const { rows, reads } = await t.run(async (ctx: any) => ({
     rows: await ctx.db.query("secrets").collect(),
     reads: (await ctx.db.query("secret_events").collect()).filter((e: any) => e.kind === "read"),
@@ -264,23 +216,12 @@ test("the redaction version moves on every value write and delete, and the event
 });
 
 const SEED = "JBSWY3DPEHPK3PXP";
-const read = (t: any, refs: string[], extra: Record<string, unknown> = {}) =>
-  t.action(api.secrets.cliRead, { api_token: ANA_TOKEN, refs, conversation: "jx7ana1", purpose: "run", ...extra });
-/** The Touch ID grant string a person's press on the web carries, for one secret. */
-const touch = async (t: any, as: (u: string) => any, user: string, action: "reveal" | "ask_first_off", ref: string) =>
-  seedPresence(t, user, action, (await as(user).query(api.secrets.show, { ref }))._id);
-/** A person answers on the web, signed in: the only way an Ask first decision settles. An Approve comes with its Touch ID grant. */
-const answer = async (t: any, as: (u: string) => any, user: string, decision: string, index: number) => {
-  const row = await t.run(async (ctx: any) => (await ctx.db.query("session_decisions").collect()).find((d: any) => d.short_id === decision));
-  const grant = row.options[index]?.label === APPROVE_FOR_SESSION ? await seedPresence(t, user, "approve", String(row._id)) : undefined;
-  return as(user).mutation(api.sessionDecisions.resolve, { decision_id: row._id, status: "answered", answer_index: index, grant });
-};
-
 test("Ask first: an agent's read files one decision for the session, Approve lets that session read, Deny asks again", async () => {
   const { t, as, ana, ben, acme, conv } = await seed();
   await as(ana).action(api.secrets.create, { name: "stripe-live", kind: "key", payload: { value: STRIPE }, team_id: acme });
   expect(await as(ben).mutation(api.secrets.setAskFirst, { ref: "stripe-live", ask_first: true })).toMatchObject({ ask_first: true });
   expect((await as(ana).query(api.secrets.show, { ref: "stripe-live" })).ask_first).toBe(true);
+  await as(ana).mutation(api.secrets.setTouchId, { ref: "stripe-live", touch_id: true });
 
   const held = await read(t, ["stripe-live"], { why: "refund order 123" });
   expect(held.secrets).toBeUndefined();
@@ -293,7 +234,8 @@ test("Ask first: an agent's read files one decision for the session, Approve let
   expect(decision.context_md).toStartWith("Why: refund order 123\n\n");
   expect(decision.options.map((o: any) => o.label)).toEqual(["Approve for this session", "Deny"]);
   expect(decision.conversation_id).toBe(conv);
-  // Proposed as access; a keyword may pin another protected category. Either way only a person holds it.
+  // Proposed as access, which only a person holds.
+  expect(decision.category).toBe("access");
   expect(isHumanOnlyCategory(decision.category)).toBe(true);
 
   // A repeat while it is open reuses the decision; no read is recorded and no value leaves.
@@ -545,7 +487,8 @@ test("Ask first is a person's control: a token cannot turn it off or answer its 
   // The person, signed in, approves and turns it off.
   await answer(t, as, ana, decision, 0);
   expect((await read(t, ["stripe-live"])).secrets[0].payload).toEqual({ value: STRIPE });
-  // Off takes Touch ID too: the signed-in browser may be an agent's.
+  // With Touch ID on, off takes it too: the signed-in browser may be an agent's.
+  await as(ana).mutation(api.secrets.setTouchId, { ref: "stripe-live", touch_id: true });
   expect(isPresenceRequired(await as(ana).mutation(api.secrets.setAskFirst, { ref: "stripe-live", ask_first: false }))).toBe(true);
   const touched = await touch(t, as, ana, "ask_first_off", "stripe-live");
   expect(await as(ana).mutation(api.secrets.setAskFirst, { ref: "stripe-live", ask_first: false, grant: touched })).toMatchObject({ ask_first: false });
@@ -580,11 +523,30 @@ test("the redaction feed holds an Ask first value only once a person approved on
   expect(kinds).toContain("approval_requested");
 });
 
+test("concurrent reads of one secret never write its row, and one later tally counts them all", async () => {
+  const { t, as, ana, acme, conv } = await seed();
+  await as(ana).action(api.secrets.create, { name: "plain", kind: "key", payload: { value: "plain-value-123456" }, team_id: acme });
+  const before = await t.run(async (ctx: any) => (await ctx.db.query("secrets").first()));
+  const got = await Promise.all(Array.from({ length: 5 }, () => t.action(api.secrets.cliRead, { api_token: ANA_TOKEN, refs: ["plain"], conversation: "jx7ana1", purpose: "get" })));
+  for (const r of got) expect(r.secrets[0].payload).toEqual({ value: "plain-value-123456" });
+  // The reads left the row as it was: concurrent reads have nothing to conflict on.
+  expect(await t.run(async (ctx: any) => ctx.db.get(before._id))).toEqual(before);
+  const id = before._id;
+  expect(await t.mutation(api.secrets.tallyUse, { id, through: Date.now() })).toBe(5);
+  // The burst's other scheduled tallies find nothing new and write nothing.
+  expect(await t.mutation(api.secrets.tallyUse, { id, through: Date.now() })).toBe(0);
+  expect(await t.run(async (ctx: any) => ctx.db.get(id))).toMatchObject({ use_count: 5, last_used_by_conversation: conv });
+  await read(t, ["plain"]);
+  await tallyUses(t);
+  expect((await as(ana).query(api.secrets.show, { ref: "plain" })).use_count).toBe(6);
+});
+
 test("a read naming one secret twice, by name and by short id, reads, counts, logs and asks once", async () => {
   const { t, as, ana, acme } = await seed();
   const made = await as(ana).action(api.secrets.create, { name: "plain", kind: "key", payload: { value: "plain-value-123456" }, team_id: acme });
   const got = await read(t, ["plain", made.short_id]);
   expect(got.secrets.map((s: any) => s.name)).toEqual(["plain"]);
+  await tallyUses(t);
   expect((await as(ana).query(api.secrets.show, { ref: "plain" })).use_count).toBe(1);
   expect((await as(ana).query(api.secrets.events, { ref: "plain" })).filter((e: any) => e.kind === "read")).toHaveLength(1);
 
@@ -843,6 +805,7 @@ test("a request and a read name only the caller's own session, never a teammate'
   const reads = (await t.run(async (ctx: any) => ctx.db.query("secret_events").collect())).filter((e: any) => e.kind === "read");
   expect(reads).toHaveLength(1);
   expect(reads[0].conversation_id).toBeUndefined();
+  await tallyUses(t);
   expect((await as(ana).query(api.secrets.show, { ref: "vercel-token" })).last_used_by_conversation).not.toBe(String(benConv));
 });
 
@@ -968,6 +931,28 @@ test("a sign-in scoped by a token signs in only its own user's browsers until a 
   });
   await t.action(api.secrets.rotate, { api_token: ANA_TOKEN, ref: "zz-crit", payload: signin([planted]) });
   expect((await benRead("signin")).secrets).toHaveLength(1);
+});
+
+test("Run on an agent's save-signin --from-chrome card vouches for the sign-in's sites while the run is going, like Save sign-in on the Vault page", async () => {
+  const { t, ana, acme, conv } = await seed();
+  const cookie = { name: "__client", value: "clerk-client-0123456789", domain: ".clerk.zz-run.example.com", path: "/", secure: true, httpOnly: true };
+  const signin = { cookies: [cookie], captured_from: "chrome" };
+  const benRead = () => t.action(api.secrets.cliRead, { api_token: BEN_TOKEN, refs: ["zz-run"], purpose: "signin" });
+  const card = (state: string, argv: string[], resolvedAgo = 0) => t.run(async (ctx: any) => ctx.db.insert("session_decisions", {
+    conversation_id: conv, session_id: "sess-ana-1", user_id: ana, question: "Save your sign-in?", options: [{ label: "Run" }, { label: "Don't run" }],
+    blocking: true, status: "answered", answer_index: 0, created_at: Date.now(), resolved_at: Date.now() - resolvedAgo, run: { argv, state },
+  } as any));
+  const save = ["vault", "save-signin", "zz-run.example.com", "--from-chrome", "--name", "zz-run", "--team", String(acme)];
+  // A run that already finished, one for another site, and another command entirely vouch for nothing.
+  await card("done", save);
+  await card("running", ["vault", "save-signin", "other.example.com", "--from-chrome"]);
+  await card("running", ["vault", "save-signin", "zz-run.example.com"]);
+  await t.action(api.secrets.create, { api_token: ANA_TOKEN, name: "zz-run", kind: "signin", payload: signin, sites: ["zz-run.example.com"], team_id: acme });
+  expect((await benRead()).error).toMatch(/set by a teammate's agent/);
+  // The person pressed Run on the card; its child is storing the jar with their token now.
+  await card("running", save);
+  await t.action(api.secrets.rotate, { api_token: ANA_TOKEN, ref: "zz-run", payload: signin });
+  expect((await benRead()).secrets).toHaveLength(1);
 });
 
 test("every value write gets a version past the last one, even inside one millisecond", async () => {

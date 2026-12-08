@@ -2,7 +2,13 @@ import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { ACTIVITY_DAY_MS, ACTIVITY_LIVE_DAYS, activityLiveFrom, rollupActivityDay } from "./lib/activityDaily";
+import {
+  ACTIVITY_DAY_MS,
+  ACTIVITY_LIVE_DAYS,
+  activityLiveFrom,
+  fallbackConversationIds,
+  rollupActivityDay,
+} from "./lib/activityDaily";
 import { dayStartUtc } from "./lib/userSend";
 
 // The rollup behind `user_activity_daily` (see lib/activityDaily.ts for why
@@ -18,12 +24,58 @@ import { dayStartUtc } from "./lib/userSend";
 /** Days the sweep re-rolls each run: the live window plus a day of slack. */
 const SWEEP_DAYS = ACTIVITY_LIVE_DAYS + 2;
 
+/** Conversations one existence check reads at a time, well under the 4096-read ceiling. */
+const EXISTS_CHUNK = 1000;
+
 export const rollupDay = internalMutation({
-  args: { user_id: v.id("users"), day_start: v.number() },
+  args: {
+    user_id: v.id("users"),
+    day_start: v.number(),
+    /** Which of the day's fallback conversations exist, resolved by the caller
+     *  (`liveFallbackConversations`). Absent: the rollup checks each itself. */
+    live_conversations: v.optional(v.array(v.id("conversations"))),
+  },
   handler: async (ctx, args) => {
-    return await rollupActivityDay(ctx, args.user_id, dayStartUtc(args.day_start));
+    const live = args.live_conversations ? new Set(args.live_conversations.map(String)) : undefined;
+    return await rollupActivityDay(ctx, args.user_id, dayStartUtc(args.day_start), live);
   },
 });
+
+export const dayFallbackConversations = internalQuery({
+  args: { user_id: v.id("users"), day_start: v.number() },
+  handler: async (ctx, args) => {
+    const day = dayStartUtc(args.day_start);
+    return await fallbackConversationIds(ctx, args.user_id, day, day + ACTIVITY_DAY_MS);
+  },
+});
+
+export const existingConversations = internalQuery({
+  args: { ids: v.array(v.id("conversations")) },
+  handler: async (ctx, args) => {
+    const rows = await Promise.all(args.ids.map((id) => ctx.db.get(id)));
+    return args.ids.filter((_, i) => rows[i] !== null);
+  },
+});
+
+/** The day's fallback conversations that still exist, checked a chunk per query. */
+async function liveFallbackConversations(
+  ctx: { runQuery: (...a: any[]) => Promise<any> },
+  user_id: Id<"users">,
+  day_start: number,
+): Promise<Id<"conversations">[]> {
+  const ids: Id<"conversations">[] = await ctx.runQuery(internal.activityDays.dayFallbackConversations, {
+    user_id,
+    day_start,
+  });
+  const live: Id<"conversations">[] = [];
+  for (let i = 0; i < ids.length; i += EXISTS_CHUNK) {
+    const found: Id<"conversations">[] = await ctx.runQuery(internal.activityDays.existingConversations, {
+      ids: ids.slice(i, i + EXISTS_CHUNK),
+    });
+    live.push(...found);
+  }
+  return live;
+}
 
 /**
  * One batch of a user's history, newest day first. Returns the next day to do
@@ -88,9 +140,11 @@ export const sweep = internalAction({
     for (const user_id of users) {
       for (let i = 1; i < days; i++) {
         try {
+          const day_start = today - i * ACTIVITY_DAY_MS;
           await ctx.runMutation(internal.activityDays.rollupDay, {
             user_id,
-            day_start: today - i * ACTIVITY_DAY_MS,
+            day_start,
+            live_conversations: await liveFallbackConversations(ctx, user_id, day_start),
           });
           rolled++;
         } catch (e) {

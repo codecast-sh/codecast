@@ -13,6 +13,9 @@ export const DAY = 24 * 60 * 60 * 1000;
 export const DEPLOY_SHORT_ID_PREFIX = "dp";
 export const DEPLOY_SHORT_ID_RE = /^dp-\d+$/i;
 
+/** The repository codecast's own CLI is released from: its GitHub releases, and the `cli` deploys that are its releases. */
+export const CLI_RELEASE_REPOSITORY = "codecast-sh/codecast";
+
 /**
  * requested: the line asked for it and no machine has started it yet.
  * running:   the team's deploy path is running it.
@@ -21,6 +24,16 @@ export const DEPLOY_SHORT_ID_RE = /^dp-\d+$/i;
  */
 export const DEPLOY_STATUSES = ["requested", "running", "live", "failed", "cancelled"] as const;
 export type DeployStatus = (typeof DEPLOY_STATUSES)[number];
+
+/**
+ * The GitHub Actions run a url shows, as `<id>`, or `<id>/attempts/<n>` for a rerun: how a deploy names the run that
+ * carries it, and how a run's url in a message finds its deploy. Null for any other url.
+ */
+export function actionsRunKey(url: string | null | undefined): string | null {
+  const m = /github\.com\/[^/\s]+\/[^/\s]+\/actions\/runs\/(\d+)(?:\/attempts\/(\d+))?/i.exec(url ?? "");
+  if (!m) return null;
+  return m[2] && m[2] !== "1" ? `${m[1]}/attempts/${m[2]}` : m[1]!;
+}
 
 /**
  * What started it. `person`: someone pressed Deploy (the Line page, `cast
@@ -134,12 +147,68 @@ export function summarizeAfter(from: number, to: number, open: boolean, problems
   return { from, to, open, problems, errors, regressions, reopened, new_errors: newErrors, quiet: regressions === 0 && errors.length === 0 };
 }
 
+/** Which path pushed a deploy. The dev watcher's pushes are not deploys (dev pushes, TargetDevPush). */
+export type DeployPushedVia = "deploy.sh";
+
+/** What "the live deploy" reads of a deploy row. */
+export type LiveCandidate = {
+  target: string;
+  status: string;
+  repository?: string | null;
+  live_at?: number | null;
+  created_at: number;
+  _creationTime?: number;
+};
+
+/**
+ * The live deploys among `rows`, the one that went live last first (a tie goes to the row written later): a redeploy
+ * or a re-sent status can go live after a deploy created later, so creation order is not what runs. `target` and
+ * `repository` narrow them (a row naming no repository matches any).
+ */
+export function liveDeploys<T extends LiveCandidate>(rows: ReadonlyArray<T>, opts: { target?: string; repository?: string | null } = {}): T[] {
+  return rows
+    .filter((d) => d.status === "live" && (!opts.target || d.target === opts.target)
+      && (!d.repository || !opts.repository || d.repository === opts.repository))
+    .sort((a, b) => (b.live_at ?? b.created_at) - (a.live_at ?? a.created_at) || (b._creationTime ?? 0) - (a._creationTime ?? 0));
+}
+
+/** The live deploy among `rows` that went live last (liveDeploys). */
+export const liveDeployOf = <T extends LiveCandidate>(rows: ReadonlyArray<T>, opts: { target?: string; repository?: string | null } = {}): T | undefined =>
+  liveDeploys(rows, opts)[0];
+
+/**
+ * Who put a name on a target (changesDeploy.addedBy): the deploy (`deploy`, dp-N) or dev push (`dev_push`, `deploy`
+ * null) active last whose adds hold it. `committed_in` names the clean deploy whose diff, read after that push, kept it.
+ */
+export type AddedBy = {
+  name: string;
+  deploy: string | null;
+  dev_push: boolean;
+  by: string | null;
+  machine: string | null;
+  via: DeployPushedVia | "dev watcher" | null;
+  at: number;
+  dirty: number;
+  committed_in?: string;
+};
+
+/** What a list row says of a push (the targets view's history): how many names it added and dropped, never the names. */
+export type DeployPushSummary = {
+  dirty: number | null;
+  machine: string | null;
+  pushed_via: DeployPushedVia | null;
+  adds_count: number;
+  drops_count: number;
+};
+
 /** A deploy as every reader gets it (deploys.list, deploys.get). */
 export type DeployView = {
   _id: string;
   short_id: string;
   /** The store's stub key of a deploy asked for from the web. */
   client_key?: string;
+  /** The team it deployed for: whose fleet a CLI release's finish forces. */
+  team_id?: string | null;
   project_id: string | null;
   target: string;
   status: DeployStatus;
@@ -159,6 +228,13 @@ export type DeployView = {
   rollback_of?: string | null;
   /** Files under its sources that went out uncommitted with the sha. */
   dirty?: number | null;
+  /** The hostname of the machine that pushed it. */
+  machine?: string | null;
+  /** Which push path sent it. */
+  pushed_via?: DeployPushedVia | null;
+  /** Names it put on the target and took off it (`fn:`, `http:`, `index:`, `table:`); a list row has only their counts (DeployPushSummary). */
+  adds?: string[];
+  drops?: string[];
   created_at: number;
   live_at: number | null;
   finished_at: number | null;

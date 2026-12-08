@@ -23,7 +23,7 @@ export function installMacCast(host: RemoteHost, log: (message: string) => void,
       const script = `${MAC_HOST_PATH}; set -e; tar -xzf ${shq(`${destination}/dist.tar.gz`)} -C ${shq(destination)}; rm ${shq(`${destination}/dist.tar.gz`)}; bun ${shq(`${destination}/main.js`)} --version`;
       const version = remoteExec(host, script, 60_000).trim();
       if (!version.split(/\s+/).includes(cliSourceVersion())) throw new Error(`The new Mac build did not report the expected version; the installed CLI is unchanged`);
-      const wrapper = `#!/usr/bin/env bash\n${MAC_HOST_PATH}\nexec bun ${shq(`${destination}/main.js`)} "$@"\n`;
+      const wrapper = `#!/usr/bin/env bash\n${MAC_HOST_PATH}\nexec bun --no-env-file ${shq(`${destination}/main.js`)} "$@"\n`;
       const target = `${remoteHome(host)}/.local/bin/cast`;
       // Every Mac this installs to is a host: keep its remote-device marker (remote/device.ts).
       remoteExec(host, `mkdir -p ${shq(path.posix.dirname(target))} ${shq(path.posix.dirname(`${remoteHome(host)}/${REMOTE_DEVICE_MARKER_REL}`))}; : > ${shq(`${remoteHome(host)}/${REMOTE_DEVICE_MARKER_REL}`)}; if [ -e ${shq(target)} ] && [ ! -e ${shq(`${target}.before-source-update`)} ]; then cp -p ${shq(target)} ${shq(`${target}.before-source-update`)}; fi; printf %s ${shq(wrapper)} > ${shq(`${target}.next`)} && chmod 755 ${shq(`${target}.next`)} && mv ${shq(`${target}.next`)} ${shq(target)}`, 30_000);

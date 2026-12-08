@@ -1,0 +1,20 @@
+// How this project's change differs from the library's: one line per edit (cast flow edit change --help).
+digraph change {
+  graph [extends="change"]
+  // Codecast ships straight to main ([ship] mode = "direct", [line.commands] ship = "cast ship land"): Check typechecks
+  // the change, Local CI runs CI's own checks on it, an independent reviewer reads it, and Land puts it on main under
+  // the repository's lease, Convex first. CI on main runs again once it lands. local_ci.sh says when it carries on.
+  // no_slot: a run that waited its whole timeout for one of the machine's Local CI places goes on to review without it.
+  local_ci [before="direct_review", label="Local CI", shape=parallelogram, script="@change/local_ci.sh", timeout=1800, fix="local_ci_fix", machine_slot="local_ci", no_slot="direct_review"]
+  local_ci_fix [label="Fix Local CI", backend=subject, max_visits=3, prompt="@change/local_ci_fix.md"]
+  local_ci_fix -> local_ci
+  // A change to CI goes to a person before it lands (decision qd74qyp): edits_ci.sh says whether the change touches the
+  // workflows, .codecast or [line] ci_paths, and Decide asks; a question typed on the card goes to the reviewer. Decide's
+  // approval comes back through Edits CI? on its way to Land, which lets it pass.
+  edits_ci [before="land", label="Edits CI?", shape=parallelogram, script="@change/edits_ci.sh", timeout=120, fix="ci_decide"]
+  ci_decide [flow="decide", answerer="direct_review", asks_if="it edits CI", question="$edits_ci.output"]
+  ci_dropped [shape=Msquare, label="Dropped", stop="$stop_reason"]
+  ci_decide -> land
+  ci_decide -> direct_revise [condition="outcome = failure and ci_decide.exit = revise", label="revise"]
+  ci_decide -> ci_dropped [condition="outcome = failure and ci_decide.exit = dropped", label="dropped"]
+}

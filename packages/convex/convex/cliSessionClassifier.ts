@@ -1,6 +1,8 @@
 import { wakeFieldsOf, wakeCost } from "./wakeCost";
-import { deriveSessionActivity, classifyWorkState, trustedAgentStatus, userRestOf, isSettleVerdictCurrent, HEARTBEAT_ALIVE_MS, type WorkState } from "./inboxFilters";
-import { openTasksVouchForWaiting } from "@codecast/shared/contracts";
+import { childProducingNow, deriveSessionActivity, classifyWorkState, trustedAgentStatus, userRestOf, isSettleVerdictCurrent, HEARTBEAT_ALIVE_MS, type WorkState } from "./inboxFilters";
+import { agentAnswersRow, agentOwnerOfRow, openTasksVouchForWaiting } from "@codecast/shared/contracts";
+import { inboxOwnersOf } from "./lib/inboxOwners";
+import { rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
 import { armedTriggerHomeLoader, isArmedTriggerHome, isArmedLoopHome } from "./dormancy";
 
 // The one work-state classifier for every CLI surface that lists sessions
@@ -96,6 +98,9 @@ export function cliSessionClassifier(ctx: any, now: number) {
         awaitingInput = true;
       }
     }
+    // A settled parent whose subagent child is still producing is working on
+    // its behalf, as in the inbox (producing_until) and the needs-input push.
+    const childProducing = activity.isIdle && !awaitingInput && (await childProducingNow(ctx, conv, now));
     const ws = classifyWorkState({
       agentStatus,
       isIdle: activity.isIdle,
@@ -109,7 +114,12 @@ export function cliSessionClassifier(ctx: any, now: number) {
       armedLoopHome: isArmedLoopHome(conv, now),
       armedOnceTriggerHome: isArmedTriggerHome(conv, armedHomes.once),
       settleVerdict: isSettleVerdictCurrent(conv) ? conv.settle_verdict : null,
+      childProducing,
       declaredStatus: conv.thread_state_status ?? null,
+      ...rowWakeInputs({
+        ...conv,
+        open_tasks: managed?.open_tasks, open_tasks_at: managed?.open_tasks_at, last_heartbeat: managed?.last_heartbeat,
+      }, { trusted: agentStatus, raw: managed?.agent_status }, now, childProducing),
       sessionBoundary: managed?.agent_status_boundary === true,
       pendingApiError: conv.pending_api_error === true,
       sessionError: !!conv.session_error,
@@ -126,13 +136,28 @@ export function cliSessionClassifier(ctx: any, now: number) {
   const rowFields = async (conv: any) => {
     const managed = await managedFor(conv);
     const { work_state, agent_status } = await classify(conv);
+    // Under the owners model, the agent owner answering this wait: a person
+    // reads it as working, "with <owner>" (inboxForCLI's with_owner).
+    const withOwner = await withOwnerOf(conv, work_state);
     return {
       ...(isLiveManaged(managed) ? { is_live: true as const, agent_status: agent_status || undefined } : {}),
       work_state,
+      ...(withOwner ? { with_owner: withOwner } : {}),
       ...(conv.inbox_killed_at ? { is_killed: true as const } : {}),
       ...(conv.status === "completed" ? { is_completed: true as const } : {}),
       recency_rank: recencyRankOf(conv, now),
     };
+  };
+
+  const withOwnerOf = async (conv: any, work_state: WorkState): Promise<string | null> => {
+    if (work_state !== "needs_input" || userRestOf(conv)) return null;
+    const owners = await inboxOwnersOf(ctx, conv);
+    const row = owners ? { ...conv, ...owners } : null;
+    if (!row || !agentAnswersRow(row)) return null;
+    const agent = agentOwnerOfRow(row)!;
+    if (agent.kind === "session") return agent.id.slice(0, 7);
+    const role = await ctx.db.get(agent.id).catch(() => null);
+    return `@${role?.handle ?? "role"}`;
   };
 
   return { managedFor, isLiveManaged, classify, rowFields };

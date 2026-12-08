@@ -1,4 +1,4 @@
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { isTeamMember } from "./privacy";
 import { addSessionOwnerRow, isSessionOwner, syncPrimaryOwnerCache } from "./sessionOwners";
 
@@ -43,6 +43,21 @@ export async function listTeamMachines(ctx: { db: any }, userId: Id<"users">) {
     }
   }
   return machines;
+}
+
+type CloudHostReport = NonNullable<Doc<"devices">["cloud_host"]>;
+
+/**
+ * What a teammate sees of a shared cloud host's laptop report: its name
+ * (deviceDisplayName reads cloud_host.name, else a teammate sees "Cloud
+ * Linux"), what tells two hosts apart on a machine chip, and what the
+ * asleep/gone checks compare. The owner's costs, images, held logins and wake
+ * output stay on the owner's own roster.
+ */
+export function teammateCloudHost(r: CloudHostReport | undefined) {
+  if (!r) return undefined;
+  const { name, managed_by, state, at, instance_id, instance_type, region } = r;
+  return { name, managed_by, state, at, instance_id, instance_type, region };
 }
 
 /**

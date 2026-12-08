@@ -15,133 +15,11 @@ import {
   STUCK_SEND_NOTIFY_DEADLINE_MS,
   DEAD_SESSION_REVIVE_WINDOW_MS,
   planDeadSessionRevive,
+  sendStatusFor,
 } from "./pendingMessages";
+import { findOwnableConversation } from "./lib/sessionTell";
 
-// ── In-memory Convex-ish DB ──────────────────────────────────────────────────
-// A small fake `ctx.db` that's faithful enough to run the REAL send / poll / claim / heal code
-// end-to-end across two users and a team. withIndex ignores the index NAME and matches on the
-// eq/gt constraints the query builder declares — equivalent to the real index for these queries.
-// We deliberately never pass client_id, so enqueue's `.filter()` dedup branch is never taken
-// (the fake's query chain doesn't implement .filter).
-
-type Rec = Record<string, any>;
-
-function createDb(seed: Record<string, Rec[]>) {
-  const tables: Record<string, Rec[]> = {};
-  const counters: Record<string, number> = {};
-  for (const [table, rows] of Object.entries(seed)) {
-    tables[table] = rows.map((r) => ({ ...r }));
-  }
-
-  const allRows = () => Object.values(tables).flat();
-
-  const db = {
-    async get(id: string) {
-      return allRows().find((r) => r._id === id) ?? null;
-    },
-    async insert(table: string, doc: Rec) {
-      counters[table] = (counters[table] ?? 0) + 1;
-      const _id = `${table}_${counters[table]}`;
-      const row = { _id, ...doc };
-      (tables[table] ??= []).push(row);
-      return _id;
-    },
-    async patch(id: string, patch: Rec) {
-      const row = allRows().find((r) => r._id === id);
-      if (!row) throw new Error(`patch: no row ${id}`);
-      Object.assign(row, patch);
-    },
-    query(table: string) {
-      const constraints: Array<{ field: string; op: "eq" | "gt"; val: any }> = [];
-      const q: any = {
-        eq(field: string, val: any) {
-          constraints.push({ field, op: "eq", val });
-          return q;
-        },
-        gt(field: string, val: any) {
-          constraints.push({ field, op: "gt", val });
-          return q;
-        },
-      };
-      const run = () =>
-        (tables[table] ?? []).filter((r) =>
-          constraints.every((c) =>
-            c.op === "eq"
-              ? String(r[c.field]) === String(c.val)
-              : (r[c.field] ?? -Infinity) > c.val
-          )
-        );
-      let descending = false;
-      const ordered = () => (descending ? [...run()].reverse() : run());
-      const chain = {
-        withIndex(_name: string, builder: (q: any) => unknown) {
-          builder(q);
-          return chain;
-        },
-        order(dir: "asc" | "desc") {
-          descending = dir === "desc";
-          return chain;
-        },
-        async collect() {
-          return ordered();
-        },
-        async first() {
-          return ordered()[0] ?? null;
-        },
-        async take(n: number) {
-          return ordered().slice(0, n);
-        },
-      };
-      return chain;
-    },
-  };
-  return { ctx: { db }, db, tables };
-}
-
-// Shared world: Alice and Bob are on team T. Bob has a shared session (convBob) and a private one
-// (convBobPriv). Alice has her own session (convAlice) that she sends FROM. Carol is a stranger.
-function world(opts: { bobLive?: boolean; bobIdle?: boolean; bobDaemonOnline?: boolean; now: number } = { now: 1_000_000_000_000 }) {
-  const now = opts.now;
-  const heartbeat = opts.bobLive === false ? now - 10 * 60_000 : now - 5_000;
-  return createDb({
-    users: [
-      { _id: "uAlice" },
-      { _id: "uBob" },
-      { _id: "uCarol" },
-      { _id: "uBot", name: "Mr Bot", is_bot: true },
-      { _id: "uBot2", name: "Other Bot", is_bot: true },
-    ],
-    teams: [{ _id: "tA" }],
-    team_memberships: [
-      { _id: "mAlice", user_id: "uAlice", team_id: "tA", visibility: "full" },
-      { _id: "mBob", user_id: "uBob", team_id: "tA", visibility: "full" },
-      { _id: "mBot", user_id: "uBot", team_id: "tA", visibility: "full" },
-      { _id: "mBot2", user_id: "uBot2", team_id: "tA", visibility: "full" },
-    ],
-    conversations: [
-      { _id: "convAlice", user_id: "uAlice", short_id: "jxalice", session_id: "sess-alice", is_private: true, status: "active" },
-      { _id: "convBob", user_id: "uBob", team_id: "tA", short_id: "jxbob01", session_id: "sess-bob", is_private: false, status: "active", owner_device_id: "devBob" },
-      { _id: "convBobPriv", user_id: "uBob", team_id: "tA", short_id: "jxbobpv", session_id: "sess-bobpv", is_private: true, status: "active" },
-      { _id: "convCarol", user_id: "uCarol", short_id: "jxcarol", session_id: "sess-carol", is_private: true, status: "active" },
-      // Bot-run, no human starter — the only shape a teammate send may auto-claim.
-      { _id: "convBotRun", user_id: "uBot", team_id: "tA", short_id: "jxbotrn", session_id: "sess-botrun", is_private: false, status: "active" },
-    ],
-    managed_sessions: [
-      {
-        _id: "msBob",
-        user_id: "uBob",
-        conversation_id: "convBob",
-        session_id: "sess-bob",
-        last_heartbeat: heartbeat,
-        agent_status: opts.bobIdle === false ? "busy" : "idle",
-      },
-    ],
-    devices: opts.bobDaemonOnline === undefined ? [] : [
-      { _id: "dBob", user_id: "uBob", device_id: "devBob", last_seen: opts.bobDaemonOnline ? now - 10_000 : now - 10 * 60_000 },
-    ],
-    pending_messages: [],
-  });
-}
+import { world } from "./sendWorld.testkit";
 
 describe("direct send — a person typing into a session", () => {
   test("wraps as <user-message from=Name>, never an unknown-session wrapper", async () => {
@@ -179,12 +57,28 @@ describe("send with a sender that resolves to nothing", () => {
     expect(tables.pending_messages.length).toBe(0);
   });
 
-  test("an explicit jx short id still attributes without a row, and no sender still delivers", async () => {
+  test("a short id the caller does not run is refused, whether it exists or not; no sender still delivers", async () => {
     const { ctx, tables } = world({ now: Date.now() });
-    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxbob01", from: "jxghost", body: "a" });
+    for (const from of ["jxghost", "jxbob01", "jxcarol", "convBob"]) {
+      await expect(
+        performSessionSend(ctx as any, "uAlice" as any, { to: "jxbob01", from, body: "a" }),
+      ).rejects.toThrow(/not found/);
+    }
+    expect(tables.pending_messages.length).toBe(0);
     await performSessionSend(ctx as any, "uAlice" as any, { to: "jxbob01", body: "b" });
-    expect(tables.pending_messages[0].content).toContain('<session-message from="jxghost"');
-    expect(tables.pending_messages[1].content).toContain('<session-message from="unknown"');
+    expect(tables.pending_messages[0].content).toContain('<session-message from="unknown"');
+  });
+
+  // The daemon's checkout sweep has no session, so its asks read as "another session" until it names itself.
+  test("a send from no session into your own names its source; a session or another person cannot borrow a name", async () => {
+    const { ctx, tables } = world({ now: Date.now() });
+    await ctx.db.patch("uAlice", { name: "Alice" });
+    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxalice", name: "Checkout sweep on laptop", body: "a" });
+    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxbob01", name: "Checkout sweep on laptop", body: "b" });
+    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxbob01", from: "jxalice", name: "Bob", body: "c" });
+    expect(tables.pending_messages[0].content).toContain('<session-message from="unknown" name="Checkout sweep on laptop">');
+    expect(tables.pending_messages[1].content).toContain('<session-message from="unknown" name="Alice">');
+    expect(tables.pending_messages[2].content).toContain('<session-message from="jxalice" name="Alice">');
   });
 });
 
@@ -229,6 +123,124 @@ describe("reply to the session that wrote to you", () => {
     const { ctx } = world({ now: Date.now() });
     await performSessionSend(ctx as any, "uAlice" as any, { to: "jxbob01", from: "jxalice", body: "please take this" });
     await expect(performSessionSend(ctx as any, "uCarol" as any, { to: "jxalice", from: "jxbob01", body: "x" })).rejects.toThrow();
+  });
+});
+
+// A short id is 7 characters and collides often. Resolving to the newest match
+// sent 117 workers' reports meant for the Marketplaces lead (a weeks-old
+// standing session) to a newer reviewer sharing its prefix (week of 2026-11-17).
+describe("a short id shared by several sessions", () => {
+  async function twins() {
+    const w = world({ now: Date.now() });
+    w.tables.conversations.push(
+      { _id: "convLead", user_id: "uAlice", short_id: "jxtwin0", session_id: "sess-lead", is_private: true, status: "active" },
+      { _id: "convWorker", user_id: "uAlice", short_id: "jxworkr", session_id: "sess-worker", is_private: true, status: "active", spawned_by_conversation_id: "convLead" },
+      { _id: "convPen", user_id: "uAlice", short_id: "jxpenpl", session_id: "sess-pen", is_private: true, status: "active" },
+      { _id: "convTwin", user_id: "uAlice", short_id: "jxtwin0", session_id: "sess-twin", is_private: true, status: "active" },
+    );
+    return w;
+  }
+
+  test("a worker's report reaches its own lead, not a newer session with the same short id", async () => {
+    const { ctx, tables } = await twins();
+    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxtwin0", from: "jxworkr", body: "done" });
+    expect(tables.pending_messages[0].conversation_id).toBe("convLead");
+  });
+
+  test("a lead reaches its own worker over a newer twin", async () => {
+    const { ctx, tables } = await twins();
+    tables.conversations.push({ _id: "convWorker2", user_id: "uAlice", short_id: "jxworkr", session_id: "sess-w2", is_private: true, status: "active" });
+    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxworkr", from: "jxtwin0", body: "next" });
+    // jxtwin0 as a sender is itself ambiguous among Alice's own sessions; the newest (convTwin) sends,
+    // so pin the sender by its longer prefix to speak as the lead.
+    tables.pending_messages.length = 0;
+    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxworkr", from: "convLead", body: "next" });
+    expect(tables.pending_messages[0].conversation_id).toBe("convWorker");
+  });
+
+  test("a reply reaches the session that wrote to the sender", async () => {
+    const { ctx, tables } = await twins();
+    tables.pending_messages.push({ _id: "pm0", conversation_id: "convPen", from_conversation_id: "convLead", content: "<session-message from=\"jxtwin0\">hi</session-message>", status: "delivered", created_at: 1 });
+    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxtwin0", from: "jxpenpl", body: "answer" });
+    expect(tables.pending_messages.at(-1)!.conversation_id).toBe("convLead");
+  });
+
+  test("with no relation to the sender the newest match still wins", async () => {
+    const { ctx, tables } = await twins();
+    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxtwin0", from: "jxpenpl", body: "hello" });
+    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxtwin0", body: "hello" });
+    expect(tables.pending_messages.map((r) => r.conversation_id)).toEqual(["convTwin", "convTwin"]);
+  });
+
+  // jx7fw61 (2026-11-30): Samvit's session and a newer one of Jason's shared
+  // the short id, and a move notice with no relation to either woke Jason's.
+  test("with no relation to the sender, your own session wins over a newer teammate's", async () => {
+    const { ctx, tables } = await twins();
+    tables.conversations.push({ _id: "convBobTwin", user_id: "uBob", team_id: "tA", short_id: "jxtwin0", session_id: "sess-bobtwin", is_private: false, status: "active" });
+    const sent = await performSessionSend(ctx as any, "uAlice" as any, { to: "jxtwin0", from: "jxpenpl", body: "hello" });
+    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxtwin0", body: "hello" });
+    expect(tables.pending_messages.map((r) => r.conversation_id)).toEqual(["convTwin", "convTwin"]);
+    expect(sent.cross_user).toBe(false);
+  });
+
+  // jx7fw61 again (2026-12-01): Jason's session wrote back to say the notice
+  // was misrouted, and that reply kept the bare prefix on it.
+  test("a teammate's twin that wrote to the sender does not outrank your own; its longer prefix still reaches it", async () => {
+    const { ctx, tables } = await twins();
+    tables.conversations.push({ _id: "convBobTwin", user_id: "uBob", team_id: "tA", short_id: "jxtwin0", session_id: "sess-bobtwin", is_private: false, status: "active" });
+    tables.pending_messages.push({ _id: "pm0", conversation_id: "convPen", from_conversation_id: "convBobTwin", content: "<session-message from=\"jxtwin0\">hi</session-message>", status: "delivered", created_at: 1 });
+    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxtwin0", from: "jxpenpl", body: "answer" });
+    expect(tables.pending_messages.at(-1)!.conversation_id).toBe("convTwin");
+    await performSessionSend(ctx as any, "uAlice" as any, { to: "convBobTwin", from: "jxpenpl", body: "answer" });
+    expect(tables.pending_messages.at(-1)!.conversation_id).toBe("convBobTwin");
+  });
+
+  // Ids as Convex mints them: two sessions whose ids share their first 7 characters.
+  test("a reply by the header's ref reaches the teammate's session that wrote, though you run its short-id twin", async () => {
+    const { ctx, tables } = await twins();
+    tables.conversations.push(
+      { _id: "jxshare0aaaa", user_id: "uAlice", short_id: "jxshare", session_id: "sess-a-twin", is_private: true, status: "active" },
+      { _id: "jxshare0bbbb", user_id: "uBob", team_id: "tA", short_id: "jxshare", session_id: "sess-b-twin", is_private: false, status: "active" },
+      { _id: "convAlicePen", user_id: "uAlice", team_id: "tA", short_id: "jxapen0", session_id: "sess-apen", is_private: false, status: "active" },
+    );
+    await performSessionSend(ctx as any, "uBob" as any, { to: "jxapen0", from: "jxshare0bbbb", body: "can you look?" });
+    const header = tables.pending_messages.at(-1)!.content as string;
+    expect(header).toContain('<session-message from="jxshare0b"');
+    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxshare0b", from: "jxapen0", body: "on it" });
+    expect(tables.pending_messages.at(-1)!.conversation_id).toBe("jxshare0bbbb");
+    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxshare", from: "jxapen0", body: "mine" });
+    expect(tables.pending_messages.at(-1)!.conversation_id).toBe("jxshare0aaaa");
+  });
+
+  test("a sender whose short id nothing shares is named by its short id", async () => {
+    const { ctx, tables } = await twins();
+    await performSessionSend(ctx as any, "uAlice" as any, { to: "convLead", from: "jxpenpl", body: "hi" });
+    expect(tables.pending_messages.at(-1)!.content).toContain('<session-message from="jxpenpl"');
+  });
+
+  test("a teammate's session that wrote to the sender wins over another teammate's newer twin", async () => {
+    const { ctx, tables } = await twins();
+    tables.conversations.push(
+      { _id: "convBobOld", user_id: "uBob", team_id: "tA", short_id: "jxbobtw", session_id: "sess-bobold", is_private: false, status: "active" },
+      { _id: "convBobNew", user_id: "uBob", team_id: "tA", short_id: "jxbobtw", session_id: "sess-bobnew", is_private: false, status: "active" },
+    );
+    tables.pending_messages.push({ _id: "pm0", conversation_id: "convPen", from_conversation_id: "convBobOld", content: "<session-message from=\"jxbobtw\">hi</session-message>", status: "delivered", created_at: 1 });
+    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxbobtw", from: "jxpenpl", body: "answer" });
+    expect(tables.pending_messages.at(-1)!.conversation_id).toBe("convBobOld");
+  });
+
+  test("cast own resolves a shared short id to your own session over a newer teammate's", async () => {
+    const { ctx, tables } = await twins();
+    tables.conversations.push({ _id: "convBobTwin", user_id: "uBob", team_id: "tA", short_id: "jxtwin0", session_id: "sess-bobtwin", is_private: false, status: "active" });
+    expect((await findOwnableConversation(ctx as any, "uAlice" as any, "jxtwin0"))._id).toBe("convTwin");
+    expect((await findOwnableConversation(ctx as any, "uBob" as any, "jxtwin0"))._id).toBe("convBobTwin");
+  });
+
+  test("cast send --status reads the same session a send reaches", async () => {
+    const { ctx } = await twins();
+    await performSessionSend(ctx as any, "uAlice" as any, { to: "jxtwin0", from: "jxworkr", body: "done" });
+    const status = await sendStatusFor(ctx as any, "uAlice" as any, { to: "jxtwin0", from: "jxworkr" });
+    expect(status.sends.length).toBe(1);
   });
 });
 
@@ -535,7 +547,7 @@ describe("settled recipient recovery end to end", () => {
     expect((await db.get(msg._id))?.sender_notified_at).toBeDefined();
   });
 
-  test("a sender told its send is waiting gets that receipt rewritten when the send turns unconfirmed, quoted on one line", async () => {
+  test("a send waiting on a busy session says nothing; once it turns unconfirmed the sender hears it once, quoted on one line", async () => {
     const now = Date.now();
     const { ctx, db, tables } = world({ now });
     await performSessionSend(ctx as any, "uAlice" as any, { to: "jxbob01", from: "jxalice", body: "Heads-up from Alice.\n\nRoot cause: the verifier pressed Enter on a stale frame." });
@@ -544,8 +556,7 @@ describe("settled recipient recovery end to end", () => {
     await db.patch("msBob", { agent_status: "working" });
     await healAndNotifyStuckMessages(ctx as any, now);
     const receipts = () => tables.pending_messages.filter((r: any) => r.conversation_id === "convAlice");
-    expect(receipts()).toHaveLength(1);
-    expect(receipts()[0].content).toContain("> Heads-up from Alice. Root cause: the verifier");
+    expect(receipts()).toHaveLength(0);
 
     await claimPendingMessageForDaemon(ctx as any, msg._id, "uBob" as any, "devBob");
     await updatePendingMessageStatusForDaemon(ctx as any, msg._id, "uBob" as any, "devBob", { status: "injected", paste_verified_at: now - 9 * 60_000 });
@@ -554,6 +565,7 @@ describe("settled recipient recovery end to end", () => {
     expect(await healAndNotifyStuckMessages(ctx as any, now)).toMatchObject({ failedUnconfirmed: 1 });
     expect(receipts()).toHaveLength(1);
     expect(receipts()[0].content).toMatch(/never confirmed/);
+    expect(receipts()[0].content).toContain("> Heads-up from Alice. Root cause: the verifier");
   });
 
   test("an unconfirmed send is not typed again by a resume, not merged into by a new trigger wake, and expires after a day", async () => {
@@ -708,30 +720,16 @@ describe("remote not responding — feedback to the sending session", () => {
       .toContain("could not be delivered");
   });
 
-  test("target OFFLINE past the deadline: Alice is told it's queued, and the message is KEPT for when the daemon returns", async () => {
+  test("target OFFLINE past the deadline: nothing is said, and the message is KEPT for when the daemon returns", async () => {
     const now = 1_000_000_000_000;
     const { ctx, tables } = world({ bobLive: false, now });
     await performSessionSend(ctx as any, "uAlice" as any, { to: "jxbob01", from: "jxalice", body: "urgent" });
     const msg = tables.pending_messages[0];
     msg.created_at = now - (STUCK_SEND_NOTIFY_DEADLINE_MS + 60_000);
 
-    const summary = await healAndNotifyStuckMessages(ctx as any, now);
-    expect(summary.notified).toBe(1);
-
-    // Never dropped: an offline daemon delivers it when it comes back.
+    expect((await healAndNotifyStuckMessages(ctx as any, now)).notified).toBe(0);
     expect(msg.status).toBe("pending");
-    expect(typeof msg.sender_notified_at).toBe("number");
-
-    // A receipt was injected back into Alice's OWN session (owner == Alice, so her daemon delivers it).
-    const receipt = tables.pending_messages.find(
-      (m) => m.conversation_id === "convAlice" && m.owner_user_id === "uAlice"
-    );
-    expect(receipt).toBeTruthy();
-    expect(receipt!.content).toContain("stays queued");
-    expect(receipt!.content).toContain("no live daemon");
-    expect(receipt!.content).toContain("jxbob01");
-    // The receipt is a self-scoped message (from == owner) so it can never itself trigger a notify.
-    expect(receipt!.from_conversation_id).toBeUndefined();
+    expect(tables.pending_messages.filter((m) => m.conversation_id === "convAlice")).toHaveLength(0);
 
     // Bob's daemon returns and the session settles: the cron's readiness gate is all that held it.
     tables.managed_sessions.push({ _id: "msBobBack", conversation_id: "convBob", agent_status: "idle", last_heartbeat: now + 60_000 });
@@ -740,35 +738,32 @@ describe("remote not responding — feedback to the sending session", () => {
     expect(msg.status).toBe("pending");
   });
 
-  test("target BUSY (alive but not idle) past the deadline: Alice is told it's delayed, message KEPT", async () => {
+  test("target BUSY past the deadline: nothing is said, message KEPT", async () => {
     const now = 1_000_000_000_000;
-    const { ctx, db, tables } = world({ bobLive: true, bobIdle: false, now });
+    const { ctx, tables } = world({ bobLive: true, bobIdle: false, now });
     await performSessionSend(ctx as any, "uAlice" as any, { to: "jxbob01", from: "jxalice", body: "later" });
     const msg = tables.pending_messages[0];
     msg.created_at = now - (STUCK_SEND_NOTIFY_DEADLINE_MS + 60_000);
 
-    const summary = await healAndNotifyStuckMessages(ctx as any, now);
-    expect(summary.notified).toBe(1);
-
-    // NOT cancelled — a busy session will still get it when idle.
+    expect((await healAndNotifyStuckMessages(ctx as any, now)).notified).toBe(0);
     expect(msg.status).toBe("pending");
-    const receipt = tables.pending_messages.find((m) => m.conversation_id === "convAlice");
-    expect(receipt!.content).toContain("hasn't been delivered yet");
-    expect(receipt!.content).toContain("busy");
+    expect(tables.pending_messages.filter((m) => m.conversation_id === "convAlice")).toHaveLength(0);
   });
 
-  test("the sender is notified at most once (sender_notified_at gates re-runs)", async () => {
+  test("a send held in a terminal codecast cannot type into tells the sender once (sender_notified_at gates re-runs)", async () => {
     const now = 1_000_000_000_000;
-    const { ctx, db, tables } = world({ bobLive: true, bobIdle: false, now });
+    const { ctx, tables } = world({ bobLive: true, bobIdle: false, now });
     await performSessionSend(ctx as any, "uAlice" as any, { to: "jxbob01", from: "jxalice", body: "later" });
     tables.pending_messages[0].created_at = now - (STUCK_SEND_NOTIFY_DEADLINE_MS + 60_000);
+    tables.pending_messages[0].delivery_disposition_reason = "runs in Ghostty, which Codecast can't type into";
 
     const first = await healAndNotifyStuckMessages(ctx as any, now);
     const second = await healAndNotifyStuckMessages(ctx as any, now + 60_000);
     expect(first.notified).toBe(1);
     expect(second.notified).toBe(0);
-    // Exactly one receipt was ever produced.
-    expect(tables.pending_messages.filter((m) => m.conversation_id === "convAlice")).toHaveLength(1);
+    const receipts = tables.pending_messages.filter((m) => m.conversation_id === "convAlice");
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0].content).toContain("is held");
   });
 
   test("before the deadline, nothing is sent to Alice", async () => {
@@ -784,23 +779,19 @@ describe("remote not responding — feedback to the sending session", () => {
   });
 });
 
-describe("a session's own agents: the sender hears only a stuck wait", () => {
+describe("a session's own agents: a wait is never reported", () => {
   // An orchestrator's workers reported into it and sat undelivered for an hour
   // while the senders read "sent" (jx77xjt, 2026-10-16).
-  test("idle live target past the deadline: the sending session is told, message KEPT", async () => {
+  test("idle live target past the deadline: nothing is said, message KEPT", async () => {
     const now = 1_000_000_000_000;
     const { ctx, tables } = world({ bobLive: true, bobIdle: true, now });
     await performSessionSend(ctx as any, "uBob" as any, { to: "jxbob01", from: "jxbobpv", body: "plan is ready" });
     const msg = tables.pending_messages[0];
-    expect(msg.from_conversation_id).toBe("convBobPriv");
     msg.created_at = now - (STUCK_SEND_NOTIFY_DEADLINE_MS + 60_000);
 
-    expect((await healAndNotifyStuckMessages(ctx as any, now)).notified).toBe(1);
+    expect((await healAndNotifyStuckMessages(ctx as any, now)).notified).toBe(0);
     expect(msg.status).not.toBe("cancelled");
-    const receipt = tables.pending_messages.find((m) => m.conversation_id === "convBobPriv");
-    expect(receipt!.content).toContain("hasn't been delivered yet");
-    expect(receipt!.content).toContain("idle");
-    expect(receipt!.content).toContain("jxbob01");
+    expect(tables.pending_messages.filter((m) => m.conversation_id === "convBobPriv")).toHaveLength(0);
   });
 
   test("busy target: nothing is said", async () => {
@@ -847,38 +838,34 @@ describe("planStuckSendNotify — pure decision", () => {
     owner_user_id: "uBob" as any,
   };
 
-  test("offline target → notify, message kept", () => {
-    expect(planStuckSendNotify(base, "offline", now)).toEqual({ kind: "notify", reach: "offline" });
+  test("a send still on its way (busy, offline, or idle and retried) → skip: nothing for the sender to do", () => {
+    for (const reach of ["busy", "offline", "stuck"] as const) {
+      expect(planStuckSendNotify(base, reach, now).kind).toBe("skip");
+      expect(planStuckSendNotify({ ...base, owner_user_id: "uAlice" as any }, reach, now).kind).toBe("skip");
+    }
   });
-  test("busy teammate target → notify", () => {
-    expect(planStuckSendNotify(base, "busy", now)).toEqual({ kind: "notify", reach: "busy" });
-  });
-  test("own busy session → skip: it takes the message when its turn ends", () => {
-    expect(planStuckSendNotify({ ...base, owner_user_id: "uAlice" as any }, "busy", now).kind).toBe("skip");
-  });
-  test("own session idle or offline with the message still out → notify", () => {
-    const own = { ...base, owner_user_id: "uAlice" as any };
-    expect(planStuckSendNotify(own, "stuck", now)).toEqual({ kind: "notify", reach: "stuck" });
-    expect(planStuckSendNotify(own, "offline", now)).toEqual({ kind: "notify", reach: "offline" });
+  test("target gone or held in a terminal → notify", () => {
+    expect(planStuckSendNotify(base, "gone", now)).toEqual({ kind: "notify", reach: "gone" });
+    expect(planStuckSendNotify(base, "terminal", now)).toEqual({ kind: "notify", reach: "terminal" });
   });
   test("typed in and awaiting its echo → skip: the unconfirmed path tells the sender", () => {
-    expect(planStuckSendNotify({ ...base, status: "injected" }, "stuck", now).kind).toBe("skip");
-    expect(planStuckSendNotify({ ...base, status: "injected", owner_user_id: "uAlice" as any }, "stuck", now).kind).toBe("skip");
+    expect(planStuckSendNotify({ ...base, status: "injected" }, "gone", now).kind).toBe("skip");
+    expect(planStuckSendNotify({ ...base, status: "injected", owner_user_id: "uAlice" as any }, "gone", now).kind).toBe("skip");
   });
   test("no sender conversation → skip", () => {
-    expect(planStuckSendNotify({ ...base, from_conversation_id: undefined }, "offline", now).kind).toBe("skip");
+    expect(planStuckSendNotify({ ...base, from_conversation_id: undefined }, "gone", now).kind).toBe("skip");
   });
   test("already notified → skip", () => {
-    expect(planStuckSendNotify({ ...base, sender_notified_at: now - 1 } as any, "offline", now).kind).toBe("skip");
+    expect(planStuckSendNotify({ ...base, sender_notified_at: now - 1 } as any, "gone", now).kind).toBe("skip");
   });
   test("before deadline → skip", () => {
-    expect(planStuckSendNotify({ ...base, created_at: now - 1_000 }, "offline", now).kind).toBe("skip");
+    expect(planStuckSendNotify({ ...base, created_at: now - 1_000 }, "gone", now).kind).toBe("skip");
   });
   test("terminal (delivered) → skip", () => {
-    expect(planStuckSendNotify({ ...base, status: "delivered" }, "offline", now).kind).toBe("skip");
+    expect(planStuckSendNotify({ ...base, status: "delivered" }, "gone", now).kind).toBe("skip");
   });
   test("legacy row without owner_user_id → skip", () => {
-    expect(planStuckSendNotify({ ...base, owner_user_id: undefined }, "offline", now).kind).toBe("skip");
+    expect(planStuckSendNotify({ ...base, owner_user_id: undefined }, "gone", now).kind).toBe("skip");
   });
 });
 

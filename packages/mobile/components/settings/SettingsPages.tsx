@@ -14,6 +14,8 @@ import { LANE_COPY } from '@codecast/web/components/simple/lane';
 import { PlanPage } from '@/components/hosted/PlanPage';
 import { MailPage } from '@/components/hosted/MailPage';
 import { VaultPage } from './VaultPage';
+import { VoicePage } from './VoicePage';
+import { PhonePage } from './PhonePage';
 import { useTeamRosterIdentity } from '@codecast/web/hooks/useTeamRoster';
 import { peopleOf } from '@codecast/shared/team/memberKind';
 import { Text as RNText, TextInput } from '@/components/Themed';
@@ -27,6 +29,7 @@ import { liveActivityNative } from '@/modules/codecast-live-activity';
 import type { MobileSettingsSection } from '@/lib/settingsSections';
 import { SettingsScroll, SettingsGroup, ToggleRow, NavRow, SettingsSwitch, settingsStyles } from './SettingsUI';
 import { STYLE_ROW_SHOWN, StyleRow } from './StyleRow';
+import { TextSizeRow } from './TextSizeRow';
 
 export const THEME_OPTIONS = [
   { key: undefined, label: 'System', icon: 'mobile' as const },
@@ -40,7 +43,7 @@ export const STATUS_OPTIONS = [
   { key: 'away', label: 'Away', icon: 'clock-o' as const, color: Theme.accent },
 ] as const;
 
-type NotificationType = 'team_session_start' | 'mention' | 'permission_request' | 'session_idle' | 'session_idle_digest' | 'session_error' | 'task_activity' | 'doc_activity' | 'plan_activity' | 'chat_activity' | 'live_activity';
+type NotificationType = 'team_session_start' | 'mention' | 'permission_request' | 'session_idle' | 'session_idle_digest' | 'session_error' | 'task_activity' | 'doc_activity' | 'plan_activity' | 'chat_activity' | 'live_activity' | 'machine_alerts';
 
 const SESSION_NOTIFICATIONS: Array<{ type: NotificationType; label: string; description: string }> = [
   { type: 'team_session_start', label: 'Team Sessions', description: 'When a team member starts a session' },
@@ -49,6 +52,7 @@ const SESSION_NOTIFICATIONS: Array<{ type: NotificationType; label: string; desc
   { type: 'session_idle', label: 'Session Idle', description: 'When a session is waiting for input' },
   { type: 'session_idle_digest', label: 'Hourly Digest', description: 'Fold waiting sessions into one alert an hour' },
   { type: 'session_error', label: 'Session Errors', description: 'When a session encounters an error' },
+  { type: 'machine_alerts', label: 'Machine Alerts', description: 'When a machine running your agents stays under heavy load' },
 ];
 
 const WORK_NOTIFICATIONS: Array<{ type: NotificationType; label: string; description: string }> = [
@@ -346,6 +350,7 @@ function AppearancePage() {
           }
         />
         {STYLE_ROW_SHOWN ? <StyleRow /> : null}
+        <TextSizeRow />
         <ToggleRow
           label="Image Thumbnails"
           description="Show a small thumbnail on inbox rows when a session contains images"
@@ -375,6 +380,7 @@ function DevicesPage() {
 
 function SecurityPage() {
   useTheme();
+  const router = useRouter();
   const { isBiometricAvailable, isBiometricEnabled, enableBiometric, disableBiometric } = useAuth();
   const handleToggleBiometric = async () => {
     if (isBiometricEnabled) {
@@ -396,6 +402,9 @@ function SecurityPage() {
             <RNText style={settingsStyles.muted}>Biometric authentication not available</RNText>
           </RNView>
         )}
+      </SettingsGroup>
+      <SettingsGroup>
+        <NavRow icon="key" label="Touch ID" description="Passkeys for the Vault" onPress={() => router.push('/passkeys')} />
       </SettingsGroup>
     </SettingsScroll>
   );
@@ -552,6 +561,8 @@ export const SETTINGS_PAGES: Record<string, { title: string; Page: ComponentType
   about: { title: 'About', Page: AboutPage },
   plan: { title: 'Plan', Page: PlanPage },
   mail: { title: LANE_COPY.connections.mail, Page: MailPage },
+  voice: { title: 'Voice', Page: VoicePage },
+  phone: { title: 'Phone', Page: PhonePage },
 } satisfies Record<MobileSettingsSection, { title: string; Page: ComponentType }>;
 
 const styles = themedStyles((Theme) => StyleSheet.create({

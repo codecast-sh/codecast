@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { predictionWords } from "@codecast/shared/contracts/predictedEffect";
 import { targetDayStamp } from "@codecast/shared/time";
 import { metricReadings, metricTrends } from "@codecast/shared/contracts/initiative";
 import {
@@ -109,11 +110,11 @@ const FULL = {
   ],
   questions: [
     { key: "which_market_first", text: "Which market first?", at: ago(10), by: "@growth", answer: "Brokers", answered_at: ago(6) },
-    { key: "do_we_price_per_seat", text: "Do we price per seat?", at: ago(4), by: "@ashot", source: { kind: "session", ref: "jx7c6zk:142" } },
+    { key: "do_we_price_per_seat", text: "Do we price per seat?", at: ago(4), by: "@dev", source: { kind: "session", ref: "jx7c6zk:142" } },
   ],
-  decisions: [{ key: "ship_to_brokers_first", text: "Ship to brokers first", at: ago(6), by: "Ashot", source: { kind: "task", ref: "ct-12" } }],
+  decisions: [{ key: "ship_to_brokers_first", text: "Ship to brokers first", at: ago(6), by: "Dev", source: { kind: "task", ref: "ct-12" } }],
   sources: [
-    { kind: "call", ref: "cl-42:14", quote: "our goal is $250 or less per introduction", by: "Ashot", at: ago(4) },
+    { kind: "call", ref: "cl-42:14", quote: "our goal is $250 or less per introduction", by: "Dev", at: ago(4) },
     { kind: "note", quote: "brokers before lenders" },
   ],
   projects: [{ _id: "p", title: "Growth", status: "active", lead: "@growth", task_counts: { total: 8, done: 2 } }, { _id: "q", title: "Billing", status: "planning", task_counts: { total: 0, done: 0 } }],
@@ -138,7 +139,7 @@ describe("cast initiative: the arguments of the record", () => {
     expect(parseMilestoneArg("NPS=40-50")).toEqual({ title: "NPS=40-50" });
   });
   test("a source is an address, words, or both; nothing at all is refused", () => {
-    expect(readSourceArg("call:cl-42#14", { by: "Ashot", at: ago(4), quote: "brokers first" })).toEqual({ kind: "call", ref: "cl-42:14", quote: "brokers first", by: "Ashot", at: ago(4) });
+    expect(readSourceArg("call:cl-42#14", { by: "Dev", at: ago(4), quote: "brokers first" })).toEqual({ kind: "call", ref: "cl-42:14", quote: "brokers first", by: "Dev", at: ago(4) });
     expect(readSourceArg("said on the retreat")).toEqual({ kind: "note", quote: "said on the retreat" });
     expect(readSourceArg("  ")).toBeNull();
   });
@@ -279,8 +280,8 @@ describe("cast initiative: the op each record command sends", () => {
 
   test("ask and decide: the words, who said them and where", () => {
     expect(saidWrite("in-3", "questions", "Do we price per seat?", {})).toEqual({ verb: "Asked on", op: { list: "questions", action: "add", entry: { text: "Do we price per seat?" } } });
-    expect(saidWrite("in-3", "decisions", "Ship to brokers first", { by: "Ashot", source: "jx7c6zk:142" })).toEqual({
-      verb: "Recorded a decision on", op: { list: "decisions", action: "add", entry: { text: "Ship to brokers first", by: "Ashot", source: { kind: "session", ref: "jx7c6zk:142" } } },
+    expect(saidWrite("in-3", "decisions", "Ship to brokers first", { by: "Dev", source: "jx7c6zk:142" })).toEqual({
+      verb: "Recorded a decision on", op: { list: "decisions", action: "add", entry: { text: "Ship to brokers first", by: "Dev", source: { kind: "session", ref: "jx7c6zk:142" } } },
     });
     // 'none' clears on an edit only: a new entry that names nobody is signed by whoever adds it.
     expect((saidWrite("in-3", "questions", "Q?", { by: null, source: null }) as RecordWrite).op.entry).toEqual({ text: "Q?" });
@@ -292,8 +293,8 @@ describe("cast initiative: the op each record command sends", () => {
     expect(saidWrite("3", "questions", "Do we price per team?", { edit: "2" })).toEqual({
       verb: "Changed a question on", op: { list: "questions", action: "edit", entry: { text: "Do we price per team?" } }, pick: { text: "2", retry: 'cast goal ask in-3 --edit <n> "<new words>"' },
     });
-    expect(saidWrite("in-3", "decisions", undefined, { edit: "brokers", by: "@ashot", source: null })).toEqual({
-      verb: "Changed a decision on", op: { list: "decisions", action: "edit", entry: { by: "@ashot", source: null } }, pick: { text: "brokers", retry: 'cast goal decide in-3 --edit <n> "<new words>"' },
+    expect(saidWrite("in-3", "decisions", undefined, { edit: "brokers", by: "@dev", source: null })).toEqual({
+      verb: "Changed a decision on", op: { list: "decisions", action: "edit", entry: { by: "@dev", source: null } }, pick: { text: "brokers", retry: 'cast goal decide in-3 --edit <n> "<new words>"' },
     });
     expect(saidWrite("in-3", "questions", undefined, { edit: "2" })).toEqual({ error: "Nothing to change: give the new words, --by or --source" });
   });
@@ -310,9 +311,9 @@ describe("cast initiative: the op each record command sends", () => {
   });
 
   test("source: when it was said is a moment, so a day typed reads back as that day", () => {
-    const write = sourceWrite("call:cl-42#14", { quote: "our goal is $250 or less", by: "Ashot", at: "2026-10-03" }, NOW) as RecordWrite;
-    expect(write).toEqual({ verb: "Added a source to", op: { list: "sources", action: "add", entry: { kind: "call", ref: "cl-42:14", quote: "our goal is $250 or less", by: "Ashot", at: new Date(2026, 9, 3, 12).getTime() } } });
-    expect(sourceLine(write.op.entry as any, 1, NOW)).toBe('  1. Ashot, call:cl-42:14, yesterday: "our goal is $250 or less"');
+    const write = sourceWrite("call:cl-42#14", { quote: "our goal is $250 or less", by: "Dev", at: "2026-10-03" }, NOW) as RecordWrite;
+    expect(write).toEqual({ verb: "Added a source to", op: { list: "sources", action: "add", entry: { kind: "call", ref: "cl-42:14", quote: "our goal is $250 or less", by: "Dev", at: new Date(2026, 9, 3, 12).getTime() } } });
+    expect(sourceLine(write.op.entry as any, 1, NOW)).toBe('  1. Dev, call:cl-42:14, yesterday: "our goal is $250 or less"');
     const older = sourceWrite("ct-12", { at: "2026-09-01" }, NOW) as RecordWrite;
     expect(sourceLine(older.op.entry as any, 1, NOW)).toBe("  1. ct-12, 1 Sep");
     expect(sourceWrite("the Sep 30 founder call", { quote: "our goal is $250" }, NOW)).toMatchObject({ op: { entry: { kind: "note", quote: "the Sep 30 founder call: our goal is $250" } } });
@@ -351,16 +352,16 @@ describe("cast initiative: the lines of the record", () => {
   });
   test("a question says who asked, when and where, and carries its answer", () => {
     const [answered, open] = recordEntries(FULL, "questions");
-    expect(questionLines(c, open.entry, open.n, NOW)).toEqual(["  2. Do we price per seat? · @ashot · 2026-09-30 · session:jx7c6zk:142"]);
+    expect(questionLines(c, open.entry, open.n, NOW)).toEqual(["  2. Do we price per seat? · @dev · 2026-09-30 · session:jx7c6zk:142"]);
     expect(questionLines(c, answered.entry, answered.n, NOW)).toEqual(["  1. Which market first? · @growth · 2026-09-24", "     answer Brokers (2026-09-28)"]);
   });
   test("a decision says who decided, when and where", () => {
     const [decision] = recordEntries(FULL, "decisions");
-    expect(decisionLine(c, decision.entry, decision.n, NOW)).toBe("  1. Ship to brokers first · Ashot · 2026-09-28 · ct-12");
+    expect(decisionLine(c, decision.entry, decision.n, NOW)).toBe("  1. Ship to brokers first · Dev · 2026-09-28 · ct-12");
   });
   test("a source says who said it and where, in the shared words", () => {
     const [call, note] = recordEntries(FULL, "sources");
-    expect(sourceLine(call.entry, call.n, NOW)).toBe('  1. Ashot, call:cl-42:14, 4 days ago: "our goal is $250 or less per introduction"');
+    expect(sourceLine(call.entry, call.n, NOW)).toBe('  1. Dev, call:cl-42:14, 4 days ago: "our goal is $250 or less per introduction"');
     expect(sourceLine(note.entry, note.n, NOW)).toBe('  2. "brokers before lenders"');
   });
   test("one entry of any list prints as show prints it", () => {
@@ -393,15 +394,15 @@ describe("cast initiative: what a record write answers", () => {
     expect(recordVerb(milestoneWrite("in-3", undefined, { done: "1" }) as RecordWrite, { moved: false })).toBe("Nothing changed on");
     expect(recordWriteLines(c, recordVerb(add, stands), stands, "sources", NOW)).toEqual([
       "ok Already on the record of in-3: Win the private network",
-      '  1. Ashot, call:cl-42:14, 4 days ago: "our goal is $250 or less per introduction"',
+      '  1. Dev, call:cl-42:14, 4 days ago: "our goal is $250 or less per introduction"',
     ]);
   });
   test("a source typed again fills what the one on the record lacks, as one edit, and keeps what it says", () => {
     const bare = { kind: "session", ref: "jx7c6zk:142" };
-    const typed = sourceWrite("jx7c6zk:142", { quote: "our goal is $250 or less", by: "Ashot", at: "2026-09-30" }, NOW) as RecordWrite;
+    const typed = sourceWrite("jx7c6zk:142", { quote: "our goal is $250 or less", by: "Dev", at: "2026-09-30" }, NOW) as RecordWrite;
     expect(sourceFillIn(typed, { entry: bare, moved: false })).toEqual({
       kept: [],
-      write: { verb: "Updated a source on", op: { list: "sources", action: "edit", key: "session:jx7c6zk:142", entry: { quote: "our goal is $250 or less", by: "Ashot", at: new Date(2026, 8, 30, 12).getTime() } } },
+      write: { verb: "Updated a source on", op: { list: "sources", action: "edit", key: "session:jx7c6zk:142", entry: { quote: "our goal is $250 or less", by: "Dev", at: new Date(2026, 8, 30, 12).getTime() } } },
     });
     // What the record already says is never overwritten; it is named.
     expect(sourceFillIn(typed, { entry: { ...bare, by: "Sam", quote: "under $250" }, moved: false })).toEqual({
@@ -418,6 +419,28 @@ describe("cast initiative: what a record write answers", () => {
 
 describe("cast initiative show", () => {
   const show = (row: any) => initiativeShowLines(c, row, { now: NOW, ago: (at) => `${Math.round((NOW - at) / DAY)} days ago`, projectIcons: { active: "◉", planning: "○" } }).join("\n");
+  test("its tasks' predictions: a hit rate, each read with what the metric did, each open one with when it reads", () => {
+    const base = { goal_ref: "in-3:weekly_active_teams", relative: true, set_at: NOW - 30 * DAY };
+    const read = { value_before: 380, value_after: 412, delta: 32, within_noise: false, band: 12, shipped_at: NOW - 20 * DAY, from: 0, to: 0, read_at: NOW - DAY, note: "" };
+    const predictions = {
+      rows: [
+        { short_id: "ct-7", title: "Invite flow", status: "done", unit: null, predicted: { ...base, direction: "up", size: 5, read_days: 14, basis: "replay +6 on L2" }, realised: { ...read, verdict: "held" } },
+        { short_id: "ct-8", title: "Onboarding copy", status: "open", unit: null, predicted: { ...base, direction: "up", size: 2, read_at: Date.parse("2026-12-16T00:00:00Z"), basis: "labelled set" }, realised: null },
+      ].map((r: any) => ({ ...r, ...predictionWords(r.predicted, r.realised, r.unit) })),
+      tally: { open: 1, held: 1, not_shown: 0, opposite: 0, unreadable: 0 },
+      hit_rate: "1 of 1 prediction held, 1 open",
+    };
+    const text = show({ ...FULL, predictions });
+    expect(text).toContain(`
+  Predictions 1 of 1 prediction held, 1 open
+  ct-7 held 380 → 412 (+32; predicted +5%), outside ±12 · Invite flow
+    in-3:weekly_active_teams +5% in 14d after ship; basis: replay +6 on L2
+  ct-8 open in-3:weekly_active_teams +2% by 2026-12-15 · Onboarding copy
+    basis: labelled set
+`);
+    expect(text.indexOf("Predictions")).toBeGreaterThan(text.indexOf("Report a value"));
+    expect(show(FULL)).not.toContain("Predictions");
+  });
   test("the whole record, in the order a person asks about it", () => {
     expect(show(FULL)).toBe(`
   ◉ Win the private network  in-3
@@ -448,17 +471,17 @@ describe("cast initiative show", () => {
   ○ 4. General availability
 
   Open questions (1)
-  2. Do we price per seat? · @ashot · 2026-09-30 · session:jx7c6zk:142
+  2. Do we price per seat? · @dev · 2026-09-30 · session:jx7c6zk:142
 
   Answered questions (1)
   1. Which market first? · @growth · 2026-09-24
      answer Brokers (2026-09-28)
 
   Decisions (1)
-  1. Ship to brokers first · Ashot · 2026-09-28 · ct-12
+  1. Ship to brokers first · Dev · 2026-09-28 · ct-12
 
   Sources (2)
-  1. Ashot, call:cl-42:14, 4 days ago: "our goal is $250 or less per introduction"
+  1. Dev, call:cl-42:14, 4 days ago: "our goal is $250 or less per introduction"
   2. "brokers before lenders"
 
   Projects (2) 2/8 done (25%)
@@ -480,5 +503,43 @@ describe("cast initiative show", () => {
     expect(text).toContain("  Not on the record yet: why, done when, milestones, sources. cast goal --help lists the commands that write them.");
     expect(text).toContain("  None yet: cast goal add-project in-1 <project>");
     for (const absent of ["Why", "Done when", "Metrics", "Milestones", "questions", "Decisions", "Sources (", "Goals under it"]) expect(text).not.toContain(absent);
+  });
+});
+
+describe("cast goal show with numbers read over a window", () => {
+  const WEEK = 7 * DAY;
+  const points = Array.from({ length: 40 }, (_, i) => ({ at: NOW - (39 - i) * 6 * 3600_000, value: 37 }));
+  const history = [{ at: NOW - 2 * WEEK, value: 30 }, { at: NOW - 3 * WEEK, value: 20 }];
+  const row = {
+    short_id: "in-9", title: "Decrease cost per match", status: "active", health: "off_track", owner_label: "@head-of-growth",
+    done_when: "Introductions cost under $250 at a volume that holds.",
+    metrics: [
+      { key: "intros_a_week", name: "Intros a week", target: "at least 30", series: "mw-14", window: "3w", noise: "poisson:1.75" },
+      { key: "bounce", name: "Bounce rate", target: "under 3%", guardrail: true },
+    ],
+    series: { "mw-14": { short_id: "mw-14", name: "Intros a week", unit: "/week", points, history } },
+    projects: [],
+  };
+  const show = (r: any) => initiativeShowLines(c, r, { now: NOW, ago: () => "" }).join("\n");
+
+  test("prints the predicate as checked, its verdict, and the band on the metric line", () => {
+    const text = show(row);
+    expect(text).toContain("  Done when\n  Introductions cost under $250 at a volume that holds.\n\n  Done when, as checked: within noise\n  Intros a week at least 30, at the lower edge of its 80% band over 3w, noise poisson:1.75: within noise (lower bound now 29/week)");
+    expect(text).toMatch(/Intros a week: 37\/week of at least 30, within noise over 3 weeks \(mean 34\.7\/week, 80% band 29\/week to 41\.2\/week, detects ±\d+% in 4 weeks\) \(live mw-14, today\)/);
+  });
+
+  test("lists each period read with its dates", () => {
+    expect(show(row)).toContain("    periods read (UTC): 09-27 to 10-04 37/week · 09-20 to 09-27 37/week · 09-13 to 09-20 30/week");
+  });
+
+  test("met when the lower bound clears; no predicate when a climbed number has no window", () => {
+    expect(show({ ...row, metrics: [{ ...row.metrics[0], target: "at least 25" }, row.metrics[1]] })).toContain("Done when, as checked: met");
+    const plain = show({ ...row, metrics: [{ key: "intros_a_week", name: "Intros a week", target: "at least 30", series: "mw-14" }] });
+    expect(plain).not.toContain("as checked");
+    expect(plain).toContain("Intros a week: 37/week of at least 30, met (live mw-14, today)");
+  });
+
+  test("a goal list row says within noise", () => {
+    expect(initiativeLine(c, { ...row, metrics: [row.metrics[0]], project_ids: [] })).toContain("within noise against its target");
   });
 });

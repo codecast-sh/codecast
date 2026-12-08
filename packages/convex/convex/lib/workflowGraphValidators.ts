@@ -23,6 +23,8 @@ export const workflowNodeValidator = v.object({
   // A station where a run waits on something outside it holds no machine slot
   // while the run stands there (linePlacement.holdsSlot).
   parks: v.optional(v.boolean()),
+  // How many of the flow's runs a parking station holds before its live flow starts nothing (liveFlows.queueFullWords).
+  room: v.optional(v.number()),
   // the-line.md L8: a run the daemon executes from this copy must match a
   // local run, so every attribute the runner reads is stored.
   definition: v.optional(v.string()),
@@ -33,7 +35,36 @@ export const workflowNodeValidator = v.object({
   category: v.optional(v.string()),
   card: v.optional(v.string()),
   asker: v.optional(v.string()),
+  // A subagent (flows.md FL12): the station whose session may start it; never a step.
+  subagent_of: v.optional(v.string()),
   answerer: v.optional(v.string()),
+  // A run's stop (flowStops.ts): an exit that says the shared pipeline broke, and the segment exit steps and
+  // bookkeeping stations a stop is never resumed at. A string names the breakage (the incident's key); true, pushed by
+  // a CLI before names and by a bare `shared=true`, names it by the exit's id.
+  shared: v.optional(v.union(v.boolean(), v.string())),
+  // The station a run stopped at this exit resumes at, when it is not the one that failed.
+  resume: v.optional(v.string()),
+  segment: v.optional(v.string()),
+  segment_exit: v.optional(v.union(v.literal("done"), v.literal("stop"))),
+  fold: v.optional(v.boolean()),
+  // How a run ends at an exit (cli types.ts): a stop's words, a stop about the machine, words that say it all, and an
+  // end that keeps the change's session. A runner reading this copy fails a stop exit as a run of the source does.
+  stop: v.optional(v.string()),
+  machine: v.optional(v.boolean()),
+  whole_stop: v.optional(v.boolean()),
+  keep_subject: v.optional(v.boolean()),
+  // A station's machine slot and where no place goes, seconds of quiet before it reads silent, a station re-made on
+  // resume, and how many free_visit entries it takes without spending a visit.
+  machine_slot: v.optional(v.string()),
+  no_slot: v.optional(v.string()),
+  silent: v.optional(v.number()),
+  refresh: v.optional(v.boolean()),
+  max_free_visits: v.optional(v.number()),
+  // A call station's answer cap, system prompt and shape, and the stage name a station's stop and gate answer say.
+  max_tokens: v.optional(v.number()),
+  system: v.optional(v.string()),
+  output: v.optional(v.union(v.literal("json"), v.literal("text"))),
+  segment_label: v.optional(v.string()),
 });
 
 export const workflowEdgeValidator = v.object({
@@ -41,6 +72,8 @@ export const workflowEdgeValidator = v.object({
   to: v.string(),
   label: v.optional(v.string()),
   condition: v.optional(v.string()),
+  free_visit: v.optional(v.string()),
+  weight: v.optional(v.number()),
 });
 
 /** Each station's text file, repo-relative, for a graph that reads them (`@file`). */
@@ -59,6 +92,7 @@ export const workflowSnapshotValidator = v.object({
   edges: v.array(workflowEdgeValidator),
   file: v.string(),
   files: graphFilesValidator,
+  model_stylesheet: v.optional(v.string()),
 });
 
 /** A graph as a run path hands it over. */

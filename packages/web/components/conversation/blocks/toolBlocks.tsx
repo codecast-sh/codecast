@@ -2,7 +2,7 @@ import { sessionRepository } from "../../../lib/repoNavigation";
 import { useQueryNoThrow } from "../../../hooks/useQueryNoThrow";
 import { commandLeavesCheckout, gitToolOutcome } from "../../../lib/gitToolOutcome";
 import Link from "next/link";
-import { canOpenBeside, openBrowserPane } from "../../../lib/stage";
+import { canOpenBeside, openBeside, openBrowserPane } from "../../../lib/stage";
 import { useRef, useState, useMemo, type ReactNode } from "react";
 import { useWatchEffect } from "../../../hooks/useWatchEffect";
 import { createPortal } from "react-dom";
@@ -28,6 +28,8 @@ import { replayFrameSeenRef } from "@codecast/shared/contracts/replayPlayer";
 import { entityRemarkPlugins } from "../../../lib/remarkEntityIds";
 import { MESSAGE_MD_COMPONENTS, MESSAGE_MD_REHYPE } from "../../messageMarkdown";
 import { FilePathLink } from "../../FilePathLink";
+import { OpenInEditorButton } from "../../OpenInEditorButton";
+import { editedLineRange } from "../../../lib/filesPane";
 import { ObservedChanges } from "./ObservedChanges";
 import { GitOutcomeRow } from "./GitOutcomeRow";
 import { unwrapShellCommand, browserTabOf, type BrowserRowState } from "../../castCommand";
@@ -35,7 +37,9 @@ import { useInboxStore } from "../../../store/inboxStore";
 import { addToFlowsMessage } from "../../../lib/line/flowMessages";
 import { getToolPatchInputs, parseApplyPatchSections } from "../../../lib/applyPatchParser";
 import { parseFileChangeSummary, parseUnifiedDiffSections } from "../../../lib/unifiedDiffParser";
-import { ChevronDown, ChevronUp, Workflow, MoveHorizontal } from "lucide-react";
+import { ChevronDown, ChevronUp, Workflow, MoveHorizontal, Smartphone } from "lucide-react";
+import { simulatorPanePath } from "../../../lib/simulatorPane";
+import { tabNavigate } from "../../../src/compat/tabRouting";
 import { ImageBlock } from "./interactiveBlocks";
 import { PathText, RowIcon } from "./ModernRow";
 import { modernToolHead } from "../../../lib/modernRow";
@@ -439,6 +443,7 @@ export function ToolBlock({ tool, result, changeIndex, changeRange, shareSelecti
   const isEmbeddedPatch = tool.name !== "apply_patch" && applyPatchDiffs.length > 0;
   const isApplyPatch = tool.name === "apply_patch" || isEmbeddedPatch;
   const isStandardEdit = isEditTool(tool.name) || isWriteTool(tool.name);
+  const isMultiEdit = tool.name === "MultiEdit";
   const isFileChange = tool.name === "fileChange";
   const isEdit = isStandardEdit || isApplyPatch || isFileChange;
   const [expandedOverride, setExpanded] = useState<boolean>();
@@ -807,6 +812,29 @@ export function ToolBlock({ tool, result, changeIndex, changeRange, shareSelecti
   };
   const startLine = getStartLine();
 
+  // Where the card's "Open in editor" lands: the lines a Read read, the lines
+  // an Edit wrote (flashed on arrival, and found again by their text when the
+  // file has moved under them since), the top of a written file, a patch's
+  // first file at its first hunk. A deleted file has nothing to open.
+  const editorTarget = useMemo(() => {
+    if (isApplyPatch) {
+      const first = applyPatchDiffs.find((d) => d.operation !== "Delete");
+      return first ? patchSectionTarget(first) : null;
+    }
+    if (!filePath || (!isStandardEdit && !isMultiEdit && !isRead)) return null;
+    if (isRead) {
+      const offset = typeof parsedInput.offset === "number" && parsedInput.offset > 0 ? parsedInput.offset : undefined;
+      return { path: filePath, ...(offset ? { line: offset } : {}) };
+    }
+    if (isWriteTool(tool.name)) return { path: filePath, line: 1 };
+    const edits = Array.isArray(parsedInput.edits) ? (parsedInput.edits as Record<string, unknown>[]) : [parsedInput];
+    const newTexts = edits.map((e) => editStringsFromInput(e)?.newStr).filter((t): t is string => !!t?.trim());
+    const range = result && !result.is_error ? editedLineRange(safeString(result.content), newTexts[0]) : undefined;
+    // A result with no line numbers (MultiEdit's "Applied N edits") leaves the
+    // editor to find the edit's new text in the file once it shows.
+    return { path: filePath, ...range, ...(newTexts.length ? { find: newTexts } : {}) };
+  }, [isApplyPatch, applyPatchDiffs, filePath, isStandardEdit, isMultiEdit, isRead, parsedInput, tool.name, result]);
+
   const toolColor = toolColorClass(isApplyPatch ? "apply_patch" : tool.name);
 
   const handleClick = (e: React.MouseEvent | React.KeyboardEvent) => {
@@ -880,7 +908,7 @@ export function ToolBlock({ tool, result, changeIndex, changeRange, shareSelecti
         {mh && <RowIcon kind={mh.kind} />}<span data-cc-row-verb className={`font-mono flex-shrink-0 group-hover:underline ${toolColor}`}>{mh?.verb ?? displayToolName}</span>
         {summary && (
           <span data-cc-row-object className="text-sol-text-muted font-mono truncate min-w-0">
-            {(isStandardEdit || isRead) && filePath ? (
+            {(isStandardEdit || isMultiEdit || isRead) && filePath ? (
               // The file a Read/Edit touched, linked into Files, cut in the
               // middle so the file name stays (PathText). Stop the click so it
               // opens the file rather than toggling the row. A link's dotted
@@ -889,6 +917,10 @@ export function ToolBlock({ tool, result, changeIndex, changeRange, shareSelecti
               <FilePathLink path={filePath} onClick={(e) => e.stopPropagation()}><PathText path={summary} className={mh ? undefined : "[text-decoration:inherit]"} /></FilePathLink>
             ) : summary}
           </span>
+        )}
+        {editorTarget && (
+          // An edit opens with what it replaced peeked inline at its lines.
+          <OpenInEditorButton target={editorTarget} peek={isApplyPatch || isStandardEdit || isMultiEdit} className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100" />
         )}
         {browserTab && <BrowserTabPill tab={browserTab} />}
         {gitOutcome && <GitOutcomeRow outcome={gitOutcome} repository={outcomeRepository} />}
@@ -1060,8 +1092,11 @@ export function ToolBlock({ tool, result, changeIndex, changeRange, shareSelecti
                   const diffStartLine = diff.hunks[0]?.oldStart || diff.hunks[0]?.newStart || 1;
                   return (
                     <div key={`${diff.filePath}-${idx}`} className={idx > 0 ? "border-t border-sol-border/20" : ""}>
-                      <div className="px-2 py-1 border-b border-sol-border/20 bg-sol-bg-highlight/20">
-                        <span className="block text-xs font-mono text-sol-text-dim truncate" title={getRelativePath(diff.filePath)}>{getRelativePath(diff.filePath)}</span>
+                      <div className="flex items-center gap-1 px-2 py-1 border-b border-sol-border/20 bg-sol-bg-highlight/20">
+                        <span className="block min-w-0 text-xs font-mono text-sol-text-dim truncate" title={getRelativePath(diff.filePath)}>{getRelativePath(diff.filePath)}</span>
+                        {isApplyPatch && "operation" in diff && diff.operation !== "Delete" && (
+                          <OpenInEditorButton target={patchSectionTarget(diff)} peek />
+                        )}
                       </div>
                       <DiffView
                         oldStr={diff.oldContent}
@@ -1509,6 +1544,31 @@ export function BrowserWatchButton({ conversationId }: { conversationId: Id<"con
   );
 }
 
+/** On a `cast sim` row: the session's simulator, live and touchable, in a
+ *  pane beside the thread. Addressed by the agent's session uuid, the name
+ *  the simulator's lock records. */
+export function SimulatorWatchButton({ conversationId }: { conversationId: Id<"conversations"> }) {
+  const sessionUuid = useInboxStore((s) => s.sessions[conversationId.toString()]?.session_id ?? null);
+  if (!sessionUuid) return null;
+  return (
+    <button
+      type="button"
+      data-simulator-watch
+      onClick={(e) => {
+        e.stopPropagation();
+        // Beside the conversation when the stage has room, else in place.
+        const path = simulatorPanePath(sessionUuid);
+        if (!openBeside(path)) tabNavigate(path, "push");
+      }}
+      className={BROWSER_ROW_PILL}
+      title="Open this agent's simulator beside the thread, live: watch it work, or tap and type into it"
+    >
+      <Smartphone className="w-3 h-3" />
+      <span>simulator</span>
+    </button>
+  );
+}
+
 export function SendMessageBlock({ tool, agentNameToChildMap }: { tool: ToolCall; agentNameToChildMap?: Record<string, string> }) {
   let parsedInput: Record<string, any> = {};
   try { parsedInput = JSON.parse(tool.input); } catch {}
@@ -1599,3 +1659,9 @@ export function SkillBlock({ tool }: { tool: ToolCall }) {
 
 // ── StructuredOutput: its own file (StructuredResultBlock.tsx), re-exported for the callers that import it here.
 export { StructuredResultBlock } from "./StructuredResultBlock";
+
+/** Where a patch's file opens in the editor: at its first hunk in the new file. */
+function patchSectionTarget(section: { filePath: string; hunks: ReadonlyArray<{ newStart: number }> }): { path: string; line?: number } {
+  const at = section.hunks.find((h) => h.newStart > 0)?.newStart;
+  return { path: section.filePath, ...(at ? { line: at } : {}) };
+}

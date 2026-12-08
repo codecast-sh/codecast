@@ -17,7 +17,8 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { whichBin } from "./proc.js";
+import { execFileAsync, whichBin } from "./proc.js";
+import { agentSpawnPath } from "./agentSpawnPath.js";
 import { defaultConfigDir } from "./config/configDir.js";
 
 /** A native-installer release: `.../claude/versions/<version>` (basename is a version). */
@@ -61,6 +62,36 @@ export function resolveClaudeInstall(
     }
   }
   return null;
+}
+
+/** Whether `claude` resolves in the person's interactive login shell, the
+ *  one a tmux pane launches it from: nvm, volta, mise, asdf and the
+ *  `alias claude=~/.claude/local/claude` install resolve only there. True or
+ *  false when the shell answered, null when it could not (no shell, a hang,
+ *  noisy rc files), which callers take as "do not refuse". */
+export async function claudeInLoginShell(shell = process.env.SHELL || "/bin/zsh", pathEnv = agentSpawnPath(), timeoutMs = 8_000): Promise<boolean | null> {
+  try {
+    const { stdout } = await execFileAsync(shell, ["-lic", "command -v claude >/dev/null 2>&1 && echo __cc_found__ || echo __cc_missing__"], {
+      encoding: "utf-8", timeout: timeoutMs, env: { ...process.env, PATH: pathEnv },
+    });
+    return stdout.includes("__cc_found__") ? true : stdout.includes("__cc_missing__") ? false : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Why a Claude session cannot start on this machine, or null when it can.
+ *  The fixed lookup (agent spawn PATH, installers' locations) answers most
+ *  machines at once; only when it misses is the login shell asked, and only
+ *  its clear "no" refuses. Without this a machine lacking Claude ran a bare
+ *  `claude` that exits at once, and the session sat at "Starting on <machine>". */
+export async function claudeMissingError(
+  resolve: () => string | null = () => resolveClaudeInstall(CLAUDE_INSTALL_CANDIDATES, (name) => whichBin(name, agentSpawnPath())),
+  inShell: () => Promise<boolean | null> = () => claudeInLoginShell(),
+  host: string = os.hostname(),
+): Promise<string | null> {
+  if (resolve() || (await inShell()) !== false) return null;
+  return `Claude Code is not installed on ${host}. Install it there (curl -fsSL https://claude.ai/install.sh | bash), run claude once to sign in, then send your message again.`;
 }
 
 /**

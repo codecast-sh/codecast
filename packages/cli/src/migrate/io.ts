@@ -74,25 +74,42 @@ export function sameOrigin(a: string | null | undefined, b: string | null | unde
  *       <root>/.codecast/worktrees/<name>   (a codecast worktree)
  *       <root>                              (the session ran in the main checkout)
  *
+ * A session that ran in a subfolder of its repository (`remoteRoot` is the
+ * repository's top) lands in the same subfolder here. Among checkouts with the
+ * same origin, the one with the repository's own folder name is preferred.
+ *
+ * A host folder that is in no git repository (`remoteRoot` unset: a few
+ * loose files the config mirror left, say) names no repository to match, so it
+ * lands in the folder at the same place under this machine's home when one
+ * exists.
+ *
  * Returns the path and, when it must be created, the local repo root to
  * create it in. Pure over its inputs so the rule is testable.
  */
 export function resolveLocalDestination(opts: {
   sessionId: string;
   remoteCwd: string;
+  remoteRoot?: string;
   remoteOrigin: string | null;
   worktreeName: string | null;
   recordedLocalCwd: string | null;
   localRoots: Array<{ root: string; origin: string | null }>;
   exists: (p: string) => boolean;
-}): { localCwd: string; createIn?: string } {
+  homes?: { remote: string; local: string };
+}): { localCwd: string; worktree?: string; createIn?: string } {
   if (opts.recordedLocalCwd && opts.exists(opts.recordedLocalCwd)) return { localCwd: opts.recordedLocalCwd };
-  const remoteBase = path.posix.basename(opts.remoteCwd);
-  const wtMatch = /^(.*)\/\.codecast\/worktrees\/([^/]+)$/.exec(opts.remoteCwd);
+  if (!opts.remoteRoot && opts.homes && opts.remoteCwd.startsWith(`${opts.homes.remote}/`)) {
+    const same = path.join(opts.homes.local, opts.remoteCwd.slice(opts.homes.remote.length + 1));
+    if (opts.exists(same)) return { localCwd: same };
+  }
+  const top = opts.remoteRoot && opts.remoteCwd.startsWith(`${opts.remoteRoot}/`) ? opts.remoteRoot : opts.remoteCwd;
+  const sub = top === opts.remoteCwd ? "" : opts.remoteCwd.slice(top.length + 1);
+  const remoteBase = path.posix.basename(top);
+  const wtMatch = /^(.*)\/\.codecast\/worktrees\/([^/]+)$/.exec(top);
   const remoteRepoBase = wtMatch ? path.posix.basename(wtMatch[1]) : remoteBase;
   const byOrigin = opts.localRoots.filter((r) => sameOrigin(r.origin, opts.remoteOrigin));
   const byName = opts.localRoots.filter((r) => path.basename(r.root) === remoteRepoBase);
-  const root = (byOrigin[0] ?? byName[0])?.root;
+  const root = (byOrigin.find((r) => path.basename(r.root) === remoteRepoBase) ?? byOrigin[0] ?? byName[0])?.root;
   if (!root) {
     throw new Error(
       `no local checkout of ${opts.remoteOrigin ?? remoteRepoBase} on this machine — clone it into a synced project root, then retry`,
@@ -100,10 +117,10 @@ export function resolveLocalDestination(opts: {
   }
   // The session ran in the main checkout on the host (a repo pushed whole by
   // `cast remote move`, or a cloud session placed on the host's main clone).
-  if (!wtMatch && path.basename(root) === remoteBase) return { localCwd: root };
+  if (!wtMatch && path.basename(root) === remoteBase) return { localCwd: path.join(root, sub) };
   const name = opts.worktreeName || (wtMatch ? wtMatch[2] : remoteBase);
-  const localCwd = path.join(root, ".codecast", "worktrees", name);
-  return opts.exists(localCwd) ? { localCwd } : { localCwd, createIn: root };
+  const worktree = path.join(root, ".codecast", "worktrees", name);
+  return opts.exists(worktree) ? { localCwd: path.join(worktree, sub) } : { localCwd: path.join(worktree, sub), ...(sub ? { worktree } : {}), createIn: root };
 }
 
 /**
@@ -279,7 +296,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
       };
     },
 
-    transferToLocal: async (facts: Facts) => {
+    transferToLocal: async (facts: Facts, opts: { leaveFiles?: boolean } = {}) => {
       if (!facts.owner_device_id) throw new Error("the session has no owner device to pull from");
       const { host } = await prepareHost(facts.owner_device_id);
       // A path outside the host's home is not where the session runs there (a
@@ -292,10 +309,12 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
       let remoteOrigin: string | null = null;
       let remoteBranch: string | null = null;
       let remoteRoot: string | undefined;
+      let probedHost = false;
       try {
         remoteOrigin = ssh(host, `git -C ${shq(remoteCwd)} remote get-url origin 2>/dev/null || true`).trim() || null;
         remoteBranch = ssh(host, `git -C ${shq(remoteCwd)} rev-parse --abbrev-ref HEAD 2>/dev/null || true`).trim() || null;
         remoteRoot = ssh(host, `git -C ${shq(remoteCwd)} rev-parse --show-toplevel 2>/dev/null || true`).trim() || undefined;
+        probedHost = true;
       } catch { /* not a repo on the host: rsync fallback below */ }
       const me = (await listDevices()).find((d: any) => d.device_id === myDeviceId);
       const roots: string[] = Array.isArray(me?.local_project_roots) ? me.local_project_roots : [];
@@ -309,29 +328,32 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
       const dest = resolveLocalDestination({
         sessionId: facts.session_id,
         remoteCwd,
+        remoteRoot,
         remoteOrigin,
         worktreeName: facts.worktree_name,
         recordedLocalCwd: readMoves()[facts.session_id]?.localCwd ?? null,
         localRoots,
         exists: (p) => fs.existsSync(p),
+        homes: { remote: remoteHome(host), local: os.homedir() },
       });
       if (dest.createIn) {
         if (!remoteBranch || remoteBranch === "HEAD") throw new Error("the session's worktree on the host is not on a branch; check it out there first");
         log(`  creating local worktree ${dest.localCwd} on ${remoteBranch} from the host`);
         const ref = `refs/codecast/migrate/${remoteBranch}`;
-        execFileSync("git", ["-C", dest.createIn, "fetch", "--force", gitSshUrl(host, remoteCwd), `+refs/heads/${remoteBranch}:${ref}`], { env: gitEnv(host), stdio: "pipe" });
-        fs.mkdirSync(path.dirname(dest.localCwd), { recursive: true });
+        execFileSync("git", ["-C", dest.createIn, "fetch", "--force", gitSshUrl(host, remoteRoot ?? remoteCwd), `+refs/heads/${remoteBranch}:${ref}`], { env: gitEnv(host), stdio: "pipe" });
+        const worktree = dest.worktree ?? dest.localCwd;
+        fs.mkdirSync(path.dirname(worktree), { recursive: true });
         try {
-          execFileSync("git", ["-C", dest.createIn, "worktree", "add", "-B", remoteBranch, dest.localCwd, ref], { stdio: "pipe" });
+          execFileSync("git", ["-C", dest.createIn, "worktree", "add", "-B", remoteBranch, worktree, ref], { stdio: "pipe" });
         } catch {
           // The branch is checked out elsewhere locally: detach at the same commit.
-          execFileSync("git", ["-C", dest.createIn, "worktree", "add", "--detach", dest.localCwd, ref], { stdio: "pipe" });
+          execFileSync("git", ["-C", dest.createIn, "worktree", "add", "--detach", worktree, ref], { stdio: "pipe" });
         }
       }
       const recordedMove = readMoves()[facts.session_id];
       const move: MoveResult = { sessionId: facts.session_id, localCwd: dest.localCwd, remoteCwd, remoteRoot, remoteProjectDir, pushedHead: recordedMove?.pushedHead ?? recordedMove?.verification?.remoteHead ?? undefined, ...(recordedMove?.brought ? { brought: recordedMove.brought } : {}) };
       const { checkoutAloneProbe } = await import("../cloud/prepare.js");
-      const pulled = await pullSession(facts.session_id, host, move, { aloneInCheckout: checkoutAloneProbe(client, api, token, facts.owner_device_id, facts.conversation_id) });
+      const pulled = await pullSession(facts.session_id, host, move, { leaveFiles: opts.leaveFiles, hostFolderInRepo: probedHost ? !!remoteRoot : undefined, aloneInCheckout: checkoutAloneProbe(client, api, token, facts.owner_device_id, facts.conversation_id) });
       if (!pulled.ff) throw new Error(`CONFLICT: ${pulled.reason}`);
       let verification = FOLDER_COPY_VERIFICATION;
       let gitRoot: string | undefined;

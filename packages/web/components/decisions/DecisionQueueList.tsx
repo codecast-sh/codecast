@@ -7,7 +7,7 @@ import { ShortId } from "../ShortId";
 import Link from "next/link";
 import { toast } from "sonner";
 import { decisionAnswerLabel } from "@codecast/shared/contracts";
-import { ChevronDown, ChevronRight, Layers, ShieldCheck, SlidersHorizontal, Undo2, Terminal, ListChecks } from "lucide-react";
+import { ChevronDown, ChevronRight, Layers, ShieldCheck, SlidersHorizontal, Undo2, Terminal } from "lucide-react";
 import { useInboxStore, useTrackedStore, getProjectName, type SessionDecisionItem, type HandledDecisionItem } from "../../store/inboxStore";
 import { useCollectionRows } from "../../hooks/useCollectionRows";
 import { useDecisionQueue } from "../../hooks/useDecisionQueue";
@@ -16,7 +16,7 @@ import { useSyncHandledDecisions } from "../../hooks/useSyncHandledDecisions";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { formatTimeAgo } from "../../lib/messageNavigator";
-import { groupDecisions, stackDue, STACK_GROUP_MIN, type DecisionGroup } from "../../lib/decisionGroups";
+import { groupDecisions, stackDue, PRIORITIES_SCOPE, STACK_GROUP_MIN, type DecisionGroup } from "../../lib/decisionGroups";
 import { DecisionCompactCard } from "./DecisionCompactCard";
 import { decisionHref } from "../../lib/decisionLinks";
 import { answeredLabel, answeredLine, answerSaid, askedOfViewer, inViewerQueue, questionAsStatement } from "../../lib/decisionQueue";
@@ -45,7 +45,7 @@ const answeredSig = (d: SessionDecisionItem) => `${d.resolved_at ?? 0}:${d.answe
 // asks, then the rows a lead holds under a grant, folded), then "Handled
 // without you". Compact cards; each links to its document page.
 // Sessions parked on a terminal question (an AskUserQuestion, a permission
-// prompt) have no authored row and keep the one-at-a-time stepper.
+// prompt) have no authored row; theirs open the session.
 export function DecisionQueueList() {
   const modern = useIsModernStyle();
   // The same argument set the stacks index and the stack page use: the feed
@@ -122,11 +122,6 @@ export function DecisionQueueList() {
           {/* A count of nothing says what the empty state below says better. */}
           {(mine > 0 || onDefault > 0 || withLead > 0 || terminal.length > 0) && <span className="text-[12px] text-sol-text-dim">{mine} waiting on you{onDefault ? ` · ${onDefault} going ahead` : ""}{withLead ? ` · ${withLead} with a lead` : ""}{terminal.length ? ` · ${terminal.length} in a terminal` : ""}</span>}
           <div className="ml-auto flex items-center gap-2 text-meta">
-            {pending.length > 0 && (
-              <Link href="/decisions?mode=step" className={`flex items-center gap-1.5 px-2 py-1 rounded border border-sol-border text-sol-text-muted hover:text-sol-text transition-colors ${modernButton({ variant: "outline", size: "sm" })}`}>
-                <ListChecks className="w-3.5 h-3.5" />one at a time
-              </Link>
-            )}
             {pending.length > 1 && (
               <button onClick={() => { setSelecting((v) => !v); setSelected(new Set()); }} className={`flex items-center gap-1.5 px-2 py-1 rounded border transition-colors ${selecting ? "border-sol-violet text-sol-violet" : "border-sol-border text-sol-text-muted hover:text-sol-text"} ${modernButton({ variant: selecting ? "soft" : "outline", tone: "violet", size: "sm" })}`}>
                 <Layers className="w-3.5 h-3.5" />{selecting ? "cancel" : "group into a stack"}
@@ -172,7 +167,7 @@ export function DecisionQueueList() {
               <ul className="space-y-1.5">
                 {terminal.map((item) => (
                   <li key={item.key}>
-                    <Link href={`/decisions?s=${item.conversationId}`} className="flex items-center gap-2 rounded-lg border border-sol-border/70 hover:border-sol-border bg-sol-card/40 px-4 py-2.5 text-sm">
+                    <Link href={`/conversation/${item.conversationId}`} className="flex items-center gap-2 rounded-lg border border-sol-border/70 hover:border-sol-border bg-sol-card/40 px-4 py-2.5 text-sm">
                       <span className="w-1.5 h-1.5 rounded-full bg-sol-yellow shrink-0" />
                       <span className="text-sol-text truncate">{item.session?.title || "Session"}</span>
                       {item.session?.project_path && <span className="text-meta text-sol-text-dim truncate">{getProjectName(item.session.project_path)}</span>}
@@ -216,6 +211,7 @@ function ScopeLabel({ scopeKey, sample }: { scopeKey: string; sample?: SessionDe
   ]);
   const name: string | undefined = kind === "project" ? (st.projects as any)?.[id]?.title : kind === "plan" ? (st.plans as any)?.[id]?.title : kind === "session" ? st.sessions[id]?.title : undefined;
   if (kind === "role") return <><RoleName roleId={id} />'s scope</>;
+  if (scopeKey === PRIORITIES_SCOPE) return <>Priorities</>;
   // The live session row wins; the decision's snapshot (session_title) covers a
   // device whose sessions collection does not hold the asking conversation.
   if (kind === "session") return <>{name || sample?.session_title || "a session"}</>;
@@ -281,7 +277,7 @@ function QueueGroup({ group, selecting, selected, onToggle, keys }: { group: Dec
   if (group.kind === "default") {
     return (
       <section data-queue-group="default">
-        <GroupHeader icon={<span className="w-1.5 h-1.5 rounded-full bg-sol-blue inline-block" />} title="Going ahead on a default" count={group.items.length} />
+        <GroupHeader icon={<span className="w-1.5 h-1.5 rounded-full bg-sol-blue inline-block" />} title="Agents went ahead without you" count={group.items.length} />
         <div className="space-y-2">
           {group.items.map((d, i) => <DecisionCompactCard key={d._id} decision={d} keys={keys && i === 0} selected={selected.has(d._id)} onToggleSelect={selecting ? () => onToggle(d._id) : undefined} />)}
         </div>

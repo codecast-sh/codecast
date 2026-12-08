@@ -33,7 +33,7 @@ import { describeHolders, planStop, releaseSession } from "./refcount.js";
 import { openDriver, type BrowserDriver } from "./driver.js";
 import { BrowserNotLive, explainConnectionLoss, isReachable, isTabUnresponsive } from "./recovery.js";
 import {
-  browserHome, keepsOwnLogin, listRealProfiles, type ChromeChannel,
+  browserHome, listRealProfiles, type ChromeChannel,
 } from "./profile.js";
 import { matchRefs, nearMatches, pickOrdinal, refLabel, snapshotJson, snapshotPage, splitOrdinalQuery } from "./snapshot.js";
 import {
@@ -48,13 +48,13 @@ import { defaultShotPath, imageSize, shotJson, writeShotFile } from "./shotFile.
 import { autoShotsEnabled, cdpAutoShotSource, clearAutoShots, maybeAutoShot, pruneHashes, setAutoShots } from "./autoShot.js";
 import { ownerKey } from "./owner.js";
 import { DesktopPaneUnavailable, withDesktopPanePage } from "./desktopPane.js";
-import { registerEngineCommands } from "./cliEngine.js";
+import { landingSignInNote, registerEngineCommands, useVaultSignin } from "./cliEngine.js";
 import { hideCloneControls, registerAdvancedClone } from "./advanced.js";
 import { startLocalBrowser, startManagedBrowser, stopRemoteManagedBrowser } from "./managedBrowser.js";
-import { ENGINE_MIN_VERSION, ENGINE_PACKAGE, engineFitness, ensureEngine } from "./engine.js";
+import { resolveEngine } from "./engine.js";
 import { sameDocument } from "./url.js";
 import { loadSitePolicy } from "./policy.js";
-import { auditLanding, refuseNavigation, signInLandingNote } from "./siteGuard.js";
+import { auditLanding, refuseNavigation } from "./siteGuard.js";
 import { registerAuditCommand } from "./auditCommand.js";
 import { runBatch, type BatchContext } from "./batch.js";
 import { printStepResults, readStepPlan } from "../stepBatch.js";
@@ -62,10 +62,9 @@ import { provisionCredentials } from "./credentials.js";
 import { bridgeEndpoint, requestBrowserProfile } from "./bridge/host.js";
 import { BROWSER_START_HELP, prepareRealBrowserStart, registerBridgeCommands, targetFlags } from "./bridge/commands.js";
 import {
-  hostOwnsBrowser, selectHostBrowser, isPaneMode, isRealMode, listRealTargets, ownedRealTab, realTabOwnership, rememberRealTab, requireRealBridge, resolveRealTarget, withRealPage, realModeHint,
+  hostOwnsBrowser, selectHostBrowser, prepareHostChrome, isPaneMode, isRealMode, listRealTargets, ownedRealTab, realTabOwnership, rememberRealTab, requireRealBridge, resolveRealTarget, withRealPage, realModeHint,
 } from "./bridge/real.js";
 import { runBrowserSync, DEFAULT_SYNC_WAIT_S } from "./sync.js";
-import { cloudHostSignInHint } from "../cloud/browserSync.js";
 import { isRemoteDevice } from "../remote/device.js";
 import { buildHostsCommand } from "../hosts/cli.js";
 import { uploadOne } from "../imageCommand.js";
@@ -73,7 +72,7 @@ import { inlineImageMarker } from "../inlineImage.js";
 import { authorizesTeardown } from "@codecast/shared/contracts";
 import type { PublishDeps } from "../castApi.js";
 import { fmt, icons } from "../colors.js";
-import { commandGroup } from "../commandGroups.js";
+import { commandGroup } from "../commandGroupLookup.js";
 import { registerPaneOfferCommand } from "./paneOffer.js";
 import { registerTypeSecretCommand } from "./secretType.js";
 import { registerFlightCommand } from "./flightRecorder.js";
@@ -211,41 +210,14 @@ function pageLine(url: string, title: string): string {
 
 
 /**
- * Should the engine drive, or our built-in CDP driver?
- *
- * The engine wins whenever it is present, and `cast browser start` installs it,
- * so in practice it always is. `CAST_BROWSER_LEGACY=1` forces the built-in
- * driver — kept as an escape hatch for diagnosing an engine problem without
- * uninstalling anything, and as the honest answer for a machine that cannot
- * install it at all.
+ * Should the engine drive, or our built-in CDP driver? The engine, installed on
+ * first use when it is missing (resolveEngine). `CAST_BROWSER_LEGACY=1` forces
+ * the built-in driver — an escape hatch for diagnosing an engine problem
+ * without uninstalling anything, and the fallback for a machine that cannot
+ * install the engine at all.
  */
 function useEngine(): boolean {
-  if (process.env.CAST_BROWSER_LEGACY === "1") return false;
-  const fit = engineFitness();
-  if (fit.ok) return true;
-  // A cloud host is provisioned without the engine, and nobody there runs the
-  // laptop's first-time install; without it agents get the older driver's
-  // smaller verb set (no read, no do). Install it once, on first use.
-  if (fit.reason === "missing" && hostOwnsBrowser()) {
-    try {
-      ensureEngine();
-      return true;
-    } catch (err) {
-      process.stderr.write(`  ${fmt.warning("!")} ${(err as Error).message.split("\n")[0]}; using the built-in driver.\n`);
-      return false;
-    }
-  }
-  // Say why, once, on stderr — so a machine quietly running the older driver is
-  // diagnosable without anyone having to read this function. "missing" is the
-  // ordinary first-run state and needs no announcement; a version we refuse to
-  // drive does.
-  if (fit.reason === "too-old") {
-    process.stderr.write(
-      `  ${fmt.warning("!")} browser engine ${fit.version} is older than ${ENGINE_MIN_VERSION}; using the built-in driver.\n` +
-        `    Upgrade with: npm install -g ${ENGINE_PACKAGE}@latest\n`,
-    );
-  }
-  return false;
+  return resolveEngine({ warn: (line) => process.stderr.write(`  ${fmt.warning("!")} ${line}\n`) });
 }
 
 
@@ -292,6 +264,10 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
   // sees the choice.
   br.hook("preAction", async (_br, action) => {
     await selectHostBrowser();
+    // The verb directly under `browser` (`extension` for `extension status`).
+    let verb = action;
+    while (verb.parent && verb.parent !== _br) verb = verb.parent;
+    await prepareHostChrome(verb.name());
     // `--browser <id>`: the Chrome profile this session's new tabs open in (bridge/host.ts).
     const browser = (action.opts() as { browser?: string }).browser;
     if (browser) requestBrowserProfile(browser);
@@ -514,10 +490,11 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
   async function openReal(url: string, o: { newTab?: boolean; wait: boolean }): Promise<void> {
     const sessionKey = me();
     await inReal(async (bridge, conn) => {
+      // A sign-in the team saved in the Vault goes into the human's Chrome before the tab loads the site.
+      const signin = await useVaultSignin(url, me, bridgeEndpoint(bridge));
       const targets = await listRealTargets(bridge);
       const owned = ownedRealTab(sessionKey);
       let targetId: string;
-      let created = false;
       if (!o.newTab && owned && targets.some((t) => t.targetId === owned)) {
         targetId = owned;
       } else {
@@ -529,13 +506,17 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
         // (focusRaise.guard.test.ts now fails a create without it — ct-49625).
         // Outwait the host's 40 s tabs.create budget: giving up first leaves a
         // tab this session never learns about, and the next `open` makes another.
-        targetId = (await narrated("opening a tab in Chrome", conn.send<{ targetId: string }>("Target.createTarget", { url, background: true }, undefined, 45_000))).targetId;
-        created = true;
+        // Blank first, navigated after the attach: the attach installs the
+        // agent-tab stamp for every new document, and a codecast page decides
+        // whether to hand itself to the desktop app in its <head>. A tab
+        // created on the URL parsed that head before the stamp existed and
+        // pulled the person's desktop app onto the agent's page.
+        targetId = (await narrated("opening a tab in Chrome", conn.send<{ targetId: string }>("Target.createTarget", { url: "about:blank", background: true }, undefined, 45_000))).targetId;
       }
       rememberRealTab(sessionKey, targetId);
       const page = await narrated("attaching to the tab through the extension", attachToTarget(conn, targetId));
       await armRecorder(page);
-      if (!created) await narrated("asking the tab to navigate", conn.send("Page.navigate", { url }, page.sessionId));
+      await narrated("asking the tab to navigate", conn.send("Page.navigate", { url }, page.sessionId));
       if (o.wait !== false) {
         const r = await narrated("waiting for the page to load", settle(page), { hint: "--no-wait returns as soon as the tab is attached" });
         if (!r.settled) console.log(fmt.muted(`  (did not fully settle: ${r.reason})`));
@@ -543,6 +524,8 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
       const snap = await narrated("reading the page", snapshotPage(page, { maxChars: 1 }));
       console.log(pageLine(snap.url, snap.title));
       console.log(fmt.muted(`  real tab ${shortTabId(targetId)} — Chrome shows its debugging banner while cast drives it`));
+      const signIn = landingSignInNote(snap.url, { real: true, owner: sessionKey, signin });
+      if (signIn) console.log(`${WARN} ${signIn}`);
     });
   }
 
@@ -620,6 +603,8 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
             console.log(fmt.muted(`  carried ${cred.injected} cookie(s) for ${cred.host} from this machine`));
           }
         }
+        // Then a sign-in the team saved in the Vault, where this browser has none for the site.
+        const signin = await useVaultSignin(url, me);
 
         // Don't reload a page we are already on.
         //
@@ -656,7 +641,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
         // what was asked for, and if it left the allowlist, say so loudly.
         const landed = auditLanding({ url: snap.url, tab: targetId, session: me(), via: "open", policy });
         if (landed) console.log(`${WARN} ${landed}`);
-        const signIn = isRemoteDevice() ? cloudHostSignInHint(snap.url) : signInLandingNote(snap.url, keepsOwnLogin, { real: false, realHint: realModeHint(me()) });
+        const signIn = landingSignInNote(snap.url, { real: false, owner: me(), signin });
         if (signIn) console.log(`${WARN} ${signIn}`);
         console.log(fmt.muted(`  ${tabLine(targetId, "next: cast browser snapshot")}`));
         await emitAutoShot(page, o.shot);
@@ -836,15 +821,17 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
   targetFlags(br.command("snapshot"))
     .alias("snap")
     .description("Print the page as an accessibility tree with #eNN refs to act on")
-    .option("--interactive", "Only clickable/typable elements — much cheaper")
+    .option("-i, --interactive", "Only clickable/typable elements — much cheaper")
+    .option("-s, --selector <sel>", "Only this element's subtree (CSS selector, main frame)")
     .option("--max-chars <n>", "Truncate beyond this many characters", "40000")
     .option("--no-frames", "Skip child frames")
     .option("--json", "Print {url, refs, text} instead of the human layout")
     .option("--tab <id>", "Act on a specific tab")
-    .action(async (o: { interactive?: boolean; maxChars: string; frames: boolean; json?: boolean; tab?: string }) => {
+    .action(async (o: { interactive?: boolean; selector?: string; maxChars: string; frames: boolean; json?: boolean; tab?: string }) => {
       await act(o, async (page) => {
         const snap = await snapshotPage(page, {
           interactiveOnly: o.interactive,
+          selector: o.selector,
           maxChars: parseInt(o.maxChars, 10),
           frames: o.frames,
         });

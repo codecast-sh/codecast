@@ -12,6 +12,10 @@ import { PassDecision } from "../PassDecision";
 import { HandoffNote } from "../DecisionParties";
 import { closeDomWindow } from "../../../test-helpers/domGlobals";
 import { withTeamRoster } from "../../../test-helpers/teamRoster";
+import { offlineConvexClient } from "../../../test-helpers/offlineConvex";
+import { applyCollectionFeed } from "../../../hooks/useSyncCollection";
+import { handoffPartyRows } from "../../../hooks/useHandoffParty";
+import { ConvexProvider } from "convex/react";
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true, url: "https://codecast.sh/questions" });
 const restoreGlobals = replaceGlobals({
   window: dom.window,
@@ -27,6 +31,7 @@ const restoreGlobals = replaceGlobals({
 const { createRoot } = await import("react-dom/client");
 afterAll(() => { closeDomWindow(dom); restoreGlobals(); });
 
+const convex = offlineConvexClient();
 const passed: any[] = [];
 const escalated: any[] = [];
 beforeEach(() => {
@@ -35,8 +40,8 @@ beforeEach(() => {
   useInboxStore.setState({
     currentUser: { _id: "u1", name: "Me" },
     ...withTeamRoster([{ _id: "u1", name: "Me", role: "member" }, { _id: "u2", name: "Sam", role: "member" }, { _id: "u3", name: "Morgan", role: "admin" }, { _id: "b1", name: "Bot", role: "admin", is_bot: true }], { team: "t1", clientState: useInboxStore.getState().clientState }),
-    orgTree: { workspace: { kind: "team", id: "t1", name: "Acme" }, people: [{ user_id: "u1", reports_to_user_id: "u3" }], roles: [], anchors: [] },
-    sessionDecisions: { d1: { _id: "d1", status: "pending", holder_key: "user:u1", holder: { kind: "user", id: "u1" } } },
+    orgTree: { workspace: { kind: "team", id: "t1", name: "Acme" }, people: [{ user_id: "u1", managers: [{ kind: "user", user_id: "u3" }] }], roles: [], anchors: [] },
+    sessionDecisions: { d1: { _id: "d1", status: "pending", team_id: "t1", holder_key: "user:u1", holder: { kind: "user", id: "u1" } } },
     passDecision: (...args: any[]) => passed.push(args),
     escalateDecision: (...args: any[]) => escalated.push(args),
   } as any);
@@ -44,7 +49,7 @@ beforeEach(() => {
 
 function Harness() {
   const [open, setOpen] = useState(false);
-  return <PassDecision decisionId="d1" open={open} onOpenChange={setOpen} keys={false} />;
+  return <ConvexProvider client={convex}><PassDecision decisionId="d1" open={open} onOpenChange={setOpen} keys={false} /></ConvexProvider>;
 }
 
 async function mount(ui: React.ReactNode) {
@@ -91,10 +96,68 @@ test("Escalate: names the owner's manager and sends only with a note", async () 
   unmount();
 });
 
+test("a card from another workspace offers that workspace's people and roles, not the open one's", async () => {
+  useInboxStore.setState({
+    sessionDecisions: { d1: { _id: "d1", status: "pending", team_id: "t2", holder_key: "user:u1", holder: { kind: "user", id: "u1" } } },
+    viewerRoles: {
+      r1: { _id: "r1", short_id: "rl-1", handle: "acme-ops", name: "Acme Ops", status: "active", team_id: "t1" },
+      r2: { _id: "r2", short_id: "rl-2", handle: "union-eng", name: "Union Eng", status: "active", team_id: "t2" },
+    },
+    decisionHandoffParties: {},
+  } as any);
+  // What decisionHandoff.handoffParty answers, through the hook's own feed (one object, not rows).
+  applyCollectionFeed("decisionHandoffParties", { _id: "d1", team_id: "t2", people: [{ _id: "u1", name: "Me" }, { _id: "u7", name: "Ashot" }], escalate_to: ["u7"], escalate_role: null }, handoffPartyRows);
+  const { container, unmount } = await mount(<Harness />);
+  await click(buttonNamed(container, "Pass to"));
+  const names = [...container.querySelectorAll("button")].map((b) => b.textContent ?? "");
+  expect(names.some((t) => t.endsWith("Ashot"))).toBe(true);
+  expect(names.some((t) => t.includes("Union Eng"))).toBe(true);
+  expect(names.some((t) => t.endsWith("Sam") || t.endsWith("Morgan") || t.includes("Acme Ops"))).toBe(false);
+  await click([...container.querySelectorAll("button")].find((b) => b.textContent?.endsWith("Ashot")));
+  await click(buttonNamed(container.querySelector("[data-decision-handoff-form=note]")!, "Pass"));
+  expect(passed).toEqual([["d1", { kind: "user", id: "u7" }, ""]]);
+  await click(container.querySelector("[data-decision-escalate]"));
+  expect(container.querySelector("[data-decision-handoff-form=escalate]")!.textContent).toContain("Ashot");
+  unmount();
+});
+
+test("this workspace's card whose owner reports to a role with a standing session names that role, as another workspace's would", async () => {
+  const role = { _id: "r1", short_id: "rl-1", handle: "acme-ops", name: "Acme Ops", status: "active", reports_to: { kind: "user", user_id: "u3" }, scope: { project_ids: [] } };
+  useInboxStore.setState({ orgTree: { workspace: { kind: "team", id: "t1", name: "Acme" }, people: [{ user_id: "u1", managers: [{ kind: "role", role_id: "r1" }] }], roles: [{ ...role, standing: { _id: "c-ops" } }], anchors: [] } } as any);
+  const named = await mount(<Harness />);
+  await click(named.container.querySelector("[data-decision-escalate]"));
+  expect(named.container.querySelector("[data-decision-handoff-form=escalate]")!.textContent).toContain("Acme Ops @acme-ops");
+  named.unmount();
+  // No standing session: escalateCore falls through to the people above the role.
+  useInboxStore.setState({ orgTree: { workspace: { kind: "team", id: "t1", name: "Acme" }, people: [{ user_id: "u1", managers: [{ kind: "role", role_id: "r1" }] }], roles: [role], anchors: [] } } as any);
+  const unheard = await mount(<Harness />);
+  await click(unheard.container.querySelector("[data-decision-escalate]"));
+  expect(unheard.container.querySelector("[data-decision-handoff-form=escalate]")!.textContent).not.toContain("Acme Ops");
+  unheard.unmount();
+});
+
+test("another workspace's card whose owner reports to a role escalates to that role", async () => {
+  useInboxStore.setState({
+    sessionDecisions: { d1: { _id: "d1", status: "pending", team_id: "t2", holder_key: "user:u1", holder: { kind: "user", id: "u1" } } },
+    decisionHandoffParties: {},
+  } as any);
+  applyCollectionFeed("decisionHandoffParties", { _id: "d1", team_id: "t2", people: [{ _id: "u7", name: "Ashot" }], escalate_to: ["u7"], escalate_role: { _id: "r2", name: "Union Eng", handle: "union-eng" } }, handoffPartyRows);
+  const { container, unmount } = await mount(<Harness />);
+  await click(container.querySelector("[data-decision-escalate]"));
+  const form = container.querySelector("[data-decision-handoff-form=escalate]")!;
+  expect(form.textContent).toContain("Union Eng @union-eng");
+  expect(form.textContent).not.toContain("Ashot");
+  unmount();
+});
+
 test("the card shows the note to its new owner, escalated or passed", async () => {
   const up = await mount(<HandoffNote decision={{ status: "pending", passed_to: { id: "u3", kind: "user", by: "u1", note: "Costs money" }, escalated: { at: 1, by: "u1", note: "Costs money", to: ["u3"] } } as any} />);
   expect(up.container.querySelector("[data-decision-handoff=escalated]")?.textContent).toContain("Costs money");
   up.unmount();
+  // Codecast's own escalation (convex lib/cardWaiters.ts) has no sender: the card shows the count.
+  const waited = await mount(<HandoffNote decision={{ status: "pending", escalated: { at: 1, note: "3 changes wait on this", to: ["u3"], waiting: 3 } } as any} />);
+  expect(waited.container.querySelector("[data-decision-handoff=escalated]")?.textContent).toContain("3 changes wait on this");
+  waited.unmount();
   const pass = await mount(<HandoffNote decision={{ status: "pending", passed_to: { id: "u2", kind: "user", by: "u1", note: "Yours" } } as any} />);
   expect(pass.container.querySelector("[data-decision-handoff=passed]")?.textContent).toContain("Yours");
   pass.unmount();

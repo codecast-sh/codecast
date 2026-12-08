@@ -77,3 +77,23 @@ test('a live pass refused for capacity waits for a freed reservation instead of 
     expect(synced).toEqual([true,true]);expect(attempts).toEqual([2,2]);expect(warnings).toBe(0);
   }finally{console.warn=warn;owner.stop();fs.rmSync(root,{recursive:true,force:true});}
 });
+
+// A transcript line that never parses failed every attempt of every burst, and each attempt put its whole stack on
+// stderr, which systemd sends to syslog: 25,475 times on one line host, 15 GB of syslog (Dec 1).
+test('a pass that fails every attempt is logged on one line, once a window, however many bursts it takes',async()=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'f3-retry-quiet-')),file=path.join(root,'source');fs.writeFileSync(file,'torn');
+  let now=1_000_000,runs=0;
+  const owner=new TranscriptRetryOwner({allowed:()=>true,retryable:()=>true,now:()=>now,wakeDelayMs:30_000});
+  const warned:unknown[][]=[],warn=console.warn,random=Math.random;
+  console.warn=(...args:unknown[])=>{warned.push(args);};Math.random=()=>0;
+  try{
+    const sync=owner.create(new Map(),file,{file,sessionId:'torn',client:'claude'},async()=>{runs++;JSON.parse('{"type":"assistant"{"type":"user"}');},{maxRetries:20});
+    await sync.invalidateAndAwait();
+    now+=30_000;expect(owner.drain()).toBe(1);await sync.awaitQueue();
+    expect(runs).toBe(40);
+    expect(warned).toHaveLength(1);
+    expect(warned[0]).toHaveLength(1);
+    expect(warned[0][0]).toStartWith(`transcript retry claude ${file}: `);
+    expect(String(warned[0][0])).not.toContain('\n');
+  }finally{console.warn=warn;Math.random=random;owner.stop();fs.rmSync(root,{recursive:true,force:true});}
+});

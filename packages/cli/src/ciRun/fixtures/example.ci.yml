@@ -1,0 +1,35 @@
+# A made-up repository's CI, for the ci.toml tests: a path filter, a plain job, a job ci.toml mirrors by hand,
+# one that warns on a push and counts on a pull request, and one that runs only on pull requests.
+name: CI
+on:
+  push:
+    branches: [main]
+    paths: ["app/**", ".github/workflows/**"]
+  pull_request:
+    branches: [main]
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./lint.sh
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker exec postgres psql -c 'select 1' && ./test.sh
+  review:
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ github.event_name == 'push' }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./review.sh
+  evals:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./evals.sh

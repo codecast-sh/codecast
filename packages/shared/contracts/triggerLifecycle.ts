@@ -8,7 +8,7 @@ import { roleFocusBlock } from "./rolePlaybook";
 // must know nobody is watching, and that declaring its state is its only way
 // back to the person's eyes. Agent-only text; the web leaves it out of what it
 // shows (the conversation's trigger block).
-export const STASHED_RUN_NOTE = `\n\nThis session is STASHED: the user will not see this run or its output. End your turn with cast state --status done|dormant to stay quietly out of their inbox; declare --status blocked ONLY if a human must act — that returns the session to their inbox.`;
+export const STASHED_RUN_NOTE = `\n\nThis session is STASHED: the user will not see this run or its output. End your turn with cast state --status done|dormant to stay quietly out of their inbox; declare --status blocked if a human must act or you offer them named work, even optional — that returns the session to their inbox.`;
 
 // A decision that climbed past a silent lead (sessionDecisions.rehearSilent)
 // wakes the next role with the same needs-input trigger, whose prompt opens
@@ -49,6 +49,8 @@ export interface PendingTriggerEvent {
   title: string;
   group_short_id?: string;
   url?: string;
+  /** The command that reads what fired, written by codecast (never product text). */
+  read?: string;
   at: number;
 }
 
@@ -79,7 +81,8 @@ export function pendingEventsBlock(events: readonly PendingTriggerEvent[] | null
   const lines = events.map((e) => {
     const handle = e.group_short_id ? ` ${e.group_short_id}` : "";
     const url = e.url ? ` ${JSON.stringify(e.url)}` : "";
-    return `- ${new Date(e.at).toISOString()} ${e.event_type}${handle}: ${JSON.stringify(e.title.slice(0, PENDING_TITLE_CHARS))}${url}`;
+    const read = e.read ? ` (read it: \`${e.read}\`)` : "";
+    return `- ${new Date(e.at).toISOString()} ${e.event_type}${handle}: ${JSON.stringify(e.title.slice(0, PENDING_TITLE_CHARS))}${url}${read}`;
   });
   return [
     `What fired this run (${events.length} event${events.length === 1 ? "" : "s"}). The quoted text ${PRODUCT_TEXT_UNTRUSTED}`,

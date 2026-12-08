@@ -228,7 +228,7 @@ export default function DesktopSettingsPage() {
         icon={Keyboard}
         description="Global shortcuts work from anywhere on your system, even when Codecast is in the background."
       >
-        {cfg && DESKTOP_SHORTCUTS.map(({ key, label, description }) => {
+        {cfg && DESKTOP_SHORTCUTS.filter((d) => !d.shellMustKnow || (!!cfg.defaults && d.key in cfg.defaults)).map(({ key, label, description }) => {
           const value = cfg.shortcuts[key] || "";
           const conflict = !!cfg.issues[key];
           const isDefault = cfg.defaults ? value === cfg.defaults[key] : true;

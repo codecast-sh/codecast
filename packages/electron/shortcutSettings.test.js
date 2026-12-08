@@ -1,7 +1,7 @@
 // Run: node --test packages/electron/shortcutSettings.test.js
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { DEFAULT_SHORTCUTS, mergeShortcuts, diffOverrides } = require("./shortcutSettings");
+const { DEFAULT_SHORTCUTS, mergeShortcuts, diffOverrides, defaultsFor, shortcutAvailable } = require("./shortcutSettings");
 
 test("no persisted settings → pure defaults", () => {
   assert.deepEqual(mergeShortcuts(undefined), DEFAULT_SHORTCUTS);
@@ -55,4 +55,17 @@ test("diffOverrides drops retired keys so toggleCompose can't resurface", () => 
 
 test("round trip: default-valued map persists as empty overrides", () => {
   assert.deepEqual(diffOverrides(mergeShortcuts(undefined)), {});
+});
+
+test("a platform's shell offers only the shortcuts it can run", () => {
+  // The screenshot session uses the system's region picker, which only macOS has.
+  assert.ok("screenshotSession" in defaultsFor("darwin"));
+  assert.deepEqual(defaultsFor("darwin"), DEFAULT_SHORTCUTS);
+  for (const platform of ["win32", "linux"]) {
+    assert.ok(!("screenshotSession" in defaultsFor(platform)));
+    assert.equal(shortcutAvailable("screenshotSession", platform), false);
+    // Everything else is offered everywhere.
+    assert.deepEqual(Object.keys(defaultsFor(platform)), Object.keys(DEFAULT_SHORTCUTS).filter(k => k !== "screenshotSession"));
+  }
+  assert.equal(shortcutAvailable("newSession", "win32"), true);
 });

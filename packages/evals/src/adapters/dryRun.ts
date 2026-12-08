@@ -3,6 +3,8 @@ import { join } from 'node:path';
 
 import { stripAnsi } from '@platform/cli-kit/render';
 
+import type { WorldSeed } from '../fakes/cast/world';
+import { FAKE_MODULE } from '../fakes/seed';
 import { DRY_RUN_SCRIPT } from '../paths';
 import { evalsApiKey, postCall } from './apiCall';
 import type { AgentOptions, AgentResult, CallResult, SurfaceRequest } from '../surface';
@@ -83,6 +85,7 @@ export async function runCall(req: SurfaceRequest, dir: string, opts: { dry: boo
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'prompt.md'), req.prompt);
   if (req.system) writeFileSync(join(dir, 'system.md'), req.system);
+  if (req.output_schema) writeFileSync(join(dir, 'schema.json'), JSON.stringify(req.output_schema));
   writeFileSync(join(dir, 'request.json'), JSON.stringify(req, null, 1));
   const started = Date.now();
   if (opts.dry) {
@@ -90,12 +93,13 @@ export async function runCall(req: SurfaceRequest, dir: string, opts: { dry: boo
     return { request: req, text: req.prompt, outputTokens, stopReason: 'end_turn', modelUsage: { [req.model]: { outputTokens } }, costUsd: 0, isError: false, exitCode: 0, dir, realMs: 0 };
   }
   const run = join(dir, 'run');
-  // With the evals' API key the call goes out as prod posts it; without one, through the harness's Claude Code.
+  // With the evals' API key the call goes out as prod posts it; without one, through the harness's Claude Code, which
+  // takes prod's output_schema as its --json-schema.
   const key = evalsApiKey();
   const exitCode = key
     ? await postCall(req, run, key)
     : await harness(
-        ['--run', run, '--prompt', join(dir, 'prompt.md'), '--call', ...(req.system ? ['--system', join(dir, 'system.md')] : []), '--model', req.model, '--max-output-tokens', String(req.max_tokens)],
+        ['--run', run, '--prompt', join(dir, 'prompt.md'), '--call', ...(req.system ? ['--system', join(dir, 'system.md')] : []), ...(req.output_schema ? ['--json-schema', join(dir, 'schema.json')] : []), '--model', req.model, '--max-output-tokens', String(req.max_tokens)],
         dir,
       );
   return readCallRun(req, run, exitCode, Date.now() - started);
@@ -120,7 +124,7 @@ export function readCallRun(req: SurfaceRequest, run: string, exitCode: number, 
 }
 
 /** One agent turn against a served world; said.json and calls.log come back for layout.ts to fold in. */
-export async function runAgent(opts: AgentOptions, dir: string, flags: { dry: boolean }): Promise<AgentResult> {
+export async function runAgent(opts: AgentOptions, dir: string, flags: { dry: boolean; fake?: WorldSeed }): Promise<AgentResult> {
   mkdirSync(dir, { recursive: true });
   const promptFile = join(dir, 'prompt.md');
   writeFileSync(promptFile, opts.prompt);
@@ -133,6 +137,8 @@ export async function runAgent(opts: AgentOptions, dir: string, flags: { dry: bo
     return file;
   });
   const claudeMdFile = opts.claudeMd === undefined ? null : join(dir, 'CLAUDE.md');
+  const fakeSeedFile = flags.fake ? join(dir, 'fake-seed.json') : null;
+  if (fakeSeedFile) writeFileSync(fakeSeedFile, JSON.stringify(flags.fake, null, 1));
   if (claudeMdFile) writeFileSync(claudeMdFile, opts.claudeMd!);
   if (flags.dry) {
     return { runSubdir, said: ['(dry run: no agent ran)'], turns: [['(dry run: no agent ran)']], wrote: [[]], calls: [], costUsd: 0, modelUsage: { [opts.model]: { outputTokens: 1 } }, isError: false, exitCode: 0, model: opts.model, realMs: 0 };
@@ -149,6 +155,7 @@ export async function runAgent(opts: AgentOptions, dir: string, flags: { dry: bo
       ...(claudeMdFile ? ['--claude-md', claudeMdFile] : []),
       ...(opts.guard ? ['--guard', opts.guard] : []),
       ...(opts.cwd ? ['--cwd', opts.cwd] : []),
+      ...(fakeSeedFile ? ['--fake', FAKE_MODULE, '--fake-seed', fakeSeedFile] : []),
     ],
     dir,
   );

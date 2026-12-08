@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import {
-  Animated, BackHandler, Easing, KeyboardAvoidingView, PanResponder, Platform, Pressable, StyleSheet,
+  Animated, Easing, Keyboard, KeyboardAvoidingView, Modal, PanResponder, Platform, Pressable, StyleSheet,
   View, useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -9,18 +9,22 @@ import * as Haptics from 'expo-haptics';
 import { Text, TextInput } from '@/components/Themed';
 import { Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { optionalNative } from '@/lib/optionalNative';
-import { closePopup, orderedButtons, outsideTap, usePopups, type AlertButton, type Popup } from '@/lib/popups';
+import { closePopup, orderedButtons, outsideTap, shownPopup, usePopups, type AlertButton, type Popup } from '@/lib/popups';
 
 // A popup is drawn in its own window above everything, a modal screen or an
-// open sheet included, the way a system alert is. A binary without the screens
-// module draws it over the app's root instead.
+// open sheet included, the way a system alert is. On iOS that window is the
+// screens module's overlay; a binary without it draws over the app's root. On
+// Android every Modal is a dialog window stacked over the root, so a popup drawn
+// on the root opened behind an open sheet (the new session sheet's photo menu
+// never showed, and each tap queued another): there the popup is a Modal of its
+// own, opened after the sheet and so above it.
 const FullWindowOverlay: ComponentType<{ children: ReactNode }> | null = Platform.OS === 'ios'
   ? optionalNative('RNSModule', () => require('react-native-screens').FullWindowOverlay)
   : null;
 
 /** Mounted once at the root: the popup at the head of lib/popups' queue. */
 export function PopupHost() {
-  const head = usePopups((s) => s.queue[0]);
+  const head = usePopups(shownPopup);
   if (!head) return null;
   const body = <PopupView key={head.id} popup={head} />;
   return FullWindowOverlay ? <FullWindowOverlay>{body}</FullWindowOverlay> : body;
@@ -33,6 +37,9 @@ function PopupView({ popup }: { popup: Popup & { id: number } }) {
   const sheet = popup.kind === 'sheet';
 
   useEffect(() => {
+    // The overlay lives in the app's window and the iOS keyboard in a higher
+    // one, so a sheet sliding up from the bottom would land behind the keyboard.
+    if (sheet) Keyboard.dismiss();
     if (popup.kind === 'alert' && popup.buttons.some((b) => b.style === 'destructive')) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
     }
@@ -58,11 +65,6 @@ function PopupView({ popup }: { popup: Popup & { id: number } }) {
     if (t.close) leave(t.run);
   };
 
-  useEffect(() => {
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => { tapOutside(); return true; });
-    return () => sub.remove();
-  });
-
   const pan = useRef(PanResponder.create({
     onMoveShouldSetPanResponder: (_e, g) => g.dy > 8 && Math.abs(g.dy) > Math.abs(g.dx),
     onPanResponderMove: (_e, g) => drag.setValue(Math.max(0, g.dy)),
@@ -72,7 +74,7 @@ function PopupView({ popup }: { popup: Popup & { id: number } }) {
     },
   })).current;
 
-  return (
+  const view = (
     <View style={StyleSheet.absoluteFill}>
       <Animated.View style={[StyleSheet.absoluteFill, styles.backdrop, { opacity: shown }]}>
         <Pressable style={StyleSheet.absoluteFill} onPress={tapOutside} accessibilityLabel="Close" />
@@ -110,6 +112,13 @@ function PopupView({ popup }: { popup: Popup & { id: number } }) {
       )}
     </View>
   );
+  if (Platform.OS !== 'android') return view;
+  // The dialog window takes the back button, so it reaches the popup here.
+  return (
+    <Modal visible transparent animationType="none" statusBarTranslucent navigationBarTranslucent onRequestClose={tapOutside}>
+      {view}
+    </Modal>
+  );
 }
 
 function SheetBody({ popup, leave }: { popup: Extract<Popup, { kind: 'sheet' }>; leave: (then?: () => void) => void }) {
@@ -138,12 +147,16 @@ function SheetBody({ popup, leave }: { popup: Extract<Popup, { kind: 'sheet' }>;
               {item.icon ? (
                 <Feather name={item.icon} size={18} color={item.destructive ? Theme.red : item.selected ? Theme.cyan : Theme.textMuted} style={styles.rowIcon} />
               ) : null}
-              <Text
-                style={[styles.rowLabel, item.destructive && { color: Theme.red }, item.selected && styles.rowSelected]}
-                numberOfLines={1}
-              >
-                {item.label}
-              </Text>
+              <View style={styles.rowWords}>
+                <Text
+                  style={[styles.rowLabel, item.destructive && { color: Theme.red }, item.selected && styles.rowSelected]}
+                  numberOfLines={1}
+                >
+                  {item.label}
+                </Text>
+                {/* Three lines: a Close's detail names what it keeps and what brings it back (sessionVerbs). */}
+                {item.detail ? <Text style={styles.rowDetail} numberOfLines={3}>{item.detail}</Text> : null}
+              </View>
               {item.selected ? <Feather name="check" size={16} color={Theme.cyan} /> : null}
             </Pressable>
             </View>
@@ -292,7 +305,9 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   // Past the icon column (22) and the gap (12).
   ruleAfterIcon: { marginLeft: Spacing.xl + 22 + Spacing.md },
   rowIcon: { width: 22, textAlign: 'center' },
-  rowLabel: { flex: 1, fontSize: 16, fontWeight: '500', color: Theme.text },
+  rowWords: { flex: 1, paddingVertical: 8 },
+  rowLabel: { fontSize: 16, fontWeight: '500', color: Theme.text },
+  rowDetail: { fontSize: 13, color: Theme.textMuted, marginTop: 2 },
   rowSelected: { color: Theme.cyan, fontWeight: '600' },
   pressed: { opacity: 0.55 },
   cancel: { minHeight: 56, alignItems: 'center', justifyContent: 'center' },

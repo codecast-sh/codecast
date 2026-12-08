@@ -23,11 +23,18 @@ export const CONVERSATION_ROW_TABLES: ReadonlyArray<readonly [string, string]> =
   ["public_comments", "by_conversation_id"],
   ["review_comments", "by_conversation"],
   ["composer_suggestions", "by_conversation_id"],
+  ["suggestion_outcomes", "by_conversation_id"],
   ["pending_messages", "by_conversation_id"],
   ["pending_permissions", "by_conversation_status"],
   ["session_decisions", "by_conversation_status"],
   ["session_goals", "by_conversation"],
+  ["thread_state_events", "by_conversation_at"],
+  ["priority_classifications", "by_conversation_at"],
+  ["priority_unfiled", "by_conversation"],
+  ["session_send_daily", "by_conversation_user_day"],
   ["session_owners", "by_conversation"],
+  ["session_team_owners", "by_conversation"],
+  ["session_viewer_triage", "by_conversation"],
   ["session_migrations", "by_conversation"],
   ["collab_grants", "by_conversation"],
   ["share_redemptions", "by_conversation_user"],
@@ -42,6 +49,8 @@ export const CONVERSATION_ROW_TABLES: ReadonlyArray<readonly [string, string]> =
   ["execution_bindings", "by_conversation_epoch"],
   ["conversation_execution_heads", "by_conversation"],
   ["managed_sessions", "by_conversation_id"],
+  ["session_browser_tabs", "by_conversation"],
+  ["reply_streams", "by_conversation"],
 ];
 
 /** What deleting one of those rows does beyond the row itself. */

@@ -1,0 +1,26 @@
+{
+  "name": "guidance priority-task-urgency",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:priority-task-urgency"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:priority-task-urgency",
+    "title": "guidance priority-task-urgency"
+  },
+  "asOf": "2026-11-29T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/priority-task-urgency.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "b0e87303-4b36-4e3a-885a-fcfc43c62459",
+  "createdAt": "2026-11-29T23:25:36.042Z"
+}

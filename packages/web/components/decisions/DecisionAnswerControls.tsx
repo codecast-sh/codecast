@@ -12,6 +12,7 @@ import { chosenOptions, ladderRecommenders } from "../../lib/decisionLinks";
 import { ANSWER_WORDS, answerView, buildDecisionAnswer, moveInOrder, togglePicked, type AnswerDraft } from "../../lib/decisionAnswer";
 import { ChangeCardAnswer, answerKeyAllowed, cardAnswerIndexes } from "./ChangeCardView";
 import { PassDecision } from "./PassDecision";
+import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
 import { useHeldOption } from "../../lib/agentTabGuard";
 import { useApproveGate } from "../../lib/passkeyPresence";
 
@@ -62,7 +63,9 @@ function GenericAnswerControls({
   // not here: this component unmounts whenever its card folds or its page
   // changes, and a choice must never fold away with it.
   const [draft, patchDraft] = useDecisionDraft<AnswerDraft>(decision._id);
-  const otherOpen = !!draft.otherOpen;
+  // A gate on a run takes only its options (its Revise and Drop carry a note), so it has no box for words.
+  const takesWords = kind === "single" && !decision.workflow_run_id;
+  const otherOpen = !!draft.otherOpen && takesWords;
   const [otherText, setOtherText] = useDecisionDraftText(decision._id, "otherText");
   const setOtherOpen = useCallback((open: boolean) => patchDraft({ otherOpen: open }), [patchDraft]);
   const otherRef = useRef<HTMLTextAreaElement>(null);
@@ -72,8 +75,8 @@ function GenericAnswerControls({
   const setValue = useCallback((key: string, fn: (v: any) => any) => patchDraft((cur) => ({ values: { ...cur.values, [key]: fn(cur.values?.[key] ?? values[key]) } })), [patchDraft, values]);
   const togglePick = useCallback((n: number) => patchDraft((cur) => togglePicked(cur, n)), [patchDraft]);
   const [error, setError] = useState<string | null>(null);
-  // Where it can be dismissed it can be handed on, except a trial's question.
-  const canPass = !!onDismiss && !decision.trial && decision.status === "pending";
+  // Where it can be dismissed it can be handed on, except a trial's question and a priority card (THE RULE on isPriorityCard).
+  const canPass = !!onDismiss && !decision.trial && decision.status === "pending" && !isPriorityCard(decision);
   const [passOpen, setPassOpen] = useState(false);
 
   const held = useHeldOption(decision);
@@ -129,7 +132,7 @@ function GenericAnswerControls({
         return;
       }
       if (e.key === "Enter" && kind !== "single") { e.preventDefault(); e.stopImmediatePropagation(); submit(); return; }
-      if ((e.key === "t" || e.key === "T") && kind === "single") {
+      if ((e.key === "t" || e.key === "T") && takesWords) {
         e.preventDefault(); e.stopImmediatePropagation();
         setOtherOpen(true); setTimeout(() => otherRef.current?.focus(), 0);
         return;
@@ -139,7 +142,7 @@ function GenericAnswerControls({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [keys, keyScope, kind, decision.options.length, answerSingle, answerText, submit, onDismiss, togglePick, setOtherOpen, passOpen, canPass]);
+  }, [keys, keyScope, kind, takesWords, decision.options.length, answerSingle, answerText, submit, onDismiss, togglePick, setOtherOpen, passOpen, canPass]);
 
   const compact = size !== "full";
   const submitBtn = (
@@ -150,8 +153,11 @@ function GenericAnswerControls({
   );
   // The marks after a label: a lead's recommendation, the default the agent
   // is already proceeding with on an advisory ask.
+  // On an answer on record being changed, the current answer is marked where it sits.
+  const onRecord = decision.status === "answered" && kind === "single" && !decision.answer_text ? chosenOptions(decision) : [];
   const tags = (i: number) => (
     <>
+      {onRecord.includes(i) && <span className="text-meta px-1.5 py-0.5 rounded border border-sol-green/50 text-sol-green" data-decision-on-record>{ANSWER_WORDS.onRecord}</span>}
       {recommendation === i && <RecommendedMark count={recommenders.get(i)} />}
       {decision.default_option === i && !decision.blocking && <span className="text-meta px-1.5 py-0.5 rounded border border-sol-border text-sol-text-dim">{ANSWER_WORDS.proceeding}</span>}
     </>
@@ -175,12 +181,12 @@ function GenericAnswerControls({
             keys={keys}
             compact={compact}
             onPick={answerSingle}
-            tone={(n) => (n === primary && !held(n) ? "primary" : "plain")}
+            tone={(n) => (onRecord.includes(n) ? "picked" : onRecord.length === 0 && n === primary && !held(n) ? "primary" : "plain")}
             tags={tags}
             held={held}
             gated={gate.gated}
           />
-          <TypeAnswerButton onOpen={openOther} keys={keys} />
+          {takesWords && <TypeAnswerButton onOpen={openOther} keys={keys} />}
         </div>
       );
     }
@@ -251,20 +257,20 @@ function GenericAnswerControls({
       </div>
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kind, decision.options, decision.form, decision.default_option, decision.blocking, picked, order, values, keys, recommendation, compact, answerSingle, held, gate, move, submit, togglePick, setValue]);
+  }, [kind, decision.options, decision.form, decision.default_option, decision.blocking, decision.status, decision.answer_index, decision.answer_json, decision.answer_text, picked, order, values, keys, recommendation, compact, answerSingle, held, gate, move, submit, togglePick, setValue]);
 
   return (
     <div>
       {body}
       {error && <div className="mt-2 text-[12px] text-sol-red">{error}</div>}
-      {otherOpen && kind === "single" && (
+      {otherOpen && (
         <div className="mt-3">
           <textarea
             ref={otherRef}
             value={otherText}
             onChange={(e) => setOtherText(e.target.value)}
             rows={3}
-            placeholder="Answer in your own words — this goes to the agent as a message."
+            placeholder="Answer in your own words; this goes to the agent as a message."
             className="w-full bg-sol-card border border-sol-border rounded px-2 py-1.5 text-sm text-sol-text placeholder:text-sol-text-dim focus:outline-none focus:border-sol-blue/50"
             onKeyDown={(e) => {
               if (keys) return; // the window listener handles it

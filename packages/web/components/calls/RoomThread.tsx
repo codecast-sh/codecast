@@ -1,5 +1,5 @@
 import { Fragment, memo, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Captions, ChevronRight, ExternalLink, Sparkles, UserPlus } from "lucide-react";
+import { Captions, ExternalLink, Sparkles, UserPlus } from "lucide-react";
 import { useMutation } from "convex/react";
 import { toast } from "sonner";
 import { api } from "@codecast/convex/convex/_generated/api";
@@ -7,6 +7,7 @@ import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import {
   callAnchorKey,
   callPathRef,
+  hasVoiceSpeakers,
   humanizeConvexError,
   isMeetRoomKey,
   isRecRoomKey,
@@ -14,6 +15,7 @@ import {
   type CallAnchor,
 } from "@codecast/shared/contracts";
 import { useInboxStore, useMyUserId } from "../../store/inboxStore";
+import { OWN_ROUTE_HELD, ownRouteHeldFrom } from "../../lib/calls/ownRoute";
 import { navigateMainWindow } from "../../lib/desktop";
 import { settleComposerAttachments } from "../../lib/draftImages";
 import { getRoom, startTranscribing } from "../../lib/calls/callManager";
@@ -37,12 +39,16 @@ import { passageHits, useThreadFind } from "../../hooks/useThreadFind";
 import { usePaneShortcutAction } from "../../shortcuts/ShortcutProvider";
 import { ChatLine, EventLine, PassageBlock, RecapCard, type LocalRow, type RoomThreadSelection } from "./RoomThreadRows";
 import { useAddToCall, useAgentsInRoom, useRemoveLiveFeed } from "./useCallFeed";
+import { useScribe, type ScribeLive } from "./useScribe";
+import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import { teamHasFeature } from "../../lib/teamFeatures";
 import {
   HEARS,
   buildPassages,
   clip,
+  callThreadRows,
   mergeTimeline,
+  ofCallThread,
   type Passage,
   type ThreadRow,
   type TimelineItem,
@@ -51,6 +57,7 @@ import {
 import "../chat/chat.css";
 import "./roomThread.css";
 import { CallTasks, makeCallTask, useCallTasks } from "./CallTasks";
+import { EarlierCalls } from "./EarlierCalls";
 import { taskForItem } from "../../lib/calls/followThrough";
 import { AgentFaceToggle, DensityControl, WorkingDots, type Density } from "./RoomThreadControls";
 
@@ -77,7 +84,7 @@ import { AgentFaceToggle, DensityControl, WorkingDots, type Density } from "./Ro
 export type { RoomThreadSelection } from "./RoomThreadRows";
 export { SegmentedRadio } from "./RoomThreadControls";
 
-export type RoomThreadRoute = { kind: string; target: string; mode: string; added_by: string; face?: boolean };
+export type RoomThreadRoute = { kind: string; target: string; mode: string; added_by: string; face?: boolean; role?: string };
 
 /** What the thread reads of transcripts.webGetCall. */
 export type RoomThreadCall = {
@@ -125,6 +132,7 @@ export const RoomThread = memo(function RoomThread({
   panel,
   selection,
   sinceAt,
+  people,
   focus,
   onOpenedSession,
   className,
@@ -144,6 +152,8 @@ export const RoomThread = memo(function RoomThread({
   selection?: RoomThreadSelection;
   /** When the viewer joined this huddle; the dividers' anchor before any transcript. */
   sinceAt?: number;
+  /** Who is seated now (the stage): the earlier calls listed above the thread are these people's. */
+  people?: ReadonlyArray<{ id: string; name?: string }>;
   /** A link landed on a place in this call: it opens, scrolls into view and flashes. */
   focus?: CallAnchor | null;
   /** The stage covers the app, so a session opened from its thread would
@@ -243,7 +253,9 @@ export const RoomThread = memo(function RoomThread({
   // flat turn list from the same server rows, and a pending row's client
   // clock would move the indices under a selection until the echo landed.
   const breakAts = useMemo(() => chatRows.filter((r) => !r.pending).map((r) => r.at), [chatRows]);
-  const passages = useMemo(() => buildPassages(segments ?? [], breakAts, { recording }), [segments, breakAts, recording]);
+  // A voice note whose lines carry voice keys reads as turns by speaker.
+  const voices = recording && hasVoiceSpeakers(segments);
+  const passages = useMemo(() => buildPassages(segments ?? [], breakAts, { recording: recording && !voices }), [segments, breakAts, recording, voices]);
   // Find (the page's header field, Cmd/Ctrl+F): the passages holding a match
   // open and show whatever the words control says, and the hook below
   // highlights and steps through the matches in the rendered thread.
@@ -267,24 +279,15 @@ export const RoomThread = memo(function RoomThread({
   if (call) lastCallRef.current = { id: String(call._id), at: call.started_at };
   const callId = lastCallRef.current?.id;
   const anchorAt = lastCallRef.current?.at;
-  // A line belongs to the huddle the server stamped it with
-  // (callChat.insertRoomRow). One with no stamp yet (still sending, or typed
-  // before the huddle's record started) is this huddle's when it came after
-  // the record started, or after the viewer joined when there is no record.
   const sinceAnchor = anchorAt ?? sinceAt;
   const endedAt = call?.ended_at ?? undefined;
-  const ofThisCall = (r: LocalRow) =>
-    r.transcript_id
-      ? r.transcript_id === callId
-      : !!r.pending || (sinceAnchor !== undefined && r.at >= sinceAnchor && (endedAt === undefined || r.at <= endedAt));
-  // An event row is one huddle's log: an agent that came and went in another
-  // huddle is not this one's. Typed and agent lines from earlier huddles in
-  // the room stay on the stage, folded under the divider below; the call
-  // page asks the server for this huddle's lines alone.
+  const ofThisCall = (r: LocalRow) => ofCallThread(r, { callId, anchorAt, sinceAt, endedAt });
+  // The thread is this huddle's alone (callThreadRows says why). Earlier
+  // calls are reached as calls, one row each, matched on the people
+  // (EarlierCalls).
   const visibleRows = useMemo(
-    () => chatRows.filter((r) => !r.event || ofThisCall(r)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [chatRows, callId, sinceAnchor, endedAt],
+    () => callThreadRows(chatRows, { callId, anchorAt, sinceAt, endedAt }),
+    [chatRows, callId, anchorAt, sinceAt, endedAt],
   );
   const timeline = useMemo(() => mergeTimeline(passages, visibleRows), [passages, visibleRows]);
 
@@ -292,9 +295,14 @@ export const RoomThread = memo(function RoomThread({
   // After the call the routes are history: the chips still say who was in
   // the room (roster), but nobody hears a line typed now and nobody is
   // working on it (agents).
-  const roster = useAgentsInRoom(routes);
+  // The call's Scribe goes by its job's name everywhere in the thread.
+  const scribeTarget = routes.find((r) => r.role === "scribe")?.target;
+  const inRoom = useAgentsInRoom(routes);
+  const roster = useMemo(() => (scribeTarget ? inRoom.map((a) => (a.target === scribeTarget ? { ...a, name: "Scribe" } : a)) : inRoom), [inRoom, scribeTarget]);
   const agents = transcribing ? roster : [];
-  const working = agents.filter((a) => a.working);
+  // Scribe works the board out of sight and never answers here: its chip
+  // carries its dots, and the thread's tail waits only on agents that reply.
+  const working = agents.filter((a) => a.working && a.target !== scribeTarget);
   const ownRoomId = sessionRoomConversationId(roomKey);
   // A session's own room has an agent before anyone adds one: the server
   // routes the session in the moment transcription starts (transcripts.ts
@@ -310,7 +318,14 @@ export const RoomThread = memo(function RoomThread({
 
   // The header's button and the empty card's open the call's one add list
   // (AddPeople.tsx): teammates, roles and agents.
-  const { open: openAddAgent, adding } = useAddToCall({ roomKey, liveTranscriptId, routes, teamId: call?.team_id });
+  // The list offers the call's Scribe first while it is absent, as the call
+  // controls' Add does (AddPeople): from a seat in the live huddle only.
+  const scribeLive = useQueryNoThrow(api.transcripts.getLive, seated && liveTranscriptId ? { room_key: roomKey, tail: 1 } : "skip").data as ScribeLive;
+  const scribe = useScribe(seated ? roomKey : null, scribeLive);
+  // A removal pressed here takes Scribe's chip off at once (huddleSlice's
+  // press), as useScribe shows it gone everywhere else in this window.
+  const scribeLeaving = useInboxStore((st) => st.scribePresses[roomKey] === "remove");
+  const { open: openAddAgent, adding } = useAddToCall({ roomKey, liveTranscriptId, routes, teamId: call?.team_id, scribe: seated && scribeLive ? scribe : undefined });
   const removeFeed = useRemoveLiveFeed(liveTranscriptId);
   const facesOn = useInboxStore((st) => teamHasFeature(st.teams, call?.team_id, "agent_faces"));
   // What an agent did is in the past once the call ended or nothing is live
@@ -338,7 +353,7 @@ export const RoomThread = memo(function RoomThread({
   const transcribeAlone = () => {
     if (!getRoom()) return void toast.error("Not connected to the huddle yet. Try again in a moment.");
     void startTranscribing(roomKey).then((ok) => {
-      if (!ok) toast.error("Could not start transcribing. Somebody else may be the scribe already.");
+      if (!ok) toast.error("Could not start transcribing. Somebody else may be transcribing already.");
     });
   };
 
@@ -348,6 +363,8 @@ export const RoomThread = memo(function RoomThread({
   // anyone to, and an ended call has nothing to attach to.
   const canAdd = !recording && !ended && (surface === "stage" || transcribing);
   const canRemove = transcribing;
+  // The room's own session route, when only that session's owner may take it off.
+  const heldRoute = useInboxStore((st) => ownRouteHeldFrom(st, roomKey));
 
   // Follow the tail while the reader is at the bottom; a reader who scrolled
   // up to quote something keeps their place, and a count of what landed
@@ -462,7 +479,7 @@ export const RoomThread = memo(function RoomThread({
   const isOpen = (p: Passage) =>
     hits.has(p.index) ||
     (activeIndex !== null && p.turns.some((t) => t.index === activeIndex)) ||
-    (!recording && p.turns.length === 1) ||
+    ((!recording || voices) && p.turns.length === 1) ||
     (overrides[p.index] ?? (density === "full" || (transcribing && p.index === newestIndex)));
   const toggle = (p: Passage) => {
     const opening = !isOpen(p);
@@ -517,14 +534,15 @@ export const RoomThread = memo(function RoomThread({
 
   // Event rows are the room's log, not its content: a room that has only
   // ever seen agents come and go is still empty.
-  const empty = passages.length === 0 && chatRows.every((r) => r.event);
+  const empty = passages.length === 0 && visibleRows.every((r) => r.event);
   // The pick on its way shows as a chip until its route lands among the real ones.
   const joining = adding && !("id" in adding && routes.some((r) => r.target === adding.id)) ? adding : null;
-  const showChips = routes.length > 0 || !!joining;
+  const scribeJoining = !scribeTarget && scribe.status === "joining";
+  const showChips = routes.length > 0 || !!joining || scribeJoining;
   // Nothing to fold, open or hide until someone has spoken.
   const showDensity = !recording && passages.length > 0;
   const showSwitch = seated && !recording;
-  const showFind = canFind && (passages.length > 0 || chatRows.some((r) => !r.event));
+  const showFind = canFind && (passages.length > 0 || visibleRows.some((r) => !r.event));
   const showHead = showChips || canAdd || showDensity || showSwitch || showFind;
   // Only the density control: no band, no rule, it sits with the recap row.
   const quietHead = showHead && !showChips && !canAdd && !showSwitch;
@@ -548,20 +566,6 @@ export const RoomThread = memo(function RoomThread({
         : "Listening. Words show up here.");
   const listeningShort = scribeError ?? (soloMuted ? "Your mic is muted" : allMuted ? "Everyone is muted" : "Nothing said yet");
   const spokenHidden = density === "hidden" && passages.length > 0;
-  // Huddles in a room never overlap, so other huddles' lines sit before or
-  // after this one's: the leading run is "Earlier in this room", folded until
-  // asked for (it is another conversation), and a trailing run is "Later".
-  // With nothing to anchor on, there is nothing to set apart.
-  const isThisCalls = (i: TimelineItem) => i.kind === "passage" || ofThisCall(i.row);
-  let earlier = 0;
-  let laterAt = timeline.length;
-  if (sinceAnchor !== undefined) {
-    while (earlier < timeline.length && !isThisCalls(timeline[earlier])) earlier++;
-    while (laterAt > earlier && !isThisCalls(timeline[laterAt - 1])) laterAt--;
-    if (earlier === timeline.length) laterAt = timeline.length;
-  }
-  const [earlierOverride, setEarlierOverride] = useState<boolean | null>(null);
-  const earlierOpen = earlierOverride ?? false;
 
   return (
     <div
@@ -585,6 +589,9 @@ export const RoomThread = memo(function RoomThread({
         <div className={`rt-head${quietHead ? " rt-head-quiet" : ""}`}>
           {routes.map((r) => {
             const agent = r.kind === "session" ? roster.find((a) => a.target === r.target) : null;
+            // The call's Scribe never has a face (transcriptsScribe seats it with none).
+            const isScribe = r.role === "scribe";
+            if (isScribe && scribeLeaving) return null;
             return (
               <span
                 key={`${r.kind}:${r.target}`}
@@ -595,12 +602,19 @@ export const RoomThread = memo(function RoomThread({
                   route={r}
                   label={agent?.name}
                   removable={canRemove}
-                  onRemove={() => void removeFeed(r.kind, r.target)}
+                  removeBlocked={r.kind === "session" && r.target === heldRoute ? OWN_ROUTE_HELD : null}
+                  onRemove={() =>
+                    // Scribe leaves through its own store action from a seat (one way out,
+                    // shown at once); any other agent, or a reader outside the call, through the route.
+                    isScribe && scribe.present
+                      ? scribe.remove()
+                      : void removeFeed(r.kind, r.target).catch((e) => toast.error(humanizeConvexError(e, "Could not take it out of the call")))
+                  }
                 />
                 {agent?.working && transcribing && (
                   <WorkingDots className="text-sol-violet" title={`${agent.name} is working`} />
                 )}
-                {agent && transcribing && facesOn && liveTranscriptId && (
+                {agent && !isScribe && transcribing && facesOn && liveTranscriptId && (
                   <AgentFaceToggle
                     on={r.face !== false}
                     name={agent.name}
@@ -625,6 +639,14 @@ export const RoomThread = memo(function RoomThread({
               </span>
             );
           })}
+          {/* Scribe on its way (claimed, not yet seated): joining like any agent. */}
+          {scribeJoining && (
+            <span className="rt-chip" title="Joining the room">
+              {/* Taking it out before it seats gives its claim back (useScribe.remove). */}
+              <FeedChip route={{ kind: "session", target: "", mode: "live" }} label="Scribe" removable={canRemove} onRemove={scribe.remove} />
+              <WorkingDots className="text-sol-violet" title="Scribe is joining" />
+            </span>
+          )}
           {joining && (
             <span className="rt-chip" title="Joining the room">
               <FeedChip
@@ -695,6 +717,9 @@ export const RoomThread = memo(function RoomThread({
         onTransitionEnd={onFoldSettled}
         className="rt-list min-h-0 flex-1 select-text overflow-y-auto"
       >
+        {people && (
+          <EarlierCalls people={people} exclude={callId} before={sinceAnchor} panel={panel} onOpen={onOpenedSession} />
+        )}
         {call?.summary ? (
           <RecapCard
             summary={call.summary}
@@ -818,7 +843,7 @@ export const RoomThread = memo(function RoomThread({
               isSelected={selection?.isSelected}
               onTurnClick={selection?.onTurnClick}
               onTurnHold={selection?.onTurnHold}
-              compact
+              compact={!voices}
               activeIndex={activeIndex}
               activeSeq={selection?.activeSeq}
               filmed={selection?.filmed}
@@ -827,33 +852,10 @@ export const RoomThread = memo(function RoomThread({
           </div>
         ) : (
           timeline.map((item, i) => {
-            const inEarlier = earlier > 0 && i < earlier;
-            // The earlier group's label is a fold: with the group closed
-            // the label stands alone and "This call" has nothing to divide.
-            const divider: React.ReactNode =
-              earlier > 0 && i === 0 ? (
-                <button
-                  type="button"
-                  className="rt-note rt-divider"
-                  aria-expanded={earlierOpen}
-                  onClick={() => setEarlierOverride(!earlierOpen)}
-                  title={earlierOpen ? "Fold what was typed here before this call" : "Show what was typed here before this call"}
-                >
-                  <ChevronRight className="rt-chevron h-3 w-3" aria-hidden="true" />
-                  Earlier in this room · {earlier} line{earlier === 1 ? "" : "s"}
-                </button>
-              ) : earlier > 0 && i === earlier && earlierOpen ? (
-                <p className="rt-note rt-divider">This call</p>
-              ) : i === laterAt && laterAt < timeline.length ? (
-                <p className="rt-note rt-divider">Later in this room</p>
-              ) : null;
-            const hidden =
-              (inEarlier && !earlierOpen) || (item.kind === "passage" && density === "hidden" && !hits.has(item.index));
-            if (hidden && !divider) return null;
+            const hidden = item.kind === "passage" && density === "hidden" && !hits.has(item.index);
+            if (hidden) return null;
             let node: React.ReactNode = null;
-            if (hidden) {
-              /* the divider alone */
-            } else if (item.kind === "passage") {
+            if (item.kind === "passage") {
               node = (
                 <PassageBlock
                   passage={item}
@@ -862,6 +864,7 @@ export const RoomThread = memo(function RoomThread({
                   live={transcribing && item.index === newestIndex}
                   fresh={item.at > mountedAt.current}
                   recording={recording}
+                  voices={voices}
                   dayOf={anchorAt}
                   onToggle={onTogglePassage}
                   selection={selection}
@@ -900,10 +903,7 @@ export const RoomThread = memo(function RoomThread({
             }
             const key = item.kind === "passage" ? `p${item.index}` : item.row._id;
             return (
-              <Fragment key={key}>
-                {divider}
-                {node}
-              </Fragment>
+<Fragment key={key}>{node}</Fragment>
             );
           })
         )}

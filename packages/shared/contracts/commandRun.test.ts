@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { RUN_OPTIONS, approvesCommandRun, approvesPersonsAct, clipRunOutput, commandLine, parseRunCommand, runResultText, MAX_RUN_OUTPUT } from "./commandRun";
+import { RUN_OPTIONS, approveNeedsPresence, approvesCommandRun, approvesPersonsAct, clipRunOutput, commandLine, parseRunCommand, runResultText, MAX_RUN_OUTPUT } from "./commandRun";
 import { APPROVE_FOR_SESSION } from "./secrets";
 import { formatDecisionAnswer, parseDecisionAnswer } from "./decisionAnswers";
 
@@ -10,6 +10,24 @@ test("a pasted command line parses to the argv the machine runs, and prints back
   const printed = commandLine((parsed as { argv: string[] }).argv);
   expect(printed).toBe(`cast role authority @ads --team Union --grant '[{"id":"a","limit":{"usd_per_month":5000}}]'`);
   expect(parseRunCommand(printed)).toEqual(parsed);
+});
+
+test("a value bash's printf %q quoted as $'...' reaches the command with its newlines and quotes", () => {
+  // An agent passed a multi-line charter this way (jx73xst:7016); the stored charter came back as one block with literal $\n marks.
+  const charter = "You are Union's agent.\n\nStart the wake.\tTab \\ back\x1b";
+  const line = `cast role update @market-ma-advisor --charter $'You are Union\\'s agent.\\n\\nStart the wake.\\tTab \\\\ back\\E' --team $"Union"`;
+  expect(parseRunCommand(line)).toEqual({ argv: ["role", "update", "@market-ma-advisor", "--charter", charter, "--team", "Union"] });
+  expect(parseRunCommand(`cast x $'\\101\\x42\\u00e9'c`)).toEqual({ argv: ["x", "ABéc"] });
+  expect(parseRunCommand(`cast x '$\\n'`)).toEqual({ argv: ["x", "$\\n"] });
+});
+
+test("$'...' byte escapes decode as UTF-8, the way bash 3.2 and the C locale print accents, curly quotes and emoji", () => {
+  // printf %q of "café ’q’ 🙂" under LC_ALL=C (and bash 3.2 always).
+  expect(parseRunCommand(`cast x $'caf\\303\\251 \\342\\200\\231q\\342\\200\\231 \\xf0\\x9f\\x99\\x82\\n'`)).toEqual({ argv: ["x", "café ’q’ 🙂\n"] });
+  expect(parseRunCommand(`cast x $'café 🙂\\u2019'`)).toEqual({ argv: ["x", "café 🙂’"] });
+  expect(parseRunCommand(`cast x $'\\ca\\UFFFFFFFF'`)).toEqual({ argv: ["x", "\x01\\UFFFFFFFF"] });
+  expect(parseRunCommand(`cast x $'\\c\\\\' --y z`)).toEqual({ argv: ["x", "\x1c", "--y", "z"] });
+  for (const nul of ["\\0", "\\x00", "\\u0000"]) expect(parseRunCommand(`cast x $'a${nul}b' c`)).toEqual({ argv: ["x", "a", "c"] });
 });
 
 test("anything but one cast command is refused", () => {
@@ -25,6 +43,9 @@ test("only Run on a run card, or Approve on an Ask first card, is a person's act
   expect(approvesPersonsAct(run, 0)).toBe(true);
   expect(approvesPersonsAct({ options: RUN_OPTIONS }, 0)).toBe(false);
   expect(approvesPersonsAct({ category: "access", options: [{ label: APPROVE_FOR_SESSION }] }, 0)).toBe(true);
+  expect(approveNeedsPresence(run, 0)).toBe(true);
+  expect(approveNeedsPresence({ category: "access", options: [{ label: APPROVE_FOR_SESSION }] }, 0)).toBe(false);
+  expect(approveNeedsPresence({ category: "access", touch_id: true, options: [{ label: APPROVE_FOR_SESSION }] }, 0)).toBe(true);
 });
 
 test("the result rides after the answer's tag, and the answer stays the label", () => {

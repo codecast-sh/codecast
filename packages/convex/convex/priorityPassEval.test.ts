@@ -1,0 +1,297 @@
+// What the priorities pass tells the model about sessions and calls, and the
+// calibration replay (priorityPassInputs.ts, priorityPassEval.ts).
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import type { Id } from "./_generated/dataModel";
+import { DAY, H, pass, proposal, stubModel, world } from "./priorityPassRun.testkit";
+import { PRIORITY_PASS_SYSTEM } from "./lib/priorityPass";
+
+setDefaultTimeout(60_000);
+
+const model = stubModel();
+
+describe("what the model is told about sessions and calls", () => {
+  test("a standing role's seat reads as a role, a session another started as a worker of its parent; a fork and a session filed under a role are the person's own", async () => {
+    const w = await world();
+    await w.t.run(async (ctx) => {
+      const orgRole = await ctx.db.insert("org_roles", {
+        short_id: "or-1", scope_type: "user", scope_user_id: w.ana, host_user_id: w.ana, name: "Infrastructure", handle: "infra",
+        scope: { project_ids: [], plan_ids: [] }, reports_to: { kind: "user", user_id: w.ana }, status: "active", trust: "direct",
+        caps: { hands_per_day: 10, wakes_per_day: 10, tokens_per_day: 1_000_000, line_on: true }, created_by: w.ana, created_at: 1, updated_at: 1,
+      } as any);
+      const conv = (short_id: string, fields: Record<string, unknown>) => ctx.db.insert("conversations", {
+        user_id: w.ana, team_id: w.acme, is_private: false, team_visibility: "full", agent_type: "claude_code", session_id: short_id, short_id,
+        title: `Session ${short_id}`, started_at: 1, updated_at: 1, message_count: 1, status: "active", ...fields,
+      } as any);
+      for (const c of [
+        await conv("jx7role", { standing_role_id: orgRole }),
+        await conv("jx7work", { parent_conversation_id: w.teamConv }),
+        await conv("jx7fork", { parent_conversation_id: w.teamConv, parent_message_uuid: "m-1" }),
+        await conv("jx7file", { org_role_id: orgRole }),
+      ]) {
+        const message = await ctx.db.insert("messages", { conversation_id: c, role: "user", content: "x", timestamp: w.now - H } as any);
+        await ctx.db.insert("user_sends", { user_id: w.ana, conversation_id: c, message_id: message, timestamp: w.now - H, words: 1, text: "work", clipped: false } as any);
+      }
+    });
+    await w.send(w.ana, w.teamConv, w.now - H, "work");
+    const { input } = await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team });
+    const kinds = Object.fromEntries(input.sessions.map((s: any) => [s.id, s.parent ? `${s.kind} of ${s.parent}` : s.kind]));
+    expect(kinds).toEqual({ jx7role: "role", jx7work: "worker of jx7team", jx7fork: "session", jx7file: "session", jx7team: "session" });
+    await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team });
+    expect(model.prompts[0]).toContain('## Session jx7role · "Session jx7role" · role ·');
+    expect(model.prompts[0]).toContain('## Session jx7work · "Session jx7work" · worker of jx7team ·');
+    expect(model.prompts[0]).toContain('## Session jx7fork · "Session jx7fork" · last active');
+  });
+
+  /** Calls in a room on Ana's team-visible session, which every teammate may read. */
+  async function callWorld() {
+    const w = await world();
+    await w.t.run((ctx) => ctx.db.patch(w.acme, { features: { priorities: true, calls: true } } as any));
+    const call = (short_id: string, speaker: Id<"users">, landed: number, fields: Record<string, unknown> = {}) => w.t.run((ctx) => ctx.db.insert("transcripts", {
+      room_key: `session:${w.teamConv}`, team_id: w.acme, started_by: w.ben, status: "ended", started_at: landed - 30 * 60_000, ended_at: landed - 60_000, summary_at: landed,
+      routes: [], last_seq: 0, short_id, title: `Call ${short_id}`, participants: [{ id: String(speaker), name: "someone" }],
+      summary: `We agreed the grader ships (${short_id}).`, action_items: [`Ana ships the grader (${short_id})`], ...fields,
+    } as any));
+    return { w, call };
+  }
+
+  test("calls the person was in whose summary landed since the cursor come with their summary and action items; others' calls and older ones do not", async () => {
+    const { w, call } = await callWorld();
+    await call("cl-1", w.ana, w.now - 2 * H);
+    await call("cl-2", w.ben, w.now - 2 * H);
+    await call("cl-3", w.ana, w.now - 20 * DAY);
+    await w.send(w.ana, w.teamConv, w.now - H, "work");
+    const { input } = await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team });
+    expect(input.calls).toEqual([{ id: "cl-1", title: "Call cl-1", at: w.now - 2 * H, summary: "We agreed the grader ships (cl-1).", action_items: ["Ana ships the grader (cl-1)"] }]);
+    expect((await w.t.query(pass.passInputs, { user_id: w.ana, workspace: `user:${w.ana}` })).input.calls).toEqual([]);
+    await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team });
+    expect(model.prompts[0]).toContain("# Calls they were in since the last pass\n## Call cl-1 · \"Call cl-1\"");
+    expect(model.prompts[0]).toContain("- Ana ships the grader (cl-1)");
+    expect(model.prompts[0]).not.toContain("cl-2");
+  });
+
+  test("only calls the whole team may read: not a private huddle, not a people room, a recording only once shared", async () => {
+    const { w, call } = await callWorld();
+    const people = `dm:${[String(w.ana), String(w.ben)].sort().join(":")}`;
+    const rec = (n: number) => `rec:9f8e7d6c-1234-4abc-9def-0123456789a${n}`;
+    await call("cl-open", w.ana, w.now - 2 * H);
+    await call("cl-priv", w.ana, w.now - 2 * H, { private: true });
+    await call("cl-dm", w.ana, w.now - 2 * H, { room_key: people });
+    await call("cl-rec", w.ana, w.now - 2 * H, { room_key: rec(1), started_by: w.ana });
+    await call("cl-recsh", w.ana, w.now - 2 * H, { room_key: rec(2), started_by: w.ana, rec_shared: true });
+    await w.send(w.ana, w.teamConv, w.now - H, "work");
+    const { input } = await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team });
+    expect(input.calls.map((c: any) => c.id).sort()).toEqual(["cl-open", "cl-recsh"]);
+  });
+
+  test("a call alone is enough for a pass", async () => {
+    const { w, call } = await callWorld();
+    await call("cl-only", w.ana, w.now - 2 * H);
+    expect((await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team })).status).toBe("ok");
+    expect(model.prompts[0]).toContain("## Call cl-only ");
+  });
+
+  test("in a chunked first pass each call reaches exactly one prompt, the one whose window holds it", async () => {
+    const { w, call } = await callWorld();
+    const N = 70;
+    const at = (i: number) => w.now - 10 * DAY + i * 60 * 60_000;
+    await w.t.run(async (ctx) => {
+      for (let i = 0; i < N; i++) {
+        const short_id = `jx7c${String(i).padStart(3, "0")}`;
+        const conv = await ctx.db.insert("conversations", {
+          user_id: w.ana, team_id: w.acme, is_private: false, team_visibility: "full", agent_type: "claude_code", session_id: short_id, short_id,
+          title: `Chunk ${short_id}`, first_prompt: "p".repeat(1_500), idle_summary: "s".repeat(600), started_at: 1, updated_at: 1, message_count: 3, status: "active",
+        } as any);
+        for (let j = 0; j < 7; j++) {
+          const timestamp = at(i) - (7 - j) * 1_000;
+          const message = await ctx.db.insert("messages", { conversation_id: conv, role: "user", content: "x", timestamp } as any);
+          await ctx.db.insert("user_sends", { user_id: w.ana, conversation_id: conv, message_id: message, timestamp, words: 100, text: `${short_id} ${"t".repeat(590)}`, clipped: false } as any);
+        }
+      }
+    });
+    const calls = [5, 35, 65].map((i) => `cl-at${i}`);
+    for (const [k, i] of [5, 35, 65].entries()) await call(calls[k], w.ana, at(i) + 30_000);
+    let r = await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team });
+    for (let guard = 0; r.chained && guard < 6; guard++) {
+      const jobs = (await w.t.run(async (ctx) => ctx.db.system.query("_scheduled_functions").collect())).filter((j: any) => j.name.includes("runPass"));
+      r = await w.t.action(pass.runPass, jobs[jobs.length - 1].args[0]);
+    }
+    expect(model.prompts.length).toBeGreaterThan(1);
+    for (const id of calls) expect(model.prompts.filter((p) => p.includes(`## Call ${id} `))).toHaveLength(1);
+  });
+
+  test("a calibration replay shows each call once, in the chunk whose window holds it", async () => {
+    const { w, call } = await callWorld();
+    await w.send(w.ana, w.oldConv, w.now - 3 * DAY, "first");
+    await w.send(w.ana, w.teamConv, w.now - 2 * DAY, "second");
+    await call("cl-early", w.ana, w.now - 2.5 * DAY);
+    await call("cl-late", w.ana, w.now - DAY);
+    await w.t.action(pass.evalPass, { user_id: w.ana, workspace: w.team, window_start: w.now - 3.5 * DAY, window_end: w.now, chunk: 1 });
+    expect(model.prompts).toHaveLength(2);
+    expect(model.prompts.map((p) => ["cl-early", "cl-late"].filter((id) => p.includes(`## Call ${id} `)))).toEqual([["cl-early"], ["cl-late"]]);
+  });
+});
+
+
+describe("evalPass", () => {
+  test("runs from empty over the window and writes nothing: no priority, no mapping, no run row", async () => {
+    const w = await world();
+    // A priority the person already has is not part of a calibration pass.
+    await w.t.run((ctx) => ctx.db.insert("priorities", { user_id: w.ana, workspace: w.team, short_id: "pri-60", title: "Already here", summary: "", status: "active", ai_rank: 1, steps: [], first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 }));
+    await w.send(w.ana, w.teamConv, w.now - 2 * H, "get grader faults under ten percent");
+    await w.send(w.ana, w.oldConv, w.now - 30 * DAY, "before the window");
+    model.reply = () => JSON.stringify({ priorities: [proposal()], unassigned: [] });
+
+    const r = await w.t.action(pass.evalPass, { user_id: w.ana, workspace: w.team, window_start: w.now - 3 * DAY, window_end: w.now });
+    expect(model.prompts).toHaveLength(1);
+    expect(model.prompts[0]).toContain("(none yet)");
+    expect(model.prompts[0]).not.toContain("before the window");
+    // The replay names sessions by conversation id across chunks (a short id is shared by other conversations).
+    expect(r.sessions_read).toEqual([{ id: String(w.teamConv), title: "Session jx7team" }]);
+    expect(r.cost_usd).toBeGreaterThan(0);
+    expect(r.resume).toBeUndefined();
+    expect(r.priorities).toHaveLength(1);
+    expect(r.priorities[0]).toMatchObject({ short_id: "pri-1", title: "Trusted evals", status: "active", sessions: [{ id: String(w.teamConv), step_key: "s1" }] });
+
+    expect((await w.priorities()).map((p: any) => p.short_id)).toEqual(["pri-60"]);
+    expect((await w.conversation(w.teamConv))?.priority_id).toBeUndefined();
+    expect(await w.runs()).toEqual([]);
+  });
+
+  test("chunks chain oldest first: each chunk's priorities are the next chunk's existing ones", async () => {
+    const w = await world();
+    await w.send(w.ana, w.oldConv, w.now - 2 * DAY, "start the grader work");
+    await w.send(w.ana, w.teamConv, w.now - H, "get grader faults under ten percent");
+    model.reply = () => model.prompts.length === 1
+      ? JSON.stringify({ priorities: [proposal({ steps: [{ key: "s1", title: "Grader faults under 10%", tier: "critical", refs: [] }], sessions: [{ session: "jx7old", step: "s1" }] })], unassigned: [] })
+      : JSON.stringify({ priorities: [proposal({ short_id: "pri-1", steps: [{ key: "s1", title: "Grader faults under 10%", tier: "critical", refs: [] }], sessions: [{ session: "jx7team", step: "s1" }] })], unassigned: [] });
+
+    const r = await w.t.action(pass.evalPass, { user_id: w.ana, workspace: w.team, window_start: w.now - 3 * DAY, window_end: w.now, chunk: 1 });
+    expect(model.prompts).toHaveLength(2);
+    expect(model.prompts[0]).toContain("start the grader work");
+    expect(model.prompts[0]).not.toContain("get grader faults under ten percent");
+    expect(model.prompts[1]).toContain('pri-1 · "Trusted evals"');
+    expect(model.prompts[1]).toContain("get grader faults under ten percent");
+    expect(model.prompts[1]).not.toContain("start the grader work");
+    expect(r.outputs.map((o: any) => o.sessions)).toEqual([[String(w.oldConv)], [String(w.teamConv)]]);
+    expect(r.priorities).toHaveLength(1);
+    expect(r.priorities[0].sessions.map((s: any) => s.id).sort()).toEqual([String(w.oldConv), String(w.teamConv)].sort());
+    expect(await w.priorities()).toEqual([]);
+    expect(await w.runs()).toEqual([]);
+  });
+
+  test("a given system prompt replaces the pass's for that replay alone; the user turn is unchanged", async () => {
+    const w = await world();
+    await w.send(w.ana, w.teamConv, w.now - 2 * H, "get grader faults under ten percent");
+    const sent: Array<{ system: string; prompt: string }> = [];
+    const stub = globalThis.fetch;
+    globalThis.fetch = (async (url: unknown, init: { body: string }) => {
+      const body = JSON.parse(init.body);
+      sent.push({ system: body.system, prompt: body.messages[0].content });
+      return stub(url as any, init as any);
+    }) as unknown as typeof fetch;
+    const args = { user_id: w.ana, workspace: w.team, window_start: w.now - 3 * DAY, window_end: w.now };
+    await w.t.action(pass.evalPass, { ...args, system: "Candidate prompt v2." });
+    await w.t.action(pass.evalPass, args);
+    expect(sent.map((s) => s.system)).toEqual(["Candidate prompt v2.", PRIORITY_PASS_SYSTEM]);
+    expect(sent[0]!.prompt).toBe(sent[1]!.prompt);
+  });
+
+  test("a replay stepped through time: each call's end resumes the next, which reads only what moved since and holds the priorities so far", async () => {
+    const w = await world();
+    await w.send(w.ana, w.oldConv, w.now - 2 * DAY, "start the grader work");
+    await w.send(w.ana, w.teamConv, w.now - H, "get grader faults under ten percent");
+    model.reply = () => model.prompts.length === 1
+      ? JSON.stringify({ priorities: [proposal({ sessions: [{ session: "jx7old", step: "s1" }] })], unassigned: [] })
+      : JSON.stringify({ priorities: [proposal({ short_id: "pri-1", sessions: [{ session: "jx7team", step: "s1" }] })], unassigned: [] });
+    const args = { user_id: w.ana, workspace: w.team, window_start: w.now - 3 * DAY };
+
+    const first = await w.t.action(pass.evalPass, { ...args, window_end: w.now - DAY });
+    expect(first.resume).toBeUndefined();
+    expect(first.end).toMatchObject({ cursor_at: w.now - DAY, next_id: 1 });
+    // Nothing moved in the next step: no model call, and the state stands.
+    const quiet = await w.t.action(pass.evalPass, { ...args, window_end: w.now - 12 * H, resume: first.end });
+    expect(model.prompts).toHaveLength(1);
+    expect(quiet.priorities).toEqual(first.priorities);
+    const second = await w.t.action(pass.evalPass, { ...args, window_end: w.now, resume: quiet.end });
+
+    expect(model.prompts).toHaveLength(2);
+    expect(model.prompts[0]).toContain("start the grader work");
+    expect(model.prompts[0]).not.toContain("get grader faults under ten percent");
+    expect(model.prompts[1]).toContain('pri-1 · "Trusted evals"');
+    expect(model.prompts[1]).toContain("get grader faults under ten percent");
+    expect(model.prompts[1]).not.toContain("start the grader work");
+    expect(second.priorities).toHaveLength(1);
+    expect(second.priorities[0].sessions.map((s: any) => s.id).sort()).toEqual([String(w.oldConv), String(w.teamConv)].sort());
+    expect(await w.priorities()).toEqual([]);
+  });
+
+  test("a replay sees each session as it stood at its now: the first title, no idle summary, a task's status then, a pull request merged only if it had merged; a live pass sees them as they are", async () => {
+    const w = await world();
+    // The replay's now is after the rows below are written (a link counts from when it was made) and before the later changes.
+    const then = w.now + H;
+    await w.t.run(async (ctx) => {
+      await ctx.db.patch(w.teamConv, { earlier_titles: ["Grader work"], idle_summary: "Shipped the grader fix" } as any);
+      const task = await ctx.db.insert("tasks", { user_id: w.ana, team_id: w.acme, workspace: w.team, short_id: "ct-1", title: "Fix the grader", task_type: "task", priority: "medium", source: "human", status: "done", created_from_conversation: w.teamConv, created_at: 1, updated_at: 1 } as any);
+      // A busy task: its status changes come after 60 other edits, and the latest is after the replay's now.
+      for (let i = 0; i < 60; i++) await ctx.db.insert("task_history", { task_id: task, actor_type: "agent", action: "updated", field: "description", old_value: "a", new_value: "b", created_at: w.now - 5 * H + i });
+      await ctx.db.insert("task_history", { task_id: task, actor_type: "agent", action: "updated", field: "status", old_value: "open", new_value: "in_progress", created_at: w.now - 3 * H });
+      await ctx.db.insert("task_history", { task_id: task, actor_type: "agent", action: "updated", field: "status", old_value: "in_progress", new_value: "done", created_at: w.now + 2 * H });
+      // Inserted last but stamped earliest: order is by created_at.
+      await ctx.db.insert("task_history", { task_id: task, actor_type: "system", action: "updated", field: "status", old_value: "open", new_value: "open", created_at: w.now - 4 * H });
+      const pr = await ctx.db.insert("pull_requests", { team_id: w.acme, github_pr_id: 1, repository: "acme/app", number: 7, title: "Grader", body: "", state: "merged", author_github_username: "ana", linked_session_ids: [w.teamConv], created_at: w.now - 5 * H, merged_at: w.now + 2 * H, updated_at: 1 } as any);
+      await ctx.db.insert("pull_request_sessions", { pull_request_id: pr, conversation_id: w.teamConv, tier: "committed", pr_number: 7, team_id: w.acme });
+      await ctx.db.patch(w.teamConv, { pr_status: { pr_id: pr, repository: "acme/app", number: 7, state: "merged" } } as any);
+      // Opened after the replay's now.
+      const later = await ctx.db.insert("pull_requests", { team_id: w.acme, github_pr_id: 2, repository: "acme/app", number: 8, title: "Follow-up", body: "", state: "open", author_github_username: "ana", linked_session_ids: [w.teamConv], created_at: w.now + 2 * H, updated_at: 1 } as any);
+      await ctx.db.insert("pull_request_sessions", { pull_request_id: later, conversation_id: w.teamConv, tier: "committed", pr_number: 8, team_id: w.acme });
+    });
+    await w.send(w.ana, w.teamConv, w.now - H, "get grader faults under ten percent");
+    const session = async (now?: number) => {
+      const { input } = await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team, window_start: w.now - DAY, ...(now ? { now } : {}) });
+      return input.sessions.find((s: any) => s.id === "jx7team");
+    };
+
+    expect(await session(then)).toMatchObject({ title: "Grader work", idle_summary: null, tasks: [{ short_id: "ct-1", status: "in_progress" }], prs: [{ ref: "acme/app#7", merged: false }] });
+    const live = await session();
+    expect(live).toMatchObject({ title: "Session jx7team", idle_summary: "Shipped the grader fix", tasks: [{ short_id: "ct-1", status: "done" }] });
+    expect(live.prs).toEqual([{ ref: "acme/app#7", merged: true }, { ref: "acme/app#8", merged: false }]);
+  });
+
+  test("a replay sees each session's pin as it stood at the window's end, with its status; a live pass sees the pin as it is", async () => {
+    const w = await world();
+    const end = w.now - 2 * DAY;
+    const pinAt = (conversation: Id<"conversations">, at: number, text: string, status: string) =>
+      w.t.run((ctx) => ctx.db.insert("thread_state_events", { conversation_id: conversation, user_id: w.ana, at, text, status } as any));
+    await w.send(w.ana, w.teamConv, end - 2 * H, "get grader faults under ten percent");
+    await w.send(w.ana, w.oldConv, end - 2 * H, "start the deploy work");
+    await w.send(w.ana, w.personalConv, end - 2 * H, "tidy the notes");
+    // teamConv: pinned inside the window, re-pinned after it.
+    await pinAt(w.teamConv, end - H, "Grader faults at 20%", "blocked");
+    // oldConv: pinned before the window opened, re-pinned after it.
+    await pinAt(w.oldConv, end - 10 * DAY, "Deploy plan written", "done");
+    await pinAt(w.oldConv, w.now - H, "Deploys live", "done");
+    // personalConv: pinned before the window, cleared from the web after it (no event, no time).
+    await pinAt(w.personalConv, end - 10 * DAY, "Notes half tidied", "working");
+    await w.t.run(async (ctx) => {
+      await ctx.db.patch(w.teamConv, { thread_state: "Grader faults shipped, done", thread_state_status: "done", thread_state_at: w.now - H } as any);
+      await ctx.db.patch(w.oldConv, { thread_state: "Deploys live", thread_state_status: "done", thread_state_at: w.now - H } as any);
+      await ctx.db.patch(w.personalConv, { thread_state: undefined, thread_state_status: undefined, thread_state_at: undefined } as any);
+    });
+    const pins = async (workspace: string, now?: number) => {
+      const { input } = await w.t.query(pass.passInputs, { user_id: w.ana, workspace, window_start: end - 3 * DAY, ...(now ? { now } : {}) });
+      return Object.fromEntries(input.sessions.map((s: any) => [s.id, s.pin]));
+    };
+    expect(await pins(w.team, end)).toMatchObject({
+      jx7team: { text: "Grader faults at 20%", status: "blocked" },
+      jx7old: { text: "Deploy plan written", status: "done" },
+    });
+    expect((await pins(`user:${w.ana}`, end)).jx7mine).toEqual({ text: "Notes half tidied", status: "working" });
+
+    // A live pass sees each pin as it is now; a cleared one is gone.
+    expect(await pins(w.team)).toMatchObject({
+      jx7team: { text: "Grader faults shipped, done", status: "done" },
+      jx7old: { text: "Deploys live", status: "done" },
+    });
+    expect((await pins(`user:${w.ana}`)).jx7mine).toBeNull();
+  });
+});

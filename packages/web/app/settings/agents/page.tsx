@@ -1,7 +1,8 @@
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
 import { useInboxStore } from "../../../store/inboxStore";
 import { useState } from "react";
-import { Pin, Shield, SlidersHorizontal, SquareTerminal } from "lucide-react";
+import { MessageSquareLock, Pin, Shield, SlidersHorizontal, SquareTerminal } from "lucide-react";
+import { SessionDmAccessSwitch } from "../../../components/settings/SessionDmAccess";
 import { AGENT_CLIENTS, CLAUDE_BACKEND_LABELS, DEFAULT_CLAUDE_BACKEND, asClaudeBackend, isHostedAgentType, type AgentClientId, type ClaudeBackend } from "@codecast/shared/contracts";
 import { usePinnedAgentIds } from "../../../hooks/usePinnedAgents";
 import { NewSessionDefaultsSection } from "../../../components/settings/NewSessionDefaults";
@@ -113,6 +114,12 @@ export default function AgentsPage() {
         />
       </SettingsSection>
 
+      <SettingsSection title="Direct messages" icon={MessageSquareLock}>
+        <SettingsRow label="Sessions read your DMs" description="Codecast and Slack DMs. Your own sessions only.">
+          <SessionDmAccessSwitch />
+        </SettingsRow>
+      </SettingsSection>
+
       <SettingsSection
         title="Default Parameters"
         icon={SlidersHorizontal}
@@ -177,7 +184,7 @@ function PinnedAgentsSection() {
           <SettingsRow
             key={d.id}
             label={<span className="flex items-center gap-2"><AgentTypeIcon agentType={d.convexId} className="h-4 w-4" />{d.displayName}</span>}
-            description={last ? "At least one local agent stays pinned." : d.pinnedByDefault === false ? "Unpinned by default." : undefined}
+            description={last ? "At least one local agent stays pinned." : undefined}
           >
             <Switch checked={on} disabled={last} onCheckedChange={(v) => toggle(d.id, v)} aria-label={`Pin ${d.displayName}`} />
           </SettingsRow>

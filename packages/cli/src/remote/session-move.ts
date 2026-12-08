@@ -20,6 +20,7 @@
  */
 
 import { execFileSync, spawn, spawnSync } from "../proc.js";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -30,11 +31,13 @@ import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py.js";
 import { deviceId as localDeviceId } from "./device.js";
 import { readLocalConfig } from "../config/readLocalConfig.js";
 import { claudeProjectDirName } from "../projectPathResolver.js";
+import { CLAUDE_PROJECTS, resolveLocalSession } from "./localSession.js";
 import { applySnapshotFastForward, buildSnapshotMessage, CLOUD_SEED_EXCLUDES, createWipSnapshot, isWipSnapshotMessage, remoteSnapshotScript, SNAPSHOT_IDENTITY, snapshotTreeShell } from "../wipSnapshot.js";
 import { defaultConfigDir } from "../config/configDir.js";
 import { readLocalCredential, readLocalCredentialAsync } from "../ccKeychain.js";
 import { remapContextPaths } from "../cloud/mirror/transform.js";
 import { mirrorUntouchedInCheckoutScript } from "../cloud/mirror/apply.js";
+export { cwdFromTranscript, resolveLocalSession, slugToCwd, type LocalSession } from "./localSession.js";
 import { SHARED_HOST_PUSH_GUARD, SHARED_HOST_REFUSAL, SHARED_HOST_REFUSED_STATUS } from "./sharedHostGuard.js";
 
 export interface RemoteHost {
@@ -49,6 +52,8 @@ export interface RemoteHost {
   /** The user's home on the remote. Defaults to the macOS layout for the
    * original Scaleway hosts; Linux hosts must say /home/<user>. */
   homeDir?: string;
+  proxyCommand?: string;
+  logins?: import("./agentAuth.js").HostLogins; // which of this laptop's logins travel here (the registry's); missing = every login
 }
 
 /** Where ~ is on the remote — the macOS default unless the host says otherwise. */
@@ -56,104 +61,19 @@ export function remoteHome(host: RemoteHost): string {
   return host.homeDir ?? `/Users/${host.user}`;
 }
 
-export interface LocalSession {
-  sessionId: string;
-  /** Canonical (symlink-resolved) cwd = the worktree path. */
-  cwd: string;
-  /** Absolute path to the transcript JSONL. */
-  jsonlPath: string;
-  /** The ~/.claude/projects/<slug> dir containing the JSONL. */
-  projectDir: string;
-}
-
-const CLAUDE_PROJECTS = path.join(os.homedir(), ".claude", "projects");
-
-
-/**
- * Reverse a project-dir slug to a real path by probing the filesystem
- * (handles dirs containing "-" and dotfile dirs). Mirrors the daemon's
- * decodeProjectDirName; kept local to avoid importing the (large) daemon.
- */
-export function slugToCwd(slug: string): string | null {
-  const stripped = slug.startsWith("-") ? slug.slice(1) : slug;
-  const tokens = stripped.split("-");
-  let resolved = "/";
-  let i = 0;
-  while (i < tokens.length) {
-    if (tokens[i] === "") { i++; continue; }
-    let matched = false;
-    for (let len = tokens.length - i; len >= 1; len--) {
-      const candidate = tokens.slice(i, i + len).join("-");
-      if (fs.existsSync(path.join(resolved, candidate))) {
-        resolved = path.join(resolved, candidate); i += len; matched = true; break;
-      }
-      if (fs.existsSync(path.join(resolved, "." + candidate))) {
-        resolved = path.join(resolved, "." + candidate); i += len; matched = true; break;
-      }
-    }
-    if (!matched) return null;
-  }
-  return resolved;
-}
-
-/**
- * Read the exact cwd a session ran in, straight from its transcript. Every
- * JSONL record carries a `cwd` field — this is bulletproof, unlike decoding
- * the project-dir slug (CC collapses both "/" and "." to "-", which is not
- * losslessly reversible).
- */
-export function cwdFromTranscript(jsonlPath: string, slug = path.basename(path.dirname(jsonlPath))): string | null {
-  // The LAST cwd, not the first: a session that has travelled between
-  // machines carries entries stamped with every home it has had, and after a
-  // round trip the file can even BEGIN with the remote's path (observed live:
-  // first line /home/ubuntu/work/…, last line /Users/…). The newest entry is
-  // the only one that reflects where the session runs now.
-  // A record's cwd also follows the agent's own `cd`, so the newest entry whose
-  // slug is the transcript's project folder wins: that is where the agent was
-  // launched and resumes. A `cd packages/web` otherwise moved the session into
-  // a host checkout named "web" (2026-10-09).
-  let last: string | null = null;
-  let launch: string | null = null;
-  try {
-    const text = fs.readFileSync(jsonlPath, "utf-8");
-    for (const line of text.split("\n")) {
-      if (!line.trim()) continue;
-      try {
-        const rec = JSON.parse(line) as { cwd?: string };
-        if (!rec.cwd) continue;
-        last = rec.cwd;
-        if (claudeProjectDirName(rec.cwd) === slug) launch = rec.cwd;
-      } catch { /* skip non-JSON line */ }
-    }
-  } catch { /* unreadable */ }
-  return launch ?? last;
-}
-
-/** Locate a session's JSONL + cwd on this machine by session id. */
-export function resolveLocalSession(sessionId: string): LocalSession {
-  if (!fs.existsSync(CLAUDE_PROJECTS)) {
-    throw new Error(`no ~/.claude/projects dir on this machine`);
-  }
-  for (const slug of fs.readdirSync(CLAUDE_PROJECTS)) {
-    const candidate = path.join(CLAUDE_PROJECTS, slug, `${sessionId}.jsonl`);
-    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-      // Prefer the cwd recorded in the transcript — but only if it exists on
-      // THIS machine. A transcript that has been to a remote and back records
-      // that machine's paths too, and pushing from a nonexistent cwd fails as
-      // a baffling rsync lstat error. The slug is by construction where this
-      // machine placed the project, so it is the safe fallback.
-      const cwd = [cwdFromTranscript(candidate), slugToCwd(slug)]
-        .find((c): c is string => !!c && fs.existsSync(c));
-      if (!cwd) continue;
-      return { sessionId, cwd, jsonlPath: candidate, projectDir: path.join(CLAUDE_PROJECTS, slug) };
-    }
-  }
-  throw new Error(`session ${sessionId} not found under ~/.claude/projects`);
-}
-
 // --------------------------------------------------------------------------
 // SSH / rsync primitives
 // --------------------------------------------------------------------------
+
+export const sshIdentity = (host: Pick<RemoteHost, "keyPath" | "proxyCommand">): string[] => [
+  "-i", host.keyPath,
+  ...(host.proxyCommand ? ["-o", `ProxyCommand=${host.proxyCommand}`, "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"] : []),
+];
+export const sshDestination = (host: Pick<RemoteHost, "user" | "address">): string => `${host.user}@${host.address}`;
+export const sshControlPath = (host: Pick<RemoteHost, "user" | "address">): string => path.join(os.tmpdir(), `cast-ssh-${host.user}-${host.address.replace(/[^\w.]/g, "_")}`);
+export const shellWord = (a: string): string => (/^[\w@%+=:,./-]+$/.test(a) ? a : shq(a));
+export const sshShell = (argv: string[]): string => `ssh ${argv.map(shellWord).join(" ")}`;
+const rsyncShell = (host: RemoteHost): string => sshShell(sshBase(host));
 
 export function sshBase(host: RemoteHost): string[] {
   // Keepalives make a dead connection an ERROR instead of a forever-hang: on a
@@ -163,9 +83,9 @@ export function sshBase(host: RemoteHost): string[] {
   // The control socket reuses the authenticated connection ensureUp parked
   // (same path formula), so each transfer command skips the handshake dice on
   // networks where one handshake was measured at 36 seconds.
-  const socket = path.join(os.tmpdir(), `cast-ssh-${host.user}-${host.address.replace(/[^\w.]/g, "_")}`);
+  const socket = sshControlPath(host);
   return [
-    "-i", host.keyPath,
+    ...sshIdentity(host),
     "-o", "StrictHostKeyChecking=accept-new",
     "-o", "ConnectTimeout=20",
     "-o", "ServerAliveInterval=15",
@@ -184,7 +104,7 @@ export function sshBase(host: RemoteHost): string[] {
  */
 export function ssh(host: RemoteHost, command: string, timeoutMs?: number, opts: { quiet?: boolean } = {}): string {
   try {
-    return execFileSync("ssh", [...sshBase(host), `${host.user}@${host.address}`, command], {
+    return execFileSync("ssh", [...sshBase(host), sshDestination(host), command], {
       encoding: "utf-8",
       // Hand the child the environment we hold now. bun otherwise resolves the
       // binary against the PATH it snapshotted at startup, so a PATH set after
@@ -232,32 +152,24 @@ function rsyncFolder(localDir: string, flags: string[], from: string, to: string
 }
 
 function rsyncUp(host: RemoteHost, localDir: string, remoteDir: string) {
-  rsyncFolder(localDir, ["-az", "--update", "-e", `ssh ${sshBase(host).join(" ")}`],
-    `${localDir.replace(/\/?$/, "/")}`, `${host.user}@${host.address}:${remoteDir.replace(/\/?$/, "/")}`);
+  rsyncFolder(localDir, ["-az", "--update", "-e", rsyncShell(host)],
+    `${localDir.replace(/\/?$/, "/")}`, `${sshDestination(host)}:${remoteDir.replace(/\/?$/, "/")}`);
 }
 
 function rsyncDown(host: RemoteHost, remoteDir: string, localDir: string, opts: { delete?: boolean } = {}) {
-  rsyncFolder(localDir, ["-az", ...(opts.delete ? ["--delete"] : []), "-e", `ssh ${sshBase(host).join(" ")}`],
-    `${host.user}@${host.address}:${remoteDir.replace(/\/?$/, "/")}`, `${localDir.replace(/\/?$/, "/")}`);
+  rsyncFolder(localDir, ["-az", ...(opts.delete ? ["--delete"] : []), "-e", rsyncShell(host)],
+    `${sshDestination(host)}:${remoteDir.replace(/\/?$/, "/")}`, `${localDir.replace(/\/?$/, "/")}`);
 }
 
 /** Copy ONE file into a remote directory (trailing-slash target avoids dir corruption). */
 function rsyncFileInto(host: RemoteHost, localFile: string, remoteDir: string) {
   ssh(host, `mkdir -p ${shq(remoteDir)}`);
-  const args = [
-    "-az", "-e", `ssh ${sshBase(host).join(" ")}`,
-    localFile, `${host.user}@${host.address}:${remoteDir.replace(/\/?$/, "/")}`,
-  ];
-  execFileSync("rsync", args, { stdio: "pipe" });
+  execFileSync("rsync", ["-az", "-e", rsyncShell(host), localFile, `${sshDestination(host)}:${remoteDir.replace(/\/?$/, "/")}`], { stdio: "pipe" });
 }
 
 function rsyncFileDownInto(host: RemoteHost, remoteFile: string, localDir: string) {
   fs.mkdirSync(localDir, { recursive: true });
-  const args = [
-    "-az", "-e", `ssh ${sshBase(host).join(" ")}`,
-    `${host.user}@${host.address}:${remoteFile}`, `${localDir.replace(/\/?$/, "/")}`,
-  ];
-  execFileSync("rsync", args, { stdio: "pipe" });
+  execFileSync("rsync", ["-az", "-e", rsyncShell(host), `${sshDestination(host)}:${remoteFile}`, `${localDir.replace(/\/?$/, "/")}`], { stdio: "pipe" });
 }
 
 export function shq(s: string): string {
@@ -294,13 +206,13 @@ export function isWorktree(cwd: string): boolean {
 /** SSH url for git push to a path on the remote. */
 export function gitSshUrl(host: RemoteHost, remotePath: string): string {
   // GIT_SSH_COMMAND carries the key/options; the url is plain user@host:path.
-  return `${host.user}@${host.address}:${remotePath}`;
+  return `${sshDestination(host)}:${remotePath}`;
 }
 
 export function gitEnv(host: RemoteHost): NodeJS.ProcessEnv {
   return {
     ...process.env,
-    GIT_SSH_COMMAND: `ssh -i ${host.keyPath} -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20`,
+    GIT_SSH_COMMAND: sshShell([...sshIdentity(host), "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=20"]),
   };
 }
 
@@ -337,7 +249,7 @@ export function ensureRemoteRepo(host: RemoteHost, localCwd: string, remotePath:
   const bundle = path.join(os.tmpdir(), `codecast-bundle-${Date.now()}.bundle`);
   git(localCwd, ["bundle", "create", bundle, "--all"]);
   const remoteBundle = `/tmp/${path.basename(bundle)}`;
-  execFileSync("scp", [...sshBase(host), bundle, `${host.user}@${host.address}:${remoteBundle}`], { stdio: "pipe" });
+  execFileSync("scp", [...sshBase(host), bundle, `${sshDestination(host)}:${remoteBundle}`], { stdio: "pipe" });
   // No repo-local identity: the host's ~/.gitconfig carries the mirrored
   // laptop identity or the global codecast placeholder (cloud/hostGit.ts,
   // run by pushSession before this), and a repo-local one would shadow it.
@@ -462,6 +374,7 @@ export async function gitPushWorktree(
     if (landing.commit !== snap.sha) push(landing.commit);
     try {
       ssh(host, landing.apply);
+      markSynced(localRoot, host, remotePath, landing.commit);
       return { branch, head: landing.commit };
     } catch (e) {
       if (attempt >= 3) throw new Error(`the host checkout ${remotePath} kept changing under the move: ${((e as { stderr?: string }).stderr ?? String(e)).trim().slice(0, 300)}`);
@@ -620,6 +533,23 @@ export function clearHostLeftovers(host: RemoteHost, localRoot: string, remoteRo
   }
 }
 
+/**
+ * The last state this folder and one host checkout agreed on: the commit a
+ * landing left the host at, or the host snapshot that last came home. Sessions
+ * sharing a host checkout each come home on their own, and the host checkout's
+ * work comes home only once: the next one brings what the host changed since,
+ * not the whole checkout again from a start it recorded when it left (a batch
+ * of 14 sessions from one shared cloud checkout rewrote the same conflict
+ * markers here after the first one had resolved them, 2026-11-18).
+ */
+export function syncedRef(host: Pick<RemoteHost, "user" | "address">, remotePath: string): string {
+  return `refs/codecast/synced/${createHash("sha256").update(`${host.user}@${host.address}:${remotePath}`).digest("hex").slice(0, 16)}`;
+}
+
+function markSynced(localRoot: string, host: RemoteHost, remotePath: string, commit: string): void {
+  gitSafe(localRoot, ["update-ref", syncedRef(host, remotePath), commit]);
+}
+
 /** Ref the remote parks its snapshot on for us to fetch. Per-branch so two
  * sessions coming back from the same remote can't tread on each other. */
 function remoteBackRef(branch: string): string {
@@ -665,8 +595,10 @@ export async function gitPullWorktree(
     const err = e as { stderr?: Buffer; message?: string };
     return { ff: false, reason: `could not fetch the remote snapshot: ${(err.stderr?.toString() || err.message || String(e)).slice(0, 200)}` };
   }
-  const applied = await applySnapshotFastForward(localCwd, ref, { start, skip });
+  const synced = gitSafe(localCwd, ["rev-parse", "--verify", "-q", `${syncedRef(host, remotePath)}^{commit}`]);
+  const applied = await applySnapshotFastForward(localCwd, ref, { start: synced.ok && synced.out ? synced.out : start, skip });
   if (!applied.ok) return { ff: false, reason: applied.reason };
+  markSynced(localCwd, host, remotePath, git(localCwd, ["rev-parse", ref]));
   return { ff: true, appliedWork: applied.appliedWork, conflicts: applied.conflicts };
 }
 
@@ -688,7 +620,7 @@ export function replaceFromStdin(dir: string, file: string): string {
 
 /** ssh argv that writes stdin to the remote's credential file. */
 function credentialPushArgs(host: RemoteHost): string[] {
-  return [...sshBase(host), `${host.user}@${host.address}`, `${SHARED_HOST_PUSH_GUARD}${replaceFromStdin("~/.claude", ".credentials.json")}`];
+  return [...sshBase(host), sshDestination(host), `${SHARED_HOST_PUSH_GUARD}${replaceFromStdin("~/.claude", ".credentials.json")}`];
 }
 
 export interface CredentialPushOutcome {
@@ -797,7 +729,7 @@ export async function copyCredentialToRemoteAsync(host: RemoteHost): Promise<Cre
 
 /** ssh argv that writes stdin to the remote's provider-key store. */
 function providerKeysPushArgs(host: RemoteHost): string[] {
-  return [...sshBase(host), `${host.user}@${host.address}`, `${SHARED_HOST_PUSH_GUARD}${replaceFromStdin("~/.codecast", "provider-keys.json")}`];
+  return [...sshBase(host), sshDestination(host), `${SHARED_HOST_PUSH_GUARD}${replaceFromStdin("~/.codecast", "provider-keys.json")}`];
 }
 
 export interface ProviderKeysPushOutcome {
@@ -814,7 +746,7 @@ export interface ProviderKeysPushOutcome {
 export async function copyProviderKeysToRemoteAsync(host: RemoteHost, blob: string | null): Promise<ProviderKeysPushOutcome> {
   // No local keys → remove the remote store so "cleared here" means "cleared there".
   const argv = blob === null
-    ? [...sshBase(host), `${host.user}@${host.address}`, "rm -f ~/.codecast/provider-keys.json"]
+    ? [...sshBase(host), sshDestination(host), "rm -f ~/.codecast/provider-keys.json"]
     : providerKeysPushArgs(host);
   await new Promise<void>((resolve, reject) => {
     const child = spawn("ssh", argv, { stdio: ["pipe", "ignore", "pipe"] });
@@ -842,7 +774,7 @@ export async function copyProviderKeysToRemoteAsync(host: RemoteHost, blob: stri
 
 /** ssh argv that runs the receiver with the bundle JSON on stdin. */
 function agentAuthPushArgs(host: RemoteHost): string[] {
-  return [...sshBase(host), `${host.user}@${host.address}`, `${SHARED_HOST_PUSH_GUARD}umask 077; python3 -c ${shq(AGENT_AUTH_RECEIVER)}`];
+  return [...sshBase(host), sshDestination(host), `${SHARED_HOST_PUSH_GUARD}umask 077; python3 -c ${shq(AGENT_AUTH_RECEIVER)}`];
 }
 
 export interface AgentAuthPushOutcome {
@@ -1134,11 +1066,11 @@ function seedFor(host: RemoteHost, root: string): string | undefined {
 
 /** A session's folder beside its transcript, without the subagent transcripts (large, and nothing a resume reads). */
 function rsyncSessionDir(localDir: string, remoteDir: string, host: RemoteHost, way: "up" | "down") {
-  const remote = `${host.user}@${host.address}:${remoteDir.replace(/\/?$/, "/")}`;
+  const remote = `${sshDestination(host)}:${remoteDir.replace(/\/?$/, "/")}`;
   const local = `${localDir.replace(/\/?$/, "/")}`;
   if (way === "up") ssh(host, `mkdir -p ${shq(remoteDir)}`);
   else fs.mkdirSync(localDir, { recursive: true });
-  execFileSync("rsync", ["-az", "--update", "--exclude", "/subagents/", "-e", `ssh ${sshBase(host).join(" ")}`, ...(way === "up" ? [local, remote] : [remote, local])], { stdio: "pipe", maxBuffer: 64 * 1024 * 1024 });
+  execFileSync("rsync", ["-az", "--update", "--exclude", "/subagents/", "-e", rsyncShell(host), ...(way === "up" ? [local, remote] : [remote, local])], { stdio: "pipe", maxBuffer: 64 * 1024 * 1024 });
 }
 
 /**
@@ -1195,7 +1127,7 @@ export async function pullPath(host: RemoteHost, b: BroughtPath): Promise<string
       const r = await gitPullWorktree(host, b.local, b.remote, b.head);
       return r.ff && !r.conflicts?.length ? null : (r.reason ?? `conflicts in ${r.conflicts?.join(", ")}`);
     }
-    rsyncFolder(b.local, ["-az", "--update", "-e", `ssh ${sshBase(host).join(" ")}`], `${host.user}@${host.address}:${b.remote.replace(/\/?$/, "/")}`, `${b.local.replace(/\/?$/, "/")}`);
+    rsyncFolder(b.local, ["-az", "--update", "-e", rsyncShell(host)], `${sshDestination(host)}:${b.remote.replace(/\/?$/, "/")}`, `${b.local.replace(/\/?$/, "/")}`);
     return null;
   } catch (e) {
     return (e instanceof Error ? e.message : String(e)).slice(0, 300);
@@ -1246,7 +1178,7 @@ export async function pullSession(
   sessionId: string,
   host: RemoteHost,
   move: MoveResult,
-  opts: { aloneInCheckout?: (remoteRoot: string) => Promise<boolean> } = {},
+  opts: { aloneInCheckout?: (remoteRoot: string) => Promise<boolean>; hostFolderInRepo?: boolean; leaveFiles?: boolean } = {},
 ): Promise<{ ff: boolean; reason?: string; appliedWork?: boolean; conflicts?: string[]; hostKept?: string; hostCleared?: boolean }> {
   // transcript back (rsync into the project dir)
   const remoteJsonl = path.posix.join(move.remoteProjectDir, `${sessionId}.jsonl`);
@@ -1264,7 +1196,12 @@ export async function pullSession(
     const why = await pullPath(host, b);
     if (why) console.error(`WARNING: ${b.local} did not come back: ${why}`);
   }
-  // working tree back
+  // working tree back, unless the move asked to leave it there
+  if (opts.leaveFiles) return { ff: true, hostKept: "the files stayed on the host, as the move asked" };
+  // A host folder in no repository holds no git work to replay, and copying it
+  // over a checkout here would replace that checkout's files with the host's
+  // loose copies: its files stay on the host.
+  if (opts.hostFolderInRepo === false && isWorktree(move.localCwd)) return { ff: true, hostKept: "the host folder is not a git repository" };
   if (isWorktree(move.localCwd)) {
     // Where the host's work began: the commit this move pushed, else the one the host was at when the session landed.
     // Whole checkout to whole checkout: the session's own folder in it is only where it runs.
@@ -1352,7 +1289,7 @@ export function copyGitignoredFiles(
       continue;
     }
     const local = path.join(root, rel);
-    const args = ["-az", "-e", `ssh ${sshBase(host).join(" ")}`, local, `${host.user}@${host.address}:${destDir}/`];
+    const args = ["-az", "-e", rsyncShell(host), local, `${sshDestination(host)}:${destDir}/`];
     try {
       if (destDir !== remoteCwd) mkdirRemote(destDir);
       rsync(args);

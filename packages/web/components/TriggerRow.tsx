@@ -35,6 +35,7 @@ import type { WorkState } from "@codecast/shared/contracts";
 import { AlertTriangle, ArrowUpRight, CheckCircle2, Copy, History, Pause, Pencil, Play, RotateCcw, Trash2, X, XCircle } from "lucide-react";
 import { ContextMenu, useContextMenu, CtxItem, CtxHeader, CtxSeparator } from "./ui/context-menu";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
+import { Mark } from "./Mark";
 import { StatusDot } from "./StatusDot";
 import { ORG_STATE_META } from "./org/orgMeta";
 import { useCoarseNow, useNowWhen } from "../hooks/useCoarseNow";
@@ -54,6 +55,8 @@ const SCHED_ACCENT: Record<SchedAccent, string> = {
   paused: "border-l-sol-border",
   normal: "border-l-sol-amber/50",
 };
+const QUIET_BADGE_TONE = "border-transparent bg-transparent text-sol-text-dim font-normal";
+
 function schedBadgeTone(task: { status: string; run_at?: number }, now: number): string {
   if (task.status === "paused" || task.status === "completed") return "bg-sol-bg-alt text-sol-text-dim border-sol-border/50";
   if (task.status === "failed") return "bg-sol-red/10 text-sol-red border-sol-red/30";
@@ -69,15 +72,18 @@ function schedBadgeTone(task: { status: string; run_at?: number }, now: number):
 // The ↳ corner arrow an attached/grouped row wears — the SAME glyph the
 // subagent rows carry (in schedule-amber, not subagent violet), so the child
 // connectors line up under a card and the amber alone says "schedule".
-export function SchedChildArrow({ label, className }: { label: string; className?: string }) {
+// `slot`: a bar under an inbox card, whose arrow sits centred in the card's
+// 20px icon column (and the bar's text, two px further on, on its title edge).
+export function SchedChildArrow({ label, className, slot = false, markId = "inbox.inside" }: { label: string; className?: string; slot?: boolean; markId?: string }) {
   return (
-    <span className={`flex items-center self-start mt-[3px] shrink-0 ${className ?? "text-sol-amber/70"}`} role="img" aria-label={label}>
-      <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-        <title>{label}</title>
-        <path strokeLinecap="round" strokeLinejoin="round" d="M6 4v12h12" />
-        <path strokeLinecap="round" strokeLinejoin="round" d="M14 12l4 4-4 4" />
-      </svg>
-    </span>
+    <Mark id={markId} className="self-start">
+      <span className={`flex items-center self-start mt-[3px] shrink-0 ${slot ? "w-5 justify-center mr-0.5" : ""} ${className ?? "text-sol-amber/70"}`} role="img" aria-label={label}>
+        <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M6 4v12h12" />
+          <path strokeLinecap="round" strokeLinejoin="round" d="M14 12l4 4-4 4" />
+        </svg>
+      </span>
+    </Mark>
   );
 }
 
@@ -86,19 +92,19 @@ export function SchedChildArrow({ label, className }: { label: string; className
 export function SchedHealthDot({ accent, task }: { accent: SchedAccent; task: { last_run_failed?: boolean } }) {
   if (accent === "running") {
     return (
-      <ShortcutTooltip label="Running now">
+      <Mark id="inbox.running">
         <span className="relative flex h-2 w-2 shrink-0 items-center justify-center">
           <span className="absolute inline-flex h-2 w-2 rounded-full bg-sol-green/40 animate-ping motion-reduce:animate-none" />
           <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-sol-green" />
         </span>
-      </ShortcutTooltip>
+      </Mark>
     );
   }
   if (accent === "attention") {
     return (
-      <ShortcutTooltip label={task.last_run_failed ? "Last run failed" : "Flagged for attention"}>
+      <Mark id={task.last_run_failed ? "inbox.run_failed" : "inbox.run_flagged"}>
         <span className="w-1.5 h-1.5 rounded-full bg-sol-red shrink-0" />
-      </ShortcutTooltip>
+      </Mark>
     );
   }
   return null;
@@ -107,12 +113,16 @@ export function SchedHealthDot({ accent, task }: { accent: SchedAccent; task: { 
 // The next-fire badge — one tone function, one label function, so every
 // surface shows the same countdown for the same schedule. Memoized on its own
 // label-keyed clock: a badge re-renders only when its text would change.
-export const SchedFireBadge = memo(function SchedFireBadge({ task, className = "" }: { task: TaskRow; className?: string }) {
+/** `quiet`: an upcoming countdown in the line's own grey, for a row that asks
+ *  nothing of the eye (a Sleeping row's under-line); a failure or an overdue
+ *  fire keeps its red, since that needs a look. */
+export const SchedFireBadge = memo(function SchedFireBadge({ task, className = "", quiet = false }: { task: TaskRow; className?: string; quiet?: boolean }) {
   const now = useNowWhen((t) => taskStateLabel(task, t), 30_000);
+  const alert = task.status === "failed" || isTaskOverdue(task, now);
   const badge = (
     <span
-      data-sv-wake-badge={task.status === "failed" || isTaskOverdue(task, now) ? "alert" : ""}
-      className={`${className} ${WAKE_BADGE} transition-colors ${schedBadgeTone(task, now)}`}
+      data-sv-wake-badge={alert ? "alert" : ""}
+      className={`${className} ${WAKE_BADGE} transition-colors ${quiet && !alert && task.status === "scheduled" ? QUIET_BADGE_TONE : schedBadgeTone(task, now)}`}
     >
       {taskStateLabel(task, now)}
     </span>

@@ -17,7 +17,6 @@ import { PRCommits } from "../../../../../components/pr/PRCommits";
 import { PRGuide } from "../../../../../components/pr/PRGuide";
 import { PRHeader } from "../../../../../components/pr/PRHeader";
 import { MergeMenu, MoreMenu, ReviewMenu } from "../../../../../components/pr/PRActions";
-import { ShipControl } from "../../../../../components/ShipControl";
 import { PRLineThread, type NoteMode } from "../../../../../components/pr/PRThread";
 import { PRReviewBar } from "../../../../../components/pr/PRReviewBar";
 import { PRTimeline } from "../../../../../components/pr/PRTimeline";
@@ -27,6 +26,7 @@ import { useCurrentUser } from "../../../../../hooks/useCurrentUser";
 import { useEventListener } from "../../../../../hooks/useEventListener";
 import { useWatchEffect } from "../../../../../hooks/useWatchEffect";
 import { repoBlobHref } from "../../../../../lib/repoView";
+import { useLocalEditAction, useLocalEditAt } from "../../../../../hooks/useLocalEdit";
 import { landOn, useDiffAddress } from "../../../../../hooks/useDiffAddress";
 import { useFollowScroll } from "../../../../../hooks/useFollowSurface";
 import { useLinkedSessions } from "../../../../../hooks/useLinkedSessions";
@@ -63,6 +63,7 @@ import { accentVar } from "../../../../../lib/externalEvents";
 import { TitlebarStrip } from "../../../../../lib/pageLayout";
 import { PageHeader } from "../../../../../components/ui/page-header";
 import { ShareControl } from "../../../../../components/ShareControl";
+import { ImageGalleryProvider } from "../../../../../components/ImageGallery";
 import "../../../../../components/pr/pr.css";
 import { keyBelongsElsewhere } from "../../../../../shortcuts/keyOwnership";
 import { matchesAction, withShortcut } from "../../../../../shortcuts";
@@ -299,6 +300,9 @@ export function PRContent({
     [createComment, noteMode, pr, repository, user?._id],
   );
 
+  // A thread on the new side opens its lines (where they are now) in this
+  // machine's checkout of the head branch.
+  const editAt = useLocalEditAt(repository, pr?.head_ref ?? "");
   const lineThreads: FileLineThreads = useMemo(
     () => ({
       threadsFor: (filename) => threadsByFile.get(filename),
@@ -312,6 +316,7 @@ export function PRContent({
           lineNumber={anchor.lineNumber}
           lineEnd={anchor.lineEnd}
           placement={placement}
+          editAction={items.length && anchor.side !== "LEFT" && placement?.state !== "outdated" ? editAt?.(filename, placement?.line ?? anchor.lineNumber, placement ? placement.lineEnd : anchor.lineEnd) : undefined}
           noteMode={noteMode}
           onNoteMode={setNoteMode}
           pendingCount={notes.length}
@@ -348,7 +353,7 @@ export function PRContent({
         if (anchor) setComposing({ file: filename, anchor, anchorLines });
       },
     }),
-    [threadsByFile, isAuthenticated, post, repository, pr?.head_sha, noteMode, setNoteMode, notes.length, landing, number, family, goTo, composing],
+    [threadsByFile, isAuthenticated, post, repository, pr?.head_sha, noteMode, setNoteMode, notes.length, landing, number, family, goTo, composing, editAt],
   );
 
   // What the tree shows beside each file: open threads, waiting notes, viewed.
@@ -458,6 +463,12 @@ export function PRContent({
     changes: f.changes,
     patch: f.patch,
   })), [prFiles]);
+  // Each file's "Edit": the file in this machine's checkout of the head
+  // branch, with the editor's diff against the pull request's base. A checkout
+  // on another branch holds another version: the file opens alone there.
+  const editAction = useLocalEditAction(repository, pr?.head_ref ?? "", (c) =>
+    c.onRef && pr?.base_sha ? { ref: pr.base_sha, label: "PR base" } : null,
+  );
 
   if (!pr) {
     const error = prFeed.error?.message || lookup.error;
@@ -493,8 +504,10 @@ export function PRContent({
         repository={repository}
         number={number}
         openComments={openComments}
+        authed={isAuthenticated}
         reviews={reviews}
         linkedSessionIds={pr.linked_session_ids ?? []}
+        checksRead={prFeed.ready || !!prFeed.error}
         checksHref={prViewHref(repository, number, "checks", family)}
         filesHref={prViewHref(repository, number, "files", family)}
         onOpenComments={openThreadStops.length ? () => jumpTo(openThreadStops[0].file, openThreadStops[0].key) : undefined}
@@ -517,7 +530,6 @@ export function PRContent({
                 onWalk={() => jumpTo(openThreadStops[0].file, openThreadStops[0].key)}
               />
             )}
-            {isAuthenticated && pr.state === "open" && <ShipControl target={{ kind: "pull_request", id: String(pr._id) }} size="compact" />}
             {isAuthenticated && <MergeMenu pr={pr} />}
             <MoreMenu pr={pr} canWrite={isAuthenticated} onEditTitle={editTitle} />
           </>
@@ -571,6 +583,7 @@ export function PRContent({
                 flow={flow}
                 // The name opens the whole file as the pull request has it.
                 fileHref={pr.head_sha ? (path) => repoBlobHref(repository, pr.head_sha, path, family) : undefined}
+                fileAction={editAction}
                 lineThreads={lineThreads}
                 fileMarks={fileMarks}
                 onToggleViewed={isAuthenticated ? toggleViewed : undefined}
@@ -634,7 +647,9 @@ export default function PRPage() {
 
   return (
     <RepoPageShell repository={`${owner}/${repo}`}>
-      <PRContent repository={`${owner}/${repo}`} number={number} />
+      <ImageGalleryProvider key={`${owner}/${repo}#${number}`}>
+        <PRContent repository={`${owner}/${repo}`} number={number} />
+      </ImageGalleryProvider>
     </RepoPageShell>
   );
 }

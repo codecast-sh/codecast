@@ -75,3 +75,34 @@ test("Enter after summoning with the agent dock holding the keyboard steps out: 
   assert.equal(rig.electron.app.hides, 1);
   assert.equal(dock.did("focus").length, 0);
 });
+
+test("the palette floats over fullscreen windows instead of taking a fullscreen space of its own", () => {
+  const rig = loadWithChord();
+  const palette = summonCompose(rig);
+
+  assert.equal(palette.options.fullscreenable, false);
+  if (process.platform === "darwin") assert.equal(palette.options.type, "panel");
+  const [[on, opts]] = palette.did("setVisibleOnAllWorkspaces");
+  assert.equal(on, true);
+  assert.equal(opts.visibleOnFullScreen, true);
+});
+
+// A session from a screenshot. The picker itself is the system's
+// (composeShot.test.js covers the policy); here, what the shell wires up.
+test("the screenshot shortcut is unbound until the person binds it", { skip: process.platform !== "darwin" }, () => {
+  const rig = harness.loadShell();
+  const before = new Set(rig.shortcuts.keys());
+  rig.handlers.get("set-shortcut")(rig.event(), "screenshotSession", "Control+Alt+4");
+  assert.ok(!before.has("Control+Alt+4"));
+  assert.ok(rig.shortcuts.has("Control+Alt+4"));
+});
+
+test("only the compose popup's own page can take a pending screenshot", async () => {
+  const rig = harness.loadShell();
+  rig.handlers.get("set-shortcut")(rig.event(), "newSession", CHORD);
+  const palette = summonCompose(rig);
+  const take = rig.handlers.get("app:compose.takeShot");
+  assert.equal(await take(rig.event(rig.mainWindow.webContents)), null);
+  // Nothing was framed, so its own page gets nothing either.
+  assert.equal(await take(rig.event(palette.webContents)), null);
+});

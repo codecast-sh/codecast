@@ -24,7 +24,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { huddleChatLineHeader, isAskDelivery, isHuddlePass, isMeetRoomKey, isRecRoomKey, isRoomlessKey, isToolResultCarrier, reportedWorkIds } from "@codecast/shared/contracts";
+import { ACTIVE_AGENT_STATUSES, huddleChatLineHeader, isApiErrorBanner, isAskDelivery, isHuddlePass, isMeetRoomKey, isRecRoomKey, isRoomlessKey, isToolResultCarrier, reportedWorkIds } from "@codecast/shared/contracts";
 import { characterOf } from "@codecast/shared/contracts/sessionCharacter";
 import { authorizeRoom, canReadRoomlessCall } from "./callRooms";
 import { MAX_ATTACHMENTS } from "./chatText";
@@ -40,6 +40,7 @@ export const AGENT_LINE_MAX = 1800;
 // settles the status, so the mirror waits before reading the replies,
 // and looks once more if nothing new had landed yet.
 const MIRROR_DELAY_MS = 4_000;
+const SCRIBE_FOLD_DELAY_MS = 30_000;
 const MIRROR_RETRY_MS = 15_000;
 const MIRROR_ATTEMPTS = 2;
 // The most rows one mirror walks past the watermark: a few turns of tool calls.
@@ -132,6 +133,7 @@ export const list = query({
 export type RoomEvent =
   | "agent_joined"
   | "agent_left"
+  | "agent_failed"
   | "transcribe_on"
   | "transcribe_off"
   | "record_on"
@@ -144,7 +146,9 @@ export type RoomEvent =
   | "link_on"
   | "link_off"
   | "guest_admitted"
-  | "guest_removed";
+  | "guest_removed"
+  // Something went up on the stage (callStage.ts): the line's text is its name.
+  | "stage_pinned";
 
 /** Something the room saw, as a row in its thread: an agent came or went,
  *  transcription went on or off, somebody let a guest in or put one out. `user_id` is who did it. A recording has no
@@ -445,8 +449,24 @@ export const mirrorAgentTurn = internalMutation({
       }
       return { mirrored: false, reason: seen ? "already_mirrored" : "no_words" };
     }
-    // A turn that passed is seen, and the room gets nothing for it.
-    const posted = replies.filter((m) => !isHuddlePass(m.content));
+    // A turn that passed is seen, and the room gets nothing for it. A turn
+    // that ended on the agent's own error banner ("Not logged in · Please run
+    // /login", a usage limit) is not something it said: the room reads that
+    // it could not answer, and its voice and the meeting's chat stay quiet.
+    const unpassed = replies.filter((m) => !isHuddlePass(m.content));
+    const failed = unpassed.filter((m) => isApiErrorBanner(m.content));
+    const posted = unpassed.filter((m) => !isApiErrorBanner(m.content));
+    for (const m of failed) {
+      await postEvent(ctx, {
+        room_key: feed.room_key,
+        team_id: feed.team_id,
+        user_id: feed.added_by,
+        event: "agent_failed",
+        agent_conversation_id: args.conversation_id,
+        transcript_id: feed.transcript_id,
+        detail: agentLineText(m),
+      });
+    }
     for (const m of posted) {
       await insertRoomRow(ctx, {
         room_key: feed.room_key,
@@ -459,7 +479,7 @@ export const mirrorAgentTurn = internalMutation({
       });
     }
     await ctx.db.patch(feed._id, { last_mirrored_message_id: replies[replies.length - 1]._id });
-    if (posted.length === 0) return { mirrored: false, reason: "passed" };
+    if (posted.length === 0) return { mirrored: false, reason: failed.length ? "failed" : "passed" };
     // A meeting on another platform has its own chat, where its people
     // actually are: the bot says the reply there too (meetingBots.sayInMeeting).
     if (isMeetRoomKey(feed.room_key)) {
@@ -474,7 +494,7 @@ export const mirrorAgentTurn = internalMutation({
     const spoken: string[] = [];
     if ((feed.addressed_at ?? 0) > Date.now() - ASKED_TELL_MS) {
       for (const t of turns) {
-        if (!isHuddlePass(t.reply.content) && (await turnWasAsked(ctx, args.conversation_id, t))) spoken.push(t.reply.content ?? "");
+        if (!isHuddlePass(t.reply.content) && !isApiErrorBanner(t.reply.content) && (await turnWasAsked(ctx, args.conversation_id, t))) spoken.push(t.reply.content ?? "");
       }
     }
     if (spoken.length) await scheduleFaceTell(ctx, feed, spoken);
@@ -505,3 +525,65 @@ export async function scheduleFedSessionSettle(ctx: any, conversationId: Id<"con
   });
   return true;
 }
+
+/** Scribe works for the board, not the inbox. Once it was told the call
+ *  ended (transcripts.markRouteSent stamps the link), the next settle
+ *  schedules one look, a beat later so a turn the end started and an API
+ *  error's sync both land first. A non-Scribe pays one indexed read. */
+export async function scheduleScribeFold(ctx: any, conversationId: Id<"conversations">): Promise<boolean> {
+  const owed = await ctx.db
+    .query("call_session_links")
+    .withIndex("by_conversation_scribe_end", (q: any) => q.eq("conversation_id", conversationId).gt("scribe_end_at", 0))
+    .first();
+  if (!owed) return false;
+  await ctx.scheduler.runAfter(SCRIBE_FOLD_DELAY_MS, internal.callChat.foldScribe, { conversation_id: conversationId });
+  return true;
+}
+
+/** The one fold a finished Scribe gets. A person writing to it after the end
+ *  cancels it. While it is busy again (the final pass, words queued for it)
+ *  the debt waits for the next settle; otherwise it is paid once, and the
+ *  session is stashed only when that turn ended clean and nobody pinned it.
+ *  A later turn never folds it again, and a Scribe that errored stays. */
+export const foldScribe = internalMutation({
+  args: { conversation_id: v.id("conversations") },
+  handler: async (ctx, args) => {
+    const owed = await ctx.db
+      .query("call_session_links")
+      .withIndex("by_conversation_scribe_end", (q: any) => q.eq("conversation_id", args.conversation_id).gt("scribe_end_at", 0))
+      .collect();
+    if (owed.length === 0) return { folded: false, reason: "not_owed" };
+    const conv = await ctx.db.get(args.conversation_id);
+    const session = await ctx.db
+      .query("managed_sessions")
+      .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", args.conversation_id))
+      .first();
+    if (!conv || !session) return { folded: false, reason: "gone" };
+    // A person wrote to it after the end (a question, a queued ask): the
+    // thread is theirs now, and the turn answering them stays in the inbox.
+    const endAt = Math.min(...owed.map((l: any) => l.scribe_end_at));
+    const asked = await ctx.db
+      .query("pending_messages")
+      .withIndex("by_conversation_created", (q: any) => q.eq("conversation_id", conv._id).gt("created_at", endAt))
+      .filter((q: any) => q.eq(q.field("human"), true))
+      .first();
+    if (asked) {
+      for (const link of owed) await ctx.db.patch(link._id, { scribe_end_at: undefined });
+      return { folded: false, reason: "person_engaged" };
+    }
+    const status = session.agent_status ?? "";
+    if (ACTIVE_AGENT_STATUSES.has(status) || conv.has_pending_messages) return { folded: false, reason: "busy" };
+    for (const link of owed) await ctx.db.patch(link._id, { scribe_end_at: undefined });
+    const errored = status === "stopped" || status === "permission_blocked" || !!conv.session_error || !!conv.pending_api_error;
+    if (errored) return { folded: false, reason: "errored" };
+    if (conv.inbox_stashed_at || conv.inbox_dismissed_at || conv.inbox_killed_at || conv.inbox_pinned_at) return { folded: false, reason: "person_triaged" };
+    const viewerPin = await ctx.db
+      .query("session_viewer_triage")
+      .withIndex("by_conversation", (q: any) => q.eq("conversation_id", conv._id))
+      .filter((q: any) => q.neq(q.field("inbox_pinned_at"), undefined))
+      .first();
+    if (viewerPin) return { folded: false, reason: "person_triaged" };
+    await ctx.db.patch(conv._id, { inbox_stashed_at: Date.now(), inbox_stash_hidden: undefined });
+    return { folded: true };
+  },
+});

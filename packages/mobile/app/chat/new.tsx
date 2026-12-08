@@ -5,8 +5,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, Stack, useLocalSearchParams } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
-import { dmRoomKey } from '@codecast/shared/contracts';
 import { startHuddle } from '@/lib/calls/callManager';
+import { peopleHuddle } from '@/lib/calls/callsGate';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Theme, Spacing, themedStyles, useTheme } from '@/constants/Theme';
@@ -21,7 +21,8 @@ import { teamMembersOf } from '@codecast/web/lib/activeTeam';
 //
 // With `huddle=1` the same picker starts a call instead: one person rings
 // their 1:1 room, several ring the group's room (the same keys web's chips
-// use), and the call stage opens.
+// use), and the call stage opens. "Just me" heads the list: your room of one
+// (`dm:<you>`), ringing nobody, the quick start for talking on a walk.
 
 export default function NewMessageScreen() {
   const Theme = useTheme();
@@ -29,7 +30,8 @@ export default function NewMessageScreen() {
   const { huddle } = useLocalSearchParams<{ huddle?: string }>();
   const huddleMode = huddle === '1';
   // The active team's roster, off the store the sync bridge feeds.
-  const viewerId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : ''));
+  const me = useInboxStore((s) => s.currentUser) as any;
+  const viewerId = me?._id ? String(me._id) : '';
   const teamMembers = useInboxStore(teamMembersOf) as any[];
 
   const [q, setQ] = useState('');
@@ -55,11 +57,12 @@ export default function NewMessageScreen() {
     if (ids.length === 0) return;
     if (huddleMode) {
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-      void startHuddle({ roomKey: dmRoomKey(viewerId, ids), toUserIds: ids });
+      void startHuddle(peopleHuddle(viewerId, ids));
       router.replace('/call');
       return;
     }
     const channelId = useInboxStore.getState().openDmChannel(ids);
+    if (!channelId) return;
     router.replace({ pathname: '/chat/[id]', params: { id: channelId } } as never);
   };
 
@@ -67,11 +70,11 @@ export default function NewMessageScreen() {
     setPicked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
 
   return (
-    <SafeAreaView style={styles.container} edges={['top']}>
+    <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
       <Stack.Screen options={{ headerShown: false }} />
       <RNView style={styles.header}>
         <TouchableOpacity onPress={() => router.back()} hitSlop={10} style={styles.back}>
-          <FontAwesome name="chevron-left" size={16} color={Theme.textMuted} />
+          <FontAwesome name="chevron-left" size={18} color={Theme.text} />
         </TouchableOpacity>
         <RNText style={styles.title}>{huddleMode ? 'Start a huddle' : 'New message'}</RNText>
         {picked.length > 0 && (
@@ -91,7 +94,7 @@ export default function NewMessageScreen() {
       </RNView>
 
       <RNView style={styles.search}>
-        <FontAwesome name="search" size={12} color={Theme.textMuted0} />
+        <FontAwesome name="search" size={14} color={Theme.textMuted} />
         <ThemedTextInput
           style={styles.searchInput}
           placeholder="Search teammates"
@@ -108,6 +111,15 @@ export default function NewMessageScreen() {
         // A teammate row acts on the first tap; a tap below the rows puts
         // the keyboard away.
         keyboardShouldPersistTaps="handled"
+        ListHeaderComponent={huddleMode && viewerId && picked.length === 0 && !q.trim() ? (
+          <TouchableOpacity style={styles.row} activeOpacity={0.7} onPress={() => open([viewerId])} testID="huddle-just-me">
+            <ChatAvatar author={{ id: viewerId, name: me?.name || 'Me', avatarUrl: me?.github_avatar_url || me?.image }} size={44} />
+            <RNView style={styles.rowMain}>
+              <RNText style={styles.name} numberOfLines={1}>Just me</RNText>
+            </RNView>
+            <Ionicons name="headset-outline" size={20} color={Theme.violet} />
+          </TouchableOpacity>
+        ) : null}
         renderItem={({ item: m }: { item: any }) => {
           const id = String(m._id);
           const on = picked.includes(id);
@@ -126,7 +138,7 @@ export default function NewMessageScreen() {
               <RNView>
                 <ChatAvatar
                   author={{ id, name: m.name || 'Teammate', avatarUrl: m.github_avatar_url || m.image }}
-                  size={30}
+                  size={44}
                 />
                 {dotColor && <RNView style={[styles.presenceDot, { backgroundColor: dotColor }]} />}
               </RNView>
@@ -135,9 +147,9 @@ export default function NewMessageScreen() {
                 <RNText style={styles.presence}>{line}</RNText>
               </RNView>
               {on ? (
-                <FontAwesome name="check-circle" size={16} color={huddleMode ? Theme.violet : Theme.blue} />
+                <FontAwesome name="check-circle" size={22} color={huddleMode ? Theme.violet : Theme.blue} />
               ) : huddleMode ? (
-                <Ionicons name="headset-outline" size={16} color={Theme.violet} />
+                <Ionicons name="headset-outline" size={20} color={Theme.violet} />
               ) : null}
             </TouchableOpacity>
           );
@@ -163,63 +175,65 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: Spacing.md,
-    paddingVertical: 10,
+    gap: 10,
+    paddingLeft: 4,
+    paddingRight: Spacing.md,
+    minHeight: 56,
   },
-  back: { paddingRight: 6 },
-  title: { flex: 1, fontSize: 15, fontWeight: '600', color: Theme.text },
+  back: { width: 36, height: 44, alignItems: 'center', justifyContent: 'center' },
+  title: { flex: 1, fontSize: 15.5, fontWeight: '700', color: Theme.text },
   go: {
-    minWidth: 64,
-    height: 30,
-    borderRadius: 15,
+    minWidth: 72,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: Theme.blue,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 12,
   },
-  goText: { fontSize: 12.5, fontWeight: '700', color: Theme.bg },
+  goText: { fontSize: 13.5, fontWeight: '700', color: Theme.bg },
   search: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     marginHorizontal: Spacing.md,
-    marginBottom: 6,
-    paddingHorizontal: 10,
+    marginBottom: 8,
+    paddingHorizontal: 14,
+    height: 42,
     borderWidth: 1,
-    borderColor: Theme.border + '66',
-    borderRadius: 9,
-    backgroundColor: Theme.bgAlt + '55',
+    borderColor: Theme.border,
+    borderRadius: 21,
+    backgroundColor: Theme.bgAlt,
   },
-  searchInput: { flex: 1, paddingVertical: 8, fontSize: 13.5, color: Theme.text },
+  searchInput: { flex: 1, fontSize: 14, color: Theme.text },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 14,
     paddingHorizontal: Spacing.md,
-    paddingVertical: 9,
+    minHeight: 64,
   },
   rowOn: { backgroundColor: Theme.blue + '14' },
   goHuddle: { backgroundColor: Theme.violet },
   goRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   rowMain: { flex: 1, minWidth: 0 },
-  name: { fontSize: 14, color: Theme.text },
-  presence: { fontSize: 10.5, color: Theme.textMuted0, marginTop: 1 },
+  name: { fontSize: 15.5, fontWeight: '500', color: Theme.text },
+  presence: { fontSize: 12.5, color: Theme.textMuted, marginTop: 2 },
   presenceDot: {
     position: 'absolute',
     right: -2,
     bottom: -2,
-    width: 9,
-    height: 9,
-    borderRadius: 4.5,
-    borderWidth: 1.5,
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    borderWidth: 2.5,
     borderColor: Theme.bg,
   },
-  emptyText: { textAlign: 'center', padding: 24, fontSize: 12, color: Theme.textMuted0 },
+  emptyText: { textAlign: 'center', padding: 24, fontSize: 13.5, color: Theme.textMuted0 },
   hint: {
     textAlign: 'center',
-    fontSize: 10.5,
-    color: Theme.textMuted0,
-    paddingVertical: 8,
+    fontSize: 12,
+    color: Theme.textMuted,
+    paddingVertical: 10,
   },
 }));

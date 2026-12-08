@@ -5,6 +5,7 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { deleteBookmarkWithRevision } from "./bookmarkViewWrites";
+import { forgetVoice } from "./lib/voiceForget";
 
 // Deleting an account runs in budgeted background passes: an account with a
 // few hundred sessions holds far more rows than one mutation can delete inside
@@ -25,6 +26,18 @@ const AFTER_CONVERSATIONS: ReadonlyArray<readonly [string, string, string]> = [
   ["pending_messages", "by_user_status", "from_user_id"],
   ["managed_sessions", "by_user_id", "user_id"],
   ["side_answers", "by_user", "user_id"],
+  ["priorities", "by_user_workspace_status", "user_id"],
+  ["priority_pass_runs", "by_user_workspace_started", "user_id"],
+  ["priority_pass_schedules", "by_user_workspace", "user_id"],
+  ["priority_classifications", "by_user_workspace_at", "user_id"],
+  ["priority_unfiled", "by_user_workspace_at", "user_id"],
+  ["priority_corrections", "by_user_workspace_created", "user_id"],
+  // A person's voice samples (biometric): gone with the account.
+  ["voiceprints", "by_user", "user_id"],
+  // Their texts with codecast's line, then the paired phone itself.
+  ["channel_messages", "by_user_created", "user_id"],
+  ["phone_links", "by_user", "user_id"],
+  ["suggestion_outcomes", "by_user_created", "user_id"],
   ["notifications", "by_recipient", "recipient_user_id"],
   ["daemon_logs", "by_user_timestamp", "user_id"],
   ["reviews", "by_reviewer", "reviewer_user_id"],
@@ -49,6 +62,26 @@ async function deleteOwned(
     const rows = await (ctx.db as any)
       .query(table)
       .withIndex(index, (q: any) => q.eq(field, userId))
+      .take(budget);
+    for (const row of rows) await ctx.db.delete(row._id);
+    budget -= rows.length;
+  }
+  return budget;
+}
+
+// Texts from the person's number before it paired carry the handle but no
+// user_id, so the by-user sweep misses them. Runs while phone_links still
+// names the handles. Only a verified handle counts, and rows another account
+// owns stay.
+async function deletePrePairingTexts(ctx: MutationCtx, userId: Id<"users">, budget: number): Promise<number> {
+  const links = await ctx.db.query("phone_links").withIndex("by_user", (q) => q.eq("user_id", userId)).collect();
+  for (const link of links) {
+    if (budget <= 0) break;
+    if (!link.verified_at) continue;
+    const rows = await ctx.db
+      .query("channel_messages")
+      .withIndex("by_handle_kind", (q) => q.eq("handle", link.handle))
+      .filter((q) => q.eq(q.field("user_id"), undefined))
       .take(budget);
     for (const row of rows) await ctx.db.delete(row._id);
     budget -= rows.length;
@@ -82,6 +115,9 @@ export async function purgeAccountPass(ctx: MutationCtx, userId: Id<"users">): P
   budget -= bookmarks.length;
   if (budget <= 0) return true;
 
+  budget = await deletePrePairingTexts(ctx, userId, budget);
+  if (budget <= 0) return true;
+
   budget = await deleteOwned(ctx, userId, AFTER_CONVERSATIONS, budget);
   if (budget <= 0) return true;
 
@@ -104,6 +140,9 @@ export async function startAccountDeletion(ctx: MutationCtx) {
   const userId = await getAuthUserId(ctx);
   if (!userId) throw new Error("Not authenticated");
   if (!(await ctx.db.get(userId))) throw new Error("User not found");
+  // Before the memberships go: forgetting a voice scrubs the suggestions
+  // naming it in each of the person's teams, and asks engines to drop copies.
+  await forgetVoice(ctx, userId);
   await ctx.scheduler.runAfter(0, internal.accountDelete.purgeAccount, { user_id: userId });
   return { completed: true, message: "Account permanently deleted" };
 }

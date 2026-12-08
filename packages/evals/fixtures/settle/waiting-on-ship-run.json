@@ -1,0 +1,19 @@
+{
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "notes": "final message waits on CI and a ship run it started; nothing is handed to the human",
+  "label": {
+    "verdict": "machine_wait"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "Fix committed and sent through the change flow. CI and review are running on it now; the run merges and deploys on green and wakes me when it finishes."
+      },
+      {
+        "role": "user",
+        "content": "fix the flaky retry and ship it"
+      }
+    ]
+  }
+}

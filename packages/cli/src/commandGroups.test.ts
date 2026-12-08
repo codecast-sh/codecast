@@ -9,7 +9,8 @@
 
 import { describe, expect, test } from "bun:test";
 import { Command } from "commander";
-import { COMMAND_GROUPS, groupForToken, type GroupDeps } from "./commandGroups.js";
+import { COMMAND_GROUPS, type GroupDeps } from "./commandGroups.js";
+import { groupForToken } from "./commandGroupLookup.js";
 import { activateAllGroups, activateGroup, groupTokenInArgv, registerGroupStubs } from "./commandGroupActivation.js";
 import { commandTree, unknownCommandNextStep } from "./commandSuggestion.js";
 
@@ -17,7 +18,7 @@ const deps: GroupDeps = {
   getCliEndpoint: () => ({ siteUrl: "https://example.invalid", apiToken: "t" }),
   detectCurrentSessionId: () => null,
   resolveProjectId: async () => "p",
-  flow: { cliPost: async () => null, callingSession: () => undefined, realCwd: () => process.cwd(), readWorkspace: async () => ({ kind: "personal" }), writeWorkspace: async () => ({ kind: "personal" }), requireFlows: async () => {} },
+  flow: { cliPost: async () => null, callingSession: () => undefined, subjectSession: async () => undefined, realCwd: () => process.cwd(), readWorkspace: async () => ({ kind: "personal" }), directoryWorkspace: async () => ({ ws: { kind: "personal" }, ownsDefault: false, personal: false }), writeWorkspace: async () => ({ kind: "personal" }), requireFlows: async () => {} },
 };
 
 function freshProgram(): Command {

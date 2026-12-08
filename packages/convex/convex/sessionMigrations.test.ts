@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import {
-  isStaleMigration,
   matchesProject,
   performBeginSession,
   performCancelBatch,
@@ -13,12 +12,13 @@ import {
   performReapStale,
   performRunHere,
   performRetryFailed,
-  planMigration,
+  settleLateResume,
   reissueWaitingMigrations,
-  STALE_MIGRATION_MS,
-  summarizeBatch,
 } from "./sessionMigrations";
+import { isStaleMigration, planMigration, STALE_MIGRATION_MS, summarizeBatch } from "./lib/sessionMigrationPlan";
 import { canDaemonSeePendingMessage } from "./pendingMessages";
+import { templateMoveRefusal } from "./lib/templateHost";
+import { performReassignToDevice } from "./devices";
 
 // The bulk-migration rail, end to end on the fake db: planning, the fence,
 // the quiesce target, the one-transaction flip, and the reaper. Transfers
@@ -86,6 +86,15 @@ describe("planMigration", () => {
     ]);
   });
 
+  test("a row waiting in the work queue is skipped: nothing has started to move, and the drain must not start it twice", () => {
+    const { rows, skipped } = planMigration({
+      conversations: [{ ...base, _id: "queued", owner_device_id: LAPTOP, start_queue_key: 1 }, { ...base, _id: "live", owner_device_id: LAPTOP }],
+      devices, targetDeviceId: BOX, now: NOW,
+    });
+    expect(rows.map((r) => r.conversation_id)).toEqual(["live"]);
+    expect(skipped).toEqual([{ conversation_id: "queued", short_id: undefined, title: undefined, reason: "waiting in the work queue" }]);
+  });
+
   test("cloud → laptop: the destination executes, and an offline destination's row waits for it", () => {
     const ok = planMigration({ conversations: [{ ...base, _id: "x", owner_device_id: BOX }], devices, targetDeviceId: LAPTOP, now: NOW });
     expect(ok.rows).toHaveLength(1);
@@ -108,6 +117,7 @@ describe("planMigration", () => {
     const { rows, skipped } = planMigration({
       conversations: [
         { ...base, _id: "killed", owner_device_id: LAPTOP, inbox_killed_at: 1 },
+        { ...base, _id: "closed", owner_device_id: LAPTOP, inbox_dismissed_at: 1, inbox_closed_at: 1 },
         { ...base, _id: "sub", owner_device_id: LAPTOP, is_subagent: true, held: "a subagent moves with its parent" },
         { ...base, _id: "busy", owner_device_id: LAPTOP, migration: { batch_id: "mg-old" } },
         { ...base, _id: "placing", owner_device_id: BOX, cloud_placement: "pending" },
@@ -120,6 +130,8 @@ describe("planMigration", () => {
     expect(rows).toEqual([]);
     const reasons = Object.fromEntries(skipped.map((s) => [s.conversation_id, s.reason]));
     expect(reasons.killed).toContain("killed");
+    // A bulk move leaves a closed session where it is (it wakes there), as it does a killed one.
+    expect(reasons.closed).toContain("closed");
     expect(reasons.sub).toContain("subagent");
     expect(reasons.busy).toContain("mg-old");
     expect(reasons.placing).toContain("placed");
@@ -335,6 +347,16 @@ describe("beginSession — the fence", () => {
     expect(canDaemonSeePendingMessage(msg as any, conv(db, "c2"), ME as any, LAPTOP)).toBe(true);
   });
 
+  test("a session closed after the plan fails its row and is not fenced", async () => {
+    const db = fixtures();
+    const { rows } = await startedBatch(db, ["c1"]);
+    Object.assign(conv(db, "c1"), { inbox_dismissed_at: 7, inbox_closed_at: 7 });
+    const r = await performBeginSession({ db }, ME as any, { migration_id: rows[0].migration_id as any, device_id: LAPTOP }, NOW + 1);
+    expect(r).toEqual({ ok: false, reason: "the session was closed" });
+    expect(conv(db, "c1").migration).toBeUndefined();
+    expect(rowsOf(db)[0]).toMatchObject({ status: "failed", error: "the session was closed" });
+  });
+
   test("only the executor may begin a row, and only once", async () => {
     const db = fixtures();
     const { rows } = await startedBatch(db);
@@ -537,6 +559,47 @@ describe("runHere", () => {
     expect(row.session_error).toBeUndefined();
     expect(commands(db).some((c) => c.command === "resume_session" && c.target_device_id === LAPTOP)).toBe(true);
   });
+
+  test("a second press while the move is under way answers with the same batch; a press toward another machine says to cancel first", async () => {
+    const db = fixtures();
+    const first = await performRunHere({ db }, ME as any, { conversation_id: "c3", device_id: LAPTOP, request_id: "req-1" });
+    expect((first as any).batch_id).toBeDefined();
+    // Queued (no fence yet), then claimed (fenced): both answer with the running batch.
+    const again = await performRunHere({ db }, ME as any, { conversation_id: "c3", device_id: LAPTOP, request_id: "req-2" });
+    expect((again as any).batch_id).toBe((first as any).batch_id);
+    await performBeginSession({ db }, ME as any, { migration_id: rowsOf(db)[0]._id, device_id: rowsOf(db)[0].executor_device_id }, NOW);
+    const third = await performRunHere({ db }, ME as any, { conversation_id: "c3", device_id: LAPTOP, request_id: "req-3" });
+    expect((third as any).batch_id).toBe((first as any).batch_id);
+    expect(rowsOf(db)).toHaveLength(1);
+    await expect(performRunHere({ db }, ME as any, { conversation_id: "c3", device_id: LAPTOP2, request_id: "req-4" }))
+      .rejects.toThrow("already moving to MacBook; cancel that move first");
+  });
+
+  test("a cancelled queued move no longer blocks a new one", async () => {
+    const db = fixtures();
+    const first = await performRunHere({ db }, ME as any, { conversation_id: "c3", device_id: LAPTOP });
+    await performCancelBatch({ db }, ME as any, (first as any).batch_id);
+    const next = await performRunHere({ db }, ME as any, { conversation_id: "c3", device_id: LAPTOP });
+    expect((next as any).batch_id).not.toBe((first as any).batch_id);
+  });
+});
+
+describe("settleLateResume", () => {
+  test("a resume that reports after the runner gave up turns the move done", async () => {
+    const db = fixtures();
+    const { rows } = await startedBatch(db, ["c1"]);
+    const id = rows[0].migration_id as any;
+    await performBeginSession({ db }, ME as any, { migration_id: id, device_id: LAPTOP }, NOW);
+    const fin = await performFinishSession({ db }, ME as any, { migration_id: id, project_path: "/home/ubuntu/work/a", source_path: "/Users/me/src/repo/.codecast/worktrees/a" }, NOW + 5);
+    await performFailSession({ db }, ME as any, { migration_id: id, error: "Moved, but its daemon has not confirmed the resume." });
+    expect(rowsOf(db)[0].status).toBe("failed");
+    const resume = commands(db).find((c) => c._id === (fin as any).resume_command_id);
+    // Another session's resume leaves the row alone.
+    await settleLateResume({ db }, { ...resume, _id: "other-command" }, NOW + 10);
+    expect(rowsOf(db)[0].status).toBe("failed");
+    await settleLateResume({ db }, resume, NOW + 10);
+    expect(rowsOf(db)[0]).toMatchObject({ status: "done", error: undefined, finished_at: NOW + 10 });
+  });
 });
 
 describe("reaper", () => {
@@ -572,5 +635,52 @@ describe("summarizeBatch", () => {
     expect(s(["failed", "failed"]).state).toBe("failed");
     expect(s(["cancelled", "cancelled"]).state).toBe("cancelled");
     expect(s(["done", "cancelled"])).toMatchObject({ state: "partial", done: 1, cancelled: 1 });
+  });
+});
+
+// A role hired from a template runs from one checkout on one machine: its
+// release, its receipt and its bound secrets live there. Its standing session
+// may move only back to that machine.
+describe("a template role's standing session stays with its template", () => {
+  const home = { machine: "MacBook.local", dir: "/Users/me/src/repo" };
+  const standing = (over: any = {}) => ({ _id: "c1", short_id: "c1short", session_id: "s1", user_id: ME, owner_device_id: LAPTOP, agent_type: "claude_code", status: "active", project_path: "/Users/me/src/repo", title: "CMO", standing_role_id: "role-1", ...over });
+  const withInstance = (conv: any, instance: any) => {
+    const db = fixtures({ conversations: [conv] });
+    db._tables.org_template_instances = [{ _id: "inst-1", role_id: "role-1", phase: "ready", ...instance }];
+    return db;
+  };
+
+  test("the planner refuses any machine but the instance's home, and allows the move back", () => {
+    const devices = [
+      { device_id: LAPTOP, last_seen: ONLINE, label: "MacBook", hostname: "MacBook" },
+      { device_id: BOX, is_remote: true, last_seen: ONLINE, label: "Linux box", hostname: "ip-172-31-1-2" },
+    ];
+    const base = { session_id: "s", agent_type: "claude_code", status: "active" };
+    const out = planMigration({ conversations: [{ ...base, _id: "x", owner_device_id: LAPTOP, template_host: { ...home, device_id: LAPTOP } }], devices, targetDeviceId: BOX, now: NOW });
+    expect(out.rows).toEqual([]);
+    expect(out.skipped[0].reason).toBe("its template role runs from /Users/me/src/repo on MacBook; it can only move back there");
+    const back = planMigration({ conversations: [{ ...base, _id: "x", owner_device_id: BOX, template_host: { ...home, device_id: LAPTOP } }], devices, targetDeviceId: LAPTOP, now: NOW });
+    expect(back.rows.map((r) => r.direction)).toEqual(["to_local"]);
+    // An instance recorded before it named its device: the host name, without its domain, finds the home.
+    const older = planMigration({ conversations: [{ ...base, _id: "x", owner_device_id: BOX, template_host: home }], devices, targetDeviceId: LAPTOP, now: NOW });
+    expect(older.rows).toHaveLength(1);
+  });
+
+  test("a batch to a cloud host skips the standing session; a retired instance no longer holds it", async () => {
+    let db = withInstance(standing(), { host: { ...home, device_id: LAPTOP } });
+    let res = await performCreateBatch({ db }, ME as any, { conversation_ids: ["c1"], to_device_id: BOX }, NOW);
+    expect(res.batch_id).toBeNull();
+    expect(res.skipped[0].reason).toContain("it can only move back there");
+    db = withInstance(standing(), { host: { ...home, device_id: LAPTOP }, phase: "retired" });
+    res = await performCreateBatch({ db }, ME as any, { conversation_ids: ["c1"], to_device_id: BOX }, NOW);
+    expect(res.rows.map((r) => r.conversation_id)).toEqual(["c1"]);
+  });
+
+  test("the single-session moves refuse the same way", async () => {
+    const db = withInstance(standing(), { host: { ...home, device_id: LAPTOP } });
+    expect(await templateMoveRefusal({ db }, standing(), BOX)).toContain("it can only move back there");
+    expect(await templateMoveRefusal({ db }, standing(), LAPTOP)).toBeNull();
+    expect(await templateMoveRefusal({ db }, standing({ standing_role_id: undefined }), BOX)).toBeNull();
+    await expect(performReassignToDevice({ db }, ME as any, { conversation_id: "c1" as any, device_id: LAPTOP2 })).rejects.toThrow("This session can't move: its template role runs from /Users/me/src/repo on MacBook");
   });
 });

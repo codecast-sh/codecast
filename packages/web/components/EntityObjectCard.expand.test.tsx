@@ -90,3 +90,17 @@ for (const flat of [true, false]) {
     React.act(() => root.unmount());
   });
 }
+
+test("an open card's footer copies the object's page link without folding the card", async () => {
+  const copied: string[] = [];
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: async (t: string) => { copied.push(t); } }, configurable: true });
+  const root = mount(frame(false));
+  expand();
+  const footer = card().querySelector(".entity-card-expand")!;
+  const copy = [...footer.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Copy link")!;
+  expect(copy.textContent).toBe("Copy link");
+  await React.act(async () => { copy.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+  expect(copied).toEqual([expect.stringMatching(/^https?:\/\/[^/]+\/conversation\/jx7cwtb$/)]);
+  expect(card().getAttribute("aria-expanded")).toBe("true");
+  React.act(() => root.unmount());
+});

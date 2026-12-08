@@ -53,6 +53,12 @@ const NOT_YET_COVERED = new Set([
   // rows need seeds this world lacks (dynamic runs, session flow runs, proposals).
   // listForWorkflow answers only the workflow's owner: stricter than the matrix's workspace rule.
   "workflow_runs.listForWorkflow", "workflow_runs.listDynamicRuns", "sessionFlowRuns.forConversation", "sessionFlowRuns.forTeam", "orgProposals.list",
+  // Only open runs of change-taking flows (running, paused, failed); this world seeds completed runs of a plain flow.
+  // Its own suite (workflow_runs.shippingRuns.test.ts) holds team isolation, strangers and private sessions.
+  "workflow_runs.shippingRuns",
+  // Derived from the workspace goals (initiatives), which this world does not seed either
+  // (initiatives.webList above); covered together with them.
+  "envs.workspaceStandings",
 ]);
 
 type Ids = Awaited<ReturnType<typeof seed>>;
@@ -90,6 +96,12 @@ const FEED_CASES: Record<string, (ids: Ids) => Record<string, unknown>[]> = {
   "teamKit.webListTeamKitItems": () => [{}],
   // One team's deploy targets; a target is always a team's, so only the team placements exist.
   "deployTargets.view": (ids) => [{ team_id: ids.T }, { team_id: ids.O }],
+  // One team's pipelines (pipeline.md PL6), asked of both teams; a pipeline is always a team's.
+  "pipelines.forTeam": (ids) => [{ team_id: ids.T }, { team_id: ids.O }],
+  // Repository faces (repoIcons.ts), asked of every workspace a placement names and each identity's own.
+  "repoIcons.forWorkspace": (ids) => [...new Set([`team:${ids.T}`, `team:${ids.O}`, ...WHO.map((w) => `user:${ids[w]}`)])].map((workspace) => ({ workspace })),
+  // One team's checkouts, every device's (ct-98780), asked of both teams.
+  "checkouts.forTeam": (ids) => [{ team_id: ids.T }, { team_id: ids.O }],
   // One team's newest deploys across its targets, asked of both teams.
   "deployRefs.recentForTeam": (ids) => [{ team_id: ids.T }, { team_id: ids.O }],
   "ingest.searchGroups": (ids) => listArgs(ids).map((a) => ({ ...a, q: "boom" })),
@@ -104,12 +116,20 @@ const FEED_CASES: Record<string, (ids: Ids) => Record<string, unknown>[]> = {
   "workflow_runs.get": (ids) => Object.values(ids.rows.workflowRuns).map((id) => ({ id })),
   "workflow_runs.byIds": (ids) => [{ ids: Object.values(ids.rows.workflowRuns).map(String) }],
   "workflow_runs.listRuns": (ids) => [{}, { team_id: ids.T }, { team_id: ids.O }],
+  // The run each placement's session works in, asked of every such session: the run's own access decides.
+  "sessionFlowRuns.ofSession": (ids) => Object.values(ids.runSessions).map((conversation_id) => ({ conversation_id })),
+  // The runs that opened each placement's pull request, asked of every one: the run's own access decides.
+  "sessionFlowRuns.forPullRequest": (ids) => Object.values(ids.rows.prNumbers).map((number) => ({ repository: "acme/app", number: Number(number) })),
   "conversations.getMessageFeed": (ids) => [{ filter: "team" }, { filter: "team", activeTeamId: ids.T }, { filter: "team", activeTeamId: ids.O }, { filter: "my" }],
   // Mention indexes (useSyncMentionTasks/Docs/Plans): rows land in store.mentionIndex,
   // not a registry key, so FEED_TABLE names their table.
   "tasks.webMentionList": listArgs,
   "docs.webMentionList": listArgs,
   "plans.webMentionList": listArgs,
+  // One standing per env a goal names, keyed workspace|env.
+  "envs.workspaceStandings": listArgs,
+  // Every workspace a placement names and each identity's own, then all of the viewer's at once.
+  "priorities.list": (ids) => [{}, ...[`team:${ids.T}`, `team:${ids.O}`, ...WHO.map((w) => `user:${ids[w]}`)].map((workspace) => ({ workspace }))],
 };
 
 // Feeds outside the registry: the table whose seeded rows they return.
@@ -154,8 +174,8 @@ async function seed(t: ReturnType<typeof convexTest>) {
     const stranger = await user("Stranger");
     const removed = await user("Removed");
     const outsider = await user("Outsider");
-    const T = await db.insert("teams", { name: "T", created_at: now, invite_code: "t" });
-    const O = await db.insert("teams", { name: "O", created_at: now, invite_code: "o" });
+    const T = await db.insert("teams", { name: "T", created_at: now, invite_code: "t", features: { priorities: true } });
+    const O = await db.insert("teams", { name: "O", created_at: now, invite_code: "o", features: { priorities: true } });
     const join = (user_id: any, team_id: any, role = "member") => db.insert("team_memberships", { user_id, team_id, role, joined_at: now });
     await join(owner, T, "admin");
     await join(teammate, T);
@@ -171,28 +191,48 @@ async function seed(t: ReturnType<typeof convexTest>) {
     };
     let n = 0;
     const base = (place: string) => ({ title: `${place} row`, created_at: now, updated_at: now });
-    const rows: Record<string, Record<string, string>> = { tasks: {}, docs: {}, plans: {}, projects: {}, liveFlows: {}, sessionFlows: {}, flowMaps: {}, teamKitItems: {}, opsGroups: {}, opsEvents: {}, opsReplays: {}, teamDeploys: {}, messageFeed: {}, workflowRuns: {} };
+    const rows: Record<string, Record<string, string>> = { tasks: {}, docs: {}, plans: {}, projects: {}, liveFlows: {}, sessionFlows: {}, flowMaps: {}, teamKitItems: {}, opsGroups: {}, opsEvents: {}, opsReplays: {}, teamDeploys: {}, pipelines: {}, repoIcons: {}, checkouts: {}, messageFeed: {}, workflowRuns: {}, envStandings: {}, priorities: {}, prNumbers: {} };
     const groupRefs: Record<string, string> = {};
+    const runSessions: Record<string, string> = {};
     for (const [place, p] of Object.entries(placements)) {
       rows.tasks[place] = await db.insert("tasks", { ...p, ...base(place), short_id: `ct-${++n}`, task_type: "task", priority: "medium", source: "human", status: "open" });
       rows.docs[place] = await db.insert("docs", { ...p, ...base(place), content: "body", doc_type: "note", source: "human" });
       rows.plans[place] = await db.insert("plans", { ...p, ...base(place), short_id: `pl-${++n}`, status: "active", source: "human" });
       rows.projects[place] = await db.insert("projects", { ...p, ...base(place), status: "active" });
       const workflow_id = await db.insert("workflows", { ...p, name: `${place} flow`, slug: `${place}-flow`, nodes: [], edges: [], created_at: now, updated_at: now } as any);
-      const run = await db.insert("workflow_runs", { ...p, workflow_id, workflow_name: `${place} flow`, status: "completed", node_statuses: [], created_at: now, updated_at: now } as any);
+      // Each run opened its own pull request (sessionFlowRuns.forPullRequest reads runs by it).
+      const pr = ++n;
+      const run = await db.insert("workflow_runs", { ...p, workflow_id, workflow_name: `${place} flow`, status: "completed", node_statuses: [], pr: { repository: "acme/app", number: pr, first_head_sha: "a1", head_sha: "a1", at: now }, created_at: now, updated_at: now } as any);
       rows.workflowRuns[place] = run;
+      rows.prNumbers[place] = String(pr);
+      // The session that works in the run (sessionFlowRuns.ofSession reads its workflow_run_id).
+      runSessions[place] = await db.insert("conversations", {
+        user_id: p.user_id, ...(p.team_id ? { team_id: p.team_id } : {}), is_private: place !== "team" && place !== "other", workflow_run_id: run,
+        agent_type: "claude_code", session_id: `run-${place}`, started_at: now, updated_at: now, message_count: 0, status: "active",
+      } as any);
       rows.sessionFlows[place] = await db.insert("session_flows", { ...p, graph_hash: `g-${place}`, from: "graph", name: `${place} flow`, source: "", nodes: [], edges: [], file: "flow.cast", files: [], graph_nodes: [], first_run_id: run, last_run_at: now, created_at: now });
       // A live flow is a team's (createLiveFlowCore); the private one is the row its access rule must refuse.
       if (place !== "personal") rows.liveFlows[place] = await db.insert("live_flows", { ...p, workflow_id, on: false, changed_by: p.user_id, changed_at: now, created_at: now });
       // A flow map is one per workspace, so the private and personal placements share one.
       if (place !== "private") rows.flowMaps[place] = p.workspace;
+      // A goal naming one env: its standing's id is the goal's workspace and the env.
+      const env = `acme/${place}`;
+      await db.insert("initiatives", { ...p, ...base(place), short_id: `in-${++n}`, status: "active", project_ids: [], health: "none", envs: [{ env, level: "L0" }] } as any);
+      rows.envStandings[place] = `${p.workspace}|${env}`;
       rows.teamKitItems[place] = await db.insert("team_kit_items", { slug: `authored/${p.user_id}/skill/${place}-kit`, ...(p.team_id ? { team_id: p.team_id } : {}), workspace: p.workspace, kind: "skill", name: `${place}-kit`, author_user_id: p.user_id, current_version: 1, current_hash: `h-${place}`, surfaces: [], created_at: now, updated_at: now } as any);
     }
     // A session per placement, each with one typed prompt: the message feed's rows.
     // Sessions keep their own visibility axis, so private is a team-routed, unshared one.
+    // Each holds a priority of its owner's: a teammate reads one only through a session
+    // listed to the team, so the private placement's is the team's, held by the unshared session.
     for (const [place, p] of Object.entries(placements)) {
+      const priority_id = await db.insert("priorities", {
+        user_id: p.user_id, workspace: place === "private" ? `team:${T}` : p.workspace, short_id: `pri-${++n}`, title: `${place} row`, summary: "",
+        status: "active", steps: [], first_seen_at: now, last_active_at: now, pass_at: now, created_at: now, updated_at: now,
+      } as any);
+      rows.priorities[place] = priority_id;
       const conversation_id = await db.insert("conversations", {
-        user_id: p.user_id, ...(p.team_id ? { team_id: p.team_id } : {}), is_private: place === "private" || place === "personal",
+        priority_id, user_id: p.user_id, ...(p.team_id ? { team_id: p.team_id } : {}), is_private: place === "private" || place === "personal",
         agent_type: "claude_code", session_id: `s-${place}`, started_at: now, updated_at: now, message_count: 1, status: "active",
       } as any);
       rows.messageFeed[place] = await db.insert("messages", { conversation_id, message_uuid: `m-${place}`, role: "user", content: `${place} prompt`, timestamp: now } as any);
@@ -207,12 +247,18 @@ async function seed(t: ReturnType<typeof convexTest>) {
       groupRefs[place] = short_id;
       rows.opsEvents[place] = await db.insert("external_events", { ...ws, ...(p.team_id ? { team_id: p.team_id } : {}), source: "codecast", kind: "new", title: `boom ${place}`, source_id, group_id: group, dedupe_key: `ev-${place}`, created_at: now - 1_000 } as any);
       rows.opsReplays[place] = await db.insert("replays", { ...ws, source_id, short_id: `rp-${++n}`, provider: "sdk", external_id: `ext-${place}`, started_at: now - 5_000, counts: { clicks: 0, errors: 0, failed_requests: 0 }, group_ids: [], chunk_keys: [], created_at: now, updated_at: now } as any);
+      // A face carries only a workspace key, so the private placement shares the personal one's.
+      if (place !== "private") rows.repoIcons[place] = await db.insert("repo_icons", { workspace: p.workspace, repository: `acme/${place}-app` } as any);
       if (place === "team" || place === "other") {
         await db.insert("deploy_targets", { workspace: p.workspace, repository: "acme/app", name: "web", runs: "push", live: { kind: "marker" }, policy: "press", paths: [], publisher_user_id: p.user_id, published_at: now, updated_at: now } as any);
+        const repository = `acme/${place}-app`;
+        const lane = { slug: "change", label: "Change", base: "change", file: null, removed: [], graph: { nodes: [], edges: [] }, stations: [] };
+        rows.pipelines[place] = await db.insert("pipelines", { workspace: p.workspace, repository, change: lane, release: { ...lane, slug: "line-deploy", targets: [] }, hash: place, publisher_user_id: p.user_id, published_at: now, updated_at: now } as any);
+        rows.checkouts[place] = await db.insert("checkouts", { workspace: p.workspace, repository, device_id: `dev-${place}`, path: `/work/${place}`, report: { level: { state: "off", reason: "test" }, uncommitted: { total: 0, sessions: [], unattributed: [], unattributed_more: 0 } }, hash: place, reporter_user_id: p.user_id, reported_at: now, updated_at: now } as any);
         rows.teamDeploys[place] = await db.insert("deploys", { short_id: `dp-${++n}`, workspace: p.workspace, target: "web", repository: "acme/app", status: "live", trigger: "person", source: "test", event_ids: [], carries: [], created_at: now, updated_at: now } as any);
       }
     }
-    return { owner, teammate, stranger, removed, outsider, T, O, rows, groupRefs };
+    return { owner, teammate, stranger, removed, outsider, T, O, rows, groupRefs, runSessions };
   });
 }
 
@@ -230,6 +276,9 @@ const EXPECTED_FOR: Record<string, Record<Who, string[]>> = {
   liveFlows: { ...EXPECTED, owner: ["team"] },
   flowMaps: { ...EXPECTED, owner: ["personal", "team"] },
   teamDeploys: { ...EXPECTED, owner: ["team"] },
+  pipelines: { ...EXPECTED, owner: ["team"] },
+  repoIcons: { ...EXPECTED, owner: ["personal", "team"] },
+  checkouts: { ...EXPECTED, owner: ["team"] },
 };
 
 function rowIdsOf(result: unknown): string[] {

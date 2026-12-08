@@ -83,7 +83,8 @@ export const elementsSince = query({
     let caller: Caller;
     try {
       caller = await resolveCaller(ctx, args);
-      doc = await requireLiveDoc(ctx, caller.userId, args.doc_id);
+      // An archived artifact still opens, read only (every write refuses it).
+      doc = await requireLiveDoc(ctx, caller.userId, args.doc_id, { archived: "allow" });
     } catch {
       return null;
     }
@@ -104,7 +105,10 @@ export const elementsSince = query({
       // Who may edit, and whether the caller may.
       edit: head?.edit ?? "team",
       editors: (head?.editors ?? []).map(String),
-      can_edit: mayEditLive(doc, head, caller.userId),
+      can_edit: mayEditLive(doc, head, caller.userId) && !doc.archived_at,
+      ...(doc.archived_at ? { archived: true } : {}),
+      // Its owner, so a reader knows whether access is theirs to change.
+      owner: String(doc.user_id) === String(caller.userId),
       // How many element rows a complete copy of the doc holds; null when unknown.
       total: tracked(head) ? head!.rows : null,
       rev_sum: tracked(head) ? head!.rev_sum : null,
@@ -311,14 +315,15 @@ export const checkpoint = mutation({
  * owner sets it.
  */
 export const setEditAccess = mutation({
-  args: { doc_id: v.id("docs"), edit: v.union(v.literal("team"), v.literal("owners")), editors: v.optional(v.array(v.id("users"))) },
+  args: { doc_id: v.id("docs"), edit: v.union(v.literal("team"), v.literal("owners")), editors: v.optional(v.array(v.id("users"))), ...vCaller },
   handler: async (ctx, args) => {
-    const caller = await resolveCaller(ctx, {});
+    const caller = await resolveCaller(ctx, args);
     const doc = await requireLiveDoc(ctx, caller.userId, args.doc_id);
     // Its owner sets it, or an admin of its team (so a board is never locked for good when its owner leaves).
     if (String(doc.user_id) !== String(caller.userId) && !(await isTeamAdminOf(ctx, doc, caller.userId))) {
       throw new ConvexError("Only the artifact's owner or a team admin can change who edits it");
     }
+    if (!String(doc.workspace ?? "").startsWith("team:")) throw new ConvexError("Only you can open a personal artifact, so only you edit it; who edits is a choice for a team artifact");
     const editors: Id<"users">[] = [];
     for (const id of [...new Set((args.editors ?? []).map(String))].slice(0, 50)) {
       const uid = id as Id<"users">;
@@ -354,12 +359,12 @@ export const setEditAccess = mutation({
  * for a personal artifact.
  */
 export const editorCandidates = query({
-  args: { doc_id: v.id("docs") },
+  args: { doc_id: v.id("docs"), ...vCaller },
   handler: async (ctx, args) => {
     let caller: Caller;
     let doc: Doc<"docs">;
     try {
-      caller = await resolveCaller(ctx, {});
+      caller = await resolveCaller(ctx, args);
       doc = await requireLiveDoc(ctx, caller.userId, args.doc_id);
     } catch {
       return [];

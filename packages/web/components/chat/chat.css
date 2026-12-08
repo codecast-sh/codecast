@@ -104,7 +104,7 @@
   width: 100%;
   padding: 3px 6px;
   border-radius: 4px;
-  font-size: 12.5px;
+  font-size: var(--fs-ui);
   line-height: 1.5;
   color: var(--sol-text-muted);
   text-align: left;
@@ -446,6 +446,26 @@
   .ch-jump { animation: none; }
 }
 
+/* Over a selection of chat lines: hands the excerpt to a session. */
+.ch-sel-send {
+  position: absolute;
+  z-index: 20;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid color-mix(in srgb, var(--sol-blue) 45%, transparent);
+  border-radius: 8px;
+  background: var(--sol-card);
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--sol-text) 18%, transparent);
+  font-size: var(--fs-meta);
+  font-weight: 600;
+  color: var(--sol-blue);
+  white-space: nowrap;
+}
+.ch-sel-send:hover { background: color-mix(in srgb, var(--sol-blue) 12%, var(--sol-card)); }
+
 /* ── Send states ─────────────────────────────────────────────────────────── */
 
 /* Failed reads as loudly as a mention, because it is the one state the reader
@@ -551,7 +571,7 @@
 }
 
 .ch-msg-author {
-  font-size: 12.5px;
+  font-size: var(--fs-ui);
   font-weight: 600;
   color: var(--sol-text);
   min-width: 0;
@@ -593,8 +613,8 @@
 }
 
 .ch-msg-body {
-  font-size: 13px;
-  line-height: 1.58;
+  font-size: var(--fs-body);
+  line-height: 22px;
   color: var(--sol-text-secondary);
   overflow-wrap: anywhere;
   /* Prose gets a measure. Unbounded, a message ran 150 characters a line at
@@ -640,7 +660,7 @@
 }
 
 .ch-msg-deleted {
-  font-size: 12.5px;
+  font-size: var(--fs-ui);
   font-style: italic;
   color: var(--sol-text-muted);
 }
@@ -1014,7 +1034,7 @@ div.ch-reaction-tip {
 }
 
 .ch-call-lead {
-  font-size: var(--fs-meta);
+  font-size: var(--fs-ui);
   color: var(--sol-text-muted);
 }
 
@@ -2005,25 +2025,39 @@ div.ch-reaction-tip {
   box-shadow: 0 6px 20px color-mix(in srgb, var(--sol-text) 20%, transparent);
 }
 
-.ch-emoji-picker {
+/* Set by placeToolsPopover when the scroller would cut the popover off below. */
+.ch-emoji-picker[data-up],
+.ch-menu[data-up] {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+
+.ch-emoji-field {
   display: flex;
-  gap: 1px;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
 }
 
-.ch-emoji-picker-item {
-  display: grid;
-  place-items: center;
-  width: 26px;
+.ch-emoji-field-input {
+  width: 120px;
   height: 24px;
-  border-radius: 5px;
+  padding: 0 4px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--sol-text);
   font-size: 14px;
-  line-height: 1;
-  transition: background 100ms ease, transform 100ms ease;
 }
 
-.ch-emoji-picker-item:hover {
-  background: color-mix(in srgb, var(--sol-blue) 16%, transparent);
-  transform: translateY(-1px);
+.ch-emoji-field-input::placeholder {
+  color: var(--sol-text-dim);
+  font-size: 12px;
+}
+
+.ch-emoji-field-keys {
+  display: flex;
+  gap: 2px;
 }
 
 .ch-menu {
@@ -2129,7 +2163,7 @@ div.ch-reaction-tip {
   border-radius: 6px;
   background: var(--sol-card);
   color: var(--sol-text);
-  font-size: 13px;
+  font-size: var(--fs-body);
   line-height: 1.55;
   font-family: inherit;
   resize: vertical;
@@ -4089,7 +4123,7 @@ a.ch-slack-mark:hover { color: var(--sol-text); }
 @media (max-width: 640px) { .ch-community-links { display: none; } }
 
 /* Modern (.modern-style): words in the interface sans. */
-.modern-style :is(.ch-listen-handle, .ch-community-bar) { font-family: var(--font-ui, system-ui, sans-serif); }
+.ch-listen-handle:is(.modern-style *), .ch-community-bar:is(.modern-style *) { font-family: var(--font-ui, system-ui, sans-serif); }
 
 /* ── Modern (.modern-style on <html>): chat's controls are the app's
    primitives (components/ui/modernLook.ts), drawn from the same tokens: the

@@ -1,12 +1,14 @@
 // How each board element draws. Every element is one absolutely placed node
 // in world coordinates, in z order, memoized on its own row so a drag
 // re-renders only what moved (and the connectors attached to it).
-import { memo, useLayoutEffect, useRef, useState } from "react";
+import { memo, useContext, useLayoutEffect, useRef, useState } from "react";
+import { ArrowUpRight, ChevronRight } from "lucide-react";
 import {
   boardArtFor,
   connectorGeometry,
   labelSpot,
   elementBox,
+  frameCollapsed,
   shapeFontSize,
   shapeOutline,
   smoothPath,
@@ -19,8 +21,17 @@ import { formatKey } from "./boardMarks";
 import { RichText } from "./BoardRichText";
 import { RichEditor } from "./BoardRichEditor";
 import { EntityObjectCard } from "../EntityObjectCard";
+import { PageFavicon, PublishedPageEmbed } from "../PublishedPageEmbed";
+import { KeyCap } from "../KeyCap";
+import { usePageInfoRow } from "../../hooks/usePageInfo";
+import { useWatchEffect } from "../../hooks/useWatchEffect";
+import { pageOpenUrl } from "../../lib/publishedPageUrls";
+import { PAGE_ESCAPE_MESSAGE } from "../../../shared/render/pageTheme";
 import { colorToken, shapeFill, stickyFill, tint } from "./boardColors";
 import type { BoardEl } from "./boardTypes";
+import { FrameTitle, FrameTools } from "./BoardFrameParts";
+import { BoardSticker } from "./BoardSticker";
+import { BoardFrameContext } from "../../lib/boards/frameContext";
 
 export type EditProps = {
   /** This element's text is being edited in place. */
@@ -192,13 +203,41 @@ const ShapeView = memo(function ShapeView({ el, editing, onEditInput, onEditDone
   );
 });
 
-const FrameView = memo(function FrameView({ el, editing, onEditInput, onEditDone }: ViewProps) {
+type FrameProps = {
+  /** A frame the pointer is over: its controls show. */
+  hovered?: boolean;
+  /** A selected frame shows its controls too: a tap selects, and a touch screen has no hover. */
+  selected?: boolean;
+  /** A folded frame's "(n)", counted from the live board by its drawer (boardFolds' foldCount), so a held element added or deleted redraws the pill. */
+  held?: number;
+};
+
+const FrameView = memo(function FrameView({ el, editing, onEditInput, onEditDone, hovered, selected, held }: ViewProps & FrameProps) {
   const title = typeof el.title === "string" ? el.title : "";
-  return (
-    <div data-key={el.key} data-frame className="board-el board-frame" style={boxStyle(el, { background: tint(el.color ?? "gray", 7), borderColor: tint(el.color ?? "gray", 34) })}>
-      <div className="board-frame-title" data-part="frame-title" style={{ color: el.color ? colorToken(el.color) : "var(--sol-text-muted)" }}>
-        {editing ? <InlineEditor value={title} className="board-frame-title-edit" onInput={onEditInput} onDone={onEditDone} selectAll singleLine /> : title || "Frame"}
+  const folded = frameCollapsed(el);
+  const actions = useContext(BoardFrameContext);
+  const color = el.color ? colorToken(el.color) : "var(--sol-text-muted)";
+  const label = editing ? <InlineEditor value={title} className="board-frame-title-edit" onInput={onEditInput} onDone={onEditDone} selectAll singleLine /> : <FrameTitle el={el} title={title} />;
+  if (folded) {
+    // A folded frame is a pill, pressed and dragged as a whole (no data-frame: its body is not canvas).
+    return (
+      <div data-key={el.key} data-folded className="board-el board-frame board-frame-pill" style={boxStyle(el, { background: tint(el.color ?? "gray", 10), borderColor: tint(el.color ?? "gray", 34), color })}>
+        {actions.readOnly ? (
+          <span className="board-frame-pill-chev" aria-hidden><ChevronRight size={16} strokeWidth={1.75} /></span>
+        ) : (
+          <button type="button" data-board-ui className="board-frame-pill-chev" aria-label="Expand frame" title="Expand" onClick={() => actions.toggleFold(el.key)}>
+            <ChevronRight size={16} strokeWidth={1.75} />
+          </button>
+        )}
+        <span className="board-frame-pill-title">{label}</span>
+        <span className="board-frame-pill-count">({held ?? 0})</span>
       </div>
+    );
+  }
+  return (
+    <div data-key={el.key} data-frame className={`board-el board-frame${hovered ? " is-hovered" : ""}${selected ? " is-selected" : ""}`} style={boxStyle(el, { background: tint(el.color ?? "gray", 7), borderColor: tint(el.color ?? "gray", 34) })}>
+      <div className="board-frame-title" data-part="frame-title" style={{ color }}>{label}</div>
+      {!editing && <FrameTools el={el} />}
     </div>
   );
 });
@@ -259,6 +298,13 @@ const ImageView = memo(function ImageView({ el }: { el: BoardEl }) {
 
 const StampView = memo(function StampView({ el }: { el: BoardEl }) {
   const b = elementBox(el);
+  if (typeof el.who === "string") {
+    return (
+      <div data-key={el.key} className="board-el board-stamp board-sticker" style={boxStyle(el)}>
+        <BoardSticker el={el} />
+      </div>
+    );
+  }
   const art = boardArtFor(el.emoji);
   return (
     <div data-key={el.key} className="board-el board-stamp" style={boxStyle(el, { fontSize: b.w * 0.78 })}>
@@ -277,8 +323,84 @@ const CardView = memo(function CardView({ el, interactive }: { el: BoardEl; inte
   );
 });
 
+/** Which page on the board is entered (taking the pointer), and how to change it: given by an editable board, which
+ *  enters on a double-click or the selection bar. Without it the page keeps its own state (the shared view). */
+export type PageLiveProps = { pageLive?: boolean; onPageLive?(key: string | null): void };
+
+/**
+ * A published page, live: its header (title, caption, open in a new tab) over the page itself. The page takes no
+ * pointer until it is entered, so the board pans, selects, drags and resizes it like any element; entered, people
+ * scroll and click inside it, and Escape (in the page or on the board) or a press outside leaves.
+ */
+const PageView = memo(function PageView({ el, pageLive, onPageLive }: { el: BoardEl } & PageLiveProps) {
+  const slug = typeof el.slug === "string" ? el.slug : "";
+  const caption = typeof el.caption === "string" ? el.caption : "";
+  const info = usePageInfoRow(slug);
+  const title = (info && !info.missing && !info.locked && info.title) || "Published page";
+  const controlled = !!onPageLive;
+  const [own, setOwn] = useState(false);
+  const live = controlled ? !!pageLive : own;
+  const setLive = (on: boolean) => (onPageLive ? onPageLive(on ? el.key : null) : setOwn(on));
+  const setLiveRef = useRef(setLive);
+  setLiveRef.current = setLive;
+  const ref = useRef<HTMLDivElement | null>(null);
+  useWatchEffect(() => {
+    if (!live) return;
+    const node = ref.current;
+    node?.querySelector("iframe")?.focus();
+    const leave = () => setLiveRef.current(false);
+    const onMessage = (e: MessageEvent) => {
+      if ((e.data as { type?: unknown } | null)?.type !== PAGE_ESCAPE_MESSAGE || !e.source || e.source !== node?.querySelector("iframe")?.contentWindow) return;
+      leave();
+      (node.closest("[data-board]") as HTMLElement | null)?.focus({ preventScroll: true });
+    };
+    // The selection bar drives the entered page (its Done toggles it), so a press there is the bar's to act on.
+    const onPress = (e: PointerEvent) => {
+      const target = e.target as Element | null;
+      if (!node?.contains(target) && !target?.closest?.(".board-bar")) leave();
+    };
+    // An editable board backs out of the page on its own Escape, a layer before the selection.
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") leave(); };
+    window.addEventListener("message", onMessage);
+    window.addEventListener("pointerdown", onPress, true);
+    if (!controlled) window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("message", onMessage);
+      window.removeEventListener("pointerdown", onPress, true);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [live, controlled]);
+  return (
+    <div
+      ref={ref}
+      data-key={el.key}
+      className={`board-el board-page${live ? " is-live" : ""}`}
+      data-board-wheel-frame
+      style={boxStyle(el)}
+      onDoubleClick={controlled ? undefined : (e) => { e.stopPropagation(); setLive(true); }}
+    >
+      <div className="board-page-head">
+        <PageFavicon className="h-4 w-4" />
+        <span className="board-page-title" title={title}>{title}</span>
+        <span className="board-page-caption" title={caption || undefined}>{caption}</span>
+        {live ? (
+          <button type="button" data-page-action className="board-page-act" onClick={() => setLive(false)}>
+            Done <KeyCap size="xs">Esc</KeyCap>
+          </button>
+        ) : !controlled ? (
+          <button type="button" data-page-action className="board-page-act" onClick={() => setLive(true)}>Interact</button>
+        ) : null}
+        <a data-page-action className="board-page-act" href={pageOpenUrl(slug)} target="_blank" rel="noopener noreferrer" title="Open in a new tab" aria-label="Open in a new tab">
+          <ArrowUpRight size={15} strokeWidth={1.75} />
+        </a>
+      </div>
+      <div className="board-page-body">{slug ? <PublishedPageEmbed slug={slug} fill /> : null}</div>
+    </div>
+  );
+});
+
 /** One element, dispatched by kind. Connectors are drawn by ConnectorView with their ends. */
-export const BoardElementView = memo(function BoardElementView(props: ViewProps & { interactive?: boolean }) {
+export const BoardElementView = memo(function BoardElementView(props: ViewProps & PageLiveProps & FrameProps & { interactive?: boolean }) {
   switch (props.el.kind) {
     case "sticky": return <StickyView {...props} />;
     case "text": return <TextView {...props} />;
@@ -288,6 +410,7 @@ export const BoardElementView = memo(function BoardElementView(props: ViewProps 
     case "image": return <ImageView el={props.el} />;
     case "stamp": return <StampView el={props.el} />;
     case "card": return <CardView el={props.el} interactive={props.interactive} />;
+    case "page": return <PageView el={props.el} pageLive={props.pageLive} onPageLive={props.onPageLive} />;
     default: return null;
   }
 });

@@ -18,7 +18,8 @@
 // lookups.
 
 import type { CapabilityKind } from "./capabilities";
-import type { ModelOption } from "./modelOptions";
+import type { DynamicKeyShape, ModelOption } from "./modelOptions";
+import { ANTIGRAVITY_CLIENT } from "./antigravityClient";
 import { CLOUD_AGENT_PROVIDERS, cloudAgentLaunchModelOptions } from "./cloudAgents";
 import {
   CLAUDE_MODEL_OPTIONS,
@@ -34,15 +35,26 @@ import {
   PI_EFFORT_LEVELS,
   GROK_EFFORT_LEVELS,
   MUSE_EFFORT_LEVELS,
-  isDynamicModelKey,
+  isDynamicKeyOfShape,
   dynamicModelOption,
+  featuredModelOptions,
 } from "./modelOptions";
 
 /** The single named union for a supported agent client — the daemon's
  *  agent-type spelling and the registry key. Every id but `codecast` is a
  *  local CLI a daemon launches (LocalAgentClientId); `codecast` is the hosted
  *  assistant, whose turns run in codecast's backend (plan pl-840). */
-export type AgentClientId = "claude" | "codex" | "cursor" | "gemini" | "opencode" | "pi" | "grok" | "muse" | "codecast";
+export type AgentClientId =
+  | "claude"
+  | "codex"
+  | "cursor"
+  | "gemini"
+  | "opencode"
+  | "pi"
+  | "grok"
+  | "muse"
+  | "antigravity"
+  | "codecast";
 
 /** The clients a daemon launches, watches and drives through a pane. */
 export type LocalAgentClientId = Exclude<AgentClientId, "codecast">;
@@ -81,6 +93,7 @@ export type ConvexAgentType =
   | "pi"
   | "grok"
   | "muse"
+  | "antigravity"
   | "codecast";
 
 const CONVEX_BY_ID: Record<AgentClientId, ConvexAgentType> = {
@@ -92,6 +105,7 @@ const CONVEX_BY_ID: Record<AgentClientId, ConvexAgentType> = {
   pi: "pi",
   grok: "grok",
   muse: "muse",
+  antigravity: "antigravity",
   codecast: "codecast",
 };
 
@@ -127,6 +141,8 @@ export function fromConvexAgentType(agentType: string | null | undefined): Agent
       return "grok";
     case "muse":
       return "muse";
+    case "antigravity":
+      return "antigravity";
     case "codecast":
       return "codecast";
     default:
@@ -178,6 +194,7 @@ export function parseExecutionAgentClientId(agentType: unknown): LocalAgentClien
     case "pi":
     case "grok":
     case "muse":
+    case "antigravity":
       return agentType;
     default:
       throw new InvalidExecutionAgentTypeError(agentType);
@@ -197,7 +214,28 @@ export interface AgentModelConfig {
    *  is a per-device fact (opencode, pi). Any well-formed `provider/model` key is
    *  a valid wire value — findModelOption synthesizes its option — and pickers
    *  render from the device's heartbeat-reported model inventory. */
-  dynamic?: boolean;
+  dynamic?: boolean | "bare";
+}
+
+/** The key shape a dynamic client's inventory uses, or null for a static
+ *  client. `true` is the `provider/model` namespace (opencode, pi); "bare" a
+ *  client's own catalog ids (antigravity's `agy models`). */
+function dynamicShape(cfg: AgentModelConfig | undefined): DynamicKeyShape | null {
+  if (!cfg?.dynamic) return null;
+  return cfg.dynamic === "bare" ? "bare" : "path";
+}
+
+/** Whether `key` is a model the client's device inventory can name. */
+export function isDynamicKeyFor(agentType: string | undefined, key: string): boolean {
+  const shape = dynamicShape(AGENT_MODEL_CONFIG[modelAgentKey(agentType)]);
+  return !!shape && isDynamicKeyOfShape(key, shape);
+}
+
+/** The featured head of a dynamic client's picker from a device inventory. */
+export function featuredModelsFor(agentType: string | undefined, inventory: string[]): ModelOption[] {
+  const cfg = AGENT_MODEL_CONFIG[modelAgentKey(agentType)];
+  const shape = dynamicShape(cfg);
+  return shape ? featuredModelOptions(inventory, shape, cfg?.models ?? []) : [];
 }
 
 /** How the daemon tails a client's transcripts on disk. `json-store` is reserved
@@ -436,7 +474,7 @@ export interface AgentPaneReadiness {
 }
 
 /** What every client declares, local or hosted. */
-interface AgentClientCommon {
+export interface AgentClientCommon {
   /** Stable internal id — the daemon's agent-type spelling and the registry key. */
   id: AgentClientId;
   /** The spelling the Convex schema / wire protocol uses. */
@@ -606,7 +644,7 @@ const MUSE_MODEL: AgentModelConfig = {
 };
 
 /**
- * The eight local clients, populated from the facts currently hardcoded across
+ * The nine local clients, populated from the facts currently hardcoded across
  * the daemon (binaries, resume commands, transcript roots, watcher kinds, tmux
  * prefixes, prompt-ready glyphs). Every daemon, launch, tmux, watcher and
  * picker path iterates THIS map, so the hosted client never reaches one.
@@ -1073,6 +1111,7 @@ export const LOCAL_AGENT_CLIENTS: Record<LocalAgentClientId, AgentClientDescript
       // forkCmd (no native fork), liveEvents (no event bus researched).
     },
   },
+  antigravity: ANTIGRAVITY_CLIENT,
   gemini: {
     // Unpinned and last: Google retired Gemini CLI for consumer accounts on
     // 2026-06-18 in favor of Antigravity CLI (`agy`). Kept for existing sessions.
@@ -1225,25 +1264,9 @@ export const AGENT_PICKER_OPTIONS: AgentPickerOption[] = (Object.values(AGENT_CL
   hosted: d.executionTransports.includes("hosted"),
 }));
 
-/** The agents a user has pinned: their own list (users.pinned_agents) once
- *  they have set one, else every client pinned by default. Unknown ids drop. */
-export function pinnedAgentIds(pins: readonly string[] | null | undefined): AgentClientId[] {
-  const all = Object.values(AGENT_CLIENTS) as AgentClientCommon[];
-  if (pins) return all.filter((d) => pins.includes(d.id)).map((d) => d.id);
-  return all.filter((d) => d.pinnedByDefault !== false).map((d) => d.id);
-}
-
 /** Whether `id` is a client a user may pin (users.setPinnedAgents). */
 export function isPinnableAgentId(id: string): id is AgentClientId {
   return Object.prototype.hasOwnProperty.call(AGENT_CLIENTS, id);
-}
-
-/** A new-conversation picker's row: the pinned agents plus `keep` (the agent
- *  the conversation already has, or the default) so it always names itself. */
-export function pinnedPickerOptions(pins: readonly string[] | null | undefined, keep?: AgentClientId | null): AgentPickerOption[] {
-  const shown = new Set<AgentClientId>(pinnedAgentIds(pins));
-  if (keep) shown.add(keep);
-  return AGENT_PICKER_OPTIONS.filter((o) => shown.has(o.id));
 }
 
 /** The registry's name for an agent_type in either spelling (and the legacy
@@ -1255,14 +1278,6 @@ export function agentDisplayName(agentType: string | null | undefined): string {
   if (agentType === "codex_cli") return AGENT_CLIENTS.codex.displayName;
   if (!isPinnableAgentId(agentType) && !(Object.values(CONVEX_BY_ID) as string[]).includes(agentType)) return agentType;
   return AGENT_CLIENTS[fromConvexAgentType(agentType)].displayName;
-}
-
-/** The agent row a picker shows: the pinned agents, plus `keep` (the agent a
- *  session already runs) so an unpinned one still names itself. Registry order. */
-export function pinnedLaunchOptions(pins: readonly string[] | null | undefined, keep?: AgentClientId | null): AgentLaunchOption[] {
-  const shown = new Set<AgentClientId>(pinnedAgentIds(pins));
-  if (keep) shown.add(keep);
-  return AGENT_LAUNCH_OPTIONS.filter((o) => shown.has(o.id));
 }
 
 /** The launch-time model/effort rail for a blank session: effort gains the
@@ -1420,7 +1435,7 @@ export function findModelOption(agentType: string | undefined, key: string): Mod
   // accept inventory-sourced models without a per-layer allowlist. The key
   // charset is a subset of the daemon's SAFE_ARG_RE, so the synthesized
   // cliAlias is launch-safe by construction.
-  if (cfg?.dynamic && isDynamicModelKey(key)) return dynamicModelOption(key);
+  if (isDynamicKeyFor(agentType, key)) return dynamicModelOption(key);
   return undefined;
 }
 
@@ -1436,7 +1451,7 @@ export function modelOptionKey(model: string | undefined | null, agentType: stri
   if (!model || !cfg) return "default";
   // Dynamic clients store the full `provider/model` string as both the wire key
   // and the row's model stamp — it IS the option key.
-  if (cfg.dynamic && isDynamicModelKey(model)) return model;
+  if (cfg.dynamic && isDynamicKeyFor(agentType, model) && !cfg.models.some((m) => m.key !== "default" && model.startsWith(`${m.key}-`))) return model;
   const bare = model.startsWith("claude-") ? model.slice("claude-".length) : model;
   // Exact match wins over a versioned-prefix match so a longer key ("gpt-5.4-mini")
   // isn't swallowed by a shorter one that prefixes it ("gpt-5.4"); the prefix pass
@@ -1473,10 +1488,12 @@ export function modelFitsAgent(model: string | undefined | null, agentType: stri
   if (modelOptionKey(model, agentType) !== "default") return true;
   const mine = modelAgentKey(agentType);
   const cfg = AGENT_MODEL_CONFIG[mine];
-  if (cfg?.dynamic && isDynamicModelKey(model)) return true;
+  if (isDynamicKeyFor(agentType, model)) return true;
   for (const other of Object.keys(AGENT_MODEL_CONFIG)) {
     if (other === mine) continue;
-    if (modelOptionKey(model, other) !== "default") return false;
+    // Only another agent's own catalog claims a model: an open inventory
+    // namespace (agy's bare ids) would claim every id there is.
+    if (modelOptionKey(model, other) !== "default" && !isDynamicKeyFor(other, model)) return false;
   }
   return true;
 }

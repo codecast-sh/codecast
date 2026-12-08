@@ -26,6 +26,8 @@ export type SessionIndexRow = {
   agent_type: string;
   updated_at: number;
   message_count: number;
+  /** The team it routes to, null for a personal session: the palette marks a session from another workspace. */
+  team_id: string | null;
 };
 
 const cut = (text: string | null | undefined) => (text ? clipText(text, TEXT_CUT) : null);
@@ -40,6 +42,7 @@ function indexRowOf(conv: Doc<"conversations">): SessionIndexRow {
     agent_type: conv.agent_type,
     updated_at: conv.updated_at,
     message_count: conv.message_count ?? 0,
+    team_id: conv.team_id ?? null,
   };
 }
 

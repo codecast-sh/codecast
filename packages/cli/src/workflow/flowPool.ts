@@ -6,9 +6,10 @@
 // flows to this machine's cache.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { foldFlow, flowPathWords, type PoolFlowSummary } from "@codecast/shared/contracts/flowPool";
+import { defaultFlowOf, foldFlow, flowPathWords, retiredFlowLine, type PoolFlowSummary } from "@codecast/shared/contracts/flowPool";
 import { graphExtends, parseWorkflowSource, validateWorkflow } from "./parser.js";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./templates.js";
+import { decideStart, safeStartFacts } from "./startFacts.js";
 import { DEFAULT_LINE_SLUG, DEFAULT_STEPS_LABEL } from "@codecast/shared/contracts/lineSlug";
 import type { WorkflowGraph } from "./types.js";
 import { defaultFlowsCache, writeTeamFlowIndex } from "./teamFlowIndex.js";
@@ -38,6 +39,8 @@ export type PushedPoolRow = {
   workspace?: string | null;
   by?: string | null;
   mine?: boolean;
+  /** workflows.updated_at: of two published under one name, the newer is the one a save pins (segmentDrift.ts). */
+  updated_at?: number;
   /** workflows.runs_from (ct-70169). */
   runs_from?: "library" | "repo" | null;
   /** Each station's text as pushed (its own file's text, includes taken in). */
@@ -59,6 +62,8 @@ export function materializePushedFlow(row: PushedPoolRow, cacheRoot = defaultFlo
     const abs = path.resolve(dir, rel);
     if (!abs.startsWith(dir + path.sep)) return null;
     if (fs.existsSync(abs) && fs.readFileSync(abs, "utf-8") === text) return abs;
+    // An older CLI wrote a base at its bare slug: a plain file where this one needs the base's station folder.
+    if (fs.statSync(path.dirname(abs), { throwIfNoEntry: false })?.isFile()) fs.rmSync(path.dirname(abs));
     fs.mkdirSync(path.dirname(abs), { recursive: true });
     fs.writeFileSync(abs, text);
     return abs;
@@ -73,8 +78,11 @@ export function materializePushedFlow(row: PushedPoolRow, cacheRoot = defaultFlo
   };
   const file = write(row.origin?.file ?? `${row.slug}.cast`, row.source) ?? write(`${row.slug}.cast`, row.source)!;
   // A variant's base sits where its `extends` reads it, with its stations' files, so the variant parses here.
+  // A base named by slug sits beside it as `<slug>.cast`, where the parser looks for it: written as the bare slug, it
+  // took the name of the base's own station folder (`change/fix.md`), and every pool read failed.
   const ext = graphExtendsOf(row.source);
-  if (base && ext && write(path.relative(dir, path.resolve(path.dirname(file), ext)), base.source)) files(base);
+  const baseFile = ext && /^[\w-]+$/.test(ext) ? `${ext}.cast` : ext;
+  if (base && baseFile && write(path.relative(dir, path.resolve(path.dirname(file), baseFile)), base.source)) files(base);
   files(row);
   return file;
 }
@@ -93,39 +101,44 @@ export function repoFlowsDir(cwd: string): string | null {
  * published ones (`pushed`) neither names, each slug once. A draft (an import its session has not made general yet)
  * is offered only to that session (`session`, its id or short id).
  */
-export function poolFlows(cwd: string, session?: string | null, pushed: ReadonlyArray<PushedPoolRow> = [], cacheRoot = defaultFlowsCache()): PoolFlow[] {
+export function poolFlows(cwd: string, session?: string | null, published: ReadonlyArray<PushedPoolRow> = [], cacheRoot = defaultFlowsCache()): PoolFlow[] {
   const out: PoolFlow[] = [];
+  // A run of a flow the library retired left a row of that name behind, which nothing shadows any more: it never joins.
+  const pushed = published.filter((row) => !retiredFlowLine(row.slug));
   const dir = repoFlowsDir(cwd);
-  // Every team flow the repo and the shipped flows do not name is written and indexed before any flow is read, so a
-  // flow here (or another team flow) can use one as a segment (teamFlowIndex.ts).
-  const repoSlugs = new Set((dir ? fs.readdirSync(dir) : []).filter((f) => f.endsWith(".cast")).map((f) => f.replace(/\.cast$/, "")));
-  const team = pushed.filter((row) => row.source && !repoSlugs.has(row.slug) && !Object.prototype.hasOwnProperty.call(BUILTIN_WORKFLOW_TEMPLATES, row.slug));
+  const newest = new Map<string, PushedPoolRow>();
+  for (const row of pushed) if (!newest.has(row.slug)) newest.set(row.slug, row);
+  // Every team flow the shipped flows do not name is written and indexed before any flow is read, so a flow here (or
+  // another team flow) can use one as a segment (teamFlowIndex.ts). One this checkout's `.codecast/flows` also names is
+  // indexed too: the index is the machine's, and a daemon run anywhere reads it; the repo's own file still wins here,
+  // because the parser reads the repo before the index (parser.ts resolveFlowSource).
+  const team = [...newest.values()].filter((row) => row.source && !Object.prototype.hasOwnProperty.call(BUILTIN_WORKFLOW_TEMPLATES, row.slug));
   writeTeamFlowIndex(new Map(team.map((row) => [row.slug, materializePushedFlow(row, cacheRoot)] as const)), cacheRoot);
   const own = new Set<string>();
+  // Each flow is listed as a run here takes it: a direct repository's change shows its direct stages.
+  const facts = safeStartFacts(cwd);
   if (dir) {
     for (const f of fs.readdirSync(dir).filter((f) => f.endsWith(".cast")).sort()) {
       const slug = f.replace(/\.cast$/, "");
       own.add(slug);
       const file = path.join(dir, f);
-      const flow = describeFlow(slug, fs.readFileSync(file, "utf-8"), "repo", file, dir);
+      const flow = describeFlow(slug, fs.readFileSync(file, "utf-8"), "repo", file, dir, facts);
       if (flow.draft && !(session && (session.startsWith(flow.draft) || flow.draft.startsWith(session)))) continue;
       out.push(flow);
     }
   }
   for (const [slug, src] of Object.entries(BUILTIN_WORKFLOW_TEMPLATES)) {
     if (own.has(slug) || !joinsPool(slug, src)) continue;
-    out.push(describeFlow(slug, src, "shipped", null, dir ?? undefined));
+    out.push(describeFlow(slug, src, "shipped", null, dir ?? undefined, facts));
   }
   const named = new Set(out.map((f) => f.slug));
-  const newest = new Map<string, PushedPoolRow>();
-  for (const row of pushed) if (!newest.has(row.slug)) newest.set(row.slug, row);
   for (const row of pushed) {
     if (named.has(row.slug) || !row.source) continue;
     named.add(row.slug);
     const base = newest.get(extendsSlug(graphExtendsOf(row.source)) ?? "");
     const file = materializePushedFlow(row, cacheRoot, base);
     const where = row.workspace?.startsWith("team:") ? "team" : "pushed";
-    out.push({ ...describeFlow(row.slug, row.source, where, file), by: row.mine ? null : row.by ?? null, runs_from: row.runs_from ?? null });
+    out.push({ ...describeFlow(row.slug, row.source, where, file, undefined, facts), by: row.mine ? null : row.by ?? null, runs_from: row.runs_from ?? null });
   }
   return out;
 }
@@ -139,11 +152,12 @@ export function joinsPool(slug: string, src: string): boolean {
   return slug === DEFAULT_LINE_SLUG || /graph\s*\[[^\]]*\bkind\s*=/.test(src);
 }
 
-/** One flow in the pool's terms, from its source. A flow that does not parse is listed with why. */
-export function describeFlow(slug: string, src: string, where: PoolWhere, file: string | null, dir?: string): PoolFlow {
+/** One flow in the pool's terms, from its source. A flow that does not parse is listed with why. `facts`: the checkout's,
+ *  which decide its start as a run there decides it (startFacts.ts). */
+export function describeFlow(slug: string, src: string, where: PoolWhere, file: string | null, dir?: string, facts: Record<string, string> = {}): PoolFlow {
   let graph: WorkflowGraph;
   try {
-    graph = parseWorkflowSource(src, file ? path.dirname(file) : dir);
+    graph = decideStart(parseWorkflowSource(src, file ? path.dirname(file) : dir), facts);
   } catch (err) {
     return { slug, kind: "line", label: slug, description: null, takes: [], draft: null, where, file, extends: extendsSlug(graphExtendsOf(src)), stations: [], ends: [], uses: [], errors: [err instanceof Error ? err.message : String(err)] };
   }
@@ -172,6 +186,11 @@ function graphExtendsOf(src: string): string | undefined {
 export const extendsSlug = (ext: string | null | undefined): string | null => (ext ? path.basename(ext).replace(/\.cast$/, "") : null);
 
 const titleOf = (slug: string) => slug.replace(/[-_]+/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+
+/** The flow a nameless `cast flow run` sends a change through: the workspace's default (`default_flow` on its pool read)
+ *  by the web's rule (defaultFlowOf), among the flows here that parse. Null when no flow here takes a session's change. */
+export const workspaceDefaultFlow = (pool: ReadonlyArray<PoolFlow>, workspaceSlug: string | null | undefined): PoolFlow | null =>
+  defaultFlowOf(pool.filter((f) => !f.errors.length && !f.draft), workspaceSlug);
 
 /** One line for a flow: `check  segment  branch  Verify` style, for `cast flow ls`. */
 export function flowLine(f: PoolFlow): string {

@@ -6,7 +6,7 @@ import { mutation, query } from "./functions";
 import type { QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { RESOURCE_STALE_MS, evaluateOffloadRequirements } from "@codecast/shared/contracts";
-import { heldReason, movabilityFacts, performCreateBatch, planMigration } from "./sessionMigrations";
+import { heldReason, movabilityFacts, performCreateBatch, planMigration, templateHostOf } from "./sessionMigrations";
 import { latestRehearsal } from "./moveRehearsals";
 import { invalidBringPaths, rehearsalPending } from "@codecast/shared/contracts/moveRehearsal";
 
@@ -125,10 +125,11 @@ async function offloadChecks(ctx: QueryCtx, userId: Id<"users">, args: CheckArgs
     : "The laptop has not reported its resources yet; try again once it does");
   const checks: Check[] = [];
   const groups = new Map<string, Id<"conversations">[]>();
-  const facts = await movabilityFacts(ctx, userId);
+  const convs = await Promise.all(args.selections.map((s) => ctx.db.get(s.conversation_id)));
+  const facts = await movabilityFacts(ctx, userId, convs.filter((c) => c !== null));
   const busyParents = await parentsOfRunningChildren(ctx, userId, source.snapshot.processes);
-  for (const selection of args.selections) {
-    const conv = await ctx.db.get(selection.conversation_id);
+  for (const [i, selection] of args.selections.entries()) {
+    const conv = convs[i];
     if (!conv || conv.user_id !== userId || conv.session_id !== selection.session_id || conv.owner_device_id !== args.source_device_id) return refused("Session ownership changed; refresh the selection");
     const blockers: string[] = [];
     const activeMove = await ctx.db.query("session_migrations").withIndex("by_conversation", q => q.eq("conversation_id", conv._id))
@@ -146,7 +147,7 @@ async function offloadChecks(ctx: QueryCtx, userId: Id<"users">, args: CheckArgs
       targetOnline: !!target && now - target.last_seen <= RESOURCE_STALE_MS,
       targetWakeable: !!target?.cloud_host, readiness: target?.host_readiness,
       targetSample: fresh(targetReport) ? targetReport?.snapshot.sample : undefined, now });
-    const plan = planMigration({ conversations: [{ ...conv, held: heldReason(conv, facts) }], devices, targetDeviceId: selection.destination_id, now });
+    const plan = planMigration({ conversations: [{ ...conv, held: heldReason(conv, facts), template_host: await templateHostOf(ctx, conv) }], devices, targetDeviceId: selection.destination_id, now });
     blockers.push(...policy.blockers, ...plan.skipped.map(s => s.reason));
     // The source machine's rehearsal, when one is recent: what would stop the
     // transfer is a blocker, what the session would miss there is confirmed.

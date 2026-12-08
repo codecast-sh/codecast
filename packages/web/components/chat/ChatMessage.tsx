@@ -16,7 +16,7 @@ import { remarkChatMentions, channelNameMap } from "../../lib/remarkChatMentions
 import { remarkEntityCards } from "../../lib/remarkEntityCards";
 import { compactAge } from "../../lib/threadState";
 import { copyToClipboard, sharePageUrl } from "../../lib/utils";
-import { threadRootOf, type ChatMessageView } from "./chatTypes";
+import { reactorNames, threadRootOf, type ChatMessageView } from "./chatTypes";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
 import { ChatVoiceBubble } from "./ChatVoiceBubble";
 import { ChatAttachments } from "./ChatAttachments";
@@ -31,6 +31,7 @@ import { useInboxStore } from "../../store/inboxStore";
 import { RoundStrip } from "./RoundStrip";
 import { HandToAgentReview } from "./HandToAgent";
 import { isConvexId } from "../../lib/entityLinks";
+import { ReactionEmojiField } from "./ReactionEmojiField";
 // One chat message.
 //
 // The row is a two column grid: a fixed gutter (--ch-gutter in chat.css) and the body. When a message
@@ -55,6 +56,28 @@ function clockTime(ts: number): string {
   return HOVER_TIME.format(new Date(ts));
 }
 
+/** Ref callback for a toolbar popover (the menu, the emoji picker). They open
+ *  below the toolbar, and the list's scroller clips them: on the last message
+ *  the menu ran under the composer. When the bottom is cut and there is more
+ *  room above, open it upward instead. Runs at commit, before paint. */
+function placeToolsPopover(el: HTMLElement | null) {
+  const toolbar = el?.parentElement;
+  if (!el || !toolbar) return;
+  let top = 0;
+  let bottom = window.innerHeight;
+  for (let p = toolbar.parentElement; p; p = p.parentElement) {
+    if (getComputedStyle(p).overflowY === "visible") continue;
+    const box = p.getBoundingClientRect();
+    top = Math.max(top, box.top);
+    bottom = Math.min(bottom, box.bottom);
+    break;
+  }
+  const bar = toolbar.getBoundingClientRect();
+  if (el.getBoundingClientRect().bottom > bottom && bar.top - top > bottom - bar.bottom) {
+    el.dataset.up = "";
+  }
+}
+
 /** "3:04 PM" for today, "Tue 3:04 PM" for older — the header timestamp carries a
  *  weekday once the message is no longer from today, so a scrolled-back reader
  *  is never guessing. */
@@ -76,17 +99,6 @@ export function relativeReplyTime(ts: number, now: number): string {
 
 /** Reactions the toolbar shows directly, one tap each, no picker. */
 export const TOOLBAR_REACTIONS = ["👍", "👎", "❤️"];
-
-/** The rest of the one-tap set, behind the toolbar's picker. Small on purpose:
- *  a full picker is a different surface. */
-export const QUICK_REACTIONS = ["🎉", "👀", "🚀", "😄"];
-
-/** "Maya" / "Maya and Sam" / "Maya, Sam and Ada" — the reaction tooltip's
- *  who-list. */
-function reactorNames(names: string[]): string {
-  if (names.length <= 1) return names[0] ?? "";
-  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-}
 
 export type ChatMessageProps = {
   message: ChatMessageView;
@@ -327,10 +339,10 @@ export const ChatMessage = memo(function ChatMessage({
           </div>
         ) : !grouped && (
           <div className="ch-msg-head">
-            {author.session ? (
+            {author.session || (author.standingSessionId && !author.role) ? (
               <a
                 className="ch-msg-author"
-                href={`/conversation/${encodeURIComponent(author.session.id)}`}
+                href={`/conversation/${encodeURIComponent(author.session?.id ?? author.standingSessionId!)}`}
                 title={`${author.name} · open session`}
               >
                 {author.name}
@@ -623,23 +635,13 @@ export const ChatMessage = memo(function ChatMessage({
           )}
 
           {pickerOpen && (
-            <div className="ch-emoji-picker" role="menu" aria-label="React">
-              {QUICK_REACTIONS.map((emoji) => (
-                <button
-                  key={emoji}
-                  type="button"
-                  className="ch-emoji-picker-item"
-                  title={`React ${emoji}`}
-                  onClick={() => react(emoji)}
-                >
-                  {emoji}
-                </button>
-              ))}
+            <div ref={placeToolsPopover} className="ch-emoji-picker">
+              <ReactionEmojiField onPick={react} />
             </div>
           )}
 
           {menuOpen && (
-            <div className="ch-menu" role="menu" aria-label="Message actions">
+            <div ref={placeToolsPopover} className="ch-menu" role="menu" aria-label="Message actions">
               {canHand && (
                 <button
                   type="button"

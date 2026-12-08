@@ -1,0 +1,19 @@
+{
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "notes": "a bare machine wait with no wake named: the verdict is machine_wait, and placement files it needs_input unless the system sees a wake",
+  "label": {
+    "verdict": "machine_wait"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "Pushed the fix. CI is running; I'll check back."
+      },
+      {
+        "role": "user",
+        "content": "fix the lint error on main"
+      }
+    ]
+  }
+}

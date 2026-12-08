@@ -19,7 +19,7 @@ import { ModernBranchChip, ModernProjectChip } from "../inbox/ModernCardParts";
 // The fleet board in the Modern style (FleetBoard chooses it by the person's
 // style). Its bands are the rail's sections and its tiles say the rail's words
 // (lib/statusBands, lib/sessionStatus): Needs you (with any Error), Working
-// (with Starting), Done, Dormant, Idle. A tile is the session card's anatomy
+// (with Starting), Shipping, Done, Dormant, Idle. A tile is the session card's anatomy
 // at board size, from the same parts: the agent mark and the title, the time,
 // the state's mark and word with the one line about the work, the project and
 // the branch or PR, laid out as one list row per session. Nothing on it moves;
@@ -28,6 +28,7 @@ import { ModernBranchChip, ModernProjectChip } from "../inbox/ModernCardParts";
 const BAND_STATUS: Record<StatusBand, SessionStatus> = {
   needs_you: "needs_you",
   working: "working",
+  shipping: "shipping",
   done: "done",
   dormant: "dormant",
   idle: "idle",
@@ -80,7 +81,7 @@ const ModernFleetTile = memo(function ModernFleetTile({ session, status, bandSay
         <span className="min-w-0 flex-1">
           <span className="block truncate text-body font-semibold text-sol-text">{title}</span>
           <span className="flex min-w-0 items-center gap-1.5 text-ui">
-            {!bandSays && <SessionStatusMark status={status} />}
+            {!bandSays && <SessionStatusMark status={status} labeled />}
             <span className="min-w-0 truncate">
               {!bandSays && <SessionStatusWord status={status} className="font-medium" />}
               {reason && <span className={meta.text}>{!bandSays && <span aria-hidden className="text-sol-text-dim"> · </span>}{reason}</span>}
@@ -107,7 +108,7 @@ function BandHeader({ band, count }: { band: StatusBand; count: number }) {
   const status = BAND_STATUS[band];
   return (
     <h3 className="mb-2 flex h-6 items-center gap-2">
-      <SessionStatusMark status={status} />
+      <SessionStatusMark status={status} labeled />
       <span className="text-mark font-semibold uppercase tracking-[0.08em] text-sol-text-muted">{SESSION_STATUS[status].word}</span>
       <span className="text-mark tabular-nums text-sol-text-dim">{count}</span>
       <span aria-hidden className="h-px flex-1 bg-sol-border" />
@@ -124,7 +125,7 @@ function Band({ band, tiles, now, stoppedOf, onOpen, onTileContextMenu }: {
   onTileContextMenu?: (e: ReactMouseEvent, session: InboxSession) => void;
 }) {
   const [showAll, setShowAll] = useState(false);
-  const quiet = band === "done" || band === "dormant" || band === "idle";
+  const quiet = band === "shipping" || band === "done" || band === "dormant" || band === "idle";
   if (tiles.length === 0 && band !== "needs_you") return null;
   const capped = quiet && !showAll && tiles.length > QUIET_TILE_CAP;
   const shown = capped ? tiles.slice(0, QUIET_TILE_CAP) : tiles;
@@ -190,7 +191,7 @@ export function ModernFleetBody({ placed, opts, onOpen, onTileContextMenu }: {
       <div data-fleet-counts className="flex flex-wrap items-center gap-x-4 gap-y-1 text-ui text-sol-text-muted">
         {STATUS_BANDS.map((b) => bands[b].length > 0 && (
           <span key={b} className="inline-flex items-center gap-1.5">
-            <SessionStatusMark status={BAND_STATUS[b]} />
+            <SessionStatusMark status={BAND_STATUS[b]} labeled />
             <span className="tabular-nums text-sol-text">{bands[b].length}</span>
             {SESSION_STATUS[BAND_STATUS[b]].word}
           </span>

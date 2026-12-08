@@ -12,10 +12,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawn, spawnSync } from "./proc.js";
-import { deployStepCommand, LINE_DEPLOY_GRAPH, LINE_DEPLOY_STEP_LABELS, LINE_DEPLOY_STEPS, type LineDeployProfile, type LineDeployStep } from "@codecast/shared/contracts/lineDeploy";
+import { deployCauseLine, deployNoteHeadline, deployStepCommand, LINE_DEPLOY_GRAPH, LINE_DEPLOY_STEP_LABELS, LINE_DEPLOY_STEPS, type LineDeployProfile, type LineDeployStep } from "@codecast/shared/contracts/lineDeploy";
 import { resolveCastInvocation } from "./castInvocation.js";
+import { behindCommit, commandAtCommit } from "./deployAtCommit.js";
 import type { ResolvedLineProfile } from "./lineProfile.js";
-import { targetFromLineDeploy, type DeployTarget } from "@codecast/shared/contracts/deployTargets";
+import { groupQueueBySession, splitQueue, targetFromLineDeploy, type DeployTarget, type QueueCommit, type TargetDevPush } from "@codecast/shared/contracts/deployTargets";
 
 export type DeployStageReply = {
   project: { _id: string; short_id: string | null; title: string | null };
@@ -44,10 +45,10 @@ export function deployEnv(base: NodeJS.ProcessEnv, vars: Record<string, string>)
   return env;
 }
 
-/** `$sha`, `$deploy` and `$actor` in the profile's command, quoted for the shell. */
-export function expandDeployCommand(command: string, vars: { sha: string; deploy: string; actor: string }): string {
+/** `$sha`, `$deploy`, `$actor` and `$version` (what went out, once known) in a step's command, quoted for the shell. */
+export function expandDeployCommand(command: string, vars: { sha: string; deploy: string; actor: string; version?: string }): string {
   const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
-  return command.replace(/\$(sha|deploy|actor)\b/g, (_, k: keyof typeof vars) => q(vars[k]));
+  return command.replace(/\$(sha|deploy|actor|version)\b/g, (_, k: keyof typeof vars) => q(vars[k] ?? ""));
 }
 
 /** The default branch's head on origin, after a fetch: what a deploy of main puts out. */
@@ -57,6 +58,19 @@ export function originHead(root: string): { sha: string | null; branch: string }
   spawnSync("git", ["fetch", "--quiet", "origin", branch], { cwd: root, encoding: "utf-8", timeout: 60_000 });
   const sha = spawnSync("git", ["rev-parse", `origin/${branch}`], { cwd: root, encoding: "utf-8" });
   return { sha: sha.status === 0 ? String(sha.stdout).trim() : null, branch };
+}
+
+/**
+ * The commit `cast deploy --sha` names, in full, when it is on origin's default branch (fetched by originHead): a
+ * deploy makes only a commit of the default branch live. An error in words otherwise.
+ */
+export function pinnedSha(root: string, named: string, branch: string): { sha: string } | { error: string } {
+  const full = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${named}^{commit}`], { cwd: root, encoding: "utf-8" });
+  const sha = full.status === 0 ? String(full.stdout).trim() : "";
+  if (!sha) return { error: `${named} is not a commit in this checkout: fetch it, or name it by a longer sha` };
+  const on = spawnSync("git", ["merge-base", "--is-ancestor", sha, `origin/${branch}`], { cwd: root, encoding: "utf-8" });
+  if (on.status !== 0) return { error: `${sha.slice(0, 10)} is not on origin/${branch}: a deploy makes a commit of the default branch live, so land it there first` };
+  return { sha };
 }
 
 /** The stage in words, for `cast line deploy`. */
@@ -87,11 +101,29 @@ export function formatDeploy(d: any): string {
   const when = (t: number | null) => (t ? new Date(t).toLocaleString() : "-");
   const out = [
     `${d.short_id}  ${d.target}${d.sha ? ` ${String(d.sha).slice(0, 10)}` : ""}  ${d.status}`,
-    `went live ${when(d.live_at)} · started by ${d.started_by?.name ?? d.source} (${d.trigger}) · reported by ${d.source}${d.url ? ` · ${d.url}` : ""}`,
   ];
+  // Why it did not go live, in the cause line the Deploys page leads with (its note's stop and cause, past warnings and
+  // progress output), for a deploy that failed, was cancelled, or went back to the line.
+  const stopped = d.status === "failed" || d.status === "cancelled" || d.steps?.some((s: { id: string }) => s.id === "returned");
+  const cause = stopped ? deployNoteHeadline(d.note) : null;
+  if (cause) out.push(cause);
+  out.push(
+    `${d.live_at ? `went live ${when(d.live_at)} · ` : ""}started by ${d.started_by?.name ?? d.source} (${d.trigger}) · reported by ${d.source}${d.url ? ` · ${d.url}` : ""}`,
+  );
+  if (d.pushed_via || d.machine || d.dirty) {
+    const from = [d.pushed_via ? `pushed by ${d.pushed_via}` : "pushed", d.machine ? `on ${d.machine}` : null].filter(Boolean).join(" ");
+    out.push(`${from}${d.dirty ? ` · ${d.dirty} uncommitted file${d.dirty === 1 ? "" : "s"} went out with ${String(d.sha ?? "").slice(0, 7)}` : ""}`);
+  }
   if (d.steps?.length) out.push(formatSteps(d.steps));
-  out.push("", `carried ${d.carries.length}`);
-  for (const c of d.carries) {
+  // What the push put on the surface and took off it, by name (prod-diff).
+  for (const [label, names] of [["added", d.adds], ["dropped", d.drops]] as const) {
+    if (!names?.length) continue;
+    out.push("", `${label} ${names.length}`, ...names.slice(0, 20).map((n: string) => `  ${n}`));
+    if (names.length > 20) out.push(`  … and ${names.length - 20} more`);
+  }
+  // The line's fixes it carried, when it carried any: a deploy from outside the line carries none, which says nothing.
+  if (d.carries?.length) out.push("", `carried ${d.carries.length}`);
+  for (const c of d.carries ?? []) {
     const p = d.after?.problems?.find((x: any) => x.task_id === c.task_id);
     out.push(`  ${c.task_short_id ?? c.task_id}  ${c.how}${c.decision_short_id ? ` · ${c.decision_short_id}` : ""}${p ? ` · ${p.findings} after${p.reopened ? ", reopened" : ""}` : ""}  ${c.task_title ?? ""}`);
   }
@@ -99,7 +131,10 @@ export function formatDeploy(d: any): string {
     out.push("", `errors in its window ${d.after.errors.length}`);
     for (const e of d.after.errors) out.push(`  ${e.kind === "new" ? "new " : "back"}  ${e.short_id}  ${e.title}`);
   }
-  if (d.commits?.length) out.push("", `commits ${d.commits.length}`, ...d.commits.slice(0, 20).map((c: any) => `  ${String(c.sha).slice(0, 7)}  ${c.subject}`));
+  // Its commits are the ones after the deploy before it that touch the target (convex deployTargets.ts), so the sha it
+  // sent (main's head) need not be one of them: the line names the range they came from.
+  const range = d.previous_sha && d.sha ? ` in ${String(d.previous_sha).slice(0, 7)}..${String(d.sha).slice(0, 7)}` : "";
+  if (d.commits?.length) out.push("", `${d.commits.length} commit${d.commits.length === 1 ? "" : "s"}${range} touch${d.commits.length === 1 ? "es" : ""} ${d.target}`, ...d.commits.slice(0, 20).map((c: any) => `  ${String(c.sha).slice(0, 7)}  ${c.subject}`));
   return out.join("\n");
 }
 
@@ -112,6 +147,24 @@ export function runDeployGraph(deploy: string, root: string): number {
   const { cmd, prefixArgs } = resolveCastInvocation();
   const ran = spawnSync(cmd, [...prefixArgs, "workflow", "run", LINE_DEPLOY_GRAPH, "--goal", deploy], { cwd: root, stdio: "inherit", env: { ...process.env, CODECAST_CWD: root } });
   return ran.status ?? 1;
+}
+
+/** The same, side by side with other deploys: each line of the run's output goes to `onLine`. */
+export function runDeployGraphAsync(deploy: string, root: string, onLine: (line: string) => void): Promise<number> {
+  const { cmd, prefixArgs } = resolveCastInvocation();
+  return new Promise((resolve) => {
+    const child = spawn(cmd, [...prefixArgs, "workflow", "run", LINE_DEPLOY_GRAPH, "--goal", deploy], { cwd: root, env: { ...process.env, CODECAST_CWD: root }, stdio: ["ignore", "pipe", "pipe"] });
+    let partial = "";
+    const feed = (b: Buffer) => {
+      const lines = (partial + String(b)).split("\n");
+      partial = lines.pop() ?? "";
+      for (const l of lines) if (l.trim()) onLine(l);
+    };
+    child.stdout.on("data", feed);
+    child.stderr.on("data", feed);
+    child.on("close", (code) => { if (partial.trim()) onLine(partial); resolve(code ?? 1); });
+    child.on("error", (err) => { onLine(err.message); resolve(1); });
+  });
 }
 
 function shellExec(command: string, env: NodeJS.ProcessEnv, cwd: string, onData: (chunk: string) => void): Promise<number> {
@@ -147,11 +200,15 @@ export async function runDeployStep(opts: {
   log?: (line: string) => void;
   exec?: (cmd: string, env: NodeJS.ProcessEnv, cwd: string, onData: (chunk: string) => void) => Promise<number>;
   head?: (root: string) => { sha: string | null; branch: string };
+  atCommit?: typeof commandAtCommit;
+  /** A post whose failure must not end the step (the send's waiting line); else `post`. */
+  report?: Post;
 }): Promise<{ code: number; note: string | null }> {
   const log = opts.log ?? ((l) => process.stdout.write(l));
   const d = await opts.read(opts.deploy);
   if (!d) return { code: 1, note: `No deploy ${opts.deploy} you can read` };
-  if (d.status === "live" || d.status === "cancelled") {
+  // Finish follows a live deploy, so it alone runs on one; every other step has nothing left to do there.
+  if (d.status === "cancelled" || (d.status === "live" && opts.step !== "finish")) {
     log(`${opts.deploy} is already ${d.status}; ${LINE_DEPLOY_STEP_LABELS[opts.step]} has nothing to do\n`);
     return { code: 0, note: null };
   }
@@ -163,6 +220,8 @@ export async function runDeployStep(opts: {
     await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "running", sha, ...(opts.runId ? { run_id: opts.runId } : {}) });
   }
   const command = deployStepCommand(opts.profile, opts.step);
+  // Live passed, so the target runs the deploy: say so before Finish, which a failure then only notes.
+  if (opts.step === "finish" && command && d.status !== "live") await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "live", sha });
   if (!command) {
     const note = `No ${opts.step === "send" ? "command" : opts.step} in [line.deploy]: ${LINE_DEPLOY_STEP_LABELS[opts.step]} passes.`;
     log(`${note}\n`);
@@ -170,13 +229,38 @@ export async function runDeployStep(opts: {
   }
   const actor = d.started_by?.name ?? "cast";
   let tail = "";
-  const onData = (chunk: string) => { log(chunk); tail = (tail + chunk).slice(-4000); };
-  const env = deployEnv(process.env, { sha, id: opts.deploy, actor, ...(d.url ? { url: d.url } : {}) });
-  const code = await (opts.exec ?? shellExec)(expandDeployCommand(command, { sha, deploy: opts.deploy, actor }), env, opts.root, onData);
+  // The whole output, as far back as a cause line can sit under a tool's warnings (deployCauseLine).
+  let all = "";
+  // A send that waits (on a release in flight, on CI) says so on the deploy, so whoever waits on it reads why.
+  let waitingSaid = "";
+  const onData = (chunk: string) => {
+    log(chunk);
+    tail = (tail + chunk).slice(-4000);
+    all = (all + chunk).slice(-256_000);
+    if (opts.step !== "send") return;
+    // The newest waiting line, or once the send moves on, the line it moved on with, so the note never says it still waits.
+    const isWaiting = (l: string) => /^waiting for\b/i.test(l);
+    let said = waitingSaid;
+    for (const l of chunk.split("\n").map((x) => x.trim()).filter(Boolean)) if (isWaiting(l) || isWaiting(said)) said = l;
+    if (said !== waitingSaid) {
+      waitingSaid = said;
+      void (opts.report ?? opts.post)("/cli/line/deploy/report", { deploy: opts.deploy, status: "running", note: said.slice(0, 400) }).catch(() => {});
+    }
+  };
+  // What went out is named by the time Finish runs (a release's latest.json version); read it fresh.
+  const version = opts.step === "finish" ? ((await opts.read(opts.deploy))?.version ?? d.version ?? "") : (d.version ?? "");
+  if (opts.step === "finish" && /\$version\b/.test(command) && !version) return { code: 1, note: `${opts.deploy} went live with no version recorded, so "${command}" has nothing to name` };
+  const env = deployEnv(process.env, { sha, id: opts.deploy, actor, ...(d.url ? { url: d.url } : {}), ...(version ? { version } : {}) });
+  // A checkout behind the deploy's commit runs the script as that commit has it (deployAtCommit.ts).
+  const pinned = await (opts.atCommit ?? commandAtCommit)(opts.root, sha, expandDeployCommand(command, { sha, deploy: opts.deploy, actor, version }));
+  if (pinned.said) log(`${pinned.said}\n`);
+  const code = await (opts.exec ?? shellExec)(pinned.command, { ...env, ...pinned.env }, opts.root, onData);
   // The path's run page, named on the deploy so the steps after can follow it.
   const url = tail.match(/https:\/\/github\.com\/[^\s]+\/actions\/runs\/\d+/)?.[0];
   if (url && url !== d.url) await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "running", url });
-  return { code, note: code === 0 ? null : `exited ${code}\n${tail.slice(-1500)}` };
+  if (code === 0) return { code, note: null };
+  const cause = deployCauseLine(all);
+  return { code, note: `exited ${code}${cause ? `: ${cause}` : ""}\n${tail.slice(-1500)}` };
 }
 
 /** The watch station: the deploy is live, and its shipped fixes are watched from now (LE12). */
@@ -225,7 +309,11 @@ export async function returnDeploy(opts: { deploy: string; runId?: string; note?
   const step = failedStep(run?.run?.node_statuses ?? run?.node_statuses);
   const note = opts.note?.trim() || null;
   const label = step ? LINE_DEPLOY_STEP_LABELS[step] : "a step";
-  await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "failed", note: `Stopped at ${label}.${note ? `\n${note.slice(-1500)}` : ""}` });
+  // The headline names the cause: the step's own `exited N: <cause>` (runDeployStep, read from its whole output), else
+  // the cause line of what reached here. The log stays under it.
+  const own = note?.split("\n").map((l) => l.trim().match(/^exited \d+: (.+)$/)?.[1]).filter(Boolean).pop();
+  const cause = own ?? deployCauseLine(note);
+  await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "failed", note: `Stopped at ${label}${cause ? `: ${cause}` : "."}${note ? `\n${note.slice(-1500)}` : ""}` });
   const signal = await opts.post("/cli/signal/add", { ...deployFailureSignal(d, step, note), ...(opts.scope ?? {}) });
   return { step, signal };
 }
@@ -240,15 +328,23 @@ const JOB_PASSED = new Set(["success", "neutral"]);
 
 export type GhJob = { name: string; status: string; conclusion: string | null; databaseId?: number; url?: string };
 
-/** Where the named jobs of a run stand: all passed, one failed, or still going. A skipped or cancelled job fails: the step it stands for did not happen. */
-export function jobsVerdict(jobs: GhJob[], names: string[], runDone: boolean): { state: "passed" | "failed" | "waiting"; detail: string } {
+/**
+ * Where the named jobs of a run stand: all passed, one failed, or still going. A job the workflow skipped (its `if:`
+ * said no) passes and says "skipped by the workflow", unless the run failed: then it was skipped because a job it
+ * needs failed, and it fails. Which of the two it was is known only once the run ends, so until then a skipped job
+ * waits. A cancelled one fails: the step it stands for did not happen.
+ */
+export function jobsVerdict(jobs: GhJob[], names: string[], runDone: boolean, runConclusion?: string | null): { state: "passed" | "failed" | "waiting"; detail: string } {
   const picked = names.map((n) => ({ name: n, job: jobs.find((j) => j.name === n || j.name.startsWith(`${n} `) || j.name.startsWith(`${n} /`)) }));
-  const failed = picked.find((p) => p.job && p.job.status === "completed" && !JOB_PASSED.has(p.job.conclusion ?? ""));
+  const skippedByFailure = picked.find((p) => p.job?.status === "completed" && p.job.conclusion === "skipped" && runDone && runConclusion && runConclusion !== "success");
+  if (skippedByFailure) return { state: "failed", detail: `${skippedByFailure.name} was skipped: the run ended ${runConclusion}, so a job it needs did not pass` };
+  const failed = picked.find((p) => p.job && p.job.status === "completed" && p.job.conclusion !== "skipped" && !JOB_PASSED.has(p.job.conclusion ?? ""));
+  const skippedEarly = picked.find((p) => p.job?.status === "completed" && p.job.conclusion === "skipped" && !runDone);
   if (failed) return { state: "failed", detail: `${failed.name} ended ${failed.job!.conclusion}${failed.job!.url ? ` (${failed.job!.url})` : ""}` };
   const missing = picked.filter((p) => !p.job);
   if (missing.length && runDone) return { state: "failed", detail: `the run finished with no job named ${missing.map((p) => p.name).join(", ")}` };
-  if (missing.length || picked.some((p) => p.job!.status !== "completed")) return { state: "waiting", detail: picked.map((p) => `${p.name}: ${p.job ? p.job.conclusion ?? p.job.status : "not started"}`).join(", ") };
-  return { state: "passed", detail: picked.map((p) => `${p.name}: ${p.job!.conclusion}`).join(", ") };
+  if (missing.length || skippedEarly || picked.some((p) => p.job!.status !== "completed")) return { state: "waiting", detail: picked.map((p) => `${p.name}: ${p.job ? p.job.conclusion ?? p.job.status : "not started"}`).join(", ") };
+  return { state: "passed", detail: picked.map((p) => `${p.name}: ${p.job!.conclusion === "skipped" ? "skipped by the workflow" : p.job!.conclusion}`).join(", ") };
 }
 
 /**
@@ -277,7 +373,7 @@ export async function followJobs(opts: {
     const r = gh(["run", "view", run.id, "--repo", run.repo, "--json", "status,conclusion,jobs"]);
     if (r.code === 0) {
       const view = JSON.parse(r.out);
-      const v = jobsVerdict(view.jobs ?? [], opts.jobs, view.status === "completed");
+      const v = jobsVerdict(view.jobs ?? [], opts.jobs, view.status === "completed", view.conclusion);
       if (v.detail !== last) { log(v.detail); last = v.detail; }
       if (v.state === "passed") return 0;
       if (v.state === "failed") {
@@ -412,23 +508,52 @@ export async function checkoutTargets(root: string): Promise<DeployTarget[]> {
 }
 
 /**
+ * The targets a commit declares, and its line profile's [line.deploy], read from git rather than any working tree: a
+ * shared checkout's files can be behind, ahead of, or edited past the commit a run landed.
+ */
+export async function commitTargets(root: string, sha: string): Promise<{ targets: DeployTarget[]; line: ResolvedLineProfile["profile"]["deploy"] | null }> {
+  const { gitTry } = await import("./wipSnapshot.js");
+  const { DEFAULT_SHIP } = await import("./land/shipCheckout.js");
+  const { MANIFEST_REL_PATH, parseManifestText } = await import("./workspace/manifest.js");
+  const { DEPLOY_TARGETS_REL_PATH, parseDeployTargetsText } = await import("./workspace/deployTargetsFile.js");
+  const { LINE_PROFILE_REL_PATH, parseLineProfileText, resolveLineProfile } = await import("./lineProfile.js");
+  const at = (rel: string) => gitTry(root, ["show", `${sha}:${rel}`]);
+  const [manifest, deploy, profile] = await Promise.all([at(MANIFEST_REL_PATH), at(DEPLOY_TARGETS_REL_PATH), at(LINE_PROFILE_REL_PATH)]);
+  const steps = manifest ? parseManifestText(manifest, MANIFEST_REL_PATH).ship?.deploy ?? DEFAULT_SHIP.deploy : DEFAULT_SHIP.deploy;
+  const line = (() => { try { return profile ? resolveLineProfile(parseLineProfileText(profile, LINE_PROFILE_REL_PATH).values, { root }).profile.deploy : null; } catch { return null; } })();
+  const targets = targetsOf({ declared: () => (deploy ? parseDeployTargetsText(deploy, steps, DEPLOY_TARGETS_REL_PATH).map((e) => e.target) : []), line: () => line });
+  return { targets, line };
+}
+
+/**
  * The step commands a deploy of a target runs (DP13): the send is its command (its rollback for a rollback), and a
  * target codecast reads from elsewhere (GitHub, a release's latest.json) has a live step that waits until that
  * reader records the deploy's sha.
  */
 export function targetDeployProfile(t: DeployTarget, action: "deploy" | "redeploy" | "rollback"): Partial<LineDeployProfile> {
   const command = action === "rollback" ? t.rollback ?? null : t.command ?? null;
-  return { command, target: t.name, trigger: "person", ...(t.live.kind !== "marker" ? { live: "cast line deploy await-live $deploy" } : {}) };
+  return {
+    command,
+    target: t.name,
+    trigger: "person",
+    ...(t.live.kind !== "marker" ? { live: "cast line deploy await-live $deploy" } : {}),
+    // A rollback puts an earlier version back: the steps a release waits on and follows with do not apply to it.
+    ...(action !== "rollback" ? Object.fromEntries((["ci", "gate", "rollout", "finish"] as const).flatMap((k) => (t[k] ? [[k, t[k]]] : []))) : {}),
+  };
 }
 
 /**
  * The step commands for a deploy: a target's when codecast asked for a deploy of one (the deploy names an action),
  * else the line profile's [line.deploy]. The checkout's files are the authority for every command.
  */
-export async function deployProfileFor(d: { target: string; action?: string | null }, root: string): Promise<{ profile: Partial<LineDeployProfile> | null; root: string; why?: string }> {
+export async function deployProfileFor(d: { target: string; action?: string | null; sha?: string | null }, root: string): Promise<{ profile: Partial<LineDeployProfile> | null; root: string; why?: string }> {
   if (d.action) {
-    const t = (await checkoutTargets(root)).find((x) => x.name === d.target);
-    if (!t) return { profile: null, root, why: `No target ${d.target} in this checkout's .codecast/deploy.toml` };
+    // A checkout behind the deploy's commit sends what that commit declares (deployAtCommit.ts). A deploy that names no
+    // commit yet sends origin's head, which its first step fixes as its sha: read that, fetched, as the steps will.
+    const sha = d.sha ?? originHead(root).sha;
+    const behind = sha && (await behindCommit(root, sha)) === "behind" ? sha : null;
+    const t = (behind ? (await commitTargets(root, behind)).targets : await checkoutTargets(root)).find((x) => x.name === d.target);
+    if (!t) return { profile: null, root, why: `No target ${d.target} in ${behind ? `${behind.slice(0, 7)}'s` : "this checkout's"} .codecast/deploy.toml` };
     return { profile: targetDeployProfile(t, d.action as "deploy" | "redeploy" | "rollback"), root };
   }
   const { profile, root: profileRoot } = await loadLineDeployProfile(root);
@@ -450,24 +575,62 @@ export async function awaitLive(opts: { deploy: string; read: DeployRead; sleep?
 }
 
 /** The targets view in words, for `cast line deploy targets`. */
-export function formatTargets(view: { targets: any[] }): string {
+/** "just now", "3m ago", "5h ago", "2d ago". */
+function agoWords(ms: number): string {
+  const m = Math.floor(Math.max(0, ms) / 60_000);
+  if (m < 1) return "just now";
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  return h < 24 ? `${h}h ago` : `${Math.floor(h / 24)}d ago`;
+}
+
+/** A target's dev push (a dev watcher's push of a working tree after the live deploy) in one line, as the Deploys
+ *  page says it: `uncommitted push · ana-mac · Ana · 3m ago · 2 files`. */
+export function devPushLine(p: TargetDevPush, now: number = Date.now()): string {
+  return [
+    p.dirty > 0 ? "uncommitted push" : `dev push of ${p.sha.slice(0, 7)}`,
+    p.machine,
+    p.by,
+    agoWords(now - p.at),
+    p.dirty > 0 ? `${p.dirty} ${p.dirty === 1 ? "file" : "files"}` : null,
+    p.adds_count ? `added ${p.adds_count}` : null,
+    p.drops_count ? `dropped ${p.drops_count}` : null,
+  ].filter(Boolean).join(" · ");
+}
+
+export function formatTargets(view: { targets: any[] }, now: number = Date.now()): string {
   if (!view.targets.length) return "No deploy targets published. Declare one as a [[target]] in .codecast/deploy.toml, then: cast line deploy targets --publish";
   const out: string[] = [];
   const short = (s: string | null | undefined) => (s ? s.slice(0, 9) : "-");
   for (const t of view.targets) {
     const live = t.live ? `${t.live.short_id} ${short(t.live.sha)}${t.live.version ? ` ${t.live.version}` : ""}, ${new Date(t.live.live_at ?? t.live.created_at).toLocaleString()}` : "nothing recorded live";
     out.push(`${t.name}  live: ${live}${t.open ? `  · ${t.open.short_id} ${t.open.status}` : ""}`);
+    // Prod runs someone's uncommitted work on top of the live deploy.
+    if (t.dev_push) out.push(`  ${devPushLine(t.dev_push, now)}`);
     const q = t.queue;
+    // What an open deploy is sending is not waiting: split as the Deploys page splits it (splitQueue). The older
+    // commits the queue counted but did not list go with it when it sends any.
+    const listed: QueueCommit[] = q.groups.flatMap((g: any) => g.commits).sort((a: QueueCommit, b: QueueCommit) => (b.main_at ?? b.at) - (a.main_at ?? a.at));
+    // The open row first: it alone carries its commits' shas (commit_rows), which history's copy of it lacks.
+    const deploys = [t.open, t.live, ...(t.history ?? [])].filter((d, i, all) => d && all.findIndex((x) => x?.short_id === d.short_id) === i);
+    const { going, sending, next } = splitQueue(listed, deploys, q.head_sha);
+    const older = Math.max(0, q.commits - q.shown);
+    const sent = sending.length ? sending.length + older : 0;
+    const waiting = q.commits - sent;
     if (!q.known) out.push(`  waiting: unknown (the live sha is not on main as codecast knows it)`);
-    else if (!q.commits) out.push(`  nothing waiting${q.untouched ? ` (${q.untouched} commit${q.untouched === 1 ? "" : "s"} on main touch none of its paths)` : ""}`);
+    else if (!q.commits) out.push(`  nothing waiting${q.untouched ? ` (${q.untouched} commit${q.untouched === 1 ? " on main touches" : "s on main touch"} none of its paths)` : ""}`);
     else {
-      out.push(`  ${q.commits} commit${q.commits === 1 ? "" : "s"} waiting, CI on main's head ${q.head_ci}`);
-      for (const g of q.groups) {
-        out.push(`    ${g.session ? `${g.session.short_id} ${g.session.title ?? ""}` : "(no session)"}  CI ${g.ci}`);
-        for (const c of g.commits.slice(0, 5)) out.push(`      ${short(c.sha)} ${c.ci.padEnd(7)} ${c.subject}${c.tasks.length ? `  ${c.tasks.map((x: any) => x.short_id).filter(Boolean).join(" ")}` : ""}`);
-        if (g.commits.length > 5) out.push(`      +${g.commits.length - 5} more`);
+      if (going && sent) out.push(`  ${sent} commit${sent === 1 ? "" : "s"} going out in ${going.short_id}`);
+      if (!waiting) out.push(`  nothing else waiting`);
+      else {
+        out.push(`  ${waiting} commit${waiting === 1 ? "" : "s"} waiting, CI on main's head ${q.head_ci}`);
+        for (const g of groupQueueBySession(next)) {
+          out.push(`    ${g.session ? `${g.session.short_id} ${g.session.title ?? ""}` : "(no session)"}  CI ${g.ci}`);
+          for (const c of g.commits.slice(0, 5)) out.push(`      ${short(c.sha)} ${c.ci.padEnd(7)} ${c.subject}${c.tasks.length ? `  ${c.tasks.map((x: any) => x.short_id).filter(Boolean).join(" ")}` : ""}`);
+          if (g.commits.length > 5) out.push(`      +${g.commits.length - 5} more`);
+        }
+        if (!sent && older) out.push(`    +${older} older`);
       }
-      if (q.shown < q.commits) out.push(`    +${q.commits - q.shown} older`);
     }
   }
   return out.join("\n");

@@ -1,9 +1,9 @@
-import { useMemo } from 'react';
+import { useHeldMemo } from '@/hooks/useHeldMemo';
 import {
   useInboxStore, placeInboxRows, sessionsWakeSig, pendingSendWakeSig, resolveShowOld,
   teamInboxIdsOf,
 } from '@codecast/web/store/inboxStore';
-import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
+import { INBOX_CLOCK_MS, useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 
 /** The inbox's rows as the shared chokepoint places them (store
  *  placeInboxRows): the exact computation web runs, so the inbox, its
@@ -15,11 +15,12 @@ import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
  *  about once a second on an idle phone. The structural signatures stand in
  *  for them, and placement reads the latest store state on each recompute.
  *  The trust-TTL adaptation (stale "working" → needs-input) and relative
- *  times are time-driven, so a coarse clock re-runs it too. */
-export function useInboxPlacement() {
+ *  times are time-driven, so a coarse clock re-runs it too. While `held`
+ *  (the list is off screen) the last placement stands. */
+export function useInboxPlacement(held = false) {
   const sessionsSig = useInboxStore((s) => sessionsWakeSig(s.sessions));
   const pendingSendSig = useInboxStore((s) => pendingSendWakeSig(s.pendingMessages));
-  const coarseNow = useCoarseNow(15_000);
+  const coarseNow = useCoarseNow(INBOX_CLOCK_MS);
   const currentSessionId = useInboxStore((s) => s.currentSessionId);
   const pendingSessionCreates = useInboxStore((s) => s.pendingSessionCreates);
   const sessionsWithQueuedMessages = useInboxStore((s) => s.sessionsWithQueuedMessages);
@@ -32,7 +33,8 @@ export function useInboxPlacement() {
   const teamInboxIds = useInboxStore(teamInboxIdsOf);
   const meId = useInboxStore((s) => s.currentUser?._id?.toString?.() ?? null);
   const livenessHeldAt = useInboxStore((s) => s.livenessHeldAt);
-  const placed = useMemo(
+  const placed = useHeldMemo(
+    held,
     () => placeInboxRows(useInboxStore.getState(), { focusedId: currentSessionId, now: coarseNow }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- sessionsSig/pendingSendSig stand in for the churny refs; coarseNow drives the deadline signature
     [sessionsSig, pendingSendSig, inboxScope, meId, teamInboxIds, showOld, currentSessionId, pendingSessionCreates, sessionsWithQueuedMessages, coarseNow, livenessHeldAt],

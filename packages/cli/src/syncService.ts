@@ -9,6 +9,7 @@ import { recoveringWebSocket } from "@codecast/shared/network";
 import { readFile, stat } from "node:fs/promises";
 import * as os from "node:os";
 import * as nodePath from "node:path";
+import { createHash } from "node:crypto";
 import { lookupByHash, lookupByPath, storeUpload } from "./imageCache.js";
 import { decodeImageBase64, detectImageMediaType, hashImageBytes } from "./imagePayload.js";
 import { countingSemaphore } from "./semaphore.js";
@@ -17,12 +18,13 @@ import { deviceId } from "./remote/device.js";
 import { hashPath } from "./hash.js";
 import { isManagedExcludedPath, POLICY_EXCLUDED_SESSION } from "./config/managedPolicy.js";
 import { currentTranscriptDeadline } from "./workers/ingestDeadline.js";
-import type { OpenTaskReport, AgentStatus, TriggerFiringSource, TriggerPrecheckResult } from "@codecast/shared/contracts";
+import type { OpenTaskReport, AgentStatus, LoopState, ReplyStreamPushResult, SessionBrowserReport, TriggerFiringSource, TriggerPrecheckResult } from "@codecast/shared/contracts";
 import { argumentValidationProblem, withoutDeliveryId } from "@codecast/shared/contracts";
 import type { DeliveryEchoLedger } from "./deliveryEchoLedger.js";
 import { MAX_USER_FILE_SIZE, fileBasename, mediaTypeForFile } from "@codecast/shared/files";
 import { filesForWire, type SyncFile } from "./userFiles.js";
 import { callFrameAtPath, referenceCallFrames } from "./callFrameRefs.js";
+import type { DriftMessage, FolderDriftTracker } from "./folderDrift.js";
 export { filesForWire, type SyncFile } from "./userFiles.js";
 
 const fetchWithIngestDeadline = ((input, init) => {
@@ -40,6 +42,7 @@ const MAX_TOOL_RESULT_SIZE = 50_000;
 // that triggered isolate OOM/timeouts in the 2026-05-13 stuck-sync incident).
 const MAX_BATCH_BYTES = 900_000;
 import { MAX_IMAGE_SIZE } from "./imageDownscale.js";
+import { fetchHostSessions } from "./cloud/hostSessions.js";
 export { MAX_IMAGE_SIZE };
 
 // Markdown image/link whose target is an absolute (or ~/) local path with a
@@ -66,6 +69,8 @@ const MAX_FILES_PER_MESSAGE = 10;
 // made an image-heavy sync chunk slower than the live file grew, so the session
 // never caught up. Bounded so a burst can't stampede the backend.
 const IMAGE_UPLOAD_CONCURRENCY = 6;
+// Distinct contents uploadBytes remembers (a storage id string each).
+const UPLOADS_BY_CONTENT_MAX = 2_000;
 
 const MIN_REQUEST_INTERVAL_MS = 100;
 
@@ -186,7 +191,7 @@ function isAuthError(error: any): boolean {
   );
 }
 
-export type AgentType = "claude_code" | "codex" | "cursor" | "gemini" | "opencode" | "pi" | "grok" | "muse";
+export type AgentType = "claude_code" | "codex" | "cursor" | "gemini" | "opencode" | "pi" | "grok" | "muse" | "antigravity";
 
 export interface SyncConfig {
   convexUrl: string;
@@ -253,12 +258,19 @@ export interface ConversationLifecycle {
   inboxKilledAt?: number | null;
   inboxStashedAt?: number | null;
   inboxDismissedAt?: number | null;
+  /** A Close's marker: the session is closed while it equals inboxDismissedAt (shared isClosedSession). */
+  inboxClosedAt?: number | null;
   inboxPinnedAt?: number | null;
+  /** The person closed it and no message waits for it: the daemon does not
+   *  bring it back on its own (the server computes it; lifecycle source only). */
+  closed?: boolean;
   /** Undelivered messages are queued for this conversation. Only the lifecycle
    *  source carries it; the status fallback leaves it undefined. */
   hasPendingMessages?: boolean;
   /** Declared agent on the conversation row. Missing on the status fallback. */
   agentType?: string | null;
+  /** Its /loop state; undefined on the status fallback or from an older server. */
+  loopState?: LoopState | null;
   /** True only when the hide fields were actually fetched (source === "lifecycle"). */
   hideStateKnown: boolean;
   source: "lifecycle" | "status-fallback";
@@ -329,6 +341,10 @@ export interface CreateConversationParams {
   // conversation isn't resolvable yet, so the server never treats the row as
   // a human-started session (teammate start notifications).
   isSubagent?: boolean;
+  // The transcript runs inside its parent's process (a subagents/ transcript,
+  // a codex child running in its lead). Left out, the server stamps it from
+  // the session id (conversations.createConversation).
+  runsInParent?: boolean;
   // The trigger this transcript is a spawned run of (taskScheduler.triggerRunTaskId).
   agentTaskId?: string;
   // Agent-team stamps from a teammate's JSONL (see parser.extractTeamInfo).
@@ -351,16 +367,21 @@ function withoutDeliveryIds<T extends { delivery_ids?: unknown }>(message: T): O
 }
 
 export class SyncService {
-  /** Stores the snapshot; the answer names the sessions a person put at background priority on this machine. */
-  async reportMachineResources(snapshot: import("@codecast/shared/contracts").MachineResourceSnapshot): Promise<{ background_sessions?: string[]; unattended_sessions?: string[] } | undefined> {
+  /** Stores the snapshot; the answer names the sessions a person put at background priority on this machine, and (work_queue on) each local session's rank. */
+  async reportMachineResources(snapshot: import("@codecast/shared/contracts").MachineResourceSnapshot): Promise<{ accepted?: boolean; background_sessions?: string[]; unattended_sessions?: string[]; ranks?: Record<string, number> } | undefined> {
     try {
       return await this.mutate("machineResources:report" as any, { api_token: this.apiToken, snapshot }) as any;
     } catch (err) {
+      // Waiting asks are enrichment too, refused by a backend from before them: send the report without them.
+      if (snapshot.waitingJobs && /waitingJobs/.test(String(err))) {
+        const { waitingJobs: _jobs, ...bare } = snapshot;
+        return this.reportMachineResources(bare);
+      }
       // The governor level is enrichment: a backend deployed before it knew
       // the field rejects the whole report (closed validator), so send it bare.
       if (snapshot.sample.governor === undefined || !/governor/.test(String(err))) throw err;
       const { governor: _governor, ...sample } = snapshot.sample;
-      return await this.mutate("machineResources:report" as any, { api_token: this.apiToken, snapshot: { ...snapshot, sample } }) as any;
+      return this.reportMachineResources({ ...snapshot, sample });
     }
   }
 
@@ -395,6 +416,8 @@ export class SyncService {
     mediaType: string;
     storageId: string;
   }>();
+  // Storage objects by content (uploadBytes), oldest first.
+  private uploadsByContent = new Map<string, Promise<string | null>>();
   // Serializes addMessages per conversation. The server's addMessages reads+patches
   // the conversation document on every batch, so two addMessages for the SAME
   // conversation running at once collide on that one doc — Convex OCC-retries the
@@ -435,9 +458,11 @@ export class SyncService {
   // wait exceeds ADD_MESSAGES_BATCH_TIMEOUT_MS, so callers time out while
   // their abandoned entries still run, retries re-enqueue duplicates, and
   // sync clogs against a perfectly healthy backend.
-  private mutate(name: string, args: Record<string, unknown>): Promise<any> {
+  // `backoff: false` keeps a caller's refusal out of the shared backoff, so a
+  // write nothing waits on (a live reply) can never pause message sync.
+  private mutate(name: string, args: Record<string, unknown>, { backoff = true } = {}): Promise<any> {
     return this.client.mutation(name as any, args, { skipQueue: true }).catch((err: unknown) => {
-      if (isWriteBudgetRefusal(err)) this.writeBudget.refused();
+      if (backoff && isWriteBudgetRefusal(err)) this.writeBudget.refused();
       throw err;
     });
   }
@@ -483,6 +508,54 @@ export class SyncService {
       path: folder,
       ...opts,
     });
+  }
+
+  /** A live reply's text so far (replyStream.ts). It can never delay message
+   *  sync: it is not throttled, it sends nothing while the deployment's write
+   *  budget has paused bulk sync, and a refusal of its own does not feed that
+   *  pause. Null for both budget cases, which the tracker reads as "nobody is
+   *  watching"; any other failure rejects, so the tracker can say why. */
+  async pushReplyStream(args: { conversation_id: string; message_id: string; seq: number; started_at: number; text: string }): Promise<ReplyStreamPushResult | null> {
+    if (this.writeBudget.waitMs() > 0) return null;
+    try {
+      return await this.mutate("replyStreams:push", { api_token: this.apiToken, ...args }, { backoff: false });
+    } catch (err) {
+      if (isWriteBudgetRefusal(err)) return null;
+      throw err;
+    }
+  }
+
+  /** A session's calls concentrated in another repo (folderDrift.ts); the server nudges its agent when that repo is another workspace's. */
+  async reportFolderDrift(args: { session_id: string; dir: string; git_root?: string; git_remote_url?: string }): Promise<{ nudged: boolean; reason?: string }> {
+    return await this.mutate("folderMove:reportFolderDrift", { api_token: this.apiToken, ...args });
+  }
+
+  // Per conversation since this daemon started: which repos its tool calls went to.
+  private folderDrift: FolderDriftTracker | undefined;
+
+  /**
+   * A main session's synced calls concentrated in a repo other than its own
+   * (ct-103570): report it, and the server nudges the agent when that repo
+   * belongs to another workspace. Sent once per session and repo, whatever
+   * the outcome. Never waits on the server. Its modules load on first use:
+   * only the daemon calls it, and the CLI's boot graph stays without them.
+   */
+  noteFolderDrift(sessionId: string, conversationId: string, ownDir: string | undefined, messages: DriftMessage[], log: (line: string) => void): void {
+    if (!ownDir) return;
+    void (async () => {
+      try {
+        const { FolderDriftTracker } = await import("./folderDrift.js");
+        this.folderDrift ??= new FolderDriftTracker(os.homedir());
+        const repo = this.folderDrift.observe(conversationId, ownDir, messages);
+        if (!repo) return;
+        const { getGitLocation } = await import("./gitLocation.js");
+        const location = await getGitLocation(repo);
+        const res = await this.reportFolderDrift({ session_id: sessionId, dir: repo, git_root: location?.root ?? repo, git_remote_url: location?.remoteUrl });
+        log(`[folder-drift] ${sessionId.slice(0, 8)} works in ${repo}: ${res.nudged ? "nudged" : res.reason ?? "not nudged"}`);
+      } catch (err) {
+        log(`[folder-drift] report for ${sessionId.slice(0, 8)} failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    })();
   }
 
   async recordPeerLink(link: { from_device_id: string; to_device_id: string; mode: "direct" | "relay"; ok: boolean; reason?: string; bytes?: number }): Promise<void> {
@@ -746,6 +819,29 @@ export class SyncService {
 
   // The login flow's sign-in URL (the code-paste one), so a person on another
   // device can open it and paste the code back (submitLoginCode).
+  // An MCP server sign-in on this machine (mcp_login command): the
+  // authorization URL its CLI printed, then the outcome (convex/mcpLogin.ts).
+  async reportMcpLoginUrl(startedAt: number, url: string): Promise<void> {
+    await this.throttle();
+    await this.mutate("mcpLogin:reportUrl" as any, { api_token: this.apiToken, device_id: deviceId(), started_at: startedAt, url });
+  }
+
+  async reportMcpLoginNotice(startedAt: number, notice: string): Promise<void> {
+    await this.throttle();
+    await this.mutate("mcpLogin:reportNotice" as any, { api_token: this.apiToken, device_id: deviceId(), started_at: startedAt, notice });
+  }
+
+  async completeMcpLogin(startedAt: number, status: "confirmed" | "rejected", reason?: string): Promise<void> {
+    await this.throttle();
+    await this.mutate("mcpLogin:complete" as any, {
+      api_token: this.apiToken,
+      device_id: deviceId(),
+      started_at: startedAt,
+      status,
+      ...(reason ? { reason } : {}),
+    });
+  }
+
   async reportLoginFlowUrl(url: string): Promise<void> {
     await this.throttle();
     await this.mutate("accountSwitch:reportLoginFlowUrl" as any, {
@@ -1089,8 +1185,37 @@ export class SyncService {
    * any authenticated caller, and storage holds a PDF as happily as a PNG — so
    * images and sent files share this one leg. Callers own their own validation
    * and size caps before they get here; `label` only names the thing in logs.
+   *
+   * The same bytes reuse one storage object. Agents read the same screenshot
+   * again and again, and a batch often carries one image several times: on
+   * 2026-11-23/24, 20 of the 32 GB uploaded were content prod already held, 97%
+   * of the repeats within an hour of the first (ct-60898). Self-hosted Convex
+   * never deletes a blob, so every repeat was permanent disk. Keyed by content
+   * and type, holding the in-flight upload so concurrent copies share it; a
+   * failed upload is forgotten so the next attempt tries again. Message images
+   * are never deleted from storage, so a shared id cannot be pulled out from
+   * under another message.
    */
   async uploadBytes(bytes: Uint8Array, mediaType: string, label = "File", timeoutMs = this.imageUploadTimeoutMs): Promise<string | null> {
+    const key = `${mediaType}:${createHash("sha256").update(bytes).digest("hex")}`;
+    const known = this.uploadsByContent.get(key);
+    if (known) {
+      // Refresh recency so a hot image outlives the cap.
+      this.uploadsByContent.delete(key);
+      this.uploadsByContent.set(key, known);
+      return known;
+    }
+    const upload = this.putBytes(bytes, mediaType, label, timeoutMs);
+    this.uploadsByContent.set(key, upload);
+    if (this.uploadsByContent.size > UPLOADS_BY_CONTENT_MAX) {
+      this.uploadsByContent.delete(this.uploadsByContent.keys().next().value!);
+    }
+    const storageId = await upload;
+    if (!storageId && this.uploadsByContent.get(key) === upload) this.uploadsByContent.delete(key);
+    return storageId;
+  }
+
+  private async putBytes(bytes: Uint8Array, mediaType: string, label: string, timeoutMs: number): Promise<string | null> {
     try {
       const uploadUrl = await withTimeout(
         this.mutate(
@@ -1161,6 +1286,7 @@ export class SyncService {
           worktree_status: gitInfo?.worktreeName ? "active" : undefined,
           subagent_description: params.subagentDescription,
           is_subagent: params.isSubagent || undefined,
+          runs_in_parent: params.runsInParent,
           agent_task_id: params.agentTaskId,
           agent_team_name: params.agentTeamName,
           agent_name: params.agentName,
@@ -1174,6 +1300,14 @@ export class SyncService {
         }
       );
       return result as string;
+    });
+  }
+
+  /** Mark a session recorded before the daemon marked launches as one a person runs (interactiveMark.ts). */
+  async markInteractive(conversationId: string): Promise<void> {
+    await this.throttle();
+    return this.guarded(async () => {
+      await this.mutate("conversations:markInteractive" as any, { conversation_id: conversationId, api_token: this.apiToken });
     });
   }
 
@@ -1808,14 +1942,9 @@ export class SyncService {
     });
   }
 
-  /** The live sessions this device runs (cloud:hostSessions); throws rather than answer with an empty roster it did not get. */
+  /** The live sessions this device runs (cloud:hostSessionsPage); throws rather than answer with an empty roster it did not get. */
   async liveSessionsOnThisDevice(): Promise<Array<{ conversation_id: string; project_path: string | null; cloud_checkout_path: string | null }>> {
-    const rows = await this.client.query("cloud:hostSessions" as any, {
-      api_token: this.apiToken,
-      device_id: deviceId(),
-    });
-    if (!Array.isArray(rows)) throw new Error("Worktree ownership query returned no roster");
-    return rows;
+    return fetchHostSessions((name, args) => this.client.query(name as any, args as any), this.apiToken, deviceId());
   }
 
   async isWorktreeShared(conversationId: string, worktreePath: string): Promise<boolean> {
@@ -1911,9 +2040,12 @@ export class SyncService {
             inboxKilledAt: res.inbox_killed_at ?? null,
             inboxStashedAt: res.inbox_stashed_at ?? null,
             inboxDismissedAt: res.inbox_dismissed_at ?? null,
+            inboxClosedAt: res.inbox_closed_at ?? null,
             inboxPinnedAt: res.inbox_pinned_at ?? null,
+            closed: res.closed === true,
             hasPendingMessages: res.has_pending_messages ?? undefined,
             agentType: res.agent_type ?? null,
+            loopState: res.loop_state,
             hideStateKnown: true,
             source: "lifecycle",
           };
@@ -1941,7 +2073,9 @@ export class SyncService {
         api_token: this.apiToken,
         session_id: sessionId,
       });
-      return res ? { status: res.status ?? null, hideStateKnown: false, source: "status-fallback" } : null;
+      // `closed` rides the fallback so a degraded read never revives a closed
+      // session (isConversationRetired).
+      return res ? { status: res.status ?? null, closed: res.closed === true, hideStateKnown: false, source: "status-fallback" } : null;
     } catch (err) {
       if (opts.strict) throw err;
       return null;
@@ -2016,6 +2150,11 @@ export class SyncService {
     });
   }
 
+  // This device's whole set of open browser tabs per session (convex/browserTabs.ts).
+  async reportBrowserTabs(sessions: SessionBrowserReport[]): Promise<void> {
+    await this.mutate("browserTabs:report" as any, { api_token: this.apiToken, device_id: deviceId(), sessions });
+  }
+
   async reportSessionMetrics(sessionId: string, cpu: number, memory: number, pidCount: number, agentPid?: number, awakeIdleMs?: number, agentStartedAt?: number): Promise<void> {
     try {
       await this.mutate("managedSessions:reportMetrics" as any, {
@@ -2045,6 +2184,19 @@ export class SyncService {
     } catch (error) {
       if (error instanceof AuthExpiredError) throw error;
       return [];
+    }
+  }
+
+  /** The person's sync lists as the server holds them, or null. */
+  async getSyncSettings(): Promise<{ sync_mode: "all" | "selected"; sync_projects: string[]; sync_excluded: string[] } | null> {
+    try {
+      return await this.guarded(async () => {
+        const r = await this.client.query("users:getSyncSettings" as any, { api_token: this.apiToken });
+        return r ? { sync_mode: r.sync_mode ?? "all", sync_projects: r.sync_projects ?? [], sync_excluded: r.sync_excluded ?? [] } : null;
+      });
+    } catch (error) {
+      if (error instanceof AuthExpiredError) throw error;
+      return null;
     }
   }
 
@@ -2181,7 +2333,8 @@ export class SyncService {
   // the server then leaves a HIDDEN stash (`cast stash --hide`) in place so a
   // looping session keeps working out of the user's active queue; a plain
   // stash pops back into the inbox on the wake. Human/agent sends omit it.
-  async sendMessageToSession(conversationId: string, content: string, origin?: "scheduler"): Promise<string | null> {
+  // A `clientId` makes a retried send land once.
+  async sendMessageToSession(conversationId: string, content: string, origin?: "scheduler", clientId?: string): Promise<string | null> {
     if (!this.apiToken) return null;
     return this.guarded(async () => {
       const result = await this.mutate(
@@ -2190,6 +2343,7 @@ export class SyncService {
           conversation_id: conversationId,
           content,
           ...(origin ? { origin } : {}),
+          ...(clientId ? { client_id: clientId } : {}),
           api_token: this.apiToken,
         },
       );
@@ -2558,9 +2712,11 @@ export class SyncService {
 
   async getMinCliVersion(): Promise<string | null> {
     try {
+      // The token makes it this user's floor: the global one raised by their
+      // teams' floors (systemConfig.effectiveMinCliVersion).
       const version = await this.client.query(
         "systemConfig:getMinCliVersion" as any,
-        {}
+        { api_token: this.apiToken }
       );
       return version as string | null;
     } catch {
@@ -2640,6 +2796,7 @@ export class SyncService {
     conversation_id: string;
     message_count: number;
     updated_at: number;
+    refused?: "deleted" | "moved";
   }>> {
     if (!this.apiToken || sessionIds.length === 0) {
       return [];
@@ -2658,6 +2815,7 @@ export class SyncService {
         conversation_id: string;
         message_count: number;
         updated_at: number;
+        refused?: "deleted" | "moved";
       }>;
     });
   }
@@ -2693,8 +2851,8 @@ export class SyncService {
     }
   }
 
-  async renewTaskLease(taskId: string, daemonId: string): Promise<boolean> {
-    if (!this.apiToken) return false;
+  async renewTaskLease(taskId: string, daemonId: string): Promise<boolean | null> {
+    if (!this.apiToken) return null;
     try {
       const result = await this.mutate(
         "agentTasks:renewLease" as any,
@@ -2702,7 +2860,7 @@ export class SyncService {
       );
       return result as boolean;
     } catch {
-      return false;
+      return null;
     }
   }
 

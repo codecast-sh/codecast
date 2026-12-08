@@ -54,7 +54,9 @@ describe("mobile result-dependent create callers", () => {
   // sent once the create has a real id, never awaited here.
   test("the sheet's words ride the stub as its first message", () => {
     const submit = sourceBetween("const handleSubmit", "\n  return (");
-    expect(submit).toContain("dispatchComposerSend(stubId, text || IMAGE_ONLY_CONTENT, firstImages)");
+    // The words carry a tag per attached file (withAttachments); `text` stays the typed words.
+    expect(submit).toContain("const content = images.withAttachments(text);");
+    expect(submit).toContain("dispatchComposerSend(stubId, content || IMAGE_ONLY_CONTENT, firstImages, text)");
     const composer = readFileSync(`${import.meta.dir}/../components/session/MessageComposer.tsx`, "utf8");
     const send = sourceBetween("export function dispatchComposerSend", "\n}\n", composer);
     expect(send).toContain("store.addOptimisticMessage(conversationId, content");
@@ -96,11 +98,12 @@ describe("mobile new-session launch options", () => {
   // is not a no-op: a target short-circuits routing past the rung that prefers
   // the machine holding the checkout, and stable_mode overrides `cast stable`.
   test("only explicit non-default picks are stamped", () => {
-    // The folder list is scoped only by intent: an explicit machine pick, else
-    // the machine the person's saved default or last hand pick names. A
-    // heuristic default never scopes it.
+    // The folder list is the person's across every machine. The defaulted
+    // folder fits the machine intent names: an explicit pick, else the
+    // machine the saved default or last hand pick names, never a heuristic.
     expect(sheetSource).toContain("const scopedDeviceId = deviceId ?? intendedDeviceId;");
-    expect(sheetSource).toContain("useScopedRecentProjects({ scopedDeviceId,");
+    expect(sheetSource).toContain("useNewSessionProjects({ machines: rawDevices,");
+    expect(sheetSource).toContain("firstServableProject(rawDevices, recentProjects, scopedDeviceId)");
     // The sheet paints from the store on open: machines and folders are fed
     // app-wide (StoreSyncBridge), never queried when the sheet appears.
     expect(sheetSource).not.toContain("api.devices.listDevices");
@@ -291,9 +294,7 @@ describe("mobile send button is a real tap target", () => {
     expect(composer).toBeGreaterThan(overlayClose);
   });
 
-  test("chat send is 44pt", () => {
-    expect(composerSource).toContain("width: 44");
-    expect(composerSource).toContain("height: 44");
-    expect(composerSource).toContain("hitSlop={12}");
+  test("chat sends through the session composer's button", () => {
+    expect(composerSource).toContain("<MessageComposer");
   });
 });

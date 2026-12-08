@@ -10,9 +10,10 @@
 // Every read is a wake signature of the fields drawn, so a liveness heartbeat
 // re-renders nothing; time-driven state rides the shared 15s clock the feed
 // hooks already tick on.
+import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
 import { useMemo, useRef } from "react";
 import { isHostedAgentType } from "@codecast/shared/contracts";
-import { railRowPlacement, useTrackedStore, type InboxSession, type SessionDecisionItem } from "../../store/inboxStore";
+import { railRowPlacement, useInboxStore, useTrackedStore, type InboxSession, type SessionDecisionItem } from "../../store/inboxStore";
 import { makeCollectionSig } from "../../store/wakeSig";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useViewerIdentity } from "../../hooks/useTeamRoster";
@@ -23,7 +24,8 @@ import { cleanTitle } from "../../lib/conversationProcessor";
 import { sessionCardTitle } from "../../lib/sessionCard";
 import { sessionCardSummary } from "../../lib/sessionSummary";
 import { sessionCardLine } from "../../lib/sessionCardLine";
-import { sessionStatusOf, type SessionStatus } from "../../lib/sessionStatus";
+import type { SessionStatus } from "../../lib/sessionStatus";
+import { placedStatusOf } from "../../lib/railActivity";
 import { threadStateView } from "../../lib/threadState";
 import type { Conversation } from "../../lib/conversationRow";
 import type { ExternalEventRecord } from "../../lib/externalEventRecord";
@@ -76,7 +78,8 @@ export function useActivityItems(rows: readonly Conversation[], opts: { teamId: 
 
   const prs = useMemo(() => prThreads(events), [events]);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- decisionSig stands in for the churny map
-  const decisions = useMemo(() => Object.values(decisionMap) as DecisionRowLike[], [decisionSig]);
+  // A priority card is its person's, not its session's: it never marks the session as asking.
+  const decisions = useMemo(() => (Object.values(decisionMap) as DecisionRowLike[]).filter((d) => !isPriorityCard(d as { priority_card?: unknown })), [decisionSig]);
   const outcomes = useMemo(
     () => indexOutcomes({ events, prs, tasks, decisions, viewerId: viewer?._id ?? null }),
     [events, prs, tasks, decisions, viewer?._id],
@@ -97,7 +100,7 @@ export function useActivityItems(rows: readonly Conversation[], opts: { teamId: 
       if (own) {
         const hosted = isHostedAgentType(own.agent_type);
         const live = { asking: !!sessionOutcomes?.decisions.some((d) => d.pending && d.askedOfViewer), blocked: !!own.pending_api_error };
-        status = sessionStatusOf({ row: own, placement: railRowPlacement(own, now), now, live, hosted });
+        status = placedStatusOf(useInboxStore.getState(), { row: own, placement: railRowPlacement(own, now), now, live, hosted });
         const card = sessionCardLine({
           row: own,
           status,

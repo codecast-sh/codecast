@@ -59,3 +59,33 @@ describe("definitionLaunchFragment", () => {
     expect(fs.existsSync(path.join(dir, "conv-2.md"))).toBe(false);
   });
 });
+
+describe("a definition's subagents", () => {
+  const station: AgentDefinitionSpec = {
+    name: "flow-station",
+    description: "A flow station's session",
+    subagents: [{ name: "presenter", description: "Writes and posts the decision", prompt: "Make the card \"plain\".\nThen post it.", model: "opus" }],
+  };
+
+  test("claude gets them as --agents, by name, with what each is for and its instructions", () => {
+    const flags = definitionLaunchFlags(resolveAgentLaunch(station, { agent: "claude" }, "claude"), "claude");
+    const at = flags.args.indexOf("--agents");
+    expect(at).toBeGreaterThan(-1);
+    expect(JSON.parse(flags.args[at + 1])).toEqual({ presenter: { description: "Writes and posts the decision", prompt: "Make the card \"plain\".\nThen post it.", model: "opus" } });
+    expect(flags.dropped).toEqual([]);
+  });
+
+  test("a typed launch reads them from a private file, never from the typed line", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "subagents-"));
+    const { fragment } = definitionLaunchFragment(station, "claude", { dir, key: "conv-9", escape: (s) => `'${s}'` });
+    expect(fragment).toContain(`--agents "$(cat ${path.join(dir, "conv-9-agents.md")})"`);
+    expect(fragment).not.toContain("Make the card");
+    expect(JSON.parse(fs.readFileSync(path.join(dir, "conv-9-agents.md"), "utf-8")).presenter.prompt).toContain("Then post it.");
+  });
+
+  test("another client drops them, and says so", () => {
+    const flags = definitionLaunchFlags(resolveAgentLaunch(station, { agent: "codex" }, "codex"), "codex");
+    expect(flags.args).not.toContain("--agents");
+    expect(flags.dropped.join(" ")).toContain("subagents");
+  });
+});

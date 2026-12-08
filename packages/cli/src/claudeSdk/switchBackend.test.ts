@@ -127,10 +127,12 @@ function realBackend(world: FakeWorld, over: Partial<ClaudeSdkBackendDeps> = {})
     stopped: () => {},
     tooOld: () => {},
     sessionChanged: () => {},
+    resumed: () => {},
     transcriptHas: async () => false,
     mayResume: async () => true,
     resumeAccount: async (_c, saved) => saved,
     resumeModelEffort: () => ({ model: [], effort: [] }),
+    resumeCwd: async (_c, _s, cwd) => ({ cwd }),
     transcriptExists: () => true,
     ...over,
   };

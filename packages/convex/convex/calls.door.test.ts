@@ -287,7 +287,7 @@ describe("lock, knock and the live-room list", () => {
     expect(await (await fn("getLiveRooms"))(ctx, {})).toEqual([]);
   });
 
-  test("a session huddle I cannot see lists without its title", async () => {
+  test("a session huddle I cannot see is not listed, and its title never leaves", async () => {
     const { ctx, rows, now } = fakeCtx();
     rows.conversations = [
       { _id: "cvp", user_id: "ub", team_id: "t1", is_private: true, title: "Secret refactor" },
@@ -297,9 +297,9 @@ describe("lock, knock and the live-room list", () => {
     seat(rows, "uc", "session:cvs", now);
     const live = await (await fn("getLiveRooms"))(ctx, {});
     const byKey = Object.fromEntries(live.map((r: any) => [r.room_key, r]));
-    // Joinable either way — the team wall holds and the voices are audible.
-    expect(byKey["session:cvp"]).toMatchObject({ redacted: true, title: undefined });
-    expect(JSON.stringify(byKey["session:cvp"])).not.toContain("Secret refactor");
+    // A session the team cannot read is its owner's alone (isOwnerOnlyRoom).
+    expect(byKey["session:cvp"]).toBeUndefined();
+    expect(JSON.stringify(live)).not.toContain("Secret refactor");
     expect(byKey["session:cvs"]).toMatchObject({ redacted: false, title: "Shared work" });
   });
 
@@ -325,6 +325,33 @@ describe("lock, knock and the live-room list", () => {
     await (await fn("setRoomLocked"))(ctx, { room_key: "session:cvs", locked: false });
     expect(rows.call_room_state[0]).toMatchObject({ locked: false, private: false });
     expect((await authorizeRoom(ctx, "uc" as any, "session:cvs")).ok).toBe(true);
+  });
+
+  test("a DM huddle starts private unless its starter chose team", async () => {
+    const { ctx, rows } = fakeCtx();
+    as(ctx, "ub");
+    await (await fn("joinRoom"))(ctx, { room_key: "dm:ub:uc", muted: true });
+    expect(rows.call_room_state[0]).toMatchObject({ locked: true, private: true });
+    const { authorizeRoom } = await import("./callRooms");
+    expect((await authorizeRoom(ctx, "ua" as any, "dm:ub:uc")).ok).toBe(false);
+    expect((await authorizeRoom(ctx, "uc" as any, "dm:ub:uc")).ok).toBe(true);
+
+    const team = fakeCtx();
+    as(team.ctx, "ub");
+    await (await fn("joinRoom"))(team.ctx, { room_key: "dm:ub:uc", muted: true, private: false });
+    expect(team.rows.call_room_state ?? []).toEqual([]);
+    expect((await authorizeRoom(team.ctx, "ua" as any, "dm:ub:uc")).ok).toBe(true);
+  });
+
+  test("a private channel's huddle lists as private to its members, with no door to open", async () => {
+    const { ctx, rows, now } = fakeCtx();
+    rows.chat_channels = [{ _id: "chp", team_id: "t1", name: "founders", kind: "private" }];
+    rows.chat_channel_members = [
+      { _id: "cmb1", channel_id: "chp", user_id: "ub" },
+      { _id: "cmb2", channel_id: "chp", user_id: "ua" },
+    ];
+    seat(rows, "ub", "channel:chp", now);
+    expect((await (await fn("getLiveRooms"))(ctx, {}))[0]).toMatchObject({ private: true, members_only: true, locked: false });
   });
 
   test("a channel's room never starts private", async () => {

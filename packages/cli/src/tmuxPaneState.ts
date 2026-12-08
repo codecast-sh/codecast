@@ -123,6 +123,16 @@ export function isGrokTrustDialog(text: string): boolean {
     && /No,\s*quit\b[^\n]*\bn\b/i.test(text);
 }
 
+// agy's first launch in a folder it has not trusted: "Do you trust the contents
+// of this project?" over "> Yes, I trust this folder" / "No, exit", with a
+// "↑/↓ Navigate · enter Confirm" footer. "Yes" is preselected, so the shared
+// highlight walker in acceptTrustPrompt confirms it. The daemon writes the
+// folder into agy's trustedWorkspaces before launch (antigravityLocal.ts), so
+// this is the fallback. Answered, the dialog is cleared off the pane.
+export function isAntigravityTrustDialog(text: string): boolean {
+  return /Do you trust the contents of this project\?/.test(text) && /Yes, I trust this folder/.test(text);
+}
+
 // cursor-agent's first launch in a directory: "Workspace Trust Required" over
 // "[a] Trust this workspace" / "[q] Quit". The TUI names `a` as the grant key.
 // The answered box stays in the pane's history under the composer, so only a
@@ -159,9 +169,29 @@ export function isCodexLoginScreen(text: string): boolean {
     && /Press enter to continue|Sign in another way|Provide your own API key/i.test(text);
 }
 
+// Grok's device-code sign-in, drawn when its stored login is gone (grok 1.0.88
+// empties ~/.grok/auth.json after a revoked refresh token, jx71x5f 2026-11-18):
+//
+//   Approve in your browser to finish signing in.
+//                     DBHE-S5FR
+//   Make sure your browser shows this code.
+//   ...
+//   Waiting for approval…
+export function isGrokLoginScreen(text: string): boolean {
+  return /Approve in your browser to finish signing in/i.test(text);
+}
+
+/** Which agent's own login screen the pane shows, or null. */
+export function agentAtLoginScreen(text: string): "cursor" | "codex" | "grok" | null {
+  if (isCursorLoginScreen(text)) return "cursor";
+  if (isCodexLoginScreen(text)) return "codex";
+  if (isGrokLoginScreen(text)) return "grok";
+  return null;
+}
+
 // The agent's own login screen, whichever agent draws it.
 export function isAgentLoginScreen(text: string): boolean {
-  return isCursorLoginScreen(text) || isCodexLoginScreen(text);
+  return agentAtLoginScreen(text) !== null;
 }
 
 // How many tmux history rows a grok classifier must see to reach the y/n
@@ -238,6 +268,89 @@ export const CLAUDE_TURN_STATUS_LINE = /^\s*[·✢✳✶✻✽*]\s+\S[^\n]*…\s
 // the pane deferred as AGENT_UNKNOWN_STATE for four hours (2026-11-07, jx7aztd).
 export const CLAUDE_OVERPAINTED_RULE = /^\s*[·✢✳✶✻✽*][─━][^\n]*[─━]{10,}\s*$/m;
 
+// A spinner frame, or the "esc to interrupt" hint: drawn only while a turn runs.
+export const TURN_SPINNER_OR_INTERRUPT = /⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏|esc to interrupt/i;
+
+// Whether the pane shows a turn running now, by the marks only a running turn
+// draws. Narrower than classifyTmuxLiveState's "busy", which also reads two
+// idle shapes as busy because typing into them is safe either way: the
+// overpainted rule an idle compaction leaves (for hours), and a lead squeezed
+// to its teammate chip list. A slash command held for a turn's end is not
+// safe either way: on those shapes it would wait for a turn that is not running.
+export function claudeTurnRunningOnPane(region: string): boolean {
+  return TURN_SPINNER_OR_INTERRUPT.test(region) || CLAUDE_TURN_STATUS_LINE.test(region);
+}
+
+// A draft taller than Claude Code's composer scrolls inside the box, and the
+// box's rules then count the hidden lines: "─── ↑ 74 more ───…" on top, where
+// the ❯ row has scrolled out of view, and "─── ↓ 3 more ───…" at the bottom.
+// With no ❯ in view the pane read "unknown", and a typed scheduled task that
+// had not been submitted held every message to its session for hours
+// (2026-11-17: six messages to two sessions, 2h+ each). One line each.
+export const CLAUDE_COMPOSER_SCROLLED_ABOVE = /^\s*[─━]{2,}\s+↑\s*\d+\s+more\s+[─━]{2,}\s*$/;
+export const CLAUDE_COMPOSER_SCROLLED_BELOW = /^\s*[─━]{2,}\s+↓\s*\d+\s+more\s+[─━]{2,}\s*$/;
+
+// Claude Code's slash-command menu hangs under the composer's bottom rule and
+// marks its selected row with the same ❯, indented ("  ❯ /drive   Take an ask
+// …"). Read as the last glyph, the menu became the composer, and a skill whose
+// description names its own command read as the payload twice, so every
+// /drive sent from the app was held and given up on (2026-11-22). Such a row
+// gives way to the composer's ❯ only in the menu's exact shape: the row sits
+// directly under a bottom rule, and above that rule is a closed box whose ❯
+// starts its line directly under the top rule. A dialog's ❯ ("Do you want to
+// proceed?" / " ❯ 1. Yes") is never skipped, so the transcript's last user
+// turn above it can never read as an unsent draft and draw an Enter.
+const COMPOSER_RULE = /^[─━═]{3,}\s*$/;
+function lineEndingAt(pane: string, newlineAt: number): string {
+  return pane.slice(pane.lastIndexOf("\n", newlineAt - 1) + 1, newlineAt);
+}
+function skipSuggestionMenu(pane: string, glyphAt: number): number {
+  if (glyphAt === -1) return -1;
+  const rowStart = pane.lastIndexOf("\n", glyphAt) + 1;
+  if (rowStart === 0 || !/^[ \t]+$/.test(pane.slice(rowStart, glyphAt))) return glyphAt;
+  if (!COMPOSER_RULE.test(lineEndingAt(pane, rowStart - 1))) return glyphAt;
+  const bottomRuleStart = pane.lastIndexOf("\n", rowStart - 2) + 1;
+  const composerGlyph = Math.max(pane.lastIndexOf("❯", bottomRuleStart), pane.lastIndexOf("›", bottomRuleStart));
+  if (composerGlyph <= 0 || pane[composerGlyph - 1] !== "\n") return glyphAt;
+  const topRule = lineEndingAt(pane, composerGlyph - 1);
+  return COMPOSER_RULE.test(topRule) || CLAUDE_OVERPAINTED_RULE.test(topRule) ? composerGlyph : glyphAt;
+}
+
+// Where the composer's text starts: after its last ❯/› glyph, or under the top
+// rule of a composer scrolled past its ❯ row, whichever is lower on the pane.
+// Taking the last glyph alone read the transcript's newest user turn, above the
+// box, as the draft. -1 when neither is in view.
+export function composerTextStart(pane: string): number {
+  const glyphAt = skipSuggestionMenu(pane, Math.max(pane.lastIndexOf("❯"), pane.lastIndexOf("›")));
+  let scrolledAt = -1;
+  let offset = 0;
+  for (const line of pane.split("\n")) {
+    if (CLAUDE_COMPOSER_SCROLLED_ABOVE.test(line)) scrolledAt = offset + line.length + 1;
+    offset += line.length + 1;
+  }
+  if (scrolledAt > glyphAt) return Math.min(scrolledAt, pane.length);
+  return glyphAt === -1 ? -1 : glyphAt + 1;
+}
+
+// True when the composer in view is scrolled past its ❯ row, so its text
+// starts under an "↑ N more" rule and the start of the draft is off the screen.
+export function composerScrolledPastCaret(pane: string): boolean {
+  const start = composerTextStart(pane);
+  if (start === -1) return false;
+  const above = pane.slice(0, start).replace(/\n$/, "");
+  return CLAUDE_COMPOSER_SCROLLED_ABOVE.test(above.slice(above.lastIndexOf("\n") + 1));
+}
+
+// Claude Code's teammate panel: the chip list (⏺ main, ◯ name · state, "↓ N
+// more") a lead draws under its footer while it has background agents. A
+// panel signature (⏺ main, a second chip, or the overflow marker) keeps one
+// stray ◯ line from claiming the pane. An idle lead showing it still holds
+// agents in its process, which a teardown of the pane would kill mid-work.
+export function backgroundAgentPanelOnPane(text: string): boolean {
+  const chipLines = text.split("\n").filter((l) => /^\s*◯\s+\S+/.test(l)).length;
+  return chipLines >= 2 || (chipLines >= 1 && /(?:^\s*⏺\s+main\s*$|↓\s*\d+\s*more)/m.test(text));
+}
+
 // Classifies the live region only. Ordering matters: more-specific dialogs are
 // matched before more-general ones (e.g. Rewind contains "Interrupted" in its option
 // list, so check Rewind first). Idle is a positive whitelist — never inferred from
@@ -254,7 +367,7 @@ export function classifyTmuxLiveState(region: string): TmuxLiveState {
   // busy: "not reading input yet" is a stronger statement than "a turn is
   // running", and the type-ahead paste busy allows is exactly what is unsafe here.
   if (/^\s*Resuming session[.…]/mi.test(newestPaintedFrame(region))) return "starting";
-  if (/⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏|esc to interrupt/i.test(region)) return "busy";
+  if (TURN_SPINNER_OR_INTERRUPT.test(region)) return "busy";
   // Claude Code's own turn status line: a cycling asterisk glyph, a verb, an
   // ellipsis, then the elapsed time in parentheses — "✶ Perambulating… (50s ·
   // ↓ 161 tokens)". v2.1.270 prints no "esc to interrupt" anywhere on such a
@@ -268,6 +381,11 @@ export function classifyTmuxLiveState(region: string): TmuxLiveState {
   // into type-ahead without the leading Escape, and an idle composer still
   // submits the paste.
   if (CLAUDE_OVERPAINTED_RULE.test(region)) return "busy";
+  // A composer scrolled past its ❯ row is still the composer, and it is the
+  // live UI: a dialog replaces the box rather than drawing under it. Checked
+  // before the dialog rules because the draft inside can be any text, a
+  // scheduled task quoting "Esc to cancel" included.
+  if (region.split("\n").some((line) => CLAUDE_COMPOSER_SCROLLED_ABOVE.test(line))) return "idle";
   // Rewind / cancel-able modal: distinguished from warnings by an Esc option.
   // Warnings have only "Press enter to continue" (no Esc). The "❯ (current)" marker
   // is also unique to the Rewind option list.
@@ -300,22 +418,6 @@ export function classifyTmuxLiveState(region: string): TmuxLiveState {
   if (/·\s*esc not now\s*$/im.test(dialogText)) return "offer_dialog";
   if (/Esc to cancel|❯\s*\(current\)/i.test(dialogText)) return "rewind";
   if (/What should Claude do instead\?/i.test(region)) return "interrupted";
-  // Teammate panel: a lead session with in-process agents renders a chip list
-  // (⏺ main, ◯ name · state, "↓ N more") below its footer. Teammate panes split
-  // the window, and a squeezed lead pane truncates the footer's "esc to
-  // interrupt" marker — or, squeezed further, leaves the chip list as the ONLY
-  // content the scraper sees (the jx77h6jcsa0s freeze). Either way the pane is a
-  // live Claude Code TUI whose input box takes type-ahead, so classify busy:
-  // the paste path skips the leading Escape (never interrupts a mid-turn lead)
-  // and paste+Enter still submits when the lead is actually idle. Checked
-  // before the prompt-visible idle rule because chips + visible ❯ says nothing
-  // about whether the lead is generating. Requires a panel signature (⏺ main
-  // header, a second chip, or the overflow marker) so one stray ◯ line in a
-  // no-separator fallback region can't hijack the classification.
-  const chipLines = region.split("\n").filter((l) => /^\s*◯\s+\S+/.test(l)).length;
-  if (chipLines >= 2 || (chipLines >= 1 && /(?:^\s*⏺\s+main\s*$|↓\s*\d+\s*more)/m.test(region))) {
-    return "busy";
-  }
   // Input prompt visible = no blocking modal. Real warnings ("Press enter to
   // continue", weekly-limit popup) replace the input box, so the prompt glyph
   // disappears while they're up. Persistent footer banners — "Update available!
@@ -383,6 +485,18 @@ export function classifyTmuxLiveState(region: string): TmuxLiveState {
   // up (2026-11-13, jx7eahf).
   const promptVisible = /^\s?[❯›]/m.test(region);
   if (promptVisible) return "idle";
+  // Teammate panel: a lead with background agents lists them under its footer
+  // (⏺ main, ◯ name · state, "↓ N more") for as long as each stays addressable,
+  // finished ones included ("◯ integrate-w1 … idle"). The chips say what the
+  // agents do, never whether the lead's own turn runs: its spinner, "esc to
+  // interrupt" and status line, checked above, say that. Read as busy under a
+  // visible composer, every lead parked on its agents had its dormant or done
+  // declaration promoted to working, and 157c9d08 sat "working" at an empty
+  // prompt for six hours (2026-11-23). The chips decide only when no composer
+  // is in view: a lead squeezed by teammate splits to the chip list alone (the
+  // jx77h6jcsa0s freeze) is a live TUI taking type-ahead, and busy keeps the
+  // paste from leading with Escape.
+  if (backgroundAgentPanelOnPane(region)) return "busy";
   if (/Press enter to continue|Update available|weekly limit|recorded with model|⚠/i.test(region)) return "warning";
   return "unknown";
 }
@@ -401,8 +515,9 @@ export function classifyTmuxLiveState(region: string): TmuxLiveState {
 //  - Glyph that LIES while busy: grok keeps its ❯ composer visible for the whole
 //    turn (live pane capture, v1.0.5), so the glyph-whitelist path would read a
 //    mid-turn pane "idle" and the paste's leading Escape would cancel the running
-//    turn. grok needs the busy-first order this classifier guarantees.
-export const GLYPHLESS_PROMPT_CLIENTS: ReadonlySet<AgentClientId> = new Set(["opencode", "pi", "grok", "cursor"]);
+//    turn. grok needs the busy-first order this classifier guarantees. agy does
+//    the same with its `>` composer ("esc to cancel" in the footer while busy).
+export const GLYPHLESS_PROMPT_CLIENTS: ReadonlySet<AgentClientId> = new Set(["opencode", "pi", "grok", "cursor", "antigravity"]);
 
 // The registry promptReadyPattern for a client classified whole-pane (see
 // GLYPHLESS_PROMPT_CLIENTS above), null for the ❯/›-glyph clients. Every pane
@@ -435,7 +550,7 @@ export function classifyGlyphlessClientPaneState(
   // BEFORE any store/transcript exists (jx702ea). Without this rule the pane
   // classified "unknown" (no ❯ yet) and ensureTmuxReady's glyphless skip polled
   // until timeout, never sending the `y` the dialog asks for.
-  if (isGrokTrustDialog(paneContent) || isCursorTrustDialog(paneContent)) return "trust";
+  if (isGrokTrustDialog(paneContent) || isCursorTrustDialog(paneContent) || isAntigravityTrustDialog(paneContent)) return "trust";
   if (isAgentLoginScreen(paneContent)) return "signed_out";
   // cursor-agent's tool approval menu ("Run this command?" … "Skip & tell the
   // agent what to do instead") when it runs without --force: only a person
@@ -450,7 +565,10 @@ export function classifyGlyphlessClientPaneState(
   // an idle grok pane as busy forever.
   // cursor-agent's spinner is a two-glyph braille pair before a verb
   // ("⠰⠳ Working", "⠀⠞ Editing") while its composer stays painted.
-  if (/⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏|⬝⬝|esc (?:to )?interrupt|Esc:cancel|Waiting for response|\[stop\]/i.test(paneContent)) return "busy";
+  // agy's footer reads "esc to cancel" for the whole turn (its spinner is an
+  // eight-dot braille frame beside "Running command..."); idle it reads
+  // "? for shortcuts". Its promo banners say "esc to dismiss", never "cancel".
+  if (/⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏|⬝⬝|esc (?:to )?interrupt|esc to cancel|Esc:cancel|Waiting for response|\[stop\]/i.test(paneContent)) return "busy";
   if (/^\s*[\u2800-\u28FF]{2} [A-Z][a-z]+\b/m.test(paneContent)) return "busy";
   if (readyPattern.test(paneContent)) return "idle";
   return "unknown";
@@ -467,4 +585,28 @@ export function classifyLivePaneFor(agentType: AgentClientId, paneContent: strin
   return glyphless
     ? classifyGlyphlessClientPaneState(paneContent, glyphless)
     : classifyTmuxLiveState(paneContent);
+}
+
+/** Whether reconcileStatusFromPane reads live tmux panes for `agentType`.
+ *  antigravity paints a persistent busy/idle footer ("esc to cancel" vs
+ *  "? for shortcuts" under ─ / >), so whole-pane busy-first classification
+ *  is authoritative; the remaining GLYPHLESS_PROMPT_CLIENTS stay transcript-driven. */
+export function usesPaneStatusReconcile(agentType: AgentClientId): boolean {
+  return agentType === "antigravity" || !GLYPHLESS_PROMPT_CLIENTS.has(agentType);
+}
+
+/** Live pane busy/idle observation for reconcileStatusFromPane, or null when
+ *  this client's status is reconciled from its transcript instead. */
+export function paneReconcileObservation(
+  agentType: AgentClientId,
+  paneContent: string,
+  extractLiveRegion: (pane: string) => string,
+): { state: TmuxLiveState; turnRunning: boolean } | null {
+  if (!usesPaneStatusReconcile(agentType)) return null;
+  if (agentType === "antigravity") {
+    const state = classifyLivePaneFor(agentType, paneContent);
+    return { state, turnRunning: state === "busy" };
+  }
+  const region = extractLiveRegion(paneContent);
+  return { state: classifyTmuxLiveState(region), turnRunning: claudeTurnRunningOnPane(region) };
 }

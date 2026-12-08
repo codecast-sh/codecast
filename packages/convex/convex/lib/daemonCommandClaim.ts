@@ -27,6 +27,7 @@ export const CLAIM_GRACE_MS = 120_000;
 
 export interface ClaimableCommand {
   command?: string;
+  target_device_id?: string;
   executed_at?: number;
   claimed_by?: string;
   claimed_at?: number;
@@ -89,4 +90,37 @@ export function commandVisibleToClaimer(
  *  from a process that already lost the lease cannot free a live one. */
 export function canReleaseCommandClaim(row: ClaimableCommand, claimer: Claimer): boolean {
   return row.executed_at === undefined && !!row.claimed_by && row.claimed_by === claimer.bootId;
+}
+
+/** A device's own hold on a broadcast command (the daemon_command_claims row). */
+export interface DeviceClaim {
+  boot_id: string;
+  claimed_at: number;
+}
+
+/** Does this claim live in a per-device row rather than on the command row?
+ *  Only for a broadcast that every machine runs, and only when the claimer
+ *  names its device. A targeted command has one machine claiming it, and an
+ *  exclusive one needs a hold anywhere to be a hold, so both keep the row. */
+export function usesDeviceClaim(row: ClaimableCommand, claimer: { deviceId?: string }): boolean {
+  return row.target_device_id === undefined && !EXCLUSIVE_COMMANDS.has(row.command ?? "") && !!claimer.deviceId;
+}
+
+/** The claim decision for a broadcast held in per-device rows. The command row
+ *  still answers for execution and for a hold written on it before the rows
+ *  existed (or by a daemon that does not name its device); the device row
+ *  answers for the daemons sharing this machine. */
+export function decideDeviceClaim(
+  row: ClaimableCommand,
+  deviceClaim: DeviceClaim | null | undefined,
+  claimer: Claimer,
+  now: number,
+): ClaimDecision {
+  const onRow = decideCommandClaim(row, claimer, now);
+  if (onRow !== "grant" || !deviceClaim) return onRow;
+  return decideCommandClaim(
+    { command: row.command, claimed_by: deviceClaim.boot_id, claimed_at: deviceClaim.claimed_at, claimed_device: claimer.deviceId },
+    claimer,
+    now,
+  );
 }

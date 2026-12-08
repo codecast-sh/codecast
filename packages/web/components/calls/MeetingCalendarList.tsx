@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { CalendarDays } from "lucide-react";
 import { useAction } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
@@ -30,6 +31,9 @@ const BOT_WORDS: Partial<Record<string, { words: string; tone: string }>> = {
   recording: { words: "Recording", tone: "text-sol-green" },
   failed: { words: "Failed", tone: "text-sol-red" },
 };
+
+/** Meetings listed before "N more": the next few are the ones worth a glance. */
+const SHOWN = 3;
 
 /** "Today 3:00 PM", "Tomorrow 9:30 AM", "Thu 2:00 PM". */
 function whenOf(at: number, now = Date.now()): string {
@@ -75,6 +79,7 @@ export function MeetingCalendarList() {
   const setJoinAll = useInboxStore((s) => s.setMeetingBotJoinAll);
   const getGoogleUrl = useAction(api.googleOAuth.getConnectUrl);
   const { busy, error, attempt, openMinted } = useConnectGesture();
+  const [all, setAll] = useState(false);
   if (!settings) return null;
 
   if (!connected) {
@@ -118,9 +123,16 @@ export function MeetingCalendarList() {
         <p className="mt-1.5 text-meta text-sol-text-dim">No meetings with a link this week</p>
       ) : (
         <ul className="mt-2 flex flex-col gap-2">
-          {meetings.slice(0, 12).map((m) => (
+          {meetings.slice(0, all ? 12 : SHOWN).map((m) => (
             <MeetingRow key={m._id} meeting={m} joinAll={joinAll} bot={m.meet_id ? botByMeet.get(m.meet_id) ?? null : null} />
           ))}
+          {meetings.length > SHOWN && (
+            <li>
+              <button type="button" onClick={() => setAll(!all)} className="text-meta text-sol-text-dim hover:text-sol-text">
+                {all ? "Show fewer" : `${Math.min(meetings.length, 12) - SHOWN} more`}
+              </button>
+            </li>
+          )}
         </ul>
       )}
     </div>

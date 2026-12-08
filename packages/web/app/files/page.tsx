@@ -1,14 +1,17 @@
 "use client";
-// /files — Obsidian-style browsing of a connected local directory. The daemon's
-// loopback bridge serves the files; selection is URL-driven (?f=<vault-relative
-// path>) so history, tabs, and deep links all work.
+// /files: a connected local directory, its notes and its code. Markdown opens
+// in the notes view and every other text file in the code workspace
+// (components/code). The daemon's loopback bridge serves the files; selection
+// is URL-driven (?f=<vault-relative path>) so history, tabs, and deep links
+// all work.
 //
 // The surface is called "Files" and lives at /files; its old /vault?f=… links
 // redirect here (see lib/vault/vaultHref.ts). Internal names, the store and the
 // daemon routes keep the vault vocabulary; the command group is `cast files`.
 
-import { lazy, Suspense, useCallback, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useMemo, useRef, useState } from "react";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
+import { useOnRequest } from "../../hooks/useOnRequest";
 import { useTabContext } from "../../lib/tabParams";
 import { useVaultLocalPath } from "../../hooks/useVaultLocalPath";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -17,15 +20,15 @@ import {
   Panel,
   Group,
   Separator,
-  usePanelRef,
 } from "react-resizable-panels";
 import {
   ArrowUpDown,
-  Cloud,
+  ChevronRight,
   CopyMinus,
   FilePlus2,
   FolderPlus,
   FolderTree,
+  History,
   MoreHorizontal,
   PanelLeft,
   PanelLeftClose,
@@ -33,11 +36,10 @@ import {
   RefreshCw,
   Search,
   Waypoints,
-  WifiOff,
   X,
 } from "lucide-react";
-import { isVaultMarkdownPath } from "@codecast/shared/contracts";
 import { AuthGuard } from "../../components/AuthGuard";
+import { LoadingBar } from "../../components/ui/LoadingBar";
 import { LocalDaemonUnreachable } from "../../components/LocalDaemonUnreachable";
 import {
   DropdownMenu,
@@ -54,20 +56,24 @@ import { VAULT_SORT_OPTIONS, type VaultSortMode } from "../../lib/vault/explorer
 import { usePaneShortcutAction } from "../../shortcuts";
 import { VaultExplorer } from "../../components/vault/VaultExplorer";
 import { VaultNoteView } from "../../components/vault/VaultNoteView";
-import { VaultFileView } from "../../components/vault/VaultFileView";
 import { VaultRightPanel } from "../../components/vault/VaultRightPanel";
 import { VaultFindBar } from "../../components/vault/VaultFindBar";
 import { HoverPreviewProvider } from "../../components/vault/VaultHoverPreview";
 import { VaultSearchPane } from "../../components/vault/VaultSearchPane";
+import { SessionFilesPane } from "../../components/code/agent/SessionFilesPane";
+import type { VaultLeftTab } from "../../store/vaultTypes";
+import { projectSearch } from "../../lib/code/search/controller";
 import { VaultPicker } from "../../components/vault/VaultPicker";
+import { VaultMachineBar } from "../../lib/vault/hosts/VaultMachineBar";
 import { EmptyVaultTeaching } from "../../components/vault/EmptyVaultTeaching";
 import { VaultScopeLine } from "../../components/vault/VaultScopeLine";
 import { useDocForFile, useVaultTeamResolver } from "../../components/vault/useVaultScope";
 import { vaultPresence } from "../../lib/vault/scopeModel";
 import { vaultLandingPath } from "../../lib/vault/projectVault";
 import { filesHref } from "../../lib/vault/vaultHref";
-import { collapsePanelSoon } from "../../lib/vault/collapsePanelSoon";
 import { useVaultStore } from "../../store/vaultStore";
+import { useFilesTree } from "../../components/vault/useFilesTree";
+import { SIDE_MIN_PX, useVaultSidePanel } from "../../components/vault/useVaultSidePanel";
 import {
   toggleVaultEditMode,
   toggleVaultSourceMode,
@@ -76,23 +82,23 @@ import {
   type VaultViewMode,
 } from "../../lib/vault/viewMode";
 import { useTitlebarHead } from "../../hooks/useTitlebarHead";
+import { lazyNamed } from "../../lib/lazyNamed";
+import { CodeWorkspace } from "../../components/code/workspace/CodeWorkspace";
+import { LinkedFilePending } from "../../components/vault/FileUnavailable";
+import { workspaceFor } from "../../store/codeStore";
 
 // sigma + graphology are ~40kB gzip: nobody who doesn't open the graph pays.
-const VaultGraphView = lazy(() =>
-  import("../../components/vault/VaultGraphView").then((m) => ({ default: m.VaultGraphView })),
-);
+const VaultGraphView = lazyNamed(() => import("../../components/vault/VaultGraphView"), "VaultGraphView");
 
 // A 24px target per icon, so a glyph is easy to hit and the row's width is known.
 const headerButtonClass = "inline-flex size-6 shrink-0 items-center justify-center rounded text-sol-text-dim hover:bg-sol-bg-alt hover:text-sol-text transition-colors";
 
-const SIDE_MIN_PX = 200;
-
-
 const separatorClass =
   "relative z-10 w-px bg-black/10 cursor-col-resize before:absolute before:inset-y-0 before:-left-[2px] before:-right-[2px] before:content-[''] before:transition-colors before:duration-150 hover:before:bg-sol-cyan data-[resize-handle-active]:before:bg-sol-cyan";
 
-const LEFT_TABS: { id: "files" | "search"; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+const LEFT_TABS: { id: VaultLeftTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: "files", label: "Files", icon: FolderTree },
+  { id: "session", label: "Session", icon: History },
   { id: "search", label: "Search", icon: Search },
 ];
 
@@ -133,131 +139,12 @@ function VaultContent() {
   // rather than vault-relative. Resolved below once the vault list is in.
   const localPath = searchParams.get("path");
   const targetLineRaw = searchParams.get("l");
-  const targetLine = targetLineRaw ? parseInt(targetLineRaw, 10) : undefined;
   const showGraph = searchParams.get("view") === "graph";
 
-  // The side panel (backlinks / outline / tags) is closed by default and
-  // toggled from a button in the content pane. In a full Files tab the store
-  // flag is the truth and is remembered; in a split pane (a file link opened
-  // beside a conversation) both side panels start closed and the side panel's
-  // state is the pane's own, so reading a linked file never inherits the full
-  // tab's layout. This effect drives the resizable panel to match. Expanding
-  // resizes to an explicit width rather than calling expand(): the library's
-  // restored size can land below the collapse midpoint and clamp straight back to 0.
+  // The side panel (backlinks / outline / tags): open state and its panel.
   const inSplitPane = !!useTabContext()?.leafId;
-  const storeRightPanelOpen = useVaultStore((s) => s.rightPanelOpen);
-  const setStoreRightPanelOpen = useVaultStore((s) => s.setRightPanelOpen);
-  const [paneRightPanelOpen, setPaneRightPanelOpen] = useState(false);
-  const rightPanelOpen = inSplitPane ? paneRightPanelOpen : storeRightPanelOpen;
-  const setRightPanelOpen = inSplitPane ? setPaneRightPanelOpen : setStoreRightPanelOpen;
-  const tagPaneRequest = useVaultStore((s) => s.tagPaneRequest);
-  const seenTagPaneRequest = useRef(tagPaneRequest);
-  useWatchEffect(() => {
-    if (seenTagPaneRequest.current === tagPaneRequest) return;
-    seenTagPaneRequest.current = tagPaneRequest;
-    setRightPanelOpen(true);
-  }, [tagPaneRequest]);
-  const sidePanelRef = usePanelRef();
-  const sideAppliedRef = useRef<boolean | null>(null);
-  useWatchEffect(() => {
-    const ref = sidePanelRef.current;
-    if (!ref || showGraph) return;
-    if (sideAppliedRef.current === rightPanelOpen) return;
-    const firstSync = sideAppliedRef.current === null;
-    sideAppliedRef.current = rightPanelOpen;
-    if (firstSync && ref.isCollapsed() !== rightPanelOpen) return;
-    if (!rightPanelOpen) {
-      collapsePanelSoon(sidePanelRef, () => sideAppliedRef.current === false);
-      return;
-    }
-    ref.resize("22%");
-    // A narrow window: 22% can fall under the panel's pixel minimum and the
-    // library silently refuses. Ask for the minimum itself, and if that can't
-    // fit either, put the flag back so the button never claims an open panel.
-    requestAnimationFrame(() => {
-      if (!ref.isCollapsed()) return;
-      ref.resize(`${SIDE_MIN_PX}px`);
-      requestAnimationFrame(() => {
-        if (ref.isCollapsed()) {
-          sideAppliedRef.current = false;
-          setRightPanelOpen(false);
-        }
-      });
-    });
-    // `connection` is a dep because the panel group only mounts once the vault
-    // is reachable; before that the ref is empty and the effect must retry.
-  }, [rightPanelOpen, showGraph, connection]);
-  // The explorer column costs ~200px that a narrow pane can't spare — Files
-  // opened beside a conversation, mostly. Local state: a split pane starts
-  // with the tree hidden, as does any pane narrow at first layout; a full tab
-  // shows it. The toggles live in the tree titlebar (hide) and the
-  // content pane's top-left corner (show).
-  const treePanelRef = usePanelRef();
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  // Below this width the explorer column and the content can no longer share
-  // the pane (their pixel minimums do not fit), so the tree renders as an
-  // overlay drawer instead of a split — and starts hidden. Typical case:
-  // Files opened beside a conversation.
-  // null until the first measure: the split panel only mounts once the pane
-  // is known to be wide enough — mounting it into a pane that cannot satisfy
-  // its pixel minimums livelocks the panel library.
-  const [paneNarrow, setPaneNarrow] = useState<boolean | null>(null);
-  const [treeOpen, setTreeOpen] = useState(!inSplitPane);
-  const treeAppliedRef = useRef<boolean | null>(null);
-  const treeExpandingRef = useRef(false);
-  const firstMeasureRef = useRef(true);
-  useWatchEffect(() => {
-    const el = rootRef.current;
-    if (!el) return;
-    const measure = () => {
-      const narrow = el.offsetWidth < 640;
-      if (firstMeasureRef.current) {
-        firstMeasureRef.current = false;
-        if (narrow) setTreeOpen(false);
-      }
-      setPaneNarrow((prev) => {
-        if (prev !== narrow) treeAppliedRef.current = null;
-        return narrow;
-      });
-    };
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [connection]);
-  // Mirror treeOpen onto the split panel (wide layout only; the overlay
-  // renders from state directly).
-  useWatchEffect(() => {
-    if (paneNarrow !== false) return;
-    const ref = treePanelRef.current;
-    if (!ref) return;
-    if (treeAppliedRef.current === treeOpen) return;
-    const firstSync = treeAppliedRef.current === null;
-    treeAppliedRef.current = treeOpen;
-    if (!treeOpen) {
-      // The mounting-commit case is real here: widening a narrow pane flips
-      // paneNarrow to false and mounts the tree panel in the same commit this
-      // effect runs in, so a direct collapse() throws.
-      collapsePanelSoon(treePanelRef, () => treeAppliedRef.current === false);
-      return;
-    }
-    if (firstSync) return; // the panel mounts expanded already
-    treeExpandingRef.current = true;
-    ref.resize("20%");
-    // 20% of a modest pane can fall under the pixel minimum and the library
-    // collapses instead of resizing; ask for the minimum itself on the retry.
-    requestAnimationFrame(() => {
-      if (treePanelRef.current?.isCollapsed()) treePanelRef.current.resize("180px");
-      requestAnimationFrame(() => {
-        treeExpandingRef.current = false;
-      });
-    });
-  }, [treeOpen, paneNarrow, connection]);
-  // Picking a file from the overlay closes it — on a narrow pane the reader
-  // is the point, and the drawer covers most of it.
-  useWatchEffect(() => {
-    if (paneNarrow) setTreeOpen(false);
-  }, [activePath, paneNarrow]);
+  const { rightPanelOpen, setRightPanelOpen, sidePanelRef, sideAppliedRef } = useVaultSidePanel(inSplitPane, showGraph, connection);
+  const { treePanelRef, rootRef, paneNarrow, treeOpen, setTreeOpen, holdTreeOpen, rememberTreeWidth, onTreeResize } = useFilesTree(inSplitPane, connection, activePath);
   const leftTab = useVaultStore((s) => s.leftPaneTab);
   const setLeftTab = useVaultStore((s) => s.setLeftPaneTab);
 
@@ -265,7 +152,8 @@ function VaultContent() {
     if (connection === "idle") void connect(convex);
   }, [connection, connect, convex]);
 
-  useVaultLocalPath(localPath, targetLine, router);
+  // The raw `l` rides through, so a column or a flash range survives the rewrite.
+  useVaultLocalPath(localPath, targetLineRaw ?? undefined, router, searchParams.get("d"));
 
   // `line` rides along in the URL for search results: the note view doesn't
   // scroll to it yet, but the link already carries where the hit was.
@@ -311,28 +199,60 @@ function VaultContent() {
   // binding, which shares it.
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   usePaneShortcutAction("vault.search", () => {
-    setLeftTab("search");
-    requestAnimationFrame(() => searchInputRef.current?.select());
+    useVaultStore.getState().openSearch();
+    projectSearch.requestBox();
     return true;
   });
+  // Every way of asking for search (the chord, :grep, the palette, a saved
+  // search) goes through openSearch; a hidden tree opens to show it.
+  useOnRequest(useVaultStore((s) => s.searchPaneRequest), () => setTreeOpen(true));
 
-  const [, bumpEditMode] = useState(0);
+  const [editModeBump, bumpEditMode] = useState(0);
   // Mode memory is per vault: scoping it here means a vault switch forgets the
   // previous vault's modes before any note of the new one is asked about.
   setVaultModeScope(activeVaultId);
-  const mode = vaultViewMode(activePath);
   // The mode memory is module state, not React state, so the bump is what makes
   // a change visible; both chords go through here.
   const applyMode = useCallback(
-    (next: (path: string) => VaultViewMode) => {
-      if (!activePath) return false;
-      next(activePath);
+    (next: (path: string) => VaultViewMode, path: string | null = activePath) => {
+      if (!path) return false;
+      next(path);
       bumpEditMode((n) => n + 1);
       return true;
     },
     [activePath],
   );
   const toggleEdit = useCallback(() => applyMode(toggleVaultEditMode), [applyMode]);
+
+  // The code workspace's hooks into the page: the address bar, the tree, and
+  // the notes view for a markdown tab in any group.
+  const navigateWorkspace = useCallback(
+    (path: string | null, opts?: { replace?: boolean }) => {
+      if (path) noteOpened(path);
+      const href = filesHref({ path });
+      if (opts?.replace) router.replace(href);
+      else router.push(href);
+    },
+    [router, noteOpened],
+  );
+  const toggleTreeFromWorkspace = useCallback((open?: boolean) => setTreeOpen((v) => open ?? !v), []);
+  const renderNote = useCallback(
+    (path: string, line: string | null) => {
+      const target = line ? parseInt(line, 10) : undefined;
+      return (
+        <VaultNoteView
+          path={path}
+          targetLine={target && target > 0 ? target : undefined}
+          mode={vaultViewMode(path)}
+          onToggleEdit={() => applyMode(toggleVaultEditMode, path)}
+          onNavigate={openNote}
+        />
+      );
+    },
+    // `editModeBump` re-renders the notes when a mode changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [applyMode, openNote, editModeBump],
+  );
 
   usePaneShortcutAction("vault.toggleEdit", () => {
     if (showGraph) return false;
@@ -396,6 +316,12 @@ function VaultContent() {
     // A ?path= deep link is choosing the note; the landing must not race it.
     if (!activeVault || activePath || localPath || showGraph || !scannedAt) return;
     if (landedVaults.current.has(activeVault.id)) return;
+    // A workspace with tabs open comes back as it was (CodeWorkspace puts its
+    // file in the URL); the landing note is for a first visit.
+    if (workspaceFor(activeVault.id).groups.some((g) => g.tabs.length)) {
+      landedVaults.current.add(activeVault.id);
+      return;
+    }
     const paths = Object.keys(useVaultStore.getState().files);
     if (!paths.length) return;
     landedVaults.current.add(activeVault.id);
@@ -437,19 +363,13 @@ function VaultContent() {
     );
   if ((connection === "connected" || connection === "cached") && vaults.length === 0 && !activeVaultId)
     return <EmptyVaultTeaching />;
-  if (connection === "idle" || connection === "discovering") {
-    return (
-      <div className="h-full flex items-center justify-center text-sm text-sol-text-dim">
-        Connecting to your files…
-      </div>
-    );
-  }
+  if (connection === "idle" || connection === "discovering") return <ConnectingShell path={localPath ?? activePath} />;
 
   // The explorer column, rendered either as a split panel (wide pane) or an
   // overlay drawer (narrow pane).
   const treePane = (
           <div className="h-full flex flex-col border-r-0 bg-sol-bg-alt/40">
-            <div ref={titlebarRef} className="flex items-center gap-2 px-3 py-2 border-b border-sol-border/30">
+            <div ref={titlebarRef} className="flex h-8 shrink-0 items-center gap-2 px-3 border-b border-sol-border/30">
               <VaultPicker
                 vaults={vaults}
                 remoteVaults={remoteVaults}
@@ -570,6 +490,16 @@ function VaultContent() {
             <div className={`flex-1 min-h-0 ${leftTab === "files" ? "px-1 py-1" : ""}`}>
               {leftTab === "files" ? (
                 <VaultExplorer activePath={activePath} onOpen={openNote} />
+              ) : leftTab === "session" && activeVaultId ? (
+                <SessionFilesPane
+                  vaultId={activeVaultId}
+                  activePath={activePath}
+                  onOpen={openNote}
+                  onStep={(p) => {
+                    holdTreeOpen();
+                    openNote(p);
+                  }}
+                />
               ) : (
                 <VaultSearchPane
                   activePath={activePath}
@@ -582,19 +512,11 @@ function VaultContent() {
   );
 
   return (
-    <div ref={rootRef} className="h-full flex flex-col">
-      {isRemote && (
-        <div className="flex items-center gap-2 px-3 py-1 text-meta bg-sol-bg-alt text-sol-text-muted border-b border-sol-border/30">
-          <Cloud className="w-3 h-3" />
-          Read-only mirror from another machine — edits happen where the files live.
-        </div>
-      )}
-      {connection === "cached" && (
-        <div className="flex items-center gap-2 px-3 py-1 text-meta bg-sol-bg-alt text-sol-text-muted border-b border-sol-border/30">
-          <WifiOff className="w-3 h-3" />
-          Showing cached copy — reconnecting to the local daemon…
-        </div>
-      )}
+    // data-files-surface: the tree, the search pane and the workspace are one
+    // surface, so Cmd-W from the tree closes the active editor tab
+    // (CodeWorkspace's code.closeTab).
+    <div ref={rootRef} data-files-surface className="h-full flex flex-col">
+      <VaultMachineBar activePath={activePath} onNavigate={(href) => router.push(href)} />
       {opError && (
         <div className="flex items-center gap-2 px-3 py-1 text-meta bg-sol-red/10 text-sol-red border-b border-sol-red/30">
           <span className="flex-1 truncate" title={opError}>
@@ -631,6 +553,7 @@ function VaultContent() {
       <Group
         orientation="horizontal"
         className="flex-1 min-h-0"
+        onLayoutChanged={rememberTreeWidth}
         defaultLayout={{
           "vault-tree": treeOpen ? 20 : 0,
           "vault-content": 100 - (treeOpen ? 20 : 0) - (rightPanelOpen ? 22 : 0),
@@ -647,14 +570,7 @@ function VaultContent() {
           collapsible
           collapsedSize={0}
           className="min-w-0"
-          onResize={(size) => {
-            // A drag all the way shut is a close; keep the state honest so
-            // the corner button reopens it instead of doing nothing.
-            if (size.asPercentage === 0 && treeAppliedRef.current && !treeExpandingRef.current) {
-              treeAppliedRef.current = false;
-              setTreeOpen(false);
-            }
-          }}
+          onResize={onTreeResize}
         >
           {treePane}
         </Panel>
@@ -678,7 +594,7 @@ function VaultContent() {
               onClick={() => setTreeOpen(true)}
               title="Show file tree"
               aria-label="Show file tree"
-              className="absolute top-2 left-2 z-10 p-1 rounded transition-colors hover:bg-sol-bg-alt text-sol-text-dim hover:text-sol-text"
+              className="absolute top-1 left-2 z-10 p-1 rounded transition-colors hover:bg-sol-bg-alt text-sol-text-dim hover:text-sol-text"
             >
               <PanelLeft className="w-4 h-4" />
             </button>
@@ -690,7 +606,7 @@ function VaultContent() {
               title={rightPanelOpen ? "Hide side panel" : "Show backlinks, outline and tags"}
               aria-label={rightPanelOpen ? "Hide side panel" : "Show side panel"}
               aria-pressed={rightPanelOpen}
-              className={`absolute top-2 right-2 z-10 p-1 rounded transition-colors hover:bg-sol-bg-alt ${
+              className={`absolute top-1 right-2 z-10 p-1 rounded transition-colors hover:bg-sol-bg-alt ${
                 rightPanelOpen ? "text-sol-text" : "text-sol-text-dim hover:text-sol-text"
               }`}
             >
@@ -711,22 +627,28 @@ function VaultContent() {
                 onClose={toggleGraph}
               />
             </Suspense>
-          ) : activePath ? (
+          ) : localPath && !opError ? (
+            // The link's file, until its folder resolves: never the last vault's tab.
+            <LinkedFilePending path={localPath} />
+          ) : activeVaultId ? (
             <HoverPreviewProvider onNavigate={(p) => openNote(p)}>
               {findOpen && <VaultFindBar onClose={() => setFindOpen(false)} />}
-              {/* Markdown gets the full reading/live/source experience; every
-                  other file opens read-only. */}
-              {isVaultMarkdownPath(activePath) ? (
-                <VaultNoteView
-                  path={activePath}
-                  targetLine={targetLine}
-                  mode={mode}
-                  onToggleEdit={toggleEdit}
-                  onNavigate={openNote}
-                />
-              ) : (
-                <VaultFileView path={activePath} />
-              )}
+              {/* Tabs and split groups: markdown tabs open the notes view,
+                  text files the code editor. ?f= follows the focused tab. */}
+              {/* One instance per vault: every verb and the URL sync close
+                  over the vault they were made for. */}
+              <CodeWorkspace
+                key={activeVaultId}
+                vaultId={activeVaultId}
+                vaultRoot={activeVault?.root ?? null}
+                urlPath={activePath}
+                urlLine={targetLineRaw}
+                deepLinking={!!localPath}
+                treeOpen={treeOpen}
+                onNavigate={navigateWorkspace}
+                onToggleTree={toggleTreeFromWorkspace}
+                renderNote={renderNote}
+              />
             </HoverPreviewProvider>
           ) : (
             <div className="h-full flex flex-col items-center justify-center gap-2 text-sol-text-dim">
@@ -761,6 +683,28 @@ function VaultContent() {
           </>
         )}
       </Group>
+    </div>
+  );
+}
+
+/** Files while this machine's daemon is first reached: the file a link asked
+ *  for, named where its breadcrumbs will be, over the loading sweep. */
+function ConnectingShell({ path }: { path: string | null }) {
+  const segments = path ? path.split("/").filter(Boolean) : [];
+  const name = segments.pop();
+  const dir = segments.slice(-2);
+  return (
+    <div className="h-full flex flex-col" data-files-connecting>
+      <div className="flex h-7 shrink-0 items-center border-b border-sol-border/30 pl-3 pr-2 text-meta text-sol-text-dim whitespace-nowrap overflow-hidden">
+        {dir.map((seg, i) => (
+          <span key={i} className="flex min-w-0 shrink items-center">
+            <span className="truncate">{seg}</span>
+            <ChevronRight className="mx-0.5 h-3 w-3 shrink-0 opacity-60" />
+          </span>
+        ))}
+        {name && <span className="shrink-0 text-sol-text-muted">{name}</span>}
+      </div>
+      <LoadingBar />
     </div>
   );
 }

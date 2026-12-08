@@ -45,7 +45,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { PageSession } from "./instance.js";
 import { CdpConnection } from "./cdp.js";
+import { ownsSubdomains } from "./bridge/guardrails.js";
 import { chromeUserDataRoot, cookieDbPath, keepsOwnLogin, type ChromeChannel } from "./profile.js";
+import { CHROMIUM_BROWSERS } from "./chromiumBrowsers.js";
 
 export { cookieDbPath };
 
@@ -68,12 +70,12 @@ const KDF_ROUNDS = 1003;
 const KDF_LEN = 16;
 const AES_IV = Buffer.alloc(16, 0x20); // sixteen spaces
 
-/** One key per Keychain entry: Chrome and Chromium keep different ones. */
+/** One key per Keychain entry: each browser keeps its own. */
 const cachedKeys = new Map<string, Buffer>();
 
-/** Chromium keeps its key under its own name; every Google Chrome channel shares one. */
+/** Each browser keeps its key under its own name; every Google Chrome channel shares one. */
 function safeStorageEntry(channel: ChromeChannel): { service: string; account: string } {
-  return channel === "chromium" ? { service: "Chromium Safe Storage", account: "Chromium" } : { service: "Chrome Safe Storage", account: "Chrome" };
+  return CHROMIUM_BROWSERS[channel].safeStorage;
 }
 
 /**
@@ -165,8 +167,26 @@ export interface ReadCookiesResult {
 }
 
 /**
- * Read and decrypt this machine's cookies for one host — or every host, when
- * `host` is null.
+ * The WHERE clause that picks a host's cookies: every key Chrome would send to
+ * it (cookieHostKeys) and every subdomain's own. A login often lives on a
+ * subdomain the page never loads as a document: Clerk keeps its long-lived
+ * `__client` on `clerk.<site>`, and without it the site's own 60-second
+ * `__session` signs nothing in. A public suffix (`github.io`) or an IP owns no
+ * subdomains, so it reads only its own keys.
+ */
+export function cookieHostWhere(host: string): string {
+  const quote = (h: string) => `'${h.replace(/'/g, "''")}'`;
+  const keys = `host_key IN (${cookieHostKeys(host).map(quote).join(",")})`;
+  const clean = host.replace(/^\.+/, "").toLowerCase();
+  if (!ownsSubdomains(clean)) return keys;
+  // `_` is a LIKE wildcard; a hostname should hold none, but one that does matches only itself.
+  const like = `%.${clean}`.replace(/[\\_]/g, (c) => `\\${c}`);
+  return `(${keys} OR host_key LIKE ${quote(like)} ESCAPE '\\')`;
+}
+
+/**
+ * Read and decrypt this machine's cookies for one host and its subdomains
+ * (cookieHostWhere), or every host, when `host` is null.
  *
  * The database is copied before reading: Chrome holds it open with WAL, and
  * querying the live file risks both a lock error and a torn read.
@@ -188,9 +208,7 @@ export function localCookiesForHost(userDataDir: string, host: string | null, pr
     }
 
     // `host` null reads the whole jar (the manual `sync` with no site).
-    const where = host
-      ? `WHERE host_key IN (${cookieHostKeys(host).map((h) => `'${h.replace(/'/g, "''")}'`).join(",")})`
-      : "";
+    const where = host ? `WHERE ${cookieHostWhere(host)}` : "";
     const raw = execFileSync(
       "sqlite3",
       [

@@ -127,6 +127,10 @@ export function mintRepositoryName(repository: string | undefined): string | und
   return parseOwnerRepo(repository)?.split("/")[1];
 }
 
+// What a token minted for a machine (a cloud host's git credential) may do. Never statuses or checks: codecast's
+// `approval` status is posted only from this backend (changeApprovals.ts), so no host can mark its own change
+// approved (ct-100350). Push access is contents: write, which GitHub also lets merge a pull request; only a ruleset
+// that requires the approval status from this app stops that (ct-98548).
 export const HOST_TOKEN_PERMISSIONS = { contents: "write", workflows: "write", pull_requests: "write" } as const;
 
 export const getInstallationToken = internalAction({
@@ -1096,6 +1100,7 @@ async function ingestPull(
       updated_at: pull.updated_at ?? Date.now(),
       merged_at: pull.merged_at ?? undefined,
       closed_at: pull.closed_at ?? undefined,
+      ...(pull.merge_commit_sha ? { merge_commit_sha: pull.merge_commit_sha } : {}),
     },
   );
   if (pull.state !== "open" || !result.created) return result;

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  whileReporting,
   SharedTreeLedger,
   WAIT_FOR_STATUSES,
   migrateRow,
@@ -107,8 +108,9 @@ function world(opts: {
       if (opts.transferError) throw new Error(opts.transferError);
       return { destinationPath: `/home/ubuntu/work/${f.worktree_name}`, gitRoot: `/home/ubuntu/work/${f.worktree_name}`, sourcePath: f.project_path!, verification: "heads match", localCwd: f.project_path!, ...(o.skipTree ? {} : { pushedHead: `snap-${f.session_id}` }) };
     },
-    transferToLocal: async (f) => {
+    transferToLocal: async (f, o) => {
       calls.push(["transferToLocal", f.session_id]);
+      if (o?.leaveFiles) calls.push(["leaveFiles"]);
       if (opts.transferError) throw new Error(opts.transferError);
       return { destinationPath: `/Users/me/src/repo/.codecast/worktrees/${f.worktree_name}`, sourcePath: f.project_path!, verification: "pulled" };
     },
@@ -369,6 +371,17 @@ describe("migrateRow — a session to the cloud", () => {
 });
 
 describe("migrateRow — a session back to the laptop", () => {
+  test("a batch that leaves the files on the host asks the pull for the conversation alone", async () => {
+    const begin = { m1: facts({ direction: "to_local", owner_device_id: "box", owner_is_remote: true, owner_label: "Linux box", to_device_id: "laptop", to_label: "MacBook", project_path: "/home/ubuntu/work/repo", agent_status: "idle" }) };
+    const w = world({ begin });
+    w.batch.leave_files = true;
+    expect((await migrateRow(w.io, w.batch, row({ direction: "to_local", from_device_id: "box", to_device_id: "laptop" }), new SharedTreeLedger())).outcome).toBe("done");
+    expect(w.calls.some((c) => c[0] === "leaveFiles")).toBe(true);
+    const plain = world({ begin });
+    await migrateRow(plain.io, plain.batch, row({ direction: "to_local", from_device_id: "box", to_device_id: "laptop" }), new SharedTreeLedger());
+    expect(plain.calls.some((c) => c[0] === "leaveFiles")).toBe(false);
+  });
+
   test("wakes the box, stops the session THERE, pulls, flips to this machine", async () => {
     const w = world({ begin: { m1: facts({ direction: "to_local", owner_device_id: "box", owner_is_remote: true, owner_label: "Linux box", to_device_id: "laptop", to_label: "MacBook", project_path: "/home/ubuntu/work/repo/.codecast/worktrees/a", agent_status: "idle" }) } });
     const out = await migrateRow(w.io, w.batch, row({ direction: "to_local", from_device_id: "box", to_device_id: "laptop" }), new SharedTreeLedger());
@@ -458,4 +471,24 @@ test("safe offload cannot report success when no destination resume was queued",
   expect(out.outcome).toBe("failed");
   expect(out.detail).toContain("no destination resume was queued");
   expect(w.calls.find(c => c[0] === "confirm")?.[2]).toBe(false);
+});
+
+describe("whileReporting", () => {
+  test("a long transfer re-reports its stage with the time so far, and stops once it ends", async () => {
+    const reports: string[] = [];
+    let now = 0;
+    const io = { now: () => now, report: async (_id: string, p: { stage?: string }) => { reports.push(p.stage ?? ""); } };
+    const out = await whileReporting(io as any, "m1", "pulling", async () => {
+      now = 3 * 60_000;
+      await new Promise((r) => setTimeout(r, 30));
+      return "ok";
+    }, 5);
+    expect(out).toBe("ok");
+    expect(reports[0]).toBe("pulling");
+    expect(reports.slice(1).length).toBeGreaterThan(0);
+    expect(reports[1]).toBe("pulling (3m so far)");
+    const settled = reports.length;
+    await new Promise((r) => setTimeout(r, 20));
+    expect(reports.length).toBe(settled);
+  });
 });

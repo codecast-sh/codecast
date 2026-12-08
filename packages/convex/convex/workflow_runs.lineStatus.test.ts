@@ -24,6 +24,7 @@ const modules = {
   "./notificationRouter.ts": () => import("./notificationRouter"),
   "./sessionDecisions.ts": () => import("./sessionDecisions"),
   "./issueSync.ts": () => import("./issueSync"),
+  "./runDeploys.ts": () => import("./runDeploys"),
 };
 
 const node = (node_id: string, at: number, status = "completed") => ({ node_id, status, outcome: "success", started_at: at - 1000, completed_at: at });
@@ -357,6 +358,56 @@ describe("the repair restamps its own close (LE16)", () => {
     expect(repairedClosedAt({ status: "done", closed_at: at }, run, [{ created_at: at, new_value: "done", actor_type: "user" }])).toBeNull();
     expect(repairedClosedAt({ status: "done", closed_at: at }, run, [{ created_at: at, new_value: "done", actor_type: "system" }])).toBe(T0 + 10);
     expect(repairedClosedAt({ status: "done", closed_at: T0 + 20 }, run, [{ created_at: T0 + 20, new_value: "done" }])).toBeNull();
+  });
+});
+
+// A flow that is not the line (ct-98836): Review approves, then Merge fails and the run stops at Not merged.
+describe("a review approve inside a run that is not a line run", () => {
+  const changeNodes = (...ids: string[]) => [node("start", T0), ...ids.map((id, i) => node(id, T0 + 10 + i))];
+  const approve = (t: any) => t.mutation(api.tasks.update, { api_token: TOKEN, short_id: "ct-1", status: "done", review_verdict: "approve" });
+
+  test("holds the task in review while the run goes on", async () => {
+    const { t, read } = await setup({ status: "in_review" }, { workflow_name: "change", node_statuses: changeNodes("pr", "review") });
+    await approve(t);
+    const { task } = await read();
+    expect(task.status).toBe("in_review");
+    expect(task.review_verdict.verdict).toBe("approve");
+  });
+
+  test("a run that stops at Not merged leaves its task open, never done", async () => {
+    const { t, end, finish, read } = await setup({ status: "in_review" }, { workflow_name: "change", node_statuses: changeNodes("pr", "review") });
+    await approve(t);
+    await end(changeNodes("pr", "review", "verdicts", "merge", "unshipped"));
+    await finish("failed");
+    const { task, history } = await read();
+    expect(task.status).not.toBe("done");
+    expect(task.execution_status).toBe("blocked");
+    expect(history.some((h: any) => h.new_value === "done")).toBe(false);
+  });
+
+  test("a run that merges and goes live makes its task done", async () => {
+    const { t, end, finish, read } = await setup({ status: "in_review" }, { workflow_name: "change", node_statuses: changeNodes("pr", "review") });
+    await approve(t);
+    await end(changeNodes("pr", "review", "verdicts", "merge", "landed", "deploy__wait"));
+    await finish("completed");
+    expect((await read()).task.status).toBe("done");
+  });
+
+  // Polish round 6 (verifier): a run handed to the role behind it completes with nothing merged; the reviewer's approve
+  // must not close the task until the role's merge goes live.
+  test("a run handed to its role leaves the task where it was; once its merge is recorded the approve closes it", () => {
+    const handed = { created_at: T0, status: "completed", current_node_id: "handed", node_statuses: changeNodes("pr", "review", "verdicts", "merge") };
+    expect(runEndStatus("in_review", "completed", handed, { verdict: "approve", at: T0 + 1 })).toBeNull();
+    expect(runEndStatus("in_progress", "completed", handed, { verdict: "approve", at: T0 + 1 })).toBe("in_review");
+    expect(runEndStatus("in_review", "completed", { ...handed, current_node_id: "exit", merge: { sha: "f".repeat(40) } }, { verdict: "approve", at: T0 + 1 })).toBe("done");
+  });
+
+  test("an approve from an earlier run does not close the task at this run's end", () => {
+    const run = { created_at: T0, node_statuses: changeNodes("pr") };
+    expect(runEndStatus("in_review", "completed", run, { verdict: "approve", at: T0 + 1 })).toBe("done");
+    expect(runEndStatus("in_review", "completed", run, { verdict: "approve", at: T0 - 1 })).toBeNull();
+    expect(runEndStatus("in_review", "completed", run, { verdict: "changes", at: T0 + 1 })).toBeNull();
+    expect(runEndStatus("in_review", "failed", run, { verdict: "approve", at: T0 + 1 })).toBeNull();
   });
 });
 

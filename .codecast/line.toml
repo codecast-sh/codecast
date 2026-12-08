@@ -9,14 +9,17 @@ principles = ["docs/line/principles.md"]  # codecast's own set; the shared docs/
 prompting = "docs/prompting.md"
 size_budget = 400                    # changed lines before a run returns to plan
 watch_days = 7
+ci_paths = ["scripts/ci/**"]         # changed-path-scope.ts and kin decide which CI jobs run: a change to them goes to a person
 
 # Run from the run's worktree; $vars expand in the command's own shell.
 # scripts/line.ts is codecast's side of the contract (LP4), through ./evals.
 [line.commands]
 check = "cast ws check"
+# Lands a checked, reviewed change on main with no pull request ([ship] mode = "direct"): under the repository's lease,
+# rebased onto the newest main, before-merge deploys first (Convex), then a fast-forward push.
+ship = "cast ship land"
 prove = "bun scripts/line.ts prove --dir $run_dir"
 eval  = "bun scripts/line.ts eval --base $default_branch --dir $run_dir"
-ship  = "bun scripts/line.ts ship --base $default_branch --tree $project_path"
 
 [line.caps]
 cards = 5                            # open cards per person, across their lines
@@ -92,11 +95,3 @@ opens_causes = true
 # one way to read issues is a signed-in browser tab, and a finder scraping a
 # person's tab is not one the line can rely on. A Sentry finder starts with
 # an org auth token (scope event:read) kept as a Convex env var.
-
-# The deploy stage (docs/architecture/deploys.md DP2): Deploy on the Line page
-# sends every shipped fix waiting to go out in one deploy. Run from the repo
-# root; deploy.sh deploys the checkout as it stands, so it takes no $sha.
-[line.deploy]
-command = "packages/convex/deploy.sh"
-target = "backend"                   # what codecast's deploy markers name
-trigger = "person"                   # a person presses Deploy

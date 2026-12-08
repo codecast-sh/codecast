@@ -120,4 +120,53 @@ describe("a person's comment reaches the session that owns the task", () => {
     await comment(t, "Progress: halfway", "sess-other");
     expect(await pending(t)).toHaveLength(0);
   });
+
+  // ct-100734: a line station's `cast task comment` posted with no session, so it read as the person's own words and
+  // was relayed into the working session as theirs. The station now signs it with its run's conversation id.
+  test("a station's comment signed with its run's conversation id never relays, and names the run", async () => {
+    const { t, userId } = await setup(60_000);
+    const runConversation = await t.run(async (ctx: any) => {
+      const now = Date.now();
+      const run = await ctx.db.insert("workflow_runs", { user_id: userId, workflow_name: "line", status: "running", node_statuses: [], created_at: now, updated_at: now } as any);
+      const conversation = await ctx.db.insert("conversations", {
+        user_id: userId, agent_type: "claude_code", session_id: `wf-${run}`, short_id: "jx7cccc", title: "line run", started_at: now, updated_at: now,
+        message_count: 1, is_private: true, status: "active", project_path: "/repo", workflow_run_id: run, is_workflow_primary: true,
+      } as any);
+      await ctx.db.patch(run, { primary_conversation_id: conversation } as any);
+      return conversation;
+    });
+    await comment(t, "Merged to main as abc1234567 (PR #4685).", String(runConversation));
+    expect(await pending(t)).toHaveLength(0);
+    const [c] = await comments(t);
+    expect(c.author).toBe("Line run");
+    expect(c.author_user_id).toBeUndefined();
+    expect(c.delivered_to_conversation_id).toBeUndefined();
+  });
+});
+
+describe("the session a task's change came from (change_session on /cli/work/get)", () => {
+  const changeSession = async (t: any) => (await t.query(api.tasks.get, { api_token: TOKEN, short_id: "ct-1" }))?.change_session;
+  const handoff = (t: any, taskId: any, convId: any, at: number) => t.run(async (ctx: any) => {
+    await ctx.db.insert("task_comments", { task_id: taskId, author: "Owner", text: "Handoff: done\n\nverified", comment_type: "review", conversation_id: convId, created_at: at } as any);
+  });
+
+  test("the session bound to the task", async () => {
+    const { t, ownerId } = await setup(60_000);
+    expect(await changeSession(t)).toEqual({ short_id: "jx7aaaa", conversation_id: ownerId });
+  });
+
+  test("a session that handed the task off and moved to other work still owns its change", async () => {
+    const { t, ownerId, otherId, taskId, elsewhereId } = await setup(60_000);
+    await t.run(async (ctx) => { await ctx.db.patch(ownerId, { active_task_id: elsewhereId } as any); });
+    await handoff(t, taskId, otherId, Date.now() - HOUR);
+    await handoff(t, taskId, ownerId, Date.now());
+    expect(await changeSession(t)).toEqual({ short_id: "jx7aaaa", conversation_id: ownerId });
+  });
+
+  test("none when nobody holds it and the session that handed it off was killed", async () => {
+    const { t, ownerId, taskId, elsewhereId } = await setup(60_000);
+    await t.run(async (ctx) => { await ctx.db.patch(ownerId, { active_task_id: elsewhereId, inbox_killed_at: Date.now() } as any); });
+    await handoff(t, taskId, ownerId, Date.now());
+    expect(await changeSession(t)).toBeNull();
+  });
 });

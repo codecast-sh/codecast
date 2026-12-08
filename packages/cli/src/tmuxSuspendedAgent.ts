@@ -1,3 +1,4 @@
+import { loadScaledMs } from "./machineLoad.js";
 import { execFileAsync } from "./proc.js";
 import { agentBinaryFromPsRow } from "./sessionProcessMatcher.js";
 
@@ -43,12 +44,14 @@ export async function restoreSuspendedAgent(target: string, exec: Exec, run: (fi
   if (suspendedAgent(await read(), shellPid, id)?.pid !== agent.pid) throw new Error("AGENT_STDIN_NOT_READY: suspended agent changed before recovery");
   await exec(["send-keys", "-t", target, "-l", `fg '%?${id}'`]);
   await exec(["send-keys", "-t", target, "Enter"]);
-  for (let attempt = 0; attempt < 10; attempt++) {
+  const deadline = Date.now() + loadScaledMs(1000);
+  for (;;) {
     const current = (await read()).find(row => row.pid === agent.pid);
     if (current?.command === agent.command && current.ppid === shellPid && current.pgid === agent.pgid && current.foreground === agent.pgid && !current.state.startsWith("T")) {
       await run("stty", [process.platform === "darwin" ? "-f" : "-F", tty, "raw", "-echo"], { timeout: 3000 });
       return true;
     }
+    if (Date.now() > deadline) break;
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   throw new Error("AGENT_STDIN_NOT_READY: suspended agent has not regained its terminal");

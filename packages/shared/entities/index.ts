@@ -18,8 +18,9 @@ import { callAnchorHref, callFrameHref, parseCallMomentParam } from "../contract
 import { CALL_TIME_SOURCE, formatCallTime, parseCallTime } from "../contracts/callRecordings";
 import { parseReplayRef, replayRefId, type ReplayRef } from "../contracts/replayPlayer";
 import { parseReplayT, replayTParam } from "../replay/events";
+export { entityRefsInText } from "./refsInText";
 
-export type EntityType = "task" | "plan" | "session" | "doc" | "project" | "initiative" | "proposal" | "trigger" | "decision" | "pr" | "commit" | "call" | "source" | "replay" | "role" | "person" | "deploy" | "secret" | "flow";
+export type EntityType = "task" | "plan" | "session" | "doc" | "project" | "initiative" | "proposal" | "trigger" | "decision" | "pr" | "commit" | "call" | "source" | "replay" | "issue" | "metric" | "role" | "person" | "deploy" | "secret" | "flow" | "priority";
 
 /** The public web origin that serves codecast object pages. */
 export const CODECAST_BASE_URL = "https://codecast.sh";
@@ -80,6 +81,10 @@ export const ENTITY_ROUTE: Record<EntityType, string> = {
   // A product recording is an Ops page of its own (`/ops/replays/rp-N`), and
   // a moment of it opens there at that time (`?t=<seconds>`, see entityRoute).
   replay: "/ops/replays",
+  // An Ops issue (`eg-N`: an error, failed job, failing check or metric alert)
+  // and a metric watch (`mw-N`) are Ops pages of their own.
+  issue: "/ops/issues",
+  metric: "/ops/metrics",
   // A deploy opens on the Deploys page at its target, the deploy open (`/deploys?deploy=dp-N`, see entityRoute).
   deploy: "/deploys",
   // A Vault secret opens on the Vault page with its panel (`/vault?s=sec-N`):
@@ -88,6 +93,8 @@ export const ENTITY_ROUTE: Record<EntityType, string> = {
   // A flow of the pool opens in the Flows app's library, that flow open
   // (`/flows?view=flows&item=<slug>`, see entityRoute).
   flow: "/flows",
+  // A priority has a page of its own (`/priorities/pri-N`); `/priorities` is the list.
+  priority: "/priorities",
 };
 
 /**
@@ -107,10 +114,13 @@ export const SHORT_ID_PREFIX: Record<string, EntityType> = {
   cl: "call",
   src: "source",
   rp: "replay",
+  eg: "issue",
+  mw: "metric",
   dp: "deploy",
   or: "role",
   pj: "project",
   sec: "secret",
+  pri: "priority",
 };
 
 /**
@@ -121,7 +131,7 @@ export const SHORT_ID_PREFIX: Record<string, EntityType> = {
  * followed by base 36 (`pj-mf3k2a`), and "pj" is no word. Every matcher below derives
  * from this, so the rule holds on every surface at once.
  */
-const DIGITS_ONLY_PREFIX: ReadonlySet<string> = new Set(["in", "op", "sd", "cl", "src", "rp", "or", "dp", "sec"]);
+const DIGITS_ONLY_PREFIX: ReadonlySet<string> = new Set(["in", "op", "sd", "cl", "src", "rp", "eg", "mw", "or", "dp", "sec", "pri"]);
 
 /**
  * URL path segment → entity type. Several segments alias to one type
@@ -158,6 +168,8 @@ const SEGMENT_TYPE: Record<string, EntityType> = {
   ops: "source",
   vault: "secret",
   deploys: "deploy",
+  priorities: "priority",
+  priority: "priority",
 };
 
 /**
@@ -294,7 +306,7 @@ export function buildEntityUrl(type: string, id: string, base: string = CODECAST
 /**
  * A flow of the pool has no short id: it is named by its slug, the name every
  * run, `cast flow show` and the .cast file already use. `flow:<slug>` is its
- * reference (`flow:change`, `flow:quick-change`), the way `doc:<id>` names a
+ * reference (`flow:change`, `flow:prove-implement`), the way `doc:<id>` names a
  * doc. A slug is lowercase letters, digits and inner hyphens (lineSlug.ts).
  */
 export const FLOW_REF_SOURCE = "flow:[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?";
@@ -472,6 +484,36 @@ export function parseContextualPrRef(payload: string | undefined | null): { numb
   return m ? { number: Number(m[2]), label: m[3], bare: !!m[1] } : null;
 }
 
+// ---------------------------------------------------------------------------
+// GitHub Actions runs named by their bare id
+//
+// Agents name a deploy by the run that carries it: "Deploy 44822506482",
+// "deploy run 44840113651", "(run 44825521157)". A run id is GitHub-wide and
+// at least nine digits, so a number that long right after "run" or "deploy"
+// is a run. Only codecast knows whether the run carried a deploy, so the
+// payload (`deployrun:<id>|<as written>`) renders as the deploy's pill when
+// it did and as the words written when it did not. Group 1 is the words in
+// front (kept as prose), group 2 the id.
+// ---------------------------------------------------------------------------
+
+export const DEPLOY_RUN_REF_PREFIX = "deployrun:";
+
+export function deployRunRefRegex(): RegExp {
+  return /(\b(?:deploy(?:\s+run)?|run)\s+#?)(\d{9,})\b/gi;
+}
+
+/** One deployRunRefRegex match as prose to keep and the run: the label is the id as written (`#44822506482` or `44822506482`). */
+export function splitDeployRunRef(lead: string, id: string): { text: string; payload: string } {
+  const hashed = lead.endsWith("#");
+  return { text: hashed ? lead.slice(0, -1) : lead, payload: `${DEPLOY_RUN_REF_PREFIX}${id}|${hashed ? "#" : ""}${id}` };
+}
+
+/** Reads a `deployrun:<id>|<label>` payload back; null for anything else. */
+export function parseDeployRunRef(payload: string | undefined | null): { id: string; label: string } | null {
+  const m = /^deployrun:(\d{9,})\|(.*)$/.exec((payload ?? "").trim());
+  return m ? { id: m[1], label: m[2] } : null;
+}
+
 /**
  * The pull requests a piece of prose names beyond doubt: GitHub pull request
  * links as repo object ids, and `PR 3263` or `pull request 12` as numbers the
@@ -507,20 +549,32 @@ function stripGitSuffix(name: string): string {
  * Anything after the object (`/files`, `/checks`, a fragment) is dropped: it
  * addresses a view of the object, and the object is what the reference names.
  */
-/** `/ops/replays/<rp-N or id>[?t=<seconds>]`: a replay, or the moment of it the
+/** The Ops objects with pages of their own, by path segment under `/ops`. */
+const OPS_OBJECT_SEGMENT: Record<string, { type: "replay" | "issue" | "metric"; prefix: string }> = {
+  replays: { type: "replay", prefix: "rp" },
+  issues: { type: "issue", prefix: "eg" },
+  metrics: { type: "metric", prefix: "mw" },
+};
+
+/** `/ops/replays/<rp-N or id>[?t=<seconds>]`, `/ops/issues/<eg-N or id>`,
+ *  `/ops/metrics/<mw-N or id>`: an Ops object, or for a replay the moment the
  *  link opens at. The rest of `/ops` addresses a source (by query) or a view. */
-function parseReplayPath(segs: string[], search: string): string | null {
-  if (segs.length !== 3 || segs[0].toLowerCase() !== "ops" || segs[1].toLowerCase() !== "replays") return null;
+function parseOpsObjectPath(segs: string[], search: string): { type: "replay" | "issue" | "metric"; id: string } | null {
+  if (segs.length !== 3 || segs[0].toLowerCase() !== "ops") return null;
+  const kind = OPS_OBJECT_SEGMENT[segs[1].toLowerCase()];
+  if (!kind) return null;
   let id: string;
   try {
     id = decodeURIComponent(segs[2]).trim();
   } catch {
     id = segs[2].trim();
   }
-  if (!/^rp-\d+$/i.test(id) && !isConvexId(id)) return null;
+  const short = new RegExp(`^${kind.prefix}-\\d+$`, "i").test(id);
+  if (!short && !isConvexId(id)) return null;
+  if (kind.type !== "replay") return { type: kind.type, id: short ? id.toLowerCase() : id };
   // ?t is seconds (or a clock, or 1h2m3s), as the replay page reads it (shared/replay parseReplayT).
   const atMs = search ? (parseReplayT(new URLSearchParams(search).get("t"))?.t ?? null) : null;
-  return /^rp-/i.test(id) ? replayRefId(id.toLowerCase(), atMs) : id;
+  return { type: "replay", id: short ? replayRefId(id.toLowerCase(), atMs) : id };
 }
 
 function parseRepoObjectPath(segs: string[], github: boolean): RepoObjectRef | null {
@@ -996,8 +1050,8 @@ export function parseEntityUrl(
   if (segs.length < 1) return null;
   const repoObject = parseRepoObjectPath(segs, false);
   if (repoObject) return { type: repoObject.type, id: repoObjectId(repoObject) };
-  const replay = parseReplayPath(segs, search);
-  if (replay) return { type: "replay", id: replay };
+  const opsObject = parseOpsObjectPath(segs, search);
+  if (opsObject) return opsObject;
   // `/org/<ref>` is a goal, project, role or person's sheet (objectHref).
   const orgObject = segs.length === 2 && segs[0].toLowerCase() === "org" ? orgObjectOfRef(segs[1]) : null;
   if (orgObject) return { type: orgObject.kind, id: orgObject.ref };
@@ -1212,11 +1266,50 @@ function appLocationOf(href: string | undefined | null): { path: string; hash: s
 // is its own reference kind rather than an EntityType. A reference is carried
 // through markdown as `msg:<token>` or `msg:<message id>` — the two never
 // collide, a share token is a UUID and a message id a 32-char Convex id.
+//
+// Prose names a message the way `cast read` prints it: the session's short id
+// and the message's line, `jx72x09:3091`, or a stretch of lines,
+// `jx72x09:3091-3095`. That travels as `msg:jx72x09:3091` and resolves to the
+// message on the server (the line is its position among the session's
+// non-empty messages, the numbering `cast read` uses). `cast search` prints a
+// hit as `jx7d8av#<message id>`, which is the message itself.
 // ---------------------------------------------------------------------------
 
 export const MESSAGE_REF_PREFIX = "msg:";
 
-export type MessageRef = { kind: "share"; token: string } | { kind: "message"; id: string };
+export type MessageRef =
+  | { kind: "share"; token: string }
+  | { kind: "message"; id: string }
+  | { kind: "line"; session: string; from: number; to: number };
+
+/** A message by its session and line, as prose writes it: `jx72x09:3091`, `jx72x09:3091-3095`. */
+export const SESSION_LINE_REF_SOURCE = "jx[a-z0-9]{5,12}:\\d+(?:-\\d+)?";
+
+/** A message by its session and id, as `cast search` prints it: `jx7d8av#<message id>`. */
+export const SESSION_MESSAGE_REF_SOURCE = "jx[a-z0-9]{5,}#[a-z0-9]{32}";
+
+/** Scans prose for a session's message named by line or by id. */
+export function sessionMessageRefRegex(): RegExp {
+  return new RegExp(`${BARE_ID_BEFORE}(?:${SESSION_LINE_REF_SOURCE}|${SESSION_MESSAGE_REF_SOURCE})${BARE_ID_AFTER}`, "gi");
+}
+
+/** A session's message as prose names it, or null. Lines start at 1. */
+export function parseSessionMessageRef(text: string | undefined | null): MessageRef | null {
+  const s = (text || "").trim().toLowerCase();
+  const byId = /^jx[a-z0-9]{5,}#([a-z0-9]{32})$/.exec(s);
+  if (byId) return isConvexId(byId[1]) ? { kind: "message", id: byId[1] } : null;
+  const m = /^(jx[a-z0-9]{5,12}):(\d+)(?:-(\d+))?$/.exec(s);
+  if (!m) return null;
+  const a = Number(m[2]);
+  const b = m[3] ? Number(m[3]) : a;
+  if (!(a >= 1 && b >= 1)) return null;
+  return { kind: "line", session: m[1], from: Math.min(a, b), to: Math.max(a, b) };
+}
+
+/** The prose form of a line reference: `jx72x09:3091` or `jx72x09:3091-3095`. */
+export function sessionLineRefId(ref: { session: string; from: number; to: number }): string {
+  return `${ref.session}:${ref.from}${ref.to !== ref.from ? `-${ref.to}` : ""}`;
+}
 
 /** If `href` addresses a conversation message (either form above), its reference. */
 export function parseMessageRefUrl(href: string | undefined | null): MessageRef | null {
@@ -1232,7 +1325,7 @@ export function parseMessageRefUrl(href: string | undefined | null): MessageRef 
 
 /** The markdown payload for a message reference (`msg:<token or id>`). */
 export function messageRefPayload(ref: MessageRef): string {
-  return `${MESSAGE_REF_PREFIX}${ref.kind === "share" ? ref.token : ref.id}`;
+  return `${MESSAGE_REF_PREFIX}${ref.kind === "share" ? ref.token : ref.kind === "line" ? sessionLineRefId(ref) : ref.id}`;
 }
 
 /** The inverse of messageRefPayload; null for any other payload. */
@@ -1240,6 +1333,8 @@ export function parseMessageRefPayload(payload: string | undefined | null): Mess
   if (!payload || !payload.startsWith(MESSAGE_REF_PREFIX)) return null;
   const value = payload.slice(MESSAGE_REF_PREFIX.length).trim();
   if (isConvexId(value)) return { kind: "message", id: value };
+  const line = parseSessionMessageRef(value);
+  if (line) return line;
   return /^[A-Za-z0-9_-]{6,80}$/.test(value) ? { kind: "share", token: value } : null;
 }
 

@@ -1,13 +1,16 @@
 import { withInboxView } from "../../lib/inboxViewHistory";
-import { useState, useCallback, useRef, memo, useMemo, useDeferredValue, lazy, Suspense, type ReactNode } from "react";
+import { useState, useCallback, useRef, memo, useMemo, Suspense, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
+import { useBoundedDeferredValue } from "../../hooks/useBoundedDeferredValue";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useEventListener } from "../../hooks/useEventListener";
 import { useMissingSessionLookup } from "../../hooks/useMissingSessionRow";
 import { SessionPrewarm } from "../../components/SessionPrewarm";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useTabActive } from "../../hooks/usePagePresence";
+import { useComposeLink } from "../../hooks/useComposeLink";
 import { urlSessionId } from "../../lib/pathLabel";
+import { blankFate, isDroppedBlankEntry, poppedSessionTarget, sessionHistoryWrite } from "../../lib/sessionHistoryEntry";
 import { ConversationUnavailable } from "../../components/ConversationUnavailable";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { DashboardLayout } from "../../components/DashboardLayout";
@@ -26,9 +29,8 @@ import { ActivityFeed } from "../../components/ActivityFeed";
 import { EmptyState } from "../../components/EmptyState";
 import { useFirstRun } from "../../lib/firstRun";
 import { PlanContextPanel } from "../../components/PlanContextPanel";
-import { WorkflowContextPanel } from "../../components/WorkflowContextPanel";
 import { TriggerContextPanel } from "../../components/TriggerContextPanel";
-import { animatedHideSession } from "../../store/undoActions";
+import { stashAfterSend } from "../../store/undoActions";
 import { isParkedDispatchError } from "../../store/mutativeMiddleware";
 import { useTitlebarHead } from "../../hooks/useTitlebarHead";
 import { devRenderCount } from "../../lib/devRenderCount";
@@ -41,28 +43,30 @@ import { bootstrapCut, windowConversationSince, type WindowedConversation } from
 import { standingRoleIdOf } from "../../lib/sessionIdentity";
 import { settleSessionViewAsk, useSessionViewAsk } from "../../lib/sessionViewVisit";
 import { requestSessionRestart } from "../../lib/sessionCommands";
-import { SeatHeadState, RolePageControl, type SeatStall } from "../../components/org/scope/SeatHead";
+import { RolePageControl } from "../../components/org/scope/SeatHead";
 import { windowOrgTree } from "../../store/orgSlice";
+import { lazyNamed } from "../../lib/lazyNamed";
 
 // The role page is a whole surface (the board's tabs, the org tree feeder), so
 // the inbox loads it only when a seat is opened. The dynamic import also keeps
 // the two modules out of a static cycle: the role page mounts InboxConversation.
-const ScopePageInner = lazy(() => import("../../components/org/scope/ScopePage").then((m) => ({ default: m.ScopePageInner })));
+const ScopePageInner = lazyNamed(() => import("../../components/org/scope/ScopePage"), "ScopePageInner");
 
 /** What the role page asks of the pane when the session is a role's standing
  *  session (initiatives-projects-role-page.md I3). The pane stays the session
  *  page: its banners, share control, context panels and every header action
  *  are the same ones. The seat changes how the transcript reads (the agent
- *  talking to the person, under the role's lead) and folds the session header
- *  to one row that expands on demand. */
+ *  talking to the person, under the role's lead), and its header is the
+ *  session header with the role's face and name in the title's place and the
+ *  role's own controls (its menu, the panel beside it) at the end. */
 export type SeatConversation = {
   layout: Pick<ConversationDiffLayoutProps, "leadNode" | "leadPinned" | "stickyPrompt" | "initialDensity" | "foldWorkingTurns" | "composerPlaceholder" | "composerNode" | "hideDiff">;
   /** The person may talk to the seat (host, parent or admin): see useSeedOwnership. */
   seedOwnership: boolean;
   onSessionView: () => void;
-  /** The session's own header, folded at rest: the page that hosts the seat
-   *  draws Session view and the expander on its own header row. */
-  head: { open: boolean; onToggle: () => void };
+  /** What the hosting page puts in the session header: `title` replaces the
+   *  session's title, `end` sits before the pane's own end controls. */
+  head: { title: ReactNode; end: ReactNode };
 };
 
 export const InboxConversation = memo(function InboxConversation({ sessionId: liveSessionId, isIdle, onSendAndAdvance, onSendAndDismiss, lastUserMessage, sessionError, onBack, targetMessageId, targetNonce, targetTimestamp, highlightQuery, onClearHighlight, seat, headerEnd, autoFocusInput = true, diffOnlyWithChanges, hideHeaderTitle }: { sessionId: string; isIdle: boolean; onSendAndAdvance?: () => void; onSendAndDismiss?: () => void; lastUserMessage?: string | null; sessionError?: string; onBack?: () => void; targetMessageId?: string; targetNonce?: number; targetTimestamp?: number; highlightQuery?: string; onClearHighlight?: () => void; seat?: SeatConversation; headerEnd?: ReactNode; autoFocusInput?: boolean; diffOnlyWithChanges?: boolean; hideHeaderTitle?: boolean }) {
@@ -76,8 +80,11 @@ export const InboxConversation = memo(function InboxConversation({ sessionId: li
   // highlight still moves instantly off the live id. Renaming the prop to
   // liveSessionId means every existing reference below reads the deferred value,
   // so the whole pane (body + banners + resume target) stays self-consistent and
-  // swaps atomically when the next conversation is ready.
-  const sessionId = useDeferredValue(liveSessionId);
+  // swaps atomically when the next conversation is ready. Bounded: a session
+  // streaming on screen re-renders this pane on every message, and each of
+  // those renders restarts the deferred mount, so a plain useDeferredValue
+  // never lands and the pane stays on the old conversation.
+  const sessionId = useBoundedDeferredValue(liveSessionId);
   const {
     conversation,
     hasMoreAbove,
@@ -91,6 +98,7 @@ export const InboxConversation = memo(function InboxConversation({ sessionId: li
     jumpToTimestamp,
     effectiveTargetMessageId,
     isJumpingToTarget,
+    targetMode,
   } = useConversationMessages(sessionId, targetMessageId, undefined, targetTimestamp, targetNonce);
 
   const convCommand = useInboxStore((s) => s.convCommand);
@@ -172,23 +180,9 @@ export const InboxConversation = memo(function InboxConversation({ sessionId: li
       : seatLead),
     [seatLead, earlierCount, earlierOpen, sessionId],
   );
-  // The seat's session header folds away at rest and opens from the page's
-  // expander (I3). A stall keeps the row up with its notice instead of
-  // stacking a banner above it, and the context panels (a routine, a plan)
-  // wait behind the expander.
-  const headOpen = !!seat?.head.open;
-  const stallWord = !seat || !isOwnSession ? null
-    : resumeState === "resuming" || resumeState === "sent" ? "Resuming…"
-    : resumeState === "failed" ? "Resume timed out"
-    : sessionError ? "Session error"
-    : null;
-  const stallAction = stallWord === "Resume timed out" ? "Retry" : stallWord === "Session error" ? "Resume" : null;
-  const seatHeadState = useMemo(() => {
-    if (!seat || headOpen) return undefined;
-    const stall: SeatStall = stallWord ? { word: stallWord, ...(stallAction ? { action: { label: stallAction, onClick: handleManualResume } } : {}) } : null;
-    return <SeatHeadState stall={stall} />;
-  }, [seat, headOpen, stallWord, stallAction, handleManualResume]);
-  const chromeShown = !seat || headOpen;
+  const seatTitle = seat?.head.title;
+  const seatEnd = seat?.head.end;
+  const paneHeaderEnd = useMemo(() => (seatEnd ? <div className="flex items-center gap-0.5">{seatEnd}{headerEnd}</div> : headerEnd), [seatEnd, headerEnd]);
   // Element props for the memoized ConversationView: built once per input
   // change, not per render, or the memo below it never holds.
   const shareControls = useMemo(
@@ -196,36 +190,36 @@ export const InboxConversation = memo(function InboxConversation({ sessionId: li
     [conversation, isOwnSession],
   );
   const activePlanId = (conversation as any)?.active_plan_id;
-  const workflowRunId = (conversation as any)?.workflow_run_id;
   const convSessionId = (conversation as any)?.session_id;
   const agentTaskId = (conversation as any)?.agent_task_id;
   const subHeaderContent = useMemo(() => <>
-    {isOwnSession && (
-      <TriggerContextPanel
-        key={convId}
-        conversationId={convId}
-        sessionId={convSessionId}
-        agentTaskId={agentTaskId}
-      />
-    )}
+    {/* Every viewer of the conversation sees its triggers, a teammate's
+        session included: webListForConversation returns foreign rows and
+        the verbs authorize by conversation access. */}
+    <TriggerContextPanel
+      key={convId}
+      conversationId={convId}
+      sessionId={convSessionId}
+      agentTaskId={agentTaskId}
+    />
     {activePlanId && <PlanContextPanel planId={activePlanId} />}
-    {workflowRunId && <WorkflowContextPanel workflowRunId={workflowRunId} />}
-  </>, [isOwnSession, convId, convSessionId, agentTaskId, activePlanId, workflowRunId]);
+    {/* A run's own session shows its run as the flow strip under the header (SessionFlowContext), never a second rail chip. */}
+  </>, [convId, convSessionId, agentTaskId, activePlanId]);
 
   if (!conversation) {
     return <ConversationPlaceholder id={sessionId} />;
   }
 
   return (
-    <div className="relative h-full flex flex-col" data-seat-head={seat ? (headOpen ? "open" : "rest") : undefined} data-seat-stall={seat && !headOpen && stallWord ? "" : undefined}>
-      {canCommand && chromeShown && (
+    <div className="relative h-full flex flex-col" data-seat={seat ? "" : undefined}>
+      {canCommand && (
         <SessionResumeBanner
           resumeState={resumeState}
           onResume={handleManualResume}
         />
       )}
-      {isOwnSession && chromeShown && <CloudPlacementStrip sessionId={sessionId} />}
-      {isOwnSession && chromeShown && sessionError && resumeState === "idle" && (
+      {isOwnSession && <CloudPlacementStrip sessionId={sessionId} />}
+      {isOwnSession && sessionError && resumeState === "idle" && (
         <SessionErrorBanner
           // Remount per session: the dismiss state is keyed by error TEXT, and
           // two sessions can fail with the identical message.
@@ -243,10 +237,10 @@ export const InboxConversation = memo(function InboxConversation({ sessionId: li
           embedded
           {...seat?.layout}
           diffOnlyWithChanges={diffOnlyWithChanges}
-          hideHeaderTitle={hideHeaderTitle}
+          hideHeaderTitle={hideHeaderTitle || !!seatTitle}
           leadNode={leadNode}
-          headerLeft={seatHeadState}
-          headerEnd={headerEnd}
+          headerLeft={seatTitle}
+          headerEnd={paneHeaderEnd}
           headerExtra={shareControls}
           hasMoreAbove={hasMoreAbove && !shown?.reachedStart}
           hasMoreBelow={hasMoreBelow}
@@ -266,10 +260,11 @@ export const InboxConversation = memo(function InboxConversation({ sessionId: li
           targetMessageId={effectiveTargetMessageId}
           targetNonce={targetNonce}
           isJumpingToTarget={isJumpingToTarget}
+          liveTail={!targetMode}
           highlightQuery={highlightQuery}
           onClearHighlight={onClearHighlight}
           fallbackStickyContent={isOwnSession ? lastUserMessage : undefined}
-          subHeaderContent={chromeShown ? subHeaderContent : undefined}
+          subHeaderContent={subHeaderContent}
         />
       </div>
     </div>
@@ -375,6 +370,9 @@ export function QueuePageClient() {
   // and scroll position survive untouched until it's brought forward again.
   // Outside the tab shell (web standalone), there's no context → always active.
   const isActiveTab = useTabActive();
+  // `/inbox?compose=…`: a link from outside opens the new-session composer
+  // with its draft (lib/composeLink).
+  useComposeLink(isActiveTab);
 
   // The session rail's route defaults (auto-open on entering the inbox) live
   // in DashboardLayout's navigation effects, gated so a tab switch — which
@@ -409,7 +407,12 @@ export function QueuePageClient() {
   // Which surface the inbox home shows: the fleet board (default) or the
   // chronological feed. Persisted per-user (stamped LWW).
   const inboxHome = useInboxStore((s) => resolveInboxHome(s.clientState.ui));
-  const sortedSessions = useMemo(() => sortSessions(sessions), [sessions]);
+  // Sorted once per structural change (the same signature this component
+  // wakes on): sorting every row classifies each one, and the sessions
+  // object is new on every heartbeat, so any other re-render re-sorted all.
+  const sessionsSig = sessionsWakeSig(sessions);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const sortedSessions = useMemo(() => sortSessions(sessions), [sessionsSig]);
 
 
   const isPopstateRef = useRef(false);
@@ -462,8 +465,13 @@ export function QueuePageClient() {
     // before hydration there is no telling a stub from a short id yet).
     const store = useInboxStore.getState();
     if (Object.keys(store.sessions).length === 0 && !clientStateInitialized) return;
+    // Back, Forward or a reload onto a blank new session the sweep has since dropped.
+    const dropped = isDroppedBlankEntry(paramSessionId, window.history.state, !!store.sessions[paramSessionId], blankFate(paramSessionId, store));
+    if (dropped) { router.replace("/inbox"); return; }
     if (!isConvexId(paramSessionId) && !store.sessions[paramSessionId]) {
-      router.replace(`/conversation/${encodeURIComponent(paramSessionId)}`);
+      // A stub that has since rekeyed (its first send created it) is followed
+      // to its real id: the resolver would answer Not Found for the stub.
+      router.replace(`/conversation/${encodeURIComponent(store.resolveLiveSessionId(paramSessionId))}`);
       return;
     }
     const paramChanged = paramSessionId !== lastAppliedParamId.current;
@@ -625,7 +633,7 @@ export function QueuePageClient() {
   // "Send and stash": the message needs a live agent to process it, so this
   // hides without killing — never the killing dismiss.
   const handleSendAndDismiss = useCallback(() => {
-    if (currentSessionId) animatedHideSession(currentSessionId, "stash");
+    if (currentSessionId) stashAfterSend(currentSessionId);
   }, [currentSessionId]);
 
 
@@ -715,26 +723,15 @@ export function QueuePageClient() {
     // session it shows too, as opening its link does, or a reload or a tab
     // switch lands on the session behind it.
     const targetId = heldTargetId ?? viewingDismissedId ?? useInboxStore.getState().getCurrentSession()?._id;
-    // A local stub (a blank new session not yet created on the server) never
-    // reaches the address bar: a reload hands the URL to the conversation
-    // route, whose resolver has never heard of it and answers Not Found, and
-    // the stub sweep may have dropped the row by then anyway. The URL keeps
-    // the previous session until the stub rekeys to its real id, and this
-    // effect re-runs on that id change.
-    if (!targetId || !isConvexId(targetId)) return;
-    const targetPath = `/conversation/${targetId}`;
-    if (window.location.pathname !== targetPath) {
-      // Switching from one session to another (URL already shows a DIFFERENT
-      // session, in either spelling — /conversation/<id> or /inbox?s=<id>) is a
-      // real navigation — push so browser back/forward cycles through viewed
-      // sessions. Anything else only canonicalizes the URL: the first resolution
-      // from the bare inbox (replace avoids a dead bare-inbox entry that would
-      // just auto-select again on back), or respelling /inbox?s=<id> of the SAME
-      // session (pushing would stack a duplicate entry per select).
-      const shownId = urlSessionId(window.location.pathname, window.location.search);
-      const switchingSessions = !!shownId && shownId !== targetId;
-      window.history[switchingSessions ? "pushState" : "replaceState"](withInboxView({ inboxId: targetId }), "", targetPath);
-    }
+    // A non-Convex id the store does not hold is a link still resolving (a short id, a UUID), not a
+    // blank. Push, replace or step back, and a blank's spelling: lib/sessionHistoryEntry.
+    const store = useInboxStore.getState();
+    if (!targetId || (!isConvexId(targetId) && !store.sessions[targetId])) return;
+    const { pathname, search } = window.location;
+    const shownId = urlSessionId(pathname, search);
+    const write = sessionHistoryWrite(targetId, shownId, pathname + search, shownId ? blankFate(shownId, store) : null, window.history.state);
+    if (write?.mode === "back") window.history.back();
+    else if (write) window.history[write.mode === "push" ? "pushState" : "replaceState"](withInboxView(write.state), "", write.path);
   }, [currentSession?._id, viewingDismissedId, isActiveTab, heldTargetId]);
 
   // Handle browser back/forward
@@ -745,9 +742,15 @@ export function QueuePageClient() {
       || url.searchParams.get("s")
       || url.pathname.match(/^\/conversation\/([a-z0-9]{32})$/)?.[1];
     if (!id) return;
-    if (sessions[id]) {
-      isPopstateRef.current = true;
-      navigateToSession(id);
+    const store = useInboxStore.getState();
+    const target = poppedSessionTarget(id, e.state, store);
+    if (target === "home") {
+      router.replace("/inbox");
+      setShowMySessions(true);
+    } else if (target) {
+      // Kept for the URL sync only when it will run (a session change) and the entry's URL is right.
+      isPopstateRef.current = target === id && id !== store.currentSessionId;
+      navigateToSession(target);
       if (showMySessions) setShowMySessions(false);
     }
   });

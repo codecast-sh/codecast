@@ -1,0 +1,118 @@
+import { describe, expect, test } from "bun:test";
+import { autoDeployTargetsCore, publish } from "./deployTargets";
+import { ciOf } from "./deployTargetsCi";
+import { recordDeployMarker } from "./deploys";
+import { NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha, viewOf } from "./deployTargets.testkit";
+
+// Each deploy target reads its own deciding CI (`ci_workflow`, deployTargetsCi.ts deployCiRows): our runner by name,
+// one workflow, or every GitHub run; auto-deploy sends the newest commit it passed. Synthetic data only.
+
+describe("a target's deciding CI (ci_workflow)", () => {
+  const AUTO = (ci_workflow?: string) => ({ name: "production", command: "./deploy.sh --sha $sha", runs: "here", live: { kind: "marker" }, policy: "auto", paths: ["api/**"], ...(ci_workflow ? { ci_workflow } : {}) });
+  const github = (t: Record<string, any[]>, n: number, conclusion: string) =>
+    t.commit_ci.push({ _id: `gh_${t.commit_ci.length}`, workspace: WS, team_id: TEAM, repository: REPO, sha: sha(n), name: "CI", kind: "workflow", path: ".github/workflows/ci.yml", status: "completed", conclusion, started_at: NOW + t.commit_ci.length, updated_at: NOW });
+  const runner = (t: Record<string, any[]>, n: number, conclusion: string, extra: Record<string, unknown> = {}) =>
+    t.commit_ci.push({ _id: `rn_${t.commit_ci.length}`, workspace: WS, team_id: TEAM, repository: REPO, sha: sha(n), name: "union-ci", kind: "runner", run_kind: "main", status: "completed", conclusion, started_at: NOW + t.commit_ci.length, updated_at: NOW, ...extra });
+
+  async function waiting(ci_workflow?: string) {
+    const t = await seed();
+    const ctx = ctxFor(t);
+    await (publish as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, targets: [AUTO(ci_workflow)], device_id: "ana-mac", root: "/repo" });
+    await pushMain(t, ctx, [{ n: 1, files: ["api/a.ts"] }], NOW - 90_000);
+    await recordDeployMarker(ctx, { workspace: WS, team_id: TEAM, target: "production", sha: sha(1), repository: REPO, source: "m", at: NOW - 80_000 });
+    await pushMain(t, ctx, [{ n: 2, files: ["api/b.ts"] }, { n: 3, files: ["api/c.ts"] }], NOW - 60_000);
+    return { t, ctx };
+  }
+  const queueCi = async (ctx: any) => (await viewOf(ctx, "production"))[0].queue.groups.flatMap((g: any) => g.commits).map((c: any) => [c.sha.slice(0, 2), c.ci]).sort();
+
+  test("a runner target reads its runner's main runs in its own workspace, and nothing of GitHub's", async () => {
+    const { t, ctx } = await waiting("runner:union-ci");
+    github(t, 3, "success");
+    runner(t, 2, "success", { run_kind: "landing" });
+    runner(t, 2, "success", { workspace: "team:other" });
+    runner(t, 3, "failure");
+    expect(await queueCi(ctx)).toEqual([["02", "none"], ["03", "failed"]]);
+  });
+
+  test("a target that names no CI reads GitHub's runs and never the runner's", async () => {
+    const { t, ctx } = await waiting();
+    runner(t, 3, "success");
+    github(t, 2, "success");
+    expect(await queueCi(ctx)).toEqual([["02", "passed"], ["03", "none"]]);
+  });
+
+  test("auto-deploy asks for the newest waiting commit whose deciding CI passed, at that sha", async () => {
+    const { t, ctx } = await waiting("runner:union-ci");
+    runner(t, 2, "success");
+    runner(t, 3, "failure");
+    const out = await autoDeployTargetsCore(ctx);
+    expect(out).toEqual([{ target: "production", deploy: expect.any(String) }]);
+    expect(t.deploys.find((d) => d.short_id === out[0].deploy).sha).toBe(sha(2));
+  });
+
+  test("infra is no pass and no failure: the cron waits on it, then sends once a newer commit passes", async () => {
+    const { t, ctx } = await waiting("runner:union-ci");
+    runner(t, 2, "infra");
+    runner(t, 3, "infra");
+    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: expect.stringContaining("no waiting commit's CI passed") }]);
+    expect(t.deploys.filter((d) => d.status === "failed")).toEqual([]);
+    runner(t, 3, "success");
+    const out = await autoDeployTargetsCore(ctx);
+    expect(t.deploys.find((d) => d.short_id === out[0].deploy).sha).toBe(sha(3));
+  });
+
+  test("an older green commit's failed deploy never holds back a newer commit that passes after it", async () => {
+    const { t, ctx } = await waiting("runner:union-ci");
+    runner(t, 2, "success");
+    const first = (await autoDeployTargetsCore(ctx))[0].deploy!;
+    const dp = t.deploys.find((d) => d.short_id === first);
+    expect(dp.sha).toBe(sha(2));
+    dp.status = "failed";
+    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: `${first} failed on ${sha(2).slice(0, 7)}` }]);
+    runner(t, 3, "success");
+    const out = await autoDeployTargetsCore(ctx);
+    expect(t.deploys.find((d) => d.short_id === out[0].deploy).sha).toBe(sha(3));
+  });
+
+  test("a target whose command sends its tree, not a sha, goes only once main's newest waiting commit passed", async () => {
+    const t = await seed();
+    const ctx = ctxFor(t);
+    await (publish as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, targets: [{ ...AUTO("runner:union-ci"), command: "./release.sh" }], device_id: "ana-mac", root: "/repo" });
+    await pushMain(t, ctx, [{ n: 1, files: ["api/a.ts"] }], NOW - 90_000);
+    await recordDeployMarker(ctx, { workspace: WS, team_id: TEAM, target: "production", sha: sha(1), repository: REPO, source: "m", at: NOW - 80_000 });
+    await pushMain(t, ctx, [{ n: 2, files: ["api/b.ts"] }, { n: 3, files: ["api/c.ts"] }], NOW - 60_000);
+    runner(t, 2, "success");
+    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: `CI on ${sha(3).slice(0, 7)}, main's newest waiting commit, is none` }]);
+    runner(t, 3, "success");
+    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", deploy: expect.any(String) }]);
+  });
+
+  test("a tree-sending target's failed deploy holds it, whether it recorded a head that touches none of its paths or no commit at all", async () => {
+    for (const recorded of ["head", "none"] as const) {
+      const t = await seed();
+      const ctx = ctxFor(t);
+      await (publish as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, targets: [{ ...AUTO("runner:union-ci"), command: "./release.sh" }], device_id: "ana-mac", root: "/repo" });
+      await pushMain(t, ctx, [{ n: 1, files: ["api/a.ts"] }], NOW - 90_000);
+      await recordDeployMarker(ctx, { workspace: WS, team_id: TEAM, target: "production", sha: sha(1), repository: REPO, source: "m", at: NOW - 80_000 });
+      await pushMain(t, ctx, [{ n: 2, files: ["api/b.ts"] }, { n: 3, files: ["docs/readme.md"] }], NOW - 60_000);
+      runner(t, 2, "success");
+      const asked = (await autoDeployTargetsCore(ctx))[0].deploy!;
+      const dp = t.deploys.find((d) => d.short_id === asked);
+      dp.status = "failed";
+      if (recorded === "head") dp.sha = sha(3);
+      else delete dp.sha;
+      const again = await autoDeployTargetsCore(ctx);
+      expect(again).toEqual([{ target: "production", why: expect.stringContaining(`${asked} failed`) }]);
+    }
+  });
+
+  test("a commit's CI link names the run that failed, never a run where the runner broke", async () => {
+    const { t, ctx } = await waiting("runner:union-ci");
+    runner(t, 2, "infra", { url: "https://ci/broke" });
+    expect(await ciOf(ctx, WS, REPO, sha(2), "runner:union-ci")).toMatchObject({ state: "none" });
+    runner(t, 2, "failure", { name: "union-ci", url: "https://ci/red", started_at: NOW + 100 });
+    t.commit_ci.push({ _id: "gh_x", workspace: WS, team_id: TEAM, repository: REPO, sha: sha(2), name: "Lint", kind: "workflow", path: ".github/workflows/lint.yml", status: "completed", conclusion: "infra", url: "https://ci/infra", started_at: NOW, updated_at: NOW });
+    t.commit_ci.push({ _id: "gh_y", workspace: WS, team_id: TEAM, repository: REPO, sha: sha(2), name: "CI", kind: "workflow", path: ".github/workflows/ci.yml", status: "completed", conclusion: "failure", url: "https://ci/gh-red", started_at: NOW + 1, updated_at: NOW });
+    expect(await ciOf(ctx, WS, REPO, sha(2))).toMatchObject({ state: "failed", url: "https://ci/gh-red" });
+  });
+});

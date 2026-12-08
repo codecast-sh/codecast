@@ -32,7 +32,10 @@ beforeAll(async () => {
   React = await import("react");
   const h = React.createElement;
   mock.module("../../../hooks/useFaceRow", () => ({ useFaceRow: () => ({ card }) }));
-  mock.module("../../../lib/calls/callStage", () => ({ useCallStageOpen: () => stageOpen }));
+  // Keep the module's other exports: the call manager's graph reads
+  // getCallStageOpen (lib/calls/shareBanner) at import.
+  const callStage = await import("../../../lib/calls/callStage");
+  mock.module("../../../lib/calls/callStage", () => ({ ...callStage, useCallStageOpen: () => stageOpen }));
   mock.module("../../faces/EngagementCard", () => ({
     EngagementCard: ({ card, accessory }: any) => h("div", { "data-card": card.kind }, accessory || null),
   }));

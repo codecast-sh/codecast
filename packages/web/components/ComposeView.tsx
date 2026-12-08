@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { useSyncUserSkills, useUserSkills } from "../hooks/useSyncUserSkills";
-import { useInboxStore, isConvexId, resolveComposeProjectPath, bucketProjectPath, newProjectKeyOf, projectAddressOnce } from "../store/inboxStore";
+import { useInboxStore, isConvexId, resolveComposeProjectPath, bucketProjectPath, newProjectStartedBy, newProjectHref } from "../store/inboxStore";
 import { savedDefaultProject } from "../lib/machinePicker";
 import { NewSessionFoot, NewSessionView } from "./conversation/sessionControls";
 import { MessageInput } from "./MessageInput";
@@ -16,14 +16,17 @@ import { resolveSessionSkills } from "../lib/sessionSkills";
 import { broadcastComposeOptimistic } from "../lib/composeBridge";
 import { agentDisplayName, isHostedAgentType } from "@codecast/shared/contracts";
 import { newConversationAgentType } from "../lib/defaultAgent";
-import { composeDraftContent, findKeptComposeDraft, type ComposeContext, type ComposeInstance } from "../store/composeSlice";
+import { bindComposeLaunch, bindComposeStart, bindComposeTask, composeDraftContent, findKeptComposeDraft, type ComposeContext, type ComposeInstance } from "../store/composeSlice";
 import { flushDraftWrite } from "../lib/pendingDraftWrites";
 import { settleHostedStart } from "../lib/startHostedConversation";
+import { sayIfStartUnlinked } from "../lib/priorityStartLink";
 import { useOnlyHostedAgent } from "../hooks/usePinnedAgents";
 import { ComposeRolePicker, useRoleRecipient } from "./ComposeRolePicker";
 import { Minus, Maximize2, ChevronUp, X } from "lucide-react";
 
 import { useWatchEffect } from "../hooks/useWatchEffect";
+import { useComposeDrop } from "../hooks/useComposeDrop";
+import type { ComposeShot } from "../lib/desktopComposeShot";
 import { ReviewComposerContext, type ReviewComposer } from "./reviewContext";
 import { quoteToComposer, submitReview } from "../lib/reviewActions";
 import { Button } from "./ui/button";
@@ -32,6 +35,11 @@ import { Button } from "./ui/button";
 const draftContentFor = (id: string | null) => {
   flushDraftWrite(id);
   return composeDraftContent(useInboxStore.getState(), id);
+};
+// What the person put in: text that is still only what the composer opened with (a link's, a Start's brief) is not.
+const typedFor = (id: string | null, opened: string) => {
+  const content = draftContentFor(id);
+  return content && (content.images.length > 0 || content.text !== opened) ? content : null;
 };
 
 /**
@@ -56,7 +64,7 @@ const draftContentFor = (id: string | null) => {
  * non-modal, one of several along the bottom edge, collapsible to its title
  * bar. A docked composer owns the keyboard only while focus is inside it.
  */
-export function ComposeView({ initialQuery, context, onClose, closeGuardRef, instance }: { initialQuery?: string; context?: ComposeContext; onClose?: () => void; closeGuardRef?: React.MutableRefObject<(() => void) | null>; instance?: ComposeInstance }) {
+export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRef, instance, onPictureOpen }: { initialQuery?: string; context?: ComposeContext; /** A screenshot the desktop shell framed for this open (lib/desktopComposeShot): attached to a fresh session. */ shot?: ComposeShot; onClose?: () => void; closeGuardRef?: React.MutableRefObject<(() => void) | null>; instance?: ComposeInstance; /** The modal opened or closed a picture full size: its host moves it to the bottom of the screen meanwhile. */ onPictureOpen?: (open: boolean) => void }) {
   const router = useRouter();
   const docked = instance?.mode === "dock";
   const collapsed = docked && !!instance?.collapsed;
@@ -83,26 +91,20 @@ export function ComposeView({ initialQuery, context, onClose, closeGuardRef, ins
 
   // A ComposeView instance owns ONE deferred stub and ends one of three ways:
   //   • committed — the first send fires materialize() and sets sentRef.
-  //   • kept — the user chose "Keep draft" (or a dismissal we couldn't intercept
-  //     happened over typed content): the stub stays, flagged _hasDraft, and
-  //     renders as a draft new-session card in the inbox. The desktop palette
-  //     window keeps on every dismissal and reopens onto the kept draft
-  //     (findKeptComposeDraft).
-  //   • abandoned — abandonStub() prunes the un-sent, server-less stub (and plants
-  //     an IDB exclude so it can't resurrect as a ghost "New session").
+  //   • kept — "Keep draft", or a dismissal we couldn't intercept over typed content: the stub stays, flagged
+  //     _hasDraft, a draft card in the inbox (the palette window reopens onto it: findKeptComposeDraft).
+  //   • abandoned — abandonStub() prunes the un-sent stub (an IDB exclude keeps it from resurrecting as a ghost).
   // abandonStub is the SINGLE un-commit path, run from the only two moments the
-  // popup disappears: unmount, and the palette window hiding while staying
-  // mounted. Idempotent — pruneGhostSessions no-ops once the stub has been sent.
+  // popup disappears: unmount (StrictMode's dev remount too), and the palette
+  // window hiding while staying mounted. Idempotent once the stub has been sent.
+  const openedRef = useRef((initialQuery ?? "").trim());
   const abandonStub = useCallback(() => {
-    if (sentRef.current || handedOffRef.current || !stubIdRef.current) return;
-    // Typed content must survive dismissals that never passed through the
-    // confirm dialog (host unmounted us, the palette window hid on blur):
-    // auto-keep the draft instead of destroying it.
-    if (draftContentFor(stubIdRef.current)) {
-      useInboxStore.getState().setSessionHasDraft(stubIdRef.current, true);
-      return;
-    }
-    useInboxStore.getState().pruneGhostSessions([stubIdRef.current]);
+    const id = stubIdRef.current;
+    if (sentRef.current || handedOffRef.current || !id) return;
+    // What the person typed survives a dismissal that skipped the confirm; untouched opening text goes with the stub.
+    if (typedFor(id, openedRef.current)) return useInboxStore.getState().setSessionHasDraft(id, true);
+    if (draftContentFor(id)) useInboxStore.getState().clearDraftFinal(id);
+    useInboxStore.getState().pruneGhostSessions([id]);
   }, []);
 
   // The standalone desktop palette window (no onClose host). It closes
@@ -124,7 +126,8 @@ export function ComposeView({ initialQuery, context, onClose, closeGuardRef, ins
   // blank session.
   useMountEffect(() => {
     const store = useInboxStore.getState();
-    const resumeStubId = standalone && !initialQuery && !context ? findKeptComposeDraft(store) : null;
+    // A screenshot starts a session of its own, never an older kept draft.
+    const resumeStubId = standalone && !initialQuery && !context && !shot ? findKeptComposeDraft(store) : null;
     const resumed = resumeStubId ? store.sessions[resumeStubId] : undefined;
     const ctx = store.currentConversation;
     // Caller context > current conversation (unless a project-filter chip is
@@ -144,7 +147,7 @@ export function ComposeView({ initialQuery, context, onClose, closeGuardRef, ins
     // A resumed draft keeps its agent; otherwise the caller's agent, then the
     // conversation on screen's, carries over, and the default
     // (lib/defaultAgent: the hosted assistant with no machine) fills in.
-    const agentType = resumed?.agent_type || newConversationAgentType(store, context?.agentType ?? ctx.agentType);
+    const agentType = resumed?.agent_type || newConversationAgentType(store, ctx.agentType, context?.agentType);
 
     // Shared optimistic-create path — see store.beginOptimisticSession.
     // deferCreate: opening the popup seeds ONLY a local stub (so the null-state
@@ -161,15 +164,21 @@ export function ComposeView({ initialQuery, context, onClose, closeGuardRef, ins
       // closure's mount-time `path`/`agentType`: the user may have switched
       // either in the null-state pickers before sending, and that switch (written
       // to the stub row) must be what we create with.
-      // A hosted stub's first message rides the create (hostedFirstRef, set
-      // by the hosted gate below a tick before materialize fires).
-      create: (stubId) => store.createSessionFromStub(stubId, { agentType, projectPath: path, gitRoot: path || undefined, firstMessage: hostedFirstRef.current ?? undefined }),
+      // A hosted stub's first message rides the create (hostedFirstRef, set by the hosted gate below a tick before
+      // materialize fires). A Start's create says so when the server could not link it (lib/priorityStartLink).
+      create: (stubId) => sayIfStartUnlinked(store.createSessionFromStub(stubId, { agentType, projectPath: path, gitRoot: path || undefined, firstMessage: hostedFirstRef.current ?? undefined }), useInboxStore.getState().sessions[stubId]?._start, (message) => toast(message)),
     });
     materializeRef.current = materialize;
     stubIdRef.current = sid;
     if (instance) store.bindComposeStub(instance.id, sid);
 
-    if (initialQuery) store.setDraft(sid, { draft_message: initialQuery });
+    if (initialQuery) store.setDraft(sid, { draft_message: initialQuery }, { seed: true });
+    if (context?.deviceId && sid !== resumeStubId) store.setSessionTargetDevice(sid, context.deviceId, { picked: true });
+    if (context?.linkedTask && sid !== resumeStubId) bindComposeTask(store, sid, context.linkedTask);
+    if (context?.start && sid !== resumeStubId) bindComposeStart(store, sid, context.start);
+    // The app in front when the screenshot was framed hints at its workspace (ComposeStartRow).
+    if (shot?.app) store.stampStubStart(sid, { hint: shot.app });
+    if (context?.launch && sid !== resumeStubId) bindComposeLaunch(store, sid, context.launch);
     setSessionId(sid);
     setRestored(sid === resumeStubId);
     setSkillCtx({ projectPath: (sid === resumeStubId ? resumed?.project_path : path) || undefined, agentType });
@@ -213,7 +222,14 @@ export function ComposeView({ initialQuery, context, onClose, closeGuardRef, ins
       // refs) expects typing to append, but focus() alone leaves the caret at 0.
       ta.setSelectionRange(ta.value.length, ta.value.length);
     };
-    const t = setTimeout(focusInput, 60);
+    // A seeded draft taller than the box would open at its top, the lines
+    // under the edge out of sight of the person about to press Enter (a
+    // compose link's untrusted text above all): show the caret's end.
+    const showCaret = () => {
+      const ta = initialQuery ? rootRef.current?.querySelector<HTMLTextAreaElement>("textarea") : null;
+      if (ta) ta.scrollTop = ta.scrollHeight;
+    };
+    const t = setTimeout(() => { focusInput(); showCaret(); }, 60);
     window.addEventListener("focus", focusInput);
     return () => {
       clearTimeout(t);
@@ -221,46 +237,8 @@ export function ComposeView({ initialQuery, context, onClose, closeGuardRef, ins
     };
   });
 
-  // Dropped-image support, mirroring ConversationView's <main> drop zone. The
-  // old "New Session" surface was a full-page blank conversation which had that
-  // zone; without this the browser's default drop handling navigates to the
-  // image file — nuking the popup and the draft. onDropFiles hands the files to
-  // MessageInput's uploadImage, same as the in-conversation path.
-  const dropFilesRef = useRef<((files: File[]) => void) | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
-  const dragCounterRef = useRef(0);
-
-  const handleDragEnter = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    dragCounterRef.current++;
-    if (e.dataTransfer.types.includes("Files")) setIsDragging(true);
-  }, []);
-
-  const handleDragOver = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-  }, []);
-
-  const handleDragLeave = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    dragCounterRef.current--;
-    if (dragCounterRef.current === 0) setIsDragging(false);
-  }, []);
-
-  const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    dragCounterRef.current = 0;
-    setIsDragging(false);
-    const files = Array.from(e.dataTransfer.files).filter(f => f.type.startsWith("image/"));
-    if (files.length > 0 && dropFilesRef.current) {
-      dropFilesRef.current(files);
-    } else if (files.length === 0 && e.dataTransfer.files.length > 0) {
-      toast.error("Only image files are supported");
-    }
-  }, []);
+  // Files dragged onto the composer, and a screenshot framed for this open.
+  const { dropFilesRef, isDragging, dropZone } = useComposeDrop(shot, sessionId);
 
   // --- guarded dismissal ----------------------------------------------------
   // Raw dismissal. In-app overlay: the host owns it. Standalone palette window:
@@ -326,7 +304,7 @@ export function ComposeView({ initialQuery, context, onClose, closeGuardRef, ins
   useWatchEffect(() => { if (!collapsed) refocusComposer(); }, [docked, collapsed, refocusComposer]);
 
   const requestClose = useCallback(() => {
-    if (!standalone && !sentRef.current && draftContentFor(stubIdRef.current)) {
+    if (!standalone && !sentRef.current && typedFor(stubIdRef.current, openedRef.current)) {
       // The confirm paints inside the body a collapsed dock hides.
       const inst = instanceRef.current;
       if (inst?.collapsed) useInboxStore.getState().setComposeCollapsed(inst.id, false);
@@ -349,16 +327,16 @@ export function ComposeView({ initialQuery, context, onClose, closeGuardRef, ins
     dismiss();
   }, [dismiss]);
 
-  // Discard: clear the draft FIRST so the unmount abandon sees no content and
-  // prunes the stub as usual.
+  // Discard empties the composer itself (text, pending write, stored draft) so its unmount snapshot writes nothing back.
+  const clearInputRef = useRef<(() => void) | null>(null);
   const discardDraftAndClose = useCallback(() => {
     const id = stubIdRef.current;
-    if (id) useInboxStore.getState().clearDraft(id);
+    clearInputRef.current?.();
+    if (id) useInboxStore.getState().clearDraftFinal(id);
     setConfirmClose(false);
     dismiss();
   }, [dismiss]);
 
-  const clearInputRef = useRef<(() => void) | null>(null);
   const clearDraft = useCallback(() => {
     clearInputRef.current?.();
     setRestored(false);
@@ -472,7 +450,7 @@ export function ComposeView({ initialQuery, context, onClose, closeGuardRef, ins
     // awaits awaitConvexId(sessionId), so the in-flight create is already tracked
     // when the send resolves the stub→real id. Idempotent (once-guarded in store).
     // Started as a new project: its key, so the way on goes to the project.
-    const projectKey = useInboxStore.getState().sessions[sessionId]?._newProject ? newProjectKeyOf(sessionId) : null;
+    const projectKey = newProjectStartedBy(sessionId);
     sentRef.current = true;
     const ready = materializeRef.current?.();
     // A hosted create carries the first message, so a refused one marks it.
@@ -504,7 +482,7 @@ export function ComposeView({ initialQuery, context, onClose, closeGuardRef, ins
       // A new project opens on its page; started without opening, it says so
       // with the way there.
       if (projectKey) {
-        const go = () => void projectAddressOnce(projectKey).then((addr) => { if (addr) router.push(`/projects/${addr}`); });
+        const go = () => router.push(newProjectHref(projectKey));
         if (open) go();
         else {
           const title = (useInboxStore.getState().projects as Record<string, { title?: string }>)[projectKey]?.title;
@@ -529,10 +507,18 @@ export function ComposeView({ initialQuery, context, onClose, closeGuardRef, ins
       // Cmd+Enter → send & open: hide the popup now, then switch Codecast onto
       // the new conversation once its real id resolves.
       bridge("paletteHide")?.();
+      if (projectKey) {
+        bridge("paletteNavigate")?.(newProjectHref(projectKey));
+        return;
+      }
       void resolveConvexId().then((convexId) => {
         if (submit) submit({ conversationId: convexId, navigate: true });
         else if (convexId) bridge("paletteNavigate")?.(`/conversation/${convexId}`);
       });
+      return;
+    }
+    if (projectKey) {
+      router.push(newProjectHref(projectKey));
       return;
     }
     void resolveConvexId().then((convexId) => {
@@ -564,9 +550,9 @@ export function ComposeView({ initialQuery, context, onClose, closeGuardRef, ins
       if (!Number.isFinite(max)) return;
       root.style.setProperty("--composer-max-h", `${Math.max(48, max - (root.scrollHeight - field.offsetHeight))}px`);
     };
+    // The observer's first callback measures (after layout, before paint).
     const ro = new ResizeObserver(measure);
     ro.observe(root);
-    measure();
     return () => {
       ro.disconnect();
       root.style.removeProperty("--composer-max-h");
@@ -585,6 +571,11 @@ export function ComposeView({ initialQuery, context, onClose, closeGuardRef, ins
   const pageLayout = !docked && !hosted && !recipient;
   const [footSlot, setFootSlot] = useState<HTMLElement | null>(null);
   const [belowSlot, setBelowSlot] = useState<HTMLElement | null>(null);
+  // A picture open full size: the modal keeps only the composer and the strip under it (raised
+  // over the backdrop, so the machine stays pickable) at the screen's bottom; the picture fills the rest.
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const pictureUp = lightboxOpen && pageLayout && instance?.mode === "modal";
+  useWatchEffect(() => { onPictureOpen?.(pictureUp); }, [pictureUp, onPictureOpen]);
   // Open as the page: the same blank (and its draft) moves to the main view,
   // so closing the popup must not abandon it.
   const handedOffRef = useRef(false);
@@ -634,7 +625,7 @@ export function ComposeView({ initialQuery, context, onClose, closeGuardRef, ins
           : collapsed ? "w-[280px] max-w-full rounded-t-lg border-b-0 slide-in-from-bottom-4"
           : "w-[460px] max-w-full [--frame-h:calc(100vh-5rem)] max-h-[var(--frame-h)] rounded-t-xl border-b-0 slide-in-from-bottom-4"
       }`}
-      onDragEnter={handleDragEnter} onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}>
+      {...dropZone}>
       {isDragging && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-sol-bg/95" style={{ animation: "fadeIn 150ms ease-out" }}>
           <div className="border-2 border-dashed border-sol-cyan rounded-xl p-12 text-center">
@@ -647,7 +638,7 @@ export function ComposeView({ initialQuery, context, onClose, closeGuardRef, ins
       {/* Collapsed keeps everything mounted (draft, pickers, uploads) and only
           stops painting it. */}
       <div className={collapsed ? "hidden" : "contents"}>
-      <div className={`flex flex-col px-4 ${docked ? "shrink-0 pt-3" : hosted ? "min-h-0 pt-7" : pageLayout ? "min-h-0 justify-end pt-12 pb-5" : "flex-1 min-h-0 pt-6"}`}>
+      <div className={`flex flex-col px-4 ${pictureUp ? "hidden " : ""}${docked ? "shrink-0 pt-3" : hosted ? "min-h-0 pt-7" : pageLayout ? "min-h-0 justify-end pt-12 pb-5" : "flex-1 min-h-0 pt-6"}`}>
         {conversation && !onlyHosted && (
           <ComposeRolePicker picked={recipient} onPick={setRecipient} onDone={refocusComposer} className={`shrink-0 ${docked ? "mb-2" : "mb-3 pr-16"}`} />
         )}
@@ -675,6 +666,8 @@ export function ComposeView({ initialQuery, context, onClose, closeGuardRef, ins
           skills={skills}
           agentType={recipient ? undefined : liveAgentType}
           onDropFiles={dropFilesRef}
+          acceptFiles
+          onLightboxChange={setLightboxOpen}
           onPopulateInput={populateInputRef}
           onGateSend={recipient ? async (text, images) => { await wakeRole(text, images); } : hosted ? startHosted : undefined}
           composerPlaceholder={recipient ? `Ask ${recipient.name} for anything…` : hosted ? "Ask anything, or hand me a chore" : startsProject ? "What is the project for? Its first line names it" : undefined}
@@ -685,7 +678,7 @@ export function ComposeView({ initialQuery, context, onClose, closeGuardRef, ins
           escapeCloses
         />
       )}
-      {conversation && pageLayout && <div ref={setBelowSlot} className="shrink-0 pb-6" />}
+      {conversation && pageLayout && <div ref={setBelowSlot} className={`shrink-0 pb-6 ${lightboxOpen ? "relative z-[10002]" : ""}`} />}
       {confirmClose && (
         <DiscardDraftConfirm
           stubId={stubIdRef.current}

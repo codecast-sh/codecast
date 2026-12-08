@@ -1,0 +1,55 @@
+import { promisify } from "util";
+import { exec } from "./proc.js";
+import { isTmuxSessionMissingError, tmuxRunAsync } from "./tmux.js";
+
+const ENRICHED_PATH = [process.env.PATH, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].filter(Boolean).join(":");
+const execAsync = promisify(exec);
+const probe = (cmd: string) => execAsync(cmd, { timeout: 10_000, env: { ...process.env, PATH: ENRICHED_PATH } });
+
+// A run is over when its pane's shell has no child process: the launch
+// script and the agent under it are both gone, or the pane itself is. Read
+// from the process tree, never from the prompt text: a prompt that ends in
+// anything but $, % or # (this machine's ends in ":") left every finished run
+// sitting until the 10 min cap, where it filed as "Exceeded max runtime" with
+// its work done and cost a retry (tr-887, 2026-09-18). A tmux or pgrep
+// failure answers "not yet"; the cap still bounds the run.
+export async function runPaneFinished(
+  tmuxSession: string,
+  childrenOf: (pid: string) => Promise<string | null> = paneChildren,
+): Promise<boolean> {
+  const panes = await tmuxRunAsync(["list-panes", "-t", tmuxSession, "-F", "#{pane_pid}"], { timeout: 3000 });
+  if (panes.status !== 0) return isTmuxSessionMissingError(panes);
+  const pids = panes.stdout.trim().split(/\s+/).filter(Boolean);
+  if (pids.length === 0) return false;
+  for (const pid of pids) {
+    const children = await childrenOf(pid);
+    if (children === null || children.trim()) return false;
+  }
+  return true;
+}
+
+/**
+ * The pids under `pid`, "" when it has none, null when the process table could
+ * not say. pgrep exits 1 for no match; a timeout or a failed fork under load is
+ * not that answer, and reading it as one ended a live run 88 s after its launch
+ * at a load of 500 (tr-1474, 2026-10-17). An empty listing is believed only
+ * when the same probe can see the pane's own process: under the 2026-12-08 load
+ * listers exited 0 with no output at all (`ps aux` gave 0 lines), and each such
+ * burst read live runs as finished and killed them (tr-15620).
+ */
+export async function paneChildren(pid: string, exec: (cmd: string) => Promise<{ stdout: string }> = probe): Promise<string | null> {
+  let children: string;
+  try {
+    children = (await exec(`pgrep -P ${pid}`)).stdout;
+  } catch (err) {
+    const e = err as { code?: unknown; killed?: boolean; signal?: unknown };
+    if (!(e.code === 1 && !e.killed && !e.signal)) return null;
+    children = "";
+  }
+  if (children.trim()) return children;
+  try {
+    return (await exec(`ps -o pid= -p ${pid}`)).stdout.trim() === pid ? "" : null;
+  } catch {
+    return null;
+  }
+}

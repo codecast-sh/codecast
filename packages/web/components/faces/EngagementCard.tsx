@@ -17,7 +17,7 @@ import { ENGINE_CARD_ACTIONS, sentence, type CardActions, type Incoming, type Li
 // says what in one breath. The tones and button names are the strip's
 // (calls/walkie.css) and the ring card's (calls/ringCard.css), compacted in
 // faceRow.css, so a colour still means what it meant.
-import { Lock, MicOff, Mic, PhoneOff, Video, VideoOff } from "lucide-react";
+import { Lock, MicOff, Mic, Phone, PhoneOff, Video, VideoOff } from "lucide-react";
 import type { FaceCard } from "../../lib/faces/faceRow";
 import type { FaceDensity } from "../../lib/faces/layout";
 import { WalkiePttButton } from "../calls/WalkiePtt";
@@ -86,8 +86,9 @@ function Line({
 /** What the roster says about who hears me, in the strip's few words: the
  *  line already names the person, so the verdict drops the name (the whole
  *  sentence is the tooltip). */
-const HEARING_SHORT: Record<"hears" | "away" | "busy", string> = {
+const HEARING_SHORT: Record<NonNullable<Extract<FaceCard, { kind: "live" }>["hearing"]>["state"], string> = {
   hears: "hears you",
+  unheard: "not listening, gets it later",
   away: "away, gets it later",
   busy: "busy, gets it later",
 };
@@ -142,6 +143,18 @@ function LiveControls({ card, actions, accessory }: { card: Live; actions: CardA
   return (
     <div className="walkie-strip-actions">
       {accessory}
+      {card.kind === "live" && card.callTo && (
+        <button
+          type="button"
+          className="walkie-strip-join"
+          data-card-action="call"
+          title="Call: ring them and keep the line open"
+          onClick={() => actions.call(card)}
+        >
+          <Phone className="h-3.5 w-3.5" />
+          Call
+        </button>
+      )}
       {(card.mute || card.camera) && (
         <span className="engagement-card-toggles" role="group" aria-label="Microphone and camera">
           {card.mute && (
@@ -247,10 +260,13 @@ export function EngagementCard({
               <span className="engagement-card-title">{shortName(card.title)}</span>
             </Line>
           )}
-          {card.private && (
-            <span className="engagement-card-private" title="Private huddle: only people rung in see it, join it and read its record">
+          {(card.private || card.locked) && (
+            <span
+              className="engagement-card-private"
+              title={card.private ? "Private: only the people in it see it and can join" : "Locked: teammates knock to join"}
+            >
               <Lock aria-hidden="true" />
-              private
+              {card.private ? "private" : "locked"}
             </span>
           )}
           <LiveControls card={card} actions={actions} accessory={accessory} />

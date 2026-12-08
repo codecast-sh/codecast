@@ -34,6 +34,7 @@ import {
   ensureUp,
   patchHost,
   readHosts,
+  defaultCloudHost,
   resolveCloudHost,
   toRemoteHost,
   type CloudHost,
@@ -45,6 +46,7 @@ import {
   assertNoLaptopPaths,
   collectAgentAuthBundle,
   describeBundle,
+  keptLoginNote,
   laptopHome,
   type AgentAuthBundle,
 } from "../remote/agentAuth.js";
@@ -57,6 +59,7 @@ import {
   shq,
   ssh,
   sshBase,
+  sshDestination,
   type AgentAuthPushOutcome,
   type CredentialPushOutcome,
   type RemoteHost,
@@ -82,6 +85,7 @@ import {
   type CloudSeed,
 } from "./transfer.js";
 import { ROOT_WORKSPACE_NAME } from "../workspace/lifecycle.js";
+import { fetchHostSessions } from "./hostSessions.js";
 import { otherSessionInCheckout, sharedCheckoutOccupant, type CheckoutOccupantRow, type CloudStartFrom, type CloudWorkspaceMode } from "@codecast/shared/contracts";
 export { refreshRemoteCheckout, type CloudSeed } from "./transfer.js";
 export type { HostGitState } from "./hostGit.js";
@@ -289,6 +293,7 @@ export function agentLoginsBundleFor(host: RemoteHost, localGitRoot: string | un
     deviceId: sources.deviceId,
     codexTrustPaths: localGitRoot ? [remoteRepoPath(host, localGitRoot)] : [],
     hostHome: remoteHome(host),
+    logins: host.logins,
   });
 }
 
@@ -367,7 +372,7 @@ export function pushAgentLoginsNow(host: RemoteHost, opts: PushAgentLoginsOption
     log(`agent logins not pushed: ${receiver.reason}`);
     return { ...base, skipped, envSkipped, pushed: false, reason: receiver.reason, receiver, shipped };
   }
-  for (const k of receiver.kept) log(`${k} — the host's copy is newer; run codex login on this machine to re-own the grant`);
+  for (const k of receiver.kept) log(keptLoginNote(k));
   for (const e of receiver.errors ?? []) log(`agent login not written on the host: ${e}`);
   if (receiver.unparseableSettings) log("the host's ~/.claude/settings.json is not valid JSON — provider keys not merged");
   log(`agent logins pushed: ${shipped}${receiver.env?.length ? ` (env: ${receiver.env.join(", ")})` : ""}`);
@@ -627,7 +632,7 @@ export interface PrepareCloudHostOptions {
 export async function wakeCloudHost(opts: PrepareCloudHostOptions): Promise<PreparedHost> {
   const log = opts.onProgress ?? (() => {});
   cloudCopyFiles(opts.seedCwd);
-  const cloud = resolveCloudHost(opts.hostArg);
+  const cloud = opts.hostArg ? resolveCloudHost(opts.hostArg) : await defaultCloudHost();
   opts.onStep?.("wake");
   const up = await ensureUp(cloud, log);
   const host = toRemoteHost(up);
@@ -776,15 +781,15 @@ export async function seedForHost(prepared: PreparedHost, opts: { startFrom: Clo
  */
 export async function fetchRootOccupant(
   client: any,
-  api: any,
+  _api: any,
   token: string,
   deviceId: string,
   repoPath: string,
   excludeId?: string,
   opts: { merging?: boolean } = {},
 ): Promise<RootOccupant | null> {
-  const rows = (await client.query(api.cloud.hostSessions, { api_token: token, device_id: deviceId })) as CheckoutOccupantRow[];
-  const hit = sharedCheckoutOccupant(rows ?? [], { projectPath: repoPath, excludeId, merging: opts.merging });
+  const rows = await fetchHostSessions<CheckoutOccupantRow>((name, args) => client.query(name, args), token, deviceId);
+  const hit = sharedCheckoutOccupant(rows, { projectPath: repoPath, excludeId, merging: opts.merging });
   return hit ? { conversation_id: hit.conversation_id, short_id: hit.short_id ?? hit.conversation_id.slice(0, 7), title: hit.title ?? null } : null;
 }
 
@@ -793,10 +798,10 @@ export async function fetchRootOccupant(
  * no other live session on that device works in it (otherSessionInCheckout),
  * which is what lets the departing session's leftovers be cleared.
  */
-export function checkoutAloneProbe(client: any, api: any, token: string, deviceId: string, conversationId: string): (root: string) => Promise<boolean> {
+export function checkoutAloneProbe(client: any, _api: any, token: string, deviceId: string, conversationId: string): (root: string) => Promise<boolean> {
   return async (root) => {
-    const rows = (await client.query(api.cloud.hostSessions, { api_token: token, device_id: deviceId })) as CheckoutOccupantRow[];
-    return otherSessionInCheckout(rows ?? [], root, conversationId) === null;
+    const rows = await fetchHostSessions<CheckoutOccupantRow>((name, args) => client.query(name, args), token, deviceId);
+    return otherSessionInCheckout(rows, root, conversationId) === null;
   };
 }
 
@@ -874,7 +879,7 @@ export async function acquireRemoteWorkspace(
   // any ssh: a name git would refuse must not reserve anything on the host.
   const names = seed?.source === "checkout" ? (cloudSeedRef(name), seedBranchNames(seed.branch, name)) : null;
   const inputRoot = stageCloudInputs(host, seedCwd, repoPath, name, { warn: opts.onProgress });
-  const sshRun = (command: string) => spawnSync("ssh", [...sshBase(host), `${host.user}@${host.address}`, command],
+  const sshRun = (command: string) => spawnSync("ssh", [...sshBase(host), sshDestination(host), command],
     { encoding: "utf-8", stdio: "pipe", env: process.env, timeout: 15 * 60_000, maxBuffer: 64 * 1024 * 1024 });
   const acquireArgs = `--input-root ${shq(inputRoot)} --skip-pool --json`;
   const failed = (result: ReturnType<typeof sshRun>): Error => {
@@ -927,14 +932,14 @@ export async function acquireRemoteRootCheckout(host: RemoteHost, repoPath: stri
     throw new Error(`invalid shared checkout branch ${JSON.stringify(branch)}`);
   }
   const q = shq(repoPath);
-  const co = spawnSync("ssh", [...sshBase(host), `${host.user}@${host.address}`,
+  const co = spawnSync("ssh", [...sshBase(host), sshDestination(host),
     `cd ${q} && git checkout -q -b ${shq(branch)} refs/remotes/origin/main`,
   ], { encoding: "utf-8", stdio: "pipe", env: process.env, timeout: 300_000 });
   if (co.error || co.status !== 0) {
     throw new Error(`checkout of ${branch} from origin/main failed in the host checkout (${co.signal ?? `exit ${co.status}`})`);
   }
   const inputRoot = stageCloudInputs(host, seedCwd, repoPath, ROOT_WORKSPACE_NAME, { warn: opts.onProgress, reuse: true });
-  const result = spawnSync("ssh", [...sshBase(host), `${host.user}@${host.address}`,
+  const result = spawnSync("ssh", [...sshBase(host), sshDestination(host),
     `${HOST_PATH}; cd ${q} && cast ws root --input-root ${shq(inputRoot)} --json`,
   ], { encoding: "utf-8", stdio: "pipe", env: process.env, timeout: 15 * 60_000, maxBuffer: 64 * 1024 * 1024 });
   if (result.error || result.status !== 0) {
@@ -951,7 +956,7 @@ export async function acquireRemoteRootCheckout(host: RemoteHost, repoPath: stri
   // already refused a symlink anywhere in repoPath, so the two agree unless
   // the host answered for another repo.
   if (ws.path !== repoPath) throw new Error(`cast ws root on the host reported ${ws.path}, not the checkout ${repoPath}`);
-  const status = spawnSync("ssh", [...sshBase(host), `${host.user}@${host.address}`,
+  const status = spawnSync("ssh", [...sshBase(host), sshDestination(host),
     `cd ${q} && git status --porcelain --untracked-files=all`,
   ], { encoding: "utf-8", stdio: "pipe", env: process.env, timeout: 300_000 });
   if (status.error || status.status !== 0) throw new Error("could not read the host checkout's status after setup");
@@ -974,7 +979,7 @@ export async function acquireRemoteRootCheckout(host: RemoteHost, repoPath: stri
  * session moves either way, and the line says what the agent will find.
  */
 export function readyMovedCheckout(host: RemoteHost, remoteRoot: string, run: typeof spawnSync = spawnSync): string {
-  const r = run("ssh", [...sshBase(host), `${host.user}@${host.address}`,
+  const r = run("ssh", [...sshBase(host), sshDestination(host),
     `${HOST_PATH}; cd ${shq(remoteRoot)} && cast ws root --skip-browser --json`,
   ], { encoding: "utf-8", stdio: "pipe", env: process.env, timeout: 15 * 60_000, maxBuffer: 64 * 1024 * 1024 });
   if (!r.error && r.status === 0) return "its setup ran there (cast ws root: secret files, dependencies installed)";
@@ -990,7 +995,7 @@ export function readyMovedCheckout(host: RemoteHost, remoteRoot: string, run: ty
  * the caller prints, and an orphan is cheaper than a crashed child.
  */
 export function releaseRemoteWorkspace(host: RemoteHost, repoPath: string, name: string): { removed: boolean; error?: string } {
-  const result = spawnSync("ssh", [...sshBase(host), `${host.user}@${host.address}`,
+  const result = spawnSync("ssh", [...sshBase(host), sshDestination(host),
       `${HOST_PATH}; cd ${shq(repoPath)} && cast ws destroy ${shq(name)}`,
   ], { encoding: "utf-8", stdio: "pipe", env: process.env, timeout: 5 * 60_000, maxBuffer: 16 * 1024 * 1024 });
   if (result.error || result.status !== 0) {

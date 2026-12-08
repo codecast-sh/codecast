@@ -10,7 +10,7 @@
 // the snippet fan-out can never disagree about which features exist or which
 // snippet belongs to which. PURE isomorphic data — no Node or DOM APIs.
 
-export type TeamFeatureKey = "chat" | "calls" | "org" | "changes" | "agent_faces" | "agent_realtime" | "ship" | "line" | "member_spend";
+export type TeamFeatureKey = "chat" | "calls" | "org" | "changes" | "agent_faces" | "agent_realtime" | "ship" | "line" | "member_spend" | "team_sessions" | "reply_streaming" | "priorities" | "session_owners" | "close_advice" | "priority_classifier" | "voice_speakers" | "composer_suggestions" | "retire_on_live" | "run_incidents" | "work_queue";
 
 export interface TeamFeatureDescriptor {
   key: TeamFeatureKey;
@@ -63,6 +63,7 @@ export const TEAM_FEATURES: TeamFeatureDescriptor[] = [
     short: "Huddles with live transcripts",
     onByDefault: true,
     snippets: ["calls"],
+    personal: true,
   },
   {
     key: "org",
@@ -115,11 +116,105 @@ export const TEAM_FEATURES: TeamFeatureDescriptor[] = [
     personal: true,
   },
   {
+    key: "team_sessions",
+    name: "Team sessions",
+    desc: "A session the whole team owns: in everyone's inbox, answered by anyone, picked as Team when you start it. In development.",
+    short: "Sessions the whole team owns and answers",
+    snippets: [],
+  },
+  {
+    key: "session_owners",
+    name: "Session owners",
+    desc: "Your inbox is the sessions you own. A session's owners are people, one role, or the session it works for; an agent owner answers it until you take it over. In development.",
+    short: "Your inbox is the sessions you own",
+    // Staff turn it on for a team (after its backfill and count, docs/architecture/session-owners.md).
+    inDevelopment: true,
+    snippets: [],
+    personal: true,
+  },
+  {
+    key: "close_advice",
+    name: "Close advice",
+    desc: "After a Close or Kill, the undo bar says when a session you had not seen under Needs You asked you something; also cast advise-close. In development.",
+    short: "Whether closing a session loses anything",
+    inDevelopment: true,
+    personal: true,
+    snippets: [],
+  },
+  {
+    key: "composer_suggestions",
+    name: "Suggested replies",
+    desc: "Suggested replies start on for every member who has not chosen for themselves; each person can still turn them off in their settings.",
+    short: "Suggested replies on for members",
+    snippets: [],
+    personal: true,
+  },
+  {
+    key: "voice_speakers",
+    name: "Voice note speakers",
+    desc: "A finished voice note is transcribed again with each line on its speaker, and teammates who turned on voice recognition are suggested by name. In development.",
+    short: "Voice notes say who spoke each line",
+    snippets: [],
+    inDevelopment: true,
+  },
+  {
     key: "member_spend",
     name: "Spend visible to all members",
     desc: "Every member sees each teammate's tokens and spend on activity charts; when off, only admins do.",
     short: "Everyone sees each teammate's spend",
     snippets: [],
+  },
+  {
+    key: "reply_streaming",
+    name: "Live replies",
+    desc: "A Claude Code reply appears paragraph by paragraph while it is written, in sessions codecast starts. In development.",
+    short: "Replies appear as they are written",
+    inDevelopment: true,
+    snippets: [],
+    personal: true,
+  },
+  {
+    key: "priorities",
+    name: "Priorities",
+    desc: "Each person's priorities, inferred from their own sessions, with the steps left on each and how far along it is.",
+    short: "What each person is driving at, and how far along",
+    inDevelopment: true,
+    snippets: [],
+    personal: true,
+  },
+  {
+    key: "priority_classifier",
+    name: "Priorities: place sessions at once",
+    desc: "A session is placed under one of its person's milestones from their first message in it, instead of at the next priorities pass, which may still move it. Needs Priorities on.",
+    short: "Sessions placed under a milestone at once",
+    inDevelopment: true,
+    snippets: [],
+    personal: true,
+  },
+  {
+    key: "retire_on_live",
+    name: "Retire sessions once live",
+    desc: "When a deploy goes live, each finished session whose own change it carries everywhere is retired by its machine. In development.",
+    short: "Finished sessions retire once their change is live",
+    inDevelopment: true,
+    snippets: [],
+  },
+  {
+    key: "run_incidents",
+    name: "Shared run incidents",
+    desc: "Runs that stop at the same exit open one incident for @release, which blocks their tasks until it is fixed. In development.",
+    short: "Runs stopped by one cause share an incident",
+    inDevelopment: true,
+    snippets: [],
+  },
+  {
+    key: "work_queue",
+    name: "Work queue",
+    desc: "A new session starts only when one of your machines has memory to spare; otherwise it waits its turn, ordered by its priority. In development.",
+    short: "New sessions wait for a machine with room",
+    inDevelopment: true,
+    snippets: [],
+    personal: true,
   },
 ];
 
@@ -163,6 +258,20 @@ export function workspaceFeatureEnabled(
   if (activeTeamId) return teamFeatureEnabled(teams.find((t) => String(t?._id) === String(activeTeamId)), key);
   if (!TEAM_FEATURES.find((f) => f.key === key)?.personal) return false;
   return teams.some((t) => teamFeatureEnabled(t, key));
+}
+
+/**
+ * A personal setting that a team feature sets the default for (suggested
+ * replies): the person's own choice wins, and a person who never chose follows
+ * the workspace's flag.
+ */
+export function personalSettingOn(
+  own: boolean | null | undefined,
+  teams: Array<{ _id?: unknown; features?: TeamFeatures | null } | null | undefined>,
+  activeTeamId: string | null | undefined,
+  key: TeamFeatureKey,
+): boolean {
+  return typeof own === "boolean" ? own : workspaceFeatureEnabled(teams, activeTeamId, key);
 }
 
 /**

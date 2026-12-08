@@ -6,6 +6,7 @@ import { enqueuePush } from "./pushRouter";
 import { isTeamMember } from "./privacy";
 import { ENTITY_TYPE, NOTIFICATION_TYPE } from "./lib/notificationTypes";
 import { isEphemeralTask } from "./lib/taskExecution";
+import { sessionNotifyLevel } from "./lib/sessionWatch";
 
 export const PREFERENCE_MAP: Record<string, string> = {
   task_assigned: "task_activity",
@@ -37,13 +38,10 @@ export const PREFERENCE_MAP: Record<string, string> = {
   chat_dm: "mention",
   chat_added: "chat_activity",
   chat_post: "chat_activity",
-  // A frozen daemon delays deliveries and echoes, which is what session_error
-  // already means to a reader. Riding that key keeps the alert under a mute
-  // switch that exists rather than inventing one with no settings row.
-  daemon_overloaded: "session_error",
-  // An overloaded laptop slows every agent on it: the same news to a reader
-  // as a session error, under the switch that already exists.
-  machine_overloaded: "session_error",
+  // A machine under load has its own switch: muting it must not also mute the
+  // session errors (signed out, usage limit) a person does have to act on.
+  daemon_overloaded: "machine_alerts",
+  machine_overloaded: "machine_alerts",
   // The digest says the same thing its members say, so it rides the same
   // switch: muting "session idle" mutes the fold-up too.
   sessions_need_input: "session_idle",
@@ -57,12 +55,19 @@ export const PREFERENCE_MAP: Record<string, string> = {
   card_waiting: "task_activity",
   change_shipped: "task_activity",
   cause_reopened: "task_activity",
+  // A deploy took off what the person's own push put live: addressed to them
+  // by name, a mention's class.
+  deploy_dropped_work: "mention",
+  // Production is still paused, addressed to the person who lifts it.
+  production_paused: "mention",
   // Someone acted on a question addressed to you by name: a mention's class.
   decision_answered_for_you: "mention",
   // A decision handed to you by name, with a note: a mention's class too.
   decision_passed: "mention",
   decision_escalated: "mention",
   decision_assigned: "mention",
+  // A card waiting on you (lib/decisionPush.ts, which applies this switch itself).
+  decision_waiting: "mention",
   // A comment on a decision you own or discuss: a reply's class.
   decision_comment: "mention",
   // Someone asking into your team (yours to decide), and being let into one:
@@ -218,6 +223,9 @@ const EMIT_ARGS = {
   // true = bell row only: no desktop banner and no phone push. For news worth
   // finding later that nobody should be interrupted for.
   quiet: v.optional(v.boolean()),
+  // true = delivered whatever the recipient's notification switches say: the only way something they alone must act on
+  // reaches them (an approval card with no session to ask it in, changeApprovalCards).
+  always: v.optional(v.boolean()),
 };
 
 // The one fan-out. Callable inside a mutation's own transaction, so a
@@ -292,9 +300,14 @@ export async function emitNotification(ctx: MutationCtx, args: ObjectType<typeof
   }
 
   let created = 0;
+  // News about a session reaches nobody who muted it (or its project, folder
+  // or runner), except what is addressed to them by name or must reach them.
+  const addressed = args.always || PREFERENCE_MAP[args.event_type] === "mention";
+  const conv = !addressed && args.conversation_id ? await ctx.db.get(args.conversation_id) : null;
 
   for (const recipient of allowed) {
     if (
+      !args.always &&
       !isNotificationEnabled(
         recipient.notification_preferences as any,
         args.event_type
@@ -302,6 +315,7 @@ export async function emitNotification(ctx: MutationCtx, args: ObjectType<typeof
     ) {
       continue;
     }
+    if (conv && (await sessionNotifyLevel(ctx, recipient, conv)) === "muted") continue;
 
     const notifId = await ctx.db.insert("notifications", {
       recipient_user_id: recipient._id,

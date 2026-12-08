@@ -2007,7 +2007,7 @@ async function repairLinks(ctx: ActionCtx, install: Install, link_ids: Id<"slack
 
 async function repairFileRow(ctx: ActionCtx, install: Install, row: { message_id: Id<"chat_messages">; content: string }): Promise<boolean> {
   const { attachments, content } = await recoverLinkedFiles(ctx, install, row.content);
-  if (attachments.length === 0) return false;
+  if (attachments.length === 0 && content === row.content.trim()) return false;
   const r = await ctx.runMutation(internal.slackSync.applyFileRepair, { message_id: row.message_id, expected: row.content, content, attachments });
   return r.status === "repaired";
 }
@@ -2023,8 +2023,8 @@ export const applyFileRepair = internalMutation({
     const row = await ctx.db.get(args.message_id);
     if (!row || row.deleted_at) return { status: "gone" };
     // Edited or repaired since the scan read it: leave it as it is now.
-    if (row.content !== args.expected || row.attachments?.length) return { status: "changed" };
-    await patchChat(ctx, row._id, { content: args.content, attachments: args.attachments });
+    if (row.content !== args.expected || (args.attachments.length > 0 && row.attachments?.length)) return { status: "changed" };
+    await patchChat(ctx, row._id, { content: args.content, ...(args.attachments.length > 0 ? { attachments: args.attachments } : {}) });
     return { status: "repaired" };
   },
 });

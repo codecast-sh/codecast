@@ -33,9 +33,9 @@ export const CHIPS: Chip[] = [
   { id: "rejected", step: "review", label: "Rejected", tone: "end", row: 1 },
   { id: "revise", step: "decide", label: "Revise", tone: "back", row: 0 },
   { id: "dropped", step: "decide", label: "Dropped", tone: "end", row: 1 },
-  { id: "already", step: "land", label: "Already landed", tone: "on", row: 0 },
+  { id: "already", step: "land", label: "Already merged", tone: "on", row: 0 },
   { id: "conflict", step: "land", label: "Conflict", tone: "back", row: 1 },
-  { id: "not-shipped", step: "land", label: "Not shipped", tone: "end", row: 2 },
+  { id: "not-shipped", step: "land", label: "Not merged", tone: "end", row: 2 },
   { id: "deploy-failed", step: "deploy", label: "Deploy failed", tone: "end", row: 0 },
 ];
 export const chipLabel = (c: Chip) => (c.tone === "back" ? `↺ ${c.label}` : c.label);
@@ -70,10 +70,10 @@ export const WAYS_OUT: Record<StepId, { out: string; to: string; tone: ChipTone 
   ],
   land: [
     { out: "Rebase, Land", to: "Deploy", tone: "go" },
-    { out: "Already landed", to: "Deploy", tone: "on" },
+    { out: "Already merged", to: "Deploy", tone: "on" },
     { out: "default branch moved", to: "Rebase again", tone: "on" },
     { out: "Conflict", to: "Resolve conflict, then Check", tone: "back" },
-    { out: "Not shipped", to: "ends", tone: "end" },
+    { out: "Not merged", to: "ends", tone: "end" },
   ],
   deploy: [
     { out: "live", to: "Live", tone: "go" },
@@ -144,7 +144,7 @@ export function buildBeats(answers: Answer[]): Beat[] {
         { step: "decide", ch: 3, dwell: 1300, key: "S", kind: "pressed", tag: "Ship", tone: "person", log: { name: "Decide", out: "Ship", meta: keyMeta("S") } },
         { step: "land", ch: 4, dwell: 1600, sub: "rebase", kind: "rebase", tag: "Rebase", tone: "plain", log: { name: "Rebase", out: "onto main", meta: CHANGE.approved } },
         { step: "land", ch: 4, dwell: 1700, sub: "land", kind: "land", sha: CHANGE.landed, tag: "on main", tone: "plain", log: { name: "Land", out: "on main", meta: CHANGE.landed } },
-        { step: "deploy", ch: 5, dwell: 3400, kind: "deploy", tag: "parked", tone: "line", log: { name: "Deploy", out: "Wait for live, parked", meta: "2 targets" } },
+        { step: "deploy", ch: 5, dwell: 3400, kind: "deploy", tag: "parked", tone: "line", log: { name: "Deploy", out: "Go live, parked", meta: "2 targets" } },
         { step: "live", ch: 5, dwell: 0, kind: "live", terminal: true, tag: "web, backend", tone: "line", log: { name: "Live", out: "web, backend", meta: `${CHANGE.deploys.web}, ${CHANGE.deploys.backend}` } },
       );
       break;

@@ -107,20 +107,30 @@ function stripShellMeta(shell) {
     .replace(/<meta name="twitter:[^"]*"[^>]*\/>\s*/g, "");
 }
 
+// The SSR entry's Convex client, closed once the prerender ends either way:
+// its socket and reconnect timer would otherwise keep the build running.
+let closeClient;
+
 async function main() {
-  // 1. SSR build
-  execFileSync(
-    process.execPath,
-    [join(WEB_ROOT, "node_modules", "vite", "bin", "vite.js"), "build", "-c", "vite.prerender.config.ts"],
-    { cwd: WEB_ROOT, stdio: "inherit" },
-  );
+  // 1. SSR build, unless scripts/build.mjs ran it beside the client build.
+  if (!process.argv.includes("--ssr-built")) {
+    execFileSync(
+      process.execPath,
+      [join(WEB_ROOT, "node_modules", "vite", "bin", "vite.js"), "build", "-c", "vite.prerender.config.ts"],
+      { cwd: WEB_ROOT, stdio: "inherit" },
+    );
+  }
 
   const entryMod = await import(pathToFileURL(join(WEB_ROOT, "dist-ssr", "prerender-entry.mjs")).href);
+  closeClient = entryMod.closePrerenderClient;
   const { render, SEO_ROUTES, SITE_URL, buildBlogFeed, BLOG_FEED_PATH, cardHeading, cardImagePath, CODECAST_MONO_MARK } = entryMod;
 
   const shellRaw = readFileSync(join(DIST, "index.html"), "utf-8");
   const ROOT_DIV = '<div id="root"></div>';
   if (!shellRaw.includes(ROOT_DIV)) throw new Error("dist/index.html has no empty #root div to inject into");
+  const BOOT_SHELL_TAG = '<div id="boot-shell">';
+  const BOOT_SHELL_HIDDEN = '<div id="boot-shell" data-hidden="true">';
+  if (!shellRaw.includes(BOOT_SHELL_TAG)) throw new Error("dist/index.html has no #boot-shell div to hide");
   const shell = stripShellMeta(shellRaw);
   if (!shell.includes("<head>")) throw new Error("dist/index.html has no <head>");
 
@@ -145,6 +155,14 @@ async function main() {
     console.error("social cards FAILED entirely (every route keeps the default image):", err?.message ?? err);
   }
 
+  // Warm-up pass: figures in markdown pages are React.lazy, and renderToString
+  // draws a lazy component's fallback until its module has loaded once. Render
+  // every route, let those imports settle, then render for real.
+  for (const entry of SEO_ROUTES) {
+    try { render(entry.path); } catch { /* the real pass reports it */ }
+  }
+  await new Promise((resolve) => setTimeout(resolve, 500));
+
   const manifest = [];
   let failed = 0;
   for (const entry of SEO_ROUTES) {
@@ -153,7 +171,10 @@ async function main() {
       if (!html || html.length < 500) throw new Error(`suspiciously small render (${html.length} bytes)`);
       const doc = shell
         .replace("<head>", `<head>\n    ${buildHead(entry, SITE_URL, carded.has(entry.path) ? { ...cardSize, path: cardImagePath(entry.path), alt: cardHeading(entry) } : null)}`)
-        .replace(ROOT_DIV, `<div id="root">${html}</div>`);
+        .replace(ROOT_DIV, `<div id="root">${html}</div>`)
+        // Drawn before any script runs, so the boot loader goes out hidden
+        // (index.html hides it by script, never a sibling rule; server/share.ts).
+        .replace(BOOT_SHELL_TAG, BOOT_SHELL_HIDDEN);
       const dir = entry.path === "/" ? OUT : join(OUT, ...entry.path.split("/").filter(Boolean));
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, "index.html"), doc);
@@ -217,7 +238,9 @@ If you are a coding agent (or assisting a developer) and want to set up Codecast
   if (failed > 0) console.error(`WARNING: ${failed} route(s) failed to prerender — fix before the next deploy`);
 }
 
-main().catch((err) => {
-  console.error("prerender step FAILED entirely (site still works; crawlers get the SPA shell):", err);
-  process.exitCode = 0;
-});
+main()
+  .catch((err) => {
+    console.error("prerender step FAILED entirely (site still works; crawlers get the SPA shell):", err);
+    process.exitCode = 0;
+  })
+  .finally(() => closeClient?.());

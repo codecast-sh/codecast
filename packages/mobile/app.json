@@ -28,7 +28,8 @@
       "usesAppleSignIn": true,
       "associatedDomains": [
         "applinks:codecast.sh",
-        "applinks:www.codecast.sh"
+        "applinks:www.codecast.sh",
+        "webcredentials:codecast.sh"
       ],
       "infoPlist": {
         "UIBackgroundModes": [
@@ -135,6 +136,28 @@
           ],
           "category": [
             "BROWSABLE",
+            "DEFAULT"
+          ]
+        },
+        {
+          "action": "SEND",
+          "data": [
+            {
+              "mimeType": "image/*"
+            }
+          ],
+          "category": [
+            "DEFAULT"
+          ]
+        },
+        {
+          "action": "SEND_MULTIPLE",
+          "data": [
+            {
+              "mimeType": "image/*"
+            }
+          ],
+          "category": [
             "DEFAULT"
           ]
         }

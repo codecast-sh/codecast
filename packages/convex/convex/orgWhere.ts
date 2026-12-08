@@ -11,7 +11,7 @@
 import { v } from "convex/values";
 import { query } from "./functions";
 import type { Id } from "./_generated/dataModel";
-import { isWholeWorkspaceRole, ownerOf } from "@codecast/shared/contracts/orgLead";
+import { isWholeWorkspaceRole, ownerOf, roleManagers } from "@codecast/shared/contracts/orgLead";
 import type { OrgChatRoom, OrgSeatHow, OrgWhere } from "@codecast/shared/contracts/orgWhere";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { computeOrgRoles, requireWorkspaceCaller } from "./org";
@@ -22,6 +22,8 @@ import { activeTeamMembershipFor } from "./lib/access";
 import { personName } from "./lib/sessionTell";
 import { computeProjectContext, sessionProject } from "./projectContext";
 import { teamHasFeature } from "./lib/teamFeatureGuard";
+import { teamRooms } from "./chatAccess";
+import { prioritiesOn } from "./lib/priorityPassSchedule";
 
 type Ref = OrgWhere["work"]["task"];
 
@@ -76,13 +78,17 @@ export async function computeOrgWhere(ctx: { db: any }, userId: Id<"users">, tea
     if (to?.kind === "user") return personName(await ctx.db.get(to.user_id));
     return "";
   };
+  // Everyone a role reports to, all equal (org-people.md P3), in one name.
+  const managersName = async (role: any): Promise<string> =>
+    (await Promise.all(roleManagers(role).map(reportsToName))).filter(Boolean).join(" and ");
+  // The chain follows the drawn line up; each step names every manager there.
   const chain: string[] = [];
   if (seatRoles.length === 1) {
     const seen = new Set<string>();
     let at = seatRoles[0];
     while (at && !seen.has(String(at._id))) {
       seen.add(String(at._id));
-      const name = await reportsToName(at.reports_to);
+      const name = await managersName(at);
       if (name) chain.push(name);
       at = at.reports_to?.kind === "role" ? byId.get(String(at.reports_to.role_id)) : null;
     }
@@ -93,7 +99,10 @@ export async function computeOrgWhere(ctx: { db: any }, userId: Id<"users">, tea
   const ref = (row: any): Ref => (row ? { short_id: row.short_id ?? null, title: row.title ?? "" } : null);
   const seatIds = new Set(seatRoles.map((r) => String(r._id)));
   const chat = await chatRoomsFor(ctx, teamId, conv, seatRoles.length === 1 ? seatRoles[0] : null);
-  if (!roles.length && !project_context && !chat) return null;
+  // Where the session's `cast priorities create` writes (its team, as `cast task create` files), else the workspace asked about.
+  const filesIn = conv ? conv.team_id : teamId;
+  const priorities = await prioritiesOn(ctx, filesIn ? `team:${filesIn}` : `user:${conv?.user_id ?? userId}`);
+  if (!roles.length && !project_context && !chat && !priorities) return null;
 
   return {
     workspace: org.workspace,
@@ -102,19 +111,28 @@ export async function computeOrgWhere(ctx: { db: any }, userId: Id<"users">, tea
       : null,
     work: { task: ref(task), plan: ref(plan), project: ref(project) },
     seat: { how, handles: seatRoles.map((r) => r.handle) },
-    card: seatRoles.length === 1 ? await roleCardOf(ctx, seatRoles[0]._id) : null,
+    card: seatRoles.length === 1 ? await roleCardOf(ctx, seatRoles[0]._id, userId) : null,
     chain,
     roles: await Promise.all(roles.map(async (r) => ({
       handle: r.handle,
       name: r.name,
-      reports_to: await reportsToName(r.reports_to),
+      reports_to: await managersName(r),
       scope: [...r.scope_names.projects, ...r.scope_names.plans].map((s: any) => s.title).filter(Boolean),
       whole_workspace: isWholeWorkspaceRole(r),
       seat: seatIds.has(String(r._id)),
     }))),
-    people: org.people.map((p: any) => ({ name: p.name, handle: p.handle, role: p.role, is_me: p.is_me })),
+    people: org.people.map((p: any) => ({
+      name: p.name, handle: p.handle, role: p.role, is_me: p.is_me,
+      ...(p.title ? { title: p.title } : {}),
+      ...(p.focus ? { focus: p.focus } : {}),
+      ...(p.labels?.length ? { labels: p.labels } : {}),
+      ...(p.managers?.length ? { reports_to: p.managers.map((m: any) => m.kind === "role"
+        ? (byId.get(String(m.role_id)) ? `@${byId.get(String(m.role_id)).handle}` : "a role")
+        : org.people.find((x: any) => String(x.user_id) === String(m.user_id))?.name ?? "a teammate").join(", ") } : {}),
+    })),
     project_context,
     chat,
+    ...(priorities ? { priorities } : {}),
   };
 }
 
@@ -134,7 +152,7 @@ async function chatRoomsFor(ctx: { db: any }, teamId: Id<"teams"> | undefined, c
     for (const row of await ctx.db.query("chat_channel_agents").withIndex("by_role", (q: any) => q.eq("role_id", seat._id)).take(20)) add(row.channel_id, "role");
     for (const id of seat.follow_channel_ids ?? []) add(id, "role");
   }
-  const team: any[] = await ctx.db.query("chat_channels").withIndex("by_team_name", (q: any) => q.eq("team_id", teamId)).take(200);
+  const team: any[] = await teamRooms(ctx, teamId, 200);
   for (const c of team) if (c.is_default) add(c._id, "default");
   const rooms: OrgChatRoom[] = [];
   for (const [id, w] of why) {

@@ -16,11 +16,25 @@ import { Room, RoomEvent, Track, ConnectionState } from "livekit-client";
 import type { Participant, RemoteParticipant, LocalParticipant } from "livekit-client";
 import { getLivekit, ensureLivekitGlobals, callsNativeAvailable } from "./livekitNative";
 
-// AudioSession from the guarded native module (null on a binary that lacks it).
+const MOBILE_AUDIO_PUBLISH = {
+  audioPreset: { maxBitrate: 96_000, priority: "high" as const },
+  dtx: false,
+  red: true,
+};
+
+const MOBILE_AUDIO_CAPTURE = {
+  echoCancellation: true,
+  noiseSuppression: true,
+  voiceIsolation: false,
+  autoGainControl: true,
+  sampleRate: { ideal: 48_000 },
+  channelCount: { ideal: 1 },
+};
 const audioSession = () => getLivekit()?.AudioSession ?? null;
 import { api } from "@codecast/convex/convex/_generated/api";
 import { convex } from "../convex";
 import { CALL_HEARTBEAT_MS, humanizeConvexError, isRoomMachineryKind, localTranscribeLanguages } from "@codecast/shared/contracts";
+import { finishRunningDictation } from "@codecast/shared/contracts/dictation";
 
 export type CallPhase = "idle" | "connecting" | "connected" | "error";
 
@@ -41,6 +55,9 @@ export type CallSnapshot = {
     identity: string;
     name: string;
     image?: string;
+    /** The seat is a phone (token metadata `client`), which can transcribe
+     *  only its own mic; any other person's seat can scribe the whole room. */
+    phone: boolean;
     isLocal: boolean;
     micMuted: boolean;
     hasCamera: boolean;
@@ -91,12 +108,13 @@ export function getRoom(): Room | null {
 
 // The avatar rides the LiveKit token: mintAccessToken stamps {image} into
 // participant metadata, so every seat carries its own picture and no roster
-// lookup is needed mid-call. Same contract web reads.
-function participantImage(p: Participant): string | undefined {
+// lookup is needed mid-call. Same contract web reads. A phone's token also
+// carries `client: "phone"`.
+function participantMeta(p: Participant): { image?: string; client?: string } {
   try {
-    return (p.metadata ? JSON.parse(p.metadata) : null)?.image ?? undefined;
+    return (p.metadata ? JSON.parse(p.metadata) : null) ?? {};
   } catch {
-    return undefined;
+    return {};
   }
 }
 
@@ -114,10 +132,12 @@ function rebuildParticipants() {
       const cam = p.getTrackPublication(Track.Source.Camera);
       const scr = p.getTrackPublication(Track.Source.ScreenShare);
       const subscribed = (pub: any) => !!pub && (p.isLocal || pub.isSubscribed) && !!pub.track;
+      const meta = participantMeta(p);
       return {
         identity: p.identity,
         name: p.name || p.identity,
-        image: participantImage(p),
+        image: meta.image ?? undefined,
+        phone: meta.client === "phone",
         isLocal: p === room!.localParticipant,
         micMuted: mic ? mic.isMuted : true,
         hasCamera: subscribed(cam) && !cam!.isMuted,
@@ -234,6 +254,9 @@ export async function joinCall(roomKey: string, opts: JoinOpts = {}): Promise<vo
     participants: [],
     ...(opts.muted !== undefined ? { muted: opts.muted } : {}),
   });
+  // A dictation still recording keeps its words and lets go of the microphone
+  // before the call takes it, so the huddle's audio never lands in a text box.
+  const dictationDone = finishRunningDictation();
   try {
     await convex.mutation(api.calls.joinRoom, {
       room_key: roomKey,
@@ -241,15 +264,32 @@ export async function joinCall(roomKey: string, opts: JoinOpts = {}): Promise<vo
       languages: localTranscribeLanguages(),
     });
     if (superseded()) return;
-    const { url, token } = await convex.action(api.calls.mintAccessToken, { room_key: roomKey });
+    // `client`: this seat hears only its own mic (phoneScribeRule reads it).
+    const { url, token } = await convex.action(api.calls.mintAccessToken, { room_key: roomKey, client: "phone" });
+    if (superseded()) return;
+    await dictationDone;
     if (superseded()) return;
     if (!opts.callKitManaged) {
+      const lk = getLivekit();
+      if (lk?.AudioSession?.configureAudio) {
+        await lk.AudioSession.configureAudio({
+          android: lk.AndroidAudioTypePresets
+            ? { audioTypeOptions: lk.AndroidAudioTypePresets.communication }
+            : undefined,
+          ios: { defaultOutput: snap.speakerOn ? "speaker" : "earpiece" },
+        } as any).catch(() => {});
+      }
       await audioSession()!.startAudioSession();
       if (superseded()) return;
     }
     callKitOwnsAudio = !!opts.callKitManaged;
 
-    const r = new Room({ adaptiveStream: { pixelDensity: "screen" }, dynacast: true });
+    const r = new Room({
+      adaptiveStream: { pixelDensity: "screen" },
+      dynacast: true,
+      audioCaptureDefaults: MOBILE_AUDIO_CAPTURE,
+      publishDefaults: MOBILE_AUDIO_PUBLISH,
+    });
     room = r;
     currentRoomKey = roomKey;
 
@@ -279,11 +319,13 @@ export async function joinCall(roomKey: string, opts: JoinOpts = {}): Promise<vo
 
     await r.connect(url, token);
     if (superseded(r)) return;
-    // Speaker is the phone default for a huddle (people talk hands-free at a
-    // desk); the earpiece toggle re-routes the live session.
-    void applyAudioRoute(snap.speakerOn);
+    // Speaker is the phone default when holding the device with no headset;
+    // `explicit: false` uses `defaultToSpeaker` instead of `force_speaker` so
+    // connected AirPods/Bluetooth headsets keep the call rather than being
+    // overridden onto the phone's speaker.
+    void applyAudioRoute(snap.speakerOn, { explicit: false });
     // The shoulder-tap contract: join silent, one tap to speak.
-    await r.localParticipant.setMicrophoneEnabled(!snap.muted);
+    await r.localParticipant.setMicrophoneEnabled(!snap.muted, undefined, MOBILE_AUDIO_PUBLISH);
     if (superseded(r)) return;
     emit({ phase: "connected" });
     startHeartbeat(roomKey);
@@ -310,6 +352,13 @@ export async function joinCall(roomKey: string, opts: JoinOpts = {}): Promise<vo
  *  says the call fell away under them: the server stops a recording the
  *  moment the last teammate hangs up, and gives a fall-away the time to come
  *  back (calls.leaveRoom). */
+// What must finish before the seat is given up: the phone scribe's last line
+// (phoneScribe registers it), since leaving the room ends its record.
+let beforeLeave: (() => Promise<void>) | null = null;
+export function setBeforeLeave(fn: (() => Promise<void>) | null): void {
+  beforeLeave = fn;
+}
+
 export async function leaveCall(opts?: { hangup?: boolean }): Promise<void> {
   const hangup = opts?.hangup !== false;
   const roomKey = currentRoomKey ?? snap.roomKey;
@@ -319,6 +368,7 @@ export async function leaveCall(opts?: { hangup?: boolean }): Promise<void> {
   // lease swept mid-call).
   emit({ ...IDLE });
   await teardownMedia();
+  await beforeLeave?.().catch(() => {});
   if (roomKey) {
     await convex.mutation(api.calls.leaveRoom, { room_key: roomKey, ...(hangup ? { hangup: true } : {}) }).catch(() => {});
   }
@@ -341,7 +391,7 @@ export async function setMuted(muted: boolean): Promise<void> {
   emit({ muted, pending: room && !muted ? "mic" : null });
   if (room) {
     try {
-      await room.localParticipant.setMicrophoneEnabled(!muted);
+      await room.localParticipant.setMicrophoneEnabled(!muted, undefined, MOBILE_AUDIO_PUBLISH);
       emit({ pending: null });
     } catch (err: any) {
       emit({ muted: true, pending: null, error: "Microphone access is off — allow it in Settings › Codecast" });
@@ -384,28 +434,31 @@ export async function flipCamera(): Promise<void> {
   }
 }
 
-// Route the LIVE session (configureAudio's ios.defaultOutput is only a
-// pre-connect default that the native auto policy overrides): the mode
-// switch (voiceChat = earpiece-preferring, videoChat = speaker-preferring)
-// comes first because a category/mode change clears any existing output
-// override, then the explicit override on top.
-async function applyAudioRoute(speakerOn: boolean): Promise<void> {
+// Route the LIVE session: `voiceChat` enables iOS's full hardware VoiceProcessingIO
+// (AEC + AGC + speech noise suppression), without `mixWithOthers` (which weakens
+// voice-processing exclusivity) or `allowBluetoothA2DP` (which splits A2DP output
+// from HFP input). On initial join (`explicit: false`), `defaultToSpeaker` sends
+// sound to the speaker ONLY when no Bluetooth/wired headset is connected; an
+// explicit tap on the Speaker toggle (`explicit: true`) forces the built-in speaker.
+async function applyAudioRoute(speakerOn: boolean, opts?: { explicit?: boolean }): Promise<void> {
   const AudioSession = audioSession();
   if (!AudioSession) return;
   try {
     await AudioSession.setAppleAudioConfiguration({
       audioCategory: "playAndRecord",
-      audioCategoryOptions: ["allowBluetooth", "allowBluetoothA2DP", "allowAirPlay", "mixWithOthers"],
-      audioMode: speakerOn ? "videoChat" : "voiceChat",
+      audioCategoryOptions: speakerOn
+        ? ["allowBluetooth", "allowAirPlay", "defaultToSpeaker"]
+        : ["allowBluetooth", "allowAirPlay"],
+      audioMode: "voiceChat",
     } as any);
-    await AudioSession.selectAudioOutput(speakerOn ? "force_speaker" : "default");
+    await AudioSession.selectAudioOutput(speakerOn && opts?.explicit ? "force_speaker" : "default");
   } catch {}
 }
 
 export async function setSpeaker(on: boolean): Promise<void> {
   emit({ speakerOn: on });
   if (snap.phase === "connected" || snap.phase === "connecting") {
-    await applyAudioRoute(on);
+    await applyAudioRoute(on, { explicit: true });
   }
 }
 

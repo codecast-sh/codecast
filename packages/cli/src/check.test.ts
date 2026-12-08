@@ -8,12 +8,12 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
 import * as os from "node:os";
-import { spawnSync } from "node:child_process";
 import { heapCapMb, heapDeath, isNativeFrame, tscNodeOptions, TSC_HEAP_MB } from "./checkHeap.js";
 import { CheckFailure, summarize } from "./checkOutcome.js";
 import { acquireFileLock } from "./lockFile.js";
 import { EXIT_BUSY } from "./infraExit.js";
-import { listWatchers, removeOwnState, stopWatcher, watcherIdentity, checkProject, lastLogLine, logPath, classifyWatchLine, filesNotAsChecked, tscFileVersion, unlistedChanges, projectsTouching, buildInfoPath, IDLE_EXIT_MS, shouldIdleExit, tscBinary, tscInTree, nearestTsconfig, outputPath, readCheckConfig, readWatchState, resolveProjects, slugOf, watchDir, watchReducer, writeWatchState, type WatchState } from "./check.js";
+import { checkHome, listWatchers, removeOwnState, stopWatcher, watcherIdentity, WATCHER_PID_TRUST_MS, checkProject, lastLogLine, logPath, classifyWatchLine, filesNotAsChecked, unlistedChanges, buildInfoPath, IDLE_EXIT_MS, STUCK_PASS_MS, watcherExit, tscBinary, tscInTree, nearestTsconfig, outputPath, readCheckConfig, readWatchState, resolveProjects, slugOf, watchDir, watchReducer, writeWatchState, type WatchState } from "./check.js";
+import { tscFileVersion } from "./tscFileVersion.js";
 
 let isolation: IsolatedCodecastDir;
 const realIdentity = watcherIdentity.matches;
@@ -260,6 +260,35 @@ describe("which programs a tree carries", () => {
     expect(() => resolveProjects(tree, ["nope"], tree)).toThrow(/one of a, b, gone/);
   });
 
+  test("with no config and no tsconfig above the caller, the workspace packages that hold one", () => {
+    expect(() => resolveProjects(tree, [], tree)).toThrow(/no workspace package holds one/);
+    fs.mkdirSync(path.join(tree, "tools/x"), { recursive: true });
+    fs.writeFileSync(path.join(tree, "tools/x/tsconfig.json"), "{}");
+    fs.mkdirSync(path.join(tree, "packages/no-ts"), { recursive: true });
+    fs.writeFileSync(path.join(tree, "package.json"), JSON.stringify({ workspaces: ["packages/*", "./tools/x"] }));
+    expect(resolveProjects(tree, [], tree)).toEqual([
+      { name: "packages-a", tsconfig: "packages/a/tsconfig.json" },
+      { name: "packages-b", tsconfig: "packages/b/tsconfig.json" },
+      { name: "tools-x", tsconfig: "tools/x/tsconfig.json" },
+    ]);
+    // The names it mints read back, as `cast check --fresh <name>` hints write them.
+    expect(resolveProjects(tree, ["packages-b"], tree)).toEqual([{ name: "packages-b", tsconfig: "packages/b/tsconfig.json" }]);
+    expect(() => resolveProjects(tree, ["nope"], tree)).toThrow(/one of packages-a, packages-b, tools-x/);
+    // The yarn form, { packages: [...] }.
+    fs.writeFileSync(path.join(tree, "package.json"), JSON.stringify({ workspaces: { packages: ["packages/a"] } }));
+    expect(resolveProjects(tree, [], tree)).toEqual([{ name: "packages-a", tsconfig: "packages/a/tsconfig.json" }]);
+  });
+
+  test("with no config, a Convex workspace package's program is its convex/tsconfig.json, by name or by folder", () => {
+    fs.mkdirSync(path.join(tree, "packages/convex/convex"), { recursive: true });
+    fs.writeFileSync(path.join(tree, "packages/convex/convex/tsconfig.json"), "{}");
+    fs.writeFileSync(path.join(tree, "package.json"), JSON.stringify({ workspaces: ["packages/*"] }));
+    const convex = { name: "packages-convex", tsconfig: "packages/convex/convex/tsconfig.json" };
+    expect(resolveProjects(tree, [], tree)).toContainEqual(convex);
+    expect(resolveProjects(tree, ["packages/convex"], tree)).toEqual([convex]);
+    expect(resolveProjects(tree, ["packages-convex"], tree)).toEqual([convex]);
+  });
+
   test("a path to a configured project's tsconfig is that project, not a second watcher", () => {
     fs.mkdirSync(path.join(tree, ".codecast"));
     fs.writeFileSync(path.join(tree, ".codecast/check.toml"), '[projects]\na = "packages/a/tsconfig.json"\n');
@@ -451,6 +480,36 @@ describe("a watcher stopped for --fresh", () => {
     }
   });
 
+  test("an entry of the typecheck home that is gone by the time it is looked at (a released capacity.lock) is skipped, not thrown", () => {
+    const dir = watchDir("/tree", "web");
+    writeWatchState(dir, { pid: process.pid, project: "web", tsconfig: "x", root: "/tree", startedAt: 1, inProgress: false, finishedAt: 1, errors: 0 });
+    // A dangling link is listed by readdir and then fails a stat with ENOENT: the window a released lock leaves.
+    fs.symlinkSync(path.join(checkHome(), "gone"), path.join(checkHome(), "capacity.lock.break.1.ab"));
+    fs.writeFileSync(path.join(checkHome(), "capacity.lock"), "{}");
+    expect(listWatchers().map((w) => w.pid)).toEqual([process.pid]);
+  });
+
+  test("listing again asks ps only about a watcher pid it has not seen alive lately, and still drops one that changed program", () => {
+    const dir = watchDir("/tree", "web");
+    const watcher = Bun.spawn(["sleep", "30"]);
+    let asked = 0;
+    let isWatcher = true;
+    watcherIdentity.matches = (command, pid) => (pid === watcher.pid ? (asked++, isWatcher) : realIdentity(command, pid));
+    try {
+      writeWatchState(dir, { pid: watcher.pid, project: "web", tsconfig: "x", root: "/tree", startedAt: 1, inProgress: false, finishedAt: 1, errors: 0 });
+      const t0 = Date.now();
+      for (let i = 0; i < 5; i++) expect(listWatchers(t0 + i * 1_000).map((w) => w.pid)).toEqual([watcher.pid]);
+      expect(asked).toBe(1);
+      // Unseen for longer than the trust window: the pid could have died and been handed out again, so ps is asked.
+      isWatcher = false;
+      expect(listWatchers(t0 + 4_000 + WATCHER_PID_TRUST_MS)).toEqual([]);
+      expect(asked).toBe(2);
+      expect(readWatchState(dir)).toBeNull();
+    } finally {
+      watcher.kill(9);
+    }
+  });
+
   test("a start that never comes up reads only what was logged since the attempt", () => {
     const dir = watchDir("/tree", "web");
     fs.mkdirSync(dir, { recursive: true });
@@ -482,87 +541,40 @@ describe("a watcher stopped for --fresh", () => {
   });
 });
 
-describe("idle exit", () => {
-  test("a watcher exits only when idle past the window, and never while a pass is in flight", () => {
-    const t = 10_000_000;
-    const base = { startedAt: t - 2 * IDLE_EXIT_MS, inProgress: false };
-    expect(shouldIdleExit({ ...base, askedAt: t - IDLE_EXIT_MS - 1 }, t)).toBe(true);
-    expect(shouldIdleExit({ ...base, askedAt: t - IDLE_EXIT_MS + 1 }, t)).toBe(false);
+describe("watcher exit", () => {
+  const t = 10_000_000;
+  const base = { startedAt: t - 2 * IDLE_EXIT_MS, inProgress: false };
+
+  test("a watcher exits only when idle past the window", () => {
+    expect(watcherExit({ ...base, askedAt: t - IDLE_EXIT_MS - 1 }, true, t)).toBe("idle");
+    expect(watcherExit({ ...base, askedAt: t - IDLE_EXIT_MS + 1 }, true, t)).toBeNull();
     // The first pass finishing is as good as an ask: someone waited for it.
-    expect(shouldIdleExit({ ...base, askedAt: t - 2 * IDLE_EXIT_MS, firstFinishedAt: t - 1000 }, t)).toBe(false);
+    expect(watcherExit({ ...base, askedAt: t - 2 * IDLE_EXIT_MS, firstFinishedAt: t - 1000 }, true, t)).toBeNull();
     // Passes that edits trigger afterwards do not keep an unasked watcher alive.
-    expect(shouldIdleExit({ ...base, askedAt: t - 2 * IDLE_EXIT_MS, firstFinishedAt: t - 2 * IDLE_EXIT_MS, finishedAt: t - 1000 } as any, t)).toBe(true);
-    // A first pass still building on a loaded machine is not idle, however old.
-    expect(shouldIdleExit({ ...base, inProgress: true, askedAt: t - 3 * IDLE_EXIT_MS }, t)).toBe(false);
+    expect(watcherExit({ ...base, askedAt: t - 2 * IDLE_EXIT_MS, firstFinishedAt: t - 2 * IDLE_EXIT_MS, finishedAt: t - 1000 } as any, true, t)).toBe("idle");
+  });
+
+  test("a pass in flight is given up only when nobody asked in the window and it has run past the stuck bound", () => {
+    // Someone is waiting (their heartbeat refreshes askedAt): a first pass on a loaded machine keeps going, however long.
+    expect(watcherExit({ ...base, inProgress: true, askedAt: t - 60_000, passStartedAt: t - 3 * IDLE_EXIT_MS }, true, t)).toBeNull();
+    // Nobody asked for an hour, and the pass has run 40 minutes: stuck.
+    expect(watcherExit({ ...base, inProgress: true, askedAt: t - 60 * 60_000, passStartedAt: t - 40 * 60_000 }, true, t)).toBe("stuck");
+    // Nobody asked for an hour, but the pass started 5 minutes ago (an edit triggered it): let it finish, then idle-exit.
+    expect(watcherExit({ ...base, inProgress: true, askedAt: t - 60 * 60_000, passStartedAt: t - 5 * 60_000 }, true, t)).toBeNull();
+    // A first pass has no passStartedAt of its own until tsc says so: the watcher's start stands in.
+    expect(watcherExit({ ...base, inProgress: true, askedAt: t - 60 * 60_000 }, true, t)).toBe("stuck");
+    expect(watcherExit({ ...base, inProgress: true, askedAt: t - 2 * IDLE_EXIT_MS, passStartedAt: t - STUCK_PASS_MS + 1 }, true, t)).toBeNull();
+    expect(watcherExit({ ...base, inProgress: true, askedAt: t - 2 * IDLE_EXIT_MS, passStartedAt: t - STUCK_PASS_MS - 1 }, true, t)).toBe("stuck");
+  });
+
+  test("a watcher whose tree or tsconfig is gone exits at once, whatever it was doing", () => {
+    expect(watcherExit({ ...base, inProgress: true, askedAt: t }, false, t)).toBe("gone");
+    expect(watcherExit({ ...base, askedAt: t }, false, t)).toBe("gone");
   });
 });
 
 
-describe("projectsTouching", () => {
-  let iso: IsolatedCodecastDir;
-  beforeEach(() => { iso = isolateCodecastDir(); });
-  afterEach(() => iso.restore());
-
-  test("picks the projects whose program holds a changed file, and a project above a file no program has seen", () => {
-    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "touching-")));
-    try {
-      const projects = [
-        { name: "web", tsconfig: "packages/web/tsconfig.json" },
-        { name: "cli", tsconfig: "packages/cli/tsconfig.json" },
-        { name: "convex", tsconfig: "packages/convex/tsconfig.json" },
-      ];
-      const info = (name: string, files: string[]) => {
-        const dir = watchDir(root, name);
-        fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(buildInfoPath(dir), JSON.stringify({ fileNames: files.map((f) => path.relative(dir, path.join(root, f))) }));
-      };
-      info("web", ["packages/web/app.tsx", "packages/shared/x.ts"]);
-      info("cli", ["packages/cli/src/a.ts"]);
-      info("convex", ["packages/convex/f.ts", "packages/shared/x.ts"]);
-      const names = (changed: string[]) => projectsTouching(root, projects, changed).map((p) => p.name);
-      expect(names(["packages/shared/x.ts"])).toEqual(["web", "convex"]);
-      expect(names(["packages/cli/src/new.ts"])).toEqual(["cli"]);
-      expect(names(["README.md", "docs/a.md"])).toEqual([]);
-      expect(names(["packages/web/tsconfig.json"])).toEqual(["web"]);
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  test("in a checkout no program has built yet, reads each program's files from another checkout of the repository", () => {
-    // A line run verifies in a worktree made for it: asked by folder alone, a
-    // backend file mobile imports would not count for mobile.
-    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "touching-wt-")));
-    try {
-      const main = path.join(tmp, "main");
-      const run = (cwd: string, ...args: string[]) => spawnSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, encoding: "utf-8" });
-      fs.mkdirSync(main);
-      run(main, "init", "-q", "-b", "main");
-      fs.writeFileSync(path.join(main, "a.txt"), "a\n");
-      run(main, "add", "a.txt");
-      run(main, "commit", "-qm", "base");
-      const wt = path.join(tmp, "line-ct-1");
-      run(main, "worktree", "add", "-q", "-b", "line", wt);
-      const projects = [
-        { name: "backend", tsconfig: "outreach/backend/tsconfig.json" },
-        { name: "mobile", tsconfig: "outreach/mobile/tsconfig.json" },
-      ];
-      const info = (name: string, files: string[]) => {
-        const dir = watchDir(main, name);
-        fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(buildInfoPath(dir), JSON.stringify({ fileNames: files.map((f) => path.relative(dir, path.join(main, f))) }));
-      };
-      info("backend", ["outreach/backend/src/needs.ts"]);
-      info("mobile", ["outreach/mobile/app.tsx", "outreach/backend/src/needs.ts"]);
-      expect(projectsTouching(wt, projects, ["outreach/backend/src/needs.ts"]).map((p) => p.name)).toEqual(["backend", "mobile"]);
-      expect(projectsTouching(wt, projects, ["outreach/backend/src/other.ts"]).map((p) => p.name)).toEqual(["backend"]);
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-});
-
-// union-mobile (Nov 8): `cast check landing` said only "watcher went away: 74: 0x181ad5d54 start [/usr/lib/dyld]".
+// acme-mobile (Nov 8): `cast check landing` said only "watcher went away: 74: 0x181ad5d54 start [/usr/lib/dyld]".
 describe("a tsc that runs out of heap", () => {
   test("an inherited NODE_OPTIONS can raise the heap cap but never lower it", () => {
     expect(tscNodeOptions(undefined)).toBe(`--max-old-space-size=${TSC_HEAP_MB}`);

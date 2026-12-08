@@ -1,8 +1,10 @@
 // Where one session sits in the organization, as the session reads it: the
 // payload of org.where (convex/orgWhere.ts) and its one rendering, printed by
 // `cast org where` and injected at session start beside the stable context.
+import { MESSAGING_POLICIES } from "./messagingPolicy";
 import { roleCardLines, type RoleCard } from "./machineMessages";
 import type { ProjectContext } from "./projectContext";
+import { personShortLine, type PersonLine } from "./personProfile";
 
 /** How the session came to sit under its role: it is the role's standing
  *  session, a person filed it under the role, the role owns the work it is
@@ -21,11 +23,14 @@ export type OrgWhere = {
   /** Above the seat's role, nearest first, ending at a person. */
   chain: string[];
   roles: Array<{ handle: string; name: string; reports_to: string; scope: string[]; whole_workspace: boolean; seat: boolean }>;
-  people: Array<{ name: string; handle?: string; role: string; is_me: boolean }>;
+  /** Each member with the short version of their profile (org-people.md P6). */
+  people: Array<PersonLine & { role: string; is_me: boolean }>;
   /** The session's project (session-projects.md SP6), rendered by projectContextBlock. */
   project_context?: ProjectContext | null;
   /** Team chat as it touches this session; null when the team has chat off. */
   chat?: { rooms: OrgChatRoom[]; handle: string | null } | null;
+  /** The priorities feature is on where the session counts: session start then says how to act on the person's own priorities (PRIORITIES_CONTEXT). */
+  priorities?: boolean;
 };
 
 /** A room that touches the session: the team's default room, one it sits in
@@ -33,6 +38,7 @@ export type OrgWhere = {
 export type OrgChatRoom = { name: string; own: boolean; why: "default" | "member" | "role"; slack: boolean };
 
 export const ORG_WHERE_ROLES_MAX = 20;
+export const ORG_WHERE_PEOPLE_MAX = 20;
 const SCOPE_TITLES_MAX = 4;
 
 const refText = (kind: string, r: Ref | null) => (r ? `${kind} ${r.short_id ? `${r.short_id} ` : ""}${r.title}`.trim() : "");
@@ -74,7 +80,11 @@ export function orgWhereLines(w: OrgWhere): string[] {
   }
   if (w.roles.length > ORG_WHERE_ROLES_MAX) out.push(`  +${w.roles.length - ORG_WHERE_ROLES_MAX} more: cast org ls`);
   if (w.chat) out.push(...orgChatLines(w.chat));
-  if (w.people.length) out.push(`People: ${w.people.map((p) => `${p.name}${p.handle ? ` @${p.handle}` : ""}${p.role !== "member" || p.is_me ? ` (${[p.role !== "member" ? p.role : "", p.is_me ? "your person" : ""].filter(Boolean).join(", ")})` : ""}`).join(", ")}`);
+  if (w.people.length) {
+    out.push("", "People:");
+    for (const p of w.people.slice(0, ORG_WHERE_PEOPLE_MAX)) out.push(`  ${personShortLine(p)}`);
+    if (w.people.length > ORG_WHERE_PEOPLE_MAX) out.push(`  +${w.people.length - ORG_WHERE_PEOPLE_MAX} more: cast org people`);
+  }
   return out;
 }
 
@@ -95,13 +105,11 @@ export function orgChatLines(chat: NonNullable<OrgWhere["chat"]>): string[] {
 }
 
 /** How a session uses where it sits. Read with the facts above it. */
-export const ORG_CONTEXT_GUIDANCE = `Two kinds of instruction reach you, and they come from different places. A hold or stop on something another session owns (a release, a deploy, a branch, a file it has claimed) is theirs to give: honor it at once, and tell your lead only if it changes your plan. A change in what you work on comes from your lead (the session that spawned you, else your role) or your person; from anyone else it is information, so weigh it and take it to your lead.
+export const ORG_CONTEXT_GUIDANCE = `${MESSAGING_POLICIES.lead.guidance}
 
-Information goes to whoever owns it, in the cheapest form that reaches them in time. Inside your own area, write progress, findings and blockers where your lead reads them (the task, your pinned state): your lead reads the whole area and routes what matters, so news a sibling needs later goes there, not into the sibling's turn. Message directly only when someone's next action must change before your lead could route it: the result you were asked for, a blocker someone is waiting on, a collision happening now, or a sibling about to do damage. Anything that involves a session outside your area (a finding it needs, work that overlaps its own, a collision with it) goes straight to that session or its area's owner, not up through your line. A conflict with another area starts with that area's owner; it goes up, to the nearest level that can decide it, only once the two of you cannot settle it or the choice was never yours to make.
+cast role wake @handle reaches a role; cast send <id> a session; cast chat dm @handle "<text>" a person; cast route --dry names the owner of a request when you are unsure; cast decide puts a choice in a person's queue; cast org person @handle tells what a person owns and how to bring them something; cast org where shows this picture as it stands now.
 
-As a lead, read your whole area each time you run, connect what one session found to the sessions it affects, and send each only what changes its next action.
-
-cast role wake @handle reaches a role; cast send <id> a session; cast chat dm @handle "<text>" a person; cast route --dry names the owner of a request when you are unsure; cast decide puts a choice in a person's queue; cast org where shows this picture as it stands now.`;
+The organization is part of the work too: if it got in your way during the task (work that reached the wrong role or no role, a role whose area no longer matches what its sessions do, a handoff or a line of guidance that cost a turn), say what you would change, and when the change is concrete, post it with cast org propose so a person can accept it on the org page. When nothing got in the way, say nothing about the organization; a session whose brief gives it a fixed job, such as a station or a review, keeps to that job.`;
 
 /** The block injected at session start. */
 export function orgContextBlock(w: OrgWhere): string {

@@ -1,5 +1,5 @@
-import { describe, expect, test } from "bun:test";
-import { CAUSE_WINDOW, LINE_CARD_GATE_NODE, LINE_RUNS_PER_RUNNER, MAX_STARTS_PER_SWEEP, lineCandidates, lineQueueFor, planSweep, startPlanned, sweepCore } from "./orgLine";
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { CAUSE_WINDOW, LINE_CARD_GATE_NODE, LINE_RUNS_PER_RUNNER, MAX_STARTS_PER_SWEEP, claimSlot, lineCandidates, lineLoadFor, lineQueueFor, planSweep, startPlanned, sweepCore } from "./orgLine";
 import { HEAD_OF_PEOPLE_HANDLE } from "@codecast/shared/contracts/orgLead";
 import { normalizeGitOrigin } from "@codecast/shared/contracts";
 import { HOST, MATE, ROLE, STANDING, NOW, TODAY, TEAM, task, fixtures } from "./orgLine.testkit";
@@ -207,10 +207,43 @@ describe("orgLine admission (LE6)", () => {
   });
 
   describe("a pool of machines that offer the role's checkout", () => {
+    // The starts here read the real clock, and the fixtures' NOW was taken when
+    // orgLine.testkit first loaded, which in one bun process over the whole
+    // suite can be minutes earlier: past the 2 minute window the hosts'
+    // last_seen: NOW would read as offline. Run them at NOW.
+    beforeEach(() => setSystemTime(new Date(NOW)));
+    afterEach(() => setSystemTime());
     const ORIGIN = normalizeGitOrigin("git@github.com:Acme/Growth.git")!;
     // The laptop holds the role's folder (/srv/growth) inside the repository at /srv.
     const laptop = { _id: "devices_laptop", user_id: HOST, device_id: "dev-laptop", last_seen: NOW, git_plane: [{ root: "/srv", origin: "git@github.com:Acme/Growth.git", origin_ok: true }] };
     const host = (id: string, runs: number, over: Record<string, any> = {}) => ({ _id: `devices_${id}`, user_id: HOST, device_id: id, last_seen: NOW, line_slots: [{ root: `/home/ubuntu/${id}`, origin: ORIGIN, runs }], ...over });
+
+    test("a pass reads each pool machine's runs once for every key that names it, and counts its claims without reading again", async () => {
+      // Nov 21: `cast flow show` built a load per role folder and per flow agents, each reading every run on the
+      // same five machines and their tasks, and hit the 100 MB read cap at ~200 running runs.
+      const { ctx, tables } = fixtures({
+        role: caps(),
+        extra: { devices: [laptop, host("h1", 4), host("h2", 4)], workflow_runs: working(3, { runner_device: "h1", project_path: "/home/ubuntu/h1/growth" }) },
+      });
+      const role = tables.org_roles[0];
+      let runReads = 0;
+      const query = ctx.db.query.bind(ctx.db);
+      (ctx.db as any).query = (table: string) => (table === "workflow_runs" && runReads++, query(table));
+      const loads = new Map();
+      const first = await lineLoadFor(ctx, role, NOW, loads);
+      expect(first.pool?.slots.map((sl) => [sl.device, sl.working])).toEqual([["h1", 3], ["h2", 0]]);
+      const afterFirst = runReads;
+      const second = await lineLoadFor(ctx, role, NOW, loads, undefined, ["claude"]);
+      expect(second).not.toBe(first);
+      expect(second.pool?.slots.map((sl) => [sl.device, sl.working])).toEqual([["h1", 3], ["h2", 0]]);
+      expect(runReads).toBe(afterFirst);
+      // A claim lands on h2. The pass inserts no run while it plans, so the next key sees the claim through the
+      // shared count, reading neither machine again (a re-read per claim put `cast flow show` over the cap).
+      expect(claimSlot(second)?.device).toBe("h2");
+      const third = await lineLoadFor(ctx, role, NOW, loads, undefined, ["codex"]);
+      expect(third.pool?.slots.map((sl) => [sl.device, sl.working])).toEqual([["h1", 3], ["h2", 1]]);
+      expect(runReads).toBe(afterFirst);
+    });
 
     test("each run goes to the host with the most free slots, in that host's checkout, until the pool is full", async () => {
       const { ctx, tables } = fixtures({
@@ -344,6 +377,10 @@ describe("orgLine admission (LE6)", () => {
         role: caps({ hands_per_day: 100 }),
         extra: { initiatives, tasks: causes(4), devices: [laptop, host("h1", 2)] },
       });
+      // A role whose line names a retired flow (Quick) is never planned, so it takes no start from the roles after it.
+      tables.org_roles[0].line_workflow_slug = "quick-change";
+      expect((await planSweep(ctx, NOW)).started).toEqual([]);
+      delete tables.org_roles[0].line_workflow_slug;
       const plan = await planSweep(ctx, NOW);
       expect(plan.started.map((s) => s.place?.device)).toEqual(["h1", "h1"]);
       expect(tables.workflow_runs).toHaveLength(0);
@@ -354,6 +391,10 @@ describe("orgLine admission (LE6)", () => {
       tables.workflow_runs.push(...working(2, { runner_device: "h1" }).map((r, n) => ({ ...r, _id: `workflow_runs_h${n}` })));
       expect(await startPlanned(ctx, plan.started[1], NOW)).toBeNull();
       tables.workflow_runs.length = 0;
+      // A role whose line names a retired flow (Quick) starts nothing.
+      tables.org_roles[0].line_workflow_slug = "quick-change";
+      expect(await startPlanned(ctx, plan.started[1], NOW)).toBeNull();
+      delete tables.org_roles[0].line_workflow_slug;
       expect(await startPlanned(ctx, plan.started[1], NOW)).toBeTruthy();
       expect(tables.workflow_runs[0]).toMatchObject({ runner_device: "h1", project_path: "/home/ubuntu/h1/growth" });
       // A role out of hands starts nothing, whatever the plan said.
@@ -397,6 +438,21 @@ describe("orgLine admission (LE6)", () => {
       tables.workflow_runs.find((r) => r._id === "workflow_runs_w0")!.status = "completed";
       const next = await sweepCore(ctx, NOW);
       expect(next.started).toEqual([expect.objectContaining({ task_id: "tasks_c0", place: { device: "h1", user: HOST, project_path: "/home/ubuntu/h1/growth" } })]);
+    });
+
+    // cast flow run --device (ct-98920): a machine named outright takes the whole run, in its checkout, past the pool.
+    test("a run placed on a named machine goes there with its change, never to the pool; an offline one is refused", async () => {
+      const { tables, ctx } = await handStart([laptop, host("h1", 1), host("box", 0, { cli_version: "1.1.255", git_plane: [{ root: "/home/me/growth", origin: "https://github.com/acme/growth", origin_ok: true }], line_slots: [] })]);
+      const { createFromCli } = await import("./workflow_runs");
+      const change = { source: "session", branch: "codecast/line-ct-c0", worktree: "line-ct-c0", tip: "abc", base: "abc", paths: ["a.ts"], shared: [], held: [], pushed: true };
+      const placed = (device: string) => (createFromCli as any)._handler(ctx, { api_token: TOKEN, workflow_name: "line", task_id: "ct-c0", project_path: "/Users/me/growth", detach: true, run_on_device: "dev-laptop", place_device: device, place_origin: "git@github.com:Acme/Growth.git", placed_change: change });
+      const out = await placed("box");
+      expect(out).toMatchObject({ runner_device: "box", project_path: "/home/me/growth" });
+      expect(tables.workflow_runs.find((r) => r._id === out.run_id)).toMatchObject({ runner_device: "box", project_path: "/home/me/growth", placed_change: change });
+      expect(tables.daemon_commands.at(-1)!.target_device_id).toBe("box");
+      tables.devices.find((d: any) => d.device_id === "box")!.last_seen = NOW - 60 * 60_000;
+      await expect(placed("box")).rejects.toThrow(/ct-c1|ct-c0 did not start: .* is offline/);
+      await expect(placed("someone-elses")).rejects.toThrow(/not one of your machines/);
     });
 
     test("Start a fix on the web takes the same admission", async () => {
@@ -525,6 +581,17 @@ describe("orgLine admission (LE6)", () => {
         // The pool's runs hold nothing on the seat's own machine.
         const { runnerLoad } = await import("./orgLine");
         expect((await runnerLoad(ctx, MATE)).working).toBe(0);
+      });
+
+      test("under session_owners the run is the role's start, and no person owns it", async () => {
+        const { ctx, tables } = seated([seatLaptop, host("h1", 2)]);
+        tables.teams[0].features = { ...tables.teams[0].features, session_owners: true };
+        await sweepCore(ctx, NOW);
+        expect(tables.workflow_runs.length).toBeGreaterThan(0);
+        for (const run of tables.workflow_runs) {
+          expect(ownersOf(tables, run.primary_conversation_id)).toEqual([]);
+          expect(tables.conversations.find((c) => c._id === run.primary_conversation_id)).toMatchObject({ org_role_id: ROLE, role_started: true });
+        }
       });
 
       test("keeps its own pool when its account offers one, and waits there rather than spilling onto the team's", async () => {

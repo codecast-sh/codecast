@@ -65,7 +65,22 @@ export interface MachineResourceSnapshot {
   limitations: string[];
   /** Set when the process list is older than the sample: the capture timed out and the server kept the last list it had, captured at this time. */
   processesAt?: number;
+  /** The typecheck asks waiting here for a watcher slot, in the order they are served (cli checkCapacity listQueue). Absent: none. */
+  waitingJobs?: WaitingJob[];
 }
+
+/** One ask waiting on a machine: a `cast check` waiting for a typecheck watcher slot. */
+export interface WaitingJob {
+  kind: "typecheck";
+  project: string;
+  /** The asking session's conversation, when it ran inside one. */
+  conversationId?: string;
+  /** When it joined the queue. */
+  at: number;
+}
+
+/** The most waiting asks one report carries. */
+export const WAITING_JOBS_LIMIT = 32;
 
 export const RESOURCE_PROCESS_LIMIT = 256;
 export const RESOURCE_HISTORY_LIMIT = 120;

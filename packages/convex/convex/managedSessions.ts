@@ -14,13 +14,15 @@ import {
   NEEDS_INPUT_PERMISSION_CHECK_DELAY_MS,
 } from "./inboxFilters";
 import { isDaemonManagedRow } from "./lib/liveSessions";
+import { isRegisterOnly } from "./lib/registerOnly";
 import { performListActiveSessions } from "./managedSessionsList";
 import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
-import { scheduleFedSessionSettle } from "./callChat";
-import { scheduleWorkerSettle } from "./lib/workerSettleTrigger";
+import { scheduleFedSessionSettle, scheduleScribeFold } from "./callChat";
+import { scheduleSessionWaiters, scheduleWorkerSettle } from "./lib/workerSettleTrigger";
 import { closeSessionRepliesAfterTurn } from "./chatSessionReplies";
 import { onRoundTurnEnded } from "./chatRounds";
 import { scheduleGoalJudge } from "./lib/sessionGoalTrigger";
+import { releaseDecisionPushes } from "./lib/decisionPush";
 
 // A status CHANGE is the entry point to the needs-input push (see
 // notifications.checkNeedsInput). "idle" only settles into needs_input after
@@ -41,9 +43,10 @@ async function scheduleNeedsInputCheck(
   // push must not chime and the settle classifier must not invent a verdict for
   // a turn that never happened. Standing the schedule down is what keeps a
   // resume out of both (ct-49533).
+  if (!ACTIVE_AGENT_STATUSES.has(agentStatus)) await releaseDecisionPushes(ctx, conversationId, Date.now()); // the turn's cards are all in: their grouped push goes out
   if (sessionBoundary) return;
-  // A spawned worker that settles tells the session it reports to.
-  if (!ACTIVE_AGENT_STATUSES.has(agentStatus)) await scheduleWorkerSettle(ctx, conversationId, statusTs);
+  // A spawned worker that settles tells the session it reports to, and the sessions waiting on it (cast state --on).
+  if (!ACTIVE_AGENT_STATUSES.has(agentStatus)) for (const schedule of [scheduleWorkerSettle, scheduleSessionWaiters]) await schedule(ctx, conversationId, statusTs);
   const delay =
     agentStatus === "idle"
       ? NEEDS_INPUT_IDLE_CHECK_DELAY_MS
@@ -150,7 +153,7 @@ export async function performRegisterManagedSession(
         .withIndex("by_user_device", (q: any) => q.eq("user_id", authUserId).eq("device_id", args.device_id))
         .first()
       : null;
-    const stampDeviceId = ownedDevice ? args.device_id : undefined;
+    const stampDeviceId = ownedDevice && !linkedConversation?.register_only ? args.device_id : undefined;
 
     if (stampDeviceId && effectiveConversationId) {
       const conv = await ctx.db.get(effectiveConversationId);
@@ -693,15 +696,14 @@ export const getPendingMessagesForSession = query({
       .withIndex("by_session_id", (q: any) => q.eq("session_id", args.session_id))
       .first();
 
-    if (!session || !session.conversation_id) {
-      return [];
-    }
+    if (!session || !session.conversation_id) return [];
 
     if (session.user_id.toString() !== authUserId.toString()) {
       throw new Error("Unauthorized");
     }
 
     await requireConversationExecution(ctx, authUserId, session.conversation_id);
+    if (await isRegisterOnly(ctx, session.conversation_id)) return [];
 
     const messages = await ctx.db
       .query("pending_messages")
@@ -724,11 +726,10 @@ export const markMessageDelivered = mutation({
     }
 
     const message = await ctx.db.get(args.message_id);
-    if (!message) {
-      throw new Error("Message not found");
-    }
+    if (!message) throw new Error("Message not found");
 
     await requireConversationExecution(ctx, authUserId, message.conversation_id);
+    if (await isRegisterOnly(ctx, message.conversation_id)) return { success: true, skipped: true };
 
     // Same refusals as pendingMessages.updateMessageStatus: a settled row
     // (delivered, cancelled) stays settled, and a row under the fenced
@@ -969,7 +970,8 @@ async function applyAgentStatus(ctx: MutationCtx, session: Doc<"managed_sessions
   const activeSettled =
     ACTIVE_AGENT_STATUSES.has(session.agent_status ?? "") && !ACTIVE_AGENT_STATUSES.has(args.agent_status);
   if (turnStampAdvanced || activeSettled) {
-    await scheduleFedSessionSettle(ctx, args.conversation_id);
+    // Fed means the call is still on; past it, a Scribe told the call ended folds out of the inbox.
+    if (!(await scheduleFedSessionSettle(ctx, args.conversation_id))) await scheduleScribeFold(ctx, args.conversation_id);
     // What people queued for the end of this turn goes in now.
     await releaseQueuedRows(ctx, args.conversation_id);
     // Chat lines this turn read and did not answer stop saying "thinking".

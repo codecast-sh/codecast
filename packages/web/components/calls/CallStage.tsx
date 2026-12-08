@@ -2,19 +2,18 @@ import { Fragment, memo, useCallback, useMemo, useRef, useState, useSyncExternal
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import {
-  AppWindow,
+  Check,
   ChevronDown,
   Circle,
   CircleUserRound,
   ExternalLink,
+  EyeOff,
   Globe,
   Link2,
   Lock,
   MessageSquare,
   Minimize2,
-  MonitorUp,
   Radio,
-  Unlock,
   Users,
   Video,
   VideoOff,
@@ -27,7 +26,6 @@ import {
   getCallTiles,
   getRoom,
   setCamera,
-  setScreenShare,
   subscribeCallTiles,
   type ParticipantTile } from "../../lib/calls/callManager";
 import { parseRoomKey } from "@codecast/shared/contracts";
@@ -36,7 +34,6 @@ import { useAction } from "convex/react";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
-import { usePressOutside } from "../../hooks/usePressOutside";
 import { useRoomTranscribeOff, useRoomWordsPublic } from "../../hooks/useRoomTranscribeOff";
 import { stageTiles } from "../../lib/calls/callMedia";
 import { TRANSCRIPT_SHARED_WORDS } from "../../lib/calls/roomRecordingEnd";
@@ -59,11 +56,12 @@ import { STAGE_CTL, STAGE_CTL_IDLE, STAGE_VIEWS, StageHostProvider, type StageHo
 import { GuestInvite, GuestRemoveButton } from "./GuestDoor";
 import { StagePersonMenu, type StagePerson } from "./StagePersonMenu";
 import { useContextMenu } from "../ui/context-menu";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../ui/dropdown-menu";
+import { useGuestLinks } from "../../hooks/useGuestLinks";
 import { guestsJoining } from "../../lib/calls/roomGuests";
 import { useStageRoster } from "../../hooks/useStageRoster";
 import { useOutgoingRings, useRoomDescription } from "../../hooks/useCallRoom";
-import { useRoomLock } from "../../hooks/useLiveRooms";
+import { useRoomDoor, type RoomDoor } from "../../hooks/useLiveRooms";
 import {
   SMALL_CALL_WINDOW_SIZES,
   attachTitlebarHead,
@@ -71,7 +69,6 @@ import {
   closeCallPanel,
   navigateMainWindow,
   type CallWindowSize,
-  type DesktopDisplaySource,
   type SmallCallWindowSize,
 } from "../../lib/desktop";
 import { useOsPermissions } from "../../hooks/useOsPermissions";
@@ -86,6 +83,13 @@ import { AgentReplyPeek } from "./AgentReplyPeek";
 import { onCallThreadRequest, takeCallThreadRequest } from "../../lib/calls/callStage";
 import { keysOwnedElsewhere } from "../../shortcuts/keyOwnership";
 import { modernButton, modernPill } from "../ui/modernLook";
+import { useStageShares } from "../../hooks/useStagePins";
+import { StagePinContext } from "../../lib/calls/stagePins";
+import { StagePinLabel, StagePinTile } from "./StagePinTile";
+import { StagePinButton } from "./StagePinPicker";
+import { StageShareButton } from "./StageShareButton";
+import type { ScribeLive } from "./useScribe";
+import { CallAudioNotice } from "./CallAudioNotice";
 
 /** How long a speaker holds the floor before a follower's app moves to them. */
 const STAGE_FOLLOW_SETTLE_MS = 1500;
@@ -150,6 +154,8 @@ function CallErrorNotice({ error, fix }: { error: string; fix: AppPermissionKind
 const MEMBER_STAGE_HOST: StageHost = {
   getRoom,
   FollowChip,
+  PinTile: StagePinTile,
+  PinLabel: StagePinLabel,
   useFollowLeader: () => useInboxStore((s) => s.followLeaderId),
   // Each tile asks for its own person, as a boolean: a change of who is
   // talking redraws the tiles whose answer changed, not the stage.
@@ -243,7 +249,10 @@ export function CallStage({
         started_by: string | null;
         started_at: number;
         team_id: string;
-        routes: Array<{ kind: string; target: string; mode: string; added_by: string }>;
+        routes: Array<{ kind: string; target: string; mode: string; added_by: string; role?: string }>;
+        short_id: string | null;
+        personal?: boolean;
+        scribe_claim: { by: string; at: number } | null;
         tail: Array<{ seq: number; speaker_name: string; text: string; at: number }>;
       }
     | null
@@ -303,7 +312,8 @@ export function CallStage({
   const onRailClosed = useCallback(() => setRailClosing(false), []);
   // The agents in the room, for the button: while the rail is closed, the
   // state a person waits on most is "an agent is answering".
-  const agentWorking = useAgentsInRoom(live?.routes ?? []).some((a) => a.working);
+  // Scribe works the board out of sight: it never answers in the thread.
+  const agentWorking = useAgentsInRoom((live?.routes ?? []).filter((r) => r.role !== "scribe")).some((a) => a.working);
   const [pinned, setPinned] = useState<string | null>(null);
   // The face SPEAKER view follows when nothing is pinned: whoever spoke last.
   // Read off the store, not through a render: the stage redraws when the
@@ -327,6 +337,13 @@ export function CallStage({
   // quick interjection does not yank the app away (lib/follow.ts).
   const followLeaderId = useInboxStore((s) => s.followLeaderId);
   const rosterIds = roster.map((m: any) => String(m.user_id)).join(",");
+  // Who is seated, for the rail's earlier calls: a new array only when the
+  // seats change, so the memoized rail does not redraw with every tile.
+  const rosterNames = roster.map((m: any) => m.user_name ?? "").join("\0");
+  const people = useMemo(() => {
+    const names = rosterNames.split("\0");
+    return rosterIds ? rosterIds.split(",").map((id, i) => ({ id, name: names[i] })) : [];
+  }, [rosterIds, rosterNames]);
   useWatchEffect(() => {
     const next = stageFollowTarget({
       view,
@@ -347,7 +364,8 @@ export function CallStage({
     // key that closed the window would end a call by accident.
     if (panel) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || keysOwnedElsewhere(e.target)) return;
+      // A pinned board or sheet that used the key keeps the stage open.
+      if (e.key !== "Escape" || e.defaultPrevented || keysOwnedElsewhere(e.target)) return;
       // Typing in the thread composer: Esc leaves the field, not the stage.
       const el = document.activeElement as HTMLElement | null;
       if (el && (el.tagName === "TEXTAREA" || el.tagName === "INPUT")) return el.blur();
@@ -357,7 +375,8 @@ export function CallStage({
     return () => window.removeEventListener("keydown", onKey);
   }, [collapse, panel]);
 
-  const { screens, cameras } = stageTiles(tiles);
+  const { screens: screenShares, cameras } = stageTiles(tiles);
+  const { pins, screens, pinActions } = useStageShares(call.roomKey, call.phase === "connected", screenShares, panel, collapse);
 
   const parsed = call.roomKey ? parseRoomKey(call.roomKey) : null;
   const { label } = useRoomDescription(call.roomKey);
@@ -372,7 +391,6 @@ export function CallStage({
     ],
     [ringing, listed, guestMedia],
   );
-  const lock = useRoomLock(call.roomKey);
 
   // In the panel this header row IS the window's titlebar: it is what you drag
   // the window by, and `.electron-drag-region` is also what marks every button
@@ -398,20 +416,20 @@ export function CallStage({
   // transformed ancestors would otherwise capture this fixed overlay (the
   // classic fixed-under-transform trap) and leave the header painted on top.
   //
-  // The stage is always dark — video wants a dark room — so it carries the
-  // `dark` class itself: every sol-* token inside resolves to the dark
-  // palette whatever theme the app is in. Without it, light mode paints
-  // --sol-text (#002b36) on a #002b36 stage and every label disappears.
+  // The stage follows the app's theme: surfaces and tints use sol-* tokens
+  // (sol-text/[x] for overlays), so light and dark both read. Only chips
+  // that sit on top of video keep fixed black/white.
   return createPortal(
     <div
-      className={`call-stage dark fixed inset-0 z-[200] flex flex-col select-none bg-sol-bg text-sol-text${
+      className={`call-stage fixed inset-0 z-[200] flex flex-col select-none bg-sol-bg text-sol-text${
         // The window is see-through and frameless, so the stage's own surface
         // is the only surface there is: a rounded card, clipped so the video
-        // inside it does not square off the corners — and EDGED, because the
-        // card sits over the app's own dark surfaces and without a line the
-        // eye cannot tell where the window stops.
+        // inside it does not square off the corners, and edged so the eye
+        // can tell where the window stops. The theme's hairline is near the
+        // surface's own shade, so over a dark app behind it the edge vanished;
+        // a text-tinted edge stays visible over any backdrop in either theme.
         chromeless
-          ? " overflow-hidden rounded-xl border border-white/[0.13] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
+          ? " overflow-hidden rounded-xl border border-sol-text/25"
           : ""
       }`}
     >
@@ -424,14 +442,14 @@ export function CallStage({
           760px, `.stage-word-tight` under 640px) and the title's "huddle · "
           with them, so the room's name is what survives truncation. The left
           group clips: nothing in it may ever paint under the view control. */}
-      <div ref={headRef} className="flex h-11 shrink-0 items-center gap-1 border-b border-white/[0.06] px-3">
+      <div ref={headRef} className="flex h-11 shrink-0 items-center gap-1 border-b border-sol-text/[0.06] px-3">
         <div className="flex min-w-0 shrink items-center gap-0.5 overflow-hidden">
           <span className="min-w-0 truncate px-1 font-mono text-[12.5px] text-sol-text-secondary">
             {parsed?.kind === "session" && <span className="stage-word">huddle · </span>}
             {label}
           </span>
           {roster.length > 0 && (
-            <span className="shrink-0 rounded-full bg-white/[0.06] px-1.5 py-px font-mono text-meta text-sol-text-muted">
+            <span className="shrink-0 rounded-full bg-sol-text/[0.06] px-1.5 py-px font-mono text-meta text-sol-text-muted">
               {roster.length}
             </span>
           )}
@@ -486,35 +504,14 @@ export function CallStage({
                 <Radio className="h-3.5 w-3.5" />
               </Link>
             ))}
-          {/* The door. An open huddle is the default — any teammate can walk
-              in — so the lock is the exception, and it reads as one: lit
-              violet while the room is closed, quiet chrome while it is open. */}
-          <StageChromeButton onClick={lock.toggle} active={lock.locked} accent="violet" title={lock.title}>
-            {lock.locked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
-            <span className="stage-word">{lock.locked ? "locked" : "open"}</span>
-          </StageChromeButton>
-          {/* The door for somebody with no account: a link they open in a
-              browser. Beside the lock, because both decide who gets in. */}
-          {call.roomKey && call.phase === "connected" && (
-            <GuestInvite
-              roomKey={call.roomKey}
-              trigger={({ open, toggle }) => (
-                <StageChromeButton
-                  onClick={toggle}
-                  active={open}
-                  accent="yellow"
-                  title="Invite someone outside the team: a link they join from in a browser"
-                  aria-label="Invite someone outside the team"
-                  aria-expanded={open}
-                >
-                  <Link2 className="h-3.5 w-3.5" />
-                  <span className="stage-word">invite</span>
-                </StageChromeButton>
-              )}
-            />
-          )}
+          {/* Who gets in, and the guest link for somebody with no account:
+              one menu, since both decide who gets in. */}
+          {call.roomKey && <StageDoor roomKey={call.roomKey} connected={call.phase === "connected"} />}
         </div>
         <div className="min-w-2 flex-1" />
+
+        {call.roomKey && call.phase === "connected" && <StagePinButton roomKey={call.roomKey} pins={pins} className={CHROME_BTN} />}
+        <HeaderRule />
 
         {/* The view: one control with three positions, the live one raised. */}
         <SegmentedRadio label="View" options={STAGE_VIEWS} value={view} onChange={setView} labels iconClass="h-3.5 w-3.5" className="shrink-0" />
@@ -617,7 +614,9 @@ export function CallStage({
             reconnecting
           </span>
         )}
+        {!call.reconnecting && <CallAudioNotice roster={roster} />}
         <StageHostProvider value={stageHost}>
+        <StagePinContext.Provider value={pinActions}>
         <div key={view} className={`flex min-h-0 min-w-0 flex-1 animate-in fade-in duration-200 max-sm:flex-col transition-opacity ${call.reconnecting ? "opacity-50" : ""}`}>
           {view === "grid" ? (
             <GridStage roster={roster} cameras={cameras} screens={screens} />
@@ -641,6 +640,7 @@ export function CallStage({
             />
           )}
         </div>
+        </StagePinContext.Provider>
         </StageHostProvider>
         {/* An agent's answer that just landed (unread, or arriving with the rail open), over the
             bottom of the video where the people talking are looking. */}
@@ -653,6 +653,7 @@ export function CallStage({
             rows={rows}
             panel={panel}
             sinceAt={roster.find((m) => String(m.user_id) === myUserId)?.joined_at}
+            people={people}
             closing={railClosing && !threadOpen}
             onClosed={onRailClosed}
             onOpenedSession={collapse}
@@ -665,7 +666,7 @@ export function CallStage({
           controls have a floor to stand on rather than floating up into the
           video. Captions first — a lane, left-aligned, the speaker in a
           column — then the notice, then the one control bar. */}
-      <div className="shrink-0 border-t border-white/[0.06] bg-black/[0.12]">
+      <div className="shrink-0 border-t border-sol-text/[0.06] bg-sol-bg-alt">
         {/* The lane folds to nothing while the rail is open (the open
             passage shows the words) instead of leaving the tree, so the foot
             changes height over the same 200ms the rail slides in. */}
@@ -687,7 +688,7 @@ export function CallStage({
 
 /** A thin rule between the header's groups. */
 function HeaderRule() {
-  return <span aria-hidden="true" className="mx-1.5 h-4 w-px shrink-0 bg-white/[0.08]" />;
+  return <span aria-hidden="true" className="mx-1.5 h-4 w-px shrink-0 bg-sol-text/[0.08]" />;
 }
 
 /**
@@ -704,7 +705,7 @@ function ShrinkMenu({ onSetSize }: { onSetSize: (size: CallWindowSize) => void }
       <DropdownMenuTrigger asChild>
         <StageChromeButton
           title="Shrink this window to faces floating over your work"
-          className="data-[state=open]:bg-white/10 data-[state=open]:text-sol-text"
+          className="data-[state=open]:bg-sol-text/10 data-[state=open]:text-sol-text"
         >
           <Minimize2 className="h-3.5 w-3.5" />
           shrink
@@ -714,7 +715,7 @@ function ShrinkMenu({ onSetSize }: { onSetSize: (size: CallWindowSize) => void }
         align="end"
         sideOffset={6}
         collisionPadding={8}
-        className="dark w-[248px] rounded-lg border-0 bg-sol-bg-alt p-1 shadow-2xl ring-1 ring-white/[0.08]"
+        className="w-[248px] rounded-lg border-0 bg-sol-bg-alt p-1 shadow-2xl ring-1 ring-sol-text/[0.08]"
       >
         {SMALL_CALL_WINDOW_SIZES.map((size) => {
           const chrome = SMALL_SIZE_CHROME[size];
@@ -722,7 +723,7 @@ function ShrinkMenu({ onSetSize }: { onSetSize: (size: CallWindowSize) => void }
             <DropdownMenuItem
               key={size}
               onSelect={() => onSetSize(size)}
-              className="items-start gap-2.5 rounded-md px-2 py-1.5 text-left focus:bg-white/[0.06] [&>svg]:size-3.5"
+              className="items-start gap-2.5 rounded-md px-2 py-1.5 text-left focus:bg-sol-text/[0.06] [&>svg]:size-3.5"
             >
               <chrome.icon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sol-text-muted" />
               <span className="min-w-0">
@@ -732,6 +733,106 @@ function ShrinkMenu({ onSetSize }: { onSetSize: (size: CallWindowSize) => void }
             </DropdownMenuItem>
           );
         })}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+// Who may walk in: the same three rows every time, in one order, the room's
+// own marked. Team is the default, so its chip sits quiet; locked and private
+// light up. Private is chosen when the huddle starts (it also keeps the record
+// private), so it can be left (open the room) but not entered mid-call, and a
+// private room has no "locked but listed" to step down to.
+const DOOR_ORDER: RoomDoor[] = ["team", "locked", "private"];
+const DOOR_CHROME: Record<RoomDoor, { icon: typeof Users; label: string; hint: string }> = {
+  team: { icon: Users, label: "team", hint: "Teammates walk in" },
+  locked: { icon: Lock, label: "locked", hint: "Teammates knock" },
+  private: { icon: EyeOff, label: "private", hint: "Hidden. Ring people in" },
+};
+
+/** The door menu, with the guest link inside it for somebody who may make
+ *  one while seated: the link panel anchors to the door button. */
+function StageDoor({ roomKey, connected }: { roomKey: string; connected: boolean }) {
+  const { canInvite } = useGuestLinks(roomKey);
+  if (!connected || !canInvite) return <DoorMenu roomKey={roomKey} />;
+  return <GuestInvite roomKey={roomKey} trigger={({ toggle }) => <DoorMenu roomKey={roomKey} onInvite={toggle} />} />;
+}
+
+function DoorMenu({ roomKey, onInvite }: { roomKey: string; onInvite?: () => void }) {
+  const { door, fixed, setDoor } = useRoomDoor(roomKey);
+  // The menu hands focus back to its button as it closes; after "Guest
+  // link" that would land outside the panel just opening and dismiss it.
+  const inviting = useRef(false);
+  const now = DOOR_CHROME[door];
+  const parsedRoom = parseRoomKey(roomKey);
+  const soloRoom = parsedRoom?.kind === "dm" && parsedRoom.users.length === 1;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <StageChromeButton
+          active={door !== "team"}
+          accent="violet"
+          title={`Who can join: ${now.label}`}
+          aria-label={`Who can join: ${now.label}`}
+          className="data-[state=open]:bg-sol-text/10"
+        >
+          <now.icon className="h-3.5 w-3.5" />
+          <span className="stage-word">{now.label}</span>
+          <ChevronDown className="h-3 w-3 opacity-60" />
+        </StageChromeButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="start"
+        sideOffset={6}
+        collisionPadding={8}
+        className="w-[200px] rounded-lg border-0 bg-sol-bg-alt p-1 shadow-2xl ring-1 ring-sol-text/[0.08]"
+        onCloseAutoFocus={(e) => {
+          if (!inviting.current) return;
+          inviting.current = false;
+          e.preventDefault();
+          onInvite?.();
+        }}
+      >
+        {/* A room only its owner may enter stays private: nothing opens it. */}
+        {(fixed ? (["private"] as RoomDoor[]) : DOOR_ORDER).map((key) => {
+          const chrome = DOOR_CHROME[key];
+          const current = key === door;
+          const reachable = current || key === "team" || (key === "locked" && door === "team");
+          // Nobody else to ring into a huddle with yourself.
+          const hint = key === "private" && soloRoom ? null : chrome.hint;
+          return (
+            <DropdownMenuItem
+              key={key}
+              disabled={!reachable}
+              onSelect={() => key !== "private" && setDoor(key)}
+              className="items-start gap-2.5 rounded-md px-2 py-1.5 text-left focus:bg-sol-text/[0.06] [&>svg]:size-3.5"
+            >
+              <chrome.icon className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${current ? "text-sol-violet" : "text-sol-text-muted"}`} />
+              <span className="min-w-0 flex-1">
+                <span className="block font-mono text-meta text-sol-text">{chrome.label}</span>
+                {hint && <span className="block text-meta leading-snug text-sol-text-muted">{hint}</span>}
+              </span>
+              {current && <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sol-violet" />}
+            </DropdownMenuItem>
+          );
+        })}
+        {onInvite && (
+          <>
+            <DropdownMenuSeparator className="my-1 bg-sol-text/[0.08]" />
+            <DropdownMenuItem
+              onSelect={() => {
+                inviting.current = true;
+              }}
+              className="items-start gap-2.5 rounded-md px-2 py-1.5 text-left focus:bg-sol-text/[0.06] [&>svg]:size-3.5"
+            >
+              <Link2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sol-yellow" />
+              <span className="min-w-0 flex-1">
+                <span className="block font-mono text-meta text-sol-text">Guest link</span>
+                <span className="block text-meta leading-snug text-sol-text-muted">Someone outside the team joins from a browser</span>
+              </span>
+            </DropdownMenuItem>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -764,8 +865,8 @@ function StageChromeButton({
           ? "bg-sol-violet/10 text-sol-violet"
           : accent === "yellow"
             ? "bg-sol-yellow/10 text-sol-yellow"
-            : "bg-white/10 text-sol-text"
-    : "text-sol-text-muted hover:bg-white/[0.06] hover:text-sol-text";
+            : "bg-sol-text/10 text-sol-text"
+    : "text-sol-text-muted hover:bg-sol-text/[0.06] hover:text-sol-text";
   return (
     <button className={`${CHROME_BTN} ${tone} ${className}`} {...rest}>
       {children}
@@ -793,6 +894,7 @@ const ThreadRail = memo(function ThreadRail({
   rows,
   panel,
   sinceAt,
+  people,
   closing,
   onClosed,
   onOpenedSession,
@@ -804,6 +906,8 @@ const ThreadRail = memo(function ThreadRail({
   panel: boolean;
   /** When the viewer joined: the thread's divider anchor before any transcript. */
   sinceAt?: number;
+  /** Who is seated now: the earlier calls the rail lists are these people's. */
+  people: ReadonlyArray<{ id: string; name?: string }>;
   /** On its way out: the exit runs and `onClosed` fires when it ends. */
   closing: boolean;
   onClosed: () => void;
@@ -829,7 +933,7 @@ const ThreadRail = memo(function ThreadRail({
   return (
     <aside
       style={{ width: `min(${width}px, max(${RAIL_MIN_W}px, calc(100% - ${stageMinW}px)))` }}
-      className={`relative flex shrink-0 flex-col overflow-hidden rounded-xl bg-white/[0.04] motion-reduce:animate-none ${
+      className={`relative flex shrink-0 flex-col overflow-hidden rounded-xl bg-sol-text/[0.04] motion-reduce:animate-none ${
         closing
           ? "animate-out fade-out slide-out-to-right-2 fill-mode-forwards duration-150"
           : "animate-in fade-in slide-in-from-right-2 duration-200"
@@ -849,6 +953,7 @@ const ThreadRail = memo(function ThreadRail({
         seated
         panel={panel}
         sinceAt={sinceAt}
+        people={people}
         onOpenedSession={onOpenedSession}
         className="min-h-0 flex-1"
       />
@@ -888,7 +993,7 @@ function CaptionsLane({
   const shown = lines.slice(-CAPTION_LINES);
   return (
     <div
-      className="pointer-events-none border-b border-white/[0.06] px-5 py-2"
+      className="pointer-events-none border-b border-sol-text/[0.06] px-5 py-2"
       style={{ minHeight: `calc(${CAPTION_LINES} * 13px * 1.375 + ${CAPTION_LINES - 1} * 4px + 16px)` }}
     >
       {shown.length === 0 ? (
@@ -927,12 +1032,12 @@ function CaptionsLane({
 // sits alone at the right. Round buttons on a borderless pill: state reads
 // by tint (cyan = camera on, violet = sharing, green = transcribing, red =
 // muted), never by outline.
-function ControlBar({ call, live }: { call: any; live: { transcript_id: string; routes?: Array<{ kind: string; target: string }> } | null }) {
+function ControlBar({ call, live }: { call: any; live: NonNullable<ScribeLive> | null }) {
   const transcribing = !!live;
 
   return (
     <div className="group/ctl flex flex-col items-center gap-1 px-5 pb-1.5 pt-2.5">
-      <div className="flex items-center gap-1 rounded-full bg-white/[0.05] px-2 py-1.5 ring-1 ring-white/[0.06]">
+      <div className="flex items-center gap-1 rounded-full bg-sol-text/[0.05] px-2 py-1.5 ring-1 ring-sol-text/[0.06]">
         <MicButton muted={call.muted} />
         <button
           onClick={() => void setCamera(!call.camera)}
@@ -954,7 +1059,7 @@ function ControlBar({ call, live }: { call: any; live: { transcript_id: string; 
         )}
         <TranscribeControls live={transcribing} />
         {call.roomKey && call.phase === "connected" && <RecordButton roomKey={call.roomKey} />}
-        <div className="mx-1.5 h-5 w-px bg-white/10" />
+        <div className="mx-1.5 h-5 w-px bg-sol-text/10" />
         <HangUpButton />
       </div>
       {/* Not a setting, a fact: the floating circles either follow a face or
@@ -962,176 +1067,6 @@ function ControlBar({ call, live }: { call: any; live: { transcript_id: string; 
       <DeviceChips
         footer={<p className="px-2 pb-1 text-meta leading-snug text-sol-text-dim">{faceTrackingNote()}</p>}
       />
-    </div>
-  );
-}
-
-function StageShareButton({ sharing }: { sharing: boolean }) {
-  const [open, setOpen] = useState(false);
-  const [sources, setSources] = useState<DesktopDisplaySource[] | null>(null);
-  const bridge = typeof window !== "undefined" ? window.__CODECAST_ELECTRON__ : undefined;
-  const canPick = !!bridge?.getDisplaySources && !!bridge?.selectDisplaySource;
-
-  const onClick = async () => {
-    if (sharing) return void setScreenShare(false);
-    if (!canPick) return void setScreenShare(true);
-    setOpen(true);
-    setSources(null);
-    try {
-      setSources(await bridge!.getDisplaySources!({ types: ["screen", "window"] }));
-    } catch {
-      setSources([]);
-    }
-  };
-
-  return (
-    <span className="relative">
-      <button
-        onClick={() => void onClick()}
-        className={`${STAGE_CTL} ${
-          sharing ? "bg-sol-violet/15 text-sol-violet hover:bg-sol-violet/25" : STAGE_CTL_IDLE
-        }`}
-        title={sharing ? "Stop sharing" : "Share your screen"}
-      >
-        <MonitorUp className="h-[18px] w-[18px]" />
-      </button>
-      {open && (
-        <SharePicker
-          sources={sources}
-          onClose={() => setOpen(false)}
-          onPick={(id) => {
-            setOpen(false);
-            void setScreenShare(true, id);
-          }}
-        />
-      )}
-    </span>
-  );
-}
-
-/** A capture preview, or the source's icon on a quiet tile when the shell
- *  sent none: an empty image serializes as a bare `data:image/png;base64,`,
- *  which Chromium draws as a broken image. */
-function ShareThumb({ src, icon: Icon, className }: { src: string; icon: typeof MonitorUp; className: string }) {
-  const [failed, setFailed] = useState(false);
-  if (failed || !src || src.endsWith("base64,")) {
-    return (
-      <span className={`flex items-center justify-center bg-white/[0.04] ${className}`}>
-        <Icon className="h-5 w-5 text-sol-text-dim" />
-      </span>
-    );
-  }
-  return <img src={src} alt="" onError={() => setFailed(true)} className={`object-cover ${className}`} />;
-}
-
-/** Screens and windows are different choices, so they get different shapes:
- *  whole screens as a row of large previews, windows as a scannable list with
- *  the app's icon and full title, filtered by typing. The shell lists windows
- *  front to back, so the one you were just in is already near the top. */
-function SharePicker({
-  sources,
-  onClose,
-  onPick,
-}: {
-  sources: DesktopDisplaySource[] | null;
-  onClose: () => void;
-  onPick: (id: string) => void;
-}) {
-  const [query, setQuery] = useState("");
-  const rootRef = useRef<HTMLDivElement>(null);
-  usePressOutside(rootRef, true, onClose, { escape: true });
-
-  const screens = sources?.filter((s) => s.kind === "screen") ?? [];
-  const q = query.trim().toLowerCase();
-  const windows = (sources ?? []).filter((s) => s.kind === "window" && (!q || s.name.toLowerCase().includes(q)));
-  const windowCount = sources?.filter((s) => s.kind === "window").length ?? 0;
-
-  return (
-    <div
-      ref={rootRef}
-      className="absolute bottom-full left-1/2 z-10 mb-3 max-h-[calc(100dvh-120px)] w-[min(440px,calc(100vw-24px))] -translate-x-1/2 overflow-y-auto rounded-xl bg-sol-bg-alt p-2.5 shadow-2xl ring-1 ring-white/5"
-    >
-      {sources === null ? (
-        <div className="px-1 py-6 text-center text-meta text-sol-text-muted">Looking…</div>
-      ) : sources.length === 0 ? (
-        <div className="px-1 py-6 text-center text-meta text-sol-text-muted">
-          Nothing to share. Check Screen Recording permission in System Settings
-        </div>
-      ) : (
-        <>
-          {screens.length > 0 && (
-            <section>
-              <div className="mb-1.5 px-1 text-meta font-medium text-sol-text-muted">Entire screen</div>
-              <div className={`grid gap-2 ${screens.length === 1 ? "grid-cols-1" : "grid-cols-2"}`}>
-                {screens.map((src, i) => (
-                  <button
-                    key={src.id}
-                    onClick={() => onPick(src.id)}
-                    className="group flex flex-col gap-1.5 rounded-lg border border-white/5 p-1.5 text-left transition-colors hover:border-sol-violet/60 hover:bg-sol-violet/10"
-                    title={src.name}
-                  >
-                    <ShareThumb
-                      src={src.thumbnail}
-                      icon={MonitorUp}
-                      className={`w-full rounded-md ${screens.length === 1 ? "aspect-[16/7]" : "aspect-video"}`}
-                    />
-                    <span className="flex items-center gap-1.5 px-0.5 text-meta text-sol-text-muted group-hover:text-sol-text">
-                      <MonitorUp className="h-3 w-3 shrink-0" />
-                      <span className="truncate">{screens.length === 1 ? "Your entire screen" : `Screen ${i + 1}`}</span>
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </section>
-          )}
-          {windowCount > 0 && (
-            <section className={screens.length > 0 ? "mt-3 border-t border-white/5 pt-2.5" : ""}>
-              <div className="mb-1.5 flex items-center gap-2 px-1">
-                <span className="text-meta font-medium text-sol-text-muted">
-                  Windows <span className="text-sol-text-dim">· {windowCount}</span>
-                </span>
-                <input
-                  autoFocus
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && windows[0]) onPick(windows[0].id);
-                  }}
-                  placeholder="Find a window…"
-                  className="ml-auto h-6 w-40 rounded-md bg-white/5 px-2 text-meta text-sol-text outline-none ring-1 ring-white/5 placeholder:text-sol-text-dim focus:ring-sol-violet/50"
-                  style={{ fontVariantLigatures: "none" }}
-                />
-              </div>
-              <div className="max-h-[260px] space-y-0.5 overflow-y-auto">
-                {windows.length === 0 ? (
-                  <div className="px-1 py-3 text-center text-meta text-sol-text-muted">No window matches "{query}"</div>
-                ) : (
-                  windows.map((src, i) => (
-                    <button
-                      key={src.id}
-                      onClick={() => onPick(src.id)}
-                      className={`group flex w-full items-center gap-2.5 rounded-md p-1 text-left transition-colors hover:bg-sol-violet/10 ${
-                        q && i === 0 ? "bg-sol-violet/10" : ""
-                      }`}
-                      title={src.name}
-                    >
-                      <ShareThumb src={src.thumbnail} icon={AppWindow} className="h-9 w-16 shrink-0 rounded ring-1 ring-white/5" />
-                      {src.appIcon ? (
-                        <img src={src.appIcon} alt="" className="h-4 w-4 shrink-0" />
-                      ) : (
-                        <AppWindow className="h-4 w-4 shrink-0 text-sol-text-dim" />
-                      )}
-                      <span className="line-clamp-2 min-w-0 text-meta leading-snug text-sol-text-muted group-hover:text-sol-text">
-                        {src.name || "Untitled window"}
-                      </span>
-                    </button>
-                  ))
-                )}
-              </div>
-            </section>
-          )}
-        </>
-      )}
     </div>
   );
 }

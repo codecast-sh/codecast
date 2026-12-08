@@ -41,7 +41,7 @@ export function jointPartsOf(raw: string, fallbackFrom: string): JointPart[] {
   if (joint) return joint;
   const direct = parseUserMessage(raw);
   if (direct) return [direct];
-  return [{ from: fallbackFrom, body: raw.trim() }];
+  return [{ from: fallbackFrom, body: restoreFrameTags(raw.trim()) }];
 }
 
 /** One line naming a joint turn's authors: "Ann and Bob", "Ann, Bob and Cy". */

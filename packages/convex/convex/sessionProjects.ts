@@ -9,7 +9,7 @@ import { mutation, type MutationCtx, type QueryCtx } from "./functions";
 import { canOwnerOrTeamAccess } from "./privacy";
 import { canAccessProject } from "./lib/access";
 import { getAuthenticatedUserId } from "./pendingMessages";
-import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import {
   SESSION_PROJECT_MAX_DEPTH,
   projectParentIdOf,
@@ -110,7 +110,7 @@ export const setSessionProject = mutation({
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Authentication failed: invalid token or session");
     const conversation = (await findConversationByAnyRefWhere(ctx as any, args.session, (c) =>
-      canOwnerOrTeamAccess(ctx, userId, c as any))) as Doc<"conversations"> | null;
+      canOwnerOrTeamAccess(ctx, userId, c as any), callerFirst(userId))) as Doc<"conversations"> | null;
     if (!conversation) throw new Error("Session not found");
     if (args.project_id) {
       const project = await ctx.db.get(args.project_id);

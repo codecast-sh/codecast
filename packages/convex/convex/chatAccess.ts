@@ -39,6 +39,74 @@ export function canReadChannelAnonymously(channel: Doc<"chat_channels"> | null):
   return !!channel && isCommunity(channel) && !channel.archived_at;
 }
 
+// Every kind but "dm", plus absent (a pre-kind public room). Keyed by kind so a
+// new kind fails the typecheck here until someone says which side it is on.
+const ROOM_KIND: Record<Exclude<NonNullable<Doc<"chat_channels">["kind"]>, "dm">, true> = {
+  public: true, private: true, agents: true, community: true,
+};
+const ROOM_KINDS = [undefined, ...Object.keys(ROOM_KIND)];
+const byName = (a: Doc<"chat_channels">, b: Doc<"chat_channels">) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+
+/**
+ * A team's named rooms, in name order, up to `limit`. Never a DM: a DM's name
+ * is "", so a read by name alone lists every DM first, and in a team with
+ * hundreds of them any cap filled with DMs and dropped the rooms late in the
+ * alphabet (#team, Nov 2026). The cap on named rooms (createChannel) counts
+ * these; a DM is reached through its members (teamRoomsAndDms).
+ */
+export async function teamRooms(ctx: ReadCtx, teamId: Id<"teams">, limit: number): Promise<Doc<"chat_channels">[]> {
+  const perKind = await Promise.all(ROOM_KINDS.map((kind) => ctx.db
+    .query("chat_channels")
+    .withIndex("by_team_kind_name", (q: any) => q.eq("team_id", teamId).eq("kind", kind))
+    .take(limit)));
+  return perKind.flat().sort(byName).slice(0, limit);
+}
+
+/**
+ * A person's room memberships and every DM among them, in any team. Each
+ * membership is opened, one small read apiece, so no DM is ever dropped
+ * unseen: a window over memberships or read marks hid the DMs nobody had
+ * opened lately (ct-99762). Read once per person when one call covers several
+ * teams (the digest). Grows with DMs ever joined; past ~1,000 the right fix is
+ * a per-member recency stamp, not a window.
+ */
+export async function myRooms(ctx: ReadCtx, userId: Id<"users">): Promise<{ rows: Doc<"chat_channel_members">[]; dms: Doc<"chat_channels">[] }> {
+  const rows = await ctx.db.query("chat_channel_members").withIndex("by_user", (q: any) => q.eq("user_id", userId)).collect();
+  const ids = [...new Set(rows.map((r) => r.channel_id.toString()))];
+  const dms = (await Promise.all(ids.map((id) => ctx.db.get(id as Id<"chat_channels">))))
+    .filter((c): c is Doc<"chat_channels"> => !!c && c.kind === "dm");
+  return { rows, dms };
+}
+
+/**
+ * The rooms a person's rail draws from in one team: its named rooms, plus the
+ * person's own DMs there (myRooms). `memberOf` is every restricted room they
+ * are inside. Access is still the caller's to apply.
+ */
+export async function teamRoomsAndDms(
+  ctx: ReadCtx,
+  userId: Id<"users">,
+  teamId: Id<"teams">,
+  limit: number,
+  mine?: { rows: Doc<"chat_channel_members">[]; dms: Doc<"chat_channels">[] },
+): Promise<{ channels: Doc<"chat_channels">[]; memberOf: Set<string> }> {
+  const { rows, dms: allDms } = mine ?? await myRooms(ctx, userId);
+  const memberOf = new Set(rows.map((r) => r.channel_id.toString()));
+  let dms = allDms.filter((c) => c.team_id.toString() === teamId.toString());
+  // Past `limit`, the DMs with the newest lines: railFor reads deep into each.
+  // A channel row is not stamped per line, hence the read per DM.
+  if (dms.length > limit) {
+    const newest = new Map(await Promise.all(dms.map(async (c) => [c._id.toString(), (await ctx.db
+      .query("chat_messages")
+      .withIndex("by_channel_created", (q: any) => q.eq("channel_id", c._id))
+      .order("desc")
+      .first())?.created_at ?? c.created_at] as const)));
+    dms = dms.sort((a, b) => newest.get(b._id.toString())! - newest.get(a._id.toString())!).slice(0, limit);
+  }
+  const channels = [...(await teamRooms(ctx, teamId, limit)), ...dms].sort(byName);
+  return { channels, memberOf };
+}
+
 export async function isChannelMember(
   ctx: ReadCtx,
   channelId: Id<"chat_channels">,
@@ -173,6 +241,11 @@ async function hostsAnchorIn(
 //   not the history. A line or a mention a session posted itself opens
 //   nothing.
 //
+// - its person said yes once for all their sessions (users.sessions_read_dms):
+//   their own plain session then reads every DM they are in, as they would.
+//   Never an anchor's or a role's session: those answer other people, and a
+//   teammate's question must not reach the person's DMs through them.
+//
 // This is a guardrail against reading by accident, not a boundary against a
 // hostile process: the stamp is the caller's own word, as on sends, and a
 // process holding the token can leave it off. Public, agents and private
@@ -205,7 +278,8 @@ const SCOPE_ROOM_SCAN = 300;
 const SCOPE_LIST_CAP = 500;
 const SCOPE_LIST_AGENT_ROWS = 500;
 
-/** Who is asking, or null when the read is not a session's. Cheap: the
+/** Who is asking, or null when the read is not a session's or the person
+ *  opened their DMs to it (users.sessions_read_dms). Cheap: the
  *  rooms are looked up per room (sessionMayReadChannel), never up front. */
 export async function sessionChatScope(
   ctx: ReadCtx,
@@ -235,6 +309,11 @@ export async function sessionChatScope(
     if (seatOnly && anchor.conversation_id && String(anchor.conversation_id) !== String(conversation!._id)) continue;
     botIds.push(String(anchor.bot_user_id));
   }
+  // The person let their sessions read their DMs: this read is theirs (null,
+  // as for a read typed at a terminal), when the session is their own and
+  // speaks for no one else.
+  if (conversation && !role && botIds.length === 0 && String(conversation.user_id) === String(userId)
+    && (await ctx.db.get(userId))?.sessions_read_dms) return null;
   return {
     label: conversation ? conversation.short_id ?? String(conversation._id).slice(0, 7) : "",
     conversation,
@@ -396,7 +475,7 @@ export function sessionDmRefusal(
   const people = opts.withNames.length ? opts.withNames.map(quotedName).join(", ") : "someone";
   const room = opts.personInRoom ? `your person's direct message with ${people}` : `a direct message with ${people}`;
   const ask = `cast decide "<why you need it>. Let this session read ${opts.personInRoom ? "your" : "the"} direct message with ${people}? The lines go into its transcript." --run "${opts.readCommand}"`;
-  const how = `To read it, ask: ${ask} (Yes runs that one read as your person and its output comes back to you).`;
+  const how = `To read it, ask: ${ask} (Yes runs that one read as your person and its output comes back to you). Your person can also let all their own sessions read their direct messages: "Sessions read your DMs" in Settings, Agents.`;
   if (!scope.conversation) {
     return `That is ${room}. A session reads only the direct messages it is part of, and codecast cannot match this session to one of yours. ${how}`;
   }

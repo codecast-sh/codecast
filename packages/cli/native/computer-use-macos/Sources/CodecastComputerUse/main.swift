@@ -311,17 +311,17 @@ final class Provider {
         case "setValue":
             return try actionResult(params: params) { try setValue(params: params) }
         case "typeText":
-            return try actionResult(params: params) { try typeText(params: params) }
+            return try actionResult(params: params, awaitsLateReaction: true) { try typeText(params: params) }
         case "pressKey":
-            return try actionResult(params: params) { try pressKey(params: params) }
+            return try actionResult(params: params, awaitsLateReaction: true) { try pressKey(params: params) }
         case "hotkey":
-            return try actionResult(params: params) { try hotkey(params: params) }
+            return try actionResult(params: params, awaitsLateReaction: true) { try hotkey(params: params) }
         case "pasteText":
-            return try actionResult(params: params) { try pasteText(params: params) }
+            return try actionResult(params: params, awaitsLateReaction: true) { try pasteText(params: params) }
         case "scroll":
-            return try actionResult(params: params) { try scroll(params: params) }
+            return try actionResult(params: params, awaitsLateReaction: true) { try scroll(params: params) }
         case "drag":
-            return try actionResult(params: params) { try drag(params: params) }
+            return try actionResult(params: params, awaitsLateReaction: true) { try drag(params: params) }
         default:
             throw ProviderError(.invalidArgument, "unknown method '\(method)'")
         }
@@ -927,9 +927,9 @@ final class Provider {
         return result
     }
 
-    /// A click never raises. An agent that needs the window forward asks for it
-    /// with `--restore-window`, and the `window_not_focused` recovery names the
-    /// flag, so it finds it on the first failure.
+    /// A click never raises: an accessibility press when the element takes
+    /// one, else a real press, which reaches a window in the back through
+    /// `BackgroundMouse`. `--restore-window` brings the window forward first.
     private func click(params: [String: JSONValue]) throws -> [String: Any] {
         let snapshot = try currentSnapshot(params: params)
         let button = try mouseButton(params["mouseButton"]?.string)
@@ -956,12 +956,10 @@ final class Provider {
             guard let point else {
                 throw ProviderError(.elementNotClickable, "element \(record.index) has no clickable frame")
             }
-            let why = forceMouse ? "--mouse was asked for" : accessible ? "element \(record.index) takes no accessibility press" : "modifiers, a double click or the middle button need a real press"
-            let route = try syntheticClick(at: point, button: button, count: count, modifiers: modifiers, snapshot: snapshot, params: params, why: why)
             return actionMetadata(
                 path: "synthetic",
                 fallbackReason: forceMouse ? "mouseRequested" : "actionUnsupported",
-                verification: syntheticVerification(route)
+                verification: try syntheticClick(at: point, button: button, count: count, modifiers: modifiers, snapshot: snapshot, params: params)
             )
         }
         return try clickPoint(
@@ -986,16 +984,17 @@ final class Provider {
     ) throws -> [String: Any] {
         // A background window drops a real press, but the control under the
         // point can often be pressed through accessibility instead.
-        if accessible, !isTargetWindowFocused(snapshot), let hit = pressableElement(at: point, snapshot: snapshot, button: button) {
+        if accessible, params["mouse"]?.bool != true, !isTargetWindowFocused(snapshot), let hit = pressableElement(at: point, snapshot: snapshot, button: button) {
             let shown = pointAt(point, snapshot: snapshot, params: params)
             if let actionName = try performClickAction(element: hit, mouseButton: button) {
                 pressAt(shown)
                 return actionMetadata(path: "accessibility", actionName: actionName, fallbackReason: "backgroundPointHit")
             }
         }
-        let why = accessible ? "nothing under that point takes an accessibility press" : "modifiers, a double click or the middle button need a real press"
-        let route = try syntheticClick(at: point, button: button, count: count, modifiers: modifiers, snapshot: snapshot, params: params, why: why)
-        return actionMetadata(path: "synthetic", verification: syntheticVerification(route))
+        return actionMetadata(
+            path: "synthetic",
+            verification: try syntheticClick(at: point, button: button, count: count, modifiers: modifiers, snapshot: snapshot, params: params)
+        )
     }
 
     /// The agent cursor glides to where the action is about to land, unless the
@@ -1020,6 +1019,24 @@ final class Provider {
         AgentCursor.press()
     }
 
+    /// Whether a point of the target window falls inside a web page.
+    private func isWebContent(at point: CGPoint, snapshot: Snapshot) -> Bool {
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(snapshot.app.pid), Float(point.x), Float(point.y), &hit) == .success,
+              var current = hit
+        else {
+            return false
+        }
+        for _ in 0..<64 {
+            let role = stringAttribute(current, kAXRoleAttribute as String)
+            if role == "AXWebArea" { return true }
+            if role == "AXWindow" { return false }
+            guard let parent = copyElement(current, kAXParentAttribute as String) else { return false }
+            current = parent
+        }
+        return false
+    }
+
     /// The element under a window point that takes a press, if it belongs to
     /// the target window: the hit itself or one of its two nearest ancestors,
     /// since a click on a button's label hits the label.
@@ -1041,24 +1058,32 @@ final class Provider {
         return nil
     }
 
-    /// A real mouse click: the target window must be in front (AppKit drops a
-    /// press on a background window), and the fence stops it if focus moves.
+    /// A real mouse click: through the HID stream when the target is in front,
+    /// fenced so it stops if focus moves; posted to the app when it is in the
+    /// back, so the human's pointer and front app stay theirs.
     private func syntheticClick(
         at point: CGPoint,
         button: MouseButtonSelection,
         count: Int,
         modifiers: [KeyModifierName],
         snapshot: Snapshot,
-        params: [String: JSONValue],
-        why: String
-    ) throws -> InputRoute {
+        params: [String: JSONValue]
+    ) throws -> [String: Any] {
+        // Priming a background app touches window server focus, so it holds
+        // the same lock as foreground input.
         try ForegroundInput.run {
-            try requireMouseFocus(snapshot, verb: "click", why: why)
             let shown = pointAt(point, snapshot: snapshot, params: params)
-            try Input.click(at: point, button: button, count: count, modifiers: modifiers, targetWindow: snapshot)
+            if isTargetWindowFocused(snapshot) {
+                try Input.click(at: point, button: button, count: count, modifiers: modifiers, targetWindow: snapshot)
+                pressAt(shown)
+                return syntheticVerification(.hid)
+            }
+            let target = try BackgroundMouse.target(snapshot: snapshot, params: params)
+            let flags = modifiers.reduce(into: CGEventFlags()) { $0.insert($1.flag) }
+            let report = try BackgroundMouse.click(target, at: point, button: button, count: count, flags: flags)
             pressAt(shown)
+            return syntheticVerification(.process(pid: snapshot.app.pid), background: report)
         }
-        return .hid
     }
 
     private func performClickAction(element: AXUIElement, mouseButton: MouseButtonSelection) throws -> String? {
@@ -1141,7 +1166,12 @@ final class Provider {
     private func typeText(params: [String: JSONValue]) throws -> [String: Any] {
         let snapshot = try currentKeyboardSnapshot(params: params)
         let text = try requiredString(params, "text")
-        if let focused = focusedRecord(snapshot), let verification = TextInput.replaceSelection(focused.element, with: text) {
+        // A page hears typing as key events: a card field formats the number
+        // and moves to the expiry on the 16th digit, and an accessibility
+        // write skips all of that. So a field in web content gets keys, which
+        // a background Chrome or Electron window takes like a typing person.
+        if let focused = focusedRecord(snapshot), !focused.inWebContent,
+           let verification = try TextInput.replaceSelection(focused.element, with: text) {
             return actionMetadata(path: "accessibility", actionName: "AXReplaceSelection", verification: readBack(verification, on: focused))
         }
         let route = try ForegroundInput.run {
@@ -1199,7 +1229,7 @@ final class Provider {
         guard PasteSafety.isWithinCap(text.utf8.count) else {
             throw ProviderError(.invalidArgument, PasteSafety.tooLargeMessage)
         }
-        if let focused = focusedRecord(snapshot), let verification = TextInput.replaceSelection(focused.element, with: text) {
+        if let focused = focusedRecord(snapshot), let verification = try TextInput.replaceSelection(focused.element, with: text) {
             return actionMetadata(path: "accessibility", actionName: "AXReplaceSelection", verification: readBack(verification, on: focused))
         }
         try ForegroundInput.run { try Input.pasteText(text, route: inputRoute(snapshot)) }
@@ -1229,11 +1259,11 @@ final class Provider {
             guard let point = center(record.localFrame, in: snapshot.windowBounds) else {
                 throw ProviderError(.elementNotClickable, "element \(record.index) has no scrollable frame")
             }
-            try ForegroundInput.run { try Input.scroll(pid: snapshot.app.pid, at: point, direction: direction, pages: pages) }
+            try ForegroundInput.run { try Input.scroll(try BackgroundMouse.target(snapshot: snapshot, params: params), at: point, direction: direction, pages: pages) }
             return actionMetadata(path: "synthetic", fallbackReason: "actionUnsupported")
         }
         let point = try coordinatePoint(params: params, xKey: "x", yKey: "y", snapshot: snapshot)
-        try ForegroundInput.run { try Input.scroll(pid: snapshot.app.pid, at: point, direction: direction, pages: pages) }
+        try ForegroundInput.run { try Input.scroll(try BackgroundMouse.target(snapshot: snapshot, params: params), at: point, direction: direction, pages: pages) }
         return actionMetadata(path: "synthetic")
     }
 
@@ -1260,14 +1290,27 @@ final class Provider {
         } else {
             to = try coordinatePoint(params: params, xKey: "toX", yKey: "toY", snapshot: snapshot)
         }
-        try ForegroundInput.run {
-            try requireMouseFocus(snapshot, verb: "drag", why: "a drag is a real press and move")
+        return try ForegroundInput.run {
             if pointAt(from, snapshot: snapshot, params: params) != nil {
                 AgentCursor.follow(to: to, over: Input.dragSeconds)
             }
-            try Input.drag(from: from, to: to, targetWindow: snapshot)
+            if isTargetWindowFocused(snapshot) {
+                try Input.drag(from: from, to: to, targetWindow: snapshot)
+                return actionMetadata(path: "synthetic", actionName: "drag", verification: syntheticVerification(.hid))
+            }
+            // Chromium reads whether the button is held from the machine's
+            // real button state, never from the posted event, so a page in a
+            // background window sees the moves with nothing pressed.
+            if isWebContent(at: from, snapshot: snapshot) {
+                throw ProviderError(
+                    .unsupportedCapability,
+                    "a drag in a web page needs its window in front: the page reads whether the button is held from the real mouse. For a page in the human's Chrome, drag with cast browser; otherwise ask the human before --restore-window, which takes their screen"
+                )
+            }
+            let target = try BackgroundMouse.target(snapshot: snapshot, params: params)
+            let report = try BackgroundMouse.drag(target, from: from, to: to, steps: Input.dragSteps, stepMicroseconds: Input.dragStepMicroseconds)
+            return actionMetadata(path: "synthetic", actionName: "drag", verification: syntheticVerification(.process(pid: snapshot.app.pid), background: report))
         }
-        return actionMetadata(path: "synthetic", actionName: "drag", verification: syntheticVerification(.hid))
     }
 
     /// Accessibility text replacement and select all post no global input, so
@@ -1695,18 +1738,6 @@ private func inputRoute(_ snapshot: Snapshot) -> InputRoute {
     return .process(pid: snapshot.app.pid)
 }
 
-/// Mouse input reaches only a focused window (see InputRoute). `why` says
-/// how this action ended up needing the mouse, so the alternatives offered are
-/// ones the agent has not already tried.
-private func requireMouseFocus(_ snapshot: Snapshot, verb: String, why: String? = nil) throws {
-    guard !isTargetWindowFocused(snapshot) else { return }
-    let reason = why.map { "\($0), so this " } ?? "a "
-    throw ProviderError(
-        .windowNotFocused,
-        "\(reason)mouse \(verb) needs the \(snapshot.app.name) window in front: macOS drops a press on a background window. Look for another way that needs no mouse (a keyboard shortcut, a menu item, a Secondary Action, set-value), or pass --restore-window to bring it forward, which takes the human's screen"
-    )
-}
-
 private func makeMainWithinApp(_ snapshot: Snapshot) {
     let appElement = AXUIElementCreateApplication(snapshot.app.pid)
     if let current = copyElement(appElement, kAXFocusedWindowAttribute as String), windowNumber(current) == snapshot.windowId {
@@ -1719,8 +1750,10 @@ private func makeMainWithinApp(_ snapshot: Snapshot) {
     usleep(60_000)
 }
 
-private func syntheticVerification(_ route: InputRoute) -> [String: Any] {
-    unverifiedAction(reason: route.isBackground ? "background_input" : "synthetic_input")
+private func syntheticVerification(_ route: InputRoute, background: [String: Any]? = nil) -> [String: Any] {
+    var verification = unverifiedAction(reason: route.isBackground ? "background_input" : "synthetic_input")
+    if let background { verification["background"] = background }
+    return verification
 }
 
 private func matchingWindow(
@@ -3325,28 +3358,38 @@ private enum Input {
         }
     }
 
-    static func scroll(pid: pid_t, at point: CGPoint, direction: String, pages: Double) throws {
+    static func scroll(_ target: BackgroundMouseTarget, at point: CGPoint, direction: String, pages: Double) throws {
         guard let delta = boundedInteger(max(1, (12 * pages).rounded()), as: Int32.self) else {
             throw ProviderError(.invalidArgument, "pages is out of range")
         }
         let wheel1: Int32 = direction == "up" ? delta : direction == "down" ? -delta : 0
         let wheel2: Int32 = direction == "left" ? delta : direction == "right" ? -delta : 0
-        guard let event = CGEvent(
-            scrollWheelEvent2Source: nil,
-            units: .line,
-            wheelCount: 2,
-            wheel1: wheel1,
-            wheel2: wheel2,
-            wheel3: 0
-        ) else {
-            throw ProviderError(.accessibilityError, "failed to create scroll event")
-        }
-        event.location = point
-        event.postToPid(pid)
+        try BackgroundMouse.scroll(target, at: point, wheel1: wheel1, wheel2: wheel2, ticks: 1)
     }
 
     static func typeText(_ text: String, route: InputRoute) throws {
+        var previous: UInt16 = 0
         for unit in text.utf16 {
+            defer { previous = unit }
+            // Return and Tab are keys, not characters, to a page: a unicode
+            // string on another key code inserts nothing for a newline and a
+            // literal tab where a person's Tab moves to the next field.
+            switch unit {
+            case 10 where previous == 13:
+                continue
+            case 10, 13:
+                try keyEvent(36, down: true, flags: [], route: route)
+                try keyEvent(36, down: false, flags: [], route: route)
+                if route.isBackground { usleep(2_000) }
+                continue
+            case 9:
+                try keyEvent(48, down: true, flags: [], route: route)
+                try keyEvent(48, down: false, flags: [], route: route)
+                if route.isBackground { usleep(2_000) }
+                continue
+            default:
+                break
+            }
             var character = unit
             guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
                   let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false)
@@ -3424,7 +3467,11 @@ private enum Input {
 }
 
 private enum TextInput {
-    static func replaceSelection(_ element: AXUIElement, with text: String) -> [String: Any]? {
+    /// Nil only when the text was not written, so the caller may type it
+    /// instead. Once the write lands the text is in the field: a read-back that
+    /// differs (a field that reformats its input, a mirror that lags) is
+    /// reported as unverified, never typed a second time.
+    static func replaceSelection(_ element: AXUIElement, with text: String) throws -> [String: Any]? {
         guard isSettable(element, kAXValueAttribute as String),
               let current = rawStringAttribute(element, kAXValueAttribute as String)
         else {
@@ -3436,11 +3483,29 @@ private enum TextInput {
         let start = String.Index(utf16Offset: startOffset, in: current)
         let end = String.Index(utf16Offset: endOffset, in: current)
         let next = String(current[..<start]) + text + String(current[end...])
-        guard AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, next as CFString) == .success else {
+        switch AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, next as CFString) {
+        case .success:
+            break
+        case .cannotComplete:
+            throw ProviderError(.actionTimeout, AppResponsiveness.outcomeUnknown("The text write"), outcomeUnknown: true)
+        default:
             return nil
         }
         setSelectedTextRange(element, CFRange(location: startOffset + text.utf16.count, length: 0))
-        guard rawStringAttribute(element, kAXValueAttribute as String) == next else { return nil }
+        // Chrome applies the write in the page and updates its mirror after
+        // this call returns, so an immediate read can still show the old text.
+        var actual = rawStringAttribute(element, kAXValueAttribute as String)
+        for _ in 0..<6 where actual != next {
+            usleep(50_000)
+            actual = rawStringAttribute(element, kAXValueAttribute as String)
+        }
+        guard actual == next else {
+            return unverifiedAction(
+                reason: "value_mismatch",
+                expected: text,
+                actualPreview: actual.map { SnapshotRenderHeuristics.preview($0) }
+            )
+        }
         return verifiedAction(
             property: "focusedText",
             expected: text,
@@ -3943,6 +4008,10 @@ private func writeAll(_ data: Data, to fd: Int32) -> Bool {
 private enum PermissionKind {
     case accessibility
     case screenshots
+    /// Messages: the archive. No prompt exists; the person turns it on.
+    case fullDiskAccess
+    /// Messages: sending. Prompted once, only from its row's button.
+    case automation
 
     static func parse(_ value: String?) -> PermissionKind? {
         switch value {
@@ -3952,10 +4021,14 @@ private enum PermissionKind {
         }
     }
 
+    static let messages: [PermissionKind] = [.fullDiskAccess, .automation]
+
     var title: String {
         switch self {
         case .accessibility: return "Accessibility"
         case .screenshots: return "Screen Recording"
+        case .fullDiskAccess: return "Full Disk Access"
+        case .automation: return "Automation for Messages"
         }
     }
 
@@ -3965,6 +4038,10 @@ private enum PermissionKind {
             return "Add codecast computer to the Accessibility list in System Settings, then turn it on. Reveal the helper below and drag it into the list if it is not already there."
         case .screenshots:
             return "Add codecast computer to the Screen Recording list in System Settings, then turn it on. Reveal the helper below and drag it into the list if it is not already there."
+        case .fullDiskAccess:
+            return "Messages: add codecast computer to the Full Disk Access list and turn it on, so your sessions can read your messages. Reveal the helper below and drag it into the list if it is not already there."
+        case .automation:
+            return "Messages: let codecast computer control Messages, so a session can send a message after you confirm it."
         }
     }
 
@@ -3974,7 +4051,17 @@ private enum PermissionKind {
             return "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
         case .screenshots:
             return "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+        case .fullDiskAccess:
+            return "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+        case .automation:
+            return "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
         }
+    }
+
+    /// The Messages rows act only on their button; opening the window does
+    /// nothing for them.
+    var actsOnOpen: Bool {
+        self == .accessibility || self == .screenshots
     }
 
     func requestAndOpenSettings() {
@@ -3985,8 +4072,223 @@ private enum PermissionKind {
     }
 }
 
+/// The downloaded imsg, once its signature passes on disk, and nothing a
+/// caller names (ImsgBinary). `--messages-service` and the Automation button
+/// both run only what this returns, and check the running process again.
+private func verifiedImsgURL() -> Result<URL, ImsgBinaryError> {
+    let root = ImsgBinary.root(environment: ProcessInfo.processInfo.environment, home: homeDirectory())
+    switch ImsgBinary.current(root: root) {
+    case .failure(let why): return .failure(why)
+    case .success(let path):
+        if let why = ImsgBinary.verifyOnDisk(path: path) { return .failure(why) }
+        return .success(URL(fileURLWithPath: path))
+    }
+}
+
+/// Right after a spawn: the process the kernel mapped is codecast's imsg, or it dies now.
+private func killUnlessVerified(_ process: Process) -> ImsgBinaryError? {
+    guard let why = ImsgBinary.verifyRunning(pid: process.processIdentifier) else { return nil }
+    kill(process.processIdentifier, SIGKILL)
+    return why
+}
+
+private func homeDirectory() -> String {
+    ProcessInfo.processInfo.environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
+}
+
+/// Full Disk Access, read the only way that never prompts: list a directory
+/// only that grant opens.
+private func messagesArchiveReadable() -> Bool {
+    let dir = MessagesServicePolicy.messagesDirectory(environment: ProcessInfo.processInfo.environment, home: homeDirectory())
+    return (try? FileManager.default.contentsOfDirectory(atPath: dir)) != nil
+}
+
+/// Automation for Messages, asked of the OS with no prompt. Nil when it
+/// cannot tell (Messages is not running).
+private func messagesAutomationState() -> String {
+    let target = NSAppleEventDescriptor(bundleIdentifier: "com.apple.MobileSMS")
+    let status = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false)
+    switch status {
+    case noErr: return "granted"
+    case OSStatus(errAEEventNotPermitted): return "off"
+    case OSStatus(errAEEventWouldRequireUserConsent): return "not asked yet"
+    case OSStatus(procNotFound): return "unknown until Messages is open"
+    default: return "unknown (\(status))"
+    }
+}
+
+/// Supervises `imsg serve` for as long as this process lives (ct-105992).
+///
+/// The helper is the responsible process for anything it spawns, so imsg
+/// reads chat.db with the helper's Full Disk Access and sends with its
+/// Automation grant. It runs only the downloaded imsg whose signature passes
+/// (ImsgBinary), never a path it is told, and never while another process already serves the socket (Averil's imsg
+/// takes the same default path, and two servers would steal it from each
+/// other on every restart).
+/// Every member runs on the main queue, which is the only queue its timers,
+/// signal sources and termination hops use.
+private final class MessagesServiceRuntime: @unchecked Sendable {
+    private let queue = DispatchQueue.main
+    private let socketPath: String
+    private var child: Process?
+    private var childStdin: Pipe?
+    private var startedAt = Date()
+    private var backoff = MessagesServiceBackoff()
+    private var fullDiskAccess: Bool?
+    private var stopping = false
+    private var waitingOnOther = false
+    private var timers: [DispatchSourceTimer] = []
+    private var signals: [DispatchSourceSignal] = []
+
+    init() {
+        socketPath = MessagesServicePolicy.socketPath(environment: ProcessInfo.processInfo.environment, home: homeDirectory())
+    }
+
+    func run() -> Never {
+        let lockPath = MessagesServicePolicy.lockPath(environment: ProcessInfo.processInfo.environment, home: homeDirectory())
+        try? FileManager.default.createDirectory(atPath: (lockPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let fd = open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0, flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            fputs("codecast computer: another messages service holds \(lockPath)\n", stderr)
+            exit(0)
+        }
+        for sig in [SIGTERM, SIGINT, SIGHUP] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: queue)
+            source.setEventHandler { [weak self] in self?.stop() }
+            source.resume()
+            signals.append(source)
+        }
+        fullDiskAccess = messagesArchiveReadable()
+        log("starting; Full Disk Access \(fullDiskAccess == true ? "granted" : "not granted"); socket \(socketPath)")
+        every(5) { [weak self] in self?.watchGrant() }
+        start()
+        dispatchMain()
+    }
+
+    private func every(_ seconds: TimeInterval, _ body: @escaping () -> Void) {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + seconds, repeating: seconds)
+        timer.setEventHandler(handler: body)
+        timer.resume()
+        timers.append(timer)
+    }
+
+    private func log(_ line: String) {
+        fputs("[messages-service] \(line)\n", stderr)
+    }
+
+    /// Someone other than our child answers on the socket.
+    private func socketServedElsewhere() -> Bool {
+        guard child == nil else { return false }
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(socketPath.utf8)
+        guard bytes.count < MemoryLayout.size(ofValue: addr.sun_path) else { return false }
+        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+            raw.copyBytes(from: bytes)
+            raw[bytes.count] = 0
+        }
+        let size = socklen_t(MemoryLayout<sockaddr_un>.size)
+        return withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, size) == 0 }
+        }
+    }
+
+    private func start() {
+        guard !stopping, child == nil else { return }
+        if socketServedElsewhere() {
+            if !waitingOnOther { log("another process serves \(socketPath); waiting for it to stop") }
+            waitingOnOther = true
+            queue.asyncAfter(deadline: .now() + 30) { [weak self] in self?.start() }
+            return
+        }
+        waitingOnOther = false
+        let imsg: URL
+        switch verifiedImsgURL() {
+        case .success(let url): imsg = url
+        case .failure(let why):
+            // Not downloaded yet, or not ours: look again later, never run it.
+            log("not starting imsg: \(why)")
+            queue.asyncAfter(deadline: .now() + 30) { [weak self] in self?.start() }
+            return
+        }
+        let process = Process()
+        process.executableURL = imsg
+        process.arguments = MessagesServicePolicy.serveArguments(socketPath: socketPath)
+        process.environment = MessagesServicePolicy.childEnvironment(parent: ProcessInfo.processInfo.environment)
+        // imsg serve exits when its stdin closes, its sign that the parent
+        // died. This process is started with stdin on /dev/null, so the child
+        // gets a pipe whose write end only this process holds.
+        let stdin = Pipe()
+        process.standardInput = stdin
+        childStdin = stdin
+        process.terminationHandler = { [weak self] ended in
+            self?.queue.async { self?.ended(ended) }
+        }
+        do {
+            try process.run()
+        } catch {
+            log("could not start imsg: \(error)")
+            retry(afterRunOf: 0)
+            return
+        }
+        child = process
+        startedAt = Date()
+        if let why = killUnlessVerified(process) {
+            log("killed imsg right after its start: \(why)")
+            return
+        }
+        log("imsg serve started (pid \(process.processIdentifier))")
+    }
+
+    private func ended(_ process: Process) {
+        guard child === process else { return }
+        child = nil
+        childStdin = nil
+        if stopping {
+            exit(0)
+        }
+        log("imsg serve exited (\(process.terminationReason == .exit ? "status" : "signal") \(process.terminationStatus))")
+        retry(afterRunOf: Date().timeIntervalSince(startedAt))
+    }
+
+    private func retry(afterRunOf uptime: TimeInterval) {
+        let wait = backoff.delay(afterRunOf: uptime)
+        queue.asyncAfter(deadline: .now() + wait) { [weak self] in self?.start() }
+    }
+
+    private func watchGrant() {
+        let now = messagesArchiveReadable()
+        let restart = MessagesServicePolicy.restartForGrant(previous: fullDiskAccess, current: now)
+        fullDiskAccess = now
+        guard restart else { return }
+        log("Full Disk Access turned on; restarting imsg serve")
+        backoff.reset()
+        if let child, child.isRunning {
+            child.terminate()
+        } else {
+            start()
+        }
+    }
+
+    private func stop() {
+        stopping = true
+        guard let child, child.isRunning else { exit(0) }
+        child.terminate()
+        queue.asyncAfter(deadline: .now() + 5) {
+            kill(child.processIdentifier, SIGKILL)
+            exit(0)
+        }
+    }
+}
+
 /// The setup window: the System Settings pane, plus the one instruction the
 /// human needs and a way to reach the helper the list wants dragged into it.
+@MainActor
 private final class PermissionRuntime: NSObject, NSApplicationDelegate {
     private let kinds: [PermissionKind]
     private var window: NSWindow?
@@ -4010,7 +4312,19 @@ private final class PermissionRuntime: NSObject, NSApplicationDelegate {
             let detail = NSTextField(wrappingLabelWithString: kind.instruction)
             detail.preferredMaxLayoutWidth = 420
             stack.addArrangedSubview(detail)
-            kind.requestAndOpenSettings()
+            if kind.actsOnOpen {
+                kind.requestAndOpenSettings()
+            } else {
+                stack.addArrangedSubview(messagesRow(kind))
+            }
+        }
+        if kinds.contains(where: { !$0.actsOnOpen }) {
+            refreshMessagesStates()
+            nonisolated(unsafe) weak var window = self
+            let timer = Timer(timeInterval: 2, repeats: true) { _ in
+                MainActor.assumeIsolated { window?.refreshMessagesStates() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
         }
 
         let reveal = NSButton(title: "Reveal codecast computer in Finder", target: self, action: #selector(revealHelper))
@@ -4024,6 +4338,8 @@ private final class PermissionRuntime: NSObject, NSApplicationDelegate {
         )
         window.title = "codecast computer"
         window.contentView = stack
+        // The Messages rows make the window taller than the fixed frame.
+        window.setContentSize(NSSize(width: max(460, stack.fittingSize.width), height: max(220, stack.fittingSize.height)))
         window.center()
         window.makeKeyAndOrderFront(nil)
         self.window = window
@@ -4039,6 +4355,83 @@ private final class PermissionRuntime: NSObject, NSApplicationDelegate {
     @objc private func revealHelper() {
         NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
     }
+
+    private var fullDiskAccessState: NSTextField?
+    private var automationState: NSTextField?
+    private var automationButton: NSButton?
+
+    private func messagesRow(_ kind: PermissionKind) -> NSView {
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.spacing = 10
+        let state = NSTextField(labelWithString: "")
+        state.textColor = .secondaryLabelColor
+        switch kind {
+        case .fullDiskAccess:
+            row.addArrangedSubview(NSButton(title: "Open Full Disk Access settings", target: self, action: #selector(openFullDiskAccess)))
+            fullDiskAccessState = state
+        default:
+            let button = NSButton(title: "Allow codecast to control Messages", target: self, action: #selector(requestAutomation))
+            row.addArrangedSubview(button)
+            automationButton = button
+            automationState = state
+        }
+        row.addArrangedSubview(state)
+        return row
+    }
+
+    private func refreshMessagesStates() {
+        fullDiskAccessState?.stringValue = messagesArchiveReadable() ? "Granted" : "Not granted"
+        if automationButton?.isEnabled != false {
+            automationState?.stringValue = messagesAutomationState().capitalizedFirst
+        }
+    }
+
+    @objc private func openFullDiskAccess() {
+        openSystemSettings(PermissionKind.fullDiskAccess.settingsURL)
+    }
+
+    /// The one Apple event that raises the Automation prompt, sent by the
+    /// downloaded imsg as this helper's child, so the prompt and the grant name
+    /// codecast computer. Only this button runs it.
+    @objc private func requestAutomation() {
+        let imsg: URL
+        switch verifiedImsgURL() {
+        case .success(let url): imsg = url
+        case .failure(let why):
+            automationState?.stringValue = "Could not ask: \(why)"
+            return
+        }
+        let process = Process()
+        process.executableURL = imsg
+        process.arguments = ["permissions", "--request", "automation", "--client", MessagesServicePolicy.client]
+        process.environment = MessagesServicePolicy.childEnvironment(parent: ProcessInfo.processInfo.environment)
+        process.standardOutput = FileHandle.nullDevice
+        nonisolated(unsafe) weak var window = self
+        process.terminationHandler = { _ in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    window?.automationButton?.isEnabled = true
+                    window?.refreshMessagesStates()
+                }
+            }
+        }
+        do {
+            automationButton?.isEnabled = false
+            automationState?.stringValue = "Answer the prompt from macOS"
+            try process.run()
+            if let why = killUnlessVerified(process) {
+                automationState?.stringValue = "Could not ask: \(why)"
+            }
+        } catch {
+            automationButton?.isEnabled = true
+            automationState?.stringValue = "Could not ask: imsg would not start"
+        }
+    }
+}
+
+private extension String {
+    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }
 
 @MainActor
@@ -4094,13 +4487,21 @@ case "--agent":
     AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), AppResponsiveness.readSeconds)
     runAgent(socketPath: arguments[1], token: token)
 case "--permissions":
-    runPermissionSetup(kinds: [.accessibility, .screenshots])
+    // `--messages` adds the two Messages rows; the CLI passes it only when
+    // Messages is on for this Mac.
+    runPermissionSetup(kinds: [.accessibility, .screenshots] + (arguments.contains("--messages") ? PermissionKind.messages : []))
 case "--permission":
+    if arguments.dropFirst().first == "messages" {
+        runPermissionSetup(kinds: PermissionKind.messages)
+        exit(0)
+    }
     guard let kind = PermissionKind.parse(arguments.dropFirst().first) else {
-        fputs("--permission must be \"accessibility\" or \"screenshots\"\n", stderr)
+        fputs("--permission must be \"accessibility\", \"screenshots\" or \"messages\"\n", stderr)
         exit(2)
     }
     runPermissionSetup(kinds: [kind])
+case "--messages-service":
+    MessagesServiceRuntime().run()
 case "--permission-status-file":
     guard arguments.count >= 2 else {
         fputs("usage: codecast-computer --permission-status-file <path>\n", stderr)

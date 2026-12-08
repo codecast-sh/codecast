@@ -19,11 +19,12 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { getAuthenticatedUserId, canSendProductMessage, cancelPendingMessageForUser, enqueuePendingMessage } from "./pendingMessages";
 import { checkConversationAccess } from "./privacy";
-import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { performSetThreadState } from "./conversations";
-import { runModelCall, type CallScope } from "./modelCalls";
-import { callModelMetered, parseJsonBlock } from "./lib/anthropic";
+import { runModelCall, sessionCallBudget, type SessionCallBudget } from "./modelCalls";
+import { parseJsonBlock } from "./lib/anthropic";
 import { ACTIVE_AGENT_STATUSES, clearedThreadStateFields } from "@codecast/shared/contracts";
+import { writeWaitingOn } from "./lib/waitingOn";
 import {
   GOAL_IDLE_LIMIT_MS,
   GOAL_MAX_ROUNDS,
@@ -93,7 +94,9 @@ async function cancelQueuedLoop(ctx: MutationCtx, goal: Goal) {
 
 /** The pin the loop left (met, blocked, paused) comes down when the person resumes or clears the goal. */
 async function takeDownGoalPin(ctx: MutationCtx, conv: Doc<"conversations">) {
-  if (isGoalOutcomeState(conv.thread_state)) await ctx.db.patch(conv._id, clearedThreadStateFields());
+  if (!isGoalOutcomeState(conv.thread_state)) return;
+  await ctx.db.patch(conv._id, clearedThreadStateFields());
+  await writeWaitingOn(ctx, conv, null);
 }
 
 /** Sets a goal on a session, replacing any it had, and sends the agent the start. */
@@ -202,33 +205,25 @@ export const judgeInputs = internalQuery({
     const last = rows[rows.length - 1];
     const synced = !!last && !(last.role === "user" && isGoalMessage(last.content));
     const messages = rows.map((m: any) => ({ role: m.role, content: m.content, tool_calls: m.tool_calls, tool_results: m.tool_results, timestamp: m.timestamp }));
-    const scope: CallScope = conv.team_id && !conv.is_private ? { workspace: `team:${conv.team_id}`, team_id: conv.team_id } : { workspace: `user:${conv.user_id}` };
-    const budgeted = ((await ctx.db.query("team_budgets").withIndex("by_workspace", (q: any) => q.eq("workspace", scope.workspace)).first())?.cap_usd ?? 0) > 0;
+    const { scope, budgeted } = await sessionCallBudget(ctx, conv);
     return { ok: true as const, objective: goal.objective, messages, synced, scope, budgeted, conversation_id: goal.conversation_id };
   },
 });
 
 type JudgeInputs =
   | { ok: false; why: string }
-  | { ok: true; objective: string; messages: any[]; synced: boolean; scope: CallScope; budgeted: boolean; conversation_id: Id<"conversations"> };
+  | ({ ok: true; objective: string; messages: any[]; synced: boolean; conversation_id: Id<"conversations"> } & SessionCallBudget);
 
 type Judged = { verdict: GoalVerdict } | { error: string };
 
-async function askJudge(ctx: any, input: { objective: string; messages: any[]; scope: CallScope; budgeted: boolean; conversation_id: Id<"conversations"> }): Promise<Judged> {
+async function askJudge(ctx: any, input: { objective: string; messages: any[]; conversation_id: Id<"conversations"> } & SessionCallBudget): Promise<Judged> {
   const prompt = buildGoalJudgePrompt(input.objective, renderGoalEvidence(input.messages));
-  const spec = { model: GOAL_JUDGE_MODEL, max_tokens: 1_000, prompt, output: "json" as const };
-  let json: unknown = null;
-  if (input.budgeted) {
-    // A workspace with a model budget pays for its judges out of it.
-    const r = await runModelCall(ctx, input.scope, "judge", spec, "Goal judge");
-    if (!r.ok) return { error: r.reason === "budget" ? "The team's model budget has no room for the goal review" : `The goal review failed: ${r.error}` };
-    json = r.json;
-  } else {
-    // No budget set: the call is codecast's own, like the idle summary's.
-    const r = await callModelMetered({ ...spec, label: "Goal judge", gate: { ctx, scope: { conversationId: input.conversation_id } }, timeout_ms: 60_000 });
-    if (!r.reply) return { error: `The goal review failed: ${r.error ?? "no answer"}` };
-    json = parseJsonBlock(r.reply.text);
-  }
+  // The reply's JSON is read here, not by the call, so a reply without any is "no usable verdict" whoever pays.
+  const spec = { model: GOAL_JUDGE_MODEL, max_tokens: 1_000, prompt, output: "text" as const };
+  // A workspace with a model budget pays for its judges out of it; with none, the call is codecast's own, like the idle summary's.
+  const r = await runModelCall(ctx, input.scope, "judge", spec, "Goal judge", 60_000, { budgeted: input.budgeted, content: { conversationId: input.conversation_id } });
+  if (!r.ok) return { error: r.reason === "budget" ? "The team's model budget has no room for the goal review" : `The goal review failed: ${r.error}` };
+  const json = parseJsonBlock(r.text);
   const verdict = parseGoalVerdict(json);
   return verdict ? { verdict } : { error: "The goal review gave no usable verdict" };
 }
@@ -374,7 +369,7 @@ export const forConversation = query({
 async function cliConversation(ctx: { db: any }, apiToken: string, session: string) {
   const userId = await getAuthenticatedUserId(ctx, apiToken);
   if (!userId) throw new Error("Not authenticated");
-  const conv = await findConversationByAnyRefWhere(ctx, session, async (c: any) => await canSendProductMessage(ctx, userId, c));
+  const conv = await findConversationByAnyRefWhere(ctx, session, async (c: any) => await canSendProductMessage(ctx, userId, c), callerFirst(userId));
   if (!conv) throw new Error(`No session found for "${session}" that you can send to`);
   return { userId, conv: conv as Doc<"conversations"> };
 }
@@ -416,7 +411,7 @@ export const cliShow = query({
   handler: async (ctx, args) => {
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Not authenticated");
-    const conv = await findConversationByAnyRefWhere(ctx, args.session, async (c: any) => (await checkConversationAccess(ctx, userId, c)) !== "denied");
+    const conv = await findConversationByAnyRefWhere(ctx, args.session, async (c: any) => (await checkConversationAccess(ctx, userId, c)) !== "denied", callerFirst(userId));
     if (!conv) throw new Error(`No session found for "${args.session}"`);
     return view(await readSessionGoal(ctx, conv._id), conv as Doc<"conversations">);
   },

@@ -1,5 +1,218 @@
-import { describe, test, expect } from "bun:test";
-import { parseStateArgs, formatAge, describeProvenance, staleStateNotice, statusTag } from "./stateCommand.js";
+import { describe, test, expect, beforeEach, afterEach } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { Command } from "commander";
+import {
+  parseStateArgs,
+  formatAge,
+  describeProvenance,
+  staleStateNotice,
+  statusTag,
+  servesHint,
+  buriedAskLabel,
+  waitingOnArg,
+  personAskArg,
+  registerStateCommand,
+} from "./stateCommand.js";
+import { threadStateStampPath } from "./threadStateStamp.js";
+
+describe("servesHint", () => {
+  test("a done pin in a session linked to a milestone, without --serves, says how to close it", () => {
+    expect(servesHint({ milestone: { serves: "pri-3/s2", title: "Grader in CI" } })).toBe("Linked to pri-3/s2 Grader in CI: if this finished it, re-pin with --serves pri-3/s2");
+  });
+
+  test("a done pin whose --serves names another milestone than the session's says it closed nothing", () => {
+    expect(servesHint({ serves_mismatch: { serves: "pri-3/s2", milestone: "pri-4/s1" } })).toBe("--serves pri-3/s2 doesn't match this session's milestone pri-4/s1; nothing closed");
+  });
+
+  test("a done pin naming its milestone that closed nothing says why", () => {
+    expect(servesHint({ serves_refused: { serves: "pri-3/s2", reason: "worker" } })).toBe("--serves pri-3/s2: a worker's pin doesn't close a milestone; the session that started it closes it");
+    expect(servesHint({ serves_refused: { serves: "pri-3/s2", reason: "done" } })).toBe("--serves pri-3/s2 is already done; nothing changed");
+    expect(servesHint({ serves_decided_by: "tasks" }, "pri-3/s2")).toBe("pri-3/s2 closes when its tasks close; the pin closed nothing");
+    expect(servesHint({ serves_decided_by: "pull_requests" }, "pri-3/s2")).toBe("pri-3/s2 closes when its pull requests merge; the pin closed nothing");
+  });
+
+  test("a done pin naming a milestone from a session on none yet is kept, and says so", () => {
+    expect(servesHint({ serves_unlinked: { serves: "pri-3/s2" } })).toBe("this session isn't on pri-3 yet; the pin is kept and counts once it's linked");
+  });
+
+  test("nothing to say when the server names no milestone (not done, --serves given, or linked to none)", () => {
+    expect(servesHint({})).toBeNull();
+    expect(servesHint({ milestone: null })).toBeNull();
+  });
+});
+
+describe("a Done pin that hands the person something", () => {
+  test("buriedAskLabel: a Done pin with an ask line the card would show", () => {
+    const withYou = "Shipped the fix\nYou: pick the rollout day";
+    expect(buriedAskLabel("done", withYou)).toBe("You");
+    expect(buriedAskLabel("done", "Shipped\n   You: reopen Chrome")).toBe("You");
+    expect(buriedAskLabel("done", "Shipped\n- You: pick a day")).toBe("You");
+    expect(buriedAskLabel("done", "Shipped\n* You: pick a day")).toBe("You");
+    expect(buriedAskLabel("done", "Shipped\n• You: pick a day")).toBe("You");
+    expect(buriedAskLabel("done", "Shipped\nBlocked: needs your key")).toBe("Blocked");
+    expect(buriedAskLabel("done", "You: pick the rollout day")).toBe("You");
+    expect(buriedAskLabel("blocked", withYou)).toBeNull();
+    expect(buriedAskLabel("dormant", withYou)).toBe("You");
+    expect(buriedAskLabel("working", withYou)).toBeNull();
+    expect(buriedAskLabel("done", "Shipped\nDone: tests green")).toBeNull();
+    expect(buriedAskLabel("done", "Shipped\nDone: wrote the You: line guidance")).toBeNull();
+  });
+
+  test("buriedAskLabel: a station's fenced json report is not an ask, as on the card", () => {
+    expect(buriedAskLabel("done", 'Proven\n```json\n{\n"note": "x"\n}\nYou: not a row\n```')).toBeNull();
+  });
+
+  // Drive the real command: fake endpoint, fetch recorded, exit trapped, and
+  // the pulse/stamp files under a throwaway CODECAST_DIR.
+  const session = "fixturesessionaaaa";
+  let dir: string;
+  let posts: string[];
+  let bodies: any[];
+  let errors: string[];
+  const saved = { fetch: globalThis.fetch, exit: process.exit, error: console.error, log: console.log, dir: process.env.CODECAST_DIR };
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "state-refusal-"));
+    process.env.CODECAST_DIR = dir;
+    posts = [];
+    bodies = [];
+    errors = [];
+    globalThis.fetch = (async (url: string, init?: { body?: string }) => {
+      posts.push(String(url));
+      bodies.push(init?.body ? JSON.parse(init.body) : null);
+      return new Response(JSON.stringify({ short_id: "jxfixt1", status: "blocked" }), { status: 200 });
+    }) as unknown as typeof fetch;
+    process.exit = ((code?: number) => { throw new Error(`exit ${code}`); }) as typeof process.exit;
+    console.error = (...a: unknown[]) => { errors.push(a.join(" ")); };
+    console.log = () => {};
+  });
+
+  afterEach(() => {
+    globalThis.fetch = saved.fetch;
+    process.exit = saved.exit;
+    console.error = saved.error;
+    console.log = saved.log;
+    if (saved.dir === undefined) delete process.env.CODECAST_DIR;
+    else process.env.CODECAST_DIR = saved.dir;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  async function runState(...argv: string[]): Promise<string | null> {
+    const program = new Command().exitOverride();
+    registerStateCommand(program, {
+      getCliEndpoint: () => ({ siteUrl: "https://fixture.invalid", apiToken: "t" }),
+      detectCurrentSessionId: () => session,
+    });
+    try {
+      await program.parseAsync(["state", ...argv], { from: "user" });
+      return null;
+    } catch (e) {
+      return (e as Error).message;
+    }
+  }
+
+  test("done with a You: line exits non-zero and writes nothing", async () => {
+    expect(await runState("--status", "done", "Shipped the fix\nYou: pick the rollout day")).toBe("exit 1");
+    expect(errors).toEqual([
+      "A You: line means the person acts. Use --status blocked.",
+    ]);
+    expect(posts).toEqual([]);
+    expect(fs.existsSync(threadStateStampPath(session))).toBe(false);
+  });
+
+  test("done with a bulleted Blocked: line is refused with its label", async () => {
+    expect(await runState("--status", "done", "Shipped\n- Blocked: needs your key")).toBe("exit 1");
+    expect(errors).toEqual(["A Blocked: line means the person acts. Use --status blocked."]);
+    expect(posts).toEqual([]);
+    expect(fs.existsSync(threadStateStampPath(session))).toBe(false);
+  });
+
+  test("blocked with a You: line is pinned", async () => {
+    expect(await runState("--status", "blocked", "Waiting on a key\nYou: add it to the secrets")).toBeNull();
+    expect(posts).toEqual(["https://fixture.invalid/cli/sessions/state/set"]);
+    expect(fs.existsSync(threadStateStampPath(session))).toBe(true);
+  });
+
+  test("dormant with a You: line is refused the same way: Sleeping would bury the ask", async () => {
+    expect(await runState("--status", "dormant", "Waiting on CI\nYou: approve the deploy")).toBe("exit 1");
+    expect(errors).toEqual(["A You: line means the person acts. Use --status blocked."]);
+    expect(posts).toEqual([]);
+  });
+
+  test("--on sends what the dormant pin waits on, in its stored form", async () => {
+    expect(await runState("--status", "dormant", "--on", "CT-012", "Waiting on the builder")).toBeNull();
+    expect(await runState("--status", "dormant", "--on", "JX7c6zk", "Waiting on the builder")).toBeNull();
+    expect(await runState("--status", "dormant", "--on", "https://github.com/Codecast-SH/codecast/pull/42", "Waiting on the merge")).toBeNull();
+    expect(await runState("--status", "dormant", "--on", "@Ashot", "--ask", "Which region?", "Waiting on Ashot")).toBeNull();
+    expect(bodies.map((b) => b.on)).toEqual(["ct-12", "jx7c6zk", "codecast-sh/codecast#42", "@ashot"]);
+    expect(errors).toEqual([]);
+  });
+
+  test("--on @person asks them: without --ask it is refused before any write", async () => {
+    expect(await runState("--status", "dormant", "--on", "@ashot", "Waiting on Ashot")).toBe("exit 1");
+    expect(errors[0]).toContain('--on @ashot asks them a question');
+    expect(errors[0]).toContain('--ask "<question>"');
+    expect(await runState("--status", "dormant", "--on", "ct-12", "--ask", "Which?", "Waiting")).toBe("exit 1");
+    expect(errors[1]).toContain("--ask and -o go with a wait on a person");
+    expect(await runState("--status", "dormant", "-o", "US", "Waiting")).toBe("exit 1");
+    expect(posts).toEqual([]);
+  });
+
+  test("--ask and its options ride the pin, read like cast decide -o", async () => {
+    expect(await runState("--status", "dormant", "--on", "@ashot", "--ask", "Which region?", "-o", "US", "-o", "EU :: closer to the customer", "Waiting on Ashot")).toBeNull();
+    expect(bodies[0]).toMatchObject({ on: "@ashot", ask: "Which region?", options: [{ label: "US" }, { label: "EU", description: "closer to the customer" }] });
+    expect(await runState("--status", "dormant", "--on", "@ashot", "--ask", "Which region?", "Waiting on Ashot")).toBeNull();
+    expect(bodies[1].options).toBeUndefined();
+  });
+
+  test("a pin without --on sends none, which clears the wait", async () => {
+    expect(await runState("--status", "dormant", "Waiting on CI")).toBeNull();
+    expect(bodies[0].on).toBeUndefined();
+  });
+
+  test("--on with any status but dormant, or a ref that waits on nothing, is refused before any write", async () => {
+    expect(await runState("--status", "done", "--on", "ct-12", "Shipped")).toBe("exit 1");
+    expect(await runState("--on", "ct-12", "Building")).toBe("exit 1");
+    expect(await runState("--status", "dormant", "--on", "2h", "Later")).toBe("exit 1");
+    expect(await runState("--status", "dormant", "--on", "#42:checks", "CI")).toBe("exit 1");
+    expect(await runState("--status", "dormant", "--on", "sd-4", "A card")).toBe("exit 1");
+    expect(errors[0]).toContain("--on names what a dormant session waits on");
+    expect(errors[1]).toContain("--status dormant");
+    expect(errors[3]).toContain("pr_checks_green");
+    expect(errors[4]).toContain("no --on needed");
+    expect(posts).toEqual([]);
+  });
+
+  test("done without a You: line is pinned, even with You: mid-line", async () => {
+    expect(await runState("--status", "done", "Shipped\nDone: reworded the You: guidance")).toBeNull();
+    expect(errors).toEqual([]);
+    expect(posts).toEqual(["https://fixture.invalid/cli/sessions/state/set"]);
+    expect(fs.existsSync(threadStateStampPath(session))).toBe(true);
+  });
+});
+
+describe("waitingOnArg", () => {
+  test("a bare #42 takes the checkout's repository, and is refused outside one", async () => {
+    expect(await waitingOnArg("#42", "dormant", async () => "Codecast-SH/codecast")).toEqual({ on: "codecast-sh/codecast#42" });
+    expect((await waitingOnArg("#42", "dormant", async () => undefined)).error).toContain("owner/repo#42");
+  });
+
+  test("no --on, nothing sent", async () => {
+    expect(await waitingOnArg(undefined, "dormant", async () => undefined)).toEqual({});
+  });
+});
+
+describe("personAskArg", () => {
+  test("a person needs the question; nothing else takes one", async () => {
+    expect(await personAskArg("@ashot", "  Which?  ", [])).toEqual({ ask: "Which?" });
+    expect((await personAskArg("@ashot", "  ", [])).error).toContain("--ask");
+    expect(await personAskArg("ct-12", undefined, [])).toEqual({});
+    expect((await personAskArg(undefined, "Q", [])).error).toContain("go with a wait on a person");
+    expect((await personAskArg("@ashot", "Q", Array.from({ length: 10 }, (_, i) => `o${i}`))).error).toContain("nine");
+  });
+});
 
 describe("statusTag", () => {
   test("labels each declared status, colored", () => {

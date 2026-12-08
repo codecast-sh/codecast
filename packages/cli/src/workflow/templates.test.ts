@@ -13,20 +13,20 @@ import { conditionError, evalCondition, extractJsonOutput } from "./condition";
 import { graphHash, parseWorkflowFile, parseWorkflowSource, validateWorkflow } from "./parser";
 import { expandPromptVars, expandScriptVars, gatePayload, lineRunDir, parseGateEdgeLabel, runWorkflow } from "./runner";
 import { lineCommandEnv, lineProfileVars, parseLineProfileText, resolveLineProfile } from "../lineProfile";
-import { BUILTIN_WORKFLOW_TEMPLATES, LINE_TEMPLATE_FILES, inlineTemplateFiles, resolveWorkflowSource } from "./templates";
+import { BUILTIN_WORKFLOW_TEMPLATES, LINE_TEMPLATE_FILES, inlineTemplateFiles, resolveWorkflowSource, withTemplateIncludes } from "./templates";
 import { JUDGE_REVIEW_GRAPH } from "@codecast/shared/contracts/judgeReview";
 import type { WorkflowGraph } from "./types";
 import { isolateCodecastDirEachTest } from "../test-helpers/codecastDir.js";
-import { UNION_PROFILE } from "../test-helpers/unionLineProfile";
+import { ACME_PROFILE } from "../test-helpers/acmeLineProfile";
 isolateCodecastDirEachTest("cast-wf-state-");
 
 const TEMPLATE_DIR = path.join(import.meta.dir, "templates");
 const AGENT_NODES = ["ground", "plan", "analyze", "prove", "prove_line", "implement", "implement_line", "review", "card_write"];
 const from = (graph: WorkflowGraph, id: string) => graph.edges.filter((e) => e.from === id).map((e) => `${e.to}:${e.condition ?? ""}`);
 
-// Union's profile and a repo with none: the template must run on both.
+// Acme's profile and a repo with none: the template must run on both.
 const profileVars = (toml: string) => lineProfileVars(resolveLineProfile(parseLineProfileText(toml).values).profile);
-const UNION_VARS = profileVars(UNION_PROFILE);
+const ACME_VARS = profileVars(ACME_PROFILE);
 const EMPTY_VARS = profileVars("");
 
 describe("line.cast template", () => {
@@ -43,10 +43,13 @@ describe("line.cast template", () => {
     expect(graph.name).toBe("line");
     expect(validateWorkflow(graph)).toEqual([]);
     expect([...graph.nodes.keys()]).toEqual([
-      "start", "exit", "stopped", "rejected", "ground", "park", "plan", "analyze", "prove", "prove_line", "red", "dissolve",
+      "start", "exit", "stopped", "rejected", "ci_red", "ground", "park", "plan", "analyze", "prove", "prove_line", "red", "dissolve",
       "unproven", "implement", "implement_line", "verify", "green", "eval", "unscored", "review", "card_draft", "card_write", "card",
       "decide", "reopen", "drop", "rebase", "ship", "watch",
     ]);
+    // A ship command may wait on CI for half an hour: the station parks, holding no machine slot.
+    expect(graph.nodes.get("ship")?.parks).toBe(true);
+    expect(graph.nodes.get("ship")?.timeout).toBeGreaterThanOrEqual(3600);
     expect(graph.nodes.get("verify")?.type).toBe("command");
     expect(graph.nodes.get("verify")?.script).toContain("bash -c $line.commands.check");
     expect(graph.nodes.get("card_write")?.type).toBe("prompt");
@@ -59,15 +62,20 @@ describe("line.cast template", () => {
     for (const [ref, text] of Object.entries(LINE_TEMPLATE_FILES)) {
       expect(fs.readFileSync(path.join(TEMPLATE_DIR, ref), "utf-8")).toBe(text);
     }
-    // Every file under line/, change/ and judge/ is shipped, and every shipped file is used.
-    for (const dir of ["line", "change", "judge"]) {
+    // Every file under line/, change/, personal/, judge/, intent/, climb/ and prototype/ is shipped, and every shipped file is used.
+    for (const dir of ["line", "change", "personal", "judge", "intent", "climb", "prototype"]) {
       expect(fs.readdirSync(path.join(TEMPLATE_DIR, dir)).sort()).toEqual(Object.keys(LINE_TEMPLATE_FILES).filter((r) => r.startsWith(`${dir}/`)).map((r) => r.slice(dir.length + 1)).sort());
     }
     // The line's own files, the diagnosis graph it runs beside its causes (LL11), the change flows' briefs (flows.md FL4)
-    // and the blind judge's prompt, read as the judge segment run alone writes it.
-    const shipped = [graph, ...[JUDGE_REVIEW_GRAPH, "change", "quick-change", "judge"].map((t) => parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES[t]))];
+    // the blind judge's and the intent read's prompts, read as each segment run alone writes them, and the climb's stations (FL10).
+    const shipped = [graph, ...[JUDGE_REVIEW_GRAPH, "change", "personal", "judge", "intent", "climb", "prototype"].map((t) => parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES[t]))];
+    // A variant's guide is appended to the station it inherits, so a guide file is used where its words end the prompt.
+    const guides = shipped.flatMap((g) => [...g.nodes.values()].map((n) => n.prompt ?? ""));
     const used = new Set(shipped.flatMap((g) => [...g.nodes.values()].flatMap((n) => [n.prompt, n.script])));
-    for (const text of Object.values(LINE_TEMPLATE_FILES)) expect(used.has(text)).toBe(true);
+    for (const [ref, text] of Object.entries(LINE_TEMPLATE_FILES)) if (guides.some((p) => p.trimEnd().endsWith(text.trimEnd()))) used.add(text);
+    // A partial (change/direct_return.md) is used where a used file takes it in with `@include`.
+    const included = new Set(Object.entries(LINE_TEMPLATE_FILES).flatMap(([ref, text]) => [...text.matchAll(/^@include[ \t]+(\S+)[ \t]*$/gm)].map((m) => path.posix.normalize(path.posix.join(path.posix.dirname(ref), m[1])))));
+    for (const [ref, text] of Object.entries(LINE_TEMPLATE_FILES)) expect({ ref, used: used.has(withTemplateIncludes(text, ref, LINE_TEMPLATE_FILES)) || included.has(ref) }).toEqual({ ref, used: true });
   });
 
   test("inlineTemplateFiles writes a DOT string the parser reads back exactly", () => {
@@ -114,9 +122,11 @@ describe("line.cast template", () => {
       "task_id", "task_title", "task_description", "acceptance_criteria", "task_status", "execution_status",
       "review_verdict", "review_note", "handoff", "handoff_note", "goal_ref", "category", "risk", "readiness", "readiness_note",
       "assignee", "project_path", "default_branch", "run_id", "run_date", "worktree", "branch", "human_message", "goal", "outcome",
-      "run_dir", "cause_history", "last_error", "sent_back", ...Object.keys(EMPTY_VARS),
+      "run_dir", "cause_history", "last_error", "sent_back", "diff_base", ...Object.keys(EMPTY_VARS),
+      // What the checkout says before the run (startFacts.ts).
+      "ship_mode",
       // A change frozen from a session (frozenChangeContext): empty on a run with none.
-      "change_session",
+      "change_session", "change_files",
       // The station running, as the graph names it (runNodeLoop).
       "station_id",
     ]);
@@ -152,12 +162,13 @@ describe("line.cast template", () => {
     const fromStart = reach("start", next);
     expect([...graph.nodes.keys()].filter((id) => !fromStart.has(id))).toEqual([]);
     const toExit = reach("exit", (id) => graph.edges.filter((e) => e.to === id).map((e) => e.from));
-    // The two exits that end a run on purpose are ends too.
-    const stops = ["stopped", "rejected"];
-    expect([...fromStart].filter((id) => !toExit.has(id))).toEqual(stops);
+    // The exits that end a run on purpose are ends too.
+    const stops = ["stopped", "rejected", "ci_red"];
+    expect([...fromStart].filter((id) => !toExit.has(id)).sort()).toEqual([...stops].sort());
     expect(stops.map((id) => [graph.nodes.get(id)?.type, graph.nodes.get(id)?.stop])).toEqual([
       ["exit", "$handoff_note"],
       ["exit", "The reviewer rejected the change. $review_note"],
+      ["exit", "Not merged: CI stayed red after three rounds back to the builder. The last CI brief is the task's latest blocker comment."],
     ]);
     // Only the exits are dead ends.
     expect([...graph.nodes.keys()].filter((id) => next(id).length === 0)).toEqual(["exit", ...stops]);
@@ -261,9 +272,26 @@ describe("line.cast template", () => {
     expect(fired("eval", { outcome: "success" })).toEqual(["review"]);
   });
 
-  test("review keeps its verdict routing; approve goes to the card; a refused card goes back to its writer", () => {
+  test("review keeps its verdict routing; approve goes to the card, or to rebase once Ship was answered; a refused card goes back to its writer", () => {
     expect(from(graph, "implement")).toEqual(["verify:handoff = done", "stopped:handoff = needs_context or handoff = blocked"]);
-    expect(from(graph, "review")).toEqual(["card_draft:review_verdict = approve", "implement:review_verdict = changes and category != line", "implement_line:review_verdict = changes and category = line", "rejected:review_verdict = reject"]);
+    expect(from(graph, "review")).toEqual([
+      "card_draft:review_verdict = approve and human.gate.selected != S",
+      "rebase:review_verdict = approve and human.gate.selected = S",
+      "implement:review_verdict = changes and category != line",
+      "implement_line:review_verdict = changes and category = line",
+      "rejected:review_verdict = reject",
+    ]);
+    // Before any answer, and after a Revise, an approved change goes to the card; after Ship, a fix round lands without one.
+    expect(fired("review", { review_verdict: "approve" })).toEqual(["card_draft"]);
+    expect(fired("review", { review_verdict: "approve", "human.gate.selected": "R" })).toEqual(["card_draft"]);
+    expect(fired("review", { review_verdict: "approve", "human.gate.selected": "S" })).toEqual(["rebase"]);
+    expect(fired("review", { review_verdict: "changes", "human.gate.selected": "S", category: "code" })).toEqual(["implement"]);
+    expect(fired("review", { review_verdict: "reject", "human.gate.selected": "S" })).toEqual(["rejected"]);
+    // A fix round's rebase and a CI round's build spend no visit: the caps are the default branch moving and ci_red_rounds.
+    expect(graph.edges.filter((e) => e.free_visit).map((e) => `${e.from}->${e.to}:${e.free_visit}`)).toEqual(["review->rebase:rebase", "ship->implement:implement", "ship->implement_line:implement_line"]);
+    // Rebase: the Ship answer's own visit plus three for the default branch moving; fix rounds' rebases are free.
+    expect([graph.nodes.get("rebase")?.max_visits, graph.nodes.get("rebase")?.max_free_visits]).toEqual([4, 6]);
+    expect([graph.nodes.get("implement")?.max_free_visits, graph.nodes.get("implement_line")?.max_free_visits]).toEqual([3, 3]);
     expect(graph.nodes.get("review")?.reviewer).toBe(true);
     expect(graph.nodes.get("implement")?.reviewer).toBeUndefined();
     expect(from(graph, "card_draft")).toEqual(["card_write:"]);
@@ -274,9 +302,24 @@ describe("line.cast template", () => {
 
   test("ship: a landed ship watches the cause, with or without a ship command; a refused ship ends the run", () => {
     expect(fired("ship", { outcome: "success", ...EMPTY_VARS })).toEqual(["watch"]);
-    expect(fired("ship", { outcome: "success", ...UNION_VARS })).toEqual(["watch"]);
-    expect(fired("ship", { outcome: "failure", "ship.exit_code": "1", ...UNION_VARS })).toEqual(["exit"]);
+    expect(fired("ship", { outcome: "success", ...ACME_VARS })).toEqual(["watch"]);
+    expect(fired("ship", { outcome: "failure", "ship.exit_code": "1", ...ACME_VARS })).toEqual(["exit"]);
     expect(fired("ship", { outcome: "failure", "ship.exit_code": "1", ...EMPTY_VARS })).toEqual(["exit"]);
+    expect(fired("ship", { outcome: "failure", "ship.exit_code": "3", ...ACME_VARS })).toEqual(["rebase"]);
+  });
+
+  test("ship: CI red (exit 7) goes back to the builder for three rounds a run, and a fourth red ends it not merged", () => {
+    const red = (rounds: number, category = "code") => ({ outcome: "failure", "ship.exit_code": "7", "ship.json": JSON.stringify({ ci_red_rounds: rounds }), category });
+    for (const n of [1, 2, 3]) {
+      expect(fired("ship", red(n))).toEqual(["implement"]);
+      expect(fired("ship", red(n, "line"))).toEqual(["implement_line"]);
+    }
+    expect(fired("ship", red(4))).toEqual(["ci_red"]);
+    expect(fired("ship", red(4, "line"))).toEqual(["ci_red"]);
+    expect(graph.nodes.get("ci_red")?.label).toBe("Not merged: CI stayed red");
+    expect(graph.nodes.get("ci_red")?.stop).toStartWith("Not merged: CI stayed red");
+    // Each builder's prompt names the brief the ship station wrote.
+    for (const id of ["implement", "implement_line"]) expect(graph.nodes.get(id)?.prompt).toContain("When Ship sent it back, CI went red on the landing and nothing shipped: the CI brief, the same text as the task's latest blocker comment, is `$run_dir/$run_id-ci-brief.md`.");
   });
 
   test("the template names no path or tool of one project: everything per project comes from the profile", () => {
@@ -302,18 +345,18 @@ describe("line.cast template", () => {
     };
   };
 
-  test("renders with Union's profile: its commands, principles, prompting, budget and watch days, and no $line left", () => {
-    const { prompts, scripts } = rendered(UNION_VARS);
+  test("renders with Acme's profile: its commands, principles, prompting, budget and watch days, and no $line left", () => {
+    const { prompts, scripts } = rendered(ACME_VARS);
     for (const t of [...prompts, ...Object.values(scripts)]) expect(t).not.toMatch(/\$line\./);
-    expect(scripts.verify).toContain("bash -c 'bun outreach/backend/scripts/line.ts check --base $default_branch'");
-    expect(scripts.red).toContain("cmd='bun outreach/backend/scripts/line.ts prove --task $task_id --dir $run_dir'");
-    expect(scripts.eval).toContain("cmd='bun outreach/backend/scripts/line.ts eval --base $default_branch --dir $run_dir --out $run_dir/reps.json'");
+    expect(scripts.verify).toContain("bash -c 'bun server/backend/scripts/line.ts check --base $default_branch'");
+    expect(scripts.red).toContain("cmd='bun server/backend/scripts/line.ts prove --task $task_id --dir $run_dir'");
+    expect(scripts.eval).toContain("cmd='bun server/backend/scripts/line.ts eval --base $default_branch --dir $run_dir --out $run_dir/reps.json'");
     expect(scripts.eval).toContain("cast line eval-result --reps \"$dir/reps.json\" --out \"$dir/eval-result.json\"");
     expect(scripts.ship).toContain("--run $run_id --dir $run_dir --into $default_branch'");
     expect(scripts.watch).toBe("cast task update 'ct-1' --watch-days '7'");
     const all = prompts.join("\n");
-    expect(all).toContain("outreach/docs/line/principles.md");
-    expect(all).toContain("outreach/docs/line/prompting.md");
+    expect(all).toContain("server/docs/line/principles.md");
+    expect(all).toContain("server/docs/line/prompting.md");
     expect(all).toContain("about 400 changed lines");
   });
 
@@ -347,7 +390,7 @@ describe("line.cast template", () => {
     expect(review).toContain("$branch");
     expect(review).toContain("$task_title");
     expect(review).toContain("$acceptance_criteria");
-    expect(review).toContain("$default_branch...$branch");
+    expect(review).toContain("$diff_base...$branch");
     expect(review).not.toContain("$task_description");
     expect(review).toContain("cast task verdict $task_id approve|changes|reject --note -");
     expect(graph.nodes.get("analyze")?.prompt).toContain("cast task update $task_id --steps -");
@@ -388,7 +431,7 @@ describe("line.cast station scripts", () => {
     const bin = path.join(tmp, "bin");
     fs.mkdirSync(bin);
     log = path.join(tmp, "cast.log");
-    fs.writeFileSync(path.join(bin, "cast"), `#!/bin/bash\nif [ "$1 $2" = "ws path" ]; then echo "${repo}"; exit 0; fi\nfor a in "$@"; do printf '%s\\n' "$a"; done >> "${log}"\necho --- >> "${log}"\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, "cast"), `#!/bin/bash\nif [ "$1 $2" = "ws path" ]; then echo "${repo}"; exit 0; fi\nfor a in "$@"; do printf '%s\\n' "$a"; done >> "${log}"\necho --- >> "${log}"\nif [ "$1 $2" = "env eval" ] && [ -n "$FAKE_ENV_EVAL" ]; then echo "$FAKE_ENV_EVAL"; fi\nif [ "$1 $2" = "flow landed" ] && [ -n "$FAKE_NOT_LANDED" ]; then echo "$FAKE_NOT_LANDED"; exit ${"$"}{FAKE_LANDED_CODE:-1}; fi\nif [ "$1 $2" = "flow landed" ] && [ -n "$REAL_LANDED" ]; then exec bun "$REAL_LANDED" "$@"; fi\n`, { mode: 0o755 });
     env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
   });
   afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -401,6 +444,8 @@ describe("line.cast station scripts", () => {
     const r = spawnSync("bash", ["-c", expandScriptVars(graph.nodes.get(id)!.script!, ctx)], { cwd: tmp, env: { ...env, ...lineCommandEnv(ctx) }, encoding: "utf-8" });
     return { code: r.status, out: r.stdout, json: extractJsonOutput(r.stdout) as any };
   };
+  // The eval station asks for the goal's environments first; with none it prints nothing.
+  const envEvalCall = (dir: string) => ["env", "eval", "--task", "ct-1", "--out", `${dir}/env-eval.json`];
   const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf-8").split("---\n").filter(Boolean).map((c) => c.trimEnd().split("\n")) : []);
 
   test("red: no reproduction, a passing one, and a failing one", () => {
@@ -527,7 +572,21 @@ describe("line.cast station scripts", () => {
     const evalCmd = { "line.commands.eval": 'pwd > "$run_dir/where"; echo "{}" > "$run_dir/reps.json"; exit 1' };
     expect(run("eval", evalCmd).code).toBe(0);
     expect(fs.realpathSync(fs.readFileSync(path.join(dir, "where"), "utf-8").trim())).toBe(fs.realpathSync(repo));
-    expect(calls()).toEqual([["line", "eval-result", "--reps", `${dir}/reps.json`, "--out", `${dir}/eval-result.json`]]);
+    expect(calls()).toEqual([envEvalCall(dir), ["line", "eval-result", "--reps", `${dir}/reps.json`, "--out", `${dir}/eval-result.json`]]);
+  });
+
+  test("eval reports the goal's environments, branch against base, on the task and in its output, and never decides its exit on them", () => {
+    const dir = runDir();
+    env.FAKE_ENV_EVAL = "L0 acme/smoke: +0.225 [+0.130, +0.320] over 4 cases, better (base ea-2, branch ea-1)";
+    const out = run("eval", { "line.commands.eval": 'echo "{}" > "$run_dir/reps.json"' });
+    delete env.FAKE_ENV_EVAL;
+    expect(out.code).toBe(0);
+    expect(out.out).toContain("L0 acme/smoke: +0.225");
+    expect(calls()).toEqual([
+      envEvalCall(dir),
+      ["task", "comment", "ct-1", "Environments, the branch against its base:", "L0 acme/smoke: +0.225 [+0.130, +0.320] over 4 cases, better (base ea-2, branch ea-1)", "-t", "progress"],
+      ["line", "eval-result", "--reps", `${dir}/reps.json`, "--out", `${dir}/eval-result.json`],
+    ]);
   });
 
   test("eval fails when the command wrote no reps, never reading a stale file, and passes with a note when the project has none", () => {
@@ -537,28 +596,124 @@ describe("line.cast station scripts", () => {
     const crashed = run("eval", { "line.commands.eval": "echo boom; exit 2" });
     expect(crashed.code).toBe(2);
     expect(crashed.out).toContain(`the eval command exited 2 and wrote no ${dir}/reps.json`);
-    expect(calls()).toEqual([]);
+    expect(calls()).toEqual([envEvalCall(dir)]);
     expect(run("eval", {}).code).toBe(0);
-    expect(calls()).toEqual([["task", "comment", "ct-1", "This project's flow profile names no eval command, so the eval station passed without evals and the change is unscored.", "-t", "progress"]]);
+    expect(calls()).toEqual([envEvalCall(dir), envEvalCall(dir), ["task", "comment", "ct-1", "This project's flow profile names no eval command, so the eval station passed without evals and the change is unscored.", "-t", "progress"]]);
   });
 
   test("ship runs the project's ship command and puts the one line it prints on the task; without one it runs Ship, which never merges on its own", () => {
-    const none = run("ship", {});
+    const branch = "codecast/line-ct-1";
+    const landedCall = ["flow", "landed", "--branch", branch, "--as", branch, "--base", "main", "--files", "web/a.ts", "--since", "", "--out", `${runDir()}/merge.json`, "--run", "run_1"];
+    const none = run("ship", { branch, change_files: "web/a.ts", run_id: "run_1", station_id: "ship__ship" });
     expect(none.code).toBe(0);
     expect(calls()).toEqual([
       ["ship", "run", "--task", "ct-1"],
-      ["task", "comment", "ct-1", "Shipping: cast ship run exited 0 and said nothing", "-t", "progress"],
+      // Ship's session merges its pull request later: Land waits for it, an hour at most.
+      [...landedCall, "--wait", "3600", "--node", "ship__ship"],
+      ["task", "comment", "ct-1", "Merged: cast ship run exited 0 and said nothing", "-t", "progress"],
     ]);
     fs.rmSync(log);
-    const ok = run("ship", { branch: "codecast/line-ct-1", run_id: "run_1", "line.commands.ship": 'echo "squashing" >&2; echo; echo "merged $branch for $task_id ($run_id); deploy pending"' });
+    const ok = run("ship", { branch, change_files: "web/a.ts", run_id: "run_1", "line.commands.ship": 'echo "squashing" >&2; echo; echo "merged $branch for $task_id ($run_id); deploy pending"' });
     expect(ok.code).toBe(0);
     expect(ok.out).toContain("squashing");
     const refused = run("ship", { "line.commands.ship": 'echo "not merged: no green eval gate"; exit 1' });
     expect(refused.code).toBe(1);
     expect(calls()).toEqual([
-      ["task", "comment", "ct-1", "Shipped: merged codecast/line-ct-1 for ct-1 (run_1); deploy pending", "-t", "progress"],
-      ["task", "comment", "ct-1", "Not shipped: not merged: no green eval gate", "-t", "blocker"],
+      landedCall,
+      ["task", "comment", "ct-1", "Merged: merged codecast/line-ct-1 for ct-1 (run_1); deploy pending", "-t", "progress"],
+      ["task", "comment", "ct-1", "Not merged: not merged: no green eval gate", "-t", "blocker"],
     ]);
+  });
+
+  // Nov 21 (ct-98322): the profile's ship command applied the change to a working tree and exited 0. Land said
+  // Merged and Deploy waited a week for a commit on main that never came.
+  test("ship fails at Not merged when the land command exited 0 but nothing reached main, and drops a stale merge.json", () => {
+    const branch = "codecast/line-ct-1";
+    const nothing = `Land reported success but ${branch} is not on main: nothing was merged`;
+    fs.mkdirSync(runDir(), { recursive: true });
+    fs.writeFileSync(path.join(runDir(), "merge.json"), '{"sha":"stale"}\n');
+    env.FAKE_NOT_LANDED = nothing;
+    const applied = run("ship", { branch, "line.commands.ship": 'echo "applied to the main checkout"' });
+    const spawned = run("ship", { branch });
+    delete env.FAKE_NOT_LANDED;
+    expect(applied.code).toBe(1);
+    expect(applied.out.trim().split("\n").pop()).toBe(nothing);
+    expect(spawned.code).toBe(1);
+    expect(spawned.out.trim().split("\n").pop()).toBe(nothing);
+    expect(fs.existsSync(path.join(runDir(), "merge.json"))).toBe(false);
+    expect(calls().filter((c) => c[0] === "task")).toEqual([
+      ["task", "comment", "ct-1", `Not merged: ${nothing}`, "-t", "blocker"],
+      ["task", "comment", "ct-1", `Not merged: ${nothing}`, "-t", "blocker"],
+    ]);
+  });
+
+  // Nov 27 (sit, ct-102767 and ct-102776): a repository that ships straight to main ran its ship command, which pushed
+  // the worktree's branch (restore-md) to main and deployed it, and Land said "Land reported success but
+  // codecast/change-ct-N is not on main". The start Land read where the station began came back empty, since the name
+  // in $branch did not resolve there, and with no start a tip main holds never reads as landed.
+  test("ship finds a ship command's landing from the worktree it pushed, whatever $branch names where the station starts", () => {
+    const g = (cwd: string, ...a: string[]) => {
+      const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, encoding: "utf-8" });
+      if (r.status !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`);
+      return r.stdout.trim();
+    };
+    const origin = path.join(tmp, "origin.git");
+    g(tmp, "init", "-q", "--bare", "-b", "main", origin);
+    g(repo, "remote", "add", "origin", origin);
+    g(repo, "checkout", "-q", "-b", "main");
+    fs.writeFileSync(path.join(repo, "a.txt"), "base\n");
+    g(repo, "add", "-A");
+    g(repo, "commit", "-qm", "base");
+    g(repo, "push", "-q", "origin", "main");
+    const fork = g(repo, "rev-parse", "HEAD");
+    g(repo, "checkout", "-q", "-b", "restore-md");
+    fs.writeFileSync(path.join(repo, "a.txt"), "restored\n");
+    g(repo, "commit", "-qam", "restore the markdown");
+    env.REAL_LANDED = path.resolve(import.meta.dir, "..", "index.ts");
+    const shipped = run("ship", { branch: "codecast/change-ct-1", change_files: "a.txt", run_id: "", "line.commands.ship": 'git push -q origin HEAD:main && echo "live: $(git rev-parse --short HEAD)"' });
+    delete env.REAL_LANDED;
+    const head = g(repo, "rev-parse", "HEAD");
+    expect(g(repo, "rev-parse", "origin/main")).toBe(head);
+    expect(shipped.code).toBe(0);
+    expect(fs.readFileSync(path.join(runDir(), "since"), "utf-8").trim()).toBe(fork);
+    expect(JSON.parse(fs.readFileSync(path.join(runDir(), "merge.json"), "utf-8")).sha).toBe(head);
+    expect(calls().find((c) => c[0] === "flow")).toEqual(["flow", "landed", "--branch", head, "--as", "restore-md", "--base", "main", "--files", "a.txt", "--since", fork, "--out", `${runDir()}/merge.json`, "--run"]);
+    expect(calls().filter((c) => c[0] === "task")).toEqual([["task", "comment", "ct-1", `Merged: live: ${head.slice(0, 7)}`, "-t", "progress"]]);
+  });
+
+  test("ship ends at Not merged without a blocker when Ship's pull request is still open after the wait", () => {
+    const open = "The ship session's pull request https://github.com/o/r/pull/7 has not merged after 60m, so this run will not deploy the change";
+    env.FAKE_NOT_LANDED = open;
+    env.FAKE_LANDED_CODE = "2";
+    const waited = run("ship", { branch: "codecast/line-ct-1" });
+    delete env.FAKE_NOT_LANDED;
+    delete env.FAKE_LANDED_CODE;
+    expect(waited.code).toBe(1);
+    expect(waited.out.trim().split("\n").pop()).toBe(open);
+    expect(calls().filter((c) => c[0] === "task")).toEqual([["task", "comment", "ct-1", `Not merged: ${open}`, "-t", "progress"]]);
+  });
+
+  test("ship passes exit 7 through with the brief the command printed as the run's own builder file, counts the run's rounds, and adds no comment of its own", () => {
+    const dir = runDir();
+    const cmd = { run_id: "run_1", "line.commands.ship": 'echo "waiting on CI" >&2; printf "CI is red on PR #12.\\n- unit: auth.test.ts expected 2, got 3\\n"; exit 7' };
+    const first = run("ship", cmd);
+    expect(first.code).toBe(7);
+    // Its whole stdout is the JSON: a bare count, so no path can break it.
+    expect(first.out).toBe('{"ci_red_rounds": 1}\n');
+    expect(fs.readFileSync(path.join(dir, "run_1-ci-brief.md"), "utf-8")).toBe("CI is red on PR #12.\n- unit: auth.test.ts expected 2, got 3\n");
+    expect(run("ship", cmd).json.ci_red_rounds).toBe(2);
+    // The command's own blocker is the brief: nothing goes on the task after it.
+    expect(calls()).toEqual([]);
+    const silent = run("ship", { run_id: "run_1", "line.commands.ship": "exit 7" });
+    expect(silent.code).toBe(7);
+    expect(silent.json.ci_red_rounds).toBe(3);
+    expect(fs.readFileSync(path.join(dir, "run_1-ci-brief.md"), "utf-8")).toContain("read the task's latest blocker comment");
+    // The task's run dir is shared by every run on it: a later run counts its own rounds from 0.
+    expect(run("ship", { ...cmd, run_id: "run_2" }).json.ci_red_rounds).toBe(1);
+    expect(fs.existsSync(path.join(dir, "run_2-ci-brief.md"))).toBe(true);
+    // Exit 3 still asks for a rebase.
+    expect(run("ship", { "line.commands.ship": 'echo "main moved"; exit 3' }).code).toBe(3);
+    expect(calls()).toEqual([["task", "comment", "ct-1", "Rebasing again: main moved", "-t", "progress"]]);
   });
 
   test("dissolve: a miss that did not reproduce, and findings that were the judge's own mistake", () => {

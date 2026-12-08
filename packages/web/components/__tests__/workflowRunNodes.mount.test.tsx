@@ -140,4 +140,61 @@ describe("WorkflowRunNodes", () => {
       unmount();
     }
   });
+
+  test("pl-1077 polish 6: an ended run lists no step it never reached; a long command log reads as how it ended; carried is not a pass", async () => {
+    const log = ["7 paths changed since origin/main", "narrowed: packages/web runs 396 of 983", "… 3225 characters cut …", "red in 921s; logs in /tmp/ci-local-lBtKnP", "Still red after the session's turn on it: the pull request opens, and CI judges it against main."].join("\n");
+    const ended = {
+      _id: "kw3abcdefabcdefabcdefabcdefabcde",
+      status: "failed",
+      current_node_id: "exit",
+      node_statuses: [
+        { node_id: "independent-verify", status: "completed", outcome: "carried", started_at: now - 60_000, completed_at: now - 1_000, result_preview: log },
+      ],
+    };
+    const { container, unmount } = await mount({ run: ended, workflow });
+    try {
+      // Stations the run never reached are not listed at all, folded or not.
+      expect(container.querySelector('[data-step="web-client"]')).toBeNull();
+      expect(container.textContent).not.toContain("Not run");
+      const row = container.querySelector('[data-step="independent-verify"]')!;
+      const line = row.querySelector("p")!.textContent!;
+      expect(line).toContain("Still red after the session's turn");
+      expect(line).not.toContain("/tmp/ci-local");
+      expect(line).not.toContain("characters cut");
+      expect(row.querySelector("[data-step-full-output] pre")?.textContent).toBe(log);
+      // Ended red and the run carried on: never the green check.
+      expect(row.querySelector('[aria-label="red, carried on"]')).not.toBeNull();
+      expect(row.querySelector('[aria-label="completed"]')).toBeNull();
+    } finally {
+      unmount();
+    }
+  });
+
+  test("ct-103008: a landing station that failed before a person merged the change outside the run reads as that merge; a red check stays red", async () => {
+    const flow = { ...workflow, nodes: [workflow.nodes[0], { id: "ci", label: "CI", type: "command" }, { id: "merge", label: "Merge", type: "command" }, workflow.nodes[5]] };
+    const merged = {
+      _id: "kw4abcdefabcdefabcdefabcdefabcde",
+      status: "completed",
+      current_node_id: "exit",
+      merge: { sha: "fec4c95767", outside: true, by: "ashot", at: now - 50_000 },
+      node_statuses: [
+        { node_id: "ci", status: "failed", outcome: "failure", started_at: now - 70_000, completed_at: now - 69_000, result_preview: "test (ubuntu) failed" },
+        { node_id: "merge", status: "failed", outcome: "failure", started_at: now - 60_000, completed_at: now - 59_000, result_preview: "merge is off for this flow; a person turns it on with cast role line --merge on" },
+      ],
+    };
+    const { container, unmount } = await mount({ run: merged, workflow: flow });
+    try {
+      const row = container.querySelector('[data-step="merge"]')!;
+      expect(row.querySelector('[data-step-status="outside"]')).not.toBeNull();
+      expect(row.querySelector('[aria-label="merged outside the run"]')).not.toBeNull();
+      expect(row.querySelector('[aria-label="failed"]')).toBeNull();
+      expect(row.textContent).toContain("Merged outside the run at fec4c95 by ashot");
+      expect(row.textContent).not.toContain("turns it on");
+      const ci = container.querySelector('[data-step="ci"]')!;
+      expect(ci.querySelector('[data-step-status="outside"]')).toBeNull();
+      expect(ci.querySelector('[aria-label="failed"]')).not.toBeNull();
+    } finally {
+      unmount();
+    }
+  });
 });

@@ -10,7 +10,8 @@
 // tested without a browser) and its two writes. The trigger is the site's own
 // control when it has one (`trigger`), so a chip, a switch or a row button all
 // open the same review.
-import { useRef, useState, type ReactNode } from "react";
+import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../ui/dialog";
 import { KeyCap } from "../KeyCap";
 import { isMac } from "../../shortcuts/registry";
@@ -22,7 +23,7 @@ export type SwitchFigure = { value: string; label: string; tone?: "warn" };
 
 /** One fact: a short key and a value a glance takes in (a number, a name, a state). `list` names the things it covers. */
 /** `act`: a press that opens where the fact is managed ("Machines…"); it never does the review's act. */
-export type SwitchRow = { k: string; v: string; tone?: "warn" | "ok"; list?: string[]; act?: { label: string; press: () => void } };
+export type SwitchRow = { k: string; v: string; tone?: "warn" | "ok" | "bad"; list?: string[]; act?: { label: string; press: () => void } };
 
 export type SwitchLedger = {
   /** What turns on, as the control names it: "Auto-start". */
@@ -71,7 +72,7 @@ export type ConsequentialSwitchProps = {
   onPick?: (option: string) => void;
 };
 
-const TONE = { warn: "text-sol-orange", ok: "text-sol-green" } as const;
+const TONE = { warn: "text-sol-orange", ok: "text-sol-green", bad: "text-sol-red" } as const;
 
 export function ConsequentialSwitch({ on, ledger, onTurnOn, onTurnOff, trigger, className, label = "Review", triggerProps, onPick }: ConsequentialSwitchProps) {
   const [reviewing, setReviewing] = useState(false);
@@ -94,11 +95,43 @@ export function ConsequentialSwitch({ on, ledger, onTurnOn, onTurnOff, trigger, 
 const CAPTURE = { capture: true };
 
 /** The review itself: controlled, for a site that opens it from somewhere other than a trigger of its own. */
-export function SwitchReview({ ledger: l, onClose, onConfirm, onPick, children }: { ledger: SwitchLedger; onClose: () => void; onConfirm: () => void; onPick?: (option: string) => void; children?: ReactNode }) {
+/**
+ * `armAfterMs`: the confirm stays dead until the window has been in front this
+ * long, counted from the review opening and again from every focus or return
+ * to visible. A page that grants access to another site (the agent consent
+ * page) uses it so a click meant for something else, a double click or one
+ * timed under a decoy, cannot land on the confirm.
+ */
+function useArmed(ms: number | undefined): boolean {
+  const [armed, setArmed] = useState(!ms);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rearm = useCallback(() => {
+    if (!ms) return;
+    setArmed(false);
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => setArmed(true), ms);
+  }, [ms]);
+  useWatchEffect(() => {
+    rearm();
+    return () => { if (timer.current) clearTimeout(timer.current); };
+  }, [rearm]);
+  useEventListener("focus", rearm, ms ? window : null);
+  useEventListener("visibilitychange", () => { if (document.visibilityState === "visible") rearm(); }, ms ? document : null);
+  return armed;
+}
+
+/**
+ * `fill`: the review is the whole window (a consent window the desktop opens on
+ * its own, /apps/consent): it fills the viewport edge to edge, with the footer
+ * held at the bottom (pinned there while the rest scrolls, when the window is
+ * shorter than the review), instead of floating over a dimmed page.
+ */
+export function SwitchReview({ ledger: l, onClose, onConfirm, onPick, children, armAfterMs, fill }: { ledger: SwitchLedger; onClose: () => void; onConfirm: () => void; onPick?: (option: string) => void; children?: ReactNode; armAfterMs?: number; fill?: boolean }) {
   const cancel = useRef<HTMLButtonElement>(null);
   const [typed, setTyped] = useState("");
+  const armed = useArmed(armAfterMs);
   const unmatched = !!l.typed && typed.trim() !== l.typed.expect.trim();
-  const blocked = !!l.blocked || unmatched;
+  const blocked = !!l.blocked || unmatched || !armed;
   // The modifier makes confirming a chord: a stray Enter, or one meant for the page behind, does nothing.
   useEventListener("keydown", (e) => {
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); e.stopPropagation(); onConfirm(); }
@@ -112,7 +145,9 @@ export function SwitchReview({ ledger: l, onClose, onConfirm, onPick, children }
         onOpenAutoFocus={(e) => { e.preventDefault(); cancel.current?.focus(); }}
         // One column that never grows past the dialog: every part may shrink, nothing may push the edge.
         // Taller than the window, it scrolls (the dialog's cap), so the buttons stay in reach.
-        className="w-[30rem] max-w-[calc(100vw-1.5rem)] grid-cols-[minmax(0,1fr)] gap-0 overflow-x-hidden overflow-y-auto border-sol-border bg-sol-bg p-0 text-sol-text sm:rounded-xl [&>*]:min-w-0"
+        className={fill
+          ? "!left-[50%] !top-0 !flex h-[100dvh] max-h-none w-full max-w-[32rem] !translate-x-[-50%] !translate-y-0 sm:border-x sm:border-sol-border/60 flex-col gap-0 overflow-x-hidden overflow-y-auto rounded-none border-y-0 bg-sol-bg p-0 text-sol-text shadow-none !animate-none sm:rounded-none modern:rounded-none modern:border-y-0 modern:bg-sol-bg modern:shadow-none modern:max-h-none [&>*]:min-w-0 [&>*]:shrink-0 [&>footer]:sticky [&>footer]:bottom-0 [&>footer]:mt-auto [&>footer]:bg-[color-mix(in_srgb,var(--sol-bg-alt)_40%,var(--sol-bg))]"
+          : "w-[30rem] max-w-[calc(100vw-1.5rem)] grid-cols-[minmax(0,1fr)] gap-0 overflow-x-hidden overflow-y-auto border-sol-border bg-sol-bg p-0 text-sol-text sm:rounded-xl [&>*]:min-w-0"}
         data-switch-review={l.name}
       >
         <header className="flex items-start justify-between gap-3 border-b border-sol-border/60 px-5 py-3.5" data-switch-part>
@@ -126,7 +161,7 @@ export function SwitchReview({ ledger: l, onClose, onConfirm, onPick, children }
             </span>
           )}
         </header>
-        <DialogDescription className="sr-only">{l.name}: {l.subject}. {l.confirm}.</DialogDescription>
+        <DialogDescription className="sr-only">{l.subject ? `${l.name}: ${l.subject}` : l.name}. {l.confirm}.</DialogDescription>
 
         {l.alert && (
           <p className="flex items-center gap-2 bg-sol-red px-5 py-2.5 text-[14px] font-semibold text-sol-bg" role="alert" data-switch-alert data-switch-part>
@@ -205,13 +240,15 @@ export function SwitchReview({ ledger: l, onClose, onConfirm, onPick, children }
           </label>
         )}
 
+        {/* Under a coarse pointer both buttons are 44px tall, for a finger. */}
         <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-sol-border/60 bg-sol-bg-alt/40 px-5 py-3 sm:rounded-b-xl" data-switch-part>
-          <button ref={cancel} type="button" onClick={onClose} className="inline-flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-md border border-sol-border px-3 text-[12.5px] text-sol-text-muted hover:text-sol-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sol-blue/50" data-switch-cancel>
-            {l.keep ?? "Keep off"} <KeyCap size="xs">esc</KeyCap>
+          <button ref={cancel} type="button" onClick={onClose} className="inline-flex h-8 shrink-0 [@media(pointer:coarse)]:h-11 items-center gap-2 whitespace-nowrap rounded-md border border-sol-border px-3 text-[12.5px] text-sol-text-muted hover:text-sol-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sol-blue/50" data-switch-cancel>
+            {l.keep ?? "Keep off"} <span data-switch-keys className="inline-flex [@media(pointer:coarse)]:hidden"><KeyCap size="xs">esc</KeyCap></span>
           </button>
-          <Button type="button" variant="orange" size="sm" disabled={blocked} onClick={() => { if (!blocked) onConfirm(); }} title={l.blocked ?? l.confirm} className="ml-auto min-w-0 max-w-full" data-switch-confirm>
+          <Button type="button" variant="orange" size="sm" disabled={blocked} onClick={() => { if (!blocked) onConfirm(); }} title={l.blocked ?? l.confirm} className="ml-auto min-w-0 max-w-full [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:modern:h-11" data-switch-confirm>
             <span className="min-w-0 truncate">{l.blocked ?? l.confirm}</span>
-            {!blocked && <span className="inline-flex shrink-0 items-center gap-0.5"><KeyCap size="xs" tone="onAccent">{isMac ? "⌘" : "ctrl"}</KeyCap><KeyCap size="xs" tone="onAccent">↵</KeyCap></span>}
+            {/* Keyboard hints say nothing to a finger: none under a coarse pointer. */}
+            {!blocked && <span data-switch-keys className="inline-flex shrink-0 items-center gap-0.5 [@media(pointer:coarse)]:hidden"><KeyCap size="xs" tone="onAccent">{isMac ? "⌘" : "ctrl"}</KeyCap><KeyCap size="xs" tone="onAccent">↵</KeyCap></span>}
           </Button>
         </footer>
       </DialogContent>

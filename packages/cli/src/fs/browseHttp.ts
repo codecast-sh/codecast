@@ -6,6 +6,7 @@
  *   GET  /fs/sessions          → sessions per folder on this machine (localSessions.ts)
  *   GET  /fs/exists?p=…&p=…    → which of those absolute paths are directories here
  *   GET  /fs/files?root=<dir>&q=<text> → files in a project matching the text (fileSearch.ts)
+ *   GET  /fs/find?q=<name>     → folders under home whose name holds the text (findDirs.ts)
  *
  * Mounted on the daemon's hook server next to the terminal, vault and browser
  * routes, behind the same envelope of an allowed origin plus the daemon's
@@ -30,12 +31,15 @@ import { execFile } from "../proc.js";
 import { authorizeLocalRequest, corsHeaders, type TerminalServerOptions } from "../terminal/terminalServer.js";
 import { readLocalConfig } from "../config/readLocalConfig.js";
 import { summarizeLocalSessions, type LocalSessionsSummary } from "./localSessions.js";
+import { gitInfoOf } from "./checkoutOf.js";
 
 export interface DirEntry {
   name: string;
   path: string;
-  /** A `.git` lives directly inside — the folder is a repository root. */
+  /** A `.git` lives directly inside (a directory, or a linked worktree's file). */
   repo: boolean;
+  /** For a linked worktree, the checkout it was made from. */
+  checkout?: string;
 }
 
 export interface DirListing {
@@ -57,6 +61,7 @@ export interface BrowseDeps {
   home: () => string;
   readdir: (dir: string) => Promise<fs.Dirent[]>;
   isDir: (p: string) => Promise<boolean>;
+  gitInfo: (p: string) => Promise<{ repo: boolean; checkout?: string }>;
   mkdir: (p: string) => Promise<void>;
   gitInit: (p: string) => Promise<void>;
   localSessions: () => Promise<LocalSessionsSummary>;
@@ -86,6 +91,7 @@ export const defaultBrowseDeps: BrowseDeps = {
   home: () => os.homedir(),
   readdir: (dir) => fs.promises.readdir(dir, { withFileTypes: true }),
   isDir: isDirectory,
+  gitInfo: gitInfoOf,
   mkdir: async (p) => {
     await fs.promises.mkdir(p, { recursive: true });
   },
@@ -137,7 +143,7 @@ export async function listDirectories(
       const full = path.join(dir, name);
       // A symlink is listed only when it points at a directory.
       if (!(await deps.isDir(full))) return null;
-      return { name, path: full, repo: await deps.isDir(path.join(full, ".git")) };
+      return { name, path: full, ...(await deps.gitInfo(full)) };
     }),
   );
   return { home, path: dir, exists: true, dirs: dirs.filter((d): d is DirEntry => d !== null) };
@@ -224,6 +230,10 @@ export function handleFsBrowseHttp(
       if (!root || root === "/") return send(400, { error: "root must be an absolute or ~-relative folder" });
       const { searchProjectFiles } = await import("./fileSearch.js");
       return send(200, await searchProjectFiles(root, parsed.searchParams.get("q") ?? ""));
+    }
+    if (req.method === "GET" && parsed.pathname === "/fs/find") {
+      const { findDirs } = await import("./findDirs.js");
+      return send(200, { home: deps.home(), dirs: await findDirs(parsed.searchParams.get("q") ?? "", deps.home()) });
     }
     if (req.method === "GET" && parsed.pathname === "/fs/sessions") {
       return send(200, await deps.localSessions());

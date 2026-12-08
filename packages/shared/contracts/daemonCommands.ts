@@ -95,6 +95,13 @@ export const DAEMON_COMMANDS = [
   // banner), and enqueue "continue" to each so the delivery rail resumes them
   // on the new account.
   "switch_account",
+  // Sign in to a remote MCP server on this machine (shared/contracts/mcpLogin.ts):
+  // run the agent CLI's own `mcp login <server> --no-browser` in a pane, report
+  // its authorization URL, type in the redirect address the person pasted, and
+  // report the outcome (convex/mcpLogin.ts). args: { started_at, client,
+  // server, cwd? } to start, { started_at, callback } to finish, { started_at,
+  // cancel: true } to stop. Old daemons: "Unknown command".
+  "mcp_login",
   // User clicked "Update now" on the in-app desktop-update banner: apply the
   // published desktop release immediately (force quit + swap + relaunch), rather
   // than waiting for the next app quit. Old daemons: "Unknown command".
@@ -174,6 +181,13 @@ export const DAEMON_COMMANDS = [
   // command" (the session just stays live). There is no wake_session: waking is
   // a resume, so `cast wake` sends resume_session.
   "hibernate_session",
+  // A deploy took the session's own commits live everywhere they go
+  // (convex/retireOnLive.ts): the owning daemon checks the real checkout the
+  // way a run's end retire does (cli workflow/retireOnLive.ts) and retires it
+  // through cliRetireSession, or keeps it. args: { conversation_id,
+  // session_id, root, since, commits: [{ sha, main_at }] newest first }.
+  // Old daemons: "Unknown command" (the session stays).
+  "retire_on_live",
   // Bulk local<->cloud migration (sessionMigrations.ts). Targeted at the
   // batch's EXECUTOR daemon — an online local machine: the source for a move
   // to the cloud, the destination for a move back. The daemon starts a
@@ -233,6 +247,13 @@ export const DAEMON_COMMANDS = [
   // present a new decision. Result: that command's JSON. Old daemons:
   // "Unknown command".
   "line_trial_reask",
+  // "Re-ask" on any other problem's run paused where no answer can land (its
+  // step was renamed or left the flow), from the decision's own page,
+  // targeted at the run's machine. args: { task (ct-N), run, project_path? }.
+  // Runs `cast workflow reask <task> --run <run>` there, which asks that run
+  // of the problem's. Result: that command's JSON. Old
+  // daemons: "Unknown command".
+  "run_reask",
   // Deploy on the line (deploys.md DP2): the Line page's Deploy, targeted at
   // the device that publishes the project's line profile. args: { deploy
   // (dp-N), root }. Runs `cast line deploy run <dp-N>` in the root, detached,
@@ -299,6 +320,16 @@ export const DAEMON_COMMANDS = [
   // regenerates the transcript from the export).
   "export_session",
 ] as const;
+
+/** Commands that start or continue agent work. Sent with no target, they are
+ *  first-claim among the user's machines, and a machine reserved for one job
+ *  (devices.reserved_for) never sees them: its work arrives targeted. */
+export const WORK_STARTING_DAEMON_COMMANDS: ReadonlySet<string> = new Set([
+  "start_session",
+  "resume_session",
+  "run_workflow",
+  "fork_session",
+]);
 
 /** How long a command waits for its daemon: one not picked up by then is
  *  closed with error "expired_ttl" and never runs. */

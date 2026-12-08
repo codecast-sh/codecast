@@ -16,10 +16,10 @@ import { userCanAccessRole } from "./lib/orgAccess";
 import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { avatarOf } from "@codecast/shared/contracts/orgAvatars";
 import { overlapsAmong, planProjectsOf, resolveRoleRef, rolesInBoundary, type ScopeOverlap } from "./orgRoles";
-import { personReportsToMap } from "./orgPeople";
+import { managersMap, profileFields, roleReportsOf, type OrgParty, type RoleReport } from "./orgPeople";
 import { pendingOnLadder } from "./sessionDecisions";
 import { isScopeless, type Scope } from "./lib/orgScope";
-import { capsFor, countersNow, trustOf } from "./lib/orgCaps";
+import { capsFor, countersFor, countersNow, roleHandsToday, trustOf } from "./lib/orgCaps";
 import type { RoleDailyCaps } from "@codecast/shared/contracts/orgCapacity";
 import { findRoleRoutine } from "./lib/orgRoutine";
 import { roleWakeOf } from "@codecast/shared/contracts/rolePlaybook";
@@ -32,6 +32,8 @@ import { isActiveTask } from "@codecast/shared/tasks";
 import { findInitiative } from "./lib/initiativeRef";
 import { canReadCall } from "./transcripts";
 import { docLiveState, docRevision } from "./lib/docBody";
+import { roleCharterOf } from "./lib/roleCharter";
+import { isPriorityCard } from "./lib/priorityCardAccess";
 
 // The org page's read side (docs/architecture/org-roles.md S3, S4): one query
 // returns the workspace's reporting tree — people, roles, anchors, and every
@@ -312,6 +314,14 @@ function orgAnchorRow(a: any, live?: { session?: OrgSession; raw?: any }) {
 // and its standing agent (found by the anchor naming the role or by the role
 // naming the anchor). `mine` is the sessions filed under it, which only the
 // full tree reads.
+// The role's stored counters with today's hands read from their rows
+// (lib/orgCaps roleHandsToday). Tokens stay off: their rows move with every
+// transcript sync, and this feeds the whole org tree.
+async function handsCountedCounters(ctx: Ctx, role: any) {
+  const now = Date.now();
+  return { ...countersFor(role, now), hands: await roleHandsToday(ctx, role, now) };
+}
+
 async function orgRoleRow(ctx: Ctx, role: any, anchors: ReturnType<typeof orgAnchorRow>[], mine?: OrgSession[]) {
   // The last match wins, as a Map built over the anchors would have it.
   const lastOf = (hit: (a: ReturnType<typeof orgAnchorRow>) => boolean) => {
@@ -320,13 +330,17 @@ async function orgRoleRow(ctx: Ctx, role: any, anchors: ReturnType<typeof orgAnc
   };
   const standing = lastOf((a) => !!a.org_role_id && String(a.org_role_id) === String(role._id))
     ?? (role.anchor_id ? lastOf((a) => String(a.anchor_id) === String(role.anchor_id)) : undefined);
-  const [projects, plans] = await Promise.all([
+  const [projects, plans, charter] = await Promise.all([
     Promise.all(role.scope.project_ids.map((id: any) => ctx.db.get(id))),
     Promise.all(role.scope.plan_ids.map((id: any) => ctx.db.get(id))),
+    roleCharterOf(ctx, role),
   ]);
   const live = standing as (typeof standing & { short_id?: string; state?: any; state_line?: any; state_status?: any; state_at?: any }) | undefined;
   return {
     ...role,
+    counters: await handsCountedCounters(ctx, role),
+    // The charter as its doc says it (lib/roleCharter): read here, never stored on the row.
+    charter,
     // The face (org-staffing.md S13): the chosen key, else the handle's
     // default, so every node draws one. Tenure (S10) rides through `...role`.
     avatar: avatarOf(role),
@@ -346,18 +360,20 @@ async function orgRoleRow(ctx: Ctx, role: any, anchors: ReturnType<typeof orgAnc
 // One member as the org payloads carry them, before presence and sessions.
 // A standing agent's bot account sits on the roster for routing; it is a
 // seat's identity, drawn once under its role or anchor, never a person.
-// `reportsTo` is who each member reports to (orgPeople.personReportsToMap).
-function orgPersonRow(user: any, uid: Id<"users">, userId: Id<"users">, roleById: Map<string, string>, reportsTo: Map<string, string>) {
+// `managers` is who each member reports to (orgPeople.managersMap).
+function orgPersonRow(user: any, uid: Id<"users">, userId: Id<"users">, membershipById: Map<string, any>, managers: Map<string, OrgParty[]>) {
   if (!user || user.is_bot) return null;
-  const manager = reportsTo.get(uid.toString());
+  // Everyone they report to, people and roles alike (org-people.md P2, P3).
+  const mine = managers.get(uid.toString()) ?? [];
   return {
     user_id: uid,
     name: user.name ?? user.email ?? "",
     handle: memberHandle(user) ?? undefined,
     image: user.image ?? undefined,
-    role: roleById.get(uid.toString()) ?? "member",
+    role: membershipById.get(uid.toString())?.role ?? "member",
     is_me: uid.toString() === userId.toString(),
-    ...(manager ? { reports_to_user_id: manager as Id<"users"> } : {}),
+    ...(mine.length ? { managers: mine } : {}),
+    ...profileFields(membershipById.get(uid.toString())),
   };
 }
 
@@ -371,12 +387,12 @@ export async function computeOrgTree(ctx: Ctx, userId: Id<"users">, teamId: Id<"
   const scan = await collectOrgSessions(ctx, userId, teamId, now);
   const team = teamId ? await ctx.db.get(teamId) : null;
   const caller = await ctx.db.get(userId);
-  const roleById = new Map(scan.memberships.map((m: any) => [m.user_id.toString(), m.role ?? "member"]));
-  const reportsTo = personReportsToMap(scan.memberships);
+  const membershipById = new Map<string, any>(scan.memberships.map((m: any) => [m.user_id.toString(), m]));
+  const managers = managersMap(scan.memberships, new Set<string>(scan.roles.filter((r: any) => r.status !== "retired").map((r: any) => String(r._id))), scan.roles);
 
   const people = await Promise.all(scan.memberIds.map(async (uid) => {
     const user = uid.toString() === userId.toString() ? caller : await ctx.db.get(uid);
-    const person = orgPersonRow(user, uid, userId, roleById, reportsTo);
+    const person = orgPersonRow(user, uid, userId, membershipById, managers);
     if (!person) return null;
     const mine = scan.byParent.get(`user:${uid.toString()}`) ?? [];
     return {
@@ -470,11 +486,11 @@ export async function computeOrgRoles(ctx: Ctx, userId: Id<"users">, teamId: Id<
   // The members, as identity only: who they are and which is the caller (the
   // role pickers and the chat listeners read that). Presence and the sessions
   // filed under each person are the full tree's.
-  const roleById = new Map<string, string>(memberships.map((m: any) => [m.user_id.toString(), m.role ?? "member"]));
+  const membershipById = new Map<string, any>(memberships.map((m: any) => [m.user_id.toString(), m]));
   const memberIds: Id<"users">[] = teamId ? memberships.map((m: any) => m.user_id) : [userId];
-  const reportsTo = personReportsToMap(memberships);
+  const managers = managersMap(memberships, new Set<string>(roles.filter((r: any) => r.status !== "retired").map((r: any) => String(r._id))), roles);
   const people = await Promise.all(memberIds.map(async (uid) =>
-    orgPersonRow(uid.toString() === userId.toString() ? caller : await ctx.db.get(uid), uid, userId, roleById, reportsTo)));
+    orgPersonRow(uid.toString() === userId.toString() ? caller : await ctx.db.get(uid), uid, userId, membershipById, managers)));
   const anchorRows = anchors.map((a: any) => orgAnchorRow(a));
   return {
     workspace: orgWorkspaceOf(userId, teamId, team, caller),
@@ -1039,6 +1055,8 @@ export async function computeScopeFeed(
           .order("desc")
           .take(take));
         for (const d of asked) {
+          // A priority card is its person's, not an open ask of the session it sits in (lib/priorityCardAccess).
+          if (isPriorityCard(d)) continue;
           const onTask = !!d.task_id && taskShortIds.has(d.task_id.toString());
           const openAsk = !d.task_id && d.status === "pending" && sessionIds.has(d.conversation_id.toString());
           if (onTask || openAsk) decisionById.set(d._id.toString(), d);
@@ -1430,6 +1448,10 @@ export type BriefFacts = {
   // from the brief read against the live rows, and their sessions that changed
   // since the last frame. Empty when nobody reports to it.
   people: BriefPerson[];
+  // The same people as the org chart holds them (org-people.md P2): each
+  // one's short line and what of the area waits on them (decisions in their
+  // queue past a day, open tasks assigned to them), read with the viewer's grants.
+  reports: RoleReport[];
   // Tasks and plans in scope that moved since the role last read its brief
   // (org-staffing.md S25), newest first.
   changed: BriefChange[];
@@ -1541,6 +1563,7 @@ export async function computeBriefFacts(ctx: Ctx, viewerId: Id<"users">, role: a
     briefDoc ? { content: briefDoc.content ?? "", updated_at: briefDoc.updated_at ?? briefDoc._creationTime ?? 0 } : null,
     scan, since, now,
   );
+  const reports = await roleReportsOf(ctx, role, viewerId, now, { memberships: scan.memberships, roles: scan.roles });
 
   return {
     scope: { projects: summary.projects, plans: resolved.plans.map((p) => ({ id: p._id.toString(), short_id: p.short_id, title: p.title, project_id: p.project_id ? String(p.project_id) : undefined })), whole_workspace: whole },
@@ -1551,6 +1574,7 @@ export async function computeBriefFacts(ctx: Ctx, viewerId: Id<"users">, role: a
     project_numbers,
     standing: standingFacts,
     people,
+    reports,
     changed,
     changed_since: since,
     decisions,
@@ -1573,10 +1597,10 @@ export const roleCard = query({
     if (!userId) return null;
     const role = await resolveRoleRef(ctx, args.role_id);
     if (!role || !(await userCanAccessRole(ctx, userId, role))) return null;
-    const [projects, plans, charterDoc, anchor] = await Promise.all([
+    const [projects, plans, charterText, anchor] = await Promise.all([
       Promise.all((role.scope?.project_ids ?? []).map((id: any) => ctx.db.get(id))),
       Promise.all((role.scope?.plan_ids ?? []).map((id: any) => ctx.db.get(id))),
-      role.charter_doc_id ? ctx.db.get(role.charter_doc_id) : Promise.resolve(null),
+      roleCharterOf(ctx, role),
       role.anchor_id ? ctx.db.get(role.anchor_id) : Promise.resolve(null),
     ]);
     const standing: any = (anchor as any)?.conversation_id ? await ctx.db.get((anchor as any).conversation_id) : null;
@@ -1588,7 +1612,6 @@ export const roleCard = query({
       const r: any = await ctx.db.get(role.reports_to.role_id);
       reports_to = r ? { kind: "role", name: r.name, short_id: r.short_id, avatar: avatarOf(r), icon: r.icon ?? undefined } : null;
     }
-    const charterText: string = ((charterDoc as any)?.content ?? role.charter ?? "").trim();
     // The first paragraph, minus a leading markdown heading, capped for a card.
     const charter = charterText.replace(/^#+[^\n]*\n+/, "").split(/\n\s*\n/)[0]?.trim().slice(0, 280) ?? "";
     return {
@@ -1599,7 +1622,7 @@ export const roleCard = query({
         projects: projects.filter(Boolean).map((p: any) => ({ id: p._id.toString(), title: p.title, short_id: p.short_id ?? null })),
         plans: plans.filter(Boolean).map((p: any) => ({ id: p._id.toString(), title: p.title, short_id: p.short_id })),
       },
-      caps: role.caps ?? null, counters: role.counters ?? null,
+      caps: role.caps ?? null, counters: await handsCountedCounters(ctx, role),
       standing_short_id: standing?.short_id ?? null, standing_conversation_id: standing?._id?.toString() ?? null,
       standing_state: standing ? { line: standing.thread_state ?? null, status: standing.thread_state_status ?? null } : null,
     };
@@ -1618,7 +1641,6 @@ export const brief = query({
     // `role` is untyped (resolveRoleRef), so the ids below resolve to the
     // union of every table; the rows are read as plain objects.
     const briefDoc: any = role.brief_doc_id ? await ctx.db.get(role.brief_doc_id) : null;
-    const charterDoc: any = role.charter_doc_id ? await ctx.db.get(role.charter_doc_id) : null;
     const anchor: any = role.anchor_id ? await ctx.db.get(role.anchor_id) : null;
     const standing: any = anchor?.conversation_id ? await ctx.db.get(anchor.conversation_id) : null;
     // The role's routine (org-staffing.md S25): when it last ran and runs next.
@@ -1626,7 +1648,7 @@ export const brief = query({
     return {
       role: {
         _id: role._id, short_id: role.short_id, name: role.name, handle: role.handle, status: role.status,
-        icon: role.icon ?? null,
+        icon: role.icon ?? null, team_id: role.team_id ?? null,
         trust: trustOf(role), reports_to: role.reports_to, review_backend: role.review_backend ?? null,
         authority: role.authority ?? [],
         standing_short_id: standing?.short_id ?? null, standing_conversation_id: standing?._id ?? null,
@@ -1642,7 +1664,7 @@ export const brief = query({
       brief_doc_id: role.brief_doc_id ?? null,
       // What `cast brief edit` computed from this read sends back as its base.
       brief_revision: briefDoc ? docRevision(briefDoc.content, (await docLiveState(ctx, briefDoc._id)).version) : null,
-      charter: charterDoc?.content ?? role.charter ?? "",
+      charter: await roleCharterOf(ctx, role),
       charter_doc_id: role.charter_doc_id ?? null,
     };
   },

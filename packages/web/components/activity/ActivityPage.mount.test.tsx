@@ -6,7 +6,7 @@
 // is gone from it): Modern in its page bar, Classic and Minimal with their own
 // header at the top of the column and their own shapes on every piece. A
 // liveness heartbeat re-renders nothing.
-import { afterAll, describe, expect, mock, spyOn, test } from "bun:test";
+import { afterAll, describe, expect, mock, setSystemTime, spyOn, test } from "bun:test";
 import type { ReactNode } from "react";
 import { JSDOM } from "jsdom";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
@@ -29,7 +29,11 @@ const restore = replaceGlobals({
   ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
   indexedDB: new IDBFactory(), IDBKeyRange,
 });
-afterAll(() => { closeDomWindow(dom); restore(); });
+// The feed's "today" rows sit minutes before now, so the clock is pinned to
+// midday: near midnight they would clamp into the future and fall off the page.
+const midday = new Date(); midday.setHours(12, 0, 0, 0);
+setSystemTime(midday);
+afterAll(() => { closeDomWindow(dom); restore(); setSystemTime(); });
 
 const convexReact = { ...(await import("convex/react")) };
 const client = { query: async () => ({ conversations: [], nextCursor: null }), mutation: async () => null };
@@ -53,7 +57,6 @@ const { useInboxStore } = await import("../../store/inboxStore");
 await hydration;
 hydrationSpy.mockRestore();
 const { ThemeContext } = await import("../ThemeProvider");
-const { settingsDataKey } = await import("../../lib/settingsData");
 const { default: TeamActivityPage } = await import("../../app/team/activity/page");
 const { ActivityPage } = await import("./ActivityPage");
 
@@ -61,7 +64,6 @@ const TEAM = "k97b3xkt3wvhmc3p03dgwxtfr583m6bg";
 const ME = "kd75bs3q5x39xnc7bsjv6wz8wd7z9zy7";
 const SAM = "kd75bs3q5x39xnc7bsjv6wz8wd7zsam1";
 const ANA = "kd75bs3q5x39xnc7bsjv6wz8wd7zana1";
-const ROSTER = settingsDataKey("teamMembers", ME, TEAM)!;
 const NOW = Date.now();
 const startOfToday = new Date(NOW); startOfToday.setHours(0, 0, 0, 0);
 const today = (minutesAgo: number) => Math.max(startOfToday.getTime() + 60_000, NOW - minutesAgo * 60_000);
@@ -114,7 +116,7 @@ function seed() {
   useInboxStore.setState({
     currentUser: { _id: ME, name: "Alex Green" }, clientStateInitialized: true,
     clientState: { ui: { active_team_id: TEAM } }, teams: [{ _id: TEAM, name: "Acme", features: { org: true } }],
-    settingsData: { [ROSTER]: { _id: ROSTER, value: [{ _id: ME }, { _id: SAM }, { _id: ANA }] } },
+    teamMembers: [ME, SAM, ANA].map((_id) => ({ _id, roster_team: TEAM })),
     feedConversations: { [`${TEAM}|`]: FEED }, feedHasMore: { [`${TEAM}|`]: false }, feedCursors: { [`${TEAM}|`]: null },
     sessions: SESSIONS, externalEvents: EVENTS, tasks: TASKS, sessionDecisions: DECISIONS, tabs: [], activeTabId: null,
   } as any);

@@ -442,6 +442,20 @@ describe("org history remaining change kinds", () => {
     const goal = await f.db.get("initiatives_i");
     expect([goal.milestones.length, goal.milestones.at(-1).title, goal.decisions.length]).toEqual([12, "Private beta open", 1]);
   });
+  test("a shape change that retargets a number keeps the window and noise it is read with", async () => {
+    const f = fixture();
+    await f.db.patch("initiatives_i", { metrics: [{ key: "intros_a_week", name: "Intros a week", target: "at least 30", window: "3w", noise: "poisson:1.75" }] });
+    await f.apply({ kind: "initiative_shape", initiative: "in-1", metrics: [{ name: "Intros a week", target: "at least 60" }, { name: "Bounce", target: "under 3%", guardrail: true }] });
+    expect((await f.db.get("initiatives_i")).metrics).toEqual([
+      { key: "intros_a_week", name: "Intros a week", target: "at least 60", window: "3w", noise: "poisson:1.75" },
+      { key: "bounce", name: "Bounce", target: "under 3%", guardrail: true },
+    ]);
+    await f.apply({ kind: "initiative_shape", initiative: "in-1", metrics: [{ name: "Intros a week", target: "at least 60", window: "4w", noise: "poisson" }, { name: "Bounce", target: "under 3%", guardrail: true }] });
+    expect((await f.db.get("initiatives_i")).metrics[0]).toMatchObject({ window: "4w", noise: "poisson" });
+    // A number that turns from a count into a share does not carry a count's noise model.
+    await f.apply({ kind: "initiative_shape", initiative: "in-1", metrics: [{ name: "Intros a week", target: "at least 40%" }] });
+    expect((await f.db.get("initiatives_i")).metrics).toEqual([{ key: "intros_a_week", name: "Intros a week", target: "at least 40%" }]);
+  });
   test("an initiative owner undo removes only the scope it gained", async () => {
     const { performUpdateInitiative } = await import("./initiatives");
     const f = fixture(); const role = await f.role();
@@ -485,21 +499,23 @@ test("a gesture continued after a later edit still finds that edit as a dependen
 // its ended status, and that is the one way the restored state may differ. A
 // kind whose way back is not the log's says so here, with the contract's words.
 const ORG_STATE: Record<string, string[]> = {
-  org_roles: ["status", "name", "handle", "avatar", "charter", "tenure", "review_backend", "reports_to", "scope", "caps", "trust", "anchor_id", "authority", "given_name", "previous_handles", "line_workflow_slug", "hires_freely", "keeps_reports_inside"],
+  org_roles: ["status", "name", "handle", "avatar", "tenure", "review_backend", "reports_to", "scope", "caps", "trust", "anchor_id", "authority", "given_name", "previous_handles", "line_workflow_slug", "hires_freely", "keeps_reports_inside"],
   conversations: ["org_role_id", "standing_role_id", "anchor_id", "acting_user_id", "title", "title_is_custom", "seat_previous", "persistent", "status", "inbox_pinned_at", "owner_user_id"],
   anchors: ["org_role_id", "status"],
   agent_tasks: ["status"],
   tasks: ["status", "status_id", "assignee", "project_id", "closed_at", "review_verdict", "execution_status"],
   plans: ["status", "project_id", "owner_role_id"],
   projects: ["status", "description", "owner_role_id", "goal", "success_metrics", "priority", "non_goals", "risks", "budget"],
-  docs: ["project_id"],
+  docs: ["project_id", "content"],
   initiatives: ["status", "owner", "project_ids", "parent_initiative_id", "metrics", "why", "done_when", "milestones", "questions", "decisions", "sources"],
   session_owners: ["conversation_id", "user_id"],
   org_template_instances: ["phase", "role_id", "version", "pending_upgrade"],
+  team_memberships: ["role", "title", "focus", "labels", "about"],
 };
 const TOMBSTONE: Record<string, string> = { org_roles: "retired", projects: "done", agent_tasks: "cancelled", anchors: "decommissioned", initiatives: "cancelled" };
 // An owner row is the membership it records, so a redo that adds the owner back matches by conversation and person, not row id.
-const stateKey = (table: string, row: any) => table === "session_owners" ? `session_owners:${row.conversation_id}:${row.user_id}` : String(row._id);
+// A membership is the person in the team, so a redo that seats a bot again matches by who and where.
+const stateKey = (table: string, row: any) => table === "session_owners" ? `session_owners:${row.conversation_id}:${row.user_id}` : table === "team_memberships" ? `team_memberships:${row.team_id}:${row.user_id}` : String(row._id);
 function orgState(db: any): Map<string, { table: string; fields: Record<string, unknown> }> {
   const out = new Map();
   for (const [table, fields] of Object.entries(ORG_STATE)) for (const row of db._tables[table] ?? []) out.set(stateKey(table, row), { table, fields: Object.fromEntries(fields.map((k) => [k, row[k] ?? null])) });
@@ -519,6 +535,7 @@ const CASES: Case[] = [
   { kind: "move", setup: (f) => f.role(), change: { kind: "move", handle: "growth", reports_to: MATE } },
   { kind: "retire", setup: (f) => f.role(), change: { kind: "retire", handle: "growth" } },
   { kind: "file_session", setup: (f) => f.role(), change: { kind: "file_session", session: "jx70001", to: "@growth" } },
+  { kind: "person_profile", change: { kind: "person_profile", person: "Mate", title: "Designer", labels: ["design"], evidence: { window_days: 30, sessions: 3, commits: 0, tasks_closed: 1, decisions_answered: 0, calls_led: 0, projects: [] } } },
   { kind: "scope", setup: (f) => f.role(), change: { kind: "scope", handle: "growth", add: ["pr-1"], leave_sessions: true } },
   { kind: "budget", setup: (f) => f.role(), change: { kind: "budget", handle: "growth", caps: { hands_per_day: 8 } } },
   { kind: "trust", setup: (f) => f.role(), change: { kind: "trust", handle: "growth", trust: "understand" } },
@@ -529,10 +546,10 @@ const CASES: Case[] = [
   { kind: "upgrade", setup: async (f) => { await f.role(); f.db._tables.org_templates = [TEMPLATE]; await f.apply(HIRE); }, change: { kind: "upgrade", instance: "seo-1", template: "seo", to: "1.1.0", digest: DIGEST } },
   { kind: "routine", setup: (f) => f.apply({ kind: "role", name: "Growth", handle: "growth", seat: { existing: "jx70001" } }), change: { kind: "routine", handle: "growth", title: "Review", prompt: "Review progress", every: "1d" } },
   { kind: "project_meta", change: { kind: "project_meta", project: "pr-1", goal: "Grow", priority: "p1" } },
-  // A charter edited in place (S7): the row holds the charter before and after, so the undo restores the words.
-  { kind: "charter_edit", setup: async (f) => { const r = await f.role(); await f.db.patch(r._id, { charter: "Keeps paid acquisition on budget and pointed at the funnel." }); }, change: { kind: "charter_edit", handle: "growth", edits: [{ op: "replace", before: "on budget", after: "under budget" }, { op: "add", line: "Reports spend every Monday." }] } },
+  // A charter edited in place (S7): the charter doc's text before and after is the write, so the undo restores the words.
+  { kind: "charter_edit", setup: async (f) => { const r = await f.role(); await f.db.patch(r.charter_doc_id, { content: "Keeps paid acquisition on budget and pointed at the funnel." }); }, change: { kind: "charter_edit", handle: "growth", edits: [{ op: "replace", before: "on budget", after: "under budget" }, { op: "add", line: "Reports spend every Monday." }] } },
   // A role's own settings, each through its own setter: the rename, the switches, the line and the pause all go back.
-  { kind: "role_edit", setup: (f) => f.role(), change: { kind: "role_edit", handle: "growth", name: "Head of Funnel", new_handle: "head-of-funnel", given_name: "Rosa", line: "quick-change", hires_freely: true, keeps_reports_inside: true, paused: true } },
+  { kind: "role_edit", setup: (f) => f.role(), change: { kind: "role_edit", handle: "growth", name: "Head of Funnel", new_handle: "head-of-funnel", given_name: "Rosa", line: "climb", hires_freely: true, keeps_reports_inside: true, paused: true } },
   { kind: "adopt", setup: (f) => f.role(), change: { kind: "adopt", handle: "growth", conversation: "jx70001" } },
   { kind: "file", change: { kind: "file", plan: "pl-1", project: "pr-1" } },
   { kind: "plan_status", change: { kind: "plan_status", plan: "pl-1", status: "done", reason: "finished" } },
@@ -669,11 +686,11 @@ describe("role_edit: a renamed role still answers to its old handle", () => {
   test("a change accepted after the rename finds the role by the handle it was proposed with; a role holding that handle now wins", async () => {
     const f = fixture();
     const grown = await f.role();
-    await f.db.patch(grown._id, { charter: "Owns the funnel on budget." });
+    await f.db.patch(grown.charter_doc_id, { content: "Owns the funnel on budget." });
     expect((await f.apply({ kind: "role_edit", handle: "growth", name: "Head of Funnel", new_handle: "head-of-funnel" })).status).toBe("applied");
     expect(await f.db.get(grown._id)).toMatchObject({ handle: "head-of-funnel", name: "Head of Funnel", previous_handles: ["growth"] });
     expect((await f.apply({ kind: "charter_edit", handle: "growth", edits: [{ op: "replace", before: "on budget", after: "under budget" }] })).status).toBe("applied");
-    expect((await f.db.get(grown._id)).charter).toBe("Owns the funnel under budget.");
+    expect((await f.db.get(grown.charter_doc_id)).content).toBe("Owns the funnel under budget.");
     const fresh = await performCreateRole(f.ctx(), ME as any, { name: "Growth", handle: "growth", team_id: TEAM, scope: { project_ids: [], plan_ids: [] } });
     expect((await f.apply({ kind: "role_edit", handle: "growth", given_name: "Rosa" })).status).toBe("applied");
     expect((await f.db.get(fresh._id)).given_name).toBe("Rosa");

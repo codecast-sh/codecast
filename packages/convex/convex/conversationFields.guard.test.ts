@@ -9,7 +9,7 @@ import {
   TRIAGE_CONVERSATION_FIELDS,
   VISIBILITY_CONVERSATION_FIELDS,
 } from "@codecast/shared/contracts";
-import { PLACEMENT_LIVENESS_FIELDS } from "./conversations";
+import { PLACEMENT_LIVENESS_FIELDS, PLACEMENT_ROW_FIELDS } from "./conversations";
 
 // The manifest (contracts/conversationFields) is the single declaration of what
 // a conversation field is for. Two things have to stay true for it to be worth
@@ -82,6 +82,12 @@ describe("conversation field manifest", () => {
     });
   }
 
+  for (const [name, body] of rowProjections) {
+    test(`${name} carries every conversation field placement reads`, () => {
+      expect(PLACEMENT_ROW_FIELDS.filter((f) => !carries(body, f))).toEqual([]);
+    });
+  }
+
   test("a stamp's derived twin travels with it", () => {
     const [, main] = rowProjections[0];
     for (const twin of Object.values(CONVERSATION_FIELD_TWINS)) {
@@ -98,14 +104,15 @@ describe("conversation field manifest", () => {
   test("the derived allowlists still equal the literals they replaced", () => {
     expect([...PATCHABLE_CONVERSATION_FIELDS].sort()).toEqual([
       "agent_type", "character_avatar", "character_name", "draft_message", "git_root", "inbox_adopted_at", "inbox_deferred_at",
+      "inbox_dimmed_at",
       "inbox_dismissed_at", "inbox_pinned_at", "inbox_rest", "inbox_rest_at", "inbox_snoozed_until", "project_path",
     ]);
     expect([...DISPATCHABLE_CONVERSATION_FIELDS].sort()).toEqual([
-      "character_avatar", "character_name", "inbox_adopted_at", "inbox_deferred_at", "inbox_dismissed_at", "inbox_pinned_at",
+      "character_avatar", "character_name", "inbox_adopted_at", "inbox_closed_at", "inbox_deferred_at", "inbox_dimmed_at", "inbox_dismissed_at", "inbox_pinned_at",
       "inbox_rest", "inbox_rest_at", "inbox_snoozed_until", "inbox_stash_hidden", "inbox_stashed_at", "is_favorite", "title",
     ]);
     expect([...TRIAGE_CONVERSATION_FIELDS].sort()).toEqual([
-      "inbox_adopted_at", "inbox_deferred_at", "inbox_dismissed_at", "inbox_killed_at", "inbox_pinned_at", "inbox_rest",
+      "inbox_adopted_at", "inbox_closed_at", "inbox_deferred_at", "inbox_dismissed_at", "inbox_killed_at", "inbox_pinned_at", "inbox_rest",
       "inbox_rest_at", "inbox_snoozed_until", "inbox_stashed_at", "is_deferred", "is_pinned", "user_rest",
     ]);
     expect(CONVERSATION_FIELD_TWINS).toEqual({

@@ -4,9 +4,12 @@ import { toast } from "sonner";
 import { useEventListener } from "../hooks/useEventListener";
 import { createPortal } from "react-dom";
 import { copyToClipboard } from "../lib/utils";
+import { useShallow } from "zustand/react/shallow";
 import { useInboxStore } from "../store/inboxStore";
-import { addImagePin } from "../lib/reviewActions";
+import { addImagePin, composerPictureIndex, type ComposerPicture } from "../lib/reviewActions";
 import { pinNumbers, type PendingComment } from "../lib/quoteFormat";
+import { messageImageNotes } from "../lib/imageNotes";
+import { MarkerNotes } from "./MarkerNotes";
 import { KeyCap } from "./KeyboardShortcutsHelp";
 import { CommentEditor } from "./MessageReview";
 import { useCurrentUser } from "../hooks/useCurrentUser";
@@ -257,6 +260,13 @@ export function ImageGalleryProvider({ conversationId, onJumpToMessage, quotable
   const current = currentItem && !isGalleryPage(currentItem) ? currentItem : null;
   const currentPins = current ? pinsBySrc.get(current.src) ?? [] : [];
   const currentSrc = current?.src ?? null;
+  // The notes the message that sent this picture wrote for its markers: each
+  // shows beside its marker on hover; a message sent before points were
+  // written lists them under the picture instead.
+  const sentIn = useInboxStore((s) => (current?.messageId && conversationId ? s.messages[conversationId]?.find((m) => m._id === current.messageId) : undefined));
+  const currentNotes = useMemo(() => messageImageNotes(sentIn, current?.storageId), [sentIn, current?.storageId]);
+  const unplacedNotes = currentNotes.filter((n) => !n.point);
+  const [natural, setNatural] = useState<{ src: string; width: number; height: number } | null>(null);
   const hasPrev = currentIndex > 0;
   const hasNext = currentIndex < list.length - 1;
   const count = list.length;
@@ -272,25 +282,10 @@ export function ImageGalleryProvider({ conversationId, onJumpToMessage, quotable
     onJumpToMessage?.(messageId);
   }, [close, onJumpToMessage]);
 
-  // A click on the picture pins a note at that point. The point is measured
-  // against the picture's on-screen box, which already includes any zoom, and
-  // kept as fractions so it maps onto the file the agent receives.
+  // A click on the picture pins a note at that point.
   const pinAt = useCallback((e: React.MouseEvent<HTMLImageElement>) => {
     if (!canPin || !current) return;
-    const img = e.currentTarget;
-    const rect = img.getBoundingClientRect();
-    const clamp = (v: number) => Math.min(1, Math.max(0, v));
-    // A click while a pin on this picture still has no note moves that pin:
-    // the first click missed, it was not a second remark.
-    const store = useInboxStore.getState();
-    const unwritten = (store.reviewComments[conversationId!] ?? [])
-      .find((c) => c.id === store.reviewEditingId && c.image?.src === current.src && !c.body.trim());
-    if (unwritten) store.removeReviewComment(conversationId!, unwritten.id);
-    addImagePin(
-      conversationId!,
-      { ...current, width: img.naturalWidth || undefined, height: img.naturalHeight || undefined },
-      { x: clamp((e.clientX - rect.left) / rect.width), y: clamp((e.clientY - rect.top) / rect.height) },
-    );
+    pinWhereClicked(conversationId!, current, e);
   }, [canPin, current, conversationId]);
 
   return (
@@ -402,7 +397,11 @@ export function ImageGalleryProvider({ conversationId, onJumpToMessage, quotable
                 className={`block max-w-[90vw] object-contain rounded ${count > 1 ? "max-h-[78vh]" : "max-h-[86vh]"} ${
                   canPin && !zoom.zoomed ? "cursor-crosshair" : ""}`}
                 onClick={pinAt}
+                onLoad={(e) => setNatural({ src: e.currentTarget.getAttribute("src") ?? "", width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })}
               />
+              {natural?.src === currentSrc && (
+                <MarkerNotes notes={currentNotes} width={natural.width} height={natural.height} contentClassName="!z-[10002]" />
+              )}
               {currentPins.map((c) => (
                 <ImagePin
                   key={c.id}
@@ -415,6 +414,16 @@ export function ImageGalleryProvider({ conversationId, onJumpToMessage, quotable
                 />
               ))}
             </div>
+            {unplacedNotes.length > 0 && !zoom.zoomed && (
+              <ol className="mt-2 flex max-w-[90vw] flex-col gap-1 text-xs text-white/80" aria-label="Your notes on this picture">
+                {unplacedNotes.map((n) => (
+                  <li key={n.number} className="flex items-start gap-1.5">
+                    <span className="mt-px flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-sol-yellow px-1 text-meta font-bold leading-none text-black">{n.number}</span>
+                    <span className="whitespace-pre-wrap break-words">{n.body}</span>
+                  </li>
+                ))}
+              </ol>
+            )}
             {canPin && !zoom.zoomed && (
               <div className="mt-2 flex items-center gap-1.5 text-meta font-mono text-white/35">
                 <MessageSquarePlus className="h-3 w-3" strokeWidth={2} />
@@ -469,6 +478,148 @@ export function ImageGalleryProvider({ conversationId, onJumpToMessage, quotable
   );
 }
 
+// Pin a note where a click landed on a picture. The point is measured against
+// the picture's on-screen box, which already includes any zoom, and kept as
+// fractions so it maps onto the file the agent receives.
+function pinWhereClicked(
+  conversationId: string,
+  picture: GalleryImage | { src: string; storageId?: string; attached: true },
+  e: React.MouseEvent<HTMLImageElement>,
+) {
+  const img = e.currentTarget;
+  const rect = img.getBoundingClientRect();
+  const clamp = (v: number) => Math.min(1, Math.max(0, v));
+  // A click while a pin on this picture still has no note moves that pin:
+  // the first click missed, it was not a second remark.
+  const store = useInboxStore.getState();
+  const unwritten = (store.reviewComments[conversationId] ?? [])
+    .find((c) => c.id === store.reviewEditingId && c.image?.src === picture.src && !c.body.trim());
+  if (unwritten) store.removeReviewComment(conversationId, unwritten.id);
+  addImagePin(
+    conversationId,
+    { ...picture, width: img.naturalWidth || undefined, height: img.naturalHeight || undefined },
+    { x: clamp((e.clientX - rect.left) / rect.width), y: clamp((e.clientY - rect.top) / rect.height) },
+  );
+}
+
+// A picture attached in the composer, opened large: a click pins a note at
+// that point, as on a picture in the transcript. The note joins the quote
+// batch, and the send names the picture by its [Image N] with the notes drawn
+// on it as numbered markers (lib/reviewActions composerMarkers).
+export function AttachedImage({ conversationId, picture, className, style, onNoteDone }: {
+  conversationId: string;
+  picture: ComposerPicture;
+  className?: string;
+  style?: React.CSSProperties;
+  /** A note was saved or cancelled from its keys: the composer takes focus back. */
+  onNoteDone?: () => void;
+}) {
+  const pinsSig = useInboxStore((s) => JSON.stringify((s.reviewComments[conversationId] ?? [])
+    .filter((c) => c.image?.point && composerPictureIndex([picture], c.image) === 0)
+    .map((c) => [c.id, c.image!.point, c.body])));
+  const { pins, numbers } = useMemo(() => {
+    const comments = useInboxStore.getState().reviewComments[conversationId] ?? [];
+    return {
+      pins: comments.filter((c) => c.image?.point && composerPictureIndex([picture], c.image) === 0),
+      numbers: pinNumbers(comments),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pinsSig, conversationId]);
+  const editingId = useInboxStore((s) => s.reviewEditingId);
+  const { user: author } = useCurrentUser();
+  // A pin's note editor lives on the opened picture: closing the picture
+  // leaves no editor "open" behind.
+  const pinIds = useRef<string[]>([]);
+  pinIds.current = pins.map((c) => c.id);
+  useWatchEffect(() => () => {
+    const s = useInboxStore.getState();
+    if (s.reviewEditingId && pinIds.current.includes(s.reviewEditingId)) s.setReviewEditingId(null);
+  }, [picture.previewUrl]);
+  return (
+    <div className="relative">
+      <img
+        src={picture.previewUrl}
+        alt="Image preview"
+        draggable={false}
+        className={`block cursor-crosshair ${className ?? ""}`}
+        style={style}
+        onClick={(e) => pinWhereClicked(conversationId, { src: picture.previewUrl, storageId: picture.storageId, attached: true }, e)}
+      />
+      {pins.map((c) => (
+        <ImagePin
+          key={c.id}
+          conversationId={conversationId}
+          comment={c}
+          number={numbers.get(c.id) ?? 0}
+          scale={1}
+          editing={editingId === c.id}
+          author={author}
+          onDone={onNoteDone}
+        />
+      ))}
+    </div>
+  );
+}
+
+const EMPTY_COMMENTS: PendingComment[] = [];
+
+// The notes pinned on one of the composer's pictures.
+function pinsOn(comments: readonly PendingComment[], pictures: readonly ComposerPicture[]): PendingComment[] {
+  return comments.filter((c) => c.image?.point && composerPictureIndex(pictures, c.image) >= 0);
+}
+
+// How many notes are pinned on a composer picture, in the corner of its
+// thumbnail, the way the gallery's strip marks a picture with pins.
+export function AttachedImagePinCount({ conversationId, picture }: { conversationId: string; picture: ComposerPicture }) {
+  const count = useInboxStore((s) => pinsOn(s.reviewComments[conversationId] ?? EMPTY_COMMENTS, [picture]).length);
+  if (!count) return null;
+  return (
+    <span
+      className="absolute bottom-0 right-0 flex h-4 min-w-4 items-center justify-center rounded-tl bg-sol-yellow px-0.5 text-meta font-bold leading-none text-black"
+      aria-label={`${count} pinned note${count === 1 ? "" : "s"}`}
+    >
+      {count}
+    </span>
+  );
+}
+
+// The notes pinned on the composer picture that is open large, listed beside
+// the thumbnails. The tray that lists them is hidden then (growing with each
+// note, it shrank the picture), and without this nothing in the composer
+// showed the notes go with the send. The list stays within the thumbnail
+// row's height, so it takes no room from the picture. A click on a note opens
+// its editor on the picture. No picture open, no list.
+export function AttachedImageNotes({ conversationId, picture }: { conversationId: string; picture: ComposerPicture | undefined }) {
+  const comments = useInboxStore(useShallow((s) => (picture ? s.reviewComments[conversationId] ?? EMPTY_COMMENTS : EMPTY_COMMENTS)));
+  const pins = picture ? pinsOn(comments, [picture]) : EMPTY_COMMENTS;
+  if (!pins.length) return null;
+  const numbers = pinNumbers(comments);
+  return (
+    <ol className="flex max-h-16 min-w-0 flex-1 flex-col gap-0.5 overflow-y-auto" aria-label="Pinned notes">
+      {pins.map((c) => (
+        <li key={c.id} className="min-w-0">
+          <button
+            type="button"
+            className="flex w-full min-w-0 items-center gap-1.5 rounded px-1 text-left text-meta text-sol-text-secondary hover:bg-sol-bg-alt hover:text-sol-text"
+            title={c.body || undefined}
+            onClick={(e) => {
+              e.stopPropagation();
+              useInboxStore.getState().setReviewEditingId(c.id);
+            }}
+          >
+            <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-sol-yellow text-meta font-bold leading-none text-black">
+              {numbers.get(c.id) ?? ""}
+            </span>
+            <span className={`truncate ${c.body ? "" : "italic text-sol-text-dim"}`}>{c.body || "No note yet"}</span>
+          </button>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+const noop = () => {};
+
 // A page's window in the lightbox: as tall as an image may be, less the page's
 // toolbar. Read at mount, like the image's viewport-relative cap.
 function pageHeight(withStrip: boolean): number {
@@ -510,13 +661,14 @@ function PageThumb({ slug, active, buttonRef, onClick }: {
 // editor beside it while it is being written. Clicking the dot reopens the
 // note; the editor's corner button takes the pin away. The editor opens
 // toward the middle of the picture so it stays on screen near any edge.
-function ImagePin({ conversationId, comment, number, scale, editing, author }: {
+function ImagePin({ conversationId, comment, number, scale, editing, author, onDone = noop }: {
   conversationId: string;
   comment: PendingComment;
   number: number;
   scale: number;
   editing: boolean;
   author: unknown;
+  onDone?: () => void;
 }) {
   const { x, y } = comment.image!.point!;
   const store = useInboxStore.getState;
@@ -562,7 +714,7 @@ function ImagePin({ conversationId, comment, number, scale, editing, author }: {
               <X className="h-3 w-3" />
             </button>
           </div>
-          <CommentEditor conversationId={conversationId} comment={comment} author={author} onDone={() => {}} />
+          <CommentEditor conversationId={conversationId} comment={comment} author={author} onDone={onDone} />
         </div>
       )}
     </div>

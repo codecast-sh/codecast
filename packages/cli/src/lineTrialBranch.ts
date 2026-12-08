@@ -5,7 +5,8 @@
 // prove loops. Before a trial run starts, the earlier run's worktree, branch
 // and run directory are set aside under a dated name (nothing is deleted:
 // work it left uncommitted is committed onto the set-aside branch), and a new
-// worktree and branch start from origin/main.
+// branch starts from origin/main. Its worktree is made before the first
+// station that uses it (runWorktree.ts usesRunTree), not here.
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "./proc.js";
@@ -21,7 +22,7 @@ function git(cwd: string, args: string[]): { ok: boolean; out: string } {
 }
 
 /** The worktree that has `branch` checked out, if any. */
-function worktreeOf(repo: string, branch: string): string | null {
+export function worktreeOf(repo: string, branch: string): string | null {
   let at: string | null = null;
   for (const line of git(repo, ["worktree", "list", "--porcelain"]).out.split("\n")) {
     if (line.startsWith("worktree ")) at = line.slice(9);
@@ -32,7 +33,13 @@ function worktreeOf(repo: string, branch: string): string | null {
 
 /** The processes working inside `tree`: every one whose current directory is in it. */
 export function processesIn(tree: string, lsofOut?: string): Array<{ pid: number; command: string }> {
-  const out = lsofOut ?? (spawnSync("lsof", ["-a", "-d", "cwd", "-F", "pcn"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 }).stdout ?? "");
+  let out = lsofOut;
+  if (out === undefined) {
+    const r = spawnSync("lsof", ["-a", "-d", "cwd", "-F", "pcn"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024, env: process.env });
+    out = r.stdout ?? "";
+    // No lsof, or one that read nothing (it always lists this process): an unread tree is never taken as empty.
+    if (r.error || !out.trim()) throw new Error(`Could not read which processes sit in ${tree} (lsof ${r.error ? r.error.message : "printed nothing"})`);
+  }
   const found: Array<{ pid: number; command: string }> = [];
   let pid = 0;
   let command = "";
@@ -146,7 +153,7 @@ async function clearTree(tree: string, hands?: RunHands, waitMs = 15_000): Promi
  * worktree, and whether it held uncommitted work. Refused while anything still
  * works in the worktree (clearTree).
  */
-async function freeBranch(repo: string, slug: string, branch: string, task: string, hands?: RunHands): Promise<{ committed: boolean } | null> {
+export async function freeBranch(repo: string, slug: string, branch: string, task: string, hands?: RunHands): Promise<{ committed: boolean } | null> {
   const tree = worktreeOf(repo, branch);
   if (!tree) return null;
   await clearTree(tree, hands);
@@ -200,16 +207,14 @@ export async function freshRunBranch(cwd: string, graph: Pick<WorkflowGraph, "na
     const runDir = lineRunDir(repo, slug);
     if (fs.existsSync(runDir)) fs.renameSync(runDir, lineRunDir(repo, setAside));
   }
-  if (fs.existsSync(path.join(repo, ".codecast", "workspace.toml"))) {
-    // Built here, ready, so the run's hand attaches to it (daemon createWorktree)
-    // rather than to a warm pool slot cut from the checkout's own HEAD.
-    const { acquireWorkspace, releaseWorkspace } = await import("./workspace/lifecycle.js");
-    // A workspace of this name that holds no branch any more (one that broke while it was built) would
-    // refuse the start, and every later one, with no runner to say so (ct-59568): it goes first.
-    if (fs.existsSync(path.join(repo, ".codecast", "workspaces", slug))) await releaseWorkspace(repo, slug);
-    await acquireWorkspace(repo, slug, { branch, startPoint: base });
-  } else if (!git(repo, ["branch", "--no-track", branch, base]).ok) {
-    throw new Error(`Could not start ${branch} from ${base}`);
+  // A workspace of this name that holds no branch any more (one that broke while it was built) would
+  // be taken for the new branch's tree (ct-59568): it goes first.
+  if (fs.existsSync(path.join(repo, ".codecast", "workspaces", slug))) {
+    const { releaseWorkspace } = await import("./workspace/lifecycle.js");
+    await releaseWorkspace(repo, slug);
   }
+  // Only the branch. A run can wait days at Queue before Build, and a 3.4 GB tree per waiting run filled the
+  // Union line hosts' disks (Nov 20 and Nov 23): the runner makes it before the first station that uses it.
+  if (!git(repo, ["branch", "--no-track", branch, base]).ok) throw new Error(`Could not start ${branch} from ${base}`);
   return { slug, branch, base, set_aside: setAside };
 }

@@ -10,12 +10,6 @@
 // in-memory value for the life of the page. Secrets travel only in URL
 // fragments (#o / #ed / #em), never query strings.
 
-// The codecast mark (components/Logo.tsx paths, 1024 canvas). C follows
-// currentColor via the bar's text color; the coral arrow is theme-stable.
-const LOGO_C =
-  "M484.642334,414.398438 C441.085785,414.100739 407.961426,431.836365 389.038177,470.938019 C359.991791,530.957275 397.919464,599.922302 462.212036,610.452393 C488.377197,614.737732 512.859131,609.315125 534.993835,594.283020 C536.985901,592.930176 538.769653,590.998291 541.395325,590.790649 C542.830750,592.057068 542.358704,593.648865 542.360229,595.064209 C542.383118,615.894470 542.245728,636.725830 542.454224,657.553894 C542.495239,661.645569 540.944946,663.478516 537.347595,664.804260 C457.310547,694.300720 365.884827,658.371399 330.527679,577.853210 C318.822357,551.196838 314.364532,523.336731 317.783875,494.457825 C326.474518,421.058838 381.311096,368.253448 444.614929,354.822266 C476.047852,348.153107 507.120667,349.994629 537.405273,361.541992 C541.135986,362.964569 542.456543,364.823730 542.420715,368.821503 C542.237122,389.316772 542.366028,409.814758 542.335571,430.311707 C542.333191,431.888306 542.886780,433.635895 541.039673,435.579559 C524.470764,423.311615 505.857056,415.935822 484.642334,414.398438z";
-const LOGO_ARROW =
-  "M595.160889,540.159180 C602.995361,532.661072 610.436890,525.255066 618.219727,518.227051 C621.594788,515.179443 621.862915,513.288818 618.369263,510.015167 C605.976135,498.402374 593.950073,486.398682 581.638672,474.697052 C578.746277,471.947968 577.631470,469.026062 577.653381,465.050171 C577.786804,440.902161 577.692810,416.752869 577.674988,392.604004 C577.673828,390.969238 577.674927,389.334503 577.674927,387.822937 C580.475952,386.927032 581.524963,388.753571 582.754211,389.949341 C611.163818,417.584045 639.573853,445.218567 667.919434,472.919006 C680.901062,485.605255 693.661133,498.519287 706.712463,511.132599 C709.948914,514.260376 709.647461,516.128052 706.514099,519.115662 C674.820679,549.334167 643.279907,579.712769 611.649353,609.997375 C601.908936,619.323242 592.027832,628.502197 582.202148,637.738831 C581.252808,638.631287 580.419067,639.758240 578.788452,639.713379 C577.032288,638.391235 577.739929,636.409241 577.736206,634.708374 C577.682861,610.393066 577.748169,586.077332 577.625610,561.762512 C577.608215,558.319458 578.534119,555.799866 581.153076,553.487549 C585.892944,549.302612 590.338135,544.783875 595.160889,540.159180z";
 
 // Paths drawn at more than one size (bar chip + empty state, pin button + pin
 // jump), so the shape lives once and the size is the caller's choice.
@@ -24,30 +18,12 @@ const PIN_PATH = `<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><cir
 
 import { escAttr, escHtml } from "./htmlEscape";
 import { MD_THEME_CSS } from "./artifactMarkdown";
-import { PAGE_AGENT_LABELS, PAGE_AGENT_PICKUP_MS } from "@codecast/shared/contracts";
+import { PAGE_AGENT_LABELS, PAGE_AGENT_PICKUP_MS, PAGE_HOSTED_JS } from "@codecast/shared/contracts";
 import { PAGE_GATE_SIGNAL } from "@codecast/shared/render";
+import { PAGE_VIEWS_CSS, PAGE_VIEWS_JS } from "./lib/pageViews";
+import { PAGE_IDENTITY_GLOBAL } from "./lib/castData";
+import { iconSvg, logoSvg, pageShell, topRow } from "./artifactPageShell";
 export { escAttr, escHtml };
-
-// Every icon we inject is built here, and its size rides in an INLINE STYLE,
-// never in the width/height attributes alone. The bar and its panels live in
-// the artifact's own DOM (no shadow root), so the artifact's CSS reaches them —
-// and a width attribute has zero specificity, so one bare rule wins over it.
-// A dashboard that ships `svg{display:block;width:100%;height:auto}` for its
-// charts (a normal thing to write) blew every icon up to panel width. An inline
-// style outranks any host rule short of !important, so the size holds.
-// `display` and `flex` are pinned for the same reason: a host `svg{display:block}`
-// would drop an icon onto its own line inside a text link.
-function iconStyle(size: number): string {
-  return `width:${size}px;height:${size}px;display:inline-block;vertical-align:middle;flex:none;max-width:none;min-width:0`;
-}
-
-function iconSvg(size: number, body: string, opts?: { sw?: number; stroke?: string }): string {
-  return `<svg width="${size}" height="${size}" style="${iconStyle(size)}" viewBox="0 0 24 24" fill="none" stroke="${opts?.stroke ?? "currentColor"}" stroke-width="${opts?.sw ?? 2}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
-}
-
-function logoSvg(size = 22): string {
-  return `<svg width="${size}" height="${size}" style="${iconStyle(size)}" viewBox="290 340 440 340" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path fill="currentColor" d="${LOGO_C}"/><path fill="currentColor" d="${LOGO_ARROW}"/></svg>`;
-}
 
 export interface BrandOpts {
   title: string;
@@ -80,6 +56,9 @@ export interface BrandOpts {
   // A publishing session exists: comments can be sent to its agent, and the
   // bar shows the agent's state.
   hasAgent?: boolean;
+  // The menu offers Install as app (docs/architecture/installed-apps.md):
+  // false when the page's team turned installs off.
+  installable?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -133,6 +112,7 @@ function barHtml(o: BrandOpts): string {
     editMode: o.editMode ?? "owner",
     gated: o.gated ?? { password: false, email: false },
     hasAgent: !!o.hasAgent,
+    installable: !!o.installable,
     agentLabels: PAGE_AGENT_LABELS,
     agentPickupMs: PAGE_AGENT_PICKUP_MS,
   };
@@ -228,6 +208,7 @@ function barHtml(o: BrandOpts): string {
   .__cc_panel a { color: inherit; text-decoration: none; }
   .__cc_panel .__cc_row { display: flex; justify-content: space-between; gap: 14px; align-items: baseline; padding: 6px 8px; border-radius: 7px; }
   .__cc_panel .__cc_row:hover { background: var(--cc-hov); }
+  .__cc_panel .__cc_row:focus-visible { background: var(--cc-hov); outline: 2px solid var(--cc-blue); outline-offset: -2px; }
   .__cc_panel .__cc_vlabel { font-weight: 600; color: var(--cc-ink); }
   .__cc_panel a.__cc_cur .__cc_vlabel::after { content: " · current"; font-weight: 400; color: var(--cc-green); }
   .__cc_panel a.__cc_viewing { background: rgba(232,108,93,.12); }
@@ -370,6 +351,7 @@ function barHtml(o: BrandOpts): string {
   #__cc_cpanel .__cc_pendrow { margin: 10px 0 0; padding: 8px 1px 0; border-top: 1px solid var(--cc-line); font-size: 11px; }
   /* Threads: avatar-column grid, replies on a connector line. */
   #__cc_cpanel .__cc_threads { margin: 4px -10px -10px; }
+${PAGE_VIEWS_CSS}
   #__cc_cpanel .__cc_thread { position: relative; padding: 10px 14px 9px; border-top: 1px solid var(--cc-line); }
   #__cc_cpanel .__cc_thread:last-child { border-radius: 0 0 12px 12px; }
   #__cc_cpanel .__cc_thread.__cc_sel { background: rgba(38,139,210,.07); }
@@ -535,10 +517,25 @@ function barHtml(o: BrandOpts): string {
   var ownerKey=frag.get("o")||"";
   var editKey=frag.get("ed")||"";
   var gateEmail=frag.get("em")||"";
-  // Signed-in commenter identity, minted by codecast.sh/pages/auth and carried
-  // back here in the fragment (the sandbox's opaque origin has no storage that
-  // survives navigation, so the fragment IS the session).
+  // Signed-in commenter identity, minted by codecast.sh/pages/auth and handed
+  // over in the fragment. It comes off the address at once, so an address
+  // copied from the bar never signs its reader in as this person. The sandbox's
+  // opaque origin keeps nothing across a reload (no storage, and Chrome drops
+  // its history state), so a reload is signed out again; links this page makes
+  // to itself carry the identity on (navHash). The page's live data client
+  // (lib/castData.ts, cast.state) reads it from the window once it is gone.
   var idTok=frag.get("i")||"";
+  if(idTok)window.${PAGE_IDENTITY_GLOBAL}=idTok;
+  // Unsent drafts carried across that sign-in hop (signinUrl), taken only
+  // with the identity the hop minted: a link holding drafts alone is not
+  // a sign-in coming back, and fills nobody's comment box.
+  var carried=[];
+  if(idTok&&frag.has("dr")){try{var cd=JSON.parse(frag.get("dr")||"");if(Array.isArray(cd))carried=cd;}catch(e){}}
+  if(frag.has("i")||frag.has("dr")){
+    frag.delete("i");frag.delete("dr");
+    try{var fs=frag.toString();history.replaceState(history.state,"",location.pathname+location.search+(fs?"#"+fs:""));}catch(e){}
+  }
+  var navHash=function(){var h=new URLSearchParams(location.hash.replace(/^#/,""));if(idTok)h.set("i",idTok);var s=h.toString();return s?"#"+s:"";};
   // The viewing gates this document cleared, in the query string the origin
   // validated before serving us. Echoed back on every write so the mutation
   // re-checks them: it is reachable without going through this page.
@@ -603,7 +600,7 @@ function barHtml(o: BrandOpts): string {
   // bar inside a 420px frame is mostly bar. The pill still restores it, and
   // an explicit restore ("0") wins over the framed default where storage holds.
   var minKey="__cc_min:"+(CC.slug||location.pathname);
-  var framed=false;try{framed=window.self!==window.top;}catch(e){framed=true;}
+  var framed=${PAGE_HOSTED_JS};
   var setMin=function(on,remember){
     document.documentElement.classList.toggle("__cc_min",on);
     if(remember)sSet(minKey,on?"1":"0");
@@ -813,11 +810,12 @@ function barHtml(o: BrandOpts): string {
   if(idTok){
     api("/cli/artifacts/identity",{slug:CC.slug,token:idTok}).then(function(r){
       meLoaded=true;
-      if(r&&!r.error&&r.name){me=r;}else{idTok="";}
+      if(r&&!r.error&&r.name){me=r;}else{idTok="";carried=[];}
       // Drafts begun before we knew who this is take the owner's default.
       if(steerRole()==="owner")drafts.forEach(function(d){if(!d.agentSet)d.agent=true;});
+      restoreCarried();
       if(typeof renderC==="function"&&cpanel&&!cpanel.hidden)renderC();
-    },function(){meLoaded=true;});
+    },function(){meLoaded=true;restoreCarried();});
   }
   // Who may send comments to the page's agent: the owner (the #o= key, or the
   // owning account) and verified teammates who can see the page. The server
@@ -826,7 +824,17 @@ function barHtml(o: BrandOpts): string {
   var signinUrl=function(){
     var origin="https://codecast.sh";
     try{origin=new URL(CC.shareUrl).origin;}catch(e){}
-    return origin+"/pages/auth?slug="+encodeURIComponent(CC.slug)+"&back="+encodeURIComponent(location.href);
+    var back=location.pathname+location.search;try{var bu=new URL(location.href);keepGates(bu.searchParams);bu.hash="";back=bu.href;}catch(e){}
+    // Signing in leaves this document, and drafts live only in it. They and
+    // this address's fragment (#o and #ed keys) ride in the relay's fragment,
+    // out of its query and so out of request logs, and the relay hands them
+    // back in the page's. A reader who must sign in with Google or GitHub
+    // first carries them through that redirect too.
+    var rf=new URLSearchParams(location.hash.replace(/^#/,""));
+    var keep=drafts.filter(function(d){return d.text.trim();}).map(function(d){return {text:d.text,anchor:d.anchor};});
+    if(keep.length)rf.set("dr",JSON.stringify(keep));
+    var rs=rf.toString();
+    return origin+"/pages/auth?slug="+encodeURIComponent(CC.slug)+"&back="+encodeURIComponent(back)+(rs?"#"+rs:"");
   };
   var avatarNode=function(x){
     if(x&&x.avatar){var im=document.createElement("img");im.className="__cc_av";im.src=x.avatar;im.alt="";im.referrerPolicy="no-referrer";return im;}
@@ -834,22 +842,23 @@ function barHtml(o: BrandOpts): string {
   };
   // Version links stay on whatever host serves this document. r is a
   // cache-buster (new URL → new cache key past the 60s edge/browser cache).
-  // EVERY navigation must carry the gate tokens (m/k/e) and live flag forward,
+  // EVERY navigation must carry the gate tokens (m/k/e), live and view forward,
   // or a reload on a gated page lands back on the password wall. This helper
   // (and the a.back rewrite in pageShell) is the single place that encodes
   // WHERE tokens live: the query string. If gated bundle assets ever move
   // tokens into the path (e.g. /_k/<tok>/ under a base href), both must
   // change in the same commit or in-page nav strands unlocked viewers.
-  var keepHash=location.hash||"";
+  var keepHash=navHash();
+  var keepGates=function(q){if(gateK)q.set("k",gateK);if(gateE)q.set("e",gateE);if(gateM)q.set("m",gateM);if(CC.live)q.set("live","1");};// the tokens read at load: a page that rewrote its query string still links past the gate
   var withQ=function(extra){var q=new URLSearchParams(location.search);var out=new URLSearchParams();
-    ["m","k","e","live"].forEach(function(p){var val=q.get(p);if(val)out.set(p,val);});
-    if(CC.live)out.set("live","1");
+    ["m","k","e","live","view"].forEach(function(p){var val=q.get(p);if(val)out.set(p,val);});
+    keepGates(out);
     Object.keys(extra).forEach(function(p){out.set(p,String(extra[p]));});
     return location.pathname+"?"+out.toString()+keepHash;};
   var verUrl=function(n,current){return withQ(current?{r:n}:{v:n});};
   var reloadFresh=function(){location.href=withQ({r:Date.now()});};
   var latest=document.getElementById("__cc_latest");
-  if(latest)latest.setAttribute("href",verUrl(CC.currentVersion,true));
+  if(latest){latest.setAttribute("href",verUrl(CC.currentVersion,true));latest.addEventListener("click",function(){latest.href=verUrl(CC.currentVersion,true);});}
   // --- panel machinery: dropdowns on desktop, bottom sheets on mobile ---
   var panels=["__cc_hist","__cc_menupanel","__cc_cpanel","__cc_mgr"].map(function(id){return document.getElementById(id);});
   // Sheet mode from the PHYSICAL screen, not the layout viewport: a document
@@ -869,7 +878,8 @@ function barHtml(o: BrandOpts): string {
   document.addEventListener("click",closeAll);
   panels.forEach(function(p){if(p)p.addEventListener("click",function(e){e.stopPropagation();});});
   var fetchMeta=function(cb){fetch(CC.metaUrl,{cache:"no-store"}).then(function(r){return r.json();}).then(cb,function(){});};
-  var setCount=function(){var cc=document.getElementById("__cc_ccount");if(cc)cc.textContent=CC.comments?String(CC.comments):"";};
+  var setCount=function(){var cc=document.getElementById("__cc_ccount");if(!cc)return;
+    var n=savedLoaded?savedHere().length:CC.comments;cc.textContent=n?String(n):"";};
   // --- the page's agent ---
   // The session that made the page, as a quiet chip: idle, working, needs
   // input, and "updating" from a send to the agent until a newer version
@@ -908,7 +918,7 @@ function barHtml(o: BrandOpts): string {
       hist.innerHTML="";
       (m.versions||[]).forEach(function(v){
         var a=document.createElement("a");a.className="__cc_row";
-        a.href=verUrl(v.version,v.version===m.version);
+        a.href=verUrl(v.version,v.version===m.version);a.addEventListener("click",function(){a.href=verUrl(v.version,v.version===m.version);});
         if(v.version===m.version)a.className+=" __cc_cur";
         if(v.version===CC.version)a.className+=" __cc_viewing";
         var l=document.createElement("span");l.className="__cc_vlabel";l.textContent="v"+v.version;
@@ -917,7 +927,7 @@ function barHtml(o: BrandOpts): string {
           var d=document.createElement("a");d.className="__cc_dlink";d.textContent="diff";
           d.href=withQ({diff:v.version+".."+m.version});
           d.title="What changed between v"+v.version+" and v"+m.version;
-          d.addEventListener("click",function(e){e.stopPropagation();});
+          d.addEventListener("click",function(e){e.stopPropagation();d.href=withQ({diff:v.version+".."+m.version});});
           l.appendChild(d);
           if(ownerKey){
             var rb=document.createElement("a");rb.className="__cc_dlink";rb.textContent="restore";rb.href="#";
@@ -951,6 +961,8 @@ function barHtml(o: BrandOpts): string {
   var cpanel=document.getElementById("__cc_cpanel");
   var drafts=[];
   var saved=[],savedLoaded=false;
+  // --- the page's views (lib/pageViews.ts) ---
+${PAGE_VIEWS_JS}
   // Inline reply composers: which thread is open, and per-thread draft text
   // (kept out of the DOM so meta refreshes don't eat what's being typed).
   var replyState={open:null,text:{}};
@@ -1091,11 +1103,13 @@ function barHtml(o: BrandOpts): string {
   var pinTimer=null;
   var renderPins=function(){
     NL.draw();
+    setCount();
+    var here=savedHere();
     var marks=[];
-    saved.forEach(function(c){var an=parseAnchor(c);
+    here.forEach(function(c){var an=parseAnchor(c);
       if(an&&typeof an.t==="number"&&!c.parent_id)marks.push({t:an.t,n:marks.length+1,label:c.author_name+": "+c.text.slice(0,80),avatar:c.author_avatar||undefined,id:c.id});});
     TL.markers(marks);
-    var anchored=saved.filter(function(c){var an=parseAnchor(c);return !!an&&(an.sel||typeof an.x==="number"||typeof an.y==="number");});
+    var anchored=here.filter(function(c){var an=parseAnchor(c);return !!an&&(an.sel||typeof an.x==="number"||typeof an.y==="number");});
     if(!pinLayer&&!anchored.length)return;
     pinsOn().innerHTML="";
     pinNodes=anchored.map(function(c){
@@ -1127,6 +1141,9 @@ function barHtml(o: BrandOpts): string {
     // handler that closes every panel.
     seekTo(c);setTimeout(function(){openC(null,c.id,true);},0);
   });
+  // The page changed view: show that view's pins, and redraw the open panel
+  // unless someone is typing in it.
+  watchViews(function(){renderPins();if(cpanel&&!cpanel.hidden&&!cpanel.contains(document.activeElement))renderC();});
   var refreshSaved=function(cb){fetchMeta(function(m){
     if(!m)return;
     saved=m.comments||[];savedLoaded=true;
@@ -1141,6 +1158,7 @@ function barHtml(o: BrandOpts): string {
     refreshSaved(function(){
       var target=null;saved.forEach(function(x){if(x.id===focusCid)target=x;});
       var tid=target&&target.parent_id?target.parent_id:focusCid;
+      if(leaveForView(target))return;dropC();
       openC(null,tid,true);
       var p=target?posFor(parseAnchor(target)):null;
       if(!p){var top2=null;saved.forEach(function(x){if(x.id===tid)top2=x;});if(top2)p=posFor(parseAnchor(top2));}
@@ -1195,10 +1213,13 @@ function barHtml(o: BrandOpts): string {
   // job, where the name and the send live, so the editor links there.
   var dSeq=0,draftEd=null;
   // A draft's "Send to agent" starts on for the owner and off for a teammate.
-  var newDraft=function(a){var d={id:"d"+(++dSeq),text:"",anchor:a,agent:steerRole()==="owner"};drafts.push(d);return d;};
+  // Every draft records the view it was started on.
+  var newDraft=function(a){if(curView){a=a||{};a.view=curView;}
+    var d={id:"d"+(++dSeq),text:"",anchor:a,agent:steerRole()==="owner"};drafts.push(d);return d;};
   var hasSpot=function(d){return !!(d.anchor&&typeof d.anchor.x==="number"&&typeof d.anchor.y==="number");};
+  var draftHere=function(d){return ((d.anchor&&d.anchor.view)||"")===curView;};
   var draftSrc={sticky:false,hint:"Click anywhere to pin your comment · Esc cancels",
-    notes:function(){var out=[];drafts.forEach(function(d,i){if(hasSpot(d))out.push({key:d.id,n:i+1,x:d.anchor.x,y:d.anchor.y,t:d.anchor.t,body:d.text,snippet:d.anchor.snippet||""});});return out;},
+    notes:function(){var out=[];drafts.forEach(function(d,i){if(hasSpot(d)&&draftHere(d))out.push({key:d.id,n:i+1,x:d.anchor.x,y:d.anchor.y,t:d.anchor.t,body:d.text,snippet:d.anchor.snippet||""});});return out;},
     editing:function(){return draftEd;},
     label:function(nt){return "Draft "+nt.n+" · not posted yet";},
     add:function(pt,snip,t){
@@ -1280,9 +1301,10 @@ function barHtml(o: BrandOpts): string {
   // selected state (deep links and pin jumps — NOT reply-opens).
   var renderC=function(focusIdx,scrollToCid,highlightCid){
     cpanel.innerHTML="";
+    var here=savedHere();
     var head=el("div","__cc_phdr");
     head.appendChild(el("span","__cc_pht","Discussion"));
-    if(saved.length>0)head.appendChild(el("span","__cc_phn",String(saved.length)));
+    if(here.length>0)head.appendChild(el("span","__cc_phn",String(here.length)));
     head.appendChild(el("span","__cc_sp"));
     if(me){
       var mh=el("span","__cc_meid");mh.title="Commenting as "+me.name;
@@ -1291,16 +1313,19 @@ function barHtml(o: BrandOpts): string {
       head.appendChild(mh);
     }else if(meLoaded){
       var sa=document.createElement("a");sa.className="__cc_signin";sa.href=signinUrl();
+      // Drafts typed since this header drew go too: the address is built at the click.
+      sa.addEventListener("click",function(){sa.href=signinUrl();});
       sa.textContent="Sign in";sa.title="Comment with your codecast profile \\u2014 hops to codecast.sh and comes right back";
       head.appendChild(sa);
     }
     cpanel.appendChild(head);
     var body=el("div","__cc_pbody");
     cpanel.appendChild(body);
-    if(!drafts.length&&!saved.length){
+    var ow=viewsElsewhere();
+    if(!drafts.length&&!here.length){
       var em=el("div","__cc_empty");
       var ei=el("div");ei.innerHTML=bigBubbleSvg;em.appendChild(ei);
-      em.appendChild(el("div","__cc_e1","No comments yet"));
+      em.appendChild(el("div","__cc_e1",ow.n?"No comments on this view":"No comments yet"));
       em.appendChild(el("div","__cc_e2","Pin a note on the page, or select text to comment on it."));
       body.appendChild(em);
     }
@@ -1389,14 +1414,14 @@ function barHtml(o: BrandOpts): string {
       pr.appendChild(sa2);
       body.appendChild(pr);
     }
-    if(saved.length){
+    if(here.length){
       // Threads: top-level comments newest-first, replies chronological
       // under their comment. A reply whose thread got resolved away renders
       // as its own top-level row instead of vanishing.
       var topIds={};
-      saved.forEach(function(c){if(!c.parent_id)topIds[c.id]=1;});
+      here.forEach(function(c){if(!c.parent_id)topIds[c.id]=1;});
       var tops=[],repl={};
-      saved.forEach(function(c){
+      here.forEach(function(c){
         if(c.parent_id&&topIds[c.parent_id]){(repl[c.parent_id]=repl[c.parent_id]||[]).push(c);}
         else tops.push(c);
       });
@@ -1471,7 +1496,7 @@ function barHtml(o: BrandOpts): string {
             author_email:gateEmail||undefined,version:CC.version,
             k:gateK||undefined,e:gateE||undefined,m:gateM||undefined,
             deliver:false,owner_key:ownerKey||undefined,identity_token:idTok||undefined,
-            parent_id:tid,comments:[{text:txt}]})
+            parent_id:tid,comments:[viewOfId(tid)?{text:txt,anchor:JSON.stringify({view:viewOfId(tid)})}:{text:txt}]})
           .then(function(r){
             if(!r||r.error){rb.disabled=false;rb.textContent="Reply";return;}
             replyState.open=null;delete replyState.text[tid];
@@ -1510,6 +1535,7 @@ function barHtml(o: BrandOpts): string {
       });
       body.appendChild(threads);
     }
+    if(ow.n)body.appendChild(otherViewsEl(ow.by));
     syncSend();
     if(focusIdx!=null){var t=cpanel.querySelector('[data-i="'+focusIdx+'"] textarea');if(t)t.focus();}
     if(scrollToCid){var sc=cpanel.querySelector('[data-cid="'+scrollToCid+'"]');if(sc)sc.scrollIntoView({block:"nearest"});}
@@ -1545,6 +1571,18 @@ function barHtml(o: BrandOpts): string {
       }
     });
   }
+  // Drafts back from sign-in: in the list again, with the discussion open on
+  // them, once the identity they came with has loaded. Nothing proves the
+  // viewer wrote them (a crafted sign-in link can carry any), so none starts
+  // out going to the page's agent: the owner turns that on per draft.
+  var restoreCarried=function(){
+    var back=carried;carried=[];
+    if(!cpanel)return;
+    back.forEach(function(c){
+      if(c&&typeof c.text==="string"&&c.text.trim())drafts.push({id:"d"+(++dSeq),text:c.text,anchor:c.anchor&&typeof c.anchor==="object"?c.anchor:null,agent:false,agentSet:true});
+    });
+    if(drafts.length){renderPins();openC(drafts.length-1);syncSend();}
+  };
   // --- manage sheet (owner key only) ---
   var mgr=document.getElementById("__cc_mgr");
   var mgrPw=false;
@@ -1693,6 +1731,37 @@ function barHtml(o: BrandOpts): string {
   // --- overflow menu: source, views, edit, manage (owner) ---
   var menuBtn=document.getElementById("__cc_menu");
   var menu=document.getElementById("__cc_menupanel");
+  // Install as app hands the page to the desktop app (codecast://install,
+  // with the gate keys this document cleared), whose install sheet decides
+  // the rest. The page still focused 1.5s later means nothing took it (the app
+  // coming forward takes focus; Chrome flips visibility for a moment even for
+  // a scheme nobody handles, so a passing blur proves nothing), and the menu
+  // offers the desktop app's download instead. The link goes through a hidden
+  // frame, not this document's location: Safari answers a top-level navigation
+  // to a scheme nobody handles with its own "invalid address" alert, which
+  // takes the focus this test reads; a frame's failed navigation is silent.
+  var installApp=function(row){
+    var keys=new URLSearchParams();
+    if(gateK)keys.set("k",gateK);if(gateE)keys.set("e",gateE);if(gateM)keys.set("m",gateM);
+    var ks=keys.toString();
+    var s=row.querySelector("span");if(s)s.textContent="Opening Codecast\u2026";
+    var fr=document.createElement("iframe");fr.style.display="none";fr.setAttribute("aria-hidden","true");
+    fr.src="codecast://install/"+encodeURIComponent(CC.slug)+(ks?"?"+ks:"");
+    document.body.appendChild(fr);setTimeout(function(){fr.remove();},3000);
+    setTimeout(function(){
+      if(document.hidden||!document.hasFocus()){closeAll();return;}
+      menu.innerHTML="";
+      menu.appendChild(el("div","__cc_h2","Get Codecast"));
+      var dl=[["Download for Mac","https://codecast.sh/download/mac"],["Download for Windows","https://codecast.sh/download/windows"]];
+      if(/Win/i.test(navigator.platform||navigator.userAgent||""))dl.reverse();
+      dl.forEach(function(d){
+        var a=el("a","__cc_row");a.href=d[1];a.target="_blank";a.rel="noopener noreferrer";
+        a.appendChild(el("span",null,d[0]));a.addEventListener("click",function(){setTimeout(closeAll,300);});menu.appendChild(a);
+      });
+      show(menu);
+      var first=menu.querySelector("a");if(first)first.focus();
+    },1500);
+  };
   if(menuBtn&&menu){
     menuBtn.addEventListener("click",function(e){
       e.stopPropagation();
@@ -1710,6 +1779,9 @@ function barHtml(o: BrandOpts): string {
       add("View source",function(){var x={src:1};if(CC.version!==CC.currentVersion)x.v=CC.version;location.href=withQ(x);});
       if(ownerKey||editKey||CC.editMode==="link"){
         add("Edit this page",function(){location.href=withQ({edit:1});});
+      }
+      if(CC.installable){
+        var ins=add("Install as app",function(){installApp(ins);});
       }
       if(ownerKey){
         add("Manage sharing…",openManage);
@@ -1793,93 +1865,6 @@ export function brandArtifactHtml(html: string, opts: BrandOpts): string {
 // Standalone pages (gates, source, diff, editor, markdown theme, expired).
 // One shared shell keeps them visually coherent with the bar.
 // ---------------------------------------------------------------------------
-
-function pageShell(title: string, body: string, extra = ""): string {
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="robots" content="noindex">
-<title>${escHtml(title)}</title>
-<style>
-  @import url("https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap");
-  /* Solarized tokens from the web app's globals.css; follows OS scheme. */
-  :root { --ink: #002b36; --mut: #586e75; --dim: rgba(0,43,54,.45); --coral: #e86c5d; --blue: #268bd2; --bg: #fbf5e2; --card: #ffffff; }
-  @media (prefers-color-scheme: dark) {
-    :root { --ink: #fdf6e3; --mut: #93a1a1; --dim: rgba(253,246,227,.45); --blue: #268bd2; --bg: #002b36; --card: #08404e; }
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--mut);
-    font: 400 14px/1.5 "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    -webkit-font-smoothing: antialiased; }
-  ::selection { background: rgba(232,108,93,.25); }
-  .shell { max-width: 860px; margin: 0 auto;
-    padding: 20px calc(16px + env(safe-area-inset-right)) calc(60px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left)); }
-  .top { display: flex; align-items: center; gap: 10px; padding: 4px 0 18px; }
-  .top a.brand { color: #444; display: inline-flex; }
-  .top .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .75; }
-  .top a.back { color: var(--blue); text-decoration: none; white-space: nowrap; padding: 6px 0; }
-  .top a.back:hover { text-decoration: underline; }
-  .card { background: var(--card); border-radius: 12px; box-shadow: 0 1px 6px rgba(0,0,0,.08); padding: 20px;
-    animation: __rise .4s cubic-bezier(.2,.7,.3,1) both; }
-  @keyframes __rise { from { opacity: 0; transform: translateY(10px); } }
-  @media (prefers-reduced-motion: reduce) { .card { animation: none; } }
-  button.primary { all: unset; cursor: pointer; background: var(--coral); color: #fff; font: inherit; font-weight: 600;
-    padding: 10px 18px; border-radius: 8px; text-align: center; -webkit-tap-highlight-color: transparent;
-    transition: background .12s ease, transform .06s ease; }
-  button.primary:hover { background: #d85b4c; }
-  button.primary:active { transform: translateY(1px); }
-  button.primary:disabled { opacity: .55; cursor: default; }
-  button.primary:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
-  button.ghost { all: unset; cursor: pointer; font: inherit; padding: 6px 12px; border-radius: 7px; color: var(--ink);
-    background: rgba(0,0,0,.05); -webkit-tap-highlight-color: transparent; }
-  button.ghost:hover { background: rgba(0,0,0,.1); }
-  input[type=password], input[type=email], input[type=text] { font: inherit; padding: 10px 12px; border: 1px solid var(--dim);
-    border-radius: 8px; width: 100%; background: var(--bg); color: var(--ink); transition: border-color .12s ease, box-shadow .12s ease; }
-  input:focus { outline: none; border-color: var(--coral); box-shadow: 0 0 0 3px rgba(232,108,93,.15); }
-  .err { color: #b3372a; min-height: 1.2em; }
-  .glyph { width: 44px; height: 44px; border-radius: 12px; background: rgba(232,108,93,.1); display: flex;
-    align-items: center; justify-content: center; margin: 0 0 14px; }
-  ${extra}
-</style>
-</head>
-<body>
-<div class="shell">
-${body}
-</div>
-<script>(function(){
-  // Rewrite nav links to stay on THIS origin and carry the gate tokens
-  // (k/e) and live flag: server-built links point at the canonical share
-  // host, which re-runs the gates, and dropping the tokens lands an
-  // unlocked viewer back on the password wall. Each link's own mode params
-  // (edit=1, src=raw) are merged, not replaced, and links without a
-  // fragment inherit location.hash so #o/#ed keys survive into the editor.
-  var q=new URLSearchParams(location.search);
-  document.querySelectorAll("a.back").forEach(function(a){
-    var href=a.getAttribute("href")||"";
-    if(!href||href.charAt(0)==="#")return;
-    var hashAt=href.indexOf("#");
-    var hash=hashAt>=0?href.slice(hashAt):(location.hash||"");
-    var base=hashAt>=0?href.slice(0,hashAt):href;
-    var qAt=base.indexOf("?");
-    var params=new URLSearchParams(qAt>=0?base.slice(qAt+1):"");
-    ["m","k","e","live"].forEach(function(p){var v=q.get(p);if(v)params.set(p,v);});
-    var qs=params.toString();
-    a.href=location.pathname+(qs?"?"+qs:"")+hash;
-  });
-})();</script>
-</body>
-</html>`;
-}
-
-function topRow(title: string, shareUrl: string, backLabel = "← Back to page"): string {
-  return `<div class="top">
-  <a class="brand" href="https://codecast.sh" target="_blank" rel="noopener noreferrer">${logoSvg(22)}</a>
-  <span class="t">${escHtml(title)}</span>
-  <a class="back" href="${escAttr(shareUrl)}">${escHtml(backLabel)}</a>
-</div>`;
-}
 
 const GATE_ICON = { sw: 1.8, stroke: "#e86c5d" };
 const LOCK_SVG = iconSvg(22, `<rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>`, GATE_ICON);

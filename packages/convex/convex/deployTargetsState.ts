@@ -6,7 +6,13 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { conversationFromSessionTrailer, normalizeRepository, resolveTaskLinksFromText } from "./lib/gitRefs";
 import { afterFor, deployStepsOf } from "./deploysView";
 import { ciOf } from "./deployTargetsCi";
-import { canRedeploySha, commitTouchesTarget, groupQueueBySession, type QueueCommit } from "@codecast/shared/contracts/deployTargets";
+import { canRedeploySha, commitTouchesTarget, groupQueueBySession, isLiveVersionBump, type QueueCommit } from "@codecast/shared/contracts/deployTargets";
+import { deviceDisplayName, parseOwnerRepo } from "@codecast/shared/contracts";
+import { liveDeployOf, type DeployPushSummary } from "@codecast/shared/contracts/deploys";
+import type { TargetDevPush } from "@codecast/shared/contracts/deployTargets";
+import { parseWorkspaceKey } from "./lib/accessKeys";
+import { canAccessConversation } from "./lib/access";
+import { sessionPriorityReader, type SessionPriority } from "./lib/sessionPriority";
 
 const DAY = 86_400_000;
 /** Commits on main read for one target's queue. */
@@ -78,14 +84,45 @@ export async function mainCommitsAfter(ctx: any, repository: string, fromSha: st
   return { commits: rows.slice(0, QUEUE_SCAN).reverse(), known: true, truncated: rows.length > QUEUE_SCAN };
 }
 
-export async function queueCommitOf(ctx: any, c: Doc<"commits">, convCache: Map<string, any>, taskCache: Map<string, any>): Promise<QueueCommit> {
+/** What a viewer may see of a queue commit's session: its title, owner, priority and branch only when they may read it. */
+export type QueueReader = { canRead: (conv: Doc<"conversations"> | null) => Promise<boolean>; priorityOf: (conv: Doc<"conversations"> | null) => Promise<SessionPriority | null> };
+
+/** A viewer's QueueReader: each session's access read once (canAccessConversation). */
+export async function queueReaderFor(ctx: any, viewer: Id<"users">, teamId: Id<"teams"> | null): Promise<QueueReader> {
+  const seen = new Map<string, Promise<boolean>>();
+  return {
+    canRead: (conv) => {
+      if (!conv) return Promise.resolve(false);
+      const k = String(conv._id);
+      if (!seen.has(k)) seen.set(k, canAccessConversation(ctx, viewer, conv));
+      return seen.get(k)!;
+    },
+    priorityOf: await sessionPriorityReader(ctx, viewer, teamId),
+  };
+}
+
+/**
+ * One commit waiting on a target. With a viewer (`reader`), a session they may not read is named by id alone; with none
+ * (the auto-deploy sweep) the session is read whole, as the sweep only counts and compares.
+ */
+/** A waiting commit as the queue shows it; its CI is what the target's deciding CI (`ciWorkflow`) says. */
+export async function queueCommitOf(ctx: any, workspace: string, c: Doc<"commits">, convCache: Map<string, any>, taskCache: Map<string, any>, reader?: QueueReader, ciWorkflow?: string): Promise<QueueCommit> {
   let session: QueueCommit["session"] = null;
+  let readable: Doc<"conversations"> | null = null;
   const owner = await commitSession(ctx, c, taskCache);
   if (owner) {
     const key = String(owner.conversation_id);
     if (!convCache.has(key)) convCache.set(key, await ctx.db.get(owner.conversation_id));
     const conv = convCache.get(key);
-    session = { conversation_id: key, short_id: key.slice(0, 7), title: conv?.title ?? null, ...(owner.via === "task" ? { via: "task" as const } : {}) };
+    readable = !reader || (await reader.canRead(conv)) ? conv : null;
+    const priority = readable && reader ? await reader.priorityOf(readable) : null;
+    session = {
+      conversation_id: key, short_id: key.slice(0, 7), title: readable?.title ?? null,
+      ...(readable?.user_id ? { user_id: String(readable.user_id) } : {}),
+      // Always said, null when none: the web store merges rows, and an absent key would keep a removed priority.
+      priority,
+      ...(owner.via === "task" ? { via: "task" as const } : {}),
+    };
   }
   const tasks = [];
   for (const id of c.task_ids ?? []) {
@@ -94,17 +131,77 @@ export async function queueCommitOf(ctx: any, c: Doc<"commits">, convCache: Map<
     const t = taskCache.get(key);
     tasks.push({ task_id: key, short_id: t?.short_id ?? null, title: t?.title ?? null });
   }
-  const ci = await ciOf(ctx, c.repository!, c.sha);
+  const ci = await ciOf(ctx, workspace, c.repository!, c.sha, ciWorkflow);
+  const facts = await commitFacts(ctx, c, readable);
   return {
     sha: c.sha,
-    subject: c.message.split("\n")[0].slice(0, 200),
+    // Whole in practice; bounded so a pathological one-line message cannot bloat a deploy record.
+    subject: c.message.split("\n")[0].slice(0, 1000),
     at: c.main_at ?? c.timestamp,
+    // Queue commits come off main's order (mainCommitsAfter reads by_repository_main past a main_at), so every one has it.
+    main_at: c.main_at!,
     author: c.author_login ?? c.author_name ?? null,
     session,
     tasks,
+    ...facts,
     ci: ci.state,
     ci_url: ci.url,
   };
+}
+
+const DEFAULT_BRANCHES = new Set(["main", "master", "HEAD"]);
+
+/** The branch a commit came from: its pull request's head, else the branch its session worked on; the default branch names nothing. */
+function branchOf(pr: Doc<"pull_requests"> | null, conv: { git_branch?: string } | null): string | null {
+  const branch = pr?.head_ref ?? conv?.git_branch ?? null;
+  return branch && !DEFAULT_BRANCHES.has(branch) ? branch : null;
+}
+
+/** The "(#N)" a subject ends with. */
+const subjectPrNumber = (c: Pick<Doc<"commits">, "message">): number | null => {
+  const n = /\(#(\d+)\)\s*$/.exec(c.message.split("\n")[0])?.[1];
+  return n ? Number(n) : null;
+};
+
+/** Whether a commit is a pull request's squash merge: the pull request's merge commit, or the PR its row records. */
+const squashOf = (c: Pick<Doc<"commits">, "sha" | "pr_number">, pr: Pick<Doc<"pull_requests">, "number" | "merge_commit_sha">) => pr.merge_commit_sha === c.sha || c.pr_number === pr.number;
+
+/**
+ * The pull request a commit on main came from, and whether the commit is its squash merge (squashOf). A linked pull
+ * request (pr_id) holds the commit, squashed or not. A PR the row records or its subject names counts only as its
+ * squash merge: a "(#N)" alone proves nothing, since a revert's subject names the pull request it undoes.
+ */
+async function commitPr(ctx: any, c: Doc<"commits">): Promise<{ pr: Doc<"pull_requests">; squash: boolean } | null> {
+  if (c.pr_id) {
+    const pr: Doc<"pull_requests"> | null = await ctx.db.get(c.pr_id);
+    return pr ? { pr, squash: squashOf(c, pr) } : null;
+  }
+  const n = c.pr_number ?? subjectPrNumber(c);
+  if (n == null || !c.repository) return null;
+  const pr: Doc<"pull_requests"> | null = await ctx.db.query("pull_requests").withIndex("by_repository_number", (q: any) => q.eq("repository", normalizeRepository(c.repository!)).eq("number", n)).first();
+  return pr && squashOf(c, pr) ? { pr, squash: true } : null;
+}
+
+/**
+ * A commit's lines added and removed, or null when nothing recorded them: its files' counts when they carry any (a
+ * checkout's numstat, GitHub's commit API), else its squash merge's pull request's. A push webhook names files with no
+ * line counts (its row's `insertions` counts files) and a main commit a checkout reported stores zeros, so the row's
+ * own `insertions`/`deletions` are never read as lines.
+ */
+function commitLines(c: Pick<Doc<"commits">, "files">, squashed: Pick<Doc<"pull_requests">, "additions" | "deletions"> | null): { insertions: number; deletions: number } | null {
+  const files = c.files ?? [];
+  if (files.some((f) => f.additions || f.deletions)) return { insertions: files.reduce((n, f) => n + f.additions, 0), deletions: files.reduce((n, f) => n + f.deletions, 0) };
+  return squashed?.additions != null && squashed.deletions != null ? { insertions: squashed.additions, deletions: squashed.deletions } : null;
+}
+
+/**
+ * What a Deploys row shows of a commit beyond its subject: its lines, its pull request's number and its branch, from one
+ * read of its pull request. `conv`: its session, only when the viewer may read it.
+ */
+export async function commitFacts(ctx: any, c: Doc<"commits">, conv: { git_branch?: string } | null): Promise<{ insertions?: number; deletions?: number; pr_number: number | null; branch: string | null }> {
+  const found = await commitPr(ctx, c);
+  const lines = commitLines(c, found?.squash ? found.pr : null);
+  return { ...(lines ?? {}), pr_number: c.pr_number ?? found?.pr.number ?? null, branch: branchOf(found?.pr ?? null, conv) };
 }
 
 /** Commits on main as a deploy's record keeps them, each with the session behind it (commitSession) and the tasks it links. */
@@ -115,7 +212,7 @@ export async function deployCommitsOf(ctx: any, rows: Doc<"commits">[]) {
     const owner = await commitSession(ctx, c, taskCache);
     out.push({
       sha: c.sha,
-      subject: c.message.split("\n")[0].slice(0, 200),
+      subject: c.message.split("\n")[0].slice(0, 1000),
       ...(c.author_login || c.author_name ? { author: c.author_login ?? c.author_name } : {}),
       ...(owner ? { conversation_id: owner.conversation_id } : {}),
       ...(c.task_ids?.length ? { task_ids: c.task_ids } : {}),
@@ -124,17 +221,24 @@ export async function deployCommitsOf(ctx: any, rows: Doc<"commits">[]) {
   return out;
 }
 
+export function pushSummary(d: Doc<"deploys">): DeployPushSummary {
+  return { dirty: d.dirty ?? null, machine: d.machine ?? null, pushed_via: d.pushed_via ?? null, adds_count: d.adds?.length ?? 0, drops_count: d.drops?.length ?? 0 };
+}
+
 type DeployAfterCounts = { new_errors: number; regressions: number; reopened: number; quiet: boolean; open: boolean };
 
 /**
  * A deploy as the targets view lists it: the sessions and tasks behind the commits it carried (and the tasks a line
  * deploy carries), and what happened after it went live, in counts (deploysView.afterFor).
  */
-export async function deployLine(ctx: any, d: Doc<"deploys">, caches: { conv: Map<string, any>; task: Map<string, any> }, after?: DeployAfterCounts | null) {
+export async function deployLine(ctx: any, d: Doc<"deploys">, caches: { conv: Map<string, any>; task: Map<string, any> }, after?: DeployAfterCounts | null, reader?: QueueReader) {
   const sessions = [];
   for (const id of new Set((d.commits ?? []).flatMap((c) => (c.conversation_id ? [String(c.conversation_id)] : [])))) {
     if (!caches.conv.has(id)) caches.conv.set(id, await ctx.db.get(id as Id<"conversations">));
-    sessions.push({ conversation_id: id, short_id: id.slice(0, 7), title: caches.conv.get(id)?.title ?? null });
+    const conv = caches.conv.get(id) ?? null;
+    // With a viewer, a session they may not read is named by id alone, as in the queue.
+    const title = !reader || (await reader.canRead(conv)) ? conv?.title ?? null : null;
+    sessions.push({ conversation_id: id, short_id: id.slice(0, 7), title });
   }
   const tasks = [];
   for (const id of new Set([...(d.commits ?? []).flatMap((c) => (c.task_ids ?? []).map(String)), ...d.carries.map((c) => String(c.task_id))])) {
@@ -159,7 +263,8 @@ export async function deployLine(ctx: any, d: Doc<"deploys">, caches: { conv: Ma
     source: d.source,
     started_by: d.started_by?.name ?? null,
     note: d.note ?? null,
-    dirty: d.dirty ?? null,
+    // A list row counts the names; the deploy itself (deploysView.shapeView) lists them.
+    ...pushSummary(d),
     commits: d.commits?.length ?? 0,
     sessions,
     tasks,
@@ -179,11 +284,53 @@ export async function targetDeploys(ctx: any, workspace: string, target: string,
     .take(take);
 }
 
+/** A target's dev pushes, the one saved last first; `after` keeps those saved since then. */
+export async function targetDevPushes(ctx: any, workspace: string, target: string, take: number, after?: number): Promise<Doc<"dev_pushes">[]> {
+  return await ctx.db
+    .query("dev_pushes")
+    .withIndex("by_workspace_target_live", (q: any) => {
+      const range = q.eq("workspace", workspace).eq("target", target);
+      return after == null ? range : range.gt("live_at", after);
+    })
+    .order("desc")
+    .take(take);
+}
+
+/** Whether a dev push of the repository saved after a deploy went live: prod runs someone's working tree on top of it. */
+export async function devPushedOver(ctx: any, d: Doc<"deploys">): Promise<boolean> {
+  const rows = await targetDevPushes(ctx, d.workspace, d.target, 5, d.live_at ?? d.created_at);
+  return rows.some((p) => !p.repository || !d.repository || p.repository === d.repository);
+}
+
+/**
+ * Uncommitted work prod runs on top of a target's live deploy: the dev push saved last after the deploy went live, or
+ * null when there is none (a deploy since put the committed tree back).
+ */
+export async function devPushOver(ctx: any, t: Pick<Doc<"deploy_targets">, "workspace" | "name" | "repository">, live: Doc<"deploys"> | null): Promise<TargetDevPush | null> {
+  const rows = await targetDevPushes(ctx, t.workspace, t.name, 10, live ? live.live_at ?? live.created_at : undefined);
+  const p = rows.find((x) => !x.repository || x.repository === t.repository);
+  if (!p) return null;
+  return { sha: p.sha, machine: p.machine ?? null, by: p.started_by?.name ?? null, at: p.live_at, dirty: p.dirty, adds_count: p.adds.length, drops_count: p.drops.length };
+}
+
+/**
+ * Who publishes a target and the machine its sends run on, named: a change run on another person's machine cannot
+ * send it, and its stop says whose machine can (awaitDeploy.ts).
+ */
+export async function publisherOf(ctx: any, t: Pick<Doc<"deploy_targets">, "publisher_user_id" | "device_id">): Promise<{ name: string | null; machine: string | null }> {
+  const user = await ctx.db.get(t.publisher_user_id);
+  const device = t.device_id
+    ? await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", t.publisher_user_id).eq("device_id", t.device_id)).first()
+    : null;
+  // A row with no daemon label (never beat) has no generated name; a name a person typed still counts.
+  return { name: user?.name ?? user?.github_username ?? null, machine: typeof device?.label === "string" ? deviceDisplayName(device) : (device?.display_name ?? null) };
+}
+
 /** One target's state: live, going out, recent history, and what waits on main. */
-export async function targetState(ctx: any, t: Doc<"deploy_targets">) {
+export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: Id<"users">) {
   const deploys = await targetDeploys(ctx, t.workspace, t.name);
   const deploysHere = deploys.filter((d) => !d.repository || d.repository === t.repository);
-  const live = deploysHere.find((d) => d.status === "live") ?? null;
+  const live = liveDeployOf(deploysHere) ?? null;
   const open = deploysHere.find((d) => d.status === "requested" || d.status === "running") ?? null;
   const convCache = new Map<string, any>();
   const taskCache = new Map<string, any>();
@@ -195,13 +342,19 @@ export async function targetState(ctx: any, t: Doc<"deploy_targets">) {
     return a ? { new_errors: a.new_errors, regressions: a.regressions, reopened: a.reopened, quiet: a.quiet, open: a.open } : null;
   };
   const after = await mainCommitsAfter(ctx, t.repository, live?.sha ?? null);
-  const touching = after.commits.filter((c) => commitTouchesTarget(t.paths, (c.files ?? []).map((f) => f.filename)));
+  const filesOf = (c: Doc<"commits">) => (c.files ?? []).map((f) => f.filename);
+  const touching = after.commits.filter((c) => commitTouchesTarget(t, filesOf(c)));
+  // The release's own version bump for the version now live, committed to main after its cut, waits on nothing.
+  const waiting = touching.filter((c) => !isLiveVersionBump(t, { subject: c.message, files: filesOf(c) }, live?.version));
   const skipped = after.commits.length - touching.length;
   const head = after.commits[after.commits.length - 1] ?? null;
-  const headCi = head ? await ciOf(ctx, t.repository, head.sha) : live?.sha ? await ciOf(ctx, t.repository, live.sha) : null;
+  const headCi = head ? await ciOf(ctx, t.workspace, t.repository, head.sha, t.ci_workflow) : live?.sha ? await ciOf(ctx, t.workspace, t.repository, live.sha, t.ci_workflow) : null;
   // The newest commits are shown whole, with their session, tasks and CI; the rest are counted.
   const shown: QueueCommit[] = [];
-  for (const c of touching.slice(-QUEUE_SHOWN).reverse()) shown.push(await queueCommitOf(ctx, c, convCache, taskCache));
+  // What the viewer may see of each session: its title, owner, priority and branch only when they may read it.
+  const ws = parseWorkspaceKey(t.workspace);
+  const reader = viewer ? await queueReaderFor(ctx, viewer, ws?.type === "team" ? ws.teamId : null) : undefined;
+  for (const c of waiting.slice(-QUEUE_SHOWN).reverse()) shown.push(await queueCommitOf(ctx, t.workspace, c, convCache, taskCache, reader, t.ci_workflow));
   return {
     name: t.name,
     repository: t.repository,
@@ -210,21 +363,31 @@ export async function targetState(ctx: any, t: Doc<"deploy_targets">) {
     live_reader: t.live,
     command: t.command ?? null,
     rollback: t.rollback ?? null,
+    // A target whose deploys run as a workflow rolls back through codecast's own rollback (DP19), with these inputs.
+    workflow: t.workflow ?? null,
+    rollback_inputs: t.rollback_inputs ?? null,
     paths: t.paths,
+    unless: t.unless ?? [],
     can_deploy: t.runs === "here" && !!t.command && !!t.device_id && !!t.root,
     can_redeploy_sha: t.runs === "here" && canRedeploySha(t),
     can_rollback: t.runs === "here" && !!t.rollback,
     device_id: t.device_id ?? null,
     publisher_user_id: String(t.publisher_user_id),
-    live: live ? await deployLine(ctx, live, caches, countsOf(live)) : null,
-    open: open ? { ...(await deployLine(ctx, open, caches)), steps: open.run_id ? await deployStepsOf(ctx, open.run_id) : [] } : null,
-    history: await Promise.all(history.map((d) => deployLine(ctx, d, caches, countsOf(d)))),
+    publisher: await publisherOf(ctx, t),
+    live: live ? await deployLine(ctx, live, caches, countsOf(live), reader) : null,
+    dev_push: await devPushOver(ctx, t, live),
+    // Its commits' shas too: one sent at a commit that touches none of the target's paths says what it sends by these
+    // (splitQueue), as the Deploys page reads them from the team's deploys.
+    open: open ? { ...(await deployLine(ctx, open, caches, undefined, reader)), steps: open.run_id ? await deployStepsOf(ctx, open.run_id) : [], commit_rows: (open.commits ?? []).map((c) => ({ sha: c.sha })) } : null,
+    history: await Promise.all(history.map((d) => deployLine(ctx, d, caches, countsOf(d), reader))),
     last_read: t.last_read ?? null,
     queue: {
       // False when the live sha is not on main as codecast knows it (no deploy yet, or main's order not backfilled).
       known: after.known,
+      // The live commit it counts after: a reader holding a newer live deploy knows this queue is behind it.
+      after_sha: live?.sha ?? null,
       truncated: after.truncated,
-      commits: touching.length,
+      commits: waiting.length,
       // Commits on main after the live sha that touch none of this target's paths: they ship nothing here.
       untouched: skipped,
       head_sha: head?.sha ?? live?.sha ?? null,
@@ -288,3 +451,19 @@ export async function upsertMainCommits(ctx: any, args: { repository: string; te
   }
 }
 
+/** Commits kept on one deploy's record. */
+export const COMMITS_MAX = 200;
+
+export function repositoryArg(raw: string): string {
+  const repository = parseOwnerRepo(raw);
+  if (!repository) throw new Error(`"${raw}" is not an owner/name repository.`);
+  return normalizeRepository(repository);
+}
+
+export async function targetRows(ctx: any, workspace: string, repository?: string): Promise<Doc<"deploy_targets">[]> {
+  const rows: Doc<"deploy_targets">[] = await ctx.db
+    .query("deploy_targets")
+    .withIndex("by_workspace_repository", (q: any) => (repository ? q.eq("workspace", workspace).eq("repository", repository) : q.eq("workspace", workspace)))
+    .take(200);
+  return rows.filter((r) => !r.retired_at);
+}

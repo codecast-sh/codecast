@@ -109,6 +109,16 @@ case "\${CLAUDE_CODE_ENTRYPOINT:-}:\${HOOK_source:-}" in
     ;;
 esac
 
+# Claude Code exports its own entrypoint (sdk-ts, cli) to every Bash command,
+# and a \`claude -p\` started there inherits it instead of recording sdk-cli.
+# Its transcript then reads as an SDK session or a person typing, the daemon
+# cannot tell it is a program's run (headlessRuns.ts), and a run it cannot
+# attribute lands as an inbox card (67 at once from a line station, Nov 30).
+# Claude Code sources CLAUDE_ENV_FILE (SessionStart only) before each command.
+if [ -n "\${CLAUDE_ENV_FILE:-}" ]; then
+  echo "unset CLAUDE_CODE_ENTRYPOINT" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true
+fi
+
 ${SESSION_REGISTER_JOB}
 session_register_job
 `;

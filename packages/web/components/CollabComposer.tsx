@@ -11,14 +11,17 @@ import { useMountEffect } from "../hooks/useMountEffect";
 import { useRunnerSilence } from "../hooks/useRunnerSilence";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { useDocPresence, type PresenceRow } from "../hooks/useDocPresence";
-import { composerPresenceEnabled, typingRows, presenceMember, setCoPresent } from "../lib/composerPresence";
+import { composerPresenceEnabled, hasCoOwner, typingRows, presenceMember, setCoPresent } from "../lib/composerPresence";
+import { useOwnersFromStore } from "./OwnersBadge";
 import { useInboxStore } from "../store/inboxStore";
 import { isConvexId } from "../lib/entityLinks";
-import { PresenceFacepile } from "./PresenceFacepile";
+import { OverflowFace, PresenceFacepile } from "./PresenceFacepile";
 import { SharedQueue } from "./conversation/SharedQueue";
+import { ReaderFace } from "./conversation/ReadingMarks";
 import { KeyCap } from "./KeyCap";
 import { isMac } from "../shortcuts";
 import { useJointComposer } from "../hooks/useJointComposer";
+import { useComposerAutocomplete, useComposerMentionScope, useExpandMentions } from "../hooks/useComposerAutocomplete";
 import { armJointSend, composeJointTurn } from "../lib/jointSend";
 import { parseSideQuestion } from "../lib/builtinCommands";
 import { toast } from "sonner";
@@ -29,7 +32,7 @@ import type { ChatMember } from "../lib/chatViews";
 import { AvatarImg } from "../lib/avatarCache";
 import type { ConversationData } from "./conversation/types";
 import type { ReactNode } from "react";
-import { useSharedDraft, useSharedDraftStatus, inSharedDraft, typingEditors } from "../hooks/useSharedDraft";
+import { useSharedDraft, useSharedDraftStatus, typingEditors } from "../hooks/useSharedDraft";
 import { SharedCarets } from "./SharedCarets";
 import { ConversationChat } from "./conversation/ConversationChat";
 import { useConversationChatPeople } from "../hooks/useConversationChatPeople";
@@ -50,9 +53,9 @@ import { teamMembersOf } from "../lib/activeTeam";
 // Thin wrapper over the shared doc_presence hook (hooks/useDocPresence) keyed by a
 // synthetic "compose:<conversationId>" id, so each side sees who else is in the box
 // and the words they're forming — the "type with me" signal. Broadcast is gated by
-// the hook: a collaborator always announces themselves (forceBroadcast); the owner
-// only announces once a collaborator has actually appeared, so a solo session
-// writes nothing.
+// the hook: a collaborator always announces themselves (forceBroadcast), and so
+// does an owner of a session with another owner; a sole owner only announces
+// once a collaborator has actually appeared, so a solo session writes nothing.
 
 function useComposerPresence(
   conversationId: string,
@@ -72,6 +75,7 @@ function useComposerPresence(
     docId: `compose:${conversationId}`,
     draftText: previewText,
     cursor: shared.active ? shared.caret : null,
+    inDraft: shared.active,
     anchor: anchor ? { message_id: anchor.messageId, offset: anchor.offset } : null,
     enabled: opts.enabled,
     forceBroadcast: opts.forceBroadcast,
@@ -118,7 +122,8 @@ function SendTogether({ candidates, mineEmpty, onSend }: { candidates: JointCand
   );
 }
 
-export function CollabPresenceBar({ present, showHere, boxed = false, joint, shared, chat }: {
+export function CollabPresenceBar({ conversationId, present, showHere, boxed = false, joint, shared, chat }: {
+  conversationId: string;
   present: PresenceRow[];
   showHere: boolean;
   boxed?: boolean;
@@ -131,10 +136,10 @@ export function CollabPresenceBar({ present, showHere, boxed = false, joint, sha
   const roster = useInboxStore((s) => rosterIdentity(teamMembersOf(s))) as ChatMember[];
   const typing = shared ? [] : typingRows(present);
   const writer = typing[0];
-  const coWriters = shared ? present.filter(inSharedDraft) : [];
   const typists = shared ? present.filter((p) => typingEditors(shared.editors).includes(p.user_id)) : [];
-  const open = !!writer || coWriters.length > 0 || !!chat || (showHere && present.length > 0);
-  const names = present.map((p) => p.user_name).join(", ");
+  // A shared draft nobody is typing in is just people with the page open: their
+  // faces are already on the header, so the strip waits for someone to type.
+  const open = !!writer || typists.length > 0 || !!chat || (showHere && present.length > 0);
   return (
     <div
       data-sv-composer-presence={open ? (writer ? "typing" : "here") : "off"}
@@ -143,14 +148,12 @@ export function CollabPresenceBar({ present, showHere, boxed = false, joint, sha
     >
       <div className="min-h-0 overflow-hidden">
         {open && (
-          <div className={`flex items-center gap-2 px-4 py-1 text-meta text-sol-text-muted min-w-0 ${!writer || coWriters.length > 0 ? "mb-0.5" : boxed ? "mb-1 rounded-xl border border-sol-cyan/25 bg-sol-cyan/5" : "border-t border-sol-border/20 bg-sol-bg-alt/30"}`}>
-            {coWriters.length > 0 ? (
-              // One draft, several hands: who is in it, and who is typing now.
+          <div className={`flex items-center gap-2 px-4 py-1 text-meta text-sol-text-muted min-w-0 ${!writer || typists.length > 0 ? "mb-0.5" : boxed ? "mb-1 rounded-xl border border-sol-cyan/25 bg-sol-cyan/5" : "border-t border-sol-border/20 bg-sol-bg-alt/30"}`}>
+            {typists.length > 0 ? (
+              // One draft, several hands: who is typing into it now.
               <span data-sv-shared-draft className="inline-flex items-center gap-2 min-w-0">
-                <PresenceFacepile present={coWriters} size={18} />
-                {typists.length > 0
-                  ? <TypingIndicator members={typists.map((p) => presenceMember(p, roster))} />
-                  : <span className="text-sol-cyan/80 font-medium">Shared draft</span>}
+                <PresenceFacepile present={typists} size={18} />
+                <TypingIndicator members={typists.map((p) => presenceMember(p, roster))} />
               </span>
             ) : writer ? (
               <>
@@ -159,9 +162,12 @@ export function CollabPresenceBar({ present, showHere, boxed = false, joint, sha
                 {joint && joint.candidates.length > 0 && <SendTogether {...joint} />}
               </>
             ) : showHere && present.length > 0 ? (
-              // Presence alone is faces, not a sentence: nothing to act on yet.
-              <span className={chat ? "" : "ml-auto"} title={`${names} ${present.length > 1 ? "are" : "is"} here`}>
-                <PresenceFacepile present={present} size={18} />
+              // Presence alone is faces, not a sentence: each opens who it is and takes you to where they read.
+              <span className={`flex -space-x-1.5 ${chat ? "" : "ml-auto"}`}>
+                {present.slice(0, 4).map((p) => (
+                  <ReaderFace key={p.user_id} row={p} onJump={(id) => useInboxStore.getState().requestNavigate(conversationId, { scrollToMessageId: id })} />
+                ))}
+                <OverflowFace count={present.length - 4} size={18} />
               </span>
             ) : null}
             {chat && <span className="ml-auto shrink-0 inline-flex">{chat}</span>}
@@ -193,7 +199,13 @@ export const OwnerComposerPresence = memo(function OwnerComposerPresence({
   const ownSideQuestion = parseSideQuestion(stored) !== null;
   const draft = ownSideQuestion ? "" : stored;
   const me = useInboxStore((s) => personName(s.currentUser));
-  const present = useComposerPresence(conversationId, draft, { enabled: true, forceBroadcast: false });
+  // Another owner opens this same box, and waits for someone to appear just as
+  // I do: on a co-owned session neither would ever announce itself first.
+  const owners = useOwnersFromStore(conversationId);
+  const runner = useInboxStore((s) => (s.conversations[conversationId]?.user_id ?? null) as string | null);
+  const myId = owners.currentUser?._id ? String(owners.currentUser._id) : null;
+  const coOwned = hasCoOwner(owners.ownerIds, runner, myId);
+  const present = useComposerPresence(conversationId, draft, { enabled: true, forceBroadcast: coOwned });
   const shared = useSharedDraftStatus(conversationId);
   const people = useConversationChatPeople(conversationId, present);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -206,6 +218,7 @@ export const OwnerComposerPresence = memo(function OwnerComposerPresence({
   return (
     <div ref={rootRef} className="mx-auto conv-col px-2 sm:px-4">
       <CollabPresenceBar
+        conversationId={conversationId}
         present={present}
         showHere={showHere}
         boxed
@@ -287,6 +300,11 @@ export const CollabComposer = memo(function CollabComposer({
   // Margin replies wait in the review batch; the next send carries them.
   const convKey = conversation._id.toString();
   const hasBatch = useInboxStore((s) => (s.reviewComments[convKey]?.length ?? 0) > 0);
+  // @ mentions and # channels complete here as in the owner's composer, from
+  // the session's workspace. No / commands: those are the owner's agent's.
+  const mentionScope = useComposerMentionScope(convKey);
+  const ac = useComposerAutocomplete({ conversationId: convKey, message, setMessage, textareaRef, mentionScope });
+  const expandMentions = useExpandMentions();
   useWatchEffect(() => {
     const el = textareaRef.current;
     if (el) { el.style.height = "auto"; el.style.height = el.scrollHeight + "px"; }
@@ -353,7 +371,9 @@ export const CollabComposer = memo(function CollabComposer({
     try {
       // direct: a person typed this, not a session — the agent sees
       // <user-message from="Name">, never an unknown-session relay.
-      const res = await sendToSession({ to: convId, body, direct: true, ...(queue ? { queue: true } : {}) });
+      // A joint turn goes as typed: the server checks each part against its author's draft.
+      const sent = together ? body : await expandMentions(body);
+      const res = await sendToSession({ to: convId, body: sent, direct: true, ...(queue ? { queue: true } : {}) });
       if (together) claimSent(candidates);
       setMessage("");
       setHintFailed(false);
@@ -406,6 +426,7 @@ export const CollabComposer = memo(function CollabComposer({
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (ac.onKeyDown(e)) return;
     if (e.key === "Enter" && e.altKey && (isMac ? e.metaKey : e.ctrlKey && e.shiftKey) && canSend && !steering && candidates.length > 0) {
       e.preventDefault();
       handleSend(true);
@@ -470,6 +491,7 @@ export const CollabComposer = memo(function CollabComposer({
       {isConvexId(conversation._id.toString()) && <SharedQueue conversationId={conversation._id.toString()} canSteerQueue={canSend} />}
       {canSend && <MySuggestions rows={mySuggestions} ownerName={steeringName ?? owner} ownerHere={steering} onSendNow={sendNow} />}
       <CollabPresenceBar
+        conversationId={conversation._id.toString()}
         present={present}
         showHere={!!conversation.share_token}
         joint={canSend && !steering ? { candidates, mineEmpty: !message.trim(), onSend: () => handleSend(true) } : undefined}
@@ -497,14 +519,16 @@ export const CollabComposer = memo(function CollabComposer({
               ref={textareaRef}
               data-chat-input
               value={message}
-              onChange={(e) => setMessage(e.target.value)}
+              onChange={(e) => { setMessage(e.target.value); ac.onTextChange(e.target.value); }}
               onKeyDown={handleKeyDown}
+              onBlur={ac.close}
               disabled={busy}
               placeholder={canSend ? (steering ? `Suggest to ${steeringName}…` : `Message ${target}…`) : "Write together…"}
               rows={1}
               className="[grid-area:1/1] w-full bg-transparent text-sm placeholder:text-sol-text-dim focus:outline-none disabled:opacity-50 resize-none overflow-hidden leading-relaxed py-1 text-sol-text"
             />
             {shared.active && <SharedCarets inputRef={textareaRef} text={message} rows={shared.others} editors={shared.editors} />}
+            {ac.menu}
           </div>
 
           {/* Fork: copy the session and continue as your own (owner or team access). */}

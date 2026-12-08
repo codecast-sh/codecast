@@ -1,7 +1,8 @@
 import { matchDirectoryMapping } from "@codecast/shared/team/directoryRules";
-import { repositoryKeyOfRemote, teamVisibleConvTeam as sharedTeamVisibleConvTeam } from "@codecast/shared/contracts";
-import { Id } from "./_generated/dataModel";
+import { isRunLog, repositoryKeyOfRemote, teamVisibleConvTeam as sharedTeamVisibleConvTeam, type RunLogIdentity } from "@codecast/shared/contracts";
+import { Doc, Id } from "./_generated/dataModel";
 import { isSessionOwner } from "./sessionOwners";
+import { newSessionRepository } from "./lib/checkoutRepository";
 import { currentMembershipVisibility, effectiveMembershipVisibility, isVisibilityShareable, type MembershipVisibilityFacts } from "./teamVisibility";
 
 type DbCtx = { db: any };
@@ -107,6 +108,13 @@ export async function getOwnerMembership(
 
 export { isVisibilityShareable } from "./teamVisibility";
 
+// Making a session private, in one patch for every writer: off the team, and
+// locked so a folder rule never shares it again. It also drops auto_shared,
+// which says a folder rule shared the session and is no longer true; left set,
+// a session made private still read as shared to its linked tasks, plans and
+// docs.
+export const PRIVATE_LOCK = { is_private: true, team_visibility: "private", auto_shared: undefined } as const;
+
 // ── Access control (single conversation) ──
 // is_private is the source of truth (set at creation from directory_team_mappings auto_share).
 // team_visibility is the per-conversation override. Membership visibility is user-level opt-out,
@@ -125,7 +133,7 @@ export async function isConversationTeamVisible(
   );
 }
 
-function isConversationTeamVisibleSync(
+export function isConversationTeamVisibleSync(
   conversation: { is_private: boolean; team_visibility?: string; team_id?: any; user_id: any },
   ownerMembershipVisibility: string
 ): boolean {
@@ -200,7 +208,7 @@ export async function isConversationOwner(
 ): Promise<boolean> {
   if (conversation.user_id.toString() === viewerId.toString()) return true;
   if ((conversation as any).owner_user_id?.toString() === viewerId.toString()) return true;
-  return !!conversation._id && (await isSessionOwner(ctx, conversation._id, viewerId));
+  return !!conversation._id && (await isSessionOwner(ctx, conversation._id, viewerId, conversation));
 }
 
 export async function canOwnerOrTeamAccess(
@@ -247,7 +255,7 @@ export async function checkConversationAccess(
     // is the denormalized primary-owner fast path; the session_owners lookup
     // covers secondary owners (a session may have several).
     if ((conversation as any).owner_user_id?.toString() === viewerId.toString()) return "owner";
-    if (conversation._id && (await isSessionOwner(ctx, conversation._id, viewerId))) return "owner";
+    if (conversation._id && (await isSessionOwner(ctx, conversation._id, viewerId, conversation))) return "owner";
     if (await canTeamMemberAccess(ctx, viewerId, conversation)) return "team";
     if (conversation._id && (await hasMentionReadGrant(ctx, viewerId, conversation))) return "shared";
   }
@@ -271,6 +279,31 @@ export async function checkConversationAccess(
     }
   }
   return "denied";
+}
+
+// checkConversationAccess(viewer, conv) !== "denied" for many conversations
+// in one call (the inbox scan's escalated window): the team-content grant,
+// the common one, reads the viewer's membership once per team and each
+// runner's once per team; a conversation it does not cover goes through
+// checkConversationAccess itself, so the answer is always that one.
+export function conversationAccessMemo(ctx: DbCtx, viewerId: Id<"users">): (conversation: ConversationForAccess) => Promise<boolean> {
+  const member = new Map<string, Promise<boolean>>();
+  const runner = new Map<string, Promise<MembershipVisibilityFacts | null>>();
+  return async (conversation) => {
+    if (conversation.user_id.toString() === viewerId.toString()) return true;
+    if (conversation.team_id) {
+      const team = String(conversation.team_id);
+      let isMember = member.get(team);
+      if (!isMember) member.set(team, (isMember = isTeamMember(ctx, viewerId, conversation.team_id)));
+      if (await isMember) {
+        const key = `${conversation.user_id}:${team}`;
+        let membership = runner.get(key);
+        if (!membership) runner.set(key, (membership = getOwnerMembership(ctx, conversation.user_id, conversation.team_id)));
+        if (teamReadLevelSync(conversation as any, effectiveMembershipVisibility(await membership, conversation.started_at)) === "content") return true;
+      }
+    }
+    return (await checkConversationAccess(ctx, viewerId, conversation)) !== "denied";
+  };
 }
 
 // ── Team feed filter ──
@@ -337,6 +370,44 @@ export async function createTeamFeedFilter(
   const getVisibility = (userId: string): string => currentMembershipVisibility(membershipMap.get(userId));
 
   return { isVisible, contentVisible, getVisibility, getVisibilityFor, memberships };
+}
+
+// ── Team floor ──
+// What every member of a team sees of the team's sessions, before anything
+// granted to one viewer (their own sessions, owner rows, mention grants, share
+// links): the feed filter's rule, for sessions whose owner is a member now,
+// never a run log. The member feed and search (conversations.ts
+// resolveReadScope) and team read keys (teamReadKeys.ts) both read through it.
+export type TeamFloor = {
+  filter: TeamFeedFilter;
+  /** The team's current members. */
+  members: Doc<"users">[];
+  isVisible: (conversation: ConversationForFeed & RunLogIdentity) => boolean;
+  contentVisible: (conversation: ConversationForFeed & RunLogIdentity) => boolean;
+};
+
+/**
+ * Whether a member lists their sessions to a team at all: sharing more than
+ * activity with it (their membership level) and not hidden for the whole
+ * account (the legacy users.activity_visibility). The team session list's
+ * rule (teamReadKeys, priorities); each session then passes the floor.
+ */
+export function listsSessionsToTeam(user: { activity_visibility?: string | null } | null | undefined, membershipVisibility: string): boolean {
+  return !!user && user.activity_visibility !== "hidden" && isVisibilityShareable(membershipVisibility);
+}
+
+export async function teamFloorScope(ctx: DbCtx, teamId: Id<"teams">): Promise<TeamFloor> {
+  const filter = await createTeamFeedFilter(ctx, teamId);
+  const members: Doc<"users">[] = (await Promise.all(filter.memberships.map((m) => ctx.db.get(m.user_id)))).filter(Boolean);
+  const memberIds = new Set(members.map((u) => String(u._id)));
+  const onFloor = (conversation: ConversationForFeed & RunLogIdentity) =>
+    memberIds.has(String(conversation.user_id)) && !isRunLog(conversation);
+  return {
+    filter,
+    members,
+    isVisible: (conversation) => onFloor(conversation) && filter.isVisible(conversation),
+    contentVisible: (conversation) => onFloor(conversation) && filter.contentVisible(conversation),
+  };
 }
 
 // ── Profile activity visibility ──
@@ -569,9 +640,26 @@ export function inheritedChildPrivacy(
 //   2. else re-resolve from the owner's directory mappings (the creation rule),
 //   3. else fall back to the owner's active/default team.
 // team_id is only omitted if the owner belongs to no team at all.
+// The patch "Move to workspace" writes when the owner names a team: shared
+// with exactly that team. auto_shared comes off, so a later path restamp reads
+// it as the owner's own choice and leaves it (buildPathRestampUpdate). A
+// private lock gives way to the team's default level; a summary or full level
+// the owner set travels with the session.
+export function buildMoveToTeamUpdate(
+  conversation: { team_visibility?: string },
+  teamId: Id<"teams">,
+): { is_private: false; team_id: Id<"teams">; auto_shared: undefined; team_visibility?: undefined } {
+  return {
+    is_private: false,
+    team_id: teamId,
+    auto_shared: undefined,
+    ...(conversation.team_visibility === "private" ? { team_visibility: undefined } : {}),
+  };
+}
+
 export async function buildShareUpdate(
   ctx: DbCtx,
-  conversation: { team_id?: Id<"teams">; git_root?: string; project_path?: string; git_remote_url?: string },
+  conversation: { team_id?: Id<"teams">; git_root?: string; project_path?: string; git_remote_url?: string; repository?: string },
   ownerId: Id<"users">
 ): Promise<{ is_private: false; team_id?: Id<"teams"> }> {
   const updates: { is_private: false; team_id?: Id<"teams"> } = { is_private: false };
@@ -589,7 +677,7 @@ export async function buildShareUpdate(
     conversation.git_root || conversation.project_path,
     undefined,
     undefined,
-    conversationRepository(conversation),
+    conversation.repository ?? conversationRepository(conversation),
   );
   if (teamId) {
     updates.team_id = teamId;
@@ -602,6 +690,25 @@ export async function buildShareUpdate(
   // has left would show the conversation to people they no longer work with.
   if (fallback && (await isTeamMember(ctx, ownerId, fallback))) updates.team_id = fallback;
   return updates;
+}
+
+/**
+ * The share a pick in the new-session composer makes (Summary, Full, Team
+ * session): on the team its menu named. The menu reads a rule on another
+ * clone of the folder's repository through the sessions recorded in the
+ * folder (lib/checkoutRepository.ts), since a session has no remote before
+ * its machine reports one; without the same read here the pick fell through
+ * to the owner's active team, a team the menu never showed.
+ */
+export async function buildCreationShare(
+  ctx: DbCtx,
+  conversation: { team_id?: Id<"teams">; git_root?: string; project_path?: string; git_remote_url?: string },
+  ownerId: Id<"users">,
+): Promise<{ is_private: false; team_id?: Id<"teams"> }> {
+  if (conversation.team_id || conversation.git_remote_url) return buildShareUpdate(ctx, conversation, ownerId);
+  const mappings = await ctx.db.query("directory_team_mappings").withIndex("by_user_id", (q: any) => q.eq("user_id", ownerId)).collect();
+  const repository = await newSessionRepository(ctx, ownerId, mappings, conversation.git_root || conversation.project_path);
+  return buildShareUpdate(ctx, { ...conversation, repository }, ownerId);
 }
 
 // Team/privacy is resolved once at creation from whatever path exists at that

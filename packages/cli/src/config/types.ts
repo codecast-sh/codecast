@@ -211,6 +211,11 @@ export interface Config extends CloudSessionSyncSettings {
   // beat, so a hand `--disable` sticks until the team flips again); the
   // install wizard skips a snippet known to be off for every team.
   snippet_availability?: Record<string, boolean>;
+  // Last heartbeat-reported reply_streaming: whether any of this user's teams
+  // has live replies on. A mirror of the server's answer, kept so a session
+  // auto-resumed at boot, before the first beat, still gets the hook
+  // (replyStream.ts). Not a user setting.
+  reply_streaming?: boolean;
   // How much of each capability the installed sections carry: "full" (the
   // default) writes the whole guide into CLAUDE.md, "stub" writes what the
   // capability is and when to reach for it and leaves the flags to
@@ -318,6 +323,7 @@ export interface Config extends CloudSessionSyncSettings {
   // off on this machine; `git config codecast.sessionTrailer false` in one
   // repository, CODECAST_SESSION_TRAILER=0 in one environment.
   session_trailer?: boolean;
+  messaging_only?: boolean;
 
   // --- Queue limits (cast queue lists every queue) ---
   // How many `cast spawn --subagent` workers one session (default 10) and this
@@ -325,13 +331,20 @@ export interface Config extends CloudSessionSyncSettings {
   // (shared/contracts/subagentFleet.ts). Also the default `--max` of
   // `cast plan orchestrate` and `autopilot`.
   subagents?: { per_session?: number; per_machine?: number };
-  // Typecheck watchers: one per 12 GB of RAM always run; more start while their
-  // learned memory fits in the machine's total minus `check.reserve_gb`
+  // Typecheck watchers start while their learned memory fits in what the
+  // machine has free now, never above its total minus `check.reserve_gb`
   // (default 8 GB or a fifth, whichever is more; watcherMemory.ts), up to
-  // `check.per_machine` (default 16). Interactive jobs run 8 at
+  // `check.per_machine` (default 16), with a few first builds at a time. Interactive jobs run 8 at
   // once by default. Past either, a caller waits its turn (machineCaps.ts).
   check?: { per_machine?: number; reserve_gb?: number };
+  // Where `cast flow run` places a run (workflow/placedChange.ts): `device` for every repository, `devices` keyed by
+  // a repository (owner/name) for one. A device id, label or hostname of the user's own; "here" keeps runs local.
+  flow?: { device?: string; devices?: Record<string, string> };
   interactive_jobs?: { per_machine?: number };
+  // Places in the named slot local_ci (default 2; machineSlot.ts): Local CI stations and `cast slot run --name local_ci`.
+  local_ci?: { per_machine?: number };
+  // Places in the named slot worktree (default one per 16 GB of memory): `cast slot run --name worktree`.
+  worktree?: { per_machine?: number };
 
   // --- Server-stamped bookkeeping (index.ts) ---
   created_at?: string;

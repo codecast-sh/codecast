@@ -17,13 +17,16 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { parseJsonBlock, STRONG_MODEL, type SurfaceRequest } from "./lib/anthropic";
 import { runModelCall, type CallScope } from "./modelCalls";
 import { patchTask } from "./lib/taskWrite";
+import { predictionPatch } from "./predictions";
 import { budgetHasRoom } from "./lib/teamBudget";
 import { insertTaskComment } from "./tasks";
 import { causeBrief } from "./goals";
 export { causeBrief };
 import { isPlaced } from "./lib/signalPlacement";
+import { holdsFlowStop } from "@codecast/shared/contracts/signalFingerprint";
 import {
   briefGoalRefs,
+  briefReadTargets,
   groundCausePrompt,
   groundOutputSchema,
   groundPlacingProjects,
@@ -49,12 +52,12 @@ export const GROUND_MAX_TOKENS = 2000;
 /** The request one cause's ground call posts; ./evals replays exactly it. */
 export function groundRequest(cause: GroundCauseInput, brief: GoalsBrief, now: number): SurfaceRequest {
   const { system, prompt } = groundCausePrompt(cause, brief, now);
-  return { model: STRONG_MODEL, system, prompt, max_tokens: GROUND_MAX_TOKENS, output_schema: groundOutputSchema(groundPlacingProjects(cause, brief)) };
+  return { model: STRONG_MODEL, system, prompt, max_tokens: GROUND_MAX_TOKENS, output_schema: groundOutputSchema(groundPlacingProjects(cause, brief), [...briefGoalRefs(brief)]) };
 }
 
-/** An open cause no one has grounded and no run holds. */
+/** An open cause no one has grounded and no run holds. A run-stop incident is @release's, never grounded (flowStops.ts). */
 export function isUngroundedCause(task: Doc<"tasks"> | null): task is Doc<"tasks"> {
-  return !!task && task.source === "signal" && task.status === "open" && !task.readiness && !task.workflow_run_id;
+  return !!task && task.source === "signal" && task.status === "open" && !task.readiness && !task.workflow_run_id && !holdsFlowStop(task.cause?.fingerprints);
 }
 
 /** How far past `limit` a pass reads for causes it can pay for. */
@@ -135,10 +138,12 @@ export async function recordGroundCore(ctx: any, taskId: Id<"tasks">, outcome: {
   const task: Doc<"tasks"> | null = await ctx.db.get(taskId);
   if (!isUngroundedCause(task)) return "skipped";
   if ("fields" in outcome) {
-    const { project, ...f } = outcome.fields;
+    const { project, prediction, ...f } = outcome.fields;
     const placed = project && needsPlacing(task) ? await placeCause(ctx, task, project) : null;
+    const predicted = prediction ? await predictionPatch(ctx, { ...task, goal_ref: f.goal_ref }, prediction, now).catch((err: Error) => err) : null;
     await patchTask(ctx, task, {
       ...f,
+      ...(predicted && !(predicted instanceof Error) ? predicted : {}),
       ...(placed ? { project_id: placed.to?._id } : {}),
       ...(task.cause ? { cause: { ...task.cause, grounded_count: task.cause.signal_count, ...(placed ? { placed: "ground" as const } : {}) } } : {}),
       updated_at: now,
@@ -146,7 +151,7 @@ export async function recordGroundCore(ctx: any, taskId: Id<"tasks">, outcome: {
     await insertTaskComment(ctx, task._id, {
       author: GROUND_AUTHOR,
       comment_type: "note",
-      text: `${groundedWords(f)}${placed ? ` ${placedWords(placed)}` : ""}`,
+      text: `${groundedWords(f)}${placed ? ` ${placedWords(placed)}` : ""}${predicted ? predicted instanceof Error ? ` Prediction not kept (${predicted.message}): ${prediction}` : ` Predicts ${prediction}` : ""}`,
     });
     return "grounded";
   }
@@ -210,6 +215,7 @@ const groundFieldsValidator = v.object({
   risk: v.union(v.literal("low"), v.literal("review"), v.literal("plan")),
   readiness: v.union(v.literal("ready"), v.literal("needs_context"), v.literal("not_actionable")),
   readiness_note: v.string(),
+  prediction: v.optional(v.string()),
   project: v.optional(v.string()),
 });
 
@@ -239,7 +245,7 @@ export const sweep = internalAction({
       const req = groundRequest(job.cause, job.brief, now);
       const reply = await runModelCall(ctx, job.scope, "grouping", { model: req.model, system: req.system, prompt: req.prompt, max_tokens: req.max_tokens, output: "text", output_schema: req.output_schema }, "Line ground", 60_000);
       if (!reply.ok) { if (reply.reason === "budget") result.unbudgeted++; else result.unanswered++; return; }
-      const outcome = parseGroundReply(parseJsonBlock(reply.text), briefGoalRefs(job.brief), groundPlacingProjects(job.cause, job.brief));
+      const outcome = parseGroundReply(parseJsonBlock(reply.text), briefGoalRefs(job.brief), groundPlacingProjects(job.cause, job.brief), briefReadTargets(job.brief));
       const status: string = await ctx.runMutation(internal.lineGround.record, "fields" in outcome ? { task_id: job.task_id, fields: outcome.fields } : { task_id: job.task_id, error: outcome.error });
       if (status === "grounded") result.grounded++;
       else if (status === "unreadable") result.unreadable++;

@@ -7,6 +7,8 @@ import { parseDeployTargetsText, readDeployTargets } from "./workspace/deployTar
 import { deploysFor, shipSpec } from "./land/shipCheckout.js";
 import { awaitLive, targetDeployProfile, targetsOf } from "./lineDeploy.js";
 import { shipPassBody } from "./land/shipCheckoutCli.js";
+import { loadLineProfile } from "./lineProfile.js";
+import { deployDuties, lineHeld } from "./workflow/awaitDeploy.js";
 
 // A repository's deploy targets as the CLI reads them (docs/architecture/deploys.md DP10 to DP13).
 
@@ -90,6 +92,24 @@ describe("targets in .codecast/deploy.toml", () => {
     expect(targets.map((t) => t.name)).toEqual(["backend", "web", "cli", "mobile", "desktop"]);
     expect(deploysFor(shipSpec(REPO).deploy, ["packages/cli/src/index.ts", "packages/mobile/app.tsx", "packages/convex/convex/x.ts"]).map((s) => [s.name, s.target ?? null])).toEqual([["convex", "backend"]]);
   });
+
+  test("codecast's change runs send nothing themselves: backend at Land (Deploy only waits on it), web on push, and cli, mobile and desktop from the server once CI on main is green", () => {
+    const spec = shipSpec(REPO);
+    expect(spec.flow).toBe("change");
+    const files = ["packages/convex/convex/x.ts", "packages/web/app/page.tsx", "packages/cli/src/index.ts", "packages/mobile/app.tsx", "packages/electron/main.js"];
+    // Land runs these from the rebased change before it pushes (workflow/mergeStation.ts mainSteps).
+    expect(deploysFor(spec.deploy.filter((s) => s.stage === "before_push"), files).map((s) => s.name)).toEqual(["typing-guard", "convex"]);
+    const held = lineHeld(loadLineProfile(REPO).profile.deploy);
+    expect(held).toEqual({});
+    const { duties } = deployDuties(readDeployTargets(REPO, spec.deploy), files, { held });
+    expect(duties.map((d) => [d.target, d.action, d.how])).toEqual([
+      ["backend", "wait", "merge"],
+      ["web", "wait", "push"],
+      ["cli", "wait", "auto"],
+      ["mobile", "wait", "auto"],
+      ["desktop", "wait", "auto"],
+    ]);
+  });
 });
 
 describe("running a target's deploy", () => {
@@ -124,5 +144,24 @@ describe("a ship pass as codecast records it", () => {
     expect(body.held).toEqual([{ group: "s:other", paths: 2, note: "mid-turn" }]);
     expect(body.deploys).toEqual([{ name: "convex", stage: "before_push", ok: true, target: "backend", dirty: 2 }]);
     expect(body).toMatchObject({ repository: "acme/app", pushed: "d".repeat(40), device_id: "dev1" });
+  });
+
+  test("a deploy step's push carries what it changed and when its diff read prod, only when the diff ran", () => {
+    const outcome: any = {
+      ok: true, stage: "done", commits: [], held: [],
+      deploys: [
+        { name: "convex", stage: "before_push", ok: true, target: "backend", machine: "box", via: "deploy.sh", adds: ["fn:a:b"], drops: [], changes_read_at: 1234, pushed_at: Date.now() - 60_000 },
+        { name: "convex2", stage: "before_push", ok: true, target: "backend", machine: "box", via: "deploy.sh", changes_read_at: 1234 },
+      ],
+    };
+    const body: any = shipPassBody({ groups: [] } as any, outcome, "acme/app", 1, "dev1");
+    expect(body.deploys[0]).toMatchObject({ name: "convex", stage: "before_push", ok: true, target: "backend", machine: "box", via: "deploy.sh", adds: ["fn:a:b"], drops: [] });
+    // Sent as an age (the read at 1234 is long ago by now), dated by the server's clock.
+    expect(body.deploys[0].changes_read_age_ms).toBeGreaterThan(0);
+    expect(body.deploys[0]).not.toHaveProperty("changes_read_at");
+    expect(body.deploys[1]).not.toHaveProperty("changes_read_age_ms");
+    // When the step pushed, as an age: about a minute ago here.
+    expect(body.deploys[0].pushed_age_ms).toBeGreaterThanOrEqual(60_000);
+    expect(body.deploys[0]).not.toHaveProperty("pushed_at");
   });
 });

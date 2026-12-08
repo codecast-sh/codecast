@@ -121,9 +121,18 @@ describe("cast ship checkout, direct mode", () => {
     let ticks = 0;
     const typing = setInterval(() => { ticks++; write(shared, "server/api.ts", `export const api = 2;\n// typing ${ticks}\n`); write(shared, "scratch.ts", `// ${ticks}\n`); }, 5);
     await new Promise((r) => setTimeout(r, 30));
-    const result = await runPlan(plan).finally(() => clearInterval(typing));
+    // The repository's lease is held from before the deploy through the push, as a Merge station's is.
+    const lease: string[] = [];
+    const deployedAt = path.join(shared, "..", "deployed-at");
+    const result = await runPlan(plan, {
+      lease: async () => {
+        lease.push(`take, deployed: ${fs.existsSync(deployedAt)}`);
+        return async () => { lease.push(`release, main at ${sh(path.join(shared, "..", "origin.git"), "rev-parse", "main").slice(0, 9)}`); };
+      },
+    }).finally(() => clearInterval(typing));
     expect(result.reason).toBeUndefined();
     expect(result.ok).toBe(true);
+    expect(lease).toEqual(["take, deployed: false", `release, main at ${result.pushed!.slice(0, 9)}`]);
 
     // The report names the commits as they landed, not as first built.
     expect(result.commits.map((c) => c.sha).every((sha) => w.originLog() && sh(path.join(shared, "..", "origin.git"), "merge-base", "--is-ancestor", sha, "main") === "")).toBe(true);
@@ -229,33 +238,55 @@ describe("cast ship checkout, direct mode", () => {
     expect(w.originFile("edit.ts")).not.toContain("core3 = 3");
   });
 
+  test("a session that writes an older version back after the newer commit landed is reverting it, and the revert ships", async () => {
+    const lines = (n: number, tag: string) => Array.from({ length: n }, (_, i) => `export const ${tag}${i} = ${i};`).join("\n") + "\n";
+    const base = lines(8, "core");
+    const w = world({ "button.ts": base, "copy.ts": base }, DIRECT);
+    const { shared } = w;
+    w.upstream({ "button.ts": base + lines(5, "loud"), "copy.ts": base + lines(5, "later") }, "feat: loud button");
+    sh(shared, "pull", "-q", "--rebase");
+    // Both files go back to the version before that commit; only button.ts is a session's doing, written after it landed.
+    write(shared, "button.ts", base);
+    write(shared, "copy.ts", base);
+    transcript("sess-r", "jx7rrrrrrrrrrrrrrrrrrrrrrrrrrrrr", [bash(shared, "git checkout HEAD~1 -- button.ts", -5_000)]);
+
+    const plan = await makePlan(shared, {});
+    expect(plan.groups.find((g) => g.id === "stale")!.paths).toEqual(["copy.ts"]);
+    expect(plan.groups.find((g) => g.id === "s:jx7rrrr")!.paths).toEqual(["button.ts"]);
+
+    const r = await runPlan(plan);
+    expect(r.ok).toBe(true);
+    expect(w.originFile("button.ts")).not.toContain("loud0");
+    expect(w.originFile("copy.ts")).toContain("later4");
+  });
+
   test("a big genuine edit with a stale hunk inside is held and names the commit it reverts; a partial removal from a new file ships", async () => {
     const base = Array.from({ length: 20 }, (_, i) => `export const l${i} = ${i};`);
-    const w = world({ "outreach.ts": base.join("\n") + "\n" }, DIRECT);
+    const w = world({ "server.ts": base.join("\n") + "\n" }, DIRECT);
     const { shared } = w;
     // Upstream replaces one line and inserts a block; another commit creates a file.
     const upstreamVersion = [...base.slice(0, 5), `export const l5 = "prospect";`, ...base.slice(6, 11), "export function prospect() {", "  return findPeopleOutsideNetwork();", "}", ...base.slice(11)];
-    w.upstream({ "outreach.ts": upstreamVersion.join("\n") + "\n" }, "feat: cockpit prospecting");
+    w.upstream({ "server.ts": upstreamVersion.join("\n") + "\n" }, "feat: cockpit prospecting");
     const fresh = Array.from({ length: 5 }, (_, i) => `export const fresh${i} = ${i};`);
     w.upstream({ "fresh.ts": fresh.join("\n") + "\n" }, "feat: fresh file");
     sh(shared, "pull", "-q", "--rebase");
     // A session's large real edit, written on top of the version before the prospecting commit.
     const edited = base.map((l, i) => (i % 3 === 0 && i !== 5 ? l.replace(" = ", " = 100 + ") : l));
-    write(shared, "outreach.ts", [...edited, ...Array.from({ length: 20 }, (_, i) => `export const market${i} = ${i};`)].join("\n") + "\n");
+    write(shared, "server.ts", [...edited, ...Array.from({ length: 20 }, (_, i) => `export const market${i} = ${i};`)].join("\n") + "\n");
     // A real edit to the new file: two of its lines go, one is added.
     write(shared, "fresh.ts", [...fresh.slice(0, 3), "export const fresher = 1;"].join("\n") + "\n");
-    transcript("sess-h", "jx7hhhhhhhhhhhhhhhhhhhhhhhhhhhhh", [edit(shared, "outreach.ts", 30_000), edit(shared, "fresh.ts", 20_000)]);
+    transcript("sess-h", "jx7hhhhhhhhhhhhhhhhhhhhhhhhhhhhh", [edit(shared, "server.ts", 30_000), edit(shared, "fresh.ts", 20_000)]);
 
     const plan = await makePlan(shared, {});
     const stale = plan.groups.find((g) => g.id === "stale")!;
-    expect(stale.paths).toEqual(["outreach.ts"]);
-    expect(stale.note).toMatch(/outreach\.ts: undoes 2 hunk\(s\) of 1 later commit\(s\).*feat: cockpit prospecting/);
+    expect(stale.paths).toEqual(["server.ts"]);
+    expect(stale.note).toMatch(/server\.ts: undoes 2 hunk\(s\) of 1 later commit\(s\).*feat: cockpit prospecting/);
     expect(plan.groups.find((g) => g.id === "s:jx7hhhh")!.paths).toEqual(["fresh.ts"]);
 
     const r = await runPlan(plan);
     expect(r.reason).toBeUndefined();
     expect(r.ok).toBe(true);
-    expect(w.originFile("outreach.ts")).toContain("findPeopleOutsideNetwork");
+    expect(w.originFile("server.ts")).toContain("findPeopleOutsideNetwork");
     expect(w.originFile("fresh.ts")).toContain("fresher");
   });
 

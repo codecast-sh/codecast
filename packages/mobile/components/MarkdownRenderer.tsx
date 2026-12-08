@@ -24,13 +24,18 @@ import { CastCanvas, canvasAvailable } from './CastCanvas';
 import { CastDiff } from './CastDiff';
 import { DIFF_FENCE } from '@codecast/web/lib/castDiff';
 import { FLOW_FENCE_LANG, readFlowFence } from '@codecast/web/lib/line/flowFence';
-import { FlowCard, FlowRunCard } from './session/FlowCard';
+import { FlowCard, FlowEditCard, FlowPipelineCard, FlowRunCard } from './session/FlowCard';
+import { CONVERSATION_FENCE_LANG } from '@codecast/web/lib/conversationFence';
+import { ConversationFence } from './ConversationFence';
 import { EntityPill } from './EntityPill';
+import { MentionedCode } from './ChangeText';
+import { PageEmbed } from './PageEmbed';
+import { pushRunRefs, runOrLink } from './DeployRunRefs';
 import { ProposalCard } from './org/ProposalCard';
 import { DecisionCard } from './decisions/DecisionCard';
 import { SearchHighlightContext, markedRuns } from './search/highlight';
 import { parseMarkdown, plainText, planTable } from '@/lib/markdown';
-import type { Nodes, Paragraph, Image, List, Table } from 'mdast';
+import type { Nodes, Paragraph, Image, List, Root, Table } from 'mdast';
 import { parseEntityUrl, parseSharedEntityUrl, isEntityId, entityTypeFromId, parseProposalChangeRef, parsePublishedPageUrl, parseClaudeArtifactUrl, BARE_ID_AFTER, BARE_ID_BEFORE, BARE_ID_SOURCE, MENTION_ID_SOURCE, type EntityType } from '@codecast/shared/entities';
 // Canonical "★ Insight ─────" parser shared with web (pure string/regex module,
 // Hermes-safe). Mobile used to carry its own narrower copy in session/[id].tsx
@@ -39,9 +44,15 @@ import { parseInsightBlocks } from '@codecast/web/components/insightBlocks';
 import { replaceShortcodes } from '@codecast/shared/chat';
 import { resolveDateDisplay } from '@codecast/web/lib/dateMention';
 
-import { LinkText, HighlightedCodeText } from './CodeText';
+import { LinkText, HighlightedCodeText, useLinkLongPress } from './CodeText';
+import { OutsideMessage, useMessageLongPress } from './MessageLongPress';
+import { CommentAnchorContext } from './comments/CommentBubble';
+import { quotedRuns, unitBubble, unitCtx, unitPress, useCommentLayer, type CommentCtx, type CommentLayer } from './comments/markdownComments';
+import type { CommentUnit } from '@/lib/messageComments';
 
 export { LinkText, linkifyPlainText, HighlightedCodeText } from './CodeText';
+import { CodeBlockFullscreen } from './CodeBlockFullscreen';
+export { CodeBlockFullscreen } from './CodeBlockFullscreen';
 
 // Trailing "<name> <entity-id>" inside an @[…] mention — same shape web's
 // MENTION_RE extracts (the id renders as a pill; the name is its fallback).
@@ -61,7 +72,12 @@ type MdCtx = {
   selectable: boolean;
   plainTextFences: boolean;
   listDepth: number;
-};
+} & CommentCtx;
+
+/** A run of plain words, marked for the search or the comments on it. */
+function markRun(text: string, ctx: MdCtx, keyPrefix: string): React.ReactNode {
+  return ctx.quoted ? quotedRuns(text, ctx.quoted, keyPrefix) : markedRuns(text, ctx.found, keyPrefix);
+}
 
 // The references a writer did not mark up, inside a run of plain text: bare
 // URLs, @mentions and entity ids. Emphasis, code and links come from the
@@ -83,7 +99,9 @@ function linkedEntity(url: string): { type: EntityType; id: string; to?: string 
 
 function renderTextRefs(text: string, ctx: MdCtx, kp: string): React.ReactNode[] {
   const out: React.ReactNode[] = [];
-  const plain = (s: string) => out.push(markedRuns(s, ctx.found, `${kp}h${out.length}-`));
+  const words = (s: string) => out.push(markRun(s, ctx, `${kp}h${out.length}-`));
+  // Prose between references may name a run by its bare id ("Deploy 44822506482").
+  const plain = (s: string) => pushRunRefs(s, out, words, (w, key) => markRun(w, ctx, key), kp);
   const re = new RegExp(TEXT_REF_SOURCE, 'g');
   let last = 0;
   let m: RegExpExecArray | null;
@@ -95,9 +113,10 @@ function renderTextRefs(text: string, ctx: MdCtx, kp: string): React.ReactNode[]
       // pushed back as plain text instead of ending up inside the target.
       const url = trimUrlTail(m[1]);
       const entityRef = linkedEntity(url);
+      const link = <LinkText key={k} url={url} isUser={ctx.isUser} />;
       out.push(entityRef
         ? <EntityPill key={k} type={entityRef.type} id={entityRef.id} to={entityRef.to} />
-        : <LinkText key={k} url={url} isUser={ctx.isUser} />);
+        : runOrLink(url, link, k));
       const tail = m[1].slice(url.length);
       if (tail) plain(tail);
     } else if (m[2]) {
@@ -187,7 +206,8 @@ function renderInlineNode(node: Nodes, ctx: MdCtx, k: string): React.ReactNode {
       if (isEntityId(node.value)) {
         return <EntityPill key={k} shortId={node.value} fallback={<RNText style={style}>{node.value}</RNText>} />;
       }
-      return <RNText key={k} style={style}>{markedRuns(node.value, ctx.found, `${k}h`)}</RNText>;
+      // A branch the conversation's repository knows draws as its change, as on the web (changes.md CH4).
+      return <MentionedCode key={k} value={node.value}><RNText style={style}>{markedRuns(node.value, ctx.found, `${k}h`)}</RNText></MentionedCode>;
     }
     case 'link': {
       // A codecast object URL becomes a rich in-app pill, not an external link
@@ -196,7 +216,8 @@ function renderInlineNode(node: Nodes, ctx: MdCtx, k: string): React.ReactNode {
       if (entityRef) return <EntityPill key={k} type={entityRef.type} id={entityRef.id} to={entityRef.to} />;
       // An autolink (<https://…>) reads as its shortened URL.
       const label = plainText(node) === node.url ? undefined : renderInline(node.children, ctx, k);
-      return <LinkText key={k} url={node.url} label={label} isUser={ctx.isUser} />;
+      const link = <LinkText key={k} url={node.url} label={label} isUser={ctx.isUser} />;
+      return runOrLink(node.url, link, k);
     }
     case 'image':
       // Inline among text, or from a source that is not ours: a link, never an
@@ -209,45 +230,6 @@ function renderInlineNode(node: Nodes, ctx: MdCtx, k: string): React.ReactNode {
       if ('children' in node) return <React.Fragment key={k}>{renderInline(node.children as Nodes[], ctx, k)}</React.Fragment>;
       return 'value' in node && typeof node.value === 'string' ? node.value : null;
   }
-}
-
-export function CodeBlockFullscreen({ content, language, visible, onClose }: { content: string; language: string; visible: boolean; onClose: () => void }) {
-  const Theme = useTheme();
-  const [copied, setCopied] = useState(false);
-  const lines = content.split('\n');
-  if (!visible) return null;
-  return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
-      <RNView style={{ flex: 1, backgroundColor: '#002b36' }}>
-        <RNView style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 60, paddingHorizontal: 16, paddingBottom: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: 'rgba(255,255,255,0.1)' }}>
-          <RNView style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <RNText style={{ fontSize: 12, color: '#93a1a1', fontFamily: 'JetBrainsMono-Regular', fontWeight: '500' }}>{language}</RNText>
-            <RNText style={{ fontSize: 10, color: Theme.textDim }}>{lines.length} lines</RNText>
-          </RNView>
-          <RNView style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-            <TouchableOpacity onPress={() => { copyToClipboard(content); Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setCopied(true); setTimeout(() => setCopied(false), 1500); }} activeOpacity={0.6}>
-              {copied ? <FontAwesome name="check" size={14} color={Theme.green} /> : <FontAwesome name="clipboard" size={14} color="#657b83" />}
-            </TouchableOpacity>
-            <TouchableOpacity onPress={onClose} activeOpacity={0.6}>
-              <FontAwesome name="close" size={16} color="#93a1a1" />
-            </TouchableOpacity>
-          </RNView>
-        </RNView>
-        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 12 }}>
-          <ScrollView horizontal showsHorizontalScrollIndicator nestedScrollEnabled>
-            <RNView style={{ flexDirection: 'row' }}>
-              <RNView style={mdStyles.lineNumberGutter}>
-                {lines.map((_, i) => (
-                  <RNText key={i} style={[mdStyles.lineNumber, { lineHeight: 20, color: '#657b83' }]}>{i + 1}</RNText>
-                ))}
-              </RNView>
-              <HighlightedCodeText content={content} style={[mdStyles.codeText, { lineHeight: 20 }]} />
-            </RNView>
-          </ScrollView>
-        </ScrollView>
-      </RNView>
-    </Modal>
-  );
 }
 
 const CODE_BLOCK_PREVIEW_LINES = 12;
@@ -319,13 +301,14 @@ function MarkdownMedia({ img, tiled }: { img: Image; tiled?: boolean }) {
 
 function MarkdownImage({ src, alt, tiled }: { src: string; alt: string; tiled?: boolean }) {
   const Theme = useTheme();
+  const messageLongPress = useMessageLongPress();
   const [full, setFull] = useState(false);
   const [failed, setFailed] = useState(false);
   const caption = captionFromAlt(alt);
   if (failed) return null;
   return (
     <RNView style={tiled ? mdStyles.imageTile : undefined}>
-      <TouchableOpacity onPress={() => setFull(true)} activeOpacity={0.85}>
+      <TouchableOpacity onPress={() => setFull(true)} onLongPress={messageLongPress ? () => messageLongPress() : undefined} activeOpacity={0.85}>
         <RNImage
           source={{ uri: src }}
           style={[mdStyles.image, tiled && mdStyles.imageTiled]}
@@ -335,11 +318,13 @@ function MarkdownImage({ src, alt, tiled }: { src: string; alt: string; tiled?: 
         />
       </TouchableOpacity>
       {caption ? <RNText style={mdStyles.imageCaption}>{caption}</RNText> : null}
+<OutsideMessage>
       <Modal visible={full} transparent animationType="fade" onRequestClose={() => setFull(false)}>
         <TouchableOpacity style={mdStyles.imageModal} activeOpacity={1} onPress={() => setFull(false)}>
           <RNImage source={{ uri: src }} style={mdStyles.imageFull} resizeMode="contain" />
         </TouchableOpacity>
       </Modal>
+      </OutsideMessage>
     </RNView>
   );
 }
@@ -396,6 +381,7 @@ function soloReference(p: Paragraph): SoloRef | null {
 
 function SoloRefCard({ solo, isUser }: { solo: SoloRef; isUser: boolean }) {
   const Theme = useTheme();
+  const onLinkLongPress = useLinkLongPress(solo.kind === 'url' ? solo.url : '');
   if (solo.kind === 'entity') {
     // A proposal and a decision read as the cards the web transcript draws,
     // with their answers right there. One change of a proposal (`op-55#3`)
@@ -417,12 +403,15 @@ function SoloRefCard({ solo, isUser }: { solo: SoloRef; isUser: boolean }) {
     host = u.hostname.replace(/^www\./, '');
     path = (u.pathname + u.search).replace(/\/$/, '');
   } catch {}
-  const kicker = parsePublishedPageUrl(solo.url) ? 'Published page' : parseClaudeArtifactUrl(solo.url) ? 'Claude artifact' : null;
-  return (
+  // A published page shows itself, live, rather than a link to it.
+  const published = parsePublishedPageUrl(solo.url);
+  if (published) return <PageEmbed slug={published.slug} caption={solo.caption} kicker="Published page" />;
+  const kicker = parseClaudeArtifactUrl(solo.url) ? 'Claude artifact' : null;
+  const card = (
     <TouchableOpacity
       activeOpacity={0.7}
       onPress={() => { void openLink(solo.url); }}
-      onLongPress={() => { copyToClipboard(solo.url); Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); }}
+      onLongPress={onLinkLongPress}
       style={mdStyles.refCard}
     >
       <FontAwesome name={kicker ? 'window-maximize' : 'globe'} size={13} color={isUser ? Theme.userBubble : Theme.cyan} />
@@ -434,6 +423,8 @@ function SoloRefCard({ solo, isUser }: { solo: SoloRef; isUser: boolean }) {
       <FontAwesome name="external-link" size={11} color={Theme.textDim} />
     </TouchableOpacity>
   );
+  // An Actions run that carries a deploy is the deploy's pill; any other run keeps its card.
+  return runOrLink(solo.url, card);
 }
 
 const RULE_RESIDUE_RE = /^[─━═—–]{3,}$/;
@@ -460,14 +451,14 @@ function renderBlock(node: Nodes, ctx: MdCtx, k: string, first: boolean): React.
       if (RULE_RESIDUE_RE.test(plainText(node).trim())) return <RNView key={k} style={mdStyles.horizontalRule} />;
       const solo = soloReference(node);
       if (solo) return <SoloRefCard key={k} solo={solo} isUser={ctx.isUser} />;
-      return <RNText key={k} style={ctx.baseStyle} selectable={ctx.selectable}>{renderInline(node.children, ctx, k)}</RNText>;
+      return <RNText key={k} style={ctx.baseStyle} selectable={ctx.selectable} {...unitPress(ctx)}>{renderInline(node.children, ctx, k)}</RNText>;
     }
     case 'heading': {
       // A heading never sets smaller than the text around it: a reply set at
       // a reading size keeps its headings at body size.
       const fontSize = Math.max(HEADING_SIZES[node.depth - 1], StyleSheet.flatten(ctx.baseStyle)?.fontSize ?? 0);
       return (
-        <RNText key={k} style={[ctx.baseStyle, { fontSize, fontWeight: '700', marginTop: first ? 0 : 6 }]} selectable={ctx.selectable}>
+        <RNText key={k} style={[ctx.baseStyle, { fontSize, fontWeight: '700', marginTop: first ? 0 : 6 }]} selectable={ctx.selectable} {...unitPress(ctx)}>
           {renderInline(node.children, ctx, k)}
         </RNText>
       );
@@ -489,8 +480,13 @@ function renderBlock(node: Nodes, ctx: MdCtx, k: string, first: boolean): React.
       if (language === 'cast-canvas' && canvasAvailable) return <CastCanvas key={k} code={node.value} />;
       if (language === FLOW_FENCE_LANG) {
         const read = readFlowFence(node.value);
-        if (read.ok) return read.spec.run ? <FlowRunCard key={k} runId={read.spec.run} /> : <FlowCard key={k} slug={read.spec.flow!} />;
+        if (read.ok) {
+          if (read.spec.edit) return <FlowEditCard key={k} edit={read.spec.edit} />;
+          if (read.spec.pipeline) return <FlowPipelineCard key={k} repository={read.spec.pipeline} />;
+          return read.spec.run ? <FlowRunCard key={k} runId={read.spec.run} /> : <FlowCard key={k} slug={read.spec.flow!} />;
+        }
       }
+      if (language === CONVERSATION_FENCE_LANG) return <ConversationFence key={k} code={node.value} fallback={<CodeBlockWithCopy content={node.value} language="json" />} />;
       if (language === DIFF_FENCE) return <CastDiff key={k} raw={node.value} fallback={<CodeBlockWithCopy content={node.value} language="diff" />} />;
       // Words quoted exactly (an approval's draft): plain lines, with no
       // highlighting, expand or copy, because they are not code.
@@ -516,7 +512,7 @@ function renderBlock(node: Nodes, ctx: MdCtx, k: string, first: boolean): React.
 
 const BULLETS = ['•', '◦', '▪'];
 
-function MarkdownList({ node, ctx, k }: { node: List; ctx: MdCtx; k: string }) {
+function MarkdownList({ node, ctx, k, units }: { node: List; ctx: MdCtx; k: string; units?: CommentUnit[] }) {
   const start = node.start ?? 1;
   const markers = node.children.map((item, j) =>
     item.checked != null ? (item.checked ? '☑' : '☐')
@@ -529,15 +525,21 @@ function MarkdownList({ node, ctx, k }: { node: List; ctx: MdCtx; k: string }) {
   return (
     <RNView style={[mdStyles.listContainer, { gap }]}>
       {node.children.map((item, j) => {
+        // A top-level list's items are each a unit of the message's comments.
+        const unit = units?.[j];
+        const base = unit ? unitCtx(ctx, unit) : ctx;
         const itemCtx = {
-          ...ctx,
+          ...base,
           listDepth: ctx.listDepth + 1,
           baseStyle: item.checked === true ? [ctx.baseStyle, { textDecorationLine: 'line-through', color: Theme.textMuted0 }] : ctx.baseStyle,
         };
         return (
           <RNView key={j} style={mdStyles.listItem}>
             <RNText style={[ctx.baseStyle, mdStyles.listBullet, { width: markerWidth }]}>{markers[j]}</RNText>
-            <RNView style={{ flex: 1 }}>{renderBlocks(item.children, itemCtx, `${k}.${j}`, gap)}</RNView>
+            <RNView style={{ flex: 1 }}>
+              {renderBlocks(item.children, itemCtx, `${k}.${j}`, gap)}
+              {unitBubble(ctx, unit)}
+            </RNView>
           </RNView>
         );
       })}
@@ -644,12 +646,31 @@ function MarkdownTable({ node, ctx, k }: { node: Table; ctx: MdCtx; k: string })
 
 // The parsed body as native blocks. Internal: MarkdownContent wraps this with
 // insight-block extraction; InsightCard bodies reuse it.
-function MarkdownBlocks({ text, baseStyle, isUser, knownMentionHandles, selectable = true, plainTextFences = false }: { text: string; baseStyle: any; isUser: boolean; knownMentionHandles?: Set<string>; selectable?: boolean; plainTextFences?: boolean }) {
+function MarkdownBlocks({ text, tree: parsed, units, comments, baseStyle, isUser, knownMentionHandles, selectable = true, plainTextFences = false }: { text: string; tree?: Root; units?: CommentUnit[]; comments?: CommentLayer; baseStyle: any; isUser: boolean; knownMentionHandles?: Set<string>; selectable?: boolean; plainTextFences?: boolean }) {
   // Under a search (components/search/highlight), every text run marks the
   // words found; pills and links pass through.
   const found = useContext(SearchHighlightContext);
-  const tree = useMemo(() => parseMarkdown(text), [text]);
-  return <>{renderBlocks(tree.children, { baseStyle, isUser, knownMentionHandles, found, selectable, plainTextFences, listDepth: 0 }, 'b')}</>;
+  const own = useMemo(() => (parsed ? null : parseMarkdown(text)), [parsed, text]);
+  const tree = parsed ?? own!;
+  const ctx: MdCtx = { baseStyle, isUser, knownMentionHandles, found, selectable, plainTextFences, listDepth: 0 };
+  if (!comments || !units) return <>{renderBlocks(tree.children, ctx, 'b')}</>;
+  // Each top-level block is a unit of the message's comments (a list, one
+  // per item), drawn with its comments under it.
+  const withComments = { ...ctx, comments };
+  let u = 0;
+  const out = (tree.children as Nodes[]).map((node, i) => {
+    const k = `b.${i}`;
+    if (node.type === 'list') {
+      const items = units.slice(u, u + node.children.length);
+      u += node.children.length;
+      return <MarkdownList key={k} node={node} ctx={withComments} k={k} units={items} />;
+    }
+    const unit = units[u++];
+    const el = renderBlock(node, unit ? unitCtx(withComments, unit) : withComments, k, i === 0);
+    const bubble = unitBubble(withComments, unit);
+    return bubble && el != null ? <RNView key={k}>{el}{bubble}</RNView> : el;
+  }).filter((el) => el != null);
+  return out.length === 1 ? <>{out[0]}</> : <RNView style={{ gap: BLOCK_GAP }}>{out}</RNView>;
 }
 
 // "★ Insight ─────" callout — mirrors web's InsightCard (ConversationView):
@@ -672,7 +693,10 @@ function InsightCard({ label, content, baseStyle, knownMentionHandles }: { label
 /** `plainTextFences` draws a fence marked `text` as plain lines: the shape an
  *  approval's draft arrives in (@platform/assistant approvalContext quotes
  *  long text exactly, in a fence so nothing in it renders as markdown). */
-export function MarkdownContent({ text, baseStyle, isUser = false, knownMentionHandles, selectable = true, plainTextFences = false }: { text: string; baseStyle: any; isUser?: boolean; knownMentionHandles?: Set<string>; selectable?: boolean; plainTextFences?: boolean }) {
+export function MarkdownContent({ text, baseStyle, isUser = false, knownMentionHandles, selectable: selectableProp, plainTextFences = false }: { text: string; baseStyle: any; isUser?: boolean; knownMentionHandles?: Set<string>; selectable?: boolean; plainTextFences?: boolean }) {
+  // Inside a message a long press is the message's menu, so its text is not
+  // natively selectable there (Select text in that menu opens a view that is).
+  const selectable = selectableProp ?? !useMessageLongPress();
   // Insight extraction runs on every assistant text (same placement as web's
   // assistant-message flat run) so cards show up on ALL surfaces that render
   // markdown — message bubbles, tool results, plan/teammate cards.
@@ -680,18 +704,26 @@ export function MarkdownContent({ text, baseStyle, isUser = false, knownMentionH
     () => (isUser ? [{ type: 'text' as const, content: text }] : parseInsightBlocks(text)),
     [text, isUser],
   );
+  const textParts = useMemo(() => parts.flatMap((p) => (p.type === 'insight' ? [] : [p.content])), [parts]);
+  const comments = useCommentLayer(textParts);
+  let textPart = 0;
 
-  return (
+  const body = (
     <RNView>
       {parts.map((part, pIdx) =>
         part.type === 'insight' ? (
           <InsightCard key={pIdx} label={part.label} content={part.content} baseStyle={baseStyle} knownMentionHandles={knownMentionHandles} />
         ) : (
-          <MarkdownBlocks key={pIdx} text={part.content} baseStyle={baseStyle} isUser={isUser} knownMentionHandles={knownMentionHandles} selectable={selectable} plainTextFences={plainTextFences} />
+          (() => {
+            const t = textPart++;
+            return <MarkdownBlocks key={pIdx} text={part.content} tree={comments?.trees[t]} units={comments?.units[t]} comments={comments?.layer} baseStyle={baseStyle} isUser={isUser} knownMentionHandles={knownMentionHandles} selectable={selectable} plainTextFences={plainTextFences} />;
+          })()
         )
       )}
     </RNView>
   );
+  // A card drawn inside this body (a decision, a proposal) is not its words.
+  return comments ? <CommentAnchorContext.Provider value={null}>{body}</CommentAnchorContext.Provider> : body;
 }
 
 export const mdStyles = themedStyles((Theme) => StyleSheet.create({
@@ -828,23 +860,6 @@ export const mdStyles = themedStyles((Theme) => StyleSheet.create({
     height: StyleSheet.hairlineWidth,
     backgroundColor: Theme.borderLight,
     marginVertical: 6,
-  },
-  lineNumberGutter: {
-    paddingRight: 8,
-    marginRight: 8,
-    borderRightWidth: StyleSheet.hairlineWidth,
-    borderRightColor: 'rgba(255,255,255,0.1)',
-  },
-  lineNumber: {
-    fontSize: 10,
-    fontFamily: 'JetBrainsMono-Regular',
-    textAlign: 'right',
-    minWidth: 24,
-  },
-  codeText: {
-    fontSize: 12,
-    fontFamily: 'JetBrainsMono-Regular',
-    color: '#93a1a1',
   },
   hScroll: {
     flexGrow: 0,

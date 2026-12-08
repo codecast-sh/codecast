@@ -13,16 +13,23 @@ import { callback as connectorCallback, CONNECTOR_CALLBACK_PATH } from "./oauthC
 import { installCallbackHandler } from "./lib/githubInstallCallback";
 import { verifyLinearSignature, linearDeliveryId } from "./linearWebhooks";
 import { readConversationRange } from "./lib/conversationRead";
+import { intentVerifyRoute, originatorRoute } from "./lib/intentHttp";
 import { SHARED_CALL_VIDEO_PATH, signForCli } from "./callRecordings";
 import { SHARED_CALL_AUDIO_PATH, sharedCallAudio, sharedCallVideo } from "./lib/sharedCallMedia";
 import { VAULT_BODY_UPLOAD_PATH, uploadBody as vaultUploadBody } from "./vaultMirror";
 import { ipRateLimited } from "./lib/httpRateLimit";
 import { cliAuthRequest } from "./cliAuthHttp";
-import { registerCliRoute, type CliRouteOptions } from "./lib/cliRoute";
+import { registerCliPreflight, registerCliRoute, type CliRouteOptions } from "./lib/cliRoute";
+import { registerPriorityRoutes } from "./lib/priorityRoutes";
+import { registerDeployPauseRoutes } from "./lib/deployPauseRoutes";
+import { registerCiRoutes } from "./lib/ciRoutes";
+import { registerSessionOwnerRoutes } from "./lib/sessionOwnerRoutes";
+import { registerPersonalRoutes } from "./lib/personalRoutes";
 import { INGEST_PREFIXES, ingestPreflight, ingestServe } from "./ingestHttp";
 import { publishedKeys } from "./lib/codecastSigning";
 import { CODECAST_KEYS_PATH } from "@codecast/shared/contracts/codecastSignature";
 import { ENROLL_PATH, enrollHttp } from "./lib/enrollHttp";
+import { TEAM_SESSIONS_PATH, teamSessionsHttp } from "./lib/teamReadKeyHttp";
 import { REPLAY_CHUNK_PATH, REPLAY_FRAME_ADMIT_PATH, REPLAY_PLAYER_MANIFEST_PATH, REPLAY_SIGN_PREFIXES, replayChunk, replayChunkPreflight, replayFrameAdmit, replayPlayerManifest, replayPlayerManifestPreflight, replaySign } from "./replaysHttp";
 import { signReplayChunks } from "./lib/replayChunks";
 import { hmacSha256Hex, timingSafeEqualHex } from "./lib/hmac";
@@ -33,7 +40,10 @@ import { STRIPE_WEBHOOK_PATH, stripeWebhook } from "./billing";
 import { realtimeWebhook as recallRealtimeWebhook, statusWebhook as recallStatusWebhook } from "./meetingBotsHttp";
 import { RECALL_REALTIME_PATH, RECALL_STATUS_PATH } from "./lib/recall";
 import { claimFrontier } from "./lib/claimFrontier";
+import { withChatMessageIds } from "./chatMessageIds";
+import { vendorRefusalFor } from "./lib/vendorGuard";
 import { heartbeatTailnetArg } from "./lib/heartbeatTailnet";
+import { waitingOutLiveEdits } from "./lib/docBody";
 import {
   serve as repoPublicServe,
   preflight as repoPublicPreflight,
@@ -42,6 +52,8 @@ import {
 
 const http = httpRouter();
 // A `cast` route on this router: POST + OPTIONS, the device-binding gate and the CLI error shape (lib/cliRoute.ts).
+// A decision's 1-5 weight from `cast decide --impact`, on ask and on edit.
+const decisionImpactOf = (body: any) => ({ impact: typeof body.impact === "number" ? body.impact : undefined, impact_reason: typeof body.impact_reason === "string" ? body.impact_reason : undefined });
 const cliRoute = (path: string, handler: (ctx: any, body: any) => Promise<any>, opts?: CliRouteOptions) => registerCliRoute(http, path, handler, opts);
 
 auth.addHttpRoutes(http);
@@ -51,7 +63,6 @@ auth.addHttpRoutes(http);
 // Fail-open: a limiter error never blocks the route (availability > strictness).
 // The body moved to lib/httpRateLimit so the public repository route can use the
 // same limiter instead of carrying a second copy of it.
-
 
 // Google OAuth callback (Gmail connector). GET because Google redirects the
 // browser here; the handler validates state and closes the popup.
@@ -127,20 +138,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/exchange-token",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/exchange-token");
 
 // pi on a cast machine reaches the model through here, with its machine's key.
 http.route({ pathPrefix: CAST_MODEL_PROXY_PATH + "/", method: "POST", handler: castModelProxy });
@@ -198,24 +196,12 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/claim-auth",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/claim-auth");
 
 // A managed device presents its MDM profile's enrollment token
 // (lib/enrollHttp.enrollHttp).
 http.route({ path: ENROLL_PATH, method: "POST", handler: enrollHttp });
+http.route({ path: TEAM_SESSIONS_PATH, method: "GET", handler: teamSessionsHttp });
 
 // The install callback is a plain function (lib/githubInstallCallback.ts) so
 // a test can drive the real handler.
@@ -641,20 +627,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/search",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/search");
 
 http.route({
   path: "/cli/read",
@@ -694,8 +667,15 @@ http.route({
       }
       // `cast read` and `cast diff`: one audit entry per read of a regulated team's conversation (repeats collapse).
       await ctx.runMutation(internal.accessLog.recordCliConversation, { api_token, conversation_id: String(conversation_id), action: "open" });
+      // A caller that will send this text to a model asks the vendor guard first: the refusal, or null when it may go.
+      // Without the conversation's full id the guard cannot place it, so the answer is a refusal, never a pass.
+      // A page read with `after` carries no conversation block; the request's own id serves when it is a full id.
+      const fullId = (result as { conversation?: { id?: string } }).conversation?.id ?? (String(conversation_id).length >= 32 ? String(conversation_id) : undefined);
+      const vendorRefusal = body.vendor === "anthropic"
+        ? (fullId ? await vendorRefusalFor(ctx, { conversationId: fullId, apiToken: api_token }, "anthropic") : "The conversation could not be placed, so its text is not sent to a model.")
+        : undefined;
 
-      return new Response(JSON.stringify(result), {
+      return new Response(JSON.stringify(vendorRefusal === undefined ? result : { ...result, vendor_refusal: vendorRefusal }), {
         status: 200,
         headers: { "Content-Type": "application/json", ...corsHeaders },
       });
@@ -709,20 +689,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/read",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/read");
 
 http.route({
   path: "/cli/export",
@@ -773,20 +740,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/export",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/export");
 
 http.route({
   path: "/cli/local-checkouts",
@@ -823,20 +777,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/local-checkouts",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/local-checkouts");
 
 http.route({
   path: "/cli/feed",
@@ -850,7 +791,7 @@ http.route({
 
     try {
       const body = await request.json();
-      const { api_token, limit, offset, start_time, end_time, query, project_path, member_name, mine_only, live_only, state, label, all_teams } = body;
+      const { api_token, limit, offset, start_time, end_time, query, project_path, member_name, mine_only, live_only, state, label, all_teams, inbox_cards } = body;
 
       if (!api_token) {
         return new Response(JSON.stringify({ error: "Missing api_token" }), {
@@ -882,6 +823,7 @@ http.route({
         state,
         label,
         all_teams: all_teams === true ? true : undefined,
+        inbox_cards: inbox_cards === true ? true : undefined,
       });
 
       if (result.error) {
@@ -905,20 +847,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/feed",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/feed");
 
 // Record the stable-context feed a session was started with (posted by
 // `cast stable-context` / the daemon's Codex launch). Body: { api_token,
@@ -960,20 +889,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/stable-context",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/stable-context");
 
 http.route({
   path: "/cli/inbox",
@@ -987,7 +903,7 @@ http.route({
 
     try {
       const body = await request.json();
-      const { api_token, show_all, state, limit, label, project_path, session_ids } = body;
+      const { api_token, show_all, state, limit, label, project_path, session_ids, include_killed } = body;
 
       if (!api_token) {
         return new Response(JSON.stringify({ error: "Missing api_token" }), {
@@ -1004,6 +920,7 @@ http.route({
         label,
         project_path,
         session_ids: Array.isArray(session_ids) ? session_ids : undefined,
+        include_killed: include_killed === true ? true : undefined,
       });
 
       if (result.error) {
@@ -1027,20 +944,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/inbox",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/inbox");
 
 http.route({
   path: "/cli/sessions",
@@ -1078,20 +982,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/sessions",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/sessions");
 
 http.route({
   path: "/cli/bookmark",
@@ -1143,20 +1034,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/bookmark",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/bookmark");
 
 http.route({
   path: "/cli/bookmark/list",
@@ -1206,20 +1084,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/bookmark/list",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/bookmark/list");
 
 http.route({
   path: "/cli/bookmark/delete",
@@ -1277,20 +1142,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/bookmark/delete",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/bookmark/delete");
 
 http.route({
   path: "/cli/decisions",
@@ -1304,7 +1156,7 @@ http.route({
 
     try {
       const body = await request.json();
-      const { api_token, project_path, tags, search, limit, offset } = body;
+      const { api_token, project_path, tags, search, limit, offset, touching } = body;
 
       if (!api_token) {
         return new Response(JSON.stringify({ error: "Missing api_token" }), {
@@ -1315,6 +1167,7 @@ http.route({
 
       const result = await ctx.runMutation(api.decisions.list, {
         api_token,
+        touching,
         project_path,
         tags,
         search,
@@ -1343,20 +1196,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/decisions",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/decisions");
 
 http.route({
   path: "/cli/decisions/add",
@@ -1370,7 +1210,7 @@ http.route({
 
     try {
       const body = await request.json();
-      const { api_token, title, rationale, alternatives, session_id, message_index, tags, project_path } = body;
+      const { api_token, title, rationale, alternatives, session_id, message_index, tags, project_path, git_remote, files, supersedes } = body;
 
       if (!api_token || !title || !rationale) {
         return new Response(JSON.stringify({ error: "Missing required fields: api_token, title, rationale" }), {
@@ -1388,6 +1228,9 @@ http.route({
         message_index,
         tags,
         project_path,
+        git_remote,
+        files,
+        supersedes,
       });
 
       if (result.error) {
@@ -1411,20 +1254,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/decisions/add",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/decisions/add");
 
 http.route({
   path: "/cli/decisions/delete",
@@ -1474,20 +1304,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/decisions/delete",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/decisions/delete");
 
 // `cast decide` — an agent hands its human one explicit decision (question +
 // options + context, optionally a published HTML report). Distinct from
@@ -1536,7 +1353,7 @@ http.route({
         }
         result =
           action === "cancel"
-            ? await ctx.runMutation(api.sessionDecisions.withdraw, { api_token, decision_id: body.decision_id, session_id })
+            ? await ctx.runMutation(api.sessionDecisions.withdraw, { api_token, decision_id: body.decision_id, session_id, ...(typeof body.reason === "string" ? { reason: body.reason } : {}) })
             : await ctx.runMutation(api.sessionDecisions.edit, {
                 api_token,
                 decision_id: body.decision_id,
@@ -1556,7 +1373,7 @@ http.route({
                 station: body.station,
                 stack: body.stack,
                 category: body.category,
-                card: body.card,
+                card: body.card, ...decisionImpactOf(body),
               });
       } else {
         if (!session_id || !question || !Array.isArray(options)) {
@@ -1592,7 +1409,7 @@ http.route({
           // `cast decide --run`: a cast command for a person to run (commandRun.ts).
           run: typeof body.run === "string" ? body.run : undefined,
           // LM5: the expectations proposal the decision settles.
-          proposal: body.proposal,
+          proposal: body.proposal, ...decisionImpactOf(body),
         });
       }
 
@@ -1619,20 +1436,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/decide",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/decide");
 
 // The race verbs (docs/architecture/decisions-as-documents.md D2, D6): a role
 // on the ladder recommends from its session; a person in the
@@ -1767,20 +1571,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/patterns",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/patterns");
 
 http.route({
   path: "/cli/patterns/add",
@@ -1834,20 +1625,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/patterns/add",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/patterns/add");
 
 http.route({
   path: "/cli/patterns/show",
@@ -1897,20 +1675,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/patterns/show",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/patterns/show");
 
 http.route({
   path: "/cli/patterns/delete",
@@ -1960,20 +1725,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/patterns/delete",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/patterns/delete");
 
 http.route({
   path: "/cli/similar",
@@ -2034,20 +1786,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/similar",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/similar");
 
 http.route({
   path: "/cli/blame",
@@ -2097,20 +1836,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/blame",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/blame");
 
 // Line-level blame resolution: maps git blame SHAs (and uncommitted line
 // texts) to the sessions that produced them. The file-level /cli/blame above
@@ -2166,20 +1892,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/blame/resolve",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/blame/resolve");
 
 http.route({
   path: "/cli/sync-settings",
@@ -2227,20 +1940,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/sync-settings",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/sync-settings");
 
 http.route({
   path: "/cli/sync-settings/update",
@@ -2290,20 +1990,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/sync-settings/update",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/sync-settings/update");
 
 http.route({
   path: "/cli/log",
@@ -2352,20 +2039,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/log",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/log");
 
 http.route({
   path: "/cli/log-batch",
@@ -2418,20 +2092,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/log-batch",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/log-batch");
 
 http.route({
   path: "/cli/teams",
@@ -2479,20 +2140,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/teams",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/teams");
 
 http.route({
   path: "/cli/teams/mappings",
@@ -2540,20 +2188,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/teams/mappings",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/teams/mappings");
 
 http.route({
   path: "/cli/teams/mappings/update",
@@ -2607,20 +2242,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/teams/mappings/update",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/teams/mappings/update");
 
 http.route({
   path: "/cli/conversations/count",
@@ -2669,20 +2291,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/conversations/count",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/conversations/count");
 
 http.route({
   path: "/cli/conversations/delete-by-path",
@@ -2743,20 +2352,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/conversations/delete-by-path",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/conversations/delete-by-path");
 
 http.route({
   path: "/cli/teams/projects",
@@ -2805,20 +2401,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/teams/projects",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/teams/projects");
 
 http.route({
   path: "/cli/heartbeat",
@@ -2832,7 +2415,7 @@ http.route({
 
     try {
       const body = await request.json();
-      const { api_token, version, platform, pid, autostart_enabled, has_tmux, boot_id, local_project_roots, git_plane, line_slots, git_pubkey, pending_sync_count, oldest_pending_ms, pending_sync_messages, pending_sync_conversations, sync_no_progress_ms, daemon_started_at, loop_freeze_ms, loop_freeze_1h_ms, loop_freeze_max_ms, loop_freeze_top, device_id, device_label, device_hostname, wsl_distro, is_remote_device, input_idle_ms, cc_accounts, codex_usage, codex_accounts, provider_key_pubkey, managed_provider_ids, cloud_agent_blocks, settings, model_inventory, update_available, can_self_update, distribution, update_status, team_host, tailnet } = body;
+      const { api_token, version, platform, pid, autostart_enabled, has_tmux, boot_id, local_project_roots, git_plane, line_slots, git_pubkey, pending_sync_count, oldest_pending_ms, pending_sync_messages, pending_sync_conversations, sync_no_progress_ms, daemon_started_at, loop_freeze_ms, loop_freeze_1h_ms, loop_freeze_max_ms, loop_freeze_top, device_id, device_label, device_hostname, wsl_distro, is_remote_device, input_idle_ms, cc_accounts, codex_usage, codex_accounts, provider_key_pubkey, managed_provider_ids, cloud_agent_blocks, settings, model_inventory, update_available, update_checked_for, can_self_update, distribution, update_status, team_host, tailnet } = body;
 
       if (!api_token || !version || !platform) {
         return new Response(JSON.stringify({ error: "Missing required fields" }), {
@@ -2878,6 +2461,7 @@ http.route({
         settings,
         model_inventory,
         update_available: typeof update_available === "string" ? update_available : undefined,
+        update_checked_for: typeof update_checked_for === "number" ? update_checked_for : undefined,
         can_self_update: typeof can_self_update === "boolean" ? can_self_update : undefined,
         distribution: ["installer", "brew", "npm", "source"].includes(distribution) ? distribution : undefined,
         update_status: update_status && (update_status.state === "installing" || update_status.state === "failed")
@@ -2983,20 +2567,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/heartbeat",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/heartbeat");
 
 http.route({
   path: "/cli/command-result",
@@ -3040,21 +2611,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/command-result",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
-
+registerCliPreflight(http, "/cli/command-result");
 
 http.route({
   path: "/cli/fork",
@@ -3107,20 +2664,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/fork",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/fork");
 
 http.route({
   path: "/cli/tree",
@@ -3166,20 +2710,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/tree",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/tree");
 
 // --- Agent Tasks endpoints ---
 
@@ -3213,20 +2744,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/tasks/create",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/tasks/create");
 
 http.route({
   path: "/cli/tasks/list",
@@ -3243,6 +2761,8 @@ http.route({
         api_token: body.api_token,
         status: body.status,
         ...(body.project_id ? { project_id: body.project_id } : {}),
+        ...(typeof body.include_finished === "boolean" ? { include_finished: body.include_finished } : {}),
+        ...(typeof body.originating_conversation_id === "string" ? { originating_conversation_id: body.originating_conversation_id } : {}), ...(Array.isArray(body.refs) ? { refs: body.refs.filter((r: unknown) => typeof r === "string").slice(0, 200) } : {}),
       });
       return new Response(JSON.stringify(result), {
         status: 200,
@@ -3287,20 +2807,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/tasks/list",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/tasks/list");
 
 http.route({
   path: "/cli/tasks/due",
@@ -3331,20 +2838,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/tasks/due",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/tasks/due");
 
 http.route({
   path: "/cli/tasks/claim",
@@ -3376,20 +2870,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/tasks/claim",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/tasks/claim");
 
 http.route({
   path: "/cli/tasks/renew-lease",
@@ -3421,20 +2902,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/tasks/renew-lease",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/tasks/renew-lease");
 
 http.route({
   path: "/cli/tasks/complete",
@@ -3473,20 +2941,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/tasks/complete",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/tasks/complete");
 
 http.route({
   path: "/cli/tasks/fail",
@@ -3519,20 +2974,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/tasks/fail",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/tasks/fail");
 
 http.route({
   path: "/cli/tasks/cancel",
@@ -3563,20 +3005,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/tasks/cancel",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/tasks/cancel");
 
 http.route({
   path: "/cli/tasks/pause",
@@ -3607,20 +3036,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/tasks/pause",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/tasks/pause");
 
 http.route({
   path: "/cli/tasks/resume",
@@ -3651,20 +3067,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/tasks/resume",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/tasks/resume");
 
 http.route({
   path: "/cli/tasks/run",
@@ -3696,20 +3099,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/tasks/run",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/tasks/run");
 
 // `cast trigger update` — edit a trigger in place; every effective edit is
 // recorded in agent_task_revisions (version history + audit log).
@@ -3743,6 +3133,7 @@ http.route({
         originating_conversation_id: body.originating_conversation_id,
         target_conversation_id: body.target_conversation_id,
         wake_creator: body.wake_creator,
+        created_device_id: body.created_device_id,
         originating_session_ref: body.originating_session_ref,
         target_session_ref: body.target_session_ref,
         created_by_session_ref: body.created_by_session_ref,
@@ -3761,20 +3152,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/tasks/update",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/tasks/update");
 
 // `cast trigger history` — the trigger's edit log with actor names resolved.
 http.route({
@@ -3806,20 +3184,7 @@ http.route({
   }),
 });
 
-http.route({
-  path: "/cli/tasks/history",
-  method: "OPTIONS",
-  handler: httpAction(async () => {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
-      },
-    });
-  }),
-});
+registerCliPreflight(http, "/cli/tasks/history");
 
 // --- Task Layer Routes ---
 
@@ -3964,6 +3329,12 @@ for (const [verb, fn] of [
 cliRoute("/cli/initiatives/list", async (ctx, body) => ctx.runQuery(api.initiatives.list, body));
 cliRoute("/cli/initiatives/get", async (ctx, body) => ctx.runQuery(api.initiatives.get, body));
 
+// Environments and attempts (contracts/envs.ts): `cast env`, `cast goal envs`.
+// Environments and attempts (envs.ts).
+for (const [path, fn, write] of [["record", api.envs.record, true], ["record-cases", api.envs.recordCases, true], ["link", api.envs.link, true], ["list", api.envs.list, false], ["standings", api.envs.standings, false], ["get", api.envs.get, false], ["goal-levels", api.envs.goalLevels, false]] as const) cliRoute(`/cli/envs/${path}`, async (ctx, body) => write ? ctx.runMutation(fn as any, body) : ctx.runQuery(fn as any, body));
+// Case sets (envCases.ts): put from a runner, open + page from `cast env run`; /cli/envs/held/* is the CLI's first name for them.
+for (const base of ["/cli/envs/cases", "/cli/envs/held"]) for (const [verb, fn, write] of [["put", api.envCases.put, true], ["open", api.envCases.open, true], ["page", api.envCases.page, false], ["log", api.envCases.log, false]] as const) cliRoute(`${base}/${verb}`, async (ctx, body) => write ? ctx.runMutation(fn as any, body) : ctx.runQuery(fn as any, body));
+
 // The workspace's standing agent. Creating one is seating the root role
 // (org-staffing.md S22): the route an older CLI posts to runs the same staff
 // mutation `cast org staff` does, so no workspace is born with a bare anchor.
@@ -4030,6 +3401,11 @@ cliRoute("/cli/org/tree", async (ctx, body) => {
 cliRoute("/cli/org/roles", async (ctx, body) => ctx.runQuery(api.org.roles, body));
 // Where the calling session sits (`cast org where`, the session-start org context).
 cliRoute("/cli/org/where", async (ctx, body) => ctx.runQuery((api as any).orgWhere.where, body));
+// One person's profile and place in the chart (`cast org person`), and its edit.
+cliRoute("/cli/org/person", async (ctx, body) => ctx.runQuery((api as any).orgPeople.person, body));
+cliRoute("/cli/org/person/set", async (ctx, body) => ctx.runMutation((api as any).orgPeople.setProfile, body));
+cliRoute("/cli/org/reparent-person", async (ctx, body) => ctx.runMutation((api as any).orgPeople.reparentPerson, body));
+cliRoute("/cli/org/role-managers", async (ctx, body) => ctx.runMutation((api as any).orgRoles.setManagers, body));
 cliRoute("/cli/org/sessions-under", async (ctx, body) => {
   return await ctx.runQuery(api.org.sessionsUnder, body);
 });
@@ -4086,6 +3462,9 @@ cliRoute("/cli/role/line/set", async (ctx, body) => ctx.runMutation(api.orgRoles
 cliRoute("/cli/role/line/merge", async (ctx, body) => ctx.runMutation(api.orgLineMerge.setLineMerge, body));
 cliRoute("/cli/line/merge/check", async (ctx, body) => ctx.runQuery(api.orgLineMerge.check, body));
 cliRoute("/cli/line/merge/record", async (ctx, body) => ctx.runMutation(api.orgLineMerge.record, body));
+// The Merge station: the run's own graph cleared it to land with no card, on the proof the server recorded.
+cliRoute("/cli/workflow-runs/clear", async (ctx, body) => ctx.runMutation(api.orgLineMerge.clearForMerge, body));
+for (const [route, fn, write] of [["workflow-runs/ci-verdict", api.orgLineMerge.recordCiVerdict, true], ["workflow-runs/review-verdict", api.orgLineMerge.recordReviewVerdict, true], ["workflow-runs/rebase", api.orgLineMerge.recordStationRebase, true], ["workflow-runs/pr", api.orgLineMerge.recordRunPr, true], ["workflow-runs/landing", api.orgLineMerge.recordRunLanding, true], ["workflow-runs/merge-proof", api.orgLineMerge.mergeProof, false], ["repo-lease", api.repoLeases.lease, true], ["main-red/open", api.mainRed.open, false]] as const) cliRoute(`/cli/${route}`, async (ctx, body) => write ? ctx.runMutation(fn as any, body) : ctx.runQuery(fn as any, body));
 cliRoute("/cli/line/requeue", async (ctx, body) => ctx.runMutation(api.orgLine.requeueFromCli, body));
 // `cast flow show|on|off` on a team's live flow (liveFlows.ts). on and off are a person's, on the web: the CLI's are refused with that reason.
 cliRoute("/cli/flow/live/show", async (ctx, body) => ctx.runQuery(api.liveFlows.showFromCli, body));
@@ -4103,11 +3482,21 @@ cliRoute("/cli/line/fixloop/record", async (ctx, body) => ctx.runMutation((api a
 cliRoute("/cli/line/fixloop/cursor", async (ctx, body) => ctx.runQuery((api as any).landedChanges.cursor, body));
 cliRoute("/cli/line/fixloop/summary", async (ctx, body) => ctx.runQuery((api as any).landedChanges.summary, body));
 cliRoute("/cli/deploys/get", async (ctx, body) => ctx.runQuery(api.deploys.get, body));
+// A team's CLI floor and which of its machines run a release (teamCliFloor.ts).
+for (const [route, fn, write] of [["set", api.teamCliFloor.set, true], ["fleet", api.teamCliFloor.fleet, false], ["lower", api.teamCliFloor.lower, true], ["forced", api.teamCliFloor.forcedRelease, false], ["tell-release", api.teamCliFloor.tellRelease, true], ["tell-other-teams", api.teamCliFloor.tellOtherTeams, true]] as const) cliRoute(`/cli/team-cli-floor/${route}`, async (ctx, body) => write ? ctx.runMutation(fn as any, body) : ctx.runQuery(fn as any, body));
 // Deploy targets (deploys.md DP10 to DP14): the checkout's declared targets, each one's live sha and waiting queue, a deploy of one from codecast, a ship pass.
 cliRoute("/cli/deploys/targets/publish", async (ctx, body) => ctx.runMutation(api.deployTargets.publish, body), { forwardDeviceId: true });
 cliRoute("/cli/deploys/targets", async (ctx, body) => ctx.runQuery(api.deployTargets.view, body));
+cliRoute("/cli/release/sweep", async (ctx, body) => ctx.runAction(api.releaseSweep.sweep, body));
 cliRoute("/cli/deploys/targets/poll", async (ctx, body) => ctx.runAction(api.deployTargets.pollNow, body));
+// A repository's pipeline (pipeline.md PL6), published beside its deploy targets, and read back per team.
+cliRoute("/cli/pipelines/publish", async (ctx, body) => ctx.runMutation(api.pipelines.publish, body), { forwardDeviceId: true });
+cliRoute("/cli/pipelines", async (ctx, body) => ctx.runQuery(api.pipelines.forTeam, body));
+// Every device's checkouts of a repository (ct-98780): a daemon's report on change, and a team's read back.
+cliRoute("/cli/checkouts/report", async (ctx, body) => ctx.runMutation(api.checkouts.report, body), { forwardDeviceId: true });
+cliRoute("/cli/checkouts", async (ctx, body) => ctx.runQuery(api.checkouts.forTeam, body));
 cliRoute("/cli/deploys/target/request", async (ctx, body) => ctx.runMutation(api.deployTargets.request, body));
+registerDeployPauseRoutes(http); registerCiRoutes(http);
 cliRoute("/cli/deploys/target/for-deploy", async (ctx, body) => ctx.runQuery(api.deployTargets.forDeploy, body));
 cliRoute("/cli/deploys/main-commits", async (ctx, body) => ctx.runMutation(api.deployTargets.reportMainCommits, body));
 cliRoute("/cli/deploys/ship-pass", async (ctx, body) => ctx.runMutation(api.deployTargets.recordShipPass, body), { forwardDeviceId: true });
@@ -4116,7 +3505,12 @@ cliRoute("/cli/role/handoff", async (ctx, body) => ctx.runMutation(api.orgHandof
 cliRoute("/cli/role/handoff/settle", async (ctx, body) => ctx.runMutation(api.orgHandoff.settle, body));
 cliRoute("/cli/role/split", async (ctx, body) => ctx.runMutation(api.orgSplit.split, body));
 cliRoute("/cli/brief/get", async (ctx, { from_session, ...body }) => {
-  const brief = await ctx.runQuery(api.org.brief, body);
+  const brief: any = await ctx.runQuery(api.org.brief, body);
+  // A whole workspace role places what reaches no goal (ct-95900): the read
+  // runs in its own query budget beside the brief's.
+  if (brief?.facts?.scope?.whole_workspace) {
+    brief.facts.unplaced = await ctx.runQuery((api as any).orgUnplaced.part, { api_token: body.api_token, ...(brief.role.team_id ? { team_id: brief.role.team_id } : {}) }).catch((e: unknown) => { brief.facts.unplaced_unread = String(e instanceof Error ? e.message : e).split("\n")[0].slice(0, 200); return undefined; });
+  }
   // Read from the role's own session, the brief's "changed since" clock moves
   // to now (org-staffing.md S25); a person reading it moves nothing.
   if (brief && from_session) await ctx.runMutation(internal.orgRoles.markBriefRead, { role_id: brief.role._id, session: from_session });
@@ -4204,21 +3598,7 @@ cliRoute("/cli/session/unread", async (ctx, body) => {
 // Team chat. Every one of these authorizes the caller inside the function — this
 // route only forwards the request body, so the mutation's own argument list is
 // what keeps identity and scope out of the caller's hands.
-//
-// The CLI prints messages by a short id prefix, so each message-id field is
-// resolved to the full id first (chat.resolveMessageRef); the function still
-// checks access itself.
-async function withChatMessageIds(ctx: any, body: any, ...fields: string[]) {
-  for (const field of fields) {
-    if (typeof body?.[field] !== "string") continue;
-    const { id, error } = await ctx.runQuery(internal.chat.resolveMessageRef, {
-      api_token: body.api_token, ref: body[field],
-    });
-    if (!id) throw new ConvexError({ code: "NOT_FOUND", message: error });
-    body[field] = id;
-  }
-  return body;
-}
+// Message-id fields go through withChatMessageIds (chatMessageIds.ts) first.
 cliRoute("/cli/chat/channels", async (ctx, body) => {
   return await ctx.runQuery(api.chat.listChannels, body);
 });
@@ -4488,6 +3868,14 @@ cliRoute("/cli/calls/recordings", async (ctx, body) => {
   await ctx.runMutation(internal.accessLog.recordCliCallRecording, { api_token: body.api_token, call: String(body.call ?? "") });
   return await signForCli(res);
 });
+// A screen recording sent from this machine (`cast send --recording`): a
+// presigned PUT for the file, then word that it is there (screenRecordings.ts).
+cliRoute("/cli/screen-recordings/begin", async (ctx, body) => {
+  return await ctx.runMutation(api.screenRecordings.cliBegin, body);
+});
+cliRoute("/cli/screen-recordings/uploaded", async (ctx, body) => {
+  return await ctx.runMutation(api.screenRecordings.cliUploaded, body);
+});
 // `cast call snap --share`: store a frame as a public image tied to the
 // recording file it came from, so deleting the recording deletes it.
 // body: { recording_id, image_base64, at_ms? }. The picture travels in the
@@ -4506,6 +3894,19 @@ cliRoute("/cli/calls/frame-share", async (ctx, body) => {
 cliRoute("/cli/calls/hold", async (ctx, body) => {
   return await ctx.runMutation(api.transcripts.cliHoldCall, body);
 });
+// `cast call pin|unpin|pins|board`: the stage of the huddle a session is fed (callStage.ts).
+cliRoute("/cli/calls/pin", async (ctx, body) => {
+  return await ctx.runMutation(api.callStage.cliPin, body);
+});
+cliRoute("/cli/calls/unpin", async (ctx, body) => {
+  return await ctx.runMutation(api.callStage.cliUnpin, body);
+});
+cliRoute("/cli/calls/pins", async (ctx, body) => {
+  return await ctx.runMutation(api.callStage.cliPins, body);
+});
+cliRoute("/cli/calls/board", async (ctx, body) => {
+  return await ctx.runMutation(api.callStage.cliBoard, body);
+});
 // `cast call join <link>` / `cast call leave`: a Recall bot to a meeting on
 // another platform (meetingBots.ts).
 cliRoute("/cli/calls/bots/send", async (ctx, body) => {
@@ -4517,9 +3918,8 @@ cliRoute("/cli/calls/bots/list", async (ctx, body) => {
 cliRoute("/cli/calls/bots/cancel", async (ctx, body) => {
   return await ctx.runMutation(api.meetingBots.cliCancel, body);
 });
-cliRoute("/cli/work/list", async (ctx, body) => {
-  return await ctx.runQuery(api.tasks.list, body);
-});
+cliRoute("/cli/work/list", async (ctx, body) => ctx.runQuery(api.tasks.list, body));
+cliRoute("/cli/work/stranded", async (ctx, body) => ctx.runQuery(api.strandedHandoffs.list, body));
 cliRoute("/cli/work/page", async (ctx, body) => {
   return await ctx.runQuery(api.tasks.listPage, body);
 });
@@ -4647,9 +4047,8 @@ cliRoute("/cli/plans/create", async (ctx, body) => {
 cliRoute("/cli/plans/list", async (ctx, body) => {
   return await ctx.runQuery(api.plans.list, body);
 });
-cliRoute("/cli/plans/get", async (ctx, body) => {
-  return await ctx.runQuery(api.plans.get, body);
-});
+cliRoute("/cli/plans/get", (ctx, body) => ctx.runQuery(api.plans.get, body));
+cliRoute("/cli/plans/telemetry", (ctx, body) => ctx.runQuery(api.planLog.telemetry, { api_token: body.api_token, short_id: body.short_id }));
 cliRoute("/cli/plans/update", async (ctx, body) => waitingOutLiveEdits(body, (args) => ctx.runMutation(api.plans.update, args)));
 cliRoute("/cli/plans/bind", async (ctx, body) => {
   return await ctx.runMutation(api.plans.bindSession, body);
@@ -4662,6 +4061,7 @@ cliRoute("/cli/plans/unbind", async (ctx, body) => {
 cliRoute("/cli/plans/comment", async (ctx, body) => {
   return await ctx.runMutation(api.plans.addComment, body);
 });
+cliRoute("/cli/plans/log/unread", (ctx, body) => ctx.runMutation(api.planLog.unread, { api_token: body.api_token, session_id: body.session_id }));
 // Legacy routes — translate to addComment (only pass known args)
 cliRoute("/cli/plans/log", async (ctx, body) => {
   return await ctx.runMutation(api.plans.addComment, {
@@ -4748,32 +4148,9 @@ cliRoute("/cli/progress/latest", async (ctx, body) => {
 });
 
 // Docs
-cliRoute("/cli/docs/create", async (ctx, body) => {
-  return await ctx.runMutation(api.docs.create, body);
-});
-cliRoute("/cli/docs/list", async (ctx, body) => {
-  return await ctx.runQuery(api.docs.list, body);
-});
-cliRoute("/cli/docs/get", async (ctx, body) => {
-  return await ctx.runQuery(api.docs.get, body);
-});
-// A whole-body write refuses while a person's editor holds steps it has not
-// saved yet (lib/docBody.ts writeDocBody). The editor saves a second after
-// its last step reaches the server, which on a live rig measured about five
-// seconds after the last keystroke, so wait that out before answering.
-// wait_ms bounds the wait.
-async function waitingOutLiveEdits<T>(body: any, run: (args: any) => Promise<T>): Promise<T> {
-  const { wait_ms, ...args } = body;
-  const deadline = Date.now() + (typeof wait_ms === "number" ? Math.min(Math.max(wait_ms, 0), 15_000) : 10_000);
-  for (;;) {
-    try {
-      return await run(args);
-    } catch (e: any) {
-      if (e?.data?.reason !== "live_edit" || Date.now() >= deadline) throw e;
-      await new Promise((r) => setTimeout(r, 400));
-    }
-  }
-}
+cliRoute("/cli/docs/create", async (ctx, body) => await ctx.runMutation(api.docs.create, body));
+cliRoute("/cli/docs/list", async (ctx, body) => await ctx.runQuery(api.docs.list, body));
+cliRoute("/cli/docs/get", async (ctx, body) => await ctx.runQuery(api.docs.get, body));
 // Both write the collab snapshot themselves, in the same transaction.
 cliRoute("/cli/docs/update", async (ctx, body) => waitingOutLiveEdits(body, (args) => ctx.runMutation(api.docs.update, args)));
 // Live artifacts: `cast board|sheet|data` (liveArtifacts.ts). Each acts as
@@ -4794,12 +4171,10 @@ cliRoute("/cli/live/checkpoint", async (ctx, body) => await ctx.runMutation(api.
 cliRoute("/cli/live/state-at", async (ctx, body) => await ctx.runAction(api.liveArtifacts.stateAt, body));
 cliRoute("/cli/live/restore", async (ctx, body) => await ctx.runAction(api.liveArtifacts.restore, body));
 cliRoute("/cli/live/remote", async (ctx, body) => await ctx.runAction(api.liveArtifacts.runRemote, body));
-cliRoute("/cli/docs/comment", async (ctx, body) => {
-  return await ctx.runMutation(api.docs.addComment, body);
-});
-cliRoute("/cli/docs/search", async (ctx, body) => {
-  return await ctx.runQuery(api.docs.search, body);
-});
+// Who may edit a team artifact (`cast <cli> access`): set it, or read who could be named.
+cliRoute("/cli/live/access", async (ctx, { op, ...rest }) => op === "set" ? await ctx.runMutation(api.liveArtifacts.setEditAccess, rest) : await ctx.runQuery(api.liveArtifacts.editorCandidates, { doc_id: rest.doc_id, api_token: rest.api_token, session_id: rest.session_id }));
+cliRoute("/cli/docs/comment", async (ctx, body) => await ctx.runMutation(api.docs.addComment, body));
+cliRoute("/cli/docs/search", async (ctx, body) => await ctx.runQuery(api.docs.search, body));
 // A session's share link, and the pin that makes it public (cast share).
 cliRoute("/cli/sessions/share", async (ctx, body) => {
   return { share_token: await ctx.runMutation(api.conversations.generateShareLink, body) };
@@ -4810,16 +4185,12 @@ cliRoute("/cli/sessions/pin", async (ctx, body) => {
 cliRoute("/cli/sessions/unpin", async (ctx, body) => {
   return await ctx.runMutation(api.conversations.unpinFromProfile, body);
 });
+cliRoute("/cli/sessions/originator", originatorRoute);
+cliRoute("/cli/intent/verify", intentVerifyRoute);
 
-cliRoute("/cli/docs/share", async (ctx, body) => {
-  return await ctx.runMutation(api.docs.generateShareLink, body);
-});
-cliRoute("/cli/docs/unshare", async (ctx, body) => {
-  return await ctx.runMutation(api.docs.unshare, body);
-});
-cliRoute("/cli/docs/delete", async (ctx, body) => {
-  return await ctx.runMutation(api.docs.remove, body);
-});
+cliRoute("/cli/docs/share", async (ctx, body) => await ctx.runMutation(api.docs.generateShareLink, body));
+cliRoute("/cli/docs/unshare", async (ctx, body) => await ctx.runMutation(api.docs.unshare, body));
+cliRoute("/cli/docs/delete", async (ctx, body) => await ctx.runMutation(api.docs.remove, body));
 // `cast doc lab`: a Lab tool (alternatives, trim, flag, typos) run on the
 // stored doc, its result written in as drafting markup (docLab.runOnDoc).
 cliRoute("/cli/docs/lab", async (ctx, body) => ctx.runAction((api as any).docLab.runOnDoc, body));
@@ -4835,6 +4206,10 @@ cliRoute("/cli/workflows/list", async (ctx, body) => {
 });
 // The team's published flows (flows.md FL2), for `cast flow ls/show/run`.
 cliRoute("/cli/workflows/pool", async (ctx, body) => ctx.runQuery(api.workflows.poolForCli, body));
+// What `cast flow` needs to tell a personal checkout: the calling session's stamp and whether a team knows the repository (cli directoryTeam.ts).
+cliRoute("/cli/workflows/workspace-facts", async (ctx, body) => ctx.runQuery(internal.workflows.workspaceFactsForCli, body));
+// A checkout's own flows (repoFlows.ts), so the Ship picker shows what `cast flow run` runs in that repository.
+cliRoute("/cli/repo-flows/report", async (ctx, body) => ctx.runMutation((api as any).repoFlows.report, body));
 // A Try's case settling on the graph's machine (line-workspace.md LW4, cli lineTry.ts).
 cliRoute("/cli/line-tries/report", async (ctx, body) => ctx.runMutation((api as any).lineActions.reportTry, body));
 
@@ -4855,6 +4230,7 @@ cliRoute("/cli/objects/update", async (ctx, body) => ctx.runMutation((api as any
 cliRoute("/cli/objects/get", async (ctx, body) => ctx.runQuery((api as any).modObjects.cliGet, body));
 cliRoute("/cli/objects/list", async (ctx, body) => ctx.runQuery((api as any).modObjects.cliList, body));
 cliRoute("/cli/objects/kinds", async (ctx, body) => ctx.runQuery((api as any).modObjects.cliKinds, body));
+registerPriorityRoutes(http);
 
 // Mods' local halves (convex/modLocal.ts): the daemon's side of the bridge
 cliRoute("/cli/mods/local", async (ctx, body) => ctx.runQuery((api as any).modLocal.cliLocalMods, body));
@@ -4875,7 +4251,7 @@ cliRoute("/cli/vault/read", async (ctx, body) => ctx.runAction((api as any).secr
 cliRoute("/cli/vault/request", async (ctx, body) => ctx.runMutation((api as any).secrets.request, body));
 cliRoute("/cli/vault/fulfill", async (ctx, body) => ctx.runAction((api as any).secrets.fulfill, body));
 cliRoute("/cli/vault/rm", async (ctx, body) => ctx.runMutation((api as any).secrets.remove, body));
-cliRoute("/cli/vault/ask-first", async (ctx, body) => ctx.runMutation((api as any).secrets.setAskFirst, body));
+for (const [path, fn] of [["ask-first", "setAskFirst"], ["touch-id", "setTouchId"]]) cliRoute(`/cli/vault/${path}`, async (ctx, body) => ctx.runMutation((api as any).secrets[fn], body));
 cliRoute("/cli/vault/versions", async (ctx, body) => ctx.runQuery((api as any).secrets.versions, body));
 cliRoute("/cli/vault/restore", async (ctx, body) => ctx.runAction((api as any).secrets.restore, body));
 cliRoute("/cli/vault/redaction-values", async (ctx, body) => ctx.runAction((api as any).secrets.redactionValues, body));
@@ -4942,13 +4318,13 @@ cliRoute("/cli/read/ask", async (ctx, body) => ctx.runAction(internal.sessionAsk
 // leaving the others alone. `owners/set` replaces the set wholesale (the web
 // multi-select, and `cast disown --all`).
 // body: { api_token, session_id, owner: "<email|name>" | "me" }.
-// Inbox visibility (cast dismiss / undismiss / kill): hide a session from the
-// user's inbox (agent keeps running), restore it, or retire it (teardown +
-// Killed bucket). One mutation, action pinned per route so the URLs stay
-// self-documenting. body: { api_token, session }.
-cliRoute("/cli/sessions/dismiss", async (ctx, body) => ctx.runMutation(api.conversations.cliSetSessionVisibility, { ...body, action: "dismiss" }));
-cliRoute("/cli/sessions/undismiss", async (ctx, body) => ctx.runMutation(api.conversations.cliSetSessionVisibility, { ...body, action: "undismiss" }));
-cliRoute("/cli/sessions/kill", async (ctx, body) => ctx.runMutation(api.conversations.cliSetSessionVisibility, { ...body, action: "kill" }));
+// Inbox visibility (cast dismiss / undismiss / dim / kill): one mutation, the
+// action pinned per route so the URLs stay self-documenting. body: { api_token, session }.
+for (const action of ["dismiss", "undismiss", "dim", "kill"] as const) cliRoute(`/cli/sessions/${action}`, async (ctx, body) => ctx.runMutation(api.conversations.cliSetSessionVisibility, { ...body, action }));
+// Retire (a flow run's subject once its change is live, flows.md FL4): a kill that refuses when anything would be
+// lost. body: { api_token, session, expected_message_count }.
+cliRoute("/cli/sessions/retire", async (ctx, body) => ctx.runMutation(api.conversations.cliRetireSession, body));
+cliRoute("/cli/sessions/advise", async (ctx, body) => ctx.runAction(api.closeAdvice.adviseClose, body)); // cast advise-close, read-only
 
 // Resume (cast resume <session> --tmux): bring the agent up in its managed pane
 // without killing a live one. body: { api_token, session }.
@@ -5114,11 +4490,10 @@ cliRoute("/cli/pr/notes", async (ctx, body) => {
 
 // `cast ship mark`: a deploy marker for the Changes page (changesDeploy.ts).
 cliRoute("/cli/changes/mark-deploy", async (ctx, body) => ctx.runMutation((api as any).changesDeploy.markDeploy, body));
+// Which deploy put each name (a function, route, index or table) on a surface: who to ask before dropping it.
+cliRoute("/cli/deploys/added-by", async (ctx, body) => ctx.runQuery((api as any).changesDeploy.addedBy, body));
 
-cliRoute("/cli/sessions/own", async (ctx, body) => ctx.runMutation(api.sessionOwnership.addSessionOwner, body));
-cliRoute("/cli/sessions/disown", async (ctx, body) => ctx.runMutation(api.sessionOwnership.removeSessionOwner, body));
-cliRoute("/cli/sessions/owners/set", async (ctx, body) => ctx.runMutation(api.sessionOwnership.setSessionOwners, body));
-cliRoute("/cli/sessions/owners", async (ctx, body) => ctx.runQuery(api.sessionOwnership.listOwners, body));
+registerSessionOwnerRoutes(http); registerPersonalRoutes(http); // the person's own mail and texts (lib/personalRoutes.ts)
 
 // Cross-user device reparent (cast pull): pull a session you run or own — or a
 // team-visible one (see findPullableConversation) — onto the
@@ -5150,6 +4525,7 @@ cliRoute("/cli/command-claim", async (ctx, body) => ctx.runMutation(api.users.cl
   release: body.release === true ? true : undefined,
 }), { forwardDeviceId: true });
 
+cliRoute("/cli/accounts/restamp-park", async (ctx, body) => ctx.runMutation(api.accountSwitch.restampStationPark, body));
 cliRoute("/cli/accounts/continue-blocked", async (ctx, body) => ctx.runMutation(api.accountSwitch.continueAllBlocked, body));
 cliRoute("/cli/accounts/save", async (ctx, body) => ctx.runMutation(api.accountSwitch.saveAccountProfile, body), { forwardDeviceId: true });
 cliRoute("/cli/accounts/publish", async (ctx, body) => ctx.runMutation(api.accountSwitch.publishDeviceAccounts, body), { forwardDeviceId: true });
@@ -5269,6 +4645,8 @@ cliRoute("/cli/sources/rotate-key", async (ctx, body) => ctx.runMutation(api.ing
 cliRoute("/cli/sources/remove", async (ctx, body) => ctx.runMutation(api.ingest.removeSource, body));
 // A workspace's work as major events since a cursor (workTimeline.ts): `cast timeline`.
 cliRoute("/cli/timeline", async (ctx, body) => ctx.runQuery(api.workTimeline.since, body));
+// When the token's person typed, from the per-send log (userSends.typedSince): `cast typed`.
+cliRoute("/cli/typed", async (ctx, body) => ctx.runQuery(api.userSends.typedSince, body));
 cliRoute("/cli/events/list", async (ctx, body) => ctx.runQuery(api.ingest.listEvents, body));
 cliRoute("/cli/events/groups", async (ctx, body) => ctx.runQuery(api.ingest.listGroups, body));
 cliRoute("/cli/events/group", async (ctx, body) => ctx.runQuery(api.ingest.getGroup, body));
@@ -5281,6 +4659,7 @@ cliRoute("/cli/metrics/get", async (ctx, body) => ctx.runQuery(api.metrics.getWa
 cliRoute("/cli/metrics/create", async (ctx, body) => ctx.runMutation(api.metrics.createWatch, body));
 cliRoute("/cli/metrics/update", async (ctx, body) => ctx.runMutation(api.metrics.updateWatch, body));
 cliRoute("/cli/metrics/remove", async (ctx, body) => ctx.runMutation(api.metrics.removeWatch, body));
+for (const [path, fn] of [["/cli/metrics/points-rm", api.metrics.removePoints], ["/cli/metrics/redefine", api.metrics.redefine]] as const) cliRoute(path, async (ctx, body) => ctx.runMutation(fn, body));
 cliRoute("/cli/metrics/backfill", async (ctx, body) => ctx.runMutation(api.metrics.loadHistory, body));
 cliRoute("/cli/metrics/query", async (ctx, body) => ctx.runAction(api.sources.posthog.query, body));
 cliRoute("/cli/connector/capabilities", async (ctx, body) => ctx.runQuery(api.sources.app.capabilities, body));
@@ -5392,5 +4771,25 @@ http.route({ path: "/cli/email/unsubscribe", method: "POST", handler: emailUnsub
 cliRoute("/cli/suggestion-profile", async (ctx, body) =>
   ctx.runQuery(internal.composerSuggestions.getOwnSuggestionProfile, { api_token: String(body?.api_token ?? "") }),
 );
+
+// --- Codecast for outside agents: the MCP server and its OAuth (mcpHttp.ts,
+// docs/architecture/agent-mcp.md). Each answers at its backend path
+// (MCP_ROUTES); codecast.sh forwards the public path agents see. ---
+import {
+  mcp as mcpServer,
+  protectedResourceMetadata as mcpResourceMetadata,
+  authorizationServerMetadata as mcpAuthServerMetadata,
+  register as mcpRegister,
+  token as mcpToken,
+} from "./mcpHttp";
+import { MCP_ROUTES } from "@codecast/shared/contracts/agentAccess";
+for (const method of ["POST", "GET", "OPTIONS"] as const) http.route({ path: MCP_ROUTES["/mcp"], method, handler: mcpServer });
+http.route({ path: MCP_ROUTES["/.well-known/oauth-protected-resource"], method: "GET", handler: mcpResourceMetadata });
+http.route({ path: MCP_ROUTES["/.well-known/oauth-protected-resource/mcp"], method: "GET", handler: mcpResourceMetadata });
+http.route({ path: MCP_ROUTES["/.well-known/oauth-authorization-server"], method: "GET", handler: mcpAuthServerMetadata });
+for (const method of ["POST", "OPTIONS"] as const) {
+  http.route({ path: MCP_ROUTES["/oauth/register"], method, handler: mcpRegister });
+  http.route({ path: MCP_ROUTES["/oauth/token"], method, handler: mcpToken });
+}
 
 export default http;

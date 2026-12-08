@@ -38,6 +38,7 @@ import { BLAME_ALGORITHM_VERSION, contentLinesToMatch, overlapLinesBySha } from 
 import { WORKTREES_KIND, mergeWorktreesPayload, type WorktreesPayload } from "@codecast/shared/contracts";
 import { localCommitFiles } from "./lib/localCommitFiles";
 import { markCommitDirty } from "./lib/changesDirty";
+import { teamRepositories } from "./lib/teamRepositories";
 
 const MINUTE = 60 * 1000;
 const TTL: Record<string, number> = {
@@ -224,17 +225,11 @@ async function repositoriesForUser(ctx: { db: any }, userId: Id<"users">) {
 
     // An installation with access to every repository lists none, so the
     // repositories we actually know about are the ones activity has named.
-    const prs = await ctx.db
-      .query("pull_requests")
-      .withIndex("by_team_id", (q: any) => q.eq("team_id", membership.team_id))
-      .take(500);
-    const commits = await ctx.db
-      .query("commits")
-      .withIndex("by_team_timestamp", (q: any) => q.eq("team_id", membership.team_id))
-      .order("desc")
-      .take(500);
-
-    for (const row of [...prs, ...commits]) add(row.repository, membership.team_id, false);
+    for (const table of ["pull_requests", "commits"] as const) {
+      for (const repository of await teamRepositories(ctx, table, membership.team_id)) {
+        add(repository, membership.team_id, false);
+      }
+    }
   }
   return [...found.values()].sort((a, b) => a.repository.localeCompare(b.repository));
 }
@@ -395,6 +390,15 @@ async function worktreesRowFor(ctx: { db: any }, userId: Id<"users">, teamId: Id
 
 /** How long a failed answer stands before a page asking again re-opens the request. */
 const LOCAL_READ_RETRY_MS = 60 * 1000;
+/**
+ * The same, for a request that carried a GitHub installation: its failure
+ * means every checkout declined and GitHub was asked too (fallbackToGitHub),
+ * as when the ref was deleted. Re-opening it sends the read to every
+ * publishing machine at once, and their declines all rewrite the one row
+ * (one deleted branch a page kept asking about every few minutes cost ~2,000
+ * conflicting retries in 6h) only to reach GitHub's same answer.
+ */
+export const GITHUB_READ_RETRY_MS = 10 * 60 * 1000;
 
 const commitFiles = v.object({
   files: v.array(v.object({
@@ -440,15 +444,16 @@ export const requestLocalRead = internalMutation({
     fallback_installation_id: v.optional(v.number()),
     fallback_team_id: v.optional(v.id("teams")),
   },
-  handler: async (ctx, args): Promise<{ failed: boolean; error?: string; request_id?: Id<"repo_read_requests"> }> => {
+  handler: async (ctx, args): Promise<{ failed: boolean; error?: string; github_asked?: boolean; request_id?: Id<"repo_read_requests"> }> => {
     const repository = normalizeRepository(args.repository);
     const now = Date.now();
     // One row per key AND team: a second team asking the same key gets its own
     // request, answered by its own checkouts, instead of re-opening the first
     // team's row (which only that team's publishers ever see).
     const existing = (await readRequestsByKey(ctx, args)).find((r) => String(r.team_id) === String(args.team_id));
-    if (existing?.status === "failed" && now - existing.updated_at < LOCAL_READ_RETRY_MS) {
-      return { failed: true, error: existing.error ?? "No checkout could answer this read" };
+    const github_asked = !!existing?.fallback_installation_id;
+    if (existing?.status === "failed" && now - existing.updated_at < (github_asked ? GITHUB_READ_RETRY_MS : LOCAL_READ_RETRY_MS)) {
+      return { failed: true, error: existing.error ?? "No checkout could answer this read", github_asked };
     }
     const fallback = { fallback_installation_id: args.fallback_installation_id, fallback_team_id: args.fallback_team_id };
     if (existing) {
@@ -544,6 +549,12 @@ export const answerLocalRead = mutation({
 
     const now = Date.now();
     if (args.error !== undefined) {
+      // Every machine publishing the repository answers, most of them as the
+      // same person (a laptop and its cloud hosts), and they decline at once.
+      // A decline that changes nothing writes nothing: a rewrite here only
+      // collides with the other decliners on this one row, and on a request
+      // already failed it would hand GitHub the read a second time.
+      if (request.status !== "pending" || request.declined_by?.includes(userId)) return { ok: true, reason: "declined" };
       const declined_by = [...new Set([...(request.declined_by ?? []), userId])];
       const error = args.error.slice(0, 500);
       const publishers = (await localSourcesFor(ctx, request.repository))
@@ -845,7 +856,7 @@ async function askCheckouts(
   ctx: any,
   access: { team_id: Id<"teams">; installation_id?: number; local_team_id?: Id<"teams"> },
   read: { repository: string; kind: string; ref: string; path: string; params?: SpecParams },
-): Promise<{ requested: boolean; error?: string }> {
+): Promise<{ requested: boolean; error?: string; github_asked?: boolean }> {
   const userId = await getAuthUserId(ctx);
   if (!userId) throw new Error("Unauthorized");
   const request = await ctx.runMutation(internal.repos.requestLocalRead, {
@@ -854,7 +865,7 @@ async function askCheckouts(
     requested_by: userId,
     ...(access.installation_id ? { fallback_installation_id: access.installation_id, fallback_team_id: access.team_id } : {}),
   });
-  if (request.failed) return { requested: false, error: request.error };
+  if (request.failed) return { requested: false, error: request.error, github_asked: request.github_asked };
   if (access.installation_id && request.request_id) {
     await ctx.scheduler.runAfter(LOCAL_READ_GRACE_MS, internal.repos.fallbackToGitHub, { request_id: request.request_id });
   }
@@ -915,7 +926,8 @@ async function fillCache(
   if (checkoutCanAnswer) {
     const asked = await askCheckouts(ctx, access, { repository, kind: spec.kind, ref: spec.ref, path: spec.path, params });
     if (asked.requested) return { cached: !!cached, requested: true };
-    if (!access.installation_id) {
+    // GitHub already had this read and refused it; asking again only spends the installation's rate limit.
+    if (!access.installation_id || asked.github_asked) {
       if (cached) return { cached: true };
       throw new Error(asked.error);
     }

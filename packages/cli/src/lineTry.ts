@@ -169,7 +169,7 @@ export function applyTemplateEdit(oldTemplate: string, newTemplate: string, rend
   const neu = newTemplate.split("\n");
   if (old.length > 3000 || neu.length > 3000) return { ok: false, reason: "the prompt is too long to place an edit in" };
   const hunks = lineHunks(old, neu);
-  const goal = /(?:^|\n)# Goal\n([\s\S]*?)\n\n?# Task:/.exec(rendered)?.[1];
+  const goal = /^# ([^\n]*)\n\n/.exec(rendered)?.[1];
   const placed: Array<Placement & { h: Hunk }> = [];
   for (const h of hunks) {
     const p = placeHunk(old, h, rendered);

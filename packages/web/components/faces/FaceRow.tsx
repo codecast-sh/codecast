@@ -223,7 +223,6 @@ function FaceSeat({
   );
 
   const presence = PRESENCE_OF[entry.state];
-  const canOpen = callsEnabled || !entry.me;
   const openDm = useOpenDm();
   // Red is messages: what they said that this window showed and you have
   // not opened, plus DM unread beyond it (lib/chat/faceChat).
@@ -263,14 +262,14 @@ function FaceSeat({
         className={`face ${presence ? presenceAvatarClass(presence) : ""}`.trim()}
         aria-label={stacked ? "Show the rest of the team" : entry.me ? `${entry.name} (you)` : entry.name}
         title={stacked ? "Show the rest of the team" : undefined}
-        aria-expanded={stacked ? false : canOpen ? cardOpen : undefined}
-        aria-haspopup={canOpen && !stacked ? "dialog" : undefined}
+        aria-expanded={stacked ? false : cardOpen}
+        aria-haspopup={!stacked ? "dialog" : undefined}
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
           if (stacked) return onExpand();
           if (unread > 0) markFaceRead(entry.id);
-          if (canOpen) onToggle(entry.id);
+          onToggle(entry.id);
         }}
         onPointerDown={onPress}
       >
@@ -328,6 +327,9 @@ function FaceSeat({
     </div>
   );
 }
+
+/** Repeat clicks on a face within this long of the one that pinned its card keep it open. */
+const REPEAT_CLICK_MS = 700;
 
 export function FaceRow({
   row,
@@ -406,7 +408,7 @@ export function FaceRow({
   const hasStrip = children != null && children !== false;
   const callIds = row.entries.filter(onTheCall).map((e) => e.id);
   const lastCallId = hasStrip ? callIds[callIds.length - 1] : undefined;
-  // THE STACK. On a call, everyone off it folds into one overlapped stack
+  // THE STACK. On a call or a ring, everyone off it folds into one overlapped stack
   // after the track: the call is what the row is about now. A press on the
   // stack spreads the team back out as ordinary faces (their cards carry
   // Add to call); the fold closes it again, and so does the next call.
@@ -417,11 +419,13 @@ export function FaceRow({
   // the call keeps their seat's room at all times, folded out of sight behind
   // one small circle after the strip; pointing at the circle fans them out
   // beside it as a small stack, and a click spreads them full size.
-  const callRoom = callRoomOf(row);
+  // A ring either way counts as the call: before the room is joined there is
+  // no room, and the team must already sit off to the side.
+  const callKey = callRoomOf(row) ?? (row.links.some((l) => l.kind === "ring") ? "ring" : null);
   const outsiders = row.entries.length - callIds.length;
-  const stackable = !!callRoom && callIds.length > 0 && outsiders >= (density === "float" ? 1 : 2);
+  const stackable = !!callKey && callIds.length > 0 && outsiders >= (density === "float" ? 1 : 2);
   const [spread, setSpread] = useState(false);
-  useLayoutEffect(() => setSpread(false), [callRoom]);
+  useLayoutEffect(() => setSpread(false), [callKey]);
   const stacked = stackable && !spread && density !== "float";
   const [peek, setPeek] = useState(false);
   const folds = stackable && density === "float";
@@ -489,9 +493,18 @@ export function FaceRow({
     if (!holdCard && openId && !pinned) close();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only the hold's edge
   }, [holdCard]);
+  // A click pins; a later click on the same face unpins. Clicks that land
+  // within REPEAT_CLICK_MS of the one that pinned are the same ask (a double
+  // or rage click), so they keep the card open instead of flickering it shut.
+  const pinnedAt = useRef(0);
   const toggle = (id: string) => {
-    if (openId === id && pinned) return close();
+    const now = Date.now();
+    if (openId === id && pinned) {
+      if (now - pinnedAt.current < REPEAT_CLICK_MS) return void (pinnedAt.current = now);
+      return close();
+    }
     clearTimers();
+    pinnedAt.current = now;
     setOpenId(id);
     setPinned(true);
   };
@@ -795,6 +808,7 @@ export function FaceRow({
               viewerId={viewerId}
               callsEnabled={callsEnabled}
               faceKey={keys.current.get(openId) ?? null}
+              entry={row.entries.find((e) => e.id === openId) ?? null}
               anchor={anchor}
               density={density}
               onOpenProfile={openProfile}

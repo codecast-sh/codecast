@@ -10,6 +10,7 @@
 
 import type { CloudHost } from "../browser/cloudHost.js";
 import { inspectHost } from "../browser/cloudHost.js";
+import { hostProvider } from "../hosts/providers/registry.js";
 import { estimateHostCost } from "../hosts/cli.js";
 import { listImages } from "../hosts/image.js";
 import { collectAgentAuthBundle, laptopHome } from "../remote/agentAuth.js";
@@ -19,14 +20,14 @@ import { CLOUD_HOST_SIZES, isCloudHostSize, parseWakePhaseLine, type CloudHostAc
 
 export function buildCloudHostReport(host: CloudHost, managedBy: string, now = Date.now()): CloudHostReport {
   const facts = inspectHost(host);
-  const cost = estimateHostCost({ instanceType: facts.instanceType, volumeGiB: facts.volumeGiB, state: facts.state });
+  const cost = estimateHostCost({ host, instanceType: facts.instanceType, volumeGiB: facts.volumeGiB, state: facts.state });
   let images: CloudHostReport["images"] = [];
-  if (host.provider === "aws") {
+  if (hostProvider(host).images) {
     try { images = listImages({ region: host.region ?? "us-west-2", profile: host.profile }, host.platform ?? facts.platform ?? "linux").slice(0, 10).map(({ id, name, created }) => ({ id, name, created })); } catch { /* no image permission: none shown */ }
   }
   let held: CloudHostReport["logins_held"] = [];
   try {
-    const { skipped } = collectAgentAuthBundle({ home: laptopHome(), userId: "report", deviceId: managedBy, hostHome: remoteHome(toRemoteHost(host)) });
+    const { skipped } = collectAgentAuthBundle({ home: laptopHome(), userId: "report", deviceId: managedBy, hostHome: remoteHome(toRemoteHost(host)), logins: host.logins });
     held = skipped.filter((s) => !/^no login$|^missing$|not shipped$/.test(s.reason)).map((s) => ({ id: s.id, reason: s.reason }));
   } catch { /* the login read is the only field this loses */ }
   const state = (["running", "stopped", "pending", "stopping", "missing"] as const).includes(facts.state as any) ? facts.state as CloudHostReport["state"] : "unknown";
@@ -42,6 +43,7 @@ export function buildCloudHostReport(host: CloudHost, managedBy: string, now = D
     ...(cost.diskMonthlyUsd !== null ? { disk_monthly_usd: Math.round(cost.diskMonthlyUsd * 100) / 100 } : {}),
     ...(facts.volumeGiB !== undefined ? { disk_gib: facts.volumeGiB } : {}),
     ...(host.idleStopMinutes !== undefined ? { idle_stop_minutes: host.idleStopMinutes } : {}),
+    ...(host.maxRunMinutes !== undefined ? { max_run_minutes: host.maxRunMinutes } : {}),
     ...(host.autoscaled ? { autoscaled: true } : {}),
     images,
     logins_held: held,

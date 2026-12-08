@@ -34,30 +34,27 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import {
   authorizeRoom,
-  authorizeRoomNoGrant,
-  canReadRoomlessCall,
   isRoomTranscribeOff,
   liveMembers,
   readRoomState,
   stampRoomWordsPublic,
 } from "./callRooms";
+import { assertMayDropOwnRoute, isOwnerOnlyRoom, ownRouteAdder } from "./callRoomOwnership";
 import { isTeamMember } from "./privacy";
 import { teamHasFeature } from "./teamFeatures";
 import { performSessionSend } from "./pendingMessages";
-import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import {
-  addressesAgent,
   agentSpokenNames,
-  FALLBACK_TRANSCRIBE_MODEL,
   HEARTBEAT_ALIVE_MS,
   LIVE_TRANSCRIBE_MODEL,
+  LEGACY_TRANSCRIBE_MODEL,
+  legacyAsrTranscriptionSession,
   MID_TURN_AGENT_STATUSES,
   trustedAgentStatus,
   REC_LEASE_STALE_MS,
   RECORDING_SUMMARY_PUSH_TYPE,
-  TRANSCRIBE_MAX_BYTES,
   asrTranscriptionSession,
-  callParticipantKind,
   callSpeakerName,
   coveredSpans,
   formatHuddleDigest,
@@ -79,23 +76,37 @@ import {
   unionTranscribeLanguages,
 } from "@codecast/shared/contracts";
 import { characterOf } from "@codecast/shared/contracts/sessionCharacter";
-import { canAccessConversation, canAccessTask, requireAccessibleDoc } from "./lib/access";
+import { scribeChunkHeader } from "@codecast/shared/contracts/scribePrompt";
+import { canAccessConversation, requireAccessibleDoc } from "./lib/access";
 import { verifyApiToken } from "./apiTokens";
 import { nextShortId } from "./counters";
 import { enqueuePush } from "./pushRouter";
-import { agentIdentity, claimRoomRows, liveTranscriptFor, postEvent } from "./callChat";
-import { mayPublishCall, stopRoomRecording } from "./lib/callRecordingRuns";
-import { callGuestsOnRecord, endGuestAdmissions, noteGuestAttendance } from "./lib/callGuestAdmission";
+import { claimRoomRows, liveTranscriptFor, postEvent } from "./callChat";
+import { stopRoomRecording } from "./lib/callRecordingRuns";
+import { endGuestAdmissions, noteGuestAttendance } from "./lib/callGuestAdmission";
 import { scheduleFaceJoin, scheduleFaceLeave } from "./callFace";
 import { scheduleTriggerMatch } from "./lib/triggerMatch";
 import { siteUrl } from "./lib/siteUrl";
 import { slackSend } from "./lib/slackSend";
 import { CHEAP_MODEL, postMessages, replyText, type SurfaceRequest } from "./lib/anthropic";
-import { openaiFetch, openaiRefusal } from "./lib/openai";
+import { mintRealtimeSecret, type RealtimeSession } from "./lib/realtimeMint";
 import { vendorRefusalFromDb } from "./lib/vendorGuard";
-import { RECORDING_TRANSCRIBE_MODEL, SEGMENT_WRITE_BATCH, parseTranscriptionSegments } from "./lib/recordingTranscription";
+import { SEGMENT_WRITE_BATCH, parseTranscriptionSegments, transcribeAudio } from "./lib/recordingTranscription";
 export { parseTranscriptionSegments };
 import { HUDDLE_GRACE_MS, quietSince, withinHuddleGrace } from "./lib/huddleGrace";
+import { CATCH_UP_QUIET_MS, CONTEXT_MIN_GAP_MS, sessionDeliveryVerdict, type DeliverReason } from "./lib/sessionDelivery";
+import { callSpeakerValidator, lineSpeakerNames } from "./lib/callSpeakers";
+import { callFilmed, callTasks, canReadCall, getCallCore, listCallsCore, listPersonalCallsCore, resolveCallRef, routeView, shapeCallRow } from "./callReads";
+import { campplusEngine, runSpeechPipeline, scribeWordsSource } from "./lib/speechPipeline";
+import {
+  assignedSpeaker,
+  confirmedSpeaker,
+  nextSpeakerKey,
+  speakerLabel,
+  withSpeaker,
+  type SpeakerAssignment,
+  type WireCallSpeaker,
+} from "@codecast/shared/contracts";
 export { HUDDLE_GRACE_MS };
 
 export { asrTranscriptionSession };
@@ -112,7 +123,10 @@ const ROUTE_VALIDATOR = v.object({
   face: v.optional(v.boolean()),
 });
 
-type Route = {
+// canReadCall and callFilmed are read across convex/ from here.
+export { callFilmed, canReadCall };
+
+export type Route = {
   kind: "session" | "doc" | "slack";
   target: string;
   mode: "live" | "after";
@@ -122,6 +136,7 @@ type Route = {
   hold_until?: number;
   briefed_chunks?: number;
   context_at?: number;
+  role?: "scribe";
 };
 
 // Why deliverRoutes is running. A flush is the scribe's lull; the other three
@@ -133,17 +148,6 @@ const DELIVER_REASON = v.union(
   v.literal("hold_expired"),
   v.literal("route_added"),
 );
-type DeliverReason = "flush" | "settle" | "hold_expired" | "route_added";
-// A catch up delivery counts the room as quiet after this long without a
-// closed utterance: the scribe's own lull (scribeEngine GAP_MS).
-export const CATCH_UP_QUIET_MS = 2_500;
-// The shortest gap between two context deliveries to one session. A line
-// that names the agent still goes at once and carries everything unsent with
-// it; the rest of the room's talk waits and arrives as one catch up. Each
-// delivery costs the agent a whole turn over its context, so the gap stays,
-// but at a minute: an agent that is meant to check what the room says as it
-// goes cannot hear it three minutes late.
-export const CONTEXT_MIN_GAP_MS = 60_000;
 // deliverRoutes reschedules itself at most this many times per run: a failed
 // final delivery backs off from DELIVER_RETRY_MS, a catch up that found the
 // room talking waits one more quiet window.
@@ -209,7 +213,8 @@ export async function syncAgentFeeds(ctx: any, t: Doc<"transcripts">): Promise<v
       // one makes the session a participant in the room.
       await linkCallSession(ctx, t._id, conv._id as Id<"conversations">, addedBy, { live: true });
       if (r.mode !== "live") continue;
-      wanted.set(String(conv._id), { conversationId: conv._id as Id<"conversations">, addedBy, face: r.face !== false });
+      // Scribe never gets a face, whatever its route's flag says.
+      wanted.set(String(conv._id), { conversationId: conv._id as Id<"conversations">, addedBy, face: r.face !== false && r.role !== "scribe" });
     }
   }
   for (const row of existing) {
@@ -261,6 +266,19 @@ export async function syncAgentFeeds(ctx: any, t: Doc<"transcripts">): Promise<v
       user_id: addedBy,
       event: "agent_joined",
       agent_conversation_id: conversationId,
+    });
+  }
+  // The first agent in the room gives the call its board, pinned on the
+  // stage beside any screen shares: the agents keep it as the room's shared
+  // picture of the talk.
+  // Scheduled, not imported: callStage reaches docs.ts, and a static import
+  // from here closes an import cycle that breaks module load.
+  if (wanted.size > 0 && t.status === "live" && !isRoomlessKey(t.room_key) && !t.board_doc_id) {
+    const first = wanted.values().next().value!;
+    await ctx.scheduler.runAfter(0, internal.callStage.ensureBoardForFeed, {
+      transcript_id: t._id,
+      user_id: first.addedBy,
+      conversation_id: first.conversationId,
     });
   }
 }
@@ -464,9 +482,14 @@ export async function beginCallRecord(
   const startedAt = Date.now();
   // A private huddle's words stay in its record: the room's own session
   // route would post them into a conversation the team may be able to read,
-  // so its agent joins only when someone inside adds it.
-  const isPrivate = !!(await readRoomState(ctx, args.roomKey))?.private;
-  const ownRoute = args.ownRoute !== false && !isPrivate;
+  // so its agent joins only when someone inside adds it. An owner-only room is
+  // private too, but an owner-only SESSION room keeps its own route: it is theirs.
+  const chosenPrivate = !!(await readRoomState(ctx, args.roomKey))?.private;
+  const ownerOnly = await isOwnerOnlyRoom(ctx, args.roomKey);
+  const isPrivate = chosenPrivate || ownerOnly;
+  const withholdOwn = chosenPrivate && !(ownerOnly && ownRoomTarget(args.roomKey));
+  const ownRoute = args.ownRoute !== false && !withholdOwn;
+  const ownAdder = await ownRouteAdder(ctx, args.roomKey, args.userId);
   const id = await ctx.db.insert("transcripts", {
     room_key: args.roomKey,
     team_id: args.teamId,
@@ -476,11 +499,11 @@ export async function beginCallRecord(
     short_id: await nextShortId(ctx.db, "cl"),
     routes: (ownRoute ? withDefaultRoutes(args.roomKey, args.routes) : args.routes).map((r) => ({
       ...r,
-      added_by: args.userId,
+      added_by: r.kind === "session" && r.target === ownRoomTarget(args.roomKey) ? ownAdder : args.userId,
     })),
     last_seq: 0,
     ...(isPrivate ? { private: true } : {}),
-    ...(args.ownRoute === false && !isPrivate && ownRoomTarget(args.roomKey) ? { own_route_owed: true } : {}),
+    ...(args.ownRoute === false && !withholdOwn && ownRoomTarget(args.roomKey) ? { own_route_owed: true } : {}),
     ...(args.scribeOpen ? { scribe_open: true } : {}),
   });
   // A new record has no public link, whatever the room's last one had.
@@ -512,20 +535,11 @@ export async function beginCallRecord(
  *  turned transcription on, the person it now speaks for. */
 export async function ensureOwnRoute(ctx: any, t: Doc<"transcripts">, userId: Id<"users">): Promise<void> {
   if (!t.own_route_owed || t.status !== "live") return;
-  const routes = withDefaultRoutes(t.room_key, t.routes).map((r) => ({ ...r, added_by: r.added_by ?? userId }));
+  const ownAdder = await ownRouteAdder(ctx, t.room_key, userId);
+  const own = ownRoomTarget(t.room_key);
+  const routes = withDefaultRoutes(t.room_key, t.routes).map((r) => ({ ...r, added_by: r.added_by ?? (r.kind === "session" && r.target === own ? ownAdder : userId) }));
   await ctx.db.patch(t._id, { routes, own_route_owed: undefined });
   await syncAgentFeeds(ctx, (await ctx.db.get(t._id))!);
-}
-
-/** A route as clients read it: whose it is, and whether its agent wears a face. */
-function routeView(t: Doc<"transcripts">, r: Route) {
-  return {
-    kind: r.kind,
-    target: r.target,
-    mode: r.mode,
-    added_by: String(r.added_by ?? t.started_by),
-    ...(r.face === false ? { face: false } : {}),
-  };
 }
 
 export const setRoutes = mutation({
@@ -537,6 +551,9 @@ export const setRoutes = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
     const t = await requireOwnLiveTranscript(ctx, userId, args.transcript_id);
+    for (const prior of t.routes.filter((p) => !args.routes.some((r) => r.kind === p.kind && r.target === p.target))) {
+      await assertMayDropOwnRoute(ctx, t, userId, prior.kind, prior.target);
+    }
     // Keep delivery watermarks (and who added what) for routes that survive
     // the edit, so changing one route never re-sends another's history.
     const routes = args.routes.map((r) => {
@@ -549,6 +566,7 @@ export const setRoutes = mutation({
         ...(prior?.hold_until ? { hold_until: prior.hold_until } : {}),
         ...(prior?.briefed_chunks !== undefined ? { briefed_chunks: prior.briefed_chunks } : {}),
         ...(prior?.context_at ? { context_at: prior.context_at } : {}),
+        ...(prior?.role ? { role: prior.role } : {}),
       };
     });
     await ctx.db.patch(t._id, { routes });
@@ -567,6 +585,10 @@ export const addRoute = mutation({
     mode: v.union(v.literal("live"), v.literal("after")),
     // Session routes: false leaves the agent's video avatar out of the call.
     face: v.optional(v.boolean()),
+    // The call's Scribe joining: the session its inviter spawned takes the
+    // slot inviteScribe claimed, named by the claim's `claim_id`.
+    role: v.optional(v.literal("scribe")),
+    claim: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -587,12 +609,30 @@ export const addRoute = mutation({
       throw new Error("Transcript not found");
     }
     if (t.status !== "live") throw new Error("Transcript has ended");
+    // Only the claim's holder seats Scribe, and only while the claim is
+    // still the call's: an expired claim somebody else re-claimed is lost.
+    const scribe = args.role === "scribe";
+    // A retried seat (its first try committed, the answer was lost) is done
+    // already: the seat cleared the claim, so the check below would refuse it.
+    if (scribe && t.routes.some((r) => r.kind === args.kind && r.target === args.target && r.role === "scribe")) return;
+    if (scribe && (!t.scribe_claim || t.scribe_claim.removed || String(t.scribe_claim.by) !== String(userId) || t.scribe_claim.at !== args.claim)) {
+      throw new Error("This Scribe invite no longer holds: it was withdrawn, or someone else invited Scribe");
+    }
     if (t.routes.some((r) => r.kind === args.kind && r.target === args.target)) return;
     await ctx.db.patch(t._id, {
       routes: [
         ...t.routes,
-        { kind: args.kind, target: args.target, mode: args.mode, sent_seq: 0, added_by: userId, ...(args.face === false ? { face: false } : {}) },
+        {
+          kind: args.kind,
+          target: args.target,
+          mode: args.mode,
+          sent_seq: 0,
+          added_by: userId,
+          ...(args.face === false ? { face: false } : {}),
+          ...(scribe ? { role: "scribe" as const } : {}),
+        },
       ],
+      ...(scribe ? { scribe_claim: undefined } : {}),
     });
     await syncAgentFeeds(ctx, (await ctx.db.get(t._id))!);
     if (args.mode === "live") {
@@ -618,6 +658,7 @@ export const setAgentFace = mutation({
     }
     if (t.status !== "live") throw new Error("Transcript has ended");
     const i = t.routes.findIndex((r) => r.kind === "session" && r.target === args.target);
+    if (i >= 0 && args.face && t.routes[i].role === "scribe") throw new Error("Scribe has no face");
     if (i < 0 || (t.routes[i].face !== false) === args.face) return;
     const routes = [...t.routes];
     const { face: _face, ...rest } = routes[i];
@@ -640,6 +681,7 @@ export const removeRoute = mutation({
     if (!t) throw new Error("Transcript not found");
     const route = t.routes.find((r) => r.kind === args.kind && r.target === args.target);
     if (!route) return;
+    await assertMayDropOwnRoute(ctx, t, userId, args.kind, args.target);
     // The scribe and the adder may take a route back at any time. While the
     // huddle runs, so may anyone in it, through addRoute's door: an agent in
     // the room hears everyone, so everyone it hears may show it out.
@@ -650,7 +692,7 @@ export const removeRoute = mutation({
       !isRoomlessKey(t.room_key) &&
       (await authorizeRoom(ctx, userId, t.room_key)).ok;
     if (!isScribe && !isAdder && !inRoom) throw new Error("Not your route");
-    await dropRoute(ctx, t, args.kind, args.target);
+    await dropRoute(ctx, t, args.kind, args.target, userId);
   },
 });
 
@@ -666,15 +708,22 @@ export const removeAgentFromRoom = internalMutation({
     for (const r of t.routes) {
       if (r.kind !== "session") continue;
       const conv = await findConversationByAnyRefWhere(ctx, r.target, () => true);
-      if (conv && String(conv._id) === args.conversation_id) return await dropRoute(ctx, t, r.kind, r.target);
+      if (conv && String(conv._id) === args.conversation_id) {
+        await assertMayDropOwnRoute(ctx, t, args.user_id, r.kind, r.target);
+        return await dropRoute(ctx, t, r.kind, r.target, args.user_id);
+      }
     }
   },
 });
 
-/** Take one route off a transcript and let the fed sessions follow. */
-async function dropRoute(ctx: any, t: Doc<"transcripts">, kind: string, target: string): Promise<void> {
+/** Take one route off a transcript and let the fed sessions follow. Scribe's
+ *  route going is a removal on record, as removeScribe writes it (`by`: who
+ *  showed it out, else whoever seated it), so automatic invites stay out. */
+async function dropRoute(ctx: any, t: Doc<"transcripts">, kind: string, target: string, by?: Id<"users">): Promise<void> {
+  const route = t.routes.find((r) => r.kind === kind && r.target === target);
   await ctx.db.patch(t._id, {
-    routes: t.routes.filter((r) => !(r.kind === kind && r.target === target)),
+    routes: t.routes.filter((r) => r !== route),
+    ...(route?.role === "scribe" ? { scribe_claim: { by: by ?? route.added_by ?? t.started_by, at: Date.now(), removed: true as const } } : {}),
   });
   await syncAgentFeeds(ctx, (await ctx.db.get(t._id))!);
 }
@@ -998,7 +1047,19 @@ export const attachRecording = mutation({
     // an audio blob attached by one seat would publish that seat's mic to the
     // whole room's detail page. Only rec transcripts carry audio.
     if (!isRecRoomKey(t.room_key)) throw new Error("Not a recording");
+    // An upload retried with the same file schedules nothing twice.
+    if (t.recording_storage_id === args.storage_id) return;
     await ctx.db.patch(t._id, { recording_storage_id: args.storage_id });
+    // A team with voice note speakers on reads EVERY voice note again from its
+    // audio (Scribe words on their speakers, our voices named), replacing the
+    // live lines. Everyone else keeps the whisper path below.
+    if (await teamHasFeature(ctx, t.team_id, "voice_speakers")) {
+      // Already diarized: a second pass would renumber the voices under any names given.
+      if (t.speakers?.length) return;
+      await ctx.db.patch(t._id, { transcribe_status: "pending", summary_status: "pending" });
+      await ctx.scheduler.runAfter(0, internal.transcripts.transcribeVoiceNote, { transcript_id: t._id });
+      return;
+    }
     if (!needsServerTranscription(t)) return;
     // A finished recording that produced no words while it ran has none at all
     // unless the server reads them out of the audio. That is every phone
@@ -1097,6 +1158,7 @@ export async function endTranscript(
   await ctx.scheduler.runAfter(0, internal.transcripts.deliverRoutes, {
     transcript_id: t._id,
     include_after_routes: true,
+    ended: true,
   });
   await ctx.scheduler.runAfter(0, internal.transcripts.generateSummary, {
     transcript_id: t._id,
@@ -1254,16 +1316,20 @@ export const SUMMARY_MAX_CHARS = 60_000;
  * attribution out of a placeholder speaker label. The two transcripts are not
  * the same evidence and must not be described to the model as if they were.
  */
-export type CallSummaryKind = "huddle" | "recording";
+export type CallSummaryKind = "huddle" | "recording" | "diarized";
 
-export function callSummaryKind(roomKey: string): CallSummaryKind {
-  return isRecRoomKey(roomKey) ? "recording" : "huddle";
+/** A recording whose voices a speaker engine separated (it has `speakers`)
+ *  is "diarized": its lines carry a name where someone is identified and
+ *  `Speaker N` where nobody is, and the prompt says exactly that. */
+export function callSummaryKind(roomKey: string, speakers?: ReadonlyArray<unknown>): CallSummaryKind {
+  if (!isRecRoomKey(roomKey)) return "huddle";
+  return speakers?.length ? "diarized" : "recording";
 }
 
 /**
  * The transcript text a call summary reads, or null when the call is under
- * SUMMARY_MIN_WORDS and gets no model call. A recording's lines carry no
- * speaker; a long call keeps its last SUMMARY_MAX_CHARS characters.
+ * SUMMARY_MIN_WORDS and gets no model call. An undiarized recording's lines
+ * carry no speaker; a long call keeps its last SUMMARY_MAX_CHARS characters.
  */
 export function callSummarySource(lines: Array<{ speaker: string; text: string }>, kind: CallSummaryKind): string | null {
   if (countWords(lines.map((l) => l.text)) < SUMMARY_MIN_WORDS) return null;
@@ -1284,9 +1350,12 @@ export function callSummaryRequest(
   const durationMin = call.ended_at
     ? Math.max(1, Math.round((call.ended_at - call.started_at) / 60_000))
     : null;
+  const about = durationMin ? `, about ${durationMin} min` : "";
   const preamble = call.kind === "recording"
-    ? `This is the transcript of a meeting recorded on ONE microphone in the room${durationMin ? `, about ${durationMin} min` : ""}. Voices are NOT separated and nobody is identified: attribute something to a person only when the words themselves name them, and otherwise write about what was said, not who said it.`
-    : `This is the transcript of a team huddle (voice call)${durationMin ? `, about ${durationMin} min` : ""}${call.rolling ? ", still going: summarize what has been said so far" : ""}. Speakers are exactly attributed.`;
+    ? `This is the transcript of a meeting recorded on ONE microphone in the room${about}. Voices are NOT separated and nobody is identified: attribute something to a person only when the words themselves name them, and otherwise write about what was said, not who said it.`
+    : call.kind === "diarized"
+      ? `This is the transcript of a meeting recorded on ONE microphone in the room${about}, with the voices separated afterwards. Each line is labeled with its voice: a person's name where they were identified, "Speaker N" where nobody has said who that voice is. Attribute to a named speaker freely; never guess a name for a "Speaker N", unless the words themselves name them.`
+      : `This is the transcript of a team huddle (voice call)${about}${call.rolling ? ", still going: summarize what has been said so far" : ""}. Speakers are exactly attributed.`;
   return {
     model: CHEAP_MODEL,
     // A two-hour call's reply runs past 500 tokens; a cut-off reply has no
@@ -1332,15 +1401,17 @@ export const getForSummary = internalQuery({
       .query("transcript_segments")
       .withIndex("by_transcript_seq", (q) => q.eq("transcript_id", t._id))
       .collect();
+    const nameOf = await lineSpeakerNames(ctx, t);
     return {
       title: t.title,
       room_key: t.room_key,
+      kind: callSummaryKind(t.room_key, t.speakers),
       team_id: t.team_id,
       status: t.status,
       started_at: t.started_at,
       ended_at: t.ended_at,
       participants: t.participants ?? [],
-      lines: segs.map((s) => ({ speaker: s.speaker_name, text: s.text })),
+      lines: segs.map((s) => ({ speaker: nameOf(s), text: s.text })),
     };
   },
 });
@@ -1385,6 +1456,9 @@ export const setSummary = internalMutation({
       ...(args.summary ? { summary: args.summary } : {}),
       ...(args.action_items ? { action_items: args.action_items } : {}),
     });
+    // A screen recording reaches its reader as the message that carries it:
+    // no digest, no call_ended trigger, no "recording ready" push.
+    if (t.screen_recording) return;
     if (firstVerdict) {
       await scheduleHuddleDigest(ctx, t, args);
       await announceCallEnded(ctx, t, args);
@@ -1455,7 +1529,8 @@ export function huddleDigestTarget(
  *  stretches (and tells an agent it can snap a frame). A chat room gets a message the
  *  reader can unfold into the transcript (chat.postCallDigest); a session room
  *  gets its agent woken with the summary and the command that reads the whole
- *  transcript, never the transcript itself. Delivery acts as the scribe. */
+ *  transcript, never the transcript itself. Delivery acts as the scribe, or
+ *  as the owner in an owner-only room, like the live words (ownRouteAdder). */
 async function scheduleHuddleDigest(
   ctx: any,
   t: Doc<"transcripts">,
@@ -1471,7 +1546,8 @@ async function scheduleHuddleDigest(
       .query("transcript_segments")
       .withIndex("by_transcript_seq", (q: any) => q.eq("transcript_id", t._id))
       .collect();
-    summary = formatChunk(segs) || null;
+    const nameOf = await lineSpeakerNames(ctx, t);
+    summary = formatChunk(segs.map((s: Doc<"transcript_segments">) => ({ speaker_name: nameOf(s), text: s.text }))) || null;
   }
   const digest = {
     title: t.title ?? verdict.title ?? null,
@@ -1494,7 +1570,7 @@ async function scheduleHuddleDigest(
     return;
   }
   await ctx.scheduler.runAfter(0, internal.transcripts.deliverToSession, {
-    as_user: t.started_by,
+    as_user: await ownRouteAdder(ctx, t.room_key, t.started_by),
     to: target.conversationId,
     body: formatHuddleSummaryTag(String(t._id), digest, {
       callRef: t.short_id ?? null,
@@ -1534,7 +1610,7 @@ export const generateSummary = internalAction({
     // call has its own run.
     const rolling = args.rolling === true;
     if (rolling && t.status !== "live") return;
-    const kind = callSummaryKind(t.room_key);
+    const kind = t.kind;
     const source = callSummarySource(t.lines, kind);
     if (source === null) {
       await ctx.runMutation(internal.transcripts.setSummary, {
@@ -1659,10 +1735,76 @@ export const finishRecordingTranscript = internalMutation({
     await ctx.scheduler.runAfter(0, internal.transcripts.deliverRoutes, {
       transcript_id: t._id,
       include_after_routes: true,
+      ended: true,
     });
     await ctx.scheduler.runAfter(0, internal.transcripts.generateSummary, {
       transcript_id: t._id,
     });
+  },
+});
+
+/**
+ * The batch speech pass's write (lib/speechPipeline.ts, not live yet): the
+ * diarized lines replace the draft the live recognizer left, numbered after
+ * it (seq last_seq+1 on), so an old line reference fails plainly instead of
+ * pointing at a different line. `speakers` gets an entry per voice. A route
+ * that had delivered the whole draft counts the replacement as delivered
+ * too, so an agent never hears the same note twice; one that had not
+ * (an "after" route) receives the diarized lines. A voice note with a single
+ * voice is its creator's own dictation: it is offered as their sample.
+ */
+export const writeSpeechPass = internalMutation({
+  args: {
+    transcript_id: v.id("transcripts"),
+    segments: v.array(
+      v.object({ speaker_id: v.string(), speaker_name: v.string(), text: v.string(), t0: v.number(), t1: v.number() }),
+    ),
+    speakers: v.array(callSpeakerValidator),
+  },
+  handler: async (ctx, args): Promise<{ written: boolean }> => {
+    const t = await ctx.db.get(args.transcript_id);
+    if (!t || !isRecRoomKey(t.room_key)) return { written: false };
+    // Once a person has said who a voice is, the lines stay: Scribe's keys
+    // are not stable across runs, so new lines would put that name on
+    // another voice.
+    if ((t.speakers ?? []).some((s) => s.source === "person")) return { written: false };
+    const draft = await ctx.db
+      .query("transcript_segments")
+      .withIndex("by_transcript_seq", (q) => q.eq("transcript_id", t._id))
+      .collect();
+    for (const s of draft) await ctx.db.delete(s._id);
+    let seq = t.last_seq;
+    for (const s of args.segments) {
+      seq++;
+      await ctx.db.insert("transcript_segments", { transcript_id: t._id, seq, ...s });
+    }
+    // Consent is read again at the write: a suggestion stands only for a
+    // person who still has recognition on and is still on the team.
+    const speakers: SpeakerRow[] = [];
+    for (const sp of args.speakers) {
+      const user = sp.user_id ? await ctx.db.get(sp.user_id) : null;
+      const allowed = !!user && user.voice_id_enabled === true && (await isTeamMember(ctx, sp.user_id!, t.team_id));
+      speakers.push(sp.user_id && !allowed ? { key: sp.key, source: sp.source } : sp);
+    }
+    await ctx.db.patch(t._id, {
+      last_seq: seq,
+      speakers,
+      // Only a draft that had lines can have been delivered: with none
+      // (last_seq 0, a phone's note), every route still owes the note.
+      routes: t.routes.map((r) => (t.last_seq > 0 && r.sent_seq >= t.last_seq ? { ...r, sent_seq: seq } : r)),
+    });
+    const voices = new Set(args.segments.map((s) => s.speaker_id));
+    const creator = await ctx.db.get(t.started_by);
+    if (voices.size === 1 && creator?.voice_id_enabled) {
+      await ctx.scheduler.runAfter(0, internal.voiceprints.enrollFromSpeaker, {
+        transcript_id: t._id,
+        key: [...voices][0]!,
+        user_id: t.started_by,
+        kind: "self" as const,
+        match_required: false,
+      });
+    }
+    return { written: true };
   },
 });
 
@@ -1677,72 +1819,122 @@ export const finishRecordingTranscript = internalMutation({
 export const transcribeRecording = internalAction({
   args: { transcript_id: v.id("transcripts") },
   handler: async (ctx, args): Promise<void> => {
-    let ok = false;
-    try {
-      const row = await ctx.runQuery(internal.transcripts.getForTranscription, {
-        transcript_id: args.transcript_id,
-      });
-      if (!row?.storage_id) throw new Error("no audio attached");
-      if (!process.env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY is not set");
-      // A regulated team's recording reaches OpenAI only once it has a BAA (lib/vendorGuard).
-      const gate = { ctx, scope: { row: { table: "transcripts", id: args.transcript_id } } };
-      const refusal = await openaiRefusal(gate);
-      if (refusal) throw new Error(refusal);
-      const audio = await ctx.storage.get(row.storage_id);
-      if (!audio) throw new Error("audio missing from storage");
-      // The recorder stops before it can make a file this big (see
-      // shared/contracts/recordingAudio). Reaching here means something else
-      // produced the audio, and the endpoint would refuse it with a 413 that
-      // reads like an outage — say the real thing instead.
-      if (audio.size > TRANSCRIBE_MAX_BYTES) {
-        throw new Error(
-          `audio is ${Math.round(audio.size / 1024 / 1024)}MB, over the ${Math.round(TRANSCRIBE_MAX_BYTES / 1024 / 1024)}MB transcription limit`,
-        );
-      }
-      const form = new FormData();
-      // The extension is what the API reads the container off. A phone records
-      // m4a; the desktop recorder's MediaRecorder gives webm everywhere but
-      // Safari, which gives mp4.
-      const ext = audio.type.includes("webm") ? "webm" : "m4a";
-      form.append("file", audio, `recording.${ext}`);
-      form.append("model", RECORDING_TRANSCRIBE_MODEL);
-      form.append("response_format", "verbose_json");
-      const resp = await openaiFetch(gate, "/v1/audio/transcriptions", { method: "POST", body: form });
-      if (!resp) throw new Error("OPENAI_API_KEY is not set");
-      if (!resp.ok) {
-        throw new Error(`OpenAI ${resp.status}: ${(await resp.text()).slice(0, 300)}`);
-      }
-      const segments = parseTranscriptionSegments(
-        await resp.json(),
-        Math.max(0, (row.ended_at ?? row.started_at) - row.started_at),
-      );
-      if (!segments.length) throw new Error("transcription came back empty");
-      for (let i = 0; i < segments.length; i += SEGMENT_WRITE_BATCH) {
-        await ctx.runMutation(internal.transcripts.appendRecordingSegments, {
-          transcript_id: args.transcript_id,
-          segments: segments.slice(i, i + SEGMENT_WRITE_BATCH),
-        });
-      }
-      ok = true;
-    } catch (err) {
-      console.error("[transcripts] recording transcription failed", String(err).slice(0, 300));
-    }
     await ctx.runMutation(internal.transcripts.finishRecordingTranscript, {
       transcript_id: args.transcript_id,
-      ok,
+      ok: await whisperTranscribe(ctx, args.transcript_id),
     });
   },
 });
 
-export const getForTranscription = internalQuery({
+/** Read a recording's words with whisper-1 and append them. True when words landed. */
+async function whisperTranscribe(ctx: any, transcriptId: Id<"transcripts">): Promise<boolean> {
+  try {
+    const row = await ctx.runQuery(internal.transcripts.getForTranscription, { transcript_id: transcriptId });
+    if (!row?.storage_id) throw new Error("no audio attached");
+    // A regulated team's recording reaches OpenAI only once it has a BAA (lib/vendorGuard).
+    const gate = { ctx, scope: { row: { table: "transcripts", id: transcriptId } } };
+    const audio = await ctx.storage.get(row.storage_id);
+    if (!audio) throw new Error("audio missing from storage");
+    // The extension is what the API reads the container off. A phone records
+    // m4a; the desktop recorder's MediaRecorder gives webm everywhere but
+    // Safari, which gives mp4.
+    const ext = audio.type.includes("webm") ? "webm" : "m4a";
+    const segments = await transcribeAudio(gate, audio, `recording.${ext}`, Math.max(0, (row.ended_at ?? row.started_at) - row.started_at));
+    if (!segments.length) throw new Error("transcription came back empty");
+    for (let i = 0; i < segments.length; i += SEGMENT_WRITE_BATCH) {
+      await ctx.runMutation(internal.transcripts.appendRecordingSegments, {
+        transcript_id: transcriptId,
+        segments: segments.slice(i, i + SEGMENT_WRITE_BATCH),
+      });
+    }
+    return true;
+  } catch (err) {
+    console.error("[transcripts] recording transcription failed", String(err).slice(0, 300));
+    return false;
+  }
+}
+
+/** What the voice note fallback decides on: whether the recording has no
+ *  words of its own, and its audio's size. */
+export const voiceNoteFallback = internalQuery({
+  args: { transcript_id: v.id("transcripts") },
+  handler: async (ctx, args): Promise<{ empty: boolean; size: number | null }> => {
+    const t = await ctx.db.get(args.transcript_id);
+    const meta = t?.recording_storage_id ? await ctx.db.system.get(t.recording_storage_id) : null;
+    return { empty: !!t && t.last_seq === 0, size: meta?.size ?? null };
+  },
+});
+
+/**
+ * A voice note read again from its audio with engine C (lib/speechPipeline:
+ * Scribe v3 words on their speakers, our CAM++ worker naming the voices),
+ * for a team with the `voice_speakers` feature. Scheduled by attachRecording
+ * for every voice note. The pass replaces the live lines and closes the
+ * transcript out. When the worker does not answer, the lines still go on
+ * their speakers with nobody named. When Scribe fails, the note falls back to
+ * what it would have had without the feature: whisper for a note with no
+ * words, its live lines otherwise.
+ */
+export const transcribeVoiceNote = internalAction({
+  args: { transcript_id: v.id("transcripts") },
+  handler: async (ctx, args): Promise<void> => {
+    // One deadline for the whole pass, inside Convex's 10 minute action limit,
+    // so it always reaches finishRecordingTranscript and nothing sits on
+    // "pending": Scribe gets at most 5 min, naming what is left (skipped
+    // under a minute), and whisper runs only if there is time for it.
+    const deadline = Date.now() + VOICE_NOTE_DEADLINE_MS;
+    const gate = { ctx, scope: { row: { table: "transcripts", id: args.transcript_id } } };
+    try {
+      const wrote = await runSpeechPipeline(ctx, { _id: args.transcript_id }, {
+        words: scribeWordsSource(gate),
+        speakers: campplusEngine(),
+        deadline,
+      });
+      if (wrote) return;
+      throw new Error("Scribe heard no words");
+    } catch (err) {
+      console.error("[transcripts] voice note speakers pass failed, falling back", String(err).slice(0, 300));
+    }
+    const fallback: { empty: boolean; size: number | null } = await ctx.runQuery(internal.transcripts.voiceNoteFallback, {
+      transcript_id: args.transcript_id,
+    });
+    // A note with live words keeps them. One with none goes to whisper when
+    // there is time and its audio fits in the action; otherwise it fails
+    // plainly rather than waiting forever.
+    const whisperFits = fallback.size !== null && fallback.size <= WHISPER_MAX_BYTES && deadline - Date.now() >= WHISPER_MIN_MS;
+    if (fallback.empty && !whisperFits) console.error("[transcripts] voice note fallback skipped whisper (time or size)");
+    await ctx.runMutation(internal.transcripts.finishRecordingTranscript, {
+      transcript_id: args.transcript_id,
+      ok: fallback.empty ? whisperFits && (await whisperTranscribe(ctx, args.transcript_id)) : true,
+    });
+  },
+});
+
+/** The whole engine C pass, under Convex's 10 minute action limit. */
+export const VOICE_NOTE_DEADLINE_MS = 9 * 60_000;
+/** Whisper as the fallback needs at least this long. */
+const WHISPER_MIN_MS = 3 * 60_000;
+/** Whisper reads the whole file into the action and uploads it (OpenAI caps it at 25 MB). */
+const WHISPER_MAX_BYTES = 24 * 1024 * 1024;export const getForTranscription = internalQuery({
   args: { transcript_id: v.id("transcripts") },
   handler: async (ctx, args) => {
     const t = await ctx.db.get(args.transcript_id);
     if (!t || !isRecRoomKey(t.room_key)) return null;
+    // Size and type from storage metadata, so the pass decides whether to read
+    // the audio into the action before it does.
+    const meta = t.recording_storage_id ? await ctx.db.system.get(t.recording_storage_id) : null;
     return {
       storage_id: t.recording_storage_id ?? null,
+      size: meta?.size ?? null,
+      content_type: meta?.contentType ?? null,
       started_at: t.started_at,
       ended_at: t.ended_at ?? null,
+      team_id: t.team_id,
+      // The languages the room's seats were set to (a recording has none, so
+      // Scribe detects the language itself).
+      languages: unionTranscribeLanguages(
+        ...(await ctx.db.query("call_members").withIndex("by_room", (q) => q.eq("room_key", t.room_key)).collect()).map((m) => m.languages),
+      ),
     };
   },
 });
@@ -1779,6 +1971,15 @@ export const getLive = query({
       // The room's team, so an agent spawned into it starts in that team's repo.
       team_id: String(t.team_id),
       routes: t.routes.map((r: Route) => routeView(t, r)),
+      // Scribe's instructions name the call by it.
+      short_id: t.short_id ?? null,
+      // One person's own huddle (a solo huddle, a private session's room):
+      // it belongs to their personal workspace, whatever team it bills to,
+      // so Scribe and the huddle settings work there (web huddleWorkspace).
+      personal: await isOwnerOnlyRoom(ctx, t.room_key),
+      // Scribe on its way (inviteScribe): who claimed the slot and when.
+      // Whether it still holds is judged by the reader's clock (scribeStatus).
+      scribe_claim: t.scribe_claim ? { by: String(t.scribe_claim.by), at: t.scribe_claim.at, ...(t.scribe_claim.removed ? { removed: true } : {}) } : null,
       tail: segs.reverse().map((s: Doc<"transcript_segments">) => ({
         seq: s.seq,
         speaker_name: s.speaker_name,
@@ -1797,289 +1998,6 @@ export const getLive = query({
 // ── Call list/detail (web page + cast CLI) ────────────────────────────────
 // One core, two doors of authentication: the web queries use getAuthUserId,
 // the CLI twins verifyApiToken. Authorization per row is canReadCall.
-
-/** May `userId` read this call's record? Two doors: the room's own
- *  membership rules (no invite grant — a grant admits its guest to the
- *  running huddle, never to everything the room ever recorded), or having
- *  BEEN in it: the words you sat through stay yours after the huddle ends,
- *  guest or not — while you remain on the call's team. Leaving the team
- *  closes this door like every other (and keeps list and get agreeing:
- *  listCallsCore only walks the viewer's current teams). participants[] is
- *  the scribe's attribution list — built from speaker ids the scribe client
- *  reports (appendSegments), not server-derived — so this second door
- *  trusts the scribe, which already holds the words. A guest who never
- *  spoke leaves no participant row and loses the record when the huddle
- *  ends: accepted. */
-export async function canReadCall(
-  ctx: any,
-  userId: Id<"users">,
-  t: Doc<"transcripts">,
-  opts: { liveDoor?: boolean } = {},
-): Promise<boolean> {
-  // A RECORDING IS ITS CREATOR'S until they say otherwise. No participant
-  // door (they are the only voice in it), and for the creator no team door
-  // and no feature gate — a person recording the meeting in the room around
-  // them has not published anything to anybody. `rec_shared` is the creator
-  // having said otherwise: the recording was triaged into its team, and
-  // teammates read it under the ordinary team door, feature gate included.
-  // A MEETING BOT'S CALL is its sender's the same way, plus a participant
-  // door for a teammate the bot heard speak (callRooms.canReadRoomlessCall).
-  if (isRoomlessKey(t.room_key)) return await canReadRoomlessCall(ctx, userId, t);
-  // The people in it: whoever spoke, whoever scribed it (started_by), and
-  // whoever a recording of it showed
-  // (recorded_people: seated while it was filmed, the presser included,
-  // even when they came in on an invite grant, never spoke, or transcription
-  // was off). Still only while they are on the team with calls on. The scope
-  // is the whole call, not the stretch they sat in: anyone filmed in any part
-  // of it may read all of it, every run and the full transcript, the way a
-  // speaker always could.
-  if (
-    (t.participants ?? []).some((p) => String(p.id) === String(userId)) ||
-    (t.recorded_people ?? []).some((id) => String(id) === String(userId)) ||
-    String(t.started_by) === String(userId)
-  ) {
-    return (
-      (await isTeamMember(ctx, userId, t.team_id)) &&
-      (await teamHasFeature(ctx, t.team_id, "calls"))
-    );
-  }
-  // A private huddle's record is the people in it. The room's membership
-  // reaches the team (a team-visible session, a public channel) everywhere
-  // but a people room, whose key names exactly the people it was for.
-  const membershipReads = !t.private || parseRoomKey(t.room_key)?.kind === "dm";
-  if (membershipReads && (await authorizeRoomNoGrant(ctx, userId, t.room_key)).ok) return true;
-  // The huddle running now reads like the huddle: whoever its door admits
-  // (the open door, a ring) may read the words being said in it, the way they
-  // could walk in and hear them. That is this run only. Once it ends, the
-  // doors above decide, so a walk-in who never spoke loses it as before.
-  // The words only: a call's recordings pass `liveDoor: false`, so walking
-  // past an occupied room never opens its video or its delete.
-  return opts.liveDoor !== false && t.status === "live" && (await authorizeRoom(ctx, userId, t.room_key)).ok;
-}
-
-function shapeCallRow(t: Doc<"transcripts">) {
-  return {
-    _id: t._id,
-    short_id: t.short_id ?? null,
-    room_key: t.room_key,
-    status: t.status,
-    // The room emptied and the huddle is waiting out its grace.
-    idle_since: t.idle_since ?? null,
-    started_at: t.started_at,
-    ended_at: t.ended_at ?? null,
-    title: t.title ?? null,
-    participants: t.participants ?? [],
-    summary: t.summary ?? null,
-    action_items: t.action_items ?? [],
-    summary_status: t.summary_status ?? null,
-    // Absent on everything that got its words live, which is every huddle. A
-    // recording waiting on the server to read its audio says so with this.
-    transcribe_status: t.transcribe_status ?? null,
-    last_seq: t.last_seq,
-    // For the calls page's recording scope chip: whose row this is, where it
-    // is filed, and whether the creator shared it there. Routing facts plus
-    // one flag — access already happened (canReadCall) before shaping.
-    started_by: String(t.started_by),
-    team_id: String(t.team_id),
-    rec_shared: t.rec_shared ?? false,
-    // Whether Record was ever pressed on this call (a run seats the people it
-    // shows): the history marks the calls that have video, and a surface
-    // that cannot play it yet (the phone) says where it plays rather than
-    // offering only the words. Off the row, so neither the list nor the
-    // detail re-runs for the recording reconciler's writes.
-    filmed: callFilmed(t),
-  };
-}
-
-/** Does this call have video, or video on its way? The row's own count of
- *  files that have not failed (lib/callRecordingRuns.syncCallVideo), so the
- *  row answers without reading a run. Never recorded_people: that is who may
- *  watch, written at the press, and it outlives a refused start and a
- *  deleted run. */
-export function callFilmed(t: Pick<Doc<"transcripts">, "video_runs">): boolean {
-  return (t.video_runs ?? 0) > 0;
-}
-
-/** How many rows one source of the call list may read past the calls it
- *  keeps. A team whose newest rows are all silent scratch huddles (a ring
- *  answered and hung up, a microphone test) stays bounded rather than
- *  walking its whole history. */
-const CALL_LIST_SCAN_CAP = 400;
-
-async function listCallsCore(ctx: any, userId: Id<"users">, limit: number) {
-  const memberships = await ctx.db
-    .query("team_memberships")
-    .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
-    .collect();
-  // Each source keeps its own newest `limit` calls the viewer would see,
-  // filtering WHILE it walks. Taking `limit` rows and filtering afterwards
-  // let a team whose newest rows are silent huddles contribute nothing, so
-  // the merged list came back short and skipped recent calls. With every
-  // source holding its own top `limit` kept rows, the merged top `limit` is
-  // exact.
-  const keep = async (t: Doc<"transcripts">) =>
-    !(await isSilentHuddle(ctx, t)) && (await canReadCall(ctx, userId, t));
-  const walk = async (query: any, only?: (t: Doc<"transcripts">) => boolean) => {
-    const kept: Doc<"transcripts">[] = [];
-    let scanned = 0;
-    for await (const t of query) {
-      if (kept.length >= limit || scanned++ >= CALL_LIST_SCAN_CAP) break;
-      if ((!only || only(t)) && (await keep(t))) kept.push(t);
-    }
-    return kept;
-  };
-  const rows: Doc<"transcripts">[] = [];
-  for (const m of memberships) {
-    rows.push(
-      ...(await walk(
-        ctx.db
-          .query("transcripts")
-          .withIndex("by_team_started", (q: any) => q.eq("team_id", m.team_id))
-          .order("desc"),
-      )),
-    );
-  }
-  // The personal shelf: my own recordings, whatever team they were filed
-  // under. The team walk above only sees the CURRENT teams — a recording
-  // routed to a team I later left, or filed under a team this viewer stopped
-  // looking at, is still mine to read, and this is the index that finds it.
-  rows.push(
-    ...(await walk(
-      ctx.db
-        .query("transcripts")
-        .withIndex("by_creator_started", (q: any) => q.eq("started_by", userId))
-        .order("desc"),
-      (t) => isRoomlessKey(t.room_key),
-    )),
-  );
-  rows.sort((a, b) => b.started_at - a.started_at);
-  const out = [];
-  const seen = new Set<string>();
-  for (const t of rows) {
-    if (out.length >= limit) break;
-    if (seen.has(String(t._id))) continue;
-    seen.add(String(t._id));
-    out.push(shapeCallRow(t));
-  }
-  return out;
-}
-
-/** A huddle that ended with nothing in it: no word said, no line typed or
- *  answered (an agent coming and going, the switch flipped, is the room's
- *  log, not content). A ring answered and hung up, a join to test the
- *  microphone. It is no call anybody would look for, so the history leaves
- *  it out, unless it was filmed (the video is content). A recording is
- *  never silent here: its words can arrive after it ends. */
-async function isSilentHuddle(ctx: any, t: Doc<"transcripts">): Promise<boolean> {
-  if (t.status === "live" || isRoomlessKey(t.room_key) || t.last_seq > 0) return false;
-  // A huddle that was filmed and never transcribed is still a call: its
-  // video is the content. The same rule the Video glyph reads.
-  if (callFilmed(t)) return false;
-  const line = await ctx.db
-    .query("call_chat_messages")
-    .withIndex("by_transcript", (q: any) => q.eq("transcript_id", t._id))
-    .filter((q: any) => q.eq(q.field("event"), undefined))
-    .first();
-  return !line;
-}
-
-async function getCallCore(
-  ctx: any,
-  userId: Id<"users">,
-  transcriptId: Id<"transcripts">,
-) {
-  const t = await ctx.db.get(transcriptId);
-  if (!t) return null;
-  if (!(await canReadCall(ctx, userId, t))) return null;
-  const segs = await ctx.db
-    .query("transcript_segments")
-    .withIndex("by_transcript_seq", (q: any) => q.eq("transcript_id", t._id))
-    .collect();
-  return {
-    ...shapeCallRow(t),
-    // "Anyone with the link" (publicShare.ts): readers may copy it, like a doc's.
-    share_token: t.share_token ?? null,
-    // Whether this viewer may open the link to anyone (mayPublishCall: in the
-    // call, or a team admin), so the popover says who can rather than failing
-    // on the press. Closing it is any reader's.
-    can_share_link: await mayPublishCall(ctx, userId, t),
-    // Present only for a recording that finished uploading its audio; a
-    // detail view offers playback when there is something to play.
-    recording_url: t.recording_storage_id
-      ? await ctx.storage.getUrl(t.recording_storage_id)
-      : null,
-    routes: t.routes.map((r: Route) => routeView(t, r)),
-    sessions: await linkedSessions(ctx, userId, t._id),
-    // The people from outside the team who were let in, each already marked
-    // "(guest)" in the name, with `spoke` matched by identity against
-    // `participants` (who the scribe heard), so a page lists the listeners
-    // from here without matching names.
-    guests: await callGuestsOnRecord(ctx, t),
-    segments: segs.map((s: Doc<"transcript_segments">) => ({
-      seq: s.seq,
-      speaker_id: s.speaker_id,
-      speaker_name: s.speaker_name,
-      text: s.text,
-      t0: s.t0,
-      t1: s.t1,
-      at: s._creationTime,
-    })),
-  };
-}
-
-/** The sessions a call reached that the viewer may open, newest first. */
-async function linkedSessions(ctx: any, userId: Id<"users">, transcriptId: Id<"transcripts">) {
-  const links: Doc<"call_session_links">[] = await ctx.db
-    .query("call_session_links")
-    .withIndex("by_transcript", (q: any) => q.eq("transcript_id", transcriptId))
-    .collect();
-  links.sort((a, b) => b.updated_at - a.updated_at);
-  const out = [];
-  for (const l of links) {
-    const conv = await ctx.db.get(l.conversation_id);
-    if (!conv || !(await canAccessConversation(ctx, userId, conv))) continue;
-    const who = await agentIdentity(ctx, l.conversation_id);
-    if (!who) continue;
-    out.push({ ...who, live: !!l.live, excerpts: l.excerpts ?? [], added_by: String(l.added_by), at: l.updated_at });
-  }
-  return out;
-}
-
-/** The tasks pulled from a call (tasks.from_call) that the viewer may read. */
-async function callTasks(ctx: any, userId: Id<"users">, transcriptId: Id<"transcripts">) {
-  const rows: Doc<"tasks">[] = await ctx.db
-    .query("tasks")
-    .withIndex("by_from_call", (q: any) => q.eq("from_call", transcriptId))
-    .take(200);
-  const out = [];
-  for (const t of rows) {
-    if (!(await canAccessTask(ctx, userId, t))) continue;
-    out.push({ short_id: t.short_id, title: t.title, status: t.status, assignee: t.assignee ?? null });
-  }
-  return out;
-}
-
-/** A call named the way prose names it: its short id (`cl-42`) or its full
- *  id. Null for anything else, and for a call the viewer may not read. */
-export async function resolveCallRef(
-  ctx: any,
-  userId: Id<"users">,
-  ref: string,
-  opts: { liveDoor?: boolean } = {},
-): Promise<Doc<"transcripts"> | null> {
-  const r = ref.trim().toLowerCase();
-  let t: Doc<"transcripts"> | null = null;
-  if (/^cl-\d+$/.test(r)) {
-    t = await ctx.db
-      .query("transcripts")
-      .withIndex("by_short_id", (q: any) => q.eq("short_id", r))
-      .first();
-  } else {
-    const id = ctx.db.normalizeId("transcripts", r);
-    t = id ? await ctx.db.get(id) : null;
-  }
-  return t && (await canReadCall(ctx, userId, t, opts)) ? t : null;
-}
 
 /** The most turns one embedded excerpt carries; a longer range shows its
  *  head and says how many more the call page holds. */
@@ -2126,7 +2044,8 @@ export async function lineAtMoment(ctx: any, t: Doc<"transcripts">, atMs: number
   const hit = lineSaidAt(near, atMs);
   if (!hit) return null;
   const s = near[hit.index];
-  return { seq: s.seq, speaker_id: s.speaker_id, speaker_name: s.speaker_name, text: s.text, t0: s.t0, t1: s.t1, during: hit.during };
+  const nameOf = await lineSpeakerNames(ctx, t);
+  return { seq: s.seq, speaker_id: s.speaker_id, speaker_name: nameOf(s), text: s.text, t0: s.t0, t1: s.t1, during: hit.during };
 }
 
 async function callRefCore(
@@ -2147,6 +2066,8 @@ async function callRefCore(
     title: row.title,
     participants: row.participants,
     summary: row.summary,
+    // The call's board: a board marks the objects this call made "new" on its frames.
+    board: t.board_doc_id ? String(t.board_doc_id) : null,
   };
   // A moment (`cl-42@12:34`) carries the line said then, its card's caption.
   if (args.at_ms !== undefined) return { ...lean, turns: null, line: await lineAtMoment(ctx, t, args.at_ms) };
@@ -2159,6 +2080,7 @@ async function callRefCore(
       q.eq("transcript_id", t._id).gte("seq", from).lte("seq", to),
     )
     .take(CALL_EXCERPT_MAX_TURNS + 1);
+  const nameOf = await lineSpeakerNames(ctx, t);
   return {
     ...lean,
     turns: {
@@ -2168,7 +2090,7 @@ async function callRefCore(
       segments: segs.slice(0, CALL_EXCERPT_MAX_TURNS).map((s: Doc<"transcript_segments">) => ({
         seq: s.seq,
         speaker_id: s.speaker_id,
-        speaker_name: s.speaker_name,
+        speaker_name: nameOf(s),
         text: s.text,
         t0: s.t0,
         t1: s.t1,
@@ -2208,11 +2130,14 @@ export const backfillCallShortIds = internalMutation({
 });
 
 export const webListCalls = query({
-  args: { limit: v.optional(v.number()) },
+  // `personal`: Personal's page as { calls, complete } (callReads.listPersonalCallsCore).
+  args: { limit: v.optional(v.number()), personal: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
+    const limit = Math.min(args.limit ?? 50, 200);
+    if (args.personal) return userId ? await listPersonalCallsCore(ctx, userId, limit) : { calls: [], complete: true };
     if (!userId) return [];
-    return listCallsCore(ctx, userId, Math.min(args.limit ?? 50, 200));
+    return listCallsCore(ctx, userId, limit);
   },
 });
 
@@ -2248,13 +2173,15 @@ export const webSearchCalls = query({
           .query("transcript_segments")
           .withSearchIndex("search_text", (s) => s.search("text", q).eq("transcript_id", c._id))
           .take(CALL_SEARCH_LINES + 1);
+        // The list row is shaped without speakers; read them only for a call with a hit.
+        const nameOf = await lineSpeakerNames(ctx, rows.length ? ((await ctx.db.get(c._id)) ?? {}) : {});
         return {
           _id: c._id,
           more: rows.length > CALL_SEARCH_LINES,
           lines: rows.slice(0, CALL_SEARCH_LINES).map((r) => ({
             seq: r.seq,
             speaker_id: r.speaker_id,
-            speaker_name: r.speaker_name,
+            speaker_name: nameOf(r),
             text: r.text,
             t0: r.t0,
           })),
@@ -2318,7 +2245,7 @@ export const linkExcerpt = mutation({
     if (!t || !(await canReadCall(ctx, userId, t))) throw new Error("Call not found");
     const conv = await findConversationByAnyRefWhere(ctx, args.conversation, (c: any) =>
       canAccessConversation(ctx, userId, c),
-    );
+    callerFirst(userId));
     if (!conv) throw new Error("Session not found");
     await linkCallSession(ctx, t._id, conv._id as Id<"conversations">, userId, {
       from_seq: Math.min(args.from_seq, args.to_seq),
@@ -2355,6 +2282,128 @@ export const setRecordingScope = mutation({
       throw new Error("Not a member of that team");
     }
     await ctx.db.patch(t._id, { team_id: args.team_id, rec_shared: true });
+  },
+});
+
+// ── Who spoke in a voice note ─────────────────────────────────────────────
+// A diarized voice note's lines carry a voice key (`spk:<n>`) and
+// `transcripts.speakers` says who each voice is
+// (docs/architecture/speaker-attribution.md). These are a person's
+// corrections: say who a voice is, confirm a voice match's suggestion, move
+// one line to another voice. Whoever may read the recording may correct it
+// (the creator, and the teammates it was shared with); a teammate named must
+// be on the recording's team. The web store's assignCallSpeaker,
+// confirmCallSpeaker and moveCallLineSpeaker paint the same writes first.
+
+type SpeakerRow = NonNullable<Doc<"transcripts">["speakers"]>[number];
+const SPEAKER_NAME_MAX = 80;
+
+/** The voice note a person is correcting, or one throw that names nothing. */
+async function requireSpeakerEditableCall(ctx: any, transcriptId: Id<"transcripts">) {
+  const userId = await getAuthUserId(ctx);
+  if (!userId) throw new Error("Not authenticated");
+  const t: Doc<"transcripts"> | null = await ctx.db.get(transcriptId);
+  // liveDoor off: walking past a live room never lets anyone relabel it.
+  if (!t || !(await canReadCall(ctx, userId, t, { liveDoor: false }))) throw new Error("Call not found");
+  if (!isRecRoomKey(t.room_key)) throw new Error("Only a voice note's speakers can be changed");
+  return { userId, t };
+}
+
+/** Write a person's word on who a voice is, and offer the voice as a sample
+ *  of a teammate who turned recognition on. Consent for a sample from an
+ *  assignment: a person naming their own voice may give a first sample;
+ *  anyone else's assignment only confirms a voice the person already has
+ *  samples of (`match_required`: the engine must score the cluster at or
+ *  above its accept threshold against them, and addSamples refuses a first
+ *  sample), so it is never scheduled for someone with none. */
+async function writePersonSpeaker(ctx: any, t: Doc<"transcripts">, by: Id<"users">, entry: WireCallSpeaker): Promise<void> {
+  const row = { ...entry, by, at: Date.now() } as SpeakerRow;
+  await ctx.db.patch(t._id, { speakers: withSpeaker(t.speakers, row) });
+  if (!row.user_id) return;
+  const person = await ctx.db.get(row.user_id);
+  if (!person?.voice_id_enabled) return;
+  const self = String(row.user_id) === String(by);
+  if (!self && !(await ctx.db.query("voiceprints").withIndex("by_user", (q: any) => q.eq("user_id", row.user_id)).first())) return;
+  await ctx.scheduler.runAfter(0, internal.voiceprints.enrollFromSpeaker, {
+    transcript_id: t._id,
+    key: row.key,
+    user_id: row.user_id,
+    kind: "assigned" as const,
+    match_required: !self,
+  });
+}
+
+/** Say who voice `key` is: a teammate (`user_id`), someone outside the team
+ *  (`name`), or nobody known (`clear`, which also keeps a voice match from
+ *  suggesting it again). Exactly one of the three. Naming two voices as the
+ *  same person is how a person says they are one voice. */
+export const assignSpeaker = mutation({
+  args: {
+    transcript_id: v.id("transcripts"),
+    key: v.string(),
+    user_id: v.optional(v.id("users")),
+    name: v.optional(v.string()),
+    clear: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args) => {
+    const { userId, t } = await requireSpeakerEditableCall(ctx, args.transcript_id);
+    const name = args.name?.trim();
+    const given = [args.user_id !== undefined, args.name !== undefined, args.clear === true].filter(Boolean).length;
+    if (given !== 1) throw new Error("Give exactly one of user_id, name or clear");
+    if (!(t.speakers ?? []).some((s) => s.key === args.key)) throw new Error("No such speaker in this call");
+    if (args.name !== undefined && (!name || name.length > SPEAKER_NAME_MAX)) {
+      throw new Error(`A name is 1 to ${SPEAKER_NAME_MAX} characters`);
+    }
+    if (args.user_id && !(await isTeamMember(ctx, args.user_id, t.team_id))) {
+      throw new Error("That person is not on this call's team");
+    }
+    const assignment: SpeakerAssignment = args.user_id ? { user_id: args.user_id } : name ? { name } : { clear: true };
+    await writePersonSpeaker(ctx, t, userId, assignedSpeaker(args.key, assignment));
+  },
+});
+
+/** Confirm the person a voice match suggested for `key`: the suggestion
+ *  becomes a person's word. A key with nothing to confirm is refused. */
+export const confirmSpeaker = mutation({
+  args: { transcript_id: v.id("transcripts"), key: v.string() },
+  handler: async (ctx, args) => {
+    const { userId, t } = await requireSpeakerEditableCall(ctx, args.transcript_id);
+    const entry = (t.speakers ?? []).find((s) => s.key === args.key);
+    const confirmed = confirmedSpeaker(entry);
+    if (!confirmed) throw new Error("Nothing to confirm for that speaker");
+    // A suggestion made while the person was a member; check they still are.
+    if (confirmed.user_id && !(await isTeamMember(ctx, confirmed.user_id as Id<"users">, t.team_id))) {
+      throw new Error("That person is not on this call's team");
+    }
+    await writePersonSpeaker(ctx, t, userId, confirmed);
+  },
+});
+
+/** Move line `seq` to voice `key`: an existing voice, or the next new one
+ *  (nextSpeakerKey), which starts as an unknown voice. The line's written
+ *  speaker_name becomes that voice's label; who it is stays in `speakers`. */
+export const moveLineSpeaker = mutation({
+  args: { transcript_id: v.id("transcripts"), seq: v.number(), key: v.string() },
+  handler: async (ctx, args) => {
+    const { userId, t } = await requireSpeakerEditableCall(ctx, args.transcript_id);
+    // Only a diarized note has voices to move between: a legacy recording's
+    // `mic` lines would otherwise gain a lone spk:0 and read as diarized.
+    if (!t.speakers?.length) throw new Error("This recording's voices are not separated");
+    const seg = await ctx.db
+      .query("transcript_segments")
+      .withIndex("by_transcript_seq", (q) => q.eq("transcript_id", t._id).eq("seq", args.seq))
+      .first();
+    if (!seg) throw new Error("No such line in this call");
+    const known = (t.speakers ?? []).some((s) => s.key === args.key);
+    if (!known && args.key !== nextSpeakerKey(t.speakers)) throw new Error("No such speaker in this call");
+    if (!known) {
+      await ctx.db.patch(t._id, {
+        speakers: withSpeaker(t.speakers, { ...assignedSpeaker(args.key, { clear: true }), by: userId, at: Date.now() } as SpeakerRow),
+      });
+    }
+    if (seg.speaker_id !== args.key) {
+      await ctx.db.patch(seg._id, { speaker_id: args.key, speaker_name: speakerLabel(args.key) });
+    }
   },
 });
 
@@ -2468,8 +2517,11 @@ export const cliGetCall = query({
     // than the call. An agent learns whether the call is shared, never how
     // to open it; the page's share control is where a person copies a link.
     const { share_token, ...rest } = call;
+    // The CLI prints speaker_name as is: name each line here.
+    const nameOf = await lineSpeakerNames(ctx, t!);
     return {
       ...rest,
+      segments: rest.segments.map((s: { speaker_id: string; speaker_name: string }) => ({ ...s, speaker_name: nameOf(s) })),
       shared: !!share_token,
       video_shared: shareIncludesVideo(t!),
       place: await callPlaceNames(ctx, auth.userId, t!.room_key),
@@ -2481,7 +2533,7 @@ export const cliGetCall = query({
 // ── ASR credentials ───────────────────────────────────────────────────────
 // OpenAI Realtime transcription: the scribe opens one websocket per audio
 // track and streams pcm16; the server returns streaming transcript deltas and
-// VAD speech start/stop events (the gap signal). The browser must never see
+// a completed line for each turn the client commits. The browser must never see
 // OPENAI_API_KEY, so this action mints a short-lived client secret scoped to
 // a transcription session. Authorization = may the caller transcribe the room.
 
@@ -2491,6 +2543,10 @@ export const mintAsrToken = action({
     // Languages this recognizer may emit, ISO-639-1. The client sends the
     // browser's list; we fold and cap it here so a bad tag cannot fail the mint.
     languages: v.optional(v.array(v.string())),
+    // The client finds turn ends in its own audio and commits each one
+    // (asrEndpointer). Absent on builds from before that; they get the legacy
+    // session, which completes lines on server VAD (legacyAsrTranscriptionSession).
+    client_turns: v.optional(v.boolean()),
   },
   handler: async (
     ctx,
@@ -2504,50 +2560,23 @@ export const mintAsrToken = action({
     if (!grant) return { error: "Not authorized for this room" };
     if (grant.refusal) return { error: grant.refusal };
     if (!process.env.OPENAI_API_KEY) return { error: "Transcription is not configured" };
-    let model = LIVE_TRANSCRIBE_MODEL;
+    // gpt-live-transcribe is the only realtime transcription model OpenAI
+    // still supports, so a refusal is reported, never answered with an older
+    // model. The client closes turns itself (asrEndpointer), so any model it
+    // gets back is fed the same way.
+    const model = LIVE_TRANSCRIBE_MODEL;
     let languages = unionTranscribeLanguages(args.languages, grant.languages);
-    // GA realtime API: client secrets are minted at /v1/realtime/client_secrets
-    // with the session config nested under `session` (audio.input vocabulary).
-    const mint = async (
-      session: ReturnType<typeof asrTranscriptionSession>,
-    ): Promise<{ error: string } | { client_secret: string }> => {
-      const resp = await openaiFetch({ ctx, scope: { workspace: grant.workspace } }, "/v1/realtime/client_secrets", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ session }),
-      });
-      if (!resp) return { error: "Transcription is not configured" };
-      if (!resp.ok) {
-        const body = (await resp.text()).slice(0, 300);
-        console.error("[transcripts] mint failed", resp.status, body);
-        let hint = "";
-        try {
-          const parsed = JSON.parse(body) as { error?: { message?: string }; message?: string };
-          const msg = parsed.error?.message ?? parsed.message;
-          if (typeof msg === "string" && msg) hint = `: ${msg.slice(0, 160)}`;
-        } catch {
-          // Body was not JSON; the status is enough.
-        }
-        return { error: `ASR session mint failed (${resp.status})${hint}` };
-      }
-      const data = (await resp.json()) as { value?: string; client_secret?: { value?: string } };
-      const secret = data.value ?? data.client_secret?.value;
-      if (!secret) return { error: "ASR session mint returned no secret" };
-      return { client_secret: secret };
-    };
+    const mint = (session: RealtimeSession) => mintRealtimeSecret(ctx, grant.workspace, session);
+    if (!args.client_turns) {
+      const legacy = await mint(legacyAsrTranscriptionSession());
+      if ("error" in legacy) return { error: legacy.error };
+      return { client_secret: legacy.client_secret, model: LEGACY_TRANSCRIBE_MODEL, languages: [] };
+    }
     let minted = await mint(asrTranscriptionSession(model, languages));
     // One unsupported language code rejects the whole session. Retry
     // unconstrained so the huddle still gets words; the client keeps its
     // own list for the script filter.
     if ("error" in minted && languages.length) {
-      languages = [];
-      minted = await mint(asrTranscriptionSession(model, languages));
-    }
-    // The live model 400'd the session even without languages (VAD body or
-    // the model itself). The previous recognizer still mints, and it closes
-    // turns on VAD without a client commit.
-    if ("error" in minted) {
-      model = FALLBACK_TRANSCRIBE_MODEL;
       languages = [];
       minted = await mint(asrTranscriptionSession(model, languages));
     }
@@ -2608,6 +2637,7 @@ export const readUnsent = internalQuery({
       if (!p || p.killed) dead.push(r.target);
       else pacing[r.target] = p;
     }
+    const nameOf = await lineSpeakerNames(ctx, t);
     return {
       now,
       dead,
@@ -2622,11 +2652,13 @@ export const readUnsent = internalQuery({
         last_seq: t.last_seq,
         // The tasks note names the call by it (huddleTasksNote).
         short_id: t.short_id ?? null,
+        // The chunk header points the agents at the call's board.
+        board_doc_id: t.board_doc_id ?? null,
       },
       segments: segs.map((s) => ({
         seq: s.seq,
         speaker_id: s.speaker_id,
-        speaker_name: s.speaker_name,
+        speaker_name: nameOf(s),
         text: s.text,
         // Wall clock of the utterance's end: the offsets are from started_at.
         ended_at: t.started_at + s.t1,
@@ -2648,11 +2680,14 @@ export const markRouteSent = internalMutation({
     context_at: v.optional(v.number()),
     // An ask lane chunk went out at this time: the agent was named.
     addressed_at: v.optional(v.number()),
+    // Scribe's end of call went out (callChat.foldScribe).
+    scribe_end: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const t = await ctx.db.get(args.transcript_id);
     if (!t) return;
     if (args.addressed_at && args.kind === "session") await markFeedAddressed(ctx, args.target, t._id, args.addressed_at);
+    if (args.scribe_end) await markScribeEnd(ctx, t._id, args.target);
     await ctx.db.patch(t._id, {
       routes: t.routes.map((r) =>
         r.kind === args.kind && r.target === args.target
@@ -2669,6 +2704,17 @@ export const markRouteSent = internalMutation({
     });
   },
 });
+
+async function markScribeEnd(ctx: any, transcriptId: Id<"transcripts">, target: string): Promise<void> {
+  const id = ctx.db.normalizeId("conversations", target);
+  if (!id) return;
+  const link = await ctx.db
+    .query("call_session_links")
+    .withIndex("by_transcript", (q: any) => q.eq("transcript_id", transcriptId))
+    .filter((q: any) => q.eq(q.field("conversation_id"), id))
+    .first();
+  if (link) await ctx.db.patch(link._id, { scribe_end_at: Date.now() });
+}
 
 /** Someone asked this agent for something, so its voice says the reply to
  *  this turn (callChat.mirrorAgentTurn). The feed of this call only. */
@@ -2693,13 +2739,23 @@ export const deliverToSession = internalMutation({
     // overlapping deliverRoutes runs, a crash before markRouteSent) is a no-op.
     client_id: v.optional(v.string()),
   },
-  handler: async (ctx, args) => {
+  // `fresh`: false when an earlier delivery already queued this client_id.
+  handler: async (ctx, args): Promise<{ fresh: boolean }> => {
+    if (args.client_id) {
+      const conv = await findConversationByAnyRefWhere(ctx, args.to, () => true);
+      const queued = conv && (await ctx.db
+        .query("pending_messages")
+        .withIndex("by_conversation_client_id", (q: any) => q.eq("conversation_id", conv._id).eq("client_id", args.client_id))
+        .first());
+      if (queued) return { fresh: false };
+    }
     await performSessionSend(ctx, args.as_user, {
       to: args.to,
       body: args.body,
       image_storage_ids: args.image_storage_ids,
       client_id: args.client_id,
     });
+    return { fresh: true };
   },
 });
 
@@ -2745,60 +2801,13 @@ export const slackTokenForChannel = internalQuery({
   },
 });
 
-/** Whether a session route's unsent words go now, and in which lane. Pure,
- *  so the pacing rule is one readable function with tests. Context also
- *  waits out CONTEXT_MIN_GAP_MS after the last context chunk.
- *
- *  A line that names the agent goes at once, mid-turn if need be: the ask
- *  lane. Everything else is context, and context waits while the agent is
- *  mid-turn or holding the room off (`hold_until`); its turn's end and the
- *  hold's end each run delivery again. A clock-driven delivery (settle, hold
- *  expiry) also waits for the room to be quiet, so a catch up never opens
- *  on half a sentence: the scribe's next lull delivers it instead. */
-export function sessionDeliveryVerdict(opts: {
-  reason: DeliverReason;
-  now: number;
-  route: { hold_until?: number; context_at?: number };
-  pacing: { names: string[]; busy: boolean } | null;
-  unsent: Array<{ text: string; ended_at: number; speaker_id?: string }>;
-}): { deliver: false; wait?: "quiet" | "gap"; at?: number } | { deliver: true; lane: "ask" | "context"; held: boolean } {
-  const { reason, now, route, pacing, unsent } = opts;
-  // Only the team opens the ask lane. A guest naming the agent is talking
-  // about it or to it, and their words still arrive as context, but they
-  // never cut into its turn: the ask lane reaches the agent at once with the
-  // authority of whoever pointed the route at the call, and an outsider in
-  // somebody's meeting does not get to spend that.
-  const teamWords = unsent.filter((s) => !s.speaker_id || callParticipantKind(s.speaker_id) !== "guest");
-  const addressed = !!pacing && addressesAgent(teamWords.map((s) => s.text).join("\n"), pacing.names);
-  if (addressed) return { deliver: true, lane: "ask", held: false };
-  const holding = (route.hold_until ?? 0) > now;
-  if (pacing?.busy || holding) return { deliver: false };
-  // A lull's flush and a turn's end both wait out the gap. A context chunk
-  // costs the agent a turn, and that turn's end is a settle seconds later:
-  // exempt, it shipped the next chunk at once and the gap never held. The
-  // gap's own closing run is a settle that arrives after the gap, so it
-  // delivers; a hold's catch up and a new route's backlog are never gapped.
-  const gapped = reason === "flush" || reason === "settle";
-  if (gapped && route.context_at && route.context_at + CONTEXT_MIN_GAP_MS > now) {
-    return { deliver: false, wait: "gap", at: route.context_at + CONTEXT_MIN_GAP_MS };
-  }
-  const clockDriven = reason === "settle" || reason === "hold_expired";
-  if (clockDriven) {
-    const lastEnd = Math.max(...unsent.map((s) => s.ended_at));
-    // Not quiet yet: the caller schedules one more clock-driven run after
-    // the quiet window, so the words never wait for the call's end.
-    if (now - lastEnd < CATCH_UP_QUIET_MS) return { deliver: false, wait: "quiet" };
-  }
-  // Words said under a hold are a catch up however they leave: the hold's end
-  // can find the agent still mid-turn, and the scribe's next lull ships them.
-  const saidUnderHold = unsent.some((s) => s.ended_at <= (route.hold_until ?? 0));
-  return { deliver: true, lane: "context", held: clockDriven || saidUnderHold };
-}
-
 export const deliverRoutes = internalAction({
   args: {
     transcript_id: v.id("transcripts"),
     include_after_routes: v.boolean(),
+    // The call has stopped (endTranscript): Scribe's last message says so. A
+    // forced flush mid-call ships the after routes too, but the call goes on.
+    ended: v.optional(v.boolean()),
     reason: v.optional(DELIVER_REASON),
     // How many times this run has already rescheduled itself (a failed final
     // delivery, a catch up that found the room talking). Bounded.
@@ -2827,9 +2836,12 @@ export const deliverRoutes = internalAction({
         continue;
       }
       const unsent = segments.filter((s: { seq: number }) => s.seq > route.sent_seq);
-      if (unsent.length === 0) continue;
-      const chunk = formatChunk(unsent);
-      const maxSeq = unsent[unsent.length - 1].seq;
+      // Scribe's final pass waits for word that the call is over, so the
+      // stop sends it one last message even when no words are left.
+      const scribeEnd = args.ended === true && route.kind === "session" && route.role === "scribe";
+      if (unsent.length === 0 && !scribeEnd) continue;
+      const chunk = unsent.length ? formatChunk(unsent) : "";
+      const maxSeq = unsent.length ? unsent[unsent.length - 1].seq : route.sent_seq;
       // Delivery acts as whoever pointed the route at the call — a
       // participant feeding an agent speaks as themselves. Routes from before
       // added_by existed fall back to the scribe.
@@ -2837,6 +2849,7 @@ export const deliverRoutes = internalAction({
       let fullBrief: boolean | undefined;
       let contextLane = false;
       let askLane = false;
+      let endQueued = false;
       try {
         if (route.kind === "session") {
           const target = pacing[route.target] ?? null;
@@ -2864,13 +2877,33 @@ export const deliverRoutes = internalAction({
             held: verdict.held,
             full: fullBrief,
             call: transcript.short_id ?? null,
+            board: transcript.board_doc_id ? String(transcript.board_doc_id) : null,
           };
-          await ctx.runMutation(internal.transcripts.deliverToSession, {
-            as_user: asUser,
-            to: route.target,
-            body: `${own ? ownRoomChunkHeader(headerOpts) : liveFeedChunkHeader(headerOpts)}\n\n${chunk}`,
-            client_id: deliveryClientId(transcript._id, route.target, maxSeq),
-          });
+          const header = route.role === "scribe"
+            ? scribeChunkHeader({ ...headerOpts, ended: scribeEnd })
+            : own ? ownRoomChunkHeader(headerOpts) : liveFeedChunkHeader(headerOpts);
+          // Words carry their chunk's id, so a flush racing the stop with the
+          // same words dedupes against it. The end alone has an id of its own,
+          // sent once per stop, also when that racing flush won the words.
+          const sent: { fresh: boolean } = chunk
+            ? await ctx.runMutation(internal.transcripts.deliverToSession, {
+                as_user: asUser,
+                to: route.target,
+                body: `${header}\n\n${chunk}`,
+                client_id: deliveryClientId(transcript._id, route.target, maxSeq),
+              })
+            : { fresh: false };
+          // Only a stop that queued the end owes Scribe its fold: a retry
+          // whose end was already queued must not re-open one already paid.
+          endQueued = scribeEnd && sent.fresh;
+          if (scribeEnd && !sent.fresh) {
+            endQueued = (await ctx.runMutation(internal.transcripts.deliverToSession, {
+              as_user: asUser,
+              to: route.target,
+              body: scribeChunkHeader({ ...headerOpts, ended: true }),
+              client_id: `${deliveryClientId(transcript._id, route.target, maxSeq)}:end`,
+            })).fresh;
+          }
         } else if (route.kind === "doc") {
           await ctx.runMutation(internal.transcripts.deliverToDoc, {
             as_user: asUser,
@@ -2902,6 +2935,7 @@ export const deliverRoutes = internalAction({
           full_brief: fullBrief,
           ...(contextLane ? { context_at: now } : {}),
           ...(askLane ? { addressed_at: now } : {}),
+          ...(endQueued ? { scribe_end: true } : {}),
         });
         if (contextLane) contextSent = true;
       } catch (err) {
@@ -2935,6 +2969,7 @@ export const deliverRoutes = internalAction({
     await ctx.scheduler.runAfter(retry.delay, internal.transcripts.deliverRoutes, {
       transcript_id: args.transcript_id,
       include_after_routes: args.include_after_routes,
+      ...(args.ended ? { ended: true } : {}),
       reason: retry.reason,
       attempt: attempt + 1,
     });

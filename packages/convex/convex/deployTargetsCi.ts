@@ -5,8 +5,10 @@
 import type { Doc, Id } from "./_generated/dataModel";
 import { normalizeRepository } from "./lib/gitRefs";
 import { resolveTeamForRepository } from "./githubWebhooks";
+import { commitBySha } from "./deployTargetsState";
 import { recordDeployMarker } from "./deploys";
-import { commitCiState, type CommitCiRun, type CommitCiState } from "@codecast/shared/contracts/deployTargets";
+import { cancelIfPaused, kickDispatch } from "./deployDispatch";
+import { ciConclusionRed, commitCiState, decidingCi, type CommitCiRun, type CommitCiState } from "@codecast/shared/contracts/deployTargets";
 
 export const teamKey = (teamId: Id<"teams">) => `team:${teamId}`;
 
@@ -16,8 +18,14 @@ export type CommitCiInput = {
   repository: string;
   sha: string;
   name: string;
-  kind: "workflow" | "suite";
+  kind: Doc<"commit_ci">["kind"];
   run_id?: string;
+  /** Our own runner's rows only (`cast ci record`). */
+  host?: string;
+  run_kind?: "main" | "landing";
+  jobs?: NonNullable<Doc<"commit_ci">["jobs"]>;
+  /** A workflow run's file (`.github/workflows/ci.yml`). */
+  path?: string;
   status: string;
   conclusion?: string;
   url?: string;
@@ -28,33 +36,41 @@ export type CommitCiInput = {
  * One workflow run or check suite on the default branch, as the commit's CI
  * row for that workflow or app: written once per run, updated as it moves,
  * and a rerun (a newer start) takes the row over. Returns false for a repository
- * no team's installation routes.
+ * no team's installation routes, "kept" when the stored run stands over this one.
  */
-export async function recordCommitCi(ctx: any, row: CommitCiInput, teamId?: Id<"teams"> | null): Promise<boolean> {
+export async function recordCommitCi(ctx: any, row: CommitCiInput, teamId?: Id<"teams"> | null): Promise<false | "written" | "kept"> {
   const repository = normalizeRepository(row.repository);
   const team = teamId ?? (await resolveTeamForRepository(ctx, repository));
   if (!team) return false;
   const sha = row.sha.toLowerCase();
   const now = Date.now();
   const rows: Doc<"commit_ci">[] = await ctx.db.query("commit_ci").withIndex("by_repository_sha", (q: any) => q.eq("repository", repository).eq("sha", sha)).take(50);
-  const same = rows.find((r) => r.name === row.name && r.kind === row.kind);
+  // One team's rows never touch another's: a row is matched only in the team it is written for.
+  const same = rows.find((r) => r.workspace === teamKey(team) && r.name === row.name && r.kind === row.kind);
   const fields = {
     ...(row.run_id ? { run_id: row.run_id } : {}),
+    ...(row.path ? { path: row.path } : {}),
     status: row.status,
     ...(row.conclusion ? { conclusion: row.conclusion } : {}),
     ...(row.url ? { url: row.url } : {}),
+    ...(row.host ? { host: row.host } : {}),
+    ...(row.run_kind ? { run_kind: row.run_kind } : {}),
+    ...(row.jobs ? { jobs: row.jobs } : {}),
     started_at: row.started_at,
     updated_at: now,
   };
   if (same) {
     // An older run's late delivery does not speak over a newer run of the same workflow.
-    if (row.started_at < same.started_at) return true;
-    if (same.status === "completed" && row.status !== "completed" && same.run_id === row.run_id) return true;
-    await ctx.db.patch(same._id, { ...fields, ...(row.conclusion ? {} : { conclusion: undefined }) });
+    if (row.started_at < same.started_at) return "kept";
+    if (same.status === "completed" && row.status !== "completed" && same.run_id === row.run_id) return "kept";
+    // A runner's job logs the new verdict no longer names are dropped from storage with the row's old jobs.
+    const kept = new Set((row.jobs ?? []).map((j) => j.log_storage_id).filter(Boolean));
+    for (const j of same.jobs ?? []) if (j.log_storage_id && !kept.has(j.log_storage_id)) await ctx.storage.delete(j.log_storage_id);
+    await ctx.db.patch(same._id, { ...fields, ...(row.conclusion ? {} : { conclusion: undefined }), ...(row.jobs ? {} : { jobs: undefined }) });
   } else {
     await ctx.db.insert("commit_ci", { workspace: teamKey(team), team_id: team, repository, sha, name: row.name, kind: row.kind, ...fields });
   }
-  return true;
+  return "written";
 }
 
 /** A workflow_run payload on its repository's default branch as a commit CI row, whatever its status. */
@@ -75,6 +91,7 @@ export function workflowRunCi(payload: any): CommitCiInput | null {
     name,
     kind: "workflow",
     ...(run.id != null ? { run_id: String(run.id) } : {}),
+    ...(run.path ? { path: String(run.path) } : {}),
     status: String(run.status ?? "queued"),
     ...(run.conclusion ? { conclusion: String(run.conclusion) } : {}),
     ...(run.html_url ? { url: run.html_url } : {}),
@@ -105,12 +122,28 @@ export function checkSuiteCi(payload: any): CommitCiInput | null {
   };
 }
 
-/** Each commit's CI, read from its rows. */
-export async function ciOf(ctx: any, repository: string, sha: string): Promise<{ state: CommitCiState; url: string | null; runs: CommitCiRun[] }> {
+/**
+ * A commit's CI rows that decide a deploy, rollback or red-main reading for a target whose `ci_workflow` names
+ * `deciding` (shared contracts `decidingCi`). A runner (`runner:<name>`) speaks through its main runs recorded in the
+ * reading workspace alone, never a landing candidate's run. A workflow file speaks through its own runs. With none,
+ * every GitHub run and other app's suite on the commit speaks, and our runner's rows say nothing. GitHub's rows are
+ * written only by its webhook and backfill, always in the repository's routed team, so they speak for the repository
+ * wherever its targets are published.
+ */
+export async function deployCiRows(ctx: any, workspace: string, repository: string, sha: string, ciWorkflow?: string | null): Promise<Doc<"commit_ci">[]> {
   const rows: Doc<"commit_ci">[] = await ctx.db.query("commit_ci").withIndex("by_repository_sha", (q: any) => q.eq("repository", repository).eq("sha", sha.toLowerCase())).take(50);
+  const deciding = decidingCi(ciWorkflow);
+  if (deciding && "runner" in deciding) return rows.filter((r) => r.kind === "runner" && r.name === deciding.runner && r.workspace === workspace && r.run_kind !== "landing");
+  if (deciding) return rows.filter((r) => r.kind === "workflow" && r.path?.split("/").pop() === deciding.workflow);
+  return rows.filter((r) => r.kind !== "runner");
+}
+
+/** Each commit's CI in a workspace, read from the rows the target's deciding CI names (none: every GitHub run). */
+export async function ciOf(ctx: any, workspace: string, repository: string, sha: string, ciWorkflow?: string | null): Promise<{ state: CommitCiState; url: string | null; runs: CommitCiRun[] }> {
+  const rows = await deployCiRows(ctx, workspace, repository, sha, ciWorkflow);
   const runs = rows.map((r) => ({ name: r.name, status: r.status, conclusion: r.conclusion ?? null, url: r.url ?? null, at: r.started_at }));
   const state = commitCiState(runs);
-  const red = runs.find((r) => r.status === "completed" && r.conclusion && !["success", "neutral", "skipped", "cancelled", "stale"].includes(r.conclusion));
+  const red = runs.find((r) => r.status === "completed" && ciConclusionRed(r.conclusion));
   return { state, url: red?.url ?? runs.find((r) => r.url)?.url ?? null, runs };
 }
 
@@ -144,6 +177,9 @@ const STATUS_TO_DEPLOY: Record<string, "running" | "live" | "failed" | undefined
   error: "failed",
 };
 
+/** A success status that says no deployment happened (Railway: "No deployment needed - watched paths not modified"). */
+const SKIPPED_DEPLOY = /no deployment needed|watched paths not modified/i;
+
 /**
  * A commit status (`status` webhook) or a deployment status on a repository's
  * default branch, as a deploy of every target whose reader names its context
@@ -153,7 +189,9 @@ export async function recordGithubDeployStatus(
   ctx: any,
   e: { repository: string; sha: string; context: string; state: string; url?: string; at: number; on_default_branch: boolean; actor?: string; description?: string },
 ): Promise<string[]> {
-  const status = STATUS_TO_DEPLOY[e.state];
+  // Railway reports a deploy it skipped (no watched path changed) as a success: nothing went out, so it is cancelled.
+  const skipped = e.state === "success" && SKIPPED_DEPLOY.test(e.description ?? "");
+  const status = skipped ? "cancelled" : STATUS_TO_DEPLOY[e.state];
   if (!status || !e.on_default_branch) return [];
   const repository = normalizeRepository(e.repository);
   const rows: Doc<"deploy_targets">[] = (await ctx.db.query("deploy_targets").withIndex("by_repository_name", (q: any) => q.eq("repository", repository)).take(50))
@@ -170,7 +208,7 @@ export async function recordGithubDeployStatus(
       ...(e.url ? { url: e.url } : {}),
       status,
       // What GitHub says about a failure ("Deployment failed", "crashed"), as the deploy's note.
-      ...(status === "failed" && e.description ? { note: e.description } : {}),
+      ...((status === "failed" || skipped) && e.description ? { note: e.description } : {}),
       ...(e.actor ? { started_by: { kind: "source" as const, name: e.actor } } : {}),
       at: e.at,
     });
@@ -218,4 +256,112 @@ export function deploymentStatusEventOf(payload: any): Parameters<typeof recordG
     on_default_branch: ref === payload?.repository?.default_branch || ref === dep.sha,
     ...(dep.creator?.login ? { actor: dep.creator.login } : {}),
   };
+}
+
+// ── GitHub: a target's deploy workflow (DP11) ────────────────────────────────
+
+/** A workflow run's state as its deploy's: anything not yet finished is running. */
+function runDeployStatus(status: string, conclusion: string | null | undefined): "running" | "live" | "failed" | "cancelled" {
+  if (status !== "completed") return "running";
+  if (conclusion === "success") return "live";
+  if (conclusion === "cancelled" || conclusion === "skipped" || conclusion === "stale" || conclusion === "neutral") return "cancelled";
+  return "failed";
+}
+
+export type WorkflowRunDeploy = {
+  repository: string;
+  /** The workflow file, as a target's `workflow` names it. */
+  workflow: string;
+  /** The run, as `actionsRunKey` reads it from `url`. */
+  run: string;
+  url: string;
+  /** The commit the run is on (main's head when it was dispatched). */
+  head_sha: string;
+  /** A dispatched run's run-name hex words, any of which may be the commit its input said to ship. */
+  named_shas: string[];
+  /** When the run started, and when it last moved (its finish, once completed). */
+  started_at: number;
+  status: "running" | "live" | "failed" | "cancelled";
+  conclusion?: string;
+  name: string;
+  actor?: string;
+  at: number;
+};
+
+/**
+ * A workflow_run on the default branch as the deploy it carries. The commit it ships is the one its run name names
+ * (a dispatch input: Union's `Deploy 604c31732f for Samvit`), else the commit it runs on (recordWorkflowRunDeploy).
+ */
+export function workflowRunDeploy(payload: any): WorkflowRunDeploy | null {
+  const run = payload?.workflow_run;
+  const repository = normalizeRepository(payload?.repository?.full_name);
+  const defaultBranch = payload?.repository?.default_branch;
+  if (!run?.id || !run.head_sha || !run.path || !repository || !defaultBranch || run.head_branch !== defaultBranch) return null;
+  // A pull request from a fork's own main reports head_branch main too: it ships nothing (as workflowRunCi reads it).
+  if (String(run.event ?? "").startsWith("pull_request")) return null;
+  const headRepository = normalizeRepository(run.head_repository?.full_name);
+  if (headRepository && headRepository !== repository) return null;
+  const workflow = String(run.path).split("/").pop()!;
+  const attempt = Number(run.run_attempt ?? 1);
+  const base = String(run.html_url ?? `https://github.com/${payload.repository.full_name}/actions/runs/${run.id}`);
+  const url = attempt > 1 ? `${base}/attempts/${attempt}` : base;
+  // Only a dispatched run's title is its run-name (where an input can name the commit); a push run's is a commit subject.
+  const dispatched = run.event === "workflow_dispatch" || run.event === "repository_dispatch";
+  const title = dispatched ? [run.display_title, run.name].filter(Boolean).join(" ") : "";
+  const named = (title.match(/\b[0-9a-f]{7,40}\b/gi) ?? []).filter((t) => /[a-f]/i.test(t) || t.length === 40);
+  const started = Date.parse(run.run_started_at ?? run.created_at ?? "");
+  const moved = Date.parse(run.updated_at ?? "");
+  const name = payload?.workflow?.name ?? run.name ?? workflow;
+  return {
+    repository,
+    workflow,
+    run: attempt > 1 ? `${run.id}/attempts/${attempt}` : String(run.id),
+    url,
+    head_sha: String(run.head_sha).toLowerCase(),
+    named_shas: named.map((t) => t.toLowerCase()),
+    status: runDeployStatus(String(run.status ?? "queued"), run.conclusion),
+    ...(run.conclusion ? { conclusion: String(run.conclusion) } : {}),
+    name: String(name),
+    ...((run.triggering_actor?.login ?? run.actor?.login) ? { actor: String(run.triggering_actor?.login ?? run.actor?.login) } : {}),
+    started_at: Number.isFinite(started) ? started : Date.now(),
+    at: Number.isFinite(moved) ? moved : Number.isFinite(started) ? started : Date.now(),
+  };
+}
+
+/** A run of a target's deploy workflow, recorded as that target's deploy: running when it starts, then how it ended. */
+export async function recordWorkflowRunDeploy(ctx: any, payload: any): Promise<string[]> {
+  const r = workflowRunDeploy(payload);
+  if (!r) return [];
+  const targets: Doc<"deploy_targets">[] = (await ctx.db.query("deploy_targets").withIndex("by_repository_name", (q: any) => q.eq("repository", r.repository)).take(50))
+    .filter((t: Doc<"deploy_targets">) => !t.retired_at && t.workflow === r.workflow);
+  const out: string[] = [];
+  if (!targets.length) return [];
+  // The commit the run name names, when main knows it (a stray hex word in a title is not a commit); else the run's own.
+  // The named commit main knows, else the run-name's own word (a commit main never ingested still names what shipped).
+  let named: string | null = null;
+  for (const w of r.named_shas) if (!named) named = (await commitBySha(ctx, r.repository, w))?.sha ?? null;
+  const sha = named ?? r.named_shas[0] ?? r.head_sha;
+  for (const t of targets) {
+    const deploy = await recordDeployMarker(ctx, {
+      workspace: t.workspace,
+      ...(t.team_id ? { team_id: t.team_id } : {}),
+      target: t.name,
+      sha,
+      repository: r.repository,
+      source: `github: ${r.name}`,
+      url: r.url,
+      workflow_run: r.run,
+      ...(sha !== r.head_sha ? { sha_named: true as const } : {}),
+      status: r.status,
+      ...(r.status === "failed" ? { note: `${r.name} run ended ${r.conclusion ?? "failed"}.` } : {}),
+      ...(r.actor ? { started_by: { kind: "source" as const, name: r.actor } } : {}),
+      started_at: r.started_at,
+      at: r.status === "running" ? r.started_at : r.at,
+    });
+    if (deploy) out.push(deploy);
+    // A run starting while production is paused stops before its rollout; a finished run frees the queue (DP18).
+    if (r.status === "running" && deploy) await cancelIfPaused(ctx, deploy);
+    if (r.status !== "running") await kickDispatch(ctx, t.workspace, t.name);
+  }
+  return out;
 }

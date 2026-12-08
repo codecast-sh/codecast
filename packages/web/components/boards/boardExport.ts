@@ -10,6 +10,8 @@ import {
   elbowObstacles,
   elementBounds,
   elementBox,
+  frameCollapsed,
+  frameRef,
   labelSpot,
   shapeFontSize,
   shapeOutline,
@@ -24,6 +26,16 @@ import { wrapRuns, type Run } from "./boardMarks";
 import { colorToken, shapeFill, stickyFill, tint } from "./boardColors";
 import { drawOrder } from "./boardFrame";
 import type { BoardEl } from "./boardTypes";
+import { boardFolds, foldCount } from "./boardFolds";
+import { useInboxStore } from "../../store/inboxStore";
+import { pageShareUrl, pageThumbUrl } from "../../lib/publishedPageUrls";
+
+/** A page element's title and the capture `cast publish` took of it, from the page info the board already loaded. */
+function pageInfoOf(slug: string): { title: string; thumb: string | null } {
+  const info = (useInboxStore.getState() as any).pageEmbeds?.[slug];
+  const ok = info && !info.missing && !info.locked ? info : null;
+  return { title: ok?.title || "Published page", thumb: ok?.version && !ok.gated ? pageThumbUrl(slug, ok.version) : null };
+}
 
 const PAD = 40;
 
@@ -61,8 +73,11 @@ function resolver(root: HTMLElement): (css: string) => string {
 }
 
 async function dataUrl(url: string): Promise<string | null> {
+  if (url.startsWith("data:image/")) return url;
   try {
     const blob = await (await fetch(url)).blob();
+    // An error page is not a picture: drawing it would leave a broken image in the export.
+    if (!blob.type.startsWith("image/")) return null;
     return await new Promise((ok) => {
       const r = new FileReader();
       r.onload = () => ok(String(r.result));
@@ -99,14 +114,18 @@ function textBlock(ls: (Line | string)[], x: number, y: number, size: number, o:
   }).join("");
 }
 
-export type ExportInput = { elements: BoardEl[]; byKey: Map<string, BoardEl>; root: HTMLElement; only?: string[] };
+/** Who a `stamp @handle` sticker shows: a person's face, or a role's painted art, and the name under it. */
+export type BoardPerson = { name: string; image?: string; art?: string };
+export type ExportInput = { elements: BoardEl[]; byKey: Map<string, BoardEl>; root: HTMLElement; only?: string[]; people?: Record<string, BoardPerson> };
 
 /** The board (or the elements in `only`, with the arrows between them) as a standalone SVG document. */
-export async function boardSvg({ elements, byKey, root, only }: ExportInput): Promise<string> {
+export async function boardSvg({ elements, byKey, root, only, people = {} }: ExportInput): Promise<string> {
   const c = resolver(root);
   const keep = only?.length ? new Set(only) : null;
-  const els = drawOrder(elements).filter((e) => !keep || keep.has(e.key) || (e.kind === "connector" && keep.has(String(e.from)) && keep.has(String(e.to))));
-  const boxes: Box[] = els.map((e) => (e.kind === "connector" ? connectorGeometry(e, (k) => byKey.get(k))?.box : e.kind === "frame" ? { ...elementBox(e), y: elementBox(e).y - 28, h: elementBox(e).h + 28 } : elementBounds(e))).filter(Boolean) as Box[];
+  // What folded frames hold stays folded in the picture; an arrow into a fold ends at its pill.
+  const { shown, endOf } = boardFolds(elements, byKey);
+  const els = drawOrder(shown).filter((e) => !keep || keep.has(e.key) || (e.kind === "connector" && keep.has(String(e.from)) && keep.has(String(e.to))));
+  const boxes: Box[] = els.map((e) => (e.kind === "connector" ? connectorGeometry(e, endOf)?.box : e.kind === "frame" ? { ...elementBox(e), y: elementBox(e).y - 28, h: elementBox(e).h + 28 } : elementBounds(e))).filter(Boolean) as Box[];
   const all = unionBox(boxes) ?? { x: 0, y: 0, w: 400, h: 300 };
   const vb = { x: Math.floor(all.x - PAD), y: Math.floor(all.y - PAD), w: Math.ceil(all.w + PAD * 2), h: Math.ceil(all.h + PAD * 2) };
   const font = getComputedStyle(root).fontFamily || "monospace";
@@ -125,12 +144,16 @@ export async function boardSvg({ elements, byKey, root, only }: ExportInput): Pr
   }, 0);
   const ink = c("var(--board-ink)");
   const text = c("var(--sol-text)");
-  const obstacles = elbowObstacles(elements);
+  const obstacles = elbowObstacles(shown);
   const art = new Map<string, string | null>();
   for (const e of els) {
-    const a = boardArtFor(e.kind === "stamp" ? e.emoji : e.icon);
+    const who = e.kind === "stamp" && typeof e.who === "string" ? people[e.who] : undefined;
+    if (who?.image && !art.has(who.image)) art.set(who.image, await dataUrl(who.image));
+    const a = boardArtFor(e.kind === "stamp" ? (who?.art ?? e.emoji) : e.icon);
     if (a && !art.has(a)) art.set(a, await dataUrl(BOARD_ART_URLS[a]));
     if (e.kind === "image" && typeof e.src === "string" && !art.has(e.src)) art.set(e.src, await dataUrl(e.src));
+    const thumb = e.kind === "page" ? pageInfoOf(String(e.slug ?? "")).thumb : null;
+    if (thumb && !art.has(thumb)) art.set(thumb, await dataUrl(thumb));
   }
 
   const out: string[] = [];
@@ -140,6 +163,14 @@ export async function boardSvg({ elements, byKey, root, only }: ExportInput): Pr
     switch (e.kind) {
       case "frame": {
         const title = typeof e.title === "string" ? e.title : "";
+        if (frameCollapsed(e)) {
+          // A folded frame: its pill, reading "<object or title> (n)".
+          const ref = frameRef(e);
+          const label = `${ref ? `${ref} ${title}`.trim() : title || "Frame"} (${foldCount(e, byKey)})`;
+          out.push(`<g data-folded="${esc(e.key)}"><rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="12" fill="${c(tint(e.color ?? "gray", 10))}" stroke="${c(tint(e.color ?? "gray", 34))}"/>`);
+          out.push(`${textBlock([label], b.x + 40, b.y + (b.h - 15 * 1.3) / 2, 15, { link, color: c(e.color ? colorToken(e.color) : "var(--sol-text-muted)"), weight: 600 })}</g>`);
+          break;
+        }
         out.push(`<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="10" fill="${c(tint(e.color ?? "gray", 7))}" stroke="${c(tint(e.color ?? "gray", 34))}"/>`);
         if (title) out.push(textBlock([title], b.x + 2, b.y - 24, 13, { link, color: c(e.color ? colorToken(e.color) : "var(--sol-text-muted)"), weight: 600 }));
         break;
@@ -197,7 +228,7 @@ export async function boardSvg({ elements, byKey, root, only }: ExportInput): Pr
         break;
       }
       case "connector": {
-        const g = connectorGeometry(e, (k) => byKey.get(k), e.curve === "elbow" ? obstacles : undefined);
+        const g = connectorGeometry(e, endOf, e.curve === "elbow" ? obstacles : undefined);
         if (!g) break;
         const col = c(colorToken(e.color, "gray"));
         const w = typeof e.width === "number" ? e.width : 2;
@@ -228,9 +259,41 @@ export async function boardSvg({ elements, byKey, root, only }: ExportInput): Pr
         break;
       }
       case "stamp": {
+        if (typeof e.who === "string") {
+          const p = people[e.who] ?? { name: e.who };
+          const r = b.w / 2, cx = b.x + r, cy = b.y + r;
+          const face = p.image ? art.get(p.image) : p.art ? art.get(boardArtFor(p.art) ?? "") : null;
+          const id = `who-${e.key}`;
+          const label = (p.name || e.who).split(/\s+/)[0]!;
+          const fs = Math.max(11, Math.round(b.w * 0.24));
+          const lw = label.length * fs * 0.6 + 12;
+          out.push(`<g${rot}><circle cx="${cx}" cy="${cy}" r="${r + 2}" fill="#fff" stroke="${c("var(--sol-border)")}" stroke-width="1"/>`
+            + (face
+              ? `<clipPath id="${id}"><circle cx="${cx}" cy="${cy}" r="${r - 1}"/></clipPath><image href="${face}" x="${b.x + 1}" y="${b.y + 1}" width="${b.w - 2}" height="${b.h - 2}" clip-path="url(#${id})" preserveAspectRatio="xMidYMid slice"/>`
+              : `<text x="${cx}" y="${cy + fs * 0.6}" font-size="${fs * 1.6}" font-weight="600" text-anchor="middle" fill="${text}">${esc(label.slice(0, 1).toUpperCase())}</text>`)
+            + `<rect x="${cx - lw / 2}" y="${b.y + b.h - fs * 0.4}" width="${lw}" height="${fs * 1.5}" rx="${fs * 0.75}" fill="${c("var(--sol-card)")}" stroke="${c("var(--sol-border)")}"/>`
+            + `<text x="${cx}" y="${b.y + b.h + fs * 0.7}" font-size="${fs}" font-weight="600" text-anchor="middle" fill="${text}">${esc(label)}</text></g>`);
+          break;
+        }
         const a = boardArtFor(e.emoji);
         if (a && art.get(a)) out.push(`<image href="${art.get(a)}" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}"${rot}/>`);
         else out.push(`<text x="${b.x + b.w / 2}" y="${b.y + b.h * 0.82}" font-size="${b.w * 0.78}" text-anchor="middle"${rot}>${esc(typeof e.emoji === "string" ? e.emoji : "👍")}</text>`);
+        break;
+      }
+      case "page": {
+        // The header strip the board draws, then the page's capture (or its address, as a link, when there is none).
+        const slug = String(e.slug ?? "");
+        const { title, thumb } = pageInfoOf(slug);
+        const shot = thumb ? art.get(thumb) : null;
+        const head = 36;
+        const words = [title, ...(typeof e.caption === "string" && e.caption ? [e.caption] : [])].join("  ·  ");
+        out.push(`<g${rot}><rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="10" fill="${c("var(--sol-card)")}" stroke="${c("var(--sol-border)")}"/>`
+          + `<path d="M${b.x} ${b.y + head}H${b.x + b.w}" stroke="${c("var(--sol-border)")}"/>`
+          + textBlock([words], b.x + 12, b.y + (head - 13 * 1.3) / 2, 13, { link, color: text, weight: 600 })
+          + (shot
+            ? `<image href="${shot}" x="${b.x + 1}" y="${b.y + head + 1}" width="${b.w - 2}" height="${b.h - head - 2}" preserveAspectRatio="xMinYMin slice"/>`
+            : textBlock([[{ t: pageShareUrl(slug), href: pageShareUrl(slug) }]], b.x + 16, b.y + head + 16, 13, { link, color: text }))
+          + `</g>`);
         break;
       }
       case "card":

@@ -30,7 +30,7 @@ import { CastBrowserRowContext, ChatWakeContext } from "../../../lib/conversatio
 import { NestedStepList } from "./shared";
 import { ChatChannelPill } from "./systemBlocks";
 import { chatHref } from "../../../lib/chatHref";
-import { BrowserWatchButton } from "./toolBlocks";
+import { BrowserWatchButton, SimulatorWatchButton } from "./toolBlocks";
 import { decideOutputId, parseCastCommand } from "../classify";
 import { renderAnsi } from "../../../lib/conversationFormat";
 import { failureLine } from "../../../lib/modernRow";
@@ -85,6 +85,7 @@ function InlineEntityTitle({ shortId, struck }: { shortId: string; struck?: bool
 }
 
 function CastEntityCard({ type, shortId, convexId }: { type: "task" | "plan" | "doc"; shortId?: string; convexId?: string }) {
+  "use no memo"; // Reads Date.now() as it renders; compiled, that first instant would be kept.
   const router = useRouter();
   // Local-first seed: the card paints from the store's row on the first
   // frame; the query refreshes it. Every `cast task/plan/doc` row in a
@@ -876,7 +877,7 @@ export function CastCommandBlock({ tool, result, images, globalImageMap, convers
   // a one-line status + headline instead of the generic body render.
   // `cast flow`: a run draws the run it started, live (flows.md FL6).
   if (cat === "flow") {
-    return <CastFlowBlock subcommand={subcommand} args={args} rawCmd={cast.raw} output={output} isError={!!isError} />;
+    return <CastFlowBlock subcommand={subcommand} args={args} rawCmd={cast.raw} output={output} isError={!!isError} conversationId={conversationId ? String(conversationId) : null} toolId={tool.id} />;
   }
   if (cat === "state") {
     return <CastStateBlock subcommand={subcommand} args={args} rawCmd={cast.raw} output={output} isError={!!isError} />;
@@ -898,6 +899,7 @@ export function CastCommandBlock({ tool, result, images, globalImageMap, convers
         {cat === "browser" && conversationId && (
           <BrowserWatchButton conversationId={conversationId} />
         )}
+        {cat === "sim" && conversationId && <SimulatorWatchButton conversationId={conversationId} />}
       </div>
 
       {(() => {

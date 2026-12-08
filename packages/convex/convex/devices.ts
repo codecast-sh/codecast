@@ -1,15 +1,17 @@
+import { hostsLineWork } from "./ccSwitchAhead";
 import { peerLinkRowsByDevice } from "./lib/peerLinkRows";
 import { mutation, query, internalQuery } from "./functions";
-import { selfUpdateBlocked } from "./lib/deviceUpdate";
+import { requestedRelease, selfUpdateBlocked } from "./lib/deviceUpdate";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { AgentClientId, AgentDefinitionSpec } from "@codecast/shared/contracts";
-import { settingsAfterSnippet, stableModeOf, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, isAgentSetupTool, type AgentToolSetupStatus, cloudAgentProviderOfSession, isCloudAgentActionName, isCloudAgentLoginState, type CloudAgentLoginStateName } from "@codecast/shared/contracts";
+import { isClosedSession, isReservedDevice, settingsAfterSnippet, stableModeOf, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, isAgentSetupTool, type AgentToolSetupStatus, cloudAgentProviderOfSession, isCloudAgentActionName, isCloudAgentLoginState, type CloudAgentLoginStateName } from "@codecast/shared/contracts";
 import { verifyApiToken } from "./apiTokens";
 import { Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { canAccessConversation } from "./lib/access";
 import { runnerDeviceOf } from "./lib/runnerDevice";
+import { templateMoveRefusal } from "./lib/templateHost";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
 import { canReadSessionCommand, requireSessionCommandTarget, findSessionCommandByRequest } from "./daemonCommandUtils";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
@@ -29,16 +31,21 @@ import { localAgentTypeOf, findModelOption, deviceDisplayName, formatMachineSwit
   deviceWakesOnUse,
   posixRepoBasename,
 } from "@codecast/shared/contracts";
-import { isTeamMachineFor, listTeamMachines, resolveSessionLaunchDevice, retainSessionCreator } from "./sessionLaunch";
+import { isTeamMachineFor, listTeamMachines, resolveSessionLaunchDevice, retainSessionCreator, teammateCloudHost } from "./sessionLaunch";
 import { notifySessionExecutionTaken } from "./sessionAssignmentNotifications";
 import { releasePreviousOwner } from "./sessionRelease";
 import { cloudPlacementNeeded, findSharedCheckoutOccupant, parkOnCloudHost, unparkForMove } from "./cloudPlacement";
-import { getSystemConfig } from "./systemConfig";
+import { effectiveMinCliVersion } from "./systemConfig";
 import { isBelowMinimum } from "@platform/flags";
 import { queueMoveContinueIfMidTurn } from "./moveContinue";
-import { rehomeUndeliveredMessages } from "./pendingMessages";
+import { followNewRunner } from "./lib/followNewRunner";
 import { stampPriorOwnerPage } from "./ownerAttribution";
 import { deviceManagementFor } from "./lib/teamPolicyGuard";
+import { assertNotRegisterOnly, moveRefusal } from "./lib/registerOnly";
+import { sanitizeSshHost } from "./sshHost";
+import { joinIfQueueable, startQueuedOn, startQueuedOnMove, updateQueuedStart, type StartQueueOpts } from "./workQueue";
+
+export { sanitizeSshHost };
 
 async function getAuthenticatedUserId(
   ctx: { db: any },
@@ -59,7 +66,7 @@ async function getAuthenticatedUserId(
 // (registerDevice, claimDeviceAccount) take a token and nothing else.
 // verifyApiToken has already refused a bound token presented from another
 // device, so `boundDeviceId` is the device this call arrived from.
-async function deviceTokenCaller(
+export async function deviceTokenCaller(
   ctx: { db: any },
   apiToken?: string,
 ): Promise<{ userId: Id<"users">; boundDeviceId?: string } | null> {
@@ -93,35 +100,21 @@ export async function resolveOwnerDevice(
 }
 
 /**
- * Union of `local_project_roots` across the user's currently-online devices.
- *
- * Replaces the legacy per-user `users.local_project_roots`, which every daemon
- * overwrote on each heartbeat — so a multi-machine user (e.g. a local Mac plus a
- * remote one) saw the field flip-flop every 30s, and the recent-projects filter
- * flickered with it. Per-device roots are stable, so unioning the online ones
- * gives every machine's real checkouts at once.
- *
- * Returns [] when no device is online / reporting — callers treat that as
- * "don't filter" (show unfiltered rather than nothing).
+ * Every project folder any of the person's machines reports, online or not,
+ * cloud hosts included: the new-session picker lists one set of projects for
+ * the person across all their machines and routes each pick to a machine that
+ * holds it. Roots are stored state, so a sleeping machine's folders count.
  */
-export async function getOnlineLocalRoots(
+export async function getAllDeviceRoots(
   ctx: { db: any },
   userId: Id<"users">,
 ): Promise<string[]> {
-  const now = Date.now();
   const devices = await ctx.db
     .query("devices")
     .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
     .collect();
   const roots = new Set<string>();
-  for (const d of devices) {
-    // A remote box's roots are its own $HOME work dirs — surfacing them as
-    // project suggestions invites blank/new sessions onto the remote. New
-    // sessions belong to local checkouts; the remote is reached by explicit move.
-    if (d.is_remote) continue;
-    if (now - d.last_seen >= DEVICE_ONLINE_MS) continue;
-    for (const r of d.local_project_roots ?? []) roots.add(r);
-  }
+  for (const d of devices) for (const r of d.local_project_roots ?? []) roots.add(r);
   return Array.from(roots);
 }
 
@@ -213,9 +206,10 @@ export async function enqueueStartSession(
     // upgrade below runs only when it equals the runner: a team agent box's
     // runner is its bot, and parking a teammate's box spawn would strand it.
     callerUserId?: Id<"users"> | null;
-  },
+  } & StartQueueOpts,
 ): Promise<Id<"daemon_commands"> | null> {
   const conv = await ctx.db.get(opts.conversationId);
+  assertNotRegisterOnly(conv, "a registered session can't be started");
   // A quiescing/fenced conversation's runtime belongs to the execution
   // coordinator; emitting a legacy start here would spawn a second, unmanaged
   // runtime beside the coordinator's binding (split-brain via the start
@@ -229,6 +223,7 @@ export async function enqueueStartSession(
   // A hosted conversation runs in this backend; no machine starts it.
   localAgentTypeOf(conv?.agent_type);
   localAgentTypeOf(opts.agentType);
+  if (conv?.start_queue_key !== undefined && !opts.fromStartQueue) return await updateQueuedStart(ctx, conv, opts);
   const projectPath = opts.projectPath ?? conv?.project_path ?? null;
   const gitRoot = opts.gitRoot ?? conv?.git_root ?? null;
 
@@ -257,6 +252,9 @@ export async function enqueueStartSession(
       return await parkOnCloudHost(ctx, userId, conv, cloudTarget.device_id, { projectPath, gitRoot });
     }
   }
+
+  const joined = await joinIfQueueable(ctx, userId, conv, { ...opts, projectPath, gitRoot });
+  if (joined !== undefined) return joined;
 
   const target = await resolveOwnerDevice(ctx, userId, {
     projectPath,
@@ -430,7 +428,8 @@ export const getConversationOwner = query({
     // running a session another machine already owns failed open on exactly the
     // sessions two accounts share.
     if ((await checkConversationAccess(ctx, userId, conv as any)) === "denied") return null;
-    return await resolveOwnerDeviceView(ctx, conv as any);
+    // start_queued: waiting in the work queue, so a foreground `cast resume` refuses it.
+    return { ...(await resolveOwnerDeviceView(ctx, conv as any)), start_queued: conv.start_queue_key !== undefined };
   },
 });
 
@@ -453,6 +452,7 @@ export const resolveConversationBySession = query({
       project_path: conv.project_path ?? null,
       status: conv.status,
       title: conv.title ?? null,
+      closed: isClosedSession(conv), // the daemon's fallback: a closed session is not brought back on its own
     };
   },
 });
@@ -502,7 +502,9 @@ export async function performMoveSessionToDevice(
   args: { conversation_id: Id<"conversations">; owner_device_id: string; project_path: string; resume?: boolean; shared_with?: string[] },
 ): Promise<{ ok: true; command_id: string | undefined; owner_device_id: string }> {
   const conv = await ctx.db.get(args.conversation_id);
-  if (!conv || conv.user_id.toString() !== userId.toString()) throw new Error("not your conversation");
+  if (!conv || conv.register_only || conv.user_id.toString() !== userId.toString()) throw new Error(moveRefusal(conv, "not your conversation"));
+  const pinned = await templateMoveRefusal(ctx, conv, args.owner_device_id);
+  if (pinned) throw new Error(`This session can't move: ${pinned}`);
   const priorDeviceId = conv.owner_device_id as string | undefined;
   // A move onto a HOST merges into its main checkout of the repo, which the
   // sessions already there keep sharing the way they share a laptop folder.
@@ -521,6 +523,7 @@ export async function performMoveSessionToDevice(
     status: "active" as const,
     updated_at: Date.now(),
     ...(await unparkForMove(ctx, conv, dest)),
+    ...(args.resume !== false && isClosedSession(conv) ? { inbox_dismissed_at: undefined } : {}), // run it there: no longer closed
   });
 
   if (priorDeviceId && priorDeviceId !== args.owner_device_id) {
@@ -540,7 +543,10 @@ export async function performMoveSessionToDevice(
   }
 
   let commandId: string | undefined;
-  if (args.resume !== false) {
+  const queued = await startQueuedOnMove(ctx, conv, args.owner_device_id, args.resume, args.project_path);
+  if (queued) {
+    commandId = queued.commandId ?? undefined;
+  } else if (args.resume !== false) {
     commandId = await enqueueTargetedResume(ctx, userId, conv, args.owner_device_id, args.project_path);
     if (priorDeviceId !== args.owner_device_id) await queueMoveContinueIfMidTurn(ctx, args.conversation_id, userId);
   }
@@ -611,7 +617,7 @@ export const moveToRemote = mutation({
     if (replay) return { command_id: replay._id, source: replay.target_device_id ?? null, dest: JSON.parse(replay.args ?? "{}").to_device_id ?? null };
     const conv = await findConversationByAnyRefWhere(ctx, args.conversation_id, (candidate: any) =>
       candidate.user_id.toString() === userId.toString());
-    if (!conv) throw new Error("not your conversation");
+    if (!conv || conv.register_only) throw new Error(moveRefusal(conv, "not your conversation"));
 
     const now = Date.now();
     const devices = await ctx.db
@@ -628,8 +634,8 @@ export const moveToRemote = mutation({
     const mostRecent = (a: any, b: any) => b.last_seen - a.last_seen;
     const dest = args.to_device_id
       ? devices.find((d: any) => d.device_id === args.to_device_id)
-      : online.find((d: any) => d.is_remote) ??
-        [...devices].sort(mostRecent).find((d: any) => d.is_remote);
+      : online.find((d: any) => d.is_remote && !isReservedDevice(d)) ??
+        [...devices].sort(mostRecent).find((d: any) => d.is_remote && !isReservedDevice(d));
     if (!dest) throw new Error("No destination device (provision one: cast browser hosts provision)");
     // Early refusal, before a command is queued: the move would land in the
     // destination's main checkout of this repo, which a shared session may hold.
@@ -639,6 +645,9 @@ export const moveToRemote = mutation({
     }
     const destOnline = online.some((d: any) => d.device_id === dest.device_id);
     if (!destOnline && !dest.is_remote) throw new Error("That device is offline and cannot be woken remotely");
+    // A row still waiting in the work queue starts there now (startQueuedOn).
+    const queued = await startQueuedOn(ctx, conv._id, dest.device_id, { requestId: args.request_id });
+    if (queued) return { command_id: queued.commandId, source: null, dest: dest.device_id };
 
     const ownerOnline = (conv as any).owner_device_id && online.some((d: any) => d.device_id === (conv as any).owner_device_id);
     const source = ownerOnline ? (conv as any).owner_device_id : (online.find((d: any) => !d.is_remote)?.device_id ?? null);
@@ -676,9 +685,11 @@ export async function performReassignToDevice(
   args: { conversation_id: Id<"conversations">; device_id: string; request_id?: string; allow_cross_user?: boolean },
 ): Promise<{ ok: true; command_id: any; device_id: string; label: string; cross_user?: boolean }> {
   const conv = await ctx.db.get(args.conversation_id);
-  if (!conv) throw new Error("not your conversation");
+  if (!conv || conv.register_only) throw new Error(moveRefusal(conv, "not your conversation"));
   const replay = args.request_id !== undefined && await findSessionCommandByRequest(ctx, userId, args.request_id);
   if (replay) return { ok: true, command_id: replay._id, device_id: args.device_id, label: "" };
+  const pinned = await templateMoveRefusal(ctx, conv, args.device_id);
+  if (pinned) throw new Error(`This session can't move: ${pinned}`);
   const device = await ownDevice(ctx, userId, args.device_id);
   // A session the caller OWNS but a teammate RUNS, or a move onto a team
   // machine, can't be re-homed by a plain device restamp — the destination
@@ -697,6 +708,9 @@ export async function performReassignToDevice(
     });
   }
 
+  const queued = await startQueuedOn(ctx, args.conversation_id, args.device_id, { requestId: args.request_id });
+  if (queued) return { ok: true, command_id: queued.commandId, device_id: args.device_id, label: device.label };
+
   const prevOwner = (conv as any).owner_device_id as string | undefined;
 
   await ctx.db.patch(args.conversation_id, {
@@ -705,6 +719,7 @@ export async function performReassignToDevice(
     status: "active" as const,
     updated_at: Date.now(),
     ...(await unparkForMove(ctx, conv, device)),
+    ...(isClosedSession(conv) ? { inbox_dismissed_at: undefined } : {}), // run it there: no longer closed
   });
 
   if (prevOwner && prevOwner !== args.device_id) {
@@ -860,8 +875,11 @@ export async function performReparentSessionToDevice(
       `No session found for "${args.session_id}" that you run or own, or that is visible to your team`,
     );
   }
+  assertNotRegisterOnly(conv);
   const device = await resolveSessionLaunchDevice(ctx, userId, args.device_id);
   if (!device) throw new Error("Unknown device: choose one of your machines or one your team shares");
+  const pinned = await templateMoveRefusal(ctx, conv, args.device_id);
+  if (pinned) throw new Error(`This session can't move: ${pinned}`);
   // Whose daemon and account the session runs under after the move.
   const runnerId: Id<"users"> = device.user_id;
   const onTeamMachine = runnerId.toString() !== userId.toString();
@@ -902,6 +920,7 @@ export async function performReparentSessionToDevice(
     status: "active" as const,
     updated_at: Date.now(),
     ...(await unparkForMove(ctx, conv, device)),
+    ...(isClosedSession(conv) ? { inbox_dismissed_at: undefined } : {}), // the reparent resumes it: no longer closed
   };
   if (crossUser) {
     // Account follows device: the destination's runner now runs + bills it.
@@ -911,11 +930,17 @@ export async function performReparentSessionToDevice(
     patch.user_id = runnerId;
   }
   await ctx.db.patch(conv._id, patch);
-  if (crossUser) await rehomeUndeliveredMessages(ctx, conv._id, runnerId);
+  if (crossUser) await followNewRunner(ctx, conv._id, runnerId);
   // The prompts written so far keep their author once user_id names someone else.
   if (crossUser) await stampPriorOwnerPage(ctx, { conversation_id: conv._id, user_id: previousConversation.user_id, until: patch.updated_at });
   // Moved onto a team machine: the caller keeps the session as an owner.
   if (onTeamMachine) await retainSessionCreator(ctx, conv._id, userId, runnerId);
+  // A role's failover line (roleFailover.ts) describes where its standing
+  // session sits; any move elsewhere makes it false, so it goes with the move.
+  if (conv.standing_role_id) {
+    const role = await ctx.db.get(conv.standing_role_id);
+    if (role?.failover && role.failover.to?.device_id !== args.device_id) await ctx.db.patch(role._id, { failover: undefined });
+  }
 
   if (deviceChanged) {
     await insertMachineSwitchDivider(ctx, conv, { to: device, from: priorDevice });
@@ -954,8 +979,9 @@ export async function performReparentSessionToDevice(
   // Resolve the git remote NOW and embed it in the command, so the destination
   // daemon can clone without depending on the conversation's own (often
   // missing) git_remote_url — see resolveRemoteForReparent.
-  const remoteUrl = await resolveRemoteForReparent(ctx, conv, args.remote_url);
-  const commandId = await ctx.db.insert("daemon_commands", {
+  const queued = await startQueuedOn(ctx, conv._id, args.device_id, { requestId: args.request_id });
+  const remoteUrl = queued ? undefined : await resolveRemoteForReparent(ctx, conv, args.remote_url);
+  const commandId = queued ? queued.commandId : await ctx.db.insert("daemon_commands", {
     user_id: runnerId,
     command: "resume_session" as const,
     request_id: args.request_id,
@@ -1094,7 +1120,7 @@ export async function performClaimDeviceAccount(
   const movable: any[] = [];
   for (const conv of rows) {
     const access = await checkConversationAccess(ctx, callerId, conv);
-    if (access === "owner" || (access === "team" && !!caller && !caller.is_bot)) movable.push(conv);
+    if (!conv.register_only && (access === "owner" || (access === "team" && !!caller && !caller.is_bot))) movable.push(conv);
   }
   const skipped = rows.length - movable.length;
   const page = movable.slice(0, CLAIM_ACCOUNT_PAGE);
@@ -1104,7 +1130,7 @@ export async function performClaimDeviceAccount(
     } else {
       await ctx.db.patch(conv._id, { user_id: callerId });
     }
-    await rehomeUndeliveredMessages(ctx, conv._id, callerId);
+    await followNewRunner(ctx, conv._id, callerId);
     const managed = await ctx.db
       .query("managed_sessions")
       .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id))
@@ -1174,7 +1200,7 @@ export const listDevices = query({
       .collect();
     // The fleet floor below which a daemon updates itself. A device below it
     // with automatic update off waits for its Update button (Settings > Daemon).
-    const minCliVersion = await getSystemConfig(ctx, "min_cli_version");
+    const minCliVersion = await effectiveMinCliVersion(ctx, userId);
     const shares = await ctx.db
       .query("device_shares")
       .withIndex("by_user_device", (q: any) => q.eq("user_id", userId))
@@ -1206,6 +1232,8 @@ export const listDevices = query({
         // `online` below still reads the raw timestamp.
         last_seen: bucketTs(d.last_seen)!,
         is_remote: d.is_remote ?? false,
+        // A cloud host running line work: it draws only the accounts opened to it.
+        line_host: hostsLineWork(d),
         local_project_roots: d.local_project_roots ?? [],
         settings: d.settings ?? undefined,
         cli_version: d.cli_version ?? undefined,
@@ -1243,6 +1271,8 @@ export const listDevices = query({
             }
           : undefined,
         cloud_autoscale: d.cloud_autoscale ?? undefined,
+        // A sign-in to an MCP server running on this machine (convex/mcpLogin.ts).
+        mcp_login_flow: d.mcp_login_flow ?? undefined,
         // Per-device daemon health (web: useDaemonHealth).
         daemon_started_at: d.daemon_started_at ?? undefined,
         loop_freeze_ms: d.loop_freeze_ms ?? undefined,
@@ -1268,6 +1298,7 @@ export const listDevices = query({
         // Owner-only, like ssh_host (peer-transport.md).
         tailnet: d.tailnet ?? undefined,
         direct_links_off: d.direct_links_off ?? undefined,
+        reserved_for: d.reserved_for ?? undefined,
         peer_links: peerLinksFrom(d.device_id),
         online: now - d.last_seen < DEVICE_ONLINE_MS,
       }))
@@ -1459,35 +1490,6 @@ export const getConversationMachine = query({
   },
 });
 
-/** Longest ssh target we accept — comfortably fits "user@some.long.host.name". */
-const MAX_SSH_HOST_LENGTH = 128;
-
-/**
- * Validate an SSH target, or return null for "no target".
- *
- * This string is concatenated into a shell command the user is invited to copy
- * and paste into their own terminal, so an ALLOWLIST is the only safe policy:
- * a blocklist of `;`/`$`/backtick/quote would still let through newlines,
- * `&&`, `|`, `<(…)` and the rest. Everything a real ssh target needs —
- * `user@host`, `host.example.com`, an IPv4/IPv6 literal, a `~/.ssh/config`
- * alias, an optional `:port` — is covered by letters, digits, and
- * `. - _ @ : [ ]`. Nothing in that set can end an argument or start a new
- * command, so the copied line means exactly what it reads as.
- *
- * Exported for direct unit testing: this is the only thing standing between a
- * hand-typed settings field and a command the user runs without reading.
- */
-export function sanitizeSshHost(raw: string | undefined | null): string | null {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  if (trimmed.length > MAX_SSH_HOST_LENGTH) return null;
-  if (!/^[A-Za-z0-9._@:\-[\]]+$/.test(trimmed)) return null;
-  // A leading "-" would be read by ssh as a flag rather than a destination.
-  if (trimmed.startsWith("-")) return null;
-  return trimmed;
-}
-
 /**
  * The team machines the viewer can start sessions on (listTeamMachines): agent
  * boxes, whose daemon signs in as a bot on one of the viewer's teams, and
@@ -1519,6 +1521,7 @@ export const listAgentBoxes = query({
       hostname: string | undefined;
       platform: string;
       is_remote: boolean;
+      cloud_host: ReturnType<typeof teammateCloudHost>;
       ssh_host: string | undefined;
       online: boolean;
       last_seen: number;
@@ -1541,6 +1544,8 @@ export const listAgentBoxes = query({
         hostname: d.hostname ?? undefined,
         platform: d.platform,
         is_remote: d.is_remote ?? false,
+        // Its name (deviceDisplayName reads cloud_host.name) and display fields only.
+        cloud_host: teammateCloudHost(d.cloud_host),
         ssh_host: d.ssh_host ?? undefined,
         online: now - d.last_seen < DEVICE_ONLINE_MS,
         last_seen: bucketTs(d.last_seen)!,
@@ -1708,26 +1713,28 @@ async function requireOwnDevice(ctx: any, apiToken: string | undefined, deviceId
  * old `force_update` command as well.
  */
 export const requestDeviceUpdate = mutation({
-  args: { api_token: v.optional(v.string()), device_id: v.string() },
+  args: { api_token: v.optional(v.string()), device_id: v.string(), version: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const { userId, device } = await requireOwnDevice(ctx, args.api_token, args.device_id);
-    return applyDeviceUpdateRequest(ctx, userId, device);
+    return applyDeviceUpdateRequest(ctx, userId, device, requestedRelease(args.version));
   },
 });
 
-/** The store's requestDeviceUpdate side effect (convex/dispatch.ts). */
-export async function performRequestDeviceUpdate(ctx: any, userId: Id<"users">, deviceId: string) {
+/** The store's requestDeviceUpdate side effect (convex/dispatch.ts). `version`
+ *  is the release the page read from the manifest, named as `cast devices
+ *  update` names it; a tab opened before that sends none. */
+export async function performRequestDeviceUpdate(ctx: any, userId: Id<"users">, deviceId: string, version?: string) {
   const device = await ownDevice(ctx, userId, deviceId);
   if (!device) throw new Error("Unknown device");
-  return applyDeviceUpdateRequest(ctx, userId, device);
+  return applyDeviceUpdateRequest(ctx, userId, device, requestedRelease(version));
 }
 
-async function applyDeviceUpdateRequest(ctx: any, userId: Id<"users">, device: any) {
+async function applyDeviceUpdateRequest(ctx: any, userId: Id<"users">, device: any, version?: string) {
   const blocked = selfUpdateBlocked(device);
   if (blocked) throw new Error(`Cannot update this machine from here: ${blocked.toLowerCase()}`);
   const now = Date.now();
   await ctx.db.patch(device._id, {
-    update_requested_version: device.update_available || undefined,
+    update_requested_version: version ?? (device.update_available || undefined),
     update_requested_at: now,
     update_state: "requested" as const,
     update_error: undefined,
@@ -1939,8 +1946,8 @@ export const enqueueAgentToolSetupCommand = mutation({
   },
 });
 
-/** Commands whose page watches the daemon's verdict: a provider key set, a cloud agent sign-in or action, an agent tool's setup. */
-const WATCHED_COMMANDS: ReadonlySet<string> = new Set(["set_provider_key", "cloud_agent_login", "cloud_agent_action", "agent_tool_setup"]);
+/** Commands whose page watches the daemon's verdict: a provider key set, a cloud agent sign-in or action, an agent tool's setup, a run's re-ask, an MCP sign-in. */
+const WATCHED_COMMANDS: ReadonlySet<string> = new Set(["set_provider_key", "cloud_agent_login", "cloud_agent_action", "agent_tool_setup", "run_reask", "line_trial_reask", "mcp_login"]);
 
 /**
  * How a watched command went, for the page that sent it: still waiting, or
@@ -1992,7 +1999,7 @@ export const claimConversation = mutation({
     const convId = ctx.db.normalizeId("conversations", args.conversation_id);
     if (!convId) return;
     const conv = await ctx.db.get(convId);
-    if (!conv || conv.user_id.toString() !== userId.toString()) return;
+    if (!conv || conv.register_only || conv.user_id.toString() !== userId.toString()) return;
     const device = await ownDevice(ctx, userId, args.device_id);
     await ctx.db.patch(convId, {
       owner_device_id: args.device_id,
@@ -2026,7 +2033,7 @@ export const claimConversationForStart = mutation({
     const convId = ctx.db.normalizeId("conversations", args.conversation_id);
     if (!convId) return { won: true as const }; // unknown id — don't block the spawn
     const conv = await ctx.db.get(convId);
-    if (!conv || conv.user_id.toString() !== userId.toString()) return { won: false as const };
+    if (!conv || conv.register_only || conv.user_id.toString() !== userId.toString()) return { won: false as const };
     const owner = (conv as any).owner_device_id as string | undefined;
     if (owner && owner !== args.device_id) {
       const ownerDevice = await ctx.db
@@ -2047,6 +2054,8 @@ export const claimConversationForStart = mutation({
     // remote only runs sessions explicitly moved to it (which stamp ownership up
     // front, so owner === device_id and we never reach here). This stops a remote
     // from winning a broadcast start_session and stranding it (the core deadlock).
+    // A machine reserved for one job is held to the same rule: work reaches it
+    // only by name, so it never wins a race or adopts an offline owner's session.
     if (owner !== args.device_id) {
       const me = await ctx.db
         .query("devices")
@@ -2054,7 +2063,7 @@ export const claimConversationForStart = mutation({
           q.eq("user_id", userId).eq("device_id", args.device_id),
         )
         .first();
-      if (me?.is_remote) return { won: false as const, owner };
+      if (me?.is_remote || (me && isReservedDevice(me))) return { won: false as const, owner };
     }
     await ctx.db.patch(convId, { owner_device_id: args.device_id });
     return { won: true as const };
@@ -2075,7 +2084,7 @@ export const setConversationOwner = mutation({
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Authentication required");
     const conv = await ctx.db.get(args.conversation_id);
-    if (!conv) throw new Error("conversation not found");
+    if (!conv || conv.register_only) throw new Error(moveRefusal(conv, "conversation not found"));
     if (conv.user_id.toString() !== userId.toString()) throw new Error("not your conversation");
     const device = args.owner_device_id
       ? await ownDevice(ctx, userId, args.owner_device_id)

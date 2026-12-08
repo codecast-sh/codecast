@@ -8,6 +8,7 @@ import { useCallback, useRef, useState } from "react";
 import { Check, ChevronUp, Mic, Video, type LucideIcon } from "lucide-react";
 import { grantDeviceNames, listDevices, switchDevice } from "../../lib/calls/callManager";
 import { chosenDevice } from "../../lib/calls/joinPrefs";
+import { bluetoothHfpConflict } from "../../lib/calls/bluetoothAudioHint";
 import { DEVICE_RANK_KEY, type DeviceKind } from "../../lib/calls/deviceRank";
 import { useInboxStore } from "../../store/inboxStore";
 import { useMountEffect } from "../../hooks/useMountEffect";
@@ -132,9 +133,44 @@ export function MicSelect({ className = "" }: { className?: string }) {
   );
 }
 
+/** One-click escape from Bluetooth HFP when both mic and speaker are on the
+ *  same Bluetooth headphones and a built-in or USB mic is plugged in. */
+export function BluetoothMicHint({
+  mics,
+  speakers,
+  chosenMicId,
+  chosenSpeakerId,
+  onUseMic,
+}: {
+  mics: MediaDeviceInfo[];
+  speakers: MediaDeviceInfo[];
+  chosenMicId?: string;
+  chosenSpeakerId?: string;
+  onUseMic: (deviceId: string) => void;
+}) {
+  const conflict = bluetoothHfpConflict(mics, speakers, chosenMicId, chosenSpeakerId);
+  if (!conflict) return null;
+  return (
+    <div className="flex items-center justify-between gap-2.5 rounded-md bg-sol-bg-alt px-2.5 py-1.5 text-xs">
+      <span className="min-w-0 truncate text-sol-text-muted" title={`${conflict.headsetName} mic lowers headphone audio quality`}>
+        {conflict.headsetName} mic muffles headphone audio
+      </span>
+      <button
+        type="button"
+        onClick={() => onUseMic(conflict.altMic.deviceId)}
+        className={`shrink-0 rounded-md border border-sol-border px-2 py-0.5 text-xs text-sol-text hover:border-sol-text-muted ${modernButton({ variant: "outline", size: "sm" })}`}
+      >
+        Use {conflict.altMicName}
+      </button>
+    </div>
+  );
+}
+
 /** Every device as a select, for the call settings panel. */
 export function DeviceRows({ compact = false }: { compact?: boolean }) {
   const { lists, refresh } = useDeviceLists();
+  const chosenMic = useChosenId("audioinput", lists?.audioinput);
+  const chosenSpeaker = useChosenId("audiooutput", lists?.audiooutput);
   if (!lists) return null;
   if (KINDS.every((k) => lists[k].length === 0)) {
     return <p className="text-xs leading-relaxed text-sol-text-muted">No microphone, speaker or camera found on this machine.</p>;
@@ -145,6 +181,13 @@ export function DeviceRows({ compact = false }: { compact?: boolean }) {
       {KINDS.map((k) => (
         <DeviceSelect key={k} kind={k} devices={lists[k]} compact={compact} />
       ))}
+      <BluetoothMicHint
+        mics={lists.audioinput}
+        speakers={lists.audiooutput}
+        chosenMicId={chosenMic}
+        chosenSpeakerId={chosenSpeaker}
+        onUseMic={(id) => void switchDevice("audioinput", id)}
+      />
     </>
   );
 }
@@ -162,7 +205,7 @@ function DeviceList({ kind, devices }: { kind: Kind; devices: MediaDeviceInfo[] 
             key={d.deviceId || i}
             type="button"
             onClick={() => void switchDevice(kind, d.deviceId)}
-            className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-white/[0.06] ${
+            className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-sol-text/[0.06] ${
               on ? "text-sol-text" : "text-sol-text-muted"
             }`}
           >
@@ -195,6 +238,8 @@ const CHIPS: Array<{ kind: Kind; icon: LucideIcon; menu: Kind[] }> = [
  */
 export function DeviceChips({ footer }: { footer?: React.ReactNode }) {
   const { lists, refresh } = useDeviceLists();
+  const chosenMic = useChosenId("audioinput", lists?.audioinput);
+  const chosenSpeaker = useChosenId("audiooutput", lists?.audiooutput);
   const [open, setOpen] = useState<Kind | null>(null);
   const root = useRef<HTMLDivElement>(null);
   // A click outside or Escape closes the open picker; nothing listens while closed.
@@ -221,11 +266,20 @@ export function DeviceChips({ footer }: { footer?: React.ReactNode }) {
         ),
       )}
       {open && (
-        <div className="absolute bottom-full left-1/2 z-10 mb-2 max-h-[min(420px,calc(100dvh-140px))] w-[min(280px,calc(100vw-24px))] -translate-x-1/2 space-y-2 overflow-y-auto rounded-xl bg-sol-bg-alt p-1.5 shadow-2xl ring-1 ring-white/5">
+        <div className="absolute bottom-full left-1/2 z-10 mb-2 max-h-[min(420px,calc(100dvh-140px))] w-[min(280px,calc(100vw-24px))] -translate-x-1/2 space-y-2 overflow-y-auto rounded-xl bg-sol-bg-alt p-1.5 shadow-2xl ring-1 ring-sol-text/5">
           <NameMyDevices lists={lists} refresh={refresh} />
           {CHIPS.find((c) => c.kind === open)!.menu.map((k) => (
             <DeviceList key={k} kind={k} devices={lists[k]} />
           ))}
+          {open === "audioinput" && (
+            <BluetoothMicHint
+              mics={lists.audioinput}
+              speakers={lists.audiooutput}
+              chosenMicId={chosenMic}
+              chosenSpeakerId={chosenSpeaker}
+              onUseMic={(id) => void switchDevice("audioinput", id)}
+            />
+          )}
           {open === "videoinput" && footer}
         </div>
       )}
@@ -256,8 +310,8 @@ function Chip({
       title={`${KIND_WORD[kind]}: ${name}. Click to change.`}
       className={`flex items-center rounded-full px-1.5 py-0.5 text-meta transition-[color,background-color,opacity] duration-200 ${
         active
-          ? "bg-white/10 text-sol-text"
-          : "text-sol-text-dim opacity-50 hover:bg-white/[0.06] hover:text-sol-text-muted group-hover/ctl:opacity-100 group-focus-within/ctl:opacity-100"
+          ? "bg-sol-text/10 text-sol-text"
+          : "text-sol-text-dim opacity-50 hover:bg-sol-text/[0.06] hover:text-sol-text-muted group-hover/ctl:opacity-100 group-focus-within/ctl:opacity-100"
       }`}
     >
       <Icon className="h-3 w-3 shrink-0" />

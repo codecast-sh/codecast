@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { useConvex } from "convex/react";
 import { toast } from "sonner";
 import { ArrowLeft, ArrowRight, ArrowRightLeft, ChevronRight, ChevronUp, MoveRight, Send, Split } from "lucide-react";
-import { AGENT_MODEL_CONFIG, cloudAgentLaunch, cloudAgentLaunchWords, findModelOption, isCloudAgentBranch, modelAgentKey, type ConvexAgentType } from "@codecast/shared/contracts";
+import { AGENT_MODEL_CONFIG, cloudAgentLaunch, cloudAgentLaunchWords, findModelOption, formatCatalogModelLabel, isCloudAgentBranch, modelAgentKey, splitJoinedModelEffort, type ConvexAgentType } from "@codecast/shared/contracts";
 import { useShortcuts } from "../shortcuts";
 import { MenuKeyCaps } from "./KeyboardShortcutsHelp";
 import { useWatchEffect } from "../hooks/useWatchEffect";
@@ -258,7 +258,8 @@ function useModelControl(conversationId: string | undefined, agentType: string |
  */
 function modelLabel(agentType: string | undefined, model: string): string {
   const launch = cloudAgentLaunch(agentType, model);
-  return launch ? cloudAgentLaunchWords(launch).join(" · ") : formatModel(model);
+  if (launch) return cloudAgentLaunchWords(launch).join(" · ");
+  return formatCatalogModelLabel(model, agentType) ?? formatModel(model, agentType);
 }
 
 export function SessionControlPanel({
@@ -343,7 +344,7 @@ export function SessionControlPanel({
     <div data-session-control-panel>
       <div className="flex items-center gap-2.5 border-b border-sol-border/30 bg-sol-bg-alt/40 px-3 py-2.5">
         <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-sol-border/40 bg-sol-bg ring-1 ${agentAccent(agentType).ring}`}>
-          <AgentTypeIcon agentType={agentType || "claude_code"} className="h-3.5 w-3.5" />
+          <AgentTypeIcon agentType={agentType || "claude_code"} labeled className="h-3.5 w-3.5" />
         </span>
         <div className="flex min-w-0 flex-col">
           <div className="flex min-w-0 items-baseline gap-1.5 text-xs">
@@ -465,10 +466,12 @@ export function HeaderModelControl({
 
   useWatchEffect(() => {
     if (!picked) return;
+    const joinedStore = splitJoinedModelEffort(agentType, storeModel);
+    const effectiveStoreEffort = storeEffort ?? joinedStore?.effort;
     const modelAck = picked.model === undefined
-      || modelOptionKey(storeModel, agentType) === (picked.model === "default" ? "default" : picked.model);
+      || modelOptionKey(joinedStore?.model ?? storeModel, agentType) === (picked.model === "default" ? "default" : picked.model);
     const effortAck = picked.effort === undefined
-      || (picked.effort === "default" ? !storeEffort : storeEffort === picked.effort);
+      || (picked.effort === "default" ? !effectiveStoreEffort : effectiveStoreEffort === picked.effort);
     if (modelAck && effortAck) setPicked(null);
   }, [picked, storeModel, storeEffort, agentType]);
 
@@ -476,12 +479,13 @@ export function HeaderModelControl({
   useWatchEffect(() => { setPicked(null); }, [agentType]);
 
   const blank = (messageCount ?? 0) === 0;
+  const joinedStore = storeModel ? splitJoinedModelEffort(agentType, storeModel) : null;
   const overlayModel = picked?.model !== undefined
     ? modelStampForPick(agentType, picked.model)
-    : (modelFitsAgent(storeModel, agentType) ? storeModel : undefined);
+    : (modelFitsAgent(storeModel, agentType) ? (joinedStore ? joinedStore.model : storeModel) : undefined);
   const overlayEffort = picked?.effort !== undefined
     ? (picked.effort === "default" ? undefined : picked.effort)
-    : storeEffort;
+    : (storeEffort ?? joinedStore?.effort);
 
   // The panel is the owner's; a blank session still gets it (switch agent,
   // hand off, launch-rail model), so the only gate is ownership.
@@ -529,11 +533,13 @@ export function HeaderModelControl({
               data-session-control-trigger="composer"
               onMouseDown={(e) => e.preventDefault()}
               className="group -my-0.5 flex items-center gap-1.5 rounded px-1.5 py-0.5 font-mono text-meta text-sol-text-dim transition-colors hover:bg-sol-bg-alt hover:text-sol-text data-[state=open]:bg-sol-bg-alt data-[state=open]:text-sol-text"
-              title={title}
             >
               <AgentTypeIcon agentType={agentType || "claude_code"} className="h-3 w-3" />
-              {triggerBody}
-              <ChevronUp className="h-2.5 w-2.5 opacity-50 transition-opacity group-hover:opacity-80" />
+              {/* The title rides the model's words, not the agent's mark beside them. */}
+              <span className="contents" title={title}>
+                {triggerBody}
+                <ChevronUp className="h-2.5 w-2.5 opacity-50 transition-opacity group-hover:opacity-80" />
+              </span>
             </button>
           ) : (
             <button

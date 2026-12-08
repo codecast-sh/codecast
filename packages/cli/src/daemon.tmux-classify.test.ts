@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { isTitledRule } from "./interactivePrompt.js";
-import { autoContinueArmedOnPane, inputGuard, classifyStartedPane, parsePermissionModeFooter, stepPermissionMode, clearUnresolvablePane, extractTmuxLiveRegion, limitDialogOnPane, noteUnresolvablePane, paneContentAfterLaunchEcho, parseInteractivePrompt, planHighlightStep, planTrustPromptStep, selectRowHasLabel } from "./daemon.js";
-import { classifyGlyphlessClientPaneState, classifyLivePaneFor, classifyTmuxLiveState, GROK_TRUST_PANE_CAPTURE_LINES, isClaudeIdleResumeDialog, isClaudeRewindDialog, isGrokTrustDialog, isIdleResumeOptionRow } from "./tmuxPaneState.js";
+import { tmuxComposerHoldsPayload, tmuxComposerText, autoContinueArmedOnPane, inputGuard, classifyStartedPane, parsePermissionModeFooter, stepPermissionMode, clearUnresolvablePane, extractTmuxLiveRegion, limitDialogOnPane, noteUnresolvablePane, paneContentAfterLaunchEcho, parseInteractivePrompt, planHighlightStep, planTrustPromptStep, selectRowHasLabel } from "./daemon.js";
+import { classifyGlyphlessClientPaneState, classifyLivePaneFor, classifyTmuxLiveState, composerScrolledPastCaret, GROK_TRUST_PANE_CAPTURE_LINES, isClaudeIdleResumeDialog, isClaudeRewindDialog, isGrokTrustDialog, isIdleResumeOptionRow } from "./tmuxPaneState.js";
 import { AGENT_CLIENTS } from "@codecast/shared/contracts";
 import { CLAUDE_BYPASS_WARNING_PANE, CODEX_TRUST_PANE, GROK_TRUST_PANE } from "./test-helpers/trustDialogFrames.js";
 
@@ -402,6 +404,8 @@ ${box}`;
   });
 });
 
+const claudePane = (name: string) => fs.readFileSync(path.join(import.meta.dir, "__fixtures__", "claude-panes", name), "utf8");
+
 // Real capture from cc-claude-gkvbs98a3t3m (2026-07-06): six named teammates
 // split the daemon's default 80x24 window into 55x3 agent panes, squeezing the
 // lead pane to 24 columns. At that width the footer truncates mid-word — the
@@ -449,9 +453,41 @@ describe("teammate panel (in-process agents)", () => {
     expect(region).toContain("◯ navigator");
   });
 
-  test("lead pane with teammate chips classifies busy — never idle (truncated footer hides the busy marker, and an idle-paste's leading Escape would interrupt the lead's turn)", () => {
+  test("a squeezed lead mid-turn classifies busy by its status line, though the footer lost its busy marker", () => {
     const region = extractTmuxLiveRegion(TEAMMATE_SPLIT_PANE);
     expect(classifyTmuxLiveState(region)).toBe("busy");
+  });
+
+  // Real captures (2026-11-23) of leads whose turn had ended while their
+  // background agents stayed listed under the footer, running, waiting or
+  // finished. Each read busy, and the pane reconcile promoted the lead's
+  // dormant or done declaration to working: 157c9d08 sat "working" for six
+  // hours at an empty prompt. Prose, agent names, task titles and numbers are
+  // replaced with neutral text; every line keeps its captured shape.
+  test.each([
+    "lead-idle-finished-agent-chip.txt",
+    "lead-idle-running-agent-chips.txt",
+    "lead-idle-agent-chip-tokens.txt",
+    "lead-idle-agent-chips-background-tasks.txt",
+    "idle-background-shell.txt",
+  ])("a lead whose turn ended reads idle under its background work: %s", (name) => {
+    expect(classifyTmuxLiveState(extractTmuxLiveRegion(claudePane(name)))).toBe("idle");
+  });
+
+  test("the same chip panel under a running turn still reads busy", () => {
+    expect(classifyTmuxLiveState(extractTmuxLiveRegion(claudePane("lead-busy-agent-chips.txt")))).toBe("busy");
+  });
+
+  test("a question raised under the chip panel is still a menu", () => {
+    const region = `${"─".repeat(80)}
+ Which branch should land first?
+
+ ❯ 1. integrate-w1
+   2. integrate-w2
+
+  ⏺ main
+  ◯ integrate-w1  Integrate wave 1`;
+    expect(classifyTmuxLiveState(region)).toBe("menu");
   });
 
   test("the exact chips-only region that froze jx77h6jcsa0s classifies busy, not unknown", () => {
@@ -561,7 +597,7 @@ codecast@ip-172-31-36-163 codecast-mv-a9dad4b2 % . '/Users/codecast/.codecast/la
 test("workspace trust prompt classifies as trust, not rewind", () => {
   const region = [
     " Accessing workspace:",
-    " /Users/ashot/src/products/web",
+    " /Users/dev/src/products/web",
     " Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from your team). If not, take a moment to review what's in this folder first.",
     " Claude Code'll be able to read, edit, and execute files here.",
     " ❯ 1. Yes, I trust this folder",
@@ -848,7 +884,7 @@ describe("noteUnresolvablePane", () => {
 // another name. Both keys act on a selection nobody read.
 const TRUST_DIALOG = [
   " Accessing workspace:",
-  " /Users/ashot/src/bookmark",
+  " /Users/dev/src/bookmark",
   " Quick safety check: Is this a project you created or one you trust?",
   " Claude Code'll be able to read, edit, and execute files here.",
   " Security guide",
@@ -1285,5 +1321,103 @@ describe("composer whose top rule carries the session title (GitHub #88)", () =>
   test("the usage limit dialog in a titled session is still the limit park", () => {
     const pane = [TITLED_RULE_TOP, ...LIMIT_DIALOG_PANE.split("\n")].join("\n");
     expect(classifyTmuxLiveState(extractTmuxLiveRegion(pane))).toBe("limit_dialog");
+  });
+});
+
+// Real tail of cc-resume-launch-lead-session-setup (2026-11-17): a typed
+// scheduled task taller than the composer scrolled inside it, so the box's top
+// rule reads "↑ 2 more" and the ❯ row is out of view. The pane classified
+// "unknown" and the message held for over two hours, and the composer reader
+// took the transcript's older "❯ continue" for the draft.
+describe("a composer scrolled past its ❯ row", () => {
+  const rule = "─".repeat(120);
+  const draft = [
+    "  1. Read sd-2749 (press pitch and investor email) and sd-2750 (launch-week posts).",
+    "  2. Re-read the counts and update the drafts if they have moved.",
+    "  3. If sd-2749 is option 1: prepare the press pitch. Esc to cancel is not a dialog here.",
+    "  4. End with cast state.",
+  ];
+  const pane = (top: string, bottom = rule) => [
+    "❯ continue",
+    "⏺ Both launch cards are now current and waiting on Dev's yes.",
+    "✻ Churned for 32s · done Monday 5:29 PM",
+    "",
+    top,
+    ...draft,
+    bottom,
+    "",
+    "  ⏵⏵ bypass permissions on (shift+tab to cycle)",
+  ].join("\n");
+  const scrolledTop = `─── ↑ 2 more ${"─".repeat(100)}`;
+
+  test("reads as the idle composer, not unknown", () => {
+    expect(classifyTmuxLiveState(extractTmuxLiveRegion(pane(scrolledTop)))).toBe("idle");
+  });
+
+  test("a running turn above it still reads busy", () => {
+    const busy = pane(scrolledTop).replace("✻ Churned for 32s · done Monday 5:29 PM", "✶ Perambulating… (50s · ↓ 161 tokens)");
+    expect(classifyTmuxLiveState(extractTmuxLiveRegion(busy))).toBe("busy");
+  });
+
+  test("the composer text is the box under the rule, not the transcript's last ❯", () => {
+    expect(tmuxComposerText(pane(scrolledTop))).toBe(draft.join("\n"));
+  });
+
+  test("a payload whose tail fills the box is recognized as its tail", () => {
+    const payload = ["<scheduled-task title=\"Launch morning\">", "Steps:", ...draft.map((l) => l.trim())].join("\n");
+    expect(tmuxComposerHoldsPayload(pane(scrolledTop), payload)).toBe(false);
+    expect(tmuxComposerText(pane(scrolledTop))?.replace(/^\s+/gm, "")).toBe(draft.map((l) => l.trim()).join("\n"));
+  });
+
+  test("a bottom rule counting lines below ends the composer", () => {
+    const head = pane(rule, `─── ↓ 5 more ${"─".repeat(100)}`).replace("❯ continue\n", "").replace(draft[0], `❯ ${draft[0].trim()}`);
+    expect(tmuxComposerText(head)).toBe([` ${draft[0].trim()}`, ...draft.slice(1)].join("\n"));
+  });
+});
+
+// Claude Code 2.1.326 in fullscreen mode, 220x50, holding a 71-row typed draft
+// (captured from a real pane on 2026-11-17): the composer shows its last 20
+// rows, the ❯ row is off the screen, and the top rule counts the hidden rows.
+// Ten sessions held their queues behind this pane, one for 11 hours.
+describe("a fullscreen composer whose draft overflows the box", () => {
+  const rule = "─".repeat(220);
+  const overflowRule = (hidden: number) => `─── ↑ ${hidden} more ${"─".repeat(203)}`;
+  const shown = Array.from({ length: 19 }, (_, i) => `  line ${i + 52} of the long typed message, with enough words to look like real text`);
+  const pane = (footer: string[], above = ["❯ <scheduled-task title=\"Worker jx74bhg ended its turn\">", "⏺ This notice is from the worker's restart turn.", "✻ Cogitated for 15s · done 11:30 PM"]) => [
+    ...above,
+    overflowRule(51),
+    ...shown,
+    "  </session-message>",
+    rule,
+    ...footer,
+  ].join("\n");
+  const FOOTER = ["  [someone] ~/code/project (main) Opus 5.5 | ctx 20% | 7d:70%", "  ⏵⏵ bypass permissions on (shift+tab to cycle)"];
+
+  test("reads as the idle composer", () => {
+    const region = extractTmuxLiveRegion(pane(FOOTER));
+    expect(region).toContain("↑ 51 more");
+    expect(region).not.toContain("scheduled-task");
+    expect(classifyTmuxLiveState(region)).toBe("idle");
+  });
+
+  test("reads as busy while a turn runs above it", () => {
+    const region = extractTmuxLiveRegion(pane(FOOTER, ["⏺ Reading the report", "✶ Spelunking… (39s · ↓ 2.6k tokens · thought for 1s)"]));
+    expect(classifyTmuxLiveState(region)).toBe("busy");
+  });
+
+  test("a taller window, where the box outgrows the live tail, reads the same", () => {
+    const tall = pane(FOOTER).replace(shown[0], Array.from({ length: 30 }, (_, i) => `  earlier row ${i}`).join("\n") + "\n" + shown[0]);
+    expect(classifyTmuxLiveState(extractTmuxLiveRegion(tall))).toBe("idle");
+  });
+
+  test("the composer text is the visible end of the draft, and only this box counts as scrolled", () => {
+    expect(tmuxComposerText(pane(FOOTER))?.split("\n")).toEqual([...shown, "  </session-message>"]);
+    expect(composerScrolledPastCaret(pane(FOOTER))).toBe(true);
+    // A quoted overflow rule in the transcript above a plain composer is not the box.
+    const quoted = [overflowRule(48), "  ## Service tiers", rule, "❯ ", rule, ...FOOTER].join("\n");
+    expect(composerScrolledPastCaret(quoted)).toBe(false);
+    expect(composerScrolledPastCaret(["⏺ Done.", rule, "❯ short draft", rule, ...FOOTER].join("\n"))).toBe(false);
+    // A select list's own overflow marker is not a composer.
+    expect(composerScrolledPastCaret(["   ↑ 16 more above", " ❯ option", rule, " Esc to cancel"].join("\n"))).toBe(false);
   });
 });

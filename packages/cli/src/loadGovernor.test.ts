@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { GOVERNOR_STATE_STALE_MS, LoadGovernor, MAX_RESTART_HOLD_MS, OVER_HOLD_MS, RELEASE_HOLD_MS, RELEASE_STEP_MS, busyBetween, cloudFirstReason, type CageCandidate, type GovernorState } from "./loadGovernor";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { GOVERNOR_STATE_STALE_MS, LoadGovernor, MAX_RESTART_HOLD_MS, OVER_HOLD_MS, RELEASE_HOLD_MS, RELEASE_STEP_MS, busyBetween, cloudFirstReason, readGovernorState, writeGovernorState, type CageCandidate, type GovernorState } from "./loadGovernor";
 
 const feed = (g: LoadGovernor, from: number, to: number, busy: number, loadPerCore = 1, candidates: readonly CageCandidate[] = []) => {
   for (let at = from; at <= to; at += 5_000) g.observe({ at, busy, loadPerCore }, candidates);
@@ -178,5 +181,31 @@ describe("cloudFirstReason", () => {
     expect(cloudFirstReason({ ...base, unattendedFlag: true, sharesSpawnerCheckout: true, state: over })).toBeNull();
     expect(cloudFirstReason({ ...base, unattendedFlag: true, mergesBack: true, state: over })).toBeNull();
     expect(cloudFirstReason({ ...base, unattendedFlag: true, machineChosen: true, state: over })).toBeNull();
+  });
+});
+
+describe("writeGovernorState", () => {
+  test("the file ends at the newest state when the level changes during a write, and a failed write is asked again", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "governor-state-"));
+    const saved = process.env.CODECAST_DIR;
+    try {
+      // A file where the state directory should be: the write fails.
+      fs.writeFileSync(path.join(dir, "home"), "");
+      process.env.CODECAST_DIR = path.join(dir, "home");
+      await writeGovernorState(["gov-a"], 1_000);
+      expect(readGovernorState()).toBeNull();
+      fs.rmSync(path.join(dir, "home"));
+      // The same state a moment later is asked again rather than taken as written.
+      await writeGovernorState(["gov-a"], 2_000);
+      expect(readGovernorState()?.unattended).toEqual(["gov-a"]);
+      // A, then B, then A again while the writes are in flight: the file ends at A.
+      const writes = [writeGovernorState(["gov-b"], 3_000), writeGovernorState(["gov-a"], 3_001)];
+      await Promise.all(writes);
+      expect(readGovernorState()).toMatchObject({ at: 3_001, unattended: ["gov-a"] });
+    } finally {
+      if (saved === undefined) delete process.env.CODECAST_DIR;
+      else process.env.CODECAST_DIR = saved;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

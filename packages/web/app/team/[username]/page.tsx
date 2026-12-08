@@ -21,6 +21,7 @@ import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { DocDates } from "../../../components/DocDates";
 import { ShareControl } from "../../../components/ShareControl";
 import { PageHeader } from "../../../components/ui/page-header";
+import { PersonProfile } from "../../../components/org/PersonProfile";
 
 export default function UserProfilePage() {
   return (
@@ -212,6 +213,9 @@ function UserProfileContent() {
         actions={profileUser.github_username ? <a href={`https://github.com/${profileUser.github_username}`} target="_blank" rel="noopener noreferrer" className="font-mono text-meta text-sol-text-dim hover:text-sol-cyan">@{profileUser.github_username}</a> : null}
         share={<ShareControl label="person" path={`/team/${profileUser.github_username || profileUser._id}`} />}
       />
+
+      {/* What they do and whom they report to (org-people.md P4). */}
+      <PersonProfile userId={String(profileUser._id)} />
 
       {/* Activity heatmap -- derived from feed data */}
       {heatmapData && heatmapData.length > 0 && <ActivityHeatmap data={heatmapData} />}
@@ -538,7 +542,7 @@ function MessageRow({ item, router }: { item: any; router: ReturnType<typeof use
   if (!oneLine) return null;
 
   return (
-    <div className="rounded hover:bg-sol-blue/[0.05] -mx-1.5 px-1.5 py-[2px] cursor-pointer transition-colors" onClick={() => router.push(`/conversation/${item.entity_id}`)}>
+    <div className="rounded hover:bg-sol-blue/[0.05] -mx-1.5 px-1.5 py-[2px] cursor-pointer transition-colors" onClick={() => router.push(`/conversation/${item.entity_id}${item.meta?.message_id ? `#msg-${item.meta.message_id}` : ""}`)}>
       <span className="text-[13px] text-sol-text-secondary whitespace-normal break-words leading-relaxed">{oneLine}</span>
     </div>
   );

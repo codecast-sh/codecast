@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { parseDecideOption, pickDecisionTarget, looksLikeDecisionId, describeResolution, formatDecisionList, formatAge, formatSpan, isStaleDecision, parseAnswerSpec, parseDecideSpec, parseOptionBodyArg, parseOptionPageArg, pageRefToSlug, attachOptionPages, parseAnsweredSince, formatAnsweredList, formatCalibration, answeredVerdict, type DecideOption, type DecisionRow } from "./decideCommand.js";
+import { parseDecideOption, parseImpact, pickDecisionTarget, looksLikeDecisionId, describeResolution, formatDecisionList, formatAge, formatSpan, isStaleDecision, parseAnswerSpec, parseDecideSpec, parseOptionBodyArg, parseOptionPageArg, pageRefToSlug, attachOptionPages, parseAnsweredSince, formatAnsweredList, formatCalibration, answeredVerdict, type DecideOption, type DecisionRow } from "./decideCommand.js";
 
 describe("cast decide option parsing", () => {
   it("keeps a bare label as a label", () => {
@@ -43,6 +43,16 @@ const row = (over: Partial<DecisionRow>): DecisionRow => ({
   status: "pending",
   created_at: 1,
   ...over,
+});
+
+describe("cast decide --impact", () => {
+  it("reads the score and its why, the same \"a :: b\" shape as an option", () => {
+    expect(parseImpact("4 :: the release waits on it")).toEqual({ impact: 4, impact_reason: "the release waits on it" });
+    expect(parseImpact("2")).toEqual({ impact: 2 });
+  });
+  it("refuses a score off the 1-5 scale", () => {
+    for (const bad of ["0", "6", "3.5", "high", ""]) expect(() => parseImpact(bad)).toThrow("whole number from 1 to 5");
+  });
 });
 
 describe("cast decide edit/cancel target", () => {
@@ -340,6 +350,52 @@ describe("cast decide answer from a plain shell on the wire", () => {
   });
 });
 
+describe("cast decide show names its task's status now", () => {
+  const SITE = "https://x.test";
+  const realFetch = globalThis.fetch;
+  const realLog = console.log;
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    console.log = realLog;
+  });
+
+  // Polish round 7: sd-5132 printed "(at in_review)", the station it was posted at, for a task long done.
+  it("prints the task's current status, not the one the card was posted at", async () => {
+    globalThis.fetch = (async () => new Response(JSON.stringify({
+      decision: { short_id: "sd-1", kind: "single", options: [{ label: "A" }], status: "answered", station: "in_review" },
+      task: { short_id: "ct-9", title: "Ship it", status: "done" },
+    }), { status: 200 })) as unknown as typeof fetch;
+    const out: string[] = [];
+    console.log = (...a: unknown[]) => { out.push(a.join(" ")); };
+    const { Command } = await import("commander");
+    const { registerDecideCommand } = await import("./decideCommand.js");
+    const program = new Command();
+    program.exitOverride();
+    registerDecideCommand(program, { getCliEndpoint: () => ({ siteUrl: SITE, apiToken: "t" }), detectCurrentSessionId: () => "s1" } as any);
+    await program.parseAsync(["node", "cast", "decide", "show", "sd-1"]);
+    const line = out.find((l) => l.includes("ct-9"))!;
+    expect(line).toContain("Ship it (done)");
+    expect(line).not.toContain("in_review");
+  });
+
+  // Polish round 8: a CLI-edit card's "CI files it edits" and the reviewer's question never printed.
+  it("prints the card's context", async () => {
+    globalThis.fetch = (async () => new Response(JSON.stringify({
+      decision: { short_id: "sd-1", kind: "single", options: [{ label: "A" }], status: "pending", context_md: "CI files it edits: .github/workflows/ci.yml\n\nShould CI run it?" },
+    }), { status: 200 })) as unknown as typeof fetch;
+    const out: string[] = [];
+    console.log = (...a: unknown[]) => { out.push(a.join(" ")); };
+    const { Command } = await import("commander");
+    const { registerDecideCommand } = await import("./decideCommand.js");
+    const program = new Command();
+    program.exitOverride();
+    registerDecideCommand(program, { getCliEndpoint: () => ({ siteUrl: SITE, apiToken: "t" }), detectCurrentSessionId: () => "s1" } as any);
+    await program.parseAsync(["node", "cast", "decide", "show", "sd-1"]);
+    expect(out).toContain("  CI files it edits: .github/workflows/ci.yml");
+    expect(out).toContain("  Should CI run it?");
+  });
+});
+
 describe("cast decide ls --answered-since", () => {
   const now = Date.parse("2026-10-24T12:00:00Z");
   it("takes epoch ms, a span back from now, or an ISO time", () => {
@@ -426,6 +482,56 @@ describe("cast decide pass --to and escalate on the wire", () => {
   it("pass with no --to stays the role's pass up, which needs a session", async () => {
     await expect(run("pass", "sd-7", "--note", "up")).rejects.toThrow("exit 1");
     expect(calls).toEqual([]);
+  });
+});
+
+// A category word outside the vocabulary is refused before any request (decisions-as-documents.md D1): the server
+// would hold it for a person, but the asker meant something it never says.
+describe("cast decide --category outside the vocabulary", () => {
+  const SITE = "https://x.test";
+  const calls: string[] = [];
+  const realFetch = globalThis.fetch;
+  const realError = console.error;
+  const realExit = process.exit;
+  let errors: string[] = [];
+  const deps = { getCliEndpoint: () => ({ siteUrl: SITE, apiToken: "t" }), detectCurrentSessionId: () => "s1" } as any;
+
+  beforeEach(() => {
+    calls.length = 0;
+    errors = [];
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      calls.push(String(url).slice(SITE.length));
+      return new Response(JSON.stringify({ decisions: [] }), { status: 200 });
+    }) as typeof fetch;
+    console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+    process.exit = ((code?: number) => { throw new Error(`exit ${code}`); }) as any;
+  });
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    console.error = realError;
+    process.exit = realExit;
+  });
+
+  async function run(...argv: string[]) {
+    const { Command } = await import("commander");
+    const { registerDecideCommand } = await import("./decideCommand.js");
+    const program = new Command();
+    program.exitOverride();
+    registerDecideCommand(program, deps);
+    await program.parseAsync(["node", "cast", "decide", ...argv]);
+  }
+
+  it("an ask with --category deploy is refused, naming the categories", async () => {
+    await expect(run("Ship the fix?", "-o", "Ship", "-o", "Hold", "--context", "The fix is ready.", "--category", "deploy")).rejects.toThrow("exit 1");
+    expect(calls).toEqual([]);
+    expect(errors.join("\n")).toContain("--category deploy is not a category");
+    expect(errors.join("\n")).toContain("production, billing, data, access, external, product, limit");
+  });
+
+  it("an edit with --category deploy is refused", async () => {
+    await expect(run("edit", "sd-7", "--category", "deploy")).rejects.toThrow("exit 1");
+    expect(calls.filter((c) => c === "/cli/decide")).toEqual([]);
+    expect(errors.join("\n")).toContain("--category deploy is not a category");
   });
 });
 

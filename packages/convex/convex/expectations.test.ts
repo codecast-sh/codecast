@@ -9,7 +9,7 @@ import { brief, forProject, lines, overview, personEditCore, propose, resolve, r
 import { answerTrialCardCore, cards } from "./lineTrial";
 import { pauseAtGateCore } from "./workflow_runs";
 import { settleExpectationCard } from "./lib/expectationsApply";
-import { ask } from "./sessionDecisions";
+import { ask, withdrawClosedProblemAsks } from "./sessionDecisions";
 
 const INDEXES = schemaIndexes(schema);
 const TEAM = "teams_union";
@@ -36,11 +36,18 @@ async function makeCtx(asUser: string | null = null) {
       { _id: "session_decisions_96", short_id: "sd-96", user_id: MATE, status: "answered", answered_by: { kind: "role", id: "org_roles_1" }, answer_text: "yes we should track the bounce as an object with the email on it.", options: [], created_at: 1 },
     ],
     // cl-96: Ashot says the line QUOTED cites, at the segment its ref names.
-    transcripts: [{ _id: "transcripts_96", short_id: "cl-96", team_id: TEAM, room_key: "r", started_by: OWNER, status: "ended", started_at: 1 }],
+    transcripts: [
+      { _id: "transcripts_96", short_id: "cl-96", team_id: TEAM, room_key: "r", started_by: OWNER, status: "ended", started_at: 1 },
+      // cl-97: a voice note. Cam's voice was named by a person; Ashot's is only a voice match.
+      { _id: "transcripts_97", short_id: "cl-97", team_id: TEAM, room_key: "rec:v", started_by: OWNER, status: "ended", started_at: 1,
+        speakers: [{ key: "spk:0", user_id: MATE, source: "person" }, { key: "spk:1", user_id: OWNER, source: "voice", score: 0.9 }] },
+    ],
     transcript_segments: [
       { _id: "transcript_segments_1", transcript_id: "transcripts_96", seq: 717, speaker_id: MATE, speaker_name: "Cam", text: "So what does the card show the caller?", t0: 0, t1: 1 },
       { _id: "transcript_segments_2", transcript_id: "transcripts_96", seq: 718, speaker_id: OWNER, speaker_name: "Ashot", text: "I think a call card's facts should", t0: 1, t1: 2 },
       { _id: "transcript_segments_3", transcript_id: "transcripts_96", seq: 719, speaker_id: OWNER, speaker_name: "Ashot", text: "hold true for every caller.", t0: 2, t1: 3 },
+      { _id: "transcript_segments_4", transcript_id: "transcripts_97", seq: 1, speaker_id: "spk:0", speaker_name: "Speaker 1", text: "Voicemail drops after thirty seconds.", t0: 0, t1: 1 },
+      { _id: "transcript_segments_5", transcript_id: "transcripts_97", seq: 2, speaker_id: "spk:1", speaker_name: "Speaker 2", text: "Missed calls ring twice before voicemail.", t0: 1, t1: 2 },
     ],
     chat_messages: [
       { _id: "chat_messages_person", team_id: TEAM, channel_id: "chat_channels_team", user_id: MATE, content: "Callbacks only when the contact asked for one.", created_at: 1 },
@@ -163,6 +170,12 @@ describe("an addition applies on its own only in a person's own words", () => {
     expect(await statusOf({ kind: "call", ref: "cl-96:718", quote: "a call card's facts should hold true for every caller", when: "2026-09-30" }, "A call card's facts hold true for every caller.")).toBe("applied");
     // Cam is a person in the team too: the rule checks who said the words, never whether they rule.
     expect(await statusOf({ kind: "call", ref: "cl-96", quote: "what does the card show the caller", when: "2026-09-30" }, "The card shows the caller who they are calling.")).toBe("applied");
+  });
+
+  test("a voice note's line grounds an expectation only when a person said whose voice it is", async () => {
+    expect(await statusOf({ kind: "call", ref: "cl-97:1", quote: "Voicemail drops after thirty seconds", when: "2026-11-21" }, "Voicemail drops after thirty seconds.")).toBe("applied");
+    // A voice match's guess is not a person's word.
+    expect(await statusOf({ kind: "call", ref: "cl-97:2", quote: "Missed calls ring twice before voicemail", when: "2026-11-21" }, "Missed calls ring twice before voicemail.")).toBe("open");
   });
 
   test("an agent's words, another team's line, a role's answer, a quote the record lacks or a task note wait for the person", async () => {
@@ -340,6 +353,26 @@ describe("a session's proposal that needs a person", () => {
     expect(second.replaced).toBe(first.short_id);
     expect((await asked(ctx)).map((d: any) => [d.short_id, d.status])).toEqual([[first.short_id, "withdrawn"], [second.short_id, "pending"]]);
     expect((await run(show, ctx, scope())).proposals.find((p: any) => p.short_id === "xp-2")).toMatchObject({ status: "open", card: second.short_id });
+  });
+
+  // Eight of Union's fix runs in two hours each proposed rewording the same stale line (trial-99) and asked about it
+  // on their problem, then dropped the problem. The drop withdrew each card and left its proposal open with nobody
+  // asked, and seven were closed by hand (Nov 15).
+  test("a problem that closes drops the proposal its card asked about; one asked on another problem stays open", async () => {
+    const { ctx } = await proposed();
+    await run(propose, ctx, { ...scope(), conversation_id: "sess-routine", summary: "Callbacks", ops: [{ op: "add", part: "Calls", text: "Callbacks wait for an ask.", citations: [BARE] }] });
+    await ctx.db.insert("conversations", { user_id: OWNER, session_id: "sess-other", team_id: TEAM, is_private: false, title: "Another fix", message_count: 1, created_at: 1, updated_at: 1 });
+    const problem = (short_id: string) => ({ short_id, user_id: OWNER, team_id: TEAM, workspace: `team:${TEAM}`, title: `Problem ${short_id}`, status: "in_progress", created_at: 1, updated_at: 1 });
+    const closing = await ctx.db.insert("tasks", problem("ct-1"));
+    await ctx.db.insert("tasks", problem("ct-2"));
+    const card = await askAbout(ctx, "sess-routine", "xp-2", { task: "ct-1" });
+    const other = await askAbout(ctx, "sess-other", "xp-3", { task: "ct-2" });
+    expect(await withdrawClosedProblemAsks(ctx, { _id: closing }, "The records show the judge was right.", 50)).toEqual([card.short_id]);
+    const proposals = (await run(show, ctx, scope())).proposals;
+    expect(proposals.find((p: any) => p.short_id === "xp-2")).toMatchObject({ status: "dropped", card: card.short_id });
+    expect(proposals.find((p: any) => p.short_id === "xp-3")).toMatchObject({ status: "open", card: other.short_id });
+    const statuses = Object.fromEntries((await asked(ctx)).map((d: any) => [d.short_id, [d.status, d.withdrawn_reason]]));
+    expect(statuses).toEqual({ [card.short_id]: ["withdrawn", "The records show the judge was right."], [other.short_id]: ["pending", undefined] });
   });
 
   test("in a trial project a session standing in applies it", async () => {

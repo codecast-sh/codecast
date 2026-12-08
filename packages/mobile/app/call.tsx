@@ -4,7 +4,6 @@ import {
   Pressable,
   StyleSheet,
   View,
-  useWindowDimensions,
 } from "react-native";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -19,7 +18,6 @@ import {
   RECORDING_SAVING_WORDS,
   RECORDING_SHARED_WORDS,
   RECORDING_STARTED_TITLE,
-  TRANSCRIPT_SHARED_WORDS,
   roomRunWatch,
   stopNoticeCard,
   useRoomRecordingEnded,
@@ -37,6 +35,7 @@ import {
   markedName,
 } from "@codecast/shared/contracts";
 import { mobileRouteForUrl } from "@/lib/linkRoutes";
+import { openAppRoute } from "@/lib/links";
 
 // VideoTrack from the guarded native module: on a binary without the LiveKit
 // natives it is null and the stage renders avatars only (joinCall refuses to
@@ -68,10 +67,13 @@ import { RingBanner, useIncomingRing, type RingRow } from "@/components/calls/Ca
 import { LivePulse } from "@/components/calls/LiveRooms";
 import { acceptInvite, declineInvite } from "@/lib/calls/callManager";
 import { stopRinging } from "@/lib/calls/ringtone";
-import { GuestDoor, GuestInviteRow, useGuestRemover } from "@/components/calls/GuestDoor";
+import { GuestDoor, GuestInviteButton, useGuestRemover } from "@/components/calls/GuestDoor";
 import { RecordingNotice, recNoticeStyles } from "@/components/calls/RecordingNotice";
 import { useConfirmStopRecording, useRecordingField, useRoomRecordingMark } from "@/lib/calls/recordingMark";
 import { appAlert } from "@/lib/popups";
+import { CallBoardButton } from "@/components/calls/CallBoardButton";
+import { CallThreadButton } from "@/components/calls/CallThreadButton";
+import { FadeGradient } from "@/components/CollapsibleBody";
 
 // The call stage, phone-shaped. The same design intents as the web stage,
 // re-derived for a hand-held portrait screen:
@@ -79,14 +81,16 @@ import { appAlert } from "@/lib/popups";
 //      gesture); faces shrink to a bottom filmstrip.
 //   2. No share → cameras fill an adaptive grid; nobody on camera → large
 //      avatars with speaking rings.
-//   3. Captions ride the bottom when a scribe (web/desktop) is running.
+//   3. Captions ride the bottom while the huddle is transcribed (a web or
+//      desktop scribe, or this phone's own mic when it is alone: phoneScribe).
 // Controls are one thumb-reachable bar: mute · camera · flip · speaker ·
 // leave. Backgrounding the app does NOT leave the call (UIBackgroundModes
 // audio keeps it alive) — leaving is always an explicit red action.
 export default function CallScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
+  // The camera grid's own box, measured: tiles are sized to fit inside it.
+  const [gridBox, setGridBox] = useState<Box | null>(null);
   const call = useSyncExternalStore(subscribeCall, getCallSnapshot, getCallSnapshot);
 
   // The stage exists only while a call does; a call ending (any path) closes it.
@@ -212,8 +216,10 @@ export default function CallScreen() {
         <View style={styles.headerLead}>
           {!filming && !transcribing.on && <Text style={styles.headerTitle}>huddle</Text>}
           <RecordingBadge roomKey={call.roomKey} canStart={call.phase === "connected"} />
-          <TranscribingChip transcribing={transcribing} />
+          {call.phase === "connected" && <CallThreadButton roomKey={call.roomKey} transcribing={transcribing} />}
+          <CallBoardButton phase={call.phase} roomKey={call.roomKey} />
         </View>
+        {call.phase === "connected" && <GuestInviteButton roomKey={call.roomKey} />}
         <Pressable
           hitSlop={12}
           onPress={() => router.back()}
@@ -227,7 +233,6 @@ export default function CallScreen() {
       <RecordingNotice roomKey={call.roomKey} />
       <RecordingEndNotice roomKey={call.roomKey} />
       <GuestDoor roomKey={call.roomKey} />
-      <GuestInviteRow roomKey={call.roomKey} />
 
       {/* Stage */}
       <View style={styles.stage}>
@@ -259,14 +264,13 @@ export default function CallScreen() {
             )}
           </>
         ) : cameraRefs.length > 0 ? (
-          <View style={styles.grid}>
-            {cameraRefs.map((c) => (
+          <View style={styles.grid} onLayout={(e) => setGridBox(e.nativeEvent.layout)}>
+            {gridBox && cameraRefs.map((c) => (
               <View
                 key={c.identity}
                 style={[
                   styles.gridTile,
-                  { width: cameraRefs.length === 1 ? "100%" : (width - 36) / 2 },
-                  cameraRefs.length <= 2 && styles.gridTileTall,
+                  cameraTileSize(cameraRefs.length, gridBox),
                   speaking.has(c.identity) && styles.speakingBorder,
                 ]}
               >
@@ -537,20 +541,6 @@ function PublicGlyph({ color }: { color: string }) {
   return <Ionicons name="globe-outline" size={10} color={color} style={styles.publicGlyph} />;
 }
 
-function TranscribingChip({ transcribing }: { transcribing: { on: boolean; public: boolean } }) {
-  if (!transcribing.on) return null;
-  return (
-    <View
-      style={styles.transcribingChip}
-      accessibilityLabel={`This call is being transcribed.${transcribing.public ? ` ${TRANSCRIPT_SHARED_WORDS}` : ""}`}
-    >
-      <LivePulse color={Theme.green} size={5} />
-      <Text style={styles.transcribingText} numberOfLines={1}>transcribing</Text>
-      {transcribing.public && <PublicGlyph color={Theme.green} />}
-    </View>
-  );
-}
-
 /** How a run ended, said to everyone in the room (the words and the rule
  *  the web's notice uses: lib/calls/roomRecordingEnd): who stopped it or why
  *  it stopped by itself, and where the video went, with a way to open it.
@@ -627,7 +617,7 @@ function RecordingEndNotice({ roomKey }: { roomKey: string | null }) {
             <Pressable
               onPress={() => {
                 setCard(null);
-                router.push(route as never);
+                openAppRoute(router, route);
               }}
               hitSlop={6}
               style={({ pressed }) => [recNoticeStyles.recNoticeBtn, pressed && styles.pressed]}
@@ -652,6 +642,22 @@ function participantName(identity: string, name: string | undefined, what = ""):
   return markedName(firstName(name ?? ""), identity, name, what);
 }
 
+type Box = { width: number; height: number };
+const GRID_GAP = 12;
+
+/** One camera tile's size: one column for a lone camera, two otherwise, each
+ *  tile as large as the grid's box allows at its aspect. Sized off the box,
+ *  not the screen's width: a lone tall tile at full width is taller than a
+ *  phone's stage and would spill over the name pills and captions below. */
+function cameraTileSize(count: number, box: Box): { width: number; aspectRatio: number } {
+  const aspectRatio = count <= 2 ? 3 / 4.6 : 3 / 4;
+  const cols = count === 1 ? 1 : 2;
+  const rows = Math.ceil(count / cols);
+  const byWidth = (box.width - GRID_GAP * (cols - 1)) / cols;
+  const byHeight = ((box.height - GRID_GAP * (rows - 1)) / rows) * aspectRatio;
+  return { width: Math.max(0, Math.min(byWidth, byHeight)), aspectRatio };
+}
+
 function firstName(name: string): string {
   return name.split("@")[0].split(/\s+/)[0].toLowerCase() || "teammate";
 }
@@ -660,6 +666,8 @@ function firstName(name: string): string {
 // Captions older than this are noise, not context: joining a huddle an hour
 // into a lulled transcript must not resurface the last thing said.
 const CAPTION_MAX_AGE_MS = 45_000;
+const CAPTION_LINE_HEIGHT = 18;
+const CAPTIONS_HEIGHT = 4 * CAPTION_LINE_HEIGHT;
 
 function Captions({ roomKey }: { roomKey: string | null }) {
   const live = useQuery(api.transcripts.getLive, roomKey ? { room_key: roomKey, tail: 3 } : "skip");
@@ -667,6 +675,8 @@ function Captions({ roomKey }: { roomKey: string | null }) {
   // coarsely and only while something is showing.
   const [now, setNow] = useState(() => Date.now());
   const hasTail = !!live && live.tail.length > 0;
+  // The lines' full height, to fade the top edge only when lines are clipped.
+  const [linesHeight, setLinesHeight] = useState(0);
   useEffect(() => {
     if (!hasTail) return;
     const t = setInterval(() => setNow(Date.now()), 10_000);
@@ -677,16 +687,17 @@ function Captions({ roomKey }: { roomKey: string | null }) {
   if (fresh.length === 0) return null;
   return (
     <View style={styles.captions}>
-      {fresh.slice(-2).map((seg: any, i: number, arr: any[]) => (
-        <Text
-          key={seg.seq}
-          style={[styles.captionLine, i === arr.length - 1 && styles.captionLatest]}
-          numberOfLines={2}
-        >
-          <Text style={styles.captionSpeaker}>{participantName(seg.speaker_id ?? "", seg.speaker_name)} </Text>
-          {seg.text}
-        </Text>
-      ))}
+      <View onLayout={(e) => setLinesHeight(e.nativeEvent.layout.height)}>
+        {fresh.slice(-2).map((seg: any, i: number, arr: any[]) => (
+          <Text key={seg.seq} style={[styles.captionLine, i === arr.length - 1 && styles.captionLatest]}>
+            <Text style={styles.captionSpeaker}>{participantName(seg.speaker_id ?? "", seg.speaker_name)} </Text>
+            {seg.text}
+          </Text>
+        ))}
+      </View>
+      {linesHeight > CAPTIONS_HEIGHT && (
+        <FadeGradient colors={[Theme.assistantBubble, Theme.assistantBubble + "00"]} style={styles.captionFade} pointerEvents="none" />
+      )}
     </View>
   );
 }
@@ -781,8 +792,6 @@ const styles = StyleSheet.create({
   recordText: { fontSize: 11, color: Theme.bgAlt, opacity: 0.75 },
   recordBtnQuiet: { opacity: 0.55 },
   recordDotOff: { backgroundColor: Theme.textDim, opacity: 0.6 },
-  transcribingChip: { flexDirection: "row", alignItems: "center", gap: 3, flexShrink: 1, minWidth: 0 },
-  transcribingText: { fontSize: 11, color: Theme.green },
   collapseBtn: { flexDirection: "row", alignItems: "center", gap: 4, padding: 6, flexShrink: 0 },
   collapseText: { fontSize: 12, color: Theme.bgAlt, opacity: 0.7 },
   pressed: { opacity: 0.6 },
@@ -839,17 +848,15 @@ const styles = StyleSheet.create({
     flex: 1,
     flexDirection: "row",
     flexWrap: "wrap",
-    gap: 12,
+    gap: GRID_GAP,
     alignContent: "center",
     justifyContent: "center",
   },
   gridTile: {
-    aspectRatio: 3 / 4,
     borderRadius: 14,
     overflow: "hidden",
     backgroundColor: "#001b22",
   },
-  gridTileTall: { aspectRatio: 3 / 4.6 },
   speakingBorder: { borderWidth: 2, borderColor: Theme.cyan },
 
   audioStage: { flex: 1, alignItems: "center", justifyContent: "center", gap: 20 },
@@ -889,8 +896,11 @@ const styles = StyleSheet.create({
   },
   voiceChipText: { fontSize: 11, color: Theme.bgAlt, opacity: 0.85 },
 
-  captions: { paddingHorizontal: 22, paddingVertical: 6, gap: 2 },
-  captionLine: { fontSize: 12, color: Theme.bgAlt, opacity: 0.55, textAlign: "center" },
+  // Captions read from the bottom: the box holds four lines and clips the
+  // oldest off its top, so the newest words are never the ones cut off.
+  captions: { marginHorizontal: 22, marginVertical: 6, maxHeight: CAPTIONS_HEIGHT, overflow: "hidden", justifyContent: "flex-end" },
+  captionFade: { position: "absolute", top: 0, left: 0, right: 0, height: CAPTION_LINE_HEIGHT },
+  captionLine: { fontSize: 12, lineHeight: CAPTION_LINE_HEIGHT, color: Theme.bgAlt, opacity: 0.55, textAlign: "center" },
   captionLatest: { opacity: 0.95 },
   captionSpeaker: { color: Theme.cyan, fontSize: 11 },
 

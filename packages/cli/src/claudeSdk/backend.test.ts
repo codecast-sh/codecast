@@ -39,10 +39,12 @@ function makeBackend(world: FakeWorld, answer: (r: SdkPermissionRequest) => SdkP
     stopped: (_c, _s, why) => stopped.push(why),
     tooOld: () => {},
     sessionChanged: () => {},
+    resumed: () => {},
     transcriptHas: async () => false,
     mayResume: async () => true,
     resumeAccount: async (_c, saved) => saved,
     resumeModelEffort: () => ({ model: [], effort: [] }),
+    resumeCwd: async (_c, _s, cwd) => ({ cwd }),
     transcriptExists: () => true,
   };
   Object.assign(deps, over);
@@ -158,6 +160,32 @@ describe("ClaudeSdkBackend", () => {
     expect(spawns[1]).toContain(`--session-id=${world.spec().sessionId}`);
   }, T);
 
+  test("a resume whose folder was torn down runs where resumeCwd places it, or refuses", async () => {
+    const world = fakeWorld(["text", "text"]);
+    worlds.push(world);
+    const { mkdirSync, realpathSync, rmSync } = await import("node:fs");
+    const worktree = path.join(world.dir, "worktree");
+    mkdirSync(worktree);
+    let place: { cwd: string } | { refused: string } = { refused: "no checkout here for it" };
+    const asked: string[] = [];
+    const b = makeBackend(world, undefined, { transcriptExists: () => false, resumeCwd: async (_c, _s, cwd) => { asked.push(cwd); return place; } });
+    await b.backend.start("conv1", world.spec({ cwd: worktree }));
+    const { readHostState } = await import("./client.js");
+    process.kill(readHostState(world.spec().sessionId, world.hostDir)!.pid, "SIGKILL");
+    await until(() => b.stopped.length, 60_000, "gone");
+    rmSync(worktree, { recursive: true, force: true });
+    await expect(b.backend.deliver("conv1", "m1", "hi")).rejects.toThrow(/cannot resume: no checkout here/);
+    expect(world.fakeLog().filter((l) => l.startsWith("spawn ")).length).toBe(1);
+    place = { cwd: world.spec().cwd };
+    await b.backend.deliver("conv1", "m2", "Reply with exactly the word pong and nothing else.");
+    await until(() => b.activity.some((a) => a.turnCompletedAt), 240_000, "turn end");
+    expect(asked).toEqual([worktree, worktree]);
+    const spawns = world.fakeLog().filter((l) => l.startsWith("spawn "));
+    expect(spawns.length).toBe(2);
+    expect(spawns[1]).toContain(`cwd=${realpathSync(world.spec().cwd)} `);
+    expect(b.backend.specFor("conv1")?.cwd).toBe(world.spec().cwd);
+  }, T);
+
   test("a permission prompt is answered through the card the daemon opens", async () => {
     const world = fakeWorld(["tool-allow"]);
     worlds.push(world);
@@ -206,8 +234,11 @@ describe("ClaudeSdkBackend", () => {
   test("a host that died is resumed by the next delivery", async () => {
     const world = fakeWorld(["interrupt", "resume"]);
     worlds.push(world);
-    const b = makeBackend(world);
+    // The server reaps a stopped session's row after an hour, so a resume must register it again.
+    const resumed: string[] = [];
+    const b = makeBackend(world, undefined, { resumed: (c, sid) => resumed.push(`${c}:${sid}`) });
     await b.backend.start("conv1", world.spec());
+    expect(resumed).toEqual([]);
     await b.backend.deliver("conv1", "m1", "sleep");
     await until(() => b.activity.some((a) => a.status === "working"), 240_000, "working");
     const { readHostState } = await import("./client.js");
@@ -217,6 +248,7 @@ describe("ClaudeSdkBackend", () => {
     await b.backend.deliver("conv1", "m2", "What was the code word?");
     await until(() => b.activity.some((a) => a.turnCompletedAt), 240_000, "resumed turn end");
     expect(world.fakeLog().filter((l) => l.startsWith("spawn ")).at(-1)).toContain("--resume=");
+    expect(resumed).toEqual([`conv1:${world.spec().sessionId}`]);
   }, T);
 });
 

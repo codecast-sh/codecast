@@ -37,14 +37,14 @@ import {
 } from "../../../components/AccountUsageMeter";
 import { MintTokenButton, SetupTokenBadge, type MintFlow } from "../../../components/MintTokenDialog";
 import { isFleetProfile, profileHasSetupToken } from "@codecast/convex/convex/ccAccountsShared";
-import { formatAgo, planTypeLabel, rankByHeadroom, type RecoveryDecision } from "@codecast/shared/contracts";
+import { describeLastAction, formatAgo, planTypeLabel, profileLabel, rankByHeadroom, type RecoveryDecision } from "@codecast/shared/contracts";
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
 import { useAccountRecoveryToggles } from "../../../hooks/useAccountRecoveryToggles";
 import { RecoveryModeSelect, RecoveryDecisionNote } from "../../../components/RecoveryModeSelect";
 import { useMachineAccountSwitch } from "../../../hooks/useMachineAccountSwitch";
 import { machineSwitchBlock, profileIsCurrentLogin } from "../../../lib/machineAccountSwitch";
 import { AccountPoolPill } from "../../../components/settings/AccountPoolPill";
-import { AccountMachinesControl } from "../../../components/settings/AccountMachinesControl";
+import { AccountMachineGrid } from "../../../components/settings/AccountMachineGrid";
 import { useAccountPool, useSyncAccountPool } from "../../../hooks/useSyncAccountPool";
 import { modernButton, modernPill } from "../../../components/ui/modernLook";
 
@@ -223,9 +223,32 @@ function SessionAccountsStatus({ device }: { device: DeviceAccounts }) {
   );
 }
 
-function AutoSwitchToggle({ device }: { device: DeviceAccounts }) {
+// The person's one recovery mode, above the machines it applies to. Before
+// they pick one, each machine row still carries its own legacy flags; the
+// freshest local machine's stand in for the choice.
+function RecoverySection({ devices }: { devices: DeviceAccounts[] }) {
+  const local = devices.filter((d) => !d.is_remote);
+  const device = local.find((d) => d.online !== false) ?? local[0];
+  const { recovery } = useAccountRecoveryToggles(device ?? { auto_switch: false });
+  if (!device) return null;
+  return (
+    <SettingsSection title="When a session stops on its own" icon={Zap} padded>
+      <p className="text-meta leading-relaxed text-sol-text-dim">
+        A usage limit, an API error or a crash can stop a session mid-turn. This applies to every
+        machine you run. Changing accounts moves every session on that machine; subagent workers
+        are never continued.
+      </p>
+      <div className="mt-2">
+        <RecoveryModeSelect control={recovery} />
+      </div>
+    </SettingsSection>
+  );
+}
+
+// What recovery last did on one machine: its accounts ran out, or the last
+// switch it made and why.
+function RecoveryStatus({ device }: { device: DeviceAccounts }) {
   const now = useCoarseNow(30_000);
-  const { recovery } = useAccountRecoveryToggles(device);
   const state = device.auto_switch_state;
   // Time-aware: the stamp is only cleared by a re-check that may never run, so
   // past the session window it needs a still-pegged account to stand on.
@@ -233,23 +256,7 @@ function AutoSwitchToggle({ device }: { device: DeviceAccounts }) {
 
   return (
     <>
-      <div className="flex items-start gap-2.5 px-4 py-3 sm:px-5">
-        <Zap
-          className={`mt-0.5 h-4 w-4 shrink-0 ${recovery.mode === "off" ? "text-sol-text-dim" : "text-sol-cyan"}`}
-        />
-        <div className="min-w-0 flex-1">
-          <div className="text-sm font-medium text-sol-text">When a session stops on its own</div>
-          <p className="mt-0.5 text-meta leading-relaxed text-sol-text-dim">
-            A usage limit, an API error or a crash can stop a session mid-turn. Choose whether
-            codecast continues it for you. Changing accounts moves every session on this machine;
-            subagent workers are never continued.
-          </p>
-          <div className="mt-2">
-            <RecoveryModeSelect control={recovery} />
-          </div>
-        </div>
-      </div>
-      {recovery.mode === "auto" && exhausted && (
+      {device.auto_switch && exhausted && (
         <div className="bg-sol-red/10 px-4 py-2 text-meta text-sol-red sm:px-5">
           {exhaustionBannerCopy(device.profiles, now)}
         </div>
@@ -261,7 +268,7 @@ function AutoSwitchToggle({ device }: { device: DeviceAccounts }) {
       )}
       {!exhausted && !state?.last_decision && state?.last_action && state.last_action_at && (
         <div className="px-4 py-2 text-meta text-sol-text-dim sm:px-5">
-          Last action: {state.last_action.replace("switch:", "switched to ")}{" "}
+          Last action: {describeLastAction(state.last_action, device.profiles)}{" "}
           {formatAgo(now - state.last_action_at)}.
         </div>
       )}
@@ -331,11 +338,11 @@ function DeviceAccountsSection({ device }: { device: DeviceAccounts }) {
       {!online && (
         <p className="px-4 py-2.5 text-meta leading-relaxed text-sol-text-dim sm:px-5">
           The daemon on this machine isn't reporting right now (<CopyableCommand cmd="cast restart" /> brings
-          it back). Account switching needs it; the auto-switch setting below still saves.
+          it back). Account switching needs it.
         </p>
       )}
 
-      {!device.is_remote && <AutoSwitchToggle device={device} />}
+      {!device.is_remote && <RecoveryStatus device={device} />}
 
       {orderedProfiles.map((p) => {
           // The lit row is the account sessions run on: the launch profile
@@ -358,7 +365,7 @@ function DeviceAccountsSection({ device }: { device: DeviceAccounts }) {
                   On one line they ran past the card, which clips. */}
               <div className="flex items-center gap-2.5">
                 <span className={`h-2 w-2 shrink-0 rounded-full ${isActive ? "bg-sol-green" : "bg-sol-border"}`} />
-                <span className="min-w-0 truncate text-sm font-medium text-sol-text" title={p.name}>{p.name}</span>
+                <span className="min-w-0 truncate text-sm font-medium text-sol-text" title={profileLabel(p.name)}>{profileLabel(p.name)}</span>
                 <span className="min-w-0 flex-1 truncate text-xs text-sol-text-muted" title={p.email}>{p.email}</span>
                 {sw.switching === p.name ? (
                   <span className="inline-flex shrink-0 items-center gap-1.5 text-meta font-medium text-sol-cyan">
@@ -411,8 +418,8 @@ function DeviceAccountsSection({ device }: { device: DeviceAccounts }) {
                           title={
                             blocked?.label ??
                             (tokenSwitch
-                              ? `Move this machine's sessions to "${p.name}" on its minted token. The saved login stays expired and the machine's own login stays put; running sessions keep the account they started on.`
-                              : `Switch this machine to "${p.name}". Running sessions keep the account they started on.`)
+                              ? `Move this machine's sessions to "${profileLabel(p.name)}" on its minted token. The saved login stays expired and the machine's own login stays put; running sessions keep the account they started on.`
+                              : `Switch this machine to "${profileLabel(p.name)}". Running sessions keep the account they started on.`)
                           }
                           className="h-6 shrink-0 px-2 text-meta"
                         >
@@ -478,9 +485,6 @@ function DeviceAccountsSection({ device }: { device: DeviceAccounts }) {
                     />
                     <SetupTokenBadge profile={p} now={now} />
                     <MintTokenButton device={device} profile={p} />
-                    {p.email && profileHasSetupToken(p, now) && (
-                      <AccountMachinesControl deviceId={device.device_id} email={p.email} />
-                    )}
                     {!device.is_remote && p.email && profileHasSetupToken(p, now) && (
                       <AccountPoolPill deviceId={device.device_id} email={p.email} />
                     )}
@@ -500,7 +504,7 @@ function DeviceAccountsSection({ device }: { device: DeviceAccounts }) {
               )}
               {sw.outcome?.kind === "success" && sw.outcome.profile === p.name && (
                 <div className="mt-1.5 pl-[18px] text-meta text-sol-green">
-                  Now using {p.name}. Running sessions keep the account they started on.
+                  Now using {profileLabel(p.name)}. Running sessions keep the account they started on.
                 </div>
               )}
               <div className="mt-2 pl-[18px]">
@@ -522,7 +526,7 @@ function DeviceAccountsSection({ device }: { device: DeviceAccounts }) {
       )}
       {!device.is_remote && activeProfile && (
         <div className="px-4 py-2 text-meta text-sol-text-dim sm:px-5">
-          Currently logged in as <span className="text-sol-text">{device.active_email}</span> (saved as "{activeProfile.name}").
+          Currently logged in as <span className="text-sol-text">{device.active_email}</span> (saved as "{profileLabel(activeProfile.name)}").
         </div>
       )}
     </SettingsSection>
@@ -557,6 +561,9 @@ export default function ClaudeAccountsSettings() {
           <div className="mt-2"><CopyableCommand cmd="cast accounts save <name>" /></div>
         </SettingsSection>
       )}
+
+      {data && data.devices.length > 0 && <AccountMachineGrid accounts={data.devices} />}
+      {data && <RecoverySection devices={data.devices} />}
 
       {data?.devices.map((d) => (
         <DeviceAccountsSection key={d.device_id} device={d} />

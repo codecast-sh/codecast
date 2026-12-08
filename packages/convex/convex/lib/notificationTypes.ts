@@ -35,7 +35,9 @@ export const ENTITY_TYPE = v.union(
   // A weekly card, by its week key (weeklyCards.ts). Direct recipients only.
   v.literal("weekly_card"),
   // A metric watch, by its short id (metricAlerts.ts). Direct recipients only.
-  v.literal("metric_watch")
+  v.literal("metric_watch"),
+  // A deploy, by its short id (deploys.noticeDroppedWork). Direct recipients only.
+  v.literal("deploy")
 );
 
 export const NOTIFICATION_TYPE = v.union(
@@ -76,6 +78,8 @@ export const NOTIFICATION_TYPE = v.union(
   v.literal("goal_stall"),
   // The hourly fold-up of "sessions are waiting for you" (notifications.ts).
   v.literal("sessions_need_input"),
+  // New messages in a session the recipient subscribed to every message of.
+  v.literal("session_activity"),
   // A teammate shared a machine with a team the recipient is on.
   v.literal("device_shared"),
   // The line (the-line-end-to-end.md LE16): a change card waits on the
@@ -83,6 +87,10 @@ export const NOTIFICATION_TYPE = v.union(
   v.literal("card_waiting"),
   v.literal("change_shipped"),
   v.literal("cause_reopened"),
+  // A deploy took off what the recipient's uncommitted push put on its target.
+  v.literal("deploy_dropped_work"),
+  // Production is still paused and the recipient lifts it.
+  v.literal("production_paused"),
   // A task assigned to the recipient is unblocked and no session owns it.
   v.literal("task_unblocked"),
   // Someone outside a decision's people answered it for them.
@@ -91,6 +99,8 @@ export const NOTIFICATION_TYPE = v.union(
   v.literal("decision_passed"),
   v.literal("decision_escalated"),
   v.literal("decision_assigned"),
+  // A card waiting on the recipient: every card one session asked in one turn (lib/decisionPush.ts).
+  v.literal("decision_waiting"),
   // A comment in a decision's thread the recipient owns or takes part in.
   v.literal("decision_comment"),
   // Finding a team by work email: a request to its admins, then the approval.

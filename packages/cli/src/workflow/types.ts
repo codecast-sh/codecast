@@ -1,3 +1,4 @@
+import type { FlowEditChange } from "@codecast/shared/contracts/flowEdit";
 export type NodeShape =
   | "Mdiamond"       // start
   | "Msquare"        // exit
@@ -44,6 +45,16 @@ export interface WorkflowNode {
   // room): while a run stands here it holds no machine slot, and it counts
   // again once it moves on (linePlacement.holdsSlot reads it from the flow).
   parks?: boolean;
+  // A station that parks may hold at most this many of the flow's runs: while it holds that many, the flow's live
+  // admission starts nothing (convex liveFlows.queueFullWords). Union's onefix Queue says room=8.
+  room?: number;
+  // Command nodes: a cap of this machine's (machineCaps.ts MACHINE_SLOTS) the station takes a place in before its script
+  // runs, waiting up to its timeout with its clock stopped; no place by then is the outcome `no_slot` (stationSlot.ts).
+  // Not `slot=`, which marks a backbone's segment for a variant to fill.
+  machine_slot?: string;
+  // Where a `no_slot` outcome goes: a station id. An attribute rather than an edge, so a station placed with before=
+  // or after= can say it, and a cast that predates machine slots ignores it. Without one, no_slot stops the run there.
+  no_slot?: string;
   // Command nodes that render the line's own text (Union's shared text from
   // _shared.md): re-made whenever the run resumes, so a resumed run reads the
   // text as it is now, never the copy in its checkpoint (line-versions.md LV4).
@@ -64,6 +75,9 @@ export interface WorkflowNode {
   script?: string;
   // Command nodes: seconds the script may run (default 120).
   timeout?: number;
+  // Command nodes: seconds with no output before the runner flags the station as silent (default 1800, none for a
+  // station that parks; 0 never).
+  silent?: number;
   // Control flow
   max_visits?: number;
   /** How many entries along `free_visit` edges this node takes without counting them toward max_visits. */
@@ -80,6 +94,9 @@ export interface WorkflowNode {
   category?: string;
   // LE11: a built change card (card.json, $vars expand) the gate decides on.
   card?: string;
+  // A subagent (flows.md FL12): not a step of the flow but a helper the named station's session may start, with this
+  // node's prompt as its instructions and its label as when to use it. It has no edges and never runs as a station.
+  subagent_of?: string;
   // The station whose session asks the gate: the decision lives in that
   // session's thread (its own, when it posted one; else asked from it).
   asker?: string;
@@ -95,6 +112,31 @@ export interface WorkflowNode {
   // test database, a missing tool), not that the change is wrong: the task
   // gets a note and the run's owner hears it, never followers as a blocker.
   machine?: boolean;
+  // A stop that says the shared pipeline is broken (main red, CI or a deploy
+  // down), not this change: the same stop on two changes is one incident for the
+  // workspace's @release, and the runs it stopped resume when it closes (convex
+  // flowStops.ts). The value names the breakage (`shared="main_red"`), so every
+  // flow composing one segment, and every exit that means the same breakage, is
+  // one incident; a bare `shared=true` names it by the exit's own id. A segment
+  // exit's mark rides onto the step a routed stop leaves by.
+  shared?: true | string;
+  // A stop exit: the station a run stopped here resumes at (a station id), when the station that failed is not the
+  // one to start again from (a resume is a new attempt, and Merge clears only on that attempt's CI and review). The
+  // incident that holds the run resumes it there (convex flowStops.ts); without one it resumes at what failed.
+  resume?: string;
+  // Bookkeeping (flows.md FL6): the station finishes the stage before it (reads
+  // its verdicts, records the sha it merged), so a person sees it as part of
+  // that stage, never as a stage of its own. It runs like any other station.
+  fold?: boolean;
+  // A station or end that leaves something for a person (a deploy nobody saw live, a step left to them): a run that
+  // passes it or ends there keeps the session its change came from, which is never retired (runner.ts subjectKept).
+  keep_subject?: boolean;
+  // A stop whose own words say all of how the change stands (it left the run, a fix the run cannot take): the run's
+  // end message adds no "was not merged, run it again" to them (subjectStation.ts runEndMessage).
+  whole_stop?: boolean;
+  // A person's step a run reaches only on a side route (flows.md FL6): what
+  // makes a run ask, as words that finish "Asks you if …" ("it edits CI").
+  asks_if?: string;
   // A station that came from a segment (flows.md FL3): the node that named the
   // segment, the segment's name and slug, and for its entry and exits which one.
   segment?: string;
@@ -149,6 +191,14 @@ export interface WorkflowGraph {
   edges: WorkflowEdge[];
   /** The files the graph was read from: its own file and every @file it inlined (parser.ts). */
   sources?: string[];
+  /** The shipped flows (by slug) the graph is built from: itself, a base it extends, a segment it runs (parser.ts). */
+  shipped?: string[];
+  /** The edits a variant made over the flow it extends (after=, skip, guide=, when=), as written: not part of the graph's hash. */
+  edits?: FlowEditChange[];
+  /** The base stations a skip took off the path, with the ones nothing reached after it: not part of the graph's hash. */
+  pruned?: string[];
+  /** Stations that run only when the change touches their paths (when=), with those paths: not part of the graph's hash. */
+  gated?: Record<string, string[]>;
 }
 
 export interface WorkflowRunState {

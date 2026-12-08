@@ -38,7 +38,7 @@ import * as path from "node:path";
 import { lastErrorLine, spawnSync } from "../proc.js";
 import { isCodecastHookCommand, isCodecastOwnedHomePath } from "../codecastOwned.js";
 import { INSTALLABLE_CLIENTS, parseClientVersion, readInstalledClientVersions, type InstallableClient } from "../remote/agentAuth.js";
-import { remoteHome, shq, sshBase, type RemoteHost } from "../remote/session-move.js";
+import { remoteHome, shq, sshBase, sshDestination, type RemoteHost } from "../remote/session-move.js";
 import { ghWrapperInstallSnippet, realGhFunction, REAL_GH_REL } from "./ghWrapper.js";
 import {
   emptyOverrides, normalizeCommand, parseHostMcpOverrides, reconcilePins, serializeHostMcpOverrides, HOST_MCP_OVERRIDES_FILE,
@@ -163,7 +163,7 @@ const KNOWN_ON_HOST: ReadonlySet<string> = new Set([
   "type", "pwd", "readlink", "realpath", "stat", "kill", "ps", "pgrep", "pkill", "id", "whoami", "hostname", "uname", "df", "du", "mktemp", "tail", "seq",
   "expr", "diff", "cmp", "patch", "less", "more", "nohup", "timeout", "nproc", "base64", "md5sum", "sha256sum", "od", "hexdump", "yes", "tput", "clear",
   "sudo", "systemctl", "service", "apt", "apt-get", "dpkg", "make", "cc", "gcc", "perl", "ruby", "openssl", "gpg", "ssh-keygen", "ssh-agent", "ssh-add",
-  "docker", "cast", "claude", "codex", "gemini", "grok", "opencode", "pi", "muse", "node", "npm", "npx", "bun", "bunx", "gh", "uv", "uvx", "pip", "pip3",
+  "docker", "cast", "claude", "codex", "gemini", "agy", "grok", "opencode", "pi", "muse", "node", "npm", "npx", "bun", "bunx", "gh", "uv", "uvx", "pip", "pip3",
 ]);
 const SHELL_WORDS: ReadonlySet<string> = new Set([
   "if", "then", "else", "elif", "fi", "for", "in", "do", "done", "while", "until", "case", "esac", "function", "select", "time", "coproc",
@@ -806,7 +806,7 @@ export function codecastFileWriteCommand(name: string): string {
 
 /** Write the manifest on the host (codecastFileWriteCommand), one ssh with the bytes on stdin. */
 export function writeHostMcpOverridesRemote(host: RemoteHost, o: HostMcpOverrides): void {
-  const r = spawnSync("ssh", [...sshBase(host), `${host.user}@${host.address}`, codecastFileWriteCommand(HOST_MCP_OVERRIDES_FILE)], {
+  const r = spawnSync("ssh", [...sshBase(host), sshDestination(host), codecastFileWriteCommand(HOST_MCP_OVERRIDES_FILE)], {
     encoding: "utf-8", stdio: ["pipe", "pipe", "pipe"], input: serializeHostMcpOverrides(o), timeout: 30_000, env: process.env,
   });
   if (r.error) throw r.error;
@@ -928,6 +928,9 @@ export function clientInstallSnippet(client: InstallableClient, version: string 
     case "opencode": return `command -v opencode >/dev/null 2>&1 || { (curl ${CURL_LIMITS} https://opencode.ai/install | bash -s -- --no-modify-path${ver ? ` --version ${ver}` : ""}) >/dev/null 2>&1; [ -x "$HOME/.opencode/bin/opencode" ] && mkdir -p "$HOME/.local/bin" && ln -sf "$HOME/.opencode/bin/opencode" "$HOME/.local/bin/opencode"; }`;
     // pi is the node script of @mariozechner/pi-coding-agent (daemon.ts matches its process by that path).
     case "pi": return `command -v pi >/dev/null 2>&1 || bun install -g @mariozechner/pi-coding-agent${ver ? `@${ver}` : ""} >/dev/null 2>&1`;
+    // Antigravity CLI: Google's installer writes ~/.local/bin/agy and takes no
+    // version (agy updates itself), so it installs unpinned.
+    case "agy": return `command -v agy >/dev/null 2>&1 || (curl ${CURL_LIMITS} https://antigravity.google/cli/install.sh | bash) >/dev/null 2>&1`;
   }
 }
 
@@ -1114,7 +1117,7 @@ export interface RunHostToolsOptions extends HostToolsScriptOptions {
 }
 
 function runOverSsh(host: RemoteHost, script: string, timeoutMs: number) {
-  const r = spawnSync("ssh", [...sshBase(host), `${host.user}@${host.address}`, HOST_TOOLS_REMOTE_COMMAND], {
+  const r = spawnSync("ssh", [...sshBase(host), sshDestination(host), HOST_TOOLS_REMOTE_COMMAND], {
     encoding: "utf-8", stdio: ["pipe", "pipe", "pipe"], input: (remoteHome(host).startsWith("/Users/") ? 'export PATH="$PATH:/opt/homebrew/bin"\n' : "") + script, timeout: timeoutMs, env: process.env, maxBuffer: 16 * 1024 * 1024,
   });
   return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "", ...(r.error ? { error: r.error } : {}) };

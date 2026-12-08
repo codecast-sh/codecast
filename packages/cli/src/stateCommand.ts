@@ -17,19 +17,67 @@ import {
   normalizeThreadState,
   threadStateProseCut,
   threadStateResult,
+  threadStateRows,
+  threadStateAskRow,
   threadStateFreshness,
   parseThreadStateStatus,
   THREAD_STATE_MAX_CHARS,
   THREAD_STATE_STATUS_LABEL,
   type ThreadStateStatus,
 } from "@codecast/shared/contracts";
+import { parseServesHint } from "@codecast/shared/contracts/priorities";
 import { clearThreadStatePulse, writeThreadStatePulse } from "./threadStateStamp.js";
-import { commandGroup } from "./commandGroups.js";
+import { commandGroup } from "./commandGroupLookup.js";
 
 /** Words that mean "remove the pinned state" when they are the whole argument.
  * Deliberately excludes "done": an agent wrapping up is as likely to mean it as
  * the state text, and silently clearing on it would be a surprise. */
 const CLEAR_WORDS = new Set(["clear", "rm", "unset", "none"]);
+
+/** What `cast state --status done|dormant` prints when the text carries an ask line. */
+export function askRefusal(label: string): string {
+  return `A ${label}: line means the person acts. Use --status blocked.`;
+}
+
+/** The label of the ask a Done or Dormant pin would bury, or null: both file
+ * the session away from the person (Done, Sleeping), so the ask goes unseen.
+ * An ask is the line the card shows as one (`You:`, or an older note's
+ * `Blocked:`), read with the card's own parser so the two cannot disagree; the
+ * "." line stands in for a headline so the first line is read as a row too. */
+export function buriedAskLabel(status: ThreadStateStatus | null, text: string): string | null {
+  if (status !== "done" && status !== "dormant") return null;
+  return threadStateAskRow(threadStateRows(`.\n${text}`))?.label ?? null;
+}
+
+/** The ref `--on` sends, or the refusal to print: it goes with a dormant pin
+ * only, and a bare #42 takes the checkout's repository. */
+export async function waitingOnArg(
+  on: string | undefined,
+  status: ThreadStateStatus | null,
+  checkoutRepository: () => Promise<string | undefined>,
+): Promise<{ on?: string; error?: string }> {
+  if (on === undefined) return {};
+  if (status !== "dormant") return { error: `--on names what a dormant session waits on: cast state --status dormant --on '${on}' "<text>"` };
+  // Loaded on use: only a pin with --on needs it, and the CLI's boot graph has a ceiling (bench/bootGraph.guard).
+  const { parseWaitingOnRef, prWaitingRef } = await import("@codecast/shared/contracts/waitingOn");
+  const parsed = parseWaitingOnRef(on);
+  if (!parsed.ok) return { error: parsed.error };
+  if (parsed.kind !== "pr") return { on: parsed.ref };
+  const repository = parsed.repository ?? (await checkoutRepository());
+  if (!repository) return { error: `#${parsed.pr_number} names no repository and this is not a checkout: write owner/repo#${parsed.pr_number}` };
+  return { on: prWaitingRef(repository, parsed.pr_number) };
+}
+
+/** The question a wait on a person asks them, or the refusal to print:
+ * `--on @handle` needs `--ask`, and `--ask` and `-o` go with nothing else.
+ * `on` is waitingOnArg's stored ref. */
+export async function personAskArg(on: string | undefined, ask: string | undefined, options: string[]): Promise<{ ask?: string; error?: string }> {
+  const person = !!on?.startsWith("@");
+  if (person && !ask?.trim()) return { error: (await import("@codecast/shared/contracts/waitingOn")).personWaitNeedsAsk(on!) };
+  if (!person && (ask !== undefined || options.length > 0)) return { error: `--ask and -o go with a wait on a person: cast state --status dormant --on @handle --ask "<question>" "<text>"` };
+  if (options.length > 9) return { error: "At most nine options (they map to keys 1-9)" };
+  return person ? { ask: ask!.trim() } : {};
+}
 
 export type StateInvocation =
   | { mode: "show"; session?: string }
@@ -153,6 +201,37 @@ function printState(text: string, provenance: string): void {
   if (provenance) console.log(`  ${fmt.muted(provenance)}`);
 }
 
+/**
+ * A done pin with no --serves closes no milestone (it means the turn was
+ * delivered). When the session is linked to one, the server names it, and
+ * this line says how to close it.
+ */
+/** Why a done pin naming its milestone closed nothing (the server's serves_refused reason). */
+const REFUSED: Record<string, (serves: string) => string> = {
+  worker: (s) => `--serves ${s}: a worker's pin doesn't close a milestone; the session that started it closes it`,
+  machine: (s) => `--serves ${s}: a role's, trigger's or workflow's pin doesn't close a milestone`,
+  done: (s) => `--serves ${s} is already done; nothing changed`,
+  person: (s) => `--serves ${s}: the person marked this milestone not done; nothing changed`,
+};
+
+export function servesHint(result: {
+  milestone?: { serves: string; title: string } | null;
+  serves_mismatch?: { serves: string; milestone: string } | null;
+  serves_unlinked?: { serves: string } | null;
+  serves_refused?: { serves: string; reason: string } | null;
+  serves_decided_by?: "tasks" | "pull_requests" | null;
+}, serves?: string): string | null {
+  const r = result.serves_refused;
+  if (r) return REFUSED[r.reason]?.(r.serves) ?? `--serves ${r.serves}: nothing closed`;
+  if (result.serves_decided_by) return `${serves ?? "this milestone"} closes when its ${result.serves_decided_by === "tasks" ? "tasks close" : "pull requests merge"}; the pin closed nothing`;
+  const x = result.serves_mismatch;
+  if (x) return `--serves ${x.serves} doesn't match this session's milestone ${x.milestone}; nothing closed`;
+  const u = result.serves_unlinked;
+  if (u) return `this session isn't on ${u.serves.split("/")[0]} yet; the pin is kept and counts once it's linked`;
+  const m = result.milestone;
+  return m ? `Linked to ${m.serves} ${m.title}: if this finished it, re-pin with --serves ${m.serves}` : null;
+}
+
 export function registerStateCommand(program: Command, deps: PublishDeps): void {
   program
     .command("state")
@@ -160,11 +239,26 @@ export function registerStateCommand(program: Command, deps: PublishDeps): void 
     .description(commandGroup("state").description)
     .option(
       "--status <status>",
-      "Who acts next: working (default) | blocked | done | dormant; files the session under Needs You / Done / Dormant when the turn ends",
+      "Who acts next: working (default) | blocked | done | dormant; files the session under Needs You / Done / Sleeping when the turn ends",
     )
     .option("--for <session>", "Target another session (default: the current one)")
+    .option("--serves <pri-N/sK>", "The priority or milestone this session serves: a hint the priorities pass weighs, never a link")
+    .option("--on <ref>", "With --status dormant: what this session waits on, which wakes it when done: a session (jx7c6zk) settling, a task (ct-12) closing, a pull request ('#42' quoted, owner/repo#42 or its URL) merging or closing, or a person (@handle) answering --ask. The next pin without --on clears it")
+    .option("--ask <question>", "With --on @handle: the question their answer settles, sent to them now as a decision card; the answer wakes this session, and a day without one asks your person")
+    .option("-o, --option <label>", "With --ask: a choice for them, repeatable (\"Label :: what happens\"); none asks for a free answer", (v: string, all: string[]) => [...all, v], [] as string[])
     .option("--json", "Machine-readable output")
-    .action(async (rawArgs: string[], options: { for?: string; json?: boolean; status?: string }) => {
+    .addHelpText("after", `
+Examples:
+  cast state "Building the sync fix: tests next"
+  cast state --status blocked - <<'EOF'
+Release needs a signing key
+You: add SIGN_KEY to the repo secrets
+EOF
+  cast state --status dormant --on '#42' "Waiting for #42 to merge, then deploy"
+  cast state --status dormant --on jx7c6zk "Waiting on the builder's branch"
+  cast state --status dormant --on @ashot --ask "Which region do we launch in?" -o US -o EU "Waiting on Ashot's region call"
+  cast state --status done "Shipped: all four fixes verified"`)
+    .action(async (rawArgs: string[], options: { for?: string; json?: boolean; status?: string; serves?: string; on?: string; ask?: string; option?: string[] }) => {
       const args = rawArgs ?? [];
 
       const intent = parseStateArgs(args, options.for);
@@ -177,6 +271,32 @@ export function registerStateCommand(program: Command, deps: PublishDeps): void 
       }
       if (intent.mode !== "set" && options.status !== undefined) {
         console.error(`--status goes with a state to pin: cast state --status ${options.status} "<text>"`);
+        process.exit(1);
+      }
+      const askLabel = intent.mode === "set" ? buriedAskLabel(status, intent.text) : null;
+      if (askLabel) {
+        console.error(askRefusal(askLabel));
+        process.exit(1);
+      }
+      const waiting = await waitingOnArg(options.on, status, async () => (await import("./prCommand.js")).readLocalGitContext().repository ?? undefined);
+      if (waiting.error) {
+        console.error(waiting.error);
+        process.exit(1);
+      }
+      const person = await personAskArg(waiting.on, options.ask, options.option ?? []);
+      if (person.error) {
+        console.error(person.error);
+        process.exit(1);
+      }
+      // Read like `cast decide -o`: "Label :: what happens".
+      const askOptions = person.ask && options.option?.length ? options.option.map((await import("./decideCommand.js")).parseDecideOption) : undefined;
+      const serves = options.serves === undefined ? undefined : parseServesHint(options.serves);
+      if (serves === null) {
+        console.error(`"${options.serves}" is not a priority or milestone: --serves pri-N or pri-N/sK, like pri-3/s2`);
+        process.exit(1);
+      }
+      if (intent.mode !== "set" && serves !== undefined) {
+        console.error(`--serves goes with a state to pin: cast state --serves ${serves} "<text>"`);
         process.exit(1);
       }
       const session = intent.session || deps.detectCurrentSessionId();
@@ -213,7 +333,7 @@ export function registerStateCommand(program: Command, deps: PublishDeps): void 
       // station's edges route on it.
       const stationResult = intent.mode === "set" ? threadStateResult(intent.text) : null;
       // Setting the pin is safe to repeat, so a gateway 5xx or a timeout is retried before it is reported.
-      const result = await apiPost(deps, "/cli/sessions/state/set", { session, text, status: status ?? undefined, result: stationResult ?? undefined }, { retries: 2 });
+      const result = await apiPost(deps, "/cli/sessions/state/set", { session, text, status: status ?? undefined, result: stationResult ?? undefined, serves, on: waiting.on, ask: person.ask, options: askOptions }, { retries: 2 });
       // Keep the reminder hook's local stamp in step with the write — but only
       // for THIS session. `--for` writes to somebody else's thread, and their
       // agent's reminder is keyed to their own machine's stamp, not ours.
@@ -253,11 +373,19 @@ export function registerStateCommand(program: Command, deps: PublishDeps): void 
           : "") +
         ` ${fmt.muted("(the human already sees the pin: do not mention this update in your reply. Rewrite it when this changes; `cast state clear` when it no longer holds)")}`,
       );
-      // A blocked declaration from a hidden session is a claim on the human's
-      // eyes — the server just honored it; say so, since the agent may believe
-      // it is still out of sight.
-      if ((result as { resurfaced?: boolean }).resurfaced) {
-        console.log(`${c.yellow}!${c.reset} this session was hidden (stashed); declaring blocked returned it to the user's inbox`);
+      // A blocked declaration from a hidden session (or done from one the
+      // human closed) is a claim on the human's eyes — the server just honored
+      // it; say so, since the agent may believe it is still out of sight.
+      const asked = (result as { asked?: { short_id: string | null; person: string } }).asked;
+      if (asked) {
+        console.log(fmt.muted(`asked ${asked.person}${asked.short_id ? ` (${asked.short_id})` : ""}: their answer wakes this session; a day without one asks your person`));
       }
+      if ((result as { resurfaced?: boolean }).resurfaced) {
+        console.log(`${c.yellow}!${c.reset} this session was hidden; declaring ${result.status ?? status} returned it to the user's inbox`);
+      } else if ((result as { stashed?: boolean }).stashed) {
+        console.log(fmt.muted("this session is stashed: out of the human's inbox, and trigger wakes keep it there. When they should see something, declare --status blocked or run cast restore to bring it back"));
+      }
+      const hint = servesHint(result, serves);
+      if (hint) console.log(fmt.muted(hint));
     });
 }

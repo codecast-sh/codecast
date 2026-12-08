@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { GUIDES, GUIDE_CATEGORIES, guideHref } from "./guides";
-import { getGuideContent } from "./guideContent";
 import { RELEASES } from "../../changelog/changelogData";
 import { allSnippetSlugs } from "@codecast/shared/contracts";
 
@@ -27,13 +26,13 @@ describe("guide feature invariant", () => {
   });
 });
 
-// A guide is three registrations: the registry row, the markdown body, and a
-// category the docs page renders. A changelog card links to guides by href.
-// Each of these drifts in silence, as a blank page or a dead link.
+// A guide's body and figures are checked with every other section's in
+// lib/__tests__/siteContent.test.ts. Its category must be one the docs page
+// renders, and a changelog card links to guides by href; each drifts in
+// silence, as a missing card or a dead link.
 describe("guide registry integrity", () => {
-  test("every guide has a body and a category the docs page renders", () => {
+  test("every guide has a category the docs page renders", () => {
     for (const guide of GUIDES) {
-      expect(getGuideContent(guide.slug)?.length ?? 0, `${guide.slug} has no markdown body`).toBeGreaterThan(0);
       expect(GUIDE_CATEGORIES as readonly string[]).toContain(guide.category);
     }
   });

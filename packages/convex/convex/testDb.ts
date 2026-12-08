@@ -337,7 +337,9 @@ export function makeFakeDb(tables: Record<string, any[]>, opts: FakeDbOptions = 
           };
           const checkRange = (field: string) => {
             if (!fields) return;
-            if (rangeField ? rangeField !== field : fields[eqs] !== field) {
+            // Every index ends in _creationTime, as convex keys it: a range may name it once each field has an eq.
+            const next = eqs < fields.length ? fields[eqs] : "_creationTime";
+            if (rangeField ? rangeField !== field : next !== field) {
               throw new Error(`fake db: ${table}.${name} cannot take a range on "${field}" here; its fields are ${fields.join(", ")}`);
             }
             rangeField = field;

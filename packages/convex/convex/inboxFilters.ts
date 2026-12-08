@@ -2,7 +2,8 @@ import type { Doc } from "./_generated/dataModel";
 // Single source of truth for the "agent is actively producing" set and the
 // stale-status trust TTL. Re-exported so existing `from "./inboxFilters"`
 // importers (incl. the tests) keep working unchanged.
-import { ACTIVE_AGENT_STATUSES, TRUST_DECAYING_STATUSES, DECLARED_VERDICT_STATUSES, STATUS_TRUST_TTL_MS, AGENT_IDLE_GRACE_MS, WORK_STATES, isSessionIdle, isUnservedSession, type WorkState } from "@codecast/shared/contracts";
+import { SUBAGENT_PRODUCING_GRACE_MS, SUBAGENT_TOOL_CALL_CAP_MS, openToolCallAt } from "@codecast/shared/contracts/subagentProducing";
+import { ACTIVE_AGENT_STATUSES, TRUST_DECAYING_STATUSES, DECLARED_VERDICT_STATUSES, STATUS_TRUST_TTL_MS, AGENT_IDLE_GRACE_MS, HEARTBEAT_ALIVE_MS, WORK_STATES, isSessionIdle, isUnservedSession, trustedAgentStatus, type WorkState } from "@codecast/shared/contracts";
 
 export { ACTIVE_AGENT_STATUSES, STATUS_TRUST_TTL_MS, AGENT_IDLE_GRACE_MS, WORK_STATES, type WorkState };
 // The work-state classifier lives in @codecast/shared/contracts/inboxProjection
@@ -68,10 +69,10 @@ export function classifyRetirement(conv: ConversationDoc): RetirementState | nul
 // tore the agent down, and a straggling write must not resurrect it.
 export async function restoreToInbox(
   ctx: { db: { patch: (id: any, patch: Record<string, unknown>) => Promise<void> } },
-  conv: Pick<ConversationDoc, "_id" | "inbox_stashed_at" | "inbox_dismissed_at" | "inbox_killed_at">,
+  conv: Pick<ConversationDoc, "_id" | "inbox_stashed_at" | "inbox_dismissed_at" | "inbox_killed_at"> & { inbox_stash_hidden?: boolean },
 ): Promise<boolean> {
   if (conv.inbox_killed_at || !(conv.inbox_stashed_at || conv.inbox_dismissed_at)) return false;
-  await ctx.db.patch(conv._id, { inbox_stashed_at: undefined, inbox_dismissed_at: undefined });
+  await ctx.db.patch(conv._id, { inbox_stashed_at: undefined, inbox_dismissed_at: undefined, ...(conv.inbox_stash_hidden ? { inbox_stash_hidden: undefined } : {}) });
   return true;
 }
 
@@ -358,25 +359,24 @@ export function deriveSessionActivity(input: SessionActivityInput): SessionActiv
   return { isIdle, isUnresponsive, lastRoleIsUser, recentlyUpdated };
 }
 
-// How recently a subagent must have produced output to count as producing on
-// the strength of recent activity alone. Wider than the AGENT_IDLE_GRACE so a
-// child mid-tool-call (quiet but live) doesn't release its parent's park
-// prematurely.
-export const SUBAGENT_PRODUCING_GRACE_MS = 5 * 60 * 1000;
+export { SUBAGENT_PRODUCING_GRACE_MS, SUBAGENT_TOOL_CALL_CAP_MS, openToolCallAt };
 
-// Whether a subagent child is still PRODUCING, and so parks its settled parent
-// as dormant: a background workflow's workers or a background Agent, whose
-// result is the parent's next turn (classifyWorkState's childProducing).
+// Whether a subagent child is still PRODUCING, and so files its settled parent
+// as working: a background Agent or a Workflow's agents, doing the work the
+// parent coordinates (classifyWorkState's childProducing).
 // The trap this guards against: "alive" is not "working". `convStatus` is the
 // conversation status — "active" for nearly every non-completed conversation,
 // never the agent status — and a managed session keeps heartbeating (so the
 // caller's `isLive` stays true) for hours after its agent has gone idle, e.g. a
 // forked subagent that finished but whose daemon is still up. Either signal
-// alone would pin a long-finished parent in "dormant" forever. So we accept two
-// independent proofs of real work:
+// alone would hold a long-finished parent in "working" forever. So a child with
+// a session that reported settling is never producing, and otherwise we accept
+// three proofs of real work:
 //   - recent output: the child synced something within the grace window. This
-//     stands alone and covers Task-tool subagents that have no managed session
+//     stands alone and covers Agent-tool subagents that have no managed session
 //     of their own (no agent_status to read), so liveness can't be checked.
+//   - an open tool call (openToolCallAt) younger than SUBAGENT_TOOL_CALL_CAP_MS:
+//     a child inside one long call syncs nothing until it returns.
 //   - a live session whose agent_status is genuinely active. The caller passes
 //     the child's agent_status already coerced for heartbeat staleness (so a
 //     re-asserted-stale "working" on a long-quiet child reads as not-active).
@@ -384,13 +384,51 @@ export function subagentIsProducing(input: {
   isSubagent: boolean;
   convStatus: string;
   updatedAt: number;
+  /** openToolCallAt of the child: a call it made that has no result yet. */
+  toolCallOpenAt?: number | null;
+  /** The status the child's daemon reported, before the trust decay. */
+  reportedStatus?: string;
   isLive: boolean;
   agentStatus: string | undefined;
   now: number;
 }): boolean {
   if (!input.isSubagent || input.convStatus !== "active") return false;
+  // A child with a session of its own that reported settling (idle, dormant,
+  // done) is not producing, whatever it synced a minute ago, and stays so when
+  // its heartbeat later lapses. Its reported word, not the trusted one: a
+  // quiet "working" decays to idle while a long tool call runs, and that child
+  // is still at work.
+  if (input.reportedStatus && !ACTIVE_AGENT_STATUSES.has(input.reportedStatus)) return false;
   if (input.now - input.updatedAt < SUBAGENT_PRODUCING_GRACE_MS) return true;
+  if (input.toolCallOpenAt != null && input.now - input.toolCallOpenAt < SUBAGENT_TOOL_CALL_CAP_MS) return true;
   return input.isLive && ACTIVE_AGENT_STATUSES.has(input.agentStatus ?? "");
+}
+
+// Whether a subagent child of `conv` is producing now, read with its managed
+// session (a live child's own settled report outranks its recent output). A
+// settled parent whose child produces files as working (classifyWorkState's
+// childProducing). The
+// needs-input push and the CLI surfaces read it here; the inbox carries it on
+// the row (producing_until).
+export async function childProducingNow(ctx: { db: any }, conv: { _id: any }, now: number): Promise<boolean> {
+  const children = await ctx.db
+    .query("conversations")
+    .withIndex("by_parent_conversation_id", (q: any) => q.eq("parent_conversation_id", conv._id))
+    .take(20);
+  for (const c of children) {
+    if (!c.is_subagent || c.status !== "active") continue;
+    const childSession = await ctx.db
+      .query("managed_sessions")
+      .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", c._id))
+      .first();
+    const childAlive = !!childSession?.last_heartbeat && now - childSession.last_heartbeat < HEARTBEAT_ALIVE_MS;
+    if (subagentIsProducing({
+      isSubagent: true, convStatus: c.status, updatedAt: c.updated_at, toolCallOpenAt: openToolCallAt(c),
+      isLive: childAlive, reportedStatus: childSession?.agent_status,
+      agentStatus: childAlive ? trustedAgentStatus(childSession?.agent_status, c.updated_at, now) : undefined, now,
+    })) return true;
+  }
+  return false;
 }
 
 // The stamp-currency rules (the user's dormant gesture, the settle verdict)

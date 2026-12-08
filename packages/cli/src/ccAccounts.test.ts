@@ -46,7 +46,6 @@ import {
   absorbProfileStore,
   credentialIsFresher,
   adoptProfileStoreCredential,
-  probeSecureStorageSupport,
   activeAccountSummary,
   matchProfileForCredential,
   tokenKey,
@@ -58,8 +57,6 @@ import {
   extractSetupToken,
   readAccountTokenValue,
   parseRateLimitFingerprint,
-  sameAccountFingerprint,
-  attributeFingerprint,
   ACCOUNT_LAUNCH_UNSET,
 } from "./ccAccounts.js";
 import { createMtimeGatedCache } from "./mtimeGatedCache.js";
@@ -79,15 +76,15 @@ const CRED = JSON.stringify({
 
 const OAUTH_ACCOUNT = {
   accountUuid: "11bbd477-94d6-4412-ac36-518cc5f10353",
-  emailAddress: "ashot@footage.com",
-  organizationName: "ashot@footage.com's Organization",
+  emailAddress: "dev@footage.com",
+  organizationName: "dev@footage.com's Organization",
 };
 
 describe("buildProfile", () => {
   it("snapshots credential + identity + timestamp", () => {
     const p = buildProfile(CRED, OAUTH_ACCOUNT, 1000);
     expect(p.credentials.claudeAiOauth.refreshToken).toBe("rt-456");
-    expect(p.oauthAccount.emailAddress).toBe("ashot@footage.com");
+    expect(p.oauthAccount.emailAddress).toBe("dev@footage.com");
     expect(p.saved_at).toBe(1000);
   });
 
@@ -136,7 +133,7 @@ describe("profileMeta", () => {
   it("extracts non-secret fields only", () => {
     const meta = profileMeta(buildProfile(CRED, OAUTH_ACCOUNT, 99));
     expect(meta).toEqual({
-      email: "ashot@footage.com",
+      email: "dev@footage.com",
       uuid: "11bbd477-94d6-4412-ac36-518cc5f10353",
       tier: "default_claude_max_20x",
       subscription: "max",
@@ -160,13 +157,13 @@ describe("assertValidProfileName", () => {
 describe("deriveProfileName", () => {
   it("uses the email's local part, lowercased", () => {
     expect(deriveProfileName("claude2@almostcandid.com", [])).toBe("claude2");
-    expect(deriveProfileName("Ashot@footage.com", [])).toBe("ashot");
+    expect(deriveProfileName("Dev@footage.com", [])).toBe("dev");
   });
 
   it("falls back to the domain's org part, then -2/-3, when taken", () => {
-    expect(deriveProfileName("ashot@Union.APP", ["ashot"])).toBe("union");
-    expect(deriveProfileName("ashot@footage.com", ["Ashot", "footage"])).toBe("ashot-2");
-    expect(deriveProfileName("ashot@footage.com", ["ashot", "footage", "ashot-2"])).toBe("ashot-3");
+    expect(deriveProfileName("dev@Acme.APP", ["dev"])).toBe("acme");
+    expect(deriveProfileName("dev@footage.com", ["Dev", "footage"])).toBe("dev-2");
+    expect(deriveProfileName("dev@footage.com", ["dev", "footage", "dev-2"])).toBe("dev-3");
   });
 
   it("falls back to 'account' when the email yields no usable name", () => {
@@ -299,8 +296,8 @@ describe("autoSaveActiveProfile + heartbeat payload (sandboxed $HOME)", () => {
 
   it("saves an unsaved active login once, then reports covered", () => {
     const saved = autoSaveActiveProfile();
-    expect(saved?.name).toBe("ashot");
-    expect(saved?.email).toBe("ashot@footage.com");
+    expect(saved?.name).toBe("dev");
+    expect(saved?.email).toBe("dev@footage.com");
     // Idempotent: the account is now covered (matched by uuid).
     expect(autoSaveActiveProfile()).toBeNull();
     // Same email under a NEW uuid is still covered by the email match.
@@ -316,11 +313,11 @@ describe("autoSaveActiveProfile + heartbeat payload (sandboxed $HOME)", () => {
     // and must notice the file change on its own.
     fs.writeFileSync(
       path.join(home, ".codecast", "cc-accounts.json"),
-      JSON.stringify({ profiles: { footage: { email: "ashot@footage.com" } } }),
+      JSON.stringify({ profiles: { footage: { email: "dev@footage.com" } } }),
     );
     const after = getAccountsHeartbeatPayload();
     expect(after?.profiles.map((p) => p.name)).toEqual(["footage"]);
-    expect(after?.active_email).toBe("ashot@footage.com");
+    expect(after?.active_email).toBe("dev@footage.com");
   });
 
   it("returns null with no login at all", () => {
@@ -425,21 +422,21 @@ describe("deleteProfile (sandboxed $HOME)", () => {
     // Log the machine into a DIFFERENT account so "footage" goes dormant. A
     // real login swaps the credential too — relabelling one credential is the
     // poisoned shape saveProfile now refuses.
-    const other = { accountUuid: "other-uuid", emailAddress: "ashot@union.app" };
+    const other = { accountUuid: "other-uuid", emailAddress: "dev@acme.app" };
     fs.writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ oauthAccount: other }));
     fs.writeFileSync(
       path.join(home, ".claude", ".credentials.json"),
       JSON.stringify({
-        claudeAiOauth: { ...JSON.parse(CRED).claudeAiOauth, accessToken: "at-union", refreshToken: "rt-union" },
+        claudeAiOauth: { ...JSON.parse(CRED).claudeAiOauth, accessToken: "at-acme", refreshToken: "rt-acme" },
       }),
     );
-    saveProfile("union");
+    saveProfile("acme");
 
     const meta = deleteProfile("footage");
-    expect(meta.email).toBe("ashot@footage.com");
+    expect(meta.email).toBe("dev@footage.com");
     expect(fs.existsSync(path.join(home, ".codecast", "cc-accounts", "footage.json"))).toBe(false);
-    expect(listProfiles().map((p) => p.name)).toEqual(["union"]);
-    expect(getAccountsHeartbeatPayload()?.profiles.map((p) => p.name)).toEqual(["union"]);
+    expect(listProfiles().map((p) => p.name)).toEqual(["acme"]);
+    expect(getAccountsHeartbeatPayload()?.profiles.map((p) => p.name)).toEqual(["acme"]);
   });
 
   it("refuses to remove the profile covering the active login", () => {
@@ -1260,13 +1257,13 @@ describe("refreshUsageSnapshots (sandboxed $HOME, injected fetch)", () => {
 
   it("files a post under the account whose windows it carries, named or not", async () => {
     await refreshUsageSnapshots({ now: NOW, fetchImpl: usageFetch([]) });
-    expect((await ingestStatusLineUsage(statusLinePayload(11, 12, "b"), { account: "b", now: NOW + 1000 }))?.key).toBe("uuid-b");
+    expect((await ingestStatusLineUsage(statusLinePayload(91, 42, "b"), { account: "b", now: NOW + 1000 }))?.key).toBe("uuid-b");
     // No account name: a session on the keychain login, recognised all the same.
-    expect((await ingestStatusLineUsage(statusLinePayload(13, 14, "a"), { account: undefined, now: NOW + 1000 }))?.key).toBe("uuid-a");
+    expect((await ingestStatusLineUsage(statusLinePayload(33, 44, "a"), { account: undefined, now: NOW + 1000 }))?.key).toBe("uuid-a");
     expect(await ingestStatusLineUsage(statusLinePayload(1, 2), { account: "../x", now: NOW })).toBeNull();
     const cache = readUsageCache();
-    expect(cache.accounts["uuid-b"]?.session?.percent).toBe(11);
-    expect(cache.accounts["uuid-a"]?.session?.percent).toBe(13);
+    expect(cache.accounts["uuid-b"]?.session?.percent).toBe(91);
+    expect(cache.accounts["uuid-a"]?.session?.percent).toBe(33);
   });
 
   // 2026-09-15: sessions keep the profile name they launched under, but the
@@ -1289,10 +1286,10 @@ describe("refreshUsageSnapshots (sandboxed $HOME, injected fetch)", () => {
   // that neither could be told from the other.
   it("takes percentages from a live post and leaves the reset times to the poll", async () => {
     await refreshUsageSnapshots({ now: NOW, fetchImpl: usageFetch([]) });
-    await ingestStatusLineUsage(statusLinePayload(12, 34, "b"), { account: "b", now: NOW + 1000 });
+    await ingestStatusLineUsage(statusLinePayload(92, 54, "b"), { account: "b", now: NOW + 1000 });
     const b = readUsageCache().accounts["uuid-b"];
-    expect(b?.session?.percent).toBe(12);
-    expect(b?.weekly?.percent).toBe(34);
+    expect(b?.session?.percent).toBe(92);
+    expect(b?.weekly?.percent).toBe(54);
     expect(b?.session?.resets_at).toBe(SESSION_RESET_S * 1000);
     expect(b?.weekly?.resets_at).toBe(WEEKLY_RESET_S.b * 1000);
 
@@ -1336,10 +1333,10 @@ describe("refreshUsageSnapshots (sandboxed $HOME, injected fetch)", () => {
 
   it("carries the live reading to the heartbeat without the local source marker", async () => {
     await refreshUsageSnapshots({ now: NOW, fetchImpl: usageFetch([]) });
-    await ingestStatusLineUsage(statusLinePayload(44, 55), { account: "b", now: NOW + 1000 });
+    await ingestStatusLineUsage(statusLinePayload(94, 55), { account: "b", now: NOW + 1000 });
     invalidateAccountsCache();
     const b = (getAccountsHeartbeatPayload()?.profiles ?? []).find((p) => p.name === "b");
-    expect(b?.usage?.session?.percent).toBe(44);
+    expect(b?.usage?.session?.percent).toBe(94);
     // Convex's ccUsageValidator accepts no unknown field: a daemon that sent
     // this would have its whole account inventory rejected.
     expect(b?.usage && "source" in b.usage).toBe(false);
@@ -1367,7 +1364,7 @@ describe("refreshUsageSnapshots (sandboxed $HOME, injected fetch)", () => {
     const cache = readUsageCache();
     cache.accounts["uuid-b"]!.weekly_scoped = { percent: 100, resets_at: NOW + 3600_000, label: "Fable" };
     fs.writeFileSync(path.join(home, ".codecast", "cc-usage.json"), JSON.stringify(cache));
-    await ingestStatusLineUsage(statusLinePayload(2, 3), { account: "b", now: NOW + 1000 });
+    await ingestStatusLineUsage(statusLinePayload(92, 43), { account: "b", now: NOW + 1000 });
     // Dropping it would read as headroom on an account whose Fable window is
     // pegged, and auto-switch would send sessions there.
     expect(readUsageCache().accounts["uuid-b"]?.weekly_scoped?.percent).toBe(100);
@@ -1375,13 +1372,13 @@ describe("refreshUsageSnapshots (sandboxed $HOME, injected fetch)", () => {
 
   it("suppresses the poll for an account a live session is feeding, and resumes when it goes quiet", async () => {
     await refreshUsageSnapshots({ now: NOW, fetchImpl: usageFetch([]) });
-    await ingestStatusLineUsage(statusLinePayload(60, 61), { account: "b", now: NOW + 60_000 });
+    await ingestStatusLineUsage(statusLinePayload(95, 61), { account: "b", now: NOW + 60_000 });
 
     const during: string[] = [];
     const res = await refreshUsageSnapshots({ now: NOW + 5 * 60_000, fetchImpl: usageFetch(during) });
     expect(during).not.toContain("at-b");
     expect(res.skipped).toContain("b");
-    expect(readUsageCache().accounts["uuid-b"]?.session?.percent).toBe(60);
+    expect(readUsageCache().accounts["uuid-b"]?.session?.percent).toBe(95);
 
     // Five minutes past the last post the feed counts as gone and the endpoint
     // is the only reading left.
@@ -1398,7 +1395,7 @@ describe("refreshUsageSnapshots (sandboxed $HOME, injected fetch)", () => {
   it("polls anyway once the endpoint has been silent for half an hour", async () => {
     await refreshUsageSnapshots({ now: NOW, fetchImpl: usageFetch([]) });
     const post = async (at: number) => {
-      await ingestStatusLineUsage(statusLinePayload(3, 4), { account: "b", now: at });
+      await ingestStatusLineUsage(statusLinePayload(93, 44), { account: "b", now: at });
       const calls: string[] = [];
       await refreshUsageSnapshots({ now: at + 60_000, fetchImpl: usageFetch(calls) });
       return calls;
@@ -1411,14 +1408,14 @@ describe("refreshUsageSnapshots (sandboxed $HOME, injected fetch)", () => {
 
   it("never lets a failed or slow poll overwrite a live reading", async () => {
     await refreshUsageSnapshots({ now: NOW, fetchImpl: usageFetch([]) });
-    await ingestStatusLineUsage(statusLinePayload(70, 71), { account: "b", now: NOW + 6 * 60_000 });
+    await ingestStatusLineUsage(statusLinePayload(96, 71), { account: "b", now: NOW + 6 * 60_000 });
 
     // A poll that fails leaves the live reading standing.
     await refreshUsageSnapshots({
       now: NOW + 12 * 60_000,
       fetchImpl: (async () => new Response("overloaded", { status: 529 })) as any,
     });
-    expect(readUsageCache().accounts["uuid-b"]?.session?.percent).toBe(70);
+    expect(readUsageCache().accounts["uuid-b"]?.session?.percent).toBe(96);
 
     // And a post that lands WHILE the probes run is not written back over: the
     // pass re-reads the cache instead of flushing the copy it started with.
@@ -1428,20 +1425,37 @@ describe("refreshUsageSnapshots (sandboxed $HOME, injected fetch)", () => {
       fetchImpl: (async (url: any, init: any) => {
         if (!posted) {
           posted = true;
-          await ingestStatusLineUsage(statusLinePayload(80, 81), { account: "b", now: NOW + 20 * 60_000 + 1 });
+          await ingestStatusLineUsage(statusLinePayload(97, 81), { account: "b", now: NOW + 20 * 60_000 + 1 });
         }
         return usageFetch([])(url, init);
       }) as any,
     });
-    expect(readUsageCache().accounts["uuid-b"]?.session?.percent).toBe(80);
+    expect(readUsageCache().accounts["uuid-b"]?.session?.percent).toBe(97);
   });
 
   it("does not rewrite the cache for an unchanged reading", async () => {
     await refreshUsageSnapshots({ now: NOW, fetchImpl: usageFetch([]) });
-    expect((await ingestStatusLineUsage(statusLinePayload(5, 6), { account: "b", now: NOW + 1000 }))?.wrote).toBe(true);
-    expect((await ingestStatusLineUsage(statusLinePayload(5, 6), { account: "b", now: NOW + 16_000 }))?.wrote).toBe(false);
+    expect((await ingestStatusLineUsage(statusLinePayload(91, 46), { account: "b", now: NOW + 1000 }))?.wrote).toBe(true);
+    expect((await ingestStatusLineUsage(statusLinePayload(91, 46), { account: "b", now: NOW + 16_000 }))?.wrote).toBe(false);
     // A real move is always written, however soon it arrives.
-    expect((await ingestStatusLineUsage(statusLinePayload(6, 6), { account: "b", now: NOW + 31_000 }))?.wrote).toBe(true);
+    expect((await ingestStatusLineUsage(statusLinePayload(92, 46), { account: "b", now: NOW + 31_000 }))?.wrote).toBe(true);
+  });
+
+  // 2026-11-18: with the machine's sessions on another account, frame's week
+  // read 26, 27, 42, 5, 27, 13 over four hours while the API said 42 to 44.
+  // Each idle session re-posted the numbers of its own last request.
+  it("drops a live post that reports less than the cache holds inside an open window", async () => {
+    await refreshUsageSnapshots({ now: NOW, fetchImpl: usageFetch([]) });
+    await ingestStatusLineUsage(statusLinePayload(95, 60), { account: "b", now: NOW + 1_000 });
+    expect((await ingestStatusLineUsage(statusLinePayload(91, 45), { account: "b", now: NOW + 60_000 }))?.wrote).toBe(false);
+    const b = readUsageCache().accounts["uuid-b"];
+    expect([b?.session?.percent, b?.weekly?.percent, b?.fetched_at]).toEqual([95, 60, NOW + 1_000]);
+    // One window newer is enough to file the post; the older one keeps its reading.
+    await ingestStatusLineUsage(statusLinePayload(96, 45), { account: "b", now: NOW + 120_000 });
+    expect([readUsageCache().accounts["uuid-b"]?.session?.percent, readUsageCache().accounts["uuid-b"]?.weekly?.percent]).toEqual([96, 60]);
+    // The poll still decides: it reads the account itself.
+    await refreshUsageSnapshots({ now: NOW + 31 * 60_000, fetchImpl: usageFetch([]) });
+    expect(readUsageCache().accounts["uuid-b"]?.weekly?.percent).toBe(40);
   });
 
   it("keeps an exhausted session or week closed when a delayed live post reports less usage", async () => {
@@ -1637,7 +1651,8 @@ describe("refreshUsageSnapshots (sandboxed $HOME, injected fetch)", () => {
       if (String(url).includes("/v1/messages")) {
         const model = JSON.parse(init.body).model;
         models.push(model);
-        if (model.includes("fable")) return new Response(`{"type":"error"}`, { status: fableStatus });
+        // A refusal for a spent window names the windows it was judged on.
+        if (model.includes("fable")) return new Response(`{"type":"error"}`, { status: fableStatus, headers: fableStatus === 429 ? { "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-7d-reset": String(FABLE_RESET / 1000) } : {} });
         return new Response("{}", {
           status: 200,
           headers: {
@@ -1652,7 +1667,7 @@ describe("refreshUsageSnapshots (sandboxed $HOME, injected fetch)", () => {
     }) as any;
     const res = await refreshUsageSnapshots({ now: NOW, fetchImpl });
     expect(res.probed).toContain("c");
-    expect(models.sort()).toEqual(["claude-fable-5-1", "claude-haiku-4-5-20251001"]);
+    expect(models.sort()).toEqual(["claude-fable-5-2", "claude-haiku-4-5-20251001"]);
     const c = readUsageCache().accounts["uuid-c"];
     expect(c.weekly_scoped).toEqual({ percent: 100, resets_at: FABLE_RESET, label: "Fable" });
     expect(c.session).toEqual({ percent: 5, resets_at: SESSION_RESET_S * 1000 });
@@ -1684,7 +1699,7 @@ describe("refreshUsageSnapshots (sandboxed $HOME, injected fetch)", () => {
       if (!String(url).includes("/v1/messages")) return usageFetch([])(url, init);
       const model = JSON.parse(init.body).model;
       models.push(model);
-      if (model.includes("fable")) return new Response(`{"type":"error"}`, { status: 429 });
+      if (model.includes("fable")) return new Response(`{"type":"error"}`, { status: 429, headers: { "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-7d-reset": String(WEEKLY_RESET_S.c) } });
       return new Response("{}", {
         status: 200,
         headers: {
@@ -1697,12 +1712,84 @@ describe("refreshUsageSnapshots (sandboxed $HOME, injected fetch)", () => {
     }) as any;
     const res = await refreshUsageSnapshots({ now: NOW, fetchImpl, heldProfiles: new Set(["c"]) });
     expect(res.probed).toContain("c");
-    expect(models).toContain("claude-fable-5-1");
+    expect(models).toContain("claude-fable-5-2");
     expect(readUsageCache().accounts["uuid-c"].weekly_scoped?.percent).toBe(100);
     // Not overdue: the live feed holds the poll off and nothing is sent.
     models.length = 0;
     await refreshUsageSnapshots({ now: NOW + 60_000, fetchImpl, heldProfiles: new Set(["c"]) });
     expect(models).toEqual([]);
+  });
+
+  // 2026-11-17: six token accounts read "Fable 100%" with no reset time while
+  // one of them ran Fable sessions at 31% of that window. The API answers a
+  // bare request for the scoped model with an empty 429 whatever the window
+  // holds, and the probe read every one as a spent window.
+  describe("the scoped probe on a token account", () => {
+    const UNIFIED = {
+      "anthropic-ratelimit-unified-5h-utilization": "0.05",
+      "anthropic-ratelimit-unified-5h-reset": String(SESSION_RESET_S),
+      "anthropic-ratelimit-unified-7d-utilization": "0.2",
+      "anthropic-ratelimit-unified-7d-reset": String(WEEKLY_RESET_S.c),
+    };
+    const probe = async (prevScoped: { percent: number; resets_at?: number; label: string } | undefined, fable: () => Response) => {
+      writeAccountToken("c", `sk-ant-oat01-${"z".repeat(60)}`);
+      fs.writeFileSync(path.join(home, ".codecast", "cc-usage.json"), JSON.stringify({
+        accounts: { "uuid-c": { fetched_at: NOW - 10_000, source: "live-session", polled_at: NOW - 30 * 3600_000, ...(prevScoped && { weekly_scoped: prevScoped }) } },
+      }));
+      invalidateAccountsCache();
+      const fetchImpl = (async (url: any, init: any) => {
+        if (!String(url).includes("/v1/messages")) return usageFetch([])(url, init);
+        return JSON.parse(init.body).model.includes("fable") ? fable() : new Response("{}", { status: 200, headers: UNIFIED });
+      }) as any;
+      const res = await refreshUsageSnapshots({ now: NOW, fetchImpl, heldProfiles: new Set(["c"]) });
+      expect(res.probed).toContain("c");
+      return readUsageCache().accounts["uuid-c"].weekly_scoped;
+    };
+    const emptyRefusal = () => new Response(`{"type":"error","error":{"type":"rate_limit_error","message":"Error"}}`, { status: 429 });
+
+    it("drops a pegged reading with no reset time when the refusal names no window", async () => {
+      expect(await probe({ percent: 100, label: "Fable" }, emptyRefusal)).toBeUndefined();
+    });
+
+    it("does not peg a window that had no reading", async () => {
+      expect(await probe(undefined, emptyRefusal)).toBeUndefined();
+    });
+
+    it("keeps a measured reading through a refusal that names no window", async () => {
+      const reset = NOW + 5 * 24 * 3600_000;
+      expect(await probe({ percent: 55, resets_at: reset, label: "Fable" }, emptyRefusal)).toEqual({ percent: 55, resets_at: reset, label: "Fable" });
+      expect(await probe({ percent: 100, resets_at: reset, label: "Fable" }, emptyRefusal)).toEqual({ percent: 100, resets_at: reset, label: "Fable" });
+    });
+
+    it("asks the scoped model as Claude Code, the only way the API reports its window", async () => {
+      // Asked bare, the API answered an empty 429 on every account; with
+      // Claude Code's system line it answered each one's spent Fable week
+      // (2026-11-21).
+      const reset = Math.floor(NOW / 1000) + 3 * 24 * 3600;
+      const asClaudeCode = (init: any) => JSON.parse(init.body).system === "You are Claude Code, Anthropic's official CLI for Claude.";
+      writeAccountToken("c", `sk-ant-oat01-${"z".repeat(60)}`);
+      fs.writeFileSync(path.join(home, ".codecast", "cc-usage.json"), JSON.stringify({
+        accounts: { "uuid-c": { fetched_at: NOW - 10_000, source: "live-session", polled_at: NOW - 30 * 3600_000 } },
+      }));
+      invalidateAccountsCache();
+      const fetchImpl = (async (url: any, init: any) => {
+        if (!String(url).includes("/v1/messages")) return usageFetch([])(url, init);
+        if (!JSON.parse(init.body).model.includes("fable")) return new Response("{}", { status: 200, headers: UNIFIED });
+        return asClaudeCode(init)
+          ? new Response("{}", { status: 429, headers: { "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-7d_oi-utilization": "1.0", "anthropic-ratelimit-unified-7d_oi-status": "rejected", "anthropic-ratelimit-unified-7d_oi-reset": String(reset) } })
+          : emptyRefusal();
+      }) as any;
+      await refreshUsageSnapshots({ now: NOW, fetchImpl, heldProfiles: new Set(["c"]) });
+      expect(readUsageCache().accounts["uuid-c"].weekly_scoped).toEqual({ percent: 100, resets_at: reset * 1000, label: "Fable" });
+    });
+
+    it("takes the model's own window from the answer when it carries one", async () => {
+      const reset = Math.floor(NOW / 1000) + 6 * 24 * 3600;
+      const answered = () => new Response("{}", { status: 200, headers: { ...UNIFIED, "anthropic-ratelimit-unified-7d_oi-utilization": "0.31", "anthropic-ratelimit-unified-7d_oi-status": "allowed", "anthropic-ratelimit-unified-7d_oi-reset": String(reset) } });
+      expect(await probe({ percent: 100, label: "Fable" }, answered)).toEqual({ percent: 31, resets_at: reset * 1000, label: "Fable" });
+      const spent = () => new Response("{}", { status: 429, headers: { "anthropic-ratelimit-unified-status": "rejected", "anthropic-ratelimit-unified-7d_oi-utilization": "1.02", "anthropic-ratelimit-unified-7d_oi-status": "rejected", "anthropic-ratelimit-unified-7d_oi-reset": String(reset) } });
+      expect(await probe({ percent: 31, label: "Fable" }, spent)).toEqual({ percent: 100, resets_at: reset * 1000, label: "Fable" });
+    });
   });
 
   it("marks an index entry with no secret behind it login-expired instead of skipping it silently", async () => {
@@ -1915,47 +2002,6 @@ describe("per-profile credential stores (sandboxed $HOME, file store)", () => {
     expect(accountLaunchInfo("a")).not.toBeNull();
   });
 
-  it("probes support once per binary: an empty store must report no login", async () => {
-    const calls: Array<{ bin: string; args: string[]; dir: string | undefined }> = [];
-    const exec = async (bin: string, args: string[], env: NodeJS.ProcessEnv) => {
-      calls.push({ bin, args, dir: env.CLAUDE_SECURESTORAGE_CONFIG_DIR });
-      return JSON.stringify({ loggedIn: calls.length === 1 ? false : true });
-    };
-    const bin = path.join(home, "claude");
-    fs.writeFileSync(bin, "#!/bin/sh\n");
-    expect(await probeSecureStorageSupport(bin, { execImpl: exec })).toBe("supported");
-    expect(calls[0].args).toEqual(["auth", "status", "--json"]);
-    expect(calls[0].dir).toBeDefined();
-    expect(fs.existsSync(calls[0].dir!)).toBe(false); // probe dir cleaned up
-    // Cached: the same binary is not asked twice.
-    expect(await probeSecureStorageSupport(bin, { execImpl: exec })).toBe("supported");
-    expect(calls).toHaveLength(1);
-    // A changed binary is asked again — and this one still sees the login.
-    fs.writeFileSync(bin, "#!/bin/sh\n# v2\n");
-    expect(await probeSecureStorageSupport(bin, { execImpl: exec })).toBe("unsupported");
-    expect(calls).toHaveLength(2);
-  });
-
-  it("a probe that cannot answer is unknown, and is never cached as a negative", async () => {
-    const bin = path.join(home, "claude");
-    fs.writeFileSync(bin, "#!/bin/sh\n");
-    // A first run that waits on Gatekeeper past the timeout, then the same
-    // binary answering normally once the machine is quiet again.
-    const thrown = async () => { throw new Error("spawn timed out"); };
-    expect(await probeSecureStorageSupport(bin, { execImpl: thrown })).toBe("unknown");
-    // Output that is not the JSON we asked for proves nothing either.
-    const garbage = async () => "Downloading update...\n";
-    expect(await probeSecureStorageSupport(bin, { execImpl: garbage })).toBe("unknown");
-    // A binary answering in a shape we do not understand is also unknown.
-    const shapeless = async () => JSON.stringify({ loggedIn: "no" });
-    expect(await probeSecureStorageSupport(bin, { execImpl: shapeless })).toBe("unknown");
-    // Nothing above poisoned the cache: the same binary is asked again and the
-    // real answer stands.
-    const healthy = async () => JSON.stringify({ loggedIn: false });
-    expect(await probeSecureStorageSupport(bin, { execImpl: healthy })).toBe("supported");
-    const cache = path.join(sandbox.dir, "cc-store", ".support.json");
-    expect(JSON.parse(fs.readFileSync(cache, "utf-8")).supported).toBe(true);
-  });
 });
 
 describe("switch identity integrity (sandboxed $HOME)", () => {
@@ -2083,29 +2129,29 @@ describe("minted setup-token file (isolated CODECAST_DIR)", () => {
   const TOKEN = "sk-ant-oat01-" + "x".repeat(60);
 
   it("stores the token as a 0600 export file of its own and reports its lifetime", () => {
-    const file = writeAccountToken("union", TOKEN);
-    expect(file).toBe(path.join(sandbox.dir, "cc-token-union.env"));
+    const file = writeAccountToken("acme", TOKEN);
+    expect(file).toBe(path.join(sandbox.dir, "cc-token-acme.env"));
     // Not the store's launch file: the two coexist under one profile name.
-    expect(file).not.toBe(accountLaunchFilePath("union"));
+    expect(file).not.toBe(accountLaunchFilePath("acme"));
     expect((fs.statSync(file).mode & 0o777).toString(8)).toBe("600");
     expect(fs.readFileSync(file, "utf-8")).toBe(`export CLAUDE_CODE_OAUTH_TOKEN='${TOKEN}'\n`);
-    const info = accountTokenInfo("union")!;
+    const info = accountTokenInfo("acme")!;
     expect(info.file).toBe(file);
     expect(info.expires_at - info.stored_at).toBe(SETUP_TOKEN_LIFETIME_MS);
   });
 
   it("stores the token alone when the secure-storage sentence was glued on", () => {
     const real = "sk-ant-oat01-" + "a".repeat(86) + "-" + "bcdefghi";
-    const file = writeAccountToken("union", real + "Storethistokensecurely");
+    const file = writeAccountToken("acme", real + "Storethistokensecurely");
     expect(fs.readFileSync(file, "utf-8")).toBe(`export CLAUDE_CODE_OAUTH_TOKEN='${real}'\n`);
-    expect(readAccountTokenValue("union")).toBe(real);
+    expect(readAccountTokenValue("acme")).toBe(real);
   });
 
   it("rejects anything that is not a setup-token (keychain access tokens, API keys, blanks)", () => {
     for (const bad of ["", "sk-ant-api03-abc", "at-123", "sk-ant-oat01-short", "sk-ant-oat01-" + "x".repeat(60) + " trailing"]) {
-      expect(() => writeAccountToken("union", bad)).toThrow(CcAccountError);
+      expect(() => writeAccountToken("acme", bad)).toThrow(CcAccountError);
     }
-    expect(accountTokenInfo("union")).toBeNull();
+    expect(accountTokenInfo("acme")).toBeNull();
   });
 
   it("validates the profile name so the file path can't escape the config dir", () => {
@@ -2116,32 +2162,32 @@ describe("minted setup-token file (isolated CODECAST_DIR)", () => {
 
   it("wins the launch: a live token is sourced ahead of any store, and the secret stays in the file", () => {
     const warnings: string[] = [];
-    expect(accountSourcePrefix("union", (m) => warnings.push(m))).toBe("");
+    expect(accountSourcePrefix("acme", (m) => warnings.push(m))).toBe("");
     expect(warnings).toHaveLength(1);
-    const file = writeAccountToken("union", TOKEN);
+    const file = writeAccountToken("acme", TOKEN);
     // The account NAME rides along so the statusLine hook can attribute the
     // session's live usage; the token stays inside the sourced file.
-    expect(accountSourcePrefix("union", (m) => warnings.push(m))).toBe(
-      `${ACCOUNT_LAUNCH_UNSET}. ${file} 2>/dev/null || true; export CODECAST_CC_ACCOUNT=union; `,
+    expect(accountSourcePrefix("acme", (m) => warnings.push(m))).toBe(
+      `${ACCOUNT_LAUNCH_UNSET}. ${file} 2>/dev/null || true; export CODECAST_CC_ACCOUNT=acme; `,
     );
     expect(warnings).toHaveLength(1);
-    expect(accountSourcePrefix("union")).not.toContain("sk-ant");
+    expect(accountSourcePrefix("acme")).not.toContain("sk-ant");
   });
 
   it("an expired token warns and falls through to the store path instead of launching on it", () => {
-    const file = writeAccountToken("union", TOKEN);
+    const file = writeAccountToken("acme", TOKEN);
     const past = new Date(Date.now() - SETUP_TOKEN_LIFETIME_MS - 60_000);
     fs.utimesSync(file, past, past);
     const warnings: string[] = [];
-    expect(accountSourcePrefix("union", (m) => warnings.push(m))).toBe("");
+    expect(accountSourcePrefix("acme", (m) => warnings.push(m))).toBe("");
     expect(warnings.some((w) => /one-year lifetime/.test(w))).toBe(true);
   });
 
   it("removes the file and reports whether one existed", () => {
-    expect(removeAccountToken("union")).toBe(false);
-    writeAccountToken("union", TOKEN);
-    expect(removeAccountToken("union")).toBe(true);
-    expect(accountTokenInfo("union")).toBeNull();
+    expect(removeAccountToken("acme")).toBe(false);
+    writeAccountToken("acme", TOKEN);
+    expect(removeAccountToken("acme")).toBe(true);
+    expect(accountTokenInfo("acme")).toBeNull();
   });
 });
 
@@ -2186,47 +2232,8 @@ describe("setup-token extraction + account fingerprint", () => {
     });
   });
 
-  it("same account = both reset timestamps match; unknown windows never match", () => {
-    const a = { five_hour_reset: 1, seven_day_reset: 2, five_hour_utilization: 0.1, seven_day_utilization: 0.5 };
-    expect(sameAccountFingerprint(a, { ...a, five_hour_utilization: 0.9 })).toBe(true);
-    expect(sameAccountFingerprint(a, { ...a, five_hour_reset: 3 })).toBe(false);
-    expect(sameAccountFingerprint(a, { ...a, seven_day_reset: 9 })).toBe(false);
-    const unknown = { five_hour_reset: null, seven_day_reset: null, five_hour_utilization: null, seven_day_utilization: null };
-    expect(sameAccountFingerprint(unknown, unknown)).toBe(false);
-  });
 });
 
-describe("attributeFingerprint (token → saved profile via usage snapshots)", () => {
-  const now = 1_788_320_000_000; // ms
-  const profiles = { a: { uuid: "u-a" }, b: { uuid: "u-b" }, c: { email: "c@x.com" } };
-  const usage = {
-    "u-a": { fetched_at: now, session: { percent: 1, resets_at: 1_788_324_000_000 }, weekly: { percent: 1, resets_at: 1_788_861_600_000 } },
-    "u-b": { fetched_at: now, session: { percent: 1, resets_at: 1_788_330_000_000 }, weekly: { percent: 1, resets_at: 1_788_900_000_000 } },
-    "c@x.com": { fetched_at: now - 86_400_000, session: { percent: 1, resets_at: 1_788_200_000_000 }, weekly: { percent: 1, resets_at: 1_788_950_000_000 } },
-  } as any;
-  const fp = (five: number | null, seven: number | null) =>
-    ({ five_hour_reset: five, seven_day_reset: seven, five_hour_utilization: null, seven_day_utilization: null });
-
-  it("names the one profile whose 7d and (open) 5h windows match, to the second", () => {
-    expect(attributeFingerprint(fp(1_788_324_000, 1_788_861_600), profiles, usage, now)).toBe("a");
-    expect(attributeFingerprint(fp(1_788_324_001, 1_788_861_600), profiles, usage, now)).toBe("a"); // ±2s
-  });
-
-  it("an open 5h window that disagrees rules the profile out even when 7d matches", () => {
-    expect(attributeFingerprint(fp(1_788_325_000, 1_788_861_600), profiles, usage, now)).toBeNull();
-  });
-
-  it("a stale snapshot (5h window already closed) attributes on the 7d reset alone", () => {
-    expect(attributeFingerprint(fp(1_788_400_000, 1_788_950_000), profiles, usage, now)).toBe("c");
-  });
-
-  it("unknown 7d reset, no snapshot, or an ambiguous match yields null", () => {
-    expect(attributeFingerprint(fp(1, null), profiles, usage, now)).toBeNull();
-    expect(attributeFingerprint(fp(1_788_324_000, 1_788_861_600), { z: { uuid: "u-z" } }, usage, now)).toBeNull();
-    const twin = { ...usage, "u-b": usage["u-a"] };
-    expect(attributeFingerprint(fp(1_788_324_000, 1_788_861_600), profiles, twin, now)).toBeNull();
-  });
-});
 
 // A token switch: the target's saved login is dead, its minted setup-token is
 // live, so the switch records a launch profile and leaves the keychain alone.
@@ -2332,7 +2339,7 @@ describe("switchProfile: keychain vs token (sandboxed $HOME)", () => {
     writeAccountToken("tok", TOKEN);
     switchProfile("tok");
     // A relabeled ~/.claude.json is not a change: the label can name another
-    // account (2026-09-23: the file said ashot@ while the credential was
+    // account (2026-09-23: the file said dev@ while the credential was
     // jamesapeterson955@), and a rotated token is unverified until asked.
     fs.writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ oauthAccount: { ...OAUTH_ACCOUNT, accountUuid: "33bbd477-94d6-4412-ac36-518cc5f10353", emailAddress: "new@example.com" } }));
     invalidateAccountsCache();

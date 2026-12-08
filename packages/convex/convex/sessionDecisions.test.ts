@@ -39,7 +39,7 @@ import * as path from "path";
 import { createStackCore, addToStackCore, removeFromStackCore, applyAutoDefaultsCore, delegateStack } from "./decisionStacks";
 
 // The W2 contract (docs/architecture/decisions-as-documents.md): category
-// pinning, inbox materialization, the ladder, a role answering under a grant,
+// assignment, inbox materialization, the ladder, a role answering under a grant,
 // a person's answer winning the race, stack auto defaults, and override
 // revocation. Driven through the exported core functions against the fake db.
 
@@ -61,6 +61,18 @@ describe("ask: people, inbox, ladder, holder", () => {
     expect(tables.session_decisions[0].options.map((o: any) => o.label)).toEqual(["Ship it"]);
     const none = await askCore(ctx, { userId: HOST }, { session_id: "sess-ask", question: "Nothing to pick?", options: [], context_md: "x", category: "approach" });
     expect(none.error).toBe("At least one option required");
+  });
+
+  test("stores the asker's impact and its why, keeps it across a re-ask that names none, and refuses one off the scale", async () => {
+    const { ctx, tables } = seed();
+    const ask = (extra: Record<string, unknown>) => askCore(ctx, { userId: HOST }, { session_id: "sess-ask", question: "Ship the fix?", options: twoOptions, context_md: "x", category: "approach", ...extra });
+    expect((await ask({ impact: 4, impact_reason: "two runs wait on it" })).error).toBeUndefined();
+    expect(tables.session_decisions[0]).toMatchObject({ impact: 4, impact_reason: "two runs wait on it" });
+    await ask({});
+    expect(tables.session_decisions).toHaveLength(1);
+    expect(tables.session_decisions[0]).toMatchObject({ impact: 4, impact_reason: "two runs wait on it" });
+    expect((await ask({ impact: 7 })).error).toBe("impact is a whole number from 1 to 5");
+    expect(tables.session_decisions[0].impact).toBe(4);
   });
 
   test("materializes one inbox row per person and records the ladder up to the first person", async () => {
@@ -155,17 +167,17 @@ describe("ask: people, inbox, ladder, holder", () => {
     expect(tables.decision_inbox.map((i: any) => i.user_id)).toEqual([BOSS]);
   });
 
-  test("a standing session asks its owners, not the runner or the role parent", async () => {
+  test("a standing sub-lead asks its owners and the person its line ends at, not the runner", async () => {
     const { ctx, tables } = seed();
     const r = await askApproach(ctx, "sess-standing");
     expect(r.error).toBeUndefined();
     const row = tables.session_decisions[0];
-    expect(row.asked_user_ids).toEqual([OWNER2]);
+    expect(row.asked_user_ids).toEqual([OWNER2, BOSS]);
     expect(row.holder).toEqual({ kind: "user", id: OWNER2 });
-    expect(tables.decision_inbox.map((i) => i.user_id)).toEqual([OWNER2]);
+    expect(tables.decision_inbox.map((i) => i.user_id)).toEqual([OWNER2, BOSS]);
     expect((await listForUserCore(ctx, HOST, NOW)).map((d) => d._id)).toEqual([]);
     expect((await listForUserCore(ctx, OWNER2, NOW)).map((d) => d._id)).toEqual([row._id]);
-    expect((await listForUserCore(ctx, BOSS, NOW)).map((d) => d._id)).toEqual([]);
+    expect((await listForUserCore(ctx, BOSS, NOW)).map((d) => d._id)).toEqual([row._id]);
   });
 
   test("a stale owner_user_id cache does not keep a standing session's questions on the runner", async () => {
@@ -173,8 +185,8 @@ describe("ask: people, inbox, ladder, holder", () => {
     await ctx.db.patch("conversations_standing", { owner_user_id: HOST });
     const r = await askApproach(ctx, "sess-standing");
     expect(r.error).toBeUndefined();
-    expect(tables.session_decisions[0].asked_user_ids).toEqual([OWNER2]);
-    expect(tables.decision_inbox.map((i) => i.user_id)).toEqual([OWNER2]);
+    expect(tables.session_decisions[0].asked_user_ids).toEqual([OWNER2, BOSS]);
+    expect(tables.decision_inbox.map((i) => i.user_id)).toEqual([OWNER2, BOSS]);
     expect((await listForUserCore(ctx, HOST, NOW)).map((d) => d._id)).toEqual([]);
   });
 
@@ -188,7 +200,7 @@ describe("ask: people, inbox, ladder, holder", () => {
     expect((await listForUserCore(ctx, OWNER2, NOW)).map((d) => d._id)).toEqual([id]);
   });
 
-  test("assigning a standing session moves questions off the runner and the role parent", async () => {
+  test("assigning a standing session moves questions off the runner, and the line's person keeps them", async () => {
     const { ctx, tables } = seed();
     await ctx.db.patch("conversations_standing", { owner_user_id: HOST });
     for (const row of await ctx.db.query("session_owners").withIndex("by_conversation", (q: any) => q.eq("conversation_id", "conversations_standing")).collect()) {
@@ -198,7 +210,7 @@ describe("ask: people, inbox, ladder, holder", () => {
     const r = await askApproach(ctx, "sess-standing");
     expect(r.error).toBeUndefined();
     const id = tables.session_decisions[0]._id;
-    expect(tables.session_decisions[0].asked_user_ids).toEqual([HOST]);
+    expect(tables.session_decisions[0].asked_user_ids).toEqual([HOST, BOSS]);
     expect((await listForUserCore(ctx, HOST, NOW)).map((d) => d._id)).toEqual([id]);
 
     await ctx.db.patch("conversations_standing", { owner_user_id: OWNER2 });
@@ -208,10 +220,10 @@ describe("ask: people, inbox, ladder, holder", () => {
     await ctx.db.insert("session_owners", { _id: "so_stand_new", conversation_id: "conversations_standing", user_id: OWNER2, added_by: HOST, added_at: NOW });
     const moved = await reroutePendingDecisionsForConversation(ctx, "conversations_standing" as any, NOW);
     expect(moved.moved).toBe(1);
-    expect(tables.session_decisions[0].asked_user_ids).toEqual([OWNER2]);
-    expect(tables.decision_inbox.map((i) => i.user_id)).toEqual([OWNER2]);
+    expect(tables.session_decisions[0].asked_user_ids).toEqual([OWNER2, BOSS]);
+    expect(tables.decision_inbox.map((i) => i.user_id).sort()).toEqual([BOSS, OWNER2].sort());
     expect((await listForUserCore(ctx, HOST, NOW)).map((d) => d._id)).toEqual([]);
-    expect((await listForUserCore(ctx, BOSS, NOW)).map((d) => d._id)).toEqual([]);
+    expect((await listForUserCore(ctx, BOSS, NOW)).map((d) => d._id)).toEqual([id]);
     expect((await listForUserCore(ctx, OWNER2, NOW)).map((d) => d._id)).toEqual([id]);
   });
 
@@ -442,10 +454,27 @@ describe("the race", () => {
       question: "Ship it?",
       options: [{ label: "Deploy to production" }, { label: "Wait" }],
       context_md: "ctx",
-      category: "approach",
+      category: "production",
     });
     expect(r.category).toBe("production");
     expect(tables.session_decisions[0].holder.kind).toBe("user");
+  });
+
+  test("the card's words never pick the category: a deletion with no proposal is review, and a granted role holds it", async () => {
+    const { ctx, tables } = seed({
+      decision_grants: [
+        { _id: "decision_grants_g1", role_id: "org_roles_lead", category: "review", scope_key: "role:org_roles_lead", granted_by: BOSS, granted_at: NOW, expires_at: Date.now() + GRANT_TTL_MS },
+      ],
+    });
+    const r = await askCore(ctx, { userId: HOST }, {
+      session_id: "sess-ask",
+      question: "Clear out the test rows?",
+      options: [{ label: "Delete the old rows in production" }, { label: "Keep them" }],
+      context_md: "They cost $4.50 a month.",
+    });
+    expect(r.category).toBe("review");
+    expect(tables.session_decisions[0].category_proposed).toBeUndefined();
+    expect(tables.session_decisions[0].holder).toEqual({ kind: "role", id: "org_roles_lead" });
   });
 });
 
@@ -590,7 +619,7 @@ describe("stacks", () => {
     expect(tables.decision_grants.every((g) => g.scope_key === `stack:${s.id}`)).toBe(true);
     expect(tables.session_decisions[0].holder).toEqual({ kind: "role", id: "org_roles_lead" });
     // A protected member stays with the people.
-    await askCore(ctx, { userId: HOST }, { session_id: "sess-ask", question: "Q2", options: [{ label: "Delete the table" }, { label: "Keep" }], context_md: "ctx", stack: s.short_id });
+    await askCore(ctx, { userId: HOST }, { session_id: "sess-ask", question: "Q2", options: [{ label: "Delete the table" }, { label: "Keep" }], context_md: "ctx", category: "data", stack: s.short_id });
     expect(tables.session_decisions[1].holder.kind).toBe("user");
   });
 });
@@ -639,17 +668,20 @@ describe("web resolution (dispatch patch)", () => {
 
 describe("review wave 1 regressions", () => {
   test("dispatch guard: a resolution patch on a row that is no longer pending is dropped whole", () => {
-    expect(guardClientResolution({ status: "answered" }, { status: "answered", answer_index: 0, resolved_at: 1 })).toEqual({});
+    expect(guardClientResolution({ status: "dismissed" }, { status: "answered", answer_index: 0, resolved_at: 1 })).toEqual({});
+    expect(guardClientResolution({ status: "answered", workflow_run_id: "workflow_runs_1" }, { status: "answered", answer_index: 0, resolved_at: 1 })).toEqual({});
     expect(guardClientResolution({ status: "answered" }, { updated_at: 5 })).toEqual({ updated_at: 5 });
     expect(guardClientResolution({ status: "pending" }, { status: "answered", answer_index: 1 })).toEqual({ status: "answered", answer_index: 1 });
   });
 
-  test("dispatch guard: an answered advisory ask still takes a person's new answer, never a dismiss", () => {
+  test("dispatch guard: an answer on record still takes a person's new answer, never a dismiss", () => {
     const patch = { status: "answered", answer_index: 1, resolved_at: 2 };
     expect(guardClientResolution({ status: "answered", blocking: false, answered_by: { kind: "policy" } }, patch)).toEqual(patch);
     expect(guardClientResolution({ status: "answered", blocking: false, answered_by: { kind: "user" } }, patch)).toEqual(patch);
+    expect(guardClientResolution({ status: "answered", blocking: true, answered_by: { kind: "user" } }, patch)).toEqual(patch);
     expect(guardClientResolution({ status: "answered", blocking: false, answered_by: { kind: "user" } }, { status: "dismissed", resolved_at: 2 })).toEqual({});
-    expect(guardClientResolution({ status: "answered", blocking: true, answered_by: { kind: "user" } }, patch)).toEqual({});
+    expect(guardClientResolution({ status: "answered", blocking: true, category: "access", answered_by: { kind: "user" } } as any, patch)).toEqual({});
+    expect(guardClientResolution({ status: "answered", blocking: true, run: { argv: ["x"], state: "done" }, answered_by: { kind: "user" } } as any, patch)).toEqual({});
     expect(guardClientResolution({ status: "answered", blocking: false, answered_by: { kind: "role" } }, patch)).toEqual({});
     expect(guardClientResolution({ status: "answered", blocking: false, workflow_run_id: "workflow_runs_1", answered_by: { kind: "user" } }, patch)).toEqual({});
     expect(guardClientResolution({ status: "withdrawn", blocking: false }, patch)).toEqual({});
@@ -695,6 +727,10 @@ describe("review wave 1 regressions", () => {
     const noSession = await listForSessionCore(ctx, { userId: HOST }, { task: "ct-7" });
     expect(noSession.decisions).toHaveLength(1);
     expect(noSession.decisions[0].task_id).toBeDefined();
+    // A card no run posted carries no run; a run's gate card names its run, whatever the run's own gate says now.
+    expect(noSession.decisions[0].workflow_run_id).toBeUndefined();
+    await ctx.db.patch(noSession.decisions[0].id, { workflow_run_id: "workflow_runs_1" });
+    expect((await listForSessionCore(ctx, { userId: HOST }, { task: "ct-7" })).decisions[0].workflow_run_id).toBe("workflow_runs_1");
     // Without a session there is no message count to measure drift against.
     expect(noSession.decisions[0].messages_since).toBeUndefined();
     // With the asking session, the same row carries messages_since.
@@ -1185,61 +1221,6 @@ describe("a change card on a decision (LE11)", () => {
     expect(r.error).toContain("Invalid change card");
     expect(r.error).toContain("proof.before");
     expect(tables.session_decisions ?? []).toHaveLength(0);
-  });
-});
-
-
-// A person hands an open question to someone else (passCore): a teammate takes
-// it into their queue, a role is woken on it and may answer it without a grant,
-// and neither ownership moves nor holder refreshes take it back.
-describe("passing a decision", () => {
-  test("to a teammate: it leaves the asked people's queues and enters theirs, and rerouting keeps it there", async () => {
-    const { ctx, tables } = seed();
-    await askApproach(ctx);
-    const id = tables.session_decisions[0]._id;
-    expect(await passCore(ctx, HOST, "sd-1", { kind: "user", id: BOSS })).toEqual({ passed: true });
-    const row = tables.session_decisions[0];
-    expect(row.asked_user_ids).toEqual([BOSS]);
-    expect(row.holder).toEqual({ kind: "user", id: BOSS });
-    expect(row.passed_to).toMatchObject({ kind: "user", id: BOSS, by: HOST });
-    expect(tables.decision_inbox.map((i) => [i.user_id, i.status])).toEqual([[BOSS, "pending"]]);
-    expect((await listForUserCore(ctx, HOST, NOW)).map((d) => d._id)).toEqual([]);
-    expect((await listForUserCore(ctx, BOSS, NOW)).map((d) => d._id)).toEqual([id]);
-    await reroutePendingDecisionsForConversation(ctx, "conversations_ask" as any, NOW);
-    expect(tables.session_decisions[0].asked_user_ids).toEqual([BOSS]);
-  });
-
-  test("to someone off the session's team, a bot, or a stranger's decision is refused", async () => {
-    const { ctx, tables } = seed({ users: [{ _id: HOST, name: "Host" }, { _id: BOSS, name: "Boss" }, { _id: OWNER2, name: "Owner Two" }, { _id: "users_bot", name: "Bot", is_bot: true }] });
-    await askApproach(ctx);
-    expect(await passCore(ctx, HOST, "sd-1", { kind: "user", id: OWNER2 })).toEqual({ error: "Owner Two is not on this session's team" });
-    expect(await passCore(ctx, HOST, "sd-1", { kind: "user", id: "users_bot" })).toEqual({ error: "Pass it to a person or a role" });
-    expect(await passCore(ctx, "users_nobody" as any, "sd-1", { kind: "user", id: BOSS })).toEqual({ error: "Unauthorized: not your decision" });
-    expect(tables.session_decisions[0].passed_to).toBeUndefined();
-  });
-
-  test("to a role: the role is woken, holds it, and its session answers without a grant", async () => {
-    const { ctx, tables } = await seated();
-    await askApproach(ctx, "sess-plain");
-    expect(tables.session_decisions[0].holder).toEqual({ kind: "user", id: HOST });
-    expect(await passCore(ctx, HOST, "sd-1", { kind: "role", id: "org_roles_head" })).toEqual({ passed: true });
-    const row = tables.session_decisions[0];
-    expect(row.holder).toEqual({ kind: "role", id: "org_roles_head" });
-    expect(row.hops.map((h: any) => h.role_id)).toContain("org_roles_head");
-    expect(linesIn(tables, "conversations_head").some((l) => l.includes("sd-1"))).toBe(true);
-    // The people keep the card, held by the role, so any of them can still answer.
-    expect(personMayResolve(row, HOST)).toBe(true);
-    const r = await answerCore(ctx, { userId: HOST }, { decision_id: "sd-1", session_id: "sess-head", answer_index: 1 });
-    expect(r.error).toBeUndefined();
-    expect(r.answered_by).toEqual({ kind: "role", id: "org_roles_head" });
-    expect(tables.session_decisions[0].status).toBe("answered");
-  });
-
-  test("to a role with no running session is refused and changes nothing", async () => {
-    const { ctx, tables } = seed();
-    await askApproach(ctx, "sess-plain");
-    expect(await passCore(ctx, HOST, "sd-1", { kind: "role", id: "org_roles_head" })).toEqual({ error: "Head has no running session to hear it" });
-    expect(tables.session_decisions[0].holder).toEqual({ kind: "user", id: HOST });
   });
 });
 

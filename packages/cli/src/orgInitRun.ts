@@ -7,6 +7,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { spawn } from "./proc.js";
 import { fmt } from "./colors.js";
+import { unplacedLines } from "./orgUnplacedLines.js";
 import { headOfPeoplePrompt } from "@codecast/shared/contracts/headOfPeoplePrompt";
 import {
   ORG_CHANGE_KINDS,
@@ -154,9 +155,13 @@ async function membership(deps: OrgInitDeps, options: any): Promise<{ ws: any; a
 
 // ── inputs ───────────────────────────────────────────────────────────────────
 
+/** The inputs are a dozen bounded reads and a model read of the stated goals
+ *  on the server: on Union they take 40 to 50 seconds, past the default wait. */
+const ANALYSIS_INPUTS_TIMEOUT_MS = 180_000;
+
 export async function showInputs(deps: OrgInitDeps, options: any): Promise<void> {
   const { ws, args } = await membership(deps, options);
-  const inputs = await deps.cliPost("/cli/org/analysis-inputs", args);
+  const inputs = await deps.cliPost("/cli/org/analysis-inputs", args, { timeoutMs: ANALYSIS_INPUTS_TIMEOUT_MS });
   if (!inputs) fail(`You are not a member of ${deps.workspaceLabel(ws)}.`);
   if (options.json) { console.log(JSON.stringify(inputs, null, 2)); return; }
   const s = summarizeInputs(inputs);
@@ -169,6 +174,12 @@ export async function showInputs(deps: OrgInitDeps, options: any): Promise<void>
   for (const g of inputs.git_roots) { const k = g.repo ?? g.git_root; const cur = byRepo.get(k) ?? { sessions: 0, roots: 0 }; cur.sessions += g.sessions; cur.roots++; byRepo.set(k, cur); }
   for (const [repo, v] of byRepo) console.log(`  ${fmt.muted("repo")} ${repo} ${fmt.muted(`· ${v.sessions} sessions${v.roots > 1 ? ` across ${v.roots} checkouts` : ""}`)}`);
   for (const r of inputs.org.roles) console.log(`  ${fmt.muted("role")} @${r.handle} ${r.name} ${fmt.muted(`· ${r.idle ? "idle" : `${r.idle_days}d since a scope event`} · ${r.wakes_7d.total} wakes/7d${r.wakes_7d.days_at_cap ? ` (${r.wakes_7d.days_at_cap} days at cap)` : ""}${r.overlaps.length ? ` · overlaps ${r.overlaps.map((o: any) => `@${o.handle}`).join(", ")}` : ""}`)}`);
+  // What each person did (org-people.md P5): the people pass reads these against each profile.
+  for (const p of inputs.people?.members ?? []) {
+    const counts = `${p.sessions} sessions · ${p.commits} commits · ${p.tasks_closed} tasks closed · ${p.tasks_open} open · ${p.decisions_answered} decisions · ${p.calls_led} calls led`;
+    console.log(`  ${fmt.muted("person")} ${p.name}${p.handle ? ` @${p.handle}` : ""} ${fmt.muted(`· ${p.profile.title || "no profile"} · ${counts}`)}`);
+    if (p.projects.length) console.log(`    ${fmt.muted(p.projects.map((x: any) => `${x.title} ${x.sessions}s/${x.tasks}t`).join(" · "))}`);
+  }
   if (inputs.org.projects_without_role.length) console.log(`  ${fmt.muted("no role:")} ${inputs.org.projects_without_role.map((p: any) => p.title).join(", ")}`);
   // Who answers for the work (I1, I2): the initiatives, then the before count.
   for (const i of inputs.coverage?.initiatives ?? []) {
@@ -178,6 +189,7 @@ export async function showInputs(deps: OrgInitDeps, options: any): Promise<void>
     if (numbers) console.log(`    ${fmt.muted(numbers)}`);
   }
   if (s.coverage) console.log(`  ${fmt.muted("coverage:")} ${coverageLine(s.coverage)}`);
+  for (const line of unplacedLines(inputs.coverage?.unplaced, Date.now(), "  ", inputs.coverage?.unplaced_unread)) console.log(line);
   // Where the work is (S9): the busiest areas and the records behind them.
   for (const a of (inputs.activity?.areas ?? []).slice(0, 8)) console.log(`  ${fmt.muted("area")} ${a.repository ? `${a.repository}${a.path_prefix ? "/" : ""}` : ""}${a.path_prefix || fmt.muted(" (commits with no file list: could not verify)")} ${fmt.muted(`· ${a.commits_30d} commits · ${a.sessions_30d} sessions${a.authors?.length ? ` · ${a.authors.slice(0, 3).map((x: any) => x.name).join(", ")}` : ""}`)}`);
   if (s.stale.plans + s.stale.tasks + s.stale.projects) console.log(`  ${fmt.muted("stale:")} ${s.stale.plans} plans · ${s.stale.tasks} tasks · ${s.stale.projects} projects ${fmt.muted("(records behind the activity; a review proposes their status changes first)")}`);
@@ -188,7 +200,7 @@ export async function showInputs(deps: OrgInitDeps, options: any): Promise<void>
 
 export async function runAnalyzer(deps: OrgInitDeps, mode: OrgInitMode, options: { team?: string; spawn?: boolean }): Promise<void> {
   const { ws, args } = await membership(deps, options);
-  const inputs = await deps.cliPost("/cli/org/analysis-inputs", args);
+  const inputs = await deps.cliPost("/cli/org/analysis-inputs", args, { timeoutMs: ANALYSIS_INPUTS_TIMEOUT_MS });
   if (!inputs) fail(`You are not a member of ${deps.workspaceLabel(ws)}.`);
   const workspace = inputs.workspace.name || deps.workspaceLabel(ws);
   // One proposal at a time per company. An analyzer parked on a usage limit
@@ -530,7 +542,8 @@ export async function health(deps: OrgInitDeps, options: any): Promise<void> {
     const a = r.area ?? {};
     const check = a.check ?? {};
     const checked = a.checked_at ? `checked ${formatRelative(a.checked_at, now)}` : "never checked";
-    const nextCheck = check.status === "paused" ? "check paused" : check.run_at ? `next check ${formatRelative(check.run_at, now)}` : check.status ? `check ${check.status}` : "no check";
+    // A next run is only one while the check is armed; a stopped check's run_at is when it died.
+    const nextCheck = check.status === "paused" ? "check paused" : check.status === "scheduled" && check.run_at ? `next check ${formatRelative(check.run_at, now)}` : check.status ? `check ${check.status}` : "no check";
     console.log(`  ${fmt.accent(`@${r.handle}`)}${r.short_id ? ` ${fmt.muted(r.short_id)}` : ""} ${fmt.highlight(String(a.status ?? "").replace(/_/g, " "))} ${fmt.muted(`· ${checked} · ${nextCheck}`)}`);
     if (a.status_line && a.status !== "on_track") console.log(`    ${a.status_line}`);
     if (a.reached && reachedTotal(a.reached) > 0) console.log(`    ${fmt.muted("reached")} ${reachedBreakdown(a.reached)}`);
@@ -553,6 +566,7 @@ export async function health(deps: OrgInitDeps, options: any): Promise<void> {
   // Warnings and blockers print one per line; info flags (a charter missing on
   // each of forty plans) collapse to one line per code with a few examples,
   // and --json keeps every row.
+  for (const line of unplacedLines(company.unplaced, now, "    ", company.unplaced_unread)) console.log(line);
   const info = flags(company.flags).filter((f) => f.severity === "info");
   for (const fl of flags(company.flags).filter((f) => f.severity !== "info")) console.log(flagLine(fl, "    "));
   const byCode = new Map<string, any[]>();

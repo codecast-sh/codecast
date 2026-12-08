@@ -32,11 +32,13 @@
 // Registered from index.ts via registerDecideCommand(program, deps), with the publish command's deps
 // contract, so it reuses cliFetch auth and the artifact publish payload builder rather than its own plumbing.
 import { RUN_OPTIONS, commandLine, parseRunCommand } from "@codecast/shared/contracts/commandRun";
+import { invalidImpact } from "@codecast/shared/contracts/decisionImpact";
+import { invalidCategory } from "@codecast/shared/contracts/decisionCategory";
 import * as fs from "fs";
 import * as http from "http";
 import * as path from "path";
 import { Option, type Command } from "commander";
-import { apiPost, nonJsonError, type PublishDeps } from "./castApi.js";
+import { apiPost, parseApiAnswer, type PublishDeps } from "./castApi.js";
 import { buildPublishPayload } from "./publish.js";
 import { commentOnDecision } from "./decideComment.js";
 import { stdinText } from "./sendBody.js";
@@ -46,7 +48,7 @@ import presenterBrief from "./workflow/presenter.md" with { type: "text" };
 import { cliFetch, cliFetchRead } from "./cliHttp.js";
 import { loadWorkspaceRoster, resolveWorkspaceForRead } from "./resolveWorkspace.js";
 import { fmt } from "./colors.js";
-import { commandGroup } from "./commandGroups.js";
+import { commandGroup } from "./commandGroupLookup.js";
 import { addVerbHelp, type VerbHelpSpec } from "./verbHelp.js";
 import { verbTypoNextStep } from "./commandSuggestion.js";
 import { boundedCountOption, unknownVerbError, wrongKindIdError } from "./argChecks.js";
@@ -95,6 +97,8 @@ export interface DecideSpec {
   stack?: string;
   advisory?: boolean;
   default?: number; // 1-based, as on the command line
+  impact?: number;
+  impact_reason?: string;
 }
 
 export function parseDecideSpec(text: string): DecideSpec {
@@ -269,6 +273,10 @@ export interface DecisionRow {
   answer_json?: any;
   blocking: boolean;
   default_option?: number;
+  impact?: number;
+  impact_reason?: string;
+  /** The card's context, on `cast decide show` only (the list rows leave it out). */
+  context_md?: string;
   status: "pending" | "answered" | "dismissed" | "withdrawn";
   answer_index?: number;
   answer_text?: string;
@@ -368,7 +376,7 @@ export function formatDecisionList(rows: DecisionRow[], now: number = Date.now()
   if (rows.length === 0) return empty;
   const body = rows
     .map((r) => {
-      const head = `${r.status === "pending" ? "●" : "○"} ${decisionHandle(r)}  ${r.question}${r.kind && r.kind !== "single" ? `  [${r.kind}]` : ""}${r.category ? `  (${r.category})` : ""}`;
+      const head = `${r.status === "pending" ? "●" : "○"} ${decisionHandle(r)}  ${r.question}${r.kind && r.kind !== "single" ? `  [${r.kind}]` : ""}${r.category ? `  (${r.category})` : ""}${r.impact ? `  impact ${r.impact}` : ""}`;
       const age =
         r.status === "pending"
           ? `, asked ${formatAge(now - r.created_at)}${r.messages_since !== undefined ? `, ${r.messages_since} message${r.messages_since === 1 ? "" : "s"} since` : ""}`
@@ -398,6 +406,27 @@ export function formatDecisionList(rows: DecisionRow[], now: number = Date.now()
 function fail(message: string): never {
   console.error(fmt.error(message));
   process.exit(1);
+}
+
+/** `--impact "4 :: two runs wait on it"`: the 1-5 score and its one-line why, the same "a :: b" shape as an option. */
+export function parseImpact(raw: string): { impact: number; impact_reason?: string } {
+  const [score, ...why] = raw.split("::");
+  const impact = Number(score.trim());
+  const error = invalidImpact(impact);
+  if (error) throw new Error(`--impact: ${error}, then optionally " :: why" (got "${raw}")`);
+  const reason = why.join("::").trim();
+  return { impact, ...(reason ? { impact_reason: reason } : {}) };
+}
+
+/** The impact a flag or a spec gives, flag first. */
+function resolveImpact(flag: string | undefined, spec: DecideSpec | null | undefined): { impact?: number; impact_reason?: string } {
+  try {
+    if (flag !== undefined) return parseImpact(flag);
+    if (spec?.impact === undefined) return {};
+    return parseImpact(spec.impact_reason ? `${spec.impact} :: ${spec.impact_reason}` : String(spec.impact));
+  } catch (err) {
+    fail(err instanceof Error ? err.message : String(err));
+  }
 }
 
 // Validates the advisory/default pair the same way for ask and edit.
@@ -496,7 +525,12 @@ async function listAnsweredSince(deps: PublishDeps, options: any): Promise<void>
   const since = parseAnsweredSince(String(options.answeredSince));
   if (since === null) fail(`--answered-since ${options.answeredSince}: give epoch ms, an ISO time, or 30m/24h/7d.`);
   const roster = await loadWorkspaceRoster(() => decideApi(deps, {}, "/cli/teams"));
-  const ws = resolveWorkspaceForRead(roster, typeof options.team === "string" ? options.team : undefined);
+  let ws: ReturnType<typeof resolveWorkspaceForRead>;
+  try {
+    ws = resolveWorkspaceForRead(roster, typeof options.team === "string" ? options.team : undefined);
+  } catch (err) {
+    fail(err instanceof Error ? err.message : String(err));
+  }
   if (ws.kind !== "team") fail("--answered-since reads a team's cards: pass --team <name|id>.");
   const limit: number | undefined = options.limit;
   if (options.calibration) {
@@ -548,13 +582,9 @@ async function decideApi(deps: PublishDeps, body: Record<string, unknown>, route
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ api_token: apiToken, ...body }),
   });
-  const text = await response.text();
-  let result: any;
-  try {
-    result = JSON.parse(text);
-  } catch {
-    fail(nonJsonError(route, response.status, text, { read }));
-  }
+  const parsed = parseApiAnswer(route, response, await response.text(), { read });
+  if ("failure" in parsed) fail(parsed.failure);
+  const result = parsed.result;
   if (result?.error) explainResolved(new Error(String(result.error)), result);
   return result;
 }
@@ -575,7 +605,11 @@ export async function askPersonToRun(deps: PublishDeps, ask: { question: string;
   return decisionHandle(result);
 }
 
+// A report is a file to publish, or a page already published (its codecast
+// url or slug), attached as it is, the way --option-page attaches one.
 async function publishReport(deps: PublishDeps, file: string, sessionId: string): Promise<{ slug?: string; url?: string }> {
+  const existing = pageRefToSlug(file);
+  if (existing) return { slug: existing, url: /^https?:\/\//.test(file) ? file : undefined };
   const absPath = path.resolve(file);
   if (!fs.existsSync(absPath)) fail(`No such report file: ${file}`);
   const payload = buildPublishPayload(absPath);
@@ -667,8 +701,8 @@ function runDecisionKit(args: string[], serve = false): void {
 export const DECIDE_VERB_HELP: Record<string, VerbHelpSpec> = {
   ls: { usage: "cast decide ls [--mine | --stack <ds-N> | --answered-since <time>] [--json]", summary: "This session's decisions with their answers; --mine every pending one you hold; --answered-since a team's answered cards", flags: ["--mine", "--stack", "--answered-since", "--team", "--limit", "--calibration", "--session", "--json"] },
   show: { usage: "cast decide show <sd-N> [--json]", summary: "One decision with its document, ladder and answer", flags: ["--json"] },
-  edit: { usage: "cast decide edit [sd-N] [--question …] [--context …] [-o … ]", summary: "Rewrite this session's open decision in place, keeping its spot in the queue (default: the open one)", flags: ["--question", "--context", "--option", "--option-body", "--option-page", "--report", "--doc", "--category", "--kind", "--advisory", "--default", "--blocking", "--session", "--json"] },
-  cancel: { usage: "cast decide cancel [sd-N]", summary: "Withdraw this session's open decision when it no longer applies (default: the open one)", flags: ["--session", "--json"] },
+  edit: { usage: "cast decide edit [sd-N] [--question …] [--context …] [-o … ]", summary: "Rewrite this session's open decision in place, keeping its spot in the queue (default: the open one)", flags: ["--question", "--context", "--option", "--option-body", "--option-page", "--report", "--doc", "--category", "--kind", "--impact", "--advisory", "--default", "--blocking", "--session", "--json"] },
+  cancel: { usage: "cast decide cancel [sd-N] [--note -]", summary: "Withdraw this session's open decision when it no longer applies (default: the open one); another session's, with --note saying why, and that session is told", flags: ["--note", "--session", "--json"] },
   answer: { usage: 'cast decide answer <sd-N> <n | "1,3" | "2>1>3"> [--note -] [--form k=v]', summary: "Answer a decision: as a person at a plain shell, as the holder role under a grant, or for your human at their explicit word", flags: ["--note", "--form", "--for-human", "--json"] },
   recommend: { usage: "cast decide recommend <sd-N> <n> [--note -]", summary: "As a role on the decision's ladder, recommend an option to the people who decide", flags: ["--note", "--session", "--json"] },
   pass: { usage: "cast decide pass <sd-N> [--to <person>] [--note -]", summary: "Pass a decision up the ladder, or to a named teammate", flags: ["--to", "--note", "--session", "--json"] },
@@ -691,7 +725,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
     )
     .option("--question <text>", stdinText("edit: replace the question"))
     .option("--context <text>", stdinText("Markdown context for someone who never saw this session, read alone: what went wrong (one real case), what you would pick and why, what cuts against it. Explain everything where you mention it, with no ids, file paths or rule numbers; never repeat the question or options. A cast-canvas block renders inline, so options worth comparing can sit side by side"))
-    .option("--report <file>", "HTML/markdown report published as the decision's body (reuses cast publish)")
+    .option("--report <file|slug|url>", "HTML/markdown report published as the decision's body (reuses cast publish); a slug or codecast url attaches an existing page")
     .option("--proposal <xp-N>", "The expectations proposal this decision settles: an answer opening with Apply lands it, one opening with Keep closes it, any other course leaves it open for you")
     .option("--run <command>", "Ask permission for any cast command only your person may run (a grant, a spend, a publish, a pairing, a setting on their laptop): the question says in plain words what will happen, the card asks Yes or Not now with the command only as a small terminal line at its foot, and Yes runs it as theirs; its output comes back as the answer. Never ask them to type a cast command instead")
     .option("--on <machine>", "With --run: where it runs. laptop is their own computer (from a cloud host, the laptop that manages it); or a machine's label or id. Default: this session's machine")
@@ -704,12 +738,13 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
     .option("--no-task", "Do not bind the decision to the session's task")
     .option("--station <s>", "The task status (category or team status id) the task is held at until answered")
     .option("--stack <ds-N>", "Append to a decision stack (cast stack create); ls: list that stack's members")
-    .option("--category <c>", "Proposed category: approach|scope|priority|retry|review|allocation (the server may pin a protected one)")
+    .option("--impact <n :: why>", 'How much getting this answered matters, 1-5, with a one-line why: "4 :: the release waits on it". 1 little rides on it; 3 ordinary; 5 work or money is stuck or at risk until it is answered. Orders the queue inside blocked and advisory')
+    .option("--category <c>", "Whose call it is. A person's alone: production|billing|data|access|external|product|limit. A role may answer under a grant: approach|scope|priority|retry|review|allocation (default review)")
     .option("--kind <k>", `single|multi|rank|form (default single)`)
     .option("--line <label>", "Ask for one line of text instead of a choice: a form with one text field (sets --kind form)")
     .option("--to <who>", "Who answers: a person's name, email or @handle in the session's workspace (repeatable; default: whoever the session reports to). pass: the one teammate it goes to", (val: string, acc: string[]) => [...acc, val], [] as string[])
     .option("--doc <file>", stdinText("Markdown document as the decision's long body (creates a decision doc)"))
-    .option("--spec <file>", "JSON spec: { question, kind, category, options[{label,description,body_md,evidence,cost,risk,page}], form{fields}, doc_md, task, station, stack, advisory, default }")
+    .option("--spec <file>", "JSON spec: { question, kind, category, options[{label,description,body_md,evidence,cost,risk,page}], form{fields}, doc_md, task, station, stack, advisory, default, impact, impact_reason }")
     .option(
       "--option-body <n=file>",
       "Markdown body for option n (repeatable): --option-body 2=why-b.md",
@@ -727,7 +762,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
     .option("--team <name|id>", "ls --answered-since: the team (default: the active one)")
     .option("-n, --limit <n>", "ls --answered-since: rows per page (default 50, at most 100)", boundedCountOption(100))
     .option("--calibration", "ls --answered-since: whether the cards' confidence holds, every answer in the window grouped by the confidence its card gave")
-    .option("--note <text>", stdinText("recommend / pass / escalate: one or two plain sentences the person needs that the card does not already say; never retell the card, never cite ids (escalate needs one). answer: your words with the pick, delivered with it"))
+    .option("--note <text>", stdinText("cancel: why another session's card no longer applies (its session is told). recommend / pass / escalate: one or two plain sentences the person needs that the card does not already say; never retell the card, never cite ids (escalate needs one). answer: your words with the pick, delivered with it"))
     .addOption(new Option("--reason <text>", stdinText("same as --note")).hideHelp())
     .option("--form <k=v>", "answer: a form field value (repeatable)", (val: string, acc: string[]) => [...acc, val], [] as string[])
     .option("--for-human", "answer: from a session, answer as your human. Only when they explicitly told you in this conversation to answer this decision, or agreed to this choice; never on your own judgment")
@@ -823,7 +858,9 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
           }
           const d: DecisionRow = result.decision;
           console.log(formatDecisionList([d]));
-          if (result.task) console.log(fmt.muted(`  task: ${result.task.short_id} ${result.task.title} (at ${d.station ?? result.task.status})`));
+          if (d.context_md?.trim()) for (const line of d.context_md.trim().split("\n")) console.log(`  ${line}`);
+          if (result.decision.asked_in) console.log(fmt.muted(`  asked in session ${result.decision.asked_in}: only it can edit this card${result.decision.yours && d.status === "pending" ? `; any of your sessions can withdraw it: cast decide cancel ${d.short_id} --note "<why>"` : ""}`));
+          if (result.task) console.log(fmt.muted(`  task: ${result.task.short_id} ${result.task.title} (${result.task.status})`));
           if (result.stack) console.log(fmt.muted(`  stack: ${result.stack.short_id} ${result.stack.title}`));
           if (result.holder_role) console.log(fmt.muted(`  holder: role ${result.holder_role.name} (@${result.holder_role.handle}) under a grant`));
           for (const hop of result.ladder ?? []) {
@@ -907,7 +944,8 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         }
 
         if (sub === "cancel" || sub === "rm" || sub === "withdraw") {
-          const result = await decideApi(deps, { action: "cancel", session_id: sessionId, decision_id: target });
+          const reason: string | undefined = options.note?.trim() || undefined;
+          const result = await decideApi(deps, { action: "cancel", session_id: sessionId, decision_id: target, ...(reason ? { reason } : {}) });
           if (options.json) console.log(JSON.stringify(result, null, 2));
           else console.log(`${fmt.success("Decision withdrawn:")} ${target}. It leaves the queue; the conversation shows it as withdrawn.`);
           return;
@@ -930,7 +968,12 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         if (typeof options.task === "string" || spec?.task) changes.task = typeof options.task === "string" ? options.task : spec?.task;
         if (options.station ?? spec?.station) changes.station = options.station ?? spec?.station;
         if (options.stack ?? spec?.stack) changes.stack = options.stack ?? spec?.stack;
-        if (options.category ?? spec?.category) changes.category = options.category ?? spec?.category;
+        if (options.category ?? spec?.category) {
+          const badCategory = invalidCategory(options.category ?? spec?.category);
+          if (badCategory) fail(badCategory);
+          changes.category = options.category ?? spec?.category;
+        }
+        Object.assign(changes, resolveImpact(options.impact, spec));
         if (options.report) {
           const report = await publishReport(deps, options.report, sessionId);
           changes.report_slug = report.slug;
@@ -949,7 +992,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         }
         const { report_url: reportUrl, ...payload } = changes as any;
         if (Object.keys(payload).length === 0) {
-          fail("Nothing to change. Pass --question, -o, --context, --report, --card, --doc, --kind, --task, --station, --stack, --category, --option-page, --advisory --default <n>, or --blocking.");
+          fail("Nothing to change. Pass --question, -o, --context, --report, --card, --doc, --kind, --task, --station, --stack, --category, --impact, --option-page, --advisory --default <n>, or --blocking.");
         }
         const result = await decideApi(deps, { action: "edit", session_id: sessionId, decision_id: target, ...payload });
         if (options.json) {
@@ -987,7 +1030,8 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
       const task: string | undefined =
         options.task === false ? undefined : typeof options.task === "string" ? options.task : spec?.task ?? readTaskPulseFor(sessionId)?.task;
       const category: string | undefined = options.category ?? spec?.category;
-      if (category && !/^[a-z]+$/.test(category)) fail("--category is one lowercase word from the vocabulary (approach, scope, priority, retry, review, allocation).");
+      const badCategory = invalidCategory(category);
+      if (badCategory) fail(badCategory);
 
       // Publish the report first (existing artifact pipeline) so the decision
       // row carries only the slug.
@@ -1013,6 +1057,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         default_option: defaultOption,
         kind,
         category,
+        ...resolveImpact(options.impact, spec),
         doc_md: docMd,
         form: lineForm ?? spec?.form,
         task,
@@ -1032,7 +1077,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
       // the row as a card keyed by the id, so both appear in the transcript.
       console.log(fmt.muted(`  id: ${decisionHandle(result)}`));
       if (result.category) {
-        console.log(fmt.muted(`  category: ${result.category}${result.category_pinned ? " (pinned by the server: a person answers this)" : category && category !== result.category ? ` (proposed ${category})` : ""}`));
+        console.log(fmt.muted(`  category: ${result.category}${category && category !== result.category ? ` (proposed ${category})` : ""}`));
       }
       if (result.task) console.log(fmt.muted(`  task: ${result.task.short_id} held at ${result.task.station}`));
       if (result.stack) console.log(fmt.muted(`  stack: ${result.stack.short_id}`));

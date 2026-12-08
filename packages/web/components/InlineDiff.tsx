@@ -1,7 +1,9 @@
 import { useContext, useMemo, useState, memo } from "react";
 import type { ReactNode } from "react";
 import { getFileStatus } from "../lib/patchParser";
-import { DIFF_FENCE, parseCastDiff, type DiffFileSection } from "../lib/castDiff";
+import { DIFF_FENCE, firstChangedNewLine, parseCastDiff, type DiffFileSection } from "../lib/castDiff";
+import { FilePathContext } from "../lib/filePathLinks";
+import { OpenInEditorButton } from "./OpenInEditorButton";
 import { DiffView } from "./DiffView";
 import { CodeBlock } from "./CodeBlock";
 import { MessageIdentity } from "../lib/conversationBlockContexts";
@@ -24,13 +26,16 @@ export { DIFF_FENCE, parseCastDiff };
 export function MessageIdentityProvider({
   conversationId,
   messageId,
+  live,
   children,
 }: {
   conversationId: string;
   messageId: string;
+  /** A reply still being written: its diffs take no comments yet. */
+  live?: boolean;
   children: ReactNode;
 }) {
-  const value = useMemo(() => ({ conversationId, messageId }), [conversationId, messageId]);
+  const value = useMemo(() => ({ conversationId, messageId, live }), [conversationId, messageId, live]);
   return <MessageIdentity.Provider value={value}>{children}</MessageIdentity.Provider>;
 }
 
@@ -80,12 +85,15 @@ function DiffFileCard({
   identity,
 }: {
   file: DiffFileSection;
-  identity: { conversationId: string; messageId: string } | null;
+  identity: { conversationId: string; messageId: string; live?: boolean } | null;
 }) {
   const [expanded, setExpanded] = useState(false);
+  // A git diff names files from the checkout's root, not the session's cwd.
+  const fileCtx = useContext(FilePathContext);
+  const editCtx = useMemo(() => (fileCtx?.gitRoot ? { ...fileCtx, base: fileCtx.gitRoot } : fileCtx), [fileCtx]);
   const statusMeta = getFileStatus(file.status);
   const language = languageFromPath(file.path);
-  const commentContext = identity
+  const commentContext = identity && !identity.live
     ? {
         conversationId: identity.conversationId,
         anchorKey: `diff:${identity.messageId}:${file.path}`,
@@ -101,6 +109,7 @@ function DiffFileCard({
         </span>
         <span className="text-sol-text-muted truncate">{file.path}</span>
         <span className="ml-auto flex items-center gap-2 shrink-0">
+          {editCtx && file.status !== "deleted" && <OpenInEditorButton target={{ path: file.path, line: firstChangedNewLine(file), ctx: editCtx }} />}
           {file.additions > 0 && <span className="text-sol-green">+{file.additions}</span>}
           {file.deletions > 0 && <span className="text-sol-red">−{file.deletions}</span>}
           {file.fullContext && (

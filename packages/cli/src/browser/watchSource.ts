@@ -60,6 +60,10 @@ export interface FrameSourceHandlers {
    * navigation, a scroll (watchActions.ts). Sources that cannot observe the
    * page never call it. */
   onAction?(action: WatchAction): void;
+  /** An engine's own message to the viewer (the simulator's `device` state
+   *  and `capture` results). Sent as is; a viewer ignores types it does not
+   *  know, and the relay keeps only frames, tabs and actions. */
+  onMessage?(msg: Record<string, unknown>): void;
 }
 
 export interface FrameSourceOptions {
@@ -93,7 +97,19 @@ export type WatchInput =
       modifiers?: number;
     }
   | { kind: "key"; type: "keyDown" | "keyUp"; key: string; code?: string; text?: string; modifiers?: number }
-  | { kind: "insertText"; text: string };
+  | { kind: "insertText"; text: string }
+  /** A device's hardware button (the simulator engine, sim/watch.ts). A
+   *  browser has none, so the CDP source ignores it, as it does the three
+   *  device verbs below. */
+  | { kind: "button"; button: SimButton }
+  /** Turn the device a quarter turn. */
+  | { kind: "rotate"; direction: "left" | "right" }
+  /** A full resolution screenshot, answered by a `capture` message. */
+  | { kind: "capture" }
+  /** Record the screen; stopping answers with a `capture` message holding the video. */
+  | { kind: "record"; action: "start" | "stop" };
+
+export type SimButton = "home" | "lock" | "side" | "siri" | "applepay";
 
 /** A running stream of frames for one tab. */
 export interface FrameSource {
@@ -105,7 +121,17 @@ export interface FrameSource {
   stop(): void;
 }
 
-export type WatchResolveError = "no-browser" | "no-tab";
+/** no-browser / no-tab: the browser engine. no-simulators / no-sim: the
+ *  simulator engine (this machine runs none; the session holds none). */
+export type WatchResolveError = "no-browser" | "no-tab" | "no-simulators" | "no-sim";
+
+/** An engine's own reason a stream could not open; the watch session sends
+ *  its code and message to the viewer as they are. */
+export class WatchOpenError extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message);
+  }
+}
 
 export interface WatchEngine {
   /**

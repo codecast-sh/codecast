@@ -7,9 +7,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createGitCapabilityStore } from "./gitCapability";
-import { keepReason, probeWorktree, releaseSessionWorktree, runTreesInUseVia, type WorktreeProbe } from "./worktreeGc";
+import { keepReason, lockHolds, probeWorktree, releaseSessionMadeWorktrees, releaseSessionWorktree, releaseTree, runTreesInUseVia, type WorktreeProbe } from "./worktreeGc";
 import { acquireWorkspace } from "./workspace/lifecycle";
-import { readState } from "./workspace/contract";
+import { readState, recordWorkspaceSession } from "./workspace/contract";
 
 let savedCodecastDir: string | undefined;
 beforeEach(() => {
@@ -330,12 +330,14 @@ function spawnSyncOk(repo: string, args: string[]): boolean {
   try { execFileSync("git", ["-C", repo, ...args], { stdio: "ignore" }); return true; } catch { return false; }
 }
 
-// Two of Union's line hosts filled their disks with 202 and 222 run worktrees
+// Two of Acme's line hosts filled their disks with 202 and 222 run worktrees
 // (agentwatch-ct-N) of failed, dissolved and unmerged runs, each kept for
 // holding work not on origin (2026-10-24).
 describe("line run worktrees: released once no live run or session works in them", () => {
   /** A run tree as a line run leaves it: its run dir, a commit not on origin, an uncommitted leftover. */
   function runTree(repo: string, name: string, runId: string): string {
+    sh(repo, "git", ["config", "user.email", "t@t"]);
+    sh(repo, "git", ["config", "user.name", "t"]);
     const wt = addWorktree(repo, name);
     commit(wt, "the run's fix", { "fix.txt": "unmerged fix\n" });
     fs.writeFileSync(path.join(wt, "scratch.log"), "left by the run");
@@ -345,14 +347,27 @@ describe("line run worktrees: released once no live run or session works in them
     return wt;
   }
 
-  test("a finished run's tree goes, its branch and commits stay", async () => {
+  test("a finished run's tree goes, its branch and commits stay, and what it left uncommitted is committed onto the branch first", async () => {
     const { repo } = makeRepo();
     const wt = runTree(repo, "agentwatch-ct-1", "run_done");
     const tip = sh(wt, "git", ["rev-parse", "HEAD"]);
     const verdict = await releaseSessionWorktree(wt, () => {}, async () => false, runTreesInUseVia(async () => new Set(["run_other"])));
     expect(verdict).toMatchObject({ action: "released" });
     expect(fs.existsSync(wt)).toBe(false);
-    expect(sh(repo, "git", ["rev-parse", "codecast/agentwatch-ct-1"])).toBe(tip);
+    expect(sh(repo, "git", ["rev-parse", "codecast/agentwatch-ct-1~1"])).toBe(tip);
+    expect(sh(repo, "git", ["show", "codecast/agentwatch-ct-1:scratch.log"])).toBe("left by the run");
+  }, 30_000);
+
+  // ct-99146: the sweep never commits to any branch but the run's own; a tree off it keeps the content rule.
+  test("a finished run's tree on another branch with uncommitted work is kept, and nothing is committed", async () => {
+    const { repo } = makeRepo();
+    const wt = runTree(repo, "agentwatch-ct-3", "run_done");
+    sh(wt, "git", ["switch", "-q", "-c", "feature/elsewhere"]);
+    const tip = sh(wt, "git", ["rev-parse", "HEAD"]);
+    const verdict = await releaseSessionWorktree(wt, () => {}, async () => false, runTreesInUseVia(async () => new Set(["run_other"])));
+    expect(verdict).toMatchObject({ action: "kept", reason: "uncommitted changes" });
+    expect(sh(wt, "git", ["rev-parse", "HEAD"])).toBe(tip);
+    expect(sh(wt, "git", ["status", "--porcelain"])).toBe("?? scratch.log");
   }, 30_000);
 
   test("kept while its run is live, while a session works in it, and when the live runs cannot be read", async () => {
@@ -370,4 +385,149 @@ describe("line run worktrees: released once no live run or session works in them
     commit(wt, "local work", { "feature.txt": "unmerged work\n" });
     expect(await releaseSessionWorktree(wt, () => {}, async () => false, runTreesInUseVia(async () => new Set()))).toMatchObject({ action: "kept", reason: "1 commit(s) not on origin" });
   }, 30_000);
+});
+
+// A session that runs `cast ws acquire` from the main checkout, or spawns Claude Code subagents
+// with worktree isolation, makes trees its own cwd never shows; they go when it ends.
+describe("releaseSessionMadeWorktrees", () => {
+  const SID = "11111111-2222-3333-4444-555555555555";
+  /** Push `wt`'s branch to origin's main, the way a landed change arrives. */
+  const land = (repo: string, wt: string) => {
+    sh(sh(repo, "git", ["remote", "get-url", "origin"]), "git", ["config", "receive.denyCurrentBranch", "ignore"]);
+    sh(wt, "git", ["push", "-q", "origin", "HEAD:main"]);
+    sh(repo, "git", ["fetch", "-q", "origin"]);
+  };
+  /** A Claude Code agent tree, locked the way Claude Code locks one, and its transcript under SID. */
+  function agentTree(repo: string, projects: string, id: string, lockPid: number): string {
+    const wt = path.join(repo, ".claude", "worktrees", `agent-${id}`);
+    sh(repo, "git", ["worktree", "add", "-q", "-b", `worktree-agent-${id}`, wt]);
+    sh(repo, "git", ["worktree", "lock", "--reason", `claude agent agent-${id} (pid ${lockPid})`, wt]);
+    fs.mkdirSync(path.join(projects, "-repo", SID, "subagents"), { recursive: true });
+    fs.writeFileSync(path.join(projects, "-repo", SID, "subagents", `agent-${id}.jsonl`), "");
+    return wt;
+  }
+  const deps = (projects: string, cwds: string[] = []) => ({ claudeProjects: projects, processCwds: async () => cwds });
+
+  test("a workspace it acquired goes once main holds it; its branch stays", async () => {
+    const { repo } = makeRepo();
+    const ws = (await acquireWorkspace(repo, "fix-x", { branch: "feat/fix-x", skipPool: true, skipSetup: true, skipHooks: true, noPorts: true })).workspace;
+    recordWorkspaceSession(repo, "fix-x", SID);
+    commit(ws.path, "fix", { "fix.txt": "fixed\n" });
+    land(repo, ws.path);
+    const out = await releaseSessionMadeWorktrees(SID, repo, () => {}, deps(path.join(repo, "none")));
+    expect(out).toMatchObject([{ action: "released", name: "fix-x" }]);
+    expect(fs.existsSync(ws.path)).toBe(false);
+    expect(sh(repo, "git", ["branch", "--list", "feat/fix-x"])).toContain("feat/fix-x");
+  }, 60_000);
+
+  test("kept: work main lacks, another session acquired it too, a process sits in it", async () => {
+    const { repo } = makeRepo();
+    const mk = async (name: string, sessions: string[]) => {
+      const ws = (await acquireWorkspace(repo, name, { branch: `feat/${name}`, skipPool: true, skipSetup: true, skipHooks: true, noPorts: true })).workspace;
+      for (const s of sessions) recordWorkspaceSession(repo, name, s);
+      return ws.path;
+    };
+    const unlanded = await mk("unlanded", [SID]);
+    commit(unlanded, "wip", { "wip.txt": "not on main\n" });
+    const shared = await mk("shared", [SID, "other-session"]);
+    const busy = await mk("busy", [SID]);
+    const out = await releaseSessionMadeWorktrees(SID, repo, () => {}, deps(path.join(repo, "none"), [path.join(busy, "packages")]));
+    const reason = (p: string) => out.find((v) => v.action === "kept" && v.path === p && v.reason);
+    expect(reason(unlanded)).toMatchObject({ reason: "1 commit(s) not on origin" });
+    expect(reason(shared)).toMatchObject({ reason: "another session acquired it too" });
+    expect(reason(busy)).toMatchObject({ reason: "a running process sits in it" });
+    expect([unlanded, shared, busy].every((p) => fs.existsSync(p))).toBe(true);
+  }, 60_000);
+
+  test("kept when the process table could not be read", async () => {
+    const { repo } = makeRepo();
+    const ws = (await acquireWorkspace(repo, "unread", { branch: "feat/unread", skipPool: true, skipSetup: true, skipHooks: true, noPorts: true })).workspace;
+    recordWorkspaceSession(repo, "unread", SID);
+    commit(ws.path, "fix", { "fix.txt": "fixed\n" });
+    land(repo, ws.path);
+    const out = await releaseSessionMadeWorktrees(SID, repo, () => {}, { claudeProjects: path.join(repo, "none"), processCwds: async () => null });
+    expect(out).toMatchObject([{ action: "kept", reason: "could not read which processes sit in it" }]);
+    expect(fs.existsSync(ws.path)).toBe(true);
+  }, 60_000);
+
+  test("a session working in its own workspace releases what it acquired and leaves its own tree to releaseSessionWorktree", async () => {
+    const { repo } = makeRepo();
+    const acquire = async (name: string) => {
+      const ws = (await acquireWorkspace(repo, name, { branch: `feat/${name}`, skipPool: true, skipSetup: true, skipHooks: true, noPorts: true })).workspace;
+      recordWorkspaceSession(repo, name, SID);
+      return ws.path;
+    };
+    const own = await acquire("own");
+    const other = await acquire("other");
+    fs.mkdirSync(path.join(own, "src")); // the pane sits below its tree's root
+    const out = await releaseSessionMadeWorktrees(SID, path.join(own, "src"), () => {}, deps(path.join(repo, "none")));
+    expect(out.map((v) => v.action !== "skipped" && v.path)).toEqual([other]);
+    expect(fs.existsSync(other)).toBe(false);
+    expect(fs.existsSync(own)).toBe(true);
+    // The daemon then releases the session's own tree the usual way.
+    expect(await releaseSessionWorktree(own, () => {}, async () => false)).toMatchObject({ action: "released" });
+  }, 60_000);
+
+  test("both kill paths release the made trees before the session's own, whose release can take its cwd away", () => {
+    const source = fs.readFileSync(path.join(import.meta.dir, "daemon.ts"), "utf8");
+    const kill = source.slice(source.indexOf("async function killConversationBackends("), source.indexOf("async function killConversationBackendsForAgentSwitch("));
+    const reap = source.slice(source.indexOf("const gcCwd = opts.gcWorktree"), source.indexOf("async function reapOrphanEngines("));
+    for (const body of [kill, reap]) {
+      const made = body.indexOf("releaseSessionMadeWorktrees(");
+      expect(made).toBeGreaterThan(-1);
+      expect(made).toBeLessThan(body.indexOf("releaseSessionWorktree(gcCwd"));
+    }
+  });
+
+  test("its Claude Code agent trees go, a dead agent's lock with them, so the branch checks out again", async () => {
+    const repo = fs.realpathSync(makeRepo().repo); // git lists worktrees by real path
+    const projects = path.join(path.dirname(repo), "projects");
+    const done = agentTree(repo, projects, "a1", 999_999);
+    commit(done, "agent work", { "agent.txt": "done\n" });
+    land(repo, done);
+    const pending = agentTree(repo, projects, "a2", 999_999);
+    commit(pending, "agent wip", { "wip.txt": "not landed\n" });
+    const out = await releaseSessionMadeWorktrees(SID, repo, () => {}, deps(projects));
+    expect(out.find((v) => v.action !== "skipped" && v.path === done)?.action).toBe("released");
+    expect(out.find((v) => v.action !== "skipped" && v.path === pending)).toMatchObject({ action: "kept", reason: "1 commit(s) not on origin" });
+    expect(sh(repo, "git", ["worktree", "list"])).not.toContain("agent-a1");
+    sh(repo, "git", ["worktree", "add", "-q", path.join(path.dirname(repo), "back"), "worktree-agent-a1"]);
+  }, 60_000);
+
+  test("another session's agents and an agent still running are left alone", async () => {
+    const { repo } = makeRepo();
+    const projects = path.join(path.dirname(repo), "projects");
+    const running = agentTree(repo, projects, "a3", process.pid); // a live pid holds the lock
+    land(repo, running);
+    const out = await releaseSessionMadeWorktrees("another-session", repo, () => {}, deps(projects));
+    expect(out).toEqual([]);
+    const mine = await releaseSessionMadeWorktrees(SID, repo, () => {}, deps(projects));
+    expect(mine[0]).toMatchObject({ action: "kept", reason: expect.stringMatching(/^remove failed: locked/) });
+    expect(fs.existsSync(running)).toBe(true);
+  }, 60_000);
+});
+
+describe("releaseTree", () => {
+  // ct-52977: `git worktree remove --force` failed halfway and left a checkout in use with 116 tracked files gone.
+  test("a release that fails leaves the checkout whole", async () => {
+    const { repo } = makeRepo();
+    const wt = path.join(path.dirname(repo), "trees", "stuck");
+    fs.mkdirSync(path.dirname(wt));
+    sh(repo, "git", ["worktree", "add", "-q", "-b", "feat/stuck", wt]);
+    commit(wt, "work", { "a.txt": "a\n", "b.txt": "b\n" });
+    fs.chmodSync(path.dirname(wt), 0o555); // the rename into the trash is refused
+    try {
+      await expect(releaseTree(repo, wt)).rejects.toThrow();
+    } finally {
+      fs.chmodSync(path.dirname(wt), 0o755);
+    }
+    expect(fs.readFileSync(path.join(wt, "a.txt"), "utf-8")).toBe("a\n");
+    expect(sh(wt, "git", ["status", "--porcelain"])).toBe("");
+  }, 30_000);
+
+  test("lockHolds reads the pid out of a lock reason", () => {
+    expect(lockHolds("claude agent agent-x (pid 42)", (p) => p === 42)).toBe(true);
+    expect(lockHolds("pid=43", () => false)).toBe(false);
+    expect(lockHolds("a person locked it", () => false)).toBe(true);
+  });
 });

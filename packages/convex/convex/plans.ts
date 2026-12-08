@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { claimShareToken } from "./lib/shareToken";
+import { linkFromPlan } from "./lib/priorityLinks";
 import { charterPatch, planCharterArgs } from "./lib/orgCharter";
 import { resolveActor } from "./lib/actor";
 import { mutation, query } from "./functions";
@@ -36,11 +37,14 @@ import { renderFencedPlanRecord, renderFencedPlanTasks } from "@codecast/shared/
 import { inlineForeignText } from "@codecast/shared/contracts";
 import { listLiveManagedSessions, liveConversationIdSet } from "./lib/liveSessions";
 import { graphOutside, sortGraphRefs, stampGraphStatus } from "./lib/taskGraph";
-import { patchDepMirror } from "./tasks";
+import { patchDepMirror } from "./lib/taskEdges";
+import { fromCallWorkspace, resolveFromCall } from "./callReads";
 import { isTeamMember, teamVisibleConvTeam } from "./privacy";
 import { linkConversationToEntityBestEffort } from "./conversationLinks";
 import { cliDocWriter, docLiveState, docRevision, writeDocBody } from "./lib/docBody";
 import { mergePlanEntries, recalcProgress } from "./lib/planProgress";
+import { filePlanUnderProject } from "./lib/planFiling";
+import { messagingPolicyValidator } from "./lib/messagingPolicyValidator";
 export { canAccessPlan };
 
 async function canReadPlanTask(ctx: any, userId: Id<"users">, plan: any, task: any) {
@@ -71,6 +75,13 @@ export const create = mutation({
     fidelity: v.optional(v.string()),
     join_policy: v.optional(v.string()),
     join_k: v.optional(v.number()),
+    messaging_policy: v.optional(messagingPolicyValidator),
+    // `cast plan create --from-call cl-42`: the call this plan came out of.
+    from_call: v.optional(v.string()),
+    // `cast plan create --team <name>|personal`: an explicit workspace wins
+    // over the session's team and the directory rule, as for tasks.
+    workspace: v.optional(v.union(v.literal("personal"), v.literal("team"))),
+    team_id: v.optional(v.id("teams")),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
@@ -91,11 +102,17 @@ export const create = mutation({
       }
     }
 
-    const db = await createDataContext(ctx, {
-      userId: auth.userId,
-      project_path: args.project_path,
-      ...(convTeamId ? { workspace: "team" as const, team_id: convTeamId } : {}),
-    });
+    // A plan pulled from one person's own huddle is theirs (fromCallWorkspace).
+    const callWorkspace = await fromCallWorkspace(ctx, auth.userId, args.from_call);
+    const db = await createDataContext(ctx, callWorkspace
+      ? { userId: auth.userId, workspace: callWorkspace }
+      : args.workspace
+      ? { userId: auth.userId, workspace: args.workspace, team_id: args.team_id }
+      : {
+          userId: auth.userId,
+          project_path: args.project_path,
+          ...(convTeamId ? { workspace: "team" as const, team_id: convTeamId } : {}),
+        });
     let project_id: Id<"projects"> | undefined;
     if (args.project_id) {
       const pid = ctx.db.normalizeId("projects", args.project_id);
@@ -105,6 +122,7 @@ export const create = mutation({
       project_id = pid;
     }
 
+    const from_call = (await resolveFromCall(ctx, auth.userId, args.from_call)) ?? undefined;
     const short_id = await nextShortId(ctx.db, "pl");
 
     const id = await db.insert("plans", {
@@ -125,10 +143,12 @@ export const create = mutation({
       entries: [],
       session_ids: [],
       created_from_conversation_id,
+      from_call,
       model_stylesheet: args.model_stylesheet,
       fidelity: args.fidelity as any,
       join_policy: args.join_policy as any,
       join_k: args.join_k,
+      messaging_policy: args.messaging_policy,
     });
 
     const docId = await db.insert("docs", {
@@ -351,6 +371,9 @@ export const update = mutation({
     doc_id: v.optional(v.string()),
     model_stylesheet: v.optional(v.string()),
     workflow_id: v.optional(v.string()),
+    messaging_policy: v.optional(messagingPolicyValidator),
+    // File the plan under a project; its open tasks follow (lib/planFiling).
+    project_id: v.optional(v.string()),
     // The charter (org-staffing.md S7); `goal` above completes it.
     ...planCharterArgs,
     // The plan doc's revision `body` was computed from, the deliberate
@@ -393,6 +416,7 @@ export const update = mutation({
     }
     if (args.model_stylesheet !== undefined) updates.model_stylesheet = args.model_stylesheet;
     if (args.workflow_id) updates.workflow_id = args.workflow_id as Id<"workflows">;
+    if (args.messaging_policy) updates.messaging_policy = args.messaging_policy;
 
     if (args.task_ids) {
       const taskDocIds: Id<"tasks">[] = [];
@@ -434,7 +458,16 @@ export const update = mutation({
     }
 
     await ctx.db.patch(plan._id, updates);
-    return { success: true, short_id: plan.short_id, doc_id: updates.doc_id ?? plan.doc_id, doc_revision };
+    let filed: { project_id: string; project_title: string; tasks_moved: number } | undefined;
+    if (args.project_id) {
+      const projectId = ctx.db.normalizeId("projects", args.project_id);
+      if (!projectId) notFound("Project not found");
+      const project = await requireAccessibleProject(ctx, auth.userId, projectId);
+      requireSameWorkspace(project, planWorkspace, "project");
+      const { tasks_moved } = await filePlanUnderProject(ctx, { ...plan, doc_id: updates.doc_id ?? plan.doc_id }, projectId, now);
+      filed = { project_id: String(projectId), project_title: project.title, tasks_moved };
+    }
+    return { success: true, short_id: plan.short_id, doc_id: updates.doc_id ?? plan.doc_id, doc_revision, filed };
   },
 });
 
@@ -475,6 +508,7 @@ export const addComment = mutation({
     path_or_url: v.optional(v.string()),
     session_id: v.optional(v.string()),
     author: v.optional(v.string()),
+    commit: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
@@ -493,7 +527,8 @@ export const addComment = mutation({
     const actor = await resolveActor(ctx, auth.userId, callerConv);
     const entries = (plan as any).entries || [];
     const entry: Record<string, any> = {
-      type: args.type || "progress",
+      // A shared-log fact is the plan's existing "discovery" entry.
+      type: args.type === "fact" ? "discovery" : args.type || "progress",
       timestamp: Date.now(),
       content: args.content,
     };
@@ -503,6 +538,7 @@ export const addComment = mutation({
     if (actor.name) entry.author = actor.name;
     if (args.rationale) entry.rationale = args.rationale;
     if (args.path_or_url) entry.path_or_url = args.path_or_url;
+    if (args.commit) entry.commit = args.commit.slice(0, 64);
 
     entries.push(entry);
     await ctx.db.patch(plan._id, { entries, updated_at: Date.now() } as any);
@@ -608,6 +644,8 @@ export const bindSession = mutation({
     // the pointer only while the old plan still points back at this
     // conversation, so once the old plan moved on, nothing could ever flip it.
     await ctx.db.patch(conv._id, { plan_ids: planIds, active_plan_id: plan._id });
+    // A plan that is one milestone's plan maps a session mapped nowhere yet to it (lib/priorityLinks).
+    await linkFromPlan(ctx, conv, plan);
     // The binding may file the session under the lead that owns the plan (S35).
     await ctx.scheduler.runAfter(0, internal.sessionOwnership.reconcileHold, { conversation_id: conv._id });
 
@@ -1277,10 +1315,7 @@ export const webUpdate = mutation({
       if (!projectId) notFound("Project not found");
       const project = await requireAccessibleProject(ctx, userId, projectId);
       requireSameWorkspace(project, workspaceForResource(plan), "project");
-      updates.project_id = projectId;
-      const now = Date.now();
-      const planTasks = await ctx.db.query("tasks").withIndex("by_plan_id", (q) => q.eq("plan_id", plan._id)).collect();
-      for (const task of planTasks) if (!task.project_id) await ctx.db.patch(task._id, { project_id: projectId, updated_at: now });
+      await filePlanUnderProject(ctx, plan, projectId);
     }
 
     if (args.title && plan.doc_id) {
@@ -1749,7 +1784,7 @@ export const webPlanContext = query({
       goal: plan.goal,
       status: plan.status,
       tasks,
-      progress: { total: tasks.length, done, in_progress: inProgress },
+      progress: { total: tasks.filter(t => t.status !== "dropped").length, done, in_progress: inProgress },
       recent_log: mergePlanEntries(plan).filter(e => e.type === "progress").slice(-3),
     };
   },

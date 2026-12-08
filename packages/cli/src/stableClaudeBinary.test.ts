@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { CLAUDE_VERSIONED_BINARY_RE, resolveClaudeInstall, stableClaudeBinary } from "./stableClaudeBinary.js";
+import { CLAUDE_VERSIONED_BINARY_RE, claudeInLoginShell, claudeMissingError, resolveClaudeInstall, stableClaudeBinary } from "./stableClaudeBinary.js";
 
 function rig() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "stable-claude-"));
@@ -86,5 +86,46 @@ describe("stableClaudeBinary", () => {
     expect(stableClaudeBinary({ platform: "darwin", resolveClaude: () => source, dir, warn: (m) => warnings.push(m) })).toBeNull();
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain(source);
+  });
+});
+
+describe("claudeMissingError", () => {
+  test("names the machine and how to install when neither the lookup nor the login shell finds claude", async () => {
+    const msg = await claudeMissingError(() => null, async () => false, "Armens-MacBook-Air");
+    expect(msg).toContain("Claude Code is not installed on Armens-MacBook-Air");
+    expect(msg).toContain("https://claude.ai/install.sh");
+  });
+
+  test("null when an install resolves, without asking the shell", async () => {
+    let asked = false;
+    expect(await claudeMissingError(() => "/Users/x/.local/share/claude/versions/2.1.0", async () => { asked = true; return false; }, "h")).toBeNull();
+    expect(asked).toBe(false);
+  });
+
+  // nvm/volta/mise installs and the ~/.claude/local alias resolve only in the login shell the pane launches from.
+  test("null when only the login shell finds claude, or when the shell gives no answer", async () => {
+    expect(await claudeMissingError(() => null, async () => true, "h")).toBeNull();
+    expect(await claudeMissingError(() => null, async () => null, "h")).toBeNull();
+  });
+});
+
+describe("claudeInLoginShell", () => {
+  test("finds a claude that only a login shell alias defines", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "cc-shell-"));
+    const bin = path.join(home, ".claude/local/claude");
+    fs.mkdirSync(path.dirname(bin), { recursive: true });
+    fs.writeFileSync(bin, "#!/bin/sh\n", { mode: 0o755 });
+    fs.writeFileSync(path.join(home, ".bashrc"), `alias claude=${bin}\n`);
+    fs.writeFileSync(path.join(home, ".bash_profile"), ". ~/.bashrc\n");
+    const prev = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      expect(await claudeInLoginShell("/bin/bash", "/usr/bin:/bin")).toBe(true);
+      fs.writeFileSync(path.join(home, ".bashrc"), "");
+      expect(await claudeInLoginShell("/bin/bash", "/usr/bin:/bin")).toBe(false);
+    } finally {
+      process.env.HOME = prev;
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 });

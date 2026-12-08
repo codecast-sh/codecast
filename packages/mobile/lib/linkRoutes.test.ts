@@ -6,6 +6,7 @@ import {
   shortenUrl,
   urlPattern,
   isMentionStart,
+  mobileNotificationRoute,
 } from './linkRoutes';
 import { MOBILE_SETTINGS_SECTIONS } from './settingsSections';
 
@@ -148,11 +149,12 @@ describe('mobileRouteForUrl', () => {
     expect(mobileRouteForUrl('https://codecast.sh/projects')).toBeNull();
   });
 
-  test('app pages that are not objects stay external', () => {
-    // A published artifact is a web page, not a mobile screen — sending it to a
-    // route would 404 inside the app.
-    expect(mobileRouteForUrl('https://codecast.sh/a/my-report')).toBeNull();
-    // A web settings section with no phone page.
+  test('a published page opens its screen in the app', () => {
+    expect(mobileRouteForUrl('https://codecast.sh/a/my-report')).toBe('/page/my-report');
+    expect(mobileRouteForUrl('https://codecast.sh/a/my-report?c=k1')).toBe('/page/my-report?c=k1');
+  });
+
+  test('a web settings section with no phone page has no route', () => {
     expect(mobileRouteForUrl('https://codecast.sh/settings/keyboard')).toBeNull();
     expect(mobileRouteForUrl('https://codecast.sh/settings/devices/extra')).toBeNull();
   });
@@ -242,6 +244,7 @@ describe('redirectSystemPath (+native-intent)', () => {
 
   test('the app scheme speaks the same vocabulary', () => {
     expect(redirectSystemPath({ path: 'codecast://tasks/ct-4102', initial: false })).toBe('/task/ct-4102');
+    expect(redirectSystemPath({ path: 'https://codecast.sh/priorities/pri-60', initial: false })).toBe('/priority/pri-60');
     expect(redirectSystemPath({ path: 'codecast://share/abc123def', initial: false })).toBe('/share/abc123def');
   });
 
@@ -271,14 +274,16 @@ describe('commit and deploy links', () => {
   test('a deploy opens the phone deploy screen', () => {
     expect(mobileEntityRoute('deploy', 'dp-1113')).toBe('/deploy/dp-1113');
     expect(mobileRouteForUrl('https://codecast.sh/deploys?deploy=dp-1113')).toBe('/deploy/dp-1113');
+    // A run's link names its change beside the deploy; the phone opens that deploy's screen.
+    expect(mobileRouteForUrl('/deploys?team=t1&target=web&sha=31ccbb83b1&deploy=dp-9')).toBe('/deploy/dp-9');
   });
 });
 
 describe('flow and proposal links', () => {
   test('a flow opens the phone flow screen by its slug, from the reference and the library link', () => {
     expect(mobileEntityRoute('flow', 'flow:change')).toBe('/flow/change');
-    expect(mobileEntityRoute('flow', 'Flow:Quick-Change')).toBe('/flow/quick-change');
-    expect(mobileRouteForUrl('https://codecast.sh/flows?view=flows&item=quick-change')).toBe('/flow/quick-change');
+    expect(mobileEntityRoute('flow', 'Flow:Prove-Implement')).toBe('/flow/prove-implement');
+    expect(mobileRouteForUrl('https://codecast.sh/flows?view=flows&item=prove-implement')).toBe('/flow/prove-implement');
     expect(mobileRouteForUrl('/flows?item=change')).toBe('/flow/change');
     expect(mobileEntityRoute('flow', 'flow:-bad')).toBeNull();
   });
@@ -288,6 +293,28 @@ describe('flow and proposal links', () => {
     expect(mobileEntityRoute('proposal', 'OP-55#3')).toBe('/proposal/op-55?focus=3');
     expect(mobileRouteForUrl('https://codecast.sh/org?proposal=op-55')).toBe('/proposal/op-55');
     expect(mobileRouteForUrl('https://codecast.sh/org?proposal=op-55&focus=3')).toBe('/proposal/op-55?focus=3');
+  });
+});
+
+describe('priority links', () => {
+  test('a priority opens the phone priority screen from its reference, its page and a notification', () => {
+    expect(mobileEntityRoute('priority', 'pri-60')).toBe('/priority/pri-60');
+    expect(mobileEntityRoute('priority', 'PRI-60')).toBe('/priority/pri-60');
+    expect(mobileRouteForUrl('https://codecast.sh/priorities/pri-60')).toBe('/priority/pri-60');
+    expect(mobileRouteForUrl('/priorities/pri-60')).toBe('/priority/pri-60');
+    expect(mobileNotificationRoute({ link: '/priorities/pri-60' })).toBe('/priority/pri-60');
+  });
+
+  test('a bare pri-N reference is a priority', () => {
+    const { entityTypeFromId, isEntityId } = require('@codecast/shared/entities');
+    expect(isEntityId('pri-60')).toBe(true);
+    expect(entityTypeFromId('pri-60')).toBe('priority');
+  });
+
+  test('the priorities list opens the phone list, not a priority', () => {
+    expect(mobileRouteForUrl('https://codecast.sh/priorities')).toBe('/priorities');
+    expect(mobileRouteForUrl('/priorities/')).toBe('/priorities');
+    expect(mobileNotificationRoute({ link: '/priorities' })).toBe('/priorities');
   });
 });
 
@@ -308,5 +335,56 @@ describe('source, replay and Ops issue links', () => {
   test('an Ops issue page opens the phone issue screen', () => {
     expect(mobileRouteForUrl('https://codecast.sh/ops/issues/eg-2242')).toBe('/issue/eg-2242');
     expect(mobileRouteForUrl('/ops/issues/eg-2242')).toBe('/issue/eg-2242');
+  });
+
+  test('an issue and a metric watch reference open their phone screens', () => {
+    expect(mobileEntityRoute('issue', 'eg-2242')).toBe('/issue/eg-2242');
+    expect(mobileEntityRoute('metric', 'mw-12')).toBe('/metric/mw-12');
+    expect(mobileRouteForUrl('https://codecast.sh/ops/metrics/mw-12')).toBe('/metric/mw-12');
+  });
+});
+
+describe('mobileNotificationRoute', () => {
+  test('a stored path link opens its native screen', () => {
+    expect(mobileNotificationRoute({ link: '/decisions/sd-3816', entity_type: 'task', entity_id: 'abc' })).toBe('/decisions/sd-3816');
+    expect(mobileNotificationRoute({ link: '/workflows/runs/jx7run', entity_type: 'task', entity_id: 'abc' })).toBe('/run/jx7run');
+    expect(mobileNotificationRoute({ link: 'https://codecast.sh/a/report-x?c=c1', entity_type: 'artifact', entity_id: 'report-x' })).toBe('/page/report-x?c=c1');
+  });
+
+  test('entity notifications open their screens, never the web', () => {
+    expect(mobileNotificationRoute({ entity_type: 'task', entity_id: 'ct-1' })).toBe('/task/ct-1');
+    expect(mobileNotificationRoute({ entity_type: 'chat_channel', entity_id: 'jx7abcdefghijklmnopqrstuvwxyz012', chat_message_id: 'jn7m' }))
+      .toBe('/chat/jx7abcdefghijklmnopqrstuvwxyz012?m=jn7m');
+    expect(mobileNotificationRoute({ entity_type: 'device', entity_id: 'd1' })).toBe('/settings/devices');
+    expect(mobileNotificationRoute({ entity_type: 'machine', entity_id: 'dev-9' })).toBe('/offload/dev-9');
+    expect(mobileNotificationRoute({ entity_type: 'metric_watch', entity_id: 'mw-4' })).toBe('/metric/mw-4');
+    expect(mobileNotificationRoute({ entity_type: 'deploy', entity_id: 'dp-2374' })).toBe('/deploy/dp-2374');
+    expect(mobileNotificationRoute({ link: '/deploys?deploy=dp-2374', entity_type: 'deploy', entity_id: 'dp-2374' })).toBe('/deploy/dp-2374');
+    // A dev push dropped the work: no deploy to open, so the targets screen.
+    expect(mobileNotificationRoute({ link: '/deploys' })).toBe('/deploys');
+    expect(mobileRouteForUrl('https://codecast.sh/deploys')).toBe('/deploys');
+    // Production still paused (deployRollback's reminder): the targets screen, which shows the pause and its Lift,
+    // never the rollback deploy its entity names.
+    expect(mobileNotificationRoute({ link: '/deploys', entity_type: 'deploy', entity_id: 'dp-2400' })).toBe('/deploys');
+    expect(mobileNotificationRoute({ entity_type: 'weekly_card', entity_id: '2026-W47' })).toBe('/week?w=2026-W47');
+    expect(mobileNotificationRoute({ entity_type: 'passkey', entity_id: 'pk' })).toBe('/passkeys');
+    expect(mobileNotificationRoute({ entity_type: 'team', entity_id: 't' })).toBe('/settings/team');
+    expect(mobileNotificationRoute({ entity_type: 'org_role', entity_id: 'or-35' })).toBe('/org/or-35');
+  });
+
+  test('a session notification opens the session; one with nothing to name opens the inbox', () => {
+    expect(mobileNotificationRoute({ conversation_id: 'jx7c6zk' })).toBe('/session/jx7c6zk');
+    expect(mobileNotificationRoute({})).toBe('/(tabs)/inbox');
+  });
+
+  test('a link with no screen falls back to its entity', () => {
+    expect(mobileNotificationRoute({ link: '/somewhere/unknown', entity_type: 'task', entity_id: 'ct-2' })).toBe('/task/ct-2');
+  });
+});
+
+describe('session subscription notifications', () => {
+  test('new messages in a subscribed session open that session', () => {
+    expect(mobileNotificationRoute({ conversation_id: 'jx7abc123def' } as any)).toBe(mobileRouteForUrl('/conversation/jx7abc123def'));
+    expect(mobileNotificationRoute({ conversation_id: 'jx7abc123def' } as any)).toContain('jx7abc123def');
   });
 });

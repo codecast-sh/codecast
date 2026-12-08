@@ -27,6 +27,7 @@ import { getProjectName, useInboxStore, type InboxSession } from "../../store/in
 import { useMinePlacement } from "../../hooks/useNeedsInputCount";
 import { useDecisionQueue, lastAssistantText } from "../../hooks/useDecisionQueue";
 import { useDecisionAnswer } from "../../hooks/useDecisionAnswer";
+import { usePriorityCardIds } from "../../hooks/usePriorityCardIds";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useMountEffect } from "../../hooks/useMountEffect";
@@ -55,12 +56,15 @@ import { SessionPrewarm } from "../SessionPrewarm";
 import { MarkdownRenderer } from "../tools/MarkdownRenderer";
 import { KeyCap } from "../KeyboardShortcutsHelp";
 import { HOLD_MS, nextEntryId, type DockDot, type DockEntry } from "./dockModel";
+import { killWithCloseAdvice } from "../../store/undoActions";
 import "./agentDock.css";
 import { Button } from "../ui/button";
 
 export function AgentDock() {
   const placed = useMinePlacement();
   const queue = useDecisionQueue();
+  // A priority card is its person's, never its session's ask: the dock does not list it as one.
+  const cardIds = usePriorityCardIds();
   const [edge, setEdge] = useState<AgentDockEdge>("right");
   const [minimized, setMinimized] = useState(false);
   useMountEffect(() => {
@@ -85,11 +89,11 @@ export function AgentDock() {
     const seen = new Set<string>();
     const out: DockEntry[] = [];
     const push = (e: DockEntry) => { if (!seen.has(e.id)) { seen.add(e.id); out.push(e); } };
-    for (const item of queue) if (!item.heldByRole && item.session) push({ id: item.conversationId, kind: "ask", session: item.session, item });
+    for (const item of queue) if (!item.heldByRole && item.session && !(item.decisionId && cardIds.has(item.decisionId))) push({ id: item.conversationId, kind: "ask", session: item.session, item });
     for (const s of [...placed.questions, ...placed.needsInput]) push({ id: s._id, kind: "waiting", session: s });
     for (const s of placed.done) push({ id: s._id, kind: "done", session: s });
     return out;
-  }, [placed, queue]);
+  }, [placed, queue, cardIds]);
 
   // One dot per live agent: what needs you on top, then what is running,
   // then what finished. Capped so the pill never runs down the screen.
@@ -273,7 +277,6 @@ function DockCard({ entry, entries, onGo, onClose }: { entry: DockEntry; entries
   const item: QueueItem | null = entry.kind === "ask" ? entry.item ?? null : null;
   const decision = useDecisionAnswer(item);
   const stashSession = useInboxStore((s) => s.stashSession);
-  const killSession = useInboxStore((s) => s.killSession);
   const convex = useConvex();
   const messages = useInboxStore((s) => s.messages[entry.id]);
   const now = useCoarseNow(30_000);
@@ -318,7 +321,7 @@ function DockCard({ entry, entries, onGo, onClose }: { entry: DockEntry; entries
     tone: "quiet",
     commit: () => (item ? decision.dismiss() : stashSession(entry.id)),
   }), [hold, item, decision, stashSession, entry.id]);
-  const kill = useCallback(() => hold({ label: "Agent killed", tone: "kill", commit: () => killSession(entry.id) }), [hold, killSession, entry.id]);
+  const kill = useCallback(() => hold({ label: "Agent killed", tone: "kill", commit: () => killWithCloseAdvice(entry.id) }), [hold, entry.id]);
 
   useCardKeys({
     onClose: () => (held ? setHeld(null) : onClose()),
