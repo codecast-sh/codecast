@@ -20,7 +20,7 @@ import {
 import { CALL_RECORDING_URL_WINDOW_MS as W } from "@codecast/shared/contracts";
 
 const bucket = { endpoint: "https://acct.r2.cloudflarestorage.com", accessKeyId: "k", secretAccessKey: "s", bucket: "codecast-call-recordings" };
-const ENV = ["R2_ENDPOINT", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET", "MEDIA_PUBLIC_BASE", "CALL_REC_R2_BUCKET", "CALL_REC_R2_ACCESS_KEY_ID", "CALL_REC_R2_SECRET_ACCESS_KEY"];
+const ENV = ["R2_REGION", "R2_ENDPOINT", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET", "MEDIA_PUBLIC_BASE", "CALL_REC_R2_BUCKET", "CALL_REC_R2_ACCESS_KEY_ID", "CALL_REC_R2_SECRET_ACCESS_KEY"];
 const saved = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
 afterEach(() => {
   for (const k of ENV) {
@@ -49,6 +49,14 @@ describe("presigned URLs", () => {
     const url = await r2Presign(bucket, "GET", "/calls/t1/c1.mp4", 60, new Date("2026-10-02T00:00:00Z"));
     expect(url.startsWith("https://acct.r2.cloudflarestorage.com/codecast-call-recordings/calls/t1/c1.mp4?")).toBe(true);
     expect(url).toContain("X-Amz-Expires=60");
+  });
+
+  test("sign for region auto unless R2_REGION names another S3 store's region", async () => {
+    const credential = async () => new URL(await r2Presign(bucket, "GET", "calls/t1/c1.mp4", 60, new Date("2026-10-02T00:00:00Z"))).searchParams.get("X-Amz-Credential");
+    delete process.env.R2_REGION;
+    expect(await credential()).toBe("k/20261002/auto/s3/aws4_request");
+    process.env.R2_REGION = "eu-central-1";
+    expect(await credential()).toBe("k/20261002/eu-central-1/s3/aws4_request");
   });
 
   test("a read URL is the same bytes all through its window, and new in the next", async () => {
