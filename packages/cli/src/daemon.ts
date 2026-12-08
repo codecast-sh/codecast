@@ -33406,8 +33406,8 @@ async function main(): Promise<void> {
       if (sid) { conversationCache[sid] = conv; ensureManagedSessionHeartbeat(sid); }
     }
     if (convs.length) log(`[claude-sdk] reattached ${convs.length} host(s)`);
-    // A kill sent while no daemon listened never ran: those hosts stop through the kill's own teardown, worktrees kept.
-    void claudeSdkBackend?.stopKilledHosts(async (c, s) => (await syncService.getConversationLifecycle(c, s))?.inboxKilledAt ?? null, (c, s) => killConversationBackends(c, s));
+    // A kill or Close sent while no daemon listened never ran: those hosts stop through the kill's own teardown, worktrees kept.
+    void claudeSdkBackend?.stopRetiredHosts((c, s) => conversationForbidsResurrection(c, s, "BOOT-SWEEP", { trustStatusFallback: false }), (c, s) => killConversationBackends(c, s));
   }).catch((err) => log(`[claude-sdk] reattach failed: ${err instanceof Error ? err.message : String(err)}`));
 
   // Streamed through redactSecrets, as the transcript message it hands off to is.

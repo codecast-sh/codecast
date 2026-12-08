@@ -235,8 +235,10 @@ describe("ClaudeSdkBackend", () => {
 
   // 2026-12-08: a Mac's daemon was frozen when 23 sessions were killed, so the
   // kills expired unrun, and each boot re-attached the hosts and kept them going.
+  // A Close reaches the machine the same way, so a closed session counts too: the
+  // daemon passes its own retired rule (killed, closed or completed).
   // A host the boot could not attach (a loaded machine retries it later) is stopped all the same.
-  for (const attach of [true, false]) test(`a restarted daemon stops a ${attach ? "re-attached" : "still unattached"} host whose conversation was killed after it started`, async () => {
+  for (const attach of [true, false]) test(`a restarted daemon stops a ${attach ? "re-attached" : "still unattached"} host whose conversation the server has retired`, async () => {
     const world = fakeWorld(["text"]);
     worlds.push(world);
     const first = makeBackend(world);
@@ -250,21 +252,19 @@ describe("ClaudeSdkBackend", () => {
     if (attach) expect(await second.backend.reattachAll()).toEqual(["conv1"]);
     const torn: string[] = [];
     const teardown = async (c: string, s: string) => { torn.push(`${c} ${s}`); await second.backend.stop(c, { forget: false }); };
-    // Not killed, killed before this host started (the session was started again), or no answer from the server: it keeps running.
-    for (const killedAt of [null, host.startedAt - 1]) {
-      expect(await second.backend.stopKilledHosts(async () => killedAt, teardown)).toEqual([]);
-    }
-    expect(await second.backend.stopKilledHosts(async () => { throw new Error("offline"); }, teardown)).toEqual([]);
+    // Not retired (never killed, or started again, which clears the marks), or no answer from the server: it keeps running.
+    expect(await second.backend.stopRetiredHosts(async () => false, teardown)).toEqual([]);
+    expect(await second.backend.stopRetiredHosts(async () => { throw new Error("offline"); }, teardown)).toEqual([]);
     expect(torn).toEqual([]);
     expect(await hostProcessAlive(host.pid)).toBe(true);
-    // Killed while it ran: the daemon's kill teardown stops it.
-    expect(await second.backend.stopKilledHosts(async () => host.startedAt + 1, teardown)).toEqual(["conv1"]);
+    // Retired while it ran: the daemon's kill teardown stops it.
+    expect(await second.backend.stopRetiredHosts(async () => true, teardown)).toEqual(["conv1"]);
     expect(torn).toEqual([`conv1 ${world.spec().sessionId}`]);
     expect(await hostProcessAlive(host.pid)).toBe(false);
     // A host that is gone is not stopped again, even when it died leaving its state file.
-    expect(await second.backend.stopKilledHosts(async () => host.startedAt + 1, teardown)).toEqual([]);
+    expect(await second.backend.stopRetiredHosts(async () => true, teardown)).toEqual([]);
     fs.writeFileSync(sdkHostPaths(world.spec().sessionId, world.hostDir).state, JSON.stringify(host));
-    expect(await second.backend.stopKilledHosts(async () => host.startedAt + 1, teardown)).toEqual([]);
+    expect(await second.backend.stopRetiredHosts(async () => true, teardown)).toEqual([]);
   }, T);
 
   // A host this daemon is not attached to is stopped by signal. Its own stop waits up to 10 s for

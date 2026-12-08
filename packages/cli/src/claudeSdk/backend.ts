@@ -580,29 +580,29 @@ export class ClaudeSdkBackend {
   }
 
   /**
-   * Stop each host still running here whose conversation was killed after the
-   * host started. A kill reaches a machine as a one-shot command, so a daemon
-   * that was down or frozen when it went out never runs it, and the next boot
-   * re-attaches the host and keeps its agent running (23 hosts on one Mac,
-   * 2026-12-08). Every bound host counts, attached or not: one the boot could
-   * not attach (a loaded machine) is retried later and would run on. `killedAt`
-   * says when the server has the conversation killed; null (not killed, or no
-   * answer) leaves the host alone, as does a kill older than the host, since
-   * that session was started again. `stop` is the daemon's own kill teardown.
-   * Returns the conversations it stopped.
+   * Stop each host still running here whose conversation the server has
+   * retired: killed, closed or completed. A kill or a Close reaches a machine
+   * as a one-shot command, so a daemon that was down or frozen when it went out
+   * never runs it, and the next boot re-attaches the host and keeps its agent
+   * running (23 hosts on one Mac, 2026-12-08). Every bound host counts,
+   * attached or not: one the boot could not attach (a loaded machine) is
+   * retried later and would run on. `retired` is the daemon's own rule
+   * (isConversationRetired); every restart clears the kill and close marks, so
+   * a session started again is not retired, and an unknown answer is not
+   * either. `stop` is the daemon's own kill teardown. Returns the conversations
+   * it stopped.
    */
-  async stopKilledHosts(
-    killedAt: (conversationId: string, sessionId: string) => Promise<number | null>,
+  async stopRetiredHosts(
+    retired: (conversationId: string, sessionId: string) => Promise<boolean>,
     stop: (conversationId: string, sessionId: string) => Promise<unknown>,
   ): Promise<string[]> {
     const stopped: string[] = [];
     for (const [conversationId, b] of [...this.bindings]) {
       const host = readHostState(b.hostId, this.dir);
-      if (!host?.startedAt || !(await hostProcessAlive(host.pid))) continue;
-      const killed = await killedAt(conversationId, b.sessionId).catch(() => null);
-      if (!killed || killed <= host.startedAt) continue;
-      this.deps.log(`[claude-sdk] ${conversationId.slice(0, 12)} was killed at ${new Date(killed).toISOString()}, after its host started; stopping the host the kill never reached`);
-      await stop(conversationId, b.sessionId).catch((err) => this.deps.log(`[claude-sdk] stopping killed ${conversationId.slice(0, 12)} failed: ${err instanceof Error ? err.message : String(err)}`));
+      if (!host || !(await hostProcessAlive(host.pid))) continue;
+      if (!(await retired(conversationId, b.sessionId).catch(() => false))) continue;
+      this.deps.log(`[claude-sdk] ${conversationId.slice(0, 12)} is retired on the server; stopping the host the kill or close never reached`);
+      await stop(conversationId, b.sessionId).catch((err) => this.deps.log(`[claude-sdk] stopping retired ${conversationId.slice(0, 12)} failed: ${err instanceof Error ? err.message : String(err)}`));
       stopped.push(conversationId);
     }
     return stopped;
