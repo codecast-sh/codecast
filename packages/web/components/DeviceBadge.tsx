@@ -312,10 +312,14 @@ export function RunOnDeviceItems({
   conversationId,
   ownerDeviceId,
   allowRemoteMove = true,
+  movesToViewerAccount = false,
 }: {
   conversationId: string;
   ownerDeviceId?: string | null;
   allowRemoteMove?: boolean;
+  /** The session runs under someone else's account: a move to one of the
+   *  viewer's machines runs it on theirs, so each such entry says so. */
+  movesToViewerAccount?: boolean;
 }) {
   const { byId, locals, remotes } = useDevices();
   const foreignOwner = useForeignOwnerDevice(
@@ -350,6 +354,7 @@ export function RunOnDeviceItems({
         <span className="flex-1 truncate">
           {offered ? `Move to ${name}` : name}
           {host && <span className="ml-1.5 text-sol-text-dim">{host}</span>}
+          {offered && movesToViewerAccount && <span className="ml-1.5 text-sol-text-dim" title="Moving to your machine uses your account and billing.">· your account</span>}
         </span>
         {d.device_id === localDeviceId && (
           <span className="ml-2 shrink-0 whitespace-nowrap rounded-full border border-sol-border px-2 py-0.5 text-meta text-sol-text-muted">this device</span>

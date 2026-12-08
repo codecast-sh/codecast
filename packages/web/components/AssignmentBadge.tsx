@@ -40,7 +40,7 @@ import { useOwnersFromStore, OwnerAvatar, OwnerMenuItems } from "./OwnersBadge";
 import { OwnersSegment } from "./OwnersMenu";
 import { ownersModelOnFor, ownersReadOf } from "../store/sessionOwnersSlice";
 import { useSessionRoleFacts } from "../hooks/useOwnersStoreEnv";
-import { SessionAccountLine } from "./conversation/SessionAccountLabel";
+import { SessionAccountLine, useSessionAccount } from "./conversation/SessionAccountLabel";
 import { RoleFace } from "./org/RoleFace";
 import { MakeRoleDialog } from "./org/MakeRoleDialog";
 import { MirrorMenuItems } from "./LocalMirror";
@@ -267,10 +267,8 @@ export function AssignmentBadge({
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-[16rem] max-w-[24rem]">
-          {runner && <div className="px-2 py-1.5 text-xs text-sol-text-muted">Runs under {runner.name}’s account</div>}
-          <SessionAccountLine conversationId={conversationId} className="px-2 pb-1 pt-0" />
-          {!isRunner && <div className="px-2 pb-1.5 text-meta text-sol-text-dim">Moving to your machine uses your account and billing.</div>}
-          <RunOnDeviceItems conversationId={conversationId} ownerDeviceId={ownerDeviceId} allowRemoteMove={isRunner} />
+          <RunOnDeviceItems conversationId={conversationId} ownerDeviceId={ownerDeviceId} allowRemoteMove={isRunner} movesToViewerAccount={!isRunner} />
+          <RunnerAccountFooter conversationId={conversationId} runnerName={runner?.name} />
           {cloudHost && isRunner && !preparing && (
             <>
               <DropdownMenuSeparator />
@@ -347,10 +345,8 @@ export function AssignmentBadge({
         {!handingOff && (
           <>
             <DropdownMenuSeparator />
-            {runner && <div className="px-2 py-1.5 text-xs text-sol-text-muted">Runs under {runner.name}’s account</div>}
-            <SessionAccountLine conversationId={conversationId} className="px-2 pb-1 pt-0" />
-            {!isRunner && <div className="px-2 pb-1.5 text-meta text-sol-text-dim">Moving to your machine uses your account and billing.</div>}
-            <RunOnDeviceItems conversationId={conversationId} ownerDeviceId={ownerDeviceId} allowRemoteMove={isRunner} />
+            <RunOnDeviceItems conversationId={conversationId} ownerDeviceId={ownerDeviceId} allowRemoteMove={isRunner} movesToViewerAccount={!isRunner} />
+            <RunnerAccountFooter conversationId={conversationId} runnerName={runner?.name} />
             {cloudHost && isRunner && !preparing && (
               <>
                 <DropdownMenuSeparator />
@@ -361,6 +357,22 @@ export function AssignmentBadge({
         )}
       </DropdownMenuContent>
     </DropdownMenu>
+    </>
+  );
+}
+
+/** Whose account the session runs under, as a dim footer below the move
+ *  entries. It used to open the menu, where people took it for the control
+ *  and clicked it over and over (ct-106893); the move entries lead now and
+ *  carry what a move costs themselves. */
+function RunnerAccountFooter({ conversationId, runnerName }: { conversationId: string; runnerName?: string }) {
+  const account = useSessionAccount(conversationId);
+  if (!runnerName && !account) return null;
+  return (
+    <>
+      <DropdownMenuSeparator />
+      {runnerName && <div className="px-2 pt-1 text-meta text-sol-text-dim">Runs under {runnerName}’s account</div>}
+      <SessionAccountLine conversationId={conversationId} className="px-2 pb-1 pt-0 text-meta text-sol-text-dim" />
     </>
   );
 }
