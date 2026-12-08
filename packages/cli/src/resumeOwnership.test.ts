@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { adoptConversationForResume, describeResumeOwnership } from "./resumeOwnership.js";
-import { QUEUED_RESUME_REFUSAL } from "@codecast/shared/contracts";
+import { QUEUED_RESUME_REFUSAL, QUEUED_RESUME_WORDS } from "@codecast/shared/contracts";
 
 const HERE = "c5900012aaaaaaaa";
 const LAPTOP = "4e2cfe0d258fb56c";
@@ -31,7 +31,7 @@ describe("adoptConversationForResume", () => {
     expect(looked.moves).toEqual([]);
     const moved = deps(LAPTOP, new Error(`[CONVEX M(devices:moveSessionToDevice)] Uncaught Error: ${QUEUED_RESUME_REFUSAL}`));
     expect(await adoptConversationForResume(moved.deps, "/p")).toEqual({ kind: "queued" });
-    expect(describeResumeOwnership(fromLookup, "jx7a66w")).toBe(QUEUED_RESUME_REFUSAL);
+    expect(describeResumeOwnership(fromLookup, "jx7a66w")).toBe(QUEUED_RESUME_WORDS);
   });
 
   it("moves a session another machine owns onto this one, at the launch path", async () => {

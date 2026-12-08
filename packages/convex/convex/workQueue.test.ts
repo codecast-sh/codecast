@@ -414,6 +414,9 @@ describe("move and Start now", () => {
     let list = await w.asUser.query(api.workQueue.list, {});
     expect(list.rows.map((r: any) => r.starts_on)).toEqual([null, null, null, null]);
     expect(list.machines.find((m: any) => m.device_id === "aws").room.state).toBe("room");
+    // Each waiting row says why: the machine closest to room and what it lacks.
+    expect(list.rows[0].waiting).toEqual({ device_id: "big", name: "big", why: "memory", free: 2 * GB });
+    expect(list.rows[1].waiting).toMatchObject({ device_id: "mini", why: "memory" });
 
     await w.setMachine("big", { free: 40 * GB });
     await w.setMachine("mini", { free: 20 * GB });
@@ -422,6 +425,8 @@ describe("move and Start now", () => {
     // Top first onto the freest machine; the pinned row onto its pin; each machine then waits its spacing.
     expect(preview).toEqual([["r1", "big"], ["r2", "mini"], ["r3", null], ["r4", null]]);
     expect(list.rows[0].starts_on).toEqual({ device_id: "big", name: "big" });
+    // A row the next drain starts has no reason; one behind it waits on that start's spacing.
+    expect(list.rows.map((r: any) => r.waiting?.why ?? null)).toEqual([null, null, "spacing", "spacing"]);
 
     await w.drain();
     expect(await w.starts()).toEqual(preview.filter(([, d]) => d).map(([c, d]) => ({ conversation: { r1, r2 }[c as "r1" | "r2"], device: d })));

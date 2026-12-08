@@ -29,7 +29,7 @@ import { isBackgroundBashToolCall } from "../../monitorRows";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { copyToClipboard } from "../../../lib/utils";
 import { usePendingMessageStatus, queuedToStartIn } from "../../../hooks/useSyncPendingPermissions";
-import { extractAgentSetup, hasAgentSetupMarker, isHostedAgentType, queuedWords, stripMentionContext, stripPastedContent } from "@codecast/shared/contracts";
+import { extractAgentSetup, hasAgentSetupMarker, isHostedAgentType, stripMentionContext, stripPastedContent } from "@codecast/shared/contracts";
 import { AgentToolSetupCard } from "./AgentToolSetupCard";
 import { SentFileBlock, type SentFileData } from "../../tools/SentFileBlock";
 import { useImageGallery, useGalleryMessageId } from "../../ImageGallery";
@@ -51,6 +51,7 @@ import { ContextMenu, useContextMenu, CtxItem, CtxSeparator } from "../../ui/con
 import { pendingBannerState, pendingRetryClientId, pendingCancelRef, pendingMessageCanRetry, pendingMessageReachedSession, pendingMessageHoldReason, pendingMessageHoldScreen, isActiveAgentStatus, isBootingAgentStatus, isAliveIdleStatus, type LiveAgentStatus } from "../../../lib/pendingBanner";
 import { cancelPendingSend } from "../../../lib/cancelPendingSend";
 import { HeldTerminalScreen } from "../HeldTerminalScreen";
+import { QueuedStartLine } from "../QueuedStartLine";
 import { PendingDeliveryNote } from "../../PendingDeliveryNote";
 import { useIsHostedConversation } from "../../../hooks/useConversationAgentType";
 import { ghostRestartContextFor, deriveRestartStage } from "../../../hooks/useSessionRestart";
@@ -748,12 +749,8 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
           is asleep says so the moment the message is sent (PendingDeliveryNote). */}
       {isPending && !holdReason && !messageReachedSession && (
       <PendingDeliveryNote state={bannerState} restartInFlight={retrying} conversationId={conversationId} onCancel={handleCancelPending} cancelling={cancelState !== "idle"}>
-      {bannerState === "waiting_to_start" && (
-        <div className="flex items-center flex-wrap gap-2 mt-2 pl-8 text-xs text-sol-text-muted" data-testid="pending-message-waiting-to-start">
-          <span className="w-1.5 h-1.5 rounded-full bg-sol-text-dim/70 flex-shrink-0" />
-          <span>Waiting to start · <Link href="/resources#queue" onClick={(e) => e.stopPropagation()} className="underline decoration-sol-text-dim/50 underline-offset-2 hover:decoration-current">{queuedWords(queuedPlace)}</Link></span>
-          <CancelPendingButton onClick={handleCancelPending} disabled={cancelState !== "idle"} />
-        </div>
+      {bannerState === "waiting_to_start" && conversationId && (
+        <QueuedStartLine conversationId={conversationId} place={queuedPlace} cancel={<CancelPendingButton onClick={handleCancelPending} disabled={cancelState !== "idle"} />} />
       )}
       {/* A hosted conversation says its wait once, in the composer's status line. */}
       {bannerState === "queued" && !hostedConversation && (

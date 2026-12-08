@@ -38,9 +38,11 @@ import {
   respacedKeys,
   roomOf,
   startNowDevice,
+  waitReason,
   type QueueDevice,
   type QueueSample,
   type QueueStart,
+  type QueueWait,
   type Room,
 } from "@codecast/shared/contracts";
 
@@ -390,6 +392,8 @@ export type QueueRow = {
   queued_at: number;
   /** The machine the next drain starts it on, as things stand: null while it waits. */
   starts_on: { device_id: string; name: string } | null;
+  /** Why it waits (shared/contracts waitReason) and the machine's name: null when it starts next. */
+  waiting: (QueueWait & { name: string }) | null;
 };
 /** A typecheck ask waiting on a machine for a watcher slot (the machine's report, cli checkCapacity listQueue). */
 export type QueueJob = {
@@ -428,7 +432,7 @@ export const list = query({
       });
     }
     const rows = (await queuedRows(ctx, userId)).filter((r) => !leftForGood(r));
-    const startsOn = await drainPreview(ctx, userId, rows, machines, now);
+    const { startsOn, waits } = await drainPreview(ctx, userId, rows, machines, now);
     // A chip only for a priority the viewer owns or may read (a worker's parent's may be a teammate's),
     // numbered as they see the list (positionOf); the row's rank and order stay.
     const memo: RankMemo = rankMemo();
@@ -441,6 +445,7 @@ export const list = query({
       const linked: Doc<"priorities"> | null = priorityId ? await ctx.db.get(priorityId) : null;
       const p = linked && (await mayRead(linked)) ? linked : null;
       const startDevice = startsOn.get(String(r._id)) ?? null;
+      const wait = waits.get(String(r._id)) ?? null;
       const pin = r.start_queue?.device ?? null;
       const author: Doc<"users"> | null = r.author_user_id && r.author_user_id !== userId ? await ctx.db.get(r.author_user_id) : null;
       out.push({
@@ -456,6 +461,7 @@ export const list = query({
         pinned: pin ? { device_id: pin, name: names.get(pin) ?? pin } : null,
         queued_at: r.start_queue?.at ?? r._creationTime,
         starts_on: startDevice ? { device_id: startDevice, name: names.get(startDevice) ?? startDevice } : null,
+        waiting: wait ? { ...wait, name: names.get(wait.device_id) ?? wait.device_id } : null,
       });
     }
     return { on, rows: out, machines: shown };
@@ -505,20 +511,28 @@ function waitingJobsReader(ctx: Ctx, viewer: Id<"users">) {
  * only): top of the queue first, each on the machine with room that has the
  * most free memory, and a machine that takes one is spaced as a start stamps
  * it. A row that starts on its normal route (the feature off, no machine big
- * enough to hold it back) names no machine.
+ * enough to hold it back) names no machine. `waits`: why each row the drain
+ * would skip waits, read off the same fleet, so a row behind one about to
+ * start reads as spaced.
  */
-async function drainPreview(ctx: Ctx, userId: Id<"users">, rows: Doc<"conversations">[], machines: Machine[], now: number): Promise<Map<string, string>> {
-  const out = new Map<string, string>();
-  if (rows.length === 0 || !(await workspaceHasFeature(ctx, { user_id: userId }, "work_queue"))) return out;
+async function drainPreview(ctx: Ctx, userId: Id<"users">, rows: Doc<"conversations">[], machines: Machine[], now: number): Promise<{ startsOn: Map<string, string>; waits: Map<string, QueueWait> }> {
+  const startsOn = new Map<string, string>();
+  const waits = new Map<string, QueueWait>();
+  if (rows.length === 0 || !(await workspaceHasFeature(ctx, { user_id: userId }, "work_queue"))) return { startsOn, waits };
   const fleet = machines.map((m) => ({ device: { ...m.device }, sample: m.sample }));
   for (const r of rows) {
     if (r.migration) continue;
     const placement = placeStart(queueStartOf(r), fleet, now);
-    if (!placement.start || !placement.device) continue;
-    out.set(String(r._id), placement.device);
+    if (!placement.start) {
+      const wait = waitReason(queueStartOf(r), fleet, now);
+      if (wait) waits.set(String(r._id), wait);
+      continue;
+    }
+    if (!placement.device) continue;
+    startsOn.set(String(r._id), placement.device);
     fleet.find((m) => m.device.device_id === placement.device)!.device.queue_started_at = now;
   }
-  return out;
+  return { startsOn, waits };
 }
 
 /** The caller's queued sessions' places (1 = next), by conversation id: what an inbox card shows as "Queued · Nth". */

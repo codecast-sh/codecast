@@ -38,9 +38,17 @@ export type QueueDevice = {
 /** The latest resource sample a machine reported (machine_resources.snapshot.sample). */
 export type QueueSample = { at: number; memoryTotal: number; memoryAvailable: number; pressure: ResourcePressure };
 
+/**
+ * Why a machine has no room, the first condition roomOf finds failed:
+ * "unavailable" (offline, reserved, or no report within RESOURCE_STALE_MS),
+ * "memory" (under QUEUE_MIN_FREE_BYTES free), "pressure" (not "normal"),
+ * "spacing" (a queued start went there within QUEUE_START_SPACING_MS).
+ */
+export type RoomHold = "unavailable" | "memory" | "pressure" | "spacing";
+
 export type Room =
   | { state: "room"; free: number }
-  | { state: "full"; free: number | null }
+  | { state: "full"; free: number | null; why: RoomHold }
   | { state: "too_small"; total: number };
 
 /**
@@ -54,14 +62,12 @@ export type Room =
 export function roomOf(device: QueueDevice, sample: QueueSample | null | undefined, now: number): Room {
   if (sample && sample.memoryTotal < QUEUE_MIN_TOTAL_BYTES) return { state: "too_small", total: sample.memoryTotal };
   const fresh = !!sample && now - sample.at <= RESOURCE_STALE_MS;
-  const free = fresh ? sample!.memoryAvailable : null;
-  const room = device.online
-    && !isReservedDevice(device)
-    && fresh
-    && sample!.memoryAvailable >= QUEUE_MIN_FREE_BYTES
-    && sample!.pressure === "normal"
-    && !(device.queue_started_at !== undefined && now - device.queue_started_at < QUEUE_START_SPACING_MS);
-  return room ? { state: "room", free: sample!.memoryAvailable } : { state: "full", free };
+  if (!device.online || isReservedDevice(device) || !fresh) return { state: "full", free: fresh ? sample!.memoryAvailable : null, why: "unavailable" };
+  const free = sample!.memoryAvailable;
+  if (free < QUEUE_MIN_FREE_BYTES) return { state: "full", free, why: "memory" };
+  if (sample!.pressure !== "normal") return { state: "full", free, why: "pressure" };
+  if (device.queue_started_at !== undefined && now - device.queue_started_at < QUEUE_START_SPACING_MS) return { state: "full", free, why: "spacing" };
+  return { state: "room", free };
 }
 
 /** The sort key a queued session is stored under: rank first, then arrival. */
@@ -118,13 +124,16 @@ export type Placement = { start: true; device: string | null } | { start: false 
  * stopped, never strands it. With one, it starts on the
  * machine with room that has the most free memory, else it waits.
  */
-export function placeStart(
-  start: QueueStart,
-  machines: Array<{ device: QueueDevice; sample: QueueSample | null | undefined }>,
-  now: number,
-): Placement {
-  const able = machines.filter((m) => m.device.online && !isReservedDevice(m.device) && canRun(start, m.device));
-  const big = able.filter((m) => m.sample && now - m.sample.at <= RESOURCE_STALE_MS && m.sample.memoryTotal >= QUEUE_MIN_TOTAL_BYTES);
+type FleetMachine = { device: QueueDevice; sample: QueueSample | null | undefined };
+
+/** The machines that can hold this start back: online, unreserved, able to run it, big enough and freshly reported. */
+function holders(start: QueueStart, machines: FleetMachine[], now: number): FleetMachine[] {
+  return machines.filter((m) => m.device.online && !isReservedDevice(m.device) && canRun(start, m.device)
+    && !!m.sample && now - m.sample.at <= RESOURCE_STALE_MS && m.sample.memoryTotal >= QUEUE_MIN_TOTAL_BYTES);
+}
+
+export function placeStart(start: QueueStart, machines: FleetMachine[], now: number): Placement {
+  const big = holders(start, machines, now);
   if (big.length === 0) return { start: true, device: null };
   let best: { id: string; free: number } | null = null;
   for (const m of big) {
@@ -134,15 +143,39 @@ export function placeStart(
   return best ? { start: true, device: best.id } : { start: false };
 }
 
+/** Why a start waits: the machine it waits on and what roomOf found failed there. */
+export type QueueWait = { device_id: string; why: Exclude<RoomHold, "unavailable">; free: number };
+
+/**
+ * Why placeStart holds this start, or null when it would start now. Every
+ * machine that can hold it back is full; this names the one closest to taking
+ * it (the most free memory) and the condition roomOf failed there.
+ */
+export function waitReason(start: QueueStart, machines: FleetMachine[], now: number): QueueWait | null {
+  if (placeStart(start, machines, now).start) return null;
+  let best: QueueWait | null = null;
+  for (const m of holders(start, machines, now)) {
+    const room = roomOf(m.device, m.sample, now);
+    // A holder is online, unreserved and fresh, so its room is never "unavailable".
+    if (room.state !== "full" || room.why === "unavailable") continue;
+    if (!best || room.free! > best.free) best = { device_id: m.device.device_id, why: room.why, free: room.free! };
+  }
+  return best;
+}
+
+/** "jb-m5-max has 9 GB free, needs 16 GB": a wait as /resources, the conversation and `cast queue` say it. */
+export function waitWords(wait: QueueWait, machineName: string): string {
+  if (wait.why === "memory") return `${machineName} has ${Math.floor(wait.free / GB)} GB free, needs ${QUEUE_MIN_FREE_BYTES / GB} GB`;
+  if (wait.why === "pressure") return `${machineName} is under memory pressure`;
+  return `another session just started on ${machineName}`;
+}
+
 /**
  * Where "Start now" sends a queued session, room or not: its pinned machine,
  * else the machine that can run it with the most free memory in its latest
  * sample, else null for the normal route.
  */
-export function startNowDevice(
-  start: QueueStart,
-  machines: Array<{ device: QueueDevice; sample: QueueSample | null | undefined }>,
-): string | null {
+export function startNowDevice(start: QueueStart, machines: FleetMachine[]): string | null {
   if (start.pinned) return start.pinned;
   let best: { id: string; free: number } | null = null;
   for (const m of machines) {
@@ -158,6 +191,12 @@ export function startNowDevice(
  * the CLI's own agent would bring the session up twice.
  */
 export const QUEUED_RESUME_REFUSAL = "This session is waiting in the work queue. Press Start now on /resources, or run `cast queue` to see its place.";
+
+/**
+ * What `cast resume` prints for that refusal. QUEUED_RESUME_REFUSAL stays the
+ * server's error text unchanged, since released CLIs recognise the refusal by it.
+ */
+export const QUEUED_RESUME_WORDS = "This session is waiting in the work queue. Press Start now in its conversation or on /resources, or run `cast queue` to see its place and why it waits.";
 
 /** "1st", "2nd", "3rd", "11th": a place in the queue as words read it. */
 export function ordinal(n: number): string {

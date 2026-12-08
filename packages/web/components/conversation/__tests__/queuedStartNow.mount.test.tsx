@@ -104,3 +104,30 @@ test("Start now on /resources is visible without hovering its row", () => {
   expect(button).not.toMatch(/\sopacity-0[\s"]/);
   expect(button).not.toContain("group-hover:opacity-100");
 });
+
+test("the waiting line says which machine it waits on and why, for each condition", () => {
+  const GB = 1024 ** 3;
+  const cases: Array<[any, string]> = [
+    [{ device_id: "d1", name: "jb-m5-max", why: "memory", free: 9 * GB }, "jb-m5-max has 9 GB free, needs 16 GB"],
+    [{ device_id: "d1", name: "jb-m5-max", why: "pressure", free: 30 * GB }, "jb-m5-max is under memory pressure"],
+    [{ device_id: "d1", name: "jb-m5-max", why: "spacing", free: 30 * GB }, "another session just started on jb-m5-max"],
+  ];
+  for (const [waiting, words] of cases) {
+    useInboxStore.setState({
+      sessions: { [CONV]: { _id: CONV, session_id: "s-q", agent_type: "claude_code", title: "Queued", message_count: 0, updated_at: Date.now(), start_queue_key: 7 } },
+      workQueuePlaces: { [CONV]: 2 },
+      workQueue: { rows: [{ id: CONV, place: 2, waiting }], machines: [{ device_id: "d1", name: "jb-m5-max" }] },
+    } as any);
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    act(() => root.render(
+      <MemoryRouter><UserPrompt content="please review" timestamp={Date.now()} messageId="pm-1" conversationId={CONV as any} isPending /></MemoryRouter>,
+    ));
+    const line = host.querySelector("[data-testid=pending-message-waiting-to-start]");
+    expect(line?.textContent).toContain("Queued · 2nd");
+    expect(host.querySelector("[data-testid=pending-message-wait-reason]")?.textContent).toBe(` · ${words}`);
+    act(() => root.unmount());
+    host.remove();
+  }
+});

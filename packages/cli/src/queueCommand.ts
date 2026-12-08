@@ -12,11 +12,15 @@ import { INTERACTIVE_JOB_SLOTS_DIR } from "./interactiveJob.js";
 import { listFileSlots, type SlotEntry } from "./lockFile.js";
 import { machineCap } from "./machineCaps.js";
 import { listMachineSlots } from "./machineSlot.js";
-import { ordinal, queueAhead, queuedLabel, type SlotRow } from "@codecast/shared/contracts";
+import { ordinal, queueAhead, queuedLabel, waitWords, type QueueWait, type SlotRow } from "@codecast/shared/contracts";
 
 type WorkerRow = SlotRow & { title: string | null };
 /** A session waiting in the work queue for a machine with room (convex/workQueue.ts list). */
-export type StartQueueRow = { id: string; short_id: string | null; title: string | null; place: number; rank: number | null; queued_at: number };
+export type StartQueueRow = {
+  id: string; short_id: string | null; title: string | null; place: number; rank: number | null; queued_at: number;
+  /** Why it waits; absent from an older server. */
+  waiting?: (QueueWait & { name: string }) | null;
+};
 
 export type QueueReport = {
   check: { cap: number; memory?: { heldBytes: number; budgetBytes: number }; running: Array<{ project: string; root: string; pid: number; checking: boolean; errors?: number; holdBytes?: number }>; waiting: Array<{ project: string; root: string; pid: number; at: number }> };
@@ -119,6 +123,7 @@ export function renderQueueReport(r: QueueReport, now = Date.now()): string {
     lines.push(`Waiting to start  ${rows.length ? `${rows.length} waiting for a machine with room` : "nothing waiting"}`);
     for (const s of rows) {
       lines.push(`  ${ordinal(s.place)}  ${(s.short_id ?? s.id.slice(0, 7))}  ${s.rank === null ? "no priority" : `rank ${s.rank}`}, waiting ${ago(s.queued_at, now)}  ${s.title ?? ""}`.trimEnd());
+      if (s.waiting) lines.push(`       waiting because ${waitWords(s.waiting, s.waiting.name)}`);
     }
   }
 
