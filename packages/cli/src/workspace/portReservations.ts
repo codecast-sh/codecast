@@ -91,7 +91,7 @@ function psIdentity(pid: number): { pgid?: number; started?: string } {
 
 let ownIdentity: { pgid?: number; started?: string } | undefined;
 
-/** Whether the lock owner's pid is dead. */
+/** Whether the lock owner's pid is dead; a negative pid asks whether a process group has no member left. */
 function pidDead(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -118,14 +118,7 @@ function pidReused(pid: number, started: string): boolean {
  */
 function ownerLeftProcesses(holder: { pid: number; pgid: number }): boolean {
   const group = holder.pgid;
-  if (group === holder.pid) {
-    try {
-      process.kill(-group, 0);
-      return true;
-    } catch (error) {
-      return (error as NodeJS.ErrnoException).code !== "ESRCH";
-    }
-  }
+  if (group === holder.pid) return !pidDead(-group);
   if (process.platform !== "darwin") return true;
   const ps = spawnSync("ps", ["-A", "-o", "pid=,ppid=,pgid="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 });
   if (ps.status !== 0) return true;
@@ -133,15 +126,6 @@ function ownerLeftProcesses(holder: { pid: number; pgid: number }): boolean {
     const [pid, ppid, pgid] = line.trim().split(/\s+/).map(Number);
     return pgid === group && ppid === 1 && pid !== group;
   });
-}
-
-function groupEmpty(group: number): boolean {
-  try {
-    process.kill(-group, 0);
-    return false;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ESRCH";
-  }
 }
 
 /** Remove a dead owner's lock, once: under a takeover claim (one waiter at a time), and only while the lock still holds
@@ -202,14 +186,15 @@ function tryReservationLock(file: string, owner: ReservationLockOwner): boolean 
 }
 
 /** How long a dead owner's operation holds its workspace when what it left cannot be counted: it ran inside another
- *  process's group, or an older cast recorded no group. Nothing an operation starts (a `git worktree add`, a setup
+ *  process's group that still has members, or an older cast recorded no group. Nothing an operation starts (a `git worktree add`, a setup
  *  install) runs on for an hour after the operation began. */
 const UNCOUNTED_OPERATION_HOLD_MS = 60 * 60_000;
 
 /**
  * Whether a dead owner's operation may still have something running, so its file must stay. A group it led is counted
- * (ownerLeftProcesses), and so is one it may have led when an older cast recorded none; otherwise the file holds for
- * UNCOUNTED_OPERATION_HOLD_MS from when the operation began. Killed operations used to hold their workspace for good:
+ * (ownerLeftProcesses), and so is one it may have led when an older cast recorded none. Another process's group with
+ * no member left frees the file at once; otherwise the file holds for UNCOUNTED_OPERATION_HOLD_MS from when the
+ * operation began. Killed operations used to hold their workspace for good:
  * on Dec 1 union-line-2 kept 238 such files, each failing every acquire, heal and destroy of its name with
  * "interrupted operation" until a person removed it.
  */
@@ -219,7 +204,7 @@ function operationMayStillRun(holder: { pid: number; pgid?: number }, file: stri
   if (holder.pgid === holder.pid) return false;
   // A group with no member left runs nothing the operation started in it: a `timeout 120 cast ws acquire` killed by
   // its timeout ran inside timeout's group, and that name stayed refused for an hour after the whole group was gone.
-  if (holder.pgid !== undefined && groupEmpty(holder.pgid)) return false;
+  if (holder.pgid !== undefined && pidDead(-holder.pgid)) return false;
   try {
     return Date.now() - fs.statSync(file).mtimeMs < UNCOUNTED_OPERATION_HOLD_MS;
   } catch {
