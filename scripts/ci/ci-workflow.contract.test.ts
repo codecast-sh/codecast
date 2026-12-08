@@ -219,14 +219,12 @@ describe("typecheck", () => {
   const checkToml = Bun.TOML.parse(
     readFileSync(new URL("../../.codecast/check.toml", import.meta.url), "utf8"),
   ) as { projects: Record<string, string> };
-  // The matrix is one fromJSON expression: a push's groups, then a pull request's.
-  const matrixSets: Array<Array<{ key: string; programs: string }>> = [
-    ...String(jobs.typecheck.strategy.matrix.include).matchAll(/'(\[[^']*\])'/g),
-  ].map((m) => JSON.parse(m[1]));
+  // One set of groups for a push and a pull request alike.
+  const matrixSets: Array<Array<{ key: string; programs: string }>> = [jobs.typecheck.strategy.matrix.include];
   const run: string = jobs.typecheck.steps.find((step: any) => step.name === "Typecheck").run;
 
   test("covers every program in .codecast/check.toml exactly once, on a push and on a pull request", () => {
-    expect(matrixSets).toHaveLength(2);
+    expect(matrixSets[0].length).toBeGreaterThan(1);
     const expected = Object.keys(checkToml.projects).filter((p) => !NOT_IN_TYPECHECK_JOB.includes(p)).sort();
     for (const groups of matrixSets) {
       expect(groups.flatMap((g) => g.programs.split(" ")).sort()).toEqual(expected);
@@ -244,7 +242,7 @@ describe("typecheck", () => {
   test("restores build info on every run and saves it only from a push", () => {
     const restore = jobs.typecheck.steps.find((step: any) => String(step.uses ?? "").startsWith("actions/cache/restore@"));
     const save = jobs.typecheck.steps.find((step: any) => String(step.uses ?? "").startsWith("actions/cache/save@"));
-    expect(restore.with["restore-keys"].trim().split("\n")).toEqual(["tsbuildinfo-all-", "tsbuildinfo-${{ matrix.key }}-"]);
+    expect(restore.with["restore-keys"].trim().split("\n")).toEqual(["tsbuildinfo-${{ matrix.key }}-", "tsbuildinfo-all-"]);
     expect(save.if).toBe("github.event_name == 'push' && success()");
     expect(save.with.key).toBe(restore.with.key);
   });

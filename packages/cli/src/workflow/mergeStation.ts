@@ -703,11 +703,13 @@ async function recordDeploys(args: MergeStationArgs, url: string, steps: Outcome
   }
 }
 
-/** Record the merge as `cast line merge` does, and the deploys that went with it. */
+/** Record the merge as `cast line merge` does, and the deploys that went with it. A landing with no pull request is
+ *  cleared by its graph, which the server cannot see (clearDirect), so it records where the change landed as observed:
+ *  as a merge it would be refused for want of a role, a stamp or a person's Ship. */
 async function recordLanded(args: MergeStationArgs, url: string, sha: string, steps: Outcome[]): Promise<MergeStationResult> {
   const log = args.log ?? (() => {});
   try {
-    await args.post("/cli/line/merge/record", { run_id: args.runId, sha, branch: args.branch, into: args.into, pr_url: url });
+    await args.post("/cli/line/merge/record", { run_id: args.runId, sha, branch: args.branch, into: args.into, pr_url: url, ...(args.pr === null ? { observed: true } : {}) });
   } catch (err) {
     log(`merged, but the merge could not be recorded on the run: ${message(err)}`);
   }
