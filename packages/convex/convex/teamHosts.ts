@@ -16,6 +16,7 @@ import { requireUserOrToken } from "./lib/auth";
 import { verifyApiToken } from "./apiTokens";
 import { isTeamAdmin, isTeamMember } from "./privacy";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
+import { fleetAccount } from "./ccAccountsShared";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
@@ -413,6 +414,9 @@ export async function listTeamHostsFor(ctx: QueryCtx, userId: Id<"users">) {
           : null;
         if (report) reports.push(report as any);
         const online = !!device && now - device.last_seen < DEVICE_ONLINE_MS;
+        // The account the box's sessions run on: its keychain login, or a team
+        // pool copy carried by the fleet store when the member has no login.
+        const claudeEmail = fleetAccount(device?.cc_accounts, now).email;
         rows.push({
           _id: m._id,
           user_id: m.user_id,
@@ -426,10 +430,10 @@ export async function listTeamHostsFor(ctx: QueryCtx, userId: Id<"users">) {
           stalled: m.status === "joining" && now - m.requested_at > TEAM_HOST_JOIN_STALE_MS,
           device_id: m.device_id ?? undefined,
           online,
-          // Whether their own Claude login is on the box yet (the browser sign-in
-          // finishes a join); the account itself only to its owner.
-          claude_signed_in: !!device?.cc_accounts?.active_email,
-          claude_email: m.user_id === userId ? device?.cc_accounts?.active_email ?? undefined : undefined,
+          // Whether a Claude account runs their sessions on the box yet (their
+          // own browser sign-in, or a pool account); the account only to its owner.
+          claude_signed_in: !!claudeEmail,
+          claude_email: m.user_id === userId ? claudeEmail : undefined,
           // The viewer's own Claude sign-in on the box, while one runs: the
           // code-paste page to open and the flow to answer (submitLoginCode).
           login_flow: m.user_id === userId && device?.cc_login_flow
