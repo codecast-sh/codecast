@@ -95,10 +95,10 @@ describe("READS may default", () => {
   });
 
   test("a read names the real teams for an unmatched team name instead of sending it as an id", () => {
-    // `cast teams members union-mobile` sent "union-mobile" as team_id and got
+    // `cast teams members no-such-team` sent "no-such-team" as team_id and got
     // "Value does not match validator. Path: .team_id" back from the server.
-    expect(() => resolveWorkspaceForRead(roster(), "union-mobile")).toThrow(WorkspaceUnresolved);
-    expect(() => resolveWorkspaceForRead(roster(), "union-mobile")).toThrow(/No team matching "union-mobile"[\s\S]*Acme/);
+    expect(() => resolveWorkspaceForRead(roster(), "no-such-team")).toThrow(WorkspaceUnresolved);
+    expect(() => resolveWorkspaceForRead(roster(), "no-such-team")).toThrow(/No team matching "no-such-team"[\s\S]*Acme/);
   });
 });
 
