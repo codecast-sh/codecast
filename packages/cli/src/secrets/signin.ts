@@ -50,17 +50,17 @@ export function pickSignin(rows: readonly SecretMeta[], host: string, now: numbe
   );
 }
 
-/**
- * Is a cookie on `domain` part of the sign-in for `sites` (inSigninScope, the
- * rule the backend checks every write against)? Google's are never part of
- * any, as in every other carry.
- */
 /** The command that asks the person, with a Yes card, to save `signin` again from their own Chrome into the same row and workspace. */
 export function resaveSigninCommand(host: string, signin: Pick<SecretMeta, "name" | "workspace">): string {
   const where = signin.workspace.startsWith("team:") ? `--team ${signin.workspace.slice("team:".length)}` : "--personal";
   return `cast vault save-signin ${shellArg(host)} --from-chrome --name ${shellArg(signin.name)} ${where}`;
 }
 
+/**
+ * Is a cookie on `domain` part of the sign-in for `sites` (inSigninScope, the
+ * rule the backend checks every write against)? Google's are never part of
+ * any, as in every other carry.
+ */
 export function inSiteScope(domain: string, sites: readonly string[]): boolean {
   return !keepsOwnLogin(domain) && inSigninScope(domain, sites);
 }

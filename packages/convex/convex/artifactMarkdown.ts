@@ -84,23 +84,26 @@ export async function renderMarkdownBody(md: string): Promise<string> {
 
 
 // The palette of codecast's Modern style: neutral surfaces, a near-black ink
-// with a green cast, and the verdigris accent.
+// with a green cast, and the verdigris accent. The page (--md-page) is the
+// app's background and the document sits on it as an outlined sheet (--md-bg).
 // Syntax colours stay the web app's. Written once per scheme and emitted twice
 // for dark, because dark applies either by choice (data-theme) or by the OS
 // when the reader has made no choice.
 const MD_LIGHT = `
   color-scheme: light;
-  --md-bg: #ffffff; --md-head: #111614; --md-ink: #2a322f; --md-mut: #5d6662; --md-dim: #8b9490;
+  --md-page: #f4f5f3; --md-bg: #ffffff; --md-head: #111614; --md-ink: #2a322f; --md-mut: #5d6662; --md-dim: #8b9490;
   --md-line: rgba(17,22,20,.1); --md-card: #f6f7f5; --md-raise: #ffffff; --md-soft: rgba(17,22,20,.055);
-  --md-accent: #1f7a6b; --md-link: #1a6c5e; --md-mark: rgba(234,179,8,.24);
+  --md-accent: #1f7a6b; --md-link: #1a6c5e; --md-mark: rgba(234,179,8,.24); --md-quote: #c9cfcc;
+  --md-shadow: 0 1px 2px rgba(16,24,22,.04), 0 18px 40px -24px rgba(16,24,22,.2);
   --md-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.2 8.3 2.5 2.5 5.1-5.4'/%3E%3C/svg%3E");
   --md-k: #859900; --md-s: #2aa198; --md-n: #d33682; --md-f: #268bd2; --md-c: #8b9490;
   --md-t: #b58900; --md-v: #cb4b16; --md-b: #dc322f;`;
 const MD_DARK = `
   color-scheme: dark;
-  --md-bg: #171b1a; --md-head: #f1f3f2; --md-ink: #d2d8d5; --md-mut: #9aa39f; --md-dim: #6c7571;
+  --md-page: #101312; --md-bg: #171b1a; --md-head: #f1f3f2; --md-ink: #d2d8d5; --md-mut: #9aa39f; --md-dim: #6c7571;
   --md-line: rgba(255,255,255,.085); --md-card: #1d2220; --md-raise: #212725; --md-soft: rgba(255,255,255,.07);
-  --md-accent: #5dbfa9; --md-link: #72c9b5; --md-mark: rgba(234,179,8,.26); --md-c: #6c7571;
+  --md-accent: #5dbfa9; --md-link: #72c9b5; --md-mark: rgba(234,179,8,.26); --md-quote: #3a423f;
+  --md-shadow: 0 1px 2px rgba(0,0,0,.4), 0 20px 48px -24px rgba(0,0,0,.7); --md-c: #6c7571;
   --md-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23101312' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.2 8.3 2.5 2.5 5.1-5.4'/%3E%3C/svg%3E");`;
 
 const MONO = `"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace`;
@@ -319,7 +322,7 @@ const MD_SCRIPT = `<script>(function(){
     var v=function(k){var x=t[k];return typeof x==="string"&&/^[^;{}<>]+$/.test(x)?x:null;};
     var bg=v("sol-bg"),tx=v("sol-text");
     if(!bg||!tx) return;
-    var map={"md-bg":bg,"md-head":tx,"md-ink":v("sol-text-secondary")||tx,"md-mut":v("sol-text-muted"),"md-dim":v("sol-text-dim"),
+    var map={"md-page":bg,"md-bg":bg,"md-head":tx,"md-ink":v("sol-text-secondary")||tx,"md-mut":v("sol-text-muted"),"md-dim":v("sol-text-dim"),
       "md-card":v("sol-bg-alt"),"md-raise":v("sol-card"),"md-accent":v("sol-cyan"),"md-link":v("sol-cyan"),
       "md-k":v("sol-green"),"md-s":v("sol-cyan"),"md-n":v("sol-magenta"),"md-f":v("sol-blue"),"md-c":v("sol-text-dim"),
       "md-t":v("sol-yellow"),"md-v":v("sol-orange"),"md-b":v("sol-red")};
@@ -368,6 +371,9 @@ ${MD_THEME_BOOT}
     border: 1px solid var(--md-line); border-radius: 14px; box-shadow: var(--md-shadow);
     padding: clamp(36px, 6vw, 64px) clamp(28px, 7vw, 76px) clamp(40px, 6vw, 72px);
     animation: md-rise .6s cubic-bezier(.2,.7,.2,1) both; }
+  /* A table wider than the text column spreads past it, centred, up to the viewport. */
+  main.md .tbl { width: max-content; min-width: 100%; max-width: min(calc(100vw - 64px), 72rem);
+    margin-left: 50%; transform: translateX(-50%); }
   @keyframes md-rise { from { opacity: 0; transform: translateY(8px); } }
   ::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
   .md-theme { all: unset; position: fixed; right: calc(18px + env(safe-area-inset-right)); bottom: calc(18px + env(safe-area-inset-bottom));
@@ -398,7 +404,10 @@ ${MD_THEME_BOOT}
   :root[data-theme-host] .md-theme { display: none; }
   @media (prefers-reduced-motion: reduce) { main { animation: none; } .md-theme svg { transition: none; } }
   @media (max-width: 640px) {
-    main { padding: 32px calc(22px + env(safe-area-inset-right)) calc(96px + env(safe-area-inset-bottom)) calc(22px + env(safe-area-inset-left)); }
+    html, body { background: var(--md-bg); }
+    body { padding: 0 0 calc(96px + env(safe-area-inset-bottom)); }
+    main { border: 0; border-radius: 0; box-shadow: none;
+      padding: 28px calc(22px + env(safe-area-inset-right)) 0 calc(22px + env(safe-area-inset-left)); }
     .md .anchor { display: none; } .md h1 { font-size: 1.75em; }
   }
   @media print {
