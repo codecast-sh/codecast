@@ -33,6 +33,7 @@ import { useInboxStore } from "../store/inboxStore";
 import { bridge, isDesktop, isDetachedTabWindow } from "./desktop";
 import { routeElsewhere } from "./desktopApps";
 import { appPathOf } from "./browserPane";
+import { settingsSectionForPath } from "./settingsSections";
 import { pathLabel, conversationTabPath, inboxTabSessionId } from "./pathLabel";
 import { interceptSettingsNav, isNonTabRoute, shouldUseTabRouting, tabNavigate } from "../src/compat/tabRouting";
 
@@ -205,7 +206,8 @@ export function inAppPath(href: string | null | undefined): string | null {
   if (typeof href !== "string") return null;
   if (href.startsWith("/") && !href.startsWith("//")) return href;
   const path = appPathOf(href);
-  return path && !isNonTabRoute(path) ? path : null;
+  // A settings section sits outside the tab shell but opens in place, as the settings dialog.
+  return path && (!isNonTabRoute(path) || settingsSectionForPath(path)) ? path : null;
 }
 
 export function navigateHere(path: string): void {
