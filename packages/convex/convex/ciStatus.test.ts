@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { commitStatusOf, post } from "./ciStatus";
+import { commitStatusOf, leaseStatusOf, post } from "./ciStatus";
 
 // Our runner's verdict as a GitHub commit status (`codecast/<name>`): what each run reads as, and the post through
 // the App's installation token. Synthetic data only.
@@ -45,5 +45,23 @@ describe("post", () => {
     const r = await (post as any)._handler(ctxWith(row(), { statuses: "read" }), args);
     expect(r.posted).toBe(false);
     expect(r.reason).toContain("statuses: write");
+  });
+});
+
+describe("leaseStatusOf", () => {
+  const lease = (over: Record<string, unknown>) => ({ status: "done", event: "push", ...over }) as any;
+  test("pending from the moment a commit is queued, and while a host runs it", () => {
+    expect(leaseStatusOf(lease({ status: "queued" }), "union-ci")).toEqual({ state: "pending", description: "union-ci run queued", context: "codecast/union-ci" });
+    expect(leaseStatusOf(lease({ status: "running", host: "union-line-3" }), "union-ci")?.description).toBe("union-ci run running on union-line-3");
+    expect(leaseStatusOf(lease({ status: "queued", event: "pull_request" }), "union-ci")?.description).toBe("union-ci landing run queued");
+  });
+
+  test("a lease that ends without a verdict says so; success and failure are left to the recorded run", () => {
+    expect(leaseStatusOf(lease({ conclusion: `superseded by ${"cd".repeat(20)}` }), "union-ci")).toEqual({ state: "error", description: `superseded by ${"cd".repeat(20)}`, context: "codecast/union-ci" });
+    expect(leaseStatusOf(lease({ conclusion: "superseded" }), "union-ci")?.state).toBe("error");
+    expect(leaseStatusOf(lease({ conclusion: "infra" }), "union-ci")?.state).toBe("error");
+    expect(leaseStatusOf(lease({ conclusion: "not_triggered" }), "union-ci")).toEqual({ state: "success", description: "not triggered: no CI job runs for this change", context: "codecast/union-ci" });
+    expect(leaseStatusOf(lease({ conclusion: "success" }), "union-ci")).toBeNull();
+    expect(leaseStatusOf(lease({ conclusion: "failure" }), "union-ci")).toBeNull();
   });
 });

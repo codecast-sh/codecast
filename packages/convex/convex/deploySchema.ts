@@ -175,6 +175,8 @@ export const deployTables = {
     repository: v.string(),
     branch: v.string(),
     lanes: v.array(v.union(v.literal("linux"), v.literal("darwin"))),
+    // The runner's name its verdicts carry (`union-ci`): the commit status context `codecast/<name>` its leases post.
+    name: v.optional(v.string()),
     last_host: v.string(),
     registered_at: v.number(),
     updated_at: v.number(),

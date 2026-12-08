@@ -219,3 +219,34 @@ describe("queueing from GitHub's webhooks, while every pool host sleeps", () => 
     expect(demand).toEqual([{ repository: REPO, team_id: w.team, lane: "linux", waiting: 2, running: 1, oldest_queued_at: expect.any(Number), busy_hosts: ["codecast-ci-1"] }]);
   });
 });
+
+describe("a lease's GitHub status", () => {
+  test("a pool keeps its runner's name, and a queued lease is read for posting with that name and the App's installation", async () => {
+    const { t, as, host } = await setup();
+    // A token is minted only from an installation that covers the repository: acme's covers all of its repositories.
+    await t.run(async (ctx) => { for (const i of await ctx.db.query("github_app_installations").collect()) await ctx.db.patch(i._id, { repository_selection: "all" } as any); });
+    await as(host).mutation(api.ciLeases.registerPool, { repository: REPO, branch: "main", lanes: ["linux"], host: "union-line-3", name: "union-ci" });
+    await as(host).mutation(api.ciLeases.registerPool, { repository: REPO, branch: "main", lanes: ["linux"], host: "union-line-4" });
+    await expect(as(host).mutation(api.ciLeases.registerPool, { repository: REPO, branch: "main", lanes: ["linux"], host: "h", name: "union ci" })).rejects.toThrow(/not a runner name/);
+    await as(host).mutation(api.ciLeases.enqueue, { repository: REPO, lane: "linux", commits: [{ sha: SHA }] });
+    const { lease, scheduled } = await t.run(async (ctx) => ({
+      lease: (await ctx.db.query("ci_leases").collect())[0],
+      scheduled: (await ctx.db.system.query("_scheduled_functions").collect()).map((f: any) => f.name),
+    }));
+    expect(scheduled).toContain("ciStatus:postLease");
+    const read = await t.query(internal.ciStatus.leaseForPost, { lease_id: lease._id });
+    expect(read).toMatchObject({ name: "union-ci", installation_id: 1, lease: { status: "queued", sha: SHA } });
+  });
+
+  test("every change of a lease schedules its post: claim, finish and release each add one", async () => {
+    const { t, as, host } = await setup();
+    const count = () => t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((f: any) => f.name === "ciStatus:postLease").length);
+    await as(host).mutation(api.ciLeases.claim, { ...key, host: "h1", run_id: "r1" });
+    expect(await count()).toBe(1);
+    await as(host).mutation(api.ciLeases.release, { ...key, host: "h1", run_id: "r1" });
+    expect(await count()).toBe(2);
+    await as(host).mutation(api.ciLeases.claim, { ...key, host: "h2", run_id: "r2" });
+    await as(host).mutation(api.ciLeases.finish, { ...key, host: "h2", run_id: "r2", conclusion: "not_triggered" });
+    expect(await count()).toBe(4);
+  });
+});
