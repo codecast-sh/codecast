@@ -278,17 +278,28 @@ export async function runPaneFinished(
 }
 
 /**
- * The pids under `pid`, "" when it has none, null when pgrep could not say.
- * pgrep exits 1 for no match; a timeout or a failed fork under load is not
- * that answer, and reading it as one ended a live run 88 s after its launch
- * at a load of 500 (tr-1474, 2026-10-17).
+ * The pids under `pid`, "" when it has none, null when the process table could
+ * not say. pgrep exits 1 for no match; a timeout or a failed fork under load is
+ * not that answer, and reading it as one ended a live run 88 s after its launch
+ * at a load of 500 (tr-1474, 2026-10-17). An empty listing is believed only
+ * when the same probe can see the pane's own process: under the 2026-12-08 load
+ * listers exited 0 with no output at all (`ps aux` gave 0 lines), and each such
+ * burst read live runs as finished and killed them (tr-15620).
  */
 export async function paneChildren(pid: string, exec: (cmd: string) => Promise<{ stdout: string }> = execAsync): Promise<string | null> {
+  let children: string;
   try {
-    return (await exec(`pgrep -P ${pid}`)).stdout;
+    children = (await exec(`pgrep -P ${pid}`)).stdout;
   } catch (err) {
     const e = err as { code?: unknown; killed?: boolean; signal?: unknown };
-    return e.code === 1 && !e.killed && !e.signal ? "" : null;
+    if (!(e.code === 1 && !e.killed && !e.signal)) return null;
+    children = "";
+  }
+  if (children.trim()) return children;
+  try {
+    return (await exec(`ps -o pid= -p ${pid}`)).stdout.trim() === pid ? "" : null;
+  } catch {
+    return null;
   }
 }
 

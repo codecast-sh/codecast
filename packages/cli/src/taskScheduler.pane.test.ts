@@ -21,11 +21,26 @@ describe("runPaneFinished", () => {
 
   it("pgrep's no-match is no children; a timeout, a kill or a failed spawn is unknown", async () => {
     const fail = (e: object) => async () => { throw Object.assign(new Error("pgrep"), e); };
+    const seesPane = (pgrep: (cmd: string) => Promise<{ stdout: string }>) => async (cmd: string) =>
+      cmd.startsWith("ps ") ? { stdout: "    1\n" } : pgrep(cmd);
     expect(await paneChildren("1", async () => ({ stdout: "4300\n" }))).toBe("4300\n");
-    expect(await paneChildren("1", fail({ code: 1 }))).toBe("");
+    expect(await paneChildren("1", seesPane(fail({ code: 1 })))).toBe("");
+    expect(await paneChildren("1", seesPane(async () => ({ stdout: "" })))).toBe("");
     expect(await paneChildren("1", fail({ killed: true, signal: "SIGTERM" }))).toBeNull();
     expect(await paneChildren("1", fail({ code: 127 }))).toBeNull();
     expect(await paneChildren("1", fail({ code: "EAGAIN" }))).toBeNull();
+  });
+
+  // tr-15620 (2026-12-08): listers exited 0 with no output under load. An empty
+  // pgrep is no children only when the same probe can see the pane's own pid.
+  it("an empty listing that cannot see the pane itself is unknown, so a live run is not ended", async () => {
+    const blind = async () => ({ stdout: "" });
+    expect(await paneChildren("4242", blind)).toBeNull();
+    expect(await paneChildren("4242", async (cmd) => { if (cmd.startsWith("ps ")) throw Object.assign(new Error("ps"), { code: 1 }); return { stdout: "" }; })).toBeNull();
+    const tmux = await import("./tmux.js");
+    const live = spyOn(tmux, "tmuxRunAsync").mockResolvedValue({ status: 0, stdout: "4242\n", stderr: "" });
+    expect(await runPaneFinished("ct-claude-x", (pid) => paneChildren(pid, blind))).toBe(false);
+    live.mockRestore();
   });
 
   it("a child probe that cannot answer (pgrep timed out or failed to fork under load) is not a finished run", async () => {
@@ -66,8 +81,10 @@ describe("ending a run on a finished pane", () => {
     const killed: string[] = [];
     const syncService = { completeTaskRun: async (id: string) => { completed.push(id); }, renewTaskLease: async () => true } as any;
     const scheduler: any = new TaskScheduler({ syncService, config: {} as any, log: () => {}, runsFile: path.join(dir, "runs.json") });
-    // A pid with no children: pgrep -P answers "no match", the pane reads as finished.
-    let panePid = "999999";
+    // A live process with no children: the pane reads as finished.
+    const { spawn } = await import("node:child_process");
+    const idle = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+    let panePid = String(idle.pid);
     const probe = spyOn(tmux, "tmuxRunAsync").mockImplementation(async (args: string[]) => {
       if (args[0] === "kill-session") killed.push(args[2]);
       return { status: 0, stdout: args[0] === "list-panes" ? `${panePid}\n` : "", stderr: "" } as any;
@@ -86,7 +103,7 @@ describe("ending a run on a finished pane", () => {
       await scheduler.checkTaskCompletion("t1");
       expect(scheduler.running.get("t1").finishedSeenAt).toBeUndefined();
 
-      panePid = "999999";
+      panePid = String(idle.pid);
       await scheduler.checkTaskCompletion("t1");
       scheduler.running.get("t1").finishedSeenAt -= FINISH_CONFIRM_MS;
       await scheduler.checkTaskCompletion("t1");
@@ -94,6 +111,7 @@ describe("ending a run on a finished pane", () => {
       expect(scheduler.running.has("t1")).toBe(false);
     } finally {
       probe.mockRestore();
+      idle.kill("SIGKILL");
       scheduler.stop?.();
       fs.rmSync(dir, { recursive: true, force: true });
     }
