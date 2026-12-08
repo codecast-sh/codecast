@@ -90,7 +90,8 @@ export function OwnerFaces({ view, size = 16 }: { view: SessionOwnersView; size?
   );
 }
 
-/** The header segment: the owners' faces; a click opens the menu. */
+/** The header segment: the owners' faces and the word "Owners", so the
+ *  button says what it opens (faces alone drew repeat clicks, ct-106894). */
 export function OwnersSegment({ conversationId }: { conversationId: string }) {
   const view = useSessionOwners(conversationId);
   const [open, setOpen] = useState(false);
@@ -101,6 +102,7 @@ export function OwnersSegment({ conversationId }: { conversationId: string }) {
       <PopoverTrigger asChild>
         <button type="button" data-owners-seg={conversationId} aria-haspopup="dialog" title={ownersTitle(view)} className={`inline-flex items-center gap-1 py-0.5 pl-1 pr-1.5 text-meta font-medium text-sol-text-dim hover:text-sol-text ${open ? "is-open" : ""}`}>
           <OwnerFaces view={view} />
+          <span>Owners</span>
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" sideOffset={6} className="w-[23rem] max-w-[calc(100vw-2rem)] p-1" onOpenAutoFocus={(e) => e.preventDefault()} onInteractOutside={(e) => { if (dirty) e.preventDefault(); }}>
