@@ -48,6 +48,8 @@ const COMMAND_FIELDS: Record<(typeof COMMAND_KEYS)[number], FieldWords & { label
   prove: { label: "Reproduce", what: "Reproduces the problem before the fix, at the prove station.", placeholder: "bun test path/to/repro.test.ts" },
   eval: { label: "Eval", what: "Grades a prompt change against frozen cases, at the eval station.", placeholder: "./evals check" },
   ship: { label: "Ship", what: "Lands an accepted change.", placeholder: "git push" },
+  preview: { label: "Preview", what: "Brings a branch up at a link a person can open, at the preview station.", placeholder: "./scripts/preview.sh up" },
+  preview_down: { label: "Free preview", what: "Takes that preview down once its decision is answered.", placeholder: "./scripts/preview.sh down" },
 };
 
 /** The sections as written; LINE_SECTIONS below adds each field's kind. Finders (Listens to) render their own rows. */

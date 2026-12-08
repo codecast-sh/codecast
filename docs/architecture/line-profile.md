@@ -53,6 +53,8 @@ check = "cast check && cd outreach/backend && bun run test:touched"
 prove = "bun outreach/backend/scripts/line.ts prove --task $task_id --dir $run_dir"
 eval  = "bun outreach/backend/scripts/line.ts eval --base $default_branch --dir $run_dir --out $run_dir/reps.json"
 ship  = "bun outreach/backend/scripts/line.ts ship --task $task_id --branch $branch"
+preview = "bash outreach/scripts/preview/remote.sh up --task $task_id --branch $branch"
+preview_down = "bash outreach/scripts/preview/remote.sh down --task $task_id"
 
 [line.caps]
 cards = 5                            # read by nothing: open cards limit no starts (LE6)
@@ -180,6 +182,24 @@ a declaration.
   the role that owns the line holds a merge grant (`org_roles.line_merge` with
   its merge authority, the-line.md L12). A grant merges through `cast line
   merge`, so it counts against the role's daily limit.
+- **preview** brings the run's branch up where a person can use it, for the
+  prototype line's Preview station (`prototype.cast`). It runs from the run's
+  worktree once the builder has pushed the branch, with `task_id`, `branch`,
+  `default_branch`, `run_dir`, `run_id`, `project_path` and `worktree` in its
+  environment, and prints, as its last stdout line holding `"url"`, one JSON
+  object with at least `{"url": "<https link>"}`; other fields (a sign-in
+  link, the host) ride along. That line is kept whole in
+  `$run_dir/preview.json` for the presenter. Exit 0 with a url: up. Exit 1:
+  the branch itself did not come up, and the run goes back to the builder
+  with what it printed. Any other exit, or no url: the host could not serve
+  it, and the card carries captures only, saying so. Run again for the same
+  task, it replaces that task's preview with the new head (each Revise
+  round). Absent, or on a mock build, the station passes with a note.
+- **preview_down** frees that preview once the card is answered (Ship, Revise
+  or Drop) or the reviewer rejects, run the same way with
+  `$run_dir/preview.json` present, only when a preview was brought up. Its
+  exit is noted on the task, never routed on. A run that fails between the
+  two does not call it, so a preview host also expires previews itself.
 
 In a personal workspace these contracts bind no Ship: the `personal` flow
 (flows.md FL4) reads `.codecast/line.toml` as one more doc beside CLAUDE.md

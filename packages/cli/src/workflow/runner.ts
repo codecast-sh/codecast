@@ -47,7 +47,7 @@ import { webBaseUrl } from "../config/readLocalConfig.js";
 import { checkoutChangeOf, completeBanner, failureExcerpt, findingRoots, gateAnswerMessage, runEndMessage, runWorktreePath, sentBackWords, subjectOf, writerBrief, writersNamed, type Subject, type Writer } from "./subjectStation.js";
 import { notLiveYet, startSubjectParker, subjectOtherWork, subjectRow, subjectSettled, subjectTakenOver, SubjectTurn, type SubjectParker } from "./subjectPark.js";
 import { lineRunsRoot } from "./runDirs.js";
-import { releaseEndedRunTree, restoreRunTree, stopRunBrowser, usesRunTree } from "./runWorktree.js";
+import { freeRunPreview, releaseEndedRunTree, restoreRunTree, stopRunBrowser, usesRunTree } from "./runWorktree.js";
 
 function resolveNextNode(
   graph: WorkflowGraph,
@@ -2386,8 +2386,9 @@ export async function runWorkflow(graph: WorkflowGraph, options: RunOptions = {}
     return "failed";
   } finally {
     await parker?.stop();
-    // A run that ended mid-station (on the server, or by a throw) leaves no browser behind either.
-    if (!options.dryRun) await stopRunBrowser(cwd, ran.state?.context ?? initialContext);
+    // A run that ended mid-station (on the server, or by a throw) leaves no browser behind either,
+    // and a preview the run brought up and no Ship freed goes with it.
+    if (!options.dryRun) { await stopRunBrowser(cwd, ran.state?.context ?? initialContext); if (ran.state) await freeRunPreview(cwd, ran.state.context); }
     claim?.release();
     // Whatever ended the run (it completed, failed, or was cancelled on the server), its
     // worktree goes once main holds all of it; its branch stays (runWorktree.ts).
