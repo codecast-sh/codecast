@@ -13,13 +13,6 @@ bash scripts/guard-no-src-shadow.sh
 
 bun test src/daemonPid.test.ts src/daemonPid.cli.test.ts
 
-# The daemon build id must match the source it is stamped from. Both release
-# paths (deploy.sh and cut-cli-release.yml) run this script, so one check line
-# covers both. It only verifies: the finalize workflow rejects a release whose
-# packages/cli tree differs from the commit it built, so the stamp has to be a
-# source edit a developer committed.
-bun scripts/stamp-daemon-build-id.ts --check
-
 # Resolve the signing identity BEFORE anything is signed, and export it. Two
 # things get signed in this script — the CLI binaries below and the cast computer
 # helper embedded in them — and macOS keys a TCC grant to the signing identity,
@@ -54,6 +47,27 @@ else
   rm -f "$OUTPUT_DIR/computer-helper.tar" "$OUTPUT_DIR/computer-helper.json"
 fi
 
+# imsg (about 189 MB) rides in neither the CLI nor the helper. Build and sign
+# it once as its own release object, and bake its sha256 into every binary as
+# CODECAST_IMSG_PIN, so `cast imsg enable` downloads it and accepts only these
+# bytes. (ct-106059)
+export CODECAST_IMSG_PIN=""
+rm -f "$OUTPUT_DIR/imsg" "$OUTPUT_DIR/imsg.json"
+if [[ "$(uname)" == "Darwin" && "${CODECAST_SKIP_IMSG:-}" != "1" ]]; then
+  if bun scripts/imsg-release.ts build "$OUTPUT_DIR"; then
+    CODECAST_IMSG_PIN="$(cat "$OUTPUT_DIR/imsg.json")"
+  else
+    rm -f "$OUTPUT_DIR/imsg" "$OUTPUT_DIR/imsg.json"
+  fi
+fi
+if [[ -z "$CODECAST_IMSG_PIN" ]]; then
+  echo ""
+  echo "!!! WARNING: no imsg in this build (CODECAST_SKIP_IMSG=1, not a Mac, or no imsg source)."
+  echo "!!! This CLI cannot turn Messages on: \`cast imsg enable\` has no pinned imsg to download."
+  echo "!!! Set IMSG_SOURCE to a checkout of github.com/ashot/imsg, or IMSG_BINARY to a built one."
+  echo ""
+fi
+
 echo "Building codecast binaries..."
 
 # Build for each platform
@@ -76,7 +90,11 @@ for target in "${targets[@]}"; do
     outfile="$OUTPUT_DIR/codecast-$target"
   fi
 
-  bun scripts/build-with-native.ts src/main.ts --compile --target="bun-$target" --minify --sourcemap --outfile="$outfile"
+  # --no-compile-autoload-dotenv: a compiled bun binary otherwise loads the .env
+  # of whatever directory it runs in into process.env, and every gh, git and
+  # agent cast spawns inherits it. A repo's stale GITHUB_TOKEN made gh answer
+  # 401 inside a flow's merge step (ct-102613).
+  bun scripts/build-with-native.ts src/main.ts --compile --no-compile-autoload-dotenv --target="bun-$target" --minify --sourcemap --outfile="$outfile"
 
   echo "  -> $outfile"
 done

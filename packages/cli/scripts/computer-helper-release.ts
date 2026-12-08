@@ -127,10 +127,24 @@ export function verifyHelperBundle(tar: string, expect: HelperIdentityExpectatio
     if (field("Identifier") !== COMPUTER_HELPER_BUNDLE_ID) throw new Error(`helper signing identifier is ${field("Identifier")}, expected ${COMPUTER_HELPER_BUNDLE_ID}`);
     if (expect.identity && authority !== expect.identity) throw new Error(`helper is signed by ${authority || "nobody"}, expected ${expect.identity}`);
     if (expect.team && field("TeamIdentifier") !== expect.team) throw new Error(`helper team is ${field("TeamIdentifier")}, expected ${expect.team}`);
+    verifyMessagesParts(app);
     return { version, authority };
   } finally {
     fs.rmSync(stage, { recursive: true, force: true });
   }
+}
+
+/**
+ * The Messages half of the bundle: the Automation entitlement plus its usage
+ * string. imsg itself is downloaded apart from the helper (imsg-release.ts),
+ * but it runs as the helper's child, so the helper is the responsible process
+ * macOS asks about Messages and must carry both.
+ */
+export function verifyMessagesParts(app: string): void {
+  const entitlements = run("/usr/bin/codesign", ["-d", "--entitlements", "-", "--xml", app]);
+  if (!entitlements.includes("com.apple.security.automation.apple-events")) throw new Error("the helper lacks the com.apple.security.automation.apple-events entitlement");
+  const usage = run("/usr/libexec/PlistBuddy", ["-c", "Print :NSAppleEventsUsageDescription", path.join(app, "Contents/Info.plist")]).trim();
+  if (!usage) throw new Error("the helper's Info.plist has no NSAppleEventsUsageDescription");
 }
 
 function carriesHelper(binary: string): boolean {

@@ -53,37 +53,11 @@ import { CHECK_HEAP_ENV, TSC_HEAP_MB, heapCapMb, heapDeath, isHeapFatal, isNativ
 import { CheckFailure, deathKind, phantomErrors, type ModuleResolver } from "./checkOutcome.js";
 import { peakOfPids, recordPeak, type Peak } from "./watcherMemory.js";
 import { repoOf, startWhenSlotFrees } from "./checkCapacity.js";
+import { tscFileVersion } from "./tscFileVersion.js";
 export * from "./checkCapacity.js";
+import { readCheckConfig, type CheckProject } from "./checkConfig.js";
 
-/** One program to check: its name (a path segment of the state dir) and its tsconfig, relative to the tree root. */
-export interface CheckProject {
-  name: string;
-  tsconfig: string;
-}
-
-
-/** The `[projects]` table of `.codecast/check.toml`, or null when the tree has none. */
-export function readCheckConfig(root: string): CheckProject[] | null {
-  const file = path.join(root, CHECK_CONFIG_REL_PATH);
-  if (!fs.existsSync(file)) return null;
-  let raw: unknown;
-  try {
-    raw = Bun.TOML.parse(fs.readFileSync(file, "utf-8"));
-  } catch (err) {
-    throw new Error(`${CHECK_CONFIG_REL_PATH}: invalid TOML: ${(err as Error).message}`);
-  }
-  const projects = (raw as { projects?: unknown })?.projects;
-  if (!projects || typeof projects !== "object" || Array.isArray(projects)) {
-    throw new Error(`${CHECK_CONFIG_REL_PATH}: expected a [projects] table of name = "path/to/tsconfig.json"`);
-  }
-  const out: CheckProject[] = [];
-  for (const [name, tsconfig] of Object.entries(projects as Record<string, unknown>)) {
-    if (typeof tsconfig !== "string" || !tsconfig.trim()) throw new Error(`${CHECK_CONFIG_REL_PATH}: projects.${name} must be a tsconfig path`);
-    if (!/^[A-Za-z0-9._-]+$/.test(name)) throw new Error(`${CHECK_CONFIG_REL_PATH}: project name '${name}' may use letters, digits, dot, dash and underscore only`);
-    out.push({ name, tsconfig });
-  }
-  return out;
-}
+export * from "./checkConfig.js";
 
 /** A project name for a tree relative directory: "packages/cli" → "packages-cli", the root → "root". */
 export function slugOf(relDir: string): string {
@@ -104,8 +78,44 @@ export function nearestTsconfig(root: string, from: string): string | null {
 }
 
 /**
+ * The programs of a workspace monorepo with no config and no root tsconfig:
+ * each package the root package.json's `workspaces` names ("packages/*" or a
+ * plain path) that holds a tsconfig.json, or, for a Convex package, holds one
+ * in its `convex/` folder, where Convex keeps the backend's program. Empty
+ * when there are none.
+ */
+export function workspaceProjects(root: string): CheckProject[] {
+  let globs: unknown;
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf-8"));
+    globs = Array.isArray(pkg.workspaces) ? pkg.workspaces : pkg.workspaces?.packages;
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(globs)) return [];
+  const dirs = new Set<string>();
+  for (const glob of globs) {
+    if (typeof glob !== "string" || glob.startsWith("!")) continue;
+    const norm = glob.replace(/^\.\//, "").replace(/\/+$/, "");
+    if (norm.endsWith("/*") && !norm.slice(0, -2).includes("*")) {
+      const parent = norm.slice(0, -2);
+      let entries: fs.Dirent[] = [];
+      try { entries = fs.readdirSync(path.join(root, parent), { withFileTypes: true }); } catch {}
+      for (const e of entries) if (e.isDirectory()) dirs.add(`${parent}/${e.name}`);
+    } else if (!norm.includes("*")) {
+      dirs.add(norm);
+    }
+  }
+  return [...dirs].sort().flatMap((dir) => {
+    const tsconfig = [`${dir}/tsconfig.json`, `${dir}/convex/tsconfig.json`].find((f) => fs.existsSync(path.join(root, f)));
+    return tsconfig ? [{ name: slugOf(dir), tsconfig }] : [];
+  });
+}
+
+/**
  * The projects a call means. No names: every project the tree's config
- * lists, or, without a config, the program nearest the caller's directory.
+ * lists, or, without a config, the program nearest the caller's directory,
+ * or, with none above it either, every workspace package's program.
  * A name is a configured project, or the path of a directory holding a
  * tsconfig.json, or the path of a tsconfig file.
  */
@@ -115,15 +125,20 @@ export function resolveProjects(root: string, names: string[], cwd = process.cwd
     if (configured) return configured.filter((p) => fs.existsSync(path.join(root, p.tsconfig)));
     const nearest = nearestTsconfig(root, cwd);
     if (!nearest) {
+      const packages = workspaceProjects(root);
+      if (packages.length) return packages;
       throw new Error(
-        `no tsconfig.json between ${cwd} and ${root}, and no ${CHECK_CONFIG_REL_PATH} names the tree's projects; ` +
+        `no tsconfig.json between ${cwd} and ${root}, no workspace package holds one, and no ${CHECK_CONFIG_REL_PATH} names the tree's projects; ` +
           `name one by path (cast check packages/foo), or add a [projects] table to ${CHECK_CONFIG_REL_PATH}`,
       );
     }
     return [{ name: slugOf(path.dirname(nearest)), tsconfig: nearest }];
   }
+  // Without a config, the names a bare call minted for workspace packages
+  // (`packages-web`) read back, so a hint like `cast check --fresh packages-web` works.
+  const named = configured ?? workspaceProjects(root);
   return names.map((name) => {
-    const hit = configured?.find((p) => p.name === name);
+    const hit = named.find((p) => p.name === name);
     if (hit) return hit;
     // A path reads from the caller's directory first, then from the tree root,
     // the way the config and the docs write paths (`outreach/backend` from inside outreach/backend).
@@ -137,6 +152,9 @@ export function resolveProjects(root: string, names: string[], cwd = process.cwd
         const relDir = path.relative(root, abs) || ".";
         const owners = fs.existsSync(abs) ? (configured ?? []).filter((p) => path.dirname(path.normalize(p.tsconfig)) === relDir) : [];
         if (owners.length === 1) return owners[0];
+        // Without a config, a workspace package's folder is the program found for it (a Convex package's is in convex/).
+        const pkg = !configured && fs.existsSync(abs) ? named.find((p) => p.name === slugOf(relDir)) : undefined;
+        if (pkg) return pkg;
       }
     }
     const candidates = bases.map((abs) => (isFile ? abs : path.join(abs, "tsconfig.json")));
@@ -148,7 +166,7 @@ export function resolveProjects(root: string, names: string[], cwd = process.cwd
       // name would start a second watcher holding the same program.
       return configured?.find((p) => path.normalize(p.tsconfig) === rel) ?? { name: slugOf(path.dirname(rel)), tsconfig: rel };
     }
-    const known = configured?.map((p) => p.name).join(", ");
+    const known = named.map((p) => p.name).join(", ");
     if (fs.existsSync(file)) {
       throw new Error(`'${name}' is outside this tree (${root}); a watcher belongs to one tree, so run cast check from inside that folder (cd ${path.dirname(file)} && cast check)`);
     }
@@ -156,47 +174,8 @@ export function resolveProjects(root: string, names: string[], cwd = process.cwd
   });
 }
 
-/**
- * Repo-relative paths in a project's program, read from its watcher's build
- * info (tsc writes every file of the program there). Before the project's
- * first pass on this tree (a worktree a line run just made), the list comes
- * from another checkout of the same repository whose watcher has one: the
- * program is the same give or take what a change adds, so a file one project
- * imports from another's folder still counts for it. Null when no checkout has
- * one.
- */
-export function programFiles(root: string, project: CheckProject): Set<string> | null {
-  return builtProgramFiles(root, project) ?? otherCheckouts(root).map((tree) => builtProgramFiles(tree, project)).find(Boolean) ?? null;
-}
-
-/** The repository's other checkouts, its main one first (git worktree list). */
-function otherCheckouts(root: string): string[] {
-  try {
-    const self = fs.realpathSync(root);
-    return gitLines(root, ["worktree", "list", "--porcelain"])
-      .filter((l) => l.startsWith("worktree "))
-      .map((l) => l.slice("worktree ".length))
-      .filter((t) => fs.existsSync(t) && fs.realpathSync(t) !== self);
-  } catch {
-    return [];
-  }
-}
-
-function builtProgramFiles(root: string, project: CheckProject): Set<string> | null {
-  const dir = watchDir(root, project.name);
-  const program = readBuildInfo(dir);
-  if (!program) return null;
-  const files = new Set<string>();
-  for (const name of program.fileNames) {
-    if (typeof name !== "string") continue;
-    const rel = path.relative(root, path.resolve(dir, name));
-    if (!rel.startsWith("..")) files.add(rel.split(path.sep).join("/"));
-  }
-  return files;
-}
-
 /** The program a watcher's last pass recorded: its files, and what tsc knew of each. */
-function readBuildInfo(dir: string): { fileNames: unknown[]; fileInfos: unknown[]; root: unknown[] } | null {
+export function readBuildInfo(dir: string): { fileNames: unknown[]; fileInfos: unknown[]; root: unknown[] } | null {
   type Program = { fileNames?: unknown; fileInfos?: unknown; root?: unknown };
   try {
     const info = JSON.parse(fs.readFileSync(buildInfoPath(dir), "utf-8")) as Program & { program?: Program };
@@ -208,62 +187,9 @@ function readBuildInfo(dir: string): { fileNames: unknown[]; fileInfos: unknown[
   }
 }
 
-/**
- * The projects a set of changed files can affect: a project whose program
- * holds one of them, or, for a file no program has seen yet (new, or a
- * project never built here), one whose tsconfig sits above it.
- */
-export function projectsTouching(root: string, projects: CheckProject[], changed: string[]): CheckProject[] {
-  const code = changed.filter((f) => /\.(m|c)?[jt]sx?$|(^|\/)(tsconfig[^/]*|package)\.json$/.test(f));
-  if (!code.length) return [];
-  return projects.filter((p) => {
-    const files = programFiles(root, p);
-    const dir = path.dirname(p.tsconfig);
-    const under = (f: string) => dir === "." || f.startsWith(`${dir}/`);
-    return code.some((f) => files?.has(f) || ((!files || !files.has(f)) && under(f) && !otherProjectOwns(root, projects, p, f)));
-  });
-}
-
 // ---------------------------------------------------------------------------
 // Whether a pass checked the files on disk
 // ---------------------------------------------------------------------------
-
-const SOURCE_MAP_COMMENT = /^\/\/[@#] source[M]appingURL=(.+)\r?\n?$/;
-
-/** The text as tsc reads a file: a byte order mark names the encoding and is dropped. */
-function textAsTscReads(bytes: Buffer): string {
-  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) return Buffer.from(bytes.subarray(0, bytes.length & ~1)).swap16().toString("utf16le", 2);
-  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.toString("utf16le", 2);
-  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return bytes.toString("utf8", 3);
-  return bytes.toString("utf8");
-}
-
-/** The text without its last source map comment and the blank or `//#` lines after it, which tsc leaves out of a file's version. */
-function withoutSourceMapComment(text: string): string {
-  let lineEnd = text.length;
-  let lineStart = lineEnd;
-  for (let pos = lineEnd - 1; pos >= 0; pos--) {
-    const ch = text.charCodeAt(pos);
-    if (ch === 10 || ch === 13) {
-      if (ch === 10 && pos && text.charCodeAt(pos - 1) === 13) pos--;
-    } else if (ch < 127 || (ch !== 0x2028 && ch !== 0x2029)) {
-      lineStart = pos;
-      continue;
-    }
-    const line = text.substring(lineStart, lineEnd);
-    if (SOURCE_MAP_COMMENT.test(line)) return text.substring(0, lineStart);
-    if (!/^\s*(\/\/[@#] .*)?$/.test(line)) return text;
-    lineEnd = lineStart;
-  }
-  return text;
-}
-
-/** The version tsc records for a file's content: the sha256 of its text, source map comment aside (tsc's getSourceFileVersionAsHashFromText). */
-export function tscFileVersion(bytes: Buffer): string {
-  let text = textAsTscReads(bytes);
-  if (/\/\/[@#] source[M]appingURL=(.+)\r?\n?$/.test(text)) text = withoutSourceMapComment(text);
-  return createHash("sha256").update(text).digest("hex");
-}
 
 /** Each file's stat and version when last read, so an unchanged file is not hashed on every ask. */
 type DiskVersions = Record<string, [mtimeMs: number, size: number, ino: number, version: string]>;
@@ -382,11 +308,6 @@ export function gitLines(root: string, args: string[]): string[] {
   return String(r.stdout).split("\n").filter(Boolean);
 }
 
-/** Another project's program already holds `f`, so a nested project's tsconfig above it says nothing. */
-function otherProjectOwns(root: string, projects: CheckProject[], self: CheckProject, f: string): boolean {
-  return projects.some((q) => q !== self && !!programFiles(root, q)?.has(f));
-}
-
 /** How often a waiting asker refreshes `askedAt`, and how long without one leaves a running pass unwanted. */
 export const ASK_HEARTBEAT_MS = 30_000;
 export const WANTED_MS = 5 * 60_000;
@@ -419,22 +340,43 @@ export interface WatchState {
   repo?: string;
   /** The most memory the watcher and its tsc have held, as of its last pass. */
   peakRssBytes?: number;
+  /** A one-shot `bun check` run (checkBun.ts), not a watcher: the ask that started it knows it by runId. */
+  checker?: "bun";
+  runId?: string;
+  /** The tree the run checks (treeSignature), so an ask on the same tree shares it. */
+  tree?: string;
 }
 
 export const IDLE_EXIT_MS = 45 * 60_000;
+/** How long a pass nobody asks about may run before its watcher gives it up. */
+export const STUCK_PASS_MS = 30 * 60_000;
 
 /**
- * Exit when nobody has asked in IDLE_EXIT_MS, measured from the later of the
- * last ask and the first finished pass. A pass in flight never counts as
- * idle: on a loaded machine a first pass can outlive the idle window, and a
- * watcher that quit then threw the whole build away (seen 2026-09-17). Later
- * passes do not count: an agent editing the tree triggers them without anyone
- * asking, and two such watchers burned 150% CPU for nobody (2026-10-14).
+ * Why a watcher should exit now, or null.
+ *
+ * gone: its tree or tsconfig no longer exists (a scratch dir, a removed
+ * worktree), so nobody can ask about it again.
+ *
+ * idle: nobody has asked in IDLE_EXIT_MS, measured from the later of the
+ * last ask and the first finished pass. Later passes do not count: an agent
+ * editing the tree triggers them without anyone asking, and two such
+ * watchers burned 150% CPU for nobody (2026-10-14).
+ *
+ * stuck: a pass in flight, unasked for IDLE_EXIT_MS and running longer than
+ * STUCK_PASS_MS. A pass someone waits on is never given up: on a loaded
+ * machine a first pass can outlive the idle window, and a watcher that quit
+ * then threw the whole build away (2026-09-17). A waiting asker refreshes
+ * askedAt every ASK_HEARTBEAT_MS, so only a pass nobody asks about qualifies;
+ * watchers stuck "checking" for hours held memory for nobody (2026-11-21).
+ * Last ask is the only measure of interest: an Agent-tool subagent works in
+ * a worktree with no process of its own there.
  */
-export function shouldIdleExit(state: Pick<WatchState, "inProgress" | "askedAt" | "firstFinishedAt" | "startedAt">, now = Date.now()): boolean {
-  if (state.inProgress) return false;
+export function watcherExit(state: Pick<WatchState, "inProgress" | "askedAt" | "firstFinishedAt" | "startedAt" | "passStartedAt">, treeExists: boolean, now = Date.now()): "gone" | "idle" | "stuck" | null {
+  if (!treeExists) return "gone";
   const last = Math.max(state.askedAt ?? 0, state.firstFinishedAt ?? 0, state.startedAt);
-  return now - last > IDLE_EXIT_MS;
+  if (now - last <= IDLE_EXIT_MS) return null;
+  if (!state.inProgress) return "idle";
+  return now - (state.passStartedAt ?? state.startedAt) > STUCK_PASS_MS ? "stuck" : null;
 }
 /**
  * How long a pass that did not check the tree on disk may wait for tsc to
@@ -443,7 +385,7 @@ export function shouldIdleExit(state: Pick<WatchState, "inProgress" | "askedAt" 
  */
 export const UNSEEN_GRACE_MS = 15_000;
 /** How long a watcher's recorded pid may be dead before an ask stops waiting on it. */
-const DEAD_GRACE_MS = 5_000;
+export const DEAD_GRACE_MS = 5_000;
 
 export function repoRoot(cwd = process.cwd()): string {
   const r = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf-8", timeout: 10_000 });
@@ -560,21 +502,46 @@ export function removeOwnState(dir: string, pid: number): void {
 /** What makes a process a watcher: its command line runs `cast check-watch`. Tests that stand in for a watcher with their own pid widen it. */
 export const watcherIdentity = { matches: (command: string, _pid: number): boolean => /\bcheck-watch\b/.test(command) };
 
-/** Which of `pids` run `cast check-watch`, from one ps; null when ps cannot say (then every pid is taken at its word). */
-function watcherPids(pids: number[]): Set<number> | null {
-  if (!pids.length) return new Set();
-  const r = spawnSync("ps", ["-o", "pid=,command=", "-p", pids.join(",")], { encoding: "utf-8", timeout: 5_000 });
-  if (r.error || (r.status !== 0 && r.status !== 1)) return null;
+/**
+ * How long a pid ps confirmed as a watcher is trusted without asking ps again, while it is seen alive at least
+ * this often. A pid only changes program by dying and being handed out again, and macOS hands pids out in order:
+ * wrapping its 99,999 took about 20 minutes at load 227 (78 spawns a second, 2026-11-26).
+ */
+export const WATCHER_PID_TRUST_MS = 30_000;
+/** Pids ps confirmed as watchers, each with when it was last seen alive. */
+const confirmedWatchers = new Map<number, number>();
+
+/**
+ * Which of `pids` (all alive now) run `cast check-watch`; null when ps cannot say (then every pid is taken at its
+ * word). One ps costs 0.7s, mostly kernel time, on a Mac running 1,200 processes whatever pids it is asked about,
+ * and an ask queued for a slot lists the watchers several times a second: 8 queued asks kept 2-3 cores busy in ps
+ * (2026-11-26). So ps is asked only about a pid not confirmed within WATCHER_PID_TRUST_MS.
+ */
+function watcherPids(pids: number[], now: number): Set<number> | null {
+  for (const pid of confirmedWatchers.keys()) if (!pids.includes(pid)) confirmedWatchers.delete(pid);
   const out = new Set<number>();
+  const unsure: number[] = [];
+  for (const pid of pids) {
+    const seen = confirmedWatchers.get(pid);
+    if (seen !== undefined && now - seen < WATCHER_PID_TRUST_MS) out.add(pid);
+    else unsure.push(pid);
+  }
+  for (const pid of out) confirmedWatchers.set(pid, now);
+  if (!unsure.length) return out;
+  const r = spawnSync("ps", ["-o", "pid=,command=", "-p", unsure.join(",")], { encoding: "utf-8", timeout: 5_000 });
+  if (r.error || (r.status !== 0 && r.status !== 1)) return null;
   for (const line of String(r.stdout ?? "").split("\n")) {
     const m = /^\s*(\d+)\s+(.*)$/.exec(line);
-    if (m && watcherIdentity.matches(m[2]!, Number(m[1]))) out.add(Number(m[1]));
+    if (m && watcherIdentity.matches(m[2]!, Number(m[1]))) {
+      out.add(Number(m[1]));
+      confirmedWatchers.set(Number(m[1]), now);
+    }
   }
   return out;
 }
 
 /** The pid runs `cast check-watch`, not some program that inherited a dead watcher's pid. */
-function isWatcherProcess(pid: number): boolean {
+export function isWatcherProcess(pid: number): boolean {
   const r = spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf-8", timeout: 5_000 });
   // ps itself failing (timed out, not run) says nothing either way, so the pid is still treated as the watcher.
   if (r.error || (r.status !== 0 && r.status !== 1)) return true;
@@ -747,8 +714,9 @@ export async function runWatcher(root: string, project: string, tsconfig: string
       recordPeak(repo, project, { at: Date.now(), bytes: state.peakRssBytes, outcome: "clean", root });
     },
   });
-  // footprint's figure is a lifetime peak, so a sparse sample misses nothing; RSS (off macOS) is sampled the same way.
-  const sampler = setInterval(() => { if (state.inProgress) sample(); }, 5_000);
+  // footprint's figure is a lifetime peak, so the sample at the pass's end (onDone) misses nothing; one a minute keeps a
+  // long pass's peak current for admission. RSS (off macOS) is a figure of the moment, so it is sampled more often.
+  const sampler = setInterval(() => { if (state.inProgress) sample(); }, process.platform === "darwin" ? 60_000 : 5_000);
   if (seedBuildInfo(root, project)) console.log(`seeded the first pass from ${mainCheckoutOf(root)}`);
   // Incremental: a restarted watcher (the slot cap stops idle ones) and a
   // seeded worktree re-check only what changed since the recorded pass.
@@ -789,11 +757,13 @@ export async function runWatcher(root: string, project: string, tsconfig: string
   child.stdout?.on("data", onData);
   child.stderr?.on("data", onData);
   const idle = setInterval(() => {
-    if (shouldIdleExit(readWatchState(dir) ?? state)) {
-      logWatcherEvent("idle-exit", { project, root });
-      child.kill("SIGTERM");
-      clearInterval(idle);
-    }
+    const why = watcherExit(readWatchState(dir) ?? state, fs.existsSync(path.join(root, tsconfig)));
+    if (!why) return;
+    const detail = why === "gone" ? `its tree is gone (no ${tsconfig})` : why === "stuck" ? "a pass nobody asked about ran too long" : "";
+    console.log(`exiting: ${detail || "nobody asked"}`);
+    logWatcherEvent(why === "gone" ? "stop" : "idle-exit", { project, root }, detail);
+    child.kill("SIGTERM");
+    clearInterval(idle);
   }, 60_000);
   const stop = (): void => {
     child.kill("SIGTERM");
@@ -854,6 +824,9 @@ export interface CheckResult {
   phantomExamples: string[];
   /** The tsc on PATH checked it: the tree installs none. */
   globalTsc: boolean;
+  /** Answered by a `bun check` run, which took runMs. */
+  checker?: "bun";
+  runMs?: number;
 }
 
 export type WatcherStarter = (root: string, project: CheckProject) => void;
@@ -863,12 +836,15 @@ export type WatcherStarter = (root: string, project: CheckProject) => void;
  * Interactive launchd job where launchd takes one, so the build does not
  * inherit the agent tree's utility clamp (launchdJob.ts), else detached.
  */
-export const startDetachedWatcher: WatcherStarter = (root, { name, tsconfig }) => {
+export const startDetachedWatcher: WatcherStarter = (root, project) => startCheckProcess(root, project);
+
+/** Start `cast check-watch` for a project, detached as above; `extra` turns it into a bun run (checkBun.ts). */
+export function startCheckProcess(root: string, { name, tsconfig }: CheckProject, extra: string[] = []): void {
   const dir = watchDir(root, name);
   fs.mkdirSync(dir, { recursive: true });
   const base = path.basename(process.execPath).toLowerCase();
   const viaRuntime = base.includes("bun") || base.includes("node");
-  const args = viaRuntime ? [process.argv[1], "check-watch", root, name, tsconfig] : ["check-watch", root, name, tsconfig];
+  const args = [...(viaRuntime ? [process.argv[1]] : []), "check-watch", root, name, tsconfig, ...extra];
   const label = watcherLabel(dir);
   // A cap the asker raised in NODE_OPTIONS reaches the watcher under launchd only by this name.
   const asked = heapCapMb(process.env.NODE_OPTIONS);
@@ -895,7 +871,7 @@ export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeou
 export async function checkProject(
   target: CheckProject,
   root: string,
-  opts: { start?: WatcherStarter; budgetMs?: number; fresh?: boolean; note?: (line: string) => void; maxWatchers?: number; kill?: (pid: number) => void; protect?: ReadonlySet<string>; unseenGraceMs?: number; queueWaitMs?: number } = {},
+  opts: { start?: WatcherStarter; budgetMs?: number; fresh?: boolean; note?: (line: string) => void; maxWatchers?: number; kill?: (pid: number) => void; protect?: ReadonlySet<string>; unseenGraceMs?: number; queueWaitMs?: number; conversation?: string } = {},
 ): Promise<CheckResult> {
   const project = target.name;
   const dir = watchDir(root, project);
@@ -917,8 +893,8 @@ export async function checkProject(
     // the running watcher was built on (an entry corrected in
     // .codecast/check.toml). The old program would keep answering, so it is
     // replaced rather than trusted.
-    if (state && state.tsconfig !== target.tsconfig) {
-      note(`the ${project} project now names ${target.tsconfig}, not ${state.tsconfig}; restarting its watcher`);
+    if (state && (state.tsconfig !== target.tsconfig || state.checker)) {
+      note(state.checker ? `${project} now checks with a tsc watcher; stopping its bun check run` : `the ${project} project now names ${target.tsconfig}, not ${state.tsconfig}; restarting its watcher`);
       await stopWatcher(dir, state.pid, kill);
       state = null;
     }
@@ -1036,14 +1012,22 @@ export function lastLogLine(dir: string, fromByte = 0): string | null {
 }
 
 /** Every live watcher on this machine, for `cast check-status` and the cap; a state file whose pid is gone is cleared. */
-export function listWatchers(): Array<WatchState & { dir: string }> {
+export function listWatchers(now = Date.now()): Array<WatchState & { dir: string }> {
   const out: Array<WatchState & { dir: string }> = [];
   const home = checkHome();
   if (!fs.existsSync(home)) return out;
-  for (const tree of fs.readdirSync(home)) {
-    const treeDir = path.join(home, tree);
-    if (!fs.statSync(treeDir).isDirectory()) continue;
-    for (const project of fs.readdirSync(treeDir)) {
+  // The home also holds capacity.lock and its transient .break files, which come and go between a readdir and any
+  // stat of the entry: the readdir's own entry types say which are trees, and a tree removed meanwhile is skipped.
+  for (const tree of fs.readdirSync(home, { withFileTypes: true })) {
+    if (!tree.isDirectory()) continue;
+    const treeDir = path.join(home, tree.name);
+    let projects: string[];
+    try {
+      projects = fs.readdirSync(treeDir);
+    } catch {
+      continue;
+    }
+    for (const project of projects) {
       const dir = path.join(treeDir, project);
       const s = readWatchState(dir);
       if (!s) continue;
@@ -1056,7 +1040,7 @@ export function listWatchers(): Array<WatchState & { dir: string }> {
   }
   // A state file that outlived its watcher (a reboot, a kill -9) can name a pid another program now has:
   // that is no watcher to measure, count or stop.
-  const programs = watcherPids(out.map((w) => w.pid));
+  const programs = watcherPids(out.map((w) => w.pid), now);
   if (!programs) return out;
   const kept: Array<WatchState & { dir: string }> = [];
   for (const w of out) {
@@ -1085,14 +1069,15 @@ export function stopWatchersIn(tree: string, kill: (pid: number) => void = (pid)
 }
 
 /**
- * Every watcher start, eviction, stop and idle exit on this machine, one line each.
- * A program stopped to make room is rebuilt whole on its next ask, so this is
- * the cost the cap trades against memory, and the record that shows a cap
- * too small for the trees sharing it.
+ * Every watcher start, eviction, stop and idle exit on this machine, one line each,
+ * and every `cast check` ask: the projects it resolved to (the project field, comma
+ * separated) and what it named. A program stopped to make room is rebuilt whole on
+ * its next ask, so this is the cost the cap trades against memory, and the record
+ * that shows a cap too small for the trees sharing it.
  */
 export const eventsPath = (): string => path.join(checkHome(), "events.log");
 
-export function logWatcherEvent(event: "start" | "evict" | "stop" | "idle-exit", w: { project: string; root: string }, detail = ""): void {
+export function logWatcherEvent(event: "ask" | "start" | "evict" | "stop" | "idle-exit", w: { project: string; root: string }, detail = ""): void {
   try {
     fs.mkdirSync(checkHome(), { recursive: true });
     fs.appendFileSync(eventsPath(), `${new Date().toISOString()} ${event} ${w.project} ${w.root}${detail ? ` ${detail}` : ""}\n`);

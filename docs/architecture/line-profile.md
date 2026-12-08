@@ -46,12 +46,15 @@ principles = ["outreach/docs/line/principles.md"]
 prompting = "outreach/docs/line/prompting.md"   # omitted: codecast's standard
 size_budget = 400                    # changed lines before a run returns to plan
 watch_days = 7
+ci_paths = ["scripts/ci/**"]         # beyond .github/** and .codecast/**, what decides what CI runs; read from the base, a change touching one goes to a person
 
 [line.commands]                      # run from the run's worktree; $vars expand
 check = "cast check && cd outreach/backend && bun run test:touched"
 prove = "bun outreach/backend/scripts/line.ts prove --task $task_id --dir $run_dir"
 eval  = "bun outreach/backend/scripts/line.ts eval --base $default_branch --dir $run_dir --out $run_dir/reps.json"
 ship  = "bun outreach/backend/scripts/line.ts ship --task $task_id --branch $branch"
+preview = "bash outreach/scripts/preview/remote.sh up --task $task_id --branch $branch"
+preview_down = "bash outreach/scripts/preview/remote.sh down --task $task_id"
 
 [line.caps]
 cards = 5                            # read by nothing: open cards limit no starts (LE6)
@@ -93,10 +96,23 @@ the run's worktree in its own shell, with `task_id`, `branch`,
 environment (`LINE_COMMAND_VARS`), which is how `$run_dir` in a command
 expands. `$run_dir` is the run's files directory, inside the repository's git
 directory (`<git common dir>/cast-line/line-<task>`), the same for every
-station and never committed.
+station and never committed. The environment also names the run's own session
+(`CODECAST_RUN_CONVERSATION_ID`), so a comment the command posts (`cast task
+comment`, `done -m`, `drop -m`, `cast line merge`) signs as the run: it never
+reads as the words of the person whose token the host holds, and never reaches
+the task's working session as theirs.
 A repo without a profile gets the defaults: `cast ws check`, no prove or eval
 command (the stations pass with a note saying so), codecast's prompting
 standard, and the shared principles with no project file.
+
+`ci_paths` names, beyond `.github/**` and `.codecast/**`, the files that
+decide what CI runs, read from the base. A change touching one is a change CI
+cannot vouch for, so a person answers its Ship card (flows.md FL4). That gate
+guards against honest mistakes, not an adversarial change: every station runs
+bun from the change's worktree, and a root `bunfig.toml` preload runs the
+change's code inside any station. The adversarial backstop is GitHub:
+CODEOWNERS with code-owner review required on the judged paths, and the bot
+out of the bypass list.
 
 ## LP3. Finders are declared
 
@@ -151,12 +167,45 @@ a declaration.
   is true now: live, or waiting on a deploy and where. A refusal says why on
   stderr, which the station puts on the task. Exit 3 means the default branch
   moved past the branch after the rebase station, and the run rebases again
-  (three rebases at most). Without one the ship
+  (three times after the Ship answer). Exit 7 means CI went red on the
+  landing: the command has put its brief on the task as a blocker and prints
+  the same brief on stdout, which the station writes to
+  `$run_dir/<run id>-ci-brief.md` for the builder, and the run goes back to
+  implement. After a Ship answer a run gets up to three red-CI rounds and up
+  to three other fix rounds (a conflict, a failed check, review changes), in
+  any order; a fourth red stops it at "Not merged: CI stayed red". The Ship
+  answer covers those rounds: a fix that review approves goes straight to
+  rebase and ship, with no second card. The station parks, so a command that
+  waits on CI holds no machine slot. Without one the ship
   station runs Ship (docs/architecture/ship.md), which opens the pull request
   and merges in either of two cases: the profile sets `[line.merge] auto`, or
   the role that owns the line holds a merge grant (`org_roles.line_merge` with
   its merge authority, the-line.md L12). A grant merges through `cast line
   merge`, so it counts against the role's daily limit.
+- **preview** brings the run's branch up where a person can use it, for the
+  prototype line's Preview station (`prototype.cast`). It runs from the run's
+  worktree once the builder has pushed the branch, with `task_id`, `branch`,
+  `default_branch`, `run_dir`, `run_id`, `project_path` and `worktree` in its
+  environment, and prints, as its last stdout line holding `"url"`, one JSON
+  object with at least `{"url": "<https link>"}`; other fields (a sign-in
+  link, the host) ride along. That line is kept whole in
+  `$run_dir/preview.json` for the presenter. Exit 0 with a url: up. Exit 1:
+  the branch itself did not come up, and the run goes back to the builder
+  with what it printed. Any other exit, or no url: the host could not serve
+  it, and the card carries captures only, saying so. Run again for the same
+  task, it replaces that task's preview with the new head (each Revise
+  round). Absent, or on a mock build, the station passes with a note.
+- **preview_down** frees that preview once the card is answered (Ship, Revise
+  or Drop) or the reviewer rejects, run the same way with
+  `$run_dir/preview.json` present, only when a preview was brought up. Its
+  exit is noted on the task, never routed on. A run that fails between the
+  two does not call it, so a preview host also expires previews itself.
+
+In a personal workspace these contracts bind no Ship: the `personal` flow
+(flows.md FL4) reads `.codecast/line.toml` as one more doc beside CLAUDE.md
+and README.md. Its Check runs the commands the docs name and judges them by
+their exit codes alone, so any exit but 0, 2 included, is red; its Deploy runs the documented deploy and reports Live
+only on seeing the landed commit run. Neither runs the profile's `ship`.
 
 ## LP5. Principles and prompting per project
 
@@ -198,7 +247,8 @@ is a signal.
 The default line that ships with codecast is an org template: one role that
 owns a project's line, routines that are its finders, the shipped `line`
 workflow, and the shared principles. A project's profile overrides any
-default.
+default; in a personal workspace its commands are one more doc the Ship's
+stations read (LP4).
 
 The release lives in this repository at `packages/cli/org-templates/line/`
 and installs like any other (org-templates.md):

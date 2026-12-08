@@ -375,6 +375,22 @@ export function EventLine({
   if (row.event === "link_on" || row.event === "link_off" || row.event === "video_shared" || row.event === "video_unshared") {
     return <PublicLinkLine row={row} actor={actor} fresh={fresh} dayOf={dayOf} />;
   }
+  if (row.event === "agent_failed") {
+    // The agent's turn ended on its own error banner (not signed in, a usage
+    // limit): what it showed is kept behind the line, and its name opens the
+    // session, where the fix for that error is.
+    return (
+      <div className={`rt-event${fresh ? " rt-in" : ""}`} role="note">
+        <span className="rt-event-glyph flex w-5 shrink-0 justify-center" aria-hidden="true">
+          <AlertTriangle className="h-3 w-3 text-sol-orange" />
+        </span>
+        <span className="min-w-0 flex-1" title={row.text || undefined}>
+          {name} could not answer{row.text ? <span className="text-sol-text-dim"> · {row.text}</span> : null}
+        </span>
+        <span className="rt-when rt-event-when">{fmtWallClock(row.at, dayOf)}</span>
+      </div>
+    );
+  }
   // A kind this build does not know (a newer server's) says nothing rather
   // than something untrue: every line below is one of these four.
   if (row.event !== "transcribe_on" && row.event !== "transcribe_off" && row.event !== "agent_joined" && row.event !== "agent_left") return null;

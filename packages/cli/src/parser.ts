@@ -5,6 +5,8 @@ import { extractSentFiles, type SyncFile } from "./userFiles.js";
 import { codexTurnErrorMessage } from "./codexTurnError.js";
 import { parseMuseSessionFile } from "./museTranscript.js";
 export { parseMuseSessionFile, extractMuseCwd } from "./museTranscript.js";
+import { parseAntigravityTranscript } from "./antigravityTranscript.js";
+export { parseAntigravityTranscript } from "./antigravityTranscript.js";
 import type { CodexTurnError } from "@codecast/shared/contracts";
 import { CLIENT_ERROR_BANNER_PREFIX, claudeAutoContinueBanner, isAgentContextMessage, isModelSwitchLimitBanner, isTransientRateLimit429, throttleBannerContent } from "@codecast/shared/contracts";
 
@@ -499,13 +501,31 @@ export function extractSlug(content: string): string | undefined {
   return undefined;
 }
 
+/** The message in ANOTHER transcript this session continues from (a resume
+ *  or fork that opened a new file), or undefined for a fresh session. Lines
+ *  before the first user message can sit in the same file (a SessionStart
+ *  hook's attachment, which every `claude -p` under codecast's hooks writes
+ *  first), and the user line's parentUuid then names that line. A pointer to
+ *  a line of this same file is not lineage, so the chain is followed back
+ *  through this file's lines to the pointer that leaves it. Read as lineage,
+ *  a hook attachment exempted every headless run from staying out of the
+ *  inbox (headlessRuns.ts). */
 export function extractParentUuid(content: string): string | undefined {
-  const lines = content.split("\n");
-  for (const line of lines) {
+  const parentOf = new Map<string, string | undefined>();
+  for (const line of content.split("\n")) {
     const entry = parseSessionLine(line);
-    if (entry?.type === "user") {
-      return entry.parentUuid || undefined;
+    if (!entry) continue;
+    if (entry.type !== "user") {
+      if (entry.uuid) parentOf.set(entry.uuid, entry.parentUuid || undefined);
+      continue;
     }
+    let parent = entry.parentUuid || undefined;
+    const seen = new Set<string>();
+    while (parent && parentOf.has(parent) && !seen.has(parent)) {
+      seen.add(parent);
+      parent = parentOf.get(parent);
+    }
+    return parent && !parentOf.has(parent) ? parent : undefined;
   }
   return undefined;
 }
@@ -574,8 +594,10 @@ export function detectCliFlags(content: string): string | null {
       if (parsed.permissionMode === "bypassPermissions") {
         flags.push("--dangerously-skip-permissions");
       }
-      // `claude -p`: a program wrote the prompt and nobody is at a terminal.
-      if (parsed.entrypoint === "sdk-cli") flags.push("--print");
+      // `claude` at a terminal is the one entrypoint where a person types (convex lib/messageProvenance reads
+      // the mark); `claude -p` (sdk-cli) is a program's; the Agent SDK and unknown entrypoints carry neither.
+      if (parsed.entrypoint === "cli") flags.push("--interactive");
+      else if (parsed.entrypoint === "sdk-cli") flags.push("--print");
     } catch {}
   }
   if (content.includes("mcp__claude-in-chrome__") || content.includes('"claude-in-chrome"')) {
@@ -2061,6 +2083,8 @@ export function parseTranscriptFor(clientId: AgentClientId, content: string, onE
       return parseGrokSessionFile(content);
     case "muse":
       return parseMuseSessionFile(content);
+    case "antigravity":
+      return parseAntigravityTranscript(content);
     default:
       return parseSessionFile(content, onEmit);
   }
