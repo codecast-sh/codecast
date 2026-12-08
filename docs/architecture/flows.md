@@ -163,7 +163,7 @@ digraph review {
 The CLI ships a starter pool: the `line`, the `change` line (labelled Ship: PR, CI beside
 review, merge, deploy, FL4), the `personal` line (labelled Ship too: the documented check beside review, land on
 main, the documented deploy, FL4; offered only in a personal workspace, where it takes `change`'s place, and never in a
-team's), the `climb` line (FL10: hill-climbing one goal metric through its environments), and the segments `check`, `eval`, `review`, `judge` (FL9), `decide`, `ship`
+team's), the `climb` line (FL10: hill-climbing one goal metric through its environments), the `prototype` line (new work someone asked for, with nothing to reproduce: it extends `line`, putting Shape, which writes down the real choices and whether to build code or a clickable mock, and Preview, the profile's `preview` command bringing the branch up at a live link (line-profile.md LP4), in place of the proof; on Ship it lands through the line's own rebase, ship and watch), and the segments `check`, `eval`, `review`, `judge` (FL9), `decide`, `ship`
 (labelled Land: rebase, then land through the project's own ship command, the way a repository that pushes straight
 to its default branch ships), `deploy` and `prove-implement`, cut from the shipped line's own station files so their
 prompts stay one copy. The web reads the shipped pool from a generated
