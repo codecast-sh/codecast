@@ -5,6 +5,7 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore, InboxSession, classifySession, claimsViewer, isSub, isConvexId } from "../store/inboxStore";
 import { agentStatusAt } from "../lib/liveness";
 import { WORKING_SET_RECENCY_MS, agentAnswersRow } from "@codecast/shared/contracts";
+import { livenessMapOf } from "@codecast/shared/contracts/inboxSplit";
 import { startWarmLoop } from "./inboxWarm";
 import { toast } from "sonner";
 import { soundIdle } from "../lib/sounds";
@@ -193,8 +194,8 @@ export function byIdsMustReturn(
 // simulator's host apply through it, so no pass forks the payload shape.
 // Returns the liveness map, or null when the payload held none.
 export function applyMineLivenessPayload(data: any): Record<string, any> | null {
-  const liveness = data?.liveness ?? data;
-  if (!liveness || typeof liveness !== "object") return null;
+  const liveness = livenessMapOf(data);
+  if (!liveness) return null;
   useInboxStore.getState().applyInboxLivenessPayload("mine", data);
   return liveness;
 }
