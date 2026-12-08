@@ -113,7 +113,7 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
     .option("--json", "Machine-readable output")
     .action(async (options: any) => {
       const { formatStage, runDeployGraph } = await import("./lineDeploy.js");
-      let repository: string | undefined;
+      let repository: string | null | undefined;
       if (options.target) {
         const { readLocalGitContext } = await import("./prCommand.js");
         repository = readLocalGitContext(process.env.CODECAST_CWD || process.cwd()).repository;
