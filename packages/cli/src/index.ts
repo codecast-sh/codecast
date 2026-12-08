@@ -4283,6 +4283,7 @@ program
     "Examples:\n" +
     "  cast own jx7c6zk                     # add yourself\n" +
     "  cast own jx7c6zk jason@example.com   # add a teammate\n" +
+    "  cast own jx7c6zk @jason              # ...by their @handle\n" +
     "  cast own jason@example.com           # ...to the CURRENT session\n" +
     "  cast own jx7c6zk @eval               # make @eval its role\n" +
     "  cast owners jx7c6zk                  # who owns it\n" +
@@ -4290,7 +4291,7 @@ program
     "  cast own jx7c6zk --pass-up           # an agent owner hands its wait to the people"
   )
   .argument("<session_or_owner>", "Session short ID (e.g. jx7c6zk), UUID, or full ID — or an owner, to use the CURRENT session")
-  .argument("[owner]", "Team member email (exact) or name, or @role; defaults to you")
+  .argument("[owner]", "Team member email (exact), name or @handle, or @role; defaults to you")
   .option("--take-over", "Take every agent owner off (its role, its parent session) and become an owner")
   .option("--pass-up", "As its agent owner: pass what the session waits on up to its people, instead of answering it")
   .action(async (first: string, second: string | undefined, opts: { passUp?: boolean; takeOver?: boolean }) => {

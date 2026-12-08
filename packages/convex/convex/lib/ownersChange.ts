@@ -13,6 +13,7 @@ import { callerFirst, findConversationByAnyRefWhere } from "../conversationSessi
 import { checkConversationAccess } from "../privacy";
 import { isClosedSession } from "@codecast/shared/contracts";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
+import { matchHandle } from "@codecast/shared/chat";
 
 // Picker roster cap. The live listOwners subscription must NEVER walk the
 // team — that collect + N user-doc reads is what blew the syscall budget
@@ -77,6 +78,15 @@ export async function resolveOwnerRef(
     throw new Error(`Session ${shortId} has no team — an owner must be a teammate. Use "me" to claim it yourself.`);
   }
   const members = await teamMemberDocs(ctx, conversation.team_id);
+
+  // A teammate's @handle, the name `cast teams members` and chat give them:
+  // matched exactly (their GitHub login, else their email's local part), never
+  // loosely, so a handoff never lands on the wrong person.
+  if (ownerRef.startsWith("@")) {
+    const byHandle = matchHandle(members, ownerRef);
+    if (!byHandle) throw new Error(`No teammate ${ownerRef} on this session's team; name them by their email instead`);
+    return byHandle;
+  }
 
   const needle = ownerRef.toLowerCase();
   let ownerUser =

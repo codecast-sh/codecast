@@ -31,7 +31,7 @@ export { OWNER_CANDIDATE_CAP, type OwnerCandidate } from "./lib/ownersChange";
 import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
 import { notifySessionAssigned, notifySessionOwnershipChanged } from "./sessionAssignmentNotifications";
 import { routeUpWaitingSession } from "./agentTasks";
-import { requireRole, userCanAdminRole } from "./lib/orgAccess";
+import { liveRoleByHandle, requireRole, userCanAdminRole } from "./lib/orgAccess";
 import { holdChangeFor, type HoldChange } from "./lib/orgOwnership";
 import { resolveActor } from "./lib/actor";
 import { reroutePendingDecisionsForConversation } from "./sessionDecisions";
@@ -608,16 +608,24 @@ export async function performSetSessionOwners(
   return performReparentSession(ctx, authUserId, { session_id: args.session_id, target: { kind: "user", owners: args.owners, mode: "set" }, handoff: args.note, from_session: args.from_session, via: args.via, token_id: args.token_id });
 }
 
-// Add ONE owner without disturbing the others (`cast own`). An `@role` makes
-// that role the session's role (the session_owners feature only).
+// Add ONE owner without disturbing the others (`cast own`). An `@handle` is
+// the role of that handle in the session's workspace, which becomes the
+// session's role (the session_owners feature only); when no role holds it, it
+// is the teammate whose @handle it is, added as a person on any team.
 export async function performAddSessionOwner(
   ctx: { db: any },
   authUserId: Id<"users">,
   args: { session_id: string; owner: string; note?: string; from_session?: string } & Door,
 ): Promise<ReparentSessionResult> {
-  const target: ReparentSessionTarget = args.owner.trim().startsWith("@")
-    ? { kind: "owners", role: args.owner.trim() }
-    : { kind: "user", owners: [args.owner], mode: "add" };
+  const ref = args.owner.trim();
+  let isRole = false;
+  if (ref.startsWith("@")) {
+    const conversation = await resolveOwnableConversation(ctx, authUserId, args.session_id);
+    isRole = !!(await liveRoleByHandle(ctx, conversation.team_id ? { team_id: conversation.team_id } : { scope_user_id: authUserId }, ref));
+  }
+  const target: ReparentSessionTarget = isRole
+    ? { kind: "owners", role: ref }
+    : { kind: "user", owners: [ref], mode: "add" };
   return performReparentSession(ctx, authUserId, { session_id: args.session_id, target, handoff: args.note, from_session: args.from_session, via: args.via, token_id: args.token_id });
 }
 
