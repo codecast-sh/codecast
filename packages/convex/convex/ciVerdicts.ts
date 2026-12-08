@@ -1,9 +1,11 @@
 // Our own CI runner's verdict per commit (ct-102083): `cast ci record` writes one `kind: "runner"` commit_ci row
 // per (repository, sha, name) with its jobs, failing tests and gzipped log tails; `cast ci show` and `cast ci log`
 // read it back. A row decides a target's deploys only when the target names the runner (`ci_workflow = "runner:<name>"`).
+// Each stored run is also posted as the commit's `codecast/<name>` GitHub status (ciStatus.ts).
 
 import { v } from "convex/values";
 import { mutation, query } from "./functions";
+import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
 import { workspaceGrantsAccess } from "./lib/accessKeys";
@@ -80,6 +82,8 @@ export const record = mutation({
     const outcome = await recordCommitCi(ctx, { ...row, repository, kind: "runner" }, team);
     // A verdict the stored run stands over leaves its fresh logs unreferenced: drop them.
     if (outcome !== "written") for (const id of claimed) await ctx.storage.delete(id);
+    // GitHub's readers (a deploy workflow, a branch ruleset) see the verdict as the commit's `codecast/<name>` status.
+    if (outcome === "written") await ctx.scheduler.runAfter(0, internal.ciStatus.post, { team_id: team, user_id: userId, repository, sha: args.sha.toLowerCase(), name: args.name });
     const [stored] = await rowsAt(ctx, team, repository, args.sha, args.name, "runner");
     return { sha: args.sha.toLowerCase(), run_id: stored?.run_id ?? null, status: stored?.status ?? null, conclusion: stored?.conclusion ?? null, written: outcome === "written" };
   },
