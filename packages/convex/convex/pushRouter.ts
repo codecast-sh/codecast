@@ -485,21 +485,6 @@ export async function performPushFlush(ctx: any, userId: any): Promise<void> {
   }
   if (sendable.length === 0) return;
 
-  const { title, body, data } = summarizePushBatch(sendable);
-  // A single row keeps its subtitle ("#team"); a batch has no one "where".
-  const subtitle = sendable.length === 1 ? sendable[0].subtitle : undefined;
-  // Chat banners ride their own Android channel and, when addressed to the
-  // person (a mention, a DM line, @here), the time-sensitive interruption
-  // level — a message TO you should raise a Focus-respecting banner, not sit
-  // in the summary tray.
-  const CHAT_TYPES = new Set(["chat_mention", "chat_reply", "chat_here", "chat_dm", "chat_added", "chat_post"]);
-  // Addressed to this person by construction — a direct mention, or a session
-  // of theirs that stopped and is waiting on them. Those ride the
-  // time-sensitive interruption level so they break through a Focus mode; an
-  // agent that has stopped is the one thing the human cannot afford to miss.
-  const ADDRESSED = new Set(["chat_mention", "chat_dm", "chat_here", "session_idle", "permission_request", DECISION_PUSH_TYPE]);
-  const isChat = sendable.some((r: any) => CHAT_TYPES.has(r.type));
-  const addressed = sendable.some((r: any) => ADDRESSED.has(r.type));
   // The icon badge is the bell's own number, so the phone and the app agree.
   const unread = await ctx.db
     .query("notifications")
@@ -507,13 +492,69 @@ export async function performPushFlush(ctx: any, userId: any): Promise<void> {
       q.eq("recipient_user_id", userId).eq("read", false))
     .take(100);
   for (const row of sendable) await ctx.db.delete(row._id);
-  const channelId = isChat ? "chat" : undefined;
-  const interruptionLevel = addressed ? "time-sensitive" : undefined;
+  for (const batch of planPushBatches(sendable)) {
+    await sendPushBatch(ctx, user!, batch, Math.min(unread.length, 99));
+  }
+}
+
+// Chat banners ride their own Android channel and, when addressed to the
+// person (a mention, a DM line, @here), the time-sensitive interruption
+// level — a message TO you should raise a Focus-respecting banner, not sit
+// in the summary tray.
+const CHAT_TYPES = new Set(["chat_mention", "chat_reply", "chat_here", "chat_dm", "chat_added", "chat_post"]);
+// Addressed to this person by construction — a direct mention, or a session
+// of theirs that stopped and is waiting on them. Those ride the
+// time-sensitive interruption level so they break through a Focus mode; an
+// agent that has stopped is the one thing the human cannot afford to miss.
+const ADDRESSED = new Set(["chat_mention", "chat_dm", "chat_here", "session_idle", "permission_request", DECISION_PUSH_TYPE]);
+
+// Pushes that ask the person something. Folded into "3 notifications", a
+// burst of them (several agents waiting at once, the moment it matters most)
+// would show no question at all, so each goes out as its own push.
+export const INDIVIDUAL_PUSH_TYPES: ReadonlySet<string> = new Set([
+  "permission_request",
+  DECISION_PUSH_TYPE,
+  "decision_passed",
+  "decision_escalated",
+  "decision_assigned",
+]);
+
+/**
+ * What one flush sends, in order: every question on its own push, then
+ * everything else folded into one. Two questions of one type about the same
+ * thing (one session asking for permission twice inside the window) are one
+ * push, the newer, so the phone still buzzes once per question.
+ */
+export function planPushBatches<T extends { type?: string; created_at?: number; data?: any }>(rows: T[]): T[][] {
+  const questions = new Map<string, T>();
+  const rest: T[] = [];
+  rows.forEach((row, i) => {
+    if (!row.type || !INDIVIDUAL_PUSH_TYPES.has(row.type)) { rest.push(row); return; }
+    const about = row.data?.conversationId ?? row.data?.entity_id;
+    const key = about ? `${row.type}:${about}:${row.data?.entity_id ?? ""}` : `row:${i}`;
+    const held = questions.get(key);
+    if (!held || (row.created_at ?? 0) >= (held.created_at ?? 0)) questions.set(key, row);
+  });
+  const batches = [...questions.values()]
+    .sort((a, b) => (a.created_at ?? 0) - (b.created_at ?? 0))
+    .map((row) => [row]);
+  if (rest.length > 0) batches.push(rest);
+  return batches;
+}
+
+// One push to the phone for one batch of outbox rows: recorded in the ring,
+// then handed to Expo.
+async function sendPushBatch(ctx: any, user: any, batch: any[], badge: number): Promise<void> {
+  const { title, body, data } = summarizePushBatch(batch);
+  // A single row keeps its subtitle ("#team"); a batch has no one "where".
+  const subtitle = batch.length === 1 ? batch[0].subtitle : undefined;
+  const channelId = batch.some((r: any) => CHAT_TYPES.has(r.type)) ? "chat" : undefined;
+  const interruptionLevel = batch.some((r: any) => ADDRESSED.has(r.type)) ? "time-sensitive" : undefined;
   // Stamp and retain BEFORE the send: the ring is what a phone that misses this
   // push reads back, and the same {seq, epoch, key} rides the payload so a live
   // arrival and its replayed copy are recognisably one notification.
-  const stamp = await recordRoutedPush(ctx, user!, {
-    type: sendable.length === 1 ? sendable[0].type : "aggregate",
+  const stamp = await recordRoutedPush(ctx, user, {
+    type: batch.length === 1 ? batch[0].type : "aggregate",
     title,
     subtitle,
     body,
@@ -522,7 +563,7 @@ export async function performPushFlush(ctx: any, userId: any): Promise<void> {
     interruption_level: interruptionLevel,
   });
   await ctx.scheduler.runAfter(0, internal.notifications.sendPushNotification, {
-    push_token: user!.push_token!,
+    push_token: user.push_token!,
     title,
     subtitle,
     body,
@@ -534,8 +575,8 @@ export async function performPushFlush(ctx: any, userId: any): Promise<void> {
     },
     channel_id: channelId,
     interruption_level: interruptionLevel,
-    badge: Math.min(unread.length, 99),
-    user_id: userId,
+    badge,
+    user_id: user._id,
   });
 }
 

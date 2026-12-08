@@ -3,6 +3,7 @@
 // without closing a cycle through lib/decisionPush.ts.
 import type { Id } from "../_generated/dataModel";
 import { CARD_GATE_NODE_ID } from "@codecast/shared/contracts/changeCard";
+import { decisionPushOn } from "@codecast/shared/contracts";
 
 type Ctx = { db: any };
 
@@ -43,8 +44,8 @@ async function cardsWaitingOn(ctx: Ctx, conversationId: Id<"conversations">, use
 }
 
 /** Whether this person's "waiting for you" would repeat a card that already rang them. */
-export async function cardRangFor(ctx: Ctx, conversationId: Id<"conversations">, user: { _id: Id<"users">; notification_preferences?: { mention?: boolean } }): Promise<boolean> {
-  if (user.notification_preferences?.mention === false) return false;
+export async function cardRangFor(ctx: Ctx, conversationId: Id<"conversations">, user: { _id: Id<"users">; notification_preferences?: { mention?: boolean; decision?: boolean } }): Promise<boolean> {
+  if (!decisionPushOn(user.notification_preferences)) return false;
   return (await cardsWaitingOn(ctx, conversationId, user._id)) > 0;
 }
 

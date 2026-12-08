@@ -1,0 +1,85 @@
+// A push that asks the person something (a decision card, a permission
+// request) goes out on its own, never folded into "N notifications": a burst of
+// them is exactly when several agents are waiting, and the folded push named
+// no question. Everything else still folds into one push per flush.
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { convexTest } from "convex-test";
+import schema from "./schema";
+import { allModules } from "./testModules.testkit";
+import { enqueuePush, performPushFlush, planPushBatches } from "./pushRouter";
+
+setDefaultTimeout(60_000);
+
+type Row = { type?: string; created_at?: number; data?: any; body?: string };
+
+describe("planPushBatches", () => {
+  test("each question is its own batch and the rest fold into one", () => {
+    const rows: Row[] = [
+      { type: "session_error", created_at: 1, body: "signed out" },
+      { type: "decision_waiting", created_at: 2, data: { conversationId: "c1", entity_id: "c1" }, body: "Ship it?" },
+      { type: "permission_request", created_at: 3, data: { conversationId: "c2" }, body: "Run rm?" },
+      { type: "decision_passed", created_at: 4, data: { entity_id: "d9" }, body: "Passed to you" },
+      { type: "doc_commented", created_at: 5, body: "comment" },
+    ];
+    expect(planPushBatches(rows).map((b) => b.map((r) => r.body))).toEqual([
+      ["Ship it?"],
+      ["Run rm?"],
+      ["Passed to you"],
+      ["signed out", "comment"],
+    ]);
+  });
+
+  test("news about a decision still folds: only the ones that ask something go alone", () => {
+    const rows: Row[] = [
+      { type: "decision_comment", created_at: 1, data: { entity_id: "d1" } },
+      { type: "decision_answered_for_you", created_at: 2, data: { entity_id: "d2" } },
+    ];
+    expect(planPushBatches(rows)).toHaveLength(1);
+  });
+
+  test("the same question twice inside one flush is one push, the newer", () => {
+    const rows: Row[] = [
+      { type: "permission_request", created_at: 1, data: { conversationId: "c1" }, body: "first" },
+      { type: "permission_request", created_at: 2, data: { conversationId: "c1" }, body: "second" },
+      { type: "permission_request", created_at: 3, data: { conversationId: "c2" }, body: "other session" },
+    ];
+    expect(planPushBatches(rows).map((b) => b[0].body)).toEqual(["second", "other session"]);
+  });
+
+  test("questions with nothing to key on are never merged", () => {
+    const rows: Row[] = [
+      { type: "permission_request", created_at: 1, body: "a" },
+      { type: "permission_request", created_at: 2, body: "b" },
+    ];
+    expect(planPushBatches(rows)).toHaveLength(2);
+  });
+});
+
+describe("a flush with several questions waiting", () => {
+  test("rings once per question, each saying what it asks, beside one folded push for the rest", async () => {
+    const t = convexTest(schema, allModules);
+    const pushes = await t.run(async (ctx: any) => {
+      const userId = await ctx.db.insert("users", {
+        name: "Ada", push_token: "ExponentPushToken[x]", notifications_enabled: true, machine_wide_presence: false,
+      } as any);
+      const user = await ctx.db.get(userId);
+      const queue = (type: string, body: string, data: Record<string, unknown> = {}) =>
+        enqueuePush(ctx, { user, type, title: "Session", body, data: { type, ...data } });
+      await queue("permission_request", "Allow git push?", { conversationId: "c1" });
+      await queue("permission_request", "Allow rm -rf dist?", { conversationId: "c2" });
+      await queue("session_error", "Signed out", { conversationId: "c3" });
+      await queue("task_completed", "Task done");
+      for (const row of await ctx.db.query("push_outbox").collect()) await ctx.db.patch(row._id, { due_at: Date.now() - 1 });
+      await performPushFlush(ctx, userId);
+      expect(await ctx.db.query("push_outbox").collect()).toHaveLength(0);
+      return (await ctx.db.query("push_ring").collect()).sort((a: any, b: any) => a.seq - b.seq);
+    });
+    expect(pushes.map((p: any) => [p.type, p.body])).toEqual([
+      ["permission_request", "Allow git push?"],
+      ["permission_request", "Allow rm -rf dist?"],
+      ["aggregate", "1 session error · 1 task completed"],
+    ]);
+    expect(pushes[0].interruption_level).toBe("time-sensitive");
+    expect(pushes[1].interruption_level).toBe("time-sensitive");
+  });
+});

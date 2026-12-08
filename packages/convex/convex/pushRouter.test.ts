@@ -278,7 +278,7 @@ describe("performPushFlush", () => {
     expect(sentPushes(ctx).length).toBe(1);
   });
 
-  test("mixed-type storm groups by type in the body", async () => {
+  test("mixed-type storm groups by type in the body; a permission request goes alone", async () => {
     freezeTime(NOW);
     const ctx = createCtx({ users: [USER] });
     const mk = (type: string) =>
@@ -290,10 +290,7 @@ describe("performPushFlush", () => {
     freezeTime(NOW + AWAY_DEBOUNCE_MS);
     await performPushFlush(ctx, "users_1");
     const pushes = sentPushes(ctx);
-    expect(pushes.length).toBe(1);
-    expect(pushes[0].args.body).toBe(
-      "2 sessions waiting for input · 1 permission request · 1 update"
-    );
+    expect(pushes.map((p: Rec) => p.args.body)).toEqual(["b", "2 sessions waiting for input · 1 update"]);
   });
 
   test("not yet due: flush is a no-op", async () => {
