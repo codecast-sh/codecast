@@ -8,6 +8,7 @@ import { useInboxStore } from "../store/inboxStore";
 import type { ToolCall, ToolResult } from "../components/conversation/types";
 import { cacheLocalDateFormat } from "./localDateCache";
 import { ansiSpans } from "./ansi";
+import { messageSeed } from "./messageSeed";
 
 /** The token a copied link must present to open for anyone (issue #27: a bare
  *  conversation id grants nothing). A guest who arrived with a token passes it
@@ -29,6 +30,18 @@ export function messageLink(conversationId: string | undefined, messageId: strin
 export function copyMessageLink(conversationId: string | undefined, messageId: string) {
   const url = messageLink(conversationId, messageId);
   setTimeout(() => { copyToClipboard(url).then(() => toast.success("Link copied!")).catch(() => toast.error("Failed to copy link")); });
+}
+
+/** Open a new-session composer seeded with one message, quoted whole under a
+ *  link back to it (lib/messageSeed), so a topic spun out of a long session
+ *  starts from that message alone (Fork from here copies the whole transcript
+ *  up to it). The composer inherits the viewed session's project and agent, as
+ *  every new session does, and nothing is created until the person sends. */
+export function startSessionFromMessage(conversationId: string | undefined, messageId: string, text: string) {
+  const state = useInboxStore.getState();
+  const title = conversationId ? (state.sessions[conversationId]?.title ?? (state.conversations[conversationId] as { title?: string } | undefined)?.title) : undefined;
+  const seed = messageSeed(text, messageLink(conversationId, messageId), title);
+  if (seed) state.openCompose(seed);
 }
 
 export function forwardMessageToChat(conversationId: string | undefined, messageId: string) {

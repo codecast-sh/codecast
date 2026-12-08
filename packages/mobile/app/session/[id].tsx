@@ -97,7 +97,7 @@ import { ScreenRecordingCard } from '@/components/ScreenRecordingCard';
 import { ComposerOwnerStrip } from '@/components/session/OwnerComposerLines';
 import { useSyncSessionOwners } from '@codecast/web/hooks/useSyncSessionOwners';
 import { MessageComposer, dispatchComposerSend, useComposerImages, IMAGE_ONLY_CONTENT, type ComposerStatus } from '@/components/session/MessageComposer';
-import { sessionLanded } from '@/lib/compose';
+import { composeFromMessage, sessionLanded } from '@/lib/compose';
 import { mobileEntityRoute } from '@/lib/linkRoutes';
 import { SessionActionsSheet, type SessionRow, type SessionTile } from '@/components/session/SessionActionsSheet';
 import { ModelSwitcherChip } from '@/components/ModelSwitcherChip';
@@ -1962,6 +1962,13 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
     if (canFork && message.message_uuid) {
       const uuid = message.message_uuid;
       items.push({ label: 'Fork from here', icon: 'git-branch', onPress: () => onFork!(uuid) });
+    }
+    if (messageText && conversationId) {
+      items.push({
+        label: 'New session from this message',
+        icon: 'plus-square',
+        onPress: () => composeFromMessage(conversationId as string, message._id, messageText, useInboxStore.getState().sessions[conversationId as string]?.title),
+      });
     }
     showActionSheet(undefined, items);
   };
