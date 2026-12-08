@@ -29,7 +29,7 @@
 
 import type { Command } from "commander";
 import { commandGroup } from "../commandGroupLookup.js";
-import { githubRepo, parseOrigin } from "./gitOrigin.js";
+import { githubRepo, hostAppOrigin, parseOrigin } from "./gitOrigin.js";
 
 /** One credential request, as git spells it on stdin. */
 export type CredentialQuery = Record<string, string>;
@@ -221,6 +221,30 @@ async function requestCredential(q: { host: string; repository: string }): Promi
   } catch (e) {
     return { reason: (e as Error).message || "the server could not be reached" };
   }
+}
+
+/**
+ * The https origin to clone a GitHub repository from when the codecast App
+ * answers for it on this machine, else undefined (clone the remote as given).
+ * A machine with no GitHub login of its own (a cloud host, a member's user on
+ * a team machine) pushes through the App token, which speaks https only; an
+ * ssh origin it cannot authenticate stays ssh, so a granted device key still
+ * works for repositories outside the installation.
+ */
+export async function appCloneOrigin(
+  remote: string,
+  fetchCredential: GitCredentialDeps["fetchCredential"] = requestCredential,
+): Promise<string | undefined> {
+  const repository = githubRepo(remote);
+  const https = hostAppOrigin(remote);
+  if (!repository || !https || parseOrigin(remote)?.host !== "github.com") return undefined;
+  const answer = await fetchCredential({ host: "github.com", repository }).catch(() => undefined);
+  return answer && !("reason" in answer) ? https : undefined;
+}
+
+/** What cloneCheckout clones: the https form where the App answers for the repository, else the remote as given. */
+export async function cloneSource(remote: string): Promise<string> {
+  return (await appCloneOrigin(remote).catch(() => undefined)) ?? remote;
 }
 
 /** The real deps, wired once: the fast path and the command below share them. */

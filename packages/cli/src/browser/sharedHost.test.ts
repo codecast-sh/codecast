@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {
   addUserRootScript, addUserSelfScript, BASHRC_PATH_MARK, claudeFirstRunScript, enableUserDaemonScript,
-  removeUserRootScript, sharedHostMarkScript, sharedHostSetupScript, teammateSteps, userDaemonUnits,
+  memberGitScript, removeUserRootScript, sharedHostMarkScript, sharedHostSetupScript, teammateSteps, userDaemonUnits,
 } from "./sharedHost.js";
 import { daemonUnitScript } from "./provisionLinux.js";
 import { SHARED_HOST_MARKER, SHARED_HOST_PUSH_GUARD, SHARED_HOST_REFUSAL, SHARED_HOST_REFUSED_STATUS } from "../remote/sharedHostGuard.js";
@@ -355,5 +355,47 @@ getent() { echo "cam:x:1001:1001::${home}/cam:/bin/bash"; }
     expect(bash(script, { HOME: dir }).status).toBe(0);
     expect(bash(script, { HOME: dir }).status).toBe(0);
     expect(fs.readFileSync(marker, "utf-8").split("\n").filter(Boolean).sort()).toEqual([`admin=${os.userInfo().username}`, "key=k1", "team=t1"]);
+  });
+});
+
+describe("memberGitScript", () => {
+  // Run the way the join runs it: the whole script on stdin of `bash -s`.
+  const run = (home: string, identity = { name: "Ada Member", email: "ada@example.com" }) => {
+    const bin = path.join(home, ".local", "bin");
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(bin, "cast"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    return spawnSync("bash", ["-s"], {
+      input: memberGitScript("armen", identity),
+      encoding: "utf-8",
+      env: { HOME: home, PATH: `${bin}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin`, GIT_CONFIG_NOSYSTEM: "1" },
+      timeout: 60_000,
+    });
+  };
+  const git = (home: string, ...args: string[]) =>
+    spawnSync("git", ["config", "--global", ...args], { encoding: "utf-8", env: { HOME: home, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1" } }).stdout.trim();
+
+  test("routes GitHub https through cast git-credential, with the member's identity, and runs to the end", () => {
+    const home = tempHome();
+    const r = run(home);
+    expect(r.status).toBe(0);
+    // The JSON line is hostGitScript's last output: it ran whole, not cut off at its own `exec </dev/null`.
+    expect(r.stdout).toContain('"v":1');
+    // ssh origins stay ssh, so a granted device key keeps working for repositories outside the App.
+    expect(git(home, "--get-all", "url.https://github.com/.insteadOf")).toBe("");
+    expect(git(home, "--get-all", "credential.https://github.com.helper")).toMatch(/cast git-credential$/);
+    expect(git(home, "--get", "credential.https://github.com.useHttpPath")).toBe("true");
+    expect(git(home, "--get", "user.name")).toBe("Ada Member");
+    expect(git(home, "--get", "user.email")).toBe("ada@example.com");
+  }, 120_000);
+
+  test("a second run stacks nothing", () => {
+    const home = tempHome();
+    expect(run(home).status).toBe(0);
+    expect(run(home).status).toBe(0);
+    expect(git(home, "--get-all", "credential.https://github.com.helper").split("\n")).toHaveLength(1);
+  }, 120_000);
+
+  test("refuses a name that is not a Linux user", () => {
+    expect(() => memberGitScript("bad;name", {})).toThrow();
   });
 });

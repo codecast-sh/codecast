@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useConvex, type ConvexReactClient } from "convex/react";
 import { getFunctionName, type FunctionReference } from "convex/server";
 import { queryWithSignal } from "../lib/queryWithSignal";
-import { cacheRows, heldHash, rebuildRows, type SplitCache } from "@codecast/shared/contracts/inboxSplit";
+import { cacheRows, heldHash, livenessMapOf, rebuildRows, unpackWireMap, type SplitCache } from "@codecast/shared/contracts/inboxSplit";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { useWatchEffect } from "./useWatchEffect";
 
@@ -102,14 +102,14 @@ export function rebuildSplitPayload(kind: SplitKind, value: any, cache: SplitCac
     const rows = rebuildRows({ ids: value.ids, hot: value.hot.map((r: any) => [String(r._id), r]), cold_hash: value.cold_hash }, cache);
     return rows && { sessions: rows.map(([, r]) => r), hidden_count: value.hidden_count, truncated: value.truncated };
   }
-  const rows = rebuildRows({ ids: value.ids, hot: Object.entries(value.hot), cold_hash: value.cold_hash }, cache);
+  const rows = rebuildRows({ ids: value.ids, hot: Object.entries(unpackWireMap(value.hot, value.hot_more) ?? {}), cold_hash: value.cold_hash }, cache);
   return rows && { liveness: Object.fromEntries(rows), projection: value.projection };
 }
 
 /** Hold the rows of a whole (unsplit) result, so the next split value can be rebuilt from them. */
 export function seedSplitCache(kind: SplitKind, whole: any, cache: SplitCache<any>): void {
   if (kind === "list") cacheRows(cache, (whole?.sessions ?? []).map((r: any) => [String(r._id), r]));
-  else cacheRows(cache, Object.entries(whole?.liveness ?? {}));
+  else cacheRows(cache, Object.entries(livenessMapOf(whole) ?? {}));
 }
 
 /**
