@@ -22,6 +22,8 @@ export const sessionTypes = new Set([
   "sessions_need_input",
   // New replies in a session the reader subscribed to every message of.
   "session_activity",
+  // An agent's own alert to the person who owns its session (`cast alert`).
+  "agent_notice",
 ]);
 
 // Which rows wear an agent's face. A row about a session does; the daemon's
@@ -138,6 +140,7 @@ export const typeLabels: Record<string, string> = {
   weekly_card: "your week is ready",
   metric_alert: "metric alert",
   role_moved: "moved machines",
+  agent_notice: "alerted you",
 };
 
 export const typeColors: Record<string, string> = {
@@ -189,6 +192,7 @@ export const typeColors: Record<string, string> = {
   weekly_card: "text-sol-magenta",
   metric_alert: "text-red-400",
   role_moved: "text-sol-orange",
+  agent_notice: "text-sol-orange",
 };
 
 /** Who a notification is FROM. A snapshot on the row (Slack person, anonymous

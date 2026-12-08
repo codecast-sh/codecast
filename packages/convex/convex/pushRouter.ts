@@ -499,7 +499,8 @@ export async function performPushFlush(ctx: any, userId: any): Promise<void> {
   // agent that has stopped is the one thing the human cannot afford to miss.
   const ADDRESSED = new Set(["chat_mention", "chat_dm", "chat_here", "session_idle", "permission_request", DECISION_PUSH_TYPE]);
   const isChat = sendable.some((r: any) => CHAT_TYPES.has(r.type));
-  const addressed = sendable.some((r: any) => ADDRESSED.has(r.type));
+  // A sender may also ask for it per push (an agent's `cast alert --urgent`).
+  const addressed = sendable.some((r: any) => ADDRESSED.has(r.type) || r.data?.timeSensitive === true);
   // The icon badge is the bell's own number, so the phone and the app agree.
   const unread = await ctx.db
     .query("notifications")

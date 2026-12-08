@@ -161,3 +161,5 @@ export * from "./resourceOffloadPolicy";
 export * from "./testArtifacts";
 // Codecast for outside agents (MCP): the address, the read tools, what a connection can do.
 export * from "./speakerTurns";
+// `cast alert`: the limits and the link rule both the CLI and Convex apply.
+export * from "./agentNotice";

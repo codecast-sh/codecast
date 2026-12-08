@@ -1,5 +1,10 @@
-import { internalMutation } from "./functions";
+import { internalMutation, mutation } from "./functions";
 import type { MutationCtx } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
+import { verifyApiToken } from "./apiTokens";
+import { bumpWindow } from "./ipRateLimit";
+import { sessionLabel } from "./lib/decisionRing";
+import { AGENT_NOTICE_PER_WINDOW, AGENT_NOTICE_WINDOW_MS, checkAgentNotice } from "@codecast/shared/contracts";
 import { v, type ObjectType } from "convex/values";
 import { commentIdValidator } from "./lib/conversationCommentRows";
 import { enqueuePush } from "./pushRouter";
@@ -79,6 +84,9 @@ export const PREFERENCE_MAP: Record<string, string> = {
   metric_alert: "mention",
   // A role the person answers for moved machines: addressed to them by name.
   role_moved: "mention",
+  // An agent's `cast alert` has its own switch, so a person can silence
+  // agents without silencing people.
+  agent_notice: "agent_notice",
 };
 
 function isNotificationEnabled(
@@ -228,6 +236,9 @@ const EMIT_ARGS = {
   // true = delivered whatever the recipient's notification switches say: the only way something they alone must act on
   // reaches them (an approval card with no session to ask it in, changeApprovalCards).
   always: v.optional(v.boolean()),
+  // true = the phone push breaks through Focus (iOS time-sensitive), like a
+  // permission request does. Rides the push data to pushRouter's flush.
+  time_sensitive: v.optional(v.boolean()),
 };
 
 // The one fan-out. Callable inside a mutation's own transaction, so a
@@ -359,6 +370,7 @@ export async function emitNotification(ctx: MutationCtx, args: ObjectType<typeof
           channelId: args.entity_type === "chat_channel" ? args.entity_id : undefined,
           messageId: args.chat_message_id,
           threadRootId: args.chat_thread_root_id,
+          ...(args.time_sensitive ? { timeSensitive: true } : {}),
         },
       });
     }
@@ -370,4 +382,71 @@ export async function emitNotification(ctx: MutationCtx, args: ObjectType<typeof
 export const emit = internalMutation({
   args: EMIT_ARGS,
   handler: (ctx, args) => emitNotification(ctx, args),
+});
+
+// ── An agent alerts its own person (`cast alert`) ───────────────────────────
+
+export type AgentNoticeResult = { ok: true; delivered: boolean } | { ok: false; error: string };
+
+/**
+ * An agent's alert to the person who owns its session, and only to them: there
+ * is no recipient argument. The session must be one the caller's own account
+ * runs, so a token can alert nobody but its own person, and each session may
+ * send only a few alerts per window. Unlike the internal `notifications.create`
+ * (internal because it let anyone send any text to anyone), this cannot reach
+ * another account. Delivery follows the person's "Agent alerts" switch and the
+ * ordinary push routing: presence hold, dedup, and reading the row cancels it.
+ */
+export async function agentNoticeCore(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  args: { session_id?: string; title: string; body?: string; urgent?: boolean; link?: string },
+): Promise<AgentNoticeResult> {
+  const checked = checkAgentNotice(args);
+  if (!checked.ok) return checked;
+  const conv = args.session_id
+    ? await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", args.session_id)).first()
+    : null;
+  if (!conv || String(conv.user_id) !== String(userId)) {
+    return { ok: false, error: "cast alert works only inside an agent session of your own" };
+  }
+  const owner = await ctx.db.get(conv.user_id);
+  if (!owner || owner.is_bot) return { ok: false, error: "This session runs as an agent account, so it has no person to alert" };
+  const spent = await bumpWindow(ctx.db, `agent-notice:conversation:${conv._id}`, AGENT_NOTICE_PER_WINDOW, AGENT_NOTICE_WINDOW_MS);
+  if (!spent.ok) {
+    const minutes = Math.max(1, Math.ceil((spent.retry_after_ms ?? AGENT_NOTICE_WINDOW_MS) / 60_000));
+    return { ok: false, error: `This session has sent ${AGENT_NOTICE_PER_WINDOW} alerts in ${AGENT_NOTICE_WINDOW_MS / 60_000} minutes; try again in ${minutes} minute${minutes === 1 ? "" : "s"}, or leave it in the session` };
+  }
+  const { notified } = await emitNotification(ctx, {
+    event_type: "agent_notice",
+    actor_name: sessionLabel(conv),
+    entity_type: "conversation",
+    entity_id: String(conv._id),
+    conversation_id: conv._id,
+    direct_recipient_id: conv.user_id,
+    message: checked.body ? `${checked.title}: ${checked.body}` : checked.title,
+    push_subtitle: checked.body ? checked.title : undefined,
+    push_body: checked.body || checked.title,
+    ...(checked.link ? { link: checked.link } : {}),
+    ...(args.urgent ? { time_sensitive: true } : {}),
+  });
+  return { ok: true, delivered: notified > 0 };
+}
+
+/** `cast alert "<title>" "<body>"` (POST /cli/alert). The session's owner is the only recipient. */
+export const alertFromCli = mutation({
+  args: {
+    api_token: v.string(),
+    session_id: v.optional(v.string()),
+    title: v.string(),
+    body: v.optional(v.string()),
+    urgent: v.optional(v.boolean()),
+    link: v.optional(v.string()),
+  },
+  handler: async (ctx, args): Promise<AgentNoticeResult> => {
+    const auth = await verifyApiToken(ctx, args.api_token);
+    if (!auth) return { ok: false, error: "Unauthorized" };
+    const { api_token: _token, ...rest } = args;
+    return agentNoticeCore(ctx, auth.userId, rest);
+  },
 });

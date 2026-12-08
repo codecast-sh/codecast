@@ -380,6 +380,13 @@ describe('mobileNotificationRoute', () => {
   test('a link with no screen falls back to its entity', () => {
     expect(mobileNotificationRoute({ link: '/somewhere/unknown', entity_type: 'task', entity_id: 'ct-2' })).toBe('/task/ct-2');
   });
+
+  test("an agent's alert (agent_notice) opens its codecast link, else its session, never an outside page", () => {
+    const alert = { entity_type: 'conversation', entity_id: 'jx7c6zk', conversation_id: 'jx7c6zk' };
+    expect(mobileNotificationRoute(alert)).toBe('/session/jx7c6zk');
+    expect(mobileNotificationRoute({ ...alert, link: '/tasks/ct-12' })).toBe('/task/ct-12');
+    expect(mobileNotificationRoute({ ...alert, link: 'https://status.example.com/incident/4' })).toBe('/session/jx7c6zk');
+  });
 });
 
 describe('session subscription notifications', () => {

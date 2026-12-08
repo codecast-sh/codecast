@@ -511,6 +511,21 @@ not paired a phone or texted STOP.`,
     load: () => import("./textCommand.js").then((m) => m.registerTextCommand),
   },
   {
+    token: "alert",
+    args: ["<title>", "[body]"],
+    hasOptions: true,
+    description: `Alert the person who owns this session: their phone and their bell
+
+  cast alert "Deploy blocked" "Waiting on the DNS change for api.acme.dev"
+  cast alert "Prod is down" "Rolling back now" --urgent
+  cast alert "Review ready" --link https://github.com/acme/app/pull/12
+
+Only your own session's owner, never anyone else, and a few alerts per session
+every ten minutes. --urgent breaks through Focus; --link takes an https URL or
+a codecast path. For a question with options, use cast decide instead.`,
+    load: () => import("./alertCommand.js").then((m) => m.registerAlertCommand),
+  },
+  {
     token: "integrations",
     aliases: ["integration"],
     description: `Connect Slack, GitHub, Linear, Gmail and Notion; sync issues into tasks`,

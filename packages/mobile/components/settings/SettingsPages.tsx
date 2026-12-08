@@ -44,7 +44,7 @@ export const STATUS_OPTIONS = [
   { key: 'away', label: 'Away', icon: 'clock-o' as const, color: Theme.accent },
 ] as const;
 
-type NotificationType = 'team_session_start' | 'mention' | 'permission_request' | 'session_idle' | 'session_idle_digest' | 'session_error' | 'task_activity' | 'doc_activity' | 'plan_activity' | 'chat_activity' | 'live_activity' | 'machine_alerts';
+type NotificationType = 'team_session_start' | 'mention' | 'permission_request' | 'agent_notice' | 'session_idle' | 'session_idle_digest' | 'session_error' | 'task_activity' | 'doc_activity' | 'plan_activity' | 'chat_activity' | 'live_activity' | 'machine_alerts';
 
 // Every switch reads as on when unset, except "Session idle", which is off
 // until the person turns it on (shared/contracts/idleDigest.ts).
@@ -57,6 +57,7 @@ const SESSION_NOTIFICATIONS: Array<{ type: NotificationType; label: string; desc
   { type: 'team_session_start', label: 'Team Sessions', description: 'When a team member starts a session' },
   { type: 'mention', label: 'Mentions', description: 'When someone mentions you' },
   { type: 'permission_request', label: 'Permission Requests', description: 'When a session needs approval' },
+  { type: 'agent_notice', label: 'Agent Alerts', description: 'When an agent in one of your sessions alerts you directly' },
   { type: 'session_idle', label: 'Session Idle', description: 'When a session is waiting for input' },
   { type: 'session_idle_digest', label: 'Hourly Digest', description: 'Fold waiting sessions into one alert an hour' },
   { type: 'session_error', label: 'Session Errors', description: 'When a session encounters an error' },

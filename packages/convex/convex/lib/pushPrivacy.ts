@@ -60,6 +60,7 @@ export const PUSH_TYPE_LABELS: Record<string, [string, string]> = {
   weekly_card: ["weekly card", "weekly cards"],
   metric_alert: ["metric alert", "metric alerts"],
   role_moved: ["role moved machines", "roles moved machines"],
+  agent_notice: ["agent alert", "agent alerts"],
   [CALL_PUSH_TYPE_RING]: ["huddle invite", "huddle invites"],
   [CALL_PUSH_TYPE_MISSED]: ["missed huddle", "missed huddles"],
   [CALL_GUEST_WAITING_PUSH_TYPE]: ["guest waiting to join", "guests waiting to join"],
