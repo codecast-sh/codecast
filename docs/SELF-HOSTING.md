@@ -329,6 +329,12 @@ Claude Code, Codex, Cursor, Gemini, OpenCode, pi, Grok and Muse Spark all sync, 
 
 The desktop app is an Electron shell that loads your web dashboard with native OS integration (global keyboard shortcuts, notifications, auto-update).
 
+### Use the released app with your server
+
+You don't need your own build to use the desktop app with a self-hosted server. In the app menu, choose Codecast > Use Another Server and enter your web app's address (`https://yourdomain.com`). A dialog names the address and asks you to confirm, since that site gets the same native access the app gives codecast.sh. The app then relaunches on your server. Codecast > Use codecast.sh, shown while a custom server is active, switches back.
+
+Only the menu can change the server: no link or web page can. `CODECAST_URL`, when set, still wins over the menu choice.
+
 ### Build for local use
 
 ```bash
@@ -385,6 +391,18 @@ The desktop app checks `https://dl.codecast.sh/desktop` for updates on startup. 
 ## Step 6: Mobile App (Optional)
 
 The mobile app is built with Expo (React Native) and distributed via EAS Build.
+
+### Use the released app with your server
+
+The App Store app can sign in to a self-hosted server without a build of your own. On the sign-in screen, tap Use another server, enter your Convex address (`https://convex.yourdomain.com`, the same URL as `VITE_CONVEX_URL`), and tap Check. The app contacts the server only then, and shows its host. Tap Connect to switch: the app restarts on your server, signed out, and you sign in there. Use codecast.sh on the same screen switches back.
+
+A `codecast://server?url=https://convex.yourdomain.com` link opens the same form with the address filled in. It never connects on its own, and while you are signed in it asks you to sign out first.
+
+Links the app copies or shares point at your server's web app, the `SITE_URL` it reports. If the screen says the server needs an update, deploy the current `packages/convex` to it.
+
+These need codecast.sh and don't work on a custom server: universal links, native passkey sign-in (passkey actions go through your web app instead), call rings, Live Activities and the media.codecast.sh video player.
+
+To ship your own branded build instead, follow the rest of this step.
 
 ### Prerequisites
 
