@@ -32,7 +32,7 @@ import { CommandPaletteList } from "./CommandPaletteList";
 import { cleanTitle } from "../lib/conversationProcessor";
 import { sessionCardTitle } from "../lib/sessionCard";
 import { AvatarImg } from "../lib/avatarCache";
-import { canControlModel, modelOptionKey } from "../lib/modelSwitch";
+import { canControlModel, isBlankSession, modelOptionKey } from "../lib/modelSwitch";
 import { commitModelChange } from "../lib/modelSwitchWeb";
 import { AGENT_LAUNCH_OPTIONS, AGENT_MODEL_CONFIG, modelAgentKey, dynamicModelOption, canSessionBecomeAgent, listedModels, type ConvexAgentType } from "@codecast/shared/contracts";
 import { useDynamicModels } from "../hooks/useDynamicModels";
@@ -850,7 +850,7 @@ export function ActionSubmenu({
       const agentType = s0?.agent_type as string | undefined;
       const cfg = AGENT_MODEL_CONFIG[modelAgentKey(agentType)];
       if (!cfg) return [];
-      const blank = (s0?.message_count ?? 0) === 0;
+      const blank = isBlankSession(s0?.message_count, useInboxStore.getState().pendingMessages?.[s0?._id]);
       const curModelKey = modelOptionKey(s0?.model, agentType);
       const curEffort = s0?.effort as string | undefined;
       const rows: any[] = [];
@@ -1041,7 +1041,7 @@ export function ActionSubmenu({
         agentType: s0?.agent_type,
         current: { model: s0?.model, effort: s0?.effort },
         sel: kind === "model" ? { model: value } : { effort: value },
-        blank: (s0?.message_count ?? 0) === 0,
+        blank: isBlankSession(s0?.message_count, store.pendingMessages?.[s0?._id]),
       });
       onClose();
       return;

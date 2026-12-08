@@ -1,4 +1,5 @@
 import { HandoffLinkChip, HandoffSessionLink, SessionHandoffCard, SessionHandoffNotice } from "./conversation/SessionHandoff";
+import { useIsBlankSession } from "../lib/modelSwitch";
 import { ChangesProvider } from "./changes/ChangesContext";
 import { WebBranchFeed } from "./changes/WebBranchFeed";
 import { RunThroughFlow } from "./line/widgets/RunThroughFlow";
@@ -2464,7 +2465,8 @@ const ConversationViewInner = (
 
   // Alt+. / Alt+, (Codex's keys): this session's effort one level up or down,
   // the blank launch and a live session alike.
-  useEffortKeys(conversation?._id, { blank: (conversation?.message_count ?? 0) === 0, enabled: !guest && isOwner, focusOnly: false });
+  const effortKeysBlank = useIsBlankSession(conversation?._id, conversation?.message_count);
+  useEffortKeys(conversation?._id, { blank: effortKeysBlank, enabled: !guest && isOwner, focusOnly: false });
 
   usePaneShortcutAction('conv.ask', useCallback(() => {
     if (guest || !conversation?._id) return;
