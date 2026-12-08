@@ -592,7 +592,7 @@ export async function hostGitInstallationFor(
     .query("devices")
     .withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", args.device_id))
     .first();
-  if (!device || device.is_remote !== true) {
+  if (!device || (device.is_remote !== true && !(await isTeamMachineMemberDevice(ctx, userId, args.device_id)))) {
     return { reason: `device ${args.device_id.slice(0, 8)} is not a cloud host of yours` };
   }
   if (args.host !== undefined && args.host !== "github.com") {
@@ -614,6 +614,23 @@ export async function hostGitInstallationFor(
     personal: !!installation.scope_user_id && String(installation.scope_user_id) === String(userId),
     repository,
   };
+}
+
+/**
+ * A member's own user on a team machine (teamHosts.ts). Its daemon runs as a
+ * peer, not a remote device, yet it is a box with no human GitHub login on it
+ * just like a cloud host, so the App token is how it clones and pushes.
+ */
+async function isTeamMachineMemberDevice(ctx: { db: any }, userId: Id<"users">, deviceId: string): Promise<boolean> {
+  const teams = await ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", userId)).collect();
+  for (const t of teams) {
+    const hosts = await ctx.db.query("team_hosts").withIndex("by_team", (q: any) => q.eq("team_id", t.team_id)).collect();
+    for (const host of hosts) {
+      const members = await ctx.db.query("team_host_members").withIndex("by_host", (q: any) => q.eq("host_id", host._id)).collect();
+      if (members.some((m: any) => m.user_id === userId && m.device_id === deviceId && m.status === "ready")) return true;
+    }
+  }
+  return false;
 }
 
 /** The wire spelling of the rule above; the action below is its only caller. */

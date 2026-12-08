@@ -194,6 +194,8 @@ describe("a child a person took over off the owners model", () => {
   // and the hearing gates stop silencing a released child.
   test("is heard when it settles waiting, where before the takeover it stood down", async () => {
     const w = await world({ team: true });
+    // Session idle is off by default (SESSION_IDLE_DEFAULT); this person turned it on.
+    await w.t.run((ctx) => ctx.db.patch(w.ids.me, { notification_preferences: { session_idle: true } } as any));
     const settle = () => w.t.run(async (ctx) => {
       const now = Date.now();
       for (const r of await ctx.db.query("pending_messages").collect()) if (String(r.conversation_id) === String(w.ids.child)) await ctx.db.delete(r._id);
