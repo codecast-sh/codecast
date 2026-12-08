@@ -93,12 +93,30 @@ describe("session notify setting", () => {
 });
 
 describe("needs-input pings", () => {
+  test("an owner with \"Session idle\" on hears their own session wait, and one who turned it off does not", async () => {
+    const { t, ana, ben, pings, check } = await setup();
+    await t.run((ctx) => ctx.db.patch(ana, { notification_preferences: { session_idle: true, permission_request: true } } as any));
+    await check();
+    expect((await pings(ana)).map((n) => n.type)).toEqual(["session_idle"]);
+    expect(await pings(ben)).toEqual([]);
+  });
+
+  test("a watcher who turned \"Session idle\" off themselves hears nothing", async () => {
+    const { t, ben, conv, as, pings, check } = await setup();
+    await t.run((ctx) => ctx.db.patch(ben, { notification_preferences: { session_idle: false, permission_request: true } } as any));
+    await as(ben).mutation(api.sessionWatch.setLevel, { conversation_id: conv, level: "needs_input" });
+    await check();
+    expect(await pings(ben)).toEqual([]);
+  });
+
   test("a teammate subscribed to needs input hears it, once per episode", async () => {
     const { ana, ben, conv, as, pings, check } = await setup();
     await as(ben).mutation(api.sessionWatch.setLevel, { conversation_id: conv, level: "needs_input" });
     await check();
     expect((await pings(ben)).map((n) => n.type)).toEqual(["session_idle"]);
-    expect((await pings(ana)).map((n) => n.type)).toEqual(["session_idle"]);
+    // The owner never turned "Session idle" on, so the settle reaches them only
+    // in the inbox; watching is what rang Ben.
+    expect(await pings(ana)).toEqual([]);
     await check();
     expect(await pings(ben)).toHaveLength(1);
   });
