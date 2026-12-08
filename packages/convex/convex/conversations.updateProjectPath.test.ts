@@ -140,3 +140,38 @@ describe("updateSessionId", () => {
     expect((await ctx.db.get(CONV)).git_root).toBe("/real");
   });
 });
+
+// A session a person starts on a team box runs as the box's agent account,
+// which has no sharing rules. The person's own rules decide who sees it:
+// Armen's union-mobile repository rule left his Mac mini session private
+// because the bind read the agent account's (empty) rules.
+describe("a session started on another account's machine", () => {
+  const BOX = "users_agent_box";
+  const repoRule = { _id: "directory_team_mappings_r", user_id: USER, team_id: "teams_union", path_prefix: "/home/me/src/union-mobile", repository: "union-ai/union-mobile", auto_share: true, created_at: 1 };
+  const ctxOnBox = () => {
+    const db = makeFakeDb({
+      conversations: [{ _id: CONV, user_id: BOX, author_user_id: USER, session_id: "stub", project_path: "/Users/ec2-user/src/union-mobile", is_private: true }],
+      directory_team_mappings: [repoRule],
+      team_memberships: [],
+    });
+    return { db, auth: { getUserIdentity: async () => ({ subject: `${BOX}|session` }) } };
+  };
+
+  test("follows its author's repository rule when the box binds it", async () => {
+    const ctx = ctxOnBox();
+    await (updateSessionId as any)._handler(ctx, {
+      conversation_id: CONV, session_id: "sess-2", project_path: "/Users/ec2-user/src/union-mobile", git_root: "/Users/ec2-user/src/union-mobile",
+      git_remote_url: "https://github.com/Union-AI/union-mobile.git", api_token: "t",
+    });
+    expect(await ctx.db.get(CONV)).toMatchObject({ team_id: "teams_union", is_private: false, auto_shared: true });
+  });
+
+  test("follows it when the box moves the session to a new path", async () => {
+    const ctx = ctxOnBox();
+    await (updateProjectPath as any)._handler(ctx, {
+      session_id: "stub", project_path: "/Users/ec2-user/src/union-mobile/outreach", git_root: "/Users/ec2-user/src/union-mobile",
+      git_remote_url: "https://github.com/Union-AI/union-mobile.git", api_token: "t",
+    });
+    expect(await ctx.db.get(CONV)).toMatchObject({ team_id: "teams_union", is_private: false, auto_shared: true });
+  });
+});
