@@ -16,6 +16,8 @@ import { requireUserOrToken } from "./lib/auth";
 import { verifyApiToken } from "./apiTokens";
 import { isTeamAdmin, isTeamMember } from "./privacy";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
+import { fleetAccount, profileHasSetupToken } from "./ccAccountsShared";
+import { deviceMayHold, mayDraw } from "./accountPool";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
@@ -271,11 +273,13 @@ export const claimMember = mutation({
     await requireAdminDaemon(ctx, args.api_token, host);
     const user = await ctx.db.get(member.user_id);
     const base = { linux_user: member.linux_user, user_id: member.user_id, github: user?.github_username ?? undefined, ssh_pubkey: member.ssh_pubkey };
+    // Their git identity on the box, so commits made there are theirs.
+    const identity = { name: user?.name ?? undefined, email: user?.email ?? undefined };
     if (member.status === "removing") return { action: "remove" as const, ...base };
     if (member.status !== "joining") return { action: "done" as const };
     if (!member.voucher) return { action: "claimed" as const };
     await ctx.db.patch(member._id, { voucher: undefined, step: "user" });
-    return { action: "add" as const, voucher: member.voucher, ...base };
+    return { action: "add" as const, voucher: member.voucher, ...base, ...identity };
   },
 });
 
@@ -413,6 +417,7 @@ export async function listTeamHostsFor(ctx: QueryCtx, userId: Id<"users">) {
           : null;
         if (report) reports.push(report as any);
         const online = !!device && now - device.last_seen < DEVICE_ONLINE_MS;
+        const fleet = fleetAccount(device?.cc_accounts, now);
         rows.push({
           _id: m._id,
           user_id: m.user_id,
@@ -428,8 +433,15 @@ export async function listTeamHostsFor(ctx: QueryCtx, userId: Id<"users">) {
           online,
           // Whether their own Claude login is on the box yet (the browser sign-in
           // finishes a join); the account itself only to its owner.
-          claude_signed_in: !!device?.cc_accounts?.active_email,
-          claude_email: m.user_id === userId ? device?.cc_accounts?.active_email ?? undefined : undefined,
+          // The account its sessions run on (fleetAccount): a pooled copy on
+          // the fleet store counts the same as a login of its own.
+          claude_signed_in: !!fleet.email,
+          claude_email: m.user_id === userId ? fleet.email : undefined,
+          // The pooled accounts the viewer's user there holds and can switch onto.
+          pool_accounts: m.user_id === userId ? poolAccountsOf(device, now) : undefined,
+          // Whether any pooled account can reach the viewer's user there (a
+          // team share, or one of their own), so a join knows to wait for it.
+          pool_expected: m.user_id === userId ? await poolExpected(ctx, userId, host.team_id, device) : undefined,
           // The viewer's own Claude sign-in on the box, while one runs: the
           // code-paste page to open and the flow to answer (submitLoginCode).
           login_flow: m.user_id === userId && device?.cc_login_flow
@@ -469,3 +481,25 @@ export const list = query({
     return userId ? listTeamHostsFor(ctx, userId) : [];
   },
 });
+
+/** The pooled copies a device holds that can carry a session now, by email. */
+function poolAccountsOf(device: Doc<"devices"> | null, now: number): string[] {
+  const emails = (device?.cc_accounts?.profiles ?? [])
+    .filter((p) => p.pool_share_id && p.email && !p.login_expired_at && (profileHasSetupToken(p, now) || (p.token?.expires_at ?? 0) > now))
+    .map((p) => p.email!);
+  return [...new Set(emails)].sort();
+}
+
+/** Some pooled account would reach this member's device on the team's
+ *  machine: a teammate's share the device may hold while both are on the team
+ *  (accountPool's deviceMayHold and mayDraw), or one of the member's own that
+ *  serves the device. */
+async function poolExpected(ctx: QueryCtx, userId: Id<"users">, teamId: Id<"teams">, device: Doc<"devices"> | null): Promise<boolean> {
+  if (!device) return false;
+  const team = await ctx.db.query("account_shares").withIndex("by_team", (q: any) => q.eq("team_id", teamId)).collect();
+  for (const share of team) {
+    if (String(share.user_id) !== String(userId) && deviceMayHold(share, device) && (await mayDraw(ctx, share, userId))) return true;
+  }
+  const own = await ctx.db.query("account_shares").withIndex("by_user_email", (q: any) => q.eq("user_id", userId)).collect();
+  return own.some((share) => deviceMayHold(share, device, own.filter((r) => r.email === share.email)));
+}

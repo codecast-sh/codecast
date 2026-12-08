@@ -511,7 +511,7 @@ test("readableWhy cuts long reasons at a word", () => {
 describe("approvalOf", () => {
   test("each shipped line says from its graph whether a person approves", () => {
     const lines = SHIPPED_FLOWS.filter((f) => f.kind === "line").map((f) => [f.slug, approvalWords(approvalOf(f as any))]);
-    expect(lines).toEqual([["line", "Asks you every time"], ["change", "Asks you if it edits CI"], ["personal", "No approval"], ["climb", "Sometimes asks you"]]);
+    expect(lines).toEqual([["line", "Asks you every time"], ["prototype", "Asks you every time"], ["change", "Asks you if it edits CI"], ["personal", "No approval"], ["climb", "Sometimes asks you"]]);
   });
   test("a gate on a side route asks only on that route; one reached only past landing asks nobody", () => {
     const g = (turn: { label?: string }, gateAfterLand = false, asks_if?: string) => ({

@@ -1,0 +1,118 @@
+// The prototype line: new software work someone asked for (a feature or a
+// product named on a call), taken from the ask to one decision a person
+// answers, with a working build and a live preview behind it.
+//
+//   cast workflow run prototype --task ct-x
+//   cast role line @handle --set prototype
+//
+// It is the line (line.cast) for work with nothing to reproduce: there is no
+// failure to show red before the change, so prove, red, green and eval give
+// way to Shape, which writes down the choices a person will be judging, and
+// Preview, which brings the build up where they can use it. Everything else
+// is the line's own station, read from line.cast: ground, the check, the
+// independent reviewer, the card, and on Ship the rebase, ship and watch.
+//
+// Stations, in order:
+//   ground   the line's, with a guide reading the cause as an ask; not ready,
+//            or serving no goal, parks
+//   shape    the real choices (scope, approach) with a recommendation for
+//            each, the criteria the reviewer holds the build to (task steps),
+//            and the build kind: feature (code on the branch) or mock (a
+//            published clickable page); shape.json in $run_dir
+//   build    the line's implement station with its own prompt, on the run's
+//            worktree and branch; writes $run_dir/build.json ({build, url})
+//   verify   the profile's check command (the line's)
+//   preview  the profile's preview command ([line.commands] preview,
+//            line-profile.md LP4) brings the branch up and prints {url}, the
+//            last round's preview freed first; a mock, a profile without
+//            one, or a host that cannot serve it passes with a note and the
+//            card carries captures only. A branch that does not come up (its
+//            exit 1) goes back to the builder
+//   review   the line's independent reviewer, with a guide for mocks
+//   card_draft, card_write, card, decide
+//            the line's card, presented by its own addendum: the preview
+//            opened, every state captured, Shape's choices with the
+//            recommendation, what is reused and what is new, the cost
+//   free     on a Ship answer, the profile's preview_down command frees the
+//            host, and the run goes on: a feature through the line's rebase,
+//            ship and watch; a mock back to the builder to build it for real.
+//            Revise and any other answer go back to the builder with the note
+//            (its next preview replaces this one); Drop drops. However else
+//            the run ends (dropped, rejected, stopped, failed), the runner
+//            frees the preview it brought up (runWorktree.ts freeRunPreview)
+// A Ship answer on a feature covers the fix rounds after it, as in the line:
+// they go round check and review to the rebase with no preview and no card.
+digraph prototype {
+  graph [extends="line", kind="line", label="Prototype", description="New work someone asked for: shape the choices, build it (or a clickable mock), bring it up at a live preview link, review, and ask one person to ship, revise or drop", takes="task", goal="$task_title", on_failure=stop]
+
+  plan [removed]
+  analyze [removed]
+  prove [removed]
+  prove_line [removed]
+  red [removed]
+  dissolve [removed]
+  unproven [removed]
+  implement_line [removed]
+  green [removed]
+  eval [removed]
+  unscored [removed]
+
+  ground [guide="@prototype/ground.md"]
+
+  shape [label="Shape", backend=session, agent=claude, max_visits=2, prompt="@prototype/shape.md"]
+
+  // Each Revise is another build, so a prototype gets more rounds than a fix.
+  implement [label="Build", max_visits=5, prompt="@prototype/build.md"]
+
+  // Bringing a branch up (install, build, boot, a tunnel) takes minutes.
+  preview [label="Preview", shape=parallelogram, timeout=1800, script="@prototype/preview.sh"]
+
+  review [guide="@prototype/review.md"]
+
+  card_write [prompt="@prototype/present.md"]
+
+  free [label="Free preview", shape=parallelogram, timeout=600, script="@prototype/free.sh"]
+
+  // Free always prints its route; a run that lost it stops rather than guess between landing and rebuilding.
+  unrouted [shape=Msquare, label="Stopped: Ship not carried out", stop="The Ship answer was not carried out: the Free preview station reported no route. Resume the run at free."]
+
+  start -> ground
+  ground -> park  [condition="readiness != ready or goal_ref = none or not goal_ref"]
+  ground -> shape [condition="readiness = ready and goal_ref and goal_ref != none"]
+
+  shape -> implement
+  shape -> stopped [condition="handoff = blocked and station_blocked = shape", label="cannot shape"]
+
+  verify -> preview   [condition="outcome = success and free.json.next != ship"]
+  verify -> review    [condition="outcome = success and free.json.next = ship", label="Ship already answered"]
+  verify -> implement [condition="outcome = failure", label="checks failed"]
+
+  preview -> review    [condition="outcome = success"]
+  preview -> implement [condition="outcome = failure and preview.exit_code = 1", label="did not come up"]
+  preview -> review    [condition="outcome = failure and preview.exit_code != 1", label="no live preview"]
+
+  review -> card_draft [condition="review_verdict = approve and free.json.next != ship"]
+  review -> rebase     [condition="review_verdict = approve and free.json.next = ship", label="Ship already answered", free_visit="rebase"]
+  review -> implement  [condition="review_verdict = changes", label="changes"]
+  review -> rejected   [condition="review_verdict = reject"]
+
+  decide -> free   [label="[S] Ship :: Land what was built and watch it; a mock goes back to be built for real"]
+  decide -> reopen [label="[R] Revise :: Your note goes back to the builder, with a fresh preview"]
+  decide -> drop   [label="[D] Drop :: Close the ask with your reason"]
+  decide -> reopen [condition="outcome = success"]
+
+  free -> rebase [condition="free.json.next = ship"]
+  free -> reopen [condition="free.json.next = build", label="build the mock for real"]
+  free -> unrouted [condition="free.json.next != ship and free.json.next != build", label="no route"]
+  reopen -> implement
+
+  rebase -> ship      [condition="outcome = success and rebase.json.landed != true"]
+  rebase -> watch     [condition="outcome = success and rebase.json.landed = true", label="already landed"]
+  rebase -> implement [condition="outcome = failure and rebase.exit_code = 1", label="conflict or check failed"]
+  rebase -> ship      [condition="outcome = failure and rebase.exit_code != 1", label="could not rebase"]
+  ship -> watch     [condition="outcome = success"]
+  ship -> rebase    [condition="outcome = failure and ship.exit_code = 3", label="default branch moved"]
+  ship -> implement [condition="outcome = failure and ship.exit_code = 7 and ship.json.ci_red_rounds <= 3", label="CI red", free_visit="implement"]
+  ship -> ci_red    [condition="outcome = failure and ship.exit_code = 7 and ship.json.ci_red_rounds > 3", label="CI stayed red"]
+  ship -> exit      [condition="outcome = failure and ship.exit_code != 3 and ship.exit_code != 7", label="not merged"]
+}

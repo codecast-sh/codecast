@@ -26,6 +26,7 @@ import {
   addUserRootScript,
   addUserSelfScript,
   enableUserDaemonScript,
+  memberGitScript,
   removeUserRootScript,
   sharedHostSetupScript,
   userToolPath,
@@ -43,9 +44,11 @@ function die(msg: string, hint?: string): never {
 // Shared helpers
 // ---------------------------------------------------------------------------
 
-type Member = {
+export type Member = {
   _id: string; user_id: string; name: string; linux_user: string; status: string; step?: string; error?: string;
   stalled?: boolean; device_id?: string; online: boolean; claude_signed_in: boolean; claude_email?: string;
+  pool_accounts?: string[];
+  pool_expected?: boolean;
   login_flow?: { status: string; url?: string; started_at: number; reason?: string };
   usage: { sessions: number; cpu: number; mem_gb: number } | null; is_admin: boolean;
 };
@@ -191,6 +194,8 @@ export async function applyMemberChange(memberId: string, log: (m: string) => vo
     await report({ step: "tools" });
     log(`installing ${user}'s tools…`);
     runBash(addUserSelfScript(readInstalledClientVersions()), { asUser: user, timeoutMs: 1_200_000 });
+    // GitHub through the codecast App, so their sessions clone and push with no login of their own on the box.
+    runBash(memberGitScript(user, { name: claim.name, email: claim.email }), { asUser: user, timeoutMs: 120_000 });
     const units = runBash(enableUserDaemonScript(user), { timeoutMs: 60_000 });
     if (!units.includes("path=active")) throw new Error(`could not arm ${user}'s daemon: ${units.trim()}`);
     await report({ step: "login" });
@@ -249,6 +254,53 @@ async function signInHere(b: Awaited<ReturnType<typeof backend>>, machineName: s
     if (r?.login_flow?.status === "rejected") die(`the sign-in failed: ${r.login_flow.reason ?? "unknown"}`);
   }
   die("the sign-in did not confirm in time", `check: cast hosts team ls`);
+}
+
+/**
+ * Claude for your user there without a sign-in, when the team pooled an
+ * account: its copies reach a fresh member a beat or two after it goes ready,
+ * and its daemon starts on one by itself (ccAccounts maintainFleetStore).
+ * Waits for that, switches onto a held copy if the daemon has not, and says
+ * whether the user ended up on an account. False at once when no pooled
+ * account can reach the user (the browser sign-in is the way in), or when no
+ * copy arrived in time.
+ */
+export const POOL_WAIT = { noCopyMs: 45_000, switchAfterMs: 15_000, deadlineMs: 120_000, pollMs: 3000 };
+
+export async function claudeFromPool(
+  b: Pick<Awaited<ReturnType<typeof backend>>, "client" | "api" | "token">,
+  find: () => Promise<{ row: Member | undefined }>,
+  machineName: string,
+  wait = POOL_WAIT,
+): Promise<boolean> {
+  const first = (await find()).row;
+  if (first?.claude_signed_in) return true;
+  if (!first?.pool_expected && !first?.pool_accounts?.length) return false;
+  console.log(fmt.muted(`  waiting for a pooled Claude account to reach your user on ${machineName} (up to ${Math.round(wait.noCopyMs / 1000)}s)…`));
+  const deadline = Date.now() + wait.deadlineMs;
+  const started = Date.now();
+  let asked = false;
+  while (Date.now() < deadline) {
+    const r = (await find()).row;
+    if (r?.claude_signed_in) {
+      console.log(`${OK} Claude is on ${machineName}${r.claude_email ? ` as ${r.claude_email}` : ""}, from the team pool`);
+      return true;
+    }
+    const pooled = r?.pool_accounts ?? [];
+    if (!pooled.length && Date.now() - started > wait.noCopyMs) {
+      console.log(fmt.muted("  no pooled account arrived; signing in instead"));
+      return false;
+    }
+    // Give the daemon's own start a moment, then move it there ourselves.
+    if (pooled.length && !asked && Date.now() - started > wait.switchAfterMs && r?.device_id) {
+      console.log(fmt.muted(`  starting it on ${pooled[0]}…`));
+      await b.client.mutation(b.api.accountSwitch.requestAccountSwitch, { api_token: b.token, device_id: r.device_id, email: pooled[0], continue_blocked: false });
+      asked = true;
+    }
+    await sleep(wait.pollMs);
+  }
+  console.log(fmt.warning(`  your user on ${machineName} holds pooled accounts but did not start on one; signing in instead`));
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -351,7 +403,10 @@ export function registerHostTeamCommand(hosts: Command): void {
         if (row.status === "failed") die(`the join failed: ${row.error ?? "unknown"}`, `try again: cast hosts team join "${m.name}"`);
         if (row.status === "ready" && row.online) {
           console.log(`${OK} you are on ${m.name} as ${row.linux_user}${m.address ? fmt.muted(`  (ssh ${row.linux_user}@${m.address})`) : ""}`);
-          if (row.claude_signed_in) return;
+          if (row.claude_signed_in || await claudeFromPool(b, async () => {
+            const fresh = pickMachine(await machines(b), m._id);
+            return { m: fresh, row: myRow(fresh, me) };
+          }, m.name)) return;
           if (!process.stdin.isTTY) { console.log(fmt.muted(`  next: cast hosts team sign-in "${m.name}"`)); return; }
           await signInHere(b, m._id);
           return;

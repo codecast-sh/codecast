@@ -113,9 +113,13 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
     .option("--json", "Machine-readable output")
     .action(async (options: any) => {
       const { formatStage, runDeployGraph } = await import("./lineDeploy.js");
-      if (options.target && options.queue) {
+      let repository: string | undefined;
+      if (options.target) {
         const { readLocalGitContext } = await import("./prCommand.js");
-        const repository = readLocalGitContext(process.env.CODECAST_CWD || process.cwd()).repository;
+        repository = readLocalGitContext(process.env.CODECAST_CWD || process.cwd()).repository;
+        if (!repository) { console.error("No GitHub repository here: run inside the checkout whose target this is"); process.exit(1); }
+      }
+      if (options.target && options.queue) {
         const action = options.rollback !== undefined ? "rollback" : options.redeploy ? "redeploy" : "deploy";
         const of = typeof options.rollback === "string" ? options.rollback : options.redeploy || undefined;
         const asked = await apiPost(deps, "/cli/deploys/target/request", { repository, target: options.target, action, ...(of ? { of } : {}) });
@@ -123,10 +127,7 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
         return;
       }
       if (options.target) {
-        const { readLocalGitContext } = await import("./prCommand.js");
         const root = process.env.CODECAST_CWD || process.cwd();
-        const repository = readLocalGitContext(root).repository;
-        if (!repository) { console.error("No GitHub repository here: run inside the checkout whose target this is"); process.exit(1); }
         const action = options.rollback !== undefined ? "rollback" : options.redeploy ? "redeploy" : "deploy";
         const of = typeof options.rollback === "string" ? options.rollback : options.redeploy || undefined;
         if (!options.go) {

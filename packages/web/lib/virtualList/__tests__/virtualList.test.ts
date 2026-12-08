@@ -558,3 +558,69 @@ describe("adjustScrollForResizeRule", () => {
     expect(scrollUpThenMeasure(true)).toBe(3300);
   });
 });
+
+import { maskIosCorrections } from "../iosMask";
+
+describe("maskIosCorrections", () => {
+  // iOS detection is off under bun, so a correction the library would hold
+  // during momentum is put in its pending slot by hand.
+  const masked = () => {
+    const s = setup(Array.from({ length: 200 }, (_, i) => `k${i}`));
+    const rows = { style: { transform: "" } } as unknown as HTMLElement;
+    const sync = maskIosCorrections(s.v, () => rows);
+    s.el.scrollTop = 5000;
+    const at: string[] = [];
+    const write = Object.getOwnPropertyDescriptor(s.el, "scrollTop")!.set!;
+    Object.defineProperty(s.el, "scrollTop", { get: Object.getOwnPropertyDescriptor(s.el, "scrollTop")!.get, set: (t: number) => { at.push(rows.style.transform); write.call(s.el, t); } });
+    return { ...s, rows, sync, at, internals: s.v as any };
+  };
+
+  test("a held correction is shown as a translate and moves the rendered range with it", () => {
+    const { v, rows, sync, internals } = masked();
+    const before = v.getVirtualItems()[0].index;
+    internals._iosDeferredAdjustment = 1200;
+    sync();
+    expect(rows.style.transform).toBe("translateY(-1200px)");
+    expect(v.getVirtualItems()[0].index).toBe(before + 12);
+  });
+
+  test("the settle write lands with the translate already gone", () => {
+    const { el, rows, sync, at, internals } = masked();
+    internals._iosDeferredAdjustment = 1200;
+    sync();
+    internals._flushIosDeferredIfReady();
+    expect(el.scrollTop).toBe(6200);
+    expect(at).toEqual([""]);
+    expect(rows.style.transform).toBe("");
+    expect(internals._iosDeferredAdjustment).toBe(0);
+  });
+
+  test("nothing is written or painted while momentum is still running", () => {
+    const { el, rows, sync, at, internals } = masked();
+    internals._iosDeferredAdjustment = 800;
+    internals.isScrolling = true;
+    sync();
+    internals._flushIosDeferredIfReady();
+    expect(at).toEqual([]);
+    expect(el.scrollTop).toBe(5000);
+    expect(rows.style.transform).toBe("translateY(-800px)");
+  });
+
+  test("with nothing held it touches no element", () => {
+    const s = setup(["a", "b"]);
+    let looked = 0;
+    const sync = maskIosCorrections(s.v, () => { looked++; return null; });
+    sync(); sync();
+    expect(looked).toBe(0);
+  });
+});
+
+import { holdIosCorrection } from "../iosMask";
+
+test("a pin's correction off iOS is left to the caller", () => {
+  const s = setup(["a", "b"]);
+  maskIosCorrections(s.v, () => null);
+  (s.v as any).isScrolling = true;
+  expect(holdIosCorrection(s.v, 300)).toBe(false);
+  expect((s.v as any)._iosDeferredAdjustment).toBe(0);
+});

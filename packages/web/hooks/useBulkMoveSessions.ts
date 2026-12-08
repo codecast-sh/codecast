@@ -11,6 +11,7 @@ import { requestSessionMove } from "../lib/sessionCommands";
 import { useInboxStore, isConvexId } from "../store/inboxStore";
 import { planBulkMove } from "../lib/bulkMovePlan";
 import { useSettingsData } from "./useSyncSettings";
+import { teamMachinesOf } from "./useTeamMachines";
 
 const api = _api as any;
 
@@ -26,9 +27,7 @@ export function useMoveTargets() {
   const { data: boxes } = useSettingsData("agentBoxes");
   return useMemo(() => {
     const own = new Set([...locals, ...remotes].map((d) => d.device_id));
-    const team = ((boxes ?? []) as any[])
-      .filter((b) => !own.has(b.device_id) && !b.is_remote)
-      .map((b) => ({ ...b, local_project_roots: b.local_project_roots ?? [] })) as Device[];
+    const team: Device[] = teamMachinesOf(boxes as any[] | undefined, own).filter((b) => !b.is_remote);
     return { locals, team, remotes, all: [...locals, ...team, ...remotes], loaded: loaded || team.length > 0 };
   }, [locals, remotes, boxes, loaded]);
 }

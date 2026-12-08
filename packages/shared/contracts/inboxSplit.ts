@@ -143,3 +143,42 @@ export function rebuildRows<R>(split: SplitRows<R>, cache: SplitCache<R>): Array
   for (const id of cache.keys()) if (!listed.has(id)) cache.delete(id);
   return split.ids.map((id) => [id, hot.has(id) ? hot.get(id)! : cache.get(id)!.row]);
 }
+
+// Convex refuses a value holding an object with more than 1024 fields. The
+// liveness overlay is a map keyed by conversation id, and a busy team's board
+// passed that (1025 keys, every teamSessionsLiveness run failing, 2026-12-07).
+// So a keyed map travels as its first WIRE_MAP_PART_MAX entries under its own
+// field and the rest as `<field>_more`, a list of maps of the same size. A
+// client that predates `_more` reads the head alone and loses only the tail.
+
+/** Entries per object on the wire, under Convex's 1024-field limit. */
+export const WIRE_MAP_PART_MAX = 1000;
+
+/** Server side: a keyed map as a head of at most `max` entries and the rest in parts of `max`. */
+export function packWireMap<R>(map: Record<string, R>, max = WIRE_MAP_PART_MAX): { head: Record<string, R>; more?: Array<Record<string, R>> } {
+  const entries = Object.entries(map);
+  if (entries.length <= max) return { head: map };
+  const parts: Array<Record<string, R>> = [];
+  for (let i = 0; i < entries.length; i += max) parts.push(Object.fromEntries(entries.slice(i, i + max)));
+  return { head: parts[0], more: parts.slice(1) };
+}
+
+/** Client side: the whole map a packed head and its `_more` parts stand for, in order. */
+export function unpackWireMap<R>(head: Record<string, R> | null | undefined, more: Array<Record<string, R>> | null | undefined): Record<string, R> | null {
+  if (!head || typeof head !== "object") return null;
+  if (!Array.isArray(more) || more.length === 0) return head;
+  return Object.assign({}, head, ...more);
+}
+
+/** A liveness result with its map packed for the wire. */
+export function packLivenessResult<T extends { liveness: Record<string, any> }>(result: T): Omit<T, "liveness"> & { liveness: Record<string, any>; liveness_more?: Array<Record<string, any>> } {
+  const { head, more } = packWireMap(result.liveness);
+  return more ? { ...result, liveness: head, liveness_more: more } : result;
+}
+
+/** The whole liveness map of an overlay payload, packed or not. Null when it holds none. */
+export function livenessMapOf(payload: any): Record<string, any> | null {
+  if (!payload || typeof payload !== "object") return null;
+  if (!("liveness" in payload)) return payload;
+  return unpackWireMap(payload.liveness, payload.liveness_more);
+}
