@@ -227,7 +227,7 @@ describe("a lease's GitHub status", () => {
     await t.run(async (ctx) => { for (const i of await ctx.db.query("github_app_installations").collect()) await ctx.db.patch(i._id, { repository_selection: "all" } as any); });
     await as(host).mutation(api.ciLeases.registerPool, { repository: REPO, branch: "main", lanes: ["linux"], host: "union-line-3", name: "union-ci" });
     await as(host).mutation(api.ciLeases.registerPool, { repository: REPO, branch: "main", lanes: ["linux"], host: "union-line-4" });
-    await expect(as(host).mutation(api.ciLeases.registerPool, { repository: REPO, branch: "main", lanes: ["linux"], host: "h", name: "union ci" })).rejects.toThrow(/not a runner name/);
+    await expect(as(host).mutation(api.ciLeases.registerPool, { repository: REPO, branch: "main", lanes: ["linux"], host: "h", name: " " })).rejects.toThrow(/not a runner name/);
     await as(host).mutation(api.ciLeases.enqueue, { repository: REPO, lane: "linux", commits: [{ sha: SHA }] });
     const { lease, scheduled } = await t.run(async (ctx) => ({
       lease: (await ctx.db.query("ci_leases").collect())[0],

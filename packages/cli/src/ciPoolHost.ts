@@ -113,8 +113,17 @@ export async function tickCiPool(o: { marker: PoolMarker; post: Post; log: (line
   // The pool's registration: GitHub's webhooks queue for a repository only while codecast knows it has a pool.
   // With the runner's name from ci.toml (the name `cast ci record` writes its verdicts under), as this host last read
   // it, so the leases' GitHub statuses post under the same codecast/<name> context.
+  // A server that refuses the name (an older one, or a name it will not take) still registers the pool without it:
+  // a refused name costs only the GitHub statuses, never the pool's runs.
   const register = async () => {
-    await post("/cli/ci/lease/register-pool", { repository: marker.repo, branch, lanes, host: marker.host, ...(state.runnerName ? { name: state.runnerName } : {}) });
+    const base = { repository: marker.repo, branch, lanes, host: marker.host };
+    try {
+      await post("/cli/ci/lease/register-pool", { ...base, ...(state.runnerName ? { name: state.runnerName } : {}) });
+    } catch (err) {
+      if (!state.runnerName) throw err;
+      log(`ci pool: registering ${marker.repo} with runner name ${state.runnerName} failed (${err instanceof Error ? err.message : String(err)}); registered without it, so its leases post no GitHub status`);
+      await post("/cli/ci/lease/register-pool", base);
+    }
     state.registeredAt = Date.now();
   };
   if (Date.now() - (state.registeredAt ?? 0) > 60 * 60_000) await register();
