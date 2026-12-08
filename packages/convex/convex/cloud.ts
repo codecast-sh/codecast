@@ -669,20 +669,22 @@ export type HostGitInstallationAnswer = {
 /**
  * Does GitHub say the owner of `token` may push to `repository`? A repository
  * read with the person's own OAuth token answers it: `permissions.push` is
- * what GitHub grants THEM, whatever the installation covers. null when the
- * question could not be asked (no token, GitHub unreachable), which the caller
- * treats as a refusal.
+ * what GitHub grants THEM, whatever the installation covers. "expired" when
+ * GitHub refuses the token itself (401: revoked, or replaced by a newer sign-in),
+ * null when the question could not be asked (no token, GitHub unreachable).
+ * The caller treats both as a refusal.
  */
 export async function viewerCanPush(
   repository: string,
   token: string | null,
   fetchImpl: typeof fetch = fetch,
-): Promise<boolean | null> {
+): Promise<boolean | "expired" | null> {
   if (!token) return null;
   try {
     const r = await fetchImpl(`https://api.github.com/repos/${repository}`, {
       headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
     });
+    if (r.status === 401) return "expired";
     if (!r.ok) return r.status === 403 || r.status === 404 ? false : null;
     const body: any = await r.json();
     return body?.permissions?.push === true;
@@ -742,6 +744,8 @@ export const hostGitCredential = action({
         return {
           reason: allowed === false
             ? `your GitHub account${who} cannot push to ${resolved.repository}, so the ${resolved.account_login} installation will not push for you`
+            : allowed === "expired"
+            ? `GitHub no longer accepts the sign-in codecast holds for you${who}, so it cannot confirm you may push to ${resolved.repository} — sign out of codecast and sign in with GitHub again, then retry`
             : `the ${resolved.account_login} installation covers ${resolved.repository}, but GitHub could not confirm that you may push there — link your GitHub account in codecast settings and retry`,
         };
       }

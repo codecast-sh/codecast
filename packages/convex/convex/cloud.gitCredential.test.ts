@@ -219,6 +219,14 @@ describe("hostGitCredential — the credential the helper prints", () => {
       expect((await unlinked.result).reason).toContain("could not confirm that you may push");
       expect(unlinked.calls.filter((c) => c[0] === "action")).toHaveLength(0);
 
+      // A linked account whose token GitHub no longer accepts says so, rather than asking them to link it.
+      globalThis.fetch = (async () => ({ ok: false, status: 401, json: async () => ({}) }) as any) as any;
+      const revoked = act(answered({ personal: false, viewer_github_token: "gho_dead", viewer_github_login: "armen" }), { token: "ghs_secret", expires_at: 1234, permissions: { contents: "write" } });
+      const stale: any = await revoked.result;
+      expect(stale.reason).toContain("no longer accepts the sign-in codecast holds for you (armen)");
+      expect(stale.reason).toContain("sign in with GitHub again");
+      expect(revoked.calls.filter((c) => c[0] === "action")).toHaveLength(0);
+
       globalThis.fetch = (async (url: any) => {
         seen.push(String(url));
         return { ok: true, status: 200, json: async () => ({ permissions: { push: false } }) } as any;
