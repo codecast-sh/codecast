@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { INBOX_SPLIT_HOT_MS, isHotRow, rebuildRows, rowHash, splitRows, stableStringify, type SplitCache } from "./inboxSplit";
+import { INBOX_SPLIT_HOT_MS, WIRE_MAP_PART_MAX, isHotRow, livenessMapOf, packLivenessResult, packWireMap, rebuildRows, rowHash, splitRows, stableStringify, unpackWireMap, type SplitCache } from "./inboxSplit";
 
 const NOW = 1_800_000_000_000;
 const old = (id: string, extra: Record<string, unknown> = {}) => [id, { _id: id, updated_at: NOW - 3 * INBOX_SPLIT_HOT_MS, n: 1, ...extra }] as [string, any];
@@ -66,5 +66,31 @@ describe("splitRows / rebuildRows", () => {
     expect(rebuildRows(splitRows([a, b], later), cache)).toEqual([a, b]);
     expect(rebuildRows(splitRows([b], later), cache)).toEqual([b]);
     expect(cache.has("a")).toBe(false);
+  });
+});
+
+describe("packWireMap", () => {
+  const big = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`c${i}`, { i }]));
+  it("keeps every object at or under the part size and round-trips the map in order", () => {
+    const map = big(2_501);
+    const { head, more } = packWireMap(map);
+    for (const part of [head, ...(more ?? [])]) expect(Object.keys(part).length).toBeLessThanOrEqual(WIRE_MAP_PART_MAX);
+    expect(more).toHaveLength(2);
+    const whole = unpackWireMap(head, more)!;
+    expect(Object.keys(whole)).toEqual(Object.keys(map));
+    expect(whole.c2500).toEqual({ i: 2500 });
+  });
+  it("sends a map that fits as it is", () => {
+    const map = big(WIRE_MAP_PART_MAX);
+    expect(packWireMap(map)).toEqual({ head: map });
+    expect(packLivenessResult({ liveness: map, projection: 1 })).toEqual({ liveness: map, projection: 1 });
+  });
+  it("livenessMapOf reads packed, unpacked and bare payloads", () => {
+    const packed = packLivenessResult({ liveness: big(1_025), projection: null });
+    expect(Object.keys(packed.liveness)).toHaveLength(WIRE_MAP_PART_MAX);
+    expect(Object.keys(livenessMapOf(packed)!)).toHaveLength(1_025);
+    expect(livenessMapOf({ liveness: { a: 1 } })).toEqual({ a: 1 });
+    expect(livenessMapOf({ a: 1 })).toEqual({ a: 1 });
+    expect(livenessMapOf(null)).toBeNull();
   });
 });

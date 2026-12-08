@@ -44,6 +44,7 @@ import { isSessionOwner } from "./sessionOwners";
 import { withAgentSessions } from "./lib/runAgentSessions";
 import { changeSessionOf } from "./lib/taskOwner";
 import { closeRunningStations, endRunFields } from "./lib/runEnd";
+import { closeDeployOfStoppedRun } from "./lib/deployRows";
 import { graphOfVersion, pinnedVersionOf, repinToReported, rowAtVersion, runWorkflowOf, versionToPin } from "./lib/runGraph";
 import { claimPress, scheduleRunApprovalPost } from "./lib/changeApprovalRows";
 import { isPriorityCard } from "./lib/priorityCardAccess";
@@ -440,6 +441,7 @@ export async function cancelCore(ctx: Ctx, run: any, now = Date.now(), reason = 
   await withdrawOpenGate(ctx, { ...run, status: "failed", fail_reason: reason }, now);
   await ctx.db.patch(run._id, { ...endRunFields(run, "failed", now), fail_reason: reason, updated_at: now });
   await stopStationHands(ctx, run);
+  await closeDeployOfStoppedRun(ctx, run, reason, now);
 }
 
 // A station's hand is a session process on a machine, holding the run's
