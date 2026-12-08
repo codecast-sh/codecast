@@ -665,6 +665,7 @@ Without it, findings are grouped by word overlap.
 | `GITHUB_APP_CLIENT_ID` | For PR integration | Verifies who completes an install |
 | `GITHUB_APP_CLIENT_SECRET` | For PR integration | Verifies who completes an install |
 | `GITHUB_WEBHOOK_SECRET` | For repository webhooks | Verifies `/api/webhooks/github` deliveries |
+| `R2_REGION` | Optional | Signing region for the media, call recording and replay buckets (default `auto`, which R2 expects; AWS S3 and Garage need their own region) |
 
 The integrations in Step 8 add their own variables.
 
