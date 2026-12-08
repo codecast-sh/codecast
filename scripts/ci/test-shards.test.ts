@@ -31,6 +31,15 @@ describe("test-shards", () => {
     expect(shard(Object.keys(times), times, 2, 1).map(load)).toEqual([50, 50]);
   });
 
+  test("a per-file cost moves files off the shard holding many short ones", () => {
+    const skewed = { big: 40, ...Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`s${i}`, 1])) };
+    const loads = (fileCost: number) => shard(Object.keys(skewed), skewed, 2, 1, fileCost).map((s) => s.reduce((n, f) => n + skewed[f as keyof typeof skewed] + fileCost, 0)).sort((a, b) => a - b);
+    // With no file cost the 40 small files make one 40s shard beside the big file's; at 1s a file they cost 80s, so
+    // the big file's shard takes ten of them (61s against 60s).
+    expect(loads(0)).toEqual([40, 40]);
+    expect(loads(1)).toEqual([60, 61]);
+  });
+
   test("a file with no recorded time counts as the median", () => {
     const shards = shard(["slow", "new", "x", "y"], { slow: 9, x: 1, y: 1 }, 2);
     expect(shards.find((s) => s.includes("slow"))).toEqual(["slow"]);
