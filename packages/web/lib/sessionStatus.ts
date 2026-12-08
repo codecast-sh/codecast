@@ -270,6 +270,22 @@ export function statusFailure(row: StatusRow, now: number, live: StatusLive = {}
   return null;
 }
 
+// The API-error banners a plain message clears (apiErrorBadge: "send continue
+// (or any message)"). Context, safety, limit and login need something else.
+const MESSAGE_CLEARS_API_ERROR = new Set(["fatal", "connection", "throttle"]);
+
+/** What a stopped session's composer says: the failure the rail files it
+ *  under as Error (statusFailure, the same words the sidebar row shows) and
+ *  whether a message brings it back. A failure a message cannot fix (a full
+ *  context, a safety stop, a usage limit, a sign-in) claims nothing. */
+export function stoppedComposerLine(row: StatusRow, now: number, live: StatusLive = {}): { label: string; title?: string; failed: boolean; messageRestarts: boolean } {
+  const failure = statusFailure(row, now, live);
+  if (!failure) return { label: "Session idle", failed: false, messageRestarts: true };
+  const apiError = (live.blocked ?? !!row.pending_api_error) && !!row.pending_api_error;
+  const messageRestarts = !apiError || MESSAGE_CLEARS_API_ERROR.has(row.pending_api_error_kind ?? "");
+  return { ...failure, failed: true, messageRestarts };
+}
+
 /** A blank session the agent is bringing up: running already, a first send in
  *  flight, or inside the start grace (lib/sessionLifecycle) with no
  *  connection yet. A hosted one is starting until its first reply. */

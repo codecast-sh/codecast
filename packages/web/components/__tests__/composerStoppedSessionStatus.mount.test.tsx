@@ -114,3 +114,15 @@ test("a stopped session's composer status is a control that restarts it once", a
     await cleanup();
   }
 });
+
+test("a viewer who cannot command the session reads the words with nothing to click", async () => {
+  useInboxStore.setState({ currentUser: { _id: "someone_else", name: "Teammate" } as any } as any);
+  const { meta, cleanup } = await mountStopped();
+  try {
+    const status = statusNode(meta!);
+    expect(status.textContent ?? "").toMatch(/message|send/i);
+    expect(status.querySelector("button")).toBeNull();
+  } finally {
+    await cleanup();
+  }
+});
