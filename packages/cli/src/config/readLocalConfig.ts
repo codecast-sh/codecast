@@ -34,8 +34,29 @@ export function addCloudMirrorExcludes(paths: string[]): string {
   return next;
 }
 
+const CODECAST_WEB_URL = "https://codecast.sh";
+const CODECAST_CONVEX_URL = "https://convex.codecast.sh";
+
 /** The web app's origin when config names none (CODE_CHAT_SYNC_WEB_URL points a dev CLI elsewhere). */
-export const DEFAULT_WEB_URL = process.env.CODE_CHAT_SYNC_WEB_URL || "https://codecast.sh";
+export const DEFAULT_WEB_URL = process.env.CODE_CHAT_SYNC_WEB_URL || CODECAST_WEB_URL;
+
+/**
+ * The deployment `cast auth` and `cast login` sign in to: a managed profile's
+ * URLs, then the environment (CONVEX_URL, CODE_CHAT_SYNC_WEB_URL), then the
+ * ones config.json holds (`cast config convex_url ...`), then codecast.sh.
+ * Reading config keeps a self-hosted CLI on its own server, where signing in
+ * used to write codecast.sh back over it.
+ */
+export function signInUrls(
+  profile: { convex_url?: string; web_url?: string },
+  config: Pick<Config, "convex_url" | "web_url"> | null,
+  env: Record<string, string | undefined> = process.env,
+): { convexUrl: string; webUrl: string } {
+  return {
+    convexUrl: profile.convex_url || env.CONVEX_URL || config?.convex_url || CODECAST_CONVEX_URL,
+    webUrl: profile.web_url || env.CODE_CHAT_SYNC_WEB_URL || config?.web_url || CODECAST_WEB_URL,
+  };
+}
 
 /** The web app's origin for links this CLI prints or opens: config's web_url, else the default. */
 export function webBaseUrl(): string {
