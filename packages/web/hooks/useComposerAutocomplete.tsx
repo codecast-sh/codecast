@@ -315,8 +315,9 @@ export function useComposerAutocomplete({
     }
   }, [skills, sideQuestions, queryMentions, textareaRef]);
 
-  const apply = useCallback((item: AcItem) => {
-    if (!trigger) return;
+  /** The composer text, and where the caret lands, once `item` is picked. */
+  const complete = useCallback((item: AcItem): { text: string; cursor: number } | null => {
+    if (!trigger) return null;
     const text = messageRef.current;
     const before = text.slice(0, trigger.startPos);
     const caret = textareaRef.current?.selectionStart ?? text.length;
@@ -356,23 +357,42 @@ export function useComposerAutocomplete({
       inserted = `${id ? `@[${truncTitle} ${id}]` : `@[${truncTitle}]`} `;
     }
 
-    setMessage(before + inserted + after);
-    const cursor = before.length + inserted.length;
+    return { text: before + inserted + after, cursor: before.length + inserted.length };
+  }, [trigger, chatMentionMode, textareaRef]);
+
+  const apply = useCallback((item: AcItem) => {
+    const done = complete(item);
+    if (!done) return;
+    const { text, cursor } = done;
+    setMessage(text);
     setTimeout(() => {
       if (textareaRef.current) textareaRef.current.selectionStart = textareaRef.current.selectionEnd = cursor;
     }, 0);
     setTrigger(null);
     setIndex(0);
     textareaRef.current?.focus();
-  }, [trigger, chatMentionMode, setMessage, textareaRef]);
+  }, [complete, setMessage, textareaRef]);
 
   const close = useCallback(() => setTrigger(null), []);
+
+  // Whether picking `item` changes the text by no more than the space it adds.
+  const completesNothing = (item: AcItem): boolean => {
+    const done = complete(item);
+    if (!done) return false;
+    const text = messageRef.current;
+    const { text: next, cursor } = done;
+    return next === text || (next[cursor - 1] === " " && next.slice(0, cursor - 1) + next.slice(cursor) === text);
+  };
 
   /** The picker's keys while it is open. True when the key was the picker's. */
   const onKeyDown = (e: React.KeyboardEvent): boolean => {
     if (!trigger || items.length === 0) return false;
     if (e.key === "ArrowDown") { e.preventDefault(); setIndex((i) => Math.min(i + 1, items.length - 1)); return true; }
     if (e.key === "ArrowUp") { e.preventDefault(); setIndex((i) => Math.max(i - 1, 0)); return true; }
+    // Enter on a token already typed out in full (`/commit`, `@src/app.ts`)
+    // is the send: picking it would only add the trailing space and leave the
+    // message unsent. The picker closes and the key goes on to the composer.
+    if (e.key === "Enter" && !e.shiftKey && completesNothing(items[selected])) { setTrigger(null); return false; }
     if ((e.key === "Tab" && !e.shiftKey) || e.key === "Enter") { e.preventDefault(); apply(items[selected]); return true; }
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setTrigger(null); return true; }
     return false;
