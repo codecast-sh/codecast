@@ -185,14 +185,25 @@ describe("prototype.cast template", () => {
 
     test("a run that ends any other way frees the preview it brought up", async () => {
       const { freeRunPreview } = await import("./runWorktree");
-      const ctx = { task_id: "ct-1", branch: "line-ct-1", run_dir: runDir(), ...EMPTY_VARS, ...DOWN };
-      expect(await freeRunPreview(tmp, ctx)).toBe(false);
-      run("preview", UP);
-      expect(await freeRunPreview(tmp, ctx)).toBe(true);
-      expect(downs()).toEqual(["ct-1"]);
-      expect(fs.existsSync(path.join(runDir(), "preview.ran"))).toBe(false);
-      expect(await freeRunPreview(tmp, ctx)).toBe(false);
-      expect(downs()).toEqual(["ct-1"]);
+      const ctx = { worktree: "prototype-ct-1", task_id: "ct-1", branch: "line-ct-1", run_dir: runDir(), ...EMPTY_VARS, ...DOWN };
+      const realPath = process.env.PATH;
+      process.env.PATH = env.PATH; // the stub cast, as the stations see it
+      try {
+        expect(await freeRunPreview(tmp, ctx)).toBe(false);
+        run("preview", UP);
+        expect(await freeRunPreview(tmp, ctx)).toBe(true);
+        expect(downs()).toEqual(["ct-1"]);
+        expect(fs.existsSync(path.join(runDir(), "preview.ran"))).toBe(false);
+        expect(await freeRunPreview(tmp, ctx)).toBe(false);
+        expect(downs()).toEqual(["ct-1"]);
+        // It is the stations' free_preview: a failed take-down keeps the marker and says so on the task.
+        run("preview", UP);
+        expect(await freeRunPreview(tmp, { ...ctx, "line.commands.preview_down": "exit 3" })).toBe(false);
+        expect(fs.existsSync(path.join(runDir(), "preview.ran"))).toBe(true);
+        expect(calls().some((c) => c.join(" ").includes("was not freed"))).toBe(true);
+      } finally {
+        process.env.PATH = realPath;
+      }
     });
   });
 });
