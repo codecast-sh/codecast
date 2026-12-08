@@ -668,6 +668,33 @@ describe("checkTaskCompletion's session check", () => {
       scheduler.stop?.();
     }
   });
+
+  // tr-1299 (2026-12-08): the laptop rebooted under a live run; codecast resumed its agent session in
+  // cc-resume-2e78d9c1, and the scheduler, seeing the run's own pane gone, told the owner it "ended without
+  // reporting" while the revived run went on to post and report.
+  it("follows a run whose agent session codecast revived in another pane, rather than ending it", async () => {
+    const tmux = await import("./tmux.js");
+    const { scheduler, calls } = makeScheduler([]);
+    const uuid = "2e78d9c1-1cdb-469c-8699-c03b020df377";
+    scheduler.track({ taskId: "t1", tmuxSession: "ct-claude-8fjjes", startedAt: Date.now(), maxRuntimeMs: 600_000, runSessionUuid: uuid });
+    const probe = spyOn(tmux, "tmuxRunAsync").mockImplementation(async (args: string[]) => {
+      if (args[0] === "list-sessions") return { status: 0, stdout: `other|x\ncc-resume-2e78d9c1|${uuid}\n`, stderr: "" } as any;
+      if (args.includes("cc-resume-2e78d9c1") && args[0] === "has-session") return { status: 0, stdout: "", stderr: "" } as any;
+      if (args.includes("cc-resume-2e78d9c1") && args[0] === "list-panes") return { status: 0, stdout: `${process.ppid}\n`, stderr: "" } as any;
+      return { status: 1, stdout: "", stderr: `can't find session: ${args[2]}`, code: 1 } as any;
+    });
+    try {
+      await scheduler.checkTaskCompletion("t1");
+      expect(calls.completed).toEqual([]);
+      expect(scheduler.running.get("t1").tmuxSession).toBe("cc-resume-2e78d9c1");
+      await scheduler.checkTaskCompletion("t1");
+      expect(calls.completed).toEqual([]);
+      expect(scheduler.running.has("t1")).toBe(true);
+    } finally {
+      probe.mockRestore();
+      scheduler.stop?.();
+    }
+  });
 });
 
 describe("due runs while the machine is over (startableDue)", () => {

@@ -1,6 +1,7 @@
 import { promisify } from "util";
 import { exec } from "./proc.js";
 import { isTmuxSessionMissingError, tmuxRunAsync } from "./tmux.js";
+import { findTmuxSessionsById } from "./tmuxSessionLookup.js";
 
 const ENRICHED_PATH = [process.env.PATH, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].filter(Boolean).join(":");
 const execAsync = promisify(exec);
@@ -52,4 +53,16 @@ export async function paneChildren(pid: string, exec: (cmd: string) => Promise<{
   } catch {
     return null;
   }
+}
+
+/**
+ * The tmux session now running a run's agent session, when codecast revived it in another pane. A resume after a
+ * reboot or a mid-turn death types the agent into a cc-resume-* pane stamped with @codecast_session_id, so the run
+ * goes on there while its own pane is gone. Reading the gone pane as the run's end woke the owner with "ended
+ * without reporting" two minutes before the revived run reported (tr-1299, 2026-12-08), and freed the lease for
+ * an overlapping firing (ct-106429).
+ */
+export async function revivedRunPane(sessionUuid: string, gone: string): Promise<string | null> {
+  const names = await findTmuxSessionsById(sessionUuid, (args) => tmuxRunAsync(args, { timeout: 5000 }));
+  return names.find((n) => n !== gone) ?? null;
 }
