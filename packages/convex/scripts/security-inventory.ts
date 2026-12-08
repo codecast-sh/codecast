@@ -83,6 +83,7 @@ const MANUAL: Record<string, { authClass: Row["authClass"]; reason: string }> = 
   "usageCalibration.get": { authClass: "anonymous", reason: "one global calibration number by design; no per-user data" },
   "systemConfig.getMinCliVersion": { authClass: "anonymous", reason: "fleet floor is public by design; clients read it before they can sign in" },
   "systemConfig.getMinDesktopVersion": { authClass: "anonymous", reason: "fleet floor is public by design" },
+  "systemConfig.getServerInfo": { authClass: "anonymous", reason: "API level constant and the configured web origin; reads only the environment, never a user" },
   "teams.getUserByGithubId": { authClass: "anonymous", reason: "projects to public profile fields by design; note team_id is disclosed (open cell)" },
   "users.getPublicProfile": { authClass: "anonymous", reason: "gated on public_profile_enabled" },
   "users.getPublicActivityHeatmap": { authClass: "anonymous", reason: "gated on public_profile_enabled and hide_activity" },
