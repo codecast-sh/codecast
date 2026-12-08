@@ -18,6 +18,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
 import { teamKey } from "./deployTargetsCi";
 import { routedTeamFor } from "./ciVerdicts";
+import { internal } from "./_generated/api";
 
 export { LEASE_TTL_MS, MAX_ATTEMPTS };
 
@@ -54,11 +55,12 @@ async function enqueueCommits(ctx: any, team: Id<"teams">, repository: string, l
   for (const c of commits) {
     const sha = sha40(c.sha);
     if (await leaseAt(ctx, team, repository, sha, l, ev)) continue;
-    await ctx.db.insert("ci_leases", {
+    const id = await ctx.db.insert("ci_leases", {
       workspace: teamKey(team), team_id: team, repository, sha, lane: l, event: ev,
       ...(landing ? { landing } : {}), ...(c.before ? { before: sha40(c.before) } : {}),
       status: "queued", attempts: 0, queued_at: now, updated_at: now,
     });
+    await postLeaseStatus(ctx, id);
     added++;
   }
   return added;
@@ -90,6 +92,15 @@ export async function enqueueFromWebhook(ctx: any, eventType: string, action: st
   if ("skip" in q) return { queued: 0, why: q.skip };
   for (const l of pool.lanes) queued += await enqueueCommits(ctx, team, repository, l, "pull_request", [q.commit], q.landing);
   return { queued };
+}
+
+/**
+ * Post the lease's state on its commit as the GitHub status `codecast/<pool name>` (ciStatus.ts): pending from the
+ * moment it is queued, so a reader on GitHub knows the commit waits for a verdict. Scheduled, so the write that changed
+ * the lease never waits on GitHub.
+ */
+async function postLeaseStatus(ctx: any, lease: Id<"ci_leases">): Promise<void> {
+  await ctx.scheduler.runAfter(0, internal.ciStatus.postLease, { lease_id: lease });
 }
 
 /** Whether a running lease's holder is gone. */
@@ -140,6 +151,7 @@ export const request = mutation({
         status: "queued", attempts: 0, conclusion: undefined, host: undefined, run_id: undefined, heartbeat_at: undefined, taken_from: undefined,
         queued_at: now, updated_at: now, ...(args.landing ? { landing: args.landing } : {}),
       });
+      await postLeaseStatus(ctx, row._id);
       requested = true;
     }
     const lease = (await leaseAt(ctx, team, repository, sha, l, ev))!;
@@ -149,7 +161,7 @@ export const request = mutation({
 
 /** A pool host says the repository has a CI pool (its branch and lanes), so GitHub's webhooks queue for it. */
 export const registerPool = mutation({
-  args: { ...auth, repository: v.string(), branch: v.string(), lanes: v.array(lane), host: v.string() },
+  args: { ...auth, repository: v.string(), branch: v.string(), lanes: v.array(lane), host: v.string(), name: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const { team, repository } = await teamOf(ctx, args);
     return upsertPool(ctx, team, repository, args);
@@ -157,12 +169,14 @@ export const registerPool = mutation({
 });
 
 /** A pool's row: its branch and host, and the union of every lane registered for it. */
-async function upsertPool(ctx: any, team: Id<"teams">, repository: string, args: { branch: string; lanes: Lane[]; host: string }) {
+async function upsertPool(ctx: any, team: Id<"teams">, repository: string, args: { branch: string; lanes: Lane[]; host: string; name?: string }) {
   const now = Date.now();
   const row = await poolOf(ctx, team, repository);
   const lanes = [...new Set([...(row?.lanes ?? []), ...args.lanes])].sort() as Lane[];
-  if (row) await ctx.db.patch(row._id, { branch: args.branch, lanes, last_host: args.host, updated_at: now });
-  else await ctx.db.insert("ci_pools", { workspace: teamKey(team), team_id: team, repository, branch: args.branch, lanes, last_host: args.host, registered_at: now, updated_at: now });
+  if (args.name !== undefined && !/^[A-Za-z0-9_.-]+$/.test(args.name)) throw new Error(`"${args.name}" is not a runner name (letters, digits, . _ -).`);
+  const name = args.name ? { name: args.name } : {};
+  if (row) await ctx.db.patch(row._id, { branch: args.branch, lanes, last_host: args.host, updated_at: now, ...name });
+  else await ctx.db.insert("ci_pools", { workspace: teamKey(team), team_id: team, repository, branch: args.branch, lanes, last_host: args.host, registered_at: now, updated_at: now, ...name });
   return { registered: true, lanes };
 }
 
@@ -172,14 +186,14 @@ async function upsertPool(ctx: any, team: Id<"teams">, repository: string, args:
  * other lease row; a `team_id` that is not that team is refused.
  */
 export const registerPoolInternal = internalMutation({
-  args: { repository: v.string(), branch: v.optional(v.string()), lanes: v.array(lane), host: v.string(), team_id: v.optional(v.id("teams")) },
+  args: { repository: v.string(), branch: v.optional(v.string()), lanes: v.array(lane), host: v.string(), team_id: v.optional(v.id("teams")), name: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const repository = normalizeRepository(args.repository);
     if (!repository) throw new Error(`"${args.repository}" is not owner/name.`);
     const team = await resolveTeamForRepository(ctx, repository);
     if (!team) throw new Error(`No codecast team has the GitHub App on ${repository}, so it can have no CI pool.`);
     if (args.team_id && args.team_id !== team) throw new Error(`${repository} is routed to another team than ${args.team_id}.`);
-    return upsertPool(ctx, team, repository, { branch: args.branch ?? "main", lanes: args.lanes, host: args.host });
+    return upsertPool(ctx, team, repository, { branch: args.branch ?? "main", lanes: args.lanes, host: args.host, name: args.name });
   },
 });
 
@@ -203,6 +217,7 @@ export const claim = mutation({
         ...(args.landing ? { landing: args.landing } : {}), ...(args.before ? { before: sha40(args.before) } : {}),
         ...holder, attempts: 1, queued_at: now,
       });
+      await postLeaseStatus(ctx, id);
       return { claimed: true as const, lease: view((await ctx.db.get(id))!, now) };
     }
     if (row.status === "running" && !leaseExpired(row, now)) {
@@ -212,10 +227,12 @@ export const claim = mutation({
     if (row.status === "done" && !args.again) return { claimed: false as const, reason: "done" as const, lease: view(row, now) };
     if (row.status === "running" && row.attempts >= MAX_ATTEMPTS && !args.again) {
       await ctx.db.patch(row._id, { status: "done", conclusion: "infra", updated_at: now });
+      await postLeaseStatus(ctx, row._id);
       return { claimed: false as const, reason: "abandoned" as const, lease: view((await ctx.db.get(row._id))!, now) };
     }
     const takeover = row.status === "running" ? { taken_from: { host: row.host ?? "?", ...(row.run_id ? { run_id: row.run_id } : {}), heartbeat_at: row.heartbeat_at ?? 0 } } : {};
     await ctx.db.patch(row._id, { ...holder, ...takeover, attempts: row.attempts + 1, conclusion: undefined, ...(args.before && !row.before ? { before: sha40(args.before) } : {}) });
+    await postLeaseStatus(ctx, row._id);
     return { claimed: true as const, lease: view((await ctx.db.get(row._id))!, now), ...(row.status === "running" ? { took_over: row.host ?? "?" } : {}) };
   },
 });
@@ -242,6 +259,7 @@ export const finish = mutation({
     if (!row || row.host !== args.host || row.run_id !== args.run_id) return { finished: false, holder: row?.host ?? null };
     const now = Date.now();
     await ctx.db.patch(row._id, { status: "done", conclusion: args.conclusion, heartbeat_at: now, updated_at: now });
+    await postLeaseStatus(ctx, row._id);
     return { finished: true, holder: row.host };
   },
 });
@@ -254,6 +272,7 @@ export const release = mutation({
     const row = await leaseAt(ctx, team, repository, sha40(args.sha), args.lane, args.event ?? "push");
     if (!row || row.status !== "running" || row.host !== args.host || row.run_id !== args.run_id) return { released: false };
     await ctx.db.patch(row._id, { status: "queued", host: undefined, run_id: undefined, heartbeat_at: undefined, updated_at: Date.now() });
+    await postLeaseStatus(ctx, row._id);
     return { released: true };
   },
 });
