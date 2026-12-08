@@ -21,7 +21,8 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { formatFolderMovedNotice, isHostedAgentType, repositoryKeyOfRemote, titleLine } from "@codecast/shared/contracts";
-import { resolveTeamForPath, teamVisibleConvTeam, type DirectoryMapping } from "../privacy";
+import { resolveTeamForPath, teamVisibleConvTeam } from "../privacy";
+import { sharingRulesFor } from "./sharingRules";
 import { patchConversationVisibility } from "./conversationVisibility";
 import { isTeamOwnedConversation } from "./viewerTriage";
 import { enqueueKillAndResume } from "../conversations";
@@ -43,17 +44,14 @@ export function currentWorkspaceTeam(conv: FolderVisibility): Id<"teams"> | unde
   return teamVisibleConvTeam(conv);
 }
 
-/** The team whose workspace a session in `target` would be shared with, by the
- *  owner's directory mappings and the resolver creation uses; undefined is
- *  personal (no mapping, a private lock, or a mapping that routes without
- *  sharing). A move is made now, so a mapping's share start always covers it. */
-export async function targetWorkspaceTeam(ctx: { db: any }, ownerId: Id<"users">, target: FolderTarget): Promise<Id<"teams"> | undefined> {
-  const mappings = await ctx.db
-    .query("directory_team_mappings")
-    .withIndex("by_user_id", (q: any) => q.eq("user_id", ownerId))
-    .collect();
+/** The team whose workspace the session would be shared with in `target`, by
+ *  the rules of the person who started it (sharingRulesFor) and the resolver
+ *  creation uses; undefined is personal (no mapping, a private lock, or a
+ *  mapping that routes without sharing). A move is made now, so a mapping's
+ *  share start always covers it. */
+export async function targetWorkspaceTeam(ctx: { db: any }, conv: { user_id: Id<"users">; author_user_id?: Id<"users"> }, target: FolderTarget): Promise<Id<"teams"> | undefined> {
   const { teamId, isPrivate } = resolveTeamForPath(
-    mappings as DirectoryMapping[],
+    await sharingRulesFor(ctx, conv),
     target.git_root || target.dir,
     undefined,
     undefined,
@@ -227,7 +225,7 @@ export async function moveToFolderCore(ctx: Ctx, conv: Conv, target: FolderTarge
     conv = (await ctx.db.get(conv._id))!;
   }
   const fromTeam = currentWorkspaceTeam(conv);
-  const toTeam = await targetWorkspaceTeam(ctx, conv.user_id, target);
+  const toTeam = await targetWorkspaceTeam(ctx, conv, target);
   const direction = moveDirection(fromTeam, toTeam);
   const workspace = await workspaceLabel(ctx, toTeam);
   const fromDir = folderOf(conv);

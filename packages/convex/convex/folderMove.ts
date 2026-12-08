@@ -53,7 +53,7 @@ export const reportFolderDrift = mutation({
     if (conv.folder_nudge) return { nudged: false, reason: "already_nudged" };
     if (await folderMoveRefusal(ctx, conv)) return { nudged: false, reason: "excluded" };
     const from = currentWorkspaceTeam(conv);
-    const to = await targetWorkspaceTeam(ctx, conv.user_id, args);
+    const to = await targetWorkspaceTeam(ctx, conv, args);
     if (moveDirection(from, to) === "same") return { nudged: false, reason: "same_workspace" };
     const now = Date.now();
     await enqueuePendingMessage(ctx, conv, conv.user_id, {

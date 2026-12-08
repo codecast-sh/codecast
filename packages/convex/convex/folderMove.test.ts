@@ -373,6 +373,16 @@ describe("moveToFolder: same workspace and refusals", () => {
     expect(r.folder_move).toBeUndefined();
   });
 
+  test("a session Jason started on Ana's machine moves by Jason's rules, so a folder they share is the same workspace", async () => {
+    const w = await world();
+    const id = await w.conv({ user_id: w.ids.ana, author_user_id: w.ids.jason });
+    const res = await w.move("jx00001", `${UNION_REPO}/packages/web`, ANA);
+    expect(res).toMatchObject({ moved: true, direction: "same" });
+    expect(res.card).toBeUndefined();
+    expect(String((await w.row(id)).team_id)).toBe(String(w.ids.union));
+    expect(await w.drift("sess-jx00001", `${UNION_REPO}/packages/mobile`, ANA)).toMatchObject({ nudged: false, reason: "same_workspace" });
+  });
+
   test("refuses a team session, the hosted assistant, a registered session, its own folder, another person's session and a second widening", async () => {
     const w = await world();
     const team = await w.conv();
