@@ -16,6 +16,7 @@ import type { Command } from "commander";
 import { TEAM_HOST_JOIN_STEP_LABELS, TEAM_HOST_JOIN_STEPS, formatTeamHostMarker, isLinuxUserName, type TeamHostJoinStep } from "@codecast/shared/contracts/teamHosts";
 import { readTeamHostMarker } from "./teamMarker.js";
 import { fmt, icons } from "../colors.js";
+import { settingsUrl } from "../config/readLocalConfig.js";
 import { convexClient } from "../remote/convexClient.js";
 import { defaultConfigDir } from "../config/configDir.js";
 import { deviceId } from "../remote/device.js";
@@ -235,7 +236,7 @@ async function signInHere(b: Awaited<ReturnType<typeof backend>>, machineName: s
   }
   if (!url) die("the machine did not report a sign-in page in time", "try again, or run `claude auth login` there over ssh");
   console.log(`\n  Open this page, sign in with your Claude account, and paste the code it shows:\n\n    ${fmt.accent(url)}\n`);
-  if (!process.stdin.isTTY) die("no terminal to paste the code into", `finish it in Settings → Team → Machines`);
+  if (!process.stdin.isTTY) die("no terminal to paste the code into", `finish it in Settings → Team → Machines: ${settingsUrl("team#machines")}`);
   const { input } = await import("@inquirer/prompts");
   const code = (await input({ message: "Code:" })).trim();
   await b.client.mutation(b.api.accountSwitch.submitLoginCode, { api_token: b.token, device_id: row.device_id, started_at: startedAt, code });
@@ -322,7 +323,7 @@ export function registerHostTeamCommand(hosts: Command): void {
       const marker = formatTeamHostMarker({ key: r.host_key, admin: linuxUser, team: hit[0]._id });
       runBash(`sudo tee ${SHARED_HOST_MARKER}.new >/dev/null <<'MARKER'\n${marker}MARKER\nsudo chmod 644 ${SHARED_HOST_MARKER}.new && sudo mv -f ${SHARED_HOST_MARKER}.new ${SHARED_HOST_MARKER}`, { timeoutMs: 30_000 });
       console.log(`${OK} ${name} is a team machine of ${hit[0].name}${address ? ` (${address})` : ""}`);
-      console.log(fmt.muted(`  teammates join from Settings → Team → Machines, or: cast hosts team join "${name}"`));
+      console.log(fmt.muted(`  teammates join from Settings → Team → Machines (${settingsUrl("team#machines")}), or: cast hosts team join "${name}"`));
     });
 
   team

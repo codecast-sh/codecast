@@ -25,6 +25,7 @@ import { useAuth } from '@/lib/auth';
 import { appAlert, appPrompt, showActionSheet } from '@/lib/popups';
 import { showNotice } from '@/lib/undoBar';
 import { DevicesSection } from '@/components/DevicesSection';
+import { TeamMachinesGroup } from './TeamMachinesGroup';
 import { liveActivityNative } from '@/modules/codecast-live-activity';
 import type { MobileSettingsSection } from '@/lib/settingsSections';
 import { SettingsScroll, SettingsGroup, ToggleRow, NavRow, SettingsSwitch, settingsStyles } from './SettingsUI';
@@ -454,6 +455,7 @@ function TeamPage() {
             <RNText style={settingsStyles.muted}>You're in your personal workspace. Switch to a team to invite people.</RNText>
           </RNView>
         </SettingsGroup>
+        <TeamMachinesGroup />
       </SettingsScroll>
     );
   }
@@ -475,6 +477,7 @@ function TeamPage() {
         <NavRow label="Copy Invite Link" trailingIcon="clipboard" onPress={handleCopyInvite} />
         <NavRow label="Regenerate Invite Code" description="Invalidates the current code" trailingIcon="refresh" onPress={handleRegenerateInvite} />
       </SettingsGroup>
+      <TeamMachinesGroup />
     </SettingsScroll>
   );
 }
