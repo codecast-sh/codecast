@@ -6,11 +6,15 @@ export type MobileDispatchOutboxEntry = {
   result: unknown;
   ts: number;
   attempts?: number;
+  // The engine keeps its own bookkeeping on a row (locks, owner, sentAt,
+  // acked, forced, overtakes, ...). It is stored and loaded as written.
+  [field: string]: unknown;
 };
 
 export type MobileDispatchDatabase = {
   execAsync(source: string): Promise<unknown>;
   runSync(source: string, ...params: unknown[]): unknown;
+  getFirstSync(source: string, ...params: unknown[]): unknown;
   runAsync(source: string, ...params: unknown[]): Promise<unknown>;
   getAllAsync(source: string, ...params: unknown[]): Promise<unknown[]>;
 };
@@ -19,6 +23,10 @@ export type PrincipalDispatchOutbox = {
   enqueue(entry: MobileDispatchOutboxEntry): void;
   remove(id: string): Promise<void>;
   load(): Promise<MobileDispatchOutboxEntry[]>;
+  update(
+    id: string,
+    edit: (entry: MobileDispatchOutboxEntry) => MobileDispatchOutboxEntry | undefined,
+  ): Promise<void>;
 };
 
 type StoredDispatchRow = {
@@ -54,6 +62,19 @@ const DELETE_ENTRY = `
   WHERE principal_id = ? AND id = ?
 `;
 
+const LOAD_ENTRY = `
+  SELECT entry_json
+  FROM mobile_dispatch_outbox
+  WHERE principal_id = ? AND id = ?
+`;
+
+// Never inserts: a row removed meanwhile stays removed.
+const UPDATE_ENTRY = `
+  UPDATE mobile_dispatch_outbox
+  SET entry_json = ?, ts = ?
+  WHERE principal_id = ? AND id = ?
+`;
+
 const LOAD_ENTRIES = `
   SELECT id, entry_json
   FROM mobile_dispatch_outbox
@@ -78,15 +99,7 @@ function parseEntry(value: string): MobileDispatchOutboxEntry | null {
     ) {
       return null;
     }
-    return {
-      id: parsed.id,
-      action: parsed.action,
-      args: parsed.args,
-      patches: parsed.patches,
-      result: parsed.result,
-      ts: parsed.ts,
-      ...(parsed.attempts !== undefined ? { attempts: parsed.attempts } : {}),
-    };
+    return parsed as MobileDispatchOutboxEntry;
   } catch {
     return null;
   }
@@ -117,6 +130,22 @@ export function createPrincipalDispatchOutbox(
         encoded,
         entry.ts,
       );
+    },
+
+    // Rewrites a parked row only while it is still on disk, as web's
+    // updateDispatch does: the engine marks a row acked, trims cells a newer
+    // write owns, and records sends through here. Read and write run
+    // synchronously, so no enqueue or removal can land between them.
+    async update(id, edit) {
+      const row = database.getFirstSync(LOAD_ENTRY, principalId, id) as Pick<StoredDispatchRow, "entry_json"> | null;
+      if (!row) return;
+      const current = parseEntry(row.entry_json);
+      if (!current || current.id !== id) return;
+      const next = edit(current);
+      if (!next) return;
+      const encoded = JSON.stringify(next);
+      if (encoded === undefined) throw new Error("Dispatch entry could not be serialized");
+      database.runSync(UPDATE_ENTRY, encoded, next.ts, principalId, id);
     },
 
     async remove(id) {
@@ -162,6 +191,7 @@ async function openDatabase(): Promise<MobileDispatchDatabase> {
         return {
           execAsync: (source) => database.execAsync(source),
           runSync: (source, ...params) => database.runSync(source, ...(params as any[])),
+          getFirstSync: (source, ...params) => database.getFirstSync(source, ...(params as any[])),
           runAsync: (source, ...params) => database.runAsync(source, ...(params as any[])),
           getAllAsync: (source, ...params) => database.getAllAsync(source, ...(params as any[])),
         } satisfies MobileDispatchDatabase;
