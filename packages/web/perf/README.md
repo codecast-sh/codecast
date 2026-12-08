@@ -10,6 +10,7 @@ Both drive `harness.tsx`: the real components mounted in jsdom over a synthetic 
 | Case | Workload | Exact counts (budgets.ts) |
 | --- | --- | --- |
 | switch conversation (warm) | Two conversations of 200 cached messages, both visited, over 2,000 sessions; switch until the last answer is on screen | 0 one-shot fetches, 15 subscriptions opened, 2 store writes, 21 DOM mutation records |
+| open a conversation the cache never held (`open-cold`; budgets only) | One conversation of 200 cached messages on screen, over 2,000 sessions; open another held in neither the store nor IndexedDB, and answer its one history read (`listMessages`, 200 rows) outside `act()`, as the reply arrives in a WebSocket task | 1 one-shot fetch; 0 transcript rows mounted before the reply's task ends (`pushTaskRows`; ct-106923) |
 | a message arrives in an open conversation | One conversation of 200 cached messages on screen, over 2,000 sessions; one more row appended through `mergeMessages` (the path a streamed answer takes) until its text is drawn | 1 store write, 0 fetches, 0 subscriptions opened |
 | load an inbox of 5000 sessions | `SessionListPanel` mounting over 5,000 sessions | 51 cards drawn, 2 subscriptions, 0 fetches |
 | heartbeat in an inbox of 5000 sessions | A liveness overlay payload (`applyMineLivenessPayload`) shaped like the server's: the viewer's 600 newest sessions, each with its facts and placement stamps, plus the projection envelope, all freshly decoded; only one drawn session's heartbeat moved | 0 commits, 0 DOM mutations, 0 layout reads |
