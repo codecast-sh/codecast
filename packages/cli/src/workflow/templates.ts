@@ -23,6 +23,15 @@ import lineDiagnose from "./templates/line/diagnose.md" with { type: "text" };
 import judgeReviewCast from "./templates/judge-review.cast" with { type: "text" };
 import lineDeployCast from "./templates/line-deploy.cast" with { type: "text" };
 import lineUnproven from "./templates/line/unproven.sh" with { type: "text" };
+import prototypeCast from "./templates/prototype.cast" with { type: "text" };
+import prototypeGround from "./templates/prototype/ground.md" with { type: "text" };
+import prototypeShape from "./templates/prototype/shape.md" with { type: "text" };
+import prototypeBuild from "./templates/prototype/build.md" with { type: "text" };
+import prototypeReview from "./templates/prototype/review.md" with { type: "text" };
+import prototypePresent from "./templates/prototype/present.md" with { type: "text" };
+import prototypePreview from "./templates/prototype/preview.sh" with { type: "text" };
+import prototypeFree from "./templates/prototype/free.sh" with { type: "text" };
+import prototypeDown from "./templates/prototype/down.sh" with { type: "text" };
 import checkCast from "./templates/check.cast" with { type: "text" };
 import reviewCast from "./templates/review.cast" with { type: "text" };
 import evalCast from "./templates/eval.cast" with { type: "text" };
@@ -97,6 +106,15 @@ export const LINE_TEMPLATE_FILES: Readonly<Record<string, string>> = {
   // (judge-review.cast, learning-loop.md LL11).
   "line/diagnose.md": lineDiagnose,
   "line/unproven.sh": lineUnproven,
+  // The prototype line's own stations (prototype.cast): new work, shaped, built, previewed and presented.
+  "prototype/ground.md": prototypeGround,
+  "prototype/shape.md": prototypeShape,
+  "prototype/build.md": prototypeBuild,
+  "prototype/review.md": prototypeReview,
+  "prototype/present.md": prototypePresent,
+  "prototype/preview.sh": prototypePreview,
+  "prototype/free.sh": prototypeFree,
+  "prototype/down.sh": prototypeDown,
   // The change flow's reviewer, and what it sends back to the session a change came from (flows.md FL4).
   "change/review.md": changeReview,
   "change/brief.md": changeBrief,
@@ -155,6 +173,8 @@ export function inlineTemplateFiles(source: string, files: Readonly<Record<strin
 
 export const BUILTIN_WORKFLOW_TEMPLATES: Readonly<Record<string, string>> = {
   line: inlineTemplateFiles(lineCast, LINE_TEMPLATE_FILES),
+  // New work with nothing to reproduce: the line with Shape and Preview in place of its proof (prototype.cast).
+  prototype: inlineTemplateFiles(prototypeCast, LINE_TEMPLATE_FILES),
   [JUDGE_REVIEW_GRAPH]: inlineTemplateFiles(judgeReviewCast, LINE_TEMPLATE_FILES),
   // A deploy's steps as stations (deploys.md DP8).
   [LINE_DEPLOY_GRAPH]: lineDeployCast,

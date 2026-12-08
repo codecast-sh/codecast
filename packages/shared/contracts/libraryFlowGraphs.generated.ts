@@ -5,6 +5,7 @@
 
 export const LIBRARY_FLOW_GRAPHS: Record<string, Record<string, string>> = {
   "line": {"goal":"$task_title","on_failure":"stop","rankdir":"LR"},
+  "prototype": {"kind":"line","label":"Prototype","description":"New work someone asked for: shape the choices, build it (or a clickable mock), bring it up at a live preview link, review, and ask one person to ship, revise or drop","takes":"task","goal":"$task_title","on_failure":"stop"},
   "judge-review": {"goal":"A wrong finding","rankdir":"LR"},
   "line-deploy": {"goal":"A deploy","on_failure":"stop","rankdir":"LR"},
   "check": {"kind":"segment","label":"Check","description":"The project's check command on the change","takes":"branch"},

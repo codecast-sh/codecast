@@ -29,6 +29,8 @@ check = "cast check && cd server/backend && bun run test:touched"
 prove = "bun server/backend/scripts/line.ts prove --task $task_id --dir $run_dir"
 eval  = "bun server/backend/scripts/line.ts eval --base $default_branch --dir $run_dir --out $run_dir/reps.json"
 ship  = "bun server/backend/scripts/line.ts ship --task $task_id --branch $branch"
+preview = "bash server/scripts/preview.sh up --task $task_id --branch $branch"
+preview_down = "bash server/scripts/preview.sh down --task $task_id"
 
 [line.caps]
 cards = 5
@@ -89,7 +91,7 @@ describe("line profile (LP2)", () => {
       prompting: CODECAST_PROMPTING,
       size_budget: 400,
       watch_days: 7,
-      commands: { check: "cast ws check", prove: null, eval: null, ship: null },
+      commands: { check: "cast ws check", prove: null, eval: null, ship: null, preview: null, preview_down: null },
       caps: { cards: 5 },
       merge: { auto: false, method: "squash" },
       deploy: { command: null, target: null, trigger: "person" },
@@ -102,7 +104,7 @@ describe("line profile (LP2)", () => {
 
   test("a partial file keeps the defaults it does not set", () => {
     const r = resolveLineProfile(parseLineProfileText(`[line]\nproject = "X"\n[line.commands]\neval = "./evals line"\n`).values);
-    expect(r.profile.commands).toEqual({ check: "cast ws check", prove: null, eval: "./evals line", ship: null });
+    expect(r.profile.commands).toEqual({ check: "cast ws check", prove: null, eval: "./evals line", ship: null, preview: null, preview_down: null });
     expect(r.sources["commands.eval"]).toBe("file");
     expect(r.sources["commands.check"]).toBe("default");
     expect(r.sources.project).toBe("file");

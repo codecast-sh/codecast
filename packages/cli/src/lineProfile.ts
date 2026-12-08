@@ -275,6 +275,8 @@ export function resolveLineProfile(values: LineProfileValues, opts: { root?: str
       prove: pick("commands.prove", values.commands?.prove, d.commands.prove),
       eval: pick("commands.eval", values.commands?.eval, d.commands.eval),
       ship: pick("commands.ship", values.commands?.ship, d.commands.ship),
+      preview: pick("commands.preview", values.commands?.preview, d.commands.preview ?? null),
+      preview_down: pick("commands.preview_down", values.commands?.preview_down, d.commands.preview_down ?? null),
     },
     caps: {
       cards: pick("caps.cards", values.caps?.cards, d.caps.cards),
@@ -435,6 +437,8 @@ export function starterLineProfile(opts: { project: string; team?: string | null
     `# prove = "..."                    # exits 0 only when the miss is shown; writes $run_dir/proven.json`,
     `# eval = "..."                     # writes $run_dir/reps.json`,
     `# ship = "..."                     # lands the change and prints what is true now`,
+    `# preview = "..."                  # brings the branch up for a person; last stdout line is JSON with "url"`,
+    `# preview_down = "..."             # frees that preview once its card is answered`,
     ``,
     `[line.caps]`,
     `cards = ${d.caps.cards}                          # open cards per person, across their lines`,
