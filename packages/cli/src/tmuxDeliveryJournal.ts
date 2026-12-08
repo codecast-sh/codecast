@@ -18,8 +18,17 @@ export type TmuxPasteReceipt = TmuxDeliveryIdentity & {
 };
 
 export class TmuxDeliveryUncertainError extends Error {
-  constructor(reason: string) {
+  // What the held message shows its sender, and the pane rows it was decided
+  // on, when the cause is something the person can see and clear.
+  readonly holdReason?: string;
+  readonly screen?: string;
+  /** Message of the failure this wraps, unprefixed, so the pane-rebuild count can still classify it. */
+  readonly wrappedMessage?: string;
+  constructor(reason: string, hold?: { holdReason: string; screen?: string }, wrappedMessage?: string) {
     super(`INJECT_UNVERIFIED: ${reason}; preserving the original terminal write`);
+    this.holdReason = hold?.holdReason;
+    this.screen = hold?.screen;
+    this.wrappedMessage = wrappedMessage;
   }
 }
 
@@ -298,6 +307,17 @@ async function prepareDelivery(
       else journal.abandonUnsubmitted(identity.messageId);
       prior = null;
     }
+  }
+  // A verification vouches only for the pane it was made in. The same message
+  // coming round again for a different pane means that pane was torn down and
+  // the server put back what it held (switch_account's recycle, kill_session),
+  // and its agent can die before writing the turn. Taking the receipt as
+  // delivery here reported a "continue" injected that never reached the
+  // resumed session (b5790d19, 2026-11-23). Inside the echo window it holds
+  // like a submit; once settled the caller reads the transcript and the old
+  // pane's receipt is released above, so the message is written again.
+  if (prior?.phase === "verified" && prior.generation !== generation && !settled && !(await isDelivered(identity.messageId))) {
+    throw new TmuxDeliveryUncertainError("the earlier write was verified in a pane that has since been replaced, and its echo window is still open");
   }
   return { journal, generation, prior, unacknowledged };
 }

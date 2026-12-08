@@ -266,15 +266,23 @@ field.
 
 ## L11. Limits
 
-Hands started by a run are unattended principals. Each opens with three
-lines (`unattendedOpening`, `packages/shared/contracts/unattended.ts`) that
-say only what is true of every unattended session: which step started it and
-that nobody is watching, that the run reads the outcome from the command the
-brief ends with (a pin when it names none), and that a decision which is a
-person's goes through `cast decide`, which pins the holder to a person. What one
+Hands started by a run are unattended principals. Each reads its work first,
+then how to work (`unattendedGuidance`, `packages/shared/contracts/unattended.ts`,
+FL12 in flows.md), which says only what is true of every unattended session:
+which step started it and that nobody is watching, the standard the work is
+held to (grounded in the record, fixed at the cause, simple, proven where
+people meet it, iterated until a round finds nothing), that the run reads the
+outcome from the command the brief ends with (a pin when it names none), and
+that a decision which is a person's goes through `cast decide`, which pins the
+holder to a person. What one
 station may do, such as committing and pushing its branch, is in that
 station's own prompt. A hand that settles with no message and no result
-never ran a turn, and one that outlives the runner's timeout is killed: either
+never ran a turn, and one that shows no work for a while is killed (no
+transcript growth and no working status for 30 minutes, stretched up to four
+times on a loaded machine; time parked on a limit or a task's wait does not
+count, and a hand waiting on its own background work, holding a dormant pin,
+or under a daemon gone dark is not quiet), as is one that reaches its node's
+`timeout`, else four hours (`handWatch.ts`): either
 fails its station, routes only on an edge that asks about the outcome, and
 otherwise returns the task to open with a comment. Two implement cycles, then the task goes
 to `in_review` blocked with a decision to the person (L4, failure gates).
@@ -287,7 +295,9 @@ request. A line's change merges in either of two ways: the profile sets
 `[line.merge] auto`, or the role that owns the line holds the merge grant
 described below (`line_merge` on, a live merge authority, room in its daily
 limit). Under the grant the ship session merges through `cast line merge`,
-which checks the allowance again and counts the merge. A Ship pressed on the
+which checks the allowance again and counts the merge. It runs none of the
+default branch's before-merge steps (`[[ship.deploy]] stage = "before_push"`),
+so it refuses a change one of them covers and names the change flow instead. A Ship pressed on the
 pull request's page also merges.
 
 Written 2026-10-02. A line may end in a merge to the default branch, and it
@@ -301,15 +311,88 @@ the Workflow section of the role page flip the switch; turning it on with no
 grant held needs the limit, which writes the grant through the one authority
 path (ninety days) in the same act. Human only, logged like the line.
 
+A run no role is behind (a flow a person's session started, `cast flow run
+change`) merges on a person's word instead, which counts against no role's
+limit (`orgLineMerge.personAuthorized`). A card counts when it is a gate card
+(it names a run) that offered Ship, so a failure gate's "Reopen" says nothing
+about shipping. A person's verdict is an answer or a dismissal a user gave; a
+withdrawal names nobody. The cards are read off the task's index by status,
+newest first (`session_decisions.by_task`), with the run's own
+`gate_decision_id`. In order:
+
+- A card of this run still waiting refuses the merge.
+- This run's own decided card decides, whoever answered it: a person's Ship
+  authorizes, and a role's or a policy's Ship, Revise, Drop or a dismissal
+  refuses.
+- Otherwise the task's newest person verdict on another run's card decides.
+  Ship carries to a rerun, so a task shipped at its card lands without asking
+  again; anything else refuses until a person answers Ship on a later card. A
+  Ship covers the task, not a commit: only a newer verdict revokes it.
+- Otherwise the run merges only when its own graph cleared it to land: its
+  Merge station (`cast flow merge`) asked `/cli/workflow-runs/clear`
+  (`orgLineMerge.clearForMerge`), which stamps `workflow_runs.merge_cleared`
+  (when, the station, its words, the runner's account, the attempt). Only the
+  run's own runner account may write it, while the run is running, from the
+  station it stands at, and only when the graph the run executes (its
+  `workflows` row, the composed graph the runner pushed at start) names that
+  station `command` (shape parallelogram), the runner reported no session on
+  it, and the run is not waiting on its change's session. So no agent station
+  clears its own change, the fix stations that hand work back to that session
+  included. The server must also hold the change's proof from this attempt.
+  The first part is a green CI verdict on the head being merged (the stamp
+  names it, `head_sha`). `cast flow ci --run --node` records that verdict from
+  its own running script station (`orgLineMerge.recordCiVerdict`,
+  `workflow_runs.ci_verdict`). The second part is the reviewer's ship on that
+  same head. The reviewer's session records it with `cast flow review-verdict`
+  (`orgLineMerge.recordReviewVerdict`, `review_verdict`), naming only itself:
+  the server finds the running run, and the type agent node marked `reviewer`
+  that ran in this attempt, whose reported session is exactly that session.
+  A review of head R also covers each head a chain of recorded rebases leads
+  to from it, R to X, then X to Y (`recordStationRebase`, `station_rebases`).
+  The run's script station running at the time records each link: Merge
+  before a retest, or the PR station waiting for main. The server cannot tell
+  a rebase from any other commit, so the Merge station re-derives every link
+  before it trusts it (`workflow/rebaseRecord.ts`). Both stations need an
+  edge path to the clearing station. When the CI verdict or the stamp says the
+  change edits CI's own config (`ci_changed`), a person must also have
+  answered Ship on one of this run's own cards in this attempt.
+
+  What this protects against is a confused or mistaken agent and stale state:
+  - a flow that writes its own ci.json and review.json;
+  - a head pushed after the review;
+  - a verdict from an earlier attempt;
+  - a subject session posting a verdict as if it were the reviewer.
+
+  It is not a defence against a process that holds the owner's token. Such a
+  process can post any verdict as the runner, or as the reviewer's session id,
+  and it can push the default branch directly anyway. The stamp holds only in
+  the attempt it was
+  written in (`visits_reset_at`, else `created_at`), and every way a run is
+  moved back drops it: `resumeRunAt` (resume, queued resume, reask, the trial's
+  resumes), `landAgainCore` and a trial rebuild. The person who started the run
+  (`workflow_runs.user_id`) then authorizes it; an agent account is no person.
+
+The record says whose word it was and why (`workflow_runs.merge.authorized`:
+"ship on card sd-N", "ship on earlier run's card sd-N", "cleared by the run's
+own graph at <station> (<its words>), started by X"), and the task's comment
+says the same. Every refusal ends "so nothing authorizes the merge", which a
+flow may read to ask at the card. A trial project's run never merges, whoever
+said Ship.
+
 The shipped line gains a `merge` node after an approving review:
 `review -> merge [approve]`, `merge -> exit`. It is a script node, `cast line
 merge --run $run_id --branch $branch --into $default_branch --cwd
 $project_path` (the runner now sets `$run_id`). The step asks the server
 first (`orgLineMerge.check`: the switch, the grant and its expiry, today's
 count against the limit), then lands the branch: with a pull request named in
-the handoff's evidence, `gh pr merge --rebase` once every check is green and
-the PR is open and mergeable; without one, a fast forward push onto the
-default branch. A branch the default branch has moved past lands its own
+the handoff's evidence, `gh pr merge --squash --match-head-commit <head>` once
+every check is green and the PR is open and mergeable, recording the PR's
+merge commit only once origin's default branch holds it; without one, a fast forward push onto the
+default branch. A default branch GitHub protects, or one whose protection
+cannot be read, is never pushed to: the branch's open pull request merges on
+the same terms, and with none the step opens one and leaves the merge until
+its checks have run (an old onefix graph pushed past Union's required checks
+and turned main red, ct-95361). A branch the default branch has moved past lands its own
 commits replayed on top (authors, messages and session trailers kept, merges
 of the default branch into it dropped), but only when the default branch
 changed none of the files the branch touches since they parted and the replay

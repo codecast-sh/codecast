@@ -123,7 +123,9 @@ elsewhere `cast dev` takes the first free port from that entry's `base` (else
 3000). Both `PORT_<NAME>` and `PORT` hold it. `ready_check` (`http:<port>/path`
 or `tcp:<port>`, `$VARS` expanded) decides when it is up; the default is any HTTP
 answer at `/`. `stop` is optional: `cast dev stop` ends the process group either
-way.
+way. The daemon also ends it when the checkout is gone, its runner crashed, or
+no client (an open tab counts) has connected for 2 hours awake; `cast dev status`
+says why, and `cast dev` starts it again.
 
 When no `[services.web]` is declared, detection supplies one for a web framework
 app (Vite, Next, Astro, Remix, SvelteKit, Nuxt, Angular, Vue CLI) at the root or
@@ -191,11 +193,18 @@ command = "bun run typecheck && bun test"
 
 ## `[browser]`
 
-A Chromium instance bound to the workspace, off by default. `allow` is the list
-of origins `cast browser` may navigate to from this project; omitting it means
-no policy, and an empty list refuses every site. A browser that does not start
-within a minute leaves the workspace without one and prints why; the worktree
-itself is still created.
+`allow` is the list of origins `cast browser` may navigate to from this
+project; omitting it means no policy, and an empty list refuses every site.
+
+`enabled = true` lets the workspace run a headless Chromium of its own, for a
+project's tooling that wants its own CDP port (Playwright, a hook). It is off
+by default, and detecting a web app does not turn it on. `cast browser` never
+needs it: it drives the machine's one managed Chrome. Nothing starts it at
+acquire. `cast ws browser <name>` starts it and prints `CDP_PORT=<port>` (it is
+also in the workspace's env while it runs). It stops when the flow station that
+started it ends, so a run waiting at a gate, on CI or at Go live holds none,
+and on `cast ws browser <name> --stop`, `cast ws browser --stop --all` or
+`cast ws destroy`.
 
 ```toml
 [browser]

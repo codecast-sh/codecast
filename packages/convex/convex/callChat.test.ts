@@ -243,6 +243,32 @@ describe("mirrorAgentTurn", () => {
     expect(ctx._scheduled).toHaveLength(1);
   });
 
+  test("a turn that ended on the agent's error banner posts a could-not-answer line, never its words", async () => {
+    const ctx = ctxWith({
+      call_agent_feeds: [{ ...feed(), addressed_at: Date.now() }],
+      transcripts: [transcript()],
+      messages: [
+        { _id: "m1", conversation_id: "conv1", role: "assistant", content: "earlier", timestamp: 1 },
+        { _id: "m2", conversation_id: "conv1", role: "assistant", content: "Not logged in · Please run /login", timestamp: 2 },
+      ],
+      call_chat_messages: [],
+    });
+    const out = await call(mirrorAgentTurn, ctx, { conversation_id: "conv1", attempt: 0 });
+    expect(out).toEqual({ mirrored: false, reason: "failed" });
+    const chat = ctx.db._tables.call_chat_messages;
+    expect(chat).toHaveLength(1);
+    expect(chat[0]).toMatchObject({
+      event: "agent_failed",
+      text: "Not logged in · Please run /login",
+      agent_conversation_id: "conv1",
+      user_id: "ua",
+    });
+    expect(chat[0].source_message_id).toBeUndefined();
+    expect(ctx.db._patched).toEqual([{ _id: "f1", patch: { last_mirrored_message_id: "m2" } }]);
+    // Nothing is said aloud for it.
+    expect(ctx._scheduled).toHaveLength(0);
+  });
+
   test("a turn that passed posts nothing and moves the watermark past it", async () => {
     const ctx = ctxWith({
       call_agent_feeds: [feed()],

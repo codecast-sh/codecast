@@ -5,7 +5,6 @@
 //
 //   bun scripts/line.ts prove --dir <run files> [--reps 5]
 //   bun scripts/line.ts eval --base <branch> --dir <run files> [--reps n]
-//   bun scripts/line.ts ship --base <branch> --tree <main checkout>
 //
 // prove: each miss freeze in <dir>/freezes.txt (one id per line) must fail by
 // majority on this tree, which is still the base, and each guard in
@@ -16,11 +15,6 @@
 // freezes. It writes <dir>/reps.json, the file the contract names, and does
 // the statistics only for its own report; the station's verdict is
 // `cast line eval-result` over the same reps.
-// ship: lands an approved change the way this repo works, in the main
-// checkout's working tree beside everyone else's uncommitted work, never as a
-// push; committing is a person's separate step. It applies the branch's diff
-// against its merge base with origin's default branch, less any leading
-// commits the tree already holds, and prints the one line that goes on the task.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -122,97 +116,8 @@ function evalBranch(): void {
   process.exit(r.status ?? 1);
 }
 
-function git(cwd: string, args: string[], input?: string): { ok: boolean; out: string; err: string } {
-  const r = spawnSync("git", args, { cwd, encoding: "utf8", input, maxBuffer: 64 * 1024 * 1024 });
-  return { ok: r.status === 0, out: r.stdout ?? "", err: (r.stderr ?? "").trim() };
-}
-
-/**
- * The branch's own commits. The rebase station puts the branch on
- * origin/<base>, and the local <base> can lag it by any number of commits;
- * diffing from the local one would carry those upstream commits into the
- * patch, and they collide with whatever the tree holds uncommitted.
- */
-export function shipRange(cwd: string, base: string): string {
-  const remote = `origin/${base}`;
-  const from = git(cwd, ["rev-parse", "--verify", "-q", `refs/remotes/${remote}`]).ok ? remote : base;
-  const mergeBase = git(cwd, ["merge-base", from, "HEAD"]);
-  if (!mergeBase.ok) fail(`no merge base with ${from}: ${mergeBase.err}`);
-  return `${mergeBase.out.trim()}..HEAD`;
-}
-
-function ship(): void {
-  const tree = need("tree");
-  const cwd = process.cwd();
-  const range = shipRange(cwd, need("base"));
-  const patch = git(cwd, ["diff", "--binary", range]).out;
-  if (!patch.trim()) { console.log("nothing to land: the branch has no change against its base"); return; }
-  const stat = git(cwd, ["diff", "--shortstat", range]).out.trim();
-  const files = git(cwd, ["diff", "--name-only", "--no-renames", range]).out.split("\n").filter(Boolean);
-  // A change made from a session's own edits was committed from this tree,
-  // and flowChange.ts leaves the edits there: the tree already holds it.
-  if (git(tree, ["apply", "--check", "-R", "-"], patch).ok) {
-    refuseUnreviewed(cwd, tree, files, "HEAD");
-    console.log(`already in the working tree at ${tree}: ${stat}`);
-    return;
-  }
-  const check = git(tree, ["apply", "--check", "-"], patch);
-  if (check.ok) {
-    refuseUnreviewed(cwd, tree, files, range.split("..")[0]);
-    const applied = git(tree, ["apply", "-"], patch);
-    if (!applied.ok) fail(`applying to ${tree} failed: ${applied.err.split("\n")[0]}`);
-    console.log(`applied to the working tree at ${tree}: ${stat}`);
-    return;
-  }
-  // Review rounds commit on top of those edits, so the tree can hold the
-  // branch's first commits and not the rest: land only the rest.
-  const held = heldPrefix(cwd, tree, range);
-  if (!held) fail(`the change does not apply to ${tree} as it stands: ${check.err.split("\n")[0]}`);
-  refuseUnreviewed(cwd, tree, files, held.commit);
-  const rest = git(cwd, ["diff", "--binary", `${held.commit}..HEAD`]).out;
-  const restCheck = git(tree, ["apply", "--check", "-"], rest);
-  if (!restCheck.ok) fail(`the tree holds the first ${held.count} of ${held.total} commits, and the rest does not apply to ${tree}: ${restCheck.err.split("\n")[0]}`);
-  const applied = git(tree, ["apply", "-"], rest);
-  if (!applied.ok) fail(`applying to ${tree} failed: ${applied.err.split("\n")[0]}`);
-  console.log(`applied to the working tree at ${tree}: the last ${held.total - held.count} of ${held.total} commits (${git(cwd, ["diff", "--shortstat", `${held.commit}..HEAD`]).out.trim()}); the first ${held.count} were already there`);
-}
-
-/**
- * The tree's copy of a file the change touches can hold edits made after the
- * branch was cut (a session that kept working once its change went to
- * review). The tree is what gets committed, so landing there would ship code
- * no review saw: every touched file must read, in the tree, as `rev` has it
- * (the point the branch lands from), and nothing is written otherwise.
- */
-export function unreviewedEdits(cwd: string, tree: string, files: string[], rev: string): string[] {
-  return files.filter((file) => {
-    const want = git(cwd, ["rev-parse", "-q", "--verify", `${rev}:${file}`]);
-    const onDisk = existsSync(path.join(tree, file));
-    if (!want.ok || !onDisk) return want.ok !== onDisk;
-    return git(tree, ["hash-object", "--", file]).out.trim() !== want.out.trim();
-  });
-}
-
-function refuseUnreviewed(cwd: string, tree: string, files: string[], rev: string): void {
-  const edited = unreviewedEdits(cwd, tree, files, rev);
-  if (!edited.length) return;
-  const sha = git(cwd, ["rev-parse", "--short", rev]).out.trim();
-  fail(`the working tree at ${tree} holds edits the reviewed branch does not, in ${edited.join(", ")}; landing there would ship them unreviewed, so nothing was written (\`git diff ${sha} -- ${edited.join(" ")}\` in the tree shows them)`);
-}
-
-/** The longest run of the branch's leading commits the tree already holds, short of all of them; null when it holds none. */
-export function heldPrefix(cwd: string, tree: string, range: string): { commit: string; count: number; total: number } | null {
-  const base = range.split("..")[0];
-  const commits = git(cwd, ["rev-list", "--reverse", range]).out.split("\n").filter(Boolean);
-  for (let count = commits.length - 1; count >= 1; count--) {
-    const commit = commits[count - 1];
-    if (git(tree, ["apply", "--check", "-R", "-"], git(cwd, ["diff", "--binary", `${base}..${commit}`]).out).ok) return { commit, count, total: commits.length };
-  }
-  return null;
-}
-
 if (import.meta.main) {
-  const commands: Record<string, () => void> = { prove, eval: evalBranch, ship };
+  const commands: Record<string, () => void> = { prove, eval: evalBranch };
   const run = commands[process.argv[2] ?? ""];
   if (!run) fail(`usage: bun scripts/line.ts ${Object.keys(commands).join("|")} [options]`);
   run();

@@ -11,8 +11,9 @@ The jobs:
 
 - **Admin**: turn a box into a team machine once, see who is on it and how
   loaded it is, remove a member.
-- **Member**: join from the app with one confirm, sign in to Claude from the
-  browser, then pick the machine like any of their own.
+- **Member**: join from the app with one confirm, start on a Claude account
+  the team pooled (or sign in to their own from the browser when none reaches
+  them), then pick the machine like any of their own.
 
 No step needs SSH. A member who also wants a shell gets their keys installed
 on join (GitHub keys, plus the laptop key when joining from the CLI).
@@ -60,12 +61,20 @@ rows.
 3. The admin daemon claims the row (`teamHosts.claimMember`: admin device
    only, returns the voucher once), then runs the same scripts
    `cast hosts provision --add-user` runs (sharedHost.ts), locally: user and
-   keys, the member's own tools, Claude's first-run answers, `cast login` with
-   the voucher, the path unit. It reports each step (`teamHosts.reportMember`).
+   keys, the member's own tools, Claude's first-run answers, the member's git
+   (below), `cast login` with the voucher, the path unit. It reports each step
+   (`teamHosts.reportMember`).
 4. The member's daemon starts and beats; the row turns `ready`.
-5. The member signs in to Claude on that device from the browser
-   (`requestLoginFlow` with the code-paste page), the same flow every machine
-   uses.
+5. Claude on that device. When the team pooled accounts (accountPool.ts),
+   their copies reach the member's device a beat after it goes ready, and its
+   daemon starts its fleet store on one with no sign-in (`maintainFleetStore`
+   in cli/src/ccAccounts.ts: a machine with no login of its own that holds
+   pool copies). The card counts the account sessions run on (`fleetAccount`),
+   lists the copies the member's user holds (`pool_accounts`) for a switch,
+   and the CLI join waits for that start when the team has any pooled account
+   (`pool_expected`). With no pooled account, or by the member's choice, they
+   sign in from the browser (`requestLoginFlow` with the code-paste page), the
+   same flow every machine uses; `cast hosts team sign-in` is always that.
 
 Leaving or removal queues `action: remove`: the admin daemon stops and
 disables the member's daemon and locks the login, and the server revokes the
@@ -93,7 +102,21 @@ credential pushes (shared-hosts.md) into every Linux user except the admin's:
 the admin is the only sudoer, so their home is private to them, and their
 laptop's logins go there exactly as on a private host. A member's home is
 readable by the admin, so their logins are made on the box (Claude through
-the browser flow above).
+a pooled copy or the browser flow above).
+
+GitHub needs no login on the box either. The join runs `memberGitScript`
+(sharedHost.ts) as the member: github.com's credential helper is `cast
+git-credential`, which asks the server for a GitHub App installation token per
+fetch and push, the same path cloud hosts use (cloud/hostGit.ts). The server
+mints one for a member's device on a team machine as it does for a cloud host
+(`hostGitInstallationFor` in convex/cloud.ts), for repositories their team's
+installation covers and GitHub says they may push to. The token speaks https
+only, so a session started there clones its repository's https form when the
+App answers for it (`appCloneOrigin`, called by the daemon's `cloneCheckout`),
+with nothing for the member to set up. A repository outside the installation
+keeps its ssh origin, and the device key the join mints reaches it once
+granted on GitHub. The member's codecast name and email become their git
+identity.
 
 ## Load
 

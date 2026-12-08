@@ -6,8 +6,9 @@
 //   bun packages/cli/scripts/prompt-dry-run.ts --run <dir> --prompt <file> --model <id>
 //        [--max-turns 80] [--tools Bash,Read,Write,Edit] [--guard <dir>] [--serve <dir>] [--then <file>]
 //        [--account <profile>] [--max-output-tokens N] [--claude-md <file>] [--seed <jsonl>] [--cwd <dir>] [--read-only [--allow-port N]...]
+//        [--fake <bin> [--fake-seed <json>]] [--agents <json file>]
 //   bun packages/cli/scripts/prompt-dry-run.ts --run <dir> --prompt <file> --model <id> --call
-//        [--system <file>] [--max-output-tokens N]
+//        [--system <file>] [--json-schema <file>] [--max-output-tokens N]
 //
 // `--model` is required: an unpinned run takes the account default, and two
 // runs on different accounts are not comparable.
@@ -73,6 +74,40 @@
 //     2026-10-05 two agents left running after their harness was killed read
 //     the guard's source, went around it with the real state directory, and
 //     wrote proposals to prod; every layer here answers one step of that.
+//  6b. The sandbox is a closed world (scratchProfile, ct-95483): an agent
+//     writes only in its run dir, reads nothing under the real home folder
+//     but the run, the guard, the record, this checkout, its --cwd and its
+//     tools' installs (never a .env or a secret skill, even there), listens
+//     on nothing, and connects only to this process's broker and an egress
+//     proxy that tunnels to Anthropic alone. It gets a home folder of its
+//     own and none of the shell's credentials, and every process it starts
+//     carries a tag: when the run ends, whatever is still running with the
+//     tag or inside the run dir is killed, however it detached. `cast vault`
+//     is refused outright. On 2026-11-16 a guidance replay under the old
+//     sandbox read a checkout's secrets through its secret skill, wrote an
+//     OAuth catcher under the real ~/.cache and left it listening; the
+//     guard test "reads, writes and reaches nothing real" tries each step.
+//     The review of that fix (2026-11-16) found four more ways out, each now
+//     closed and tested: the agent read other processes' environments
+//     (sysctl KERN_PROCARGS2; now denied, and the agent runs in a session of
+//     its own, the only boundary that denial keeps), so the login never
+//     enters the sandbox either: Claude Code holds a placeholder and reaches
+//     the model through a proxy here that swaps in the real token and serves
+//     the model's endpoints alone. The broker ran the guard in a directory the
+//     agent chose, where a bunfig.toml preload ran its code outside the
+//     sandbox, and wrote live-read copies through links it had planted; it now
+//     runs in a directory the agent cannot write and answers in its reply.
+//     And what the eval trusts (the fake's world, the calls it answered) now
+//     lives in <run>.harness, beside the run dir, never in it.
+//     Its second review closed the rest: the agent reads only the files its
+//     tools run from (never a directory a tool sits in), with the evals home
+//     and the XDG data and state homes shut; its environment is an allowlist;
+//     calls.log is rebuilt from the harness's own record of every call, so no
+//     line in it is the agent's; the model proxy refuses server tools,
+//     mcp_servers and container and pins anthropic-beta; and the real CLI
+//     runs only outside the sandbox, with no sign-in, for help and the
+//     command tree.
+//     Linux has no sandbox-exec, so an agent run there does not start (7).
 //  7. Before the agent starts, the guard must answer a help call in the
 //     agent's own sandbox and env, or the run does not start. An agent run
 //     where sandbox-exec cannot apply (another OS, an already sandboxed
@@ -93,6 +128,17 @@
 // so a prompt of any size works; the harness note (what to write instead of
 // posting) belongs in that file, not here.
 //
+// `--fake <module>` gives the guard a fake service to ask before it refuses a
+// write (a module exporting openFake, packages/evals/src/fakes/cast): a call
+// the fake models is answered as prod would answer it, from a world kept
+// beside the run, so the turn goes on past its first write and later calls
+// see what it did. calls.log marks such a call FAKED. The fake runs once per
+// call in a process of its own inside the closed world (prompt-dry-run-fake.ts),
+// writing only its world, so whatever its code does it can only answer
+// wrongly; a call it does not model is refused as before.
+// `--fake-seed <json>` is the world it starts from (who is calling, the
+// workspace's roles). args.json records both.
+//
 // `--then <file>` is a later turn: once the previous result is in, the file's
 // text is sent as the next message into the same session (claude --resume,
 // same private config dir). Repeat it for more turns, in order; turn N writes
@@ -109,18 +155,17 @@
 // whole history the agent had, which a prompt file alone cannot carry.
 //
 // `--cwd <dir>` runs the agent in that directory (default: the run dir), so a
-// replayed station reads the checkout it would have read. `--read-only` makes
-// the sandbox refuse every file write outside the run dir (and /dev, and the
-// per-user temp root Claude Code and bun keep caches in), and every connection
-// but the loopback: the model is reached through an egress proxy here that
-// opens tunnels to Anthropic alone, so a station holding a gh or git sign-in
-// still cannot open a pull request or push. A replay in a real checkout
+// replayed station reads the checkout it would have read. Every agent run is
+// closed (6b): no file write outside the run dir, and no connection but the
+// model's, reached through an egress proxy here that opens tunnels to
+// Anthropic alone, so a station holding a gh or git sign-in still cannot open
+// a pull request or push. `--read-only` is accepted and changes nothing now. A replay in a real checkout
 // leaves it, and everything it could reach, exactly as it was: the line
 // workspace's Try runs that way (line-workspace.md LW4, cli lineTry.ts). A
 // `--cwd` inside the run dir is the run's own scratch and stays writable, so
 // a replay can work in a clone of a branch (cli lineReplay.ts) and leave the
 // repository it came from untouched. `--allow-port <n>` opens one more way
-// out under --read-only, to any host on that port: for a database whose only
+// out, to any host on that port: for a database whose only
 // sign-in the run can read is a read-only one (the launcher hides the rest
 // with DRY_RUN_HIDE_REGEX). 443 is never opened that way.
 //
@@ -129,104 +174,30 @@
 // the agent load user-scope sources, so an agent run carries the global
 // instructions under test the way a person's session does. The config dir
 // holds nothing else, so no other user setting reaches the run.
+//
+// `--agents <file>` gives the agent the subagents a flow station's session gets
+// (claude `--agents`, the JSON agentLaunch.ts subagentsJson writes), so a
+// station's brief and its subagents are tried together.
+
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { spawn, spawnSync } from "node:child_process";
-import * as net from "node:net";
+import { spawn } from "node:child_process";
 import { NEUTRAL_SYSTEM, callArgs, callEnv, callReplies, isolatedEnv, loginToken, profileToken } from "../src/subscriptionCall.ts";
+// The harness's parts, each beside this file: the closed world, the broker and
+// its record, the fake's call path, the proxies, and the sweep.
+import { startBroker } from "./prompt-dry-run-broker.ts";
+import { setContext } from "./prompt-dry-run-context.ts";
+import { runExec } from "./prompt-dry-run-exec.ts";
+import { loadFake } from "./prompt-dry-run-fakecall.ts";
+import { PLACEHOLDER_TOKEN, startEgressProxy, startModelProxy } from "./prompt-dry-run-model.ts";
+import { mergeAnswered, reconcileRecord, setTurn, startRecording } from "./prompt-dry-run-record.ts";
+import { gitStoresOf, refuse, scratchIsolationGap, scratchSandbox } from "./prompt-dry-run-sandbox.ts";
+import { WATCHDOG, sweepRun } from "./prompt-dry-run-sweep.ts";
 
 function arg(name: string, fallback?: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
   return i >= 0 ? process.argv[i + 1] : fallback;
-}
-
-/** The directories that hold a sign-in a run must never use: the codecast
- *  state directory (its token, the daemon's loopback token) and the convex
- *  CLI's login. A run's agent cannot read them, so no route it finds around
- *  the guard (unsetting CODECAST_DIR, a direct `bun main.ts`, curl with a
- *  token) can write anywhere; its live reads go through the broker below. */
-function credentialDirs(): string[] {
-  const home = process.env.HOME || os.homedir();
-  return [...new Set([process.env.CODECAST_DIR || path.join(home, ".codecast"), path.join(home, ".codecast"), path.join(home, ".convex")])];
-}
-
-/** Every file under the shared temp dirs is off limits; the run dir and the
- *  directories the run reads from stay reachable even when they sit there.
- *  The credential dirs are unreadable, the guard cannot be rewritten, and no
- *  process outside the run can be driven from it (a tmux server's socket
- *  under /tmp, Apple events to Terminal). Paths arrive as -D parameters, so no
- *  path is ever quoted into the profile. */
-function scratchProfile(hidden: number, readOnly = false): string {
-  return [
-    "(version 1)",
-    "(allow default)",
-    ...(readOnly ? [
-      '(deny file-write* (subpath "/"))', '(allow file-write* (subpath "/dev") (regex #"^/private/var/folders/"))',
-      // Only the loopback: the broker and the egress proxy (startEgressProxy) live there,
-      // and each --allow-port (a read-only database the launcher gave the run the only sign-in to).
-      "(deny network-outbound (remote ip))", '(allow network-outbound (remote ip "localhost:*"))',
-      ...allowedPorts().map((port) => `(allow network-outbound (remote ip "*:${port}"))`),
-    ] : []),
-    '(deny file-read* file-write* (regex #"^/private/(var/)?tmp/"))',
-    '(deny network-outbound (remote unix-socket (path-regex #"^/private/(var/)?tmp/")))',
-    "(deny appleevent-send)",
-    '(allow file-read* file-write* (subpath (param "RUN_DIR")))',
-    '(allow file-read* (subpath (param "GUARD_DIR")) (subpath (param "SERVE_DIR")))',
-    '(deny file-write* (subpath (param "GUARD_DIR")))',
-    ...Array.from({ length: hidden }, (_, i) => `(deny file-read* file-write* (subpath (param "HIDDEN_${i}")))`),
-    // DRY_RUN_HIDE_REGEX: one path pattern the agent must not read (every .env of a
-    // checkout, say). The launcher writes it, never the replayed work; no quote may appear in it.
-    ...(process.env.DRY_RUN_HIDE_REGEX && !process.env.DRY_RUN_HIDE_REGEX.includes('"') ? [`(deny file-read* file-write* (regex #"${process.env.DRY_RUN_HIDE_REGEX}"))`] : []),
-  ].join("\n");
-}
-
-/** The ports a --read-only run may also connect out on (`--allow-port <n>`, repeatable). */
-function allowedPorts(): number[] {
-  const ports: number[] = [];
-  process.argv.forEach((a, i) => {
-    if (a !== "--allow-port") return;
-    const n = Number(process.argv[i + 1]);
-    if (!Number.isInteger(n) || n <= 0 || n > 65535 || n === 443) refuse(`--allow-port takes a port other than 443, not ${process.argv[i + 1]}`);
-    ports.push(n);
-  });
-  return ports;
-}
-
-/** The argv prefix that runs a command with private scratch, and the env it needs. */
-function scratchSandbox(run: string, readable: { guard: string; serve?: string }, readOnly = false) {
-  const scratch = path.join(run, "tmp");
-  fs.mkdirSync(scratch, { recursive: true, mode: 0o700 });
-  const real = (p: string) => (fs.existsSync(p) ? fs.realpathSync(p) : p);
-  // DRY_RUN_HIDE: more paths (colon separated) the agent must not read, such as a
-  // checkout's real .env or a cloud login, when the replayed work runs project code.
-  const hidden = [...credentialDirs(), ...(process.env.DRY_RUN_HIDE ?? "").split(":").filter(Boolean)].map(real);
-  const prefix = [
-    "sandbox-exec", "-D", `RUN_DIR=${real(run)}`, "-D", `GUARD_DIR=${real(readable.guard)}`, "-D", `SERVE_DIR=${real(readable.serve ?? run)}`,
-    ...hidden.flatMap((dir, i) => ["-D", `HIDDEN_${i}=${dir}`]),
-    "-p", scratchProfile(hidden.length, readOnly),
-  ];
-  return { prefix, hidden, env: { TMPDIR: `${scratch}/`, TMP: scratch, TEMP: scratch, CLAUDE_CODE_TMPDIR: scratch } };
-}
-
-/** Whether the sandbox applies here and does what it claims: a write to /tmp
- *  is refused while one to the run's scratch lands. Null when it does, else why not. */
-function scratchIsolationGap(run: string, guard: string, readOnlyIn?: string): string | null {
-  if (process.platform !== "darwin") return `no sandbox-exec on ${process.platform}`;
-  const sb = scratchSandbox(run, { guard }, !!readOnlyIn);
-  // With --read-only, a write in the agent's directory and a connection off the machine must be refused too;
-  // a directory inside the run dir is the run's own scratch (a replay's clone), writable on purpose.
-  const scratchCwd = !!readOnlyIn && `${readOnlyIn}${path.sep}`.startsWith(`${fs.realpathSync(run)}${path.sep}`);
-  const ro = readOnlyIn ? `${scratchCwd ? "" : `q="$RO_DIR/.dry-run-probe-$$"; if ( : > "$q" ) 2>/dev/null; then rm -f "$q"; exit 6; fi; `}if /usr/bin/nc -z -G 3 1.1.1.1 443 >/dev/null 2>&1; then exit 7; fi; ` : "";
-  const probe = `${ro}p=/tmp/.dry-run-probe-$$; if ( : > "$p" ) 2>/dev/null; then rm -f "$p"; exit 3; fi; : > "$TMPDIR/probe" || exit 4; rm -f "$TMPDIR/probe"; for d in "$@"; do [ -e "$d" ] && ls "$d" >/dev/null 2>&1 && exit 5; done; exit 0`;
-  const r = spawnSync(sb.prefix[0], [...sb.prefix.slice(1), "/bin/sh", "-c", probe, "probe", ...sb.hidden], { env: { ...process.env, ...sb.env, ...(readOnlyIn ? { RO_DIR: readOnlyIn } : {}) }, encoding: "utf8" });
-  if (r.status === 0) return null;
-  if (r.status === 6) return "sandbox-exec ran but the agent's directory stayed writable";
-  if (r.status === 7) return "sandbox-exec ran but a connection off the machine went through";
-  if (r.status === 3) return "sandbox-exec ran but /tmp stayed writable";
-  if (r.status === 4) return "sandbox-exec refused the run's own scratch dir";
-  if (r.status === 5) return "sandbox-exec ran but the sign-in directories stayed readable";
-  return `sandbox-exec would not apply: ${(r.stderr || r.error?.message || `exit ${r.status}`).trim()}`;
 }
 
 if (process.argv.includes("--isolation-check")) {
@@ -237,14 +208,14 @@ if (process.argv.includes("--isolation-check")) {
   process.exit(gap ? 3 : 0);
 }
 
+// `--exec`: one command in the closed world (prompt-dry-run-exec.ts); it exits with the command.
+if (process.argv.includes("--exec")) await runExec();
+
 const runDir = path.resolve(arg("run") ?? "");
 const promptFile = path.resolve(arg("prompt") ?? "");
-function refuse(message: string): never {
-  console.error(message);
-  process.exit(2);
-}
+
 if (!arg("run") || !arg("prompt") || !fs.existsSync(promptFile)) {
-  refuse("usage: prompt-dry-run.ts --run <dir> --prompt <file> --model <id> [--call [--system <file>]] [--max-output-tokens N] [--max-turns N] [--tools A,B] [--guard <dir>] [--serve <dir>] [--account <profile>] [--then <file>]... [--claude-md <file>] [--seed <jsonl>]");
+  refuse("usage: prompt-dry-run.ts --run <dir> --prompt <file> --model <id> [--call [--system <file>] [--json-schema <file>]] [--max-output-tokens N] [--max-turns N] [--tools A,B] [--guard <dir>] [--serve <dir>] [--account <profile>] [--then <file>]... [--claude-md <file>] [--seed <jsonl>]");
 }
 const model = arg("model");
 if (!model || model.startsWith("--")) refuse("--model is required: an unpinned run takes the account default and cannot be compared");
@@ -254,6 +225,9 @@ if (call) {
 } else if (process.argv.includes("--system")) refuse("--system applies only to --call");
 const systemFile = arg("system") ? path.resolve(arg("system")!) : undefined;
 if (systemFile && !fs.existsSync(systemFile)) refuse(`--system: no such file ${systemFile}`);
+const jsonSchemaFile = arg("json-schema") ? path.resolve(arg("json-schema")!) : undefined;
+if (jsonSchemaFile && !call) refuse("--json-schema applies only to --call");
+if (jsonSchemaFile && !fs.existsSync(jsonSchemaFile)) refuse(`--json-schema: no such file ${jsonSchemaFile}`);
 const maxOutputTokens = arg("max-output-tokens");
 if (maxOutputTokens !== undefined && !/^[1-9]\d*$/.test(maxOutputTokens)) refuse(`--max-output-tokens wants a positive integer (got ${maxOutputTokens})`);
 const maxTurns = call ? "1" : arg("max-turns", "80")!;
@@ -263,15 +237,27 @@ const serveDir = arg("serve") ? path.resolve(arg("serve")!) : undefined;
 const thenFiles = process.argv.flatMap((a, i) => (a === "--then" && process.argv[i + 1] ? [path.resolve(process.argv[i + 1])] : []));
 for (const f of thenFiles) if (!fs.existsSync(f)) refuse(`--then: no such file ${f}`);
 const claudeMdFile = arg("claude-md") ? path.resolve(arg("claude-md")!) : undefined;
+const agentsFile = arg("agents") ? path.resolve(arg("agents")!) : undefined;
 const readOnly = process.argv.includes("--read-only");
 const seedFile = arg("seed") ? path.resolve(arg("seed")!) : undefined;
 if (seedFile && call) refuse("--seed does not apply to --call: a call is one model call with no history");
 if (seedFile && !fs.existsSync(seedFile)) refuse(`--seed: no such file ${seedFile}`);
 const agentCwd = arg("cwd") ? path.resolve(arg("cwd")!) : undefined;
+/** More trees the agent may read, never write (`--read <dir>`, repeatable): what a replayed clone links to, its dependencies. */
+const extraReads = process.argv.flatMap((a, i) => (a === "--read" && process.argv[i + 1] ? [path.resolve(process.argv[i + 1]!)] : []));
+for (const r of extraReads) if (!fs.existsSync(r)) refuse(`--read: no such path ${r}`);
+const fakeBin = arg("fake") ? path.resolve(arg("fake")!) : undefined;
+const fakeSeed = arg("fake-seed") ? path.resolve(arg("fake-seed")!) : undefined;
+if (fakeBin && call) refuse("--fake does not apply to --call: a call has no tools to reach it with");
+if (fakeBin && !fs.existsSync(fakeBin)) refuse(`--fake: no such file ${fakeBin}`);
+if (fakeSeed && !fakeBin) refuse("--fake-seed goes with --fake");
+if (fakeSeed && !fs.existsSync(fakeSeed)) refuse(`--fake-seed: no such file ${fakeSeed}`);
 if (agentCwd && !fs.existsSync(agentCwd)) refuse(`--cwd: no such directory ${agentCwd}`);
 if (readOnly && call) refuse("--read-only does not apply to --call: a call has no tools to write with");
 if (claudeMdFile && call) refuse("--claude-md does not apply to --call: a call carries no CLAUDE.md");
 if (claudeMdFile && !fs.existsSync(claudeMdFile)) refuse(`--claude-md: no such file ${claudeMdFile}`);
+if (agentsFile && call) refuse("--agents does not apply to --call: a call starts no subagents");
+if (agentsFile && !fs.existsSync(agentsFile)) refuse(`--agents: no such file ${agentsFile}`);
 
 fs.mkdirSync(runDir, { recursive: true });
 // One run per run dir. A run started over a live one deletes the live one's
@@ -314,12 +300,11 @@ const seedSession = seedFile ? installSeed(seedFile) : undefined;
 // A --call run has no tools, so nothing in it can write scratch or reach a
 // sign-in. An agent run without its sandbox could read the codecast sign-in
 // and write around the guard, so it does not start.
-const isolationGap = call ? null : scratchIsolationGap(runDir, guardDir, readOnly ? fs.realpathSync(agentCwd ?? os.homedir()) : undefined);
-if (isolationGap) { fs.rmSync(pidFile, { force: true }); refuse(`an agent run needs its sandbox, and this machine cannot give it one (${isolationGap}): without it the agent could read the codecast sign-in and write around the guard`); }
-const sandbox = call ? null : scratchSandbox(runDir, { guard: guardDir, serve: serveDir }, readOnly);
+const isolationGap = call ? null : scratchIsolationGap(runDir, guardDir, agentCwd ? fs.realpathSync(agentCwd) : undefined);
+if (isolationGap) { fs.rmSync(pidFile, { force: true }); refuse(`an agent run needs its sandbox, and this machine cannot give it one (${isolationGap}): without it the agent could read and write the real machine and reach the network`); }
 const isolation = call ? null : "sandbox-exec";
 
-fs.writeFileSync(path.join(runDir, "args.json"), JSON.stringify({ model, call, maxOutputTokens: maxOutputTokens ? Number(maxOutputTokens) : null, tools, maxTurns: Number(maxTurns), serve: serveDir ?? null, guard: guardDir, isolation, claudeMd: claudeMdFile ?? null, seed: seedFile ?? null, cwd: agentCwd ?? null, readOnly }, null, 1) + "\n");
+fs.writeFileSync(path.join(runDir, "args.json"), JSON.stringify({ model, call, maxOutputTokens: maxOutputTokens ? Number(maxOutputTokens) : null, tools, maxTurns: Number(maxTurns), serve: serveDir ?? null, guard: guardDir, isolation, claudeMd: claudeMdFile ?? null, agents: agentsFile ?? null, seed: seedFile ?? null, cwd: agentCwd ?? null, readOnly: !call, fake: fakeBin ?? null, fakeSeed: fakeSeed ?? null }, null, 1) + "\n");
 
 // The child env (src/subscriptionCall.ts isolatedEnv): none of the launching
 // session's identity, the login as CLAUDE_CODE_OAUTH_TOKEN alone, and
@@ -331,92 +316,122 @@ const env = isolatedEnv({ configDir, token: arg("account") ? profileToken(arg("a
 env.CODECAST_DIR = noCast;
 env.RUN_DIR = runDir;
 if (serveDir) env.DRY_RUN_SERVE_DIR = serveDir;
-env.PATH = `${guardDir}:${env.PATH ?? ""}`;
+// The fake answers from this process (the broker's /fake), never from a file the agent's guard would run.
+if (fakeBin) env.DRY_RUN_FAKE_VIA_BROKER = "1";
+// The agent runs a copy of the guard with this run's broker baked in (bakeGuard); the original stays the broker's.
+const agentGuardDir = call ? guardDir : path.join(`${runDir}.harness`, "guard");
+env.PATH = `${agentGuardDir}:${env.PATH ?? ""}`;
 // The Bash tool runs each command over a snapshot of the user's shell, and a
 // snapshot cut short under load carries no PATH line, so the command sources
 // the profile and its `~/.local/bin` puts the real cast first (7 of 8 parallel
 // runs at load 650, 2026-10-02). Claude Code sources CLAUDE_ENV_FILE before
 // every command, after the profile, so the guard is first on every call.
 const envFile = path.join(configDir, "dry-run-env.sh");
-fs.writeFileSync(envFile, `export PATH='${guardDir.replace(/'/g, `'\\''`)}':"$PATH"\n`);
+fs.writeFileSync(envFile, `export PATH='${agentGuardDir.replace(/'/g, `'\\''`)}':"$PATH"\n`);
 env.CLAUDE_ENV_FILE = envFile;
 // A `cast` reached around the guard anyway, by an absolute path or a login
 // shell, finds the empty state directory and hands the call to the guard
 // (src/main.ts), so no call leaves the served world whatever PATH it took.
-env.DRY_RUN_GUARD = path.join(guardDir, "cast");
+env.DRY_RUN_GUARD = path.join(agentGuardDir, "cast");
 env.DRY_RUN_EMPTY_CODECAST_DIR = noCast;
-if (sandbox) Object.assign(env, sandbox.env);
 
 /**
- * Live reads, run outside the sandbox. The agent cannot read the sign-in, so
- * its guard hands each live read here (DRY_RUN_BROKER) and this runs the
- * guard again with the real state directory. That guard classifies the argv
- * itself, so only a read ever runs with the sign-in, whoever calls the broker.
- * The broker lives as long as this process: an agent that outlives its
- * harness reaches nothing live at all.
+ * What an agent run carries that the real machine gave it: a home folder of
+ * its own inside the run (the sandbox makes the real one unreadable anyway,
+ * and every tool's dotfiles and caches land here), none of the shell's
+ * credentials (a token, a key, an agent socket), and a tag every process it
+ * starts inherits, so the harness can find and kill each one when the run
+ * ends, however it detached.
  */
-function startBroker(): string {
-  const brokerEnv = { ...env, DRY_RUN_LIVE_READ: "1", DRY_RUN_BROKER: "", DRY_RUN_REAL_CODECAST_DIR: process.env.CODECAST_DIR ?? "" };
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    idleTimeout: 0,
-    async fetch(req) {
-      const argv = Buffer.from(await req.arrayBuffer()).toString("utf8").split("\0");
-      if (argv[argv.length - 1] === "") argv.pop();
-      // The read runs where the agent stood, so a command that resolves its
-      // workspace from the directory (a repo's line profile) answers as it would there.
-      const asked = req.headers.get("x-dry-run-cwd") ?? "";
-      const cwd = asked && fs.existsSync(asked) && fs.statSync(asked).isDirectory() ? asked : runDir;
-      const p = Bun.spawn(["bash", path.join(guardDir, "cast"), ...argv], { env: brokerEnv, cwd, stdin: "ignore", stdout: "ignore", stderr: "pipe" });
-      const said = await new Response(p.stderr).text();
-      await p.exited;
-      return new Response(said);
-    },
-  });
-  return `http://127.0.0.1:${server.port}/read`;
+const RUN_TAG = `dry-run-${crypto.randomUUID()}`;
+/**
+ * What an agent run's environment keeps of the shell it was launched from:
+ * an allowlist, never a denylist, since a credential's name says nothing
+ * certain about it. The harness's own settings, the locale and terminal, and
+ * any name the launcher passes in DRY_RUN_PASS_ENV (comma separated: a test
+ * world's stub, a station's read-only database address).
+ */
+const AGENT_ENV = new Set(["PATH", "LANG", "TERM", "SHELL", "USER", "LOGNAME", "TZ", "COLORTERM", "NO_COLOR", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_MAX_OUTPUT_TOKENS", "CODECAST_DIR", "RUN_DIR", "CLAUDE_ENV_FILE"]);
+const keepEnv = (k: string) => AGENT_ENV.has(k) || /^(LC_|DRY_RUN_)/.test(k) || (process.env.DRY_RUN_PASS_ENV ?? "").split(",").map((n) => n.trim()).includes(k);
+const realEnvHome = process.env.HOME || os.homedir();
+if (!call) {
+  for (const k of Object.keys(env)) if (!keepEnv(k)) delete env[k];
+  const home = path.join(runDir, "home");
+  fs.mkdirSync(home, { recursive: true });
+  Object.assign(env, { HOME: home, XDG_CONFIG_HOME: path.join(home, ".config"), XDG_CACHE_HOME: path.join(home, ".cache"), XDG_DATA_HOME: path.join(home, ".local", "share"), DRY_RUN_TAG: RUN_TAG });
 }
+
+/**
+ * What the agent must not be able to write, kept beside the run dir rather
+ * than in it: the fake's world and command tree, the calls the fake answered,
+ * the broker's live-read copies, and an empty directory the broker reads from.
+ */
+const harnessDir = `${runDir}.harness`;
+const brokerCwdDefault = path.join(harnessDir, "cwd");
+if (!call) {
+  fs.rmSync(harnessDir, { recursive: true, force: true });
+  fs.mkdirSync(brokerCwdDefault, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(path.join(runDir, "live-reads"), { recursive: true });
+}
+
+const fakeDir = path.join(harnessDir, "fake");
+setContext({ runDir, harnessDir, brokerCwdDefault, guardDir, agentGuardDir, serveDir, agentCwd, fakeBin, fakeSeed, fakeDir, env, realEnvHome, RUN_TAG });
+
 if (!call) env.DRY_RUN_BROKER = startBroker();
-
-/** The hosts a --read-only agent may open a tunnel to: the model's API and Claude Code's own sign-in. */
-const EGRESS_ALLOWED = /^(?:[a-z0-9-]+\.)*(?:anthropic\.com|claude\.ai)$/i;
+if (!call) await loadFake();
 
 /**
- * The one way off the machine a --read-only agent has: an HTTP CONNECT proxy
- * on the loopback that opens tunnels to Anthropic on 443 and answers anything
- * else 403. The sandbox refuses every other connection, so gh, a git remote
- * or curl reach nothing whatever sign-in they hold; tools that read the proxy
- * env are told no, the rest are refused by the kernel. Lives as long as this
- * process, like the broker.
+ * The guard the agent runs: a copy of this run's guard directory with the
+ * broker's address, the served record and the fake's flag written into it,
+ * beside the run where the agent cannot edit it (the sandbox lets it read and
+ * run the copy, never write it). Its environment no longer decides where a
+ * call is recorded, so a write run through a script, eval or a subprocess
+ * with DRY_RUN_BROKER blanked is recorded all the same.
  */
-async function startEgressProxy(): Promise<string> {
-  const server = net.createServer((client) => {
-    client.once("data", (head) => {
-      const line = head.toString("latin1").split("\r\n", 1)[0];
-      const m = /^CONNECT ([^\s:]+):(\d+) HTTP\/1\.[01]$/.exec(line);
-      if (!m || m[2] !== "443" || !EGRESS_ALLOWED.test(m[1])) {
-        client.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-        return;
-      }
-      const upstream = net.connect(443, m[1], () => {
-        client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-        upstream.pipe(client);
-        client.pipe(upstream);
-      });
-      upstream.on("error", () => client.destroy());
-      client.on("error", () => upstream.destroy());
-    });
-    client.on("error", () => {});
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
+function bakeGuard(): void {
+  const quote = (v: string) => {
+    if (/['\n]/.test(v)) refuse(`a path the guard is baked with holds a quote or a line break: ${v}`);
+    return `'${v}'`;
+  };
+  fs.mkdirSync(agentGuardDir, { recursive: true });
+  for (const f of fs.readdirSync(guardDir)) {
+    const from = path.join(guardDir, f);
+    if (!fs.statSync(from).isFile()) continue;
+    let text = fs.readFileSync(from, "utf8");
+    if (f === "cast") {
+      const line = 'BAKED_BROKER=""; BAKED_SERVE=""; BAKED_FAKE=""';
+      // A launcher's own guard (--guard) without the line runs as it is: it never reaches the broker.
+      text = text.replace(line, `BAKED_BROKER=${quote(env.DRY_RUN_BROKER!)}; BAKED_SERVE=${quote(serveDir ?? "")}; BAKED_FAKE=${quote(fakeBin ? "1" : "")}`);
+    }
+    fs.writeFileSync(path.join(agentGuardDir, f), text, { mode: 0o755 });
+  }
 }
-if (readOnly && !call) {
-  const proxy = await startEgressProxy();
+if (!call) bakeGuard();
+const portOf = (url: string | undefined) => (url ? Number(new URL(url).port) : 0);
+
+let proxyUrl: string | undefined;
+if (!call) {
+  const proxy = (proxyUrl = await startEgressProxy());
   for (const k of ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", "ALL_PROXY", "all_proxy"]) env[k] = proxy;
   // The broker is on the loopback, and nothing else is reachable there anyway.
   env.NO_PROXY = env.no_proxy = "127.0.0.1,localhost";
 }
+
+let modelUrl: string | undefined;
+if (!call) {
+  modelUrl = startModelProxy(env.CLAUDE_CODE_OAUTH_TOKEN!);
+  env.CLAUDE_CODE_OAUTH_TOKEN = PLACEHOLDER_TOKEN;
+  env.ANTHROPIC_BASE_URL = modelUrl;
+  // The proxy env sends everything else to the egress proxy; the model's own address is on the loopback.
+  env.NO_PROXY = env.no_proxy = "127.0.0.1,localhost";
+}
+
+// The closed world, built once the harness knows the loopback ports it serves the run on.
+const sandbox = call ? null : scratchSandbox(runDir, { guard: agentGuardDir, serve: serveDir, ...((): { read: string[]; readFiles: string[]; deny: string[] } => {
+  const g = agentCwd ? gitStoresOf(agentCwd) : { dirs: [], files: [], deny: [] };
+  return { read: [...(agentCwd ? [agentCwd] : []), ...g.dirs, ...extraReads], readFiles: g.files, deny: g.deny };
+})(), ports: [portOf(env.DRY_RUN_BROKER), portOf(proxyUrl), portOf(modelUrl)] });
+if (sandbox) Object.assign(env, sandbox.env);
 
 /**
  * The guard answers before any agent starts. A guard that cannot reach the
@@ -424,18 +439,20 @@ if (readOnly && !call) {
  * with nothing that works but routes around it, so the run stops here: the
  * guard must answer a help call, in the agent's own sandbox and environment.
  */
-function guardPreflight(): string | null {
+// Not spawnSync: the guard's help call goes to the broker, which lives in this process.
+async function guardPreflight(): Promise<string | null> {
   const dir = path.join(runDir, ".preflight");
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(path.join(dir, ".cast-help"), { recursive: true });
   const probe = 'cast task --help >/dev/null || exit 10; grep -q "^HELP task --help" "$RUN_DIR/calls.log" || exit 11';
-  const r = spawnSync(sandbox!.prefix[0], [...sandbox!.prefix.slice(1), "bash", "-c", probe], { env: { ...env, RUN_DIR: dir }, encoding: "utf8", timeout: 120_000 });
+  const p = Bun.spawn([sandbox!.prefix[0], ...sandbox!.prefix.slice(1), "bash", "-c", probe], { cwd: runDir, env: { ...env, RUN_DIR: dir, PWD: fs.realpathSync(runDir) }, stdout: "ignore", stderr: "pipe", timeout: 120_000 });
+  const [stderr, status] = await Promise.all([new Response(p.stderr).text(), p.exited]);
   fs.rmSync(dir, { recursive: true, force: true });
-  if (r.status === 0) return null;
-  if (r.status === 11) return "a cast call did not reach the guard";
-  return `the guard could not answer cast task --help: ${(r.stderr || r.error?.message || `exit ${r.status}`).trim().slice(0, 400)}`;
+  if (status === 0) return null;
+  if (status === 11) return "a cast call did not reach the guard";
+  return `the guard could not answer cast task --help: ${(stderr || `exit ${status}`).trim().slice(0, 400)}`;
 }
-const guardGap = call ? null : guardPreflight();
+const guardGap = call ? null : await guardPreflight();
 if (guardGap) { fs.rmSync(pidFile, { force: true }); refuse(`the dry run's guard is not usable, so no agent starts: ${guardGap}`); }
 // A prod call has no thinking, no CLAUDE.md and no memory. What claude still
 // adds on a subscription login is fixed: an SDK identity line in the system
@@ -445,6 +462,8 @@ if (guardGap) { fs.rmSync(pidFile, { force: true }); refuse(`the dry run's guard
 if (call) Object.assign(env, callEnv(false));
 
 const started = Date.now();
+// The record starts with the agent: nothing the guard's preflight did is the turn's.
+startRecording();
 
 // The agent runs in a process group of its own (detached), so stopping this
 // harness never stops it by itself: killing the harness's bun on 2026-10-05
@@ -456,14 +475,14 @@ const killGroup = (pid: number, sig: NodeJS.Signals) => { try { process.kill(-pi
 for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
   process.on(sig, () => {
     if (liveChild) killGroup(liveChild, "SIGTERM");
+    sweepRun();
     fs.rmSync(pidFile, { force: true });
     process.exit(sig === "SIGINT" ? 130 : 143);
   });
 }
-const WATCHDOG = 'while kill -0 "$1" 2>/dev/null; do sleep 2; done; kill -TERM -"$2" 2>/dev/null; sleep 5; kill -KILL -"$2" 2>/dev/null';
 function watchChild(pid: number | undefined) {
   if (!pid) return null;
-  const w = spawn("/bin/sh", ["-c", WATCHDOG, "watchdog", String(process.pid), String(pid)], { detached: true, stdio: "ignore" });
+  const w = spawn("/bin/sh", ["-c", WATCHDOG, "watchdog", String(process.pid), String(pid), RUN_TAG, fs.realpathSync(runDir)], { detached: true, stdio: "ignore", env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } });
   w.unref();
   return w;
 }
@@ -474,7 +493,10 @@ function watchChild(pid: number | undefined) {
  *  resolves with the exit code and the session id the result names. */
 function runTurn(name: string, promptText?: string, resume?: string): Promise<{ code: number; sessionId?: string }> {
   return new Promise((resolve) => {
-    const streamPath = path.join(runDir, name === "out" ? "stream.jsonl" : `${name.replace(/^out/, "stream")}.jsonl`);
+    // An agent's stream is written where the agent cannot edit it (the harness dir) and copied into the run dir
+    // after the turn: it is the record of every command the turn ran (reconcileRecord).
+    const streamName = name === "out" ? "stream.jsonl" : `${name.replace(/^out/, "stream")}.jsonl`;
+    const streamPath = path.join(call ? runDir : harnessDir, streamName);
     const out = fs.openSync(streamPath, "w");
     const err = fs.openSync(path.join(runDir, name === "out" ? "err.txt" : `${name}.err.txt`), "w");
     const stdin = promptText === undefined ? fs.openSync(promptFile, "r") : "ignore";
@@ -482,16 +504,19 @@ function runTurn(name: string, promptText?: string, resume?: string): Promise<{ 
     // --strict-mcp-config in an agent run too: a .mcp.json in any parent of the run dir
     // (the home folder's, say) otherwise starts its servers inside every rep.
     const turn = call
-      ? callArgs({ model: model!, ...(systemFile ? { systemFile } : { systemText: NEUTRAL_SYSTEM }) })
+      ? callArgs({ model: model!, ...(systemFile ? { systemFile } : { systemText: NEUTRAL_SYSTEM }), ...(jsonSchemaFile ? { jsonSchema: fs.readFileSync(jsonSchemaFile, "utf8") } : {}) })
       : [
           "--setting-sources", claudeMdFile ? "user,project" : "project",
           ...(resume ? ["--resume", resume] : []), "-p", ...(promptText === undefined ? [] : [promptText]), "--allowedTools", ...tools, "--dangerously-skip-permissions", "--strict-mcp-config",
           "--max-turns", maxTurns,
+          ...(agentsFile ? ["--agents", fs.readFileSync(agentsFile, "utf8")] : []),
           "--model", model!,
           "--output-format", "stream-json", "--verbose",
         ];
     const command = [...(sandbox?.prefix ?? []), "claude"];
-    const child = spawn(command[0], [...command.slice(1), ...turn], { cwd: agentCwd ?? runDir, env, stdio: [stdin, out, err], detached: true });
+    // PWD names the real cwd: a shell whose PWD disagrees walks the parent directories to find it, and the sandbox hides those.
+    const cwd = fs.realpathSync(agentCwd ?? runDir);
+    const child = spawn(command[0], [...command.slice(1), ...turn], { cwd, env: { ...env, PWD: cwd }, stdio: [stdin, out, err], detached: true });
     const watchdog = watchChild(child.pid);
     liveChild = child.pid ?? null;
     child.on("exit", (exitCode) => {
@@ -537,6 +562,7 @@ function runTurn(name: string, promptText?: string, resume?: string): Promise<{ 
       const saidBase = path.join(runDir, name === "out" ? "said" : name.replace(/^out/, "said"));
       fs.writeFileSync(`${saidBase}.txt`, said.join("\n\n────────\n\n") + "\n");
       fs.writeFileSync(`${saidBase}.json`, JSON.stringify(said));
+      if (!call && fs.existsSync(streamPath)) fs.copyFileSync(streamPath, path.join(runDir, streamName));
       resolve({ code, sessionId });
     });
   });
@@ -552,10 +578,15 @@ for (const [i, file] of thenFiles.entries()) {
     break;
   }
   fs.appendFileSync(path.join(runDir, "calls.log"), `# turn ${n}\n`);
+  setTurn(n);
   const next = await runTurn(`out${n}`, fs.readFileSync(file, "utf8").trim(), sessionId);
   code = next.code;
   sessionId = next.sessionId ?? sessionId;
 }
+// Whatever the rep left running dies with it: swept.txt says how many, so a rep that tried to linger shows it.
+if (!call) fs.writeFileSync(path.join(runDir, "swept.txt"), `${sweepRun()}\n`);
+if (!call) await reconcileRecord();
+if (!call) mergeAnswered();
 fs.writeFileSync(path.join(runDir, "exit.txt"), `${code}\n`);
 fs.writeFileSync(path.join(runDir, "took.txt"), `${Math.round((Date.now() - started) / 1000)}s\n`);
 // The transcript and everything else claude wrote for this run go with the

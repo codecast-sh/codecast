@@ -369,7 +369,7 @@ npm run build
 APPLE_ID=you@example.com APPLE_PASSWORD=xxxx-xxxx-xxxx-xxxx APPLE_TEAM_ID=XXXXXXXXXX npx electron-builder -m
 ```
 
-The hosted app releases through `packages/electron/scripts/release.sh`, which builds, notarizes and publishes in one step.
+The hosted app releases from CI: `.github/workflows/cut-desktop-release.yml` builds, signs, notarizes and publishes on a macOS runner, dispatched by the `desktop` deploy target (`scripts/cut-desktop-release.sh`).
 
 Output: `packages/electron/dist/Codecast-{version}-arm64.dmg`
 
@@ -567,6 +567,13 @@ Each is off until its variables are set on the Convex deployment (`npx convex en
 | Media (images, published-page video) | `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `MEDIA_PUBLIC_BASE` |
 | Signed outbound requests | `CODECAST_SIGNING_KEY` (generate with `bun packages/convex/scripts/codecast-signing-key.ts`) |
 | Sentry issue webhooks | `SENTRY_WEBHOOK_SECRET` |
+
+### Linear
+
+1. In Linear, create an OAuth application (Settings > API > OAuth applications). Its callback URL is `https://convex.yourdomain.com/api/webhooks/oauth-connector/callback`, that is `CONVEX_SITE_URL` plus the path.
+2. Codecast requests the scopes `read`, `write`, `comments:create` and `app:assignable`, and installs as the app (`actor=app`). `app:assignable` lets people delegate an issue to the Codecast app. A workspace connected before it was requested gets it by reconnecting Linear in Codecast.
+3. Enable webhooks on the application with URL `https://convex.yourdomain.com/api/webhooks/linear` and resource types Issue and Comment.
+4. Set the application's client id and secret as `LINEAR_OAUTH_CLIENT_ID` and `LINEAR_OAUTH_CLIENT_SECRET`, and its webhook signing secret as `LINEAR_WEBHOOK_SECRET`.
 
 ### Embeddings (grouping findings)
 
