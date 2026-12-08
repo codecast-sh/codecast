@@ -2723,6 +2723,9 @@ export const backfillDirectoryTeamMappingConversations = internalMutation({
 
     let updated = 0;
     for (const conv of page.page) {
+      // A session someone else started on this account's machine follows that
+      // person's rules: their own authored pass resolves it, never this one.
+      if (source !== "authored" && conv.author_user_id && String(conv.author_user_id) !== String(args.user_id)) continue;
       const convPath = conv.git_root || conv.project_path;
       if (!convPath && !conversationRepository(conv)) continue;
       // The owner's explicit choices outlive any mapping change, the same

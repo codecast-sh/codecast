@@ -13064,11 +13064,7 @@ export const reconfigureSession = mutation({
     if (args.project_path !== undefined) {
       patch.project_path = args.project_path;
       patch.git_root = args.git_root ?? args.project_path;
-      const mappings = await ctx.db
-        .query("directory_team_mappings")
-        .withIndex("by_user_id", (q) => q.eq("user_id", userId))
-        .collect();
-      const { teamId, isPrivate, autoShared } = resolveTeamForPath(mappings, args.project_path, undefined);
+      const { teamId, isPrivate, autoShared } = resolveTeamForPath(await sharingRulesFor(ctx, conv), args.project_path, undefined);
       if (teamId) patch.team_id = teamId;
       patch.is_private = isPrivate;
       patch.auto_shared = autoShared || undefined;

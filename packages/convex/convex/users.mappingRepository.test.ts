@@ -113,6 +113,17 @@ describe("the authored pass reaches the owner's sessions on a team box", () => {
     expect((await passOn(db)).c_box).toMatchObject({ is_private: true, auto_shared: false });
   });
 
+  test("a rule the box's own account changes leaves the person's box session alone", async () => {
+    const lockedByAuthor = { ...onBox, is_private: true, auto_shared: false, team_id: undefined };
+    const db = base([lockedByAuthor]);
+    db._tables.directory_team_mappings.push({ _id: "dm_box", user_id: BOX, path_prefix: "/Users/ec2-user/src/littlebird", team_id: TEAM, auto_share: true, repository: REPO, created_at: 3 });
+    const ctx = ctxWith(db);
+    for (const source of ["git_root", "project_path", "repository"]) {
+      await run(backfillDirectoryTeamMappingConversations, ctx, { user_id: BOX, path_prefix: "/Users/ec2-user/src/littlebird", repository: REPO, source });
+    }
+    expect(db._patched.filter((p: any) => String(p._id) === "c_box")).toEqual([]);
+  });
+
   test("a rule that still shares the repository leaves it shared", async () => {
     const db = base([{ ...onBox }]);
     db._tables.directory_team_mappings.push({ _id: "dm1", user_id: OWNER, path_prefix: ROOT, team_id: TEAM, auto_share: true, repository: REPO, created_at: 1 });
