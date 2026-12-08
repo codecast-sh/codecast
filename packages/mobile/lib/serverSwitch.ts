@@ -11,7 +11,9 @@ import { ConvexHttpClient } from 'convex/browser';
 import { makeFunctionReference } from 'convex/server';
 import { BOOT_SERVER, DEFAULT_CONVEX_URL, cacheWebOrigin, readStoredServer, storeServer } from '@/lib/serverConfig';
 import { setPendingServerLink, usePendingServerLink } from '@/lib/pendingServerLink';
-import { SERVER_INFO_FUNCTION, hostOf, normalizeServerUrl, probeServer, resolveConvexUrl, sameServer, type ServerProbe } from '@/lib/serverUrl';
+import { SERVER_INFO_FUNCTION, accessProxyError, hostOf, normalizeServerUrl, probeServer, resolveConvexUrl, sameServer, type ServerProbe } from '@/lib/serverUrl';
+import { BOOT_ACCESS_HEADERS, fetchWithHeaders, onProxyDenied, storeAccessHeaders } from '@/lib/accessHeadersConfig';
+import type { AccessHeader } from '@/lib/accessHeaders';
 import { appAlert } from '@/lib/popups';
 import { showNotice } from '@/lib/undoBar';
 
@@ -19,8 +21,12 @@ const serverInfo = makeFunctionReference<'query', Record<string, never>, { apiLe
 
 const PROBE_TIMEOUT_MS = 10_000;
 
-async function askServerInfo(url: string): Promise<unknown> {
-  const client = new ConvexHttpClient(url);
+// A proxy turned the app away at most this often gets a notice.
+const DENIAL_NOTICE_MS = 10 * 60_000;
+
+async function askServerInfo(url: string, headers: readonly AccessHeader[]): Promise<unknown> {
+  let denied = 0;
+  const client = new ConvexHttpClient(url, { fetch: fetchWithHeaders(url, headers, (status) => { denied = status; }) });
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
@@ -29,14 +35,17 @@ async function askServerInfo(url: string): Promise<unknown> {
         timer = setTimeout(() => reject(new Error('timed out')), PROBE_TIMEOUT_MS);
       }),
     ]);
+  } catch (err) {
+    throw denied ? accessProxyError(denied) : err;
   } finally {
     if (timer) clearTimeout(timer);
   }
 }
 
-/** Asks the server at `input` who it is. Contacts it, so only on a press. */
-export function checkServer(input: string): Promise<ServerProbe> {
-  return probeServer(input, askServerInfo);
+/** Asks the server at `input` who it is, sending `headers` to its origin.
+ *  Contacts it, so only on a press. */
+export function checkServer(input: string, headers: readonly AccessHeader[] = []): Promise<ServerProbe> {
+  return probeServer(input, (url) => askServerInfo(url, headers));
 }
 
 /** Restarts the JS so lib/convex builds its client for the stored server. */
@@ -50,12 +59,14 @@ export function reloadApp(): void {
     });
 }
 
-/** Stores the server (null: the build's own) and restarts on it. The tokens
- *  are kept per server, so the new one starts signed out. */
-export function switchServer(url: string | null, webOrigin: string | null): void {
+/** Stores the server (null: the build's own) with its access headers and
+ *  restarts on it. The tokens are kept per server, so the new one starts
+ *  signed out. The build's own server never gets access headers. */
+export function switchServer(url: string | null, webOrigin: string | null, headers: readonly AccessHeader[] = []): void {
   const target = url && !sameServer(url, DEFAULT_CONVEX_URL) ? url : null;
   try {
     storeServer(target, webOrigin);
+    storeAccessHeaders(target, target ? headers : null);
   } catch {
     appAlert("Couldn't switch server", 'The phone could not save the address. Try again.');
     return;
@@ -70,8 +81,21 @@ export function switchServer(url: string | null, webOrigin: string | null): void
  * older than this app expects. A server that is unreachable says nothing here.
  * A boot that could not read the keychain (locked since the reboot) re-reads
  * it once the app is active and restarts if a custom server was stored.
+ * A request an access proxy turned away says so in a notice, at most every
+ * ten minutes, and never signs the person out.
  */
 export function useServerHealth(isAuthenticated: boolean): void {
+  useEffect(() => {
+    if (!BOOT_SERVER.custom) return;
+    let lastNoticeAt = 0;
+    return onProxyDenied(() => {
+      const now = Date.now();
+      if (now - lastNoticeAt < DENIAL_NOTICE_MS) return;
+      lastNoticeAt = now;
+      showNotice(`Access proxy refused ${hostOf(BOOT_SERVER.convexUrl)}`);
+    });
+  }, []);
+
   useEffect(() => {
     if (!BOOT_SERVER.readFailed) return;
     const sub = AppState.addEventListener('change', (state) => {
@@ -87,7 +111,7 @@ export function useServerHealth(isAuthenticated: boolean): void {
   useEffect(() => {
     if (!BOOT_SERVER.custom || !isAuthenticated) return;
     let cancelled = false;
-    void checkServer(BOOT_SERVER.convexUrl).then((probe) => {
+    void checkServer(BOOT_SERVER.convexUrl, BOOT_ACCESS_HEADERS).then((probe) => {
       if (cancelled || !probe.ok) return;
       if (probe.info) cacheWebOrigin(probe.info.webOrigin);
       if (probe.compat !== 'ok') showNotice(`${probe.host} needs an update`);

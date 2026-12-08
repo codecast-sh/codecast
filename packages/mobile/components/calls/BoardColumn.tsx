@@ -16,6 +16,7 @@ import { EntityPill } from '@/components/EntityPill';
 import { Spacing, themedStyles, useActiveScheme, useTheme } from '@/constants/Theme';
 import { plainMarks, stickyPaper, BOARD_INK } from '@/components/artifacts/artifactColors';
 import { buildBoardColumn, foldLabel, imageThumb, pageRow, type ColumnGroup, type ColumnItem } from '@/lib/calls/boardColumn';
+import { serverImageSource } from '@/lib/serverSources';
 
 export function BoardColumn({ docId }: { docId: string }) {
   const elements = useLiveElements(docId) as ArtifactElement[];
@@ -133,7 +134,7 @@ function Note({ el }: { el: ArtifactElement }) {
   }
   if (el.kind === 'image') {
     const thumb = imageThumb(el);
-    return thumb ? <Image source={{ uri: thumb.uri }} style={styles.thumb} resizeMode="cover" accessibilityLabel={thumb.alt || 'Image'} /> : null;
+    return thumb ? <Image source={serverImageSource(thumb.uri)} style={styles.thumb} resizeMode="cover" accessibilityLabel={thumb.alt || 'Image'} /> : null;
   }
   if (el.kind === 'card') {
     const ref = typeof el.ref === 'string' ? el.ref : '';

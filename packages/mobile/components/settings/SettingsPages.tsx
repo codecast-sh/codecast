@@ -32,6 +32,7 @@ import type { MobileSettingsSection } from '@/lib/settingsSections';
 import { SettingsScroll, SettingsGroup, ToggleRow, NavRow, SettingsSwitch, settingsStyles } from './SettingsUI';
 import { STYLE_ROW_SHOWN, StyleRow } from './StyleRow';
 import { TextSizeRow } from './TextSizeRow';
+import { serverImageSource } from '@/lib/serverSources';
 
 export const THEME_OPTIONS = [
   { key: undefined, label: 'System', icon: 'mobile' as const },
@@ -99,7 +100,7 @@ export function UserAvatar({ user, size = 50 }: { user: any; size?: number }) {
   useTheme();
   const initial = user?.name?.[0]?.toUpperCase() || user?.email?.[0]?.toUpperCase() || '?';
   if (user?.github_avatar_url) {
-    return <Image source={{ uri: user.github_avatar_url }} style={{ width: size, height: size, borderRadius: size / 2 }} />;
+    return <Image source={serverImageSource(user.github_avatar_url)} style={{ width: size, height: size, borderRadius: size / 2 }} />;
   }
   return (
     <RNView style={[styles.avatar, { width: size, height: size, borderRadius: size / 2 }]}>

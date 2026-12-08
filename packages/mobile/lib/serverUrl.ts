@@ -142,6 +142,16 @@ export function isMissingFunctionError(err: unknown): boolean {
   return /Could not find public function/i.test(message);
 }
 
+/** A request an access proxy turned away (lib/accessHeaders isProxyDenial):
+ *  the server may be fine, the phone's access headers are not. */
+export function accessProxyError(status: number): Error {
+  return Object.assign(new Error(`access proxy refused the request (${status})`), { accessProxyDenied: true });
+}
+
+export function isAccessProxyError(err: unknown): boolean {
+  return !!err && typeof err === 'object' && (err as { accessProxyDenied?: unknown }).accessProxyDenied === true;
+}
+
 export type ServerProbe =
   | { ok: true; url: string; host: string; info: ServerInfo | null; compat: ServerCompat }
   | { ok: false; error: string };
@@ -157,6 +167,7 @@ export async function probeServer(input: string, ask: (url: string) => Promise<u
     return { ok: true, url: check.url, host: check.host, info, compat: serverCompat(info) };
   } catch (err) {
     if (isMissingFunctionError(err)) return { ok: true, url: check.url, host: check.host, info: null, compat: 'unknown' };
+    if (isAccessProxyError(err)) return { ok: false, error: `The access proxy at ${check.host} refused the app. Check the access headers.` };
     return { ok: false, error: `Couldn't reach a codecast server at ${check.host}` };
   }
 }

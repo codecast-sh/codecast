@@ -90,6 +90,7 @@ import type { SessionShip } from '@codecast/web/lib/ship/sessionShip';
 import { formatRelativeTime, sessionTitle, projectColor, statusColor, statusLabel, projectName } from '@/components/sessionFormat';
 import type { PriorityRankLabel } from '@codecast/web/store/priorityOrder';
 import { PriorityRankTag } from '@/components/PriorityRankTag';
+import { serverImageSource } from '@/lib/serverSources';
 
 /** Where a session's work is on its way to production, as a small tag in its tone. */
 function ShipTag({ ship }: { ship: SessionShip }) {
@@ -394,7 +395,7 @@ export function SessionItem({ session, isUnread, selected, onPress, onLongPress,
       </RNView>
       {thumbUrl && (
         <Pressable onPress={() => setThumbZoom(true)} hitSlop={6}>
-          <Image source={{ uri: thumbUrl }} style={styles.imageThumb} resizeMode="cover" onError={() => setThumbBroken(true)} />
+          <Image source={serverImageSource(thumbUrl)} style={styles.imageThumb} resizeMode="cover" onError={() => setThumbBroken(true)} />
         </Pressable>
       )}
       </RNView>

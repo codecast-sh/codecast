@@ -37,7 +37,8 @@ import { usePushNotifications } from '@/hooks/usePushNotifications';
 import { noteRouteSegments } from '@/lib/tabNavigation';
 import { useLiveActivity } from '@/hooks/useLiveActivity';
 import { useViewerIdentity } from '@codecast/web/hooks/useTeamRoster';
-import { initAnalytics, identifyUser, resetUser, trackScreen, wrapRoot } from '@/lib/analytics';
+import { initAnalytics, identifyUser, resetUser, Sentry, trackScreen, wrapRoot } from '@/lib/analytics';
+import { redactAccessHeadersInSentry } from '@/lib/accessHeadersConfig';
 import { startCallKitBridge, republishVoipToken, notifyCallKitAuth } from '@/lib/calls/callKit';
 import { startPhoneScribe } from '@/lib/calls/phoneScribe';
 import { STORE_SHOTS } from '@/lib/storeShots/flag';
@@ -126,6 +127,7 @@ function RootLayout() {
   // already rendered, so even a failure here cannot trigger a rollback.
   useEffect(() => {
     initAnalytics();
+    redactAccessHeadersInSentry(Sentry);
   }, []);
 
   useEffect(() => {

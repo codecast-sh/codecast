@@ -35,6 +35,7 @@ import { Text as RNText } from '@/components/Themed';
 import { Spacing, themedStyles, useActiveScheme, useTheme, type Palette } from '@/constants/Theme';
 import { BOARD_INK, namedColor, newKey, plainMarks, stickyPaper, tintOf } from './artifactColors';
 import type { ArtifactBodyProps } from './ArtifactView';
+import { serverImageSource } from '@/lib/serverSources';
 
 type Cam = { x: number; y: number; z: number };
 const MIN_Z = 0.08;
@@ -468,7 +469,7 @@ const ElementView = memo(function ElementView({ el, theme, dark }: { el: Artifac
       const src = typeof el.src === 'string' && /^https?:\/\//.test(el.src) ? el.src : null;
       return (
         <RNView style={[styles.abs, pos, { backgroundColor: theme.bgAlt, borderRadius: 6, overflow: 'hidden' }]}>
-          {src ? <Image source={{ uri: src }} style={StyleSheet.absoluteFill} resizeMode="contain" /> : null}
+          {src ? <Image source={serverImageSource(src)} style={StyleSheet.absoluteFill} resizeMode="contain" /> : null}
         </RNView>
       );
     }

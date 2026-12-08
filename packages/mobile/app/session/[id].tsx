@@ -183,6 +183,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CollapsibleBody, FadeGradient as LinearGradient, blendOver } from '@/components/CollapsibleBody';
 import { SkillCard, TaskListBlock, TodoWriteBlock } from '@/components/session/TodoBlocks';
+import { serverImageSource } from '@/lib/serverSources';
 
 type ToolCall = {
   id: string;
@@ -649,7 +650,7 @@ function ImageBlock({ image, onPress, conversationId }: { image: ImageData; onPr
     <Pressable onPress={onPress} onLongPress={messageLongPress ? () => messageLongPress() : undefined} style={styles.imageContainer}>
       <RNView style={{ height: IMAGE_COLLAPSED_HEIGHT, overflow: 'hidden' }}>
         <Image
-          source={{ uri: src }}
+          source={serverImageSource(src)}
           style={{ width: '100%', height: IMAGE_COLLAPSED_HEIGHT * 2.5 }}
           resizeMode="cover"
         />
