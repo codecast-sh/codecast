@@ -39,8 +39,9 @@ test("a stalled conversation does not block a human message in another conversat
   expect(calls).toHaveLength(2);
   release();
   await first;
-  await dispatch([rows[0]]);
   expect(calls).toHaveLength(3);
+  await dispatch([rows[0]]);
+  expect(calls).toHaveLength(4);
 });
 
 test("overlapping scans share one concurrency limit", async () => {
@@ -65,4 +66,25 @@ test("a failed batch releases its slot and does not strand queued conversations"
   expect(calls).toBe(20);
   await expect(dispatch(rows)).rejects.toThrow("Pending delivery batches failed");
   expect(calls).toBe(40);
+});
+
+test("a push for a conversation mid-delivery runs once that delivery ends", async () => {
+  // The server pushes the next head the moment the previous row leaves "pending",
+  // which is before deliver() returns. Dropping that push left the next message
+  // waiting for the 60s poll, so a busy session drained one message a minute.
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const calls: string[] = [];
+  const dispatch = createPendingDeliveryBatches<{ conversation_id: string; content: string }>(async rows => {
+    calls.push(rows[0].content);
+    if (rows[0].content === "first") await gate;
+  });
+  const first = dispatch([{ conversation_id: "busy", content: "first" }]);
+  await Bun.sleep(0);
+  await dispatch([{ conversation_id: "busy", content: "second" }]);
+  await dispatch([{ conversation_id: "busy", content: "third" }]);
+  expect(calls).toEqual(["first"]);
+  release();
+  await first;
+  expect(calls).toEqual(["first", "third"]);
 });
