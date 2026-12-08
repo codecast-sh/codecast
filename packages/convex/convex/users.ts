@@ -1,5 +1,5 @@
 import { lineSlotsValidator } from "./lib/lineSlotsValidator";
-import { authoredSessionsPage } from "./lib/sharingRules";
+import { authoredSessionsPage, startedByAnother } from "./lib/sharingRules";
 import { currentMembershipVisibility } from "./teamVisibility";
 import { heartbeatTailnetPatch, tailnetValidator } from "./lib/heartbeatTailnet";
 import { distributionValidator, selfUpdateBeatPatch, updateRequestFor, updateStatusValidator } from "./lib/deviceUpdate";
@@ -2699,7 +2699,6 @@ export const backfillDirectoryTeamMappingConversations = internalMutation({
     // wherever they live. Carried explicitly because a removed mapping is
     // gone by the time the pass runs.
     repository: v.optional(v.string()),
-    // Last comes "authored": the owner's sessions on other accounts' machines.
     source: v.optional(v.union(v.literal("git_root"), v.literal("project_path"), v.literal("repository"), v.literal("authored"))),
     cursor: v.optional(v.string()),
   },
@@ -2717,9 +2716,7 @@ export const backfillDirectoryTeamMappingConversations = internalMutation({
 
     let updated = 0;
     for (const conv of page.page) {
-      // A session someone else started on this account's machine follows that
-      // person's rules: their own authored pass resolves it, never this one.
-      if (source !== "authored" && conv.author_user_id && String(conv.author_user_id) !== String(args.user_id)) continue;
+      if (source !== "authored" && startedByAnother(conv, args.user_id)) continue;
       const convPath = conv.git_root || conv.project_path;
       if (!convPath && !conversationRepository(conv)) continue;
       // The owner's explicit choices outlive any mapping change, the same

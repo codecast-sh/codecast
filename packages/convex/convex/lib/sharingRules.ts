@@ -34,3 +34,11 @@ export async function authoredSessionsPage(ctx: { db: any }, userId: Id<"users">
     continueCursor: page.continueCursor,
   };
 }
+
+// A session someone else started on this account's machine follows that
+// person's rules, so a rule change by the machine's account skips it: the
+// author's own "authored" pass (the backfill's last, after the path and
+// repository passes) resolves it.
+export function startedByAnother(conv: { author_user_id?: Id<"users"> }, userId: Id<"users">): boolean {
+  return !!conv.author_user_id && String(conv.author_user_id) !== String(userId);
+}
