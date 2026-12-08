@@ -211,11 +211,16 @@ export function sentBackWords(stage: string, times: number): string {
   return `${stage} sent the change back ${times} times, the most one run allows, and the last round still found something to fix.`;
 }
 
-/** A gate's answer, said to the session whose change it was about. A note that only repeats the choice says nothing. */
-export function gateAnswerMessage(gateLabel: string, choice: string, note: string | undefined): string {
+/**
+ * A gate's answer, said to the session whose change it was about. A note that only repeats the choice says nothing.
+ * It names the change (its task, else its branch): a session with several runs in flight hears every run's answer in
+ * the same words, and one that cannot tell them apart spends turns matching each to its run.
+ */
+export function gateAnswerMessage(gateLabel: string, choice: string, note: string | undefined, change?: { taskId?: string; branch?: string }): string {
   const words = choice.replace(/^\[.\]\s*/, "").replace(/\s*::.*$/, "").trim();
   const said = (note ?? "").trim();
   const plain = (s: string) => s.replace(/[.!\s]+$/, "").toLowerCase();
   const own = said && plain(said) !== plain(words) ? ` Their note: ${/[.!?]$/.test(said) ? said : `${said}.`}` : "";
-  return `${gateLabel}: ${words}.${own} The run goes on; this session will hear how it ends.`;
+  const on = change?.taskId || change?.branch ? ` on ${change.taskId || change.branch}` : "";
+  return `${gateLabel}: ${words}${on}.${own} The run goes on; this session will hear how it ends.`;
 }
