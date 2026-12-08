@@ -31,6 +31,7 @@ function selectedPath(quote: string): { path: string; line?: number } | null {
 export function SelectionQuoteToolbar({ conversationId }: { conversationId: string }) {
   const [anchor, setAnchor] = useState<QuoteSelection | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const frame = useRef(0);
 
   useEffect(() => {
     const schedule = () => {
@@ -46,7 +47,23 @@ export function SelectionQuoteToolbar({ conversationId }: { conversationId: stri
       }
     };
     const onMouseUp = () => schedule();
-    const onScroll = () => setAnchor(null);
+    // A scroll moves the toolbar only when it moves the selection: the scrolled
+    // element holds it (the transcript, or the page). Then the toolbar follows the
+    // selection to its new place. Any other scroll (a side list re-measuring, a pane
+    // following new content) leaves the selection where it was, so the toolbar stays.
+    const onScroll = (e: Event) => {
+      const range = liveSelectionRange();
+      if (!range) return;
+      const root = range.startContainer.getRootNode();
+      const selected = root instanceof ShadowRoot ? root.host : range.startContainer;
+      const scrolled = e.target as Node | null;
+      if (typeof scrolled?.contains !== "function" || !scrolled.contains(selected)) return;
+      if (frame.current) return;
+      frame.current = window.requestAnimationFrame(() => {
+        frame.current = 0;
+        setAnchor(resolveQuoteSelection());
+      });
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") setAnchor(null);
     };
@@ -57,6 +74,7 @@ export function SelectionQuoteToolbar({ conversationId }: { conversationId: stri
     window.addEventListener("keydown", onKeyDown, true);
     return () => {
       if (timer.current) clearTimeout(timer.current);
+      if (frame.current) window.cancelAnimationFrame(frame.current);
       document.removeEventListener("selectionchange", onSelChange);
       document.removeEventListener("mouseup", onMouseUp);
       window.removeEventListener("scroll", onScroll, true);

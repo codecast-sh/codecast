@@ -20,7 +20,8 @@ const restoreGlobals = replaceGlobals({
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 // jsdom does no layout: give the selection a box so it resolves to an anchor.
-(dom.window.Range.prototype as any).getBoundingClientRect = () => ({ left: 100, top: 200, width: 80, height: 16, right: 180, bottom: 216, x: 100, y: 200 });
+let selTop = 200;
+(dom.window.Range.prototype as any).getBoundingClientRect = () => ({ left: 100, top: selTop, width: 80, height: 16, right: 180, bottom: selTop + 16, x: 100, y: selTop });
 afterAll(() => {
   closeDomWindow(dom);
   restoreGlobals();
@@ -57,6 +58,38 @@ test("a scroll elsewhere in the window keeps the Quote into reply toolbar on scr
   });
   expect(window.getSelection()!.toString()).toContain("A paragraph");
   expect(document.querySelector(".cc-sel-toolbar")).not.toBeNull();
+
+  act(() => root.unmount());
+});
+
+test("scrolling the transcript that holds the selection moves the toolbar with it", async () => {
+  selTop = 200;
+  document.body.innerHTML = `
+    <div id="transcript" style="overflow:auto"><div id="msg-m1"><div class="cc-msg-review"><div class="cc-content"><p id="para">A paragraph the person wants to quote.</p></div></div></div></div>
+    <div id="host"></div>`;
+  const root = createRoot(document.getElementById("host")!);
+  act(() => root.render(<SelectionQuoteToolbar conversationId="conv1" />));
+
+  const range = document.createRange();
+  range.selectNodeContents(document.getElementById("para")!.firstChild!);
+  const sel = window.getSelection()!;
+  sel.removeAllRanges();
+  sel.addRange(range);
+  await act(async () => {
+    document.dispatchEvent(new dom.window.Event("selectionchange"));
+    document.dispatchEvent(new dom.window.MouseEvent("mouseup", { bubbles: true }));
+    await wait(200);
+  });
+  const toolbar = () => document.querySelector(".cc-sel-toolbar") as HTMLElement | null;
+  expect(toolbar()?.style.top).toBe("192px");
+
+  // The transcript scrolls 60px: the selection moves up, and the toolbar follows it.
+  selTop = 140;
+  await act(async () => {
+    document.getElementById("transcript")!.dispatchEvent(new dom.window.Event("scroll"));
+    await wait(50);
+  });
+  expect(toolbar()?.style.top).toBe("132px");
 
   act(() => root.unmount());
 });
