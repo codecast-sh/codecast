@@ -17,6 +17,8 @@ import { agentCliInstallScript } from "./provisionAgents.js";
 import { SHARED_HOST_MARKER } from "../remote/sharedHostGuard.js";
 import { DAEMON_WANTED_FILE } from "../systemdDaemonUnit.js";
 import { isLinuxUserName } from "@codecast/shared/contracts/teamHosts";
+import { hostGitScript, knownHostLinesFor } from "../cloud/hostGit.js";
+import { deviceKeyComment } from "../gitIdentity.js";
 
 export { isLinuxUserName };
 
@@ -302,6 +304,32 @@ ${agents}
 ${bashrcPathScript()}
 ${claudeFirstRunScript()}
 echo ADD-USER-SELF-OK`;
+}
+
+/**
+ * The person's git on the box, run as them. A member's Linux user has no
+ * GitHub login of its own, so github.com goes through \`cast git-credential\`:
+ * a GitHub App installation token per fetch and push, for the repositories
+ * their team installed the app on and they may push to (convex
+ * cloud.hostGitCredential). A session's repository is cloned in its https
+ * form when the App answers for it (cloneCheckout), and keeps its ssh origin
+ * otherwise, where the device key this mints is the way in once granted. The
+ * rest is the cloud host's own setup (hostGit.ts): known hosts, identity, the
+ * helper, the gh wrapper.
+ */
+export function memberGitScript(user: string, identity: { name?: string; email?: string }): string {
+  if (!isLinuxUserName(user)) throw new Error(`not a Linux user name: ${user}`);
+  const git = hostGitScript({
+    knownHostLines: knownHostLinesFor("github.com").lines,
+    sshHost: "github.com",
+    identity: identity.name && identity.email ? identity : undefined,
+    keyComment: deviceKeyComment(`team-${user}`),
+    identitiesOnly: false,
+  });
+  // hostGitScript cuts its own stdin (exec </dev/null), so it cannot be read
+  // from stdin as the rest of a script: it runs as one \`bash -c\` argument.
+  return `set -eu
+bash -c '${git.replace(/'/g, `'\\''`)}'`;
 }
 
 /** Turn on the person's daemon: it starts as soon as their `cast login` lands. */
