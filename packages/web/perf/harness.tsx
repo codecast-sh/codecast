@@ -43,7 +43,12 @@ const isViewport = (el: Element) => el.hasAttribute("data-sv-feed") || el.hasAtt
 const heightOf = (el: Element) => ((el as HTMLElement).style?.height === "0px" ? 0 : isViewport(el) ? VIEWPORT : ROW);
 // A virtualized feed is as tall as its spacer says.
 const scrollHeightOf = (el: Element) => el.hasAttribute("data-sv-feed") ? Math.max(VIEWPORT, Number.parseFloat(el.querySelector<HTMLElement>('div[style*="position: relative"][style*="height"]')?.style.height || "0")) : heightOf(el);
-const geometry = (name: string, value: (el: HTMLElement) => number) => ({ get(this: HTMLElement) { layoutReads.push(readSite(name)); return value(this); }, configurable: true });
+// A read is FORCED when the DOM changed since the last read: the browser must
+// recompute style and layout right there, inside the script.
+let forced: string[] = [];
+let dirtyWatch: MutationObserver | null = null;
+const noteRead = (name: string) => { const site = readSite(name); layoutReads.push(site); if (dirtyWatch && dirtyWatch.takeRecords().length > 0) forced.push(site); };
+const geometry = (name: string, value: (el: HTMLElement) => number) => ({ get(this: HTMLElement) { noteRead(name); return value(this); }, configurable: true });
 Object.defineProperties(w.HTMLElement.prototype, {
   offsetHeight: geometry("offsetHeight", heightOf),
   offsetWidth: geometry("offsetWidth", () => 700),
@@ -65,7 +70,7 @@ Object.defineProperties(w.HTMLElement.prototype, {
   },
 });
 w.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
-  layoutReads.push(readSite("getBoundingClientRect"));
+  noteRead("getBoundingClientRect");
   const h = heightOf(this);
   return { x: 0, y: 0, top: 0, left: 0, right: 700, bottom: h, width: 700, height: h, toJSON() {} };
 };
@@ -73,7 +78,7 @@ w.HTMLElement.prototype.scrollTo = function (this: HTMLElement, x: any, y?: numb
 w.HTMLElement.prototype.scrollIntoView = () => {};
 w.HTMLCanvasElement.prototype.getContext = () => ({ font: "", measureText: (t: string) => ({ width: t.length * 7 }) });
 const realComputedStyle = w.getComputedStyle.bind(w);
-const getComputedStyle = (el: Element, pseudo?: string) => { layoutReads.push(readSite("getComputedStyle")); return realComputedStyle(el, pseudo); };
+const getComputedStyle = (el: Element, pseudo?: string) => { noteRead("getComputedStyle"); return realComputedStyle(el, pseudo); };
 w.getComputedStyle = getComputedStyle;
 // Shadow roots made during a measured action are watched from the moment they
 // exist, so a viewer that draws (or redraws) inside one is counted.
@@ -404,6 +409,9 @@ async function measure(action: () => Promise<void>): Promise<Report> {
   rendered = new Map();
   mounted = new Map();
   layoutReads = [];
+  forced = [];
+  dirtyWatch = new w.MutationObserver(() => {});
+  dirtyWatch!.observe(w.document, { subtree: true, childList: true, attributes: true, characterData: true });
   convexAsked = { subscribe: [], query: [], mutation: [], action: [] };
   let storeWrites = 0;
   const storeKeys = new Set<string>();
@@ -424,15 +432,17 @@ async function measure(action: () => Promise<void>): Promise<Report> {
   onShadowRoot = null;
   mutations += mo.takeRecords().length;
   mo.disconnect();
+  dirtyWatch?.disconnect();
+  dirtyWatch = null;
   unsub();
   const reads = layoutReads;
   return {
     counts: {
-      commits, storeWrites, domMutations: mutations, layoutReads: reads.length,
+      commits, storeWrites, domMutations: mutations, layoutReads: reads.length, forcedLayouts: forced.length,
       convexSubscribes: convexAsked.subscribe.length, convexQueries: convexAsked.query.length,
       convexMutations: convexAsked.mutation.length, convexActions: convexAsked.action.length,
     },
-    detail: { renderMs: [renderMs.toFixed(2)], commitMs: commitMs.map((ms) => ms.toFixed(1)), layoutReads: [...new Set(reads)], layoutReadKinds: tally(reads.map((r) => r.split(" ")[0])), storeKeys: [...storeKeys], rendered: [...rendered].sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} x${n}`), mounted: [...mounted].sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} x${n}`), ...convexAsked },
+    detail: { renderMs: [renderMs.toFixed(2)], commitMs: commitMs.map((ms) => ms.toFixed(1)), layoutReads: [...new Set(reads)], layoutReadKinds: tally(reads.map((r) => r.split(" ")[0])), forcedLayouts: tally(forced), storeKeys: [...storeKeys], rendered: [...rendered].sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} x${n}`), mounted: [...mounted].sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} x${n}`), ...convexAsked },
   };
 }
 
