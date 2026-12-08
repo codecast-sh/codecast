@@ -3,7 +3,9 @@ import { memo, useMemo, useState, type MouseEvent as ReactMouseEvent } from "rea
 import { isHostedAgentType } from "@codecast/shared/contracts";
 import type { NoticeKind } from "@codecast/shared/contracts/assistant";
 import type { InboxSession, PlacedInbox } from "../../store/inboxStore";
-import { getProjectName } from "../../store/inboxStore";
+import { getProjectName, useInboxStore } from "../../store/inboxStore";
+import { sendWaitOf, sendWaitWakeSig, type DeliverNow } from "../../lib/sendWait";
+import { DeliverNowButton } from "../inbox/DeliverNowButton";
 import { splitStatusBands, type StatusBandOpts } from "../../lib/statusBands";
 import { SESSION_STATUS, STATUS_BANDS, type SessionStatus, type StatusBand } from "../../lib/sessionStatus";
 import { sessionCardLine } from "../../lib/sessionCardLine";
@@ -48,13 +50,15 @@ type TileProps = {
    *  re-renders only the tiles whose words or bar moved. */
   time: string;
   reason: string | null;
+  /** The reason is a message waiting on the agent's turn: the row offers to deliver it now. */
+  deliverNow: DeliverNow | null;
   text: string;
   progress: number;
   onOpen: (id: string) => void;
   onContextMenu?: (e: ReactMouseEvent, session: InboxSession) => void;
 };
 
-const ModernFleetTile = memo(function ModernFleetTile({ session, status, bandSays, time, reason, text, progress, onOpen, onContextMenu }: TileProps) {
+const ModernFleetTile = memo(function ModernFleetTile({ session, status, bandSays, time, reason, deliverNow, text, progress, onOpen, onContextMenu }: TileProps) {
   const meta = SESSION_STATUS[status];
   const title = sessionCardTitle(session) || "Untitled";
   const project = getProjectName(session.git_root, session.project_path);
@@ -84,7 +88,7 @@ const ModernFleetTile = memo(function ModernFleetTile({ session, status, bandSay
             {!bandSays && <SessionStatusMark status={status} labeled />}
             <span className="min-w-0 truncate">
               {!bandSays && <SessionStatusWord status={status} className="font-medium" />}
-              {reason && <span className={meta.text}>{!bandSays && <span aria-hidden className="text-sol-text-dim"> · </span>}{reason}</span>}
+              {reason && <span className={meta.text}>{!bandSays && <span aria-hidden className="text-sol-text-dim"> · </span>}{reason}<DeliverNowButton sessionId={session._id} line={{ deliverNow }} /></span>}
               {text && <span className="text-sol-text-muted">{(!bandSays || reason) && <span aria-hidden className="text-sol-text-dim"> · </span>}{text}</span>}
             </span>
           </span>
@@ -125,6 +129,8 @@ function Band({ band, tiles, now, stoppedOf, onOpen, onTileContextMenu }: {
   onTileContextMenu?: (e: ReactMouseEvent, session: InboxSession) => void;
 }) {
   const [showAll, setShowAll] = useState(false);
+  // What each session's outgoing message waits on wakes the band; each tile reads it from the store.
+  useInboxStore((st) => sendWaitWakeSig(st as never));
   const quiet = band === "shipping" || band === "done" || band === "dormant" || band === "idle";
   if (tiles.length === 0 && band !== "needs_you") return null;
   const capped = quiet && !showAll && tiles.length > QUIET_TILE_CAP;
@@ -142,7 +148,7 @@ function Band({ band, tiles, now, stoppedOf, onOpen, onTileContextMenu }: {
               row: s,
               status,
               now,
-              live: { stoppedKind: stoppedOf(s) },
+              live: { stoppedKind: stoppedOf(s), ...sendWaitOf(useInboxStore.getState() as never, s._id) },
               stateLine: stateView?.cardLine,
               summary: sessionCardSummary(s),
               prompt: cleanUserMessage(s.last_user_message),
@@ -156,6 +162,7 @@ function Band({ band, tiles, now, stoppedOf, onOpen, onTileContextMenu }: {
                 bandSays={status === BAND_STATUS[band]}
                 time={formatRowTime(s.updated_at, isHostedAgentType(s.agent_type), now)}
                 reason={line.reason}
+                deliverNow={line.deliverNow}
                 text={line.text}
                 progress={status === "working" || status === "starting" ? Math.round(fleetProgress(s, now) * 100) : 0}
                 onOpen={onOpen}
