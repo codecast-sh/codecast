@@ -21,13 +21,13 @@ This guide walks through setting up a complete self-hosted Codecast instance fro
 - [Bun](https://bun.sh) 1.4+ (package manager and runtime; the repo pins `bun@1.4.4`)
 - [Railway](https://railway.app) account (or another hosting platform)
 - A domain name (e.g., `codecast.yourdomain.com`)
-- [Resend](https://resend.com) account (for auth emails)
+- [Resend](https://resend.com) account (optional, needed for password reset emails, see Step 3)
 
 ---
 
 ## Step 1: Deploy Convex Backend
 
-Codecast uses self-hosted Convex for its real-time database. The setup runs four services on Railway.
+Codecast uses self-hosted Convex for its real-time database. The setup runs four services on Railway. To run them on one machine with Docker Compose instead, see [One host with Docker Compose](#one-host-with-docker-compose). Steps 1e to 1h apply to both.
 
 ### 1a. Create the Railway project
 
@@ -99,7 +99,14 @@ On the Railway `convex-backend` service, add these environment variables:
 # Tell the backend its own URL
 CONVEX_CLOUD_ORIGIN=https://convex.yourdomain.com
 CONVEX_SITE_ORIGIN=https://convex.yourdomain.com
+
+# Raise the transaction limits
+TRANSACTION_MAX_READ_SIZE_ROWS=128000
+TRANSACTION_MAX_READ_SIZE_BYTES=104857600
+DATABASE_UDF_USER_TIMEOUT_SECONDS=3
 ```
+
+Codecast's functions need the raised limits. Under the upstream defaults (32,000 rows and 16 MB read per transaction, 1 second of JavaScript time per query or mutation) the backend boots cleanly and specific queries fail later, at runtime. These are the values codecast.sh runs with, from `infra/convex-host/.env.example`.
 
 ### 1f. Deploy Convex functions
 
@@ -128,6 +135,8 @@ These are set on the Convex deployment (not the Railway service), either via `np
 ```bash
 # Required
 npx convex env set SITE_URL "https://yourdomain.com"
+
+# Email for password reset, invites and account notices (optional, see Step 3)
 npx convex env set RESEND_API_KEY "re_your_resend_key"
 
 # Required for GitHub login
@@ -150,6 +159,25 @@ npx convex env set GITHUB_APP_PRIVATE_KEY "base64-encoded-pem"
 npx convex env set GITHUB_APP_WEBHOOK_SECRET "your-webhook-secret"
 ```
 
+Sign-in also needs a key pair. `@convex-dev/auth` signs session tokens with `JWT_PRIVATE_KEY` and publishes the matching public key from `JWKS` at `/.well-known/jwks.json`, and without the private key every sign-in fails. Generate the pair once and set both (the local test stack does the same in `packages/web/scripts/rig/stack.mjs`):
+
+```bash
+cd packages/convex
+keys=$(mktemp -d)
+KEYS="$keys" bun -e '
+const { generateKeyPairSync } = require("node:crypto");
+const { writeFileSync } = require("node:fs");
+const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+writeFileSync(`${process.env.KEYS}/jwt_private_key.txt`, privateKey.export({ type: "pkcs8", format: "pem" }).toString().trimEnd().replace(/\n/g, " "));
+writeFileSync(`${process.env.KEYS}/jwks.json`, JSON.stringify({ keys: [{ use: "sig", ...publicKey.export({ format: "jwk" }) }] }));
+'
+npx convex env set JWT_PRIVATE_KEY --from-file "$keys/jwt_private_key.txt"
+npx convex env set JWKS --from-file "$keys/jwks.json"
+rm -r "$keys"
+```
+
+`npx @convex-dev/auth` can generate the same pair, but it also walks through project setup this repo already has.
+
 ### 1h. Set up admin access
 
 After creating your account, grant yourself admin:
@@ -159,6 +187,23 @@ npx convex run migrations:setStaff '{"email": "you@yourdomain.com", "staff": tru
 ```
 
 This enables the admin dashboard (daemon logs, user management, system commands). `setStaff` is an internal mutation, so it runs only with the admin key in `packages/convex/.env.local`.
+
+### One host with Docker Compose
+
+Instead of Railway, you can run the backend on a single machine with the compose setup codecast.sh itself runs on, in `infra/convex-host`: the backend and dashboard images pinned by digest, a Caddy service whose `Caddyfile` routes HTTP actions under `/http` on port 3210 as in Step 1b, and an `.env.example` with the backend settings production depends on. The files describe that machine, and `infra/convex-host/README.md` records where the live host differs from them. Adapt them before use:
+
+- Postgres is not in this compose file. Production runs it as its own compose project (`infra/host/postgres`), which also creates the external `codecast` docker network the backend joins. Run Postgres on that network as `postgres`, or change `POSTGRES_URL` to point at yours.
+- The `Caddyfile` serves `convex.codecast.sh` and gets its certificate through a Cloudflare DNS challenge, which is why `caddy.Dockerfile` builds Caddy with the Cloudflare module and the compose `caddy` service reads a Cloudflare token file. Put your own hostname in it. With DNS elsewhere, drop the `acme_dns` line, the custom build and the token file, and the stock `caddy:2` image gets a certificate on its own once your DNS points at the machine.
+- `mem_limit: 128g` and the concurrency values in `.env.example` are production's, set for a much larger machine (96 vCPUs and 768 GB of RAM today). Lower them to fit yours.
+- Copy `.env.example` to `.env`, then replace the codecast.sh origins and the placeholders. A new instance needs its own `INSTANCE_SECRET` (`openssl rand -hex 32`). Keep the transaction limits from Step 1e.
+
+Once the backend runs, `docker compose exec backend ./generate_admin_key.sh` prints the admin key ([Convex's self-hosting guide](https://github.com/get-convex/convex-backend/tree/main/self-hosted) has the details). Steps 1e to 1h then apply as written, with 1e's variables going into `.env`.
+
+### Disk space the backend never frees
+
+The self-hosted backend never deletes a stored blob from disk. Bytes stay behind for every file `ctx.storage.delete` removes, every search segment a compaction replaces and every source package a deploy replaces. On codecast.sh's host that came to 459 GB by November 2026.
+
+`infra/convex-host/storage-gc.py` lists blobs that nothing references any more and that are older than 7 days. It only reports unless given `--quarantine <dir>` (moves them aside) or `--delete`, and it reads the references again right before removing anything. It assumes the compose layout (blobs under `/srv/convex/data/storage`, Postgres in a container named `postgres` with a `codecast` database), so adjust those paths and names for another setup.
 
 ---
 
@@ -218,7 +263,7 @@ Visit `https://yourdomain.com`. You should see the login page. Create an account
 
 ## Step 3: Authentication Setup
 
-Codecast supports three auth providers. Email + password works out of the box with Resend. GitHub and Apple are optional. The provider setup is shared code in `@platform/auth/convex` (vendored under `platform/packages/`); `packages/convex/convex/auth.ts` holds only codecast's settings.
+Codecast supports three auth providers. Email + password works out of the box, and Resend delivers its emails. GitHub and Apple are optional. The provider setup is shared code in `@platform/auth/convex` (vendored under `platform/packages/`); `packages/convex/convex/auth.ts` holds only codecast's settings.
 
 ### Email + Password (with Resend)
 
@@ -226,6 +271,8 @@ Codecast supports three auth providers. Email + password works out of the box wi
 2. Add and verify your sending domain (e.g., `yourdomain.com`)
 3. Create an API key
 4. Set `RESEND_API_KEY` on your Convex deployment
+
+Resend is optional. Without `RESEND_API_KEY`, password sign-up and sign-in still work, and each email is skipped with a warning in the function logs. Password reset then cannot work, because its code only travels by email, and neither can email verification at sign-up (off unless `AUTH_EMAIL_VERIFICATION=1`). Team invites, the welcome email and account notices are skipped too.
 
 **Important:** Every email (sign-in codes, password reset, welcome) is sent from the codecast brand's sender address: `packages/convex/convex/emails/send.ts` builds it with `senderAddress(BRAND)` from `@platform/email`, with `BRAND` defined in `emails/render.ts`. Point that brand at a domain you have verified in Resend, or sends will fail.
 
@@ -568,9 +615,13 @@ Each is off until its variables are set on the Convex deployment (`npx convex en
 | Gmail and other Google connectors | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` |
 | Token-based connections (stored API tokens) | `CONNECTION_SECRETS_KEY` (rotating it orphans every stored token) |
 | iOS push notifications | `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_AUTH_KEY`, `APNS_ENV` |
-| Media (images, published-page video) | `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `MEDIA_PUBLIC_BASE` |
+| Published-page video and audio | `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` (default `codecast-media`), `MEDIA_PUBLIC_BASE` (the bucket's public URL, default `https://media.codecast.sh`) |
+| Screen and call recordings | `R2_ENDPOINT`, `CALL_REC_R2_BUCKET`, `CALL_REC_R2_ACCESS_KEY_ID`, `CALL_REC_R2_SECRET_ACCESS_KEY` (a private bucket with its own token) |
+| Session replays | `R2_ENDPOINT`, `REPLAYS_R2_BUCKET` (default `codecast-replays`), `REPLAYS_R2_ACCESS_KEY_ID`, `REPLAYS_R2_SECRET_ACCESS_KEY` (a private bucket with its own token) |
 | Signed outbound requests | `CODECAST_SIGNING_KEY` (generate with `bun packages/convex/scripts/codecast-signing-key.ts`) |
 | Sentry issue webhooks | `SENTRY_WEBHOOK_SECRET` |
+
+A bucket is optional. Images and the other files codecast stores live in Convex file storage. An S3-compatible bucket (codecast.sh uses Cloudflare R2) is only needed for the three rows above: published-page video and audio, screen and call recordings, and session replays. The replays bucket also keeps moment bodies and agent review transcripts. On codecast.sh a lifecycle rule on that bucket expires its `replays/` and `moments-30d/` prefixes after 30 days. Add the same rule to yours, or those objects stay.
 
 ### Linear
 
@@ -598,7 +649,9 @@ Without it, findings are grouped by word overlap.
 | Variable | Required | Purpose |
 |----------|----------|---------|
 | `SITE_URL` | Yes | Web app public URL (OAuth redirects) |
-| `RESEND_API_KEY` | Yes | Transactional email for password reset |
+| `JWT_PRIVATE_KEY` | Yes | Private key Convex Auth signs session tokens with (Step 1g) |
+| `JWKS` | Yes | Public key for `JWT_PRIVATE_KEY`, served at `/.well-known/jwks.json` (Step 1g) |
+| `RESEND_API_KEY` | For password reset | Transactional email: password reset, email verification, invites. Skipped with a warning when unset |
 | `AUTH_GITHUB_ID` | For GitHub login | GitHub OAuth client ID |
 | `AUTH_GITHUB_SECRET` | For GitHub login | GitHub OAuth client secret |
 | `AUTH_APPLE_ID` | For Apple login | Apple Services ID |
@@ -622,6 +675,9 @@ The integrations in Step 8 add their own variables.
 | `CONVEX_CLOUD_ORIGIN` | Backend's own public URL |
 | `CONVEX_SITE_ORIGIN` | Same as above |
 | `CONVEX_SELF_HOSTED_ADMIN_KEY` | Master admin credential |
+| `TRANSACTION_MAX_READ_SIZE_ROWS` | Rows one transaction may read: `128000` (upstream default 32,000) |
+| `TRANSACTION_MAX_READ_SIZE_BYTES` | Bytes one transaction may read: `104857600` (upstream default 16 MB) |
+| `DATABASE_UDF_USER_TIMEOUT_SECONDS` | JavaScript time per query or mutation: `3` (upstream default 1) |
 
 The Caddy service needs `CONVEX_BACKEND_UPSTREAM` (Step 1b).
 
@@ -685,7 +741,7 @@ The `SITE_URL` env var on your Convex deployment doesn't match where the browser
 
 ### "JWKS endpoint not found" or JWT validation errors
 
-`CONVEX_SITE_URL` must be accessible from the Convex backend. On Railway, both `CONVEX_CLOUD_ORIGIN` and `CONVEX_SITE_ORIGIN` must be set to the Caddy proxy's public URL. The Caddy proxy sends `/.well-known/jwks.json` to the backend's HTTP actions (under `/http` on port 3210).
+`CONVEX_SITE_URL` must be accessible from the Convex backend. On Railway, both `CONVEX_CLOUD_ORIGIN` and `CONVEX_SITE_ORIGIN` must be set to the Caddy proxy's public URL. The Caddy proxy sends `/.well-known/jwks.json` to the backend's HTTP actions (under `/http` on port 3210), which answer it from the `JWKS` variable, so check that `JWKS` and `JWT_PRIVATE_KEY` are set (Step 1g).
 
 ### GitHub OAuth callback returns 404
 
