@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { SessionStart } from '@codecast/web/store/composeSlice';
+import { messageSeed } from '@codecast/web/lib/messageSeed';
 
 // The new session sheet is one per app (ComposeHost in
 // components/session/NewSessionSheet, at the root), so any screen opens it:
@@ -20,6 +21,14 @@ let landingFloor: ReturnType<typeof setTimeout> | null = null;
 
 export function openCompose(seed: string | null = null, images: ComposeImage[] = [], start: SessionStart | null = null, task: ComposeTask | null = null) {
   useCompose.setState((s) => ({ open: true, seed, images, start, task, opens: s.opens + 1 }));
+}
+
+/** A message's "New session from this message": the sheet opens with that one
+ *  message quoted under a link back to it (lib/messageSeed, web's seed too),
+ *  and nothing is created until the person sends. */
+export function composeFromMessage(conversationId: string, messageId: string, text: string, title?: string | null) {
+  const seed = messageSeed(text, `https://codecast.sh/conversation/${conversationId}#msg-${messageId}`, title);
+  if (seed) openCompose(seed);
 }
 
 /**

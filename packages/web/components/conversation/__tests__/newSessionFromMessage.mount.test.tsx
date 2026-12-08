@@ -109,3 +109,20 @@ test("right-clicking your own message offers the same new session seeded with it
   expect(items).toContain("Fork from here");
   expect(items.some((t) => NEW_SESSION_ITEM.test(t))).toBe(true);
 });
+
+test("choosing it opens a new-session composer seeded with that one reply, quoted under a link back to it", () => {
+  useInboxStore.setState({ composes: [] } as any);
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  act(() => root.render(<MemoryRouter><AssistantBlock content={REPLY} timestamp={Date.now()} messageId="m-reply" messageUuid="uuid-reply" conversationId={CONV as any} onForkFromMessage={() => {}} /></MemoryRouter>));
+  const row = host.querySelector('[data-cc-message="assistant"]') as HTMLElement;
+  act(() => { row.dispatchEvent(new dom.window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })); });
+  const item = Array.from(document.querySelectorAll('[role="menuitem"]')).find((el) => NEW_SESSION_ITEM.test(el.textContent ?? "")) as HTMLElement;
+  act(() => { item.click(); });
+  const composes = useInboxStore.getState().composes;
+  act(() => root.unmount());
+  host.remove();
+  expect(composes).toHaveLength(1);
+  expect(composes[0].initialQuery).toBe(`From [Deal assistant](https://codecast.sh/conversation/${CONV}#msg-m-reply):\n> ${REPLY}\n\n`);
+});
