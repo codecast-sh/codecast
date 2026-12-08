@@ -50,6 +50,7 @@ import { identityFieldsOf } from "./lib/sessionIdentityFields";
 import { clearPushTokenIfCurrent, reportPushFailures } from "./pushReceipts";
 import { sessionLabel } from "./lib/sessionLabel";
 import { projectNameOf, pushesStrippedFor, stripPushContent, type PushContent } from "./lib/pushPrivacy";
+import { expoPushHeaders, pushRelayConfig, pushRelayHeaders } from "./lib/pushRelay";
 
 export const sendPushNotification = internalAction({
   args: {
@@ -83,10 +84,14 @@ export const sendPushNotification = internalAction({
   },
   handler: async (ctx, args): Promise<any> => {
     // A regulated recipient's push says only what happened and where; the
-    // words stay on our servers (pushPrivacy.ts).
+    // words stay on our servers (pushPrivacy.ts). So does every push a
+    // self-hosted deployment sends through the codecast.sh relay, unless it
+    // opts into full content (lib/pushRelay.ts).
+    const relay = pushRelayConfig();
     const privacy: { strip: boolean; project: string | null } = await ctx.runQuery(internal.notifications.pushPrivacyFor, {
       user_id: args.user_id,
       conversation_id: typeof args.data?.conversationId === 'string' ? args.data.conversationId : undefined,
+      ...(relay && !relay.fullContent ? { strip: true } : {}),
     });
     const content: PushContent = privacy.strip
       ? stripPushContent({ title: args.title, subtitle: args.subtitle, body: args.body, data: args.data }, privacy.project)
@@ -115,16 +120,16 @@ export const sendPushNotification = internalAction({
     };
 
     try {
-      const response = await fetch('https://exp.host/--/api/v2/push/send', {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(message),
-      });
+      const response = relay
+        ? await fetch(relay.sendUrl, { method: 'POST', headers: pushRelayHeaders(relay), body: JSON.stringify({ messages: [message] }) })
+        : await fetch('https://exp.host/--/api/v2/push/send', { method: 'POST', headers: expoPushHeaders(), body: JSON.stringify(message) });
 
       const responseData = await response.json();
+      // The relay refused the request itself (token, budget, input): no ticket to read.
+      if (relay && !response.ok) {
+        await reportPushFailures(ctx, [{ code: `PushRelay${response.status}`, count: 1, sample: responseData?.error ?? String(response.status) }]);
+        return responseData;
+      }
       // A ticket only says Expo took the message. A dead token clears now
       // (DeviceNotRegistered); an accepted ticket waits for its receipt
       // (pushReceipts.ts), where a broken credential shows; any other
@@ -155,11 +160,12 @@ export const sendPushNotification = internalAction({
 });
 
 // Whether a push to this person must be stripped, and the project folder of
-// the session it is about (the one name a stripped push gives).
+// the session it is about (the one name a stripped push gives). `strip` asks
+// for the stripped push whatever the recipient's teams say (the push relay).
 export const pushPrivacyFor = internalQuery({
-  args: { user_id: v.id('users'), conversation_id: v.optional(v.string()) },
+  args: { user_id: v.id('users'), conversation_id: v.optional(v.string()), strip: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<{ strip: boolean; project: string | null }> => {
-    if (!(await pushesStrippedFor(ctx, args.user_id))) return { strip: false, project: null };
+    if (!args.strip && !(await pushesStrippedFor(ctx, args.user_id))) return { strip: false, project: null };
     const convId = args.conversation_id ? ctx.db.normalizeId('conversations', args.conversation_id) : null;
     const conv = convId ? await ctx.db.get(convId) : null;
     return { strip: true, project: projectNameOf(conv?.project_path) };

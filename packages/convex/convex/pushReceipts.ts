@@ -11,6 +11,8 @@ import { internalAction, internalMutation, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { sha256Hex } from "./lib/hash";
+import { expoPushHeaders, pushRelayConfig, pushRelayHeaders } from "./lib/pushRelay";
+import { verifyApiToken } from "@platform/auth/convex";
 
 /** Expo keeps receipts for a day and suggests reading them after about 15 minutes. */
 export const RECEIPT_READY_MS = 15 * 60_000;
@@ -124,14 +126,15 @@ export const sweep = internalAction({
     const now = Date.now();
     const failures: PushFailure[] = [];
     let checked = 0;
+    // A deployment that sends through the codecast.sh relay reads its receipts there too (lib/pushRelay.ts).
+    const relay = pushRelayConfig();
     for (let batch = 0; batch < SWEEP_BATCHES; batch++) {
       const tickets: Ticket[] = await ctx.runQuery(internal.pushReceipts.readyTickets, { before: now - RECEIPT_READY_MS, limit: RECEIPT_BATCH });
       if (!tickets.length) break;
-      const res = await fetch("https://exp.host/--/api/v2/push/getReceipts", {
-        method: "POST",
-        headers: { Accept: "application/json", "Content-Type": "application/json" },
-        body: JSON.stringify({ ids: tickets.map((t) => t.ticket_id) }),
-      });
+      const body = JSON.stringify({ ids: tickets.map((t) => t.ticket_id) });
+      const res = relay
+        ? await fetch(relay.receiptsUrl, { method: "POST", headers: pushRelayHeaders(relay), body })
+        : await fetch("https://exp.host/--/api/v2/push/getReceipts", { method: "POST", headers: expoPushHeaders(), body });
       if (!res.ok) {
         console.error(`expo getReceipts ${res.status}: ${await res.text()}`);
         break;
@@ -151,5 +154,15 @@ export const sweep = internalAction({
     }
     await reportPushFailures(ctx, [...byCode.values()]);
     return { checked, failures: [...byCode.values()] };
+  },
+});
+
+// Whose codecast.sh account a push relay request comes from (lib/pushRelayRoutes.ts):
+// the same token check every `cast` route makes, device binding included.
+export const pushRelayCaller = internalQuery({
+  args: { api_token: v.string() },
+  handler: async (ctx, args): Promise<{ user_id: Id<"users"> } | null> => {
+    const result = await verifyApiToken(ctx, args.api_token);
+    return result ? { user_id: result.userId as Id<"users"> } : null;
   },
 });
