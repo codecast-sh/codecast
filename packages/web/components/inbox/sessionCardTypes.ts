@@ -32,6 +32,8 @@ export type SessionCardLiveness = {
   isLive: boolean;
   /** A sent message the daemon has not confirmed yet. */
   pendingSend: boolean;
+  /** A message held for the end of the agent's turn (lib/sendWait). */
+  heldForTurn?: boolean;
   /** The blocked chip's revive stamp (showsBlockedBadge drops the chip while it is fresh). */
   blockedReviveAt?: number;
   /** A kill+restart is in flight for this session (useSessionRestart), age-gated. */

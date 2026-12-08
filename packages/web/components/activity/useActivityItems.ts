@@ -24,6 +24,7 @@ import { cleanTitle } from "../../lib/conversationProcessor";
 import { sessionCardTitle } from "../../lib/sessionCard";
 import { sessionCardSummary } from "../../lib/sessionSummary";
 import { sessionCardLine } from "../../lib/sessionCardLine";
+import { sendWaitOf, sendWaitWakeSig, type DeliverNow } from "../../lib/sendWait";
 import type { SessionStatus } from "../../lib/sessionStatus";
 import { placedStatusOf } from "../../lib/railActivity";
 import { threadStateView } from "../../lib/threadState";
@@ -61,7 +62,10 @@ export function useActivityItems(rows: readonly Conversation[], opts: { teamId: 
   const st = useTrackedStore([
     (s) => ownSessionsSig(s.sessions),
     (s) => decisionsSig(s.sessionDecisions ?? NO_DECISIONS),
+    // What each session's outgoing message waits on (lib/sendWait).
+    (s) => sendWaitWakeSig(s as never),
   ]);
+  const waitSig = sendWaitWakeSig(st as never);
   const sessionsSig = ownSessionsSig(st.sessions);
   const decisionMap = st.sessionDecisions ?? NO_DECISIONS;
   const decisionSig = decisionsSig(decisionMap);
@@ -95,11 +99,12 @@ export function useActivityItems(rows: readonly Conversation[], opts: { teamId: 
       const pendingAsk = !!sessionOutcomes?.decisions.some((d) => d.pending);
       let status: SessionStatus;
       let reason: string | null = null;
+      let deliverNow: DeliverNow | null = null;
       let line: string;
       let title: string;
       if (own) {
         const hosted = isHostedAgentType(own.agent_type);
-        const live = { asking: !!sessionOutcomes?.decisions.some((d) => d.pending && d.askedOfViewer), blocked: !!own.pending_api_error };
+        const live = { asking: !!sessionOutcomes?.decisions.some((d) => d.pending && d.askedOfViewer), blocked: !!own.pending_api_error, ...sendWaitOf(st as never, own._id) };
         status = placedStatusOf(useInboxStore.getState(), { row: own, placement: railRowPlacement(own, now), now, live, hosted });
         const card = sessionCardLine({
           row: own,
@@ -112,6 +117,7 @@ export function useActivityItems(rows: readonly Conversation[], opts: { teamId: 
           hosted,
         });
         reason = card.reason;
+        deliverNow = card.deliverNow;
         line = card.text;
         title = sessionCardTitle(own);
       } else {
@@ -134,6 +140,7 @@ export function useActivityItems(rows: readonly Conversation[], opts: { teamId: 
         conv,
         status,
         reason,
+        deliverNow,
         line,
         title,
         actor,
@@ -146,7 +153,7 @@ export function useActivityItems(rows: readonly Conversation[], opts: { teamId: 
     return next.items;
     // sessionsSig stands in for st.sessions: only the drawn fields wake it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, sessionsSig, outcomes, now, viewer, teamMode]);
+  }, [rows, sessionsSig, waitSig, outcomes, now, viewer, teamMode]);
 
   // Only inside the span the loaded sessions cover, as the Classic feed keeps
   // its git rows: older pages bring their own, and a busy repo never fills

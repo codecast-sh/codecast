@@ -16,7 +16,8 @@ import { useLiveIdentityRow } from "../../hooks/useLiveIdentityRow";
 import { clickBucketChip, clickProjectChip } from "../../store/chipFilterClicks";
 import { workProjectSig } from "../../lib/workProjectSig";
 import { dormantActivityOf } from "../../lib/railActivity";
-import { useInboxStore, useTrackedStore, convHasPendingSend, isUnsentConversation, resolveSessionAuthor, showsBlockedBadge, convBucketMap, getProjectName, railRowPlacement, sidebarStatusOf, type InboxSession, type SessionRoleSnapshot } from "../../store/inboxStore";
+import { sendWaitOf, sendWaitSig } from "../../lib/sendWait";
+import { useInboxStore, useTrackedStore, isUnsentConversation, resolveSessionAuthor, showsBlockedBadge, convBucketMap, getProjectName, railRowPlacement, sidebarStatusOf, type InboxSession, type SessionRoleSnapshot } from "../../store/inboxStore";
 import { promptTitle } from "@codecast/shared/contracts/assistant";
 import { useNowWhen } from "../../hooks/useCoarseNow";
 import { latestRestartRow, restartPending } from "../../lib/sessionCommands";
@@ -163,7 +164,8 @@ export const SessionCard = memo(function SessionCard({
   const splitHere = modern && (!!rest.underParent || (!rest.sectionStatus && (!rest.variant || rest.variant === "default")));
   const st = useTrackedStore([
     (s) => s.blockedReviveRequestedAt[cardId],
-    (s) => convHasPendingSend(s.pendingMessages[cardId]),
+    // What its outgoing message waits on (lib/sendWait), as one short string.
+    (s) => sendWaitSig(s as never, cardId),
     // This row's restart, from the one sessionCommands home (small: one row
     // per commanded session), Object.is-stable until the row itself changes.
     (s) => latestRestartRow(s.sessionCommands, cardId),
@@ -405,7 +407,7 @@ export const SessionCard = memo(function SessionCard({
         // dot, whatever the work state's heartbeat still says.
         // So is one waiting on an OK: it is the person's turn, not work.
         isLive: isLive && !(hosted && (stoppedKind || awaitingOkIds(st.sessionDecisions).has(cardId))),
-        pendingSend: convHasPendingSend(st.pendingMessages[cardId]),
+        ...sendWaitOf(st as never, cardId),
         blockedReviveAt: reviveRequestedAt,
         restarting,
         draft: hasDraft ? ((st.drafts[cardId]?.draft_message as string | undefined) ?? "") : "",
