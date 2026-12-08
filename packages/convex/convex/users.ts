@@ -2713,13 +2713,7 @@ export const backfillDirectoryTeamMappingConversations = internalMutation({
       ? await authoredSessionsPage(ctx, args.user_id, args.cursor)
       : source === "repository"
       ? await getRepositoryConversationsPage(ctx, args.user_id, args.repository!, args.cursor)
-      : await getMatchingConversationsPage(
-          ctx,
-          args.user_id,
-          args.path_prefix,
-          source,
-          args.cursor,
-        );
+      : await getMatchingConversationsPage(ctx, args.user_id, args.path_prefix, source, args.cursor);
 
     let updated = 0;
     for (const conv of page.page) {
