@@ -25672,7 +25672,7 @@ async function governorTick(): Promise<void> {
   // A session a message is going into is not a candidate: it is out of the cage until its hold lapses.
   const candidates = unattendedHere.filter((id) => !isDeliveryHeld(id));
   const { before, after } = sampleLoad(candidates.map((id) => ({ id, cpu: latestSessionResources.get(id)?.cpu ?? 0 })));
-  writeGovernorState(unattendedHere);
+  void writeGovernorState(unattendedHere);
   const confined = governor.confined.length;
   if (before === after && confined === confinedBefore) return;
   log(`[GOVERNOR] ${before} -> ${describeLoad()}; ${confined} of ${unattendedHere.length} unattended sessions at background priority${after === "over" ? ", starts held" : ""}`);
@@ -31080,7 +31080,7 @@ function turnClaims(): TurnClaimLedger {
   return turnClaimLedger ??= new TurnClaimLedger(TURN_CLAIMS_FILE, Date.now, (continueId) => {
     // A claim that ended, or an attempt superseded: its continue must not arrive later as a stray restart notice.
     syncServiceRef?.cancelPendingMessage(continueId).catch(() => {});
-  });
+  }, (err) => log(`[turn-claims] could not write the ledger: ${err instanceof Error ? err.message : String(err)}`, "warn"));
 }
 let turnClaimRecovery: TurnClaimRecovery | null = null;
 // Sessions whose pane this daemon saw disappear (handleDeadSession): an
@@ -35265,7 +35265,7 @@ async function main(): Promise<void> {
 
     logLifecycle("daemon_stop", "graceful shutdown");
     sendLogImmediate("info", "[LIFECYCLE] daemon_stop: graceful shutdown", { error_code: "daemon_stop" });
-    await flushRemoteLogs();
+    await Promise.all([flushRemoteLogs(), turnClaimLedger?.flush().catch(() => {})]);
     persistLogQueue();
     process.exit(0);
   };

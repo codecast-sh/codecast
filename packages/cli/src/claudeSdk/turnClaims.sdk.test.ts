@@ -105,6 +105,7 @@ test("a live SDK host mid-turn is not resumed; killed, it is resumed exactly onc
   await until(() => !t.ledger.get(sessionId), 60_000, "claim released");
   await t.recovery.request();
   expect(t.resumes).toHaveLength(1);
+  await t.ledger.flush();
   expect(JSON.parse(fs.readFileSync(path.join(t.world.dir, "turn-claims.json"), "utf8")).claims).toEqual({});
 }, T);
 
