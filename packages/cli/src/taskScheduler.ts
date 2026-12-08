@@ -24,6 +24,8 @@ const execAsync = (cmd: string, opts?: Record<string, any>) => _execAsync(cmd, {
 
 const POLL_INTERVAL_MS = 30_000;
 const HEARTBEAT_INTERVAL_MS = 60_000;
+/** Two "finished" readings this far apart end a run; beats delayed by a freeze fire back to back. */
+export const FINISH_CONFIRM_MS = 30_000;
 /** Due runs being started at once (claim, precheck, then inject or spawn). Each run starts on its own, so one slow
  *  start holds one place, never the queue: on a lossy link (30-55% packet loss, every backend call near its 60s
  *  timeout, 2026-11-12) a serial poll took 8-15 min and every trigger behind it waited (ct-92447). A cap on LIVE runs
@@ -63,6 +65,8 @@ interface TrackedRun {
 
 interface RunningTask extends TrackedRun {
   heartbeatTimer: ReturnType<typeof setInterval>;
+  /** When the pane first read as finished; the run ends only if the next beat agrees. */
+  finishedSeenAt?: number;
 }
 
 // A run outlives the daemon that spawned it: its tmux pane survives a daemon
@@ -773,12 +777,23 @@ export class TaskScheduler {
     }
 
     // Detect if the agent has exited: the pane's shell has nothing under it.
-    if (await runPaneFinished(entry.tmuxSession)) {
-      this.log(`Task ${taskId} returned to shell prompt, cleaning up`);
-      await tmuxRunAsync(["kill-session", "-t", entry.tmuxSession]);
-      await this.syncService.completeTaskRun(taskId, this.daemonId, "Agent exited", undefined, entry.runSessionUuid);
-      this.cleanupTask(taskId);
+    // Killing the pane cannot be undone, so the reading must hold on two beats
+    // in a row: one probe that resolved after a 23 s daemon freeze read three
+    // live runs as finished and killed them mid-command (tr-15620, 2026-12-08).
+    if (!(await runPaneFinished(entry.tmuxSession))) {
+      entry.finishedSeenAt = undefined;
+      return;
     }
+    if (entry.finishedSeenAt === undefined) {
+      entry.finishedSeenAt = Date.now();
+      this.log(`Task ${taskId} pane looks finished; confirming on the next beat`);
+      return;
+    }
+    if (Date.now() - entry.finishedSeenAt < FINISH_CONFIRM_MS) return;
+    this.log(`Task ${taskId} returned to shell prompt, cleaning up`);
+    await tmuxRunAsync(["kill-session", "-t", entry.tmuxSession]);
+    await this.syncService.completeTaskRun(taskId, this.daemonId, "Agent exited", undefined, entry.runSessionUuid);
+    this.cleanupTask(taskId);
   }
 
   private cleanupTask(taskId: string): void {

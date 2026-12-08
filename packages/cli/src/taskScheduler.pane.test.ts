@@ -1,5 +1,8 @@
 import { describe, it, expect, spyOn } from "bun:test";
-import { paneChildren, runPaneFinished } from "./taskScheduler.js";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { FINISH_CONFIRM_MS, TaskScheduler, paneChildren, runPaneFinished } from "./taskScheduler.js";
 
 // Whether a trigger run's tmux pane still has a live agent in it. Split out of
 // taskScheduler.test.ts for its max-lines cap.
@@ -50,4 +53,49 @@ describe("runPaneFinished", () => {
       idle.kill("SIGKILL");
     }
   }, 60_000);
+});
+
+// tr-15620 (2026-12-08): one probe that resolved after a 23 s daemon freeze
+// read three live runs as finished, and the scheduler killed their panes
+// mid-command. Killing cannot be undone, so the reading must hold twice.
+describe("ending a run on a finished pane", () => {
+  it("kills the pane only when two readings at least FINISH_CONFIRM_MS apart agree, and a live reading resets it", async () => {
+    const tmux = await import("./tmux.js");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ts-finish-"));
+    const completed: string[] = [];
+    const killed: string[] = [];
+    const syncService = { completeTaskRun: async (id: string) => { completed.push(id); }, renewTaskLease: async () => true } as any;
+    const scheduler: any = new TaskScheduler({ syncService, config: {} as any, log: () => {}, runsFile: path.join(dir, "runs.json") });
+    // A pid with no children: pgrep -P answers "no match", the pane reads as finished.
+    let panePid = "999999";
+    const probe = spyOn(tmux, "tmuxRunAsync").mockImplementation(async (args: string[]) => {
+      if (args[0] === "kill-session") killed.push(args[2]);
+      return { status: 0, stdout: args[0] === "list-panes" ? `${panePid}\n` : "", stderr: "" } as any;
+    });
+    try {
+      scheduler.track({ taskId: "t1", tmuxSession: "ct-claude-abc123", startedAt: Date.now(), maxRuntimeMs: 600_000 });
+      await scheduler.checkTaskCompletion("t1");
+      expect([killed, completed]).toEqual([[], []]);
+
+      // A beat delayed by the same freeze, right behind the first, is no confirmation.
+      await scheduler.checkTaskCompletion("t1");
+      expect([killed, completed]).toEqual([[], []]);
+
+      // The agent is seen alive again: the earlier reading no longer counts.
+      panePid = String(process.ppid);
+      await scheduler.checkTaskCompletion("t1");
+      expect(scheduler.running.get("t1").finishedSeenAt).toBeUndefined();
+
+      panePid = "999999";
+      await scheduler.checkTaskCompletion("t1");
+      scheduler.running.get("t1").finishedSeenAt -= FINISH_CONFIRM_MS;
+      await scheduler.checkTaskCompletion("t1");
+      expect([killed, completed]).toEqual([["ct-claude-abc123"], ["t1"]]);
+      expect(scheduler.running.has("t1")).toBe(false);
+    } finally {
+      probe.mockRestore();
+      scheduler.stop?.();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
