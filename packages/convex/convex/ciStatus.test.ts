@@ -61,6 +61,8 @@ describe("leaseStatusOf", () => {
     expect(leaseStatusOf(lease({ conclusion: "superseded" }), "union-ci")?.state).toBe("error");
     expect(leaseStatusOf(lease({ conclusion: "infra" }), "union-ci")?.state).toBe("error");
     expect(leaseStatusOf(lease({ conclusion: "not_triggered" }), "union-ci")).toEqual({ state: "success", description: "not triggered: no CI job runs for this change", context: "codecast/union-ci" });
+    expect(leaseStatusOf(lease({ conclusion: "landing runs paused until land reads our verdict, ct-102084" }), "union-ci")).toEqual({ state: "success", description: "not judged: landing runs paused until land reads our verdict, ct-102084", context: "codecast/union-ci" });
+    expect(commitStatusFrom([lease({ conclusion: "paused" }), lease({ conclusion: "success" })], null, "union-ci")?.description).toBe("union-ci passed");
     expect(leaseStatusOf(lease({ conclusion: "success" }), "union-ci")).toEqual({ state: "success", description: "union-ci passed", context: "codecast/union-ci" });
     expect(leaseStatusOf(lease({ conclusion: "failure" }), "union-ci")?.state).toBe("failure");
     expect(leaseStatusOf(lease({ conclusion: "superseded by " + "x".repeat(200) }), "union-ci").description.length).toBe(140);
