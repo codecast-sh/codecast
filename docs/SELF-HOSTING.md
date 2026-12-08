@@ -457,6 +457,31 @@ An OTA update runs new JavaScript on binaries built earlier, so it must not stat
 
 See [docs/RELEASING-MOBILE.md](RELEASING-MOBILE.md) for the detailed release checklist.
 
+### Behind Cloudflare Access or Pangolin
+
+The phone app can reach a self-hosted server through an access proxy instead of a VPN. Cloudflare Access (service tokens) and Pangolin (access tokens) both accept a per-device token sent as two request headers:
+
+| Proxy | Headers |
+|-------|---------|
+| Cloudflare Access | `CF-Access-Client-Id`, `CF-Access-Client-Secret` |
+| Pangolin | `P-Access-Token-Id`, `P-Access-Token` |
+
+On the sign-in screen, tap **Use another server** (or **Edit** next to your server), enter the address, tap **Add access headers** and fill in the pairs. The app sends them only to that server's exact origin (scheme, host and port), never after a redirect, and keeps them in the keychain on that phone only. Convex sign-in still applies behind the proxy. If the proxy turns the app away, the app says so and keeps you signed in.
+
+Let these paths through the proxy without a token. Browsers, OAuth providers and webhook senders call them and cannot send the headers:
+
+| Path | Called by |
+|------|-----------|
+| `/api/webhooks/*` | GitHub, Linear, Slack and Sentry webhooks; OAuth connector callbacks |
+| `/api/github-app/*` | GitHub App install and callback |
+| `/api/public/*` | Public repository pages |
+| `/.well-known/*` | JWKS, read when tokens are validated |
+| `/api/auth/*` | OAuth sign-in callbacks in the browser |
+
+Machines on your tailnet need no token if they skip the proxy. With split DNS, `convex.yourdomain.com` resolves to the server's tailnet address on the tailnet and to the proxy everywhere else. The CLI, the daemon and the desktop app then use the same hostname in both places, so the certificate for that hostname must also be valid on the tailnet path.
+
+Two limits. A published page opened in the app sends the headers on its first load only, so the page's own scripts and images need the proxy to let them through (a session cookie set by the proxy also works). The notification extension's push prefetch does not send the headers yet, so a conversation loads its new rows when the app opens instead of before.
+
 ---
 
 ## Step 7: GitHub App Integration (Optional)
