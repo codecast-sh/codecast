@@ -4,6 +4,7 @@ import { planSyncChange } from "@codecast/shared/team/syncPlan";
 import { approvesCommandRun } from "@codecast/shared/contracts/commandRun";
 import { GOAL_IDLE_LIMIT_MS, GOAL_MAX_ROUNDS, GOAL_MAX_STALLS, GOAL_RESUME_RESET, goalCanPause, goalCanResume, sessionGoalOf } from "@codecast/shared/contracts/sessionGoal";
 import { isHeadOfPeopleRole } from "@codecast/shared/contracts/orgLead";
+import { livenessMapOf } from "@codecast/shared/contracts/inboxSplit";
 import { cleanReservationPurpose, pinnableAgentIds, toolBlockerSig, workspaceFeatureEnabled, type ToolBlockerRow } from "@codecast/shared/contracts";
 import { parseStagePinRef, stagePinRowId } from "@codecast/shared/contracts/stagePins";
 import type { InitiativeMetric } from "@codecast/shared/contracts/initiative";
@@ -10576,8 +10577,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // fact merges persist through the registered sessions collection; the stamp
   // buffer itself is unregistered, so it never touches IDB.
   applyInboxLivenessPayload: sync(function (this: Draft, scopeKey: string, payload: any) {
-    const liveness = payload?.liveness ?? payload;
-    if (!liveness || typeof liveness !== "object") return;
+    const liveness = livenessMapOf(payload);
+    if (!liveness) return;
     const stamps: Record<string, InboxProjectionStamp> = {};
     const held: Record<string, Record<string, unknown>> = {};
     const collection = this.sessions;

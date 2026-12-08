@@ -54,6 +54,25 @@ describe("a run that ends closes the stations it still marks running", () => {
     expect(node(tables, "deploy__wait")).toMatchObject({ status: "failed", outcome: "stopped", completed_at: 5_000 });
   });
 
+  // dp-4951: a mobile send hung on a host, its line-deploy run was cancelled, and the deploy read running for hours.
+  test("a cancelled line-deploy run closes the open deploy it carries, and no other", async () => {
+    const { ctx, tables } = await makeCtx({ goal_override: "dp-7", current_node_id: "send" });
+    tables.deploys = [
+      { _id: "deploys_7", short_id: "dp-7", status: "running", run_id: RUN, target: "mobile" },
+      { _id: "deploys_8", short_id: "dp-8", status: "running", run_id: "workflow_runs_other", target: "mobile" },
+    ];
+    await cancelCore(ctx, tables.workflow_runs[0], 5_000);
+    expect(tables.deploys[0]).toMatchObject({ status: "cancelled", finished_at: 5_000, note: "its deploy run was stopped: Cancelled by user" });
+    expect(tables.deploys[1].status).toBe("running");
+  });
+
+  test("a cancelled run whose goal names a deploy another run carries leaves that deploy alone", async () => {
+    const { ctx, tables } = await makeCtx({ goal_override: "dp-8" });
+    tables.deploys = [{ _id: "deploys_8", short_id: "dp-8", status: "running", run_id: "workflow_runs_other", target: "mobile" }];
+    await cancelCore(ctx, tables.workflow_runs[0], 5_000);
+    expect(tables.deploys[0].status).toBe("running");
+  });
+
   test("the repair closes a station an ended run left running, at the run's own end, and leaves live runs alone", async () => {
     const { ctx, tables } = await makeCtx({ status: "failed", updated_at: 9_000 });
     tables.workflow_runs.push({ _id: "workflow_runs_2", user_id: OWNER, status: "running", node_statuses: [WAIT], created_at: 1, updated_at: 1 });

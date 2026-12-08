@@ -51,6 +51,20 @@ export async function closeSuperseded(ctx: any, live: Doc<"deploys">, opts: { dr
   return stale;
 }
 
+/**
+ * The open deploy a line-deploy run carries (DP8: the run's goal is its dp-N, and the deploy names the run back),
+ * closed as cancelled when the run is stopped. A failed step reports the deploy through the Returned station; a
+ * stopped run reaches no station, so without this its deploy reads running for good.
+ */
+export async function closeDeployOfStoppedRun(ctx: any, run: { _id: unknown; goal_override?: string }, reason: string, now: number): Promise<Doc<"deploys"> | null> {
+  const ref = run.goal_override?.trim();
+  if (!ref || !DEPLOY_SHORT_ID_RE.test(ref)) return null;
+  const d = await deployByRef(ctx, ref);
+  if (!d || String(d.run_id ?? "") !== String(run._id) || !OPEN.has(d.status)) return null;
+  await ctx.db.patch(d._id, { status: "cancelled", finished_at: now, updated_at: now, note: [`its deploy run was stopped: ${reason}`, d.note].filter(Boolean).join("\n") });
+  return d;
+}
+
 /** A deploy's url, with the Actions run it names stamped beside it. */
 export function urlFields(url: string): Pick<Doc<"deploys">, "url" | "workflow_run"> {
   const run = actionsRunKey(url);
