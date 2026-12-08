@@ -32,6 +32,7 @@ import { FEED_KIND_META, type FeedKind, type FeedRow } from '@codecast/web/compo
 import type { OrgRole, OrgTree } from '@codecast/web/components/org/orgTypes';
 import { parseStandingSection, projectsWithLines, standingLineAgeDays, standingLineFor, standingLineStale } from '@codecast/shared/contracts/briefStanding';
 import { EntityPill } from '@/components/EntityPill';
+import { serverImageSource } from '@/lib/serverSources';
 
 const KIND_ICON: Record<FeedKind, React.ComponentProps<typeof FontAwesome>['name']> = {
   session: 'terminal',
@@ -223,7 +224,7 @@ function Board({ scope, head }: { scope: ScopeRef; head: React.ReactElement }) {
       <TouchableOpacity style={styles.row} activeOpacity={0.6} onPress={() => open(row)}>
         <RNView style={[styles.rail, { backgroundColor: tone === FEED_NEUTRAL_TONE ? Theme.borderLight : stateColor }]} />
         {row.image_url ? (
-          <Image source={{ uri: row.image_url }} style={styles.thumb} />
+          <Image source={serverImageSource(row.image_url)} style={styles.thumb} />
         ) : (
           <RNView style={[styles.kindIcon, { backgroundColor: kindColor + '1f' }]}><FontAwesome name={KIND_ICON[row.kind]} size={12} color={kindColor} /></RNView>
         )}

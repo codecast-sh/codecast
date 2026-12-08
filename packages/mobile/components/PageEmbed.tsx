@@ -20,6 +20,7 @@ import { getActiveScheme, themedStyles, useTheme } from '@/constants/Theme';
 import { CONVEX_ORIGIN } from '@/lib/convex';
 import { optionalNative } from '@/lib/optionalNative';
 import { FadeGradient } from '@/components/CollapsibleBody';
+import { serverWebSource } from '@/lib/serverSources';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const WebViewComp: any = optionalNative('RNCWebViewModule', () => require('react-native-webview').WebView);
@@ -61,7 +62,7 @@ export function PageEmbed({ slug, decision, caption, kicker = 'Page', height = 2
         <View style={[styles.frame, { height }]} pointerEvents="none">
           <WebViewComp
             key={src}
-            source={{ uri: src }}
+            source={serverWebSource(src)}
             scrollEnabled={false}
             javaScriptEnabled
             startInLoadingState

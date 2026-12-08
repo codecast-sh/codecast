@@ -7,6 +7,7 @@ import { Text as RNText } from '@/components/Themed';
 import { GestureHandlerRootView, NativePressable, gestureHandler } from '@/lib/gestureHandler';
 import { GalleryPins, type GalleryPicture } from '@/components/comments/GalleryPins';
 import { CommentEditorPanel, dismissCommentEditor, useCommentEditor } from '@/components/comments/CommentEditor';
+import { serverImageSource } from '@/lib/serverSources';
 
 // Full-screen image gallery: a horizontal pager of zoomable pages, a header
 // (rotate, counter, close) and a filmstrip. All gestures run as worklets on
@@ -200,7 +201,7 @@ function ZoomablePage({ uri, page, active, dismiss, onZoomChange, onToggleChrome
       {uri ? (
         <Animated.View style={[page, imageStyle]}>
           <Image
-            source={{ uri }}
+            source={serverImageSource(uri)}
             style={page}
             resizeMode="contain"
             onLoad={(e) => {
@@ -227,7 +228,7 @@ function Thumb<T>({ item, useSrc, active, onPress }: { item: T; useSrc: (item: T
   const src = useSrc(item);
   return (
     <TouchableOpacity onPress={onPress} activeOpacity={0.8} style={[styles.thumb, active && styles.thumbActive]}>
-      {src ? <Image source={{ uri: src }} style={styles.thumbImage} resizeMode="cover" /> : null}
+      {src ? <Image source={serverImageSource(src)} style={styles.thumbImage} resizeMode="cover" /> : null}
     </TouchableOpacity>
   );
 }

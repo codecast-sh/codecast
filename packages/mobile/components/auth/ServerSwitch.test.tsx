@@ -9,6 +9,7 @@ mock.module('react-native', () => ({
   StyleSheet: { create: <T,>(styles: T) => styles },
   TouchableOpacity: host('TouchableOpacity'),
   View: host('View'),
+  Platform: { OS: 'ios' },
 }));
 mock.module('@/components/Themed', () => ({ Text: host('Text'), TextInput: host('TextInput') }));
 const THEME = {
@@ -24,6 +25,8 @@ const auth = { isAuthenticated: false, isLoading: false };
 mock.module('@/lib/auth', () => ({ useAuth: () => auth }));
 mock.module('@/lib/convex', () => ({ CONVEX_URL: 'https://convex.codecast.sh', IS_CUSTOM_SERVER: false }));
 mock.module('@/lib/popups', () => ({ appAlert: () => {} }));
+mock.module('@/lib/accessHeadersConfig', () => ({ BOOT_ACCESS_HEADERS: [], storedAccessHeaders: () => [] }));
+mock.module('@expo/vector-icons', () => ({ Ionicons: host('Ionicons') }));
 mock.module('@/lib/serverSwitch', () => ({
   checkServer: async () => { throw new Error('not used'); },
   switchServer: async () => {},

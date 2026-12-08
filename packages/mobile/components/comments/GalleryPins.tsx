@@ -13,6 +13,7 @@ import { addImagePin } from '@codecast/web/lib/reviewActions';
 import { pinNumbers } from '@codecast/web/lib/quoteFormat';
 import { Text as RNText } from '@/components/Themed';
 import { openCommentEditor } from './CommentEditor';
+import { serverImageSource } from '@/lib/serverSources';
 
 /** A gallery picture: its stored file or address, and the message it came in. */
 export type GalleryPicture = { storageId?: string; src?: string; messageId?: string; timestamp?: number };
@@ -48,7 +49,10 @@ export function GalleryPins({ conversationId, picture, uri, page, pinMode, accen
     setNatural(null);
     if (!uri) return;
     let live = true;
-    Image.getSize(uri, (width, height) => { if (live) setNatural({ width, height }); }, () => {});
+    const onSize = (width: number, height: number) => { if (live) setNatural({ width, height }); };
+    const { headers } = serverImageSource(uri);
+    if (headers) Image.getSizeWithHeaders(uri, headers, onSize, () => {});
+    else Image.getSize(uri, onSize, () => {});
     return () => { live = false; };
   }, [uri]);
   const fit = useMemo(() => fitRect(natural, page), [natural, page]);

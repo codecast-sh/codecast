@@ -13,6 +13,7 @@ mock.module('react-native', () => ({
     },
   },
   DevSettings: { reload: () => { devReloads++; } },
+  Platform: { OS: 'ios' },
 }));
 
 let updateReloads = 0;
@@ -25,6 +26,7 @@ let deferDeletes = false;
 let serverReadFails = false;
 mock.module('expo-secure-store', () => ({
   AFTER_FIRST_UNLOCK: 1,
+  AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 2,
   getItem: (key: string) => {
     if (key === 'codecast.server_url' && serverReadFails) throw new Error('locked');
     return values.get(key) ?? null;
@@ -76,19 +78,22 @@ async function flush() {
   await Promise.resolve();
 }
 
-test('Use codecast.sh waits for both key deletions before reloading', async () => {
+test('Use codecast.sh waits for all three key deletions before reloading', async () => {
   values.set('codecast.server_url', 'https://convex.example.com');
   values.set('codecast.server_web_origin', 'https://app.example.com');
   deferDeletes = true;
   const switching = switchServer(null, null);
   await flush();
-  expect([...deletions.keys()].sort()).toEqual(['codecast.server_url', 'codecast.server_web_origin']);
+  expect([...deletions.keys()].sort()).toEqual(['codecast.server_access_headers', 'codecast.server_url', 'codecast.server_web_origin']);
   expect(updateReloads + devReloads).toBe(0);
 
   deletions.get('codecast.server_url')!.resolve();
   await flush();
   expect(updateReloads + devReloads).toBe(0);
   deletions.get('codecast.server_web_origin')!.resolve();
+  await flush();
+  expect(updateReloads + devReloads).toBe(0);
+  deletions.get('codecast.server_access_headers')!.resolve();
   await switching;
   await flush();
   expect(values.size).toBe(0);
@@ -106,6 +111,9 @@ test('a custom server with no web origin waits for the old origin deletion', asy
   expect(updateReloads + devReloads).toBe(0);
 
   deletions.get('codecast.server_web_origin')!.resolve();
+  await flush();
+  expect(updateReloads + devReloads).toBe(0);
+  deletions.get('codecast.server_access_headers')!.resolve();
   await switching;
   await flush();
   expect(values.has('codecast.server_web_origin')).toBe(false);

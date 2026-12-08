@@ -27,6 +27,7 @@ import {
   timeAgo,
   typeColors,
 } from '@codecast/web/lib/notificationTypes';
+import { serverImageSource } from '@/lib/serverSources';
 
 type Notification = {
   _id: Id<"notifications">;
@@ -163,7 +164,7 @@ function NotificationItem({ notification, onPress, onMarkRead }: {
         {actorSession ? (
           <AgentLogoSvg agentType={actorSession.agent_type} size={38} />
         ) : avatarUrl ? (
-          <Image source={{ uri: avatarUrl }} style={styles.avatar} />
+          <Image source={serverImageSource(avatarUrl)} style={styles.avatar} />
         ) : isSessionNotif ? (
           <MobileIdentityFace row={identityRow} size={38} fallback={<AgentLogoSvg agentType={agentType} size={38} />} />
         ) : (
