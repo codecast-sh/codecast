@@ -115,6 +115,7 @@ import type * as ciBackfill from "../ciBackfill.js";
 import type * as ciLeases from "../ciLeases.js";
 import type * as ciPool from "../ciPool.js";
 import type * as ciRuns from "../ciRuns.js";
+import type * as ciStatus from "../ciStatus.js";
 import type * as ciVerdicts from "../ciVerdicts.js";
 import type * as cleanup from "../cleanup.js";
 import type * as cliAuth from "../cliAuth.js";
@@ -1134,6 +1135,7 @@ declare const fullApi: ApiFromModules<{
   ciLeases: typeof ciLeases;
   ciPool: typeof ciPool;
   ciRuns: typeof ciRuns;
+  ciStatus: typeof ciStatus;
   ciVerdicts: typeof ciVerdicts;
   cleanup: typeof cleanup;
   cliAuth: typeof cliAuth;

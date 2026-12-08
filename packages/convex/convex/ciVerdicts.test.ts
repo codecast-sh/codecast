@@ -33,12 +33,14 @@ async function world() {
     commit_ci: [],
   };
   const deleted: string[] = [];
+  const scheduled: Array<{ args: any }> = [];
   const ctx = {
     db: makeFakeDb(t),
     auth: { getUserIdentity: async () => null },
+    scheduler: { runAfter: async (_ms: number, _fn: unknown, args: any) => { scheduled.push({ args }); } },
     storage: { delete: async (id: string) => { deleted.push(id); }, getUrl: async (id: string) => `https://files.test/${id}` },
   } as any;
-  return { t, ctx, deleted };
+  return { t, ctx, deleted, scheduled };
 }
 
 const job = (name: string, conclusion: string, extra: Record<string, unknown> = {}) => ({ name, counts: true, conclusion, seconds: 60, failing: [], ...extra });
@@ -170,5 +172,20 @@ describe("the verdict contract", () => {
     expect(logTail(log, 100)).toBe(log);
     const text = new TextDecoder().decode(logTail(log, 9));
     expect(text).toBe("[codecast kept the last 5 of 19 bytes]\nfour\n");
+  });
+});
+
+describe("the verdict as the commit's GitHub status", () => {
+  test("each stored run schedules its codecast/<name> status post; a run the stored one stands over posts nothing", async () => {
+    const { ctx, scheduled } = await world();
+    await put(ctx, { status: "in_progress", conclusion: undefined, jobs: [] });
+    await put(ctx);
+    expect(scheduled.map((s) => s.args)).toEqual([
+      { team_id: TEAM, user_id: ME, repository: REPO, sha: SHA, name: "union-ci" },
+      { team_id: TEAM, user_id: ME, repository: REPO, sha: SHA, name: "union-ci" },
+    ]);
+    // An older run arriving after the completed one stands nowhere, so GitHub keeps the newer verdict.
+    expect((await put(ctx, { run_id: "run-0", started_at: NOW - 60_000 })).written).toBe(false);
+    expect(scheduled).toHaveLength(2);
   });
 });
