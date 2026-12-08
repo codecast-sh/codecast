@@ -187,6 +187,17 @@ describe("fleet store (sandboxed $HOME)", () => {
       expect(launchProfileName(now)).toBe("pool-b");
     });
 
+    it("a machine signed into nothing that holds pool copies starts on one (a teammate's user on a team machine)", async () => {
+      const indexPath = path.join(home, ".codecast", "cc-accounts.json");
+      fs.writeFileSync(indexPath, JSON.stringify({ profiles: {} }));
+      invalidateAccountsCache();
+      expect(await maintainFleetStore(now)).toBeNull();
+      addCopy("pool-a", "a@x.com", "account_shares_a");
+      expect(await maintainFleetStore(now)).toContain("from the pool");
+      expect(launchProfileName(now)).toBe("pool-a");
+      expect(getAccountsHeartbeatPayload()).toMatchObject({ fleet_store: true, launch_profile: "pool-a" });
+    });
+
     it("never keeps one of its own profiles as the launch account", () => {
       process.env.CODECAST_REMOTE_DEVICE = "1";
       addCopy("pool-a", "a@x.com", "account_shares_a");

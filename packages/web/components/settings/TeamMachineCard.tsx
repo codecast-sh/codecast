@@ -4,7 +4,7 @@
 // join, follow the join, sign in to Claude there, leave. The admin also
 // removes members and renames it. Everything paints from the teamMachines
 // store key; writes are its store actions.
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { toast } from "sonner";
@@ -19,6 +19,9 @@ import { DeviceDot } from "../DeviceBadge";
 import { LoginCodePaste } from "../LoginCodePaste";
 import { membershipPhase, myMembership, type TeamMachine, type TeamMachineMember } from "../../lib/teamMachines";
 import { Button } from "../ui/button";
+import { useMountEffect } from "../../hooks/useMountEffect";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../ui/dropdown-menu";
+import { requestAccountSwitchCommand } from "../../lib/sessionCommands";
 
 export function TeamMachineCard({ m, showTeam }: { m: TeamMachine; showTeam?: boolean }) {
   const me = useInboxStore((s) => s.currentUser);
@@ -157,8 +160,68 @@ function MyControl({ m, mine, me }: { m: TeamMachine; mine: TeamMachineMember | 
   );
 }
 
-/** Claude on your user there: the machine runs the sign-in, you finish it on the code-paste page from here. */
+/** Claude on your user there: a pooled account it already holds when there is
+ *  one, else the machine runs the sign-in and you finish it on the code-paste
+ *  page from here. */
 function ClaudeSignIn({ deviceId, member }: { deviceId: string; member: TeamMachineMember }) {
+  const [ownLogin, setOwnLogin] = useState(false);
+  if (member.pool_accounts?.length && !ownLogin) {
+    return <UsePooledAccount deviceId={deviceId} emails={member.pool_accounts} onOwnLogin={() => setOwnLogin(true)} />;
+  }
+  return <ClaudeBrowserSignIn deviceId={deviceId} member={member} />;
+}
+
+/** How long a pick may take before the card says it did not start. */
+const POOL_SWITCH_TIMEOUT_MS = 60_000;
+
+function UsePooledAccount({ deviceId, emails, onOwnLogin }: { deviceId: string; emails: string[]; onOwnLogin: () => void }) {
+  const [switching, setSwitching] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useMountEffect(() => () => { if (timer.current) clearTimeout(timer.current); });
+  const stop = () => { if (timer.current) clearTimeout(timer.current); timer.current = null; setSwitching(null); };
+  const use = async (email: string) => {
+    setFailed(null);
+    setSwitching(email);
+    // A pick that lands turns the member ready and unmounts this; one that
+    // never lands comes back to the list, saying which account did not start.
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => { timer.current = null; setFailed(email); setSwitching(null); }, POOL_SWITCH_TIMEOUT_MS);
+    try {
+      await requestAccountSwitchCommand({ device_id: deviceId, email, continue_blocked: false });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Couldn't switch to that account");
+      stop();
+    }
+  };
+  if (switching) {
+    return (
+      <span className="flex items-center gap-2 text-[12px] text-sol-text-muted">
+        <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-500 modern:text-sol-amber" />Starting on {switching}
+        <Button type="button" variant="outline" size="xs" onClick={stop}>Cancel</Button>
+      </span>
+    );
+  }
+  return (
+    <span className="flex items-center gap-2 text-[12px]">
+      {failed && <span className="max-w-[12rem] truncate text-sol-red" data-tip={`${failed} did not start on this machine`}>{failed} did not start</span>}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button type="button" variant="amber" size="xs" data-team-machine-signin="pool">Use pooled account</Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {emails.map((email) => (
+            <DropdownMenuItem key={email} onSelect={() => use(email)}>{email}</DropdownMenuItem>
+          ))}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={onOwnLogin}>Sign in with my own account</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </span>
+  );
+}
+
+function ClaudeBrowserSignIn({ deviceId, member }: { deviceId: string; member: TeamMachineMember }) {
   const request = useMutation(api.accountSwitch.requestLoginFlow);
   const [starting, setStarting] = useState(false);
   const flow = member.login_flow;

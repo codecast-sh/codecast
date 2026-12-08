@@ -1451,9 +1451,14 @@ function fleetLaunchFile(): string {
   return path.join(defaultConfigDir(), "cc-fleet.env");
 }
 
+/** This machine holds at least one copy from an account pool (ccPool.ts). */
+function holdsPoolCopies(): boolean {
+  return Object.values(readProfileIndex().profiles).some((m) => !!m.pool_share_id);
+}
+
 /** A cloud host holding pool copies (ccPool.ts, accountPool.deviceMayHold). */
 export function drawsPool(): boolean {
-  return isRemoteDevice() && Object.values(readProfileIndex().profiles).some((m) => !!m.pool_share_id);
+  return isRemoteDevice() && holdsPoolCopies();
 }
 
 /** Sessions on this machine launch on the fleet store. A remote runs a pushed
@@ -1618,7 +1623,10 @@ export async function maintainFleetStore(now = Date.now()): Promise<string | nul
   const recorded = isRemoteDevice() ? readLaunchRecord()?.profile : undefined;
   const name = launchProfileName(now) ?? (isRemoteDevice() ? undefined : activeProfileName());
   if (!name) {
-    if (!isRemoteDevice()) return null;
+    // A machine signed into no Claude account of its own that holds pool
+    // copies (a teammate's user on a shared team machine) starts on the pool,
+    // as a host does, rather than waiting for someone to sign it in.
+    if (!isRemoteDevice() && !(holdsPoolCopies() && !(await readActiveCredentialAsync()))) return null;
     const copy = recorded ? poolCopyForAccount(recorded) : null;
     if (copy) {
       try {

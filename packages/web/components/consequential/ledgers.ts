@@ -448,7 +448,7 @@ export function teamMachineJoinLedger(r: {
       { k: "Runs as", v: "You · your Claude account" },
       { k: "Root", v: `${r.admin} (admin)`, tone: "warn" },
       { k: "Installs", v: "Your bun, cast, agent CLIs" },
-      { k: "Then", v: "Sign in to Claude" },
+      { k: "Then", v: "Claude from the team pool, or sign in" },
       ...(r.adminOnline ? [] : [{ k: "Starts", v: `When ${r.admin}'s machine is back`, tone: "warn" as const }]),
       { k: "To undo", v: "Leave · your files stay" },
     ],

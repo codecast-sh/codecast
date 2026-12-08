@@ -40,6 +40,7 @@ async function fixture() {
     daemon_commands: [],
     devices: [],
     machine_resources: [],
+    account_shares: [],
   };
   const scheduled: any[] = [];
   let viewer: string | null = MEMBER;
@@ -250,5 +251,25 @@ describe("reading", () => {
     expect(JSON.stringify(rows)).not.toContain("voucher");
     f.as(STRANGER);
     expect(await (list as any)._handler(f.ctx, {})).toEqual([]);
+  });
+
+  test("a user running on a pooled copy reads signed in, and its owner sees the copies it can switch onto", async () => {
+    const f = await registered();
+    const year = Date.now() + 365 * 86_400_000;
+    const copy = (name: string, email: string) => ({ name, email, pool_share_id: `share_${name}`, setup_token: { stored_at: 1, expires_at: year } });
+    f.tables.devices.push({
+      _id: "devices_box_admin", user_id: ADMIN, device_id: BOX_ADMIN_DEVICE, platform: "linux", last_seen: Date.now(), is_remote: true,
+      cc_accounts: { fleet_store: true, launch_profile: "pool-b", profiles: [copy("pool-b", "b@x.com"), copy("pool-a", "a@x.com"), { ...copy("pool-c", "c@x.com"), login_expired_at: 1, setup_token: undefined }] },
+    });
+    f.as(ADMIN);
+    const admin = (await (list as any)._handler(f.ctx, {}))[0].members[0];
+    expect(admin).toMatchObject({ claude_signed_in: true, claude_email: "b@x.com", pool_accounts: ["a@x.com", "b@x.com"], pool_expected: false });
+    f.tables.account_shares = [{ _id: "share_team", user_id: MEMBER, email: "a@x.com", team_id: TEAM, holder_device_id: "laptop" }];
+    expect((await (list as any)._handler(f.ctx, {}))[0].members[0].pool_expected).toBe(true);
+    f.as(MEMBER);
+    const seen = (await (list as any)._handler(f.ctx, {}))[0].members[0];
+    expect(seen.claude_signed_in).toBe(true);
+    expect(seen.claude_email).toBeUndefined();
+    expect(seen.pool_accounts).toBeUndefined();
   });
 });

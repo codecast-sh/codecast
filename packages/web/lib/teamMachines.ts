@@ -17,6 +17,8 @@ export type TeamMachineMember = {
   online: boolean;
   claude_signed_in: boolean;
   claude_email?: string;
+  pool_accounts?: string[];
+  pool_expected?: boolean;
   login_flow?: { status: "pending" | "confirmed" | "rejected"; url?: string; started_at: number; reason?: string };
   usage: { sessions: number; cpu: number; mem_gb: number } | null;
   is_admin: boolean;
