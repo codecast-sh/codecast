@@ -570,7 +570,7 @@ async function sendPushBatch(ctx: any, user: any, batch: PlannedPushBatch<any>, 
   // A single row keeps its subtitle ("#team"); an aggregate has no one "where".
   const subtitle = !batch.aggregate && rows.length === 1 ? rows[0].subtitle : undefined;
   const channelId = rows.some((r: any) => CHAT_TYPES.has(r.type)) ? "chat" : undefined;
-  const interruptionLevel = rows.some((r: any) => ADDRESSED.has(r.type)) ? "time-sensitive" : undefined;
+  const interruptionLevel = rows.some((r: any) => ADDRESSED.has(r.type) || r.data?.timeSensitive === true) ? "time-sensitive" : undefined;
   // Stamp and retain BEFORE the send: the ring is what a phone that misses this
   // push reads back, and the same {seq, epoch, key} rides the payload so a live
   // arrival and its replayed copy are recognisably one notification.

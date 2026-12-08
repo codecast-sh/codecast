@@ -16,6 +16,8 @@ export function registerPersonalRoutes(http: HttpRouter): void {
   http.route({ path: LINQ_WEBHOOK_PATH, method: "POST", handler: linqWebhook });
   // `cast text me "<msg>"`: an agent texts its own person's paired phone, and no one else's.
   registerCliRoute(http, "/cli/text/me", (ctx, body) => ctx.runMutation(api.channels.textRail.textMeFromCli, body));
+  // `cast alert "<title>" "<body>"`: an agent alerts the person who owns its session, and no one else.
+  registerCliRoute(http, "/cli/alert", (ctx, body) => ctx.runMutation(api.notificationRouter.alertFromCli, body));
   // `cast mail`: the person's mail through Whisk, private sessions only (mailCli.ts).
   registerMailRoutes(http);
   // `cast imsg`: the privacy and send-approval checks the Mac asks before it reads or sends texts (imsgCli.ts).
