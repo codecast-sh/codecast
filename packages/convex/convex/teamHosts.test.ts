@@ -252,3 +252,37 @@ describe("reading", () => {
     expect(await (list as any)._handler(f.ctx, {})).toEqual([]);
   });
 });
+
+// ct-106900: a member whose box draws on the team pool runs every session on a
+// pool copy through the fleet store. That box has no keychain login of its own
+// (no active_email), yet the member is signed in: the card must say so.
+describe("a member's Claude sign-in", () => {
+  test("a box running its sessions on a pool account counts as signed in, with no keychain login", async () => {
+    const f = await registered();
+    await performJoinTeamHost(f.ctx, MEMBER as any, f.hostId);
+    await linkTeamHostBeat(f.ctx, MEMBER as any, BOX_MEMBER_DEVICE, { key: f.hostKey, linux_user: "ashot" });
+    const now = Date.now();
+    f.tables.devices.push({
+      _id: "dev_member_box", user_id: MEMBER, device_id: BOX_MEMBER_DEVICE, last_seen: now,
+      // The heartbeat the daemon sends once maintainFleetStore put the fleet on a pool copy.
+      cc_accounts: {
+        launch_profile: "pool-a",
+        fleet_store: true,
+        profiles: [{ name: "pool-a", email: "pool@union.ai", pool_share_id: "account_shares_a", setup_token: { stored_at: now - 1000, expires_at: now + 365 * 86_400_000 } }],
+      },
+    });
+    const rows = await (list as any)._handler(f.ctx, {});
+    const ashot = rows[0].members.find((m: any) => m.linux_user === "ashot");
+    expect(ashot.online).toBe(true);
+    expect(ashot.claude_signed_in).toBe(true);
+  });
+
+  test("a box with neither a keychain login nor a pool account still needs a sign-in", async () => {
+    const f = await registered();
+    await performJoinTeamHost(f.ctx, MEMBER as any, f.hostId);
+    await linkTeamHostBeat(f.ctx, MEMBER as any, BOX_MEMBER_DEVICE, { key: f.hostKey, linux_user: "ashot" });
+    f.tables.devices.push({ _id: "dev_member_box", user_id: MEMBER, device_id: BOX_MEMBER_DEVICE, last_seen: Date.now(), cc_accounts: { profiles: [] } });
+    const rows = await (list as any)._handler(f.ctx, {});
+    expect(rows[0].members.find((m: any) => m.linux_user === "ashot").claude_signed_in).toBe(false);
+  });
+});
