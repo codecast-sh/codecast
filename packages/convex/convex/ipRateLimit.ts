@@ -87,6 +87,13 @@ export const bump = internalMutation({
     bumpWindow(ctx.db, args.key, args.max, args.window_ms),
 });
 
+/** Up to `n` units of a key's window in one write (takeFromWindow), for a route that spends a batch at once. */
+export const take = internalMutation({
+  args: { key: v.string(), n: v.number(), max: v.number(), window_ms: v.number() },
+  handler: async (ctx, args): Promise<{ granted: number; retry_after_ms?: number }> =>
+    takeFromWindow(ctx.db, args.key, args.max, args.window_ms, args.n),
+});
+
 // Drop windows older than 1h (covers any window we use). Bounded single scan —
 // the table holds one row per recently-active key.
 export const pruneIpRateLimits = internalMutation({

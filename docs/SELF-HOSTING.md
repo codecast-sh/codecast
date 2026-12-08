@@ -457,6 +457,10 @@ An OTA update runs new JavaScript on binaries built earlier, so it must not stat
 
 See [docs/RELEASING-MOBILE.md](RELEASING-MOBILE.md) for the detailed release checklist.
 
+### Push notifications on a self-hosted server
+
+Phone pushes go through Expo. A deployment that serves the official app, not one you built from Step 6, can send them through codecast.sh instead: set `PUSH_RELAY_URL` to `https://convex.codecast.sh` and `PUSH_RELAY_TOKEN` to an API token of a codecast.sh account. A relayed push names the event and the project and carries ids only, so no session text leaves your server, and the app loads the full text when it opens. `PUSH_RELAY_FULL_CONTENT=1` sends the full text instead. Live Activities and CallKit rings go to APNs directly with the `APNS_*` key, never through the relay.
+
 ---
 
 ## Step 7: GitHub App Integration (Optional)
@@ -599,6 +603,9 @@ Without it, findings are grouped by word overlap.
 | `AUTH_GITHUB_SECRET` | For GitHub login | GitHub OAuth client secret |
 | `AUTH_APPLE_ID` | For Apple login | Apple Services ID |
 | `AUTH_APPLE_SECRET` | For Apple login | Apple JWT client secret |
+| `PUSH_RELAY_URL` | For phone push through codecast.sh | The relay's origin, `https://convex.codecast.sh` |
+| `PUSH_RELAY_TOKEN` | For phone push through codecast.sh | A codecast.sh account API token the relay checks |
+| `PUSH_RELAY_FULL_CONTENT` | No | `1` sends relayed pushes with their full text (default: event and project only) |
 | `ANTHROPIC_API_KEY` | Recommended | AI summaries, title generation, insights |
 | `OPENAI_API_KEY` | Optional | Embeddings for grouping findings |
 | `GITHUB_APP_ID` | For PR integration | GitHub App numeric ID |
