@@ -647,6 +647,7 @@ export async function enqueuePendingMessage(
     quiet: fields.quiet,
     delivery: fenced ?? undefined,
   });
+  if (fields.human === true) await putAheadOfMachineRows(ctx, conversation._id, messageId);
 
   // Deferred notes ride this turn (see `defer`). Rows queued for the end of
   // the turn wait for it (releaseQueuedForUser), whoever sends meanwhile.
@@ -1488,6 +1489,26 @@ export async function cancelPendingMessageForUser(
   }
   const updated = await patchPendingMessageStatus(ctx, message, { status: "cancelled" as const });
   return updated ? "cancelled" : message.status;
+}
+
+/**
+ * A person's message goes in ahead of the agent and worker messages waiting
+ * in the session's queue, and behind other people's. A busy lead takes a
+ * worker report a minute, so first-come order left a person's message 30
+ * minutes behind reports (jx790pj, 2026-12-08). Placed by queue_at, so the
+ * daemon's head of queue and the web's queue card show the same order, and
+ * anyone can still drag it back.
+ */
+async function putAheadOfMachineRows(ctx: { db: any }, conversationId: Id<"conversations">, messageId: Id<"pending_messages">): Promise<void> {
+  const others = (await ctx.db.query("pending_messages")
+    .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversationId).eq("status", "pending"))
+    .collect())
+    .filter((m: any) => String(m._id) !== String(messageId))
+    .sort(byQueueOrder);
+  const firstMachine = others.find((m: any) => m.human !== true && isWaitingInQueue(m));
+  if (!firstMachine) return;
+  const at = queueAtBefore(others, String(firstMachine._id));
+  if (at !== null) await ctx.db.patch(messageId, { queue_at: at });
 }
 
 /**
