@@ -1,4 +1,5 @@
 import { lineSlotsValidator } from "./lib/lineSlotsValidator";
+import { authoredSessionsPage } from "./lib/sharingRules";
 import { currentMembershipVisibility } from "./teamVisibility";
 import { heartbeatTailnetPatch, tailnetValidator } from "./lib/heartbeatTailnet";
 import { distributionValidator, selfUpdateBeatPatch, updateRequestFor, updateStatusValidator } from "./lib/deviceUpdate";
@@ -2687,23 +2688,6 @@ async function getRepositoryConversationsPage(ctx: any, userId: any, repository:
   };
 }
 
-// One page of the sessions the owner started on another account's machine (a
-// team box runs them as its agent account). Their visibility follows the
-// owner's rules (lib/sharingRules), so a rule change must revisit them too:
-// otherwise removing, editing or locking a rule leaves them shared. The rows
-// the owner runs are the other passes' work.
-async function getAuthoredConversationsPage(ctx: any, userId: any, cursor?: string, numItems = REPOSITORY_MATCH_BATCH_SIZE) {
-  const page = await ctx.db
-    .query("conversations")
-    .withIndex("by_author", (q: any) => q.eq("author_user_id", userId))
-    .paginate({ cursor: (cursor || null) as any, numItems });
-  return {
-    page: page.page.filter((conv: any) => String(conv.user_id) !== String(userId)),
-    isDone: page.isDone,
-    continueCursor: page.continueCursor,
-  };
-}
-
 export const backfillDirectoryTeamMappingConversations = internalMutation({
   args: {
     user_id: v.id("users"),
@@ -2726,7 +2710,7 @@ export const backfillDirectoryTeamMappingConversations = internalMutation({
       .withIndex("by_user_id", (q) => q.eq("user_id", args.user_id))
       .collect();
     const page = source === "authored"
-      ? await getAuthoredConversationsPage(ctx, args.user_id, args.cursor)
+      ? await authoredSessionsPage(ctx, args.user_id, args.cursor)
       : source === "repository"
       ? await getRepositoryConversationsPage(ctx, args.user_id, args.repository!, args.cursor)
       : await getMatchingConversationsPage(

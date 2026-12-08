@@ -102,20 +102,20 @@ describe("the authored pass reaches the owner's sessions on a team box", () => {
   };
 
   test("a removed rule takes the box session back to private", async () => {
-    const patched = await passOn(base([onBox, someoneElses]));
+    const patched = await passOn(base([{ ...onBox }, { ...someoneElses }]));
     expect(patched.c_box).toMatchObject({ team_id: undefined, is_private: true, auto_shared: false });
     expect(patched.c_box_other).toBeUndefined();
   });
 
   test("a lock on the repository takes it back to private", async () => {
-    const db = base([onBox]);
+    const db = base([{ ...onBox }]);
     db._tables.directory_team_mappings.push({ _id: "dm_lock", user_id: OWNER, path_prefix: ROOT, private: true, auto_share: false, repository: REPO, created_at: 2 });
     expect((await passOn(db)).c_box).toMatchObject({ is_private: true, auto_shared: false });
   });
 
   test("a rule that still shares the repository leaves it shared", async () => {
-    const db = base([onBox]);
-    db._tables.directory_team_mappings.push(mapping);
+    const db = base([{ ...onBox }]);
+    db._tables.directory_team_mappings.push({ _id: "dm1", user_id: OWNER, path_prefix: ROOT, team_id: TEAM, auto_share: true, repository: REPO, created_at: 1 });
     expect((await passOn(db)).c_box).toBeUndefined();
   });
 });

@@ -16,3 +16,21 @@ export async function sharingRulesFor(
     .withIndex("by_user_id", (q: any) => q.eq("user_id", ruleOwner))
     .collect();
 }
+
+// One page of the sessions a person started on another account's machine (a
+// team box runs them as its agent account), read through conversations'
+// by_author index. They follow that person's rules, so a change to the rules
+// must revisit them too (users.ts backfill, "authored" pass): otherwise taking
+// a rule away or locking a folder leaves them shared. Rows the person runs
+// are the other passes' work.
+export async function authoredSessionsPage(ctx: { db: any }, userId: Id<"users">, cursor?: string, numItems = 400) {
+  const page = await ctx.db
+    .query("conversations")
+    .withIndex("by_author", (q: any) => q.eq("author_user_id", userId))
+    .paginate({ cursor: (cursor || null) as any, numItems });
+  return {
+    page: page.page.filter((conv: any) => String(conv.user_id) !== String(userId)),
+    isDone: page.isDone,
+    continueCursor: page.continueCursor,
+  };
+}
