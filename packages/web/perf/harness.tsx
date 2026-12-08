@@ -19,7 +19,7 @@ import { PRIORITIES_WORKLOADS, server, setupInboxPrioritiesPref, setupPriorities
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = PrioritiesWorkload | "switch" | "open-cold" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -219,6 +219,8 @@ while (!useInboxStore.getState().draftsHydrated) await new Promise((r) => setTim
 // already open asks the server for nothing.
 let convexAsked: { subscribe: string[]; query: string[]; mutation: string[]; action: string[] } = { subscribe: [], query: [], mutation: [], action: [] };
 const openQueries = new Map<string, number>();
+let holdQueries = false;
+const heldQueries: { name: string; args: unknown; resolve: (value: unknown) => void }[] = [];
 const nameOf = (q: any) => { try { return getFunctionName(q); } catch { return String(q); } };
 const convex = {
   clearAuth() {},
@@ -244,7 +246,13 @@ const convex = {
       localQueryResult: () => server.answers.get(name), localQueryLogs: () => undefined, journal: () => undefined,
     };
   },
-  query: (q: any) => { convexAsked.query.push(nameOf(q)); return new Promise(() => {}); },
+  // One-shot reads never answer, unless a workload holds them to answer by hand
+  // (heldQueries), as the server's reply arrives in a WebSocket task of its own.
+  query: (q: any, args?: unknown) => {
+    const name = nameOf(q);
+    convexAsked.query.push(name);
+    return new Promise((resolve) => { if (holdQueries) heldQueries.push({ name, args, resolve }); });
+  },
   mutation: (q: any) => { convexAsked.mutation.push(nameOf(q)); return Promise.resolve(null); },
   action: (q: any) => { convexAsked.action.push(nameOf(q)); return Promise.resolve(null); },
   connectionState: () => ({ isWebSocketConnected: true, hasInflightRequests: false, hasEverConnected: true, connectionCount: 1 }),
@@ -465,6 +473,66 @@ async function setupSwitch(): Promise<Bench> {
   await settle();
   return {
     run: () => measure(async () => { await show(current === a ? b : a); await settle(); }),
+    reset: async () => { await settle(); },
+  };
+}
+
+// Opening a conversation the cache has never held, over 2,000 sessions: the
+// pane shows one conversation; the run opens another whose history is in
+// neither the store nor IndexedDB, so the open path asks the server for its
+// newest page (listMessages). The run answers that read with 200 messages
+// outside act(), as a browser delivers the reply: in the WebSocket's message
+// task, whose microtasks run before any other task. pushTaskCommits counts the
+// React commits and pushTaskRows the transcript rows mounted before that task
+// ends; that is work the reply blocks the page on, the 1 s of
+// DOMWebSocket.onmessage in each of rp-37298's open freezes.
+async function setupOpenCold(): Promise<Bench> {
+  const { InboxConversation } = await import("../app/inbox/QueuePageClient");
+  await seedStore(2000);
+  const home = convId(1);
+  useInboxStore.getState().setMessages(home, messages(home, 200), { hasMoreAbove: true, initialized: true });
+  const painted = (id: string) => host.textContent!.includes(`Last line of answer 199 in ${id.slice(-6)}`);
+  const rows = () => host.querySelectorAll("[data-vkey]").length;
+  function Current() {
+    const id = useInboxStore((s) => s.currentSessionId);
+    return id ? <InboxConversation sessionId={id} isIdle autoFocusInput={false} /> : null;
+  }
+  mount();
+  await act(async () => { useInboxStore.getState().navigateToSession(home); });
+  await render(<Current />);
+  await until(() => painted(home), `conversation ${home} to paint`);
+  await settle();
+  holdQueries = true;
+  let next = 100;
+  let pushTaskCommits = 0;
+  let pushTaskRows = 0;
+  const open = async () => {
+    const id = convId(next++);
+    heldQueries.length = 0;
+    await act(async () => { useInboxStore.getState().navigateToSession(id); });
+    await until(() => heldQueries.some((q) => q.name === "conversations:listMessages"), `the history read for ${id}`);
+    await settle();
+    const read = heldQueries.find((q) => q.name === "conversations:listMessages")!;
+    const page = messages(id, 200).reverse(); // listMessages answers newest first
+    const start = commits;
+    const rowsBefore = rows();
+    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = false;
+    read.resolve({ page, isDone: false, continueCursor: "c" });
+    await new Promise((r) => setTimeout(r, 0));
+    pushTaskCommits = commits - start;
+    pushTaskRows = Math.max(0, rows() - rowsBefore);
+    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+    await until(() => painted(id), `conversation ${id} to paint after its history arrives`);
+    await settle();
+  };
+  await open();
+  return {
+    run: async () => {
+      const r = await measure(open);
+      r.counts.pushTaskCommits = pushTaskCommits;
+      r.counts.pushTaskRows = pushTaskRows;
+      return r;
+    },
     reset: async () => { await settle(); },
   };
 }
@@ -771,6 +839,7 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "palette-type": () => setupPalette("type"),
   "palette-idle": () => setupPalette("idle"),
   switch: setupSwitch,
+  "open-cold": setupOpenCold,
   append: setupAppend,
   "inbox-load": () => setupInboxLoad(),
   "inbox-heartbeat": () => setupInboxHeartbeat(),

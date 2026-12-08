@@ -18,7 +18,7 @@ const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "prioritie
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
+  for (const workload of ["switch", "open-cold", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -64,6 +64,24 @@ await test("switch", "a warm conversation switch fetches no history and opens th
       // The pane swaps its subtrees; nothing else on the page moves. Six rows
       // of overscan each side (ConversationView) set how many it mounts.
       domMutations: 21,
+    });
+  }
+});
+
+await test("open-cold", "opening a conversation the cache never held mounts no transcript row in the task its history arrives in", async () => {
+  await setup("open-cold");
+  for (const r of await twice()) {
+    expect(pick(r, ["convexQueries", "pushTaskRows"])).toEqual({
+      // The one history read a cold open needs (listMessages, 200 rows).
+      convexQueries: 1,
+      // The reply lands in the WebSocket's message task. A store write there
+      // renders synchronously (useSyncExternalStore), so mounting the
+      // transcript in it blocks the page for the whole draw: the open freezes
+      // of ct-106923 (rp-37298, 1 s of DOMWebSocket.onmessage each). The rows
+      // mount in a task of their own, as a warm switch's do
+      // (useBoundedDeferredValue in InboxConversation); the run waits for them
+      // to paint after it.
+      pushTaskRows: 0,
     });
   }
 });
