@@ -24,9 +24,18 @@ import { router } from 'expo-router';
 import { mobileRouteForUrl } from '@/lib/linkRoutes';
 import { goToTab, isTabAddress, type TabRouter } from '@/lib/tabNavigation';
 import { Theme } from '@/constants/Theme';
+import { BOOT_SERVER } from '@/lib/serverConfig';
+import { DEFAULT_WEB_ORIGIN, pathOnWebOrigin, webUrl } from '@/lib/serverUrl';
 
-/** The web app's address, for a page the phone has no screen of its own for. */
-export const WEB_ORIGIN = 'https://codecast.sh';
+/** The web app's address, for a page the phone has no screen of its own for:
+ *  codecast.sh, or a self-hosted server's own web app (null when that server
+ *  never said where it is, and then no web link is offered). */
+export const WEB_ORIGIN: string | null = BOOT_SERVER.webOrigin;
+
+/** An absolute link to `path` on the web app, or null when there is none. */
+export function webLink(path: string): string | null {
+  return webUrl(WEB_ORIGIN, path);
+}
 
 export {
   MOBILE_ENTITY_ROUTE,
@@ -58,18 +67,21 @@ export async function openLink(url: string): Promise<void> {
   // A path ("/decisions/sd-12", what notifications and the server store) is
   // an address in this app. A bare "www.example.com" has no scheme; everything
   // else keeps its own. Normalise first, so "www.codecast.sh/tasks/ct-42" is
-  // recognised as ours.
+  // recognised as ours. Routing reads codecast.sh's URL vocabulary, so a path,
+  // or a link to a self-hosted server's own web app, is routed in that form;
+  // only a page the phone has no screen for opens on the real web app.
   const absolute = trimmed.startsWith('/')
-    ? `${WEB_ORIGIN}${trimmed}`
+    ? webLink(trimmed)
     : /^[a-z][a-z0-9+.-]*:/i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const local = trimmed.startsWith('/') ? trimmed : absolute && pathOnWebOrigin(absolute, WEB_ORIGIN);
 
-  const route = mobileRouteForUrl(absolute);
+  const route = mobileRouteForUrl(local ? `${DEFAULT_WEB_ORIGIN}${local}` : absolute ?? trimmed);
   if (route) {
     openAppRoute(router, route);
     return;
   }
 
-  await openWebPage(absolute);
+  if (absolute) await openWebPage(absolute);
 }
 
 /**
