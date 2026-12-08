@@ -342,6 +342,17 @@ describe("daemon restart gating", () => {
     expect(daemon.split("heldClaimIds.delete(").length - 1).toBe(1);
   });
 
+  // The boot closes a frozen daemon's commands instead of handing them back
+  // (daemonCommandLease.test.ts). It can tell which dead daemon froze only if
+  // the record names its pid and the boot keeps the hang marker it consumed.
+  test("the boot can tell a frozen daemon's leases from a restarted one's", () => {
+    const daemon = src("daemon.ts");
+    expect(functionBody(daemon, "persistHeldClaims")).toContain("pid: process.pid");
+    expect(functionBody(daemon, "startLoopFreezeProbe")).toContain("(hangMarkerAtBoot = consumeHangMarker(CONFIG_DIR))");
+    expect(daemon).toContain("  frozen: HangMarker | null = hangMarkerAtBoot,\n): Promise<number> {\n  const work = takeStrandedClaims(dir, currentBootId, frozen);");
+    expect(daemon.indexOf("startEventLoopMonitor();")).toBeLessThan(daemon.indexOf("void releaseStrandedCommandClaims(config)"));
+  });
+
   test("forgetProcessedCommand clears both dedup sets", () => {
     const body = functionBody(src("daemon.ts"), "forgetProcessedCommand");
     expect(body).toContain("processedPollCommandIds.delete(commandId)");

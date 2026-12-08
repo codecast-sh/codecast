@@ -29,14 +29,14 @@ test("routing is left to the server for a plain spawn in a home folder, a cloud 
   expect(spawnStartDevice({ ...base, worker: true, folderHere: false })).toBeUndefined();
 });
 
-test("only a folder outside home counts: home itself and its private folders are on every machine", () => {
+test("only a folder outside home counts: home itself and its private folders are on every machine", async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "home-"));
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-"));
-  expect(folderOutsideHome(outside, home)).toBe(true);
-  expect(folderOutsideHome(home, home)).toBe(false);
-  expect(folderOutsideHome(path.join(home, ".claude", "x"), home)).toBe(false);
-  expect(folderOutsideHome(path.join(home, "code", "app"), home)).toBe(false);
-  expect(folderOutsideHome(outside, "")).toBe(false);
+  expect(await folderOutsideHome(outside, home)).toBe(true);
+  expect(await folderOutsideHome(home, home)).toBe(false);
+  expect(await folderOutsideHome(path.join(home, ".claude", "x"), home)).toBe(false);
+  expect(await folderOutsideHome(path.join(home, "code", "app"), home)).toBe(false);
+  expect(await folderOutsideHome(outside, "")).toBe(false);
 });
 
 test("a folder that can't travel says so instead of blaming the other machines", () => {

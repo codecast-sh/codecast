@@ -60,10 +60,10 @@ export function isSecretFile(name: string): boolean {
  * it really leads, so a symlink into a private folder is refused too. Null
  * when allowed, else the reason.
  */
-export function refusedFolder(dir: string, home: string): string | null {
+export async function refusedFolder(dir: string, home: string): Promise<string | null> {
   if (!home) return `${dir} is a home or root folder`;
   const named = placeRefusal(path.resolve(dir), path.resolve(home));
-  const real = placeRefusal(realPathOf(dir), realPathOf(home));
+  const real = placeRefusal(await realPathOf(dir), await realPathOf(home));
   const why = real ?? (named === "outside" ? null : named);
   if (why === "home") return `${dir} is a home or root folder`;
   if (why === "outside") return `${dir} is outside your home folder`;
@@ -80,12 +80,15 @@ function placeRefusal(abs: string, h: string): "home" | "outside" | "private" | 
 }
 
 /** Where `p` really leads: the deepest existing ancestor resolved through its
- *  symlinks, with the parts that do not exist yet appended. */
-function realPathOf(p: string): string {
+ *  symlinks, with the parts that do not exist yet appended. Never on the event
+ *  loop, because resolving a mount can wait on the system for minutes: Bun's
+ *  realpath of a Mac's autofs /home did, and froze its daemon until the
+ *  watchdog killed it (2026-12-08). */
+async function realPathOf(p: string): Promise<string> {
   const rest: string[] = [];
   for (let cur = path.resolve(p); ; cur = path.dirname(cur)) {
     try {
-      return path.join(fs.realpathSync(cur), ...rest);
+      return path.join(await fs.promises.realpath(cur), ...rest);
     } catch {
       if (path.dirname(cur) === cur) return path.resolve(p);
       rest.unshift(path.basename(cur));
@@ -100,14 +103,14 @@ export const localFolderFor = folderOnThisMachine;
 
 /** Why a folder recorded on another machine can never be copied here (outside
  *  home, private): the check a fetch makes before it asks any machine. */
-export function folderCantTravel(recorded: string, home: string): string | null {
+export async function folderCantTravel(recorded: string, home: string): Promise<string | null> {
   return path.isAbsolute(recorded) ? refusedFolder(localFolderFor(recorded, home), home) : null;
 }
 
 /** A folder outside home (a /tmp scratch worktree) exists on one machine only.
  *  A private one (~/.claude) is in every machine's home, so it is not. */
-export function folderOutsideHome(dir: string, home: string): boolean {
-  return !!home && placeRefusal(realPathOf(dir), realPathOf(home)) === "outside";
+export async function folderOutsideHome(dir: string, home: string): Promise<boolean> {
+  return !!home && placeRefusal(await realPathOf(dir), await realPathOf(home)) === "outside";
 }
 
 export type FolderPlan =
@@ -124,8 +127,8 @@ async function gitOut(dir: string, args: string[]): Promise<string> {
  *  git or when an enclosing repo ignores `dir`. */
 async function gitFiles(dir: string): Promise<{ root: boolean; files: string[] } | null> {
   try {
-    const top = fs.realpathSync((await gitOut(dir, ["rev-parse", "--show-toplevel"])).trim());
-    const real = fs.realpathSync(dir);
+    const top = await fs.promises.realpath((await gitOut(dir, ["rev-parse", "--show-toplevel"])).trim());
+    const real = await fs.promises.realpath(dir);
     const root = top === real;
     if (!root && (await gitOut(top, ["check-ignore", "-q", "--", path.relative(top, real) + "/"]).then(() => true, () => false))) return null;
     const split = (out: string) => out.split("\0").filter(Boolean);
@@ -343,7 +346,13 @@ export interface ExportFolderDeps {
   tailnetStatus?: () => Promise<TailnetStatus | null>;
   firewallBlocks?: () => Promise<boolean>;
   onGrantDone?: (outcome: GrantOutcome) => void;
+  /** How long finding the folder and planning its export may take; EXPORT_LOOKUP_MS when unset. */
+  lookupMs?: number;
 }
+
+/** A requester waits PEER_WAIT_MS for every machine it asked, so a lookup stuck
+ *  on a slow mount answers that it gave up well inside that, rather than never. */
+export const EXPORT_LOOKUP_MS = 60_000;
 
 const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/;
 
@@ -379,16 +388,29 @@ async function grantDirect(
 
 /** The source side of export_folder: find the folder here, then serve it
  *  directly when the requester offered a direct link and it can be granted,
- *  else pack it and upload it. */
+ *  else pack it and upload it. The folder is looked for only where it would sit
+ *  on this machine: a path in another machine's home is never this one's to
+ *  carry, and resolving it as named walks up to that home's mount (a Mac's
+ *  autofs /home, which held the lookup for minutes). The lookup gives up after
+ *  `deps.lookupMs`. */
 export async function exportFolder(args: ExportFolderArgs, deps: ExportFolderDeps): Promise<ExportFolderResult> {
   const recorded = typeof args.path === "string" && path.isAbsolute(args.path) ? args.path : null;
   if (!recorded) return { ok: false, reason: "export_folder: missing or relative path" };
-  const dir = [recorded, localFolderFor(recorded, deps.home)].find((p) => fs.existsSync(p)) ?? recorded;
-  const refused = refusedFolder(dir, deps.home);
-  if (refused) return { ok: false, reason: `${refused}; refusing to carry it` };
-  const plan = await planFolderExport(dir, wantsDirect(args) ? MAX_DIRECT_BYTES : MAX_FOLDER_BYTES);
+  const dir = localFolderFor(recorded, deps.home);
+  const ms = deps.lookupMs ?? EXPORT_LOOKUP_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const plan = await Promise.race([
+    findExport(dir, args, deps.home),
+    new Promise<FolderPlan>((resolve) => { timer = setTimeout(() => resolve({ ok: false, reason: `looking for ${dir} took over ${ms / 1000}s; giving up` }), ms); }),
+  ]).finally(() => clearTimeout(timer));
   if (!plan.ok) return { ok: false, missing: plan.missing, reason: plan.reason };
   return servePlan(plan, args, deps);
+}
+
+async function findExport(dir: string, args: ExportFolderArgs, home: string): Promise<FolderPlan> {
+  const refused = await refusedFolder(dir, home);
+  if (refused) return { ok: false, reason: `${refused}; refusing to carry it` };
+  return planFolderExport(dir, wantsDirect(args) ? MAX_DIRECT_BYTES : MAX_FOLDER_BYTES);
 }
 
 /** Whether the request offers a direct link this source may consider. */

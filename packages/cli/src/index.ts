@@ -12943,7 +12943,7 @@ program
       worker: !!parentSession,
       cloud: !!cloud,
       folderHere: fs.existsSync(dir),
-      folderOutsideHome: folderOutsideHome(dir, process.env.HOME || ""),
+      folderOutsideHome: await folderOutsideHome(dir, process.env.HOME || ""),
       thisDevice: fleetDevice,
     });
 

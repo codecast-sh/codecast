@@ -240,6 +240,7 @@ import {
   clearDaemonExitStamp,
   consumeHangMarker,
   peekHangMarker,
+  takeStrandedClaims,
   readWedgedPassStamp,
   writeWedgedPassStamp,
   clearWedgedPassStamp,
@@ -802,7 +803,7 @@ async function fetchFolderFromPeers(conversationId: string, recorded: string): P
       folderFetchFailures.clear(key);
       return dest;
     }
-    const refused = folderCantTravel(recorded, home);
+    const refused = await folderCantTravel(recorded, home);
     if (refused) {
       folderFetchFailures.fail(key, refused);
       return null;
@@ -886,7 +887,7 @@ async function refuseResumeNoLocalCheckout(
   // What the refused command reports as its error, so whoever sent it (a move,
   // a migration) learns the session did not resume here.
   const peerFailure = folderFetchFailure(conversationId, recordedCwd);
-  const cantTravel = recordedCwd ? (await import("./folderSync.js")).folderCantTravel(recordedCwd, process.env.HOME || "") : null;
+  const cantTravel = recordedCwd ? await (await import("./folderSync.js")).folderCantTravel(recordedCwd, process.env.HOME || "") : null;
   const refused = (peerFailure || cantTravel) && recordedCwd ? missingResumeFolderError(recordedCwd, peerFailure, cantTravel) : `no checkout here for ${recordedCwd ?? "the session's project"}`;
   if (conversationId && syncServiceRef) {
     const owner = await syncServiceRef.getConversationOwner(conversationId).catch(() => null);
@@ -1515,7 +1516,7 @@ const BOOT_ID = randomBytes(8).toString("hex");
 // back. Two daemons briefly sharing a device would otherwise overwrite and
 // delete each other's record, and the survivor's leases would strand.
 const heldClaimsFile = (bootId: string) => path.join(CONFIG_DIR, `daemon.claims.${bootId}.json`);
-const HELD_CLAIMS_FILE_RE = /^daemon\.claims\.([0-9a-f]+)\.json$/;
+let hangMarkerAtBoot: HangMarker | null = null; // the previous daemon's, consumed by startLoopFreezeProbe
 const STARTED_SESSIONS_FILE = path.join(CONFIG_DIR, "started-sessions.json");
 // Learned project-path map: basename/recorded-path -> local dir, auto-populated from
 // repos observed locally (see recordProjectMapping). Lets cross-machine forks resume
@@ -3824,7 +3825,7 @@ function persistHeldClaims(): void {
     }
     fs.writeFileSync(
       heldClaimsFile(BOOT_ID),
-      JSON.stringify({ boot_id: BOOT_ID, device_id: deviceId(), ids: [...heldClaimIds] }),
+      JSON.stringify({ boot_id: BOOT_ID, device_id: deviceId(), pid: process.pid, ids: [...heldClaimIds] }),
       { mode: 0o600 },
     );
   } catch {}
@@ -3897,47 +3898,29 @@ async function releaseHeldCommandClaims(config: Config, budgetMs = 1_500): Promi
  *  at boot. It covers every exit that skips the graceful shutdown: a launchd
  *  kickstart, a self heal, a watchdog SIGKILL, a crash. Without it the
  *  replacement cannot see those commands at all, because a hold is hidden from
- *  the other daemons on its own device. */
+ *  the other daemons on its own device. A daemon that froze holding them is the
+ *  exception: its commands are closed as failed, because one of them froze it,
+ *  and handed back it freezes every daemon after it (export_folder on a Mac,
+ *  2026-12-08). Returns how many leases were released or closed. */
 export async function releaseStrandedCommandClaims(
   config: Config,
   dir = CONFIG_DIR,
   currentBootId = BOOT_ID,
+  frozen: HangMarker | null = hangMarkerAtBoot,
 ): Promise<number> {
-  let entries: string[] = [];
-  try {
-    entries = fs.readdirSync(dir);
-  } catch {
-    return 0;
-  }
-  const work: Array<{ bootId: string; ids: string[] }> = [];
-  for (const name of entries) {
-    // The boot id comes from the file NAME, which is what the writer could not
-    // get wrong. The copy inside the body is there for a human reading it.
-    const bootId = name.match(HELD_CLAIMS_FILE_RE)?.[1];
-    if (!bootId || bootId === currentBootId) continue;
-    const file = path.join(dir, name);
-    let ids: string[] = [];
-    try {
-      const record = JSON.parse(fs.readFileSync(file, "utf-8"));
-      ids = Array.isArray(record?.ids) ? record.ids.filter((id: unknown) => typeof id === "string") : [];
-    } catch {}
-    // Read once. A second boot must not re-release commands the fleet has
-    // moved on from, and an unreadable record is never going to become
-    // readable.
-    try { fs.unlinkSync(file); } catch {}
-    if (ids.length > 0) work.push({ bootId, ids });
-  }
+  const work = takeStrandedClaims(dir, currentBootId, frozen);
   if (work.length === 0) return 0;
   if (!config.auth_token || !config.convex_url) return 0;
   const siteUrl = config.convex_url.replace(".cloud", ".site");
-  const results = await Promise.all(
-    work.flatMap(({ bootId, ids }) =>
-      ids.map((id) => requestCommandClaim(siteUrl, config.auth_token!, id, { release: true, bootId, timeoutMs: 5_000 })),
-    ),
-  );
+  const why = `the daemon running it froze (${Math.round((frozen?.unresponsive_ms ?? 0) / 1000)}s silent) and was killed; closed so no daemon runs it again`;
+  const results = await Promise.all(work.flatMap(({ bootId, ids, froze }) => ids.map((id): Promise<{ released?: boolean; closed?: string } | null> => froze
+    ? postCommandResult(siteUrl, config.auth_token!, id, undefined, why).then(() => ({ closed: id }), () => null)
+    : requestCommandClaim(siteUrl, config.auth_token!, id, { release: true, bootId, timeoutMs: 5_000 }))));
   const released = results.filter((r) => r?.released).length;
+  const closed = results.flatMap((r) => (r?.closed ? [r.closed] : []));
   if (released > 0) log(`Released ${released} command claim(s) stranded by a previous daemon`);
-  return released;
+  if (closed.length > 0) log(`Closed ${closed.length} command(s) the previous daemon froze holding, as failed: ${closed.join(", ")}`, "warn");
+  return released + closed.length;
 }
 
 // Claim answers already in flight for a batch of commands. All three delivery
@@ -30542,7 +30525,7 @@ function startLoopFreezeProbe(): NodeJS.Timeout {
   // in the state file so `cast health` and `cast doctor` can report the stall
   // even when the daemon that hung was killed and never spoke again.
   try {
-    const priorHang = consumeHangMarker(CONFIG_DIR);
+    const priorHang = (hangMarkerAtBoot = consumeHangMarker(CONFIG_DIR));
     if (priorHang) {
       log(
         `[HANG-MARKER] previous daemon (pid ${priorHang.pid}) was silent for ` +

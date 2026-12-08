@@ -176,7 +176,7 @@ describe("pack and unpack", () => {
 });
 
 describe("refusedFolder", () => {
-  test("a symlink into a private folder is refused, wherever the link sits", () => {
+  test("a symlink into a private folder is refused, wherever the link sits", async () => {
     const home = path.join(root, "home");
     fs.mkdirSync(path.join(home, ".aws"), { recursive: true });
     fs.mkdirSync(path.join(home, ".config"), { recursive: true });
@@ -184,32 +184,32 @@ describe("refusedFolder", () => {
     fs.symlinkSync(path.join(home, ".aws"), path.join(home, "proj"));
     fs.symlinkSync(path.join(home, ".config"), path.join(home, "cfg"));
     fs.symlinkSync("/etc", path.join(home, "etc"));
-    expect(refusedFolder(path.join(home, "proj"), home)).toContain("private");
-    expect(refusedFolder(path.join(home, "cfg", "new", "dest"), home)).toContain("private");
-    expect(refusedFolder(path.join(home, "etc"), home)).toContain("outside");
-    expect(refusedFolder(path.join(home, "src", "ok"), home)).toBeNull();
-    expect(refusedFolder(path.join(home, "src", "new"), home)).toBeNull();
+    expect(await refusedFolder(path.join(home, "proj"), home)).toContain("private");
+    expect(await refusedFolder(path.join(home, "cfg", "new", "dest"), home)).toContain("private");
+    expect(await refusedFolder(path.join(home, "etc"), home)).toContain("outside");
+    expect(await refusedFolder(path.join(home, "src", "ok"), home)).toBeNull();
+    expect(await refusedFolder(path.join(home, "src", "new"), home)).toBeNull();
   });
 
-  test("an ordinary folder under a symlinked home is allowed, named either way", () => {
+  test("an ordinary folder under a symlinked home is allowed, named either way", async () => {
     const real = fs.realpathSync(root);
     const linked = path.join(real, "linked-home");
     fs.mkdirSync(path.join(real, "real-home", "src", "family"), { recursive: true });
     fs.symlinkSync(path.join(real, "real-home"), linked);
-    expect(refusedFolder(path.join(linked, "src", "family"), linked)).toBeNull();
-    expect(refusedFolder(path.join(real, "real-home", "src", "family"), linked)).toBeNull();
-    expect(refusedFolder(path.join(linked, "src", "later"), linked)).toBeNull();
-    if (real !== root) expect(refusedFolder(path.join(root, "real-home", "src", "family"), root)).toBeNull();
+    expect(await refusedFolder(path.join(linked, "src", "family"), linked)).toBeNull();
+    expect(await refusedFolder(path.join(real, "real-home", "src", "family"), linked)).toBeNull();
+    expect(await refusedFolder(path.join(linked, "src", "later"), linked)).toBeNull();
+    if (real !== root) expect(await refusedFolder(path.join(root, "real-home", "src", "family"), root)).toBeNull();
   });
 
-  test("only ordinary folders inside home", () => {
-    expect(refusedFolder("/Users/a/src/family", "/Users/a")).toBeNull();
-    expect(refusedFolder("/Users/a", "/Users/a")).not.toBeNull();
-    expect(refusedFolder("/Users/a/.ssh", "/Users/a")).not.toBeNull();
-    expect(refusedFolder("/Users/a/.config/gh", "/Users/a")).not.toBeNull();
-    expect(refusedFolder("/Users/a/Library/LaunchAgents", "/Users/a")).not.toBeNull();
-    expect(refusedFolder("/etc", "/Users/a")).not.toBeNull();
-    expect(refusedFolder("/Users/b/src", "/Users/a")).not.toBeNull();
+  test("only ordinary folders inside home", async () => {
+    expect(await refusedFolder("/Users/a/src/family", "/Users/a")).toBeNull();
+    expect(await refusedFolder("/Users/a", "/Users/a")).not.toBeNull();
+    expect(await refusedFolder("/Users/a/.ssh", "/Users/a")).not.toBeNull();
+    expect(await refusedFolder("/Users/a/.config/gh", "/Users/a")).not.toBeNull();
+    expect(await refusedFolder("/Users/a/Library/LaunchAgents", "/Users/a")).not.toBeNull();
+    expect(await refusedFolder("/etc", "/Users/a")).not.toBeNull();
+    expect(await refusedFolder("/Users/b/src", "/Users/a")).not.toBeNull();
   });
 });
 

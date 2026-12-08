@@ -148,4 +148,42 @@ describe("leases stranded by the previous daemon", () => {
     expect(await releaseStrandedCommandClaims(config, "/nope/does/not/exist", "0ff1ce")).toBe(0);
     expect(calls.length).toBe(0);
   });
+
+  // 2026-12-08: a Mac's daemon froze running an export_folder and its watchdog
+  // killed it. Each next daemon got the lease back, ran the command and froze
+  // the same way.
+  const record = (dir: string, bootId: string, ids: string[], pid?: number) =>
+    fs.writeFileSync(path.join(dir, `daemon.claims.${bootId}.json`), JSON.stringify({ boot_id: bootId, pid, ids }));
+  const hang = (pid: number, selfRecovered = false) =>
+    ({ detected_at: Date.now(), pid, unresponsive_ms: 275_000, hot_stacks: "", self_recovered: selfRecovered, watchdog_rule: "two passes" });
+
+  test("the commands a frozen daemon held are closed as failed, and only those", async () => {
+    const calls: Array<{ url: string; body: any }> = [];
+    globalThis.fetch = (async (url: string, init: any) => {
+      calls.push({ url, body: JSON.parse(init.body) });
+      return { ok: true, json: async () => ({ released: true, success: true }) } as any;
+    }) as any;
+    const dir = tmpDir();
+    record(dir, "deadbeef", ["x", "y"], 4242);
+    record(dir, "cafe", ["z"], 777);
+
+    expect(await releaseStrandedCommandClaims(config, dir, "0ff1ce", hang(4242))).toBe(3);
+    const closed = calls.filter((c) => c.url.endsWith("/cli/command-result"));
+    expect(closed.map((c) => c.body.command_id).sort()).toEqual(["x", "y"]);
+    for (const c of closed) expect(c.body.error).toContain("froze (275s silent) and was killed");
+    // The daemon that did not freeze gets its lease handed back as before.
+    const released = calls.filter((c) => c.url.endsWith("/cli/command-claim")).map((c) => c.body);
+    expect(released).toMatchObject([{ command_id: "z", boot_id: "cafe", release: true }]);
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  test("a hang that recovered, another pid's hang, or a record without a pid hands the lease back", async () => {
+    for (const [frozen, pid] of [[hang(4242, true), 4242], [hang(99), 4242], [hang(4242), undefined]] as const) {
+      const calls = stubFetch(() => ({ released: true }));
+      const dir = tmpDir();
+      record(dir, "deadbeef", ["x"], pid);
+      expect(await releaseStrandedCommandClaims(config, dir, "0ff1ce", frozen)).toBe(1);
+      expect(calls).toMatchObject([{ command_id: "x", boot_id: "deadbeef", release: true }]);
+    }
+  });
 });
