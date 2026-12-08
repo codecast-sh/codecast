@@ -264,8 +264,15 @@ describe("reading", () => {
     f.as(ADMIN);
     const admin = (await (list as any)._handler(f.ctx, {}))[0].members[0];
     expect(admin).toMatchObject({ claude_signed_in: true, claude_email: "b@x.com", pool_accounts: ["a@x.com", "b@x.com"], pool_expected: false });
-    f.tables.account_shares = [{ _id: "share_team", user_id: MEMBER, email: "a@x.com", team_id: TEAM, holder_device_id: "laptop" }];
+    // A teammate's share reaches a peer device on the box while both are on the team.
+    f.tables.devices[0].is_remote = false;
+    f.tables.account_shares = [{ _id: "share_team", _creationTime: 1, user_id: MEMBER, email: "a@x.com", team_id: TEAM, holder_device_id: "laptop" }];
     expect((await (list as any)._handler(f.ctx, {}))[0].members[0].pool_expected).toBe(true);
+    // Its contributor left the team: the share counts no more, so the join does not wait for it.
+    const memberships = f.tables.team_memberships;
+    f.tables.team_memberships = memberships.filter((m: any) => m.user_id !== MEMBER);
+    expect((await (list as any)._handler(f.ctx, {}))[0].members[0].pool_expected).toBe(false);
+    f.tables.team_memberships = memberships;
     f.as(MEMBER);
     const seen = (await (list as any)._handler(f.ctx, {}))[0].members[0];
     expect(seen.claude_signed_in).toBe(true);

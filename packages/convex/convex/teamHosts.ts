@@ -17,6 +17,7 @@ import { verifyApiToken } from "./apiTokens";
 import { isTeamAdmin, isTeamMember } from "./privacy";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { fleetAccount, profileHasSetupToken } from "./ccAccountsShared";
+import { deviceMayHold, mayDraw } from "./accountPool";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
@@ -438,7 +439,7 @@ export async function listTeamHostsFor(ctx: QueryCtx, userId: Id<"users">) {
           pool_accounts: m.user_id === userId ? poolAccountsOf(device, now) : undefined,
           // Whether any pooled account can reach the viewer's user there (a
           // team share, or one of their own), so a join knows to wait for it.
-          pool_expected: m.user_id === userId ? await poolExpected(ctx, userId, host.team_id) : undefined,
+          pool_expected: m.user_id === userId ? await poolExpected(ctx, userId, host.team_id, device) : undefined,
           // The viewer's own Claude sign-in on the box, while one runs: the
           // code-paste page to open and the flow to answer (submitLoginCode).
           login_flow: m.user_id === userId && device?.cc_login_flow
@@ -487,11 +488,16 @@ function poolAccountsOf(device: Doc<"devices"> | null, now: number): string[] {
   return [...new Set(emails)].sort();
 }
 
-/** Some pooled account exists that a member's device on this team's machine
- *  may draw: a share opened to the team, or one of the member's own. */
-async function poolExpected(ctx: QueryCtx, userId: Id<"users">, teamId: Id<"teams">): Promise<boolean> {
-  const team = await ctx.db.query("account_shares").withIndex("by_team", (q: any) => q.eq("team_id", teamId)).first();
-  if (team) return true;
-  const own = await ctx.db.query("account_shares").withIndex("by_user_email", (q: any) => q.eq("user_id", userId)).first();
-  return !!own;
+/** Some pooled account would reach this member's device on the team's
+ *  machine: a teammate's share the device may hold while both are on the team
+ *  (accountPool's deviceMayHold and mayDraw), or one of the member's own that
+ *  serves the device. */
+async function poolExpected(ctx: QueryCtx, userId: Id<"users">, teamId: Id<"teams">, device: Doc<"devices"> | null): Promise<boolean> {
+  if (!device) return false;
+  const team = await ctx.db.query("account_shares").withIndex("by_team", (q: any) => q.eq("team_id", teamId)).collect();
+  for (const share of team) {
+    if (String(share.user_id) !== String(userId) && deviceMayHold(share, device) && (await mayDraw(ctx, share, userId))) return true;
+  }
+  const own = await ctx.db.query("account_shares").withIndex("by_user_email", (q: any) => q.eq("user_id", userId)).collect();
+  return own.some((share) => deviceMayHold(share, device, own.filter((r) => r.email === share.email)));
 }

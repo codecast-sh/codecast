@@ -187,15 +187,25 @@ describe("fleet store (sandboxed $HOME)", () => {
       expect(launchProfileName(now)).toBe("pool-b");
     });
 
-    it("a machine signed into nothing that holds pool copies starts on one (a teammate's user on a team machine)", async () => {
+    it("a teammate's user on a team machine, signed into nothing, starts on a pool copy it holds", async () => {
       const indexPath = path.join(home, ".codecast", "cc-accounts.json");
       fs.writeFileSync(indexPath, JSON.stringify({ profiles: {} }));
       invalidateAccountsCache();
-      expect(await maintainFleetStore(now)).toBeNull();
+      expect(await maintainFleetStore(now, { teamMachine: true })).toBeNull();
       addCopy("pool-a", "a@x.com", "account_shares_a");
-      expect(await maintainFleetStore(now)).toContain("from the pool");
+      expect(await maintainFleetStore(now, { teamMachine: true })).toContain("from the pool");
       expect(launchProfileName(now)).toBe("pool-a");
       expect(getAccountsHeartbeatPayload()).toMatchObject({ fleet_store: true, launch_profile: "pool-a" });
+    });
+
+    it("a laptop holding team copies with no readable login never moves onto a colleague's account", async () => {
+      const indexPath = path.join(home, ".codecast", "cc-accounts.json");
+      fs.writeFileSync(indexPath, JSON.stringify({ profiles: {} }));
+      invalidateAccountsCache();
+      addCopy("pool-a", "a@x.com", "account_shares_a");
+      expect(await maintainFleetStore(now, { teamMachine: false })).toBeNull();
+      expect(readFleetState()).toBeNull();
+      expect(launchProfileName(now)).toBeUndefined();
     });
 
     it("never keeps one of its own profiles as the launch account", () => {

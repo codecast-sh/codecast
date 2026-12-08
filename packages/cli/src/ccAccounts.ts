@@ -45,6 +45,7 @@ import {
   type CcKeychainItem,
 } from "./ccKeychain.js";
 import { isRemoteDevice } from "./remote/device.js";
+import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { submitAdoptJob } from "./ccAdoptLogin.js";
 import { fallbackProfiles } from "@codecast/shared/contracts";
 import type { UsageRetryState } from "./usageRetry.js";
@@ -1616,17 +1617,22 @@ export async function putFleetOn(name: string, now = Date.now()): Promise<FleetS
  * refreshed by maintainActiveCcToken), and rewrites the store after any
  * rotation. Returns what it did, for the log.
  */
-export async function maintainFleetStore(now = Date.now()): Promise<string | null> {
+export async function maintainFleetStore(now = Date.now(), opts: { teamMachine?: boolean } = {}): Promise<string | null> {
   if (!fleetStoreEnabled()) return null;
   // A host carries only pool copies. Read the launch before launchProfileName
   // drops one whose profile has no share id: the switch meant that email's copy.
   const recorded = isRemoteDevice() ? readLaunchRecord()?.profile : undefined;
   const name = launchProfileName(now) ?? (isRemoteDevice() ? undefined : activeProfileName());
   if (!name) {
-    // A machine signed into no Claude account of its own that holds pool
-    // copies (a teammate's user on a shared team machine) starts on the pool,
-    // as a host does, rather than waiting for someone to sign it in.
-    if (!isRemoteDevice() && !(holdsPoolCopies() && !(await readActiveCredentialAsync()))) return null;
+    // A teammate's user on a team machine, signed into no Claude account of
+    // its own and holding pool copies, starts on the pool as a host does
+    // rather than waiting for someone to sign it in. Only there: team copies
+    // reach every teammate's laptop too, and a laptop whose login read fails
+    // once must never move onto a colleague's account.
+    if (!isRemoteDevice()) {
+      const teamMachine = opts.teamMachine ?? !!teamHostHeartbeat();
+      if (!(teamMachine && holdsPoolCopies() && !(await readActiveCredentialAsync()))) return null;
+    }
     const copy = recorded ? poolCopyForAccount(recorded) : null;
     if (copy) {
       try {
