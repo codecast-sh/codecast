@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { commitStatusOf, leaseStatusOf, post } from "./ciStatus";
+import { commitStatusOf, leaseStatusOf, post, postLease } from "./ciStatus";
 
 // Our runner's verdict as a GitHub commit status (`codecast/<name>`): what each run reads as, and the post through
 // the App's installation token. Synthetic data only.
@@ -56,12 +56,32 @@ describe("leaseStatusOf", () => {
     expect(leaseStatusOf(lease({ status: "queued", event: "pull_request" }), "union-ci")?.description).toBe("union-ci landing run queued");
   });
 
-  test("a lease that ends without a verdict says so; success and failure are left to the recorded run", () => {
+  test("every ending posts, so a lease always closes the pending it opened", () => {
     expect(leaseStatusOf(lease({ conclusion: `superseded by ${"cd".repeat(20)}` }), "union-ci")).toEqual({ state: "error", description: `superseded by ${"cd".repeat(20)}`, context: "codecast/union-ci" });
     expect(leaseStatusOf(lease({ conclusion: "superseded" }), "union-ci")?.state).toBe("error");
     expect(leaseStatusOf(lease({ conclusion: "infra" }), "union-ci")?.state).toBe("error");
     expect(leaseStatusOf(lease({ conclusion: "not_triggered" }), "union-ci")).toEqual({ state: "success", description: "not triggered: no CI job runs for this change", context: "codecast/union-ci" });
-    expect(leaseStatusOf(lease({ conclusion: "success" }), "union-ci")).toBeNull();
-    expect(leaseStatusOf(lease({ conclusion: "failure" }), "union-ci")).toBeNull();
+    expect(leaseStatusOf(lease({ conclusion: "success" }), "union-ci")).toEqual({ state: "success", description: "union-ci passed", context: "codecast/union-ci" });
+    expect(leaseStatusOf(lease({ conclusion: "failure" }), "union-ci")?.state).toBe("failure");
+    expect(leaseStatusOf(lease({ conclusion: "superseded by " + "x".repeat(200) }), "union-ci").description.length).toBe(140);
+  });
+});
+
+describe("postLease", () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = realFetch; });
+
+  test("a lease that moved on while its post was in flight is posted again as it now stands", async () => {
+    const running = { _id: "l1", repository: REPO, sha: SHA, status: "running", host: "h", event: "push", updated_at: 1 };
+    const finished = { ...running, status: "done", conclusion: "not_triggered", updated_at: 2 };
+    const reads = [running, finished, finished];
+    const ctx = {
+      runQuery: async () => ({ lease: reads.shift(), name: "union-ci", installation_id: 7 }),
+      runAction: async () => ({ token: "ghs_test", permissions: { statuses: "write" } }),
+    } as any;
+    const sent: string[] = [];
+    globalThis.fetch = (async (_url: string, init: any) => { sent.push(JSON.parse(init.body).state); return new Response("{}", { status: 201 }); }) as any;
+    expect(await (postLease as any)._handler(ctx, { lease_id: "l1" })).toEqual({ posted: true, state: "success" });
+    expect(sent).toEqual(["pending", "success"]);
   });
 });
