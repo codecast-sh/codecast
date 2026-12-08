@@ -413,6 +413,10 @@ npx eas env:create production --name EXPO_PUBLIC_CONVEX_URL --value "https://con
 npx eas env:create preview --name EXPO_PUBLIC_CONVEX_URL --value "https://convex.yourdomain.com" --visibility plaintext
 ```
 
+### Push notifications on a self-hosted server
+
+Phone pushes go through Expo. A deployment that serves the official app, not one you built from Step 6, can send them through codecast.sh instead: set `PUSH_RELAY_URL` to `https://convex.codecast.sh` and `PUSH_RELAY_TOKEN` to an API token of a codecast.sh account. A relayed push names the event and the project and carries ids only, so no session text leaves your server, and the app loads the full text when it opens. `PUSH_RELAY_FULL_CONTENT=1` sends the full text instead. Live Activities and CallKit rings go to APNs directly with the `APNS_*` key, never through the relay.
+
 ### Build
 
 ```bash
@@ -456,10 +460,6 @@ An OTA update runs new JavaScript on binaries built earlier, so it must not stat
 4. Submit first build for review
 
 See [docs/RELEASING-MOBILE.md](RELEASING-MOBILE.md) for the detailed release checklist.
-
-### Push notifications on a self-hosted server
-
-Phone pushes go through Expo. A deployment that serves the official app, not one you built from Step 6, can send them through codecast.sh instead: set `PUSH_RELAY_URL` to `https://convex.codecast.sh` and `PUSH_RELAY_TOKEN` to an API token of a codecast.sh account. A relayed push names the event and the project and carries ids only, so no session text leaves your server, and the app loads the full text when it opens. `PUSH_RELAY_FULL_CONTENT=1` sends the full text instead. Live Activities and CallKit rings go to APNs directly with the `APNS_*` key, never through the relay.
 
 ---
 
