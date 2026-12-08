@@ -180,6 +180,11 @@ describe("publishRequestBody", () => {
     expect(bare).not.toHaveProperty("force_new");
   });
 
+  it("always sends the note field, so the server can hold a republish to it", () => {
+    expect(publishRequestBody(payload, {}).note).toBe("");
+    expect(publishRequestBody(payload, { note: "Add Q3 row" }).note).toBe("Add Q3 row");
+  });
+
   it("keeps the older flags in the same body", () => {
     expect(publishRequestBody(payload, { forceNew: true, access: { password: "p" }, thumbB64: "AAAA" })).toMatchObject({ force_new: true, access: { password: "p" }, thumb_b64: "AAAA" });
   });

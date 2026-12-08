@@ -47,6 +47,8 @@ import { mayDeleteRegulated, startDeletion } from "./regulatedDeletion";
 import { recordRowAccess } from "./lib/accessLog";
 import { decisionPageSlugs, findDecision, userMayRead } from "./lib/decisionAccess";
 import { bumpWindow } from "./ipRateLimit";
+import { pageAppValidator } from "./lib/pageAppValidator";
+import { resolvePageApp, teamAppsPolicy, type AppRelation, type AppsPolicy, type ResolvedPageApp } from "@codecast/shared/contracts/pageApp";
 
 // Superseded versions kept per artifact (beyond the current one). Old blobs
 // are snapshotted into artifact_versions on republish; past this cap the
@@ -83,6 +85,7 @@ function currentVersionRow(a: Doc<"artifacts">) {
     size: a.size,
     published_at: a.updated_at,
     edited_by: a.last_edited_by ?? null,
+    note: a.note ?? null,
   };
 }
 
@@ -94,6 +97,7 @@ function historyVersionRow(h: Doc<"artifact_versions">) {
     size: h.size,
     published_at: h.published_at,
     edited_by: h.edited_by ?? null,
+    note: h.note ?? null,
   };
 }
 
@@ -345,6 +349,7 @@ export const historyBySlug = internalQuery({
           storage_id: artifact.storage_id,
           source_storage_id: artifact.source_storage_id,
           kind: artifact.kind ?? "html",
+          app: artifact.app ?? null,
         },
         ...history
           .map((h) => ({
@@ -352,6 +357,7 @@ export const historyBySlug = internalQuery({
             storage_id: h.storage_id,
             source_storage_id: h.source_storage_id,
             kind: h.kind ?? artifact.kind ?? "html",
+            app: h.app ?? null,
           }))
           .sort((a, b) => b.version - a.version),
       ],
@@ -622,8 +628,11 @@ async function bumpVersion(
     session_short_id?: string;
     session_conversation_id?: Id<"conversations">;
     edited_by?: string;
+    note?: string;
     assets?: AssetInput;
     thumb_storage_id?: Id<"_storage">;
+    /** The new version's app manifest; undefined means it declares none. */
+    app?: Doc<"artifacts">["app"];
   },
 ): Promise<number> {
   const version = artifact.version + 1;
@@ -639,6 +648,8 @@ async function bumpVersion(
     session_short_id: artifact.session_short_id,
     // Who created the version being snapshotted (set when it was published).
     edited_by: artifact.last_edited_by,
+    note: artifact.note,
+    app: artifact.app,
   });
   const patch: Record<string, unknown> = {
     storage_id: next.storage_id,
@@ -650,6 +661,8 @@ async function bumpVersion(
     // Editor attribution for the NEW current version; cleared on owner
     // publishes so a later snapshot doesn't misattribute.
     last_edited_by: next.edited_by,
+    note: next.note,
+    app: next.app,
     updated_at: Date.now(),
   };
   if (next.kind !== undefined) patch.kind = next.kind === "html" ? undefined : next.kind;
@@ -731,6 +744,7 @@ export const upsertFromPublish = internalMutation({
     source_storage_id: v.optional(v.id("_storage")),
     session_short_id: v.optional(v.string()),
     session_conversation_id: v.optional(v.id("conversations")),
+    note: v.optional(v.string()),
     // Pre-minted by the action so it can hash passwords against the slug
     // before any db write. Used only when creating.
     slug: v.optional(v.string()),
@@ -738,6 +752,8 @@ export const upsertFromPublish = internalMutation({
     access: v.optional(accessPatchValidator),
     assets: v.optional(assetInputValidator),
     thumb_storage_id: v.optional(v.id("_storage")),
+    // The parsed "app" block of the page's declaration (shared/contracts/pageApp).
+    app: v.optional(pageAppValidator),
     // Evidence (the-line.md L6), already resolved by resolveEvidence: the task
     // and station this page was produced for. Absent fields leave a
     // republished page attached where it was.
@@ -802,8 +818,10 @@ export const upsertFromPublish = internalMutation({
         content_hash: args.content_hash,
         session_short_id: args.session_short_id,
         session_conversation_id: args.session_conversation_id,
+        note: args.note,
         assets: args.assets,
         thumb_storage_id: args.thumb_storage_id,
+        app: args.app,
       });
       const fresh = (await ctx.db.get(existing._id))!;
       return {
@@ -840,6 +858,8 @@ export const upsertFromPublish = internalMutation({
       session_conversation_id: args.session_conversation_id,
       owner_key: ownerKey,
       thumb_storage_id: args.thumb_storage_id,
+      note: args.note,
+      app: args.app,
       created_at: now,
       updated_at: now,
       ...accessPatch,
@@ -880,11 +900,15 @@ export const appendVersion = internalMutation({
     content_hash: v.optional(v.string()),
     edited_by: v.optional(v.string()),
     assets: v.optional(assetInputValidator),
+    // A rollback restores its version's manifest (null: that version declared
+    // none). Absent, as on an in-browser edit, the current one carries over.
+    app: v.optional(v.union(pageAppValidator, v.null())),
   },
   handler: async (ctx, args) => {
     const artifact = await ctx.db.get(args.artifact_id);
     if (!artifact) throw new Error("Page not found");
     const version = await bumpVersion(ctx, artifact, {
+      app: args.app === undefined ? artifact.app : (args.app ?? undefined),
       storage_id: args.storage_id,
       size: args.size,
       title: args.title ?? artifact.title,
@@ -1932,54 +1956,72 @@ async function visibleOwnersFor(ctx: { db: QueryCtx["db"] }, viewerId: Id<"users
 async function pageWorkspace(
   ctx: { db: QueryCtx["db"] },
   row: Doc<"artifacts">,
-  convs: Map<string, Doc<"conversations"> | null>,
+  // Docs already read for earlier pages (tasks, plans, conversations), by id:
+  // many pages share one session or task.
+  seen: Map<string, any>,
 ): Promise<WorkspaceKey> {
-  const bound = row.task_id ? await ctx.db.get(row.task_id) : row.plan_id ? await ctx.db.get(row.plan_id) : null;
+  const read = async (id: string | undefined) => {
+    if (!id) return null;
+    if (!seen.has(id)) seen.set(id, await ctx.db.get(id as any));
+    return seen.get(id) ?? null;
+  };
+  const bound = row.task_id ? await read(row.task_id) : row.plan_id ? await read(row.plan_id) : null;
   if (bound) return resolveWorkspaceKey(ctx, bound);
-  const cid = row.session_conversation_id;
-  let conv: Doc<"conversations"> | null = null;
-  if (cid) {
-    if (!convs.has(cid)) convs.set(cid, await ctx.db.get(cid));
-    conv = convs.get(cid) ?? null;
-  }
+  const conv: Doc<"conversations"> | null = await read(row.session_conversation_id);
   return computeWorkspaceKey({ user_id: row.user_id }, conv);
 }
 
 export type VisiblePage = { row: Doc<"artifacts">; workspace: WorkspaceKey; author: { name: string | null; image: string | null }; mine: boolean };
 
 /** The pages a viewer's gallery holds: their own, and teammates' pages whose
- *  workspace is a team they share. The one enumeration behind the app's Pages
- *  view and the MCP list_pages tool. */
-export async function pagesVisibleTo(ctx: { db: QueryCtx["db"] }, userId: Id<"users">): Promise<VisiblePage[]> {
-  const convs = new Map<string, Doc<"conversations"> | null>();
+ *  workspace is a team they share, each owner's newest first. The one
+ *  enumeration behind the app's Pages view and the MCP list_pages tool.
+ *  `perOwner` caps how many of each owner's pages are read: every page costs
+ *  reads to place in a workspace, and one account holds thousands. */
+export async function pagesVisibleTo(
+  ctx: { db: QueryCtx["db"] },
+  userId: Id<"users">,
+  opts: { perOwner?: number } = {},
+): Promise<VisiblePage[]> {
+  const seen = new Map<string, any>();
   const rows: VisiblePage[] = [];
+  const newestOf = (uid: Id<"users">) => {
+    const q = ctx.db
+      .query("artifacts")
+      .withIndex("by_user_updated", (q) => q.eq("user_id", uid))
+      .order("desc");
+    return opts.perOwner === undefined ? q.collect() : q.take(opts.perOwner);
+  };
 
   const viewer = await ctx.db.get(userId);
   const me = { name: viewer?.name ?? null, image: viewer?.image ?? null };
-  const mine = await ctx.db
-    .query("artifacts")
-    .withIndex("by_user", (q) => q.eq("user_id", userId))
-    .collect();
-  for (const row of mine) rows.push({ row, workspace: await pageWorkspace(ctx, row, convs), author: me, mine: true });
+  for (const row of await newestOf(userId)) {
+    rows.push({ row, workspace: await pageWorkspace(ctx, row, seen), author: me, mine: true });
+  }
 
   // Teammates' artifacts: visible in the gallery, but WITHOUT the secrets —
   // manage/edit keys belong to the owner alone. Team edit rights flow
   // through editForWeb (authed), not through key possession.
   for (const [uid, teams] of await visibleOwnersFor(ctx, userId)) {
-    const theirs = await ctx.db
-      .query("artifacts")
-      .withIndex("by_user", (q) => q.eq("user_id", uid))
-      .collect();
+    const theirs = await newestOf(uid);
     if (!theirs.length) continue;
     const user = await ctx.db.get(uid);
     const author = { name: user?.name ?? null, image: user?.image ?? null };
     for (const row of theirs) {
-      const workspace = await pageWorkspace(ctx, row, convs);
+      const workspace = await pageWorkspace(ctx, row, seen);
       if (teams.has(workspace)) rows.push({ row, workspace, author, mine: false });
     }
   }
   return rows;
 }
+
+// The gallery's read budget. Convex refuses a query past 4,096 reads, and an
+// account with 1,759 pages crossed it: every page costs a workspace read and
+// two enrichment reads (stats, comments). The gallery reads each owner's
+// newest GALLERY_SCAN_PER_OWNER pages and enriches the newest
+// GALLERY_LIMIT of those; older pages stay reachable by link and `cast publish ls`.
+export const GALLERY_SCAN_PER_OWNER = 300;
+export const GALLERY_LIMIT = 500;
 
 export const listForWeb = query({
   args: {},
@@ -1987,7 +2029,9 @@ export const listForWeb = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return { artifacts: [] };
 
-    const rows = await pagesVisibleTo(ctx, userId);
+    const rows = (await pagesVisibleTo(ctx, userId, { perOwner: GALLERY_SCAN_PER_OWNER }))
+      .sort((a, b) => b.row.updated_at - a.row.updated_at)
+      .slice(0, GALLERY_LIMIT);
     const out = [];
     for (const { row, workspace, author, mine: isMine } of rows) {
       const stats = await ctx.db
@@ -2017,7 +2061,6 @@ export const listForWeb = query({
         comments_open: comments.filter((c) => c.status === "open").length,
       });
     }
-    out.sort((a, b) => b.updated_at - a.updated_at);
     return { artifacts: out };
   },
 });
@@ -2140,6 +2183,139 @@ export const embedInfo = query({
   },
 });
 
+// ── Installed apps (docs/architecture/installed-apps.md) ──────────────────
+
+export type GateKeys = { k?: string; e?: string; m?: string };
+
+/** What a host installs a page as, for one viewer: the manifest with its defaults, the icon, and what policy allows. */
+export type AppInfo = {
+  slug: string;
+  title: string;
+  version: number;
+  updated_at: number;
+  app: ResolvedPageApp;
+  /** Who made it, for the install sheet. */
+  owner: { name: string | null };
+  /** PNG icon URLs by size, carrying the gate keys the page needs. */
+  icons: { "512": string; "1024": string };
+  relation: AppRelation;
+  policy: AppsPolicy;
+};
+
+/** The page's icon route at `size`, with the gate keys appended. */
+function appIconUrl(slug: string, size: number, gate: GateKeys): string {
+  const q = new URLSearchParams({ icon: String(size) });
+  for (const k of ["k", "e", "m"] as const) if (gate[k]) q.set(k, gate[k]!);
+  return `${artifactUrl(slug)}?${q}`;
+}
+
+/** The apps policy of the team whose workspace the page is in (a personal page allows everything). */
+async function pageAppsPolicy(ctx: { db: QueryCtx["db"] }, artifact: Doc<"artifacts">): Promise<AppsPolicy> {
+  const workspace = await pageWorkspace(ctx, artifact, new Map());
+  if (!workspace.startsWith("team:")) return teamAppsPolicy(null);
+  const teamId = ctx.db.normalizeId("teams", workspace.slice("team:".length));
+  return teamAppsPolicy((teamId && (await ctx.db.get(teamId))) || {});
+}
+
+/**
+ * Whether the page bar offers Install as app: the page's own policy only,
+ * read without auth, because the branded document is cached for every viewer.
+ */
+export const pageInstallAllowed = internalQuery({
+  args: { artifact_id: v.id("artifacts") },
+  handler: async (ctx, args): Promise<boolean> => {
+    const artifact = await ctx.db.get(args.artifact_id);
+    return artifact ? (await pageAppsPolicy(ctx, artifact)).install : false;
+  },
+});
+
+/**
+ * A page as an installed app for `viewerId` (null: nobody proved who they
+ * are). The relation is the gallery's rule: the owner, a teammate who sees
+ * the page (teammatesWhoCanSee), or anyone else. Policy: full access follows
+ * the policy of the team whose workspace the page is in (a personal page
+ * allows it); installing also stops when any team the viewer belongs to
+ * turned installs off, since that setting is about its members.
+ */
+export async function appInfoFor(ctx: { db: QueryCtx["db"] }, artifact: Doc<"artifacts">, viewerId: Id<"users"> | null, gate: GateKeys): Promise<AppInfo> {
+  const pagePolicy = await pageAppsPolicy(ctx, artifact);
+  const relation: AppRelation = !viewerId
+    ? "anonymous"
+    : viewerId === artifact.user_id
+      ? "owner"
+      : (await teammatesWhoCanSee(ctx, artifact)).has(String(viewerId))
+        ? "team"
+        : "other";
+  let install = pagePolicy.install;
+  if (install && viewerId) {
+    const memberships = await ctx.db.query("team_memberships").withIndex("by_user_id", (q) => q.eq("user_id", viewerId)).collect();
+    for (const m of memberships) {
+      const team = await ctx.db.get(m.team_id);
+      if (team && !team.deleted_at && !teamAppsPolicy(team).install) {
+        install = false;
+        break;
+      }
+    }
+  }
+  const owner = await ctx.db.get(artifact.user_id);
+  return {
+    slug: artifact.slug,
+    title: artifact.title,
+    version: artifact.version,
+    updated_at: artifact.updated_at,
+    app: resolvePageApp(artifact.app, artifact.title),
+    owner: { name: owner ? commenterDisplayName(owner) : null },
+    icons: { "512": appIconUrl(artifact.slug, 512, gate), "1024": appIconUrl(artifact.slug, 1024, gate) },
+    relation,
+    policy: { install, fullAccess: pagePolicy.fullAccess },
+  };
+}
+
+/**
+ * For the page route's ?app=1, after its gates admitted the request. The
+ * viewer is whoever the request proves: the app's own sign-in (a Convex auth
+ * token as `Authorization: Bearer`), else the page's identity token (#i=,
+ * minted by mintCommentIdentity), else the holder of a team gate's member
+ * token. None of them: anonymous.
+ */
+export const appInfoBySlug = internalQuery({
+  args: { slug: v.string(), identity_token: v.optional(v.string()), gate: v.object({ k: v.optional(v.string()), e: v.optional(v.string()), m: v.optional(v.string()) }) },
+  handler: async (ctx, args): Promise<AppInfo | null> => {
+    const artifact = await ctx.db.query("artifacts").withIndex("by_slug", (q) => q.eq("slug", args.slug)).first();
+    if (!artifact) return null;
+    let viewerId: Id<"users"> | null = await getAuthUserId(ctx).catch(() => null);
+    if (!viewerId && args.identity_token) viewerId = (await resolveCommentIdentity(ctx, artifact._id, args.identity_token))?.user._id ?? null;
+    if (!viewerId && args.gate.m) {
+      const holder = await mTokenHolder(artifact, args.gate.m);
+      viewerId = holder ? ctx.db.normalizeId("users", holder) : null;
+    }
+    return await appInfoFor(ctx, artifact, viewerId, args.gate);
+  },
+});
+
+/**
+ * The same answer for the signed-in app (the install sheet, Settings >
+ * Installed apps), live. The page's gates apply as on every page read
+ * (pageAdmission); `gate` is the keys a host stores for the install: the
+ * presented ones, else those the app hands this reader.
+ */
+export const appInfo = query({
+  args: { slug: v.string(), k: v.optional(v.string()), e: v.optional(v.string()), m: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<(AppInfo & { gate: GateKeys }) | { error: string }> => {
+    const artifact = await ctx.db.query("artifacts").withIndex("by_slug", (q) => q.eq("slug", args.slug)).first();
+    if (!artifact) return { error: "Page not found" };
+    const admission = await pageAdmission(ctx, artifact, { k: args.k, e: args.e, m: args.m });
+    if (admission.blocked) return { error: admission.blocked };
+    const handed = await keysHandedTo(ctx, artifact, admission.role, admission.identity);
+    const gate: GateKeys = {};
+    for (const k of ["k", "e", "m"] as const) {
+      const key = args[k] ?? handed?.[k];
+      if (key) gate[k] = key;
+    }
+    return { ...(await appInfoFor(ctx, artifact, admission.identity?.user._id ?? null, gate)), gate };
+  },
+});
+
 /** Whether the viewer may read the decision `ref` names and that decision filed the page `slug`. */
 async function readsDecisionFiling(ctx: QueryCtx, userId: Id<"users">, slug: string, ref: string | undefined): Promise<boolean> {
   if (!ref) return false;
@@ -2185,5 +2361,55 @@ export const getShared = query({
       gated: false,
       user: user ? { name: user.name, image: user.image } : null,
     };
+  },
+});
+
+// The phone's page screen (mobile app/page/[slug].tsx) reads a page's discussion here, in the shape the store's
+// pageThreads rows hold (threadPageCodeKinds pageKind.load), so the reply stub addPageComment writes and this push
+// meet in one row. Who sees what follows the page itself: a reader the page admits sees its open comments, as
+// ?meta=1 shows every viewer; the owner and teammates who may steer its agent see the resolved ones too.
+export const discussionForApp = query({
+  args: { slug: v.string(), decision: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return null;
+    const artifact = await ctx.db.query("artifacts").withIndex("by_slug", (q) => q.eq("slug", args.slug)).first();
+    if (!artifact || isExpired(artifact)) return null;
+    if (isGated(artifact) && !(await unlockKeys(ctx, userId, artifact, args.decision))) return null;
+    const { role } = await accountAdmission(ctx, artifact, userId);
+    const rows = await ctx.db
+      .query("artifact_comments")
+      .withIndex("by_artifact", (q) => q.eq("artifact_id", artifact._id))
+      .collect();
+    const comments = rows
+      .filter((c) => c.status === "open" || !!role)
+      .sort((a, b) => a.created_at - b.created_at)
+      .map(({ author_email: _email, ...c }) => c);
+    return {
+      _id: String(artifact._id),
+      slug: artifact.slug,
+      title: artifact.title,
+      kind: artifact.kind,
+      user_id: String(artifact.user_id),
+      updated_at: artifact.updated_at,
+      comments_disabled: !!artifact.comments_disabled,
+      comments,
+    };
+  },
+});
+
+// Resolve or reopen one comment from inside the app, as the page's owner. The served page resolves through its
+// owner_key (artifactsHttp manage → applyManage); the app holds the owner's account instead.
+export const setCommentStatusForApp = mutation({
+  args: { comment_id: v.id("artifact_comments"), resolved: v.boolean() },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Sign in required");
+    const comment = await ctx.db.get(args.comment_id);
+    if (!comment) return { ok: false as const };
+    const artifact = await ctx.db.get(comment.artifact_id);
+    if (!artifact || artifact.user_id !== userId) throw new Error("Only the page owner can resolve comments");
+    await ctx.db.patch(comment._id, { status: args.resolved ? "resolved" : "open" });
+    return { ok: true as const };
   },
 });

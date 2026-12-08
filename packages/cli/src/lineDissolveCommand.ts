@@ -14,6 +14,8 @@
 //                                that reopens the problem instead of sitting in it closed.
 //   draw                         dropped: a judge-route problem whose ruled findings the published
 //                                judge does not file again (at most 1 in 5 runs): no fix to make
+//   quiet                        dropped: nobody reported it again for weeks; closed as of now,
+//                                so its next finding reopens it, like the bar's quiet close
 //   coaching    --into or-N      done: no code or prompt to change; a person on Union's side
 //                                had what they needed and did not act on it, so the role
 //                                that coaches them owns it
@@ -46,6 +48,7 @@ export function dissolveClose(kind: string, into: string, note: string, landed: 
   const task = TASK.exec(into)?.[0] ?? TASK.exec(note)?.[0];
   const waitOn = (why: string): DissolveClose => (task ? { outcome: "waiting", into: task, note } : { error: `${why}: name the task that owns the fix (--into ct-N), or the problem stays open` });
   if (k === "judge_defect") return { outcome: "dropped", note: `Dropped: the judge was wrong. ${note}`.trim() };
+  if (k === "quiet") return { outcome: "dropped", note };
   if (k === "draw") return { outcome: "dropped", note: `Dropped: the judge does not repeat these findings. ${note}`.trim() };
   if (k === "coaching") return /^or-\d+$/i.test(into.trim()) ? { outcome: "coaching", into: into.trim(), note } : { error: "coaching names the role that coaches the people involved (--into or-N)" };
   if (k === "known_cause") return TASK.exec(into)?.[0] ? { outcome: "merged", into: TASK.exec(into)![0], note } : { error: "known_cause names the problem that holds it (--into ct-N)" };
@@ -84,10 +87,10 @@ export function registerLineDissolveCommand(line: Command, deps: PublishDeps): v
   line
     .command("dissolve <task>")
     .description("Close a problem that needs no new fix, with the outcome its reason earns: dropped (judge wrong), merged (another problem holds it), waiting on the task whose fix has not landed, or done")
-    .requiredOption("--kind <kind>", "The dissolution's kind: judge_defect, known_cause, in_flight, already_fixed, historical, coaching, draw")
+    .requiredOption("--kind <kind>", "The dissolution's kind: judge_defect, known_cause, in_flight, already_fixed, historical, coaching, draw, quiet")
     .option("--into <ref>", "The problem, task, commit or branch it dissolved into")
     .option("-m, --message <text>", "The closing note a person reads on the problem", "")
-    .option("--fixed-at <date>", "When the fix went live (ISO date or time); defaults to the newest named commit on origin/main for already_fixed and historical")
+    .option("--fixed-at <date>", "When the fix went live (ISO date or time); defaults to the newest named commit on origin/main for already_fixed and historical, and to now for quiet")
     .option("--json", "Machine-readable output")
     .action(async (task: string, options: { kind: string; into?: string; message: string; fixedAt?: string; json?: boolean }) => {
       const into = options.into?.trim() ?? "";
@@ -102,7 +105,7 @@ export function registerLineDissolveCommand(line: Command, deps: PublishDeps): v
         console.error(fmt.error(`${task}: --fixed-at ${options.fixedAt} is not a date`));
         process.exit(1);
       }
-      const fixed = options.fixedAt ? given : ["already_fixed", "historical"].includes(options.kind.trim()) ? fixLandedAt(cwd, `${into} ${options.message}`) : null;
+      const fixed = options.fixedAt ? given : options.kind.trim() === "quiet" ? Date.now() : ["already_fixed", "historical"].includes(options.kind.trim()) ? fixLandedAt(cwd, `${into} ${options.message}`) : null;
       const result = await apiPost(deps, "/cli/line/dissolve", { task, kind: options.kind.trim(), ...close, ...(fixed ? { fixed_at: fixed } : {}) });
       if (options.json) return console.log(JSON.stringify(result, null, 2));
       const how = result.outcome === "merged" ? `merged into ${result.into} (${result.moved} reports moved)` : result.outcome === "coaching" ? `done, for coaching by ${result.owner}` : result.outcome === "waiting" ? (result.status === "done" ? `done with ${result.into}` : `waiting on ${result.into}`) : result.status;

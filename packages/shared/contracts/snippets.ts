@@ -608,10 +608,11 @@ export const PUBLISH_SNIPPET_END = "<!-- /codecast-publish -->";
 export const PUBLISH_SNIPPET = `
 ## Publishing pages (cast publish)
 
-Publish a report, dashboard, mockup or app with \`cast publish <file|dir>\` and put its URL in your reply. A URL alone on its line embeds the live page at the conversation's width; inside a sentence it renders as a titled pill. Republishing a path keeps its URL and versions. Markdown renders as a reading page; a directory needs an \`index.html\`.
+Publish a report, dashboard, mockup or app with \`cast publish <file|dir>\` and put its URL in your reply. A URL alone on its line embeds the live page at the conversation's width; inside a sentence it renders as a titled pill. Republishing a path keeps its URL and versions, and takes \`-m "what changed"\`: one line shown in the page's history and diff. Markdown renders as a reading page; a directory needs an \`index.html\`.
 
 \`\`\`bash
 cast publish report.html [--task ct-N]   # → https://codecast.sh/a/<slug>; --task attaches it as evidence
+cast publish report.html -m "Add Q3 row" # a new version of a page that exists needs its note
 cast publish comments <target>           # viewer feedback: revise, republish, then resolve
 cast publish set <target> --expires 7d   # change settings without republishing
 \`\`\`
@@ -633,7 +634,7 @@ cast publish ls | rm <target> | open <target>
 
 \`[caption](url)\` adds your own caption to an embedded page. An embed opens 420px tall, or shorter when the page is, and the reader can expand or drag it; when the page needs a set height to read (a dashboard that should show whole), declare it in the page's head: \`<meta name="codecast:height" content="640">\`. Video and audio in a bundle upload to media hosting and keep their relative paths; \`<video controls>\` plays in the styled cast player (\`cast publish video\` covers chapters and skinning).
 
-Versions are viewable (\`?v=N\`), diffable (\`?diff=A..B\`), restorable. \`--new\` mints a separate URL, \`--title\` overrides the title, \`--url\` prints only the page URL, and every command takes \`--json\`. The manage URL prints on the first publish only; \`cast publish links\` reprints it. Everything the page's owner panel does is also a command, so you need neither the file nor a browser (\`<target>\` is a slug or a path):
+Versions are viewable (\`?v=N\`), diffable (\`?diff=A..B\`), restorable. Every new version of a page that exists needs \`-m\` with one line on what changed (up to 280 characters); the history panel, \`cast publish versions\` and the diff page show it. Under \`--watch\` each save reuses that note. \`--new\` mints a separate URL, \`--title\` overrides the title, \`--url\` prints only the page URL, and every command takes \`--json\`. The manage URL prints on the first publish only; \`cast publish links\` reprints it. Everything the page's owner panel does is also a command, so you need neither the file nor a browser (\`<target>\` is a slug or a path):
 
 \`\`\`bash
 cast publish versions <target>              # history + rollback/diff hints

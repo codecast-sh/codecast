@@ -59,10 +59,23 @@ type HistoryVersion = {
   size: number;
   published_at: number;
   edited_by: string | null;
+  note: string | null;
   storage_id: Id<"_storage">;
   source_storage_id?: Id<"_storage">;
   kind?: string;
 };
+
+export const MAX_VERSION_NOTE_CHARS = 280;
+
+export function versionNote(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const text = raw.replace(/\s+/g, " ").trim();
+  return text ? text.slice(0, MAX_VERSION_NOTE_CHARS) : undefined;
+}
+
+export function missingNoteError(currentVersion: number): string {
+  return `This page is at v${currentVersion}; a new version needs a short note on what changed: cast publish <file> -m "what changed"`;
+}
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -394,6 +407,7 @@ export const publish = httpAction(async (ctx, request) => {
     const body = await request.json();
     const { api_token, content, title, source_path, force_new, kind: rawKind, files, session_ref, access, thumb_b64, task, plan, data } = body;
     if (!api_token || !title) return json({ error: "Missing api_token or title" }, 400);
+    const note = versionNote(body.note);
     const kind = rawKind === "markdown" || rawKind === "bundle" ? rawKind : "html";
     if (kind !== "bundle" && typeof content !== "string") return json({ error: "Missing content" }, 400);
     if (kind === "bundle" && (!Array.isArray(files) || !files.length)) return json({ error: "Bundle publish needs files[]" }, 400);
@@ -596,6 +610,12 @@ export const publish = httpAction(async (ctx, request) => {
       });
     }
 
+    // Only clients that send the field are held to it: older CLIs and the
+    // programmatic publishers (decide, motion, org templates) omit it.
+    if (existing && "note" in body && !note && existing.content_hash !== contentHash) {
+      return json({ error: missingNoteError(existing.version) }, 400);
+    }
+
     // --- Store blobs ---
     const storageId = await ctx.storage.store(new Blob([docHtml], { type: "text/html; charset=utf-8" }));
     const sourceStorageId =
@@ -633,6 +653,7 @@ export const publish = httpAction(async (ctx, request) => {
       source_storage_id: sourceStorageId,
       session_short_id: sessionShortId,
       session_conversation_id: sessionConversationId as never,
+      note,
       slug,
       owner_key: ownerKey,
       access: accessSet as never,
@@ -1200,6 +1221,7 @@ export const serve = httpAction(async (ctx, request) => {
           size: x.size,
           published_at: x.published_at,
           edited_by: x.edited_by,
+          note: x.note,
         })),
       }),
       {
@@ -1310,8 +1332,13 @@ export const serve = httpAction(async (ctx, request) => {
     const [textA, textB] = [await load(va), await load(vb)];
     if (textA.length > 600_000 || textB.length > 600_000) return notFound("These versions are too large to diff in the browser");
     const { ops } = lineDiff(textA, textB);
+    const [lo, hi] = a < b ? [a, b] : [b, a];
+    const notes = (art.versions as HistoryVersion[])
+      .filter((x) => x.version > lo && x.version <= hi)
+      .sort((x, y) => x.version - y.version)
+      .map((x) => ({ version: x.version, note: x.note, edited_by: x.edited_by, published_at: x.published_at }));
     return htmlResponse(
-      diffPage({ slug, title: artifact.title, a, b, ops, apiBase, shareUrl }),
+      diffPage({ slug, title: artifact.title, a, b, ops, notes, apiBase, shareUrl }),
       200,
       cachePolicy(artifact),
     );

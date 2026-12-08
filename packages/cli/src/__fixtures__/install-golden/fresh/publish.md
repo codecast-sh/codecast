@@ -1,10 +1,11 @@
 
 ## Publishing pages (cast publish)
 
-Publish a report, dashboard, mockup or app with `cast publish <file|dir>` and put its URL in your reply. A URL alone on its line embeds the live page at the conversation's width; inside a sentence it renders as a titled pill. Republishing a path keeps its URL and versions. Markdown renders as a reading page; a directory needs an `index.html`.
+Publish a report, dashboard, mockup or app with `cast publish <file|dir>` and put its URL in your reply. A URL alone on its line embeds the live page at the conversation's width; inside a sentence it renders as a titled pill. Republishing a path keeps its URL and versions, and takes `-m "what changed"`: one line shown in the page's history and diff. Markdown renders as a reading page; a directory needs an `index.html`.
 
 ```bash
 cast publish report.html [--task ct-N]   # → https://codecast.sh/a/<slug>; --task attaches it as evidence
+cast publish report.html -m "Add Q3 row" # a new version of a page that exists needs its note
 cast publish comments <target>           # viewer feedback: revise, republish, then resolve
 cast publish set <target> --expires 7d   # change settings without republishing
 ```
