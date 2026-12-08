@@ -6,6 +6,7 @@ import { jointAuthors } from "@codecast/shared/contracts/jointMessage";
 import { useInboxStore } from "../../store/inboxStore";
 import { heldQueueRowsOf, partsOf, type QueueRow } from "../../lib/sharedQueue";
 import { PresenceAvatar } from "../PresenceFacepile";
+import { deliverNow } from "../../lib/sendWait";
 
 // Messages held for the end of the agent's turn ("Queue for later", ⌘↵),
 // from every person in the session, in the order the session will take them,
@@ -36,8 +37,7 @@ export const SharedQueue = memo(function SharedQueue({ conversationId, canSteerQ
   // stops the turn so the daemon takes the head of the line next.
   const interruptWith = (row: QueueRow) => {
     if (rows[0] !== row) move(row, rows[0].message_id);
-    release();
-    st.sendEscape(conversationId);
+    deliverNow(st, conversationId, "held");
   };
 
   return (

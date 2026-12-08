@@ -175,6 +175,55 @@ describe("the Modern card, mounted", () => {
     expect(mutations).toBe(0);
   });
 
+  test("a message waiting on the agent's turn says so, and Send now stops the turn the way Up next does (ct-107059)", async () => {
+    const real = { releaseQueued: useInboxStore.getState().releaseQueued, sendEscape: useInboxStore.getState().sendEscape };
+    const store: string[] = [];
+    useInboxStore.setState({
+      releaseQueued: ((id: string) => { store.push(`release ${id}`); }) as any,
+      sendEscape: (async (id: string) => { store.push(`escape ${id}`); }) as any,
+    });
+    // Drawn in the Working section, where a busy agent's card sits.
+    await act(async () => { root.render(card({ sectionStatus: undefined, variant: "working" })); });
+    const reason = () => host.querySelector("[data-mc-line2] p")!.textContent ?? "";
+    const button = () => host.querySelector("[data-mc-deliver-now]");
+    expect(button()).toBeNull();
+
+    // Held for the end of the turn ("Queue for later"): released, then the turn stops.
+    await act(async () => {
+      useInboxStore.setState({ pendingMessageStatus: { [ID]: { _id: ID, conversation_id: ID, inflight: [{ message_id: "m1", created_at: NOW, status: "held", queued: true, content: "and the tests?" }] } } } as any);
+    });
+    expect(reason()).toContain("Up next");
+    expect(button()!.getAttribute("data-mc-deliver-now")).toBe("held");
+    calls.length = 0;
+    await press(button());
+    expect(store).toEqual([`release ${ID}`, `escape ${ID}`]);
+    expect(calls).toEqual([]);
+
+    // A send to an agent mid-turn: it sits in the agent's input until the turn
+    // ends, so the press only stops the turn.
+    store.length = 0;
+    await act(async () => {
+      useInboxStore.getState().syncTable("pendingMessageStatus" as any, [{ _id: ID, conversation_id: ID, inflight: [] }] as any);
+      const current = useInboxStore.getState().sessions[ID] as any;
+      useInboxStore.getState().syncTable("sessions", [{ ...current, agent_status: "working", is_idle: false, agent_status_updated_at: Date.now(), updated_at: Date.now() }] as any, { isDelta: true } as any);
+      useInboxStore.setState({ pendingMessages: { [ID]: [{ _id: "optimistic_1", role: "user", content: "are you there?", timestamp: Date.now() }] } } as any);
+    });
+    // The panel hands the card the store's row.
+    const busy = useInboxStore.getState().sessions[ID];
+    await act(async () => { root.render(card({ session: busy, sectionStatus: undefined, variant: "working" })); });
+    expect(reason()).toContain("Waiting on its turn");
+    expect(button()!.getAttribute("data-mc-deliver-now")).toBe("in_input");
+    await press(button());
+    expect(store).toEqual([`escape ${ID}`]);
+
+    // Settled: no reason about the send, no control.
+    await act(async () => { useInboxStore.setState({ pendingMessages: {} } as any); });
+    expect(button()).toBeNull();
+    expect(reason()).not.toContain("Waiting on its turn");
+    useInboxStore.setState(real as any);
+    await act(async () => { root.render(card()); });
+  });
+
   test("a set-aside card offers Restore and Kill in the same row", async () => {
     await act(async () => { root.render(card({ variant: "stashed", onRestore: (id: string) => calls.push(`restore ${id}`), onKill: (id: string) => calls.push(`kill-aside ${id}`), onClose: undefined, onPin: undefined })); });
     const tools = host.querySelector("[data-mc-tools]")!;

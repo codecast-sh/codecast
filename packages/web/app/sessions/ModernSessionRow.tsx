@@ -4,6 +4,9 @@ import { railRowPlacement, useInboxStore, type InboxSession } from "../../store/
 import { placedStatusOf } from "../../lib/railActivity";
 import { sessionStatusOf, SESSION_STATUS, type SessionStatus } from "../../lib/sessionStatus";
 import { sessionCardLine } from "../../lib/sessionCardLine";
+import { isHostedAgentType } from "@codecast/shared/contracts";
+import { sendWaitOf, sendWaitSig } from "../../lib/sendWait";
+import { DeliverNowButton } from "../../components/inbox/DeliverNowButton";
 import { SessionStatusMark, SessionStatusWord } from "../../components/inbox/SessionStatusMark";
 import { HibernatedMarker } from "../../components/HibernatedMarker";
 import { Button } from "../../components/ui/button";
@@ -90,7 +93,10 @@ export function ModernSessionsRow({ row, inbox, now, busy, expanded, parking, on
     ? placedStatusOf(useInboxStore.getState(), { row: inbox, placement: railRowPlacement(inbox, now), now })
     // No inbox row (a tmux-only process): what its live status says.
     : sessionStatusOf({ row: { agent_status: row.agent_status, message_count: row.message_count ?? 1, updated_at: row.lastActiveAt, last_heartbeat: row.last_heartbeat }, now });
-  const line = inbox ? sessionCardLine({ row: inbox, status, now }) : null;
+  // What its outgoing message waits on wakes the row; the line reads it from the store.
+  useInboxStore((s) => sendWaitSig(s as never, inbox?._id ?? ""));
+  const sendWait = inbox ? sendWaitOf(useInboxStore.getState() as never, inbox._id) : undefined;
+  const line = inbox ? sessionCardLine({ row: inbox, status, now, live: sendWait, hosted: isHostedAgentType(inbox.agent_type) }) : null;
   const meta = SESSION_STATUS[status];
   const title = row.conversation_title || row.tmux_session || row.session_id.slice(0, 12);
   const about = row.headline || row.last_message_preview || line?.text || "";
@@ -158,7 +164,7 @@ export function ModernSessionsRow({ row, inbox, now, busy, expanded, parking, on
         </div>
         <p className="mt-1 truncate pl-6 text-ui" title={[line?.reasonTitle, about].filter(Boolean).join("\n") || meta.meaning}>
           <SessionStatusWord status={status} className="font-medium" />
-          {line?.reason && <span className={meta.text}><span aria-hidden className="text-sol-text-dim"> · </span>{line.reason}</span>}
+          {line?.reason && <span className={meta.text}><span aria-hidden className="text-sol-text-dim"> · </span>{line.reason}{inbox && <DeliverNowButton sessionId={inbox._id} line={line} />}</span>}
           {about && <span className="text-sol-text-muted"><span aria-hidden className="text-sol-text-dim"> · </span>{!row.headline && row.last_message_role ? `${row.last_message_role}: ` : ""}{about}</span>}
         </p>
         <div className="mt-1 truncate pl-6 font-mono text-meta text-sol-text-dim">{facts.join(" · ")}</div>

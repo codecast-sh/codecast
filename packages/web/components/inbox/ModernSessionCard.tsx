@@ -38,6 +38,7 @@ import { withOwnerShown } from "../../lib/withOwner";
 import "./modernSessionCard.css";
 import { PriorityRankChip } from "./PriorityRankChip";
 import { useQueuedPlace } from "../../hooks/useWorkQueue";
+import { DeliverNowButton } from "./DeliverNowButton";
 
 // The inbox session card in the Modern style: the same props as SessionCardView
 // (SessionCard chooses between them by the person's style), drawn for a glance.
@@ -160,7 +161,7 @@ export function ModernSessionCardView({
     row: session,
     status,
     now,
-    live: { pendingSend: isPendingSend, blocked, asking: liveness.asking, restarting: liveness.restarting && !liveness.isLive, asksOk: liveness.asksOk, stoppedKind: liveness.stopped ?? null },
+    live: { pendingSend: isPendingSend, blocked, asking: liveness.asking, restarting: liveness.restarting && !liveness.isLive, asksOk: liveness.asksOk, stoppedKind: liveness.stopped ?? null, heldForTurn: liveness.heldForTurn },
     stateLine: stateView?.cardLine,
     summary: sessionCardSummary(session),
     prompt: cleanUserMessage(session.last_user_message),
@@ -373,7 +374,7 @@ export function ModernSessionCardView({
             {statusWordShown && <SessionStatusWord status={status} word={withOwner} title={withOwner ? "" : meta.meaning} className="font-medium" />}
             {line.reason && <span className={meta.text}>{statusWordShown && <span aria-hidden className="text-sol-text-dim"> · </span>}{line.queuedPlace
               ? <Link href="/resources#queue" data-mc-queued={line.queuedPlace} onClick={(e) => e.stopPropagation()} className={`${SESSION_STATUS.dormant.text} underline decoration-sol-text-dim/50 underline-offset-2 hover:decoration-current`}>{line.reason}</Link>
-              : line.reason}</span>}
+              : line.reason}<DeliverNowButton sessionId={session._id} line={line} /></span>}
             {line.text && (
               <span className="text-sol-text-muted">
                 {(statusWordShown || line.reason) && <span aria-hidden className="text-sol-text-dim"> · </span>}

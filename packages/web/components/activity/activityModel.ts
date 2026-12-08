@@ -13,6 +13,7 @@ import type { ExternalEventRecord } from "../../lib/externalEventRecord";
 import { prPath, shepherdStyle, type ExternalEventAccent } from "../../lib/externalEvents";
 import { PR_STATE_OF_KIND, SESSION_COMMIT_KINDS, SESSION_PUSH_KIND, prThreadKey as prKey, type PrStateWord } from "../../lib/externalEventOutcomes";
 import type { SessionStatus } from "../../lib/sessionStatus";
+import type { DeliverNow } from "../../lib/sendWait";
 import { extractWorkspace, formatDate } from "../feed/activityFeedFormat";
 
 export type ActivityActor = { id: string; name: string; image: string | null };
@@ -54,6 +55,8 @@ export type ActivityItem = {
   line: string;
   /** Why the state is what it is ("API error", "Decision"), when there is one. */
   reason: string | null;
+  /** The reason is a message waiting on the agent's turn: the row offers to deliver it now (lib/sendWait). */
+  deliverNow?: DeliverNow | null;
   status: SessionStatus;
   actor: ActivityActor;
   project: string | null;
@@ -285,6 +288,7 @@ export function makeItem(input: {
   conv: Conversation;
   status: SessionStatus;
   reason: string | null;
+  deliverNow?: DeliverNow | null;
   line: string;
   title: string;
   actor: ActivityActor;
@@ -296,7 +300,7 @@ export function makeItem(input: {
   const project = extractWorkspace(conv.project_path) ?? extractWorkspace(conv.git_root) ?? null;
   const at = conv.updated_at || conv.started_at || 0;
   const sig = [
-    status, input.title, input.line, input.reason ?? "", at, input.actor.id, input.actor.name, input.actor.image ?? "",
+    status, input.title, input.line, input.reason ?? "", input.deliverNow ?? "", at, input.actor.id, input.actor.name, input.actor.image ?? "",
     project ?? "", input.hiddenFromTeam ? 1 : 0, conv.message_count ?? 0, conv.subtitle ?? "", branchOf(conv) ?? "",
     outcomesSig(outcomes),
   ].join("\u0001");
@@ -305,6 +309,7 @@ export function makeItem(input: {
     title: input.title,
     line: input.line,
     reason: input.reason,
+    deliverNow: input.deliverNow ?? null,
     status,
     actor: input.actor,
     project,

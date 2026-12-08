@@ -7,7 +7,10 @@
 
 import type { NoticeKind } from "@codecast/shared/contracts/assistant";
 import { queuedWords, ranSinceStashWords } from "@codecast/shared/contracts";
+import { MID_TURN_AGENT_STATUSES } from "@codecast/shared/contracts";
 import { NOTICE_ROW_WORD } from "./hostedNotice";
+import { agentStatusAt } from "./liveness";
+import type { DeliverNow } from "./sendWait";
 import { sessionStartupState } from "./sessionLifecycle";
 import { statusFailure, type SessionStatus, type StatusLive, type StatusRow } from "./sessionStatus";
 
@@ -30,6 +33,8 @@ export type CardLineInput = {
     asksOk?: boolean;
     /** The stop notice a hosted turn ended on. */
     stoppedKind?: NoticeKind | null;
+    /** A message is held for the end of the agent's turn (lib/sendWait). */
+    heldForTurn?: boolean;
   };
   /** The agent's pinned line (lib/threadState cardLine), when fresh. */
   stateLine?: string | null;
@@ -59,6 +64,8 @@ export type CardLine = {
   rest: string[];
   /** The reason is its place in the work queue: the card draws the moon and links the reason to the queue. */
   queuedPlace: number | null;
+  /** The reason is a message waiting on the agent's turn: the row offers to stop the turn and deliver it (lib/sendWait deliverNow). */
+  deliverNow: DeliverNow | null;
 };
 
 const MERGE_WORDS: Record<string, string> = {
@@ -75,7 +82,7 @@ export function snoozeUntilWords(until: number): string {
   return new Date(until).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
-type Reason = { reason: string | null; reasonTitle?: string; queuedPlace?: number };
+type Reason = { reason: string | null; reasonTitle?: string; queuedPlace?: number; deliverNow?: DeliverNow };
 
 function reasonOf(input: CardLineInput): Reason {
   const { row, status, now } = input;
@@ -86,7 +93,16 @@ function reasonOf(input: CardLineInput): Reason {
     if (live.restarting) return { reason: "Restarting", reasonTitle: "Kill and restart in flight" };
     // Its first message is held while it waits for a machine, so the queue outranks "Sending".
     if (input.queuedPlace && row.subagent_slot !== "queued") return { reason: queuedWords(input.queuedPlace), reasonTitle: "Waiting for a machine with room. Open the queue on Resources.", queuedPlace: input.queuedPlace };
-    if (live.pendingSend && !input.hosted) return { reason: "Sending", reasonTitle: "Sent; waiting for the agent to confirm delivery" };
+    if (!input.hosted) {
+      // A message waiting on the agent's turn says which wait it is, and the
+      // row offers to stop the turn: one held for the turn's end, and a send
+      // to an agent mid-turn, which the daemon types into its input to go in
+      // after the current step or when the turn ends. Only a send with no
+      // turn in its way is still on its way.
+      if (live.heldForTurn) return { reason: "Up next", reasonTitle: "Held until this turn ends. Send now stops the turn and delivers it.", deliverNow: "held" };
+      if (live.pendingSend && MID_TURN_AGENT_STATUSES.has(agentStatusAt(row, now) ?? "")) return { reason: "Waiting on its turn", reasonTitle: "The agent is mid-turn: it takes your message after its current step, or when the turn ends. Send now stops the turn and delivers it.", deliverNow: "in_input" };
+      if (live.pendingSend) return { reason: "Sending", reasonTitle: "Sent; waiting for the agent to confirm delivery" };
+    }
     if (row.subagent_slot === "queued") return { reason: "Queued", reasonTitle: "Waiting for a subagent slot" };
   }
   switch (status) {
@@ -139,7 +155,7 @@ function ranSinceStash(row: StatusRow, now: number): { reason: string | null; re
 
 /** The card's second line. */
 export function sessionCardLine(input: CardLineInput): CardLine {
-  const { reason, reasonTitle, queuedPlace } = reasonOf(input);
+  const { reason, reasonTitle, queuedPlace, deliverNow } = reasonOf(input);
   const prompt = input.prompt?.trim() || "";
   const draft = input.row._hasDraft ? (input.draft?.trim() || "") : "";
   // A session handing its plan to an implementation session says so with a
@@ -149,5 +165,5 @@ export function sessionCardLine(input: CardLineInput): CardLine {
   const rest: string[] = [];
   if (input.stateLine && input.summary && text !== input.summary) rest.push(input.summary.trim());
   if (prompt && text !== prompt) rest.push(`> ${prompt}`);
-  return { reason, reasonTitle, text, prompt: !draft && !about && !!prompt, rest, queuedPlace: queuedPlace ?? null };
+  return { reason, reasonTitle, text, prompt: !draft && !about && !!prompt, rest, queuedPlace: queuedPlace ?? null, deliverNow: deliverNow ?? null };
 }

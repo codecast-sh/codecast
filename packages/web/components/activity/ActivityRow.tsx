@@ -18,6 +18,7 @@ import { SessionStatusMark, SessionStatusWord } from "../inbox/SessionStatusMark
 import { Button } from "../ui/button";
 import { DecisionChip, Face, PrChip, QuietCount, RowTime, TaskChip } from "./ActivityParts";
 import { branchOf, type ActivityItem } from "./activityModel";
+import { DeliverNowButton } from "../inbox/DeliverNowButton";
 
 // One session on the Activity page: ONE line, 36px, the shared status
 // mark and word (lib/sessionStatus, the rail's vocabulary), the title (a link
@@ -117,7 +118,7 @@ export const ActivityRow = memo(function ActivityRow({ item, relative, showActor
           {item.title}
         </Link>
         <span data-activity-line title={[item.reason, item.line].filter(Boolean).join(" · ") || undefined} className="hidden min-w-0 flex-1 truncate text-ui text-sol-text-muted sm:block">
-          {item.reason ? <span className={meta.text}>{item.reason}</span> : null}
+          {item.reason ? <span className={meta.text}>{item.reason}<DeliverNowButton sessionId={item.id} line={{ deliverNow: item.deliverNow ?? null }} /></span> : null}
           {item.reason && item.line ? <span aria-hidden className="text-sol-text-dim"> · </span> : null}
           {item.line}
         </span>
