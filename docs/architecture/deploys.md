@@ -90,6 +90,9 @@ deploy path, as one deploy.
   station reports `live`; Returned reports `failed` with the step's words
   (DP9). A marker from the path itself may finish the deploy first; a report
   never moves a deploy backwards.
+  A person stopping the line-deploy run closes its deploy as cancelled,
+  unless Send started a GitHub Actions run: stopping the line-deploy run does
+  not stop that one, so the deploy stays open for its marker.
 
 ## DP3. Which deploy carried a fix
 

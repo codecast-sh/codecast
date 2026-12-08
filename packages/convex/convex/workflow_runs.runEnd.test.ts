@@ -8,6 +8,7 @@ import { makeFakeDb } from "./testDb";
 import { cancelCore, updateProgress } from "./workflow_runs";
 import { closeEndedRunStations } from "./migrations";
 import { hashToken } from "./apiTokens";
+import { recordDeployMarker } from "./deploys";
 
 const OWNER = "users_owner";
 const TOKEN = "run-end-token";
@@ -71,6 +72,15 @@ describe("a run that ends closes the stations it still marks running", () => {
     tables.deploys = [{ _id: "deploys_8", short_id: "dp-8", status: "running", run_id: "workflow_runs_other", target: "mobile" }];
     await cancelCore(ctx, tables.workflow_runs[0], 5_000);
     expect(tables.deploys[0].status).toBe("running");
+  });
+
+  test("a stopped run whose Send started an Actions run leaves the deploy open, and that run's live marker finishes it", async () => {
+    const { ctx, tables } = await makeCtx({ goal_override: "dp-9", current_node_id: "watch" });
+    tables.deploys = [{ _id: "deploys_9", short_id: "dp-9", status: "running", run_id: RUN, target: "web", workspace: "team:t1", workflow_run: "4242", sha: "a".repeat(40), carries: [], event_ids: [], created_at: 4_000 }];
+    await cancelCore(ctx, tables.workflow_runs[0], 5_000);
+    expect(tables.deploys[0].status).toBe("running");
+    await recordDeployMarker(ctx, { workspace: "team:t1", target: "web", status: "live", sha: "a".repeat(40), workflow_run: "4242", at: 6_000 } as any);
+    expect(tables.deploys[0]).toMatchObject({ status: "live", live_at: 6_000 });
   });
 
   test("the repair closes a station an ended run left running, at the run's own end, and leaves live runs alone", async () => {
