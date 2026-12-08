@@ -2,7 +2,8 @@ import { describe, it, expect, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { FINISH_CONFIRM_MS, TaskScheduler, paneChildren, runPaneFinished } from "./taskScheduler.js";
+import { FINISH_CONFIRM_MS, TaskScheduler } from "./taskScheduler.js";
+import { paneChildren, runPaneFinished } from "./triggerPane.js";
 
 // Whether a trigger run's tmux pane still has a live agent in it. Split out of
 // taskScheduler.test.ts for its max-lines cap.
