@@ -1861,8 +1861,13 @@ export function guideTopics(): SnippetDescriptor[] {
  * moment a Pinterest setup run needed a new account's email and password, 0 of
  * 10 Opus 5.5 replies without it asked through a card and 7 of 10 with it did;
  * replies offering to generate the password themselves went from 3 to 10.
+ * 39.1k: in Thread state, a code change counts as delivered once it has
+ * shipped the way the project ships, so verified work ships before the done
+ * pin. Resumed at the end of a real session that verified a phone fix and
+ * pinned done with its edits uncommitted, 11 of 16 Opus 5.5 runs without it
+ * shipped and 16 of 16 with it did (guidance, separated p=0.02).
  */
-export const GUIDANCE_MAX_CHARS = 38_600;
+export const GUIDANCE_MAX_CHARS = 39_100;
 /** Each section body's budget, so detail stays in the reference `cast guide` serves. */
 export const GUIDANCE_SECTION_MAX_CHARS = 4_000;
 
