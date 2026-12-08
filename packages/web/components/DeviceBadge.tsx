@@ -7,7 +7,7 @@
  * lands on the most-recently-active local laptop/desktop (see convex/deviceRouting).
  */
 
-import { useMemo } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { Loader2 } from "lucide-react";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { api } from "@codecast/convex/convex/_generated/api";
@@ -46,6 +46,9 @@ import {
   DropdownMenuSeparator,
 } from "./ui/dropdown-menu";
 import { TEAM_ICONS, TeamIcon } from "./TeamIcon";
+import { SwitchReview } from "./consequential/ConsequentialSwitch";
+import { teamMachineMoveLedger } from "./consequential/teamMachineMoveLedger";
+import { teamRowNames, useTeamMachines, type TeamMachine } from "../hooks/useTeamMachines";
 
 import { useWatchEffect } from "../hooks/useWatchEffect";
 export type { Device } from "../lib/deviceRow";
@@ -301,12 +304,51 @@ export function RunningHereTag({ online, suffix }: { online: boolean; suffix?: s
   );
 }
 
+// The review a "Continue on <team machine>" press opens. The menu that owns the
+// row closes on the press, so the review lives outside it: the row writes this,
+// and TeamMachineMoveReview, mounted beside the menu, draws it.
+type TeamMove = { conversationId: string; machine: TeamMachine; from: string | null };
+let teamMove: TeamMove | null = null;
+const teamMoveListeners = new Set<() => void>();
+function setTeamMove(next: TeamMove | null) {
+  teamMove = next;
+  for (const l of teamMoveListeners) l();
+}
+const openTeamMove = (m: TeamMove) => setTeamMove(m);
+const subscribeTeamMove = (l: () => void) => { teamMoveListeners.add(l); return () => { teamMoveListeners.delete(l); }; };
+
+/** Mount beside a menu holding RunOnDeviceItems: the review before a session continues on a team machine. */
+export function TeamMachineMoveReview({ conversationId }: { conversationId: string }) {
+  const m = useSyncExternalStore(subscribeTeamMove, () => teamMove, () => null);
+  if (!m || m.conversationId !== conversationId) return null;
+  return (
+    <SwitchReview
+      ledger={teamMachineMoveLedger({
+        machine: deviceDisplayName(m.machine),
+        runner: m.machine.bot_name ? null : m.machine.runner_name,
+        subject: "This session",
+        from: m.from,
+      })}
+      onClose={() => setTeamMove(null)}
+      onConfirm={() => {
+        setTeamMove(null);
+        // Always the "run here" rail: the server routes a machine that is not
+        // the viewer's through the cross-account handoff (performReassignToDevice),
+        // which the SSH move to one of their own hosts cannot reach.
+        void requestSessionMove(m.conversationId, { device_id: m.machine.device_id, is_remote: false, label: deviceDisplayName(m.machine) }).catch(() => {});
+      }}
+    />
+  );
+}
+
 /**
  * Dropdown-menu items to move a conversation between devices. Drop inside an open
  * DropdownMenuContent. Shows every device, the machine this window runs on
  * first and tagged "this device"; the session's current machine is marked
  * running, every other usable machine offers "Move to". Offline devices are
- * shown disabled.
+ * shown disabled. Below them, the team machines the new-session composer
+ * lists (useTeamMachines) offer "Continue on": the cross-account handoff,
+ * after a review of whose account it runs under (teamMachineMoveLedger).
  */
 export function RunOnDeviceItems({
   conversationId,
@@ -328,6 +370,9 @@ export function RunOnDeviceItems({
   const localDeviceId = useInboxStore(localDeviceIdOf);
   const names = useMemo(() => distinctDeviceNames([...locals, ...remotes]), [locals, remotes]);
   const moving = useMoveInFlight(conversationId);
+  const team = useTeamMachines(useMemo(() => [...locals, ...remotes], [locals, remotes]));
+  const fromName = ownerDeviceId && byId.get(ownerDeviceId) ? deviceDisplayName(byId.get(ownerDeviceId)!) : null;
+  const teamNames = useMemo(() => teamRowNames([...locals, ...remotes], team), [locals, remotes, team]);
 
   const row = (d: Device, isRemote: boolean) => {
     const isOwner = d.device_id === ownerDeviceId;
@@ -389,6 +434,48 @@ export function RunOnDeviceItems({
       {[...locals].sort((a, b) => Number(b.device_id === localDeviceId) - Number(a.device_id === localDeviceId)).map((d) => row(d, false))}
       {allowRemoteMove && remotes.length > 0 && <DropdownMenuSeparator />}
       {allowRemoteMove && remotes.map((d) => row(d, true))}
+      {allowRemoteMove && team.some((d) => d.device_id !== foreignOwner?.device_id) && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuLabel className="text-mark uppercase tracking-wide text-sol-text-dim">Team machines</DropdownMenuLabel>
+          {/* The machine it runs on now is the row above (foreignOwner) when it is a team machine. */}
+          {team.filter((d) => d.device_id !== foreignOwner?.device_id).map((d) => {
+            const isOwner = d.device_id === ownerDeviceId;
+            const isDest = moving?.to_device_id === d.device_id;
+            const offered = !isOwner && d.online && !moving;
+            const whose = d.bot_name ? "agent box" : d.runner_name ? `${d.runner_name.split(" ")[0]}'s` : null;
+            const { name, host } = teamNames.get(d.device_id) ?? { name: deviceDisplayName(d) };
+            return (
+              <DropdownMenuItem
+                key={`team:${d.device_id}`}
+                disabled={!offered}
+                // The menu closes; the review opens beside it (TeamMachineMoveReview).
+                onSelect={() => { if (offered) openTeamMove({ conversationId, machine: d, from: fromName }); }}
+                className={isOwner ? RUNNING_HERE_ROW : isDest ? MOVING_HERE_ROW : undefined}
+                data-run-on-team-machine={d.device_id}
+              >
+                <DeviceIcon d={d} className="size-4 modern:size-3.5 mr-1.5" />
+                <span className="flex-1 truncate">
+                  {offered ? `Continue on ${name}` : name}
+                  {host && <span className="ml-1.5 text-sol-text-dim">{host}</span>}
+                  {whose && <span className="ml-1.5 text-sol-text-dim">{whose}</span>}
+                </span>
+                {isDest ? (
+                  <span className="ml-2 flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-sol-orange/15 px-2 py-0.5 text-meta font-medium text-sol-orange">
+                    <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                    moving · {moving!.label}
+                  </span>
+                ) : isOwner ? <RunningHereTag online={d.online} /> : (
+                  <span className="ml-2 flex shrink-0 items-center gap-1 whitespace-nowrap text-meta text-sol-text-muted">
+                    {d.online ? "" : "offline"}
+                    <DeviceDot online={d.online} />
+                  </span>
+                )}
+              </DropdownMenuItem>
+            );
+          })}
+        </>
+      )}
     </>
   );
 }
