@@ -19,7 +19,7 @@ import { PRIORITIES_WORKLOADS, server, setupInboxPrioritiesPref, setupPriorities
 // The -owners workloads are the same inbox with every session under the
 // session_owners model: each row carries its owner fields and each has an
 // owners read in the store, which the cards' owner faces read.
-export type Workload = PrioritiesWorkload | "switch" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
+export type Workload = PrioritiesWorkload | "switch" | "switch-key" | "append" | "inbox-load" | "inbox-heartbeat" | "inbox-load-modern" | "inbox-heartbeat-modern" | "inbox-load-owners" | "inbox-heartbeat-owners" | "inbox-owners-push" | "inbox-priorities-pref" | "diff" | "palette-open" | "palette-type" | "palette-idle";
 export type Counts = Record<string, number>;
 export type Report = { counts: Counts; detail: Record<string, string[]> };
 
@@ -352,6 +352,8 @@ let commitMs: number[] = [];
 let host: HTMLElement;
 let root: ReturnType<typeof createRoot>;
 let render: (node: React.ReactNode) => Promise<void>;
+// Where the router starts; a workload that needs a route sets it before mount().
+let routerPath = "/";
 
 function mount() {
   host = w.document.createElement("div");
@@ -361,7 +363,7 @@ function mount() {
     await act(async () => {
       root.render(
         <ConvexProviderWithAuth client={convex} useAuth={useAuth}>
-          <MemoryRouter>
+          <MemoryRouter initialEntries={[routerPath]}>
             <Profiler id="perf" onRender={(_id, _phase, actualDuration) => { commits++; renderMs += actualDuration; commitMs.push(actualDuration); }}>{node}</Profiler>
           </MemoryRouter>
         </ConvexProviderWithAuth>,
@@ -465,6 +467,61 @@ async function setupSwitch(): Promise<Bench> {
   await settle();
   return {
     run: () => measure(async () => { await show(current === a ? b : a); await settle(); }),
+    reset: async () => { await settle(); },
+  };
+}
+
+// A keyboard switch: the inbox page under the app's shortcut provider and
+// its global actions, over 2,000 sessions, each with a full window of 200
+// messages cached, every one visited once. A run presses Ctrl+J (session.next)
+// on the window, as a person does, until the next conversation's last answer
+// is on screen. The keydown is a task of its own in a browser: whatever React
+// commits before that task ends (inside the dispatch or its microtasks) is
+// work the press blocks the page on, the 1.6 s of rp-37298's keyboard switch.
+// keyTaskCommits counts it: the dispatch runs outside act(), and the count is
+// taken at the first macrotask after it.
+async function setupSwitchKey(): Promise<Bench> {
+  const { QueuePageClient } = await import("../app/inbox/QueuePageClient");
+  const { ShortcutProvider, useGlobalShortcutActions } = await import("../shortcuts");
+  await seedStore(2000);
+  const order = () => useInboxStore.getState().visualOrder().map((r: any) => r._id as string);
+  const ids = order().slice(0, 6);
+  for (const id of ids) useInboxStore.getState().setMessages(id, messages(id, 200), { hasMoreAbove: true, initialized: true });
+  const painted = (id: string) => host.textContent!.includes(`Last line of answer 199 in ${id.slice(-6)}`);
+  function Keys() { useGlobalShortcutActions(); return null; }
+  routerPath = "/inbox";
+  mount();
+  await act(async () => { useInboxStore.getState().setShowMySessions(false); useInboxStore.getState().navigateToSession(ids[0]); });
+  await render(<ShortcutProvider><Keys /><QueuePageClient /></ShortcutProvider>);
+  await until(() => painted(ids[0]), `conversation ${ids[0]} to paint`);
+  await settle();
+  let keyTaskCommits = 0;
+  const press = async (key: "j" | "k") => {
+    const before = useInboxStore.getState().currentSessionId;
+    const start = commits;
+    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = false;
+    w.dispatchEvent(new w.KeyboardEvent("keydown", { key, code: `Key${key.toUpperCase()}`, ctrlKey: true, bubbles: true, cancelable: true }));
+    // A browser runs the keydown's microtasks before any other task.
+    await new Promise((r) => setTimeout(r, 0));
+    keyTaskCommits = commits - start;
+    (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+    const next = useInboxStore.getState().currentSessionId;
+    if (!next || next === before) throw new Error(`perf harness: Ctrl+${key.toUpperCase()} did not move the inbox off ${before}`);
+    await until(() => painted(next), `conversation ${next} to paint after Ctrl+${key.toUpperCase()}`);
+    await settle();
+  };
+  // Visit every cached conversation once, so each run is a warm switch.
+  for (let i = 1; i < ids.length; i++) await press("j");
+  for (let i = 1; i < ids.length; i++) await press("k");
+  let down = true;
+  return {
+    run: async () => {
+      const at = ids.indexOf(useInboxStore.getState().currentSessionId!);
+      if (at <= 0) down = true; else if (at >= ids.length - 1) down = false;
+      const r = await measure(() => press(down ? "j" : "k"));
+      r.counts.keyTaskCommits = keyTaskCommits;
+      return r;
+    },
     reset: async () => { await settle(); },
   };
 }
@@ -771,6 +828,7 @@ const setups: Record<Workload, () => Promise<Bench>> = {
   "palette-type": () => setupPalette("type"),
   "palette-idle": () => setupPalette("idle"),
   switch: setupSwitch,
+  "switch-key": setupSwitchKey,
   append: setupAppend,
   "inbox-load": () => setupInboxLoad(),
   "inbox-heartbeat": () => setupInboxHeartbeat(),
