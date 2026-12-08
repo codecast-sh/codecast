@@ -29,7 +29,7 @@ import { isStaff } from "./lib/staff";
 import { recordAuthorityEvent } from "./lib/authorityEvents";
 import { verifyApiToken } from "./apiTokens";
 import { shareImpactKey } from "@codecast/shared/team";
-import { findSessionCommandByRequest, resumeConversationSession } from "./daemonCommandUtils";
+import { findSessionCommandByRequest, reissueMissedKills, resumeConversationSession } from "./daemonCommandUtils";
 import { repositoryOfCheckout } from "./lib/checkoutRepository";
 export { repositoryOfCheckout };
 import { PRIVATE_LOCK, resolveTeamForPath, resolveCreationPrivacy, getProfileVisibilityPredicate, isTeamMember, profilePublicSessionVisible, conversationRepository, matchDirectoryMapping, type DirectoryMapping } from "./privacy";
@@ -755,6 +755,8 @@ export const daemonHeartbeat = mutation({
       if (cameOnline && localDevice) {
         await ctx.scheduler.runAfter(0, internal.users.catchUpCameOnline, { user_id: auth.userId, device_id: args.device_id });
       }
+      // Every machine's return, cloud hosts included, re-sends the kills that expired while it was away (reissueMissedKills).
+      if (cameOnline && existingDevice) await ctx.scheduler.runAfter(0, internal.users.catchUpMissedKills, { user_id: auth.userId, device_id: args.device_id, away_since: existingDevice.last_seen, at: now });
     }
 
     const updateRequest = updateRequestFor(deviceRow);
@@ -876,6 +878,14 @@ export const catchUpCameOnline = internalMutation({
     await reissueStrandedCloudSpawns(ctx, user_id, device_id);
     // Migrations planned onto this machine while it was offline run now.
     await reissueWaitingMigrations(ctx, user_id, device_id, Date.now());
+  },
+});
+
+/** Re-sends the kills a machine missed while it was away, on its first beat back. Runs outside the beat, like catchUpCameOnline. */
+export const catchUpMissedKills = internalMutation({
+  args: { user_id: v.id("users"), device_id: v.string(), away_since: v.number(), at: v.number() },
+  handler: async (ctx, { user_id, device_id, away_since, at }) => {
+    await reissueMissedKills(ctx, user_id, device_id, away_since, at);
   },
 });
 

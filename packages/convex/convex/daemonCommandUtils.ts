@@ -1,5 +1,5 @@
 import type { Doc, Id } from "./_generated/dataModel";
-import { ACTIVE_AGENT_STATUSES, MID_TURN_AGENT_STATUSES, commandsSession, isClosedSession, localAgentTypeOf } from "@codecast/shared/contracts";
+import { ACTIVE_AGENT_STATUSES, DAEMON_COMMAND_TTL_MS, MID_TURN_AGENT_STATUSES, WORK_STARTING_DAEMON_COMMANDS, commandsSession, isClosedSession, localAgentTypeOf } from "@codecast/shared/contracts";
 import { enqueuePendingMessage, releaseQueuedForUser, resetConversationPendingMessages } from "./pendingMessages";
 import { parkOnCloudHost } from "./cloudPlacement";
 import { startQueuedForResume } from "./workQueue";
@@ -387,4 +387,63 @@ export function hasRecentPendingDaemonCommand(
     if (!entry._creationTime) return true;
     return now - entry._creationTime < dedupeWindowMs;
   });
+}
+
+// How far back a machine's first beat looks for kills it missed, how many
+// finished commands it reads for them, and how many it sends again at once.
+const MISSED_KILL_LOOKBACK_MS = 24 * 60 * 60 * 1000;
+const MISSED_KILL_SCAN = 2000;
+const MISSED_KILL_LIMIT = 200;
+
+/**
+ * A kill reaches its machine only as a kill_session row, and a heartbeat from
+ * ANY of the user's machines closes a row older than DAEMON_COMMAND_TTL_MS as
+ * "expired_ttl". A machine that was away when its sessions were killed (asleep,
+ * offline, or a daemon frozen until its watchdog restarted it) never ran those
+ * kills, and nothing sent them again, so its agents kept running under killed
+ * cards (23 sessions on a Mac host, 2026-12-08). The machine's first beat back
+ * sends again each kill that closed unrun while it was away, or is past the TTL
+ * and not yet closed, for a session that machine runs, that is still killed, and
+ * that nobody started again after the kill: no later work-starting command, no
+ * agent process younger than the kill. A kill sent again that expires again is
+ * found by the next first beat back. Returns the conversations it sent kills for.
+ */
+export async function reissueMissedKills(ctx: DbCtx, userId: Id<"users">, deviceId: string, awaySince: number, at: number, now = Date.now()): Promise<string[]> {
+  // Newest first. The range ends at the beat that came back, so writes after it never touch this read.
+  const finished = await ctx.db.query("daemon_commands")
+    .withIndex("by_user_pending", (q: any) => q.eq("user_id", userId).gt("executed_at", Math.max(awaySince, at - MISSED_KILL_LOOKBACK_MS)).lte("executed_at", at))
+    .order("desc")
+    .take(MISSED_KILL_SCAN);
+  const pending = await ctx.db.query("daemon_commands")
+    .withIndex("by_user_pending", (q: any) => q.eq("user_id", userId).eq("executed_at", undefined))
+    .collect();
+  // Per conversation: its newest kill, and when work last started on it.
+  const lastKill = new Map<string, Doc<"daemon_commands">>();
+  const lastStart = new Map<string, number>();
+  for (const command of [...finished, ...pending]) {
+    const conversationId = extractDaemonCommandConversationId(command.args);
+    if (!conversationId) continue;
+    if (command.command === "kill_session" && command._creationTime > (lastKill.get(conversationId)?._creationTime ?? 0)) lastKill.set(conversationId, command);
+    if (WORK_STARTING_DAEMON_COMMANDS.has(command.command)) lastStart.set(conversationId, Math.max(lastStart.get(conversationId) ?? 0, command._creationTime));
+  }
+  const sent: string[] = [];
+  for (const [conversationId, kill] of lastKill) {
+    if (sent.length >= MISSED_KILL_LIMIT) break;
+    const missed = kill.executed_at === undefined ? now - kill._creationTime >= DAEMON_COMMAND_TTL_MS : kill.error === "expired_ttl";
+    if (!missed || (lastStart.get(conversationId) ?? 0) > kill._creationTime) continue;
+    const id = ctx.db.normalizeId("conversations", conversationId);
+    const conversation = id ? await ctx.db.get(id) : null;
+    if (!conversation?.inbox_killed_at || conversation.owner_device_id !== deviceId) continue;
+    const agents = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", id)).collect();
+    if (agents.some((agent: any) => (agent.agent_started_at ?? 0) > kill._creationTime)) continue;
+    await ctx.db.insert("daemon_commands", {
+      user_id: userId,
+      command: "kill_session",
+      // The same kill, broadcast as before, so the machine that owns the session runs it.
+      args: JSON.stringify({ ...JSON.parse(kill.args!), reissue_of: kill._id }),
+      created_at: now,
+    });
+    sent.push(conversationId);
+  }
+  return sent;
 }
