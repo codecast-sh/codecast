@@ -658,6 +658,10 @@ Without it, findings are grouped by word overlap.
 | `AUTH_APPLE_SECRET` | For Apple login | Apple JWT client secret |
 | `ANTHROPIC_API_KEY` | Recommended | AI summaries, title generation, insights |
 | `OPENAI_API_KEY` | Optional | Embeddings for grouping findings |
+| `ANTHROPIC_BASE_URL` | Optional | Anthropic API endpoint, for a gateway or a regional endpoint (default `https://api.anthropic.com`) |
+| `OPENAI_BASE_URL` | Optional | OpenAI API endpoint, without `/v1` (default `https://api.openai.com`) |
+| `CODECAST_CHEAP_MODEL` | Optional | Model for titles, summaries, briefs, ask and triage (default `claude-haiku-5-5`) |
+| `CODECAST_STRONG_MODEL` | Optional | Model for the heavier calls: Changes page stories and problem grounding (default `claude-sonnet-5-5`) |
 | `GITHUB_APP_ID` | For PR integration | GitHub App numeric ID |
 | `GITHUB_APP_PRIVATE_KEY` | For PR integration | GitHub App RSA private key (base64) |
 | `GITHUB_APP_WEBHOOK_SECRET` | For PR integration | Webhook signature verification |
