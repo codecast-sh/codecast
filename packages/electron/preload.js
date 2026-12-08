@@ -17,9 +17,9 @@ const { createBridge, bufferedChannel } = require("@platform/desktop");
 
 // The same origin list main.js admits IPC from. The local dev site is on it
 // only when main marked this run as one that may use it: see LOCAL_DEV_ALLOWED
-// there.
-const { trustedShellUrl, shellOrigins, LOCAL_DEV_FLAG } = require("./shellAuthority");
-const origins = shellOrigins({ localDev: process.env[LOCAL_DEV_FLAG] === "1", baseUrl: process.env.CODECAST_URL });
+// there. A self-hosted server is on it only when main says this run loads it.
+const { trustedShellUrl, shellOrigins, LOCAL_DEV_FLAG, CUSTOM_SERVER_FLAG } = require("./shellAuthority");
+const origins = shellOrigins({ localDev: process.env[LOCAL_DEV_FLAG] === "1", baseUrl: process.env.CODECAST_URL || process.env[CUSTOM_SERVER_FLAG] });
 if (process.isMainFrame && trustedShellUrl(globalThis.location.href, origins)) {
 const zoomArg = process.argv.find(a => a.startsWith('--zoom-factor='));
 if (zoomArg) {
