@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { saveCorrection } from '../../corrections/store';
-import impl, { actionsOf, assertIsolated, firstDecisive, type GuidanceLabel } from './index';
+import { execFileSync } from 'node:child_process';
+import impl, { actionsOf, assertIsolated, buildRepo, firstDecisive, type GuidanceLabel } from './index';
 
 const line = (o: unknown) => JSON.stringify(o);
 
@@ -63,5 +64,19 @@ describe('guidance capture', () => {
 describe('guidance isolation', () => {
   test('a replay refuses unless the harness answers isolated', () => {
     expect(() => assertIsolated(() => 'not isolated: no sandbox-exec')).toThrow('refusing to run an agent with tools');
+  });
+});
+
+describe('guidance repo fixtures', () => {
+  test('a repo fixture is one commit of its files, with the uncommitted ones written over it unstaged', () => {
+    const dir = buildRepo(join(mkdtempSync(join(tmpdir(), 'guidance-repo-')), 'work'), {
+      files: { 'CLAUDE.md': '# T\n', 'src/a.ts': 'export const a = 1;\n', 'src/b.ts': 'export const b = 1;\n' },
+      uncommitted: { 'src/b.ts': 'export const b = 2;\n' },
+    });
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+    expect(git('log', '--format=%s')).toBe('Start');
+    expect(git('ls-files').split('\n').sort()).toEqual(['CLAUDE.md', 'src/a.ts', 'src/b.ts']);
+    expect(git('status', '--short')).toBe('M src/b.ts');
+    expect(readFileSync(join(dir, 'src/b.ts'), 'utf8')).toBe('export const b = 2;\n');
   });
 });

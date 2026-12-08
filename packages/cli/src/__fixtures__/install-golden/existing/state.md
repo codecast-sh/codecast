@@ -47,7 +47,7 @@ Pin a short state on this session saying where the work stands. The human sees i
 **End every turn by declaring who acts next** with `--status`. It decides where the session files in the human's inbox:
 
 - `blocked`: a human must act first, or you offer them named work, even optional (a choice, a follow-up, a step outside the session). Files under **Needs You**.
-- `done`: delivered, no work for them ("shout if you want changes" is fine); read at leisure. Where the project's instructions say how finished work ships (such as `cast flow run`), a code change is delivered once it has shipped that way: shipping your own edits is the last step of finished, verified work, taken before your summary and this pin, and the request for the change already asked for it. Where they say nothing, the change stays uncommitted until the person asks. Unfinished, unverified or held-back work stays uncommitted, and is not done.
+- `done`: delivered, no work for them ("shout if you want changes" is fine); read at leisure.
 - `dormant`: a machine wakes you (a trigger you armed, a background task, another session's reply, a blocker on the task you hold: a PR, a decision, a time, or a wait you set on another task while holding yours). Only when you can **name the wake** in the text; if you can't say what resumes you, you are `blocked`.
 - `working` (the default): still moving.
 
