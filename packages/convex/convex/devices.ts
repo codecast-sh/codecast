@@ -31,7 +31,7 @@ import { localAgentTypeOf, findModelOption, deviceDisplayName, formatMachineSwit
   deviceWakesOnUse,
   posixRepoBasename,
 } from "@codecast/shared/contracts";
-import { isTeamMachineFor, listTeamMachines, resolveSessionLaunchDevice, retainSessionCreator } from "./sessionLaunch";
+import { isTeamMachineFor, listTeamMachines, resolveSessionLaunchDevice, retainSessionCreator, teammateCloudHost } from "./sessionLaunch";
 import { notifySessionExecutionTaken } from "./sessionAssignmentNotifications";
 import { releasePreviousOwner } from "./sessionRelease";
 import { cloudPlacementNeeded, findSharedCheckoutOccupant, parkOnCloudHost, unparkForMove } from "./cloudPlacement";
@@ -1521,6 +1521,7 @@ export const listAgentBoxes = query({
       hostname: string | undefined;
       platform: string;
       is_remote: boolean;
+      cloud_host: ReturnType<typeof teammateCloudHost>;
       ssh_host: string | undefined;
       online: boolean;
       last_seen: number;
@@ -1543,6 +1544,8 @@ export const listAgentBoxes = query({
         hostname: d.hostname ?? undefined,
         platform: d.platform,
         is_remote: d.is_remote ?? false,
+        // Its name (deviceDisplayName reads cloud_host.name) and display fields only.
+        cloud_host: teammateCloudHost(d.cloud_host),
         ssh_host: d.ssh_host ?? undefined,
         online: now - d.last_seen < DEVICE_ONLINE_MS,
         last_seen: bucketTs(d.last_seen)!,
