@@ -35,6 +35,7 @@ import {
   DeviceIcon,
   DeviceDot,
   RunOnDeviceItems,
+  TeamMachineMoveReview,
 } from "./DeviceBadge";
 import { useOwnersFromStore, OwnerAvatar, OwnerMenuItems } from "./OwnersBadge";
 import { OwnersSegment } from "./OwnersMenu";
@@ -279,6 +280,7 @@ export function AssignmentBadge({
           )}
         </DropdownMenuContent>
       </DropdownMenu>
+      <TeamMachineMoveReview conversationId={conversationId} />
       <OwnersSegment conversationId={conversationId} />
       </>
     );
@@ -361,6 +363,7 @@ export function AssignmentBadge({
         )}
       </DropdownMenuContent>
     </DropdownMenu>
+    <TeamMachineMoveReview conversationId={conversationId} />
     </>
   );
 }
