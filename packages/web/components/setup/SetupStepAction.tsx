@@ -17,7 +17,7 @@ import { featuresAllLedger, shareInFullLedger } from "../consequential/ledgers";
 import { useAgentFeatureChoice, useAvailableAgentFeatures } from "../../hooks/useAgentFeatureChoice";
 import { useSetupFeatures } from "../../hooks/useSetupFeatures";
 import { useOsPermission } from "../../hooks/useOsPermissions";
-import { requestOsPermission } from "../../lib/osPermissions";
+import { isPermissionActionable, permissionHint, requestOsPermission } from "../../lib/osPermissions";
 import { teamVisibilityOption } from "../../lib/teamVisibility";
 import { NATIVE_APP_LINKS, trackNativeAppClick } from "../../lib/nativeApps";
 import { deviceDisplayName, useDevices } from "../DeviceBadge";
@@ -145,6 +145,14 @@ function AgentsAction({ variant, label, onAct }: ActionProps) {
 
 function NotificationsAction({ variant, label, onAct }: ActionProps) {
   const { readiness, refresh } = useOsPermission("notifications");
+  // A browser that blocked notifications can only be unblocked by hand in
+  // the site settings; a button here would press into nothing.
+  if (!isPermissionActionable(readiness)) {
+    const hint = permissionHint("notifications", readiness);
+    return hint ? (
+      <span className="font-mono text-meta text-sol-text-dim" title={hint}>Allow in site settings</span>
+    ) : null;
+  }
   return (
     <Button
       variant={variant}
