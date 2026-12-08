@@ -6079,6 +6079,24 @@ export function chipMatchesSession(
   return passesFilterTerms(opts.bucketFilters, opts.bucketByConv[s._id]);
 }
 
+// The rows the "recent" view ranks: every session the sidebar holds, set-aside
+// ones included. The view is the time-ordered way back to earlier work, so a
+// session stashed, snoozed or closed yesterday lists by its last activity
+// beside the active ones instead of only inside its own section (ct-107238).
+// "time" and the status views keep to the active rows (placed.sorted).
+export function recentViewRows(placed: Pick<PlacedInbox, "sorted" | "stashed" | "snoozed" | "dismissed">): InboxSession[] {
+  const seen = new Set<string>();
+  const rows: InboxSession[] = [];
+  for (const list of [placed.sorted, placed.stashed, placed.snoozed, placed.dismissed]) {
+    for (const s of list) {
+      if (seen.has(s._id)) continue;
+      seen.add(s._id);
+      rows.push(s);
+    }
+  }
+  return rows;
+}
+
 // The flat (time / recent) view's session list AS RENDERED — the single builder
 // behind BOTH the panel's render and computeVisualOrder (keyboard nav), so the
 // two can never drift. This is the crux of "Ctrl+J/K skips New Session cards
@@ -6346,7 +6364,7 @@ function visualOrderOf(state: {
     // the panel draws them, on the clock the panel draws on.
     const showSubagents = resolveShowSubagents(state.clientState.ui);
     const chipOpts = chipFilterOpts(state, bucketByConv);
-    const flat = flatViewSessions(placed.sorted, placed.subsByParent, {
+    const flat = flatViewSessions(mode === "recent" ? recentViewRows(placed) : placed.sorted, placed.subsByParent, {
       mode,
       showSubagents,
       keepSub: showSubagents ? subagentKeepOf(resolveSubagentFilter(state.clientState.ui), coarseNowOf(INBOX_CLOCK_MS), focusedId, state) : undefined,
