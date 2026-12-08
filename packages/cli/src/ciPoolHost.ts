@@ -37,7 +37,7 @@ export function readPoolMarker(file = poolFile()): PoolMarker | null {
 }
 
 type Run = { sha: string; lane: "linux" | "darwin"; id: string; pid: number; started_at: number };
-type State = { lastHead: string | null; runs: Run[]; registeredAt?: number; refusal?: string | null };
+type State = { lastHead: string | null; runs: Run[]; registeredAt?: number; refusal?: string | null; runnerName?: string };
 
 function loadState(): State {
   try {
@@ -111,10 +111,13 @@ export async function tickCiPool(o: { marker: PoolMarker; post: Post; log: (line
   const state = loadState();
   state.runs = state.runs.filter((r) => alive(r.pid));
   // The pool's registration: GitHub's webhooks queue for a repository only while codecast knows it has a pool.
-  if (Date.now() - (state.registeredAt ?? 0) > 60 * 60_000) {
-    await post("/cli/ci/lease/register-pool", { repository: marker.repo, branch, lanes, host: marker.host });
+  // With the runner's name from ci.toml (the name `cast ci record` writes its verdicts under), as this host last read
+  // it, so the leases' GitHub statuses post under the same codecast/<name> context.
+  const register = async () => {
+    await post("/cli/ci/lease/register-pool", { repository: marker.repo, branch, lanes, host: marker.host, ...(state.runnerName ? { name: state.runnerName } : {}) });
     state.registeredAt = Date.now();
-  }
+  };
+  if (Date.now() - (state.registeredAt ?? 0) > 60 * 60_000) await register();
 
   // Watch main through the mirror's origin; fetch under the mirror's lock (cast ci run fetches the same way).
   const remote = await git(mirror, ["ls-remote", "origin", `refs/heads/${branch}`], 30_000);
@@ -150,6 +153,11 @@ export async function tickCiPool(o: { marker: PoolMarker; post: Post; log: (line
     // ci.toml and the host's readings only when a slot is free: a busy host reads nothing more.
     const read = lanesFree.length ? await mirrorConfig(mirror, branch) : null;
     const refusal = !read ? null : "problem" in read ? read.problem : hostRefusal(read.config, o.readings);
+    // A runner name this host had not registered yet (its first read, or ci.toml renamed it) registers at once.
+    if (read && "config" in read && read.config.name !== state.runnerName) {
+      state.runnerName = read.config.name;
+      await register();
+    }
     // Logged when the reason changes, not every 30 seconds.
     if (refusal && refusal !== state.refusal) log(`ci pool: ${marker.host} takes no run now: ${refusal}; queued shas wait for another host`);
     else if (!refusal && state.refusal && lanesFree.length) log(`ci pool: ${marker.host} admits runs again`);

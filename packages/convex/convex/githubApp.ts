@@ -632,6 +632,14 @@ async function installationsCoveringRepo(
   return byOwner.filter((installation) => installationCoversRepo(installation, repository));
 }
 
+/** The installation that routes `repository` to `team`, for a path that knows the team and no user (a CI lease). */
+export async function installationRoutingRepoTo(ctx: QueryCtx, repository: string, team: Id<"teams">): Promise<Doc<"github_app_installations"> | null> {
+  for (const installation of await installationsCoveringRepo(ctx, repository)) {
+    if (String(await routingTeamForInstallation(ctx, installation, repository)) === String(team)) return installation;
+  }
+  return null;
+}
+
 /**
  * The team an installation's activity routes to and serves.
  *
@@ -659,14 +667,6 @@ async function installationsCoveringRepo(
  * repository rule that shares their sessions (Settings › Sync). Without that
  * rule it routes nowhere: no rows, no browsing, no listing for teammates.
  */
-/** The installation that routes `repository` to `team`, for a path that knows the team and no user (a CI lease). */
-export async function installationRoutingRepoTo(ctx: QueryCtx, repository: string, team: Id<"teams">): Promise<Doc<"github_app_installations"> | null> {
-  for (const installation of await installationsCoveringRepo(ctx, repository)) {
-    if (String(await routingTeamForInstallation(ctx, installation, repository)) === String(team)) return installation;
-  }
-  return null;
-}
-
 export async function routingTeamForInstallation(
   ctx: { db: any },
   installation: InstallationScope,

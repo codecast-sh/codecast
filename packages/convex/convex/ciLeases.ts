@@ -173,7 +173,7 @@ async function upsertPool(ctx: any, team: Id<"teams">, repository: string, args:
   const now = Date.now();
   const row = await poolOf(ctx, team, repository);
   const lanes = [...new Set([...(row?.lanes ?? []), ...args.lanes])].sort() as Lane[];
-  if (args.name !== undefined && !/^[A-Za-z0-9_.-]+$/.test(args.name)) throw new Error(`"${args.name}" is not a runner name (letters, digits, . _ -).`);
+  if (args.name !== undefined && !/^[A-Za-z0-9_.-]{1,40}$/.test(args.name)) throw new Error(`"${args.name}" is not a runner name (up to 40 letters, digits, . _ -).`);
   const name = args.name ? { name: args.name } : {};
   if (row) await ctx.db.patch(row._id, { branch: args.branch, lanes, last_host: args.host, updated_at: now, ...name });
   else await ctx.db.insert("ci_pools", { workspace: teamKey(team), team_id: team, repository, branch: args.branch, lanes, last_host: args.host, registered_at: now, updated_at: now, ...name });
