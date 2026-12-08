@@ -118,3 +118,36 @@ describe("ending a run on a finished pane", () => {
     }
   });
 });
+
+// tr-1299 (2026-12-08): the laptop rebooted under a live run; codecast resumed its agent session in
+// cc-resume-2e78d9c1, and the scheduler, seeing the run's own pane gone, told the owner it "ended without
+// reporting" while the revived run went on to post and report.
+describe("a run whose pane is gone", () => {
+  it("follows the run's agent session into the pane codecast revived it in, rather than ending it", async () => {
+    const tmux = await import("./tmux.js");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ts-revived-"));
+    const completed: string[] = [];
+    const syncService = { completeTaskRun: async (id: string) => { completed.push(id); }, renewTaskLease: async () => true } as any;
+    const scheduler: any = new TaskScheduler({ syncService, config: {} as any, log: () => {}, runsFile: path.join(dir, "runs.json") });
+    const uuid = "2e78d9c1-1cdb-469c-8699-c03b020df377";
+    const probe = spyOn(tmux, "tmuxRunAsync").mockImplementation(async (args: string[]) => {
+      if (args[0] === "list-sessions") return { status: 0, stdout: `other|x\ncc-resume-2e78d9c1|${uuid}\n`, stderr: "" } as any;
+      if (args.includes("cc-resume-2e78d9c1") && args[0] === "has-session") return { status: 0, stdout: "", stderr: "" } as any;
+      if (args.includes("cc-resume-2e78d9c1") && args[0] === "list-panes") return { status: 0, stdout: `${process.ppid}\n`, stderr: "" } as any;
+      return { status: 1, stdout: "", stderr: `can't find session: ${args[2]}`, code: 1 } as any;
+    });
+    try {
+      scheduler.track({ taskId: "t1", tmuxSession: "ct-claude-8fjjes", startedAt: Date.now(), maxRuntimeMs: 600_000, runSessionUuid: uuid });
+      await scheduler.checkTaskCompletion("t1");
+      expect(completed).toEqual([]);
+      expect(scheduler.running.get("t1").tmuxSession).toBe("cc-resume-2e78d9c1");
+      await scheduler.checkTaskCompletion("t1");
+      expect(completed).toEqual([]);
+      expect(scheduler.running.has("t1")).toBe(true);
+    } finally {
+      probe.mockRestore();
+      scheduler.stop?.();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
