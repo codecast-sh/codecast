@@ -7,14 +7,22 @@ export type SessionMachine = Device & { bot_name?: string | null; runner_name?: 
 
 type Candidate = MachineCandidate & { bot_name?: string | null; cloud_host?: CloudHostReport | null };
 
-export function sessionMachineChoices(
-  devices: Device[],
-  boxes: Array<Omit<Device, "local_project_roots"> & { local_project_roots?: string[]; bot_name: string | null; runner_name?: string | null }>,
-): SessionMachine[] {
+/** A team machine as devices.listAgentBoxes sends it: a teammate's cloud host carries only its name and state (teammateCloudHost), never its images or logins. */
+export type TeamBoxRow = Omit<Device, "local_project_roots" | "cloud_host"> & {
+  local_project_roots?: string[];
+  bot_name: string | null;
+  runner_name?: string | null;
+  cloud_host?: Pick<CloudHostReport, "managed_by" | "state" | "at" | "instance_id"> & Partial<CloudHostReport>;
+};
+
+export function sessionMachineChoices(devices: Device[], boxes: TeamBoxRow[]): SessionMachine[] {
   const ids = new Set(devices.map((d) => d.device_id));
+  // The trimmed report names and places the machine; only the owner's own rows
+  // (Settings → Machines) read the images and logins it leaves out.
   return [...devices, ...boxes.filter((b) => !ids.has(b.device_id)).map((b) => ({
     ...b,
     local_project_roots: b.local_project_roots ?? [],
+    cloud_host: b.cloud_host as CloudHostReport | undefined,
   }))];
 }
 
