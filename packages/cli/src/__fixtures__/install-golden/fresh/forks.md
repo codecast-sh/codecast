@@ -25,23 +25,28 @@ Multi-line prompts go through `-` and a heredoc, never `"$(cat file)"`, which ma
 **Forks** branch this conversation just before the latest user message. With several directions you take the first in place and each other becomes a branch, so issue one `cast fork` with all of them and carry on with the first. When forking is your own idea, pass `--tip`. A branch receives its direction as its human's next message and reports to nobody: never message, monitor or coordinate branches.
 
 `--cloud` on `spawn` or `fork` runs the session on the person's cloud host, starting from this checkout as it stands, and `cast migrate` moves sessions between machines when the human asks. `cast guide forks` covers cloud hosts, folder sync, labels and migration.
+
+Keep scratch files out of project roots and checkouts: every folder under `~/src`, `~/work` or `$HOME` shows up in the person's app as a project. Output you can lose goes in `$TMPDIR`. A patch or backup you keep goes in `$(git rev-parse --git-common-dir)/codecast/` or on a branch, and your reply says where; a copy of the repo is a `cast ws acquire` worktree.
 <!-- cast @VERSION@ -->
 <!-- /codecast-forks -->
 
 ## Referencing objects
 
-Every codecast object has a short ID. Written anywhere (messages, summaries, task comments, doc bodies, trigger prompts), it renders as a live reference: title, current state, and a link.
+Every codecast object has a short ID. Written anywhere (a message, comment, doc or prompt), it renders as a live reference: title, state and a link.
 
-| Object  | Short ID  | Where to find it |
-|---------|-----------|------------------|
-| Session | `jx7c6zk` | `cast feed`, `cast search`, `cast context` |
-| Task    | `ct-4102` | `cast task ls`, `cast task ready` |
-| Plan    | `pl-88`   | `cast plan ls` |
-| Trigger | `tr-42`   | `cast trigger ls` |
-| Doc     | `doc:<id>` | `cast doc ls`, `cast doc search` |
-| Call    | `cl-42`   | `cast calls` |
-| Flow    | `flow:change` | `cast flow ls` |
+- Session `jx7c6zk`: `cast feed`, `cast search`, `cast context`
+- Message `jx7c6zk:412` (a stretch `jx7c6zk:412-418`): the line numbers `cast read` prints; never a bare `L412`
+- Task `ct-4102`: `cast task ls`, `cast task ready`
+- Plan `pl-88`: `cast plan ls`
+- Trigger `tr-42`: `cast trigger ls`
+- Doc `doc:<id>`: `cast doc ls`, `cast doc search`
+- Call `cl-42`: `cast calls`
+- Flow `flow:change`: `cast flow ls`
+- Deploy `dp-1972`: `cast line deploy targets`
+- Issue `eg-2242`: `cast events groups`
+- Metric `mw-12`: `cast metrics ls`
+- Replay `rp-311@1:23`: `cast replay ls`
 
-Write the bare ID by default (`Filed under ct-4102.`); it reads as a sentence and renders in full. A flow ID alone on a line draws the flow, each step open to its prompt. Write `@[Title id]` (`@[Fix the auth race ct-4102]`) when the sentence needs the name. Never paste a 32-character internal ID: it renders as a blob, and every command takes the short one.
+Write the bare ID by default (`Filed under ct-4102.`); it reads as a sentence and renders in full. An ID alone on its line is a live card: a metric's chart, an issue's last 72h, a flow's steps. Write `@[Title id]` (`@[Fix the auth race ct-4102]`) when the sentence needs the name. Never paste a 32-character internal ID: it renders as a blob, and every command takes the short one.
 <!-- cast @VERSION@ -->
 <!-- /codecast-references -->

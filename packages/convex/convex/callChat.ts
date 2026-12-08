@@ -24,7 +24,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { huddleChatLineHeader, isAskDelivery, isHuddlePass, isMeetRoomKey, isRecRoomKey, isRoomlessKey, isToolResultCarrier, reportedWorkIds } from "@codecast/shared/contracts";
+import { huddleChatLineHeader, isApiErrorBanner, isAskDelivery, isHuddlePass, isMeetRoomKey, isRecRoomKey, isRoomlessKey, isToolResultCarrier, reportedWorkIds } from "@codecast/shared/contracts";
 import { characterOf } from "@codecast/shared/contracts/sessionCharacter";
 import { authorizeRoom, canReadRoomlessCall } from "./callRooms";
 import { MAX_ATTACHMENTS } from "./chatText";
@@ -132,6 +132,7 @@ export const list = query({
 export type RoomEvent =
   | "agent_joined"
   | "agent_left"
+  | "agent_failed"
   | "transcribe_on"
   | "transcribe_off"
   | "record_on"
@@ -445,8 +446,24 @@ export const mirrorAgentTurn = internalMutation({
       }
       return { mirrored: false, reason: seen ? "already_mirrored" : "no_words" };
     }
-    // A turn that passed is seen, and the room gets nothing for it.
-    const posted = replies.filter((m) => !isHuddlePass(m.content));
+    // A turn that passed is seen, and the room gets nothing for it. A turn
+    // that ended on the agent's own error banner ("Not logged in · Please run
+    // /login", a usage limit) is not something it said: the room reads that
+    // it could not answer, and its voice and the meeting's chat stay quiet.
+    const unpassed = replies.filter((m) => !isHuddlePass(m.content));
+    const failed = unpassed.filter((m) => isApiErrorBanner(m.content));
+    const posted = unpassed.filter((m) => !isApiErrorBanner(m.content));
+    for (const m of failed) {
+      await postEvent(ctx, {
+        room_key: feed.room_key,
+        team_id: feed.team_id,
+        user_id: feed.added_by,
+        event: "agent_failed",
+        agent_conversation_id: args.conversation_id,
+        transcript_id: feed.transcript_id,
+        detail: agentLineText(m),
+      });
+    }
     for (const m of posted) {
       await insertRoomRow(ctx, {
         room_key: feed.room_key,
@@ -459,7 +476,7 @@ export const mirrorAgentTurn = internalMutation({
       });
     }
     await ctx.db.patch(feed._id, { last_mirrored_message_id: replies[replies.length - 1]._id });
-    if (posted.length === 0) return { mirrored: false, reason: "passed" };
+    if (posted.length === 0) return { mirrored: false, reason: failed.length ? "failed" : "passed" };
     // A meeting on another platform has its own chat, where its people
     // actually are: the bot says the reply there too (meetingBots.sayInMeeting).
     if (isMeetRoomKey(feed.room_key)) {
@@ -474,7 +491,7 @@ export const mirrorAgentTurn = internalMutation({
     const spoken: string[] = [];
     if ((feed.addressed_at ?? 0) > Date.now() - ASKED_TELL_MS) {
       for (const t of turns) {
-        if (!isHuddlePass(t.reply.content) && (await turnWasAsked(ctx, args.conversation_id, t))) spoken.push(t.reply.content ?? "");
+        if (!isHuddlePass(t.reply.content) && !isApiErrorBanner(t.reply.content) && (await turnWasAsked(ctx, args.conversation_id, t))) spoken.push(t.reply.content ?? "");
       }
     }
     if (spoken.length) await scheduleFaceTell(ctx, feed, spoken);

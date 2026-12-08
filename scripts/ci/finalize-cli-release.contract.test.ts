@@ -136,7 +136,7 @@ describe("step order", () => {
     // one poll and then updates, never a mismatch that reads as tampering.
     const publish = step(LATEST_JSON).run as string;
     const removeSig = publish.indexOf('aws s3 rm "s3://$R2_BUCKET/latest.json.sig"');
-    const writeManifest = publish.indexOf('aws s3 cp /tmp/cli-release/latest.json "s3://$R2_BUCKET/latest.json"');
+    const writeManifest = publish.indexOf('aws s3 cp $RUNNER_TEMP/cli-release/latest.json "s3://$R2_BUCKET/latest.json"');
     expect(removeSig).toBeGreaterThan(-1);
     expect(writeManifest).toBeGreaterThan(-1);
     expect(removeSig).toBeLessThan(writeManifest);
@@ -209,12 +209,13 @@ fi
   let failed = false;
   try {
     for (const s of selected) {
-      const run = s.run.replaceAll("/tmp/", `${root}/`)
+      const run = s.run
         .replaceAll("https://dl.codecast.sh", `http://127.0.0.1:${server.port}`);
       const child = Bun.spawn(["bash", "-c", run], {
         env: {
           ...process.env,
           PATH: `${bin}:${process.env.PATH}`,
+          RUNNER_TEMP: root,
           RELEASE_VERSION: "1.2.4",
           PREVIOUS_VERSION: "1.2.3",
           SOURCE_COMMIT: source,
@@ -244,6 +245,28 @@ fi
     rmSync(root, { recursive: true, force: true });
   }
 }
+
+describe("the build it made (ct-102056)", () => {
+  test("CLI commits landing on main after the build commit never refuse the release", () => {
+    for (const { name, run } of runs) {
+      expect(run, name).not.toMatch(/git diff --name-only "\$SOURCE_COMMIT"\.\.HEAD/);
+      expect(run, name).not.toContain("head-cli-package.json");
+    }
+    expect(step("Revalidate main and atomically publish version commit and tag").run).toContain('git merge-base --is-ancestor "$SOURCE_COMMIT" HEAD');
+  });
+
+  test("the tag is the build commit plus the version bump, never main's head", () => {
+    const run = step("Revalidate main and atomically publish version commit and tag").run;
+    expect(run).toContain('git commit-tree "$tree" -p "$SOURCE_COMMIT"');
+    expect(run).toContain('git tag -a "$tag" "$release_sha"');
+    expect(run).toContain('"$(git rev-parse "$release_sha^")" != "$SOURCE_COMMIT"');
+    expect(run).not.toMatch(/release_sha=\$\(git rev-parse HEAD\)/);
+  });
+
+  test("a version already public from another source commit is refused", () => {
+    expect(step("Validate immutable release identity and source").run).toContain('"$public_version" == "$RELEASE_VERSION" && "$public_source" != "$SOURCE_COMMIT"');
+  });
+});
 
 describe("public release publication", () => {
   test("publishes verified immutable bytes when legacy URLs stay stale", async () => {
@@ -275,4 +298,106 @@ describe("public release publication", () => {
     expect(at(alias.name)).toBeGreaterThan(at("Verify the exact public manifest and referenced bytes"));
     expect(result.results.at(-1)?.code).not.toBe(0);
   }, 30_000);
+});
+
+describe("the CI gate on the source commit", () => {
+  /**
+   * The gate step against a fake `gh` that answers from fixtures and a real clone whose main holds the source commit S
+   * and a later commit D on top of it. `runs` are main's push runs, newest first, by commit: "S" or "D".
+   */
+  async function gate(runs: Array<{ id: number; on: "S" | "D"; status: string; conclusion: string | null; verify?: [string, string | null] }>) {
+    const root = mkdtempSync(join(tmpdir(), "finalize-ci-gate-"));
+    const git = (cwd: string, ...args: string[]) => Bun.spawnSync(["git", "-C", cwd, ...args], { env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).stdout.toString().trim();
+    try {
+      const origin = join(root, "origin.git");
+      const work = join(root, "work");
+      mkdirSync(origin);
+      git(origin, "init", "-q", "--bare", "-b", "main");
+      git(root, "clone", "-q", origin, work);
+      const commit = (msg: string) => { git(work, "commit", "-q", "--allow-empty", "-m", msg); return git(work, "rev-parse", "HEAD"); };
+      commit("base");
+      const S = commit("source");
+      const D = commit("later");
+      git(work, "push", "-q", "origin", "HEAD:main");
+      const sha = { S, D };
+      const fixtures = join(root, "fixtures");
+      mkdirSync(fixtures);
+      const run = (r: (typeof runs)[number], i: number) => ({ id: r.id, head_sha: sha[r.on], status: r.status, conclusion: r.conclusion, created_at: new Date(Date.UTC(2026, 10, 26, 12, 0, 60 - i)).toISOString() });
+      writeFileSync(join(fixtures, "main.json"), JSON.stringify({ workflow_runs: runs.map(run) }));
+      writeFileSync(join(fixtures, "own.json"), JSON.stringify({ workflow_runs: runs.map(run).filter((r) => r.head_sha === S) }));
+      for (const r of runs) writeFileSync(join(fixtures, `jobs-${r.id}.json`), JSON.stringify({ jobs: r.verify ? [{ name: "test-cli", status: "completed", conclusion: "success" }, { name: "verify", status: r.verify[0], conclusion: r.verify[1] }] : [] }));
+      const bin = join(root, "bin");
+      mkdirSync(bin);
+      writeFileSync(join(bin, "gh"), `#!/bin/bash
+path="$2"; filter="$4"
+case "$path" in
+  *"/actions/workflows/ci.yml/runs?head_sha="*) f=own.json ;;
+  *"/actions/workflows/ci.yml/runs?branch=main"*) f=main.json ;;
+  *"/actions/runs/"*"/jobs"*) id=\${path#*/actions/runs/}; f=jobs-\${id%%/*}.json ;;
+  *) exit 2 ;;
+esac
+jq -r "$filter" "$FIXTURES/$f"
+`, { mode: 0o755 });
+      // Three passes, no waiting between them.
+      const script = (step("Wait for CI on the source commit").run as string).replace("seq 1 360", "seq 1 3").replaceAll("sleep 15", "sleep 0");
+      const child = Bun.spawn(["bash", "-c", script], { cwd: work, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FIXTURES: fixtures, SOURCE_COMMIT: S, GITHUB_REPOSITORY: "acme/app", GH_TOKEN: "x" }, stdout: "pipe", stderr: "pipe" });
+      const [code, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+      return { code, out: stdout.replaceAll(S, "S").replaceAll(D, "D") };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  test("the source commit's own verify decides while its run stands", async () => {
+    expect(await gate([{ id: 2, on: "D", status: "completed", conclusion: "failure", verify: ["completed", "failure"] }, { id: 1, on: "S", status: "completed", conclusion: "success", verify: ["completed", "success"] }]))
+      .toMatchObject({ code: 0, out: expect.stringContaining("CI verify is green on S (run 1)") });
+    expect(await gate([{ id: 1, on: "S", status: "completed", conclusion: "failure", verify: ["completed", "failure"] }]))
+      .toMatchObject({ code: 1, out: expect.stringContaining("CI verify ended failure on S (run 1)") });
+    // Still running: no later run decides for it, and the gate keeps waiting.
+    expect(await gate([{ id: 2, on: "D", status: "completed", conclusion: "success", verify: ["completed", "success"] }, { id: 1, on: "S", status: "in_progress", conclusion: null, verify: ["in_progress", null] }]))
+      .toMatchObject({ code: 1, out: expect.stringContaining("reached no verdict") });
+  }, 30_000);
+
+  test("a source run replaced by a newer push, or finished with no jobs, takes a later main run's verdict", async () => {
+    for (const own of [{ status: "completed", conclusion: "cancelled" }, { status: "completed", conclusion: "failure" }]) {
+      const green = await gate([{ id: 2, on: "D", status: "completed", conclusion: "success", verify: ["completed", "success"] }, { id: 1, on: "S", ...own }]);
+      expect(green).toMatchObject({ code: 0, out: expect.stringContaining("CI verify is green on D, which holds S (run 2") });
+      const red = await gate([{ id: 2, on: "D", status: "completed", conclusion: "failure", verify: ["completed", "failure"] }, { id: 1, on: "S", ...own }]);
+      expect(red).toMatchObject({ code: 1, out: expect.stringContaining("CI verify ended failure on D, the newest main run holding S (run 2)") });
+    }
+    // The later run is still going: the gate waits for it.
+    expect(await gate([{ id: 2, on: "D", status: "in_progress", conclusion: null, verify: ["in_progress", null] }, { id: 1, on: "S", status: "completed", conclusion: "cancelled" }]))
+      .toMatchObject({ code: 1, out: expect.stringContaining("reached no verdict") });
+  }, 60_000);
+});
+
+describe("the release on codecast's own machines (vars.CLI_RELEASE_RUNNER == 'codecast')", () => {
+  const CODECAST_GATE = "Check codecast's CI verdict on the source commit";
+
+  test("GitHub's verify gate is GitHub's alone, and codecast's verdict gates codecast's run", () => {
+    expect(step("Wait for CI on the source commit").if).toBe("${{ vars.CLI_RELEASE_RUNNER != 'codecast' }}");
+    expect(step(CODECAST_GATE).if).toBe("${{ vars.CLI_RELEASE_RUNNER == 'codecast' }}");
+    expect(step(CODECAST_GATE).env.CI_VERDICT).toBe("${{ inputs.ci_verdict }}");
+    expect(step(CODECAST_GATE).run).toContain("bun scripts/ci/release-ci-verdict.ts");
+  });
+
+  test("codecast's gate comes before the first public write, as GitHub's does", () => {
+    expect(at(CODECAST_GATE)).toBeLessThan(at("Stage immutable release objects"));
+    expect(at("Wait for CI on the source commit")).toBeLessThan(at("Stage immutable release objects"));
+  });
+
+  test("a dry run writes nothing: every step that stages, tags or publishes is skipped", () => {
+    const writes = ["Wait for all five mutable staging objects", "Download and validate the builder artifacts", "Stage immutable release objects", "Verify immutable public release bytes", "Revalidate main and atomically publish version commit and tag", "Create or verify GitHub release", "Verify the release is still a draft", "Verify every required release asset is present", PUBLISH, LATEST_JSON, "Sign latest.json", "Verify the exact public manifest and referenced bytes", "Refresh legacy stable aliases"];
+    for (const name of writes) expect(step(name).if, name).toBe("${{ !inputs.dry_run }}");
+    // Every step after the validation is either one of those, the rebuild, or a gate.
+    const free = new Set(["Validate immutable release identity and source", "Build exact non-macOS fallbacks while signed artifacts upload", "Report the non-macOS rebuilds", "Wait for CI on the source commit", CODECAST_GATE]);
+    for (const s of steps.filter((x) => x.run && !free.has(x.name))) expect(writes, s.name).toContain(s.name);
+  });
+
+  test("a dry run proves the non-macOS bytes by rebuilding them", () => {
+    const req = step("Report the non-macOS rebuilds");
+    expect(req.if).toBe("${{ inputs.dry_run }}");
+    expect(at(req.name)).toBeGreaterThan(at("Build exact non-macOS fallbacks while signed artifacts upload"));
+    for (const a of ["codecast-linux-arm64", "codecast-linux-x64", "codecast-windows-x64.exe"]) expect(req.run).toContain(a);
+  });
 });

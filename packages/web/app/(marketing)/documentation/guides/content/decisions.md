@@ -22,22 +22,14 @@ Agents ask on their own once it is on. You can also tell them when to:
 
 ![The Decisions page: a list of open questions from Acme's sessions, with Mine selected and counts on each tab](/documentation/decisions/decisions-page.webp "The Decisions page, with three questions waiting on you.")
 
-Click a row to open the decision's own page: the question, the agent's full reasoning or the report it attached, a page per option when the agent made one, a discussion, and the answer controls. The arrows at the top, or the arrow keys, flip to the next and previous decision.
-
-## Answer one at a time
-
-**One at a time** walks the queue as full cards, each on the asking session's pane, so you can clear it in one sitting.
-
-![One decision shown full screen, with its options numbered and the key hints for skip, dismiss and open the session](/documentation/decisions/one-at-a-time.webp "Working through the queue one decision at a time.")
+Click a row, or a decision under **Decisions** at the top of the inbox, to open the decision's own page beside the list: the question, the agent's full reasoning or the report it attached, a page per option when the agent made one, a discussion, and the answer controls. After you answer, the page stays put and shows what you chose, with **Next decision** at the bottom when you are ready to move on. The arrows at the top, or the arrow keys, flip to the next and previous decision.
 
 | Key | What it does |
 |-----|--------------|
 | `1` to `9` | Answer with that option |
 | `t` | **Or answer in your own words**: your text goes to the agent as a message |
-| `s` | Skip for now |
 | `x` | Dismiss. The question leaves the queue and the agent is not told |
-| `o` | Open the session |
-| `esc` | Leave the queue |
+| `←` `→` | Previous and next decision |
 
 The order follows a rule. Questions holding an agent up come first, then questions from sessions that have stopped, then questions the agent is already working around. Inside each group the oldest comes first. Each card shows its age in time and in messages since it was asked, so a question the thread has moved past is easy to spot.
 
@@ -70,6 +62,8 @@ When several decisions belong together, such as a launch checklist, switch the D
 ## What agents are told
 
 - One question per decision, with the reasoning written so you can answer without opening the session.
-- Ask before choices that are hard to reverse, that spend money, that touch production or user data, or that come down to taste.
-- Never ask what reading more code would answer, and never use the queue for status updates.
+- Ask only when the answer is genuinely yours: what you intend where nothing written settles it, a fact only you hold, money beyond what the run was given, or an irreversible change whose mistake would reach many people. Everything else they decide and say what they chose.
+- Never ask again what an earlier card, a ruling or the project's instructions already answered.
+- Mark a question as yours alone (a protected category) when the answer deploys, spends, changes access or messages people outside the team.
+- Never ask what reading more code would answer, never use the queue for status updates, and never ask to remove data the system rebuilds or exists to discard.
 - Keep the ask correct: edit the open question when the facts change, and withdraw it when it no longer matters. A withdrawn question shows as withdrawn in the conversation.

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
 # Dev wrapper for codecast CLI - runs from source
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0" || echo "$0")")" && pwd)"
-exec bun run "$SCRIPT_DIR/../src/main.ts" "$@"
+# --no-env-file: never load the .env of the directory cast runs in (ct-102613).
+exec bun --no-env-file run "$SCRIPT_DIR/../src/main.ts" "$@"

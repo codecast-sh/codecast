@@ -25,15 +25,21 @@ R2_BUCKET="codecast"
 # push must be one controlled step: the caller commits and pushes by hand.
 # --no-floor: publish without raising the fleet floor. scripts/deploy-all.sh
 # sets it itself once the fleet runs the CLI that installs the app safely.
+# --windows: also build the Windows installer (scripts/build-win.sh, cross-
+# built here) and publish it with latest.yml beside the mac files, where the
+# Windows app's updater reads it. Opt-in while Windows builds are unsigned
+# (sd-4722); make it the default once they are signed.
 BUMP_TYPE="patch"
 NO_GIT=0
 NO_FLOOR=0
+WINDOWS=0
 for arg in "$@"; do
   case "$arg" in
     patch|minor|major) BUMP_TYPE="$arg" ;;
     --no-git) NO_GIT=1 ;;
     --no-floor) NO_FLOOR=1 ;;
-    *) echo "Usage: ./scripts/release.sh [patch|minor|major] [--no-git] [--no-floor]"; exit 1 ;;
+    --windows) WINDOWS=1 ;;
+    *) echo "Usage: ./scripts/release.sh [patch|minor|major] [--no-git] [--no-floor] [--windows]"; exit 1 ;;
   esac
 done
 
@@ -70,29 +76,16 @@ echo "[1/4] Building and notarizing..."
 source "$REPO_ROOT/scripts/dmg-build-env.sh"
 PATH="$DMG_BUILD_PATH" npm run build 2>&1
 
-# A local require missing from build.files ships an app that dies at boot
-# (v1.1.85: main.js required ./updaterNet but the asar didn't contain it).
 echo ""
 echo "[1.5/4] Verifying asar contains every local require..."
-ASAR="dist/mac-arm64/Codecast.app/Contents/Resources/app.asar"
-ASAR_LIST=$(npx asar list "$ASAR")
-# Every packaged module, not just the entry points: osPermissions.js is what
-# requires the native addon. A .node keeps its extension and must also sit
-# on disk beside the asar (asarUnpack), or dlopen fails inside the archive.
-for src in $(jq -r '.build.files[] | select(endswith(".js"))' package.json); do
-  for mod in $(grep -oE 'require\("\./[^"]+"\)' "$src" | sed -E 's|require\("\./([^"]+)"\)|\1|'); do
-    case "$mod" in *.js|*.mjs|*.node) f="/$mod" ;; *) f="/$mod.js" ;; esac
-    if ! echo "$ASAR_LIST" | grep -qx "$f"; then
-      echo "  ERROR: $src requires ./$mod but $f is not in the asar — add it to build.files"
-      exit 1
-    fi
-    if [[ "$f" == *.node ]] && [ ! -f "${ASAR}.unpacked$f" ]; then
-      echo "  ERROR: $f is inside the asar but not unpacked — add it to build.asarUnpack"
-      exit 1
-    fi
-    echo "  $src -> .$f ok"
-  done
-done
+scripts/verify-asar.sh
+
+WIN_INSTALLER="Codecast-${NEW_VERSION}-x64-setup.exe"
+if [ "$WINDOWS" = "1" ]; then
+  echo ""
+  echo "[1.6/4] Building the Windows installer..."
+  scripts/build-win.sh 2>&1
+fi
 
 echo ""
 echo "[2/4] Uploading to R2..."
@@ -103,6 +96,13 @@ ARTIFACTS=(
   "dist/Codecast-${NEW_VERSION}-arm64.dmg.blockmap"
   "dist/latest-mac.yml"
 )
+# The feed goes last so no updater sees it before the installer it names.
+if [ "$WINDOWS" = "1" ]; then ARTIFACTS+=("dist/$WIN_INSTALLER" "dist/latest.yml"); fi
+# Last: what the desktop deploy target reads as live (.codecast/deploy.toml), naming the commit built.
+SOURCE_SHA=$(git -C "$REPO_ROOT" rev-parse HEAD)
+jq -c -n --arg version "$NEW_VERSION" --arg source "$SOURCE_SHA" \
+  '{version: $version, sourceCommit: $source}' > dist/release.json
+ARTIFACTS+=("dist/release.json")
 # Versioned binaries are immutable, but latest-mac.yml is polled for new releases.
 IMMUTABLE_CC="public, max-age=31536000, immutable"
 for f in "${ARTIFACTS[@]}"; do
@@ -113,8 +113,10 @@ for f in "${ARTIFACTS[@]}"; do
   case "$f" in
     *.dmg) CT="application/x-apple-diskimage"; CC="$IMMUTABLE_CC" ;;
     *.zip) CT="application/zip"; CC="$IMMUTABLE_CC" ;;
+    *.exe) CT="application/vnd.microsoft.portable-executable"; CC="$IMMUTABLE_CC" ;;
     *.blockmap) CT="application/octet-stream"; CC="$IMMUTABLE_CC" ;;
     *.yml) CT="text/yaml"; CC="no-cache" ;;
+    *.json) CT="application/json"; CC="no-cache" ;;
     *) CT="application/octet-stream"; CC="$IMMUTABLE_CC" ;;
   esac
   echo "  $(basename $f)"
@@ -134,6 +136,15 @@ if [[ "$REMOTE" != "version: $NEW_VERSION" ]]; then
   exit 1
 fi
 echo "  Verified: $REMOTE"
+if [ "$WINDOWS" = "1" ]; then
+  REMOTE_WIN=$(curl -sf https://dl.codecast.sh/desktop/latest.yml | head -1)
+  if [[ "$REMOTE_WIN" != "version: $NEW_VERSION" ]]; then
+    echo "  ERROR: Remote latest.yml does not match v$NEW_VERSION"
+    echo "  Got: $REMOTE_WIN"
+    exit 1
+  fi
+  echo "  Verified (Windows): $REMOTE_WIN"
+fi
 
 # Prewarm the CDN so the fleet's forced update doesn't hit a cold cache: the
 # first fetch after upload streams from the R2 origin (measured minutes for
@@ -142,7 +153,9 @@ echo "  Verified: $REMOTE"
 # zone, at the upper tier every other edge fills from. Best-effort — a warm
 # failure must never fail the release.
 echo "  Prewarming CDN..."
-for f in "Codecast-${NEW_VERSION}-arm64-mac.zip" "Codecast-${NEW_VERSION}-arm64.dmg"; do
+PREWARM=("Codecast-${NEW_VERSION}-arm64-mac.zip" "Codecast-${NEW_VERSION}-arm64.dmg")
+if [ "$WINDOWS" = "1" ]; then PREWARM+=("$WIN_INSTALLER"); fi
+for f in "${PREWARM[@]}"; do
   curl -so /dev/null --max-time 300 -w "    $f: %{speed_download} B/s\n" "https://dl.codecast.sh/desktop/$f" || echo "    $f: prewarm failed (non-fatal)"
 done
 
@@ -176,7 +189,7 @@ fi
 # finishing the deploy codecast asked for when it ran this. Non-fatal. With
 # --no-git the caller commits, so it marks (scripts/deploy-all.sh).
 if [ "$NO_GIT" != "1" ]; then
-  cast ship mark --surface desktop --sha "$(git rev-parse HEAD)" --version "$NEW_VERSION" ${CAST_DEPLOY_ID:+--deploy "$CAST_DEPLOY_ID"} \
+  cast ship mark --surface desktop --sha "$SOURCE_SHA" --version "$NEW_VERSION" ${CAST_DEPLOY_ID:+--deploy "$CAST_DEPLOY_ID"} \
     || echo "  desktop deploy not recorded in codecast (non-fatal)"
 fi
 
@@ -184,3 +197,4 @@ echo ""
 echo "=== Desktop v$NEW_VERSION released ==="
 echo "  https://dl.codecast.sh/desktop/latest-mac.yml"
 echo "  https://dl.codecast.sh/desktop/Codecast-${NEW_VERSION}-arm64.dmg"
+if [ "$WINDOWS" = "1" ]; then echo "  https://dl.codecast.sh/desktop/$WIN_INSTALLER"; fi

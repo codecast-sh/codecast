@@ -70,8 +70,10 @@ export const JOB_AREAS: Record<string, Area[]> = {
   // About 750 of 1,220 web test files reach convex and 680 reach electron.
   "test-web": ["web", "convex", "electron", "shared", "platform"],
   // Also runs the eval home's unit tests. About 160 files import convex, and
-  // about 60 reach a README under docs/ through decisionKit.ts.
-  "test-cli": ["cli", "evals", "convex", "docs", "shared", "platform"],
+  // about 60 reach a README under docs/ through decisionKit.ts. About 180
+  // reach the browser extension, which the CLI carries for cloud hosts
+  // (browser/hostExtension.ts reads packages/browser-extension/shipped.mjs).
+  "test-cli": ["cli", "evals", "convex", "docs", "shared", "platform", "extension"],
   // The mirror's own job: its package tests, and the drift check. Every other
   // job lists "platform" too, because the mirror is a dependency of all of
   // them and is its own area, not part of "shared".
@@ -83,8 +85,11 @@ export const JOB_AREAS: Record<string, Area[]> = {
   // The mobile guards, which walk the native bundle's import graph with cli's
   // bench walker, run in test-always on every change.
   "test-mobile": ["mobile", "web", "convex", "electron", "shared", "platform"],
-  // The shell requires @platform/desktop and nothing else in the repo.
-  "test-electron": ["electron", "platform"],
+  // The shell requires @platform/desktop. The installed-apps tests read their
+  // contracts from the other side: tiers.json is generated from
+  // shared/contracts/pageApp.ts, and the sandboxed preload test runs convex's
+  // castData client in a real Electron renderer, which test-always cannot host.
+  "test-electron": ["electron", "convex", "shared", "platform"],
 };
 
 export const GATED_JOBS = Object.keys(JOB_AREAS);
@@ -147,8 +152,11 @@ function isDocsPath(file: string): boolean {
   return DOCS_FILES.has(file) || DOCS_PREFIXES.some((prefix) => file.startsWith(prefix));
 }
 
+const PLUGIN_PREFIXES = [".claude-plugin/", "plugins/"];
+
 /** The area a path belongs to, or null when nothing here claims it. */
 export function areaOf(file: string): Area | null {
+  if (PLUGIN_PREFIXES.some((prefix) => file.startsWith(prefix))) return file.endsWith(".md") ? "docs" : "cli";
   for (const [area, prefixes] of AREA_PREFIXES) {
     if (prefixes.some((prefix) => file.startsWith(prefix))) return area;
   }

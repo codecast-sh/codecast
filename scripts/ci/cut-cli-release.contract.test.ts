@@ -126,15 +126,64 @@ describe("finalize refuses a manifest that misdescribes the helper", () => {
 describe("the builder builds the commit it was dispatched on", () => {
   test("checkout pins github.sha, never the moving main branch (ct-93387)", () => {
     // A macOS job can wait many minutes for a runner. Checking out `main` at job
-    // start built whatever landed in that window, against a daemon build id
-    // stamp committed for the dispatched tree.
+    // start built whatever landed in that window, shipping code the release
+    // did not cut.
     const checkout = steps.find((s) => typeof s.uses === "string" && s.uses.startsWith("actions/checkout@"));
-    expect(checkout?.with?.ref).toBe("${{ github.sha }}");
+    expect(checkout?.with?.ref).toBe("${{ inputs.source_commit || github.sha }}");
+  });
+
+  test("a named source commit must be a full sha on main (ct-102056)", () => {
+    const resolve = steps.find((s) => s.name === "Resolve the release identity");
+    expect(resolve.env.REQUESTED_SOURCE).toBe("${{ inputs.source_commit }}");
+    expect(resolve.run).toContain("^[0-9a-f]{40}$");
+    expect(resolve.run).toContain('git merge-base --is-ancestor "$REQUESTED_SOURCE" origin/main');
   });
 });
 
 describe("only main ships", () => {
   test("a dispatch from another branch runs only as a dry run", () => {
     expect((cut.jobs.build as any).if).toBe("github.ref == 'refs/heads/main' || inputs.dry_run");
+  });
+});
+
+describe("the cut on codecast's own Mac (vars.CLI_RELEASE_RUNNER == 'codecast')", () => {
+  test("the driver, not the job, starts finalize there", () => {
+    expect(step(DISPATCH).if).toBe("${{ !inputs.dry_run && vars.CLI_RELEASE_RUNNER != 'codecast' }}");
+  });
+
+  test("a Mac that outlives the job gets its keychain search list and default keychain back", () => {
+    expect(step("Import the signing identity into a throwaway keychain").run).toContain('> "$RUNNER_TEMP/keychains-before"');
+    expect(step("Remove the signing keychain").run).toContain('security list-keychains -d user -s $(cat "$RUNNER_TEMP/keychains-before")');
+    const browser = step("Verify macOS agent browser branding").run;
+    expect(browser).toContain('> "$RUNNER_TEMP/default-keychain-before"');
+    expect(browser.indexOf("default-keychain-before")).toBeLessThan(browser.indexOf("security default-keychain -d user -s \"$browser_keychain\""));
+    const restore = step("Remove the browser test keychain");
+    expect(restore.if).toBe("always()");
+    expect(restore.run).toContain('security default-keychain -d user -s "$(cat "$RUNNER_TEMP/default-keychain-before")"');
+  });
+
+  test("signs with the Mac's own login keychain and never imports a certificate there", () => {
+    const own = step("Use the signing Mac's login keychain");
+    expect(own.if).toBe("vars.CLI_RELEASE_RUNNER == 'codecast'");
+    expect(own.run).toContain('echo "HOME=$home" >> "$GITHUB_ENV"');
+    expect(own.run).toContain("security find-identity -v -p codesigning");
+    expect(step("Import the signing identity into a throwaway keychain").if).toBe("vars.CLI_RELEASE_RUNNER != 'codecast'");
+    expect(at("Use the signing Mac's login keychain")).toBeLessThan(at("Build and sign the binaries"));
+  });
+
+  test("the release config grants no signing secret and keeps the keychain-swapping test off the person's Mac", async () => {
+    const { parseCiConfig } = await import("../../packages/shared/contracts/ciConfig.ts");
+    const parsed = parseCiConfig(Bun.TOML.parse(await Bun.file(new URL("../../.codecast/release/cut.toml", import.meta.url)).text()));
+    if (!("config" in parsed)) throw new Error(parsed.problems.join("; "));
+    const { config } = parsed;
+    expect(Object.keys(config.secrets).filter((s) => s.startsWith("MACOS_SIGN"))).toEqual([]);
+    const skipped = Object.keys(config.jobs.build!.skip_steps ?? {});
+    expect(skipped).toContain("Verify macOS agent browser branding");
+    // A skip naming a step the workflow no longer has would silently skip nothing.
+    for (const name of skipped) expect(step(name)).toBeDefined();
+  });
+
+  test("the driver reads the upload's start time beside the manifest", () => {
+    expect(step("Upload the staging objects to R2").run).toContain('echo "$uploaded_after" > "$RUNNER_TEMP/uploaded-after"');
   });
 });

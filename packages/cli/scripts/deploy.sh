@@ -149,6 +149,10 @@ for filename in "${ARTIFACTS[@]}"; do
     --quiet
 done
 
+# The signed imsg goes to its content-addressed key; these binaries already
+# carry its hash (build-binaries.sh), so it must be there before they publish.
+./scripts/imsg-upload.sh "$BINARIES_DIR"
+
 # Generate checksums and latest.json
 echo ""
 echo "Generating latest.json..."
