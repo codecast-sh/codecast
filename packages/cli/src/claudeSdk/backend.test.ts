@@ -2,9 +2,11 @@
 // real SDK against the replaying fake claude (testing/fakeClaude.ts).
 
 import { afterEach, describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { ClaudeSdkBackend, imagesFromTags, type ClaudeSdkBackendDeps } from "./backend.js";
 import { fakeWorld, until, type FakeWorld } from "./testing/harness.js";
+import { sdkHostPaths } from "./paths.js";
 import type { SdkActivity, SdkPermissionAnswer, SdkPermissionRequest } from "./protocol.js";
 
 const castArgv = [process.execPath, path.join(import.meta.dir, "..", "main.ts")];
@@ -229,6 +231,65 @@ describe("ClaudeSdkBackend", () => {
     await until(() => second.activity.some((a) => a.turnCompletedAt), 240_000, "turn end");
     expect(second.permissions.map((p) => p.cardId)).toEqual(["card-1"]);
     expect(second.cards).toEqual([]);
+  }, T);
+
+  // 2026-12-08: a Mac's daemon was frozen when 23 sessions were killed, so the
+  // kills expired unrun, and each boot re-attached the hosts and kept them going.
+  // A host the boot could not attach (a loaded machine retries it later) is stopped all the same.
+  for (const attach of [true, false]) test(`a restarted daemon stops a ${attach ? "re-attached" : "still unattached"} host whose conversation was killed after it started`, async () => {
+    const world = fakeWorld(["text"]);
+    worlds.push(world);
+    const first = makeBackend(world);
+    await first.backend.start("conv1", world.spec());
+    const { hostProcessAlive, readHostState } = await import("./client.js");
+    const host = await until(() => readHostState(world.spec().sessionId, world.hostDir), 60_000, "host state");
+    first.backend.detachAll();
+    backends.splice(backends.indexOf(first.backend), 1);
+
+    const second = makeBackend(world);
+    if (attach) expect(await second.backend.reattachAll()).toEqual(["conv1"]);
+    const torn: string[] = [];
+    const teardown = async (c: string, s: string) => { torn.push(`${c} ${s}`); await second.backend.stop(c, { forget: false }); };
+    // Not killed, killed before this host started (the session was started again), or no answer from the server: it keeps running.
+    for (const killedAt of [null, host.startedAt - 1]) {
+      expect(await second.backend.stopKilledHosts(async () => killedAt, teardown)).toEqual([]);
+    }
+    expect(await second.backend.stopKilledHosts(async () => { throw new Error("offline"); }, teardown)).toEqual([]);
+    expect(torn).toEqual([]);
+    expect(await hostProcessAlive(host.pid)).toBe(true);
+    // Killed while it ran: the daemon's kill teardown stops it.
+    expect(await second.backend.stopKilledHosts(async () => host.startedAt + 1, teardown)).toEqual(["conv1"]);
+    expect(torn).toEqual([`conv1 ${world.spec().sessionId}`]);
+    expect(await hostProcessAlive(host.pid)).toBe(false);
+    // A host that is gone is not stopped again, even when it died leaving its state file.
+    expect(await second.backend.stopKilledHosts(async () => host.startedAt + 1, teardown)).toEqual([]);
+    fs.writeFileSync(sdkHostPaths(world.spec().sessionId, world.hostDir).state, JSON.stringify(host));
+    expect(await second.backend.stopKilledHosts(async () => host.startedAt + 1, teardown)).toEqual([]);
+  }, T);
+
+  // A host this daemon is not attached to is stopped by signal. Its own stop waits up to 10 s for
+  // Claude to exit, and a Claude running a background task never does, so the host needs the time
+  // to end Claude itself; a wedged host is killed with Claude and everything Claude started.
+  for (const wedged of [false, true]) test(`stopping a ${wedged ? "wedged" : "lingering"} host this daemon never attached ends its Claude too`, async () => {
+    const world = fakeWorld(["text"], { FAKE_CLAUDE_LINGER_MS: "120000" });
+    worlds.push(world);
+    const first = makeBackend(world);
+    await first.backend.start("conv1", world.spec());
+    const { hostProcessAlive, pidAlive, readHostState } = await import("./client.js");
+    const host = await until(() => readHostState(world.spec().sessionId, world.hostDir), 60_000, "host state");
+    const { descendantRows, snapshotProcessTableAsync } = await import("../processTable.js");
+    const claude = descendantRows(await snapshotProcessTableAsync(), host.pid).map((r) => r.pid);
+    expect(claude.length).toBeGreaterThan(0);
+    first.backend.detachAll();
+    backends.splice(backends.indexOf(first.backend), 1);
+    if (wedged) process.kill(host.pid, "SIGSTOP");
+
+    const second = makeBackend(world);
+    expect(await second.backend.stop("conv1", { forget: false })).toBe(true);
+    expect(await hostProcessAlive(host.pid)).toBe(false);
+    for (const pid of claude) await until(() => !pidAlive(pid), 10_000, `claude ${pid} gone`);
+    // A host that ran its own stop ended Claude by SIGTERM; a wedged one never could.
+    expect(world.fakeLog().includes("sigterm")).toBe(!wedged);
   }, T);
 
   test("a host that died is resumed by the next delivery", async () => {

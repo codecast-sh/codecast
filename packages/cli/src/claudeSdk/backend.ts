@@ -18,6 +18,7 @@ import { sdkHostDir, writeFileAtomic } from "./paths.js";
 import { askAnswerFromPoll, AUTO_ALLOW_TOOLS, planAnswerFromPoll, QUESTION_TOOLS } from "./pollAnswer.js";
 import type { SdkActivity, SdkImage, SdkPermissionAnswer, SdkPermissionRequest, SdkTurnError } from "./protocol.js";
 import { parsePollMessage } from "../pollMessage.js";
+import { descendantRows, snapshotProcessTableAsync } from "../processTable.js";
 import type { LivenessVerdict } from "@codecast/shared/contracts";
 
 /**
@@ -506,7 +507,7 @@ export class ClaudeSdkBackend {
    * Stop the conversation's host and wait until its process is gone, so a
    * host started next (with the same session id and files, maybe) never
    * shares them with the old one. A host that does not take the stop request
-   * is signalled, then killed.
+   * is signalled, then killed with its process tree.
    */
   private async stopHost(conversationId: string): Promise<boolean> {
     const l = this.live.get(conversationId);
@@ -523,8 +524,13 @@ export class ClaudeSdkBackend {
     if (asked) await waitGone(15_000);
     if (await alive()) {
       try { process.kill(pid!, "SIGTERM"); } catch {}
-      await waitGone(10_000);
-      if (await alive()) try { process.kill(pid!, "SIGKILL"); } catch {}
+      // SIGTERM runs the host's own stop, which ends Claude gently, and Claude ends what it started.
+      // That stop takes up to 20 s (10 s for a turn to stop, then 10 s for Claude to exit once its input
+      // closes, which it does not do while a background task runs), so a host not asked first gets 25 s.
+      await waitGone(asked ? 10_000 : 25_000);
+      // A host still there is killed with everything under it, because Claude, with its input closed,
+      // waits on its background tasks for good, and a host started next would share its files.
+      if (await alive()) for (const p of [pid!, ...descendantRows(await snapshotProcessTableAsync({ timeout: 10_000 }), pid!).map((r) => r.pid)]) try { process.kill(p, "SIGKILL"); } catch {}
       await waitGone(2_000);
       // A host killed outright never unloaded its own job.
       if (hostState?.launchdLabel) stopLaunchdJob(hostState.launchdLabel);
@@ -571,6 +577,35 @@ export class ClaudeSdkBackend {
       if (client) attached.push(conv);
     }
     return attached;
+  }
+
+  /**
+   * Stop each host still running here whose conversation was killed after the
+   * host started. A kill reaches a machine as a one-shot command, so a daemon
+   * that was down or frozen when it went out never runs it, and the next boot
+   * re-attaches the host and keeps its agent running (23 hosts on one Mac,
+   * 2026-12-08). Every bound host counts, attached or not: one the boot could
+   * not attach (a loaded machine) is retried later and would run on. `killedAt`
+   * says when the server has the conversation killed; null (not killed, or no
+   * answer) leaves the host alone, as does a kill older than the host, since
+   * that session was started again. `stop` is the daemon's own kill teardown.
+   * Returns the conversations it stopped.
+   */
+  async stopKilledHosts(
+    killedAt: (conversationId: string, sessionId: string) => Promise<number | null>,
+    stop: (conversationId: string, sessionId: string) => Promise<unknown>,
+  ): Promise<string[]> {
+    const stopped: string[] = [];
+    for (const [conversationId, b] of [...this.bindings]) {
+      const host = readHostState(b.hostId, this.dir);
+      if (!host?.startedAt || !(await hostProcessAlive(host.pid))) continue;
+      const killed = await killedAt(conversationId, b.sessionId).catch(() => null);
+      if (!killed || killed <= host.startedAt) continue;
+      this.deps.log(`[claude-sdk] ${conversationId.slice(0, 12)} was killed at ${new Date(killed).toISOString()}, after its host started; stopping the host the kill never reached`);
+      await stop(conversationId, b.sessionId).catch((err) => this.deps.log(`[claude-sdk] stopping killed ${conversationId.slice(0, 12)} failed: ${err instanceof Error ? err.message : String(err)}`));
+      stopped.push(conversationId);
+    }
+    return stopped;
   }
 
   /** A live host that did not answer the reattach (a loaded machine) is asked again, with backoff, while its process lives. */

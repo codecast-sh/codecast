@@ -7,6 +7,9 @@
 // count), so a host that dies and is resumed replays the resume recording.
 // FAKE_CLAUDE_LOG, when set, gets a line per spawn, per message received and
 // per mismatch. FAKE_CLAUDE_VERSION overrides the version claude reports.
+// FAKE_CLAUDE_LINGER_MS keeps it that long after its input closes, as a real
+// claude stays while a background task it started runs; a SIGTERM then ends it
+// at once with 143, as it ends a real one, and the log says "sigterm".
 //
 // Replay walks the recording in order: a `claude` line is written out at
 // once, an `sdk` line waits for the SDK to send a message of the same kind.
@@ -23,6 +26,12 @@ const recordings = (process.env.FAKE_CLAUDE_RECORDINGS ?? "").split(",").filter(
 const counterFile = process.env.FAKE_CLAUDE_COUNTER;
 const logFile = process.env.FAKE_CLAUDE_LOG;
 const note = (line: string) => { if (logFile) fs.appendFileSync(logFile, line + "\n"); };
+const lingerMs = Number(process.env.FAKE_CLAUDE_LINGER_MS) || 0;
+if (lingerMs) process.on("SIGTERM", () => { note("sigterm"); process.exit(143); });
+const inputClosed = async (): Promise<never> => {
+  if (lingerMs) await new Promise((r) => setTimeout(r, lingerMs));
+  process.exit(0);
+};
 
 const args = process.argv.slice(2);
 if (args.includes("--version")) {
@@ -112,7 +121,7 @@ for (const line of script) {
   }
   if (!got) {
     note(`stdin ended waiting for ${want}`);
-    process.exit(0);
+    await inputClosed();
   }
   if (got.type === "control_request" && line.message.request_id) idMap.set(line.message.request_id, got.request_id);
   if (got.type === "user" && line.message.uuid && got.uuid) uuidMap.set(line.message.uuid, got.uuid);
@@ -120,4 +129,4 @@ for (const line of script) {
 note("script done");
 // A real claude waits for more input after its last turn; stay until stdin closes.
 while (await nextIncoming()) {}
-process.exit(0);
+await inputClosed();
