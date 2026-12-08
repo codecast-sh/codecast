@@ -182,7 +182,8 @@ A device is an id prefix or part of its name. Cloud instances themselves: cast h
     hasOptions: true,
     description: `Publish an HTML/markdown file or a directory bundle to a shareable codecast.sh/a/<slug> URL
 
-Re-publishing the same path updates the same URL (version history kept).
+Re-publishing the same path updates the same URL (version history kept) and
+needs -m "what changed": one line shown in the page's history and diff.
 
 Subcommands:
   cast publish ls                          List your published pages
