@@ -57,4 +57,59 @@ describe("a model/effort pick right after the first message is sent", () => {
     expect(notes).toEqual([]);
     expect((useInboxStore.getState().sessions[CONV] as any).effort).toBe("high");
   });
+
+  const pick = (notes: string[], conversationId = CONV) => commitModelChange({
+    conversationId,
+    agentType: "claude_code",
+    current: { model: "claude-fable-5", effort: "medium" },
+    sel: { effort: "high" },
+    blank: true,
+    notify: (m) => notes.push(m),
+  });
+
+  it("a truly blank session still reconfigures its launch", async () => {
+    useInboxStore.setState({ pendingMessages: {}, convCommand: (async (...args: unknown[]) => { commands.push(args); }) as any });
+    const notes: string[] = [];
+    await pick(notes);
+    expect(commands.map((c) => c[1])).toEqual(["reconfigureSession"]);
+    expect(sent).toEqual([]);
+    expect(notes).toEqual([]);
+    expect((useInboxStore.getState().sessions[CONV] as any).effort).toBe("high");
+  });
+
+  it("a failed or locally queued first message leaves the session blank", async () => {
+    useInboxStore.setState({
+      pendingMessages: { [CONV]: [
+        { _id: "p1", role: "user", content: "a", timestamp: 1, _isFailed: true },
+        { _id: "p2", role: "user", content: "b", timestamp: 2, _isLocalQueue: true },
+      ] } as any,
+      convCommand: (async (...args: unknown[]) => { commands.push(args); }) as any,
+    });
+    await pick([]);
+    expect(commands.map((c) => c[1])).toEqual(["reconfigureSession"]);
+  });
+
+  it("a deferred stub makes no server call", async () => {
+    const stub = "stub-session-1";
+    useInboxStore.setState({ sessions: { [stub]: { _id: stub, agent_type: "claude_code", message_count: 0 } } as any, pendingMessages: {} });
+    const notes: string[] = [];
+    await pick(notes, stub);
+    expect(commands).toEqual([]);
+    expect(sent).toEqual([]);
+    expect(notes).toEqual([]);
+    expect((useInboxStore.getState().sessions[stub] as any).effort).toBe("high");
+  });
+
+  it("a refusal this window could not foresee applies the pick in place, in plain words", async () => {
+    // Nothing pending here (the message came from another device), so the
+    // client sends a reconfigure and the server refuses it.
+    useInboxStore.setState({ pendingMessages: {} });
+    const notes: string[] = [];
+    await pick(notes);
+    expect(commands.map((c) => c[1])).toEqual(["reconfigureSession"]);
+    expect(sent).toEqual(["/effort high"]);
+    expect(notes).toEqual(["This session has started, so your pick applies in place"]);
+    expect(notes.join(" ")).not.toContain("Cannot reconfigure");
+    expect((useInboxStore.getState().sessions[CONV] as any).effort).toBe("high");
+  });
 });

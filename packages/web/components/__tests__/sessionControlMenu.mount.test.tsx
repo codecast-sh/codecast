@@ -302,3 +302,24 @@ test("a refused switch says why under the rows; a blank or non-Claude session sh
     storeState.sessionCommands = {};
   }
 });
+
+// ct-107058: the first message is sent and still pending, so the row's
+// message_count is 0 while the server already counts it. The panel calls the
+// session live and offers the live effort rail (no "default" stop), the same
+// verdict commitModelChange acts on.
+test("a session whose first message is pending reads live, with the live effort rail", () => {
+  const effortChips = () => qa("[data-session-control-panel] button.grow").map((b) => b.textContent);
+  try {
+    mount({ messageCount: 0 });
+    expect(q("[data-session-state]")!.textContent).toContain("Blank session");
+    expect(effortChips()).toContain("default");
+
+    (storeState as any).pendingMessages = { conv1: [{ _id: "p1", role: "user", content: "fix the login bug", timestamp: Date.now(), _isOptimistic: true }] };
+    mount({ messageCount: 0 });
+    expect(q("[data-session-state]")!.textContent).toContain("Live session · picks apply in place");
+    expect(effortChips().length).toBeGreaterThan(0);
+    expect(effortChips()).not.toContain("default");
+  } finally {
+    delete (storeState as any).pendingMessages;
+  }
+});

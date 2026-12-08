@@ -56,6 +56,34 @@ export function modelSwitchMessages(
   return out;
 }
 
+/**
+ * Whether a session is still blank: nothing in it yet, so a model/effort pick
+ * is a launch preference (reconfigureSession) rather than a live switch. The
+ * row's message_count lags a send by a server round trip, while the server
+ * already counts the message, so a message the person sent that is still
+ * pending here (in flight, or settled before its echo arrived) makes the
+ * session live too. A failed send never reached the server, and a local queue
+ * row (Ctrl+Enter) has not been sent, so neither counts. Every picker asks
+ * this, so the label it shows and the path the pick takes agree.
+ */
+export function isBlankSession(
+  messageCount: number | null | undefined,
+  pending: ReadonlyArray<{ role?: string; _isFailed?: true; _isLocalQueue?: true }> | undefined,
+): boolean {
+  if ((messageCount ?? 0) > 0) return false;
+  return !pending?.some((m) => m.role === "user" && !m._isFailed && !m._isLocalQueue);
+}
+
+/** isBlankSession for a mounted picker, re-rendered when a send starts. */
+export function useIsBlankSession(conversationId: string | null | undefined, messageCount: number | null | undefined): boolean {
+  return useInboxStore((s) => isBlankSession(messageCount, conversationId ? s.pendingMessages?.[conversationId] : undefined));
+}
+
+// The server's refusal when a reconfigure meets a session that already has a
+// message (conversations.ts reconfigureSession): the client saw it blank, but a
+// message got there first.
+const RECONFIGURE_REFUSED = "Cannot reconfigure session with messages";
+
 export async function commitModelChange(opts: {
   conversationId: string;
   agentType: string | undefined;
@@ -64,8 +92,11 @@ export async function commitModelChange(opts: {
   blank: boolean;
   notify: (message: string) => void;
 }): Promise<void> {
-  const { conversationId, agentType, current, sel, blank, notify } = opts;
+  const { conversationId, agentType, current, sel, notify } = opts;
   const store = useInboxStore.getState();
+  // The caller's blank comes from the row's message_count; a first message
+  // still on its way makes the session live (isBlankSession).
+  const blank = opts.blank && isBlankSession(0, store.pendingMessages?.[conversationId]);
   const agentKey = modelAgentKey(agentType);
   const prev = { model: current.model ?? null, effort: current.effort ?? null };
 
@@ -80,23 +111,8 @@ export async function commitModelChange(opts: {
     ...(sel.effort !== undefined ? { effort: sel.effort === "default" ? null : sel.effort } : {}),
   });
 
-  if (!blank && AGENT_MODEL_CONFIG[agentKey]?.midSession) {
-    // Live rail: the switch IS a message. addOptimisticMessage + sendMessage is
-    // the standard composer pair (the same two-step the decision queue and the
-    // blocked-session "continue" use), so delivery, retry and failure honesty
-    // are all inherited from the outbox — including on a stub id, which the
-    // pending-message rekey carries over to the real conversation.
-    const messages = modelSwitchMessages(agentType, sel);
-    if (messages.length === 0) {
-      // Taking back our own stamp, not a choice of the user's: no undo entry.
-      withoutUndo(() => store.setConversationModel(conversationId, prev));
-      notify("This model can't be switched in a running session");
-      return;
-    }
-    for (const content of messages) {
-      const clientId = store.addOptimisticMessage(conversationId, content);
-      store.sendMessage(conversationId, content, undefined, clientId);
-    }
+  if (!blank) {
+    await applyLive();
     return;
   }
 
@@ -108,13 +124,49 @@ export async function commitModelChange(opts: {
   if (!isConvexId(conversationId)) return;
 
   try {
-    await store.convCommand(conversationId, blank ? "reconfigureSession" : "switchSessionAgent", sel);
+    await store.convCommand(conversationId, "reconfigureSession", sel);
   } catch (err) {
     // Parked-unwired means the write is queued and WILL apply on the next
     // outbox drain — reverting the local stamp here would make the UI disagree
     // with the server the moment it lands. Keep the choice; stay quiet.
     if (err instanceof DispatchNotWiredError && err.parked) return;
+    // The session started under us (a message reached the server that this
+    // window had not seen): the pick still stands, applied in place.
+    if (err instanceof Error && err.message.includes(RECONFIGURE_REFUSED)) {
+      notify("This session has started, so your pick applies in place");
+      await applyLive();
+      return;
+    }
+    revert(err instanceof Error ? err.message : "Failed to switch model");
+  }
+
+  function revert(message: string) {
+    // Taking back our own stamp, not a choice of the user's: no undo entry.
     withoutUndo(() => store.setConversationModel(conversationId, prev));
-    notify(err instanceof Error ? err.message : "Failed to switch model");
+    notify(message);
+  }
+
+  async function applyLive(): Promise<void> {
+    if (AGENT_MODEL_CONFIG[agentKey]?.midSession) {
+      // Live rail: the switch IS a message. addOptimisticMessage + sendMessage is
+      // the standard composer pair (the same two-step the decision queue and the
+      // blocked-session "continue" use), so delivery, retry and failure honesty
+      // are all inherited from the outbox — including on a stub id, which the
+      // pending-message rekey carries over to the real conversation.
+      const messages = modelSwitchMessages(agentType, sel);
+      if (messages.length === 0) return revert("This model can't be switched in a running session");
+      for (const content of messages) {
+        const clientId = store.addOptimisticMessage(conversationId, content);
+        store.sendMessage(conversationId, content, undefined, clientId);
+      }
+      return;
+    }
+    if (!isConvexId(conversationId)) return;
+    try {
+      await store.convCommand(conversationId, "switchSessionAgent", sel);
+    } catch (err) {
+      if (err instanceof DispatchNotWiredError && err.parked) return;
+      revert(err instanceof Error ? err.message : "Failed to switch model");
+    }
   }
 }

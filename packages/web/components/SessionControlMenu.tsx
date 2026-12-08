@@ -10,7 +10,7 @@ import { useLiveSessionMeta } from "../hooks/useLiveSessionMeta";
 import { usePinnedAgentIds } from "../hooks/usePinnedAgents";
 import { useInboxStore, type InboxSession } from "../store/inboxStore";
 import { formatModel } from "../lib/conversationProcessor";
-import { modelOptionKey, modelFitsAgent, effortGlyph, canControlModel } from "../lib/modelSwitch";
+import { modelOptionKey, modelFitsAgent, effortGlyph, canControlModel, useIsBlankSession } from "../lib/modelSwitch";
 import { commitModelChange } from "../lib/modelSwitchWeb";
 import { switchSessionAgent, forkSessionAsAgent, sessionRowFor } from "../lib/sessionAgentActions";
 import { startHandoff, HANDOFF_EXPLAINER } from "../lib/handoffWeb";
@@ -275,7 +275,7 @@ export function SessionControlPanel({
   // Which second step is showing: an agent list for a verb, or the hand-off
   // configuration once its agent is chosen.
   const [view, setView] = useState<{ step: "main" } | { step: "pick"; verb: MoveVerb } | { step: "handoff"; agent: ConvexAgentType }>({ step: "main" });
-  const blank = (messageCount ?? 0) === 0;
+  const blank = useIsBlankSession(conversationId, messageCount);
   const { sessionId, controllable, cloud, glyph, cloudNote } = useModelControl(conversationId, agentType, model, effort);
   // A cloud session is named by its provider, and its launch by what it asked for ("2 attempts").
   const agentLabel = cloud?.label ?? formatAgentType(agentType);
@@ -478,7 +478,7 @@ export function HeaderModelControl({
   // Agent switch: drop a pick aimed at the previous agent's catalog.
   useWatchEffect(() => { setPicked(null); }, [agentType]);
 
-  const blank = (messageCount ?? 0) === 0;
+  const blank = useIsBlankSession(conversationId, messageCount);
   const joinedStore = storeModel ? splitJoinedModelEffort(agentType, storeModel) : null;
   const overlayModel = picked?.model !== undefined
     ? modelStampForPick(agentType, picked.model)

@@ -7,7 +7,7 @@ import { Pressable,
 import { Text } from '@/components/Themed';
 import { Feather } from '@expo/vector-icons';
 import { AGENT_MODEL_CONFIG, cloudAgentLaunch, cloudAgentLaunchWords, launchRailOptions, liveRailOptions, modelAgentKey } from '@codecast/shared/contracts';
-import { canControlModel, commitModelChange, modelOptionKey, modelFitsAgent, effortGlyph } from '@codecast/web/lib/modelSwitch';
+import { canControlModel, commitModelChange, useIsBlankSession, modelOptionKey, modelFitsAgent, effortGlyph } from '@codecast/web/lib/modelSwitch';
 import { ModelEffortSheet } from '@/components/ModelEffortSheet';
 import { Theme, chipShell, chipText, chipQuiet, CHROME_FONT_CAP } from '../constants/Theme';
 import { themedStyles, useTheme } from '@/constants/Theme';
@@ -41,7 +41,7 @@ export function ModelSwitcherChip({
   const Theme = useTheme();
   const [sheetVisible, setSheetVisible] = useState(false);
 
-  const blank = (messageCount ?? 0) === 0;
+  const blank = useIsBlankSession(conversationId, messageCount);
   const cfg = AGENT_MODEL_CONFIG[modelAgentKey(agentType)];
   const controllable = canControlModel(agentType, sessionId, model);
   const interactive = !!cfg && controllable && canEdit && (blank || cfg.midSession);
