@@ -41,7 +41,9 @@ export interface GuidanceSnap {
    * A real moment deep in a session: the transcript up to it (a path under
    * EVALS_HOME/snapshots, so it never reaches git) and the directory the
    * session ran in. The run resumes that conversation and `request` arrives
-   * as its next message, word for word.
+   * as its next message, word for word. The agent reads `cwd` as it is when
+   * the rep runs, so a live checkout stops matching the moment once its work
+   * lands; point `cwd` at a frozen copy (EVALS_HOME/trees) to keep it replayable.
    */
   seed?: { transcript: string; cwd: string };
   /** A real moment's case: the correction it was drafted from (corrections/find.ts). */
