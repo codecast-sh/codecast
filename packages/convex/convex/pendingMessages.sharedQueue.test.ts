@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { enqueuePendingMessage, headOfEachQueue, mergeQueuedForUser, reorderQueuedForUser, performSessionSend } from "./pendingMessages";
 import { releaseQueuedRows } from "./pendingMessageWrites";
-import { queueAtBefore } from "./lib/sessionQueue";
+import { byQueueOrder, queueAtBefore } from "./lib/sessionQueue";
 import { formatJointMessage, parseJointMessage } from "@codecast/shared/contracts/jointMessage";
 
 // In-memory db in the shape pendingMessages.collabGrant.test.ts uses: index
@@ -127,5 +127,29 @@ describe("queue for later", () => {
     expect(await reorderQueuedForUser(ctx as any, "uBob" as any, "c1" as any, { messageId: "b", beforeId: "a" })).toBe("moved");
     expect(await mergeQueuedForUser(ctx as any, "uAnn" as any, "c1" as any, { messageId: "a", intoId: "b" })).toBe("merged");
     expect(tables.pending_messages.find((r) => r._id === "b")!.content).toContain('from="Bob"');
+  });
+});
+
+describe("a person's message goes ahead of agent messages", () => {
+  const report = (id: string, at: number) => row(id, "uAnn", '<scheduled-task title="Worker ended its turn">done</scheduled-task>', at);
+
+  test("goes in before the worker reports already waiting", async () => {
+    const { ctx, tables } = world([report("w1", 1), report("w2", 2)]);
+    await performSessionSend(ctx as any, "uAnn" as any, { to: "jxc1", body: "how is this going?", direct: true });
+    const order = [...tables.pending_messages].sort(byQueueOrder).map((r) => r.content);
+    expect(order[0]).toContain("how is this going?");
+    expect(headOfEachQueue(tables.pending_messages)[0].content).toContain("how is this going?");
+  });
+
+  test("stays behind another person's message that was waiting first", async () => {
+    const { ctx, tables } = world([{ ...row("h1", "uBob", "first person", 1), human: true }, report("w1", 2)]);
+    await performSessionSend(ctx as any, "uAnn" as any, { to: "jxc1", body: "second person", direct: true });
+    expect([...tables.pending_messages].sort(byQueueOrder).map((r) => r._id === "h1" || r._id === "w1" ? r._id : "new")).toEqual(["h1", "new", "w1"]);
+  });
+
+  test("a message from another session keeps its place", async () => {
+    const { ctx, tables } = world([report("w1", 1)]);
+    await enqueuePendingMessage(ctx as any, tables.conversations[0], "uAnn" as any, { content: "from a worker", client_id: "s1" });
+    expect(headOfEachQueue(tables.pending_messages)[0]._id).toBe("w1");
   });
 });
