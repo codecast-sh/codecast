@@ -71,18 +71,51 @@ describe("backfill reaches the other clone through the repository pass", () => {
     expect(ctx.scheduled.at(-1)).toMatchObject({ source: "repository", repository: REPO });
 
     const repoPass = await run(backfillDirectoryTeamMappingConversations, ctx, { user_id: OWNER, path_prefix: ROOT, repository: REPO, source: "repository" });
-    expect(repoPass.isDone).toBe(true);
+    expect(repoPass.isDone).toBe(false);
+    expect(ctx.scheduled.at(-1)).toMatchObject({ source: "authored" });
     const patched = Object.fromEntries(ctx.db._patched.map((p: any) => [String(p._id), p.patch]));
     expect(patched.c_clone2).toMatchObject({ team_id: TEAM, is_private: false, auto_shared: true });
     expect(patched.c_other).toBeUndefined();
   });
 
-  test("without a repository the path passes finish as before", async () => {
+  test("without a repository the path passes hand straight to the authored pass", async () => {
     const db = base([inRoot, inClone2]);
     db._tables.directory_team_mappings.push({ ...mapping, repository: undefined });
     const ctx = ctxWith(db);
     const r = await run(backfillDirectoryTeamMappingConversations, ctx, { user_id: OWNER, path_prefix: ROOT, source: "project_path" });
+    expect(r.isDone).toBe(false);
+    expect(ctx.scheduled).toEqual([expect.objectContaining({ source: "authored" })]);
+  });
+});
+
+// A session the owner started on a team box runs as the box's agent account and
+// follows the owner's rules. Changing those rules must reach it: taking the
+// rule away, or locking the folder, puts it back to private.
+describe("the authored pass reaches the owner's sessions on a team box", () => {
+  const BOX = "u_agent_box" as any;
+  const onBox = { _id: "c_box", user_id: BOX, author_user_id: OWNER, project_path: "/Users/ec2-user/src/littlebird", git_root: "/Users/ec2-user/src/littlebird", git_remote_url: "https://github.com/littlebirdai/littlebird.git", team_id: TEAM, is_private: false, auto_shared: true, updated_at: 6 };
+  const someoneElses = { ...onBox, _id: "c_box_other", author_user_id: "u_other" };
+  const passOn = async (db: any) => {
+    const r = await run(backfillDirectoryTeamMappingConversations, ctxWith(db), { user_id: OWNER, path_prefix: ROOT, repository: REPO, source: "authored" });
     expect(r.isDone).toBe(true);
-    expect(ctx.scheduled).toHaveLength(0);
+    return Object.fromEntries(db._patched.map((p: any) => [String(p._id), p.patch]));
+  };
+
+  test("a removed rule takes the box session back to private", async () => {
+    const patched = await passOn(base([onBox, someoneElses]));
+    expect(patched.c_box).toMatchObject({ team_id: undefined, is_private: true, auto_shared: false });
+    expect(patched.c_box_other).toBeUndefined();
+  });
+
+  test("a lock on the repository takes it back to private", async () => {
+    const db = base([onBox]);
+    db._tables.directory_team_mappings.push({ _id: "dm_lock", user_id: OWNER, path_prefix: ROOT, private: true, auto_share: false, repository: REPO, created_at: 2 });
+    expect((await passOn(db)).c_box).toMatchObject({ is_private: true, auto_shared: false });
+  });
+
+  test("a rule that still shares the repository leaves it shared", async () => {
+    const db = base([onBox]);
+    db._tables.directory_team_mappings.push(mapping);
+    expect((await passOn(db)).c_box).toBeUndefined();
   });
 });

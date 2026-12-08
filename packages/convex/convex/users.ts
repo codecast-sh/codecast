@@ -2687,6 +2687,23 @@ async function getRepositoryConversationsPage(ctx: any, userId: any, repository:
   };
 }
 
+// One page of the sessions the owner started on another account's machine (a
+// team box runs them as its agent account). Their visibility follows the
+// owner's rules (lib/sharingRules), so a rule change must revisit them too:
+// otherwise removing, editing or locking a rule leaves them shared. The rows
+// the owner runs are the other passes' work.
+async function getAuthoredConversationsPage(ctx: any, userId: any, cursor?: string, numItems = REPOSITORY_MATCH_BATCH_SIZE) {
+  const page = await ctx.db
+    .query("conversations")
+    .withIndex("by_author", (q: any) => q.eq("author_user_id", userId))
+    .paginate({ cursor: (cursor || null) as any, numItems });
+  return {
+    page: page.page.filter((conv: any) => String(conv.user_id) !== String(userId)),
+    isDone: page.isDone,
+    continueCursor: page.continueCursor,
+  };
+}
+
 export const backfillDirectoryTeamMappingConversations = internalMutation({
   args: {
     user_id: v.id("users"),
@@ -2698,7 +2715,8 @@ export const backfillDirectoryTeamMappingConversations = internalMutation({
     // wherever they live. Carried explicitly because a removed mapping is
     // gone by the time the pass runs.
     repository: v.optional(v.string()),
-    source: v.optional(v.union(v.literal("git_root"), v.literal("project_path"), v.literal("repository"))),
+    // Last comes "authored": the owner's sessions on other accounts' machines.
+    source: v.optional(v.union(v.literal("git_root"), v.literal("project_path"), v.literal("repository"), v.literal("authored"))),
     cursor: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
@@ -2707,7 +2725,9 @@ export const backfillDirectoryTeamMappingConversations = internalMutation({
       .query("directory_team_mappings")
       .withIndex("by_user_id", (q) => q.eq("user_id", args.user_id))
       .collect();
-    const page = source === "repository"
+    const page = source === "authored"
+      ? await getAuthoredConversationsPage(ctx, args.user_id, args.cursor)
+      : source === "repository"
       ? await getRepositoryConversationsPage(ctx, args.user_id, args.repository!, args.cursor)
       : await getMatchingConversationsPage(
           ctx,
@@ -2744,9 +2764,10 @@ export const backfillDirectoryTeamMappingConversations = internalMutation({
       }
     }
 
-    const next = (source === "git_root")
-      ? "project_path"
-      : (source === "project_path" && args.repository) ? "repository" : null;
+    const next = source === "git_root" ? "project_path"
+      : source === "project_path" ? (args.repository ? "repository" : "authored")
+      : source === "repository" ? "authored"
+      : null;
     if (!page.isDone) {
       await ctx.scheduler.runAfter(0, internal.users.backfillDirectoryTeamMappingConversations, {
         user_id: args.user_id,

@@ -1780,6 +1780,9 @@ export default defineSchema({
     .index("by_user_subagent_slot", ["user_id", "subagent_slot", "subagent_slot_at"])
     // Sparse: only rows waiting in the work queue, in drain order (workQueue.ts).
     .index("by_user_start_queue", ["user_id", "start_queue_key"])
+    // The sessions a person started on another account's machine, which a
+    // change to that person's sharing rules re-resolves (users.ts, "authored").
+    .index("by_author", ["author_user_id"])
     .index("by_restored_from", ["restored_from_conversation_id"])
     // Sparse and written only by the priorities pass: the sessions one
     // priority holds (priorityPassRun.ts, priorities.ts). No updated_at key,
