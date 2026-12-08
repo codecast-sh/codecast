@@ -26,13 +26,19 @@ export async function sendAlert(
   if (!sessionId) return { ok: false, line: "Not sent: cast alert runs inside an agent session, and alerts the person who owns it" };
   const checked = checkAgentNotice(args);
   if (!checked.ok) return { ok: false, line: `Not sent: ${checked.error}` };
-  const result = await post(ALERT_PATH, {
-    session_id: sessionId,
-    title: checked.title,
-    ...(checked.body ? { body: checked.body } : {}),
-    ...(args.urgent ? { urgent: true } : {}),
-    ...(checked.link ? { link: checked.link } : {}),
-  });
+  let result: any;
+  try {
+    result = await post(ALERT_PATH, {
+      session_id: sessionId,
+      title: checked.title,
+      ...(checked.body ? { body: checked.body } : {}),
+      ...(args.urgent ? { urgent: true } : {}),
+      ...(checked.link ? { link: checked.link } : {}),
+    });
+  } catch (err) {
+    // A backend without the route, or one that did not answer (castApi says which).
+    return { ok: false, line: `Not sent: ${(err as Error)?.message ?? String(err)}` };
+  }
   if (result?.ok && result.delivered) return { ok: true, line: args.urgent ? "alerted your person (urgent)" : "alerted your person" };
   if (result?.ok) return { ok: true, line: "Not delivered: your person turned agent alerts off, or muted this session" };
   return { ok: false, line: `Not sent: ${result?.error ?? "the server gave no reason"}` };

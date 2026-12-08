@@ -62,6 +62,13 @@ describe("cast alert", () => {
     expect(r.line).toContain("Not delivered");
   });
 
+  test("a backend without the route says so instead of throwing", async () => {
+    const post = async () => { throw new Error("this codecast server has no /cli/alert route, it needs a newer deployment."); };
+    const r = await sendAlert(post, { title: "t" }, "sess-1");
+    expect(r.ok).toBe(false);
+    expect(r.line).toContain("needs a newer deployment");
+  });
+
   test("registers as `alert <title> [body]` with --urgent and --link", () => {
     const program = new Command();
     registerAlertCommand(program, { getCliEndpoint: () => ({ siteUrl: "http://x", apiToken: "t" }), detectCurrentSessionId: () => null });
