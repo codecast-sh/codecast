@@ -8,7 +8,7 @@ import { makeFakeDb } from "./testDb";
 import { cancelCore, updateProgress } from "./workflow_runs";
 import { closeEndedRunStations } from "./migrations";
 import { hashToken } from "./apiTokens";
-import { recordDeployMarker } from "./deploys";
+import { closeStoppedRunDeploys, recordDeployMarker } from "./deploys";
 
 const OWNER = "users_owner";
 const TOKEN = "run-end-token";
@@ -81,6 +81,22 @@ describe("a run that ends closes the stations it still marks running", () => {
     expect(tables.deploys[0].status).toBe("running");
     await recordDeployMarker(ctx, { workspace: "team:t1", target: "web", status: "live", sha: "a".repeat(40), workflow_run: "4242", at: 6_000 } as any);
     expect(tables.deploys[0]).toMatchObject({ status: "live", live_at: 6_000 });
+  });
+
+  test("the deploy repair closes, dry first, an open deploy whose run already ended, and nothing else", async () => {
+    const { ctx, tables } = await makeCtx({ status: "failed", fail_reason: "Cancelled by user", goal_override: "dp-1" });
+    tables.workflow_runs.push({ _id: "workflow_runs_live", user_id: OWNER, status: "running", goal_override: "dp-2", node_statuses: [], created_at: 1, updated_at: 1 });
+    tables.deploys = [
+      { _id: "deploys_1", short_id: "dp-1", status: "running", run_id: RUN },
+      { _id: "deploys_2", short_id: "dp-2", status: "running", run_id: "workflow_runs_live" },
+    ];
+    const dry = await (closeStoppedRunDeploys as any)._handler(ctx, {});
+    expect(dry).toMatchObject({ dryRun: true, closed: ["dp-1"] });
+    expect(tables.deploys[0].status).toBe("running");
+    await (closeStoppedRunDeploys as any)._handler(ctx, { dryRun: false });
+    expect(tables.deploys[0]).toMatchObject({ status: "cancelled", note: "its deploy run was stopped: Cancelled by user" });
+    expect(tables.deploys[1].status).toBe("running");
+    expect(await (closeStoppedRunDeploys as any)._handler(ctx, { dryRun: false })).toMatchObject({ closed: [] });
   });
 
   test("the repair closes a station an ended run left running, at the run's own end, and leaves live runs alone", async () => {

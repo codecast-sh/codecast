@@ -48,7 +48,7 @@ import {
   workspaceMerges,
 } from "./deployCarries";
 import { stageTextAlert } from "./lib/textRail";
-import { closeSuperseded, deployByRef, deploysOfRun, finishable, liveOf, MARKER_SCAN, OPEN, urlFields } from "./lib/deployRows";
+import { closeDeployOfStoppedRun, closeSuperseded, deployByRef, deploysOfRun, finishable, liveOf, MARKER_SCAN, OPEN, urlFields } from "./lib/deployRows";
 import { capNames, deployDropper, NAME_MAX, newNames, noticeDroppedWork, scheduleDroppedWork } from "./lib/droppedWork";
 import {
   actionsRunKey,
@@ -693,6 +693,31 @@ export const rewatchFromLive = internalMutation({
     if (!d || d.status !== "live" || !d.live_at) throw new Error(`${args.deploy} is not a live deploy`);
     const moved = await watchFromLive(ctx, d, d.live_at, d.live_at + args.watch_days * DAY, new Set(args.tasks), !!args.dry);
     return { deploy: d.short_id, live_at: d.live_at, dry: !!args.dry, moved };
+  },
+});
+
+/**
+ * Repair (ct-107193): a deploy whose line-deploy run was stopped before cancelCore closed it (dp-4951) reads running
+ * for good. Closes each open deploy whose run has ended, by the same rule a stop now applies (closeDeployOfStoppedRun),
+ * one page at a time. Dry by default; `auto` pages on by itself. Run with packages/convex/run.sh.
+ */
+export const closeStoppedRunDeploys = internalMutation({
+  args: { dryRun: v.optional(v.boolean()), cursor: v.optional(v.string()), auto: v.optional(v.boolean()) },
+  handler: async (ctx, args) => {
+    const dry = args.dryRun !== false;
+    const page = await ctx.db.query("deploys").paginate({ cursor: args.cursor ?? null, numItems: 200 });
+    const closed: string[] = [];
+    const now = Date.now();
+    for (const d of page.page) {
+      if (!OPEN.has(d.status) || !d.run_id || d.workflow_run) continue;
+      const runId = ctx.db.normalizeId("workflow_runs", d.run_id);
+      const run: any = runId ? await ctx.db.get(runId) : null;
+      if (!run || (run.status !== "failed" && run.status !== "completed")) continue;
+      const done = await closeDeployOfStoppedRun(ctx, run, run.fail_reason ?? `the run ${run.status}`, now, dry);
+      if (done) closed.push(done.short_id);
+    }
+    if (args.auto && !page.isDone) await ctx.scheduler.runAfter(0, internal.deploys.closeStoppedRunDeploys, { dryRun: dry, cursor: page.continueCursor, auto: true });
+    return { dryRun: dry, scanned: page.page.length, closed, isDone: page.isDone, cursor: page.continueCursor };
   },
 });
 

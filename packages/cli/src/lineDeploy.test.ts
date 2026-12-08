@@ -92,6 +92,23 @@ describe("a deploy step", () => {
     expect(s.row.sha).toBe("abc1234def");
   });
 
+  // A release script prints its Actions run, then polls; a run stopped in that wait must leave the deploy naming the run.
+  test("the send names the Actions run on the deploy as soon as it prints it, before the send ends", async () => {
+    const s = fakeServer({ sha: "abc1234def", status: "running" });
+    let sawUrlBeforeExit = false;
+    const exec = async (_cmd: string, _env: unknown, _cwd: string, onData: (c: string) => void) => {
+      onData("dispatched\nhttps://github.com/acme/app/actions/runs/77\n");
+      await new Promise((r) => setTimeout(r, 0));
+      sawUrlBeforeExit = s.row.url === "https://github.com/acme/app/actions/runs/77";
+      onData("still polling\n");
+      return 0;
+    };
+    const send = await runDeployStep({ step: "send", deploy: "dp-3", root: tmp(), profile: { command: "./release.sh" }, read: s.read, post: s.post, log: () => {}, exec, atCommit: async (_r: string, _s: string, command: string) => ({ command, env: {} }), head: () => ({ sha: "abc1234def", branch: "main" }) } as any);
+    expect(send.code).toBe(0);
+    expect(sawUrlBeforeExit).toBe(true);
+    expect(s.posts.filter((p: any[]) => p[1].url).length).toBe(1);
+  });
+
   test("a step the profile leaves out passes with a note, and a red one fails with its tail", async () => {
     const s = fakeServer({ sha: "abc1234def", status: "running", run_id: "r" });
     const gate = await runDeployStep({ step: "gate", deploy: "dp-3", root: tmp(), profile: { command: "x" }, read: s.read, post: s.post, log: () => {} });

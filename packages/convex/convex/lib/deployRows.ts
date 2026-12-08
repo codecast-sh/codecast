@@ -58,11 +58,12 @@ export async function closeSuperseded(ctx: any, live: Doc<"deploys">, opts: { dr
  * GitHub Actions run stays open: stopping the line-deploy run does not stop that Actions run, and its own marker
  * settles the deploy, live or failed, which a closed deploy would refuse (finishable).
  */
-export async function closeDeployOfStoppedRun(ctx: any, run: { _id: unknown; goal_override?: string }, reason: string, now: number): Promise<Doc<"deploys"> | null> {
+export async function closeDeployOfStoppedRun(ctx: any, run: { _id: unknown; goal_override?: string }, reason: string, now: number, dry = false): Promise<Doc<"deploys"> | null> {
   const ref = run.goal_override?.trim();
   if (!ref || !DEPLOY_SHORT_ID_RE.test(ref)) return null;
   const d = await deployByRef(ctx, ref);
   if (!d || String(d.run_id ?? "") !== String(run._id) || !OPEN.has(d.status) || d.workflow_run) return null;
+  if (dry) return d;
   await ctx.db.patch(d._id, { status: "cancelled", finished_at: now, updated_at: now, note: [`its deploy run was stopped: ${reason}`, d.note].filter(Boolean).join("\n") });
   return d;
 }

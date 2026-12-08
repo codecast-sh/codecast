@@ -233,18 +233,30 @@ export async function runDeployStep(opts: {
   let all = "";
   // A send that waits (on a release in flight, on CI) says so on the deploy, so whoever waits on it reads why.
   let waitingSaid = "";
+  // The path's run page, named on the deploy the moment the send prints it: a run stopped while the send still waits
+  // (a release script polling after `gh workflow run`) leaves the deploy open for that Actions run's own marker.
+  const runUrl = (text: string) => text.match(/https:\/\/github\.com\/[^\s]+\/actions\/runs\/\d+/)?.[0];
+  let urlSaid = d.url ?? "";
+  const sayUrl = (url: string | undefined) => {
+    if (!url || url === urlSaid) return null;
+    urlSaid = url;
+    return opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "running", url });
+  };
+  let urlReport: Promise<unknown> | null = null;
   const onData = (chunk: string) => {
     log(chunk);
     tail = (tail + chunk).slice(-4000);
     all = (all + chunk).slice(-256_000);
     if (opts.step !== "send") return;
+    const said = sayUrl(runUrl(tail));
+    if (said) urlReport = said.catch(() => { urlSaid = d.url ?? ""; });
     // The newest waiting line, or once the send moves on, the line it moved on with, so the note never says it still waits.
     const isWaiting = (l: string) => /^waiting for\b/i.test(l);
-    let said = waitingSaid;
-    for (const l of chunk.split("\n").map((x) => x.trim()).filter(Boolean)) if (isWaiting(l) || isWaiting(said)) said = l;
-    if (said !== waitingSaid) {
-      waitingSaid = said;
-      void (opts.report ?? opts.post)("/cli/line/deploy/report", { deploy: opts.deploy, status: "running", note: said.slice(0, 400) }).catch(() => {});
+    let line = waitingSaid;
+    for (const l of chunk.split("\n").map((x) => x.trim()).filter(Boolean)) if (isWaiting(l) || isWaiting(line)) line = l;
+    if (line !== waitingSaid) {
+      waitingSaid = line;
+      void (opts.report ?? opts.post)("/cli/line/deploy/report", { deploy: opts.deploy, status: "running", note: line.slice(0, 400) }).catch(() => {});
     }
   };
   // What went out is named by the time Finish runs (a release's latest.json version); read it fresh.
@@ -255,9 +267,9 @@ export async function runDeployStep(opts: {
   const pinned = await (opts.atCommit ?? commandAtCommit)(opts.root, sha, expandDeployCommand(command, { sha, deploy: opts.deploy, actor, version }));
   if (pinned.said) log(`${pinned.said}\n`);
   const code = await (opts.exec ?? shellExec)(pinned.command, { ...env, ...pinned.env }, opts.root, onData);
-  // The path's run page, named on the deploy so the steps after can follow it.
-  const url = tail.match(/https:\/\/github\.com\/[^\s]+\/actions\/runs\/\d+/)?.[0];
-  if (url && url !== d.url) await opts.post("/cli/line/deploy/report", { deploy: opts.deploy, status: "running", url });
+  // Named by now so the steps after can follow it; a report that failed while the send ran is sent again here.
+  await urlReport;
+  await sayUrl(runUrl(tail));
   if (code === 0) return { code, note: null };
   const cause = deployCauseLine(all);
   return { code, note: `exited ${code}${cause ? `: ${cause}` : ""}\n${tail.slice(-1500)}` };
