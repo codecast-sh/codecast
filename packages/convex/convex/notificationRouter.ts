@@ -7,6 +7,7 @@ import { isTeamMember } from "./privacy";
 import { ENTITY_TYPE, NOTIFICATION_TYPE } from "./lib/notificationTypes";
 import { isEphemeralTask } from "./lib/taskExecution";
 import { sessionNotifyLevel } from "./lib/sessionWatch";
+import { sessionIdleOn } from "@codecast/shared/contracts";
 
 export const PREFERENCE_MAP: Record<string, string> = {
   task_assigned: "task_activity",
@@ -84,8 +85,9 @@ function isNotificationEnabled(
   prefs: Record<string, any> | undefined,
   notificationType: string
 ): boolean {
-  if (!prefs) return true;
   const prefKey = PREFERENCE_MAP[notificationType];
+  if (prefKey === "session_idle") return sessionIdleOn(prefs);
+  if (!prefs) return true;
   if (!prefKey) return true;
   const val = prefs[prefKey];
   if (val === undefined) return true;

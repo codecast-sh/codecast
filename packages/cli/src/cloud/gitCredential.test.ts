@@ -7,7 +7,7 @@
 
 import { describe, expect, test } from "bun:test";
 import {
-  CREDENTIAL_BUDGET_MS, credentialRepository, formatCredential, parseCredentialInput, runGitCredential, withBudget,
+  appCloneOrigin, CREDENTIAL_BUDGET_MS, credentialRepository, formatCredential, parseCredentialInput, runGitCredential, withBudget,
   type CredentialAnswer, type GitCredentialDeps,
 } from "./gitCredential";
 import { isCredentialHelperFastPath } from "../fastPath.js";
@@ -183,5 +183,28 @@ describe("the budget on the server call", () => {
 
   test("the budget is short enough for a human waiting on a push", () => {
     expect(CREDENTIAL_BUDGET_MS).toBeLessThanOrEqual(30_000);
+  });
+});
+
+describe("the origin a clone uses", () => {
+  const answers = (repository: string) => async (q: { repository: string }) =>
+    q.repository === repository ? { username: "x-access-token", password: "t" } : { reason: "not covered" };
+
+  test("a GitHub repository the App answers for is cloned over https", async () => {
+    expect(await appCloneOrigin("git@github.com:acme/app.git", answers("acme/app"))).toBe("https://github.com/acme/app.git");
+    expect(await appCloneOrigin("ssh://git@github.com/acme/app", answers("acme/app"))).toBe("https://github.com/acme/app.git");
+  });
+
+  test("one it does not answer for keeps the remote as given, so a granted device key still reaches it", async () => {
+    expect(await appCloneOrigin("git@github.com:someone/else.git", answers("acme/app"))).toBeUndefined();
+    expect(await appCloneOrigin("git@github.com:a/b.git", async () => { throw new Error("offline"); })).toBeUndefined();
+  });
+
+  test("a non-GitHub remote or a local path never asks the server", async () => {
+    let asked = 0;
+    const count = async () => { asked++; return { username: "u", password: "p" }; };
+    expect(await appCloneOrigin("git@gitlab.com:a/b.git", count)).toBeUndefined();
+    expect(await appCloneOrigin("/tmp/remote.git", count)).toBeUndefined();
+    expect(asked).toBe(0);
   });
 });
