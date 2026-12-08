@@ -26,6 +26,7 @@ import {
   addUserRootScript,
   addUserSelfScript,
   enableUserDaemonScript,
+  memberGitScript,
   removeUserRootScript,
   sharedHostSetupScript,
   userToolPath,
@@ -193,6 +194,8 @@ export async function applyMemberChange(memberId: string, log: (m: string) => vo
     await report({ step: "tools" });
     log(`installing ${user}'s tools…`);
     runBash(addUserSelfScript(readInstalledClientVersions()), { asUser: user, timeoutMs: 1_200_000 });
+    // GitHub through the codecast App, so their sessions clone and push with no GitHub login of their own on the box.
+    runBash(memberGitScript(user, { name: claim.name, email: claim.email }), { asUser: user, timeoutMs: 120_000 });
     const units = runBash(enableUserDaemonScript(user), { timeoutMs: 60_000 });
     if (!units.includes("path=active")) throw new Error(`could not arm ${user}'s daemon: ${units.trim()}`);
     await report({ step: "login" });
