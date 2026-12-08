@@ -197,6 +197,26 @@ describe("the CI pool's daemon tick", () => {
     });
   });
 
+  test("the pool registers with ci.toml's runner name, and a refused name still registers the pool and lets it run", async () => {
+    const w = hostWorld("named", 'name = "Union CI"\n');
+    const registered: Array<string | null> = [];
+    const logs: string[] = [];
+    const started: string[][] = [];
+    const post = async (route: string, body: any) => {
+      if (route.endsWith("/register-pool")) {
+        registered.push(body.name ?? null);
+        if (body.name) throw new Error("not a runner name");
+        return {};
+      }
+      return w.post(route, body);
+    };
+    await withHome(w.home, () => tickCiPool({ marker: w.marker, post, log: (l) => logs.push(l), spawnRun: (a) => { started.push(a); return process.pid; }, readings: () => idle }));
+    // The hourly registration (no name read yet), then the name ci.toml gave, refused, then the pool without it.
+    expect(registered).toEqual([null, "Union CI", null]);
+    expect(logs.some((l) => l.includes("registering o/r with runner name Union CI failed"))).toBe(true);
+    expect(started).toHaveLength(1);
+  }, 30_000);
+
   test("with shared_ci_slot, a CI slot held by another runner (Union's own-ci) keeps the host from claiming", async () => {
     const state = mkdtempSync(path.join(tmp, "state-"));
     const w = hostWorld("slot", `[host]\nshared_ci_slot = true\nstate = "${state}"\n`);

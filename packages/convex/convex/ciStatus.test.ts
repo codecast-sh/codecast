@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { commitStatusOf, leaseStatusOf, post, postLease } from "./ciStatus";
+import { commitStatusFrom, commitStatusOf, leaseStatusOf, post, postLease } from "./ciStatus";
 
 // Our runner's verdict as a GitHub commit status (`codecast/<name>`): what each run reads as, and the post through
 // the App's installation token. Synthetic data only.
@@ -76,12 +76,27 @@ describe("postLease", () => {
     const finished = { ...running, status: "done", conclusion: "not_triggered", updated_at: 2 };
     const reads = [running, finished, finished];
     const ctx = {
-      runQuery: async () => ({ lease: reads.shift(), name: "union-ci", installation_id: 7 }),
+      runQuery: async () => { const lease = reads.shift(); return { lease, leases: [lease], row: null, name: "union-ci", installation_id: 7 }; },
       runAction: async () => ({ token: "ghs_test", permissions: { statuses: "write" } }),
     } as any;
     const sent: string[] = [];
     globalThis.fetch = (async (_url: string, init: any) => { sent.push(JSON.parse(init.body).state); return new Response("{}", { status: 201 }); }) as any;
     expect(await (postLease as any)._handler(ctx, { lease_id: "l1" })).toEqual({ posted: true, state: "success" });
     expect(sent).toEqual(["pending", "success"]);
+  });
+});
+
+describe("commitStatusFrom", () => {
+  const lease = (over: Record<string, unknown>) => ({ status: "done", event: "push", ...over }) as any;
+  test("the worst lane decides: a lane queued or passed never hides another lane's failure", () => {
+    expect(commitStatusFrom([lease({ conclusion: "failure" }), lease({ status: "queued" })], null, "union-ci")?.state).toBe("failure");
+    expect(commitStatusFrom([lease({ conclusion: "success" }), lease({ status: "running", host: "mac" })], null, "union-ci")?.state).toBe("pending");
+    expect(commitStatusFrom([lease({ conclusion: "not_triggered" }), lease({ conclusion: "success" })], null, "union-ci")?.description).toBe("union-ci passed");
+    expect(commitStatusFrom([], null, "union-ci")).toBeNull();
+  });
+
+  test("a stored failure keeps the failed jobs' names on GitHub", () => {
+    const stored = row({ conclusion: "failure", jobs: [{ name: "lint", conclusion: "failure" }, { name: "unit", conclusion: "failure" }] });
+    expect(commitStatusFrom([lease({ conclusion: "failure" })], stored, "union-ci")?.description).toBe("union-ci failed: lint, unit");
   });
 });

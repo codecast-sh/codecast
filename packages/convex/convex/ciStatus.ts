@@ -71,7 +71,8 @@ async function sendStatus(ctx: any, installationId: number, repository: string, 
 
 /**
  * The status a lease reads as, under the pool's runner name. Every state posts, so a lease always closes the pending it
- * opened under its own context: success and failure plainly (`cast ci record` follows with the failed jobs named),
+ * opened under its own context: success and failure plainly (commitStatusFrom prefers the stored runner row's status,
+ * which names the failed jobs),
  * superseded and abandoned leases as errors (no verdict, and none coming), and a not_triggered lease as a success
  * whose description begins "not triggered", as GitHub reads a required check that was skipped; a reader that wants
  * the parent commit's verdict reads that prefix.
@@ -91,36 +92,64 @@ export function leaseStatusOf(lease: Pick<Doc<"ci_leases">, "status" | "host" | 
   return say("error", `${name} ended ${c || "without a verdict"}`);
 }
 
-/** A lease with what posting its status needs: the pool's runner name and the App installation for its team. */
+const SEVERITY: Record<CommitStatus["state"], number> = { failure: 3, error: 2, pending: 1, success: 0 };
+
+/**
+ * One commit's status from all of its leases (a pool with several lanes runs one per lane, under one context) and the
+ * stored runner row: the worst lease decides, a failure over an error over pending over success, so a lane still
+ * queued or passed never hides another lane's failure. A failure or a pass `cast ci record` already stored posts that
+ * row's status, which names the failed jobs; a pass outranks "not triggered".
+ */
+export function commitStatusFrom(leases: Array<Pick<Doc<"ci_leases">, "status" | "host" | "conclusion" | "event">>, row: Parameters<typeof commitStatusOf>[0] | null, name: string): CommitStatus | null {
+  if (!leases.length) return null;
+  const all = leases.map((l) => leaseStatusOf(l, name));
+  const worst = all.reduce((a, b) => (SEVERITY[b.state] > SEVERITY[a.state] || (b.state === a.state && b.state === "success" && !b.description.startsWith("not triggered")) ? b : a));
+  const recorded = row && row.status === "completed" ? commitStatusOf(row) : null;
+  return recorded && recorded.state === worst.state && (worst.state === "failure" || worst.state === "success") ? recorded : worst;
+}
+
+/**
+ * A lease with what posting its commit's status needs: every lease of the same commit and kind in its team (one per
+ * lane), the runner row `cast ci record` stored for it, the pool's runner name, and the App installation for the team.
+ */
 export const leaseForPost = internalQuery({
   args: { lease_id: v.id("ci_leases") },
-  handler: async (ctx, args): Promise<{ lease: Doc<"ci_leases">; name: string | null; installation_id: number | null } | null> => {
+  handler: async (ctx, args): Promise<{ lease: Doc<"ci_leases">; leases: Doc<"ci_leases">[]; row: Doc<"commit_ci"> | null; name: string | null; installation_id: number | null } | null> => {
     const lease = await ctx.db.get(args.lease_id);
     if (!lease || !lease.team_id) return null;
     const pools: Doc<"ci_pools">[] = await ctx.db.query("ci_pools").withIndex("by_repository", (q: any) => q.eq("repository", lease.repository)).take(10);
-    const pool = pools.find((p) => p.workspace === lease.workspace) ?? null;
+    const name = pools.find((p) => p.workspace === lease.workspace)?.name ?? null;
+    const leases: Doc<"ci_leases">[] = (await ctx.db.query("ci_leases").withIndex("by_repository_sha_lane", (q: any) => q.eq("repository", lease.repository).eq("sha", lease.sha)).take(10))
+      .filter((l: Doc<"ci_leases">) => l.workspace === lease.workspace && l.event === lease.event);
+    const rows: Doc<"commit_ci">[] = name ? await ctx.db.query("commit_ci").withIndex("by_repository_sha", (q: any) => q.eq("repository", lease.repository).eq("sha", lease.sha)).take(50) : [];
+    const row = rows.find((r) => r.kind === "runner" && r.name === name && r.workspace === lease.workspace && (r.run_kind === "landing") === (lease.event === "pull_request")) ?? null;
     const installation = await installationRoutingRepoTo(ctx as any, lease.repository, lease.team_id);
-    return { lease, name: pool?.name ?? null, installation_id: installation?.installation_id ?? null };
+    return { lease, leases, row, name, installation_id: installation?.installation_id ?? null };
   },
 });
 
-/** Post a lease's state on its commit as it stands when this runs; a pool that names no runner posts nothing. */
+/** The newest change across a commit's leases and its runner row: a post that saw an older one posts again. */
+const stamp = (r: { leases: Doc<"ci_leases">[]; row: Doc<"commit_ci"> | null }) => Math.max(0, r.row?.updated_at ?? 0, ...r.leases.map((l) => l.updated_at));
+
+/** Post a lease's commit status as its leases and verdict stand when this runs; a pool that names no runner posts nothing. */
 export const postLease = internalAction({
   args: { lease_id: v.id("ci_leases") },
   handler: async (ctx, args): Promise<{ posted: boolean; reason?: string; state?: string }> => {
-    const read: { lease: Doc<"ci_leases">; name: string | null; installation_id: number | null } | null = await ctx.runQuery(internal.ciStatus.leaseForPost, { lease_id: args.lease_id });
+    type Read = { lease: Doc<"ci_leases">; leases: Doc<"ci_leases">[]; row: Doc<"commit_ci"> | null; name: string | null; installation_id: number | null } | null;
+    let read: Read = await ctx.runQuery(internal.ciStatus.leaseForPost, { lease_id: args.lease_id });
     if (!read) return { posted: false, reason: "no such lease" };
     if (!read.name) return { posted: false, reason: "the pool names no runner (registerPool name)" };
     if (read.installation_id === null) return { posted: false, reason: `codecast's GitHub App does not route ${read.lease.repository} to this team` };
     // Each change of a lease schedules its own post, and they run side by side: a claim's "running" can reach GitHub
-    // after the finish that followed it seconds later. So a post reads the lease again once GitHub answered, and posts
-    // again while the lease moved on meanwhile: the last status GitHub holds is the lease's state as it stands.
-    let lease = read.lease;
+    // after the finish that followed it seconds later. So a post reads the commit's leases again once GitHub answered,
+    // and posts again while any moved on meanwhile: the last status GitHub holds is the commit's state as it stands.
     for (let round = 0; ; round++) {
-      const sent = await sendStatus(ctx, read.installation_id, lease.repository, lease.sha, leaseStatusOf(lease, read.name));
-      const now: { lease: Doc<"ci_leases"> } | null = await ctx.runQuery(internal.ciStatus.leaseForPost, { lease_id: args.lease_id });
-      if (!sent.posted || !now || now.lease.updated_at === lease.updated_at || round >= 4) return sent;
-      lease = now.lease;
+      const status = commitStatusFrom(read.leases, read.row, read.name!);
+      if (!status) return { posted: false, reason: "no lease at that commit" };
+      const sent = await sendStatus(ctx, read.installation_id!, read.lease.repository, read.lease.sha, status);
+      const now: Read = await ctx.runQuery(internal.ciStatus.leaseForPost, { lease_id: args.lease_id });
+      if (!sent.posted || !now || stamp(now) === stamp(read) || round >= 4) return sent;
+      read = now;
     }
   },
 });
