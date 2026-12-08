@@ -8,7 +8,7 @@ import { SyncService } from "./syncService.js";
 import { hasTmux, isTmuxSessionMissingError, tmuxRunAsync } from "./tmux.js";
 import { deviceId, isRemoteDevice } from "./remote/device.js";
 import { spawnAgentTmux } from "./delivery/spawnAgentTmux.js";
-import { runPaneFinished } from "./triggerPane.js";
+import { revivedRunPane, runPaneFinished } from "./triggerPane.js";
 import { launchTokenLedger } from "./launchToken.js";
 import { launchAccountPrefix } from "./ccAccounts.js";
 import { type Config, getAgentArgs } from "./config/types.js";
@@ -724,6 +724,13 @@ export class TaskScheduler {
     // high load); the checks below still run, and the runtime cap bounds it.
     const session = await tmuxRunAsync(["has-session", "-t", entry.tmuxSession]);
     if (session.status !== 0 && isTmuxSessionMissingError(session)) {
+      const revived = entry.runSessionUuid ? await revivedRunPane(entry.runSessionUuid, entry.tmuxSession) : null;
+      if (revived) {
+        this.log(`tmux session ${entry.tmuxSession} ended for task ${taskId}, but its agent session goes on in ${revived}; following it`);
+        Object.assign(entry, { tmuxSession: revived, finishedSeenAt: undefined });
+        this.saveRuns();
+        return;
+      }
       this.log(`tmux session ${entry.tmuxSession} ended for task ${taskId}`);
       await this.syncService.completeTaskRun(taskId, this.daemonId, "Agent session ended", undefined, entry.runSessionUuid);
       this.cleanupTask(taskId);
