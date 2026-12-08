@@ -1295,7 +1295,6 @@ export const storePushToken = mutation({
           team_session_start: true,
           mention: true,
           permission_request: true,
-          session_idle: true,
           session_error: true,
         },
       }),

@@ -184,6 +184,32 @@ export async function freeRunPreview(cwd: string, context: Record<string, string
  * none. Six parked change runs each held one at ~460% CPU on Nov 21 (ct-98941).
  * Reads the state file first, so a run with no browser pays one file read.
  */
+/**
+ * A run that brought a preview up ($run_dir/preview.ran, prototype.cast's Preview station) and ended any way but the
+ * Ship that already freed it (dropped, rejected, stopped, failed, or cut off mid-station) frees it here with the
+ * profile's preview_down command, from the run's worktree when it is still here, given five minutes. A runner holds
+ * its run to the end, so a card still waiting on its answer keeps its preview.
+ */
+export async function freeRunPreview(cwd: string, context: Record<string, string>): Promise<boolean> {
+  const dir = context["run_dir"];
+  const down = context["line.commands.preview_down"]?.trim();
+  if (!dir || !fs.existsSync(path.join(dir, "preview.ran"))) return false;
+  const clear = () => { for (const f of ["preview.ran", "preview.json"]) fs.rmSync(path.join(dir, f), { force: true }); };
+  if (!down) { clear(); return false; }
+  const { lineCommandEnv } = await import("../lineProfile.js");
+  const tree = context["worktree"] ? (() => {
+    try { return execFileSync("cast", ["ws", "path", context["worktree"]], { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return ""; }
+  })() : "";
+  const r = spawnSync("bash", ["-c", down], { cwd: tree && fs.existsSync(tree) ? tree : cwd, env: { ...process.env, ...lineCommandEnv(context) }, encoding: "utf-8", timeout: 300_000 });
+  if (r.status === 0) {
+    clear();
+    console.log(`${c.dim}Freed the run's preview${c.reset}`);
+    return true;
+  }
+  console.error(`${c.yellow}Could not free the run's preview: preview_down ${r.error ? r.error.message : `exited ${r.status}`}${c.reset}`);
+  return false;
+}
+
 export async function stopRunBrowser(cwd: string, context: Record<string, string>): Promise<boolean> {
   const worktree = context["worktree"];
   if (!worktree) return false;

@@ -69,8 +69,9 @@ import { useWatchEffect } from "./useWatchEffect";
 import { prefersReducedMotion } from "../lib/reducedMotion";
 import { attributeMeasurementsByKey } from "../lib/virtualList/attributeByKey";
 import { createScrollHold, type ScrollHold } from "../lib/virtualList/scrollHold";
-import { VLIST_LEGACY } from "../lib/virtualList/legacyFlags";
+import { VLIST_LEGACY, VLIST_NO_MASK } from "../lib/virtualList/legacyFlags";
 import { adjustScrollForResizeRule } from "../lib/virtualList/resizeAdjust";
+import { maskIosCorrections, rowsParent } from "../lib/virtualList/iosMask";
 
 // ── Height cache ────────────────────────────────────────────────────────────
 
@@ -323,6 +324,11 @@ export function useBottomAnchoredList(opts: BottomAnchoredListOptions): BottomAn
 
   holdRef.current ??= createScrollHold(virtualizer, () => containerRef.current);
   const hold = holdRef.current;
+  // iOS holds scroll corrections until momentum ends; show them as a translate
+  // meanwhile (lib/virtualList/iosMask). Rows reach the DOM at commit here, so
+  // the mask is painted in the same layout effect.
+  const syncIosMask = VLIST_NO_MASK ? null : maskIosCorrections(virtualizer, () => rowsParent(containerRef.current));
+  useLayoutEffect(() => { syncIosMask?.(); });
 
   const rowProps = useCallback(
     (item: { index: number; key: string | number; start: number }) => ({

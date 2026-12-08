@@ -8,6 +8,7 @@ import { SyncService } from "./syncService.js";
 import { hasTmux, isTmuxSessionMissingError, tmuxRunAsync } from "./tmux.js";
 import { deviceId, isRemoteDevice } from "./remote/device.js";
 import { spawnAgentTmux } from "./delivery/spawnAgentTmux.js";
+import { runPaneFinished } from "./triggerPane.js";
 import { launchTokenLedger } from "./launchToken.js";
 import { launchAccountPrefix } from "./ccAccounts.js";
 import { type Config, getAgentArgs } from "./config/types.js";
@@ -24,6 +25,8 @@ const execAsync = (cmd: string, opts?: Record<string, any>) => _execAsync(cmd, {
 
 const POLL_INTERVAL_MS = 30_000;
 const HEARTBEAT_INTERVAL_MS = 60_000;
+/** Two "finished" readings this far apart end a run; beats delayed by a freeze fire back to back. */
+export const FINISH_CONFIRM_MS = 30_000;
 /** Due runs being started at once (claim, precheck, then inject or spawn). Each run starts on its own, so one slow
  *  start holds one place, never the queue: on a lossy link (30-55% packet loss, every backend call near its 60s
  *  timeout, 2026-11-12) a serial poll took 8-15 min and every trigger behind it waited (ct-92447). A cap on LIVE runs
@@ -63,6 +66,8 @@ interface TrackedRun {
 
 interface RunningTask extends TrackedRun {
   heartbeatTimer: ReturnType<typeof setInterval>;
+  /** When the pane first read as finished; the run ends only if the next beat agrees. */
+  finishedSeenAt?: number;
 }
 
 // A run outlives the daemon that spawned it: its tmux pane survives a daemon
@@ -249,43 +254,6 @@ export function buildRunScript(input: {
     `rm -f ${promptFile} ${scriptFile}`,
     "",
   ].join("\n");
-}
-
-// A run is over when its pane's shell has no child process: the launch
-// script and the agent under it are both gone, or the pane itself is. Read
-// from the process tree, never from the prompt text: a prompt that ends in
-// anything but $, % or # (this machine's ends in ":") left every finished run
-// sitting until the 10 min cap, where it filed as "Exceeded max runtime" with
-// its work done and cost a retry (tr-887, 2026-09-18). A tmux or pgrep
-// failure answers "not yet"; the cap still bounds the run.
-export async function runPaneFinished(
-  tmuxSession: string,
-  childrenOf: (pid: string) => Promise<string | null> = paneChildren,
-): Promise<boolean> {
-  const panes = await tmuxRunAsync(["list-panes", "-t", tmuxSession, "-F", "#{pane_pid}"], { timeout: 3000 });
-  if (panes.status !== 0) return isTmuxSessionMissingError(panes);
-  const pids = panes.stdout.trim().split(/\s+/).filter(Boolean);
-  if (pids.length === 0) return false;
-  for (const pid of pids) {
-    const children = await childrenOf(pid);
-    if (children === null || children.trim()) return false;
-  }
-  return true;
-}
-
-/**
- * The pids under `pid`, "" when it has none, null when pgrep could not say.
- * pgrep exits 1 for no match; a timeout or a failed fork under load is not
- * that answer, and reading it as one ended a live run 88 s after its launch
- * at a load of 500 (tr-1474, 2026-10-17).
- */
-export async function paneChildren(pid: string, exec: (cmd: string) => Promise<{ stdout: string }> = execAsync): Promise<string | null> {
-  try {
-    return (await exec(`pgrep -P ${pid}`)).stdout;
-  } catch (err) {
-    const e = err as { code?: unknown; killed?: boolean; signal?: unknown };
-    return e.code === 1 && !e.killed && !e.signal ? "" : null;
-  }
 }
 
 export class TaskScheduler {
@@ -773,12 +741,23 @@ export class TaskScheduler {
     }
 
     // Detect if the agent has exited: the pane's shell has nothing under it.
-    if (await runPaneFinished(entry.tmuxSession)) {
-      this.log(`Task ${taskId} returned to shell prompt, cleaning up`);
-      await tmuxRunAsync(["kill-session", "-t", entry.tmuxSession]);
-      await this.syncService.completeTaskRun(taskId, this.daemonId, "Agent exited", undefined, entry.runSessionUuid);
-      this.cleanupTask(taskId);
+    // Killing the pane cannot be undone, so the reading must hold on two beats
+    // in a row: one probe that resolved after a 23 s daemon freeze read three
+    // live runs as finished and killed them mid-command (tr-15620, 2026-12-08).
+    if (!(await runPaneFinished(entry.tmuxSession))) {
+      entry.finishedSeenAt = undefined;
+      return;
     }
+    if (entry.finishedSeenAt === undefined) {
+      entry.finishedSeenAt = Date.now();
+      this.log(`Task ${taskId} pane looks finished; confirming on the next beat`);
+      return;
+    }
+    if (Date.now() - entry.finishedSeenAt < FINISH_CONFIRM_MS) return;
+    this.log(`Task ${taskId} returned to shell prompt, cleaning up`);
+    await tmuxRunAsync(["kill-session", "-t", entry.tmuxSession]);
+    await this.syncService.completeTaskRun(taskId, this.daemonId, "Agent exited", undefined, entry.runSessionUuid);
+    this.cleanupTask(taskId);
   }
 
   private cleanupTask(taskId: string): void {

@@ -1,5 +1,9 @@
 import { describe, it, expect, spyOn } from "bun:test";
-import { paneChildren, runPaneFinished } from "./taskScheduler.js";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { FINISH_CONFIRM_MS, TaskScheduler } from "./taskScheduler.js";
+import { paneChildren, runPaneFinished } from "./triggerPane.js";
 
 // Whether a trigger run's tmux pane still has a live agent in it. Split out of
 // taskScheduler.test.ts for its max-lines cap.
@@ -18,11 +22,26 @@ describe("runPaneFinished", () => {
 
   it("pgrep's no-match is no children; a timeout, a kill or a failed spawn is unknown", async () => {
     const fail = (e: object) => async () => { throw Object.assign(new Error("pgrep"), e); };
+    const seesPane = (pgrep: (cmd: string) => Promise<{ stdout: string }>) => async (cmd: string) =>
+      cmd.startsWith("ps ") ? { stdout: "    1\n" } : pgrep(cmd);
     expect(await paneChildren("1", async () => ({ stdout: "4300\n" }))).toBe("4300\n");
-    expect(await paneChildren("1", fail({ code: 1 }))).toBe("");
+    expect(await paneChildren("1", seesPane(fail({ code: 1 })))).toBe("");
+    expect(await paneChildren("1", seesPane(async () => ({ stdout: "" })))).toBe("");
     expect(await paneChildren("1", fail({ killed: true, signal: "SIGTERM" }))).toBeNull();
     expect(await paneChildren("1", fail({ code: 127 }))).toBeNull();
     expect(await paneChildren("1", fail({ code: "EAGAIN" }))).toBeNull();
+  });
+
+  // tr-15620 (2026-12-08): listers exited 0 with no output under load. An empty
+  // pgrep is no children only when the same probe can see the pane's own pid.
+  it("an empty listing that cannot see the pane itself is unknown, so a live run is not ended", async () => {
+    const blind = async () => ({ stdout: "" });
+    expect(await paneChildren("4242", blind)).toBeNull();
+    expect(await paneChildren("4242", async (cmd) => { if (cmd.startsWith("ps ")) throw Object.assign(new Error("ps"), { code: 1 }); return { stdout: "" }; })).toBeNull();
+    const tmux = await import("./tmux.js");
+    const live = spyOn(tmux, "tmuxRunAsync").mockResolvedValue({ status: 0, stdout: "4242\n", stderr: "" });
+    expect(await runPaneFinished("ct-claude-x", (pid) => paneChildren(pid, blind))).toBe(false);
+    live.mockRestore();
   });
 
   it("a child probe that cannot answer (pgrep timed out or failed to fork under load) is not a finished run", async () => {
@@ -50,4 +69,52 @@ describe("runPaneFinished", () => {
       idle.kill("SIGKILL");
     }
   }, 60_000);
+});
+
+// tr-15620 (2026-12-08): one probe that resolved after a 23 s daemon freeze
+// read three live runs as finished, and the scheduler killed their panes
+// mid-command. Killing cannot be undone, so the reading must hold twice.
+describe("ending a run on a finished pane", () => {
+  it("kills the pane only when two readings at least FINISH_CONFIRM_MS apart agree, and a live reading resets it", async () => {
+    const tmux = await import("./tmux.js");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ts-finish-"));
+    const completed: string[] = [];
+    const killed: string[] = [];
+    const syncService = { completeTaskRun: async (id: string) => { completed.push(id); }, renewTaskLease: async () => true } as any;
+    const scheduler: any = new TaskScheduler({ syncService, config: {} as any, log: () => {}, runsFile: path.join(dir, "runs.json") });
+    // A live process with no children: the pane reads as finished.
+    const { spawn } = await import("node:child_process");
+    const idle = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+    let panePid = String(idle.pid);
+    const probe = spyOn(tmux, "tmuxRunAsync").mockImplementation(async (args: string[]) => {
+      if (args[0] === "kill-session") killed.push(args[2]);
+      return { status: 0, stdout: args[0] === "list-panes" ? `${panePid}\n` : "", stderr: "" } as any;
+    });
+    try {
+      scheduler.track({ taskId: "t1", tmuxSession: "ct-claude-abc123", startedAt: Date.now(), maxRuntimeMs: 600_000 });
+      await scheduler.checkTaskCompletion("t1");
+      expect([killed, completed]).toEqual([[], []]);
+
+      // A beat delayed by the same freeze, right behind the first, is no confirmation.
+      await scheduler.checkTaskCompletion("t1");
+      expect([killed, completed]).toEqual([[], []]);
+
+      // The agent is seen alive again: the earlier reading no longer counts.
+      panePid = String(process.ppid);
+      await scheduler.checkTaskCompletion("t1");
+      expect(scheduler.running.get("t1").finishedSeenAt).toBeUndefined();
+
+      panePid = String(idle.pid);
+      await scheduler.checkTaskCompletion("t1");
+      scheduler.running.get("t1").finishedSeenAt -= FINISH_CONFIRM_MS;
+      await scheduler.checkTaskCompletion("t1");
+      expect([killed, completed]).toEqual([["ct-claude-abc123"], ["t1"]]);
+      expect(scheduler.running.has("t1")).toBe(false);
+    } finally {
+      probe.mockRestore();
+      idle.kill("SIGKILL");
+      scheduler.stop?.();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

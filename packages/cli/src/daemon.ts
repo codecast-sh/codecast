@@ -478,6 +478,8 @@ import { CloudAgentHoldError, CloudAgentRegistry, CloudAgentUnsentError, cloudAg
 import { CLOUD_MIRROR_LOCAL_GIT_FIELDS, cloudMirrorRepoFacts } from "./cloudAgents/poll.js";
 import { conventionSeed, resolveLocalProjectPath, resolveLocalRepoPath, resolveResumeCwd, pickProjectPath, claudeProjectDirName, decodePiCwdSlug, chooseSessionTranscript, type TranscriptCandidate } from "./projectPathResolver.js";
 import { blankCodexRecoveryParams, buildLaunchArgs, claudeSessionIdArgs, getConfiguredAgentArgs, getDefaultParamFlags, getPermissionFlags, claudePermissionFlagsFor, codexPermissionsFromArgs, launchBinary } from "./launchCommand.js";
+import { reconciledStatus, reconciledStatusWithTasks, type TranscriptTurnState } from "./statusReconcile.js";
+export { reconciledStatus, reconciledStatusWithTasks, type TranscriptTurnState } from "./statusReconcile.js";
 import type { AgentClientId, AgentDefinitionSpec, CloudSessionSource, HeartbeatTeamPolicy, AgentPaneReadiness, AgentStatus, DeviceSnippetSettings, LivenessVerdict, MachineSettingValues, OpenTaskReport, PaneTerminalModes, ResourceProcess, StableLaunchPrefs } from "@codecast/shared/contracts";
 import { planGatedSnippets } from "./gatedSnippets";
 import { readThreadStateStamp } from "./threadStateStamp.js";
@@ -949,16 +951,17 @@ interface ReparentedCheckout {
 // session came from. Async, so a large repo never stalls the event loop and the
 // other live sessions. A partial clone is removed so a retry starts clean, and
 // a folder already holding files is never cloned over.
-export async function cloneCheckout(remote: string, dest: string, tag: string): Promise<boolean> {
+export async function cloneCheckout(remote: string, dest: string, tag: string, source = async (r: string) => (await import("./cloud/gitCredential.js")).cloneSource(r)): Promise<boolean> {
   if (fs.existsSync(dest) && fs.readdirSync(dest).length > 0) {
     log(`${tag} not cloning ${remote}: ${dest} already holds files`);
     return false;
   }
   const created = !fs.existsSync(dest);
   fs.mkdirSync(path.dirname(dest), { recursive: true });
-  log(`${tag} cloning ${remote} → ${dest}`);
+  const from = await source(remote);
+  log(`${tag} cloning ${from} → ${dest}`);
   try {
-    await _execFileAsync("git", ["clone", remote, dest], {
+    await _execFileAsync("git", ["clone", from, dest], {
       timeout: 10 * 60_000,
       maxBuffer: 64 * 1024 * 1024,
       env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
@@ -1918,10 +1921,20 @@ function getAuthToken(): string | null {
   return config?.auth_token || null;
 }
 
+// The token logs upload with, or null while this machine's sign-in is refused
+// (authExpired). Every upload with a refused token is a 401 the server records
+// as an error: one daemon on a deleted account sent ~3,000 an hour on
+// 2026-12-07. The capped queue keeps the logs on disk, and they go out after
+// `cast auth` clears the flag and the daemon restarts onto the new token.
+function remoteLogToken(): string | null {
+  if (readDaemonState().authExpired) return null;
+  return getAuthToken();
+}
+
 async function flushRemoteLogsViaHttp(): Promise<void> {
   if (remoteLogQueue.length === 0) return;
   const siteUrl = getSiteUrl();
-  const token = getAuthToken();
+  const token = remoteLogToken();
   if (!siteUrl || !token) return;
 
   const logsToSend = remoteLogQueue.splice(0, 100);
@@ -1950,7 +1963,7 @@ async function flushRemoteLogsViaHttp(): Promise<void> {
 
 function sendLogImmediate(level: LogLevel, message: string, metadata?: RemoteLog["metadata"]): void {
   const siteUrl = getSiteUrl();
-  const token = getAuthToken();
+  const token = remoteLogToken();
   if (!siteUrl || !token) return;
 
   fetch(`${siteUrl}/cli/log`, {
@@ -16888,14 +16901,6 @@ function jsonlMessageText(content: unknown): string {
   return "";
 }
 
-// Turn-completion state derived from a Claude JSONL transcript tail. This is the
-// universal ground truth for "is the agent mid-turn or done" -- every session
-// writes a transcript, unlike a tmux pane (a bare-terminal session has none).
-export type TranscriptTurnState =
-  | "idle"     // last real message is an assistant turn that ended (end_turn etc.)
-  | "active"   // mid-turn: a pending tool_use, or a user/tool_result awaiting reply
-  | "unknown"; // streaming/partial/no parseable real message -> defer, never guess
-
 // Classifies the most recent *real* message in a JSONL tail. `system`/meta lines
 // (and any partially-written final line that won't parse) are skipped so we land
 // on the last genuine user/assistant turn. The signal is structural:
@@ -17399,62 +17404,6 @@ export function classifyTranscriptTailFor(
   agentType: AgentClientId,
 ): ((tailContent: string) => TranscriptTurnState) | undefined {
   return CLASSIFY_TRANSCRIPT_TAIL_BY_CLIENT[agentType];
-}
-
-// Decides whether the hook-driven status (lastSentAgentStatus) should be corrected
-// against the transcript turn-state. The status hook is a last-write-wins latch: if
-// a lifecycle transition is lost end-to-end (e.g. the Stop hook never reaches the
-// daemon), the latch freezes at the wrong value and the heartbeat re-broadcasts it
-// forever. The 2026-04-14 heartbeat-carries-status fix only repairs server<-daemon
-// drift; it cannot repair a wrong *local* value -- this does.
-//
-// Corrects only on a positive structural signal in either direction, deferring on
-// anything ambiguous, so it can never be wrong:
-//   - active (working/thinking) but transcript ended its turn  -> idle (lost Stop)
-//   - quiet (idle/connected) but transcript is mid-turn         -> working (lost activity hook)
-// Everything else is untouched: a genuine long tool run is `active` (never flipped to
-// idle), `unknown` defers, and permission_blocked/resuming/stopped/compacting are
-// owned by other code paths.
-export function reconciledStatus(
-  stored: AgentStatus | undefined,
-  turn: TranscriptTurnState,
-): AgentStatus | null {
-  const isActive = stored === "working" || stored === "thinking";
-  const isQuiet = stored === "idle" || stored === "connected";
-  if (isActive && turn === "idle") return "idle";
-  if (isQuiet && turn === "active") return "working";
-  return null;
-}
-
-// reconciledStatus with background-task awareness layered on:
-//   - a turn-ended correction lands on "waiting" instead of "idle" while the
-//     transcript still holds open background work (the harness will re-invoke);
-//   - a stored "waiting" self-heals in both directions: forward to "working"
-//     when the transcript went active (task notification arrived but the
-//     activity hook was lost), and down to "idle" once the turn is ended with
-//     no open work left (lost final Stop hook). Ambiguity defers, as ever.
-//   - a stored DECLARED verdict ("dormant" / "done") wakes forward to "working"
-//     when the transcript went active and otherwise holds: the agent said so,
-//     and the declaration is spent only by the next turn start (which is that
-//     very wake). A declaration made this turn also outranks the open-task
-//     "waiting" on any correction that would otherwise land on idle.
-export function reconciledStatusWithTasks(
-  stored: AgentStatus | undefined,
-  turn: TranscriptTurnState,
-  hasOpenTasks: boolean,
-  declared: "dormant" | "done" | null = null,
-): AgentStatus | null {
-  if (stored === "dormant" || stored === "done") {
-    return turn === "active" ? "working" : null;
-  }
-  if (stored === "waiting") {
-    if (turn === "active") return "working";
-    if (turn === "idle" && !hasOpenTasks) return declared ?? "idle";
-    return null;
-  }
-  const base = reconciledStatus(stored, turn);
-  if (base !== "idle") return base;
-  return declared ?? (hasOpenTasks ? "waiting" : "idle");
 }
 
 // The role of the most recent *real* (non-system/meta) message in a Claude JSONL
@@ -34850,10 +34799,17 @@ async function main(): Promise<void> {
       const delay = getReconnectDelay();
       const msg = err instanceof Error ? err.message : String(err);
       logDelivery(`${name} subscription errored (${msg.slice(0, 200)}); resubscribing in ${Math.round(delay / 1000)}s`);
-      timer = setTimeout(() => {
+      // A refused sign-in fails every resubscribe the same way. Wait, reading
+      // only the local state file, until `cast auth` clears authExpired.
+      const retry = () => {
+        if (readDaemonState().authExpired) {
+          timer = setTimeout(retry, MAX_DELAY_MS);
+          return;
+        }
         timer = null;
         resubscribe();
-      }, delay);
+      };
+      timer = setTimeout(retry, delay);
     };
   };
 
@@ -34863,7 +34819,14 @@ async function main(): Promise<void> {
       unsubscribe = subscriptionClient.onUpdate(
         "pendingMessages:getPendingMessagesForDaemon" as any,
         { api_token: config.auth_token, device_id: deviceId() },
-        handlePendingMessagesUpdate,
+        (messages: any) => {
+          // An update, even an empty one, is the proof the subscription works.
+          if (reconnectAttempt > 0) {
+            sendLogImmediate("info", `[LIFECYCLE] connection_restored: after ${reconnectAttempt} attempts`, { error_code: "connection_restored" });
+            resetReconnectDelay();
+          }
+          return handlePendingMessagesUpdate(messages);
+        },
         makeSubscriptionErrorHandler(
           "Pending messages",
           () => { if (unsubscribe) { unsubscribe(); unsubscribe = null; } },
@@ -34875,11 +34838,10 @@ async function main(): Promise<void> {
       // onUpdate() returns synchronously and silently queues on a dead socket,
       // so asserting connected:true here lies whenever the socket later dies
       // mid-run (e.g. after a sleep). The persisted flag is driven at boot by
-      // bindConvexConnectionState off the live WebSocket state instead.
-      if (reconnectAttempt > 0) {
-        sendLogImmediate("info", `[LIFECYCLE] connection_restored: after ${reconnectAttempt} attempts`, { error_code: "connection_restored" });
-      }
-      resetReconnectDelay();
+      // bindConvexConnectionState off the live WebSocket state instead. For
+      // the same reason the backoff resets only when an update arrives:
+      // resetting it here made a subscription that errors on every run
+      // resubscribe at the base delay forever.
     } catch (err) {
       const error = err instanceof Error ? err : new Error(String(err));
       logError("Subscription error", error);
@@ -34913,7 +34875,7 @@ async function main(): Promise<void> {
   const PENDING_POLL_INTERVAL_MS = 60_000;
   let pendingPollInFlight = false;
   const pollPendingNow = () => {
-    if (pendingPollInFlight) return;
+    if (pendingPollInFlight || readDaemonState().authExpired) return;
     pendingPollInFlight = true;
     (async () => {
       const messages = await syncService.getClient().query(
