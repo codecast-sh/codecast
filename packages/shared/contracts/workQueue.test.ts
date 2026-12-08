@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   NO_PRIORITY_RANK, QUEUE_MIN_FREE_BYTES, QUEUE_MIN_TOTAL_BYTES, QUEUE_START_SPACING_MS,
-  QUEUE_KEY_GAP, canRun, movedKey, ordinal, placeStart, queueKey, respacedKeys, roomOf, startNowDevice,
+  QUEUE_KEY_GAP, canRun, movedKey, ordinal, placeStart, queueKey, respacedKeys, roomOf, startNowDevice, waitReason, waitWords,
   type QueueDevice, type QueueSample,
 } from "./workQueue";
 import { RESOURCE_STALE_MS } from "./systemResources";
@@ -18,16 +18,16 @@ describe("roomOf", () => {
     expect(roomOf(dev("a"), sample({ memoryTotal: QUEUE_MIN_TOTAL_BYTES }), NOW).state).toBe("room");
   });
   test("each boundary takes the room away", () => {
-    expect(roomOf(dev("a"), sample({ memoryAvailable: QUEUE_MIN_FREE_BYTES - 1 }), NOW)).toEqual({ state: "full", free: QUEUE_MIN_FREE_BYTES - 1 });
+    expect(roomOf(dev("a"), sample({ memoryAvailable: QUEUE_MIN_FREE_BYTES - 1 }), NOW)).toEqual({ state: "full", free: QUEUE_MIN_FREE_BYTES - 1, why: "memory" });
     expect(roomOf(dev("a"), sample({ pressure: "elevated" }), NOW).state).toBe("full");
     expect(roomOf(dev("a"), sample({ pressure: "unknown" }), NOW).state).toBe("full");
     expect(roomOf(dev("a", { online: false }), sample(), NOW).state).toBe("full");
     expect(roomOf(dev("a", { reserved_for: "Union line" }), sample(), NOW).state).toBe("full");
-    expect(roomOf(dev("a"), null, NOW)).toEqual({ state: "full", free: null });
+    expect(roomOf(dev("a"), null, NOW)).toEqual({ state: "full", free: null, why: "unavailable" });
   });
   test("a sample counts for two minutes and no longer", () => {
     expect(roomOf(dev("a"), sample({ at: NOW - RESOURCE_STALE_MS }), NOW).state).toBe("room");
-    expect(roomOf(dev("a"), sample({ at: NOW - RESOURCE_STALE_MS - 1 }), NOW)).toEqual({ state: "full", free: null });
+    expect(roomOf(dev("a"), sample({ at: NOW - RESOURCE_STALE_MS - 1 }), NOW)).toEqual({ state: "full", free: null, why: "unavailable" });
   });
   test("a queued start there in the last two minutes leaves no room", () => {
     expect(roomOf(dev("a", { queue_started_at: NOW - QUEUE_START_SPACING_MS + 1 }), sample(), NOW).state).toBe("full");
@@ -135,4 +135,46 @@ describe("startNowDevice", () => {
 
 test("ordinal", () => {
   expect([1, 2, 3, 4, 11, 12, 13, 21, 22, 103, 111].map(ordinal)).toEqual(["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "103rd", "111th"]);
+});
+
+describe("waitReason", () => {
+  const start = { paths: ["/Users/j/code/app"], pinned: null };
+  const at = (over: Partial<QueueDevice>, s: Partial<QueueSample>) => ({ device: dev("big", over), sample: sample(s) });
+
+  test("names each condition roomOf failed, on the machine closest to room", () => {
+    expect(waitReason(start, [at({}, { memoryAvailable: 9 * GB })], NOW)).toEqual({ device_id: "big", why: "memory", free: 9 * GB });
+    expect(waitReason(start, [at({}, { pressure: "elevated" })], NOW)).toEqual({ device_id: "big", why: "pressure", free: 32 * GB });
+    expect(waitReason(start, [at({ queue_started_at: NOW - 1000 }, {})], NOW)).toEqual({ device_id: "big", why: "spacing", free: 32 * GB });
+    const two = [{ device: dev("a"), sample: sample({ memoryAvailable: 4 * GB }) }, { device: dev("b"), sample: sample({ memoryAvailable: 12 * GB }) }];
+    expect(waitReason(start, two, NOW)?.device_id).toBe("b");
+  });
+
+  test("whenever placeStart holds a start, the reason is a condition roomOf failed; when it starts, there is none", () => {
+    const frees = [4 * GB, QUEUE_MIN_FREE_BYTES - 1, QUEUE_MIN_FREE_BYTES, 40 * GB];
+    const pressures: QueueSample["pressure"][] = ["normal", "elevated", "unknown"];
+    const spacings = [undefined, NOW - 1000, NOW - QUEUE_START_SPACING_MS];
+    const fleets: Array<Array<{ device: QueueDevice; sample: QueueSample }>> = [];
+    for (const f of frees) for (const p of pressures) for (const q of spacings) {
+      const m = { device: dev("a", { queue_started_at: q }), sample: sample({ memoryAvailable: f, pressure: p }) };
+      fleets.push([m], [m, { device: dev("b", { online: false }), sample: sample() }], [m, { device: dev("small"), sample: sample({ memoryTotal: 8 * GB }) }]);
+    }
+    for (const fleet of fleets) {
+      const placed = placeStart(start, fleet, NOW);
+      const wait = waitReason(start, fleet, NOW);
+      if (placed.start) {
+        expect(wait).toBeNull();
+        continue;
+      }
+      expect(wait).not.toBeNull();
+      const m = fleet.find((x) => x.device.device_id === wait!.device_id)!;
+      const room = roomOf(m.device, m.sample, NOW);
+      expect(room).toEqual({ state: "full", free: wait!.free, why: wait!.why });
+    }
+  });
+
+  test("says it in words", () => {
+    expect(waitWords({ device_id: "x", why: "memory", free: 9.6 * GB }, "jb-m5-max")).toBe("jb-m5-max has 9 GB free, needs 16 GB");
+    expect(waitWords({ device_id: "x", why: "pressure", free: 30 * GB }, "jb-m5-max")).toBe("jb-m5-max is under memory pressure");
+    expect(waitWords({ device_id: "x", why: "spacing", free: 30 * GB }, "jb-m5-max")).toBe("another session just started on jb-m5-max");
+  });
 });

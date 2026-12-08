@@ -6,7 +6,7 @@
 // work_queue feature off there is no view and nothing here draws.
 //
 //   all machines   "Waiting to start" and the queue: drag a row to reorder,
-//                  hover it for Start now
+//                  each row says why it waits and carries Start now
 //   one machine    one line saying how many wait, and a way to all machines
 //
 // Below either, "Waiting on <machine>": the typecheck asks each machine holds
@@ -15,7 +15,7 @@
 import React from "react";
 import Link from "next/link";
 import { GripVertical, Hammer, Play } from "lucide-react";
-import { ordinal, type Room } from "@codecast/shared/contracts";
+import { ordinal, waitWords, type Room } from "@codecast/shared/contracts";
 import type { QueueJob, QueueMachine } from "@codecast/convex/convex/workQueue";
 import { cn } from "../../lib/utils";
 import type { WorkQueueRow, WorkQueueView } from "./types";
@@ -232,7 +232,7 @@ function QueueList({ view, now }: { view: WorkQueueView; now: number }) {
               data-start-now={r.id}
               onClick={() => startNow(r)}
               title="Start it now, whatever the machine's load"
-              className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-sol-border/50 px-1.5 py-0.5 text-meta text-sol-text-muted opacity-0 hover:bg-sol-bg-highlight hover:text-sol-text focus-visible:opacity-100 group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100"
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-sol-border/50 px-1.5 py-0.5 text-meta text-sol-text-muted hover:bg-sol-bg-highlight hover:text-sol-text"
             >
               <Play className="size-3" aria-hidden />Start now
             </button>
@@ -250,7 +250,7 @@ function projectName(path: string | null): string | null {
 
 function RowBody({ row }: { row: WorkQueueRow }) {
   // Each part keeps to one line (a machine name breaks at its hyphens otherwise); the line wraps between them.
-  const meta = [projectName(row.project_path), row.ownerName, row.pinned ? `${row.pinned.name} only` : null].filter((p): p is string => !!p);
+  const meta = [projectName(row.project_path), row.ownerName, row.pinned ? `${row.pinned.name} only` : null, row.waiting ? waitWords(row.waiting, row.waiting.name) : null].filter((p): p is string => !!p);
   return (
     <span className="res-q-body min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
       <span className="res-q-title min-w-0 truncate text-[12px] text-sol-text">{row.title || "Untitled"}</span>

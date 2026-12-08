@@ -11,6 +11,7 @@ import { useInboxStore } from "../store/inboxStore";
 import { untitledSessionName } from "../lib/sessionCard";
 import { pendingAsk } from "../lib/conversationTitle";
 import { useAnyWorkspaceFeature } from "../lib/teamFeatures";
+import { waitWords } from "@codecast/shared/contracts";
 import { useSyncCollection } from "./useSyncCollection";
 
 export function useWorkQueueOn(): boolean {
@@ -31,6 +32,31 @@ export function useSyncWorkQueue(on: boolean): void {
 export function useQueuedPlace(conversationId: string | undefined): number | null {
   const on = useWorkQueueOn();
   return useInboxStore((s) => (on && conversationId ? s.workQueuePlaces?.[conversationId] ?? null : null));
+}
+
+/**
+ * A queued session's Start now and why it waits, for the line under its
+ * message: mounts the queue's feeder while that line shows. `reason` is
+ * null until the queue loads, and when the next drain starts it anyway.
+ */
+export function useQueuedStart(conversationId: string): { reason: string | null; startNow: () => Promise<string | null> } {
+  const on = useWorkQueueOn();
+  useSyncWorkQueue(on);
+  const reason = useInboxStore((s) => {
+    const w = s.workQueue?.rows.find((r) => r.id === conversationId)?.waiting;
+    return w ? waitWords(w, w.name) : null;
+  });
+  const start = useInboxStore((s) => s.startQueuedNow);
+  return {
+    reason,
+    // The same press as /resources (useWorkQueueView onStartNow): the machine's name it went to, or null for the normal route.
+    startNow: async () => {
+      const res = await start(conversationId);
+      if (res?.error) throw new Error(res.error);
+      const device = res?.device ?? null;
+      return device ? useInboxStore.getState().workQueue?.machines.find((m) => m.device_id === device)?.name ?? device : null;
+    },
+  };
 }
 
 /** What each untitled queued session is called on its card (its first prompt, or the first message it holds), as "id=name" lines: a string, so the selector wakes only when a name changes. */

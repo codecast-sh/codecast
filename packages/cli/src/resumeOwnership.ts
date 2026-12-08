@@ -15,7 +15,7 @@
  */
 
 import { serverErrorLine } from "./serverError.js";
-import { QUEUED_RESUME_REFUSAL } from "@codecast/shared/contracts";
+import { QUEUED_RESUME_REFUSAL, QUEUED_RESUME_WORDS } from "@codecast/shared/contracts";
 import * as fs from "node:fs";
 import { deviceId } from "./remote/device.js";
 
@@ -62,7 +62,7 @@ export function describeResumeOwnership(result: ResumeOwnershipResult, sessionRe
     case "already_here":
       return null;
     case "queued":
-      return QUEUED_RESUME_REFUSAL;
+      return QUEUED_RESUME_WORDS;
     case "adopted":
       return result.from
         ? "Moved this session to this machine: messages sent from codecast now come here, and the other machine stops its copy."
