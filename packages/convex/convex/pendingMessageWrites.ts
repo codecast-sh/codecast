@@ -1,4 +1,5 @@
 import type { Id } from "./_generated/dataModel";
+import { byQueueOrder, isWaitingInQueue, queueAtBefore } from "./lib/sessionQueue";
 
 type DbCtx = { db: any };
 
@@ -224,4 +225,25 @@ export async function releaseQueuedRows(ctx: { db: any }, conversationId: Id<"co
   const queued = held.filter((r) => r.queued);
   for (const row of queued) await ctx.db.patch(row._id, { status: "pending" });
   return queued.length;
+}
+
+/**
+ * A person's message goes in ahead of the agent and worker messages waiting
+ * in the session's queue, and behind other people's. A busy lead takes a
+ * worker report a minute, so first-come order left a person's message 30
+ * minutes behind reports (jx790pj, 2026-12-08). Placed by queue_at, so the
+ * daemon's head of queue and the web's queue card show the same order, and
+ * anyone can still drag it back.
+ */
+export async function putAheadOfMachineRows(ctx: { db: any }, conversationId: Id<"conversations">, messageId: Id<"pending_messages">): Promise<void> {
+  const others = (await ctx.db.query("pending_messages")
+    .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversationId).eq("status", "pending"))
+    .collect())
+    .filter((m: any) => String(m._id) !== String(messageId))
+    .sort(byQueueOrder);
+  const waiting = others.filter((m: any) => isWaitingInQueue(m));
+  const firstMachine = waiting[waiting.findLastIndex((m: any) => m.human === true) + 1];
+  if (!firstMachine) return;
+  const at = queueAtBefore(others, String(firstMachine._id));
+  if (at !== null) await ctx.db.patch(messageId, { queue_at: at });
 }
