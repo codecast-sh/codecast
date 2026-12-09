@@ -47,6 +47,8 @@ describe("parseStepHeading", () => {
     expect(parseStepHeading("line.ts gives prove its limit: server/scripts/line.ts:1528-1539")).toEqual({ title: "line.ts gives prove its limit", file: "server/scripts/line.ts", start: 1528, end: 1539 });
     expect(parseStepHeading("dev.sh:12 reads it before scripts/dev.sh")).toEqual({ title: "reads it before scripts/dev.sh", file: "dev.sh", start: 12, end: 12 });
     expect(parseStepHeading("Rename src/a.ts to src/b.ts")).toEqual({ title: "Rename src/a.ts to", file: "src/b.ts" });
+    expect(parseStepHeading("Move y/x/a.ts to x/a.ts")).toEqual({ title: "Move y/x/a.ts to", file: "x/a.ts" });
+    expect(parseStepHeading("Move y/x/a.ts:3 next to x/a.ts:3")).toEqual({ title: "Move y/x/a.ts:3 next to", file: "x/a.ts", start: 3, end: 3 });
   });
   test("a bracket around a bare path is not part of it", () => {
     expect(parseStepHeading("Wire it [src/a.ts]")).toBeNull();

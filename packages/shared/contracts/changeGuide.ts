@@ -70,8 +70,9 @@ export function parseStepHeading(text: string): { title: string; file: string; s
   const file = m[1].replace(/^\.\//, "");
   const start = m[2] ? Number(m[2]) : undefined;
   const end = m[3] ? Number(m[3]) : start;
-  const title = text
-    .replace(m[0].replace(/^[\s(]/, ""), " ")
+  // Cut at the match itself: a path can be the tail of an earlier one ("Move y/x/a.ts to x/a.ts").
+  const at = m.index! + (/^[\s(]/.test(m[0]) ? 1 : 0);
+  const title = `${text.slice(0, at)} ${text.slice(m.index! + m[0].length)}`
     .replace(/\(\s*\)/g, " ")
     .replace(/\s*[-–—·:|]\s*$/, "")
     .replace(/^\s*[-–—·:|]\s*/, "")
