@@ -445,3 +445,13 @@ describe("resolveFromParsed and the overlap lines", () => {
     }
   }, 30_000);
 });
+
+describe("runBlameCommand on a path that does not exist", () => {
+  test("names the missing directory instead of a git spawn error", async () => {
+    const { runBlameCommand } = await import("./blame");
+    const missing = "/nonexistent-cast-blame-dir/sub/file.ts";
+    await expect(runBlameCommand(missing, { ranges: [], sessions: false }, {})).rejects.toThrow(
+      "No such directory: /nonexistent-cast-blame-dir/sub",
+    );
+  });
+});
