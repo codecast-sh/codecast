@@ -508,8 +508,8 @@ function FeedBody({ source, sourceConvs, externalEvents = NO_EXTERNAL_EVENTS, ha
   const showActor = source === "team";
   const showPeople = source === "team" && !hidePeopleRow;
   // The team query is calm; store.sessions (personal) churns on every heartbeat, so
-  // we keep the inbox's stable order and skip the reshuffle animation — cards update
-  // in place instead of flying around / overlapping mid-FLIP.
+  // the personal feed skips the FLIP animation — cards update in place instead of
+  // flying around / overlapping mid-FLIP.
   const animate = source === "team";
 
   const [actorFilter, setActorFilter] = useState<Id<"users"> | undefined>(initialActorId as Id<"users"> | undefined);
@@ -540,20 +540,21 @@ function FeedBody({ source, sourceConvs, externalEvents = NO_EXTERNAL_EVENTS, ha
       if (projectFilter && extractWorkspace(c.project_path) !== projectFilter) return false;
       return true;
     });
-    if (animate) list.sort((a, b) => b.updated_at - a.updated_at); // personal keeps sortSessions order
+    // Both sources list newest activity first — the rail's "Recent activity" key —
+    // whatever order the rail's Sort/Group shows (ct-107592).
+    list.sort((a, b) => (b.updated_at || b.started_at || 0) - (a.updated_at || a.started_at || 0));
     return list;
-  }, [sourceConvs, actorFilter, projectFilter, animate]);
+  }, [sourceConvs, actorFilter, projectFilter]);
 
-  // Stable order (no reshuffle churn) but NO FLIP animation: with full-history
-  // pagination the list can be hundreds of cards, and re-measuring every card's
-  // rect on each live update would stutter badly. (Personal feed already omits it.)
+  // Stable order: a live update re-sorts at most every few seconds and never
+  // while the pointer is over the list, so cards don't jump under the cursor.
   const stableOrdered = useStableOrder<Conversation>({
     items: visibleConvs,
     getKey: (c) => c._id,
     isHovered,
     onBeforeReorder: undefined,
   });
-  const displayConvs = animate ? stableOrdered : visibleConvs;
+  const displayConvs = stableOrdered;
 
   // Render a growing window of the (possibly large) cached list, not all of it.
   // Scrolling reveals more from cache INSTANTLY (renderLimit++), and only hits the
@@ -931,8 +932,7 @@ function PersonalFeed({ compact, directoryFilter, onNavigate }: ActivityFeedProp
   const coarseNow = useCoarseNow(15_000);
   const sourceConvs = useMemo(() => {
     const dirLeaf = directoryFilter ? directoryFilter.split("/").filter(Boolean).pop() : null;
-    // sortSessions gives the inbox's stable order (pinned/active/idle) and already
-    // drops dismissed — keep that order so the feed doesn't churn on heartbeats.
+    // sortSessions drops dismissed; FeedBody orders by activity.
     return sortSessions(sessions)
       .filter((sess) => !sess.is_subagent)
       .filter((sess) => {
