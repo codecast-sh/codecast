@@ -307,8 +307,10 @@ export function notificationRoute(
   return null;
 }
 
-/** The URL a notification lands on — for opening it in a new tab, where the
- *  in-app store navigation can't reach. Lives beside the route builder it
+/** The URL a notification lands on, the one rule every place that opens a
+ *  notification follows (the bell, the /notifications page, "Open in new
+ *  tab"): its deep link, else its entity's page, else its conversation's own
+ *  address, else /inbox. Lives beside the route builder it
  *  wraps, and out of the row component: a module that exports a component and
  *  a helper breaks Fast Refresh (lib/__tests__/fastRefreshBoundaries.guard). */
 export function notificationHref(n: {

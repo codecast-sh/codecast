@@ -5,12 +5,11 @@ import { useWatchEffect } from "../hooks/useWatchEffect";
 import { useConvexSync } from "../hooks/useConvexSync";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { useRouter } from "next/navigation";
-import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { useInboxStore } from "../store/inboxStore";
 import { useCollectionRows } from "../hooks/useCollectionRows";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { TopbarButton } from "./TopbarButton";
-import { notificationHref, notificationRoute } from "../lib/notificationTypes";
+import { notificationHref } from "../lib/notificationTypes";
 import { inAppPath } from "../lib/openIntent";
 import { NotificationList } from "./notifications/NotificationList";
 import { ArrowUpRight, Bell, ExternalLink, Check, CheckCheck } from "lucide-react";
@@ -94,32 +93,16 @@ export function NotificationBell() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the snapshot is taken at the open itself
   }, [isOpen]);
 
-  const handleNotificationClick = async (
-    notificationId: Id<"notifications">,
-    conversationId?: Id<"conversations">,
-    entityType?: string,
-    entityId?: string,
-    link?: string,
-    chatMessageId?: string
-  ) => {
-    markAsRead(notificationId);
-    // A deep link wins. An app route opens here; a page outside the app (a
-    // published page with a comment thread selected) opens in a new tab.
-    if (link) {
-      const path = inAppPath(link);
-      if (path) router.push(path);
-      else window.open(link, "_blank", "noopener");
-      setIsOpen(false);
-      return;
-    }
-    const route = notificationRoute(entityType, entityId, chatMessageId);
-    if (route) { router.push(route); setIsOpen(false); return; }
-    if (conversationId) {
-      useInboxStore.getState().requestNavigate(conversationId);
-      router.push('/inbox');
-    } else {
-      router.push('/inbox');
-    }
+  // One destination for every row, decided by notificationHref (as the
+  // /notifications page and "Open in new tab" do): its deep link, else its
+  // entity's page, else its conversation's own address, else /inbox. An app
+  // route opens here; a page outside the app opens in a new tab.
+  const handleNotificationClick = (n: any) => {
+    markAsRead(n._id);
+    const href = notificationHref(n);
+    const path = inAppPath(href);
+    if (path) router.push(path);
+    else window.open(href, "_blank", "noopener");
     setIsOpen(false);
   };
 
@@ -129,7 +112,7 @@ export function NotificationBell() {
     []
   );
   const openNotification = useCallback(
-    (n: any) => handleNotificationClick(n._id, n.conversation_id, n.entity_type, n.entity_id, n.link, n.chat_message_id),
+    (n: any) => handleNotificationClick(n),
     // handleNotificationClick is stable enough for this dropdown's lifetime.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
@@ -161,7 +144,7 @@ export function NotificationBell() {
           <>
             <CtxItem
               icon={ArrowUpRight}
-              onSelect={() => handleNotificationClick(n._id, n.conversation_id, n.entity_type, n.entity_id, n.link, n.chat_message_id)}
+              onSelect={() => handleNotificationClick(n)}
             >
               Open
             </CtxItem>

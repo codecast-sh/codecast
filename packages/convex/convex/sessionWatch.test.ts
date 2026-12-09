@@ -242,6 +242,34 @@ describe("every-message subscribers", () => {
     expect(await pings(ben)).toHaveLength(1);
   });
 
+  test("a subscriber whose read mark reached the last reply is skipped; one behind it is still rung (ct-108037)", async () => {
+    const { t, ana, ben, conv, as, pings } = await setup();
+    await as(ana).mutation(api.sessionWatch.setLevel, { conversation_id: conv, level: "all" });
+    await as(ben).mutation(api.sessionWatch.setLevel, { conversation_id: conv, level: "all" });
+    const now = Date.now();
+    await t.run(async (ctx) => {
+      await ctx.db.insert("messages", { conversation_id: conv, role: "assistant", content: "Found the rounding bug", timestamp: now - 2_000 } as any);
+      await ctx.db.insert("messages", { conversation_id: conv, role: "assistant", content: "Fixed it", timestamp: now - 1_000 } as any);
+      await ctx.db.patch(conv, { watch_flushed_at: now - 3_000 });
+      // Ben read up to the last reply; Ana's mark stops before it.
+      await ctx.db.insert("session_reads", { user_id: ben, conversation_id: conv, acknowledged_at: now - 1_000, updated_at: now } as any);
+      await ctx.db.insert("session_reads", { user_id: ana, conversation_id: conv, acknowledged_at: now - 1_500, updated_at: now } as any);
+      // Ana has the session open, but walked away from the screen: still rung.
+      await ctx.db.insert("user_presence", {
+        user_id: ana, surface: "desktop", last_seen: now - 1_000, last_input_at: now - 10 * 60_000, focused: true, updated_at: now - 1_000,
+        viewing_conversation_id: conv, viewing_since: now - 20 * 60_000,
+      } as any);
+    });
+    expect(await t.mutation(internal.sessionWatch.flushWatchedActivity, { conversation_id: conv })).toMatchObject({ notified: 1, count: 2 });
+    expect(await pings(ben)).toHaveLength(0);
+    const anas = await pings(ana);
+    expect(anas).toHaveLength(1);
+    expect(anas[0]).toMatchObject({ type: "session_activity", read: false, message: "2 new messages: Fixed it" });
+    const outbox = await t.run((ctx) => ctx.db.query("push_outbox").collect());
+    expect(outbox.filter((p) => p.user_id === ben)).toHaveLength(0);
+    expect(outbox.filter((p) => p.user_id === ana)).toHaveLength(1);
+  });
+
   test("nobody subscribed: assistant text opens no batch", async () => {
     const { t, conv } = await setup();
     await t.run(async (ctx) => noteWatchedActivity(ctx as any, (await ctx.db.get(conv))!));

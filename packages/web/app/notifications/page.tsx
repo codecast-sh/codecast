@@ -4,7 +4,6 @@ import { AuthGuard } from "../../components/AuthGuard";
 import { DashboardLayout } from "../../components/DashboardLayout";
 import { useRouter } from "next/navigation";
 import { useState, useCallback, useMemo } from "react";
-import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { useInboxStore } from "../../store/inboxStore";
 import { inAppPath } from "../../lib/openIntent";
 import { useConvexSync } from "../../hooks/useConvexSync";
@@ -21,7 +20,6 @@ import { Button } from "../../components/ui/button";
 import { SegmentedToggle } from "../../components/SegmentedToggle";
 import {
   notificationHref,
-  notificationRoute,
   sessionTypes,
   socialTypes,
   taskTypes,
@@ -49,30 +47,15 @@ export default function NotificationsPage() {
   const [activeTab, setActiveTab] = useState<FilterTab>("all");
   const ctxMenu = useContextMenu<any>();
 
-  const handleNotificationClick = async (
-    notificationId: Id<"notifications">,
-    conversationId?: Id<"conversations">,
-    entityType?: string,
-    entityId?: string,
-    link?: string,
-    chatMessageId?: string
-  ) => {
-    markAsRead(notificationId);
-    // A deep link wins. An app route opens here; a page outside the app (a
-    // published page with a comment thread selected) opens in a new tab.
-    if (link) {
-      const path = inAppPath(link);
-      if (path) router.push(path);
-      else window.open(link, "_blank", "noopener");
-      return;
-    }
-    const route = notificationRoute(entityType, entityId, chatMessageId);
-    if (route) { router.push(route); return; }
-    if (conversationId) {
-      router.push(`/conversation/${conversationId}`);
-    } else {
-      router.push("/inbox");
-    }
+  // The bell's rule (notificationHref): deep link, entity page, the
+  // conversation's own address, else /inbox; a page outside the app opens in
+  // a new tab.
+  const handleNotificationClick = (n: any) => {
+    markAsRead(n._id);
+    const href = notificationHref(n);
+    const path = inAppPath(href);
+    if (path) router.push(path);
+    else window.open(href, "_blank", "noopener");
   };
 
   const filteredNotifications = (notifications || []).filter((n: any) => {
@@ -97,7 +80,7 @@ export default function NotificationsPage() {
     []
   );
   const openNotification = useCallback(
-    (n: any) => handleNotificationClick(n._id, n.conversation_id, n.entity_type, n.entity_id, n.link, n.chat_message_id),
+    (n: any) => handleNotificationClick(n),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
@@ -208,7 +191,7 @@ export default function NotificationsPage() {
               <>
                 <CtxItem
                   icon={ArrowUpRight}
-                  onSelect={() => handleNotificationClick(n._id, n.conversation_id, n.entity_type, n.entity_id, n.link, n.chat_message_id)}
+                  onSelect={() => handleNotificationClick(n)}
                 >
                   Open
                 </CtxItem>
