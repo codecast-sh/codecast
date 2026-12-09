@@ -171,12 +171,14 @@ export function stashAfterSend(id: string) {
 /** Stash or kill a selection as one gesture: every card collapses out, then
  *  all of them are hidden together as one undo. A seat asks to be retired
  *  instead of killed and is left out. Resolves to the ids it hid, and a
- *  Kill's close advice (the gesture's own, for its triggers line). */
-export async function animatedHideSessions(ids: string[], mode: HideSessionMode): Promise<{ ids: string[]; advice: PendingCloseAdvice | null }> {
+ *  Kill's close advice (the gesture's own, for its triggers line).
+ *  `collapse: false` hides them at once, for a press made away from the
+ *  cards (Needs You's shared-failure line). */
+export async function animatedHideSessions(ids: string[], mode: HideSessionMode, opts?: { collapse?: boolean }): Promise<{ ids: string[]; advice: PendingCloseAdvice | null }> {
   const list = mode === "kill" ? ids.filter((id) => !askRetireInstead(id)) : ids;
   if (list.length === 0) return { ids: list, advice: null };
   const advice = mode === "kill" ? startCloseAdvice(list, "Killed", { receiptMs: UNDO_RECEIPT_MS, keep: keepAsked }) : null;
-  await afterSessionExits(list, () => withCloseAdvice(advice, () => {
+  await afterSessionExits(opts?.collapse === false ? [] : list, () => withCloseAdvice(advice, () => {
     const store = useInboxStore.getState();
     if (mode === "kill") {
       if (list.length === 1) store.killSession(list[0]!);

@@ -75,6 +75,7 @@ import { X, ChevronsRight, ChevronRight, ChevronDown, Star, Workflow, Play, Paus
 import { InboxViewPicker } from "./InboxViewPicker";
 import { BlockedLaneRow } from "./BlockedLaneRow";
 import { SharedBlockerCard } from "./inbox/SharedBlockerCard";
+import { SharedFailureBar } from "./inbox/SharedFailureBar";
 import { blockedLanes, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
 import { useAccountPool, useSyncAccountPool } from "../hooks/useSyncAccountPool";
 import { localDeviceIdOf } from "../hooks/useLocalDeviceId";
@@ -109,7 +110,7 @@ import { CompactPlanRow, PlanAskButton, PlanGroupFacts, PlanGroupMark, PlanTierH
 import { PLAN_TIERS, planTierFolded, planTierKey, planTierOf } from "../store/inboxStore";
 import { prioritiesAnywhere, priorityOrderSig, priorityPlaceReader, rankLabelOf, sortByPriority } from "../store/priorityOrder";
 import { useAnyWorkspaceFeature, useWorkspaceFeature } from "../lib/teamFeatures";
-import { INBOX_SECTION_DECLARED_STATUS } from "../lib/sessionStatus";
+import { INBOX_SECTION_DECLARED_STATUS, groupSharedFailures } from "../lib/sessionStatus";
 import type { PlanItem } from "../store/inboxStore";
 import { windowOrgTree } from "../store/orgSlice";
 import { useSyncPlansWithArgs } from "../hooks/useSyncPlans";
@@ -2088,6 +2089,9 @@ function SessionListPanelImpl({
   // grants) are one thing to do: one card each, its sessions inside it.
   const allNeedsInput = useMemo(() => byPriority(filteredNeedsInput), [byPriority, filteredNeedsInput]);
   const { groups: sharedBlockers, rest: statusNeedsInput } = useMemo(() => groupSharedBlockers(allNeedsInput), [allNeedsInput]);
+  // Sessions that failed for the same reason (six gone Unresponsive together)
+  // are one cleanup: a line above the cards stashes them in one press.
+  const sharedFailures = useMemo(() => groupSharedFailures(statusNeedsInput, coarseNow), [statusNeedsInput, coarseNow]);
   const statusStopped = useMemo(() => byPriority(filteredStopped), [byPriority, filteredStopped]);
   const statusDone = useMemo(() => byPriority(filteredDone), [byPriority, filteredDone]);
   const statusDormant = useMemo(() => byPriority(filteredDormant), [byPriority, filteredDormant]);
@@ -2663,8 +2667,8 @@ function SessionListPanelImpl({
   // but SAY so when one is armed, since that asymmetry (stash keeps the loop,
   // dismiss/kill cancels it) is invisible unless the product states it.
   // A selection stashes as one gesture: one undo, one notice.
-  const handleAnimatedStashMany = useCallback((ids: string[]) => {
-    void animatedHideSessions(ids, "stash");
+  const handleAnimatedStashMany = useCallback((ids: string[], opts?: { collapse?: boolean }) => {
+    void animatedHideSessions(ids, "stash", opts);
     const armed = ids.flatMap((id) => schedulePartitionRef.current.armedInjectByConv.get(id) ?? []);
     if (armed.length) {
       toast(
@@ -3665,9 +3669,16 @@ function SessionListPanelImpl({
           // Each shared blocker card counts once, in place of its sessions.
           count: (countOf(allNeedsInput, needsInput, "needsInput") ?? allNeedsInput.length) - (allNeedsInput.length - statusNeedsInput.length) + sharedBlockers.length,
           onDropSession: dropSessionOnRest.needs_input,
-          lead: sharedBlockers.length > 0 && sharedBlockers.map((group) => (
-            <SharedBlockerCard key={group.key} group={group} activeSessionId={activeSessionId} onOpen={handleSelect} />
-          )),
+          lead: (sharedBlockers.length > 0 || sharedFailures.length > 0) && (
+            <>
+              {sharedBlockers.map((group) => (
+                <SharedBlockerCard key={group.key} group={group} activeSessionId={activeSessionId} onOpen={handleSelect} />
+              ))}
+              {sharedFailures.map((group) => (
+                <SharedFailureBar key={group.label} label={group.label} ids={group.rows.map((r) => r._id)} onStash={(ids) => handleAnimatedStashMany(ids, { collapse: false })} />
+              ))}
+            </>
+          ),
         })}
         {renderSection(STOPPED_SECTION.label, statusStopped, "text-sol-red", undefined, undefined, {
           key: "hosted_stopped",
