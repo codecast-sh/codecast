@@ -74,7 +74,7 @@ describe("a target's deciding CI (ci_workflow)", () => {
     expect(t.deploys.find((d) => d.short_id === out[0].deploy).sha).toBe(sha(3));
   });
 
-  test("when no waiting commit passed, a newer main commit that passed and touches none of its paths goes, since it holds them all", async () => {
+  test("when no waiting commit passed, a newer main commit the runner passed goes, though it touches none of its paths: the runner tested the whole tree", async () => {
     const { t, ctx } = await waiting("runner:union-ci");
     runner(t, 3, "failure");
     await pushMain(t, ctx, [{ n: 4, files: ["docs/fix.md"] }, { n: 5, files: ["docs/bump.md"] }], NOW - 30_000);
@@ -82,6 +82,17 @@ describe("a target's deciding CI (ci_workflow)", () => {
     const out = await autoDeployTargetsCore(ctx);
     expect(out).toEqual([{ target: "production", deploy: expect.any(String) }]);
     expect(t.deploys.find((d) => d.short_id === out[0].deploy).sha).toBe(sha(4));
+  });
+
+  test("GitHub CI runs only what a push touched, so a later green docs-only commit never stands in for a red waiting one", async () => {
+    for (const ci_workflow of [undefined, "ci.yml"]) {
+      const { t, ctx } = await waiting(ci_workflow);
+      github(t, 3, "failure");
+      await pushMain(t, ctx, [{ n: 4, files: ["docs/fix.md"] }], NOW - 30_000);
+      github(t, 4, "success");
+      expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: expect.stringContaining("no waiting commit's CI passed") }]);
+      expect(t.deploys.filter((d) => d.status === "requested")).toEqual([]);
+    }
   });
 
   test("a green main commit older than the newest waiting commit never stands in for it", async () => {

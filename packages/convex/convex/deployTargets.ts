@@ -35,6 +35,7 @@ import {
   DEPLOY_TARGET_NAME_RE,
   canRedeploySha,
   commitTouchesTarget,
+  decidingCi,
   isLiveVersionBump,
   readJsonLive,
   type DeployLiveReader,
@@ -304,8 +305,8 @@ export const forDeploy = query({
  * Targets that go out by themselves (policy auto): while commits wait and nothing is going out, the newest waiting
  * commit whose deciding CI passed (the target's `ci_workflow`: our runner, a workflow, or all of GitHub's) is asked
  * for at that exact sha, as the target's publisher. A newer commit still running or red holds nothing back: the last
- * green one goes. When none passed, a newer main commit that passed goes, though it touches none of the target's paths
- * (greenCommitHolding). A target whose command sends the tree it runs in rather than a sha (`canRedeploySha`) can only send
+ * green one goes. When none passed and the deciding CI is a runner, a newer main commit that passed goes, though it touches
+ * none of the target's paths (greenCommitHolding). A target whose command sends the tree it runs in rather than a sha (`canRedeploySha`) can only send
  * main's head, so it goes only once the newest waiting commit passed. CI that ended infra (the runner broke) is not a
  * pass, so that commit waits, and it is no failure either. A deploy that failed holds back the commit it failed on and
  * every older one, never a newer commit that passes after it.
@@ -340,15 +341,21 @@ export async function autoDeployTargetsCore(ctx: any): Promise<Array<{ target: s
   return out;
 }
 
+/** How many main commits after the newest waiting one greenCommitHolding reads, newest first. */
+const STAND_IN_SCAN = 20;
+
 /**
- * When no waiting commit passed, the newest main commit after all of them whose deciding CI passed: it touches none of
- * the target's paths, but its tree holds every waiting commit, so a by-sha target sends it (a fix-forward for an
- * unrelated red, followed by a version bump with no CI of its own, left mobile waiting for a person on 2026-12-09).
+ * When no waiting commit passed, the newest main commit after all of them whose deciding CI passed, for a target that
+ * a runner decides. A runner tests the whole tree at the commit, so its pass vouches for every waiting commit the tree
+ * holds. GitHub's workflows (no `ci_workflow`, or a named workflow) run only the jobs the push's own diff reaches: a
+ * docs-only push goes green without running the app's tests, so its pass vouches for nothing waiting, and the target
+ * holds for a person (ct-107558).
  */
 async function greenCommitHolding(ctx: any, t: Doc<"deploy_targets">, newestWaiting: string | undefined): Promise<{ sha: string; at: number } | undefined> {
-  if (!newestWaiting) return undefined;
+  const deciding = decidingCi(t.ci_workflow);
+  if (!newestWaiting || !deciding || !("runner" in deciding)) return undefined;
   const after = await mainCommitsAfter(ctx, t.repository, newestWaiting);
-  for (const c of [...after.commits].reverse()) {
+  for (const c of after.commits.slice(-STAND_IN_SCAN).reverse()) {
     if ((await ciOf(ctx, t.workspace, t.repository, c.sha, t.ci_workflow)).state === "passed") return { sha: c.sha, at: c.main_at ?? c.timestamp };
   }
   return undefined;
