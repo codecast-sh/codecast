@@ -1,4 +1,5 @@
-import { ChevronDown, FolderGit2, X } from "lucide-react";
+import { ChevronDown, FolderGit2, Search, X } from "lucide-react";
+import { useState } from "react";
 import { getLabelColor } from "../../lib/labelColors";
 import { SegmentedToggle } from "../SegmentedToggle";
 import { SessionStatusMark } from "../inbox/SessionStatusMark";
@@ -108,27 +109,85 @@ function PeopleFaces({ faces, selected, onToggle }: { faces: PersonFacet[]; sele
             className={`relative flex size-7 items-center justify-center rounded-full transition-opacity modern:duration-press ${modernFocusRing} ${on ? "ring-2 ring-sol-cyan" : any ? "opacity-45 hover:opacity-100" : "hover:opacity-80"}`}
           >
             <Face actor={f.actor} size={24} />
-            {f.live > 0 && <span aria-hidden className="absolute bottom-0 right-0 size-2 rounded-full bg-sol-green ring-2 ring-sol-bg" />}
+            {f.live > 0 && <LiveDot />}
           </button>
         );
       })}
-      {hidden.length > 0 && (
-        <DropdownMenu>
-          <DropdownMenuTrigger className={`flex h-7 items-center rounded-md px-1.5 text-meta tabular-nums text-sol-text-muted hover:bg-sol-text/[0.06] hover:text-sol-text modern:rounded-control ${modernFocusRing}`}>
-            +{hidden.length}
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="max-h-80">
-            {hidden.map((f) => (
-              <DropdownMenuCheckboxItem key={f.actor.id} checked={false} onCheckedChange={() => onToggle(f.actor.id)} className="gap-2">
-                <Face actor={f.actor} size={18} />
-                <span className="min-w-0 flex-1 truncate">{f.actor.name}</span>
-                <span className="text-meta tabular-nums text-sol-text-dim">{f.sessions}</span>
-              </DropdownMenuCheckboxItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      )}
+      {hidden.length > 0 && <MorePeople hidden={hidden} onToggle={onToggle} />}
     </div>
+  );
+}
+
+/** Working now: the green dot a face wears, in the header and in +N alike. */
+function LiveDot() {
+  return <span role="img" aria-label="live" className="absolute bottom-0 right-0 size-2 rounded-full bg-sol-green ring-2 ring-sol-bg" />;
+}
+
+/** The people past the header, in the header's own order (live first, then by
+ *  sessions, the number each row prints), with a search field to jump to one. */
+function MorePeople({ hidden, onToggle }: { hidden: PersonFacet[]; onToggle: (id: string) => void }) {
+  const [query, setQuery] = useState("");
+  const q = query.trim().toLowerCase();
+  const matches = q ? hidden.filter((f) => f.actor.name.toLowerCase().includes(q)) : hidden;
+  return (
+    <DropdownMenu onOpenChange={(open) => { if (!open) setQuery(""); }}>
+      <DropdownMenuTrigger className={`flex h-7 items-center rounded-md px-1.5 text-meta tabular-nums text-sol-text-muted hover:bg-sol-text/[0.06] hover:text-sol-text modern:rounded-control ${modernFocusRing}`}>
+        +{hidden.length}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="start"
+        data-activity-more-people
+        className="max-h-80 w-60"
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          (e.currentTarget as HTMLElement | null)?.querySelector<HTMLInputElement>("[data-activity-people-search]")?.focus();
+        }}
+      >
+        <div className="sticky -top-1 z-10 -mx-1 -mt-1 mb-1 border-b border-sol-border/40 bg-popover px-2 py-1.5">
+          <div className="flex h-7 items-center gap-1.5 rounded-md bg-sol-text/[0.04] px-2 focus-within:bg-sol-text/[0.06]">
+            <Search aria-hidden className="size-3.5 shrink-0 text-sol-text-dim" />
+            <input
+              data-activity-people-search
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  e.currentTarget.closest("[data-activity-more-people]")?.querySelector<HTMLElement>("[role=menuitemcheckbox]")?.focus();
+                  return;
+                }
+                if (e.key === "Escape") return; // closes the menu
+                // Keep typing out of the menu's typeahead.
+                e.stopPropagation();
+              }}
+              placeholder="Search people"
+              aria-label="Search people"
+              className="min-w-0 flex-1 bg-transparent text-[13px] text-sol-text outline-none placeholder:text-sol-text-dim"
+            />
+          </div>
+        </div>
+        {matches.length === 0 ? (
+          <div className="px-2 py-1.5 text-[13px] text-sol-text-dim">No one matches</div>
+        ) : (
+          matches.map((f) => (
+            <DropdownMenuCheckboxItem
+              key={f.actor.id}
+              checked={false}
+              onCheckedChange={() => onToggle(f.actor.id)}
+              title={`${f.actor.name} · ${f.sessions} session${f.sessions === 1 ? "" : "s"}${f.live ? ` · ${f.live} live` : ""}`}
+              className="gap-2"
+            >
+              <span className="relative flex shrink-0">
+                <Face actor={f.actor} size={18} />
+                {f.live > 0 && <LiveDot />}
+              </span>
+              <span className="min-w-0 flex-1 truncate">{f.actor.name}</span>
+              <span className="text-meta tabular-nums text-sol-text-dim">{f.sessions}</span>
+            </DropdownMenuCheckboxItem>
+          ))
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

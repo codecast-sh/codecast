@@ -351,7 +351,9 @@ export function filterLoose(prs: readonly PrThread[], f: ActivityFilter): PrThre
 export type PersonFacet = { actor: ActivityActor; sessions: number; live: number };
 
 /** The faces the header offers: everyone in the loaded feed, the ones working
- *  now first, then by how much they did. */
+ *  now first, then by how many sessions they ran. Both keys are what a face
+ *  shows (its green live dot, its session count), so the order reads off the
+ *  list; ranking by live count instead read as random beside the totals. */
 export function peopleFacets(items: readonly ActivityItem[]): PersonFacet[] {
   const map = new Map<string, PersonFacet>();
   for (const i of items) {
@@ -360,7 +362,7 @@ export function peopleFacets(items: readonly ActivityItem[]): PersonFacet[] {
     f.sessions += 1;
     if (isLive(i.status)) f.live += 1;
   }
-  return [...map.values()].sort((a, b) => b.live - a.live || b.sessions - a.sessions || a.actor.name.localeCompare(b.actor.name));
+  return [...map.values()].sort((a, b) => Number(b.live > 0) - Number(a.live > 0) || b.sessions - a.sessions || a.actor.name.localeCompare(b.actor.name));
 }
 
 export function projectFacets(items: readonly ActivityItem[]): Array<{ name: string; sessions: number }> {
