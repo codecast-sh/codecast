@@ -276,6 +276,12 @@ export function contentLinesToMatch(parsed: ParsedBlame, nowMs: number): Content
 }
 
 function execGit(args: string[], cwd: string): Promise<{ stdout: string; stderr: string }> {
+  // git runs in the file's directory. When that directory is missing, the
+  // spawn itself fails as "ENOENT ... posix_spawn 'git'", which reads as git
+  // being absent rather than the path being wrong.
+  if (!fs.existsSync(cwd)) {
+    return Promise.reject(new Error(`No such directory: ${cwd} (relative paths are read from ${process.cwd()})`));
+  }
   return new Promise((resolve, reject) => {
     execFile("git", args, { cwd, maxBuffer: 256 * 1024 * 1024 }, (error, stdout, stderr) => {
       if (error) reject(new Error(stderr.trim() || error.message));
