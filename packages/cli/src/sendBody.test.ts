@@ -127,6 +127,16 @@ describe("expandCommandStdinDashes", () => {
     expect(reads).toBe(0);
   });
 
+  test("a stray '-' positional is refused, naming the stdin options (the trigger update - bug)", () => {
+    let reads = 0;
+    const t = parsed((cmd) => {
+      cmd.argument("<id>").option("--prompt <prompt>", stdinText("New prompt")).option("--title <title>", stdinText("New title"));
+      cmd.hook("preAction", (_: any, action: any) => expandCommandStdinDashes(action, () => { reads++; return "body"; }));
+    }, ["tr-1", "--title", "New", "-"]);
+    expect(() => t.run()).toThrow(/extra argument.*--title -, --prompt -/);
+    expect(reads).toBe(0);
+  });
+
   test("a variadic positional splits stdin on --- lines, one section per '-'", () => {
     const t = parsed((cmd) => {
       cmd.argument("[directions...]", stdinText("Directions", { many: true }));
