@@ -212,6 +212,36 @@ describe("every-message subscribers", () => {
     expect(jobs.filter((j: any) => j.name.includes("flushWatchedActivity"))).toHaveLength(1);
   });
 
+  test("a subscriber reading the session right now is not rung for replies they are watching arrive (ct-108037)", async () => {
+    const { t, ben, conv, as, pings } = await setup();
+    await as(ben).mutation(api.sessionWatch.setLevel, { conversation_id: conv, level: "all" });
+    const now = Date.now();
+    // Ben's focused window has this conversation open (usePresenceReporter → reportPresence).
+    const presence = await t.run((ctx) => ctx.db.insert("user_presence", {
+      user_id: ben, surface: "desktop", last_seen: now - 1_000, last_input_at: now - 1_000, focused: true, updated_at: now - 1_000,
+      viewing_conversation_id: conv, viewing_since: now - 60_000,
+    } as any));
+    await t.run(async (ctx) => {
+      await ctx.db.insert("messages", { conversation_id: conv, role: "assistant", content: "Found the rounding bug", timestamp: now - 1_000 } as any);
+      await ctx.db.patch(conv, { watch_flushed_at: now - 3_000 });
+    });
+    await t.mutation(internal.sessionWatch.flushWatchedActivity, { conversation_id: conv });
+    expect(await pings(ben)).toHaveLength(0);
+    const outbox = await t.run((ctx) => ctx.db.query("push_outbox").collect());
+    expect(outbox.filter((p) => p.user_id === ben)).toHaveLength(0);
+
+    // Once Ben has moved to another session, the next batch rings him as before.
+    const other = await t.run((ctx) => ctx.db.insert("conversations", {
+      user_id: ben, agent_type: "claude_code", session_id: "sess-2", started_at: now, updated_at: now, message_count: 0, is_private: true, status: "active",
+    } as any));
+    await t.run(async (ctx) => {
+      await ctx.db.patch(presence, { viewing_conversation_id: other });
+      await ctx.db.insert("messages", { conversation_id: conv, role: "assistant", content: "Pushed the fix", timestamp: Date.now() } as any);
+    });
+    expect(await t.mutation(internal.sessionWatch.flushWatchedActivity, { conversation_id: conv })).toMatchObject({ notified: 1 });
+    expect(await pings(ben)).toHaveLength(1);
+  });
+
   test("nobody subscribed: assistant text opens no batch", async () => {
     const { t, conv } = await setup();
     await t.run(async (ctx) => noteWatchedActivity(ctx as any, (await ctx.db.get(conv))!));
