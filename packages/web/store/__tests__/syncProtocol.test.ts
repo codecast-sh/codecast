@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { applySyncRecord, applySyncTable } from "../syncProtocol";
+import { SEEN_ABSENT } from "@platform/engine";
 
 type Row = { _id: string; updated_at: number; status: "open" | "done" | "dropped" };
 
@@ -110,8 +111,9 @@ describe("optional inbox timestamp echoes", () => {
     expect(table.pending["conversations:a:inbox_stashed_at"]).toBeUndefined();
     expect(table.pending["conversations:a:inbox_pinned_at"]).toBeUndefined();
     expect(table.pending["conversations:a:title"]).toMatchObject({ type: "field", value: null });
-    // The lock still holds, and notes the omitted server value it is hiding.
-    expect(table.pending["conversations:a:title"]!.seen).toEqual([undefined]);
+    // The lock still holds, and notes the omitted server value it is hiding
+    // (as SEEN_ABSENT, which survives JSON where undefined would become null).
+    expect(table.pending["conversations:a:title"]!.seen).toEqual([SEEN_ABSENT]);
     expect((table.table.a as any).title).toBeNull();
 
     const record = applySyncRecord("conversations", "a", incoming, pending);
