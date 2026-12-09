@@ -37,6 +37,13 @@ describe("tokenize", () => {
     expect(tokenize('type #e1 "say \\"hi\\""')).toEqual(["type", "#e1", 'say "hi"']);
   });
 
+  test("keeps an apostrophe inside a word as text, quoted or not", () => {
+    // An agent typing "don't" into a message box got "dont" and the rest of the line glued into one argument.
+    expect(tokenize("type #e5 please don't log time")).toEqual(["type", "#e5", "please", "don't", "log", "time"]);
+    expect(tokenize("type #e5 'Hi, we didn't say' --submit")).toEqual(["type", "#e5", "Hi, we didn't say", "--submit"]);
+    expect(tokenize('type #e5 "It\'s fine"')).toEqual(["type", "#e5", "It's fine"]);
+  });
+
   test("collapses runs of whitespace", () => {
     expect(tokenize("  click    #e1  ")).toEqual(["click", "#e1"]);
   });
