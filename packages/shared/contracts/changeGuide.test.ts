@@ -43,6 +43,11 @@ describe("parseStepHeading", () => {
     expect(parseStepHeading("`dev.sh:12` reads it before `scripts/dev.sh`")).toEqual({ title: "reads it before `scripts/dev.sh`", file: "dev.sh", start: 12, end: 12 });
     expect(parseStepHeading("Rename `a.ts` to `src/b.ts`")).toEqual({ title: "Rename `a.ts` to", file: "src/b.ts" });
   });
+  test("takes the bare path with a line range, else the last, when the title opens with a file name", () => {
+    expect(parseStepHeading("line.ts gives prove its limit: server/scripts/line.ts:1528-1539")).toEqual({ title: "line.ts gives prove its limit", file: "server/scripts/line.ts", start: 1528, end: 1539 });
+    expect(parseStepHeading("dev.sh:12 reads it before scripts/dev.sh")).toEqual({ title: "reads it before scripts/dev.sh", file: "dev.sh", start: 12, end: 12 });
+    expect(parseStepHeading("Rename src/a.ts to src/b.ts")).toEqual({ title: "Rename src/a.ts to", file: "src/b.ts" });
+  });
   test("a bracket around a bare path is not part of it", () => {
     expect(parseStepHeading("Wire it [src/a.ts]")).toBeNull();
   });
@@ -51,6 +56,7 @@ describe("parseStepHeading", () => {
   });
   test("prose with a dotted word is not a location", () => {
     expect(parseStepHeading("Why, e.g. the parser, reads first")).toBeNull();
+    expect(parseStepHeading("Why line.ts reads it first")).toBeNull();
     expect(parseStepHeading("Background")).toBeNull();
   });
 });
@@ -160,6 +166,13 @@ describe("parseChangeGuide", () => {
     // Line 3 and 4 touch: the first step ends at 3, the second starts at 4.
     expect(lines(guide.steps[0].hunk!)).not.toContain("+three and a half");
     expect(lines(guide.steps[1].hunk!)).not.toContain("+THREE");
+  });
+
+  test("a heading that opens with a file name is its own step, not prose in the step above", () => {
+    const guide = parseChangeGuide("## Head `src/a.ts:3`\nx\n\n## a.ts keeps its export: src/a.ts:42\ny", () => PATCH);
+    expect(guide.steps.map((s) => [s.title, s.file, s.start])).toEqual([["Head", "src/a.ts", 3], ["a.ts keeps its export", "src/a.ts", 42]]);
+    expect(guide.steps[0].why).toBe("x");
+    expect(guide.steps[1].hunk).toContain("+forty-one");
   });
 
   test("a step with no diff keeps its text and no hunk", () => {

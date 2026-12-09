@@ -51,20 +51,22 @@ const FENCE = /^\s*(```|~~~)/;
 const SEG = String.raw`(?:\[\[[\w.-]+\]\]|\[[\w.-]+\]|\([\w.-]+\)|[\w@.~-])+`;
 const LOCATION_BODY = String.raw`((?:${SEG}\/)*${SEG}\.[\w-]+|(?:${SEG}\/)+${SEG})(?::L?(\d+)(?:\s*[-–]\s*L?(\d+))?)?`;
 const LOCATION_TICKED = new RegExp("`" + LOCATION_BODY + "`", "g");
-const LOCATION_BARE = new RegExp(String.raw`(?:^|[\s(])` + LOCATION_BODY + String.raw`(?=$|[\s),])`);
+const LOCATION_BARE = new RegExp(String.raw`(?:^|[\s(])` + LOCATION_BODY + String.raw`(?=$|[\s),])`, "g");
 
 /**
  * The step's location on a heading line, and the title with it taken out. A
- * title may name a file in backticks too ("`deploy.sh` uses the remote
- * `packages/convex/deploy.sh:45-57`"): the location is the ticked path with a
- * line range, else the last ticked path, since the location ends the line.
+ * title may name a file too ("`deploy.sh` uses the remote
+ * `packages/convex/deploy.sh:45-57`", "line.ts reads it: scripts/line.ts:12"):
+ * the location is the path with a line range, else the last path, since the
+ * location ends the line. A ticked path wins over a bare one.
  */
 export function parseStepHeading(text: string): { title: string; file: string; start?: number; end?: number } | null {
   const all = [...text.matchAll(LOCATION_TICKED)].reverse();
   const ticked = all.find((t) => t[2]) ?? all[0] ?? null;
-  const m = ticked ?? text.match(LOCATION_BARE);
-  // Outside backticks a bare word with a dot ("e.g.") is prose: it needs a slash or a line number to count.
-  if (!m || (!ticked && !m[2] && !m[1].includes("/"))) return null;
+  // Outside backticks a bare word with a dot ("e.g.", "line.ts") is prose: it needs a slash or a line number to count.
+  const bare = ticked ? [] : [...text.matchAll(LOCATION_BARE)].reverse().filter((b) => b[2] || b[1].includes("/"));
+  const m = ticked ?? bare.find((b) => b[2]) ?? bare[0];
+  if (!m) return null;
   const file = m[1].replace(/^\.\//, "");
   const start = m[2] ? Number(m[2]) : undefined;
   const end = m[3] ? Number(m[3]) : start;
