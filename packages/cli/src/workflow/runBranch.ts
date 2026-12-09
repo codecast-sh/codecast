@@ -82,8 +82,14 @@ export async function claimRunBranch(repo: string, slug: string | null, branch: 
       throw new Error(`Whether a run of ${opts.task} is still live cannot be told (${err.message.split("\n")[0]}): run this again once the server answers`);
     });
     // A tree made moments ago that no run has started from yet is a run on its way to the server.
-    const starting = !state && ownTree && young(ownTree, now) && !ranSince(path.join(lineRunsRoot(repo), slug!), madeAt(ownTree)) ? "starting" : null;
-    if (state || starting) throw new Error(`A run of ${opts.task} is live (${state ?? starting}); it reads the branch again when you end your turn — don't start it again`);
+    const starting = !state && ownTree && young(ownTree, now) && !ranSince(path.join(lineRunsRoot(repo), slug!), madeAt(ownTree));
+    if (state) throw new Error(`A run of ${opts.task} is live (${state}); it reads the branch again when you end your turn — don't start it again`);
+    // No run of the task exists yet, only a worktree a `cast flow run` made: it may be on its way to the server, or the
+    // command that made it was stopped (a killed hang, jx79aq0:973), so say which tells them apart and when this passes.
+    if (starting) {
+      const wait = Math.max(1, Math.ceil((YOUNG_TREE_MS - (now - madeAt(ownTree!))) / 1000));
+      throw new Error(`A run of ${opts.task} may be starting: its worktree ${slug} was made ${Math.round((now - madeAt(ownTree!)) / 1000)}s ago and no run of it exists yet. If another cast flow run for ${opts.task} is still going, let it finish (cast workflow runs lists the run once it starts); if that command was stopped, run this again in ${wait}s`);
+    }
   }
   if (git(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]) === null) return null;
   // A worktree whose directory is gone still holds its branch until pruned; that one is nobody's.
