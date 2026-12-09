@@ -6,6 +6,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
+import { hashToken } from "./apiTokens";
 
 setDefaultTimeout(60_000);
 
@@ -81,5 +82,22 @@ describe("a team's admins answer for its bot's runs", () => {
     await expect(s.as(s.admin).mutation(api.failedRunResume.resume, { run_id: s.privateBotRun, at: "land" })).rejects.toThrow("Run not found");
     await expect(s.as(s.otherAdmin).mutation(api.failedRunResume.resume, { run_id: s.botRun, at: "land" })).rejects.toThrow("Run not found");
     await expect(s.as(s.otherAdmin).mutation(api.workflow_runs.cancel, { id: s.botWaiting })).rejects.toThrow("Not found");
+  });
+
+  // The CLI reads the run's graph through getForDaemon before it resumes (cast workflow resume checks the station
+  // there), so the read answers whoever may resume it: refusing it there refused the resume the server allows.
+  test("an admin of the bot's team reads the bot's run the way the CLI's resume does; a member does not", async () => {
+    const s = await seed();
+    const tokenOf = async (user: any, name: string) => {
+      await s.t.run(async (ctx) => { await ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(name), name: "cli", created_at: 1, last_used_at: 1 } as any); });
+      return name;
+    };
+    const adminToken = await tokenOf(s.admin, "admin_clisecret");
+    const memberToken = await tokenOf(s.member, "member_clisecret");
+    const read = (token: string, run: any) => s.t.mutation(api.workflow_runs.getForDaemon, { api_token: token, run_id: run }) as Promise<any>;
+    expect((await read(adminToken, s.botRun)).run).toMatchObject({ _id: s.botRun, user_id: s.bot });
+    expect(await read(memberToken, s.botRun)).toEqual({ error: "Not found" });
+    expect(await read(adminToken, s.personRun)).toEqual({ error: "Not found" });
+    expect(await read(adminToken, s.privateBotRun)).toEqual({ error: "Not found" });
   });
 });

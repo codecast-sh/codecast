@@ -1210,7 +1210,8 @@ export const getForDaemon = mutation({
     if (!auth) return { error: "Unauthorized" };
 
     const run = await ctx.db.get(args.run_id);
-    if (!run || run.user_id !== auth.userId) return { error: "Not found" };
+    // Whoever may resume or cancel the run reads it: `cast workflow resume` checks its station against this graph first.
+    if (!run || !(await ownsRun(ctx, auth.userId, run))) return { error: "Not found" };
 
     const workflow = run.workflow_id ? await ctx.db.get(run.workflow_id) : null;
 
