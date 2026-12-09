@@ -256,11 +256,11 @@ describe("ClaudeSdkBackend", () => {
     expect(await second.backend.stopRetiredHosts(async () => false, teardown)).toEqual([]);
     expect(await second.backend.stopRetiredHosts(async () => { throw new Error("offline"); }, teardown)).toEqual([]);
     expect(torn).toEqual([]);
-    expect(await hostProcessAlive(host.pid)).toBe(true);
+    expect(await hostProcessAlive(host.pid, world.spec().sessionId, world.hostDir)).toBe(true);
     // Retired while it ran: the daemon's kill teardown stops it.
     expect(await second.backend.stopRetiredHosts(async () => true, teardown)).toEqual(["conv1"]);
     expect(torn).toEqual([`conv1 ${world.spec().sessionId}`]);
-    expect(await hostProcessAlive(host.pid)).toBe(false);
+    expect(await hostProcessAlive(host.pid, world.spec().sessionId, world.hostDir)).toBe(false);
     // A host that is gone is not stopped again, even when it died leaving its state file.
     expect(await second.backend.stopRetiredHosts(async () => true, teardown)).toEqual([]);
     fs.writeFileSync(sdkHostPaths(world.spec().sessionId, world.hostDir).state, JSON.stringify(host));
@@ -286,10 +286,26 @@ describe("ClaudeSdkBackend", () => {
 
     const second = makeBackend(world);
     expect(await second.backend.stop("conv1", { forget: false })).toBe(true);
-    expect(await hostProcessAlive(host.pid)).toBe(false);
+    expect(await hostProcessAlive(host.pid, world.spec().sessionId, world.hostDir)).toBe(false);
     for (const pid of claude) await until(() => !pidAlive(pid), 10_000, `claude ${pid} gone`);
     // A host that ran its own stop ended Claude by SIGTERM; a wedged one never could.
     expect(world.fakeLog().includes("sigterm")).toBe(!wedged);
+  }, T);
+
+  // A dead host's pid can come back as another session's host. Reading it as alive sent every
+  // delivery to the dead socket for hours, and a stop would have killed the other session's host.
+  test("a pid that now belongs to another session's host reads as gone", async () => {
+    const world = fakeWorld(["text"]);
+    worlds.push(world);
+    const b = makeBackend(world);
+    await b.backend.start("conv1", world.spec());
+    const { attachSdkHost, hostProcessAlive, readHostState } = await import("./client.js");
+    const host = await until(() => readHostState(world.spec().sessionId, world.hostDir), 60_000, "host state");
+    const other = crypto.randomUUID();
+    fs.writeFileSync(sdkHostPaths(other, world.hostDir).state, JSON.stringify({ ...host, sessionId: other }));
+    expect(await hostProcessAlive(host.pid, world.spec().sessionId, world.hostDir)).toBe(true);
+    expect(await hostProcessAlive(host.pid, other, world.hostDir)).toBe(false);
+    expect(await attachSdkHost(other, world.hostDir, 1_000)).toBeNull();
   }, T);
 
   test("a host that died is resumed by the next delivery", async () => {
