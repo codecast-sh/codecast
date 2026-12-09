@@ -30,6 +30,8 @@ import type { ComposeShot } from "../lib/desktopComposeShot";
 import { ReviewComposerContext, type ReviewComposer } from "./reviewContext";
 import { quoteToComposer, submitReview } from "../lib/reviewActions";
 import { Button } from "./ui/button";
+import { untitledSessionName } from "../lib/sessionCard";
+import { pendingAsk } from "../lib/conversationTitle";
 // Every keep/confirm/prune decision reads through here, so it flushes the
 // composer's debounced write first: the last keystrokes count.
 const draftContentFor = (id: string | null) => {
@@ -52,6 +54,10 @@ const typedFor = (id: string | null, opened: string) => {
  *                  bring Codecast to the front.
  *   - Cmd+Enter  → send & open: start the session and switch into Codecast on
  *                  the new conversation.
+ * In the app the centred window reverses the two (New → Session is how a
+ * person starts the session they mean to work in): Enter opens it, Cmd+Enter
+ * leaves them where they were. A docked composer keeps the popup's meaning.
+ * An in-app send that does not open says what it started, with an Open action.
  *
  * Lifecycle (one contract, two hosts): opening seeds a DEFERRED local stub — no
  * server session yet. The first send COMMITS it (materialize); every other
@@ -471,13 +477,12 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
       });
     }
     // In-app overlay: dismiss now (the session create + first send finish durably
-    // in the background). "Send & open" then routes onto the new conversation once
-    // its real id resolves; plain Enter leaves the user where they were.
+    // in the background), then route onto the new conversation once its real id
+    // resolves, or say what started with the way there.
     if (onClose) {
       onClose();
-      // In the app, a hosted ask opens its conversation on plain Enter: the
-      // person is waiting for the answer, not filing work for later. Cmd+Enter
-      // keeps them where they were.
+      // A hosted ask opens its conversation on plain Enter: the person is
+      // waiting for the answer. Cmd+Enter keeps them where they were.
       const open = hostedRef.current ? !navigate : navigate;
       // A new project opens on its page; started without opening, it says so
       // with the way there.
@@ -490,7 +495,17 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
         }
         return;
       }
-      if (open) void resolveConvexId().then((convexId) => { if (convexId) router.push(`/conversation/${convexId}`); });
+      // So does a session started from the centred window: the person pressed
+      // New → Session to work in it. A docked composer files work alongside
+      // what is on screen, so there Cmd+Enter is the one that opens.
+      const go = () => void resolveConvexId().then((convexId) => { if (convexId) router.push(`/conversation/${convexId}`); });
+      if (instanceRef.current?.mode === "dock" ? open : !navigate) go();
+      else {
+        // Named as its sidebar card names it until a title lands: the first
+        // message, still on its way.
+        const name = untitledSessionName({}, pendingAsk(useInboxStore.getState().pendingMessages[sessionId]));
+        toast.success(name ? `Started ${name}` : "Session started", { action: { label: "Open", onClick: go } });
+      }
       return;
     }
     if (isElectron()) {
