@@ -56,31 +56,33 @@ describe("createKVCache", () => {
   });
 
   test("a row missing from memory survives unless excluded", async () => {
+    const T1 = "1".repeat(32);
+    const T2 = "2".repeat(32);
     const kv = memoryKV();
     const cache = createKVCache(CONFIG, kv);
     const full = {
-      threads: { t1: { _id: "t1" }, t2: { _id: "t2" } },
+      threads: { [T1]: { _id: T1 }, [T2]: { _id: T2 } },
       pending: {},
     };
     cache.writePatchesToIDB(patchFor("threads"), full);
     cache.flushAll();
 
-    // t2 vanishes from memory with no exclude → must stay on disk.
-    const windowed = { threads: { t1: { _id: "t1" } }, pending: {} };
+    // A server row vanishes from memory with no exclude → must stay on disk.
+    const windowed = { threads: { [T1]: { _id: T1 } }, pending: {} };
     cache.writePatchesToIDB(patchFor("threads"), windowed);
     cache.flushAll();
     let loaded = await cache.loadCache();
-    expect(Object.keys(loaded!.threads)).toEqual(["t1", "t2"]);
+    expect(Object.keys(loaded!.threads)).toEqual([T1, T2]);
 
     // Now an explicit removal (exclude tombstone) deletes it.
     const excluded = {
-      threads: { t1: { _id: "t1" } },
-      pending: { "threads:t2": { type: "exclude", ts: Date.now() } },
+      threads: { [T1]: { _id: T1 } },
+      pending: { [`threads:${T2}`]: { type: "exclude", ts: Date.now() } },
     };
     cache.writePatchesToIDB(patchFor("threads"), excluded);
     cache.flushAll();
     loaded = await cache.loadCache();
-    expect(Object.keys(loaded!.threads)).toEqual(["t1"]);
+    expect(Object.keys(loaded!.threads)).toEqual([T1]);
   });
 
   test("writes are ignored while hydrating", async () => {
@@ -139,6 +141,16 @@ describe("createKVCache", () => {
     await cache.removeDispatch("c");
     const loaded = await cache.loadOutbox();
     expect(loaded.map((e) => e.id)).toEqual(["b", "a"]);
+  });
+
+  test("outbox update rewrites a parked row and leaves a removed one removed (F26)", async () => {
+    const cache = createKVCache(CONFIG, memoryKV());
+    await cache.enqueueDispatch({ id: "a", action: "x", args: [], patches: [1], result: null, ts: 1 });
+    await Promise.all([
+      cache.updateDispatch!("a", (e) => ({ ...e, patches: [2] })),
+      cache.updateDispatch!("b", (e) => e),
+    ]);
+    expect(await cache.loadOutbox()).toEqual([{ id: "a", action: "x", args: [], patches: [2], result: null, ts: 1 }]);
   });
 
   test("purge clears everything", async () => {
