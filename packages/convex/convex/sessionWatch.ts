@@ -17,6 +17,7 @@ import { resolveConversationRef } from "./conversations";
 import { deliverSessionNotification } from "./lib/sessionNotify";
 import { enqueuePush } from "./pushRouter";
 import type { SessionNotifySetting } from "./lib/sessionWatch";
+import { isDesktopActivePresence } from "./presencePolicy";
 
 export const WATCH_BATCH_MS = 20_000;
 const LIST_CAP = 1000;
@@ -197,11 +198,13 @@ export async function performWatchedActivityFlush(
   const title = conv.title?.trim() || conv.project_path?.split("/").pop() || "Session";
   const body = preview(replies[replies.length - 1].content ?? "");
   const subtitle = replies.length > 1 ? `${replies.length} new messages` : undefined;
+  const lastReplyAt = replies[replies.length - 1].timestamp;
   const now = Date.now();
   let notified = 0;
   for (const w of await watchersOf(ctx, conversationId, ["all"])) {
     const user = await ctx.db.get(w.user_id);
     if (!user || !(await canAccessConversation(ctx, w.user_id, conv))) continue;
+    if (await alreadySeeing(ctx, w.user_id, conversationId, lastReplyAt, now)) continue;
     // One row per session in the bell: the newest batch replaces the last.
     const prior = await ctx.db
       .query("notifications")
@@ -230,6 +233,36 @@ export async function performWatchedActivityFlush(
     });
   }
   return { notified, count: replies.length };
+}
+
+/**
+ * Whether this watcher already has the batch in front of them: their focused,
+ * active window has the conversation open right now (user_presence, the
+ * signal the roster and retireOnLive read), or their read mark has reached
+ * the batch's last reply (session_reads, written only while they were at the
+ * screen on it). Ringing them would announce what they are reading. Only the
+ * "every message" batch asks this; a question or permission prompt still
+ * rings, since it waits on them.
+ */
+async function alreadySeeing(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  conversationId: Id<"conversations">,
+  lastReplyAt: number,
+  now: number,
+): Promise<boolean> {
+  const presence = await ctx.db
+    .query("user_presence")
+    .withIndex("by_user", (q: any) => q.eq("user_id", userId))
+    .first();
+  if (presence?.viewing_conversation_id === conversationId && presence.focused && isDesktopActivePresence(presence, now)) {
+    return true;
+  }
+  const mark = await ctx.db
+    .query("session_reads")
+    .withIndex("by_user_conversation", (q: any) => q.eq("user_id", userId).eq("conversation_id", conversationId))
+    .first();
+  return !!mark && !mark.manual_unread && mark.acknowledged_at >= lastReplyAt;
 }
 
 export const flushWatchedActivity = internalMutation({
