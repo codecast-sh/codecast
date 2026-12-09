@@ -3,7 +3,8 @@
 // live family, then the runs off it and the sources that file nowhere. A row
 // names the flow and its role, counts what runs, what waits on a person (a
 // link to For you on that flow) and what stalled, and names only the stations
-// holding work, each opening that station. Pressing a row draws its map.
+// holding work, each opening that station. Pressing a row draws its map;
+// the row of the flow already drawn does nothing more.
 import { useState, type MouseEvent } from "react";
 import type { FlowMap, FlowMapLane, FlowMapStep } from "@codecast/shared/contracts/flowMap";
 import { processKeyOf } from "../../../../../lib/line/lineGraphs";
@@ -71,9 +72,12 @@ function FlowRow({ laneKey, name, role, steps, current, draw, onPerson, openStep
   const busy = hot(steps);
   const [all, setAll] = useState(false);
   const idle = !running && !waiting && !stalled;
-  // The stalled count opens the station holding most of them.
-  const worst = stalled && openStep ? [...steps].sort((a, b) => b.stalled - a.stalled)[0] : null;
-  const stalledTo = worst ? openStep!(worst.id) : null;
+  // The running and stalled counts each open the station holding most of them.
+  const most = (n: number, k: "running" | "stalled") => n && openStep ? openStep([...steps].sort((a, b) => b[k] - a[k])[0].id) : null;
+  const runningTo = most(running, "running");
+  const stalledTo = most(stalled, "stalled");
+  // The drawn flow's row draws nothing more: a press on it would only redraw the map already shown.
+  const drawRow = draw && !current ? draw : undefined;
   const head = (
     <>
       <span className="fs-row-top">
@@ -82,7 +86,9 @@ function FlowRow({ laneKey, name, role, steps, current, draw, onPerson, openStep
         {role ? <span className="fs-row-role">{role}</span> : null}
       </span>
       <span className="fs-row-figs">
-        {running ? <span><b className="lw-num">{running}</b> running</span> : null}
+        {running ? (runningTo
+          ? <a href={runningTo.href} onClick={follow(runningTo)} data-flow-lane-running={running}><b className="lw-num">{running}</b> running</a>
+          : <span><b className="lw-num">{running}</b> running</span>) : null}
         {waiting ? (onPerson
           ? <a data-tone="you" href={onPerson.href} onClick={follow(onPerson)} data-flow-lane-person={waiting}><b className="lw-num">{waiting}</b> on a person</a>
           : <span data-tone="you"><b className="lw-num">{waiting}</b> on a person</span>) : null}
@@ -94,9 +100,9 @@ function FlowRow({ laneKey, name, role, steps, current, draw, onPerson, openStep
     </>
   );
   return (
-    <li data-flow-lane={laneKey} aria-current={current ? "true" : undefined} data-idle={idle ? "" : undefined} data-link={draw ? "" : undefined}>
+    <li data-flow-lane={laneKey} aria-current={current ? "true" : undefined} data-idle={idle ? "" : undefined} data-link={drawRow ? "" : undefined}>
       {/* The whole row draws the flow's map; its name is the real link, so keys and a new tab reach it too. */}
-      <div className="fs-row" data-link={draw ? "" : undefined} onClick={draw ? () => draw.go() : undefined}>{head}</div>
+      <div className="fs-row" data-link={drawRow ? "" : undefined} onClick={drawRow ? () => drawRow.go() : undefined}>{head}</div>
       {busy.length ? (
         <span className="fs-hot">
           {(all ? busy : busiest(busy)).map((s) => {

@@ -68,15 +68,15 @@ test("the drawn flow's figure line reads 45 running · 35 on a person · 23 stal
 test("the running count is a link like the counts beside it", () => {
   const running = fig(DRAWN, "running");
   expect(running.tagName).toBe("A");
-  expect(running.getAttribute("href")).toBeTruthy();
+  expect(running.getAttribute("href")).toBe(href({ graph: drawnKey, step: "prove" }));
   expect(fig(DRAWN, "on a person").tagName).toBe("A");
   expect(fig(DRAWN, "stalled").tagName).toBe("A");
 });
 
 test("pressing the running count opens what it counts, once, and does not redraw the flow", async () => {
   await press(fig(DRAWN, "running"));
-  expect(calls).toHaveLength(1);
-  expect(calls[0]).not.toEqual({ graph: drawnKey, step: null });
+  // It opens the station holding most of the running runs, as stalled opens the most-stalled one.
+  expect(calls).toEqual([{ graph: drawnKey, step: "prove" }]);
 });
 
 test("pressing on a person or stalled goes only to that count's destination", async () => {
