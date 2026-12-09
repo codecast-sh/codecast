@@ -25,6 +25,7 @@ import { formatCountdown, HIBERNATED_COPY, personalSettingOn } from "@codecast/s
 import { parseLimitResetAt } from "../lib/limitReset";
 import { pendingImageUploads, persistDraftImages, restoreDraftImages, settleDraftImageUpload, staleDraftPreviewIds } from "../lib/draftImages";
 import { cancelPendingSend } from "../lib/cancelPendingSend";
+import { lastSentMessage, recallSentMessage } from "../lib/recallSentMessage";
 import { cancelDraftWrite, scheduleDraftWrite } from "../lib/pendingDraftWrites";
 import { isResentCopyOfSentMessage } from "../lib/staleDraft";
 import { forgetSacred, readSacred, writeSacred } from "../lib/composerSacredInput";
@@ -2017,6 +2018,18 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
     if (altChordDirection(e.nativeEvent) === "up" && climbIntoTranscript()) {
       e.preventDefault();
       return;
+    }
+    // ⌘↑ (Ctrl+↑) in an empty composer brings back the last message you sent,
+    // to correct it and send again; one still on its way is withdrawn
+    // (lib/recallSentMessage). Plain ↑ and ⌥↑ keep climbing into the transcript.
+    if (e.key === "ArrowUp" && (isMac ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey && !messageRef.current.trim() && pastedImages.length === 0) {
+      const s = useInboxStore.getState();
+      const last = lastSentMessage(s.pendingMessages[conversationId], s.userMessages[conversationId], s.currentUser?._id ? String(s.currentUser._id) : null);
+      if (last) {
+        e.preventDefault();
+        recallSentMessage(conversationId, last.content, last.withdraw);
+        return;
+      }
     }
 
     if (selectedImageIndex !== null && pastedImages.length > 0) {
