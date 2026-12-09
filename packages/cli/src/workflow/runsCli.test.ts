@@ -224,3 +224,14 @@ test("a run handed to its role says so in its banner and to its session", async 
   expect(runEndMessage({ name: "change", label: "Ship" } as any, { taskId: "ct-9", endLabel: "Handed to its role", failed: false, lastOutput: merge }))
     .toBe("The Ship run on ct-9 handed its merge to @release: @release's merge is off, so @release merges the change itself. The run ends at Live once that merge goes live; nothing is waiting on this session for it meanwhile.");
 });
+
+// Weekly comms read (2026-12-08): 105 of 189 run-end notices read "is over: Merged. ``` Nothing more…" because the
+// last station's output ended in a fenced block.
+test("a run's end message skips a fenced block when it quotes the station's last words", async () => {
+  const { runEndMessage } = await import("./subjectStation.js");
+  const out = "Merged as abc1234.\n```\ngit log -1\nabc1234 fix\n```\n";
+  expect(runEndMessage({ name: "change", label: "Change" } as any, { taskId: "ct-9", endLabel: "Merged", failed: false, lastOutput: out }))
+    .toBe("The Change run on ct-9 is over: Merged. Merged as abc1234. Nothing more is waiting on this session for it.");
+  expect(runEndMessage({ name: "change", label: "Change" } as any, { taskId: "ct-9", endLabel: "Merged", failed: false, lastOutput: "```\nonly a log\n```" }))
+    .toBe("The Change run on ct-9 is over: Merged. Nothing more is waiting on this session for it.");
+});
