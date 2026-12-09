@@ -460,3 +460,22 @@ export function sectionOfRailKey(key: string | null | undefined): StatusSection 
       return null;
   }
 }
+
+/** Rows that failed for the same reason, one group per failure word (the word
+ *  each card reads, statusFailure), so a person clears a shared failure in one
+ *  press instead of one card at a time. A failure only one row has is no group. */
+export function groupSharedFailures<T extends StatusRow & { _id: string }>(
+  rows: readonly T[],
+  now: number,
+  min = 2,
+): { label: string; rows: T[] }[] {
+  const byLabel = new Map<string, T[]>();
+  for (const row of rows) {
+    const label = statusFailure(row, now)?.label;
+    if (!label) continue;
+    const list = byLabel.get(label);
+    if (list) list.push(row);
+    else byLabel.set(label, [row]);
+  }
+  return [...byLabel].filter(([, list]) => list.length >= min).map(([label, list]) => ({ label, rows: list }));
+}
