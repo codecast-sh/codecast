@@ -82,8 +82,14 @@ export async function claimRunBranch(repo: string, slug: string | null, branch: 
       throw new Error(`Whether a run of ${opts.task} is still live cannot be told (${err.message.split("\n")[0]}): run this again once the server answers`);
     });
     // A tree made moments ago that no run has started from yet is a run on its way to the server.
-    const starting = !state && ownTree && young(ownTree, now) && !ranSince(path.join(lineRunsRoot(repo), slug!), madeAt(ownTree)) ? "starting" : null;
-    if (state || starting) throw new Error(`A run of ${opts.task} is live (${state ?? starting}); it reads the branch again when you end your turn — don't start it again`);
+    const starting = !state && ownTree && young(ownTree, now) && !ranSince(path.join(lineRunsRoot(repo), slug!), madeAt(ownTree));
+    if (state) throw new Error(`A run of ${opts.task} is live (${state}); it reads the branch again when you end your turn — don't start it again`);
+    // No run of the task exists yet, only a worktree a `cast flow run` made: it may be on its way to the server, or the
+    // command that made it was stopped (a killed hang, jx79aq0:973), so say which tells them apart and when this passes.
+    if (starting) {
+      const { age, wait } = youngTreeTimes(ownTree!, now);
+      throw new Error(`A run of ${opts.task} may be starting: its worktree ${slug} was made ${age}s ago and no run of it exists yet. ${startingAdvice(`for ${opts.task}`, wait)}`);
+    }
   }
   if (git(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]) === null) return null;
   // A worktree whose directory is gone still holds its branch until pruned; that one is nobody's.
@@ -100,8 +106,13 @@ export async function claimRunBranch(repo: string, slug: string | null, branch: 
     } else {
       const trees = await opts.live.trees().catch(() => null);
       if (!trees) throw new Error(`${branch} is checked out by worktree ${name}, and whether the run there is still live cannot be told (the server did not answer): run this again, or release it with cast ws destroy ${name}`);
-      const state = trees.get(name) ?? (young(holder, now) ? "just made" : null);
+      const state = trees.get(name);
       if (state) throw new Error(`${branch} is checked out by worktree ${name}, where a run is live (${state}): wait for that run to end, or stop it, then run this change again`);
+      // Listed by no run, only too young to tell: a run on its way, or the tree of a command that was stopped.
+      if (young(holder, now)) {
+        const { age, wait } = youngTreeTimes(holder, now);
+        throw new Error(`${branch} is checked out by worktree ${name}, made ${age}s ago, where a run may be starting: no run there is listed yet. ${startingAdvice(`on ${branch}`, wait)}`);
+      }
       await refuseTreeProcesses(repo, name, real(holder), branch, opts.processes ?? treeProcesses);
       const shown = uncommitted(holder);
       if (shown) {
@@ -242,6 +253,16 @@ function uncommitted(tree: string): string | null {
 function madeAt(tree: string): number {
   try { return fs.statSync(path.join(tree, ".git")).mtimeMs; } catch { return 0; }
 }
+
+/** How old a young tree is and how long until it is no longer taken for a run on its way, both in whole seconds. */
+function youngTreeTimes(tree: string, now: number): { age: number; wait: number } {
+  const age = now - madeAt(tree);
+  return { age: Math.round(age / 1000), wait: Math.max(1, Math.ceil((YOUNG_TREE_MS - age) / 1000)) };
+}
+
+/** What a caller refused over a young tree does next: it cannot be told whether the command that made it still runs. */
+const startingAdvice = (of: string, wait: number) =>
+  `If another cast flow run ${of} is still going, let it finish (cast workflow runs lists the run once it starts); if that command was stopped, run this again in ${wait}s`;
 
 export function young(tree: string, now: number): boolean {
   const at = madeAt(tree);
