@@ -75,10 +75,15 @@ describe("another run's worktree holding the branch (ct-98893)", () => {
   });
 
   // A second `cast flow run --branch` seconds after the first: its run may not be listed yet, pending or not made.
-  test("a worktree made moments ago is taken for a run on its way, whatever the server lists", async () => {
+  // It never claims a run is live: the command that made the tree may have been stopped (jx79aq0:973).
+  test("a worktree made moments ago is taken for a run that may be on its way, whatever the server lists", async () => {
     await runTreeOn(OTHER);
-    await expect(claimRunBranch(repo, null, BRANCH, { rewrites: false, live: live() }))
-      .rejects.toThrow("where a run is live (just made)");
+    const made = fs.statSync(path.join(treeOf(OTHER), ".git")).mtimeMs;
+    const refusal = claimRunBranch(repo, null, BRANCH, { rewrites: false, live: live(), now: made + 30_000 });
+    await expect(refusal).rejects.toThrow(`${BRANCH} is checked out by worktree ${OTHER}, made 30s ago, where a run may be starting: no run there is listed yet.`);
+    await expect(refusal).rejects.toThrow(`If another cast flow run on ${BRANCH} is still going, let it finish`);
+    await expect(refusal).rejects.toThrow("if that command was stopped, run this again in 150s");
+    await expect(refusal).rejects.not.toThrow("is live");
     expect(fs.existsSync(treeOf(OTHER))).toBe(true);
   });
 
