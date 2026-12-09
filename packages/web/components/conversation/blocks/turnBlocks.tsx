@@ -28,6 +28,7 @@ import { TOOLBAR_BTN, TOOLBAR_BTN_BASE, TOOLBAR_SHELL } from "../toolbarStyles";
 import { isBackgroundBashToolCall } from "../../monitorRows";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { copyToClipboard } from "../../../lib/utils";
+import { recallSentMessage } from "../../../lib/recallSentMessage";
 import { usePendingMessageStatus, queuedToStartIn } from "../../../hooks/useSyncPendingPermissions";
 import { extractAgentSetup, hasAgentSetupMarker, isHostedAgentType, queuedWords, stripMentionContext, stripPastedContent } from "@codecast/shared/contracts";
 import { AgentToolSetupCard } from "./AgentToolSetupCard";
@@ -44,7 +45,7 @@ import { useMessageBookmark } from "../../../hooks/useMessageBookmark";
 import { useCommentTools } from "../../../hooks/useCommentTools";
 import { BranchSelector } from "../../BranchSelector";
 import type { MainLine } from "../../../lib/cleanThread";
-import { Check, FileText, ListChecks, Map as MapIcon, Maximize2, ChevronDown, ChevronRight, ChevronUp, Split, Copy as CopyIcon, Link2, Bookmark as BookmarkIcon, Forward, MessageCircle, SquareDashedMousePointer, X, History } from "lucide-react";
+import { Check, FileText, ListChecks, Map as MapIcon, Maximize2, ChevronDown, ChevronRight, ChevronUp, Split, Copy as CopyIcon, Link2, Bookmark as BookmarkIcon, Forward, MessageCircle, SquareDashedMousePointer, X, History, PencilLine } from "lucide-react";
 import { sendableText } from "../../../lib/sendableText";
 import { useTeamFeature } from "../../../lib/teamFeatures";
 import { ContextMenu, useContextMenu, CtxItem, CtxSeparator } from "../../ui/context-menu";
@@ -473,6 +474,11 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
   const handleCopyLink = () => copyMessageLink(conversationId, messageId);
   const chatOn = useTeamFeature("chat");
   const handleForwardToChat = () => forwardMessageToChat(conversationId, messageId);
+  // Back into this session's composer to correct and send again; a send not
+  // yet delivered is withdrawn so only the corrected one reaches the agent.
+  const handleEditInComposer = conversationId
+    ? () => recallSentMessage(conversationId, content, isPending || isQueued ? pendingCancelRef(messageId, conversationPending) : null)
+    : undefined;
 
   const handleToggleExpand = () => {
     setIsExpanded(!isExpanded);
@@ -500,6 +506,7 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
       <ContextMenu state={ctxMenu}>
         {() => (
           <>
+            {handleEditInComposer && <CtxItem icon={PencilLine} onSelect={handleEditInComposer}>Edit in composer</CtxItem>}
             <CtxItem icon={CopyIcon} onSelect={handleCopy}>Copy message</CtxItem>
             <CtxItem icon={Link2} onSelect={handleCopyLink}>Copy link to message</CtxItem>
             {chatOn && <CtxItem icon={Forward} onSelect={handleForwardToChat}>Send to chat…</CtxItem>}
@@ -599,6 +606,16 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
           </svg>
         </button>
+        {handleEditInComposer && (
+          <button
+            onClick={handleEditInComposer}
+            className={TOOLBAR_BTN}
+            title="Edit in composer"
+            aria-label="Edit in composer"
+          >
+            <PencilLine className="w-4 h-4" />
+          </button>
+        )}
       </div>
       {!bubble && <div data-cc-message-who className="flex items-center gap-2 mb-2">
         <UserIcon avatarUrl={avatarUrl} />
