@@ -85,7 +85,10 @@ const FEED = [
   teamRow(S.samOld, SAM, "Sam Park", TWO_DAYS, {
     title: "Tune search ranking", subtitle: "Boosted exact title matches",
     first_user_message: "Make search results better for short queries",
-    message_alternates: [{ role: "assistant", content: "Short queries now weigh titles twice" }],
+    message_alternates: [
+      { role: "user", content: "Also boost exact tag matches" },
+      { role: "assistant", content: "Short queries now weigh titles twice" },
+    ],
   }),
 ];
 const own = (_id: string, at: number, extra: Record<string, unknown>) => ({
@@ -229,6 +232,20 @@ describe("Activity in Modern", () => {
       expect(detail.querySelector("[data-activity-action='open']")?.getAttribute("href")).toBe(`/conversation/${S.samOld}`);
       await click(chevron);
       expect(row.querySelector("[data-activity-detail]")).toBeNull();
+    } finally { await unmount(); }
+  }, 30_000);
+
+  test("a teammate's prompts in an opened row are theirs, never labeled You", async () => {
+    const { el, unmount } = await mount("modern");
+    try {
+      const row = el.querySelector(`[data-activity-days] [data-activity-row='${S.samOld}']`)!;
+      await click(row.querySelector("button[aria-expanded]"));
+      const detail = row.querySelector("[data-activity-detail]")!;
+      const prompt = q(detail, "p").find((p) => p.textContent?.includes("Also boost exact tag matches"))!;
+      expect(prompt).toBeTruthy();
+      const who = prompt.querySelector("span")?.textContent ?? "";
+      expect(who).not.toBe("You");
+      expect(who).toContain("Sam");
     } finally { await unmount(); }
   }, 30_000);
 
