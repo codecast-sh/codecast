@@ -1,8 +1,9 @@
 import { dom, w, restoreGlobals } from "./fixtures/composeDom";
 import { afterAll, expect, mock, test } from "bun:test";
 
+const successes: Array<{ text: string; action?: { label: string; onClick: () => void } }> = [];
 mock.module("sonner", () => ({
-  toast: Object.assign(() => 1, { error: () => 1, info: () => 1, success: () => 1, warning: () => 1, dismiss: () => {}, loading: () => 1, custom: () => 1, promise: (p: any) => p }),
+  toast: Object.assign(() => 1, { error: () => 1, info: () => 1, success: (text: string, opts?: any) => { successes.push({ text, action: opts?.action }); return 1; }, warning: () => 1, dismiss: () => {}, loading: () => 1, custom: () => 1, promise: (p: any) => p }),
   Toaster: () => null,
 }));
 const pushes: string[] = [];
@@ -59,8 +60,11 @@ function typeInto(el: HTMLTextAreaElement, value: string) {
   (el as any)[propsKey!]?.onChange?.({ target: el, currentTarget: el, nativeEvent: new w.Event("input") });
 }
 
-test("New → Session, type, Enter: the app opens the new session", async () => {
-  expect(REAL_ID).toHaveLength(32);
+// Opens the window the way its host does, types the message the person typed,
+// presses Enter (with Cmd when asked) and returns once the window has closed.
+async function sendFromCompose({ dock, meta }: { dock: boolean; meta: boolean }) {
+  pushes.length = 0;
+  successes.length = 0;
   const st0 = useInboxStore.getState();
   useInboxStore.setState({
     currentUser: { _id: "user_enter_open", name: "Tester" } as any,
@@ -75,10 +79,10 @@ test("New → Session, type, Enter: the app opens the new session", async () => 
     return undefined;
   });
 
-  // What the header's New → Session runs in the app (inAppCreateEnv.compose(false)).
-  useInboxStore.getState().openCompose(undefined, undefined, { dock: false });
+  // New → Session in the app runs inAppCreateEnv.compose(false); a docked one is dock: true.
+  useInboxStore.getState().openCompose(undefined, undefined, { dock });
   const instance = useInboxStore.getState().composes[0] as any;
-  expect(instance?.mode).toBe("modal");
+  expect(instance?.mode).toBe(dock ? "dock" : "modal");
 
   let closed = false;
   const { ComposeView } = await import("../ComposeView");
@@ -100,15 +104,44 @@ test("New → Session, type, Enter: the app opens the new session", async () => 
   await act(() => { typeInto(textarea, "bbwi was removed from quant backtest universe"); });
   await flush(50);
 
-  // Plain Enter, as the person pressed it.
-  await act(() => { textarea.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
-  expect(await flushUntil(() => closed)).toBe(true);
-  expect(await flushUntil(() => !!useInboxStore.getState().sessions[REAL_ID] || pushes.length > 0)).toBe(true);
-  await flushUntil(() => pushes.length > 0, 2_000);
+  await act(() => { textarea.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", metaKey: meta, bubbles: true, cancelable: true })); });
+  // The window closes on Enter's own tick, never after the server answers.
+  expect(closed).toBe(true);
+  return async () => { await act(() => root.unmount()); container.remove(); };
+}
 
+test("New → Session, type, Enter: the app opens the new session", async () => {
+  const cleanup = await sendFromCompose({ dock: false, meta: false });
+  await flushUntil(() => pushes.length > 0);
   // The window closed and the app moved onto the session just started.
   expect(pushes).toContain(`/conversation/${REAL_ID}`);
+  expect(successes).toHaveLength(0);
+  await cleanup();
+}, 60_000);
 
-  await act(() => root.unmount());
-  container.remove();
+// Every send that stays where the person was names what it started and
+// offers the way there, so nobody has to hunt for it in the sidebar.
+for (const [label, opts] of [
+  ["Cmd+Enter in the centred window", { dock: false, meta: true }],
+  ["Enter in a docked composer", { dock: true, meta: false }],
+] as const) {
+  test(`${label} stays put and says what started, with Open`, async () => {
+    const cleanup = await sendFromCompose(opts);
+    await flush(100);
+    expect(pushes).toHaveLength(0);
+    expect(successes).toHaveLength(1);
+    expect(successes[0]!.text).toContain("bbwi was removed");
+    expect(successes[0]!.action?.label).toBe("Open");
+    successes[0]!.action!.onClick();
+    expect(await flushUntil(() => pushes.length > 0)).toBe(true);
+    expect(pushes).toEqual([`/conversation/${REAL_ID}`]);
+    await cleanup();
+  }, 60_000);
+}
+
+test("Cmd+Enter in a docked composer opens the new session", async () => {
+  const cleanup = await sendFromCompose({ dock: true, meta: true });
+  await flushUntil(() => pushes.length > 0);
+  expect(pushes).toContain(`/conversation/${REAL_ID}`);
+  await cleanup();
 }, 60_000);
