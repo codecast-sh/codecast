@@ -1,0 +1,440 @@
+import { useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { Modal, Pressable, ScrollView, StyleSheet, TouchableOpacity, View, useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Feather from '@expo/vector-icons/Feather';
+import Ionicons from '@expo/vector-icons/Ionicons';
+import * as Haptics from 'expo-haptics';
+import { Text } from '@/components/Themed';
+import { themedStyles, useTheme } from '@/constants/Theme';
+import { labelHexColor } from '@/lib/labelColors';
+import { useAnyWorkspaceFeatureState } from '@/lib/teamFeatures';
+import {
+  useInboxStore, chipBucketFilters, chipProjectFilters, sortLabels, priorityRankOfFromState, cardPriorityRankOf, resolveSubagentRows,
+  type InboxSession,
+} from '@codecast/web/store/inboxStore';
+import { resolveInboxArrange } from '@codecast/web/store/inboxArrange';
+import type { InboxGroup, InboxSort } from '@codecast/web/store/clientPrefsTypes';
+import { projectAxisLabel, projectAxisNoun, workspaceChipName, workspaceRefOfChipKey } from '@codecast/web/store/workProjects';
+import { clickBucketChip, clickProjectChip } from '@codecast/web/store/chipFilterClicks';
+import { resolveCardBars } from '@codecast/web/lib/uiPrefDefaults';
+import { filterMenuSections, type FilterMenuRow } from '@/lib/inboxFilterMenu';
+
+type Glyph = keyof typeof Feather.glyphMap;
+type RosterDevice = { device_id: string; name?: string; hostname?: string };
+
+/** The machines in the viewer's roster by id: the only ones the inbox can name. */
+export function useRosterMachines(): ReadonlyMap<string, RosterDevice> {
+  const sig = useInboxStore((s) => ((s.machineRoster ?? []) as RosterDevice[]).map((d) => `${d.device_id}:${d.name ?? ''}:${d.hostname ?? ''}`).join('|'));
+  return useMemo(
+    () => new Map(((useInboxStore.getState().machineRoster ?? []) as RosterDevice[]).map((d) => [d.device_id, d])),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- sig is the wake; the body reads the roster it digests
+    [sig],
+  );
+}
+
+/** A project-axis key as the desktop names it: a workspace, project,
+ *  machine, Top N, or the folder name it already is. */
+export function useAxisKeyName(): (key: string) => string {
+  const projects = useInboxStore((s) => s.projects);
+  const teams = useInboxStore((s) => s.teams);
+  const viewerId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
+  const machines = useRosterMachines();
+  return (key) => projectAxisLabel(
+    key,
+    projects,
+    (id) => machines.get(id) as never,
+    (k) => workspaceChipName(k, teams as never, viewerId, useInboxStore.getState().sessions as never),
+  );
+}
+
+/** The filter's name and mark as the title shows it: each term by name
+ *  (an exclusion as "Not …"), a lone label by its colour, else the first
+ *  term's kind. Null while no filter is on. */
+export function useFilterFace(): { name: string; label?: string; axisKey?: string } | null {
+  const buckets = useInboxStore((s) => s.buckets);
+  const labelTerms = useInboxStore((s) => s.activeBucketFilter);
+  const projectTerms = useInboxStore((s) => s.activeProjectFilter);
+  useInboxStore((s) => s.extraBucketFilters);
+  useInboxStore((s) => s.extraProjectFilters);
+  const nameOf = useAxisKeyName();
+  if (!labelTerms && !projectTerms) return null;
+  const st = useInboxStore.getState();
+  const projects = chipProjectFilters(st);
+  const labels = chipBucketFilters(st);
+  const name = [
+    ...projects.map((t) => `${t.exclude ? 'Not ' : ''}${nameOf(t.id)}`),
+    ...labels.map((t) => `${t.exclude ? 'Not ' : ''}${buckets[t.id]?.name ?? 'Deleted label'}`),
+  ].join(', ');
+  if (labels.length === 1 && projects.length === 0) return { name, label: buckets[labels[0].id]?.name ?? '' };
+  return { name, axisKey: projects[0]?.id };
+}
+
+/** What a filter is, as a mark: a label's colour square, else its kind's
+ *  glyph (a team or personal workspace, a project, folder, machine or Top N). */
+export function FilterMark({ axisKey, label, size = 15 }: { axisKey?: string; label?: string; size?: number }) {
+  const Theme = useTheme();
+  if (label !== undefined) {
+    const side = Math.round(size * 0.6);
+    return <View style={{ width: side, height: side, borderRadius: 2, backgroundColor: labelHexColor(label) }} />;
+  }
+  if (!axisKey) return <Ionicons name="filter" size={size} color={Theme.textMuted} />;
+  const kind = projectAxisNoun(axisKey);
+  const glyph: Glyph = kind === 'workspace' ? (workspaceRefOfChipKey(axisKey)?.kind === 'user' ? 'lock' : 'users')
+    : kind === 'project' ? 'trello' : kind === 'machine' ? 'monitor' : kind === 'priority' ? 'target' : 'folder';
+  return <Feather name={glyph} size={size} color={Theme.textMuted} />;
+}
+
+/** A menu anchored under the control that opened it, kept on screen and
+ *  above the tab bar; it scrolls when it outgrows that. */
+function Dropdown({ anchor, open, onClose, align = 'left', width = 290, children }: {
+  anchor: RefObject<View | null>; open: boolean; onClose: () => void; align?: 'left' | 'right'; width?: number; children: ReactNode;
+}) {
+  const { width: screenW, height: screenH } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const [at, setAt] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+  const measure = () => anchor.current?.measureInWindow((x, y, w, h) => setAt({ x, y, w, h }));
+  const w = Math.min(width, screenW - 16);
+  const top = at ? at.y + at.h + 6 : 0;
+  // The tab bar's height above the home indicator.
+  const bottomGap = insets.bottom + 56;
+  const left = at ? (align === 'right' ? at.x + at.w - w : at.x) : 0;
+  return (
+    <Modal visible={open} transparent animationType="fade" onShow={measure} onRequestClose={onClose} supportedOrientations={['portrait', 'landscape']}>
+      <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close menu" />
+      {at && (
+        <View style={[styles.menu, { top, width: w, maxHeight: Math.max(160, screenH - top - bottomGap), left: Math.max(8, Math.min(left, screenW - w - 8)) }]}>
+          <ScrollView bounces={false} contentContainerStyle={styles.menuContent} testID="inbox-dropdown">{children}</ScrollView>
+        </View>
+      )}
+    </Modal>
+  );
+}
+
+function Heading({ children }: { children: string }) {
+  return <Text style={styles.heading} accessibilityRole="header">{children}</Text>;
+}
+
+function Row({ mark, name, count, selected, check, onPress }: { mark?: ReactNode; name: string; count?: number; selected?: boolean; check?: boolean; onPress: () => void }) {
+  const Theme = useTheme();
+  return (
+    <TouchableOpacity style={[styles.row, selected && styles.rowSelected]} onPress={onPress} activeOpacity={0.6} accessibilityRole="button" accessibilityLabel={name} accessibilityState={{ selected: !!(selected || check) }}>
+      <View style={styles.mark}>{mark}</View>
+      <Text style={[styles.rowName, (selected || check) && styles.rowNameSelected]} numberOfLines={1}>{name}</Text>
+      {count !== undefined && <Text style={styles.rowCount}>{count}</Text>}
+      {check !== undefined && <Feather name="check" size={15} color={check ? Theme.text : 'transparent'} />}
+    </TouchableOpacity>
+  );
+}
+
+function Fold({ open, label, onPress }: { open: boolean; label: string; onPress: () => void }) {
+  const Theme = useTheme();
+  return (
+    <TouchableOpacity style={styles.fold} onPress={onPress} activeOpacity={0.6} accessibilityRole="button">
+      <View style={styles.mark}><Feather name={open ? 'chevron-down' : 'chevron-right'} size={14} color={Theme.textMuted0} /></View>
+      <Text style={styles.foldText}>{label}</Text>
+    </TouchableOpacity>
+  );
+}
+
+/** A control on the bar: its icon, then its value and ⌄ when it has one. */
+function Control({ innerRef, icon, value, active, onPress, label, compact }: {
+  innerRef: RefObject<View | null>; icon: (color: string) => ReactNode; value?: string; active?: boolean; onPress: () => void; label: string; compact?: boolean;
+}) {
+  const Theme = useTheme();
+  return (
+    <View ref={innerRef} collapsable={false} style={styles.controlWrap}>
+      <TouchableOpacity
+        style={[styles.control, compact && styles.controlCompact, active && styles.controlActive]}
+        onPress={() => { void Haptics.selectionAsync(); onPress(); }}
+        activeOpacity={0.6}
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        accessibilityState={{ selected: !!active }}
+      >
+        {icon(active ? Theme.text : Theme.textMuted)}
+        {value !== undefined && <Text style={[styles.controlValue, compact && styles.controlValueCompact]} numberOfLines={1}>{value}</Text>}
+        {value !== undefined && <Feather name="chevron-down" size={13} color={Theme.textMuted0} />}
+      </TouchableOpacity>
+    </View>
+  );
+}
+
+const GROUP: Record<InboxGroup, { label: string; glyph: Glyph }> = {
+  none: { label: 'None', glyph: 'square' },
+  status: { label: 'Status', glyph: 'list' },
+  bucket: { label: 'Label', glyph: 'tag' },
+  plan: { label: 'Plan', glyph: 'map' },
+  project: { label: 'Project', glyph: 'trello' },
+  goal: { label: 'Goal', glyph: 'flag' },
+  reports: { label: 'Reports', glyph: 'share-2' },
+  trigger: { label: 'Trigger', glyph: 'zap' },
+  machine: { label: 'Machine', glyph: 'monitor' },
+  browser: { label: 'Browser', glyph: 'globe' },
+};
+const SORT: Record<InboxSort, { label: string; short: string; glyph: Glyph }> = {
+  recent: { label: 'Recent activity', short: 'Recent', glyph: 'clock' },
+  created: { label: 'Date created', short: 'Created', glyph: 'calendar' },
+  priority: { label: 'Priority', short: 'Priority', glyph: 'target' },
+};
+
+/** The inbox's control row, the desktop rail header's: Filter, Group, Sort,
+ *  then how cards show (⋯). Each opens a dropdown under it. `groups` and
+ *  `sorts` are what the workspace offers (store/inboxArrange
+ *  inboxArrangeOptions); `countRows` the cards the Filter counts. */
+export function InboxControls({ groups, sorts, countRows, bucketByConv, subsByParent, compact = false }: {
+  groups: readonly InboxGroup[];
+  sorts: readonly InboxSort[];
+  countRows: readonly InboxSession[];
+  bucketByConv: Record<string, string | undefined>;
+  subsByParent: ReadonlyMap<string, readonly InboxSession[]>;
+  compact?: boolean;
+}) {
+  const Theme = useTheme();
+  const group = useInboxStore((s) => resolveInboxArrange(s).group);
+  const sort = useInboxStore((s) => resolveInboxArrange(s).sort);
+  const oldestFirst = useInboxStore((s) => resolveInboxArrange(s).oldestFirst);
+  const filtered = useInboxStore((s) => !!s.activeBucketFilter || !!s.activeProjectFilter);
+  const showFavorites = useInboxStore((s) => s.showFavorites);
+  const subagentRows = useInboxStore((s) => resolveSubagentRows(s.clientState?.ui));
+  const cardBars = useInboxStore((s) => resolveCardBars(s.clientState?.ui as never));
+  const store = () => useInboxStore.getState();
+  const filterRef = useRef<View>(null);
+  const groupRef = useRef<View>(null);
+  const sortRef = useRef<View>(null);
+  const optionsRef = useRef<View>(null);
+  const [open, setOpen] = useState<'filter' | 'group' | 'sort' | 'options' | null>(null);
+  const close = () => setOpen(null);
+  const pick = (apply: () => void) => { void Haptics.selectionAsync(); apply(); close(); };
+  const muted = (g: Glyph) => <Feather name={g} size={15} color={Theme.textMuted} />;
+  const timeSort = sort !== 'priority';
+
+  return (
+    <View style={[styles.bar, compact && styles.barCompact]} testID="inbox-controls">
+      <Control innerRef={filterRef} compact={compact} icon={(c) => <Ionicons name="filter" size={14} color={c} />} value="Filter" active={filtered} onPress={() => setOpen('filter')} label={filtered ? 'Filter, on' : 'Filter'} />
+      <Control innerRef={groupRef} compact={compact} icon={(c) => <Feather name="layers" size={13} color={c} />} value={group === 'none' ? 'No groups' : GROUP[group].label} onPress={() => setOpen('group')} label="Group by" />
+      <Control innerRef={sortRef} compact={compact} icon={(c) => <Ionicons name="swap-vertical" size={14} color={c} />} value={SORT[sort].short} onPress={() => setOpen('sort')} label="Sort by" />
+      <View style={styles.spacer} />
+      <Control innerRef={optionsRef} compact={compact} icon={(c) => <Feather name="more-horizontal" size={16} color={c} />} active={showFavorites} onPress={() => setOpen('options')} label="View options" />
+
+      <Dropdown anchor={filterRef} open={open === 'filter'} onClose={close}>
+        <FilterMenu countRows={countRows} bucketByConv={bucketByConv} subsByParent={subsByParent} onPicked={close} />
+      </Dropdown>
+
+      <Dropdown anchor={groupRef} open={open === 'group'} onClose={close} width={230}>
+        <Heading>Group by</Heading>
+        {groups.map((g) => (
+          <Row key={g} mark={muted(GROUP[g].glyph)} name={GROUP[g].label} check={group === g} onPress={() => pick(() => store().setInboxGroup(g))} />
+        ))}
+      </Dropdown>
+
+      <Dropdown anchor={sortRef} open={open === 'sort'} onClose={close} width={230}>
+        <Heading>Sort by</Heading>
+        {sorts.map((o) => (
+          <Row key={o} mark={muted(SORT[o].glyph)} name={SORT[o].label} check={sort === o} onPress={() => pick(() => store().setInboxSort(o))} />
+        ))}
+        {timeSort && <View style={styles.sep} />}
+        {timeSort && [false, true].map((oldest) => (
+          <Row key={String(oldest)} mark={muted(oldest ? 'arrow-up' : 'arrow-down')} name={oldest ? 'Oldest first' : 'Newest first'} check={oldest === oldestFirst} onPress={() => pick(() => store().setInboxOldestFirst(oldest))} />
+        ))}
+      </Dropdown>
+
+      <Dropdown anchor={optionsRef} open={open === 'options'} onClose={close} align="right" width={260}>
+        <Row mark={muted('star')} name="Favorites only" check={showFavorites} onPress={() => pick(() => store().setShowFavorites(!showFavorites))} />
+        <Heading>Subagents on cards</Heading>
+        {([['rows', 'A row each', 'list'], ['full', 'A card each', 'layers'], ['hidden', 'Hidden', 'eye-off']] as const).map(([v, l, g]) => (
+          <Row key={v} mark={muted(g)} name={l} check={subagentRows === v} onPress={() => pick(() => store().updateClientUI({ subagent_rows: v } as never))} />
+        ))}
+        <Heading>Triggers and runs on cards</Heading>
+        {([['strip', 'One line', 'minus'], ['full', 'A row each', 'list'], ['hidden', 'Hidden', 'eye-off']] as const).map(([v, l, g]) => (
+          <Row key={v} mark={muted(g)} name={l} check={cardBars === v} onPress={() => pick(() => store().updateClientUI({ card_bars: v } as never))} />
+        ))}
+      </Dropdown>
+    </View>
+  );
+}
+
+/** The desktop Filter menu's lists, one pick at a time: a pick replaces the
+ *  whole filter (the plain-click path) and closes the menu; the title then
+ *  names it. Each count is the cards the list holds after that pick. */
+function FilterMenu({ countRows, bucketByConv, subsByParent, onPicked }: {
+  countRows: readonly InboxSession[];
+  bucketByConv: Record<string, string | undefined>;
+  subsByParent: ReadonlyMap<string, readonly InboxSession[]>;
+  onPicked: () => void;
+}) {
+  const Theme = useTheme();
+  const buckets = useInboxStore((s) => s.buckets);
+  const filtered = useInboxStore((s) => !!s.activeBucketFilter || !!s.activeProjectFilter);
+  const teamScope = useInboxStore((s) => s.clientState?.ui?.inbox_scope === 'team');
+  const topNOn = useAnyWorkspaceFeatureState('priorities') === true;
+  const machines = useRosterMachines();
+  const nameOf = useAxisKeyName();
+  const [allFolders, setAllFolders] = useState(false);
+  const [showEmpty, setShowEmpty] = useState(false);
+  const sections = useMemo(() => {
+    const st = useInboxStore.getState();
+    return filterMenuSections({
+      state: st as never,
+      countRows,
+      bucketByConv,
+      labels: sortLabels(st.buckets),
+      namedMachine: (id) => machines.has(id),
+      priorityRankOf: topNOn ? cardPriorityRankOf(priorityRankOfFromState(st as never), subsByParent as never) : undefined,
+      allFolders,
+      showEmptyLabels: showEmpty,
+    });
+  }, [countRows, bucketByConv, machines, topNOn, subsByParent, allFolders, showEmpty]);
+  const pick = (apply: () => void) => { void Haptics.selectionAsync(); apply(); onPicked(); };
+  const rowOf = (r: FilterMenuRow) => {
+    const isLabel = r.term.axis === 'label';
+    const name = isLabel ? buckets[r.term.id]?.name ?? 'Deleted label' : nameOf(r.term.id);
+    return (
+      <Row
+        key={`${r.term.axis}:${r.term.id}`}
+        mark={isLabel ? <FilterMark label={buckets[r.term.id]?.name ?? ''} /> : <FilterMark axisKey={r.term.id} />}
+        name={name}
+        count={r.count}
+        selected={r.selected}
+        onPress={() => pick(() => (isLabel ? clickBucketChip(r.term.id) : clickProjectChip(r.term.id, r.term.path ?? null)))}
+      />
+    );
+  };
+
+  return (
+    <>
+      <Row
+        mark={<Feather name="inbox" size={15} color={Theme.textMuted} />}
+        name="All sessions"
+        selected={!filtered}
+        onPress={() => pick(() => { store().setActiveBucketFilter(null); store().setActiveProjectFilter(null); })}
+      />
+      <Heading>Show</Heading>
+      <Row
+        mark={<Feather name="users" size={15} color={Theme.textMuted} />}
+        name="Team's sessions"
+        check={teamScope}
+        onPress={() => { void Haptics.selectionAsync(); store().updateClientUI({ inbox_scope: teamScope ? 'mine' : 'team' } as never); }}
+      />
+      {sections.map((section) => (
+        <View key={section.heading}>
+          <Heading>{section.heading}</Heading>
+          {section.rows.map(rowOf)}
+          {section.heading === 'Folders' && (section.more || allFolders) && (
+            <Fold open={allFolders} label={allFolders ? 'Fewer folders' : `All folders… (${section.more})`} onPress={() => setAllFolders((o) => !o)} />
+          )}
+          {section.heading === 'Labels' && section.empty ? (
+            <Fold open={showEmpty} label={showEmpty ? 'Hide empty labels' : `${section.empty} empty`} onPress={() => setShowEmpty((o) => !o)} />
+          ) : null}
+        </View>
+      ))}
+    </>
+  );
+}
+
+const store = () => useInboxStore.getState();
+
+const styles = themedStyles((Theme) => StyleSheet.create({
+  bar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 16,
+    paddingBottom: 8,
+  },
+  barCompact: {
+    gap: 4,
+    paddingHorizontal: 12,
+  },
+  spacer: { flex: 1 },
+  controlWrap: { flexShrink: 1 },
+  control: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 32,
+    minWidth: 36,
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+    borderRadius: 9,
+    backgroundColor: Theme.bgAlt,
+  },
+  controlCompact: {
+    gap: 3,
+    paddingHorizontal: 7,
+  },
+  controlActive: {
+    backgroundColor: Theme.bgHighlight,
+  },
+  controlValue: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: Theme.text,
+  },
+  controlValueCompact: {
+    fontSize: 12,
+  },
+  sep: { height: StyleSheet.hairlineWidth, backgroundColor: Theme.border, marginVertical: 6, marginHorizontal: 12 },
+  menu: {
+    position: 'absolute',
+    borderRadius: 14,
+    backgroundColor: Theme.bg,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: Theme.border,
+    shadowColor: '#000',
+    shadowOpacity: 0.16,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 12,
+    overflow: 'hidden',
+  },
+  menuContent: {
+    padding: 6,
+  },
+  heading: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: Theme.textMuted0,
+    paddingHorizontal: 10,
+    paddingTop: 12,
+    paddingBottom: 4,
+  },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minHeight: 44,
+    paddingHorizontal: 10,
+    borderRadius: 9,
+  },
+  rowSelected: {
+    backgroundColor: Theme.bgHighlight,
+  },
+  mark: {
+    width: 18,
+    alignItems: 'center',
+  },
+  rowName: {
+    flex: 1,
+    fontSize: 15,
+    color: Theme.text,
+  },
+  rowNameSelected: {
+    fontWeight: '600',
+  },
+  rowCount: {
+    fontSize: 13,
+    color: Theme.textMuted0,
+    fontVariant: ['tabular-nums'],
+  },
+  fold: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minHeight: 44,
+    paddingHorizontal: 10,
+  },
+  foldText: {
+    fontSize: 13,
+    color: Theme.textMuted0,
+  },
+}));

@@ -1,0 +1,65 @@
+import { describe, expect, test } from 'bun:test';
+import type { BucketItem, InboxSession } from '@codecast/web/store/inboxStore';
+import type { TriggerRow } from '@codecast/web/components/triggerTasks';
+import { lensGroups } from './inboxLensGroups';
+import { cardBarLines, cardTriggerRows } from './cardBars';
+
+const NOW = 1_700_000_000_000;
+const id = (tag: string) => tag.padEnd(32, '0');
+const row = (tag: string, extra: Record<string, unknown> = {}): InboxSession => ({
+  _id: id(tag), session_id: `s-${tag}`, user_id: 'me', agent_type: 'claude_code', title: tag, message_count: 4,
+  started_at: NOW - 3_600_000, updated_at: NOW - 60_000, is_idle: true, has_pending: false, ...extra,
+}) as InboxSession;
+
+// Activity order (the pool's order) is a, b, c; creation order is c, a, b.
+const a = row('a', { git_root: '/src/billing', owner_device_id: 'mbp', started_at: NOW - 2_000, updated_at: NOW - 100 });
+const b = row('b', { git_root: '/src/billing', owner_device_id: 'mbp', started_at: NOW - 3_000, updated_at: NOW - 200 });
+const c = row('c', { git_root: '/src/billing', owner_device_id: 'linux', started_at: NOW - 1_000, updated_at: NOW - 300 });
+const pinned = row('p', { git_root: '/src/billing', owner_device_id: 'mbp', is_pinned: true, started_at: NOW - 9_000, updated_at: NOW - 9_000 });
+const LAUNCH = id('lbllaunch');
+const buckets = { [LAUNCH]: { _id: LAUNCH, name: 'launch', sort_order: 1 } as BucketItem };
+const recent = { sort: 'recent' as const, oldestFirst: false };
+const created = { sort: 'created' as const, oldestFirst: false };
+const ids = (rows: InboxSession[]) => rows.map((r) => r._id[0]);
+
+describe('lensGroups', () => {
+  test('label groups then folder groups, each in the chosen sort with pins leading', () => {
+    const input = { mode: 'bucket' as const, rows: [a, b, c, pinned], buckets, bucketByConv: { [a._id]: LAUNCH, [c._id]: LAUNCH } };
+    const byRecent = lensGroups({ ...input, arrange: recent })!;
+    expect(byRecent.map((g) => g.key)).toEqual([`bucket_${LAUNCH}`, 'bucketproj_billing']);
+    expect(ids(byRecent[0].items)).toEqual(['a', 'c']);
+    const byCreated = lensGroups({ ...input, arrange: created })!;
+    expect(ids(byCreated[0].items)).toEqual(['c', 'a']);
+    expect(ids(byCreated[1].items)).toEqual(['p', 'b']);
+  });
+
+  test('machine groups only for named machines, the rest by folder', () => {
+    const groups = lensGroups({ mode: 'machine', rows: [a, b, c], arrange: recent, namedMachine: (d) => d === 'mbp', machineName: () => 'Laptop' })!;
+    expect(groups.map((g) => [g.key, g.label, ids(g.items)])).toEqual([['machine_mbp', 'Laptop', ['a', 'b']], ['machineproj_billing', 'billing', ['c']]]);
+  });
+
+  test('trigger groups hold the sessions a trigger drives; a trigger with none has no group', () => {
+    const trig = (tid: string, home?: string) => ({ task: { _id: tid, title: `t ${tid}`, status: 'scheduled', originating_conversation_id: home } }) as unknown as TriggerRow;
+    const groups = lensGroups({ mode: 'trigger', rows: [a, b, c], arrange: recent, triggerRows: [trig('t1', b._id), trig('t2')] })!;
+    expect(groups.map((g) => [g.key, ids(g.items)])).toEqual([['trigger_t1', ['b']], ['triggerproj_billing', ['a', 'c']]]);
+  });
+
+  test('not a lens: null', () => {
+    expect(lensGroups({ mode: 'grouped', rows: [a], arrange: recent })).toBeNull();
+    expect(lensGroups({ mode: 'recent', rows: [a], arrange: recent })).toBeNull();
+  });
+});
+
+describe('cardBars', () => {
+  const trig = (tid: string, status: string, run_at: number, home: string) => ({ task: { _id: tid, title: tid, status, run_at, originating_conversation_id: home } }) as unknown as TriggerRow;
+  const rows = [trig('nightly', 'scheduled', 5, a._id), trig('hourly', 'scheduled', 2, a._id), trig('other', 'scheduled', 1, b._id)];
+  test('a card carries the triggers that fire into it', () => {
+    expect(cardTriggerRows(rows, a).map((r) => r.task._id)).toEqual(['nightly', 'hourly']);
+  });
+  test('strip speaks for the next to fire; full lists each; hidden none', () => {
+    const mine = cardTriggerRows(rows, a);
+    expect(cardBarLines(mine, 'strip')).toEqual([{ key: 'strip', title: '2 triggers · nightly · hourly', accent: 'normal' }]);
+    expect(cardBarLines(mine, 'full').map((l) => l.title)).toEqual(['nightly', 'hourly']);
+    expect(cardBarLines(mine, 'hidden')).toEqual([]);
+  });
+});
