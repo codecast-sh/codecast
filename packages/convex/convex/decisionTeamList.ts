@@ -61,7 +61,7 @@ export async function teamDecisionsCore(ctx: Ctx, userId: Id<"users">, workspace
 
 /** `in_queue` as the viewer's queue feed (listForUser) would send the same row, so the two feeds never flip it: an open
  *  row by its inbox row, an answered one by whether the viewer was asked it. */
-async function inQueueAsTheQueueSays(ctx: Ctx, row: DecisionRow, userId: Id<"users">): Promise<boolean> {
+export async function inQueueAsTheQueueSays(ctx: Ctx, row: DecisionRow, userId: Id<"users">): Promise<boolean> {
   if (row.status === "pending") return inViewerQueue(ctx, row, userId);
   return row.asked_user_ids === undefined ? String(row.user_id) === String(userId) : row.asked_user_ids.some((u) => String(u) === String(userId));
 }

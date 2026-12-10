@@ -26,18 +26,19 @@ const STATUS_COLOR: Record<string, string> = {
   failed: "text-sol-red",
 };
 
-export function WorkflowContextPanel({ workflowRunId }: { workflowRunId: Id<"workflow_runs"> }) {
+/** `gate: false` when the host draws the gate's decision card itself (the task page's TaskDecisions), so it shows once. */
+export function WorkflowContextPanel({ workflowRunId, gate = true }: { workflowRunId: Id<"workflow_runs">; gate?: boolean }) {
   // Store-fed (hooks/useSyncWorkflows): paints from cached rows on the first
   // frame instead of popping in a round-trip late.
   const run = useWorkflowRun(workflowRunId);
   const workflow = useRunWorkflow(run);
   if (!run) return null;
-  return <WorkflowRunPanel run={run} workflow={workflow} />;
+  return <WorkflowRunPanel run={run} workflow={workflow} gate={gate} />;
 }
 
 /** One run as the context panel draws it, from the rows it is given (the
  *  marketing hero passes fixtures). */
-export function WorkflowRunPanel({ run, workflow, defaultExpanded = false }: { run: any; workflow?: any | null; defaultExpanded?: boolean }) {
+export function WorkflowRunPanel({ run, workflow, defaultExpanded = false, gate = true }: { run: any; workflow?: any | null; defaultExpanded?: boolean; gate?: boolean }) {
   // Same default as PlanContextPanel: the header already carries the run in
   // aggregate, the session rows come on a click.
   const [expanded, setExpanded] = useState(defaultExpanded);
@@ -107,7 +108,7 @@ export function WorkflowRunPanel({ run, workflow, defaultExpanded = false }: { r
             </p>
           )}
 
-          {run.status === "paused" && <RunGate run={run} className="mx-1 space-y-1.5" />}
+          {gate && run.status === "paused" && <RunGate run={run} className="mx-1 space-y-1.5" />}
 
           <WorkflowRunNodes run={run} workflow={workflow} />
 

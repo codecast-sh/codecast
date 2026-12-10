@@ -358,11 +358,11 @@ export const CLIENT_SYNC_REGISTRY = {
   // The one home of every decision row: the viewer's queue (listForUser) and
   // the team's open line decisions the Line page reads (listOpenForLines),
   // and every decision of the workspace the Decisions page's Team view reads
-  // (listForTeam), each feed pruning only its own rows (hooks/useSyncSessionDecisions);
+  // (listForTeam), and every decision on the task a task page shows (listForTask), each feed pruning only its own rows (hooks/useSyncSessionDecisions);
   // `in_queue` marks the viewer's own, which the queue surfaces read.
   sessionDecisions: {
     writtenBy: ["sessionDecisions"],
-    feeds: ["sessionDecisions.listForUser", "sessionDecisions.listOpenForLines", "decisionTeamList.listForTeam"],
+    feeds: ["sessionDecisions.listForUser", "sessionDecisions.listOpenForLines", "decisionTeamList.listForTeam", "decisionTaskList.listForTask"],
     // The Team feed's stamp survives the queue feed's push of the same row, so the row stays in the Team view.
     // `reask_at` is this window's mark that it asked the decision's run again (store reaskDecision): the server never
     // sends it, so a push keeps it and it holds no lock waiting for an echo; a refused re-ask clears it.

@@ -79,8 +79,9 @@ const answers = new Proxy({} as Record<string, unknown>, {
     if (name === "taskMining:webGetTaskDetail") return task;
     if (name === "sessionDecisions:listForUser") return inViewerQueue ? [decision(true)] : [];
     if (name === "sessionDecisions:listOpenForLines") return []; // problems' and trials' decisions only
+    if (name === "decisionTeamList:listForTeam") return []; // leaves a run's decisions to the other feeds
     if (name === "decisionThread:myThreads") return [];
-    return [decision(false)]; // listForTeam, or any decision read scoped to this task or workspace
+    return [decision(false)]; // decisionTaskList:listForTask, or any other decision read scoped to this task
   },
 });
 
@@ -117,6 +118,23 @@ test("control: the same decision in the viewer's own queue is drawn on the task 
     expect(describeFailures(page)).toBe("");
     expect(page.text()).toContain(task.title);
     expect(approve()).toBeTruthy();
+  } finally {
+    await page.unmount();
+  }
+}, 120_000);
+
+test("the page's pointers bring the card into view, and Approve merge answers it on the task page", async () => {
+  inViewerQueue = false;
+  const { focusDecisionCard } = await import("../../../lib/decisionLinks");
+  const { page, approve } = await openTaskPage();
+  try {
+    expect(focusDecisionCard("sd-6137")).toBe(true);
+    expect(page.container.querySelector("[data-decision-card-focused]")).toBeTruthy();
+    expect(focusDecisionCard("sd-1")).toBe(false);
+    approve()!.click();
+    await page.waitFor(() => useInboxStore.getState().sessionDecisions[DECISION_ID]?.status === "answered", 3_000);
+    expect(useInboxStore.getState().sessionDecisions[DECISION_ID]?.answer_index).toBe(0);
+    expect(window.location.pathname).toBe(`/tasks/${TASK_ID}`);
   } finally {
     await page.unmount();
   }

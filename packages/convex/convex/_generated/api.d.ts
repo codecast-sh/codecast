@@ -161,6 +161,7 @@ import type * as decisionHandoff from "../decisionHandoff.js";
 import type * as decisionRouting from "../decisionRouting.js";
 import type * as decisionShareOut from "../decisionShareOut.js";
 import type * as decisionStacks from "../decisionStacks.js";
+import type * as decisionTaskList from "../decisionTaskList.js";
 import type * as decisionTeamBackfill from "../decisionTeamBackfill.js";
 import type * as decisionTeamList from "../decisionTeamList.js";
 import type * as decisionThread from "../decisionThread.js";
@@ -1181,6 +1182,7 @@ declare const fullApi: ApiFromModules<{
   decisionRouting: typeof decisionRouting;
   decisionShareOut: typeof decisionShareOut;
   decisionStacks: typeof decisionStacks;
+  decisionTaskList: typeof decisionTaskList;
   decisionTeamBackfill: typeof decisionTeamBackfill;
   decisionTeamList: typeof decisionTeamList;
   decisionThread: typeof decisionThread;
