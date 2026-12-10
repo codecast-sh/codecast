@@ -85,7 +85,12 @@ export type PriorityProposal = {
   sessions: Array<{ session: string; step?: string }>;
   /** Asked only behind the priority cards experiment: excerpts copied verbatim from what the person typed (or a call's action item) that justify the change; each step carries its own. */
   why?: string[];
+  /** Ids of the call action items it takes up, as the prompt showed them ("cl-12.3"). */
+  calls?: string[];
 };
+
+/** One call action item a priority takes up: the call (a short id in a pass, a transcript id on a list row) and the item as the call's summary wrote it. */
+export type PriorityCallItem = { call: string; item: string };
 
 export type PriorityPassOutput = {
   priorities: PriorityProposal[];
@@ -161,6 +166,8 @@ export type PriorityRow = {
   plan?: PriorityPlanRef | null;
   /** The call it was made in (a transcript id), present only when it was: a board marks frames of that call's objects "new". */
   from_call?: string;
+  /** The call action items the pass said it takes up (transcript id and the item's words), present only when there are some: the calls page shows what each call became. */
+  call_items?: PriorityCallItem[];
 };
 
 /** A correction the person wrote on a priority or one of its milestones: every later pass reads it until it is deleted. */

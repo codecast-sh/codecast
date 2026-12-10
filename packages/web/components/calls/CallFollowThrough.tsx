@@ -5,10 +5,13 @@
 // action item nobody filed): a dot for where it stands, its title, and who
 // holds it. The totals at the top filter the board to one group, so "what
 // did nobody pick up" is one press; a long call folds after a few rows.
+// Under each call, the people it fed priorities to, each priority at its
+// rank on its owner's list, and a spinner for anyone whose list is still
+// taking the call in; each row names the priority that took it up.
 
 import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import Link from "next/link";
-import { FileText, Plus } from "lucide-react";
+import { FileText, Loader2, Plus } from "lucide-react";
 import { callPathRef, isRecRoomKey } from "@codecast/shared/contracts";
 import { EntityIdPill } from "../EntityIdPill";
 import { taskFacePath } from "../../lib/workUnit";
@@ -18,7 +21,10 @@ import { useInboxStore, useMyUserId } from "../../store/inboxStore";
 import { callTitle } from "../../lib/calls/roomLabels";
 import { fmtClock } from "../triggerCadence";
 import type { WorkspaceKey } from "../../lib/workspaceScope";
-import { buildFollowThrough, type FollowCall, type FollowItem, type FollowStage } from "../../lib/calls/followThrough";
+import { buildFollowThrough, type CallPerson, type CallPriorityRow, type FollowCall, type FollowItem, type FollowStage } from "../../lib/calls/followThrough";
+import { priorityHref } from "../../lib/priorities";
+import { usePassReadTo, usePriorities } from "../../hooks/usePriorities";
+import { useSyncPriorities } from "../../hooks/usePriorityFeeds";
 import { firstName } from "./speakers";
 import { makeCallTask, useOpenTask } from "./CallTasks";
 
@@ -46,6 +52,48 @@ const STAGE_WORDS: Record<FollowStage, string> = {
   done: "Done",
   dropped: "Dropped",
 };
+
+const STATUS_WORDS: Record<string, string> = { done: "Done", quiet: "Quiet", set_aside: "Set aside" };
+
+/** A priority at its place on its owner's list: "#3 Title", or its status once it left the active list. */
+function PriorityChip({ p, className = "" }: { p: CallPriorityRow; className?: string }) {
+  const place = p.rank != null ? `#${p.rank}` : STATUS_WORDS[p.status] ?? p.status;
+  return (
+    <Link
+      href={priorityHref(p.short_id)}
+      title={`${firstName(p.owner)}'s ${place}: ${p.title}`}
+      className={`flex min-w-0 items-baseline gap-1 text-meta hover:underline ${className}`}
+    >
+      <span className={`shrink-0 tabular-nums ${p.rank != null ? "font-medium text-sol-blue" : "text-sol-text-dim"}`}>{place}</span>
+      <span className="truncate text-sol-text-muted">{p.title}</span>
+    </Link>
+  );
+}
+
+/** Whose priorities the call fed, ranked, and whose list is still taking it in. */
+function CallPeople({ people }: { people: CallPerson[] }) {
+  if (people.length === 0) return null;
+  return (
+    <div className="grid grid-cols-[64px_minmax(0,1fr)] gap-x-2.5 gap-y-0.5 px-4 pb-1.5 pl-8" data-call-people>
+      {people.map((person) => (
+        <div key={person.user_id} className="contents">
+          <span className="truncate text-meta text-sol-text-dim">{firstName(person.name)}</span>
+          <span className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5">
+            {person.priorities.map((p) => (
+              <PriorityChip key={p._id} p={p} className="max-w-[240px]" />
+            ))}
+            {person.allocating && (
+              <span className="flex items-center gap-1 text-meta text-sol-text-dim" data-allocating>
+                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                Allocating priorities
+              </span>
+            )}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 const groupOf = (stage: FollowStage) => GROUPS.find((g) => g.stages.includes(stage));
 
@@ -92,6 +140,8 @@ function ItemRow({ item, call }: { item: FollowItem; call: any }) {
         </span>
       )}
       {decision && <EntityIdPill shortId={decision} compact />}
+      {item.priorities[0] && <PriorityChip p={item.priorities[0]} className="max-w-[200px] shrink-0" />}
+      {item.priorities.length > 1 && <span className="shrink-0 text-meta text-sol-text-dim" title={item.priorities.slice(1).map((p) => `${firstName(p.owner)}: ${p.title}`).join("\n")}>+{item.priorities.length - 1}</span>}
       {item.raw && (
         <button
           type="button"
@@ -135,6 +185,7 @@ function CallBlock({ fc, filter }: { fc: FollowCall; filter: Group | null }) {
           </span>
         )}
       </header>
+      <CallPeople people={fc.people} />
       {fc.items.length === 0 ? (
         <p className="px-4 text-meta text-sol-text-dim">No action items</p>
       ) : (
@@ -166,15 +217,23 @@ export function CallFollowThrough({ calls, fallback }: { calls: any[]; fallback:
   const teamDocs = useWorkspaceCollection<any>("docs", titleSig, workspace);
   const myDocs = useWorkspaceCollection<any>("docs", titleSig, (me ? `user:${me}` : null) as WorkspaceKey | null);
   const decisions = useCollectionRows<any>("sessionDecisions", { where: hasTask, sig: decisionSig });
+  // Live while the board is up, so a priority the pass just made lands as its spinner clears.
+  useSyncPriorities();
+  const priorities = usePriorities();
   const [filter, setFilter] = useState<Group | null>(null);
 
-  const board = useMemo(() => {
+  const recent = useMemo(() => {
     const since = Date.now() - WINDOW_MS;
-    const recent = calls.filter(
+    return calls.filter(
       (c) => c.status !== "live" && !isRecRoomKey(c.room_key) && (c.started_at ?? 0) >= since && `team:${c.team_id}` === workspace,
     );
-    return buildFollowThrough(recent, tasks, decisions, [...teamDocs, ...myDocs]);
-  }, [calls, tasks, decisions, teamDocs, myDocs, workspace]);
+  }, [calls, workspace]);
+  const people = useMemo(() => recent.flatMap((c) => (c.participants ?? []).map((p: any) => String(p.id))), [recent]);
+  const readTo = usePassReadTo(workspace, people);
+  const board = useMemo(
+    () => buildFollowThrough(recent, tasks, decisions, [...teamDocs, ...myDocs], priorities, readTo),
+    [recent, tasks, decisions, teamDocs, myDocs, priorities, readTo],
+  );
 
   const totals = useMemo(() => {
     const out = { untasked: 0, waiting: 0, moving: 0, done: 0 } as Record<Group, number>;

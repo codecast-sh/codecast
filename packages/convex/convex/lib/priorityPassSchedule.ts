@@ -7,7 +7,9 @@
 // for the next day's pass. A correction the person writes asks for a pass of
 // its own (passActivity), PASS_DEBOUNCE_MS after their last one and no later
 // than PASS_MAX_WAIT_MS after their first; priorityPassSchedule.ts holds the
-// one job per pair those asks coalesce into.
+// one job per pair those asks coalesce into. A call's summary landing asks
+// for a pass for each person in it (passAfterCall, sd-6008), so what they
+// took on there shows on their list minutes after the call.
 //
 // Automatic passes of one pair start only when a token bucket of dollars,
 // refilled at 80% of the daily ceiling a day, holds one more
@@ -82,6 +84,18 @@ export async function passActivity(ctx: { db: any; scheduler?: any }, userId: Id
   // A pair with a row had the feature on when it was written; one without is checked here, so the feature off costs reads and no job.
   if (!row && !(await passOn(ctx, userId, workspace))) return;
   await ctx.scheduler.runAfter(0, (internal as any).priorityPassSchedule.request, { user_id: userId, workspace } satisfies Pair);
+}
+
+/** How long after a call's summary lands its people's passes run: just past the pass's LATE_MARGIN_MS (priorityPassInputs), which reads only rows that old, so the pass reads the call. */
+export const PASS_AFTER_CALL_MS = 6 * MINUTE;
+
+/**
+ * A call's summary landed: the pair's pass runs PASS_AFTER_CALL_MS from now, folded into one already
+ * pending (never pulling it earlier), and paced by the pair's spend like any other (priorityPassSchedule fire).
+ */
+export async function passAfterCall(ctx: { db: any; scheduler?: any }, userId: Id<"users">, workspace: string): Promise<void> {
+  if (!ctx.scheduler || !(await prioritiesOn(ctx, workspace)) || (await isBot(ctx, userId))) return;
+  await ctx.scheduler.runAfter(0, (internal as any).priorityPassSchedule.request, { user_id: userId, workspace, delay_ms: PASS_AFTER_CALL_MS });
 }
 
 /** A worker another session started (`cast spawn`, a role's hand included), or a Task-tool subagent: a plan handoff or a fork (parent_message_uuid) is the person's own session from there. */

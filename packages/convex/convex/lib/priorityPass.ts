@@ -12,6 +12,7 @@
 
 import type {
   PriorityPassOutput,
+  PriorityCallItem,
   PriorityProposal,
   PriorityRef,
   PriorityRefKind,
@@ -174,7 +175,7 @@ What a priority is:
 
 Not every session belongs to a priority. A standing role (a recurring duty, such as a lead or "Head of" seat, a daily digest or a triage sweep) is not a priority, and neither is a one-off (a single question, a quick fix, a lookup, a task no priority holds). Put those sessions in unassigned, with kind "standing" or "one_off". A session marked as a role is a standing role's seat: a standing duty, never a priority; put it in unassigned as standing. A session marked as a worker was started by another session to do part of its work: it belongs with its parent's priority.
 
-A priority can also come from a call: what the person said they would do, or took on, in a call they were in. Calls are context, never sessions: name only sessions in sessions and refs.
+A priority can also come from a call: what the person said they would do, or took on, in a call they were in. Calls are context, never sessions: name only sessions in sessions and refs. Each call action item has an id in brackets ([cl-12.3]). On each priority you return, list in calls the ids of the action items it is the work of: items this person took on, or gave to everyone on the call, that this priority now carries out. A priority an item feeds counts as changed, so return it with that id. Leave calls empty when no item is its work, and never cite another person's item.
 
 Keeping the list:
 - Return only the priorities that changed or gained sessions: an existing one with its short_id, a new one without. A priority you leave out stays as it is. Always return a priority marked "rewrite": it lost sessions you can no longer see, so write its title and summary again from only what is shown of it now. It is the same priority when it is the same end, even if the words changed; rename it freely, wider when it has grown to hold more of its end.
@@ -226,6 +227,7 @@ export const PRIORITY_PASS_SCHEMA = {
           summary: STRING,
           status: { type: "string", enum: ["active", "done", "quiet"] },
           merges: { type: "array", items: STRING },
+          calls: { type: "array", items: STRING },
           serves: { anyOf: [STRING, { type: "null" }] },
           rank: { type: "integer" },
           steps: {
@@ -378,11 +380,17 @@ export function fitSessions(sessions: PassSession[], budget: number = PRIORITY_P
   return { kept, omitted };
 }
 
+/** The id a call's action item carries in the prompt ("cl-12.3", one-based): the reply cites it in a priority's calls. */
+export const callItemId = (call: Pick<PassCall, "id">, index: number): string => `${call.id}.${index + 1}`;
+
+/** The calls the prompt shows, newest kept (buildPriorityPassPrompt): a reply may cite only their items. */
+export const shownCalls = (calls: PassCall[]): PassCall[] => calls.slice(-PRIORITY_PASS_CAPS.calls);
+
 function callBlock(call: PassCall): string {
   const c = PRIORITY_PASS_CAPS;
   const lines = [`## Call ${call.id} · "${clip(call.title, 200)}" · ${when(call.at)}`];
   if (call.summary.trim()) lines.push(clip(call.summary, c.call_summary_chars));
-  const items = call.action_items.slice(0, c.call_action_items).map((a) => `- ${clip(a, c.call_action_item_chars)}`);
+  const items = call.action_items.slice(0, c.call_action_items).map((a, i) => `- [${callItemId(call, i)}] ${clip(a, c.call_action_item_chars)}`);
   if (items.length) lines.push(`Action items:\n${items.join("\n")}`);
   return lines.join("\n");
 }
@@ -396,7 +404,7 @@ export function buildPriorityPassPrompt(input: PriorityPassInput, opts: PassProm
   const position = positionsOf(input.priorities);
   const priorities = (shown.length ? shown.map((p) => priorityBlock(p, position.get(p.short_id), taskStatus)).join("\n\n") : "(none yet)") +
     (hidden ? `\n\n(${hidden} more done or quiet for over ${PRIORITY_PASS_CAPS.finished_days} days, not shown.)` : "");
-  const calls = input.calls.slice(-PRIORITY_PASS_CAPS.calls).map(callBlock).join("\n\n");
+  const calls = shownCalls(input.calls).map(callBlock).join("\n\n");
   const corrections = (input.corrections ?? []).slice(-PRIORITY_PASS_CAPS.corrections)
     .map((c) => `- ${when(c.at)} · on ${c.priority}${c.step_key ? `/${c.step_key}` : ""}: ${clip(c.text, PRIORITY_PASS_CAPS.correction_chars)}`).join("\n");
   const inBatch = new Set(input.sessions.map((s) => s.id));
@@ -471,6 +479,8 @@ export type MergePlan = {
   notes: string[];
   /** Priorities that needed a rewrite and the reply wrote again: their flag clears. */
   rewritten: string[];
+  /** Call action items each priority takes up (the call's short id and the item's words): applyPlan appends them to the row. Absent from a plan made before it existed. */
+  call_items?: Array<{ priority: PriorityTarget; items: PriorityCallItem[] }>;
 };
 
 /**
@@ -704,6 +714,23 @@ export function mergePriorities(input: PriorityPassInput, output: PriorityPassOu
     if (was && was.priority === m.priority && was.step_key === m.step_key) continue;
     plan.sessions.push({ session, ...m });
   }
+
+  // The call action items each priority takes up, by the ids the prompt showed; an id it never showed is left out.
+  const shownItems = new Map<string, PriorityCallItem>();
+  for (const call of shownCalls(input.calls)) {
+    call.action_items.slice(0, PRIORITY_PASS_CAPS.call_action_items).forEach((item, i) => shownItems.set(callItemId(call, i), { call: call.id, item }));
+  }
+  const callItems: NonNullable<MergePlan["call_items"]> = [];
+  for (const r of rows) {
+    const items: PriorityCallItem[] = [];
+    for (const id of r.proposal?.calls ?? []) {
+      const it = shownItems.get(id);
+      if (it) items.push(it);
+      else plan.notes.push(`${r.target}: left out call item ${id}, which the input never showed`);
+    }
+    if (items.length) callItems.push({ priority: r.target, items });
+  }
+  if (callItems.length) plan.call_items = callItems;
   return plan;
 }
 

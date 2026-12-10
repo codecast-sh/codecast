@@ -103,10 +103,45 @@ describe("priority pass prompt", () => {
     expect(prompt).toContain("# Calls they were in since the last pass");
     expect(prompt).not.toContain("## Call cl-1 ");
     expect(prompt).toContain(`## Call cl-${c.calls + 1} · "Call ${c.calls + 1}"`);
-    expect(prompt).toContain(`- item 11.${c.call_action_items - 1}`);
-    expect(prompt).not.toContain(`- item 11.${c.call_action_items}`);
+    expect(prompt).toContain(`- [cl-11.${c.call_action_items}] item 11.${c.call_action_items - 1}`);
+    expect(prompt).not.toContain(`item 11.${c.call_action_items}`);
     expect(prompt).not.toContain("s".repeat(c.call_summary_chars + 1));
     expect(buildPriorityPassPrompt(input()).prompt).not.toContain("# Calls");
+  });
+
+  describe("call items a priority takes up", () => {
+    const call = (id: string, items: string[]) => ({ id, title: id, at: NOW - H, summary: "talked", action_items: items });
+    const calls = [call("cl-7", ["Jason: ship the calls board", "Cam: pass the exam"]), call("cl-8", ["Ashot: cut deploy time"])];
+
+    test("each item carries an id the reply cites, and the system prompt asks for them", () => {
+      const { system, prompt } = buildPriorityPassPrompt(input({ calls }));
+      expect(prompt).toContain("- [cl-7.1] Jason: ship the calls board");
+      expect(prompt).toContain("- [cl-8.1] Ashot: cut deploy time");
+      expect(system).toContain("list in calls the ids of the action items");
+      expect(PRIORITY_PASS_SCHEMA.properties.priorities.items.properties.calls).toEqual({ type: "array", items: { type: "string" } });
+    });
+
+    test("cited ids resolve to the call and the item's words, on a new priority and an existing one; an id the prompt never showed is left out", () => {
+      const inp = input({ calls, priorities: [priority("pri-1")] });
+      const { output } = parsePriorityPassOutput({
+        priorities: [
+          { ...proposal({ short_id: "pri-1", title: "Calls board" }), calls: ["cl-7.1", "cl-7.1", "cl-9.1"] },
+          { ...proposal({ title: "Deploy time", rank: 2 }), calls: ["cl-8.1"] },
+          proposal({ title: "Nothing from a call", rank: 3 }),
+        ],
+        unassigned: [],
+      }, inp);
+      const plan = mergePriorities(inp, output!);
+      expect(plan.call_items).toEqual([
+        { priority: "pri-1", items: [{ call: "cl-7", item: "Jason: ship the calls board" }] },
+        { priority: "new-1", items: [{ call: "cl-8", item: "Ashot: cut deploy time" }] },
+      ]);
+      expect(plan.notes).toContain("pri-1: left out call item cl-9.1, which the input never showed");
+    });
+
+    test("a plan with no cited items carries none", () => {
+      expect(mergePriorities(input({ calls }), out([proposal()])).call_items).toBeUndefined();
+    });
   });
 
   test("sessions past the total budget are left out newest-first and named", () => {

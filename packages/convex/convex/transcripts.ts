@@ -86,6 +86,7 @@ import { stopRoomRecording } from "./lib/callRecordingRuns";
 import { endGuestAdmissions, noteGuestAttendance } from "./lib/callGuestAdmission";
 import { scheduleFaceJoin, scheduleFaceLeave } from "./callFace";
 import { scheduleTriggerMatch } from "./lib/triggerMatch";
+import { passAfterCall } from "./lib/priorityPassSchedule";
 import { siteUrl } from "./lib/siteUrl";
 import { slackSend } from "./lib/slackSend";
 import { CHEAP_MODEL, postMessages, replyText, type SurfaceRequest } from "./lib/anthropic";
@@ -1457,11 +1458,15 @@ export const setSummary = internalMutation({
     // this is what makes the digest below post once however many times the
     // summary action is retried.
     const firstVerdict = t.summary_status === "pending";
+    const now = Date.now();
     await ctx.db.patch(t._id, {
       summary_status: args.summary_status,
       ...(args.title && !t.title ? { title: args.title } : {}),
       ...(args.summary ? { summary: args.summary } : {}),
       ...(args.action_items ? { action_items: args.action_items } : {}),
+      // When the final summary landed: the priorities pass reads a call whose summary landed past its cursor
+      // (priorityPassInputs callsIn), so a live recap's earlier claim must not stand for it.
+      ...(args.summary_status === "done" ? { summary_at: now } : {}),
     });
     // A screen recording reaches its reader as the message that carries it:
     // no digest, no call_ended trigger, no "recording ready" push.
@@ -1470,6 +1475,7 @@ export const setSummary = internalMutation({
       await scheduleHuddleDigest(ctx, t, args);
       await announceCallEnded(ctx, t, args);
     }
+    if (args.summary_status === "done" && (args.summary?.trim() || args.action_items?.length)) await askPassesFor(ctx, t);
     // A recording is the one transcript whose owner walked away from it. They
     // pressed stop, put the phone in a pocket, and the words, the summary and
     // the action items land minutes later with nothing on screen to see them
@@ -1489,6 +1495,20 @@ export const setSummary = internalMutation({
     });
   },
 });
+
+/** The most people on one call whose priorities pass a landed summary asks for. */
+const CALL_PASS_PEOPLE = 16;
+
+/** Each person the call's summary counts as in it (spoke, was filmed, or ran the scribe: priorityPassInputs callsIn)
+ *  gets their priorities pass soon (lib/priorityPassSchedule passAfterCall), so what they took on shows on their list
+ *  minutes after the call, not at the next day's pass. Nothing is asked where priorities are off or for an agent account. */
+async function askPassesFor(ctx: any, t: Doc<"transcripts">): Promise<void> {
+  const people = new Set<string>([...(t.participants ?? []).map((p) => String(p.id)), ...(t.recorded_people ?? []).map(String), String(t.started_by)]);
+  for (const id of [...people].slice(0, CALL_PASS_PEOPLE)) {
+    const user = ctx.db.normalizeId("users", id);
+    if (user) await passAfterCall(ctx, user, `team:${t.team_id}`);
+  }
+}
 
 /** Fires `call_ended` triggers (shared/contracts/triggerEvents.ts) once the
  *  call's record is ready to read: its summary, or the words of a call too
