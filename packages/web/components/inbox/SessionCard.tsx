@@ -1,4 +1,5 @@
 import { awaitingOkIds } from "../../lib/decisionQueue";
+import { openAskCount } from "../../hooks/useDecisionQueue";
 import React, { useCallback, useMemo, useRef, memo } from "react";
 import { useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
@@ -211,6 +212,9 @@ export const SessionCard = memo(function SessionCard({
     // Modern only: a pending `cast decide` on this session, so the card in
     // Decisions says Needs you. Constant (false) in Classic and Minimal.
     (s) => (modern && !hosted ? awaitingOkIds(s.sessionDecisions).has(cardId) : false),
+    // Open decisions the person can answer from this row: its own, and the
+    // ones its pinned state names. A count, so only a change in it wakes the card.
+    (s) => openAskCount(s, cardId),
     // The rail's split for a Dormant row drawn outside a section (splitHere):
     // a wake signal only, read at publish time; the body reads it again at the
     // card's coarse clock.
@@ -416,6 +420,7 @@ export const SessionCard = memo(function SessionCard({
         asksOk: hosted && awaitingOkIds(st.sessionDecisions).has(cardId),
         ...(modern ? { asking: !hosted && awaitingOkIds(st.sessionDecisions).has(cardId) } : {}),
       }}
+      openAsks={openAskCount(st, cardId)}
       viewerId={meId}
       author={author}
       identity={identity}

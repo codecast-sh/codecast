@@ -118,6 +118,9 @@ export type SessionCardViewProps = {
   now: number;
   chrome: SessionCardChrome;
   liveness: SessionCardLiveness;
+  /** Open decisions waiting on the person in this session: its own, and the
+   *  ones its pinned state names (hooks/useDecisionQueue openAskCount). */
+  openAsks?: number;
   /** The signed-in viewer; a row by anyone else, with no steering rights, is read-only. */
   viewerId: string | null;
   /** The session's author, shown only when it is not the viewer. `face` is a

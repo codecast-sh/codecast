@@ -29,7 +29,7 @@ import { SessionTaskChip } from "../work/SessionTaskChip";
 import { BrowserPaneOfferGlyph } from "../browser/BrowserPaneOfferChip";
 import { LinkedPrChips } from "../PrStatusChip";
 import { badgeVariants } from "../ui/badge";
-import { AssignedPingStrip, ForkCorner, SelectTick } from "./SessionCardParts";
+import { AssignedPingStrip, CardDecideButton, ForkCorner, SelectTick } from "./SessionCardParts";
 import { ModernAuthorChip, ModernBranchChip, ModernCardToolbar, ModernCommentsChip, ModernFactChip, ModernLinkChip, ModernPinGlyph, ModernProjectChip, ModernFlowChip } from "./ModernCardParts";
 import { SessionStatusMark, SessionStatusWord } from "./SessionStatusMark";
 import { CoOwnerFaces } from "./CoOwnerFaces";
@@ -99,6 +99,7 @@ export function ModernSessionCardView({
   ship = null,
   activity = null,
   linkedPrs,
+  openAsks,
   onSelect,
   onClose,
   onPin,
@@ -227,6 +228,7 @@ export function ModernSessionCardView({
   const quietRank = status === "shipping" || status === "dormant";
   const rankChip = priorityRank ? <PriorityRankChip key="priority" rank={priorityRank} sessionId={session._id} neutral={quietRank} workspaceMark={status !== "shipping"} /> : null;
   if (rankChip) chips.push(rankChip);
+  if (openAsks) chips.push(<CardDecideButton key="decide" count={openAsks} onOpen={() => onSelect(session)} />);
   if (!nested) {
     chips.push(
       <ModernProjectChip

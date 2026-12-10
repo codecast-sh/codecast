@@ -3644,7 +3644,7 @@ const ConversationViewInner = (
   // after the step it belongs to rather than docked above the composer, where
   // a short transcript left a screen of empty paper between the two and the
   // card read as a second input. The queue's stepper keeps the decision sheet.
-  const hostedOwnCard = !!decisionItem && isHostedAgentType(conversation?.agent_type) && !decisionStepper && decisionItem.source === "decide";
+  const hostedOwnCard = !!decisionItem && isHostedAgentType(conversation?.agent_type) && !decisionStepper && decisionItem.source === "decide" && decisionItem.conversationId === conversation?._id;
   // A permission ask (`cast decide --run`) is the same inline approval in any
   // conversation: the question and Yes / Not now, never a docked sheet.
   const runAsk = useInboxStore((st) => !!decisionItem?.decisionId && !!st.sessionDecisions[decisionItem.decisionId]?.run);
