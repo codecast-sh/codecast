@@ -96,3 +96,12 @@ describe("a person's chat line in the call thread", () => {
     });
   }
 });
+
+describe("sending a person's line to an agent", () => {
+  test("hands over the line as typed, with its author and the optional note first", async () => {
+    const { chatLineBody } = await import("../useCallFeed");
+    const body = chatLineBody({ text: "make us a page\nfor Alexander", author: "Samvit Ramadurgam" }, "do it now");
+    expect(body).toBe("do it now\n\nSamvit Ramadurgam wrote in a team huddle's chat:\n\n> make us a page\n> for Alexander");
+    expect(chatLineBody({ text: ask, author: "Samvit" })).toBe(`Samvit wrote in a team huddle's chat:\n\n> ${ask}`);
+  });
+});

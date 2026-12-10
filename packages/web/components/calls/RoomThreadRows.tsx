@@ -3,8 +3,9 @@
 // RoomThread owns the reads and the writes and lays these out in time order.
 
 import { memo, useState } from "react";
-import { AlertTriangle, Captions, CaptionsOff, ChevronRight, Circle, DoorOpen, Globe, ImageUp, Pin, Link2Off, ListChecks, ListPlus, Sparkles, Square, Trash2, UserMinus, Video, VideoOff } from "lucide-react";
+import { AlertTriangle, Bot, Captions, CaptionsOff, Check, ChevronRight, Circle, Copy, DoorOpen, Globe, ImageUp, Pin, Link2Off, ListChecks, ListPlus, Sparkles, Square, Trash2, UserMinus, Video, VideoOff } from "lucide-react";
 import ReactMarkdown from "react-markdown";
+import { toast } from "sonner";
 import { callShareHref, describeClockSpans, recordingFailureWords, recordingLostWords, recordingStoppedItselfWords } from "@codecast/shared/contracts";
 import { ChatAttachments } from "../chat/ChatAttachments";
 import { MESSAGE_MD_COMPONENTS, MESSAGE_MD_REHYPE, USER_MD_REMARK } from "../messageMarkdown";
@@ -22,6 +23,7 @@ import { turnsAnchor } from "./transcriptTurnModel";
 import { firstName, speakerAccent, speakerColor } from "./speakers";
 import { formatCallTime, parseCallRef } from "@codecast/shared/entities";
 import { GuestTag, ParticipantTag } from "./GuestTag";
+import { openFeedTargetPicker, sendChatLine } from "./useCallFeed";
 import { HEARS, type EventRow, type Passage, type ThreadRow } from "./roomThreadModel";
 import "../chat/chat.css";
 import "./roomThread.css";
@@ -657,6 +659,42 @@ function StageLink({ children, ...props }: any) {
 }
 const STAGE_MD_COMPONENTS = { ...MESSAGE_MD_COMPONENTS, a: StageLink };
 
+/** A person's typed line can be taken somewhere from where it sits: copied as
+ *  typed, or handed to an agent through the call's one Send picker. Laid over
+ *  the line's top right corner, so showing them moves nothing; revealed by
+ *  hover or focus, and always in view on a touch screen (roomThread.css). */
+function ChatLineActions({ text, author }: { text: string; author: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    void navigator.clipboard?.writeText(text).then(
+      () => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1200);
+      },
+      () => toast.error("Couldn't copy the line"),
+    );
+  };
+  const send = () =>
+    openFeedTargetPicker({
+      title: `Send ${firstName(author)}'s line to…`,
+      gesture: "send",
+      withNote: true,
+      onPick: (target, note) => {
+        void sendChatLine(target, { text, author }, note).catch(() => toast.error("Couldn't send the line"));
+      },
+    });
+  return (
+    <span className="rt-line-acts">
+      <button type="button" className="rt-line-act" onClick={copy} aria-label={copied ? "Copied" : "Copy line"} title={copied ? "Copied" : "Copy line"}>
+        {copied ? <Check className="h-3 w-3 text-sol-green" /> : <Copy className="h-3 w-3" />}
+      </button>
+      <button type="button" className="rt-line-act" onClick={send} aria-label="Send to agent" title="Send to agent">
+        <Bot className="h-3 w-3" />
+      </button>
+    </span>
+  );
+}
+
 // Memoized: a line's markdown is parsed when the line changes, not each
 // time the thread around it redraws (a word landing, a scribe's status).
 export const ChatLine = memo(function ChatLine({
@@ -731,6 +769,7 @@ export const ChatLine = memo(function ChatLine({
         ) : null}
         {(m.attachments?.length ?? 0) > 0 && <ChatAttachments messageId={m._id} attachments={m.attachments as any} />}
       </div>
+      {!m.agent && m.text && !m.pending ? <ChatLineActions text={m.text} author={m.user_name || "Someone"} /> : null}
     </div>
   );
 });
