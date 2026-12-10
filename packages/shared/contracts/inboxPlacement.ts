@@ -200,6 +200,33 @@ export function rowArmedHomes(
   };
 }
 
+// A blocked pin whose ask a pull request settles: every pull request the pin
+// names by number ("PR #25326 is out of the queue") is one the session links
+// (its shepherded PR or one in its PR stack), and each has merged or closed.
+// The ask is moot then ("re-add it to the queue" after it merged), so the pin
+// files as the agent's last word on finished work, without the agent
+// repinning. A pin naming no number, a number the session does not link, or
+// one still open keeps its claim on the person. The server and every replica
+// feed this the PRs they hold and stamp the answer as pin_pr_settled.
+export type PinPrFact = { number: number; state?: string | null };
+export function pinNamedPrNumbers(text: string | null | undefined): number[] {
+  if (!text) return [];
+  return [...new Set([...text.matchAll(/#(\d+)\b/g)].map((m) => Number(m[1])))];
+}
+export function pinAskSettledByPrs(
+  pin: { thread_state?: string | null; thread_state_status?: string | null },
+  prs: Iterable<PinPrFact | null | undefined>,
+): boolean {
+  if (pin.thread_state_status !== "blocked") return false;
+  const named = pinNamedPrNumbers(pin.thread_state);
+  if (named.length === 0) return false;
+  const linked = [...prs].filter((p): p is PinPrFact => !!p && typeof p.number === "number");
+  return named.every((n) => {
+    const matches = linked.filter((p) => p.number === n);
+    return matches.length > 0 && matches.every((p) => p.state === "merged" || p.state === "closed");
+  });
+}
+
 // The one row → placement adapter: builds the InboxPlacementInput from
 // replicated fields and runs the shared placeInboxRow. The server's
 // placeConversationRow and every replica surface delegate here, so a rule can
@@ -224,6 +251,7 @@ export function placeProjectableRow(
     childProducing: childProducingAt(row, epoch),
     settleVerdict: isSettleVerdictCurrent(row as { settle_verdict_at?: number | null; updated_at: number }) ? (row.settle_verdict ?? null) : null,
     declaredStatus: row.thread_state_status ?? null,
+    pinAskSettled: !!row.pin_pr_settled,
     ...rowWakeInputs(row, { trusted: row.agent_status, raw: row.raw_agent_status ?? row.agent_status }, epoch),
     sessionBoundary: row.agent_status_boundary === true,
     pendingApiError: row.pending_api_error === true,

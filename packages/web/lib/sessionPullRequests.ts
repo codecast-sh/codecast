@@ -9,6 +9,7 @@ import { isSessionHidden } from "../store/inboxStore";
 import { nestParentIdOf } from "@codecast/convex/convex/ccAccountsShared";
 import type { ExternalEventAccent } from "./externalEvents";
 import { SESSION_CARD_MAX_SESSIONS } from "@codecast/convex/convex/lib/prSessions";
+import { pinAskSettledByPrs } from "@codecast/shared/contracts/inboxPlacement";
 
 export { isFullPullRequest, overlayCardPullRequests } from "./cardPullRequestRows";
 
@@ -142,6 +143,30 @@ type PrState = { pullRequests?: Record<string, any>; pullRequestSessions?: Recor
 /** A session's linked pull requests, the ones that need something first. */
 export function sessionPullRequests(s: PrState, conversationId: string | null | undefined): readonly LinkedPr[] {
   return conversationId ? indexOf(s).index.get(conversationId) ?? [] : [];
+}
+
+type PinRow = { _id: string; thread_state?: string | null; thread_state_status?: string | null; pr_status?: { number: number; state: string } | null };
+// The PR half of a placement (shared pinAskSettledByPrs): whether a blocked
+// pin's every named PR is one this session links (its shepherded PR, or one
+// in its PR stack) and has merged or closed. Read from the PRs' own home
+// (the index above), never stored on the row, so a merge moves the row
+// out of Needs you without the agent repinning. Cheap for every other row:
+// the shared rule returns at once unless the pin is blocked.
+export function pinPrSettledOf(state: PrState, s: PinRow): boolean {
+  if (s.thread_state_status !== "blocked") return false;
+  return pinAskSettledByPrs(s, [s.pr_status, ...sessionPullRequests(state, s._id)]);
+}
+// The rows a PR settled, as one key for placeInboxRows' memo: a merge changes
+// no session field, so the session signatures alone would keep the old answer.
+let _pinPrSigMemo: { sessions: unknown; links: unknown; prs: unknown; sig: string } | null = null;
+export function pinPrSettledSig(state: PrState & { sessions: Record<string, PinRow> }): string {
+  const m = _pinPrSigMemo;
+  if (m && m.sessions === state.sessions && m.links === state.pullRequestSessions && m.prs === state.pullRequests) return m.sig;
+  const ids: string[] = [];
+  for (const row of Object.values(state.sessions)) if (pinPrSettledOf(state, row)) ids.push(row._id);
+  const sig = ids.sort().join(",");
+  _pinPrSigMemo = { sessions: state.sessions, links: state.pullRequestSessions, prs: state.pullRequests, sig };
+  return sig;
 }
 
 /** FNV-1a over a string, as a short base-36 digest. */
