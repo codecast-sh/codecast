@@ -29,6 +29,8 @@
 // pair the signature with a coarse re-render ticker (useCoarseNow), never by
 // widening the signature back out to churny fields.
 
+import { isSharded, leavesOf } from "./shards";
+
 let __refSeq = 0;
 const __refIds = new WeakMap<object, number>();
 // A stable id per object reference, so an object-valued field contributes
@@ -92,9 +94,7 @@ export function makeCollectionSig<T>(
   // A row that is not an object (a set kept as { id: true }) is cached by its
   // key and value instead, so it is not hashed again on every rebuild.
   const hashedByKey = new Map<string, { hash: RowHash; value: unknown }>();
-  return (collection: Record<string, T>): string => {
-    const cached = signatures.get(collection);
-    if (cached !== undefined) return cached;
+  const hashLeaf = (collection: Record<string, T>): { a: number; b: number; n: number } => {
     let a = 0;
     let b = 0;
     let n = 0;
@@ -118,7 +118,29 @@ export function makeCollectionSig<T>(
       b = (b + h.b) | 0;
       n++;
     }
-    const signature = `${n}.${(a >>> 0).toString(36)}.${(b >>> 0).toString(36)}`;
+    return { a, b, n };
+  };
+  // A sharded collection (shards.ts) folds per-bucket sums cached by bucket
+  // ref: a change rehashes the buckets it touched, not every row. The sums
+  // are order-free, so the digest equals the flat one for the same rows.
+  const leafSums = new WeakMap<object, { a: number; b: number; n: number }>();
+  return (collection: Record<string, T>): string => {
+    const cached = signatures.get(collection);
+    if (cached !== undefined) return cached;
+    let sums: { a: number; b: number; n: number };
+    if (isSharded(collection)) {
+      sums = { a: 0, b: 0, n: 0 };
+      for (const leaf of leavesOf<T>(collection as any)) {
+        let l = leafSums.get(leaf);
+        if (!l) leafSums.set(leaf, (l = hashLeaf(leaf)));
+        sums.a = (sums.a + l.a) | 0;
+        sums.b = (sums.b + l.b) | 0;
+        sums.n += l.n;
+      }
+    } else {
+      sums = hashLeaf(collection);
+    }
+    const signature = `${sums.n}.${(sums.a >>> 0).toString(36)}.${(sums.b >>> 0).toString(36)}`;
     signatures.set(collection, signature);
     return signature;
   };
