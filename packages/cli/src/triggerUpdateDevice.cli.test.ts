@@ -90,3 +90,10 @@ test('trigger update refuses a positional prompt alongside --prompt', async () =
   expect(r.err).toContain('--prompt');
   expect(r.updates).toHaveLength(0);
 });
+
+test('trigger update refuses an unquoted prompt instead of saving its first word', async () => {
+  const r = await triggerUpdate(['Check', 'CI', 'again']);
+  expect(r.code).toBe(1);
+  expect(r.err).toContain('too many arguments');
+  expect(r.updates).toHaveLength(0);
+});

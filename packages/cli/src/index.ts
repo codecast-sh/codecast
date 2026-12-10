@@ -16748,6 +16748,8 @@ withMessageEventOptions(trigger.command("update"))
   .description("Edit a scheduled or paused trigger in place, passing only what changes; every edit is kept (cast trigger history). A running trigger takes --prompt, --title, --every and --precheck; to look again after this run, end it with cast trigger complete <id> --again-in 30m")
   .argument("<id>", TRIGGER_ID_ARG)
   .argument("[prompt]", stdinText("New prompt, the same as --prompt"))
+  // An unquoted prompt would otherwise save its first word and drop the rest.
+  .allowExcessArguments(false)
   .option("--prompt <prompt>", stdinText("New prompt"))
   .option("--title <title>", stdinText("New title"))
   .option("--in <duration>", "Reschedule as a one-shot after delay (e.g., 30m, 2h, 4h40m, 1d); with --every, the first run")
