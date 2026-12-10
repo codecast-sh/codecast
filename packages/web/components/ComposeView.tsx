@@ -461,7 +461,7 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
     // A session you start belongs in recents even when Enter leaves you where
     // you were: under the place on screen (the first Ctrl+Tab stop), keyed by
     // the stub, which the rekey carries to the real id.
-    store.recordStartedSession(store.getConvexId(sessionId) ?? sessionId);
+    store.recordRecentVisit({ kind: "session", key: store.getConvexId(sessionId) ?? sessionId }, { belowCurrent: true });
     const resolveConvexId = async () => {
       if (isConvexId(sessionId)) return sessionId;
       return store.getConvexId(sessionId) ?? (await store.awaitConvexId(sessionId).catch(() => undefined));

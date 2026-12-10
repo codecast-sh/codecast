@@ -1041,7 +1041,7 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
   }));
   // A session started from the popup joins this window's recents, opened or not.
   useMountEffect(() => subscribeComposeStarted(({ conversationId }) => {
-    useInboxStore.getState().recordStartedSession(conversationId);
+    useInboxStore.getState().recordRecentVisit({ kind: "session", key: conversationId }, { belowCurrent: true });
   }));
 
   // Browser back/forward within the dashboard tab shell. Tab navigations push real

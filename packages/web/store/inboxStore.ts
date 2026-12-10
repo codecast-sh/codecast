@@ -7573,9 +7573,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
 
   // -- Recently visited (sessions, chip views, pages) — newest first --
   recentVisits: RecentVisit[];
-  recordRecentVisit: (visit: Omit<RecentVisit, "ts">) => void;
-  /** A session you started without opening it: in recents under the place on screen. */
-  recordStartedSession: (id: string) => void;
+  recordRecentVisit: (visit: Omit<RecentVisit, "ts">, opts?: { belowCurrent?: boolean }) => void;
   /** The Threads page's session read mark: "seen up to the current message
    *  count". Local only — a session's read state never dispatches. */
   markSessionSeen: (id: string) => void;
@@ -8255,9 +8253,9 @@ function recordSessionView(draft: any, id: string, prevId?: string | null) {
   recordVisitInDraft(draft, { kind: "session", key: id, label: title || undefined });
 }
 
-// One ordered list behind every "recently visited" surface: the header
-// dropdown, the command palette's top group. Entries hold ids + a label
-// snapshot; display text resolves live at render (lib/recentVisits).
+// One ordered list behind every "recently visited" surface, whose head is the
+// place on screen (marked current; Ctrl+Tab starts below it). Entries hold ids
+// + a label snapshot; display text resolves live at render (lib/recentVisits).
 //   kind "session" — key is the conversation id
 //   kind "view"    — key "label:<bucketId>" or "project:<name>" (chip filters)
 //   kind "page"    — key "page:<path>" (in-shell tab navigation)
@@ -8271,10 +8269,6 @@ export type RecentVisit = {
 
 const RECENT_VISITS_CAP = 30;
 
-// The head of the list is the place on screen (the recents panel marks it
-// current; Ctrl+Tab starts at the row under it). `belowCurrent` files a place
-// you have not gone to yet, such as a session started without opening it,
-// right under the head: the first stop of the quick switch.
 function recordVisitInDraft(draft: any, visit: Omit<RecentVisit, "ts">, opts?: { belowCurrent?: boolean }) {
   // History traversal re-applies view filters through the same setters that
   // record visits — replaying the past must not rewrite the recents order.
@@ -8285,7 +8279,7 @@ function recordVisitInDraft(draft: any, visit: Omit<RecentVisit, "ts">, opts?: {
   const pageOf = (v: Omit<RecentVisit, "ts">) => (v.kind === "page" ? (v.path ?? v.key.slice(5)).split(/[?#]/)[0] : null);
   const page = pageOf(visit);
   const next = list.filter((v) => v.key !== visit.key && (page === null || pageOf(v) !== page));
-  next.splice(opts?.belowCurrent && next.length ? 1 : 0, 0, { ...visit, ts: Date.now() });
+  next.splice(opts?.belowCurrent && next.length ? 1 : 0, 0, { ...visit, ts: Date.now() }); // belowCurrent: not on screen yet (a session started unopened)
   if (next.length > RECENT_VISITS_CAP) next.length = RECENT_VISITS_CAP;
   draft.recentVisits = next;
 }
@@ -11703,11 +11697,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
   },
 
   recentVisits: [],
-  recordRecentVisit: sync(function (this: Draft, visit: Omit<RecentVisit, "ts">) {
-    recordVisitInDraft(this, visit);
-  }),
-  recordStartedSession: sync(function (this: Draft, id: string) {
-    recordVisitInDraft(this, { kind: "session", key: id }, { belowCurrent: true });
+  recordRecentVisit: sync(function (this: Draft, visit: Omit<RecentVisit, "ts">, opts?: { belowCurrent?: boolean }) {
+    recordVisitInDraft(this, visit, opts);
   }),
 
   // Same cursors recordSessionView writes when LEAVING a session, written

@@ -228,7 +228,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   writeSessionUnread: READ_STATE,
   updateClientDismissed: READ_STATE,
   markSessionSeen: READ_STATE,
-  recordStartedSession: never("history: recents record where you went, they change no work"),
+  recordRecentVisit: never("history: recents record where you went, they change no work"),
   clearAssignedPing: READ_STATE,
   markBlockedAcknowledged: never("banner: \"never restart this\" answers the blocked banner; the row's restart control asks again"),
   toggleChatReaction: never("reaction: the same click takes it back, and it notifies the author"),
