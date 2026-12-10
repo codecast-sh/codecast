@@ -17,10 +17,18 @@ import {
 } from '@/components/SessionItem';
 import {
   useInboxStore, type InboxSession, type BucketItem,
-  chipMatchesSession, getProjectName, resolveInboxViewMode, resolveInboxOldestFirst, subagentKeepOf, flatViewSessions, convBucketMap,
-  groupSessionsForLabelView, groupSessionsByPlan, sortLabels,
-  sessionUnreadMap, sessionUnreadWakeSig, sectionHeaderCount,
+  chipMatchesSession, chipFilterOpts, resolveInboxViewMode, subagentKeepOf, flatViewSessions, convBucketMap,
+  groupSessionsForLabelView, sortLabels, selectFavoriteSessions, orgLensSourcesOf, orgLensWakeSig, orgLensAvailable, ORG_LENS_MODES,
+  sessionUnreadMap, sessionUnreadWakeSig, sectionHeaderCount, computeChipCounts, projectOfFromState,
 } from '@codecast/web/store/inboxStore';
+import { arrangeRows, inboxArrangeOptions, resolveInboxArrange } from '@codecast/web/store/inboxArrange';
+import { countFilterMatches } from '@codecast/web/store/filterPreview';
+import { priorityOrderSig } from '@codecast/web/store/priorityOrder';
+import { machineChipKey, machineIdOfChipKey } from '@codecast/web/store/workProjects';
+import { browserTabsByConversation, groupSessionsByBrowser, type BrowserTabRow } from '@codecast/web/store/browserTabsView';
+import { useSyncBrowserTabs } from '@codecast/web/hooks/useSyncBrowserTabs';
+import { useSyncInitiatives } from '@codecast/web/hooks/useInitiatives';
+import { resolveCardBars } from '@codecast/web/lib/uiPrefDefaults';
 import { hiddenBucketTree, killAllIds } from '@codecast/web/store/hiddenBucketTree';
 import { inboxFoldsOf } from '@codecast/web/store/inboxFolds';
 import { partitionTriggerInbox, type TaskRow } from '@codecast/web/components/triggerTasks';
@@ -43,13 +51,16 @@ import { closeDetail, reviewedKill } from '@/lib/sessionVerbs';
 import { useInboxPlacement } from '@/hooks/useInboxPlacement';
 import Feather from '@expo/vector-icons/Feather';
 import * as Haptics from 'expo-haptics';
-import { InboxLensBar } from '@/components/inbox/InboxLensBar';
+import { InboxControls, FilterMark, useAxisKeyName, useFilterFace, useRosterMachines } from '@/components/inbox/InboxControls';
+import { lensGroups, type LensGroup } from '@/lib/inboxLensGroups';
+import { cardBarLines, cardTriggerRows } from '@/lib/cardBars';
+import { CardBars } from '@/components/inbox/CardBars';
 import { AreaBar } from '@/components/nav/AreaBar';
 import { LivePulse } from '@/components/calls/LiveRooms';
 import { InboxFooter } from '@/components/inbox/InboxFooter';
 import { SessionStatusMark, useWebColor } from '@/components/marks';
 import { SECTION_HEADER_STATUS, SESSION_STATUS } from '@codecast/web/lib/sessionStatus';
-import { useInboxPriorityView, usePrioritySections } from '@/hooks/useInboxPriorityView';
+import { useInboxPriorityView } from '@/hooks/useInboxPriorityView';
 import { useSubagentLines } from '@/hooks/useSubagentLines';
 import { flatAllItems, listHeaderTotal, needsYouItems, sectionItems, withSharedBlockers, type InboxListItem } from '@/lib/inboxListItems';
 import { movedWeight } from '@codecast/web/lib/railActivity';
@@ -185,26 +196,38 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   // Scalars off clientState, never the whole singleton — it churns on every
   // draft keystroke synced from any device. inbox_manual_order is an array, so
   // its wake rides a stringified key (ref may flip without content change).
+  // Group and Sort (store/inboxArrange): the group decides the sections
+  // (viewMode, the structural mode it draws), the sort orders each one.
   const viewMode = useInboxStore((s) => resolveInboxViewMode(s));
+  const arrangeSort = useInboxStore((s) => resolveInboxArrange(s).sort);
+  const oldestFirst = useInboxStore((s) => resolveInboxArrange(s).oldestFirst);
+  const showFavorites = useInboxStore((s) => s.showFavorites);
   // How cards show their subagents and which ones, and each card's line.
   const { subagentFilter, showSubagents, lines: subagentLinesByParent, sectionCounts } = useSubagentLines(placed, coarseNow, viewMode === 'recent' || viewMode === 'time', currentSessionId, held);
-  const oldestFirst = useInboxStore((s) => resolveInboxOldestFirst(s.clientState?.ui));
   const manualOrderKey = useInboxStore((s) => JSON.stringify(s.clientState?.ui?.inbox_manual_order ?? null));
   const bucketByConv = useMemo(() => convBucketMap(bucketAssignments), [bucketAssignments]);
 
-  // The Priorities view: each status section sorted by rank, every row its rank.
-  const priorityView = useInboxPriorityView(viewMode);
+  // Every row its rank; with the Priority sort, the standing each group orders by.
+  const priorityView = useInboxPriorityView(arrangeSort === 'priority');
+  const sortPlaceOf = arrangeSort === 'priority' ? priorityView?.placeOf : undefined;
+  // One group's rows in the chosen sort (store/inboxArrange), as the desktop's panel and keyboard walk order them.
+  const arranged = useCallback(
+    (rows: InboxSession[]) => arrangeRows(rows, { sort: arrangeSort, oldestFirst }, { placeOf: sortPlaceOf }),
+    [arrangeSort, oldestFirst, sortPlaceOf],
+  );
 
   const { visibleSessions, sorted: sortedAll, subsByParent, questions, pinned, newSessions, needsInput, done, dormant, working, stashed: stashedSessions, dismissed: dismissedOnly, roleSessionsByLead } = placed;
   const activeSessions = useMemo(() => sortedAll.filter((s) => !s.is_deferred), [sortedAll]);
 
-  const chipMatches = useCallback((s: InboxSession) =>
-    chipMatchesSession(s, {
-      projectFilters: activeProjectFilter ? [{ id: activeProjectFilter, path: null, exclude: false }] : undefined,
-      bucketFilters: activeBucketFilter ? [{ id: activeBucketFilter, exclude: false }] : undefined,
-      bucketByConv,
-    }),
-    [activeProjectFilter, activeBucketFilter, bucketByConv]);
+  // The desktop's matcher (store chipFilterOpts): it resolves each session's
+  // project and priority rank, so project and Top N terms match too.
+  const priorityRanksKey = useInboxStore((s) => (activeProjectFilter ? priorityOrderSig(s) : ''));
+  const chipOpts = useMemo(
+    () => chipFilterOpts(useInboxStore.getState() as never, bucketByConv),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the filter fields and the ranks' signature are the wake; the body reads the store they describe
+    [activeProjectFilter, activeBucketFilter, bucketByConv, priorityRanksKey, sessionsSig],
+  );
+  const chipMatches = useCallback((s: InboxSession) => chipMatchesSession(s, chipOpts), [chipOpts]);
   const chipFilter = useCallback((items: InboxSession[]) => {
     if (!activeProjectFilter && !activeBucketFilter) return items;
     return items.filter(chipMatches);
@@ -496,10 +519,15 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   // (armed_trigger_kind / loop_state reach the shared classifier inside the
   // chokepoint), identically on web, mobile and the server. QUESTIONS renders
   // ahead of Needs You — same lift web ships; it was missing here.
-  // The Priorities view sorts each section by rank; Pinned keeps the person's own order in every view.
-  const { questions: filteredQuestions, newRows: statusNew, needsInput: statusNeedsInput, done: statusDone, dormant: statusSleeping, working: statusWorking } =
-    usePrioritySections(priorityView, useMemo(() => chipFilter(questions), [chipFilter, questions]), filteredNew, filteredNeedsInput, filteredDone, filteredSleeping, railWorking);
-  const statusShipping = useMemo(() => (priorityView ? priorityView.sort(filteredShipping) : filteredShipping), [priorityView, filteredShipping]);
+  // Each status section in the chosen sort; Pinned keeps the person's own order in every view.
+  const filteredQuestions = useMemo(() => chipFilter(questions), [chipFilter, questions]);
+  const statusQuestions = useMemo(() => arranged(filteredQuestions), [arranged, filteredQuestions]);
+  const statusNew = useMemo(() => arranged(filteredNew), [arranged, filteredNew]);
+  const statusNeedsInput = useMemo(() => arranged(filteredNeedsInput), [arranged, filteredNeedsInput]);
+  const statusDone = useMemo(() => arranged(filteredDone), [arranged, filteredDone]);
+  const statusSleeping = useMemo(() => arranged(filteredSleeping), [arranged, filteredSleeping]);
+  const statusWorking = useMemo(() => arranged(railWorking), [arranged, railWorking]);
+  const statusShipping = useMemo(() => arranged(filteredShipping), [arranged, filteredShipping]);
 
   // The decisions in the person's queue, each by its own question: the
   // authored asks web's Decisions section lists (needsYouItems sets the ones
