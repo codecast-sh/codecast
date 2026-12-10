@@ -446,12 +446,12 @@ describe("published page links", () => {
     expect(html).toContain('href="https://example.com/a/Ab3xYz9Qw12k"');
   });
 
-  // A pane verb rides next to "open" on both shapes, so a page can sit beside
-  // the conversation instead of in another browser tab: the embed's toolbar
-  // names it "Open beside your work", the pill's glyph "Open in a pane".
+  // Both shapes open the page beside the conversation instead of in another
+  // browser tab: the embed's toolbar names it "Open beside your work", and the
+  // pill's own click opens the pane (ct-108160), which its title says.
   test("both the embed and the pill offer to open the page in a pane", () => {
     expect(render(PAGE_URL)).toContain('aria-label="Open beside your work"');
-    expect(render(`The numbers are in ${PAGE_URL} if you want detail.`)).toContain('aria-label="Open in a pane"');
+    expect(render(`The numbers are in ${PAGE_URL} if you want detail.`)).toContain("(opens beside this conversation)");
   });
 });
 
@@ -490,7 +490,7 @@ describe("Claude artifact links", () => {
   // and this render has none, so no pane verb is offered.
   test("no pane verb without the desktop's native view", () => {
     expect(render(URL)).not.toContain('aria-label="Open in a pane"');
-    expect(render(`See ${URL} here.`)).not.toContain('aria-label="Open in a pane"');
+    expect(render(`See ${URL} here.`)).not.toContain("opens beside this conversation");
   });
 });
 

@@ -56,8 +56,8 @@ const api = _api as any;
 const HEADER_ACTION =
   "flex items-center gap-1 text-meta text-sol-text-dim hover:text-sol-blue transition-colors";
 
-/** "Open in a pane", in the two sizes this file needs: a strip button in the
- *  card header, and a quiet sibling glyph on the inline pill. `native` asks
+/** "Open in a pane" as a strip button in a card header (the inline pill opens
+ *  a pane from its own click). `native` asks
  *  for the desktop's native view: the pane for a site that refuses to be
  *  framed. */
 function OpenInPaneButton({ url, native, className }: { url: string; native?: boolean; className?: string }) {
@@ -114,9 +114,10 @@ export function PageCard({ icon, title, href, actions, caption, children }: {
   );
 }
 
-/** The inline pill. Opens the page in a new tab; `pane` adds the quiet
- *  "open in a pane" glyph that waits for the pointer (and for a keyboard, for
- *  focus) — a second verb always visible would crowd the sentence it sits in. */
+/** The inline pill. With `pane`, a plain click opens the page as a pane beside
+ *  the thread it sits in, so a reader asked to read it and reply never leaves
+ *  that thread (ct-108160); a modified click (cmd, ctrl, shift, alt) stays the
+ *  browser's own new tab or window. Without `pane`, it opens in a new tab. */
 function PagePill({ icon, text, title, href, hoverClass, pane }: {
   icon: ReactNode;
   text: string;
@@ -126,25 +127,25 @@ function PagePill({ icon, text, title, href, hoverClass, pane }: {
   pane?: { url: string; native?: boolean };
 }) {
   return (
-    <span className="group/page inline-flex max-w-xs items-center align-baseline">
+    <span className="inline-flex max-w-xs items-center align-baseline">
       <a
         href={href}
         target="_blank"
         rel="noopener noreferrer"
         className={`group inline-flex min-w-0 items-center gap-1.5 rounded-full border border-sol-border bg-sol-bg-alt py-px pl-1 pr-2 align-baseline text-meta font-medium leading-[1.4] text-sol-text-secondary no-underline transition-colors hover:text-sol-text ${hoverClass}`}
-        title={title}
+        title={pane ? `${title} (opens beside this conversation)` : title}
+        onClick={pane ? (e) => {
+          if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+          e.preventDefault();
+          openBrowserPane({ kind: "url", url: pane.url }, pane.native ? { native: true } : undefined);
+        } : undefined}
       >
         {icon}
         <span className="truncate">{text}</span>
-        <ArrowUpRight className="h-2.5 w-2.5 flex-shrink-0 text-sol-text-dim transition-transform group-hover:-translate-y-px group-hover:translate-x-px group-hover:text-sol-violet" />
+        {pane
+          ? <Columns2 className="h-2.5 w-2.5 flex-shrink-0 text-sol-text-dim transition-colors group-hover:text-sol-violet" />
+          : <ArrowUpRight className="h-2.5 w-2.5 flex-shrink-0 text-sol-text-dim transition-transform group-hover:-translate-y-px group-hover:translate-x-px group-hover:text-sol-violet" />}
       </a>
-      {pane && (
-        <OpenInPaneButton
-          url={pane.url}
-          native={pane.native}
-          className="ml-0.5 flex-shrink-0 rounded p-0.5 text-sol-text-dim opacity-0 transition-opacity hover:text-sol-violet focus-visible:opacity-100 group-hover/page:opacity-100"
-        />
-      )}
     </span>
   );
 }
