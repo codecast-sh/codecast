@@ -13,14 +13,17 @@ import { useDrawerShown } from '@/components/inbox/SlideOutDrawer';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Theme, Spacing, themedStyles, useTheme, useAppearanceKey } from '@/constants/Theme';
 import {
-  SessionData, SwipeableSessionItem, InboxRowEnvProvider, sessionTitle, projectColor, SharedBlockerCard,
+  SessionData, SwipeableSessionItem, InboxRowEnvProvider, sessionTitle, SharedBlockerCard,
 } from '@/components/SessionItem';
 import {
   useInboxStore, type InboxSession, type BucketItem,
-  chipMatchesSession, getProjectName, resolveInboxViewMode, resolveInboxOldestFirst, subagentKeepOf, flatViewSessions, convBucketMap,
-  groupSessionsForLabelView, groupSessionsByPlan, sortLabels,
+  chipMatchesSession, chipFilterOpts, resolveInboxViewMode, subagentKeepOf, flatViewSessions, convBucketMap,
+  groupSessionsForLabelView, sortLabels,
   sessionUnreadMap, sessionUnreadWakeSig, sectionHeaderCount,
 } from '@codecast/web/store/inboxStore';
+import { arrangeRows, resolveInboxArrange } from '@codecast/web/store/inboxArrange';
+import { priorityOrderSig } from '@codecast/web/store/priorityOrder';
+import { resolveCardBars } from '@codecast/web/lib/uiPrefDefaults';
 import { hiddenBucketTree, killAllIds } from '@codecast/web/store/hiddenBucketTree';
 import { inboxFoldsOf } from '@codecast/web/store/inboxFolds';
 import { partitionTriggerInbox, type TaskRow } from '@codecast/web/components/triggerTasks';
@@ -35,7 +38,6 @@ import { DecisionRow } from '@/components/inbox/DecisionRow';
 import { useQuery } from 'convex/react';
 import { mobileCreateErrorMessage, mobileCreateFailureDisposition } from '@/lib/durableCreatePolicy';
 import { bootMark } from '@/lib/bootProfile';
-import { setAppMenuOpen } from '@/lib/appMenu';
 import { MenuButton } from '@/components/nav/MenuButton';
 import { closeWithAdvice, holdKill, showNotice, useUndoBar } from '@/lib/undoBar';
 import { appAlert, appPrompt, showActionSheet } from '@/lib/popups';
@@ -43,13 +45,17 @@ import { closeDetail, reviewedKill } from '@/lib/sessionVerbs';
 import { useInboxPlacement } from '@/hooks/useInboxPlacement';
 import Feather from '@expo/vector-icons/Feather';
 import * as Haptics from 'expo-haptics';
-import { InboxLensBar } from '@/components/inbox/InboxLensBar';
+import { InboxControls, FilterTitle, useFilterFace } from '@/components/inbox/InboxControls';
+import { useInboxLenses } from '@/hooks/useInboxLenses';
+import type { LensGroup } from '@/lib/inboxLensGroups';
+import { cardBarLines, cardTriggerRows } from '@/lib/cardBars';
+import { CardBars } from '@/components/inbox/CardBars';
 import { AreaBar } from '@/components/nav/AreaBar';
 import { LivePulse } from '@/components/calls/LiveRooms';
 import { InboxFooter } from '@/components/inbox/InboxFooter';
 import { SessionStatusMark, useWebColor } from '@/components/marks';
 import { SECTION_HEADER_STATUS, SESSION_STATUS } from '@codecast/web/lib/sessionStatus';
-import { useInboxPriorityView, usePrioritySections } from '@/hooks/useInboxPriorityView';
+import { useInboxPriorityView } from '@/hooks/useInboxPriorityView';
 import { useSubagentLines } from '@/hooks/useSubagentLines';
 import { flatAllItems, listHeaderTotal, needsYouItems, sectionItems, withSharedBlockers, type InboxListItem } from '@/lib/inboxListItems';
 import { movedWeight } from '@codecast/web/lib/railActivity';
@@ -185,26 +191,38 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   // Scalars off clientState, never the whole singleton — it churns on every
   // draft keystroke synced from any device. inbox_manual_order is an array, so
   // its wake rides a stringified key (ref may flip without content change).
+  // Group and Sort (store/inboxArrange): the group decides the sections
+  // (viewMode, the structural mode it draws), the sort orders each one.
   const viewMode = useInboxStore((s) => resolveInboxViewMode(s));
+  const arrangeSort = useInboxStore((s) => resolveInboxArrange(s).sort);
+  const oldestFirst = useInboxStore((s) => resolveInboxArrange(s).oldestFirst);
+  const showFavorites = useInboxStore((s) => s.showFavorites);
   // How cards show their subagents and which ones, and each card's line.
   const { subagentFilter, showSubagents, lines: subagentLinesByParent, sectionCounts } = useSubagentLines(placed, coarseNow, viewMode === 'recent' || viewMode === 'time', currentSessionId, held);
-  const oldestFirst = useInboxStore((s) => resolveInboxOldestFirst(s.clientState?.ui));
   const manualOrderKey = useInboxStore((s) => JSON.stringify(s.clientState?.ui?.inbox_manual_order ?? null));
   const bucketByConv = useMemo(() => convBucketMap(bucketAssignments), [bucketAssignments]);
 
-  // The Priorities view: each status section sorted by rank, every row its rank.
-  const priorityView = useInboxPriorityView(viewMode);
+  // Every row its rank; with the Priority sort, the standing each group orders by.
+  const priorityView = useInboxPriorityView(arrangeSort === 'priority');
+  const sortPlaceOf = arrangeSort === 'priority' ? priorityView?.placeOf : undefined;
+  // One group's rows in the chosen sort (store/inboxArrange), as the desktop's panel and keyboard walk order them.
+  const arranged = useCallback(
+    (rows: InboxSession[]) => arrangeRows(rows, { sort: arrangeSort, oldestFirst }, { placeOf: sortPlaceOf }),
+    [arrangeSort, oldestFirst, sortPlaceOf],
+  );
 
   const { visibleSessions, sorted: sortedAll, subsByParent, questions, pinned, newSessions, needsInput, done, dormant, working, stashed: stashedSessions, dismissed: dismissedOnly, roleSessionsByLead } = placed;
   const activeSessions = useMemo(() => sortedAll.filter((s) => !s.is_deferred), [sortedAll]);
 
-  const chipMatches = useCallback((s: InboxSession) =>
-    chipMatchesSession(s, {
-      projectFilters: activeProjectFilter ? [{ id: activeProjectFilter, path: null, exclude: false }] : undefined,
-      bucketFilters: activeBucketFilter ? [{ id: activeBucketFilter, exclude: false }] : undefined,
-      bucketByConv,
-    }),
-    [activeProjectFilter, activeBucketFilter, bucketByConv]);
+  // The desktop's matcher (store chipFilterOpts): it resolves each session's
+  // project and priority rank, so project and Top N terms match too.
+  const priorityRanksKey = useInboxStore((s) => (activeProjectFilter ? priorityOrderSig(s) : ''));
+  const chipOpts = useMemo(
+    () => chipFilterOpts(useInboxStore.getState() as never, bucketByConv),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the filter fields and the ranks' signature are the wake; the body reads the store they describe
+    [activeProjectFilter, activeBucketFilter, bucketByConv, priorityRanksKey, sessionsSig],
+  );
+  const chipMatches = useCallback((s: InboxSession) => chipMatchesSession(s, chipOpts), [chipOpts]);
   const chipFilter = useCallback((items: InboxSession[]) => {
     if (!activeProjectFilter && !activeBucketFilter) return items;
     return items.filter(chipMatches);
@@ -362,15 +380,37 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   const rowMinute = Math.floor(coarseNow / 60_000);
 
   const dormantSplit = useDormantSplit(dormant, coarseNow, chipFilter);
-  // The split's under-lines belong to the status sections; other lenses draw rows as before.
-  const statusLens = viewMode !== 'recent' && viewMode !== 'time' && viewMode !== 'bucket' && viewMode !== 'plan';
+  // The split's under-lines belong to the status sections; other groupings draw rows as before.
+  const statusLens = !showFavorites && (viewMode === 'grouped' || viewMode === 'priorities');
 
+  // Schedules in the inbox (mirrors GlobalSessionPanel). The same per-user
+  // webList the badges/dock subscribe to (Convex dedupes), partitioned into one
+  // row per armed schedule plus the set of sessions absorbed behind those rows
+  // (resting loop homes + uneventful runs). All membership rules live in
+  // partitionTriggerInbox. schedules_seen_at is read as a scalar off clientState
+  // (never the whole singleton), same as showSubagents.
+  // Store-fed (StoreSyncBridge mounts useSyncTriggers): the schedule rows
+  // paint from the cached roster at boot instead of waiting a round-trip.
+  const { tasks: scheduleTaskRows, ready: schedulesReady } = useTriggers();
+  const scheduleTasks = (schedulesReady || scheduleTaskRows.length > 0 ? scheduleTaskRows : undefined) as TaskRow[] | undefined;
+  const schedulesSeenAt = useInboxStore((s) => s.clientState?.ui?.schedules_seen_at ?? 0);
+  const schedulePartition = useMemo(
+    () => partitionTriggerInbox(scheduleTasks, visibleSessions, {
+      sessionsWithQueuedMessages,
+      seenAt: schedulesSeenAt,
+      focusedId: currentSessionId,
+    }),
+    [scheduleTasks, visibleSessions, sessionsWithQueuedMessages, schedulesSeenAt, currentSessionId],
+  );
+  // The trigger bars under each card, as the ⋯ menu sets them (lib/cardBars).
+  const cardBars = useInboxStore((s) => resolveCardBars(s.clientState?.ui as never));
   // Read here once for every row (components/SessionItem InboxRowEnv).
   const reviveByConv = useInboxStore((s) => s.blockedReviveRequestedAt);
 
   const openRole = useCallback((roleShortId: string) => router.push(`/org/${roleShortId}`), [router]);
 
   const renderSessionItem = useCallback((s: InboxSession, underParent = false) => {
+    const activity = statusLens && !underParent ? dormantSplit.activity.get(s._id) : undefined;
     const row = (
     <SwipeableSessionItem
       key={s._id}
@@ -390,13 +430,16 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
       underParent={underParent}
       priorityRank={priorityView ? priorityView.rankOf(s) : undefined}
       subagents={subagentLinesByParent?.get(s._id)}
-      activity={statusLens && !underParent ? dormantSplit.activity.get(s._id) : undefined}
+      activity={activity}
     />
     );
+    // A card's trigger bars; a Dormant card's activity line speaks in their place, as on the desktop.
+    const bars = underParent || activity ? [] : cardBarLines(cardTriggerRows(schedulePartition.rows, s), cardBars);
+    const card = bars.length ? <RNView key={s._id}>{row}<CardBars lines={bars} /></RNView> : row;
     return s._id === heldKillId
-      ? <RNView key={s._id} style={styles.heldKill} pointerEvents="none">{row}</RNView>
-      : row;
-  }, [openSession, currentId, handleClose, handleSessionLongPress, openRole, rowMinute, reviveByConv, unreadByConv, roleSessionsByLead, heldKillId, placed, pendingSendIds, priorityView, subagentLinesByParent, statusLens, dormantSplit]);
+      ? <RNView key={s._id} style={styles.heldKill} pointerEvents="none">{card}</RNView>
+      : card;
+  }, [openSession, currentId, handleClose, handleSessionLongPress, openRole, rowMinute, reviveByConv, unreadByConv, roleSessionsByLead, heldKillId, placed, pendingSendIds, priorityView, subagentLinesByParent, statusLens, dormantSplit, schedulePartition, cardBars]);
 
   // Collapsible section — collapse state lives in the shared store's
   // synced folds (inboxFoldsOf). Every section passes the key web's rail gives
@@ -472,34 +515,20 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   const stashedCards = useMemo(() => hiddenBucketTree(filteredStashed).topLevel, [filteredStashed]);
   const filteredKilled = useMemo(() => chipFilter(dismissedOnly), [chipFilter, dismissedOnly]);
 
-  // Schedules in the inbox (mirrors GlobalSessionPanel). The same per-user
-  // webList the badges/dock subscribe to (Convex dedupes), partitioned into one
-  // row per armed schedule plus the set of sessions absorbed behind those rows
-  // (resting loop homes + uneventful runs). All membership rules live in
-  // partitionTriggerInbox. schedules_seen_at is read as a scalar off clientState
-  // (never the whole singleton), same as showSubagents.
-  // Store-fed (StoreSyncBridge mounts useSyncTriggers): the schedule rows
-  // paint from the cached roster at boot instead of waiting a round-trip.
-  const { tasks: scheduleTaskRows, ready: schedulesReady } = useTriggers();
-  const scheduleTasks = (schedulesReady || scheduleTaskRows.length > 0 ? scheduleTaskRows : undefined) as TaskRow[] | undefined;
-  const schedulesSeenAt = useInboxStore((s) => s.clientState?.ui?.schedules_seen_at ?? 0);
-  const schedulePartition = useMemo(
-    () => partitionTriggerInbox(scheduleTasks, visibleSessions, {
-      sessionsWithQueuedMessages,
-      seenAt: schedulesSeenAt,
-      focusedId: currentSessionId,
-    }),
-    [scheduleTasks, visibleSessions, sessionsWithQueuedMessages, schedulesSeenAt, currentSessionId],
-  );
   // Trigger absorption is no longer a client pass (sync-convergence C5): an
   // armed inject trigger or a live loop parks its home in DORMANT as data
   // (armed_trigger_kind / loop_state reach the shared classifier inside the
   // chokepoint), identically on web, mobile and the server. QUESTIONS renders
   // ahead of Needs You — same lift web ships; it was missing here.
-  // The Priorities view sorts each section by rank; Pinned keeps the person's own order in every view.
-  const { questions: filteredQuestions, newRows: statusNew, needsInput: statusNeedsInput, done: statusDone, dormant: statusSleeping, working: statusWorking } =
-    usePrioritySections(priorityView, useMemo(() => chipFilter(questions), [chipFilter, questions]), filteredNew, filteredNeedsInput, filteredDone, filteredSleeping, railWorking);
-  const statusShipping = useMemo(() => (priorityView ? priorityView.sort(filteredShipping) : filteredShipping), [priorityView, filteredShipping]);
+  // Each status section in the chosen sort; Pinned keeps the person's own order in every view.
+  const filteredQuestions = useMemo(() => chipFilter(questions), [chipFilter, questions]);
+  const statusQuestions = useMemo(() => arranged(filteredQuestions), [arranged, filteredQuestions]);
+  const statusNew = useMemo(() => arranged(filteredNew), [arranged, filteredNew]);
+  const statusNeedsInput = useMemo(() => arranged(filteredNeedsInput), [arranged, filteredNeedsInput]);
+  const statusDone = useMemo(() => arranged(filteredDone), [arranged, filteredDone]);
+  const statusSleeping = useMemo(() => arranged(filteredSleeping), [arranged, filteredSleeping]);
+  const statusWorking = useMemo(() => arranged(railWorking), [arranged, railWorking]);
+  const statusShipping = useMemo(() => arranged(filteredShipping), [arranged, filteredShipping]);
 
   // The decisions in the person's queue, each by its own question: the
   // authored asks web's Decisions section lists (needsYouItems sets the ones
@@ -514,9 +543,24 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     const rows = useInboxStore.getState().sessions as Record<string, InboxSession | undefined>;
     return asked.filter((d) => { const row = rows[d.conversationId] ?? d.session; return !!row && chipMatches(row); });
   }, [decisionQueue, activeProjectFilter, activeBucketFilter, chipMatches]);
-  // The block is in the list in the status and priority views; elsewhere the
-  // badge beside the title carries the count.
-  const needsYouListed = viewMode === 'grouped' || viewMode === 'priorities';
+  // The block is in the list in the status sections; elsewhere the badge
+  // beside the title carries the count.
+  const needsYouListed = !showFavorites && (viewMode === 'grouped' || viewMode === 'priorities');
+
+  // The lens groups, the Browser list, the Favorites shelf and what Group by
+  // and Sort by offer (hooks/useInboxLenses).
+  const { lensView, browserView, allFavorites, arrangeOptions } = useInboxLenses({
+    showFavorites, viewMode, arrange: { sort: arrangeSort, oldestFirst }, sortPlaceOf, arranged, chipMatches,
+    sessionsSig, coarseNow, buckets, bucketByConv, planRows, placed, triggerRows: schedulePartition.rows, activeSessions,
+    lensRows: [filteredPinned, filteredNew, filteredQuestions, filteredNeedsInput, filteredDone, filteredDormant, filteredWorking],
+    hidden: [filteredStashed, filteredKilled],
+  });
+  // The cards the Filter counts, the desktop's: the asking rows and the
+  // status sections' cards (placed.sorted also holds the asking rows).
+  const countRows = useMemo(
+    () => (showFavorites ? allFavorites : [...questions, ...pinned, ...newSessions, ...needsInput, ...done, ...dormant, ...working]),
+    [showFavorites, allFavorites, questions, pinned, newSessions, needsInput, done, dormant, working],
+  );
 
   const listData = useMemo((): InboxListItem[] => {
     const sections: InboxListItem[][] = [];
@@ -538,7 +582,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
         </RNView>
       ) }];
     }
-    if (activeSessions.length === 0) {
+    if (activeSessions.length === 0 && !showFavorites) {
       return [{ kind: 'node', key: 'empty', node: (
         <RNView style={styles.emptyInbox}>
           <FontAwesome name="inbox" size={32} color={Theme.textMuted0} />
@@ -549,12 +593,32 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     }
     const countOf = (shown: InboxSession[], full: InboxSession[], n: number) =>
       sectionHeaderCount(shown, full, n, showSubagents);
-    // Flat views: one "All" run ordered by the shared comparator — "recent"
-    // reshuffles on activity, "time" is a stable creation chronology honoring
-    // any manual order dragged on desktop.
+    // A lens group's heading colour, as the desktop marks it.
+    const toneColor = (g: LensGroup) => g.tone === 'label' ? labelHexColor(g.label)
+      : g.tone === 'other' ? Theme.textMuted0 : g.tone === 'plan' ? '#2dd4bf' : g.tone === 'goal' ? Theme.violet : Theme.cyan;
+    // Favorites (the ⋯ menu): the kept sessions, pinned first, then by
+    // folder, the filter narrowing them.
+    if (showFavorites) {
+      const kept = allFavorites.filter(chipMatches);
+      if (kept.length === 0) {
+        return [{ kind: 'node', key: 'empty', node: (
+          <RNView style={styles.emptyInbox}>
+            <Feather name="star" size={28} color={Theme.textMuted0} />
+            <RNText style={styles.emptyText}>{activeProjectFilter || activeBucketFilter ? 'No favorites here' : 'No favorites yet'}</RNText>
+          </RNView>
+        ) }];
+      }
+      sections.push(renderSection('Pinned', kept.filter((x) => x.is_pinned), Theme.magenta, 'favpinned'));
+      for (const { name, items } of groupSessionsForLabelView(kept.filter((x) => !x.is_pinned), {}, {}).projectGroups)
+        sections.push(renderSection(name, items, name === 'other' ? Theme.textMuted0 : labelHexColor(name), `favproj_${name}`));
+      return sections.flat();
+    }
+    // No groups: one "All" run, by recent activity, by creation (honoring any
+    // manual order dragged on desktop), or by priority rank.
     if (viewMode === "recent" || viewMode === "time") {
       const flat = flatViewSessions(sortedAll, subsByParent, {
-        mode: viewMode,
+        mode: arrangeSort === 'priority' ? 'priority' : viewMode,
+        priorityPlaceOf: sortPlaceOf,
         showSubagents,
         focusedId: currentSessionId,
         manualOrder: useInboxStore.getState().clientState?.ui?.inbox_manual_order,
@@ -565,32 +629,22 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
       });
       return flatAllItems(flat, subsByParent, { collapsed: !!collapsedSections?.all, color: Theme.cyan, meId: useInboxStore.getState().currentUser?._id?.toString() ?? null, titleOf: sessionTitle });
     }
-    // Label / plan lenses: pinned stays its own top section (pin is urgency,
-    // not theme); the active set regroups by label or plan, with unfiled
-    // sessions falling to auto-derived project groups — exactly web's layout.
-    if (viewMode === "bucket" || viewMode === "plan") {
-      const active = [...filteredQuestions, ...filteredNew, ...statusNeedsInput, ...statusDone, ...filteredDormant, ...filteredWorking];
-    sections.push(renderSection("Pinned", filteredPinned, Theme.magenta, "pinned"));
-      if (viewMode === "bucket") {
-        const { labelGroups, projectGroups } = groupSessionsForLabelView(active, buckets, bucketByConv);
-        for (const { bucket, items } of labelGroups)
-          sections.push(renderSection(bucket.name, items, labelHexColor(bucket.name), `bucket_${bucket._id}`));
-        for (const { name, items } of projectGroups)
-          sections.push(renderSection(name, items, name === "other" ? Theme.textMuted0 : labelHexColor(name), `bucketproj_${name}`));
-      } else {
-        const st = useInboxStore.getState();
-        const { planGroups, projectGroups } = groupSessionsByPlan(active, { plans: planRows ?? undefined, placements: placed.placements, sessions: st.sessions, now: coarseNow });
-        for (const { key, label, items } of planGroups)
-          sections.push(renderSection(label, items, "#2dd4bf", `plan_${key}`));
-        for (const { name, items } of projectGroups)
-          sections.push(renderSection(name, items, name === "other" ? Theme.textMuted0 : labelHexColor(name), `planproj_${name}`));
-      }
+    // Browser: the sessions with a tab open, one run.
+    if (browserView) {
+      sections.push(renderSection('Browser', browserView, Theme.cyan, 'browser'));
+      return sections.flat();
+    }
+    // The lenses (label, plan, project, goal, reports, machine, trigger):
+    // the active set regrouped, each group in the chosen sort with its pins
+    // leading, the folder tier after (lib/inboxLensGroups).
+    if (lensView) {
+      for (const g of lensView) sections.push(renderSection(g.label, g.items, toneColor(g), g.key));
       return sections.flat();
     }
     // What waits on the person leads, in one block that never folds: each
     // decision in their queue by its question, the sessions that asked
     // outside it, then Needs You's rows. The count is the block's lines.
-    sections.push(withSharedBlockers(statusNeedsInput, countOf(statusNeedsInput, needsInput, sectionCounts.needsInput), (g) => <SharedBlockerCard group={g} onOpen={openSession} />, (rows, n, lead) => needsYouItems({ decisions, asking: filteredQuestions, rows, count: n, lead, color: Theme.accent })));
+    sections.push(withSharedBlockers(statusNeedsInput, countOf(statusNeedsInput, needsInput, sectionCounts.needsInput), (g) => <SharedBlockerCard group={g} onOpen={openSession} />, (rows, n, lead) => needsYouItems({ decisions, asking: statusQuestions, rows, count: n, lead, color: Theme.accent })));
     // The header number is the section COUNT while no chip narrows the list
     // and the nested rows are on screen; shared sectionHeaderCount, so this
     // inbox and the web panel can't drift.
@@ -609,7 +663,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     sections.push(renderSection('Sleeping', statusSleeping, Theme.blue, "dormant", plus(dormantCount, -moved([...filteredDormantWorking, ...filteredShipping]))));
     return sections.flat();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- sessionsSig gates the sessions map; manualOrderKey gates the getState() manual-order read
-  }, [activeSessions, sessionsSig, sessionsFirstLoad, hydrated, filteredQuestions, filteredPinned, statusWorking, statusNeedsInput, decisions, statusDone, statusSleeping, statusShipping, filteredWorking, filteredDormant, filteredDormantWorking, filteredShipping, filteredNew, statusNew, renderSection, openSession, viewMode, sortedAll, subsByParent, showSubagents, subagentFilter, oldestFirst, manualOrderKey, currentSessionId, chipMatches, buckets, bucketByConv, sectionCounts, pinned, newSessions, needsInput, done, dormant, working, appearance, unreadByConv, coarseNow, planRows, placed]);
+  }, [showFavorites, allFavorites, arranged, arrangeSort, sortPlaceOf, browserView, lensView, statusQuestions, activeProjectFilter, activeBucketFilter, activeSessions, sessionsSig, sessionsFirstLoad, hydrated, filteredQuestions, filteredPinned, statusWorking, statusNeedsInput, decisions, statusDone, statusSleeping, statusShipping, filteredWorking, filteredDormant, filteredDormantWorking, filteredShipping, filteredNew, statusNew, renderSection, openSession, viewMode, sortedAll, subsByParent, showSubagents, subagentFilter, oldestFirst, manualOrderKey, currentSessionId, chipMatches, buckets, bucketByConv, sectionCounts, pinned, newSessions, needsInput, done, dormant, working, appearance, unreadByConv, coarseNow, planRows, placed]);
 
   // The schedules, the stashed and the closed: one line under the list.
   const ListFooter = useMemo(() => (
@@ -626,18 +680,12 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     />
   ), [schedulePartition, filteredStashed, stashedCards, filteredKilled, openSession, handleRestore, confirmKillAllStashed, heldKillId, reviewedKillOf]);
 
-  // What the inbox is narrowed to, named in the title: a label or a project
-  // picked in the slide-out panel. The clear mark beside it goes back to all.
-  const filterBucket = activeBucketFilter ? buckets[activeBucketFilter] : undefined;
-  const filterName = filterBucket?.name ?? activeProjectFilter ?? null;
-  const filterColor = filterBucket ? labelHexColor(filterBucket.name) : activeProjectFilter ? projectColor(activeProjectFilter) : undefined;
-  const clearFilter = useCallback(() => {
-    void Haptics.selectionAsync();
-    setActiveBucketFilter(null);
-    setActiveProjectFilter(null);
-  }, [setActiveBucketFilter, setActiveProjectFilter]);
-  // The number beside the title is what the headings under it add up to.
+  // What the inbox is narrowed to, named in the title with its mark: the
+  // filter picked in the Filter menu, else the Favorites shelf. The clear
+  // mark beside it goes back to the whole inbox.
+  const face = useFilterFace();
   const shownCount = useMemo(() => listHeaderTotal(listData), [listData]);
+
 
   // Pull-to-reveal: the list opens scrolled past a search row that sits above
   // its first section, so a short pull shows it and a longer one refreshes.
@@ -663,15 +711,8 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
         {/* The ☰ opens the app menu. In a conversation's panel the menu sits
             behind the tabs, so it leaves for the inbox tab with it open. */}
         <MenuButton onPress={panel ? onOpenMenu : undefined} />
-        {filterName ? (
-          <RNView style={styles.filterTitle}>
-            <RNView style={[styles.filterDot, { backgroundColor: filterColor }]} />
-            <RNText style={[styles.headerTitle, styles.headerTitleShrink]} numberOfLines={1} onPress={panel ? onExit : () => setAppMenuOpen(true)}>{filterName}</RNText>
-            {shownCount > 0 && !isSearching && <RNText style={styles.headerCount}>{shownCount}</RNText>}
-            <TouchableOpacity onPress={clearFilter} hitSlop={10} accessibilityLabel="Show all sessions">
-              <Feather name="x-circle" size={17} color={Theme.textMuted0} />
-            </TouchableOpacity>
-          </RNView>
+        {face || showFavorites ? (
+          <FilterTitle countRows={countRows} bucketByConv={bucketByConv} favoritesCount={allFavorites.length} searching={isSearching} onPress={panel ? onExit : undefined} titleStyle={styles.headerTitle} countStyle={styles.headerCount} />
         ) : (
           <>
             <RNText style={styles.headerTitle} onPress={panel ? onExit : undefined}>Inbox</RNText>
@@ -685,7 +726,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
         )}
         {/* Title-side badges (counts that link elsewhere) sit here; the
             panel's narrow header moves them down beside the order. */}
-        {!isSearching && !panel && !needsYouListed && <DecisionsBadge />}
+        {!isSearching && !needsYouListed && <DecisionsBadge />}
         <RNView style={{ flex: 1 }} />
         {!searchOpen && (
           <TouchableOpacity
@@ -700,7 +741,16 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
         )}
       </RNView>
 
-      {!isSearching && (panel ? <InboxLensBar placed={placed} stacked accessory={needsYouListed ? undefined : <DecisionsBadge />} /> : <InboxLensBar placed={placed} />)}
+      {!isSearching && (
+        <InboxControls
+          groups={arrangeOptions.groups}
+          sorts={arrangeOptions.sorts}
+          countRows={countRows}
+          bucketByConv={bucketByConv}
+          subsByParent={subsByParent}
+          compact={panel}
+        />
+      )}
 
       {(searchOpen || searchQuery.length > 0) && (
         <RNView style={styles.searchContainer}>
@@ -796,9 +846,6 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     fontWeight: '700',
     color: Theme.text,
   },
-  headerTitleShrink: {
-    flexShrink: 1,
-  },
   // The open count beside the title: a quiet figure, so the eye goes to the
   // rows that wait rather than the total.
   headerCount: {
@@ -806,17 +853,6 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     fontWeight: '500',
     color: Theme.textMuted0,
     fontVariant: ['tabular-nums'],
-  },
-  filterTitle: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    flexShrink: 1,
-  },
-  filterDot: {
-    width: 9,
-    height: 9,
-    borderRadius: 5,
   },
   headerIconBtn: {
     width: 34,
