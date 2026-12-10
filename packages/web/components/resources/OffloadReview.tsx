@@ -8,7 +8,7 @@
 // (offloadReviewState.ts), which the phone's offload screen runs too. Once
 // Move is pressed the panel follows that launch (OffloadProgress).
 import React from "react";
-import { AlertTriangle, Check, ChevronDown, ChevronRight, Cloud, Laptop, RotateCcw, X } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, ChevronRight, Cloud, Laptop, RotateCcw, Square, X } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { isRowActive, isRowTerminal } from "../../lib/migrationPlan";
 import { MigrationStatusPill } from "../MigrationStatusPill";
@@ -197,13 +197,17 @@ function CandidateRow({ c, title, checked, elsewhere, onCheck, rehearsal, bring,
   );
 }
 
-/** A session doing real work that cannot move: what it costs here, why it stays, and background priority to make it give way. */
-function StayingRow({ s, title, disabled, onBackground }: { s: StayingSession; title: string; disabled?: string; onBackground?: (on: boolean) => void }) {
+/** A session doing real work that cannot move: what it costs here, why it stays, and what can relieve the machine right here: open it, stop it, or run it at background priority. */
+function StayingRow({ s, title, disabled, onOpen, onStop, onBackground }: {
+  s: StayingSession; title: string; disabled?: string; onOpen?: () => void; onStop?: () => void; onBackground?: (on: boolean) => void;
+}) {
   const applied = s.background && s.lowered > 0;
   return (
     <div className="flex items-center gap-3 px-3.5 py-2.5" data-staying={s.sessionId}>
       <span className="min-w-[6rem] flex-1">
-        <span className="block truncate text-[13px] text-sol-text">{title}</span>
+        {onOpen
+          ? <button type="button" onClick={onOpen} title="Open the session" className="block w-full truncate text-left text-[13px] text-sol-text hover:underline">{title}</button>
+          : <span className="block truncate text-[13px] text-sol-text">{title}</span>}
         <span className="block truncate text-meta text-sol-text-dim" title={s.reason}>{s.reason}</span>
       </span>
       <span className="shrink-0 text-meta tabular-nums text-sol-text-dim">{fmtCpu(s.cpu)} · {fmtBytes(s.rss)}</span>
@@ -220,6 +224,18 @@ function StayingRow({ s, title, disabled, onBackground }: { s: StayingSession; t
         )}
       >
         {applied && <Check className="h-3 w-3 text-sol-cyan" />}Background
+      </button>
+      <button
+        type="button"
+        disabled={!onStop}
+        title={disabled ?? "Stop its agent and kill the session (undo brings it back)"}
+        onClick={onStop}
+        className={cn(
+          "inline-flex shrink-0 items-center gap-1 rounded-full border border-sol-border/40 px-2 py-0.5 text-meta text-sol-text-muted transition-colors hover:border-sol-red/50 hover:text-sol-red disabled:cursor-not-allowed disabled:opacity-40",
+          modernChip({ active: false }),
+        )}
+      >
+        <Square className="h-2.5 w-2.5" />Stop
       </button>
     </div>
   );
@@ -390,6 +406,8 @@ export function OffloadReview({ plan: livePlan, sessions, sourceName, now, initi
                       s={st}
                       title={titleOf(st.sessionId)}
                       disabled={actionsDisabledReason}
+                      onOpen={actions?.onOpenSession ? () => actions.onOpenSession!(st.sessionId) : undefined}
+                      onStop={actions?.onStopSession && !actionsDisabledReason ? () => actions.onStopSession!(st.sessionId) : undefined}
                       onBackground={setBackground ? (on) => setBackground(st.sessionId, on) : undefined}
                     />
                   ))}

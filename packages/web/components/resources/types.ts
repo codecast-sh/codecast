@@ -169,6 +169,8 @@ export type OffloadRehearsal =
  */
 export type ResourceActions = {
   onOpenSession?: (sessionId: string) => void;
+  /** Kill a session the way the sidebar does: its agent stops, with undo. */
+  onStopSession?: (sessionId: string) => void;
   onPark?: (sessionIds: string[]) => void;
   onResume?: (sessionIds: string[]) => void;
   onPreflight?: (selections: OffloadSelection[]) => void;
