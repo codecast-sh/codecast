@@ -17801,7 +17801,7 @@ export function rebootPersistence(): void {
 // state that is live.
 if (!survivingInboxStore) bootPersistence();
 // The rail's filter and Favorites view survive a reload on this device.
-if (!survivingInboxStore) watchRailFilter(useInboxStore, (st: InboxStoreState) => { const projectOf = projectOfFromState(st); return (s: InboxSession) => projectAxisKeys(s, projectOf); });
+if (!survivingInboxStore) watchRailFilter(useInboxStore);
 
 // A server-deleted session that was open when the prune ran is dropped as soon
 // as the view moves off it (dropSessionInDraft deferred it).
