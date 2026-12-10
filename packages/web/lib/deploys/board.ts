@@ -271,14 +271,21 @@ export function runState(run: Pick<ShippingRun, "status" | "fail_reason" | "gate
   return { word: node || "Starting", tone: "yellow" };
 }
 
+export type RunWordTarget = { decision: string } | { session: string } | { run: string };
+
 /**
- * What a run's state word opens when it waits on someone: its own decision; the card its session asked a person with,
- * when the store holds it; else that session, where the ask is. Null: plain words.
+ * What a run's state word opens when it waits on someone or has stopped: its own decision; the card its session asked
+ * a person with, when the store holds it; else that session, where the ask is. A stopped run opens the decision whose
+ * dismissal or withdrawal stopped it, where Ask again is, else its own page. Null: a moving run, plain words.
  */
-export function runWordTarget(r: Pick<ShippingRun, "status" | "gate_decision_short_id" | "waiting_on_session">, ask: SessionAsk | null): { decision: string } | { session: string } | null {
+export function runWordTarget(r: Pick<ShippingRun, "_id" | "status" | "gate_decision_short_id" | "gate_decision_status" | "waiting_on_session">, ask: SessionAsk | null): RunWordTarget | null {
   const wait = r.waiting_on_session;
   if (wait?.blocked && ask?.open !== false) return ask?.short_id ? { decision: ask.short_id } : { session: wait.conversation_id };
   if (r.status === "paused" && r.gate_decision_short_id) return { decision: r.gate_decision_short_id };
+  if (r.status === "failed") {
+    const unanswered = r.gate_decision_status === "dismissed" || r.gate_decision_status === "withdrawn";
+    return r.gate_decision_short_id && unanswered ? { decision: r.gate_decision_short_id } : { run: r._id };
+  }
   return null;
 }
 

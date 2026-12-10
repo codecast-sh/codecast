@@ -1,8 +1,9 @@
 // An open pull request's way to production, on its own page: the same PR · CI · Review · Merge stepper and words its
 // card on the Deploys page draws (components/deploys/ShipTrack), read from its Ship run when one carries it, else from
-// what GitHub says of it. Beside it the press it calls for (Ship when no run carries it, the decision a waiting run
-// asks for), where it goes once merged, its shepherd, and the way to its card on the Deploys page, always there for a
-// reader on the team. A merged pull request has the Production band instead (PRDeploy).
+// what GitHub says of it. Beside it the one press it calls for (Ship when no run carries it; the decision or ask a
+// waiting run is held on; the dismissed decision, where Ask again is, or the run page of a stopped run), where it goes
+// once merged, its shepherd, and the quieter way to its card on the Deploys page, always there for a reader on the team.
+// A merged pull request has the Production band instead (PRDeploy).
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
@@ -10,15 +11,22 @@ import { normalizeRepository } from "@codecast/shared/contracts";
 import { onPrHead } from "@codecast/shared/contracts/deployTargets";
 import type { PrDeployModel } from "../../hooks/usePrDeploy";
 import { useShipping } from "../../hooks/useSyncShipping";
-import { CHANGE_STEPS, isMerged, prState, prStepper, runState, runWordTarget, stepper, trackFor } from "../../lib/deploys/board";
+import { CHANGE_STEPS, isMerged, prState, prStepper, runState, runWordTarget, stepper, trackFor, type RunWordTarget } from "../../lib/deploys/board";
 import { teamWorkspaceKey } from "../../lib/workspaceScope";
 import { deploysFocusHref } from "../../lib/deploys/focus";
 import { ShipTrack } from "../deploys/ShipTrack";
-import { RunWord } from "../deploys/ShippingColumn";
+import { RunWord, runTargetHref } from "../deploys/ShippingColumn";
 import { useSessionAsk } from "../../hooks/useJourneyViewer";
 import { EntityIdPill } from "../EntityIdPill";
 import { ShipControl } from "../ShipControl";
 import { PRShipsTo } from "./PRDeploy";
+
+/** What the strip's press says for where a waiting or stopped run's target opens (board runWordTarget). */
+function pressWord(to: RunWordTarget, run: { status: string; waiting_on_session?: { blocked?: boolean } | null }): string {
+  if ("run" in to) return "Open run";
+  if ("session" in to || run.waiting_on_session?.blocked) return "Answer";
+  return run.status === "failed" ? "Ask again" : "Decide";
+}
 
 export function PRShipStrip({ pr, model, shepherd, authed, runVerdict }: {
   pr: any;
@@ -50,7 +58,7 @@ export function PRShipStrip({ pr, model, shepherd, authed, runVerdict }: {
   const deploysHref = model.teamId ? deploysFocusHref({ team: model.teamId, repository: model.repository, target: model.shipsTo?.[0]?.target.name ?? null, focus: { kind: "pr", pr: model.number } }) : null;
   const goesTo = model.declares && model.shipsTo?.length ? <PRShipsTo model={model} /> : null;
   return (
-    <section className="pr-rise pr-ship mt-3" style={{ ["--d" as string]: "240ms" }} data-pr-ship={run ? "run" : "pr"} aria-label="Shipping">
+    <section className="pr-rise pr-ship mt-3" style={{ ["--d" as string]: "240ms" }} data-pr-ship={run ? "run" : "pr"} data-tone={state.tone} aria-label="Shipping">
       <span className="pr-ship-label text-mark uppercase tracking-wider text-sol-text-dim">Shipping</span>
       <div className="pr-ship-body">
         <div className="pr-ship-line">
@@ -58,6 +66,11 @@ export function PRShipStrip({ pr, model, shepherd, authed, runVerdict }: {
           <span className="pr-ship-act">
             {/* Only once this window has read the runs itself: a press on a cached answer could start a second run. */}
             {authed && !run && (live || failed || !model.teamId) ? <ShipControl target={{ kind: "pull_request", id: String(pr._id) }} size="compact" /> : null}
+            {to && run ? (
+              <Link href={runTargetHref(to)} className="pr-ship-press" data-pr-ship-act>
+                {pressWord(to, run)}
+              </Link>
+            ) : null}
             {deploysHref ? (
               <Link href={deploysHref} className="pr-ship-deploys" data-pr-ship-deploys>
                 Open on Deploys<ArrowUpRight className="w-3.5 h-3.5" aria-hidden />
