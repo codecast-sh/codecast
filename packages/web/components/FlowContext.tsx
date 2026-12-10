@@ -17,7 +17,7 @@ import { compactAge } from "../lib/threadState";
 import { formatRunDuration, outputFacts, scriptLine } from "../lib/workflowRun";
 import { useCoarseNow } from "../hooks/useCoarseNow";
 import { useInboxStore } from "../store/inboxStore";
-import { runHref } from "../lib/decisionLinks";
+import { focusDecisionCard, onDecisionLinkClick, runHref } from "../lib/decisionLinks";
 import { useTaskRuns } from "../hooks/useSyncRuns";
 
 const MARK: Record<StationState, { icon: React.ComponentType<{ className?: string }>; color: string; ring: string }> = {
@@ -81,10 +81,12 @@ export function FlowContextOf({ run: given, focus: givenFocus, className }: { ru
   const go = (i: number) => {
     const h = ctx.stations[i]?.href;
     if (i === ctx.focus && h) setPeek(null);
-    else if (h) { setPeek(null); router.push(h); }
+    else if (h) { setPeek(null); if (!(h.startsWith("/decisions/") && focusDecisionCard(h.slice("/decisions/".length)))) router.push(h); }
     else setPeek(i);
   };
   const standing = runStanding(run, ctx);
+  const atHref = ctx.at >= 0 ? ctx.stations[ctx.at]?.href : undefined;
+  const gateHref = run.status === "paused" && atHref?.startsWith("/decisions/") ? atHref : undefined;
   const open = peek != null ? ctx.stations[peek] : null;
   const alive = run.status === "running" || run.status === "paused" || run.status === "pending";
   const age = !alive && run.updated_at ? compactAge(now - run.updated_at) : null;
@@ -106,7 +108,12 @@ export function FlowContextOf({ run: given, focus: givenFocus, className }: { ru
         <div className="flex items-center gap-1.5 min-w-0 max-w-full">
           <GitBranch className="w-3.5 h-3.5 shrink-0 text-sol-violet" />
           <Link href={runHref(run._id)} className="min-w-0 max-w-[16rem] truncate font-medium text-sol-violet hover:underline" title={`${name} · open the run`}>{name}</Link>
-          <span className={`shrink-0 max-w-[12rem] truncate ${MARK[standing.state].color}`} title={standing.words}>{standing.words}</span>
+          {gateHref ? (
+            // "waiting at Decide" leads to the decision: its card on this page when the page draws it, else its page.
+            <Link href={gateHref} onClick={onDecisionLinkClick(gateHref)} className={`shrink-0 max-w-[12rem] truncate hover:underline ${MARK[standing.state].color}`} title={`${standing.words} · open the decision`} data-flow-gate-link>{standing.words}</Link>
+          ) : (
+            <span className={`shrink-0 max-w-[12rem] truncate ${MARK[standing.state].color}`} title={standing.words}>{standing.words}</span>
+          )}
           {age && <span className="shrink-0 tabular-nums text-sol-text-dim" title={new Date(run.updated_at).toLocaleString()}>{age} ago</span>}
           {ctx.lineChanged && (
             <span className="shrink-0 whitespace-nowrap text-sol-orange" title="This run ran an earlier version of the flow; its stations are the ones it ran" data-line-changed>
@@ -212,7 +219,7 @@ function StationChip({ s, name, here, onPeek }: { s: FlowStation; name?: string;
   );
   const cls = `inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border whitespace-nowrap hover:bg-sol-bg-alt hover:text-sol-text ${tone}`;
   return s.href ? (
-    <Link href={s.href} className={cls} title={title} aria-current={here ? "step" : undefined}>{body}</Link>
+    <Link href={s.href} onClick={onDecisionLinkClick(s.href)} className={cls} title={title} aria-current={here ? "step" : undefined}>{body}</Link>
   ) : (
     <button type="button" onClick={onPeek} className={cls} title={title} aria-current={here ? "step" : undefined} aria-expanded={here}>{body}</button>
   );

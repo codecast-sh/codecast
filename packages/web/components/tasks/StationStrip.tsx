@@ -8,7 +8,7 @@ import { classifySession, sessionWorkState, useTrackedStore, type TaskItem } fro
 import { useTeamTaskStatusList, statusVisual } from "../../lib/taskStatuses";
 import { useRunWorkflow, useWorkflowRun } from "../../hooks/useSyncWorkflows";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
-import { decisionHref } from "../../lib/decisionLinks";
+import { decisionHref, onDecisionLinkClick } from "../../lib/decisionLinks";
 import { ORG_STATE_META } from "../org/orgMeta";
 import { useTaskHold } from "../../hooks/useTaskDecisions";
 import { useLineForks } from "../../hooks/useLineForks";
@@ -124,6 +124,7 @@ export function StationStrip({ task, embedded, aside }: { task: TaskItem & LineT
                 {isCur && held && (
                   <Link
                     href={decisionHref(held)}
+                    onClick={onDecisionLinkClick(decisionHref(held))}
                     className={`ml-1 inline-flex items-center gap-1 px-1.5 py-px rounded border border-sol-yellow/40 text-meta text-sol-yellow hover:bg-sol-yellow/10 ${modernPill({ tone: "yellow" })}`}
                     title={`Held here by ${held.short_id ?? "a decision"}: ${held.question}`}
                     data-held-by={held.short_id ?? held._id}

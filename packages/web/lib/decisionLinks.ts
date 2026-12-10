@@ -8,6 +8,28 @@ export function decisionHref(d: Pick<SessionDecisionItem, "_id" | "short_id">): 
   return `/decisions/${d.short_id ?? d._id}`;
 }
 
+// A decision's answer card drawn on this page (TaskDecisions marks each with its refs), scrolled into view and marked a
+// moment: a pointer to the decision on a task page answers there instead of leaving for the decision's page. False when
+// this page draws no card for it, so the pointer opens the decision's page as before (ct-108164).
+export function focusDecisionCard(ref: string): boolean {
+  if (typeof document === "undefined" || !/^[\w-]+$/.test(ref)) return false;
+  const card = document.querySelector<HTMLElement>(`[data-decision-card-refs~="${ref}"]`);
+  if (!card) return false;
+  card.scrollIntoView({ block: "center", behavior: "smooth" });
+  card.setAttribute("data-decision-card-focused", "");
+  window.setTimeout(() => card.removeAttribute("data-decision-card-focused"), 1600);
+  return true;
+}
+
+// The click handler for a link to a decision's page: a plain click on a page that draws the decision's card brings the
+// card into view and stays; a modified click (new tab) and a page without the card follow the link.
+export function onDecisionLinkClick(href: string) {
+  return (e: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; button: number; preventDefault: () => void }) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0 || !href.startsWith("/decisions/")) return;
+    if (focusDecisionCard(href.slice("/decisions/".length))) e.preventDefault();
+  };
+}
+
 // The asking session's name without an id the card already shows in its own
 // chip (a change card's task), so a header never says it twice. A name that
 // is nothing but the id keeps it.
