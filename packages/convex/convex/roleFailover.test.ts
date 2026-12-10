@@ -279,3 +279,66 @@ test("a standing session that is a registered one is never failed over", async (
   expect((await w.t.run((ctx: any) => ctx.db.get(w.conv))).owner_device_id).toBe("jason-mac");
   expect(await notices(w.t, w.seed.ashot)).toEqual([]);
 });
+
+// ct-108562 (Dec 7-8): Jason's personal leads (Investing, Aliveness, Upkeep)
+// failed over onto Union machines running under Ashot's account, because the
+// candidate hosts were every team machine shared with the owner, whatever the
+// session's workspace. A session fails over only inside its own workspace.
+async function personalWorld() {
+  const t = convexTest(schema, modules);
+  const now = Date.now();
+  const seed = await t.run(async (ctx) => {
+    const ashot = await ctx.db.insert("users", { name: "Ashot" });
+    const jason = await ctx.db.insert("users", { name: "Jason" });
+    const union = await ctx.db.insert("teams", { name: "Union", features: { org: true }, invite_code: "union-ws", created_at: now });
+    const other = await ctx.db.insert("teams", { name: "Other", features: { org: true }, invite_code: "other-ws", created_at: now });
+    for (const team of [union, other]) {
+      await ctx.db.insert("team_memberships", { team_id: team, user_id: ashot, role: "admin", joined_at: now });
+      await ctx.db.insert("team_memberships", { team_id: team, user_id: jason, role: "member", joined_at: now });
+    }
+    await ctx.db.insert("devices", { user_id: jason, device_id: "jason-mac", label: "Jason's MacBook", platform: "darwin", last_seen: now - ROLE_FAILOVER_QUIET_MS - MIN });
+    // Ashot's always-on box, shared to Union only.
+    await ctx.db.insert("devices", { user_id: ashot, device_id: "union-box", label: "union-box", platform: "linux", is_remote: true, last_seen: now - 10_000 });
+    await ctx.db.insert("device_shares", { user_id: ashot, device_id: "union-box", team_id: union, shared_at: now });
+    return { ashot, jason, union, other };
+  });
+  const standing = async (asUser: any, userId: any, roleArgs: any, sessionId: string) => {
+    const role = await asUser.mutation(anyApi.orgRoles.create, { provision: false, ...roleArgs });
+    const conv = await t.run(async (ctx) => {
+      const bot = await ctx.db.insert("users", { name: roleArgs.name, is_bot: true });
+      const conv = await ctx.db.insert("conversations", {
+        user_id: userId, ...(roleArgs.team_id ? { team_id: roleArgs.team_id } : {}), agent_type: "claude_code", session_id: sessionId,
+        started_at: now - 3_600_000, updated_at: now - 3_600_000, message_count: 10, is_private: !roleArgs.team_id, status: "active",
+        owner_device_id: "jason-mac", project_path: "/Users/jason/src/life",
+      } as any);
+      const anchor = await ctx.db.insert("anchors", { ...(roleArgs.team_id ? { scope_type: "team", team_id: roleArgs.team_id } : { scope_type: "user", scope_user_id: userId }), bot_user_id: bot, host_user_id: userId, conversation_id: conv, name: roleArgs.name, status: "active", org_role_id: role._id, created_at: now } as any);
+      await ctx.db.patch(role._id, { anchor_id: anchor });
+      await ctx.db.patch(conv, { standing_role_id: role._id, anchor_id: anchor } as any);
+      await ctx.db.insert("pending_messages", { conversation_id: conv, from_user_id: userId, owner_user_id: userId, content: "wake: check the area", status: "pending", origin: "scheduler", created_at: now - 30 * MIN, retry_count: 0 } as any);
+      return conv;
+    });
+    return { role, conv };
+  };
+  return { t, now, seed, standing };
+}
+
+test("a personal role never fails over onto a team machine shared to its owner", async () => {
+  const w = await personalWorld();
+  const asJason = w.t.withIdentity({ subject: `${w.seed.jason}|test` });
+  const { role, conv } = await w.standing(asJason, w.seed.jason, { name: "Investing", handle: "investing" }, "sess-investing");
+  const out = await sweep(w.t, w.now);
+  expect(out.outcomes).toEqual([expect.objectContaining({ handle: "investing", moved: false })]);
+  const after = await w.t.run(async (ctx: any) => ({ conv: await ctx.db.get(conv), role: await ctx.db.get(role._id) }));
+  expect(after.conv.owner_device_id).toBe("jason-mac");
+  expect(String(after.conv.user_id)).toBe(String(w.seed.jason));
+  expect(after.role.failover?.to).toBeUndefined();
+});
+
+test("a team role never fails over onto a machine shared to a different team", async () => {
+  const w = await personalWorld();
+  const asAshot = w.t.withIdentity({ subject: `${w.seed.ashot}|test` });
+  const { conv } = await w.standing(asAshot, w.seed.jason, { name: "Other Lead", handle: "other-lead", team_id: w.seed.other }, "sess-other");
+  await sweep(w.t, w.now);
+  const after = await w.t.run((ctx: any) => ctx.db.get(conv));
+  expect(after.owner_device_id).not.toBe("union-box");
+});
