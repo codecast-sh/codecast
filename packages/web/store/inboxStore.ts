@@ -1965,6 +1965,7 @@ export type DocDetail = DocItem & {
 import type { KeyBindingOverride } from "@codecast/shared/contracts/keyBindings";
 export type { TaskViewPrefs, DocViewPrefs, PlanViewPrefs, SavedView, SavedViewRow, InboxViewMode, InboxGroup, InboxSort, ClientLayouts, ClientDismissed, ClientTips } from "./clientPrefsTypes";
 import type { TaskViewPrefs, DocViewPrefs, PlanViewPrefs, DecisionViewPrefs, DecisionRowStamps, SavedView, SavedViewRow, InboxViewMode, InboxGroup, InboxSort, ClientLayouts, ClientDismissed, ClientTips } from "./clientPrefsTypes";
+import { watchRailFilter } from "./railFilterPersist";
 import { arrangeOfMode, arrangeRows, groupsOfModes, modeOfArrange, nextInboxGroup, resolveInboxArrange, storedInboxArrange, resolveInboxViewMode, type InboxArrange } from "./inboxArrange";
 import { showsModern } from "../lib/modernStyle";
 
@@ -17799,6 +17800,8 @@ export function rebootPersistence(): void {
 // outbox bindings, so running this again would re-open the database and re-seed
 // state that is live.
 if (!survivingInboxStore) bootPersistence();
+// The rail's filter and Favorites view survive a reload on this device.
+if (!survivingInboxStore) watchRailFilter(useInboxStore, (st: InboxStoreState) => { const projectOf = projectOfFromState(st); return (s: InboxSession) => projectAxisKeys(s, projectOf); });
 
 // A server-deleted session that was open when the prune ran is dropped as soon
 // as the view moves off it (dropSessionInDraft deferred it).
