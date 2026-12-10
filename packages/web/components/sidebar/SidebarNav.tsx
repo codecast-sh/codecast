@@ -119,6 +119,7 @@ export function ChatNavSectionView({
   onMobileClose,
   channels,
   mentions,
+  mentionTarget,
   items,
   headerAction,
   expanded,
@@ -135,6 +136,8 @@ export function ChatNavSectionView({
   /** Channels with unread messages. */
   channels: number;
   mentions: number;
+  /** Where the mention number opens: the room and message it counts. */
+  mentionTarget?: { href: string; label: string };
   items?: SectionRowSpec[];
   headerAction?: ReactNode;
   expanded: boolean;
@@ -148,6 +151,7 @@ export function ChatNavSectionView({
       isNarrow={isNarrow}
       onMobileClose={onMobileClose}
       unread={channels > 0 || mentions > 0}
+      badgeTarget={mentions > 0 ? mentionTarget : undefined}
       badge={
         mentions > 0 ? (
           <NavCount n={mentions} tone="bg-sol-red text-white" kind="mention" />

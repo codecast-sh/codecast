@@ -198,12 +198,14 @@ export function buildChatTimeline<M extends TimelineMessage>(
 
 // ── Unread counts ───────────────────────────────────────────────────────────
 
-export type UnreadTally = {
+export type UnreadTally<R = UnreadRow> = {
   /** Channel-level lines after the read mark that the viewer did not write. */
   unread: number;
   /** How many lines mention the viewer, wherever they live. This is the count
    *  allowed to shout. */
   mentions: number;
+  /** The oldest of those lines: where a mention count leads. */
+  firstMention?: R;
 };
 
 /** A chat row as the server stores it and every client caches it: the fields
@@ -241,27 +243,31 @@ export type UnreadRow = {
  * show there, so it counts. A mention counts wherever it lives, because being
  * named must never be invisible; in a DM every line is addressed to the viewer.
  */
-export function tallyUnread(
-  rows: ReadonlyArray<UnreadRow>,
+export function tallyUnread<R extends UnreadRow>(
+  rows: ReadonlyArray<R>,
   lastReadAt: number | undefined,
   viewerId: string,
   opts: { isDm?: boolean } = {},
-): UnreadTally {
+): UnreadTally<R> {
   let ownAt = 0;
   for (const m of rows) {
     if (m.user_id === viewerId && isPersonLine(m) && m.created_at > ownAt) ownAt = m.created_at;
   }
   let unread = 0;
   let mentions = 0;
+  let firstMention: R | undefined;
   for (const m of rows) {
     if (m.user_id === viewerId) continue;
     if (lastReadAt !== undefined && m.created_at <= lastReadAt) continue;
     if (m.created_at < ownAt) continue;
     if (!isUnreadNews(m)) continue;
     if (m.thread_root_id === undefined || m.broadcast === true) unread++;
-    if (opts.isDm || m.mention_scope === "here" || mentionUserIds(m.mentions).includes(viewerId)) mentions++;
+    if (opts.isDm || m.mention_scope === "here" || mentionUserIds(m.mentions).includes(viewerId)) {
+      mentions++;
+      if (!firstMention || m.created_at < firstMention.created_at) firstMention = m;
+    }
   }
-  return { unread, mentions };
+  return { unread, mentions, firstMention };
 }
 
 const isPersonLine = (m: UnreadRow) => !m.author_kind || m.author_kind === "user";

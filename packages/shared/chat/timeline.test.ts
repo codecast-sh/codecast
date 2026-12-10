@@ -234,17 +234,27 @@ describe("tallyUnread", () => {
       NOW - 5 * MIN,
       "me",
     );
-    expect(t).toEqual({ unread: 1, mentions: 0 });
+    expect(t).toMatchObject({ unread: 1, mentions: 0 });
   });
 
   it("counts mentions as a subset of unread", () => {
     const t = tallyUnread([m(NOW - MIN, "u2", mention), m(NOW - MIN, "u2")], NOW - 5 * MIN, "me");
-    expect(t).toEqual({ unread: 2, mentions: 1 });
+    expect(t).toMatchObject({ unread: 2, mentions: 1 });
+  });
+
+  it("names the oldest unread mention, the line a mention count opens", () => {
+    const t = tallyUnread(
+      [m(NOW - MIN, "u2", { _id: "late", ...mention }), m(NOW - 2 * MIN, "u2", { _id: "early", ...mention }), m(NOW - 10 * MIN, "u2", { _id: "read", ...mention })],
+      NOW - 5 * MIN,
+      "me",
+    );
+    expect(t.mentions).toBe(2);
+    expect(t.firstMention?._id).toBe("early");
   });
 
   it("counts every line in a DM as a mention", () => {
     const t = tallyUnread([m(NOW - MIN, "u2")], NOW - 5 * MIN, "me", { isDm: true });
-    expect(t).toEqual({ unread: 1, mentions: 1 });
+    expect(t).toMatchObject({ unread: 1, mentions: 1 });
   });
 
   it("treats the viewer's own newest line as read, even when the read mark lags", () => {
@@ -253,7 +263,7 @@ describe("tallyUnread", () => {
       NOW - 60 * MIN,
       "me",
     );
-    expect(t).toEqual({ unread: 1, mentions: 0 });
+    expect(t).toMatchObject({ unread: 1, mentions: 0 });
   });
 
   it("does not let an agent posting under the viewer's id read for them", () => {
@@ -262,40 +272,40 @@ describe("tallyUnread", () => {
       NOW - 60 * MIN,
       "me",
     );
-    expect(t).toEqual({ unread: 1, mentions: 0 });
+    expect(t).toMatchObject({ unread: 1, mentions: 0 });
   });
 
   it("ignores tombstones, so deleting a message clears its badge", () => {
     const t = tallyUnread([m(NOW - MIN, "u2", { deleted_at: NOW })], NOW - 5 * MIN, "me");
-    expect(t).toEqual({ unread: 0, mentions: 0 });
+    expect(t).toMatchObject({ unread: 0, mentions: 0 });
   });
 
   it("ignores a burst still being spoken: the badge waits for the release", () => {
     const talking = tallyUnread([m(NOW - MIN, "u2", { voice: { status: "live" }, ...mention })], NOW - 5 * MIN, "me");
-    expect(talking).toEqual({ unread: 0, mentions: 0 });
+    expect(talking).toMatchObject({ unread: 0, mentions: 0 });
     const released = tallyUnread([m(NOW - MIN, "u2", { voice: { status: "done" }, ...mention })], NOW - 5 * MIN, "me");
-    expect(released).toEqual({ unread: 1, mentions: 1 });
+    expect(released).toMatchObject({ unread: 1, mentions: 1 });
   });
 
   it("counts a thread reply's mention but not the reply, unless it was also sent to the channel", () => {
     const reply = tallyUnread([m(NOW - MIN, "u2", { thread_root_id: "r", ...mention })], NOW - 5 * MIN, "me");
-    expect(reply).toEqual({ unread: 0, mentions: 1 });
+    expect(reply).toMatchObject({ unread: 0, mentions: 1 });
     const broadcast = tallyUnread([m(NOW - MIN, "u2", { thread_root_id: "r", broadcast: true })], NOW - 5 * MIN, "me");
-    expect(broadcast).toEqual({ unread: 1, mentions: 0 });
+    expect(broadcast).toMatchObject({ unread: 1, mentions: 0 });
   });
 
   it("ignores agent rows nobody sees and answers still being written", () => {
     const rows = ["listening", "passed", "thinking", "streaming"].map(status =>
       m(NOW - MIN, "bot", { author_kind: "agent", agent_status: status, ...mention }));
-    expect(tallyUnread(rows, NOW - 5 * MIN, "me")).toEqual({ unread: 0, mentions: 0 });
+    expect(tallyUnread(rows, NOW - 5 * MIN, "me")).toMatchObject({ unread: 0, mentions: 0 });
     const answered = tallyUnread([m(NOW - MIN, "bot", { author_kind: "agent", agent_status: "done" })], NOW - 5 * MIN, "me");
-    expect(answered).toEqual({ unread: 1, mentions: 0 });
+    expect(answered).toMatchObject({ unread: 1, mentions: 0 });
   });
 
   it("ignores Slack history landing late", () => {
     const imported = m(NOW - DAY, "bridge", { external: { synced_at: NOW }, ...mention });
     const live = m(NOW - MIN, "bridge", { external: { synced_at: NOW - MIN + 1000 } });
-    expect(tallyUnread([imported, live], NOW - 2 * DAY, "me")).toEqual({ unread: 1, mentions: 0 });
+    expect(tallyUnread([imported, live], NOW - 2 * DAY, "me")).toMatchObject({ unread: 1, mentions: 0 });
   });
 
   it("treats a never-read channel as entirely unread", () => {
