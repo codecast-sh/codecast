@@ -70,7 +70,7 @@ export const PUSH_TYPE_LABELS: Record<string, [string, string]> = {
 // dedupes on. Anything else a sender adds later stays home until it is named here.
 const ROUTING_KEYS = [
   "type", "count",
-  "conversationId", "taskId", "entity_type", "entity_id",
+  "conversationId", "sessionMessageId", "taskId", "entity_type", "entity_id",
   "channelId", "messageId", "threadRootId",
   "room_key", "invite_id", "recordingId",
   "notificationSeq", "notificationEpoch", "notificationKey",

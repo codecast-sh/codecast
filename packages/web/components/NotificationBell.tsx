@@ -100,7 +100,8 @@ export function NotificationBell() {
     entityType?: string,
     entityId?: string,
     link?: string,
-    chatMessageId?: string
+    chatMessageId?: string,
+    messageId?: string
   ) => {
     markAsRead(notificationId);
     // A deep link wins. An app route opens here; a page outside the app (a
@@ -115,7 +116,8 @@ export function NotificationBell() {
     const route = notificationRoute(entityType, entityId, chatMessageId);
     if (route) { router.push(route); setIsOpen(false); return; }
     if (conversationId) {
-      useInboxStore.getState().requestNavigate(conversationId);
+      // A row naming a message (the first of a batch of new replies) opens on it.
+      useInboxStore.getState().requestNavigate(conversationId, messageId ? { scrollToMessageId: messageId } : undefined);
       router.push('/inbox');
     } else {
       router.push('/inbox');
@@ -129,7 +131,7 @@ export function NotificationBell() {
     []
   );
   const openNotification = useCallback(
-    (n: any) => handleNotificationClick(n._id, n.conversation_id, n.entity_type, n.entity_id, n.link, n.chat_message_id),
+    (n: any) => handleNotificationClick(n._id, n.conversation_id, n.entity_type, n.entity_id, n.link, n.chat_message_id, n.message_id),
     // handleNotificationClick is stable enough for this dropdown's lifetime.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
@@ -161,7 +163,7 @@ export function NotificationBell() {
           <>
             <CtxItem
               icon={ArrowUpRight}
-              onSelect={() => handleNotificationClick(n._id, n.conversation_id, n.entity_type, n.entity_id, n.link, n.chat_message_id)}
+              onSelect={() => handleNotificationClick(n._id, n.conversation_id, n.entity_type, n.entity_id, n.link, n.chat_message_id, n.message_id)}
             >
               Open
             </CtxItem>

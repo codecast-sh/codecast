@@ -317,11 +317,12 @@ export function notificationHref(n: {
   entity_id?: string;
   chat_message_id?: string;
   conversation_id?: string;
+  message_id?: string;
 }): string {
   if (n.link) return n.link;
   return (
     notificationRoute(n.entity_type, n.entity_id, n.chat_message_id) ??
-    (n.conversation_id ? `/conversation/${n.conversation_id}` : "/inbox")
+    (n.conversation_id ? `/conversation/${n.conversation_id}${n.message_id ? `#msg-${n.message_id}` : ""}` : "/inbox")
   );
 }
 
