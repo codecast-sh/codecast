@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { memo, useRef, useState } from "react";
 import Link from "next/link";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { getLabelColor } from "../../lib/labelColors";
@@ -76,7 +76,9 @@ export function ActivityDays({ days, by, teamId, personHref, projectHref }: {
   );
 }
 
-function ActivityGroupBlock({ group, by, relative, teamId, href }: {
+// Memoized: a feed push hands back the same group object wherever nothing in
+// it changed (keepStableDays), so only the group that changed redraws.
+const ActivityGroupBlock = memo(function ActivityGroupBlock({ group, by, relative, teamId, href }: {
   group: ActivityGroup;
   by: ActivityGroupBy;
   relative: boolean;
@@ -132,7 +134,7 @@ function ActivityGroupBlock({ group, by, relative, teamId, href }: {
       )}
     </div>
   );
-}
+});
 
 /** The end of the list: older days from what is loaded first, then older
  *  pages from the server. Fires when it nears the bottom of the page's own

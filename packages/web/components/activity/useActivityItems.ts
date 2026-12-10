@@ -86,6 +86,7 @@ export function useActivityItems(rows: readonly Conversation[], opts: { teamId: 
   );
 
   const cache = useRef<Map<string, ActivityItem>>(new Map());
+  const last = useRef<ActivityItem[] | undefined>(undefined);
   const items = useMemo(() => {
     const sessions = st.sessions;
     const me: ActivityActor | null = viewer ? { id: viewer._id, name: viewer.name || viewer.email || "You", image: viewer.image ?? viewer.github_avatar_url ?? null } : null;
@@ -141,8 +142,9 @@ export function useActivityItems(rows: readonly Conversation[], opts: { teamId: 
         hiddenFromTeam: teamMode && !!conv.is_own && conv.is_private !== false,
       });
     });
-    const next = keepStableItems(cache.current, built);
+    const next = keepStableItems(cache.current, built, last.current);
     cache.current = next.cache;
+    last.current = next.items;
     return next.items;
     // sessionsSig stands in for st.sessions: only the drawn fields wake it.
     // eslint-disable-next-line react-hooks/exhaustive-deps

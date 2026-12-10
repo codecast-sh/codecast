@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Conversation } from "../../lib/conversationRow";
 import type { ExternalEventRecord } from "../../lib/externalEventRecord";
 import {
-  filterItems, filterLoose, groupActivity, indexOutcomes, keepStableItems, loosePrs, makeItem, needsList, nowStrip,
+  dayKeyOf, filterItems, filterLoose, groupActivity, indexOutcomes, keepStableDays, keepStableItems, loosePrs, makeItem, needsList, nowStrip,
   peopleFacets, prFromStatus, prThreads, projectFacets, summarize, withLivePr, NO_OUTCOMES,
   type ActivityActor, type ActivityItem,
 } from "./activityModel";
@@ -151,6 +151,35 @@ describe("the four answers", () => {
     expect(again.items[0]).toBe(first.items[0]);
     const moved = keepStableItems(again.cache, [item("a", sam, "working")]);
     expect(moved.items[0]).not.toBe(first.items[0]);
+  });
+
+  test("a pass that changed no item hands back the same list", () => {
+    const first = keepStableItems(new Map(), [item("a", sam, "idle"), item("b", ana, "idle")]);
+    expect(keepStableItems(first.cache, [item("a", sam, "idle"), item("b", ana, "idle")], first.items).items).toBe(first.items);
+    expect(keepStableItems(first.cache, [item("b", ana, "idle"), item("a", sam, "idle")], first.items).items).not.toBe(first.items);
+    expect(keepStableItems(first.cache, [item("a", sam, "idle")], first.items).items).not.toBe(first.items);
+  });
+
+  test("regrouping keeps every group nothing changed in; a changed session's group alone is new", () => {
+    const loose = loosePrs(prThreads([ev("m", { kind: "pr_merged", pr_number: 5, actor_user_id: "sam", created_at: T0 - 10 })]), new Set());
+    const first = groupActivity(items, loose, "person", TZ);
+    // The same items again: groups, days and the list all keep their identity.
+    expect(keepStableDays(first, groupActivity(items, loose, "person", TZ))).toBe(first);
+    // Ana's newest session changed: her group on that day is new, Sam's and the other day are not.
+    const changed = items.map((i) => (i.id === "ask" ? item("ask", ana, "needs_you", { updated_at: T0 - 1000, subtitle: "new" }) : i));
+    const next = keepStableDays(first, groupActivity(changed, loose, "person", TZ));
+    expect(next).not.toBe(first);
+    const today = (days: typeof first, key: string) => days[0].groups.find((g) => g.key === key);
+    expect(today(next, "p:sam")).toBe(today(first, "p:sam"));
+    expect(today(next, "p:ana")).not.toBe(today(first, "p:ana"));
+    expect(next[1]).toBe(first[1]);
+  });
+
+  test("the day key is the calendar day in the given zone", () => {
+    const late = Date.UTC(2026, 10, 10, 23, 30);
+    expect(dayKeyOf(late, "UTC")).toBe("2026-11-10");
+    expect(dayKeyOf(late, "Asia/Tokyo")).toBe("2026-11-11");
+    expect(dayKeyOf(late, "America/Los_Angeles")).toBe(new Date(late).toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" }));
   });
 });
 
