@@ -65,7 +65,7 @@ describe("what the model is told about sessions and calls", () => {
     expect((await w.t.query(pass.passInputs, { user_id: w.ana, workspace: `user:${w.ana}` })).input.calls).toEqual([]);
     await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team });
     expect(model.prompts[0]).toContain("# Calls they were in since the last pass\n## Call cl-1 · \"Call cl-1\"");
-    expect(model.prompts[0]).toContain("- Ana ships the grader (cl-1)");
+    expect(model.prompts[0]).toContain("- [cl-1.1] Ana ships the grader (cl-1)");
     expect(model.prompts[0]).not.toContain("cl-2");
   });
 

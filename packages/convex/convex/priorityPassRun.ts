@@ -30,6 +30,7 @@ import { askRerun } from "./lib/priorityClassifierHook";
 import { recheckSpentToday } from "./lib/priorityRecheck";
 import { recomputeStepDone, settleStatus } from "./lib/priorityLinks";
 import { stepKeyMark } from "./lib/priorityGroup";
+import { appendCallItems, callIdOf, type StoredCallItem } from "./lib/priorityCallItems";
 import { PRIORITY_PASS_CAPS, PRIORITY_PASS_MODEL, mergePriorities, priorityPassRequest, unfiledGist, type MergePlan, type PriorityPassInput, type PriorityWrite } from "./lib/priorityPass";
 import { stepKeyMax, holdPersonSteps, isPersonHeld, withPersonFields } from "./lib/priorityPassSteps";
 import { SESSION_PAGE, clearDeadStepKeysNow, moveMergedSessionsNow, sessionMover } from "./priorityPassSessions";
@@ -626,6 +627,22 @@ export async function writePlan(
 
     // A session on a milestone this plan removed, or on a key no milestone holds (left from before), keeps the priority, step unknown, whoever put it there.
     for (const [id, removed] of gone) await clearDeadStepKeysNow(ctx, id, removed);
+
+    // The call action items each priority takes up; an absorbed priority's go to its survivor.
+    for (const [from, { into }] of mergedInto) await appendCallItems(ctx, into, ((await ctx.db.get(from)) as Doc<"priorities"> | null)?.call_items ?? []);
+    const calls = new Map<string, Id<"transcripts"> | null>();
+    for (const { priority, items } of plan.call_items ?? []) {
+      const id = await resolve(priority);
+      const target: Doc<"priorities"> | null = id ? await ctx.db.get(id) : null;
+      if (!target || target.status === "merged") continue;
+      const add: StoredCallItem[] = [];
+      for (const it of items) {
+        if (!calls.has(it.call)) calls.set(it.call, await callIdOf(ctx, it.call));
+        const call = calls.get(it.call);
+        if (call) add.push({ call, item: it.item, at: now });
+      }
+      await appendCallItems(ctx, target._id, add);
+    }
 
     await recount();
     // A new priority or milestone: the classifier asks again about the sessions it left unassigned.

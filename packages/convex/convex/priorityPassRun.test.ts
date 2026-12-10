@@ -410,6 +410,42 @@ describe("runPass, harder cases", () => {
   });
 });
 
+describe("call items a priority takes up", () => {
+  test("a plan's cited items land on the row by transcript, once each; a merge carries the absorbed one's to its survivor", async () => {
+    const w = await world();
+    const call = await w.t.run((ctx) => ctx.db.insert("transcripts", { room_key: "channel:x", team_id: w.acme, started_by: w.ana, status: "ended", started_at: 1, routes: [], last_seq: 0, short_id: "cl-5" } as any));
+    const create = (title: string): MergePlan["creates"][number] => ({ ref: "new-1", first_seen_at: 1, title, summary: "", status: "active", ai_rank: 1, serves: null, steps: [], last_active_at: 1, done_at: null, pass_at: 1 });
+    const empty = { creates: [], updates: [], merges: [], sessions: [], unmap: [], notes: [], rewritten: [] };
+    let at = Date.now();
+    const apply = (plan: MergePlan) => w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: (at += 60_000), from_cursor: 0, cursor_at: at, model: "m", plan });
+
+    await apply({ ...empty, creates: [create("Calls board")], call_items: [{ priority: "new-1", items: [{ call: "cl-5", item: "Ana: ship the board" }, { call: "cl-404", item: "a call nobody has" }] }] });
+    await apply({ ...empty, creates: [create("Exam")], call_items: [{ priority: "new-1", items: [{ call: "cl-5", item: "Ana: pass the exam" }] }] });
+    const [board, exam] = await w.priorities();
+    expect(board.call_items).toEqual([{ call, item: "Ana: ship the board", at: expect.any(Number) }]);
+
+    // The same item again (its case changed) adds nothing; the merged priority's item moves to the survivor.
+    await apply({ ...empty, merges: [{ short_id: exam.short_id, merged_into: board.short_id, step_keys: {} }], call_items: [{ priority: board.short_id, items: [{ call: "cl-5", item: "ana: SHIP the board" }] }] });
+    const after = (await w.priorities()).find((p: any) => p._id === board._id);
+    expect(after.call_items.map((c: any) => c.item)).toEqual(["Ana: ship the board", "Ana: pass the exam"]);
+
+    // A list row carries them by transcript id.
+    const listed = await w.t.withIdentity({ subject: `${w.ana}|s` }).query((api as any).priorities.list, { workspace: w.team });
+    expect(listed.priorities.find((p: any) => p.short_id === board.short_id)?.call_items).toEqual([{ call: String(call), item: "Ana: ship the board" }, { call: String(call), item: "Ana: pass the exam" }]);
+  });
+});
+
+describe("passReadTo", () => {
+  test("how far each named person's pass has read in a workspace the viewer holds; nobody without a pass, nothing for a workspace they do not hold", async () => {
+    const w = await world();
+    await w.t.run((ctx) => ctx.db.insert("priority_pass_runs", { user_id: w.ben, workspace: w.team, started_at: 500, finished_at: 600, status: "ok", cursor_at: 400, model: "m", counts: { created: 0, updated: 0, merged: 0, mapped_sessions: 0 } }));
+    const ana = w.t.withIdentity({ subject: `${w.ana}|s` });
+    expect(await ana.query((api as any).priorities.passReadTo, { workspace: w.team, user_ids: [w.ana, w.ben, "guest-1"] })).toEqual({ [String(w.ben)]: 400 });
+    const carl = w.t.withIdentity({ subject: `${w.carl}|s` });
+    expect(await carl.query((api as any).priorities.passReadTo, { workspace: w.team, user_ids: [w.ben] })).toEqual({});
+  });
+});
+
 describe("what a pass may read, and how far", () => {
   test("a session filed under a team whose data may not go to the model vendor is never read, in either workspace", async () => {
     const w = await world();

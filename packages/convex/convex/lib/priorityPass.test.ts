@@ -103,11 +103,12 @@ describe("priority pass prompt", () => {
     expect(prompt).toContain("# Calls they were in since the last pass");
     expect(prompt).not.toContain("## Call cl-1 ");
     expect(prompt).toContain(`## Call cl-${c.calls + 1} · "Call ${c.calls + 1}"`);
-    expect(prompt).toContain(`- item 11.${c.call_action_items - 1}`);
-    expect(prompt).not.toContain(`- item 11.${c.call_action_items}`);
+    expect(prompt).toContain(`- [cl-11.${c.call_action_items}] item 11.${c.call_action_items - 1}`);
+    expect(prompt).not.toContain(`item 11.${c.call_action_items}`);
     expect(prompt).not.toContain("s".repeat(c.call_summary_chars + 1));
     expect(buildPriorityPassPrompt(input()).prompt).not.toContain("# Calls");
   });
+
 
   test("sessions past the total budget are left out newest-first and named", () => {
     const big = "y".repeat(PRIORITY_PASS_CAPS.first_prompt_chars);

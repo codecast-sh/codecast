@@ -28,6 +28,8 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { type Priority, type Result, cliWorkspace, criticalCounts, isOwner, listFor, showFor, tokenUser } from "./priorityRead";
 import { positionOf } from "./lib/priorityGroup";
 import { historyFor } from "./priorityHistory";
+import { cursorState } from "./priorityPassInputs";
+import { prioritiesOn } from "./lib/priorityPassSchedule";
 import { doCreate } from "./priorityCreate";
 import { createWorkContext } from "./data";
 import { fromCallWorkspace } from "./callReads";
@@ -75,6 +77,32 @@ export const timing = query({
     if (!viewer) return null;
     if (!(await readerFor(ctx, viewer)).held.has(workspace)) return { behind_by_ms: null, next_pass_at: null };
     return passTiming(ctx, viewer, workspace, Date.now());
+  },
+});
+
+/** The most people one passReadTo answers for: the people in a fortnight of a team's calls. */
+const READ_TO_PEOPLE = 40;
+
+/**
+ * How far each named person's priorities pass has read in one workspace (its
+ * cursor, priorityPassInputs cursorState): the calls page marks a call whose
+ * summary landed past a person's cursor as still being allocated on their
+ * list. Only people with a pass there; nothing for a workspace the viewer
+ * does not hold, or where priorities are off.
+ */
+export const passReadTo = query({
+  // A call's participant ids, as its row lists them: a guest's is no user id and is skipped.
+  args: { workspace: v.string(), user_ids: v.array(v.string()) },
+  handler: async (ctx, { workspace, user_ids }): Promise<Record<string, number>> => {
+    const viewer = await getAuthUserId(ctx);
+    if (!viewer || !(await readerFor(ctx, viewer)).held.has(workspace) || !(await prioritiesOn(ctx, workspace))) return {};
+    const out: Record<string, number> = {};
+    for (const ref of [...new Set(user_ids)].slice(0, READ_TO_PEOPLE)) {
+      const id = ctx.db.normalizeId("users", ref);
+      const state = id ? await cursorState(ctx, id, workspace) : null;
+      if (state) out[ref] = state.cursor_at;
+    }
+    return out;
   },
 });
 
