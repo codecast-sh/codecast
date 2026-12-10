@@ -208,6 +208,8 @@ export interface WorkStateInput {
   settleVerdict?: string | null;
   /** conversations.thread_state_status — the agent's declaration ON THE ROW, for rows with no daemon status at all (see the fallback in classifyWorkState). */
   declaredStatus?: string | null;
+  /** The declared block's ask has already happened: every PR the pin names merged or closed (inboxPlacement pinAskSettledByPrs). The block no longer holds and the row rests as done. */
+  pinAskSettled?: boolean;
   /** A wake the system can stand behind will reach the session: an armed trigger into it (any kind, whoever spoke last; not a hosted conversation's routine), a fresh /loop wakeup, a child still producing, daemon-checked open work, or a server-seen park (rowParkedWakeLive: a blocker task, a wait within PARKED_WAKE_TTL_MS, a run within it while its session's daemon reports). It keeps a live daemon's declared `dormant` from expiring, and parks a pinned `dormant` with no daemon status or a dead process. Computed by rowWakeInputs. */
   verifiedWake?: boolean;
   /** A turn opened after the row's pin was written (rowPinPredatesTurn): the pin is not the agent's word on that turn, so it carries no verdict. */
@@ -345,7 +347,7 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
     // pin may well say dormant, but the work it coordinates is happening now.
     if (input.childProducing) return "working";
     if (declaredDormant || input.armedTriggerHome || input.armedLoopHome) return "dormant";
-    if (declaredDone) return doneRest();
+    if (declaredDone || input.pinAskSettled) return doneRest();
     if ((verdictStatus === "idle" || !verdictStatus) && input.settleVerdict === "done") return doneRest();
     if ((verdictStatus === "idle" || !verdictStatus) && input.settleVerdict === "machine_wait" && input.verifiedWake) return "dormant";
     return "needs_input";
@@ -435,8 +437,8 @@ export type InboxPlacement = { bucket: InboxBucket; work_state: WorkState };
 // A pinned `blocked` holds the row in needs_input over every wake unless a
 // newer word speaks (working, dormant, done, waiting): idle, hibernated (says
 // nothing of who acts), absent or dead hold it. Read raw. Close advice calls it.
-export function declaredBlockHolds(input: Pick<WorkStateInput, "agentStatus" | "declaredStatus">): boolean {
-  if (input.declaredStatus !== "blocked") return false;
+export function declaredBlockHolds(input: Pick<WorkStateInput, "agentStatus" | "declaredStatus" | "pinAskSettled">): boolean {
+  if (input.declaredStatus !== "blocked" || input.pinAskSettled) return false;
   const s = input.agentStatus;
   return !s || s === "idle" || s === "hibernated" || DEAD_AGENT_STATUSES.has(s);
 }
@@ -448,12 +450,11 @@ export function declaredBlockHolds(input: Pick<WorkStateInput, "agentStatus" | "
 // The declaration is read off the row because the daemon's "stopped" replaced
 // the settle status that carried it. Queued work or a hanging message on a
 // dead agent still needs a restart, so those keep the dead arm.
-export function isExitAfterDone(input: Pick<WorkStateInput, "agentStatus" | "declaredStatus" | "hasPending" | "isUnresponsive" | "pinPredatesTurn">): boolean {
+export function isExitAfterDone(input: Pick<WorkStateInput, "agentStatus" | "declaredStatus" | "hasPending" | "isUnresponsive" | "pinPredatesTurn" | "pinAskSettled">): boolean {
   return (
     !!input.agentStatus &&
     DEAD_AGENT_STATUSES.has(input.agentStatus) &&
-    input.declaredStatus === "done" &&
-    !input.pinPredatesTurn &&
+    ((input.declaredStatus === "done" && !input.pinPredatesTurn) || !!input.pinAskSettled) &&
     !input.hasPending &&
     !input.isUnresponsive
   );
@@ -1387,6 +1388,9 @@ export interface ProjectableInboxRow extends WorkingSetRow, Omit<OwnersModelRow,
   settle_verdict?: string | null;
   settle_verdict_at?: number | null;
   thread_state_status?: string | null;
+  /** pinAskSettledByPrs over the pin and the PRs the session links, stamped by
+   *  whoever places the row (it holds the PRs, the row does not). */
+  pin_pr_settled?: boolean | null;
   pending_api_error?: boolean | null;
   session_error?: string | null;
   /** conversations.started_at — when the session was created. The creation grace in inboxSortTimeOfRow is its only reader. */

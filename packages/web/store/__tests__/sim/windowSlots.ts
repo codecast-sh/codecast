@@ -63,6 +63,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/inboxStore.ts:_pendingSendSig": "window",
   "store/inboxStore.ts:_placementDeadlineMemo": "window",
   "store/inboxStore.ts:_placedMemo": "window",
+  "store/inboxStore.ts:_pinPrSigMemo": { shared: "a pure function of the sessions, links and PR refs it holds, checked on every read: another window's state misses it and recomputes" },
   "store/inboxStore.ts:_placedListeners": NO_REACT,
   "store/inboxStore.ts:_placedVersion": { shared: "a change counter only mounted subscribers read (useSyncExternalStore); the sim mounts no React" },
   "store/inboxStore.ts:_placedNotifyQueued": "transient",
