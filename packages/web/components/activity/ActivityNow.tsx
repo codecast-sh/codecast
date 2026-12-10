@@ -1,3 +1,4 @@
+import { useState } from "react";
 import Link from "next/link";
 import { Activity } from "lucide-react";
 import { EmptyState } from "../ui/empty-state";
@@ -23,42 +24,53 @@ export function ActivityNowStrip({ people, personHref }: { people: NowPerson[]; 
         <EmptyState size="inline" icon={Activity} title="No one is working now" className="rounded-lg border border-sol-border/40 bg-sol-card modern:rounded-card modern:border-sol-border" />
       ) : (
         <ul className="grid grid-cols-1 gap-2 sm:grid-cols-[repeat(auto-fill,minmax(16rem,1fr))]">
-          {people.map((p) => {
-            const more = p.items.length - LINES_PER_PERSON;
-            return (
-              <li key={p.actor.id} data-now-person={p.actor.id} className="min-w-0 list-none rounded-lg border border-sol-border/40 bg-sol-card px-3 pb-1.5 pt-2 modern:rounded-card modern:border-sol-border">
-                <Link href={personHref(p.actor.id)} title={`Only ${p.actor.name}'s work`} className="flex h-7 min-w-0 items-center gap-2 rounded-md hover:text-sol-cyan modern:rounded-control">
-                  <Face actor={p.actor} size={22} />
-                  <span className="min-w-0 truncate text-ui font-semibold text-sol-text">{p.actor.name}</span>
-                  <span className="ml-auto shrink-0 text-meta tabular-nums text-sol-green">{p.items.length} live</span>
-                </Link>
-                <ul className="mt-0.5">
-                  {p.items.slice(0, LINES_PER_PERSON).map((i) => (
-                    <li key={i.id} className="list-none">
-                      <Link
-                        href={`/conversation/${i.id}`}
-                        data-now-session={i.id}
-                        className="flex h-7 min-w-0 items-center gap-2 rounded-md px-0.5 text-ui hover:bg-sol-text/[0.04] modern:rounded-control"
-                      >
-                        <span className="flex w-[22px] shrink-0 justify-center"><SessionStatusMark status={i.status} /></span>
-                        <span title={i.line ? `${i.title} · ${i.line}` : i.title} className="min-w-0 truncate text-sol-text">{i.line || i.title}</span>
-                      </Link>
-                    </li>
-                  ))}
-                  {more > 0 && (
-                    <li className="list-none">
-                      <Link href={personHref(p.actor.id)} className="flex h-6 items-center pl-[30px] text-meta text-sol-text-dim hover:text-sol-text">
-                        {more} more live
-                      </Link>
-                    </li>
-                  )}
-                </ul>
-              </li>
-            );
-          })}
+          {people.map((p) => <NowPersonCard key={p.actor.id} person={p} personHref={personHref} />)}
         </ul>
       )}
     </section>
+  );
+}
+
+/** One person's card: their live sessions, the first few at once and the rest
+ *  a click away in the same card. */
+function NowPersonCard({ person: p, personHref }: { person: NowPerson; personHref: (id: string) => string }) {
+  const [open, setOpen] = useState(false);
+  const more = p.items.length - LINES_PER_PERSON;
+  const shown = open ? p.items : p.items.slice(0, LINES_PER_PERSON);
+  return (
+    <li data-now-person={p.actor.id} className="min-w-0 list-none rounded-lg border border-sol-border/40 bg-sol-card px-3 pb-1.5 pt-2 modern:rounded-card modern:border-sol-border">
+      <Link href={personHref(p.actor.id)} title={`Only ${p.actor.name}'s work`} className="flex h-7 min-w-0 items-center gap-2 rounded-md hover:text-sol-cyan modern:rounded-control">
+        <Face actor={p.actor} size={22} />
+        <span className="min-w-0 truncate text-ui font-semibold text-sol-text">{p.actor.name}</span>
+        <span className="ml-auto shrink-0 text-meta tabular-nums text-sol-green">{p.items.length} live</span>
+      </Link>
+      <ul className="mt-0.5">
+        {shown.map((i) => (
+          <li key={i.id} className="list-none">
+            <Link
+              href={`/conversation/${i.id}`}
+              data-now-session={i.id}
+              className="flex h-7 min-w-0 items-center gap-2 rounded-md px-0.5 text-ui hover:bg-sol-text/[0.04] modern:rounded-control"
+            >
+              <span className="flex w-[22px] shrink-0 justify-center"><SessionStatusMark status={i.status} /></span>
+              <span title={i.line ? `${i.title} · ${i.line}` : i.title} className="min-w-0 truncate text-sol-text">{i.line || i.title}</span>
+            </Link>
+          </li>
+        ))}
+        {more > 0 && (
+          <li className="list-none">
+            <button
+              type="button"
+              aria-expanded={open}
+              onClick={() => setOpen((o) => !o)}
+              className="flex h-6 items-center pl-[30px] text-meta text-sol-text-dim hover:text-sol-text"
+            >
+              {open ? "Show fewer" : `${more} more live`}
+            </button>
+          </li>
+        )}
+      </ul>
+    </li>
   );
 }
 
