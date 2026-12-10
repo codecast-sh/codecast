@@ -13,9 +13,14 @@
  * and logged, for a person to decide.
  *
  * "In use" is the server's roster of live sessions this device runs
- * (cloud:hostSessions); a path any of them sits in is never touched. A line
- * run's worktree is also in use while a live run works in it (`runTreesInUse`),
- * and goes once none does, whatever it holds (worktreeGc.ts).
+ * (cloud:hostSessions); a path any of them sits in is never touched. A session
+ * that runs `cast ws acquire` from the main checkout never sits in its worktree,
+ * so a worktree is also in use while a live session the workspace recorded
+ * (recordWorkspaceSession) runs, or while any process works inside it: a clean
+ * one went from under a live session's eval replays twice in one night
+ * (jx7cs6z:998, 2026-12-10). A line run's worktree is also in use while a live
+ * run works in it (`runTreesInUse`), and goes once none does, whatever it holds
+ * (worktreeGc.ts).
  */
 
 import * as fs from "node:fs";
@@ -45,10 +50,22 @@ export async function moveCloneKeepReason(dir: string): Promise<string | null> {
 
 export type SweepResult = { released: string[]; kept: Array<{ path: string; reason: string }> };
 
-type SweepOpts = { inUsePaths: readonly string[]; runTreesInUse?: RunTreesInUse; log: (m: string) => void };
+type SweepOpts = {
+  inUsePaths: readonly string[];
+  /** Agent session ids live on this device: a workspace one of them acquired stays. */
+  liveSessionIds?: ReadonlySet<string>;
+  /** Every process's cwd, or null when that cannot be read (then nothing goes on that ground). */
+  processCwds?: () => Promise<string[] | null>;
+  runTreesInUse?: RunTreesInUse;
+  log: (m: string) => void;
+};
 
 export async function sweepHostDisk(opts: SweepOpts & { workDir: string; checkouts?: readonly string[] }): Promise<SweepResult> {
   const result: SweepResult = { released: [], kept: [] };
+  // Read once per sweep, and only when a worktree asks.
+  let cwds: Promise<string[] | null> | null = null;
+  const read = opts.processCwds ?? (async () => (await import("./land/scan.js")).readProcessCwds());
+  opts = { ...opts, processCwds: () => (cwds ??= read().catch(() => null)) };
   let entries: string[] = [];
   try { entries = fs.readdirSync(opts.workDir); } catch { return result; }
   for (const name of entries) {
@@ -74,6 +91,17 @@ export async function sweepHostDisk(opts: SweepOpts & { workDir: string; checkou
   return result;
 }
 
+/** Why a worktree no live session sits in is still in use, or null. */
+async function workspaceUseReason(repo: string, wt: string, opts: SweepOpts): Promise<string | null> {
+  const { listStates } = await import("./workspace/contract.js");
+  const state = listStates(repo).find((s) => path.resolve(s.path) === wt);
+  if (state?.sessions?.some((s) => opts.liveSessionIds?.has(s))) return "a live session acquired it";
+  const cwds = await opts.processCwds?.();
+  if (cwds === null) return "could not read which processes sit in it";
+  if (cwds && inUse(wt, cwds)) return "a running process sits in it";
+  return null;
+}
+
 async function sweepWorktrees(repo: string, opts: SweepOpts, result: SweepResult): Promise<void> {
   const root = path.join(repo, ".codecast", "worktrees");
   let names: string[] = [];
@@ -82,6 +110,11 @@ async function sweepWorktrees(repo: string, opts: SweepOpts, result: SweepResult
     if (name.startsWith(TRASH_PREFIX)) continue;
     const wt = path.join(root, name);
     if (!fs.statSync(wt).isDirectory() || inUse(wt, opts.inUsePaths)) continue;
+    const using = await workspaceUseReason(repo, wt, opts).catch((err) => `could not tell who uses it: ${String(err).slice(0, 80)}`);
+    if (using) {
+      result.kept.push({ path: wt, reason: using });
+      continue;
+    }
     const verdict: GcVerdict = await releaseSessionWorktree(wt, opts.log, undefined, opts.runTreesInUse).catch((err) => ({ action: "kept" as const, name, path: wt, reason: String(err).slice(0, 120) }));
     if (verdict.action === "released") result.released.push(wt);
     else if (verdict.action === "kept") result.kept.push({ path: wt, reason: verdict.reason });
