@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import schema from "./schema";
 import { makeFakeDb, schemaIndexes } from "./testDb";
-import { ORG_ROW_CAP, collectOrgSessions, computeScopeFeed, resolveScope } from "./org";
+import { ORG_ROW_CAP, collectOrgSessions, computeOrgRoles, computeScopeFeed, resolveScope } from "./org";
 import { computeAnalysisOrg, computeAnalysisWork } from "./orgInit";
 
 // What the org scan and the analyzer's org slice read, not only what they
@@ -44,9 +44,11 @@ function fixtures(extra: Record<string, any[]> = {}) {
 }
 
 /** The db with every index read recorded as table, index and the fields its
- *  range names; a `.filter` after the index is recorded too. */
+ *  range names; a `.filter` after the index is recorded too. Point reads
+ *  (`db.get`) are recorded by id in `gets`. */
 function recording(db: any) {
   const reads: Array<{ table: string; index: string; eq: Record<string, any>; filtered: boolean }> = [];
+  const gets: string[] = [];
   const recorder = (eq: Record<string, any>): any => new Proxy({}, {
     get: (_t, op) => (field: string, value: any) => { if (op === "eq") eq[field] = value; return recorder(eq); },
   });
@@ -68,11 +70,12 @@ function recording(db: any) {
   const ctxDb = new Proxy(db, {
     get(target, prop) {
       if (prop === "query") return (table: string) => { const q = target.query(table); q.__table = table; return wrap(q); };
+      if (prop === "get") return (id: any) => { gets.push(String(id)); return target.get(id); };
       const v = target[prop];
       return typeof v === "function" ? v.bind(target) : v;
     },
   });
-  return { ctx: { db: ctxDb } as any, reads };
+  return { ctx: { db: ctxDb } as any, reads, gets };
 }
 
 describe("org scan reads", () => {
@@ -148,5 +151,34 @@ describe("org scan reads", () => {
     const routineReads = reads.filter((r) => r.table === "agent_tasks");
     expect(routineReads.length).toBeGreaterThan(0);
     for (const r of routineReads) expect([ME, MATE]).toContain(r.eq.user_id);
+  });
+
+  // ct-108262: org.roles timed out at 3s during a stall that timed out every
+  // query on the backend in the same minute. Its reads are roles, seats,
+  // members and each role's own docs; it scans no session, so a workspace
+  // with a thousand conversations costs it exactly what an empty one does.
+  test("org.roles reads no conversation, and its reads do not grow with the workspace's conversations", async () => {
+    const roles = ["a", "b", "c", "d"].map((h) => ({
+      _id: `org_roles_${h}`, team_id: TEAM, workspace: WS, handle: h, name: h, status: "active", created_at: NOW - 30 * D,
+      reports_to: { kind: "user", user_id: ME }, scope: { project_ids: [`projects_${h}`], plan_ids: [] },
+    }));
+    const extra = {
+      org_roles: roles,
+      projects: roles.map((r) => ({ _id: `projects_${r.handle}`, user_id: ME, team_id: TEAM, workspace: WS, title: r.handle, status: "active", created_at: 1, updated_at: NOW - D })),
+    };
+    const measure = async (conversations: any[]) => {
+      const { ctx, reads, gets } = recording(fixtures({ ...extra, conversations }));
+      const out = await computeOrgRoles(ctx, ME as any, TEAM, NOW);
+      const byTable: Record<string, number> = {};
+      for (const r of reads) byTable[r.table] = (byTable[r.table] ?? 0) + 1;
+      return { out, byTable, gets };
+    };
+    const empty = await measure([]);
+    const full = await measure(Array.from({ length: 1_000 }, (_, i) => conv(`conversations_${i}`, { user_id: i % 2 ? ME : MATE, updated_at: NOW - i * 1000 })));
+    expect(full.out.roles.map((r: any) => r._id)).toEqual(roles.map((r) => r._id));
+    expect(full.byTable.conversations ?? 0).toBe(0);
+    expect(full.gets.some((id) => id.startsWith("conversations_"))).toBe(false);
+    expect(full.byTable).toEqual(empty.byTable);
+    expect(full.gets.length).toBe(empty.gets.length);
   });
 });

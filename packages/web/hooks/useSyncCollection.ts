@@ -39,8 +39,9 @@ import { useWatchEffect } from "./useWatchEffect";
  * keeps painting from the cache: the backend's 1s user-code cap on a saturated
  * host, or a client ahead of a deploy, would otherwise fail silently. Reported
  * once per distinct message per feeder — the subscription re-runs on the next
- * data change and the recovery poll re-probes on its own, so the same failure
- * can repeat every few seconds while the host is busy.
+ * data change, so the same failure can repeat while the host is busy.
+ * useQueryNoThrow's own re-subscribe after a backend timeout holds the
+ * stall's first error until it clears, so one stall is one report.
  */
 export function useFeederError(feeder: string, error: Error | undefined): void {
   const lastRef = useRef<string | null>(null);
