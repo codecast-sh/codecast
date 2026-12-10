@@ -90,6 +90,10 @@ function pageFor(s: LineSelection): ComponentType<LineViewProps> {
   // Volume draws under the live flow's head, as the stage's third view (FlowsStage).
   return s.source ? Finder : Line;
 }
+/** The page a selection draws, as the key it mounts under. Volume is the live flow's stage on the view its Flows tab
+ *  opens (view=line, the map), so a press between them redraws that stage in place rather than mounting it again
+ *  inside the press (ct-108043). */
+const stageKeyOf = (s: LineSelection) => (s.view === "volume" ? "line:map" : `${s.view}:${s.mode}`);
 /** How long after G the second key of the go chord still counts. */
 const GO_MS = 1200;
 
@@ -360,7 +364,7 @@ export function LineWorkspace({ projectId: pinned = null, embedded, Frame, space
               ) : !model || unresolved || (!ws.complete && !ownFeeds) ? <Skeleton /> : (
                 // The page rises in only while the tab is on screen: a hidden tab runs no frames, so an entrance never
                 // finishes there, and Chrome keeps every page it replaced (and all that page read) until it would.
-                <div className="lw-stage-in" data-enter={documentShown() ? "" : undefined} key={`${selection.view}:${selection.mode}:${selection.view === "foryou" ? "" : model.graphKey}:${projectId ?? "all"}`}>
+                <div className="lw-stage-in" data-enter={documentShown() ? "" : undefined} key={`${stageKeyOf(selection)}:${selection.view === "foryou" ? "" : model.graphKey}:${projectId ?? "all"}`}>
                   {/* An open step is a page of its own (LJ8.6), in place of the view it was opened from. */}
                   {drawerOpen && !stepSlides
                     ? <StepPage model={model} workspace={ws} selection={drawerSelection} select={select} href={href} pinned={!!pinned} />
