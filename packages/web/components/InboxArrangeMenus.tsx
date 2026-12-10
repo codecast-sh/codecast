@@ -67,7 +67,7 @@ function Row({ icon: Icon, label, on, onSelect, ...data }: { icon: LucideIcon; l
 export function InboxGroupMenu({ value, groups, onChange }: { value: InboxGroup; groups: readonly InboxGroup[]; onChange: (g: InboxGroup) => void }) {
   return (
     <DropdownMenu>
-      <ShortcutTooltip label="Group by" action="inbox.toggleFlatView" hint="cycles" side="bottom">
+      <ShortcutTooltip label={`Group by: ${value === "none" ? "No groups" : GROUPS[value].label}`} action="inbox.toggleFlatView" hint="cycles" side="bottom">
         <DropdownMenuTrigger asChild>
           <Face data-sv-group-menu icon={Layers} kind="Group by" value={value === "none" ? "No groups" : GROUPS[value].label} />
         </DropdownMenuTrigger>
@@ -94,7 +94,7 @@ export function InboxSortMenu({ value, sorts, oldestFirst, onChange, onOldestFir
 }) {
   return (
     <DropdownMenu>
-      <ShortcutTooltip label="Sort by" side="bottom">
+      <ShortcutTooltip label={`Sort by: ${SORTS[value].label}`} side="bottom">
         <DropdownMenuTrigger asChild>
           <Face data-sv-sort-menu icon={ArrowUpDown} kind="Sort by" value={SORTS[value].short} />
         </DropdownMenuTrigger>

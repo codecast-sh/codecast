@@ -102,7 +102,7 @@ import { machineIdOfChipKey, workspaceRefOfChipKey } from "../store/workProjects
 import { RailFilterMenu } from "./RailFilterMenu";
 import { useIsModernStyle } from "../hooks/useVisualStyle";
 import { isParkedDispatchError } from "../store/mutativeMiddleware";
-import { useTitlebarHead } from "../hooks/useTitlebarHead";
+import { useRailHead } from "../hooks/useRailHead";
 import { useMountEffect } from "../hooks/useMountEffect";
 import { Button } from "./ui/button";
 import { ListHeadNewSession } from "./inbox/NewSessionButton";
@@ -1770,7 +1770,7 @@ function SessionListPanelImpl({
   ]);
   // Which sections are folded: the person's, shared with their phone.
   const folds = inboxFoldsOf(s);
-  const titlebarRef = useTitlebarHead<HTMLDivElement>();
+  const titlebarRef = useRailHead();
   const router = useRouter();
   const handleKillDismissed = useCallback((id: string) => {
     soundKill();
@@ -3308,6 +3308,7 @@ function SessionListPanelImpl({
           dropSessionOnLabel={dropSessionOnLabel}
           countRows={favoritesView ? allFavorites : chipCountRows}
           bucketByConv={bucketByConv}
+          subsByParent={globalSubByParent}
           showTeam={!favoritesView}
           teamScope={inboxScope === "team"}
           onTeamScope={(on) => s.updateClientUI({ inbox_scope: on ? "team" : "mine" })}

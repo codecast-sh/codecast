@@ -3984,6 +3984,11 @@ diffs-container {
 /* Variant for headers that must WRAP (a list panel's tabs + toolbar reflow as
    the panel narrows). Same rule, same ground, same type — it just grows
    instead of clipping, so it stays in the family without losing its behavior. */
+/* The inbox rail's header sheds as it narrows (hooks/useRailHead): Group and
+   Sort drop their values to icons, then Filter its terms to icon + ×. */
+.cc-panel__head[data-squeeze~="1"] [data-arrange-value],
+.cc-panel__head[data-squeeze~="2"] [data-filter-face-text] { display: none; }
+.cc-panel__head[data-squeeze~="2"] [data-sv-rail-filter] { min-width: auto; flex-shrink: 0; }
 .cc-panel__head--flow {
   height: auto;
   /* A list header is not a title strip: it carries the status pills, the search

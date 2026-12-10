@@ -18,7 +18,7 @@ import {
   type BucketItem,
   type InboxSession,
 } from "../store/inboxStore";
-import { previewFilterCount } from "../store/filterPreview";
+import { pickFilterCount, previewFilterCount, type FilterTermRef, type NestedRows } from "../store/filterPreview";
 import { clickBucketChip, clickProjectChip } from "../store/chipFilterClicks";
 import { axisKeyShowsCount, projectAxisNoun, workProjectIdOfChipKey } from "../store/workProjects";
 import { useProjectAxisLabel } from "../hooks/useProjectAxisLabel";
@@ -80,6 +80,7 @@ export function RailFilterMenu({
   dropSessionOnLabel,
   countRows,
   bucketByConv,
+  subsByParent,
   showTeam,
   teamScope,
   onTeamScope,
@@ -98,9 +99,10 @@ export function RailFilterMenu({
   /** `ws:` keys on the same axis; empty when every session is in one workspace. */
   workspaceCounts: Array<[string, number]>;
   dropSessionOnLabel: (draggedId: string, bucketId: string | null) => void;
-  /** The cards the counts count: what a ⇧ preview counts over. */
+  /** The cards the counts count, and what nests under each (a nested match keeps its card). */
   countRows: readonly InboxSession[];
   bucketByConv: Record<string, string | undefined>;
+  subsByParent: NestedRows;
   /** Show: the team's sessions beside the viewer's own (offered outside Favorites). */
   showTeam: boolean;
   teamScope: boolean;
@@ -278,7 +280,6 @@ export function RailFilterMenu({
 
   // ── Folders ──────────────────────────────────────────────────────────────
   const priorityRows = useMemo(() => priorityMenuRows(priorityCounts, projectFilters), [priorityCounts, projectFilters]);
-  const countByFolder = useMemo(() => new Map([...projectCounts, ...machineCounts, ...priorityRows, ...workspaceCounts]), [projectCounts, machineCounts, priorityRows, workspaceCounts]);
   const shortFolders = useMemo(() => {
     const list = folderShortList(folders, projectActivity);
     // A folder in the filter always shows here, so it can be seen and undone
@@ -300,7 +301,7 @@ export function RailFilterMenu({
   const filtered = faceTerms.length > 0;
   const faceText = filtered ? faceTerms.map((t) => `${t.exclude ? "Not " : ""}${t.name}`).join(", ") : "Filter";
   // A lone label wears its colour; anything else the filter icon.
-  const loneLabel = labelFilters.length === 1 && projectFilters.length === 0 ? faceTerms[0] : null;
+  const loneLabel = labelFilters.length === 1 && projectFilters.length === 0 && s.buckets[labelFilters[0].id] ? faceTerms[0] : null;
   const faceTitle = filtered
     ? faceTerms.map((t) => `${t.exclude ? "Hiding" : "Showing"} ${t.noun} "${t.name}"`).join(", ")
     : "Filter by workspace, project, folder, machine, priority or label";
@@ -322,10 +323,10 @@ export function RailFilterMenu({
   const PREVIEW = "ml-auto pl-3 text-meta tabular-nums text-sol-cyan";
   // Each row's kind, as an icon in one column (a label's colour square sits in the same 14px box).
   const kindIcon = (Icon: LucideIcon) => <Icon data-filter-kind-icon className="w-3.5 h-3.5 flex-shrink-0 text-sol-text-dim" />;
-  // A row's count: its total, or while ⇧ is held the cards left after ⇧-clicking it.
-  const preview = (term: { axis: "label" | "project"; id: string; path?: string | null }) => (
-    <span data-filter-preview className={PREVIEW}>{previewFilterCount(countRows, useInboxStore.getState(), bucketByConv, term)}</span>
-  );
+  // A row's count, in cards (store/filterPreview): the list after a plain click, or while ⇧ is held after a ⇧-click.
+  const count = (term: FilterTermRef) => shiftHeld
+    ? <span data-filter-preview className={PREVIEW}>{previewFilterCount(countRows, useInboxStore.getState(), bucketByConv, subsByParent, term)}</span>
+    : <span data-filter-count className={COUNT}>{pickFilterCount(countRows, useInboxStore.getState(), bucketByConv, subsByParent, term)}</span>;
 
   const folderItem = (name: string) => {
     const term = projectFilters.find((t) => t.id === name);
@@ -342,9 +343,7 @@ export function RailFilterMenu({
         {stateIcon(term)}
         {kindIcon(filterKindIcon(name))}
         <span className={`truncate ${term ? "text-sol-text" : ""}`}>{chipLabel(name)}</span>
-        {shiftHeld
-          ? preview({ axis: "project", id: name, path: projectPathByName[name] || null })
-          : axisKeyShowsCount(name) && <span className={COUNT}>{countByFolder.get(name) ?? 0}</span>}
+        {(shiftHeld || axisKeyShowsCount(name)) && count({ axis: "project", id: name, path: projectPathByName[name] || null })}
       </DropdownMenuItem>
     );
   };
@@ -407,7 +406,7 @@ export function RailFilterMenu({
           <span className={`w-2 h-2 rounded-[2px] ${getLabelColor(bucket.name).dot}`} />
         </span>
         <span className={`truncate ${term ? "text-sol-text" : ""}`}>{bucket.name}</span>
-        {shiftHeld ? preview({ axis: "label", id: bucket._id }) : <span className={COUNT}>{bucketCounts[bucket._id] || 0}</span>}
+        {count({ axis: "label", id: bucket._id })}
       </DropdownMenuItem>
     );
   };
@@ -416,7 +415,8 @@ export function RailFilterMenu({
   const hasHiddenFolders = folders.length > shortFolders.length;
 
   return (
-    <div data-sv-rail-filter {...OWNS_MODIFIER_CLICK} className="flex min-w-0 flex-shrink items-center">
+    // Narrowing, the terms truncate but keep about their first 6 characters and the × (the row sheds Group and Sort's values next: useRailHead).
+    <div data-sv-rail-filter {...OWNS_MODIFIER_CLICK} className={`flex items-center text-meta ${faceText.length > 6 ? "min-w-[calc(6ch+3.5rem)] flex-shrink" : "flex-shrink-0"}`}>
       <DropdownMenu open={open} onOpenChange={onOpenChange}>
         <ShortcutTooltip label={faceTitle} side="bottom">
           <DropdownMenuTrigger asChild>

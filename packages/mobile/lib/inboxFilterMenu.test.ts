@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { useInboxStore, type BucketItem, type InboxSession } from '@codecast/web/store/inboxStore';
 import { clickBucketChip, clickProjectChip } from '@codecast/web/store/chipFilterClicks';
-import { countFilterMatches } from '@codecast/web/store/filterPreview';
-import { clearedFilterState, filterMenuSections, filterOn, pickCount } from './inboxFilterMenu';
+import { clearedFilterState, countFilterMatches, pickFilterCount } from '@codecast/web/store/filterPreview';
+import { filterMenuSections, filterOn, NO_NESTING } from './inboxFilterMenu';
 
 const NOW = Date.now();
 const id = (tag: string) => tag.padEnd(32, '0');
@@ -65,7 +65,7 @@ describe('filterMenuSections', () => {
       else clickProjectChip(r.term.id, r.term.path ?? null);
       const state = useInboxStore.getState();
       expect(filterOn(state as never)).toBe(true);
-      expect(countFilterMatches(rows, state as never, bucketByConv)).toBe(r.count);
+      expect(countFilterMatches(rows, state as never, bucketByConv, NO_NESTING)).toBe(r.count);
     }
   });
 
@@ -73,10 +73,10 @@ describe('filterMenuSections', () => {
     seed();
     clickBucketChip(LAUNCH);
     const billing = { axis: 'project' as const, id: 'billing', path: '/src/billing' };
-    expect(pickCount(rows, useInboxStore.getState() as never, bucketByConv, billing)).toBe(2);
+    expect(pickFilterCount(rows, useInboxStore.getState() as never, bucketByConv, NO_NESTING, billing)).toBe(2);
     clickProjectChip('billing', '/src/billing');
     expect(useInboxStore.getState().activeBucketFilter ?? null).toBeNull();
-    expect(countFilterMatches(rows, useInboxStore.getState() as never, bucketByConv)).toBe(2);
+    expect(countFilterMatches(rows, useInboxStore.getState() as never, bucketByConv, NO_NESTING)).toBe(2);
   });
 
   test('the term in the filter is marked and stays listed', () => {
