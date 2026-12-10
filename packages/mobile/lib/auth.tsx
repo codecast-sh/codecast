@@ -167,10 +167,14 @@ function RealAuthProvider({ children }: { children: ReactNode }) {
             enqueue: (entry: any) => void | Promise<void>,
             remove: (id: string) => Promise<void>,
             load: () => Promise<any[]>,
+            update: (id: string, edit: (entry: any) => any) => Promise<void>,
           ): void;
           _drainOutbox(): void;
         };
-        store._setOutbox(outbox.enqueue, outbox.remove, outbox.load);
+        // The update lets the engine rewrite a parked row in place (mark it
+        // acked, trim cells a newer write owns), as web's IndexedDB outbox does.
+        // Without it the engine runs put-only, a mode no soak covers.
+        store._setOutbox(outbox.enqueue, outbox.remove, outbox.load, outbox.update);
         setOutboxReadySubject(subject);
         // Dispatch may already have wired while SQLite was opening. Re-drive
         // immediately so a prior-launch entry does not wait for another bind.

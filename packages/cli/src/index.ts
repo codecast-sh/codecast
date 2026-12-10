@@ -110,7 +110,7 @@ import { registerOrgRoleOpsCommands } from "./orgRoleOps.js";
 import { registerRouteCommand } from "./routeCommand.js";
 import {
   loadWorkspaceRoster,
-  resolveWorkspaceForRead,
+  resolveWorkspaceForRead, sessionTeamStamp,
   resolveWorkspaceForWrite,
   workspaceArgs,
   workspaceScope,
@@ -14168,7 +14168,7 @@ anchor
       const sessionId = process.env.CODECAST_SESSION_ID || process.env.CODECAST_MANAGED_SESSION || undefined;
       // The same canonical pointer every chat command reads: --team by name or
       // id, else the active workspace when it is a team.
-      const ws = await readWorkspace(options.team);
+      const ws = await orgWorkspace(options.team);
       const teamId = workspaceArgs(ws).team_id;
       const body: Record<string, any> = {
         content: text,
@@ -14280,7 +14280,7 @@ roleGroup
   .option("--json", "Machine-readable output")
   .action(async (handle: string, options: any) => {
     if (!options.add.length && !options.remove.length) { console.error("Nothing to change: pass --add and/or --remove."); process.exit(1); }
-    const ws = await readWorkspace(options.team);
+    const ws = await orgWorkspace(options.team);
     const target = await resolveOrgTarget(handle, ws);
     if (target.kind !== "role") { console.error(`"${handle}" is a person, not a role.`); process.exit(1); }
     const from_session = process.env.CODECAST_SESSION_ID || process.env.CODECAST_MANAGED_SESSION || undefined;
@@ -14306,7 +14306,7 @@ roleGroup
   .option("--team <name|id>", "Team workspace (default: the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (handle: string, options: any) => {
-    const ws = await readWorkspace(options.team);
+    const ws = await orgWorkspace(options.team);
     const target = await resolveOrgTarget(handle, ws);
     if (target.kind !== "role") { console.error(`"${handle}" is a person, not a role.`); process.exit(1); }
     const from_session = process.env.CODECAST_SESSION_ID || process.env.CODECAST_MANAGED_SESSION || undefined;
@@ -14364,7 +14364,7 @@ function toldSuffix(told: { sessions?: number; roles?: number } | null | undefin
 }
 
 async function resolveRoleId(ref: string, team?: string): Promise<string> {
-  const ws = await readWorkspace(team);
+  const ws = await orgWorkspace(team);
   const target = await resolveOrgTarget(ref, ws);
   if (target.kind !== "role") { console.error(`"${ref}" is a person, not a role.`); process.exit(1); }
   return target.role_id;
@@ -14490,7 +14490,7 @@ roleGroup
   .option("--team <name|id>", "Team workspace")
   .option("--json", "Machine-readable output")
   .action(async (options: any) => {
-    const ws = await readWorkspace(options.team);
+    const ws = await orgWorkspace(options.team);
     const tree = await cliPost("/cli/org/tree", workspaceArgs(ws));
     // line_starts: the line's start switch as codecast reads it (learning-loop.md
     // LL5), so a product reading roles never re-derives it from stored fields.
@@ -14759,7 +14759,7 @@ roleGroup
   .option("--team <name|id>", "Team workspace")
   .option("--json", "Machine-readable output")
   .action(async (handle: string, options: any) => {
-    const ws = await readWorkspace(options.team);
+    const ws = await orgWorkspace(options.team);
     const role_id = await resolveRoleId(handle, options.team);
     const people = async (refs: string[] | undefined): Promise<string[]> => {
       const out: string[] = [];
@@ -14963,7 +14963,7 @@ org
   .option("--team <name|id>", "Team workspace (default: the session's own team)")
   .option("--json", "Machine-readable output")
   .action(async (options: any) => {
-    const where = await cliPost("/cli/org/where", { ...(options.team ? workspaceArgs(await readWorkspace(options.team)) : {}), session: callingSession() });
+    const where = await cliPost("/cli/org/where", { ...(options.team ? workspaceArgs(await orgWorkspace(options.team)) : {}), session: callingSession() });
     if (options.json) { console.log(JSON.stringify(where, null, 2)); return; }
     if (!where) { console.log(`${c.dim}No org in this workspace: no roles are seated, or the org is off for it.${c.reset}`); return; }
     console.log(`${orgWhereLines(where).join("\n")}\n\n${c.dim}${ORG_CONTEXT_GUIDANCE}${c.reset}`);
@@ -14977,7 +14977,7 @@ org
   .option("--team <name|id>", "Team workspace (default: the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (options: any) => {
-    const ws = await readWorkspace(options.team);
+    const ws = await orgWorkspace(options.team);
     const tree = await cliPost("/cli/org/tree", workspaceArgs(ws));
     if (options.json) { console.log(JSON.stringify(tree, null, 2)); return; }
     if (!tree) { console.error(`You are not a member of ${workspaceLabel(ws)}.`); process.exit(1); }
@@ -15016,7 +15016,7 @@ org
   .option("--team <name|id>", "Team workspace (default: the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (ref: string, options: any) => {
-    const ws = await readWorkspace(options.team);
+    const ws = await orgWorkspace(options.team);
     const tree = await cliPost("/cli/org/tree", workspaceArgs(ws));
     const handle = ref.replace(/^@/, "").toLowerCase();
     const role = (tree?.roles ?? []).find((r: any) => r.short_id === ref || r._id === ref || r.handle === handle);
@@ -15043,7 +15043,7 @@ org
   .option("--team <name|id>", "Team workspace (default: the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (options: any) => {
-    const ws = await readWorkspace(options.team);
+    const ws = await orgWorkspace(options.team);
     const roles = await cliPost("/cli/org/roles", workspaceArgs(ws));
     if (!roles) { console.error(`No org in ${workspaceLabel(ws)}: you are not a member, or the org is off for it.`); process.exit(1); }
     const { personShortLine } = await import("@codecast/shared/contracts/personProfile");
@@ -15067,7 +15067,7 @@ org
   .option("--team <name|id>", "Team workspace (default: the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (ref: string, options: any) => {
-    const ws = await readWorkspace(options.team);
+    const ws = await orgWorkspace(options.team);
     if (ws.kind !== "team") { console.error("Profiles belong to a team's members. Name the team: --team <name>"); process.exit(1); }
     const target = await resolveOrgTarget(ref, ws);
     if (target.kind !== "user") { console.error(`${ref} is a role. A role's charter: cast org show ${ref}`); process.exit(1); }
@@ -15113,7 +15113,7 @@ org
   .option("--team <name|id>", "Team workspace (default: the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (subject: string, options: any) => {
-    const ws = await readWorkspace(options.team);
+    const ws = await orgWorkspace(options.team);
     const isOrg = /^or-\d+$/.test(subject) || subject.startsWith("@") || subject === "me";
     const from_session = callingSession();
     const who = isOrg ? await resolveOrgTarget(subject, ws) : null;
@@ -15139,7 +15139,7 @@ org
   .option("--team <name|id>", "Team workspace (default: the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (ref: string, options: any) => {
-    const ws = await readWorkspace(options.team);
+    const ws = await orgWorkspace(options.team);
     const target = await resolveOrgTarget(ref, ws);
     if (target.kind !== "role") { console.error(`"${ref}" is a person, not a role.`); process.exit(1); }
     const result = await cliPost("/cli/org/retire", { role_id: target.role_id, standing_session: options.standing, from_session: callingSession() });
@@ -15184,7 +15184,7 @@ org
   .option("--team <name|id>", "Team workspace (default: the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (ref: string, options: any) => {
-    const ws = await readWorkspace(options.team);
+    const ws = await orgWorkspace(options.team);
     const target = await resolveOrgTarget(ref, ws);
     if (target.kind !== "role") { console.error(`"${ref}" is a person, not a role.`); process.exit(1); }
     const kinds = options.kind ? String(options.kind).split(",").map((k: string) => k.trim()).filter(Boolean) : undefined;
@@ -15212,7 +15212,7 @@ org
 // health (docs/architecture/org-init.md, org-staffing.md): the analyzer
 // prompt and the apply walk live in orgInitRun.ts, registered by orgInit.ts;
 // they attach to the org group above.
-const orgDeps = { cliPost, readWorkspace, workspaceArgs, workspaceLabel, webUrl: () => readConfig()?.web_url || WEB_URL, callingSession, realCwd: getRealCwd };
+const orgDeps = { cliPost, readWorkspace: orgWorkspace, workspaceArgs, workspaceLabel, webUrl: () => readConfig()?.web_url || WEB_URL, callingSession, realCwd: getRealCwd };
 registerOrgInitCommands(program, orgDeps);
 registerOrgTemplateCommands(program, orgDeps);
 registerOrgRoleOpsCommands(program, { ...orgDeps, resolveRoleId });
@@ -17247,14 +17247,17 @@ async function workspaceRoster() {
  *  active one, and an off feature stops with the shared refusal. */
 async function requireOrgFeatureHook(_group: Command, actionCommand: Command): Promise<void> {
   const team = actionCommand.opts().team;
-  await requireWorkspaceFeature(await readWorkspace(typeof team === "string" ? team : undefined), "org");
+  await requireWorkspaceFeature(await orgWorkspace(typeof team === "string" ? team : undefined), "org");
 }
 
+/** Workspace for an org, role or anchor verb: --team, else the calling session's team, else the pointer (sessionTeamStamp). */
+async function orgWorkspace(team?: string) { return readWorkspace(team, team ? null : await sessionTeamStamp(tryCliPost, callingSession())); }
+
 /** Workspace for a READ. Defaults through the canonical pointer. */
-async function readWorkspace(explicitTeam?: string): Promise<Workspace> {
+async function readWorkspace(explicitTeam?: string, sessionStamp?: string | null): Promise<Workspace> {
   const roster = await workspaceRoster();
   try {
-    return resolveWorkspaceForRead(roster, explicitTeam);
+    return resolveWorkspaceForRead(roster, explicitTeam, sessionStamp);
   } catch (e) {
     if (e instanceof WorkspaceUnresolved) {
       console.error(e.message);
