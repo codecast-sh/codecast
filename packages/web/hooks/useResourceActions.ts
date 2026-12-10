@@ -12,6 +12,7 @@ import { useHibernationCommands } from "./useHibernationCommands";
 import type { OffloadPlan, ResourceActions, ResourceSession } from "../components/resources/types";
 import type { RehearsalRow } from "../lib/resourceOffload";
 import { useOffloadCommands } from "./useOffloadCommands";
+import { animatedHideSession } from "../store/undoActions";
 
 /** A preflight and the start it precedes fail for the same reason; one toast says it. */
 const showError = (text: string) => toast.error(text, { id: text });
@@ -34,6 +35,7 @@ export function useResourceActions(sessions: ResourceSession[], plans: OffloadPl
   const actions: ResourceActions = {
     ...commands,
     onOpenSession: (id) => { const c = byId.get(id)?.conversationId; if (c) router.push(`/conversation/${c}`); },
+    onStopSession: (id) => { const c = byId.get(id)?.conversationId; if (c) animatedHideSession(c, "kill"); },
     onPark: (ids) => {
       for (const id of ids) {
         const s = byId.get(id);
