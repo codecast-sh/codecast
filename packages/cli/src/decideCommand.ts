@@ -631,7 +631,7 @@ async function publishReport(deps: PublishDeps, file: string, sessionId: string)
 
 // What the human will see, printed back to the one party that can still fix a
 // thin payload. Shared by ask and edit.
-function printPreview(question: string, optionList: DecideOption[], defaultOption: number | undefined, contextMd: string | undefined, reportUrl: string | undefined, reportSlug: string | undefined, pageUrls: Record<number, string | undefined> = {}, runCard = false) {
+export function printPreview(question: string | undefined, optionList: DecideOption[], defaultOption: number | undefined, contextMd: string | undefined, reportUrl: string | undefined, reportSlug: string | undefined, pageUrls: Record<number, string | undefined> = {}, runCard = false) {
   for (let i = 0; i < optionList.length; i++) {
     const opt = optionList[i];
     const marker = defaultOption === i ? "  (your default)" : "";
@@ -651,8 +651,8 @@ function printPreview(question: string, optionList: DecideOption[], defaultOptio
   // A --run card's command is its substance, and its options are fixed.
   if (runCard) return;
   // The question is the one line a person reads in a queue of dozens before
-  // deciding whether to open the card, so it is read back on every ask.
-  console.log(fmt.muted(`\n  They see this line first, alone, among dozens: "${question}"\n  Could someone busy who never saw this session answer it cold? If it names anything this work coined (a test, a check, a run, a file), rewrite it in terms of the product and its people: cast decide edit --question.`));
+  // deciding whether to open the card, so it is read back whenever it is set.
+  if (question) console.log(fmt.muted(`\n  They see this line first, alone, among dozens: "${question}"\n  Could someone busy who never saw this session answer it cold? If it names anything this work coined (a test, a check, a run, a file), rewrite it in terms of the product and its people: cast decide edit --question.`));
   if (!reportSlug && contextChars < 200) {
     console.log(
       fmt.muted(
@@ -1008,7 +1008,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
       if (result.proposal) console.log(fmt.muted(`  proposal: ${result.proposal}${result.replaced ? ` (its earlier decision ${result.replaced} is withdrawn)` : ""}`));
         if (result.stack) console.log(fmt.muted(`  stack: ${result.stack.short_id}`));
         if (optionList || contextMd !== undefined) {
-          printPreview(options.question ?? "(question unchanged)", optionList ?? [], payload.default_option, contextMd, reportUrl, payload.report_slug ?? "kept", pageUrls);
+          printPreview(options.question, optionList ?? [], payload.default_option, contextMd, reportUrl, payload.report_slug ?? "kept", pageUrls);
         }
         console.log(fmt.muted("The card in the conversation and the queue now show the new text. Do not restate it in prose."));
         return;

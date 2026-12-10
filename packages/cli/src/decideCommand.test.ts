@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { parseDecideOption, parseImpact, pickDecisionTarget, looksLikeDecisionId, describeResolution, formatDecisionList, formatAge, formatSpan, isStaleDecision, parseAnswerSpec, parseDecideSpec, parseOptionBodyArg, parseOptionPageArg, pageRefToSlug, attachOptionPages, parseAnsweredSince, formatAnsweredList, formatCalibration, answeredVerdict, type DecideOption, type DecisionRow } from "./decideCommand.js";
+import { parseDecideOption, parseImpact, pickDecisionTarget, looksLikeDecisionId, describeResolution, formatDecisionList, formatAge, formatSpan, isStaleDecision, parseAnswerSpec, parseDecideSpec, parseOptionBodyArg, parseOptionPageArg, pageRefToSlug, attachOptionPages, parseAnsweredSince, formatAnsweredList, formatCalibration, answeredVerdict, printPreview, type DecideOption, type DecisionRow } from "./decideCommand.js";
 
 describe("cast decide option parsing", () => {
   it("keeps a bare label as a label", () => {
@@ -566,5 +566,23 @@ describe("the cards' confidence against their answers", () => {
   it("says so while no answered card carries a confidence", () => {
     expect(formatCalibration([row("Ship it", "ship")])).toBe("No answered card carries a confidence yet (1 recommended without one).");
     expect(formatCalibration([])).toBe("No answered card carries a confidence yet.");
+  });
+});
+
+describe("cast decide question read-back", () => {
+  const capture = (fn: () => void): string => {
+    const lines: string[] = [];
+    const log = console.log;
+    console.log = (...a: unknown[]) => void lines.push(a.join(" "));
+    try { fn(); } finally { console.log = log; }
+    return lines.join("\n");
+  };
+
+  it("reads back a question that was set", () => {
+    expect(capture(() => printPreview("Do we retry a declined card?", [], undefined, undefined, undefined, undefined))).toContain('alone, among dozens: "Do we retry a declined card?"');
+  });
+
+  it("stays quiet on an edit that leaves the question alone", () => {
+    expect(capture(() => printPreview(undefined, [], undefined, "x".repeat(300), undefined, "kept"))).not.toContain("among dozens");
   });
 });
