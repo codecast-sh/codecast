@@ -23,8 +23,8 @@ import { closeDomWindow } from "../../test-helpers/domGlobals";
 import { offlineConvexClient } from "../../test-helpers/offlineConvex";
 
 // Enter in the New session composer starts the session and leaves you where
-// you were. The session still heads the recents menu: first under its stub,
-// then under the server id once the create lands.
+// you were. The session still joins recents, right under the place on screen:
+// first under its stub, then under the server id once the create lands.
 
 afterAll(() => {
   closeDomWindow(dom);
@@ -59,7 +59,7 @@ function typeInto(el: HTMLTextAreaElement, value: string) {
   (el as any)[propsKey!]?.onChange?.({ target: el, currentTarget: el, nativeEvent: new w.Event("input") });
 }
 
-test("a session started from the composer without opening it heads recents", async () => {
+test("a session started from the composer without opening it joins recents under the place on screen", async () => {
   expect(REAL_ID).toHaveLength(32);
   const st0 = useInboxStore.getState();
   useInboxStore.setState({
@@ -102,15 +102,17 @@ test("a session started from the composer without opening it heads recents", asy
   // Sent and dismissed without opening it: you stay where you were...
   expect(closed).toBe(true);
   expect(pushes).toEqual([]);
-  // ...and the new session heads recents while its create is in flight.
-  expect(useInboxStore.getState().recentVisits.map((v) => v.key)).toEqual([stubId, OLDER]);
-  expect(resolveRecentVisits(useInboxStore.getState(), 10).map((r) => r.sessionId)).toEqual([stubId, OLDER]);
+  // ...so the head of recents is still the place on screen (the row the
+  // panel marks current), and the new session sits under it, the first stop
+  // of Ctrl+Tab, while its create is in flight.
+  expect(useInboxStore.getState().recentVisits.map((v) => v.key)).toEqual([OLDER, stubId]);
+  expect(resolveRecentVisits(useInboxStore.getState(), 10).map((r) => r.sessionId)).toEqual([OLDER, stubId]);
 
   // The create lands: the visit follows the session to its server id.
   landCreate();
   expect(await flushUntil(() => !!useInboxStore.getState().sessions[REAL_ID])).toBe(true);
-  expect(useInboxStore.getState().recentVisits.map((v) => v.key)).toEqual([REAL_ID, OLDER]);
-  expect(resolveRecentVisits(useInboxStore.getState(), 10).map((r) => r.sessionId)).toEqual([REAL_ID, OLDER]);
+  expect(useInboxStore.getState().recentVisits.map((v) => v.key)).toEqual([OLDER, REAL_ID]);
+  expect(resolveRecentVisits(useInboxStore.getState(), 10).map((r) => r.sessionId)).toEqual([OLDER, REAL_ID]);
   expect(pushes).toEqual([]);
 
   await act(() => root.unmount());
