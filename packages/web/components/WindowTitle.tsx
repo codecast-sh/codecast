@@ -36,10 +36,14 @@ function useWindowTitle(path: string) {
   const { mentions } = useChatUnread();
   const title = useInboxStore((s) => {
     const label = pathLabel(path);
-    // An inbox window titles by the session it is SHOWING (the store pointer);
-    // the URL's ?s= deep link is the fallback inside tabTitle.
+    // An inbox window titles by the session it is SHOWING: a link target the
+    // pane holds while it loads or was refused, else a peek at a closed
+    // session, else the current session (the order focusedActionSessionId
+    // reads). Reading only currentSessionId named the session the person had
+    // left after a search hit (rp-38068). The URL's ?s= deep link is the
+    // fallback inside tabTitle.
     const inboxish = path.startsWith("/inbox") || path.startsWith("/conversation");
-    const sessionId = inboxish ? s.currentSessionId ?? undefined : undefined;
+    const sessionId = inboxish ? s.heldViewId ?? s.viewingDismissedId ?? s.currentSessionId ?? undefined : undefined;
     // The same arguments the tab strip passes, so a tab and its window name a
     // goal, role, project or person the same way.
     const rest = tabTitle({ id: "window", path, sessionId, title: "", createdAt: 0 }, s.sessions, s.chatChannels, teamMembersOf(s), s.currentUser?._id, s.initiatives, activeWorkspaceKey(s.clientState.ui?.active_team_id, s.currentUser?._id), s);
