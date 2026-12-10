@@ -531,12 +531,12 @@ export function ActionSubmenu({
   const bucketAssignments = useInboxStore((s) => s.bucketAssignments);
   // Exclude-mode chips don't read as "the active view" here — the palette's
   // view rows mark only include filters; picking any row sets include mode.
-  const activeBucketFilter = useInboxStore((s) => (s.chipFilterExclude ? null : s.activeBucketFilter));
-  const activeProjectFilter = useInboxStore((s) => (s.chipFilterExclude ? null : s.activeProjectFilter));
+  const activeBucketFilter = useInboxStore((s) => (s.bucketFilterExclude ? null : s.activeBucketFilter));
+  const activeProjectFilter = useInboxStore((s) => (s.projectFilterExclude ? null : s.activeProjectFilter));
   // Exclude-mode chips don't mark their own row active (masked above), but
   // they DO hide sessions — "All sessions" must not claim the inbox is
   // unfiltered while one is on.
-  const chipFilterExclude = useInboxStore((s) => s.chipFilterExclude);
+  const chipFilterExclude = useInboxStore((s) => s.bucketFilterExclude || s.projectFilterExclude);
   const pinDoc = useInboxStore((s) => s.pinDoc);
   const archiveDoc = useInboxStore((s) => s.archiveDoc);
   const router = useRouter();

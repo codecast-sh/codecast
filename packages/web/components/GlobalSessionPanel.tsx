@@ -1722,7 +1722,7 @@ function SessionListPanelImpl({
     s => s.pendingMessages,
     s => s.activeProjectFilter,
     s => s.activeBucketFilter,
-    s => s.chipFilterExclude,
+    s => s.bucketFilterExclude, s => s.projectFilterExclude,
     s => s.extraBucketFilters,
     s => s.extraProjectFilters,
     s => s.buckets,
@@ -2006,7 +2006,7 @@ function SessionListPanelImpl({
       return chipFilterSection(items, globalSubByParent, (sess) => chipMatchesSession(sess, opts));
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [s.activeProjectFilter, s.activeBucketFilter, s.chipFilterExclude, s.extraBucketFilters, s.extraProjectFilters, bucketByConv, globalSubByParent, priorityRanksKey],
+    [s.activeProjectFilter, s.activeBucketFilter, s.bucketFilterExclude, s.projectFilterExclude, s.extraBucketFilters, s.extraProjectFilters, bucketByConv, globalSubByParent, priorityRanksKey],
   );
 
   // The Stashed / Killed buckets' open state is ephemeral and closed by
@@ -2105,7 +2105,7 @@ function SessionListPanelImpl({
       s.activeProjectFilter
         ? schedulePartition.rows.filter((r) => passesFilterTerms(chipProjectFilters(s), getProjectName(undefined, r.task.project_path)))
         : schedulePartition.rows,
-    [schedulePartition.rows, s.activeProjectFilter, s.chipFilterExclude, s.extraProjectFilters],
+    [schedulePartition.rows, s.activeProjectFilter, s.projectFilterExclude, s.extraProjectFilters],
   );
   // A schedule row opens the conversation behind it — the loop's home session
   // or the newest run; the dismissed-peek path handles folded runs.
@@ -2422,7 +2422,7 @@ function SessionListPanelImpl({
       });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sortedSessions, showSubagents, globalSubByParent, activeSessionId, viewMode, manualOrder, recentFreezeOrder, oldestFirst, fullKeptIds, s.activeProjectFilter, s.activeBucketFilter, s.chipFilterExclude, s.extraBucketFilters, s.extraProjectFilters, bucketByConv, priorityRanksKey],
+    [sortedSessions, showSubagents, globalSubByParent, activeSessionId, viewMode, manualOrder, recentFreezeOrder, oldestFirst, fullKeptIds, s.activeProjectFilter, s.activeBucketFilter, s.bucketFilterExclude, s.projectFilterExclude, s.extraBucketFilters, s.extraProjectFilters, bucketByConv, priorityRanksKey],
   );
   const flatShown = useMemo(() => withoutShortRowOpen(flatList), [flatList, withoutShortRowOpen]);
   const totalSubagentCount = useMemo(() => {
@@ -2497,7 +2497,7 @@ function SessionListPanelImpl({
       return groupSessionsByBrowser(Object.values(s.sessions).filter((x) => chipMatchesSession(x, chipOpts)), browserTabsByConv);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [viewMode, browserTabsByConv, s.sessions, s.activeProjectFilter, s.activeBucketFilter, s.chipFilterExclude, s.extraBucketFilters, s.extraProjectFilters, bucketByConv, priorityRanksKey],
+    [viewMode, browserTabsByConv, s.sessions, s.activeProjectFilter, s.activeBucketFilter, s.bucketFilterExclude, s.projectFilterExclude, s.extraBucketFilters, s.extraProjectFilters, bucketByConv, priorityRanksKey],
   );
   // Offer the "By plan" option only when a plan is actually in play, mirroring how
   // "By label" appears only with buckets.
@@ -2568,7 +2568,7 @@ function SessionListPanelImpl({
     const rest = scoped.filter((x) => !x.is_pinned);
     const { projectGroups } = groupSessionsForLabelView(rest, {}, {});
     return { pinned, projectGroups, count: scoped.length };
-  }, [favoritesView, allFavorites, s.activeProjectFilter, s.chipFilterExclude, s.extraProjectFilters, priorityRankOf]);
+  }, [favoritesView, allFavorites, s.activeProjectFilter, s.projectFilterExclude, s.extraProjectFilters, priorityRankOf]);
   const favChipCounts = useMemo(
     () => (favoritesView ? { ...computeChipCounts(allFavorites, bucketByConv, projectOfFromState(useInboxStore.getState())), priorityCounts: priorityChipRows(allFavorites, priorityRankOf) } : null),
     [favoritesView, allFavorites, bucketByConv, priorityRankOf],
@@ -3364,12 +3364,12 @@ function SessionListPanelImpl({
               <Star className="w-6 h-6 text-sol-yellow/40" />
               <div className="text-sm font-medium text-sol-text-muted">
                 {s.activeProjectFilter
-                  ? s.chipFilterExclude ? "No favorites outside this project" : "No favorites in this project"
+                  ? s.projectFilterExclude ? "No favorites outside this project" : "No favorites in this project"
                   : "No favorites yet"}
               </div>
               <div className="text-meta text-sol-text-dim max-w-[220px] leading-relaxed">
                 {s.activeProjectFilter
-                  ? s.chipFilterExclude
+                  ? s.projectFilterExclude
                     ? "Every kept session lives in the excluded project. Clear the filter to see them."
                     : "Clear the project filter to see every kept session."
                   : "Star a conversation to keep it here for later — it stays no matter how old it gets, and it’s one keystroke to jump back in."}
