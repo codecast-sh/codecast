@@ -236,7 +236,14 @@ describe("the engine as a remote", () => {
     // This window's own call slice is idle — the host holds the room — and a
     // key reading it would call the burst "dropped".
     expect(useInboxStore.getState().call.phase).toBe("idle");
-    expect(walkieCallState()).toEqual({ roomKey: "dm:a:b", phase: "connected", muted: false, micDenied: false, camera: false, speaking: [], cameras: [], guests: null });
+    expect(walkieCallState()).toEqual({ roomKey: "dm:a:b", phase: "connected", muted: false, micDenied: false, camera: false, speaking: [], cameras: [], guests: null, onOtherDevice: null });
+    // The room another device of mine took from the host reaches this window
+    // too, so its face row stops drawing that seat as a call held here.
+    applyVoiceMirror({
+      walkie: getWalkieStatus(),
+      call: { roomKey: null, phase: "idle", muted: true, micDenied: false, camera: false, speaking: [], onOtherDevice: { roomKey: "dm:a:b", at: 5 } },
+    });
+    expect(walkieCallState().onOtherDevice).toEqual({ roomKey: "dm:a:b", at: 5 });
   });
 
   it("draws the host's cameras and speakers on its face row, and re-derives when they move", () => {
