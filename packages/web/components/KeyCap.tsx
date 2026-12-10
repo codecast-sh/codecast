@@ -17,6 +17,8 @@ const KEYCAP_TONES = {
   onAccent: "text-white bg-white/15 border border-white/30",
   glass: "text-white/55 bg-white/[0.08] border border-white/15",
   onLight: "text-black/50 bg-black/[0.06] border border-black/15",
+  // A key being held right now (the Filter menu's ⇧ while its counts preview).
+  held: "text-sol-cyan bg-sol-cyan/10 border border-sol-cyan/50",
 } as const;
 
 export function KeyCap({ children, size = "sm", tone = "default" }: { children: React.ReactNode; size?: "sm" | "xs"; tone?: keyof typeof KEYCAP_TONES }) {

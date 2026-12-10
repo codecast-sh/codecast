@@ -17,7 +17,7 @@ import { workProjectSig } from "../../lib/workProjectSig";
 import { useSyncWorkflowRun } from "../../hooks/useSyncWorkflows";
 import { gateRunLabel } from "../../lib/decisionLinks";
 import { PriorityRankChip } from "../inbox/PriorityRankChip";
-import { rankLabelOf, sortByPriority, type PriorityRankLabel, type PriorityStanding } from "../../store/priorityOrder";
+import { rankLabelOf, type PriorityRankLabel, type PriorityStanding } from "../../store/priorityOrder";
 import { projectRootOf } from "../../lib/recentProjectPaths";
 import { compactAge } from "../../lib/threadState";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
@@ -76,7 +76,7 @@ export function InboxDecisionQueue({
   onSelectSession,
   matches,
   priorityPlaceOf,
-  sortByRank,
+  arrange,
 }: {
   collapsed: boolean;
   onToggle: () => void;
@@ -90,8 +90,8 @@ export function InboxDecisionQueue({
   matches?: (conversationId: string) => boolean;
   /** Where a session stands in the viewer's priority order: its chip. */
   priorityPlaceOf?: (s: InboxSession) => PriorityStanding;
-  /** The Priorities view: the asking sessions outside the queue also sort by that order. */
-  sortByRank?: boolean;
+  /** Grouped by Status: the asking sessions outside the queue follow the chosen sort, as the queue does. */
+  arrange?: (rows: InboxSession[]) => InboxSession[];
 }) {
   const fullQueue = useDecisionQueue();
   // A queue item carries the session row it was built from; a priority link
@@ -147,7 +147,7 @@ export function InboxDecisionQueue({
   const hidden = queue.length - shown.reduce((n, g) => n + g.asks.length, 0);
   const covered = useMemo(() => new Set(queue.map((i) => i.conversationId)), [queue]);
   const asking = extraSessions.filter((s) => !covered.has(s._id));
-  const extras = sortByRank && priorityPlaceOf ? sortByPriority(asking, priorityPlaceOf) : asking;
+  const extras = arrange ? arrange(asking) : asking;
   const rankOf = (id: string, row?: InboxSession) => (priorityPlaceOf ? rankLabelOf(placeOfConv(id, row)) : undefined);
   // Collapsed, the section still draws the open session's card under its
   // header (the rail's peek, GlobalSessionPanel's renderSection), and nothing else.
