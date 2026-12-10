@@ -12,6 +12,7 @@ import { ImageGalleryProvider, useImageGallery } from "../ImageGallery";
 import { useSyncTaskEvidence, useTaskEvidence, type TaskEvidencePage, type TaskEvidenceRow } from "../../hooks/useSyncTaskEvidence";
 import { stationLabel, stationOf, type LineTask } from "../../lib/taskLine";
 import { ReviewVerdictChip } from "./StationStrip";
+import { useTaskHold } from "../../hooks/useTaskDecisions";
 import { ChangeGuideWalkthrough } from "./ChangeGuideWalkthrough";
 
 // Evidence attaches at the station (docs/architecture/the-line.md L6, L10):
@@ -106,6 +107,7 @@ function TaskEvidenceContent({ task }: { task: EvidenceTask }) {
   const rawExecution = row?.execution_status ?? task.execution_status ?? null;
   const execution = (task as { cause?: unknown }).cause && task.status !== "blocked" ? null : rawExecution;
   const verdict = row?.review_verdict ?? task.review_verdict ?? null;
+  const held = useTaskHold(task);
   const stations = row?.stations ?? [];
   const docs = row?.docs ?? [];
   const images = row?.images ?? [];
@@ -124,7 +126,7 @@ function TaskEvidenceContent({ task }: { task: EvidenceTask }) {
         <Paperclip className="w-3.5 h-3.5" />
         Evidence
         {execution && <TaskStatusBadge status={execution as any} type="execution" className="normal-case tracking-normal" />}
-        <ReviewVerdictChip verdict={verdict} className="normal-case tracking-normal" />
+        <ReviewVerdictChip verdict={verdict} held={held} className="normal-case tracking-normal" />
       </h2>
       {empty ? (
         <p className="text-xs text-sol-text-dim" data-evidence-empty>Nothing attached yet. A handoff, a published page or a review adds to this.</p>

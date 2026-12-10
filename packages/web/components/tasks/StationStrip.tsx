@@ -4,7 +4,7 @@ import { useMemo, type ReactNode } from "react";
 import Link from "next/link";
 import { ArrowUpRight, Eye, GitBranch } from "lucide-react";
 import { shortDay } from "../../lib/line/runReport";
-import { classifySession, sessionWorkState, useTrackedStore, type TaskItem } from "../../store/inboxStore";
+import { classifySession, sessionWorkState, useTrackedStore, type SessionDecisionItem, type TaskItem } from "../../store/inboxStore";
 import { useTeamTaskStatusList, statusVisual } from "../../lib/taskStatuses";
 import { useRunWorkflow, useWorkflowRun } from "../../hooks/useSyncWorkflows";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
@@ -43,16 +43,26 @@ const VERDICT_TONE: Record<string, string> = {
   reject: "border-sol-red/40 text-sol-red",
 };
 
-export function ReviewVerdictChip({ verdict, className = "" }: { verdict: { verdict: string; note?: string } | null | undefined; className?: string }) {
+/** The review's verdict as a pill. It looks like the links beside it, so it
+ *  is one: to the decision the verdict waits on when one holds the task,
+ *  else to the reviewer's session, where the review itself is read. */
+export function ReviewVerdictChip({ verdict, held, className = "" }: { verdict: { verdict: string; note?: string; by_conversation_id?: string } | null | undefined; held?: Pick<SessionDecisionItem, "_id" | "short_id"> | null; className?: string }) {
   if (!verdict) return null;
+  const href = held ? decisionHref(held) : verdict.by_conversation_id ? `/conversation/${verdict.by_conversation_id}` : null;
+  const review = verdict.note ? `Review: ${verdict.verdict}. ${verdict.note}` : `Review: ${verdict.verdict}`;
+  const cls = `inline-flex items-center px-1.5 py-0.5 rounded border text-meta ${VERDICT_TONE[verdict.verdict] ?? "border-sol-border text-sol-text-dim"} ${className}`;
+  if (!href) {
+    return <span className={cls} title={review} data-review-verdict={verdict.verdict}>review · {verdict.verdict}</span>;
+  }
   return (
-    <span
-      className={`inline-flex items-center px-1.5 py-0.5 rounded border text-meta ${VERDICT_TONE[verdict.verdict] ?? "border-sol-border text-sol-text-dim"} ${className}`}
-      title={verdict.note ? `Review: ${verdict.verdict}. ${verdict.note}` : `Review: ${verdict.verdict}`}
+    <Link
+      href={href}
+      className={`${cls} hover:bg-sol-bg-alt`}
+      title={held ? `${review}\nOpen ${held.short_id ?? "the decision"} to act on it` : `${review}\nOpen the review`}
       data-review-verdict={verdict.verdict}
     >
       review · {verdict.verdict}
-    </span>
+    </Link>
   );
 }
 
@@ -155,7 +165,7 @@ export function StationStrip({ task, embedded, aside }: { task: TaskItem & LineT
             <HandLink conversationId={node.session?._id} sessionId={node.session_id} fallbackTitle={node.session?.title} isActive={node.session?.is_active} />
           )}
           {elapsed && <span className="text-sol-text-dim" title="Time on this node">{elapsed}</span>}
-          <ReviewVerdictChip verdict={verdict} />
+          <ReviewVerdictChip verdict={verdict} held={held} />
         </div>
       )}
     </div>
