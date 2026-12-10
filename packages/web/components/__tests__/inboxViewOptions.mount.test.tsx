@@ -1,6 +1,7 @@
 // The rail's view menu (InboxViewOptions) mounted in jsdom: the "Subagents on
 // cards" group with its count and four modes, the "Which ones" choice under
-// it (gone while Hidden is picked), no Subagents checkbox under Show, picks
+// it (gone while Hidden is picked), no Show section (Team's and Old sessions
+// live in the Filter menu), picks
 // that hand back the prefs, and the dot that says something is off default.
 //
 // Run: bun test components/__tests__/inboxViewOptions.mount.test.tsx
@@ -45,17 +46,11 @@ beforeEach(() => {
 type Props = Parameters<typeof InboxViewOptions>[0];
 function mount(over: Partial<Props> = {}) {
   const props: Props = {
-    showTeam: false,
-    teamScope: false,
-    onTeamScope: () => {},
     subagentCount: 106,
     subagentRows: "rows",
     onSubagentRows: (v) => picks.push(["rows", v]),
     subagentFilter: "active",
     onSubagentFilter: (v) => picks.push(["filter", v]),
-    oldCount: 1,
-    showOld: false,
-    onShowOld: () => {},
     showCardBars: true,
     cardBars: "hidden",
     onCardBars: () => {},
@@ -81,7 +76,7 @@ const checkboxes = () => [...document.querySelectorAll<HTMLElement>("[role=menui
 const click = (el: Element) => React.act(() => { el.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 })); });
 const menuText = () => document.querySelector("[role=menu]")?.textContent ?? "";
 
-test("the subagents group: its count, three modes, then Which ones with three levels; no Show checkbox", () => {
+test("the subagents group: its count, three modes, then Which ones with three levels; no Show section", () => {
   mount();
   open();
   expect(menuText()).toContain("Subagents on cards");
@@ -92,8 +87,9 @@ test("the subagents group: its count, three modes, then Which ones with three le
   expect(document.querySelector("[data-sv-subagent-filter-label]")?.textContent).toBe("Which ones");
   expect(radio("A row each").getAttribute("aria-checked")).toBe("true");
   expect(radio("Working or waiting").getAttribute("aria-checked")).toBe("true");
-  // Show holds only what it held before; subagents left it.
-  expect(checkboxes()).toEqual(["Old sessions1"]);
+  // Which sessions show is the Filter menu's: no Team's or Old sessions here.
+  expect(checkboxes()).toEqual([]);
+  expect(menuText()).not.toContain("Show");
 });
 
 test("Hidden takes Which ones away", () => {

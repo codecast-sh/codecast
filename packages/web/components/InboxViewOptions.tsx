@@ -1,4 +1,4 @@
-import { Activity, Archive, ChevronsDownUp, CircleCheck, EyeOff, Layers, List, Rows3, SlidersHorizontal, Star, Users, type LucideIcon } from "lucide-react";
+import { Activity, ChevronsDownUp, CircleCheck, EyeOff, Layers, List, Rows3, SlidersHorizontal, Star, type LucideIcon } from "lucide-react";
 import { ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import {
   DropdownMenu,
@@ -44,24 +44,18 @@ function OptionLabel({ icon: Icon, label, count }: { icon: LucideIcon; label: st
   );
 }
 
-// How the session rail shows its list, behind one button at the end of the
-// rail header: whose sessions (mine or the team's), which extra rows
-// (subagents, old sessions), how the bars under cards draw, and the favorites
-// shelf. An option appears only when it would change something. The button
+// How the session rail draws its cards, behind one button at the end of the
+// rail header: subagent rows, the bars under cards, and the favorites shelf.
+// Which sessions are listed (the team's, old ones) lives in the Filter menu's
+// Show section. An option appears only when it would change something. The button
 // carries a dot while any of them is away from its default, so a narrowed or
 // widened list never looks like the plain inbox.
 export function InboxViewOptions(props: {
-  showTeam: boolean;
-  teamScope: boolean;
-  onTeamScope: (on: boolean) => void;
   subagentCount: number;
   subagentRows: SubagentRowsMode;
   onSubagentRows: (value: SubagentRowsMode) => void;
   subagentFilter: SubagentFilter;
   onSubagentFilter: (value: SubagentFilter) => void;
-  oldCount: number;
-  showOld: boolean;
-  onShowOld: (on: boolean) => void;
   showCardBars: boolean;
   cardBars: CardBarsMode;
   onCardBars: (value: CardBarsMode) => void;
@@ -70,14 +64,11 @@ export function InboxViewOptions(props: {
   onFavorites: (on: boolean) => void;
 }) {
   const p = props;
-  const hasList = p.showTeam || p.oldCount > 0;
   const showSubagentRows = p.subagentCount > 0;
-  if (!hasList && !showSubagentRows && !p.showCardBars && !p.showFavorites) return null;
+  if (!showSubagentRows && !p.showCardBars && !p.showFavorites) return null;
   const changed =
-    (p.showTeam && p.teamScope) ||
     // Against the one default rule (the resolvers'), not a literal.
     (showSubagentRows && (p.subagentRows !== resolveSubagentRows({}) || p.subagentFilter !== resolveSubagentFilter({}))) ||
-    (p.oldCount > 0 && p.showOld) ||
     // Against the one default rule (resolveCardBars), not a literal.
     (p.showCardBars && p.cardBars !== resolveCardBars({}));
   return (
@@ -96,20 +87,8 @@ export function InboxViewOptions(props: {
         </DropdownMenuTrigger>
       </ShortcutTooltip>
       <DropdownMenuContent align="end" className="w-52 text-xs">
-        {hasList && <DropdownMenuLabel className="text-mark uppercase tracking-wide text-sol-text-dim">Show</DropdownMenuLabel>}
-        {p.showTeam && (
-          <DropdownMenuCheckboxItem checked={p.teamScope} onCheckedChange={(on) => p.onTeamScope(!!on)} onSelect={(e) => e.preventDefault()}>
-            <OptionLabel icon={Users} label="Team's sessions" />
-          </DropdownMenuCheckboxItem>
-        )}
-        {p.oldCount > 0 && (
-          <DropdownMenuCheckboxItem checked={p.showOld} onCheckedChange={(on) => p.onShowOld(!!on)} onSelect={(e) => e.preventDefault()}>
-            <OptionLabel icon={Archive} label="Old sessions" count={p.oldCount} />
-          </DropdownMenuCheckboxItem>
-        )}
         {showSubagentRows && (
           <>
-            {hasList && <DropdownMenuSeparator />}
             <DropdownMenuLabel className="flex text-mark uppercase tracking-wide text-sol-text-dim"><span className="flex-1">Subagents on cards</span><span className="tabular-nums normal-case">{p.subagentCount}</span></DropdownMenuLabel>
             <DropdownMenuRadioGroup value={p.subagentRows} onValueChange={(v) => p.onSubagentRows(v as SubagentRowsMode)}>
               {SUBAGENT_ROWS.map((option) => (
@@ -134,7 +113,7 @@ export function InboxViewOptions(props: {
         )}
         {p.showCardBars && (
           <>
-            {(hasList || showSubagentRows) && <DropdownMenuSeparator />}
+            {showSubagentRows && <DropdownMenuSeparator />}
             <DropdownMenuLabel className="text-mark uppercase tracking-wide text-sol-text-dim">Triggers and runs on cards</DropdownMenuLabel>
             <DropdownMenuRadioGroup value={p.cardBars} onValueChange={(v) => p.onCardBars(v as CardBarsMode)}>
               {CARD_BARS.map((option) => (
@@ -147,7 +126,7 @@ export function InboxViewOptions(props: {
         )}
         {p.showFavorites && (
           <>
-            {(hasList || showSubagentRows || p.showCardBars) && <DropdownMenuSeparator />}
+            {(showSubagentRows || p.showCardBars) && <DropdownMenuSeparator />}
             <DropdownMenuCheckboxItem checked={p.favorites} onCheckedChange={(on) => p.onFavorites(!!on)}>
               <OptionLabel icon={Star} label="Favorites only" />
             </DropdownMenuCheckboxItem>

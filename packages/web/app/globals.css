@@ -5098,8 +5098,7 @@ diffs-container {
 .minimal-style [data-sv-convhead] [data-cc-conv-actions] [data-huddle-idle],
 .minimal-style [data-cc-topbar] .people-bar:not([data-live], [data-floating]),
 .minimal-style [data-cc-topbar-tray]:not(:has([data-topbar-chip="alert"])),
-.minimal-style [data-cc-topbar-tray] > :not([data-topbar-chip="alert"], :has([data-topbar-chip="alert"])),
-.minimal-style [data-sv-rail] [data-sv-label-chips]:not(:has([aria-pressed="true"])) {
+.minimal-style [data-cc-topbar-tray] > :not([data-topbar-chip="alert"], :has([data-topbar-chip="alert"])) {
   display: none !important;
 }
 

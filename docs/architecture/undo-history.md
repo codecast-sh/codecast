@@ -305,7 +305,7 @@ The notifier gains `onHistoryStep?(kind: "undo" | "redo", steps: number, entry)`
 
 **Folding the ad-hoc "Undo" toasts:**
 
-- `TriggerRow.tsx` and `LabelChipsRow.tsx` move onto the generic path in the work and session coverage packages.
+- `TriggerRow.tsx` and `RailFilterMenu.tsx` move onto the generic path in the work and session coverage packages.
 - `ThreadStatePanel.tsx`, `settings/sync/page.tsx` and `useChatToasts.tsx` stay local, and each gets a one-line comment saying why.
 
 ## 6. Migrating `undoActions.ts`
@@ -419,7 +419,7 @@ The footer legend uses KeyCaps. The list is cmdk, like `RecentsPanel`, with no s
 - **`undoGroup`.** Captures inside it fold into one entry with `children`. Nested groups flatten into the outer one. The label is resolved when the group closes, so it can count rows.
 - **Undo of a group.** Run the guard over every child first. Rows that conflict are skipped, as in a single entry. Then undo the children in reverse order.
 - **Redo of a group.** Run the children forward.
-- **Wrapped call sites.** The palette's multi-select loops (`CommandPalette.tsx` per-session verbs ~2281, snooze ~840, task fields and labels ~1035 and ~1063, doc archive ~2250), `ObjectContextMenus.tsx` multi-row verbs, `LabelChipsRow.tsx` reorder, and `fileSessionsAsRest`.
+- **Wrapped call sites.** The palette's multi-select loops (`CommandPalette.tsx` per-session verbs ~2281, snooze ~840, task fields and labels ~1035 and ~1063, doc archive ~2250), `ObjectContextMenus.tsx` multi-row verbs, `RailFilterMenu.tsx` label reorder, and `fileSessionsAsRest`.
 - **Existing bulk actions** (`killSessions`, `setSessionCharacters`) are already one entry each.
 
 ## 11. Test plan
