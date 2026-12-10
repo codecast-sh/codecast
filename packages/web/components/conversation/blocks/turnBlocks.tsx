@@ -225,7 +225,9 @@ function UserPromptImpl({ content, timestamp, messageId, conversationId, collaps
     .replace(/<task-notification>[\s\S]*?<\/task-notification>/g, "")
     .replace(/\[Image[:\s][^\]]*\]/gi, "")
     .replace(/<image\b[^>]*\/?>\s*(?:<\/image>)?/gi, "")
-    .replace(/\[image\]/gi, "")
+    // A bare `[image]` placeholder, never the alt text of `![image](url)`: a
+    // note pinned on a transcript picture quotes it that way (lib/quoteFormat).
+    .replace(/(?<!!)\[image\](?!\()/gi, "")
     .trim();
   const { contexts: contextBlocks, remaining: displayContent } = parseContextBlocks(rawContent);
   // A joint turn is everyone's: the header names each author, the body their parts.
