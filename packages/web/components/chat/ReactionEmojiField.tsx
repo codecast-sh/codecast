@@ -11,36 +11,37 @@ const PICKER_KEYS: Partial<Record<VisitorPlatform, string[]>> = { mac: ["⌃", "
 
 /** Every reaction past the toolbar's few comes from the OS's own emoji picker,
  *  not one we draw. That picker types into the focused field, so this is a
- *  field: the desktop shell opens the picker on it (app.showEmojiPanel), a
- *  browser cannot and shows the shortcut that does, and the first emoji to land
- *  is the reaction. */
+ *  field, kept focused and invisible: the OS panel is the whole picker, and a
+ *  visible box beside it read as a search that filtered nothing. The desktop
+ *  shell opens the panel on it (app.showEmojiPanel); a browser cannot and shows
+ *  the shortcut that does. Only where there is neither (a phone, Linux) does
+ *  the field show, to type or paste into. The first emoji to land is the
+ *  reaction. */
 export function ReactionEmojiField({ onPick }: { onPick: (emoji: string) => void }) {
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const [nativePanel, setNativePanel] = useState(false);
-  const keys = PICKER_KEYS[visitorPlatform()];
-  const openPanel = () => {
-    const call = bridge("call");
-    if (!call) return;
-    call<boolean>("showEmojiPanel").then((ok) => setNativePanel(!!ok), () => {});
-  };
+  // Assumed while the shell's answer is on its way, so the desktop app never
+  // flashes the key hint; an older shell without the handler rejects, and the
+  // hint appears.
+  const [nativePanel, setNativePanel] = useState(() => !!bridge("call"));
+  const keys = nativePanel ? undefined : PICKER_KEYS[visitorPlatform()];
+  const hidden = nativePanel || !!keys;
   useWatchEffect(() => {
     inputRef.current?.focus();
-    openPanel();
+    bridge("call")?.<boolean>("showEmojiPanel").then((ok) => setNativePanel(!!ok), () => setNativePanel(false));
   }, []);
   return (
-    <div className="ch-emoji-field">
+    <div className={nativePanel ? "ch-emoji-field" : "ch-emoji-field ch-emoji-field-shown"}>
       <input
         ref={inputRef}
-        className="ch-emoji-field-input"
+        className={hidden ? "ch-emoji-field-input ch-emoji-field-input-hidden" : "ch-emoji-field-input"}
         aria-label="React with an emoji"
         placeholder="Pick an emoji"
-        onClick={openPanel}
         onInput={(e) => {
           const emoji = firstEmoji(e.currentTarget.value);
           if (emoji) onPick(emoji);
         }}
       />
-      {!nativePanel && keys && (
+      {keys && (
         <span className="ch-emoji-field-keys">
           {keys.map((k) => <KeyCap key={k} size="xs">{k}</KeyCap>)}
         </span>

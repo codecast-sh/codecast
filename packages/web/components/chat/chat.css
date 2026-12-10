@@ -2018,6 +2018,12 @@ div.ch-reaction-tip {
   top: calc(100% + 4px);
   right: 0;
   z-index: 8;
+}
+
+/* The reaction picker draws a box only when it shows something: in the desktop
+ * app the OS emoji panel is the whole picker, and its field is invisible. */
+.ch-menu,
+.ch-emoji-field-shown {
   padding: 3px;
   border: 1px solid color-mix(in srgb, var(--sol-border) 45%, transparent);
   border-radius: 7px;
@@ -2048,6 +2054,19 @@ div.ch-reaction-tip {
   background: transparent;
   color: var(--sol-text);
   font-size: 14px;
+}
+
+/* Focused, so the OS panel types into it, but never seen: it sits where the
+ * panel should point, under the toolbar's right end. */
+.ch-emoji-field-input-hidden {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .ch-emoji-field-input::placeholder {
