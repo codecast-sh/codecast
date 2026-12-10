@@ -342,3 +342,17 @@ test("a team role never fails over onto a machine shared to a different team", a
   const after = await w.t.run((ctx: any) => ctx.db.get(conv));
   expect(after.owner_device_id).not.toBe("union-box");
 });
+
+test("the roles the old rule moved out of their workspace are listed for repair", async () => {
+  const w = await personalWorld();
+  const asJason = w.t.withIdentity({ subject: `${w.seed.jason}|test` });
+  const moved = await w.standing(asJason, w.seed.jason, { name: "Investing", handle: "investing" }, "sess-investing");
+  const kept = await w.standing(asJason, w.seed.jason, { name: "Upkeep", handle: "upkeep" }, "sess-upkeep");
+  await w.t.run(async (ctx: any) => {
+    const from = { device_id: "jason-mac", label: "Jason's MacBook", user_id: w.seed.jason };
+    await ctx.db.patch(moved.role._id, { failover: { at: w.now, reason: "offline", owner_user_id: w.seed.jason, from, to: { device_id: "union-box", label: "union-box", user_id: w.seed.ashot }, cross_user: true } });
+    await ctx.db.patch(kept.role._id, { failover: { at: w.now, reason: "offline", owner_user_id: w.seed.jason, from, to: { device_id: "jason-mac", label: "Jason's MacBook", user_id: w.seed.jason } } });
+  });
+  const listed = await w.t.query(anyApi.roleFailover.crossWorkspaceMoves as any, {});
+  expect(listed).toEqual([expect.objectContaining({ handle: "investing", from: "Jason's MacBook", to: "union-box" })]);
+});

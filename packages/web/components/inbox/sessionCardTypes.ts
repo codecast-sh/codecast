@@ -1,3 +1,4 @@
+import type { OrgRole } from "../org/orgTypes";
 import type React from "react";
 import type { ThreadStateStatus } from "@codecast/shared/contracts";
 import type { NoticeKind } from "@codecast/shared/contracts/assistant";
@@ -140,6 +141,9 @@ export type SessionCardViewProps = {
   runHost?: Device | null;
   /** The machine to mark beside the title: a cloud one, or one this window is not on. */
   placeDevice?: Device | null;
+  /** The role whose standing session this is, when the failover sweep moved
+   *  it (lib/standingFailover): the row draws the move and Move back. */
+  failoverRole?: OrgRole | null;
   /** The resolved image thumbnail, when the row shows one. */
   thumbSrc?: string | null;
   /** Where the session's work is on its way to production (lib/ship/sessionShip). */
