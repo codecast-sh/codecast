@@ -8000,10 +8000,10 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
     reconnecting?: boolean;
     /** Held sound and unplayed voices, by identity (lib/calls/remoteAudio). */
     audioBlocked?: boolean; unheard?: string[];
-    /** The room this window last hung up on, and when. The server's seat and
-     *  rings for it outlive the press by a round trip; the face row reads
-     *  them as gone from here (lib/faces/faceRow `leftRoom`). */
+    /** `left`: the room this window last hung up on; its seat and rings outlive the press, so the face row reads them gone (`leftRoom`).
+     *  `onOtherDevice`: the room another device of mine took from this client (callHandoff); its seat there is that device's. */
     left?: { roomKey: string; at: number } | null;
+    onOtherDevice?: { roomKey: string; at: number } | null;
   };
   setCallState: (patch: Partial<InboxStoreState["call"]>) => void;
   favorites: any[];

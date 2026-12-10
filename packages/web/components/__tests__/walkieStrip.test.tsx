@@ -145,11 +145,11 @@ const live = (over: Partial<Extract<FaceCard, { kind: "live" }>> = {}): FaceCard
 });
 
 describe("a call on its way in", () => {
-  test("the card says joining, with End there to back out", () => {
+  test("the card says joining, with Leave there to back out", () => {
     const html = render(live({ mute: true, joining: true }));
     expect(html).toContain("walkie-stage-joining");
     expect(html).toContain("Joining");
-    expect(html).toContain(">End<");
+    expect(html).toContain(">Leave<");
     expect(render(live({ mute: true }))).not.toContain("Joining");
   });
 });
@@ -157,11 +157,11 @@ describe("a call on its way in", () => {
 describe("talking, one way", () => {
   const html = render(live({ words: words({ sending: { live: true, heardLive: true }, incoming: false }) }));
 
-  test("the badge burns warm and the card carries End", () => {
+  test("the badge burns warm and the card carries Leave", () => {
     expect(html).toContain(">Talking<");
     expect(html).toContain("walkie-strip-tx");
     expect(html).not.toContain("walkie-strip-rx");
-    expect(html).toContain(">End<");
+    expect(html).toContain(">Leave<");
     expect(html).toContain("walkie-strip-end");
   });
 
@@ -190,10 +190,10 @@ describe("both keys are down", () => {
 describe("on the line, hands free", () => {
   const html = render(live({ mute: true, words: words({ locked: true, muted: false, incoming: false }) }));
 
-  test("the badge says so, and End and Mute are both there, beside it", () => {
+  test("the badge says so, and Leave and Mute are both there, beside it", () => {
     expect(html).toContain("walkie-stage-locked");
     expect(html).toContain(">Live<");
-    expect(html).toContain("End</span></button>");
+    expect(html).toContain("Leave</span></button>");
     expect(html).toContain('aria-label="Mute"');
     // A plate, not a box: a soft fill in the ink and no drawn border.
     const quiet = rule(".engagement-card .walkie-strip-mute,\n.engagement-card .walkie-strip-snooze,\n.engagement-card .ring-card-decline,\n.engagement-card .walkie-strip-end", rowCss);
@@ -216,12 +216,12 @@ describe("on the line, hands free", () => {
 describe("in a huddle", () => {
   const html = render(live({ title: "#design", mute: true, hearing: { state: "hearing", text: "Riley hears you" } as any }));
 
-  test("the room's name leads, the roster's word on who hears me follows, End and Mute close it", () => {
+  test("the room's name leads, the roster's word on who hears me follows, Leave and Mute close it", () => {
     expect(html).toContain("engagement-card-title");
     expect(html).toContain("#design");
     expect(html).toContain("Riley hears you");
     expect(html.indexOf("engagement-card-title")).toBeLessThan(html.indexOf("Riley hears you"));
-    expect(html).toContain("End</span></button>");
+    expect(html).toContain("Leave</span></button>");
     expect(html).toContain('aria-label="Mute"');
     // No walkie word on an ordinary huddle: the room's name is the line.
     expect(html).not.toContain("walkie-stage-badge");
@@ -235,7 +235,7 @@ describe("somebody stepped in", () => {
     expect(html).toContain("Riley Chen joined, it is a call now");
     expect(html).toContain("walkie-strip-headline-lead");
     expect(html).toContain("walkie-strip-joined");
-    expect(html).toContain("End</span></button>");
+    expect(html).toContain("Leave</span></button>");
   });
 
   test("and it is violet, the call's colour, which the line held open after it shares", () => {

@@ -185,9 +185,16 @@ function LiveControls({ card, actions, accessory }: { card: Live; actions: CardA
           )}
         </span>
       )}
-      <button type="button" className="walkie-strip-end" data-card-action="end" aria-label="End" onClick={() => actions.end(card)}>
+      <button
+        type="button"
+        className="walkie-strip-end"
+        data-card-action="end"
+        aria-label="Leave"
+        title="Leave: the call goes on for everyone else"
+        onClick={() => actions.end(card)}
+      >
         <PhoneOff className="h-3.5 w-3.5" />
-        <span className="walkie-strip-end-label">End</span>
+        <span className="walkie-strip-end-label">Leave</span>
       </button>
     </div>
   );
@@ -300,6 +307,28 @@ export function EngagementCard({
             </button>
             <button type="button" className="ring-card-join" data-card-action="answer" onClick={() => actions.answer(card)}>
               Join
+            </button>
+          </div>
+        </>,
+      );
+
+    case "other-device":
+      return shell(
+        "walkie-strip-live",
+        <>
+          <Line stage="locked">
+            <span className="engagement-card-title">{shortName(card.title)}</span>
+            <span className="walkie-strip-headline-lead"> on your other device</span>
+          </Line>
+          <div className="walkie-strip-actions">
+            <button
+              type="button"
+              className="walkie-strip-join"
+              data-card-action="move-here"
+              title="Move the call to this device; your other device leaves it"
+              onClick={() => actions.moveHere(card)}
+            >
+              Move here
             </button>
           </div>
         </>,

@@ -1,5 +1,5 @@
 import type { FaceCard } from "./faceRow";
-import { cancelOutgoing, declineInvite, leaveCall, setCamera, setMuted } from "../calls/callManager";
+import { cancelOutgoing, declineInvite, joinCall, leaveCall, setCamera, setMuted } from "../calls/callManager";
 import { endWalkie, getWalkieStatus, joinWalkieLive, shutWalkieDoor } from "../calls/walkie";
 import { useInboxStore } from "../../store/inboxStore";
 import { requestAnswer } from "../calls/huddleStart";
@@ -7,6 +7,7 @@ export type Incoming = Extract<FaceCard, { kind: "incoming" }>;
 export type Live = Extract<FaceCard, { kind: "live" | "joined-notice" }>;
 export type RingIn = Extract<FaceCard, { kind: "ring-in" }>;
 export type RingOut = Extract<FaceCard, { kind: "ring-out" }>;
+export type OtherDevice = Extract<FaceCard, { kind: "other-device" }>;
 
 /** What each button asks for. The engine's answers are `ENGINE_CARD_ACTIONS`;
  *  a test hands in its own and reads what was pressed. */
@@ -23,6 +24,8 @@ export type CardActions = {
   answer: (card: RingIn) => void;
   decline: (card: RingIn) => void;
   cancel: (card: RingOut) => void;
+  /** Take the call from my other device: joining here evicts that one. */
+  moveHere: (card: OtherDevice) => void;
 };
 
 /** An hour: the walkie's snooze, the same number the strip's Snooze wrote. */
@@ -59,6 +62,7 @@ export const ENGINE_CARD_ACTIONS: CardActions = {
     const inv = inviteOut(c);
     if (inv) void cancelOutgoing(String(inv._id));
   },
+  moveHere: (c) => void joinCall(c.roomKey, { intent: "deliberate" }),
 };
 
 /** END: the walkie's own End while it holds the room (no linger after a hang

@@ -288,6 +288,7 @@ export function publishVoiceMirror(): void {
       speaking: call?.speaking ?? [],
       cameras: cameraIdentities(),
       guests: guestMedia(),
+      onOtherDevice: call?.onOtherDevice ?? null,
     },
   });
 }
@@ -406,6 +407,8 @@ export function walkieCallState(): CallState & {
   cameras: string[];
   /** Null when the host is too old to say (draw guests as the server lists them). */
   guests: GuestMedia[] | null;
+  /** The room another device of mine holds, taken from this machine. */
+  onOtherDevice: { roomKey: string; at: number } | null;
 } {
   if (voiceHostElsewhere() && mirroredCall) {
     return {
@@ -417,6 +420,7 @@ export function walkieCallState(): CallState & {
       speaking: mirroredCall.speaking ?? EMPTY_SPEAKING,
       cameras: mirroredCall.cameras ?? EMPTY_SPEAKING,
       guests: mirroredCall.guests ?? null,
+      onOtherDevice: mirroredCall.onOtherDevice ?? null,
     };
   }
   const call = useInboxStore.getState().call as any;
@@ -429,6 +433,7 @@ export function walkieCallState(): CallState & {
     speaking: call?.speaking ?? EMPTY_SPEAKING,
     cameras: cameraIdentities(),
     guests: guestMedia(),
+    onOtherDevice: call?.onOtherDevice ?? null,
   };
 }
 

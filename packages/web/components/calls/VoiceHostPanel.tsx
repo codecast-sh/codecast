@@ -332,7 +332,7 @@ export function VoiceHostPanel({ urlRoom, params }: { urlRoom: string | null; pa
   const tiles = useSyncExternalStore(subscribeCallTiles, getCallTiles, getCallTiles);
   useWatchEffect(() => {
     publishVoiceMirror();
-  }, [call.phase, call.roomKey, call.muted, call.camera, call.micDenied, call.speaking, tiles]);
+  }, [call.phase, call.roomKey, call.muted, call.camera, call.micDenied, call.speaking, call.onOtherDevice, tiles]);
 
   if (view === "panel") {
     return (
