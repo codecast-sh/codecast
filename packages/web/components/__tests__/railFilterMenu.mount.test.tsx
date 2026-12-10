@@ -75,7 +75,7 @@ beforeEach(() => {
     } as any,
     activeBucketFilter: null,
     activeProjectFilter: null,
-    chipFilterExclude: false,
+    bucketFilterExclude: false, projectFilterExclude: false,
     extraBucketFilters: [],
     extraProjectFilters: [],
     activeProjectPath: null,
@@ -174,14 +174,14 @@ test("picking a folder filters to it, and the button names it with a clear ×", 
 });
 
 test("an exclusion and a multi-term label filter read on the button", async () => {
-  useInboxStore.setState({ activeProjectFilter: "littlebird", activeProjectPath: "/code/littlebird", chipFilterExclude: true } as any);
+  useInboxStore.setState({ activeProjectFilter: "littlebird", activeProjectPath: "/code/littlebird", projectFilterExclude: true } as any);
   const m = await mount();
   expect(m.button().textContent).toBe("Not littlebird");
   await act(async () => {
     useInboxStore.setState({
       activeProjectFilter: null,
       activeProjectPath: null,
-      chipFilterExclude: false,
+      bucketFilterExclude: false, projectFilterExclude: false,
       activeBucketFilter: A,
       extraBucketFilters: [{ id: B, exclude: false }],
     } as any);
@@ -223,7 +223,7 @@ test("⇧-click adds a term and keeps the menu open; ⌥+Enter on the keyboard h
       .dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", altKey: true, bubbles: true }));
   });
   expect(useInboxStore.getState().activeProjectFilter).toBe("littlebird");
-  expect(useInboxStore.getState().chipFilterExclude).toBe(true);
+  expect(useInboxStore.getState().projectFilterExclude).toBe(true);
   expect(m.button().textContent).toBe("Not littlebird");
 });
 
