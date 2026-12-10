@@ -25,7 +25,7 @@ import { useActivityItems } from "./useActivityItems";
 import { teamMembersOf } from "../../lib/activeTeam";
 import { useActivityView, type ActivityViewState } from "./useActivityView";
 import { activityViewHref, type ActivityTab } from "./activityView";
-import { filterItems, filterLoose, groupActivity, needsList, nowStrip, peopleFacets, projectFacets, summarize } from "./activityModel";
+import { filterItems, filterLoose, groupActivity, keepStableDays, needsList, nowStrip, peopleFacets, projectFacets, summarize, type ActivityDay } from "./activityModel";
 
 // The Activity page (/team/activity), in every style. A person comes here to
 // learn four things, and the page is laid out in that order:
@@ -207,7 +207,12 @@ function ActivityScreen({ state, hasTeam, rows, teamId, teamMode, hasMore, loadO
   const needs = useMemo(() => needsList(scoped), [scoped]);
   const summary = useMemo(() => summarize(scoped, scopedLoose), [scoped, scopedLoose]);
   const timeZone = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone, []);
-  const days = useMemo(() => groupActivity(scoped, scopedLoose, view.group, timeZone), [scoped, scopedLoose, view.group, timeZone]);
+  const lastDays = useRef<ActivityDay[]>([]);
+  const days = useMemo(() => {
+    const next = keepStableDays(lastDays.current, groupActivity(scoped, scopedLoose, view.group, timeZone));
+    lastDays.current = next;
+    return next;
+  }, [scoped, scopedLoose, view.group, timeZone]);
 
   const [dayLimit, setDayLimit] = useState(DAYS_FIRST);
   const shownDays = useMemo(() => days.slice(0, dayLimit), [days, dayLimit]);

@@ -319,8 +319,10 @@ export function makeItem(input: {
 }
 
 /** Hand back last pass's item wherever nothing it draws changed, so a memoized
- *  row skips the render. Returns the next cache alongside the items. */
-export function keepStableItems(prev: ReadonlyMap<string, ActivityItem>, next: ActivityItem[]): { items: ActivityItem[]; cache: Map<string, ActivityItem> } {
+ *  row skips the render, and last pass's list (`prevItems`) when no item
+ *  changed, so nothing computed from the list runs again. Returns the next
+ *  cache alongside the items. */
+export function keepStableItems(prev: ReadonlyMap<string, ActivityItem>, next: ActivityItem[], prevItems?: readonly ActivityItem[]): { items: ActivityItem[]; cache: Map<string, ActivityItem> } {
   const cache = new Map<string, ActivityItem>();
   const items = next.map((item) => {
     const old = prev.get(item.id);
@@ -328,7 +330,13 @@ export function keepStableItems(prev: ReadonlyMap<string, ActivityItem>, next: A
     cache.set(item.id, kept);
     return kept;
   });
-  return { items, cache };
+  return { items: prevItems && sameList(prevItems, items) ? (prevItems as ActivityItem[]) : items, cache };
+}
+
+function sameList<T>(a: readonly T[], b: readonly T[], same: (x: T, y: T) => boolean = Object.is): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (!same(a[i], b[i])) return false;
+  return true;
 }
 
 // ── filters ─────────────────────────────────────────────────────────────────
@@ -433,8 +441,15 @@ export type ActivityGroup = {
 
 export type ActivityDay = { date: string; label: string; groups: ActivityGroup[]; sessions: number; people: number };
 
+// One formatter per time zone, built once: toLocaleDateString builds a new
+// one on every call (tens of microseconds), and the page keys every loaded
+// item by day on every filter change.
+const dayKeyFormats = new Map<string, Intl.DateTimeFormat>();
+
 export function dayKeyOf(ts: number, timeZone: string): string {
-  return new Date(ts).toLocaleDateString("en-CA", { timeZone });
+  let format = dayKeyFormats.get(timeZone);
+  if (!format) { format = new Intl.DateTimeFormat("en-CA", { timeZone }); dayKeyFormats.set(timeZone, format); }
+  return format.format(ts);
 }
 
 export const OTHER_PROJECT = "Other";
@@ -492,4 +507,34 @@ export function groupActivity(items: readonly ActivityItem[], loose: readonly Pr
       for (const g of list) for (const i of g.items) { sessions += 1; people.add(i.actor.id); }
       return { date, label: formatDate(date), groups: list, sessions, people: people.size };
     });
+}
+
+const samePr = (a: ActivityPr, b: ActivityPr) => a === b || (
+  a.key === b.key && a.title === b.title && a.label === b.label && a.accent === b.accent &&
+  a.merged === b.merged && a.href === b.href && a.at === b.at && a.repository === b.repository && a.number === b.number
+);
+
+const sameActor = (a: ActivityActor | null, b: ActivityActor | null) => a === b || (!!a && !!b && a.id === b.id && a.name === b.name && a.image === b.image);
+
+function sameGroup(a: ActivityGroup, b: ActivityGroup): boolean {
+  return a.key === b.key && a.label === b.label && a.project === b.project && a.at === b.at && sameActor(a.actor, b.actor) &&
+    sameList(a.items, b.items) && sameList(a.prs, b.prs, samePr) &&
+    sameList(a.tasksDone, b.tasksDone) && sameList(a.decisionsAnswered, b.decisionsAnswered);
+}
+
+/** Hand back last pass's group (and day, and list) wherever nothing in it
+ *  changed, so one session's change redraws its own group, not every group on
+ *  the page: groupActivity builds every group afresh. */
+export function keepStableDays(prev: readonly ActivityDay[], next: ActivityDay[]): ActivityDay[] {
+  if (prev.length === 0) return next;
+  const before = new Map(prev.map((d) => [d.date, d]));
+  const days = next.map((day) => {
+    const old = before.get(day.date);
+    if (!old) return day;
+    const oldGroups = new Map(old.groups.map((g) => [g.key, g]));
+    const groups = day.groups.map((g) => { const o = oldGroups.get(g.key); return o && sameGroup(o, g) ? o : g; });
+    const same = old.label === day.label && old.sessions === day.sessions && old.people === day.people && sameList(old.groups, groups);
+    return same ? old : { ...day, groups: sameList(old.groups, groups) ? old.groups : groups };
+  });
+  return sameList(prev, days) ? (prev as ActivityDay[]) : days;
 }

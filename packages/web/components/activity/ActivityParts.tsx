@@ -115,7 +115,14 @@ export function QuietCount({ icon: Icon, n, title, kind, className }: { icon: Re
   );
 }
 
-const clock = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+// One formatter for every row's clock, rebuilt only when the zone or language
+// moves: toLocaleTimeString builds one per call, one per drawn row.
+let clockFormat: { key: string; format: Intl.DateTimeFormat } | null = null;
+const clock = (at: number) => {
+  const key = `${new Date(at).getTimezoneOffset()}|${typeof navigator === "undefined" ? "" : navigator.language}`;
+  if (clockFormat?.key !== key) clockFormat = { key, format: new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }) };
+  return clockFormat.format.format(at);
+};
 
 /** A row's time: how long ago on today's rows (on the minute clock, so only the
  *  label re-renders), the clock time on an earlier day's. */
