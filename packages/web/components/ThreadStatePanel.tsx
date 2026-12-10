@@ -270,7 +270,7 @@ export function ThreadStatePanelView({
                   onClick={clear}
                   title="Clear the pinned state"
                   aria-label="Clear the pinned state"
-                  className="p-1 rounded text-sol-text-dim hover:text-sol-red hover:bg-sol-red/10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-all"
+                  className="p-1 rounded text-sol-text-dim hover:text-sol-red hover:bg-sol-red/10 transition-colors"
                 >
                   <X className="w-3 h-3" strokeWidth={2.5} />
                 </button>

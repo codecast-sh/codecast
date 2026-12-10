@@ -110,8 +110,10 @@ import {
   rowArmedHomes,
   rowVerifiedWake,
   rowPinPredatesTurn,
+  pinAskSettledByPrs,
   type QueueRow,
 } from "@codecast/shared/contracts/inboxPlacement";
+import { sessionPullRequests } from "../lib/sessionPullRequests";
 import { agentStatusAt, liveFactsOf } from "../lib/liveness";
 import { closeSetsAside } from "@codecast/shared/contracts/closeKind";
 import { closeFactsOf, holdFactsOfRow, nestedInFlightOf } from "../lib/sessionClose";
@@ -3512,10 +3514,11 @@ export function sessionPlacement(s: InboxSession, now = Date.now()): RowVerdict 
     awaiting_input: !!s.awaiting_input,
     daemon_alive: !!s.is_connected,
   };
-  const key = liveKeyOf(live);
+  const settled = pinPrSettledOf(useInboxStore.getState(), s);
+  const key = `${liveKeyOf(live)}|${settled ? 1 : 0}`;
   const hit = _placementCache.get(s);
   if (hit && hit.live === key) return hit.p;
-  const p = placeProjectableRow(projectableRowOf(s, live), false, inboxEpoch(s.updated_at ?? 0));
+  const p = placeProjectableRow(projectableRowOf(s, live, settled), false, inboxEpoch(s.updated_at ?? 0));
   _placementCache.set(s, { live: key, p });
   return p;
 }
@@ -3936,6 +3939,9 @@ export type PlaceInboxState = {
   blockedReviveRequestedAt?: Record<string, number>;
   livenessHeldAt?: number | null;
   currentSessionId?: string | null;
+  // The PRs a blocked pin may name (pinPrSettledOf).
+  pullRequests?: Record<string, any>;
+  pullRequestSessions?: Record<string, any>;
   /** NEW holds after a first send (newSessionHolds). Presentation only: filing, never placement. */
   newSessionHolds?: Record<string, number>;
   /** In-flight field locks (the triage_gesture overlay's input). */
@@ -3955,7 +3961,7 @@ export const INBOX_PAYLOAD_FRESH_MS = 90_000;
 // clock (ct-47609). Fields the server enrichment ships already
 // currency-filtered (user_rest, settle_verdict) are mapped back onto stamps
 // the shared currency rules accept as current.
-function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow & QueueRow {
+function projectableRowOf(s: InboxSession, live: LiveFacts, pinPrSettled: boolean): ProjectableInboxRow & QueueRow {
   const base = workingSetRowOf(s);
   return {
     ...base,
@@ -3979,6 +3985,7 @@ function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow
     settle_verdict: s.settle_verdict ?? null,
     settle_verdict_at: s.settle_verdict ? (s.updated_at || 1) : null,
     thread_state_status: s.thread_state_status ?? null,
+    pin_pr_settled: pinPrSettled,
     pending_api_error: s.pending_api_error === true,
     session_error: s.session_error ?? null,
     last_user_message: s.last_user_message ?? null,
@@ -4008,6 +4015,30 @@ function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow
   };
 }
 
+// The PR half of a placement (shared pinAskSettledByPrs): whether a blocked
+// pin's every named PR is one this session links (its shepherded PR, or one
+// in its PR stack from pullRequestSessions) and has merged or closed. Read
+// from the PRs' own home, never stored on the row, so a merge moves the row
+// out of Needs you without the agent repinning. Cheap for every other row:
+// the shared rule returns at once unless the pin is blocked.
+type PinPrState = { pullRequests?: Record<string, any>; pullRequestSessions?: Record<string, any> };
+export function pinPrSettledOf(state: PinPrState, s: InboxSession): boolean {
+  if (s.thread_state_status !== "blocked") return false;
+  return pinAskSettledByPrs(s, [s.pr_status, ...sessionPullRequests(state, s._id)]);
+}
+// The rows a PR settled, as one key for placeInboxRows' memo: a merge changes
+// no session field, so the session signatures alone would keep the old answer.
+let _pinPrSigMemo: { sessions: unknown; links: unknown; prs: unknown; sig: string } | null = null;
+function pinPrSettledSig(state: PinPrState & { sessions: Record<string, InboxSession> }): string {
+  const m = _pinPrSigMemo;
+  if (m && m.sessions === state.sessions && m.links === state.pullRequestSessions && m.prs === state.pullRequests) return m.sig;
+  const ids: string[] = [];
+  for (const row of Object.values(state.sessions)) if (pinPrSettledOf(state, row)) ids.push(row._id);
+  const sig = ids.sort().join(",");
+  _pinPrSigMemo = { sessions: state.sessions, links: state.pullRequestSessions, prs: state.pullRequests, sig };
+  return sig;
+}
+
 // Per-row placement cache, keyed by row OBJECT identity (the sync layer keeps
 // a row's ref stable unless a field changed) plus the row's time-driven bits.
 // A real recompute re-derives placement only for rows that changed — the
@@ -4022,11 +4053,11 @@ const _rowPlacementCache = new WeakMap<object, RowPlacementEntry>();
 function liveKeyOf(live: LiveFacts): string {
   return `${live.agent_status ?? ""}|${live.is_idle ? 1 : 0}${live.is_unresponsive ? 1 : 0}${live.awaiting_input ? 1 : 0}`;
 }
-function sharedPlacementOf(s: InboxSession, live: LiveFacts, asking: boolean, epoch: number): RowPlacementEntry {
-  const key = liveKeyOf(live);
+function sharedPlacementOf(s: InboxSession, live: LiveFacts, asking: boolean, epoch: number, settled: boolean): RowPlacementEntry {
+  const key = `${liveKeyOf(live)}|${settled ? 1 : 0}`;
   const hit = _rowPlacementCache.get(s);
   if (hit && hit.epoch === epoch && hit.live === key && hit.asking === asking) return hit;
-  const p = placeProjectableRow(projectableRowOf(s, live), asking, epoch);
+  const p = placeProjectableRow(projectableRowOf(s, live, settled), asking, epoch);
   const entry: RowPlacementEntry = { epoch, live: key, asking, bucket: p.bucket, work_state: p.work_state };
   _rowPlacementCache.set(s, entry);
   return entry;
@@ -4046,10 +4077,11 @@ const _railRowCache = new WeakMap<object, { key: string; p: RailPlacement }>();
 export function railRowPlacement(s: InboxSession, now: number): RailPlacement {
   const live = deriveLiveAt(liveFactsOf(s), now);
   const epoch = inboxEpoch(now);
-  const key = `${epoch}|${liveKeyOf(live)}`;
+  const settled = pinPrSettledOf(useInboxStore.getState(), s);
+  const key = `${epoch}|${liveKeyOf(live)}|${settled ? 1 : 0}`;
   const hit = _railRowCache.get(s);
   if (hit && hit.key === key) return hit.p;
-  const placed = placeProjectableRow(projectableRowOf(s, live), false, epoch);
+  const placed = placeProjectableRow(projectableRowOf(s, live, settled), false, epoch);
   const p: RailPlacement = { bucket: placed.bucket, state: placed.work_state };
   _railRowCache.set(s, { key, p });
   return p;
@@ -4263,7 +4295,7 @@ export function projectReplicaInbox(
   for (const s of Object.values(scoped)) {
     if (!isMemberCandidate(s)) continue;
     rowById.set(s._id, s);
-    adapted.set(s._id, projectableRowOf(s, deriveLiveAt(liveFactsOf(s), ctx.now)));
+    adapted.set(s._id, projectableRowOf(s, deriveLiveAt(liveFactsOf(s), ctx.now), pinPrSettledOf(state, s)));
   }
   const proj = projectInbox(adapted.values(), ctx.epoch, {
     viewer: meId,
@@ -4517,6 +4549,7 @@ export function placeInboxRows(
     state.questionResolutions,
     state.newSessionHolds,
     state.killedShelf?.ids,
+    pinPrSettledSig(state),
   ];
   const memo = _placedMemo.get(slot);
   const sameKey = memo != null && memo.key.length === key.length && key.every((v, i) => Object.is(v, memo.key[i]));
@@ -4565,7 +4598,7 @@ export function placeInboxRows(
   // ALREADY acted, so a settled verdict yields to WORKING until the echo lands.
   const belowFold = membership?.belowFold ?? (new Set<string>() as ReadonlySet<string>);
   const placeRowWithOverlays = (s: InboxSession): InboxRowPlacement => {
-    const base = sharedPlacementOf(s, deriveLiveAt(liveFactsOf(s), now), askingOf(s), epoch);
+    const base = sharedPlacementOf(s, deriveLiveAt(liveFactsOf(s), now), askingOf(s), epoch, pinPrSettledOf(state, s));
     let bucket = base.bucket;
     let work_state = base.work_state;
     if ((bucket === "needs_input" || bucket === "done" || bucket === "dormant") && !s.inbox_snoozed_until && inFlight(s._id)) {
