@@ -88,7 +88,7 @@ export function LabelChipsRow({
     st => st.projects,
     st => st.activeBucketFilter,
     st => st.activeProjectFilter,
-    st => st.chipFilterExclude,
+    st => st.bucketFilterExclude, st => st.projectFilterExclude,
     st => st.extraBucketFilters,
     st => st.activeProjectPath,
     st => st.extraProjectFilters,
@@ -102,11 +102,11 @@ export function LabelChipsRow({
   // finds its own entry here to know whether it's active and in which polarity.
   const labelFilters = useMemo(
     () => chipBucketFilters(s),
-    [s.activeBucketFilter, s.chipFilterExclude, s.extraBucketFilters],
+    [s.activeBucketFilter, s.bucketFilterExclude, s.extraBucketFilters],
   );
   const projectFilters = useMemo(
     () => chipProjectFilters(s),
-    [s.activeProjectFilter, s.activeProjectPath, s.chipFilterExclude, s.extraProjectFilters],
+    [s.activeProjectFilter, s.activeProjectPath, s.projectFilterExclude, s.extraProjectFilters],
   );
   const priorityRows = useMemo(() => priorityMenuRows(priorityCounts, projectFilters), [priorityCounts, projectFilters]);
   // The row's project-axis chips: folders and projects. Machines and Top N

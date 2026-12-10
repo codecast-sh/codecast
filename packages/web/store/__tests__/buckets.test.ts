@@ -9,6 +9,7 @@ import {
   groupSessionsForLabelView,
   groupSessionsByPlan,
   hydrateMergeValue,
+  resolveInboxArrange,
   sortLabels,
   useInboxStore,
   type BucketAssignmentItem,
@@ -226,7 +227,7 @@ describe("bucket filter mutual exclusivity", () => {
       activeBucketFilter: null,
       activeProjectFilter: null,
       activeProjectPath: null,
-      chipFilterExclude: false,
+      bucketFilterExclude: false, projectFilterExclude: false,
       pending: {},
     });
   };
@@ -265,44 +266,46 @@ describe("bucket filter mutual exclusivity", () => {
     expect(useInboxStore.getState().activeBucketFilter).toBeNull();
   });
 
-  it("chipFilterExclude tracks the setter's exclude flag and resets on filter changes", () => {
+  it("each axis keeps its own exclude flag, set by its setter and reset when the axis clears", () => {
     const store = useInboxStore.getState();
     store.setActiveBucketFilter("b1");
-    expect(useInboxStore.getState().chipFilterExclude).toBe(false);
+    expect(useInboxStore.getState().bucketFilterExclude).toBe(false);
     store.setActiveBucketFilter("b1", true);
-    expect(useInboxStore.getState().chipFilterExclude).toBe(true);
+    expect(useInboxStore.getState().bucketFilterExclude).toBe(true);
     store.setActiveBucketFilter(null);
-    expect(useInboxStore.getState().chipFilterExclude).toBe(false);
+    expect(useInboxStore.getState().bucketFilterExclude).toBe(false);
     expect(useInboxStore.getState().activeBucketFilter).toBeNull();
 
-    // Switching from an excluded label to a project chip starts at include.
+    // A plain project pick replaces the whole filter, the excluded label included.
     store.setActiveBucketFilter("b1", true);
     store.setActiveProjectFilter("codecast", "/x/codecast");
     const st = useInboxStore.getState();
-    expect(st.chipFilterExclude).toBe(false);
+    expect(st.bucketFilterExclude).toBe(false);
+    expect(st.projectFilterExclude).toBe(false);
     expect(st.activeBucketFilter).toBeNull();
     expect(st.activeProjectFilter).toBe("codecast");
 
     store.setActiveProjectFilter("codecast", "/x/codecast", true);
-    expect(useInboxStore.getState().chipFilterExclude).toBe(true);
+    expect(useInboxStore.getState().projectFilterExclude).toBe(true);
     store.setActiveProjectFilter(null, null);
-    expect(useInboxStore.getState().chipFilterExclude).toBe(false);
+    expect(useInboxStore.getState().projectFilterExclude).toBe(false);
   });
 
-  it("clearing the idle axis never flips the other axis's exclusion into an include", () => {
+  it("clearing one axis leaves the other axis's exclusion an exclusion", () => {
     const store = useInboxStore.getState();
     store.setActiveBucketFilter("b1", true);
+    store.toggleProjectFilterTerm("codecast", "/x/codecast", false);
     store.setActiveProjectFilter(null, null);
     let st = useInboxStore.getState();
     expect(st.activeBucketFilter).toBe("b1");
-    expect(st.chipFilterExclude).toBe(true);
+    expect(st.bucketFilterExclude).toBe(true);
 
     store.setActiveBucketFilter(null);
     store.setActiveProjectFilter("codecast", "/x/codecast", true);
     store.setActiveBucketFilter(null);
     st = useInboxStore.getState();
     expect(st.activeProjectFilter).toBe("codecast");
-    expect(st.chipFilterExclude).toBe(true);
+    expect(st.projectFilterExclude).toBe(true);
   });
 });
 
@@ -319,10 +322,13 @@ describe("cycleInboxViewMode", () => {
     useInboxStore.getState().cycleInboxViewMode();
     return useInboxStore.getState().inboxViewMode();
   };
+  const group = () => resolveInboxArrange(useInboxStore.getState()).group;
 
-  it("steps through the published tabs in order and wraps", () => {
+  // Ctrl+, cycles groupings (None, Status, then each lens on screen), keeping the sort.
+  it("steps through the groupings the published tabs offer, in order, and wraps", () => {
     expect(useInboxStore.getState().inboxViewMode()).toBe("grouped");
-    expect([cycle(), cycle(), cycle()]).toEqual(["recent", "time", "grouped"]);
+    expect([cycle(), cycle(), cycle()]).toEqual(["recent", "grouped", "recent"]);
+    expect(resolveInboxArrange(useInboxStore.getState()).sort).toBe("recent");
   });
 
   it("walks only the tabs on screen, whatever else the store could group by", () => {
@@ -333,14 +339,16 @@ describe("cycleInboxViewMode", () => {
       clientState: { ui: { inbox_view_mode: "plan" } },
       inboxViewModesShown: ["grouped", "recent", "time", "bucket", "plan", "project", "reports", "trigger"],
     });
-    expect([cycle(), cycle(), cycle(), cycle()]).toEqual(["project", "reports", "trigger", "grouped"]);
+    expect([cycle(), cycle(), cycle(), cycle()]).toEqual(["project", "reports", "trigger", "recent"]);
+    expect(group()).toBe("none");
   });
 
   it("honors the legacy boolean and keeps it coherent", () => {
     useInboxStore.setState({ clientState: { ui: { inbox_flat_view: true } } });
-    // Legacy boolean true reads as "time" when the mode is unset.
+    // Legacy boolean true reads as "time" (None + Created) when the mode is unset.
     expect(useInboxStore.getState().inboxViewMode()).toBe("time");
     expect(cycle()).toBe("grouped");
+    expect(resolveInboxArrange(useInboxStore.getState())).toEqual({ group: "status", sort: "created", oldestFirst: false });
     expect(useInboxStore.getState().clientState.ui?.inbox_flat_view).toBe(false);
   });
 

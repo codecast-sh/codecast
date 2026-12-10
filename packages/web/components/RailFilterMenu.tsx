@@ -89,7 +89,7 @@ export function RailFilterMenu({
     st => st.projects,
     st => st.activeBucketFilter,
     st => st.activeProjectFilter,
-    st => st.chipFilterExclude,
+    st => st.bucketFilterExclude, st => st.projectFilterExclude,
     st => st.extraBucketFilters,
     st => st.activeProjectPath,
     st => st.extraProjectFilters,
@@ -104,11 +104,11 @@ export function RailFilterMenu({
   const folders = useMemo(() => projectCounts.filter(([name]) => !workProjectIdOfChipKey(name)), [projectCounts]);
   const labelFilters = useMemo(
     () => chipBucketFilters(s),
-    [s.activeBucketFilter, s.chipFilterExclude, s.extraBucketFilters],
+    [s.activeBucketFilter, s.bucketFilterExclude, s.extraBucketFilters],
   );
   const projectFilters = useMemo(
     () => chipProjectFilters(s),
-    [s.activeProjectFilter, s.activeProjectPath, s.chipFilterExclude, s.extraProjectFilters],
+    [s.activeProjectFilter, s.activeProjectPath, s.projectFilterExclude, s.extraProjectFilters],
   );
 
   const [open, setOpen] = useState(false);

@@ -75,6 +75,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   setActiveProjectFilter: VIEW_STATE,
   toggleBucketFilterTerm: VIEW_STATE,
   toggleProjectFilterTerm: VIEW_STATE,
+  setChipFilter: VIEW_STATE,
   clearSelection: VIEW_STATE,
   initPagination: VIEW_STATE,
   setPagination: VIEW_STATE,
