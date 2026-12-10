@@ -299,6 +299,9 @@ describe("CloudAgentRegistry", () => {
     expect(waits).toEqual([30_000, 60_000, 120_000, 240_000, 480_000, 600_000, 600_000]);
     // Credentials are read on this machine: always soon.
     expect((await reg.deliver("conv-6", "denied").catch((e) => e)).recheckMs).toBe(5_000);
+    // The refusal paused the lane: the next send waits for a passing sign-in check (or the lane's own) before it asks again.
+    expect(await reg.deliver("conv-6", "ok").catch((e) => e)).toMatchObject({ kind: "key_invalid" });
+    reg.runtimes[0].watcher!.signInPassed();
     await reg.deliver("conv-6", "ok");
     expect((await reg.deliver("conv-6", "no-repo").catch((e) => e)).recheckMs).toBe(30_000);
   });
