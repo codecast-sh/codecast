@@ -31,11 +31,11 @@
 //   - Process liveness (/sessions' "active / idle 2h+ / dead / hibernated") is
 //     a different axis; it stays on that page as process facts, not a status.
 
-import { DEAD_AGENT_STATUSES, deriveLiveAt, isExitAfterDone, personStateOf, type InboxBucket, type ThreadStateStatus, type WorkState } from "@codecast/shared/contracts";
+import { DEAD_AGENT_STATUSES, isExitAfterDone, personStateOf, type InboxBucket, type ThreadStateStatus, type WorkState } from "@codecast/shared/contracts";
 import { rowPinPredatesTurn, rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
 import { producingByOutput } from "@codecast/shared/contracts/subagentProducing";
 import type { PlanState } from "@codecast/shared/tasks";
-import { agentStatusAt, liveFactsOf } from "./liveness";
+import { agentStatusAt, sessionUnresponsiveAt } from "./liveness";
 import { apiErrorBadge } from "./apiErrorBadge";
 import { sessionStartupState } from "./sessionLifecycle";
 
@@ -254,9 +254,9 @@ export function statusFailure(row: StatusRow, now: number, live: StatusLive = {}
     return badge ? { label: capitalize(badge.label), title: badge.title } : { label: "API error" };
   }
   if (row.session_error && row.pending_api_error_kind !== "safety") return { label: firstLine(row.session_error), title: row.session_error };
-  // The rail re-derives unresponsiveness from the row's facts (deriveLiveAt);
+  // The rail re-derives unresponsiveness from the row's facts (sessionUnresponsiveAt);
   // the shipped flag says the same once the server has settled it.
-  if (row.is_unresponsive || deriveLiveAt(liveFactsOf(row), now).is_unresponsive) return { label: "Unresponsive" };
+  if (sessionUnresponsiveAt(row, now)) return { label: "Unresponsive" };
   // An exit after the agent parked itself as dormant ended a turn, not the
   // work: a claimed wake the system cannot see is the person's move (Needs
   // you), not a failure to clear. A pin older than the latest turn (done or
