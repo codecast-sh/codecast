@@ -220,6 +220,9 @@ export function ThreadStatePanelView({
   const barClass = statusMeta ? statusMeta.bar : tone.bar;
   const canClear = !!onClear;
   const clear = () => onClear?.(view.headline);
+  // A blocked pin the inbox files elsewhere (its PR merged, a later turn moved
+  // on) no longer asks anything: its `You` line reads as history, not a live ask.
+  const askLive = !(threadStateStatus === "blocked" && shownStatus && shownStatus !== "blocked");
 
   return (
     // z-20 clears the composer's own sticky layer: MessageInput pulls a 64px
@@ -270,7 +273,7 @@ export function ThreadStatePanelView({
                   onClick={clear}
                   title="Clear the pinned state"
                   aria-label="Clear the pinned state"
-                  className="p-1 rounded text-sol-text-dim hover:text-sol-red hover:bg-sol-red/10 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-all"
+                  className="p-1 rounded text-sol-text-dim hover:text-sol-red hover:bg-sol-red/10 transition-colors"
                 >
                   <X className="w-3 h-3" strokeWidth={2.5} />
                 </button>
@@ -295,7 +298,7 @@ export function ThreadStatePanelView({
                 ref={bodyRef}
                 className={`relative overflow-hidden transition-[max-height] duration-300 ${expanded ? "max-h-[1200px]" : "max-h-64"}`}
               >
-                <StateRows rows={view.rows} onOpenDecision={onOpenDecision} />
+                <StateRows rows={view.rows} askLive={askLive} onOpenDecision={onOpenDecision} />
                 {overflows && !expanded && (
                   <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-sol-bg-alt to-transparent" />
                 )}
@@ -330,11 +333,11 @@ const LEADING_TIME = /^((?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,?\s+)?\d{1,2}(?
 const items = (text: string) => text.split(/\s+·\s+/).map((s) => s.trim()).filter(Boolean);
 
 /** The lines under the headline: a narrow label column and the line beside it. */
-function StateRows({ rows, onOpenDecision }: { rows: ThreadStateRow[]; onOpenDecision?: () => void }) {
+function StateRows({ rows, askLive = true, onOpenDecision }: { rows: ThreadStateRow[]; askLive?: boolean; onOpenDecision?: () => void }) {
   return (
     <div className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1 text-[12.5px] leading-normal break-words">
       {rows.map((row, i) => {
-        const ask = !!row.label && ASK_LABELS.has(row.label);
+        const ask = askLive && !!row.label && ASK_LABELS.has(row.label);
         return (
           <React.Fragment key={i}>
             <span className={`text-meta ${ask ? "pt-[5px] font-semibold text-sol-yellow" : "pt-px text-sol-text-dim"}`}>
