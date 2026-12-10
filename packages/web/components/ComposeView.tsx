@@ -139,7 +139,7 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
       activeProjectFilter: store.activeProjectFilter,
       // A label chip nulls activeProjectPath; derive its directory instead.
       activeProjectPath: store.activeProjectPath ?? bucketProjectPath(store),
-      chipFilterExclude: store.chipFilterExclude,
+      projectFilterExclude: store.projectFilterExclude,
       recentProjects: store.recentProjects,
       machineRoster: store.machineRoster,
       defaultProject: savedDefaultProject(store.clientState.ui, store.machineRoster),

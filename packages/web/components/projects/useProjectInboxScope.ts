@@ -6,7 +6,7 @@
 // person changed the chip meanwhile; then their pick stays. The chip in the
 // panel is the control: its × shows everything again.
 import { useLayoutEffect } from "react";
-import { useInboxStore } from "../../store/inboxStore";
+import { chipBucketFilters, chipProjectFilters, useInboxStore } from "../../store/inboxStore";
 import { workProjectChipKey } from "../../store/workProjects";
 import { withApplyingViewHistory } from "../../lib/inboxViewHistory";
 
@@ -15,26 +15,16 @@ export function useProjectInboxScope(projectId: string | undefined) {
     if (!projectId) return;
     const key = workProjectChipKey(projectId);
     const s = useInboxStore.getState();
-    const prev = {
-      project: s.activeProjectFilter,
-      path: s.activeProjectPath,
-      exclude: !!s.chipFilterExclude,
-      projectExtras: [...(s.extraProjectFilters ?? [])],
-      bucket: s.activeBucketFilter,
-      bucketExtras: [...(s.extraBucketFilters ?? [])],
-    };
-    const already = prev.project === key && !prev.exclude && prev.projectExtras.length === 0;
-    if (already) return;
+    const prev = { labels: chipBucketFilters(s), projects: chipProjectFilters(s) };
+    // Whether the whole filter is just this project, included.
+    const scoped = (st: typeof s) => !st.activeBucketFilter && st.activeProjectFilter === key && !st.projectFilterExclude && !(st.extraProjectFilters?.length);
+    if (scoped(s)) return;
     // The page's own scope, not a step the person took: no back-button entry.
     withApplyingViewHistory(() => s.setActiveProjectFilter(key, null));
     return () => {
       const now = useInboxStore.getState();
-      const untouched = now.activeProjectFilter === key && !now.chipFilterExclude && !(now.extraProjectFilters?.length);
-      if (!untouched) return;
-      withApplyingViewHistory(() => {
-        if (prev.bucket) now.setActiveBucketFilter(prev.bucket, prev.exclude, prev.bucketExtras);
-        else now.setActiveProjectFilter(prev.project, prev.path, prev.exclude, prev.projectExtras);
-      });
+      if (!scoped(now)) return;
+      withApplyingViewHistory(() => now.setChipFilter(prev.labels, prev.projects));
     };
   }, [projectId]);
 }

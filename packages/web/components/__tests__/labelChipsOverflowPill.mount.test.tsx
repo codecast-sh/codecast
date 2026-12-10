@@ -50,7 +50,7 @@ beforeEach(() => {
     } as any,
     activeBucketFilter: null,
     activeProjectFilter: null,
-    chipFilterExclude: false,
+    bucketFilterExclude: false, projectFilterExclude: false,
     extraBucketFilters: [],
     extraProjectFilters: [],
     activeProjectPath: null,

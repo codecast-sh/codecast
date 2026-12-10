@@ -135,20 +135,20 @@ describe("bucketProjectPath", () => {
   } as never;
 
   it("picks the most recently updated session filed under the active label", () => {
-    expect(bucketProjectPath({ activeBucketFilter: "codex", chipFilterExclude: false, sessions, bucketAssignments })).toBe(
+    expect(bucketProjectPath({ activeBucketFilter: "codex", bucketFilterExclude: false, projectFilterExclude: false, sessions, bucketAssignments })).toBe(
       "/Users/j/code/codex-proj",
     );
   });
 
   it("seeds nothing for an exclude chip or no label", () => {
-    expect(bucketProjectPath({ activeBucketFilter: "codex", chipFilterExclude: true, sessions, bucketAssignments })).toBeUndefined();
-    expect(bucketProjectPath({ activeBucketFilter: null, chipFilterExclude: false, sessions, bucketAssignments })).toBeUndefined();
+    expect(bucketProjectPath({ activeBucketFilter: "codex", bucketFilterExclude: true, sessions, bucketAssignments })).toBeUndefined();
+    expect(bucketProjectPath({ activeBucketFilter: null, bucketFilterExclude: false, projectFilterExclude: false, sessions, bucketAssignments })).toBeUndefined();
   });
 
   it("skips checkouts none of my machines have", () => {
     const machineRoster = [{ local_project_roots: ["/Users/j/code/old"] }];
     expect(
-      bucketProjectPath({ activeBucketFilter: "codex", chipFilterExclude: false, sessions, bucketAssignments, machineRoster }),
+      bucketProjectPath({ activeBucketFilter: "codex", bucketFilterExclude: false, projectFilterExclude: false, sessions, bucketAssignments, machineRoster }),
     ).toBe("/Users/j/code/old");
   });
 });
