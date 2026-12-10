@@ -47,11 +47,13 @@ interface SectionProps {
   overflowVisible?: boolean;
   children: React.ReactNode;
   className?: string;
+  /** The section's anchor, for a link that scrolls to it. */
+  id?: string;
 }
 
-export function SettingsSection({ title, icon: Icon, description, actions, padded, overflowVisible, children, className }: SectionProps) {
+export function SettingsSection({ title, icon: Icon, description, actions, padded, overflowVisible, children, className, id }: SectionProps) {
   return (
-    <section className={className}>
+    <section id={id} className={className}>
       {(title || actions) && <div className="mb-2 flex items-center justify-between gap-4 px-1">
         <div className="flex items-center gap-2 min-w-0">
           {Icon && title && <Icon data-cc-settings-icon className="h-3.5 w-3.5 shrink-0 text-sol-text-dim" />}
