@@ -54,6 +54,7 @@ import {
 } from "./SessionCardParts";
 import { SessionCloseTip } from "./SessionCloseTip";
 import { CardAuthor } from "./CardAuthor";
+import { StandingFailoverLine } from "../org/RoleFailoverNote";
 
 const NO_PRS: readonly LinkedPr[] = [];
 
@@ -97,6 +98,7 @@ export function SessionCardView({
   anchorIdentity,
   runHost,
   placeDevice,
+  failoverRole,
   thumbSrc,
   ship = null,
   linkedPrs = NO_PRS,
@@ -577,6 +579,7 @@ export function SessionCardView({
           )}
         </div>
         <AssignedPingStrip session={session} now={now} onAckAssignment={onAckAssignment} />
+        {failoverRole && <StandingFailoverLine role={failoverRole} className="mr-5 mt-1.5" />}
         {/* The card's middle band: what the agent says and what you last said.
             A thumb takes the top right corner beside the title and the band
             (data-sv-thumbed, globals.css); the meta row spans the card below,

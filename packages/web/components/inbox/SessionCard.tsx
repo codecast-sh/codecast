@@ -44,6 +44,8 @@ import { sessionPullRequestsSig, titledSessionPullRequests } from "../../lib/ses
 import { resolveImageThumbs, resolveShowBranchPill, resolveShowCharacters } from "../../lib/uiPrefDefaults";
 import { activeTeamIdOf, teamMembersOf } from "../../lib/activeTeam";
 import { teamHasFeature } from "../../lib/teamFeatureRule";
+import { movedStandingRoleOf } from "../../lib/standingFailover";
+import { windowOrgTree } from "../../store/orgSlice";
 
 // The inbox session card's container: the store, the clock, the mutations and
 // every action a gesture reaches. It renders SessionCardView, which draws.
@@ -208,6 +210,9 @@ export const SessionCard = memo(function SessionCard({
     (s) => sessionPullRequestsSig(s as any, cardId),
     // The project it works in, as one short string.
     (s) => workProjectSig(s as any, cardId),
+    // A failover moved it as a role's standing session: the role row, null
+    // for every other card (memoized per tree, so Object.is-stable).
+    (s) => movedStandingRoleOf(windowOrgTree(s) as any, cardId),
     // Modern only: a pending `cast decide` on this session, so the card in
     // Decisions says Needs you. Constant (false) in Classic and Minimal.
     (s) => (modern && !hosted ? awaitingOkIds(s.sessionDecisions).has(cardId) : false),
@@ -428,6 +433,7 @@ export const SessionCard = memo(function SessionCard({
       anchorIdentity={anchorIdentity}
       runHost={runHost}
       placeDevice={placeDevice}
+      failoverRole={movedStandingRoleOf(windowOrgTree(st as any) as any, cardId)}
       thumbSrc={thumbSrc}
       selecting={selecting}
       onToggleSelect={toggleSelect}

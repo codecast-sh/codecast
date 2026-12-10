@@ -99,6 +99,7 @@ import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { ConversationAssignmentBadge } from "./AssignmentBadge";
 import { LocalMirrorChip } from "./LocalMirror";
 import { AssignedToYouBanner, useOwnersFromStore, type HandoffInfo } from "./OwnersBadge";
+import { ConversationFailoverLine } from "./org/RoleFailoverNote";
 import { useSyncSessionOwners } from "../hooks/useSyncSessionOwners";
 import { OwnersMenuItem, OwnersSheet } from "./OwnersMenu";
 import { ThreadSuggestions } from "./org/SuggestionSet";
@@ -5187,6 +5188,9 @@ const ConversationViewInner = (
             ResizeObserver counts it and the sticky-message overlay (anchored at
             top: headerHeight) lands below instead of covering it. */}
         {conversation && !guest && <AssignedToYouBanner conversationId={conversation._id.toString()} />}
+        {/* A role's standing session the failover sweep moved: where it runs
+            now, where it came from, and Move back, on the session itself. */}
+        {conversation && !guest && <ConversationFailoverLine conversationId={conversation._id.toString()} className="mx-3 my-1.5" />}
       </ConversationHeaderBar>
 
       {askOpen && !guest && conversation?._id && (

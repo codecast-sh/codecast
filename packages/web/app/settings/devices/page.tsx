@@ -28,6 +28,8 @@ import { CloudHostPanel } from "../../../components/settings/CloudHostPanel";
 import { TeamMachineCard } from "../../../components/settings/TeamMachineCard";
 import { MachineTailnet } from "../../../components/settings/MachineTailnet";
 import { useSyncTeamMachines } from "../../../hooks/useSyncTeamMachines";
+import { useLocation } from "react-router";
+import { useWatchEffect } from "../../../hooks/useWatchEffect";
 
 type RepoPlane = NonNullable<Device["git_plane"]>[number];
 
@@ -576,18 +578,45 @@ function TeamMachineRow({ box }: { box: TeamMachine }) {
   );
 }
 
-function TeamMachinesSection() {
-  const boxes = (useSettingsData("agentBoxes").data ?? []) as TeamMachine[];
+/** The workspace a link asked for (`?machines=personal` or `?machines=team:<id>`,
+ *  lib/standingFailover workspaceMachinesHref): its section is scrolled to, and
+ *  a team's lists only the machines shared to that team. */
+function useMachinesFocus(): { personal: boolean; teamId: string | null } {
+  const focus = new URLSearchParams(useLocation().search).get("machines");
+  return { personal: focus === "personal", teamId: focus?.startsWith("team:") ? focus.slice(5) : null };
+}
+
+function useScrollToSection(id: string, when: boolean) {
+  // The settings dialog mounts its panel a frame after the route: scroll once it is there.
+  useWatchEffect(() => {
+    if (!when) return;
+    const t = window.setTimeout(() => document.getElementById(id)?.scrollIntoView({ block: "start" }), 60);
+    return () => window.clearTimeout(t);
+  }, [id, when]);
+}
+
+function TeamMachinesSection({ teamId }: { teamId: string | null }) {
+  const allBoxes = (useSettingsData("agentBoxes").data ?? []) as TeamMachine[];
   useSyncTeamMachines();
-  const machines = useInboxStore((s) => s.teamMachines);
-  if (boxes.length === 0 && machines.length === 0) return null;
+  const allMachines = useInboxStore((s) => s.teamMachines);
+  const teamName = useInboxStore((s) => (teamId ? ((s.teams as any[]) ?? []).find((t) => String(t?._id) === teamId)?.name : null)) as string | null;
+  const boxes = teamId ? allBoxes.filter((b) => String(b.team_id) === teamId) : allBoxes;
+  const machines = teamId ? allMachines.filter((m) => String(m.team_id) === teamId) : allMachines;
+  useScrollToSection("team-machines", !!teamId);
+  if (!teamId && boxes.length === 0 && machines.length === 0) return null;
   return (
     <SettingsSection
-      title="Team machines"
+      id="team-machines"
+      title={teamId ? `${teamName ?? "Team"} machines` : "Team machines"}
       icon={Users}
-      description="Machines your teams run sessions on: shared boxes you join as yourself, teammates' computers they lent, and agent boxes."
+      description={teamId
+        ? "Machines shared to this team. Its sessions run on these, or on their owner's own machines."
+        : "Machines your teams run sessions on: shared boxes you join as yourself, teammates' computers they lent, and agent boxes."}
     >
-      {machines.map((m) => <TeamMachineCard key={m._id} m={m} showTeam />)}
+      {teamId && boxes.length === 0 && machines.length === 0 && (
+        <div className="px-4 py-4 text-sm text-sol-text-muted sm:px-5">No machine is shared to this team yet.</div>
+      )}
+      {machines.map((m) => <TeamMachineCard key={m._id} m={m} showTeam={!teamId} />)}
       {boxes.map((b) => (
         <TeamMachineRow key={`${b.owner_user_id}:${b.device_id}`} box={b} />
       ))}
@@ -610,10 +639,13 @@ export default function DevicesSettingsPage() {
   const onlineCount = sorted.filter((d) => d.online).length;
   const sharedCount = sorted.filter((d) => (d.shared_team_ids?.length ?? 0) > 0).length;
   const { current, stale } = useMemo(() => splitStaleMachines(sorted, Date.now()), [sorted]);
+  const focus = useMachinesFocus();
+  useScrollToSection("machines", focus.personal);
 
   return (
     <SettingsPanel>
       <SettingsSection
+        id="machines"
         title="Machines"
         icon={MonitorSmartphone}
         description={
@@ -686,7 +718,7 @@ export default function DevicesSettingsPage() {
           ))}
         </SettingsSection>
       )}
-      <TeamMachinesSection />
+      <TeamMachinesSection teamId={focus.teamId} />
       <RemoteMachineSetup open={remoteSetupOpen} onOpenChange={setRemoteSetupOpen} />
     </SettingsPanel>
   );

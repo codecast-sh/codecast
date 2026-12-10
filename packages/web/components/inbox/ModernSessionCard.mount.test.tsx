@@ -175,6 +175,23 @@ describe("the Modern card, mounted", () => {
     expect(mutations).toBe(0);
   });
 
+  test("a standing session a failover moved shows the move and Move back on the row, no menu", async () => {
+    const failover = { at: 1, reason: "offline", owner_user_id: "me", from: { device_id: "mac", label: "Jason's MacBook", user_id: "me" }, to: { device_id: "union-box", label: "union-box", user_id: "ashot" }, cross_user: false };
+    const role = { _id: "role-1", short_id: "or-1", name: "Investing", handle: "investing", status: "active", scope_type: "user", host_user_id: "me", reports_to: { kind: "user", user_id: "me" }, standing: { conversation_id: ID }, failover };
+    useInboxStore.setState({ orgScope: null, orgTree: { workspace: { kind: "user", id: "me", name: "Personal" }, people: [{ user_id: "me", name: "Me", is_me: true }], roles: [role], anchors: [] } as any, machineRoster: [{ device_id: "mac", last_seen: Date.now() }] as any } as any);
+    await act(async () => { root.render(card()); });
+    const line = host.querySelector("[data-session-id] [data-head-failover]")!;
+    expect(line.getAttribute("data-head-failover")).toBe("moved");
+    expect(line.querySelector("[data-failover-to]")!.textContent).toBe("union-box");
+    expect(line.querySelector("[data-failover-from]")!.getAttribute("href")).toBe("/settings/devices?machines=personal");
+    calls.length = 0;
+    await press(line.querySelector("[data-failover-back]"));
+    // The press is the line's, never the row's, and the line settles at once.
+    expect(calls).toEqual([]);
+    expect(host.querySelector("[data-head-failover]")).toBeNull();
+    useInboxStore.setState({ orgTree: null } as any);
+  });
+
   test("a set-aside card offers Restore and Kill in the same row", async () => {
     await act(async () => { root.render(card({ variant: "stashed", onRestore: (id: string) => calls.push(`restore ${id}`), onKill: (id: string) => calls.push(`kill-aside ${id}`), onClose: undefined, onPin: undefined })); });
     const tools = host.querySelector("[data-mc-tools]")!;
