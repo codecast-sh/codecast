@@ -424,6 +424,20 @@ function seatViaHost(command: "joinCall" | "startHuddle" | "acceptInvite", args:
   return sendVoiceCommand(command, args);
 }
 
+// ONE DEADLINE FOR THE WHOLE JOIN. The token mint, the media handshake, the
+// mic and the seat each wait on a network that can stop answering (on one
+// replay the app server took 43s a request), and none has a timeout of its
+// own. Without this the card reads "Joining…" for as long as the person looks.
+// Past the deadline the join fails like any other failure (the catch in
+// joinCallHere): the media goes down, the seat is freed, and the person sees
+// why and can press Join again. A rejoin attempt is bounded the same way, so
+// rejoinDroppedCall moves on to its next try instead of hanging on this one.
+// 30s: an ordinary join is a few seconds, and on the replay the person gave up
+// and pressed Join again 32s in.
+const JOIN_DEADLINE_MS = 30_000;
+const JOIN_TIMED_OUT = "Joining took too long. Check your connection and try again.";
+class JoinTimeout extends Error {}
+
 async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
   if (opts?.intent === "deliberate" && huddleInOtherWindow() && await focusExistingHuddle()) return;
   if (!convex) return;
@@ -497,6 +511,12 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
   // would evict it from the SFU as a duplicate identity.
   const warm = takePrewarmedRoom(roomKey);
   let r: Room | undefined = warm ?? undefined;
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    deadlineTimer = setTimeout(() => reject(new JoinTimeout()), JOIN_DEADLINE_MS);
+  });
+  deadline.catch(() => {});
+  const bounded = <T,>(p: Promise<T>): Promise<T> => Promise.race([p, deadline]);
   try {
     // THE SEAT ROW DOES NOT GATE THE VOICE.
     //
@@ -517,7 +537,7 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     if (superseded(r)) return;
     const conn = warm
       ? null
-      : await convex.action(api.calls.mintAccessToken, { room_key: roomKey });
+      : await bounded(convex.action(api.calls.mintAccessToken, { room_key: roomKey }));
     if (superseded(r)) return;
     // THE DEVICES THE PERSON LAST CHOSE, on every join, not only deliberate
     // ones: which microphone is a fact about their desk, and a burst arriving
@@ -667,7 +687,7 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     // so this is the whole of what a prewarm buys and the reason it is worth
     // holding one: the join goes straight from here to publishing a microphone.
     if (conn) {
-      await r.connect(conn.url, conn.token);
+      await bounded(r.connect(conn.url, conn.token));
       if (superseded(r)) return;
     } else {
       // THE TRACKS THAT ARRIVED BEFORE ANYBODY WAS LISTENING.
@@ -707,17 +727,17 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
           given.stop();
         } catch {}
       }
-      await openMicForJoin(r.localParticipant, { intent: opts?.intent });
+      await bounded(openMicForJoin(r.localParticipant, { intent: opts?.intent }));
     } else if (given && given.readyState === "live") {
-      await r.localParticipant.publishTrack(given, MIC_PUBLISH_OPTIONS);
+      await bounded(r.localParticipant.publishTrack(given, MIC_PUBLISH_OPTIONS));
       if (superseded(r)) return;
       // The publication now answers to setMicrophoneEnabled like any other, so
       // the mute the user chose applies to it unchanged.
-      if (muted) await r.localParticipant.setMicrophoneEnabled(false);
+      if (muted) await bounded(r.localParticipant.setMicrophoneEnabled(false));
     } else {
       // The one call in this function that opens a device, and the one that
       // may fail without failing the join.
-      await openMicForJoin(r.localParticipant, { intent: opts?.intent });
+      await bounded(openMicForJoin(r.localParticipant, { intent: opts?.intent }));
     }
     if (superseded(r)) return;
     // Whichever way the mic arrived (a warm room's, a burst's, a fresh open),
@@ -727,7 +747,7 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     // The bookkeeping catches up here, and a refusal is still this join's
     // failure — it falls to the catch below, which frees the row and tears the
     // media down exactly as it always did.
-    await seated;
+    await bounded(seated);
     if (seatError) throw seatError;
     if (superseded(r)) return;
     startLevelMeter(room);
@@ -750,12 +770,16 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     teardownMedia();
     if (rejoin) throw err;
     const message =
-      isMediaDenial(err)
-        ? "Microphone permission denied"
-        : humanizeConvexError(err, "Could not join the huddle");
+      err instanceof JoinTimeout
+        ? JOIN_TIMED_OUT
+        : isMediaDenial(err)
+          ? "Microphone permission denied"
+          : humanizeConvexError(err, "Could not join the huddle");
     setCall({ phase: "error", error: message });
     // Free the control-plane row so occupancy doesn't show a ghost.
     convex?.mutation(api.calls.leaveRoom, { room_key: roomKey }).catch(() => {});
+  } finally {
+    clearTimeout(deadlineTimer);
   }
 }
 
