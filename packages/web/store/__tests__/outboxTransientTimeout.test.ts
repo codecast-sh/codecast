@@ -36,7 +36,13 @@ function failOutboxPuts(failures: string[]) {
   return calls;
 }
 
+// Each test's store, unbound after the test: the engine keeps working on a row
+// whose put failed (timed retries, a re-put once storage takes a write), and a
+// store left bound would write its rows into the next test's outbox and count.
+const liveStores: Array<{ _clearRuntimeBindings: () => void }> = [];
+
 afterEach(async () => {
+  for (const store of liveStores.splice(0)) store._clearRuntimeBindings();
   restorePut?.();
   restorePut = null;
   for (const e of await loadOutbox()) await removeDispatch(e.id);
@@ -56,6 +62,7 @@ function makeStore() {
     { retryDelays: [], storageWatchdogMs: 50_000 },
   )((next: any) => { state = next; }, () => state, {});
   state = wrapped;
+  liveStores.push(wrapped);
   wrapped._setOutbox(enqueueDispatch, removeDispatch, loadOutbox);
   wrapped._setStorageHealth((healthy: boolean) => { health.push(healthy); });
   return { wrapped, health };
