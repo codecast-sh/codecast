@@ -63,12 +63,11 @@ type ChipCtxPayload =
 //   - right-click opens the shared chip menu (filter, add, hide, delete label);
 //   - labels drag to reorder, and a session card dragged onto the button opens
 //     the menu so it can be dropped on a label.
-// While a filter is on, the button names every term ("billing, Top 3,
-// launch", "Not billing") and a × beside it clears them all, so a narrowed
-// list never passes for the plain inbox.
+// While a filter is on, the button names every term ("billing, Not web",
+// a gone label as "Deleted label") with a × that clears them all.
 
-/** The modifier keys behind the click or Enter that picked a menu item. */
-type Mods = { alt: boolean; shift: boolean };
+type Mods = { alt: boolean; shift: boolean }; // the keys behind the click or Enter that picked an item
+const DELETED_LABEL = "Deleted label";
 
 export function RailFilterMenu({
   bucketCounts,
@@ -130,10 +129,7 @@ export function RailFilterMenu({
   const chipLabel = useProjectAxisLabel();
   const workProjects = useMemo(() => projectCounts.filter(([name]) => workProjectIdOfChipKey(name)), [projectCounts]);
   const folders = useMemo(() => projectCounts.filter(([name]) => !workProjectIdOfChipKey(name)), [projectCounts]);
-  const labelFilters = useMemo(
-    () => chipBucketFilters(s),
-    [s.activeBucketFilter, s.bucketFilterExclude, s.extraBucketFilters],
-  );
+  const labelFilters = useMemo(() => chipBucketFilters(s), [s.activeBucketFilter, s.bucketFilterExclude, s.extraBucketFilters]);
   const projectFilters = useMemo(
     () => chipProjectFilters(s),
     [s.activeProjectFilter, s.activeProjectPath, s.projectFilterExclude, s.extraProjectFilters],
@@ -299,7 +295,7 @@ export function RailFilterMenu({
   // Every term, the project axis first: its name, its kind, its polarity.
   const faceTerms = [
     ...projectFilters.map((t) => ({ name: chipLabel(t.id), noun: projectAxisNoun(t.id), exclude: t.exclude })),
-    ...labelFilters.map((t) => ({ name: s.buckets[t.id]?.name ?? "label", noun: "label", exclude: t.exclude })),
+    ...labelFilters.map((t) => ({ name: s.buckets[t.id]?.name ?? DELETED_LABEL, noun: "label", exclude: t.exclude })),
   ];
   const filtered = faceTerms.length > 0;
   const faceText = filtered ? faceTerms.map((t) => `${t.exclude ? "Not " : ""}${t.name}`).join(", ") : "Filter";
@@ -596,6 +592,12 @@ export function RailFilterMenu({
               )}
               <DropdownMenuLabel className={groupLabel}>Labels</DropdownMenuLabel>
               {labels.map((b) => (listedLabelIds.has(b._id) || showEmpty ? labelItem(b) : null))}
+              {/* A term whose label is gone (restored after a reload, or deleted on another device): click clears it. */}
+              {labelFilters.filter((t) => !s.buckets[t.id]).map((t) => (
+                <DropdownMenuItem key={t.id} data-filter-label={t.id} data-term={t.exclude ? "exclude" : "include"} {...pickLabel(t.id)} className={ROW} title="This label was deleted — click to clear">
+                  {stateIcon(t)}<span className="w-3.5 h-3.5 flex-shrink-0" /><span className="truncate text-sol-text-dim">{DELETED_LABEL}</span>
+                </DropdownMenuItem>
+              ))}
               {emptyCount > 0 && (
                 <DropdownMenuItem
                   onSelect={(e) => {

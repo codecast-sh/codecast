@@ -403,3 +403,15 @@ test("holding ⇧ turns each count into its ⇧-click's result, and the list aft
   expect(count("infra")).toBeNull();
   expect(document.querySelector('[data-filter-keys-shift="held"]')).toBeNull();
 });
+
+test("a term whose label is gone reads Deleted label on the button and in the menu, and clicking it there clears it", async () => {
+  useInboxStore.setState({ activeBucketFilter: "bkgone", bucketFilterExclude: false, extraBucketFilters: [] } as any);
+  const m = await mount();
+  expect(m.button().textContent).toBe("Deleted label");
+  await m.open();
+  const row = document.querySelector<HTMLElement>('[data-filter-label="bkgone"]')!;
+  expect(row.textContent).toContain("Deleted label");
+  expect(row.getAttribute("data-term")).toBe("include");
+  await act(async () => row.click());
+  expect(useInboxStore.getState().activeBucketFilter).toBeNull();
+});
