@@ -109,7 +109,7 @@ describe("durable dispatch call-site guards", () => {
       new URL("../../components/CommandPalette.tsx", import.meta.url),
     ).text();
     const chips = await Bun.file(
-      new URL("../../components/LabelChipsRow.tsx", import.meta.url),
+      new URL("../../components/RailFilterMenu.tsx", import.meta.url),
     ).text();
     const modal = await Bun.file(
       new URL("../../components/CreateDocModal.tsx", import.meta.url),

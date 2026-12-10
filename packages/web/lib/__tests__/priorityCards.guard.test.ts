@@ -72,6 +72,7 @@ const CLASSIFIED: Record<string, Kind> = {
   "hooks/inboxWarm.ts:warmOrder": { ignores: "prefetch order only; warming a session draws nothing" },
   "hooks/useDecisionAnswer.ts:useDecisionAnswer": { ignores: "answers the item a session's card shows, which is never a priority card" },
   "hooks/useDecisionQueue.ts:buildDecisionQueue": { ignores: "a card belongs in its person's queue; each surface that draws an item is classified" },
+  "hooks/useDecisionQueue.ts:arrangeQueue": { ignores: "the queue's order only (the inbox's chosen sort); it draws and drops nothing" },
   "hooks/useDecisionStep.ts:useQueueOrder": { ignores: "the queue's order only" },
   "hooks/useJumpToDecisionAsk.ts:locateDecisionAsk": { ignores: "the jump itself; every caller that could jump for a card is classified" },
   "hooks/useRunningPermission.ts:useRunningPermission": { ignores: "a session's running permission, never a decide row" },

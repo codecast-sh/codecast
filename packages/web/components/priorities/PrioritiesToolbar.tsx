@@ -290,7 +290,7 @@ const SearchBox = memo(function SearchBox({ text, set, phone }: { text: string; 
   );
 });
 
-/** A toolbar field's look (Group by, Sort, Filter), drawn as the inbox's group-by picker draws its field (components/InboxViewPicker). */
+/** A toolbar field's look (Group by, Sort, Filter), drawn as the inbox's Group and Sort menus draw their faces (components/InboxArrangeMenus). */
 const fieldButton = (phone: boolean) => cn(
   "flex shrink-0 items-center gap-1 rounded-[5px] text-meta font-medium text-sol-text-secondary transition-colors hover:bg-sol-text/[0.06] hover:text-sol-text data-[state=open]:bg-sol-text/[0.06]",
   modernButton({ variant: "ghost", size: "xs" }, "modern:text-sol-text modern:data-[state=open]:bg-sol-text/[0.06]"),
@@ -445,7 +445,7 @@ function SortPicker({ value, onChange, phone }: { value: PrioritySort; onChange:
   );
 }
 
-/** Group by, drawn as the inbox's group-by picker draws its field (components/InboxViewPicker). */
+/** Group by, drawn as the inbox's Group menu draws its face (components/InboxArrangeMenus). */
 function GroupByPicker({ value, options, onChange, phone }: { value: GroupBy; options: GroupBy[]; onChange: (g: GroupBy) => void; phone: boolean }) {
   // Not modal: a modal menu's scroll lock and body pointer block each restyle the whole page as they come and go (~180ms apiece on a busy list).
   return (
