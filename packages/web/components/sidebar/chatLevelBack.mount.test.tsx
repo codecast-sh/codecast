@@ -101,6 +101,7 @@ test("in the Chat level, the Chat back button carries no number and the waiting 
   // that says it is the inbox and leads there.
   const inbox = controls.find((el) => el !== back && !back!.contains(el) && /\b1\b/.test(el.textContent ?? "") && /inbox/i.test(`${el.getAttribute("aria-label") ?? ""} ${el.getAttribute("title") ?? ""} ${el.textContent ?? ""}`));
   expect(inbox).toBeDefined();
+  expect(inbox!.getAttribute("href")).toBe("/inbox");
 
   await act(async () => root.unmount());
 });

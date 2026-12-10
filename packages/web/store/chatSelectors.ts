@@ -117,6 +117,9 @@ export type ChatRailChannel = ChatChannelView & {
    *  reads this, never sortAt. */
   lastInboundAt?: number;
   unreadCapped?: boolean;
+  /** The oldest unread line that mentions the viewer: where the room's
+   *  mention count opens (/chat/<id>?m=<this>). */
+  firstMentionId?: string;
   /** The server's rail summary attests this room has NO messages. Distinct
    *  from "no rail row" (channel the client has never synced — genuinely
    *  unknown): a known-empty room renders its empty state instantly instead
@@ -243,6 +246,7 @@ export function selectChatRail(
     const tally = held ? tallyUnread(loaded!, read?.last_read_at, viewer, { isDm }) : { unread: 0, mentions: 0 };
     const unread = tally.unread;
     const mentions = tally.mentions;
+    const firstMentionId = tally.firstMention?._id;
     // Nothing held yet (a cold cache): the server's stamp orders the room, and
     // it shows no preview until its rows arrive.
     const sortAt = newest ? Math.max(newest.created_at, channel.created_at) : (rail?.sort_at ?? channel.created_at);
@@ -270,6 +274,7 @@ export function selectChatRail(
       topic: channel.topic,
       unreadCount: unread,
       mentionCount: mentions,
+      firstMentionId,
       muted: notifyLevel === "none",
       teamId: channel.team_id,
       slack: slackByChannel.get(id),

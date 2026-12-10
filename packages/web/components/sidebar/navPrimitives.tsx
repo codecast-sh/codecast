@@ -166,6 +166,7 @@ export function NavSection({
   simpleHide,
   onMobileClose,
   badge,
+  badgeTarget,
   unread,
   items,
   headerAction,
@@ -184,6 +185,10 @@ export function NavSection({
   simpleHide?: boolean;
   /** Rendered beside the label in the wide rail — an unread count or dot. */
   badge?: React.ReactNode;
+  /** Where the badge opens when it counts something the section's own page
+   *  does not lead to (Chat's mentions open the mentioned message). Without
+   *  it, the badge opens the section. */
+  badgeTarget?: { href: string; label: string };
   /** Unread carried by WEIGHT, the same rule the channel rail follows: colour is
    *  already busy marking the active row, so using it for both makes neither
    *  legible. */
@@ -266,12 +271,15 @@ export function NavSection({
             the same right edge as Inbox / Questions / Threads — those rows
             have no trailing buttons, and a badge inside the link was shoved
             left of Chat's extras. Same href as the label, so clicking the
-            number still opens the section. */}
+            number still opens the section, unless the count names its own
+            destination (badgeTarget): then it is a control of its own. */}
         {!isNarrow && badge && (
           <Link
-            href={href}
-            tabIndex={-1}
-            aria-hidden="true"
+            href={badgeTarget?.href ?? href}
+            tabIndex={badgeTarget ? undefined : -1}
+            aria-hidden={badgeTarget ? undefined : "true"}
+            aria-label={badgeTarget?.label}
+            title={badgeTarget?.label}
             className="flex-shrink-0"
             onClick={onMobileClose}
             draggable={false}
