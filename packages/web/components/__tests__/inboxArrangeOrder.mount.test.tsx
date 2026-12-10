@@ -1,0 +1,208 @@
+// Every Group × Sort pair, drawn by the WHOLE panel over a seeded store, lists
+// its cards in exactly the order Ctrl+J/K walks them (computeVisualOrder), and
+// in the order the pair promises: None + Priority one flat list by rank,
+// Created by creation, Oldest first reversed.
+import { replaceGlobals } from "../../test-helpers/globals";
+import { afterAll, beforeEach, expect, mock, test } from "bun:test";
+import { JSDOM } from "jsdom";
+import { closeDomWindow } from "../../test-helpers/domGlobals";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://app.test/inbox", pretendToBeVisual: true });
+const restoreGlobals = replaceGlobals({
+  window: dom.window,
+  document: dom.window.document,
+  navigator: dom.window.navigator,
+  HTMLElement: dom.window.HTMLElement,
+  Element: dom.window.Element,
+  Node: dom.window.Node,
+  MutationObserver: dom.window.MutationObserver,
+  ResizeObserver: class { observe() {} disconnect() {} },
+  IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+  cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+  IS_REACT_ACT_ENVIRONMENT: true,
+});
+dom.window.HTMLElement.prototype.scrollTo = () => {};
+afterAll(() => {
+  closeDomWindow(dom);
+  restoreGlobals();
+});
+
+// Only the transports are faked; the panel, the cards, the hooks and the store are real.
+const client = { query: async () => null, mutation: async () => null };
+const convexReact = await import("convex/react");
+mock.module("convex/react", () => ({
+  ...convexReact,
+  useQuery: () => undefined,
+  useQueries: () => ({}),
+  useMutation: () => async () => undefined,
+  useAction: () => async () => undefined,
+  useConvex: () => client,
+}));
+const navigation = await import("next/navigation");
+mock.module("next/navigation", () => ({
+  ...navigation,
+  useRouter: () => ({ push: () => {}, replace: () => {}, prefetch: () => {}, back: () => {} }),
+  usePathname: () => "/inbox",
+  useSearchParams: () => new URLSearchParams(),
+}));
+mock.module("next/link", () => ({
+  default: ({ href, children, ...props }: any) => <a href={href} {...props}>{children}</a>,
+}));
+
+const React = await import("react");
+const { createRoot } = await import("react-dom/client");
+const { MemoryRouter } = await import("react-router");
+const act: <T>(cb: () => T | Promise<T>) => Promise<T> = (React as any).act;
+
+const { useInboxStore, computeVisualOrder, __resetInboxPlacementCacheForTests } = await import("../../store/inboxStore");
+const { SessionListPanel } = await import("../GlobalSessionPanel");
+import type { InboxGroup, InboxSort } from "../../store/clientPrefsTypes";
+
+const NOW = Date.now();
+const MIN = 60_000;
+const id = (tag: string) => tag.padEnd(32, "0");
+const LAUNCH = "launchlabel".padEnd(32, "0");
+const RESEARCH = "researchlabel".padEnd(32, "0");
+
+// Created order and activity order disagree on purpose, and so does rank.
+// [tag, created minutes ago, active minutes ago, priority, label, state]
+const SEEDS: Array<[string, number, number, string | null, string | null, "idle" | "asks" | "pinned"]> = [
+  ["a", 300, 2, "p2", LAUNCH, "idle"],
+  ["b", 10, 50, "p1", LAUNCH, "idle"],
+  ["c", 200, 5, null, RESEARCH, "idle"],
+  ["d", 40, 30, "p3", null, "idle"],
+  ["e", 500, 8, "p1", RESEARCH, "asks"],
+  ["f", 20, 90, null, LAUNCH, "asks"],
+  ["g", 90, 15, "p2", null, "asks"],
+  ["h", 150, 3, "p3", LAUNCH, "pinned"],
+  ["i", 60, 120, null, null, "idle"],
+];
+
+function row(tag: string, created: number, active: number, priority: string | null, state: string) {
+  return {
+    _id: id(tag),
+    session_id: `s-${tag}`,
+    user_id: "me",
+    owned_by_me: true,
+    status: "active",
+    title: `Session ${tag}`,
+    started_at: NOW - created * MIN,
+    updated_at: NOW - active * MIN,
+    last_heartbeat: NOW - 1_000,
+    message_count: 12,
+    is_connected: true,
+    is_idle: true,
+    agent_status: "idle",
+    project_path: "/src/project",
+    session_error: null,
+    ...(priority ? { priority_id: priority, priority_step_key: "s1" } : {}),
+    ...(state === "asks" ? { awaiting_input: true } : {}),
+    ...(state === "pinned" ? { is_pinned: true } : {}),
+  };
+}
+
+const priority = (_id: string, ai_rank: number) => ({
+  _id, short_id: _id, title: _id, ai_rank, person_pos: null, workspace: "team:t1", last_active_at: 0, user_id: "me", status: "active", mine: true, counts: { critical_done: 0, critical_total: 1 }, steps: [{ key: "s1", title: "One", tier: "critical", tier_set_by: "pass", refs: [], done: false }],
+});
+
+function seed(group: InboxGroup, sort: InboxSort, oldestFirst: boolean) {
+  __resetInboxPlacementCacheForTests();
+  const rows = SEEDS.map(([tag, created, active, pri, , state]) => row(tag, created, active, pri, state));
+  useInboxStore.setState({
+    sessions: Object.fromEntries(rows.map((r) => [r._id, r])),
+    buckets: {
+      [LAUNCH]: { _id: LAUNCH, name: "launch", sort_order: 0 },
+      [RESEARCH]: { _id: RESEARCH, name: "research", sort_order: 1 },
+    },
+    bucketAssignments: Object.fromEntries(
+      SEEDS.filter(([, , , , label]) => label).map(([tag, , , , label]) => [`ba-${tag}`, { _id: `ba-${tag}`, conversation_id: id(tag), bucket_id: label, updated_at: NOW }]),
+    ),
+    priorities: { p1: priority("p1", 1), p2: priority("p2", 2), p3: priority("p3", 3) },
+    priorityRanks: {},
+    conversations: {},
+    pending: {},
+    pendingMessages: {},
+    sessionDecisions: {},
+    currentSessionId: null,
+    recentFreezeOrder: null,
+    activeBucketFilter: null, activeProjectFilter: null, bucketFilterExclude: false, projectFilterExclude: false, extraBucketFilters: [], extraProjectFilters: [],
+    currentUser: { _id: "me", name: "Jason" },
+    teams: [{ _id: "t1", name: "Team", role: "admin", features: { priorities: true } }],
+    clientState: { ui: { inbox_scope: "mine", show_old: true, inbox_group: group, inbox_sort: sort, inbox_sort_oldest_first: oldestFirst, active_team_id: "t1" } },
+  } as any);
+}
+
+async function drawnOrder(): Promise<string[]> {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => root.render(<MemoryRouter initialEntries={["/inbox"]}><SessionListPanel activeSessionId={null} /></MemoryRouter>));
+  const order = [...host.querySelectorAll("[data-session-id]")].map((el) => el.getAttribute("data-session-id")!);
+  await act(async () => root.unmount());
+  host.remove();
+  return order;
+}
+
+const walkOrder = () => computeVisualOrder(useInboxStore.getState() as any).map((s) => s._id);
+const tagOf = (sid: string) => sid.replace(/0+$/, "");
+
+beforeEach(() => { document.body.innerHTML = ""; });
+
+const PAIRS: Array<[InboxGroup, InboxSort, boolean]> = [];
+for (const group of ["none", "status", "bucket"] as InboxGroup[]) {
+  for (const sort of ["recent", "created", "priority"] as InboxSort[]) {
+    PAIRS.push([group, sort, false]);
+    if (sort !== "priority") PAIRS.push([group, sort, true]);
+  }
+}
+
+for (const [group, sort, oldestFirst] of PAIRS) {
+  test(`${group} + ${sort}${oldestFirst ? " (oldest first)" : ""}: the panel draws the order Ctrl+J/K walks`, async () => {
+    seed(group, sort, oldestFirst);
+    const drawn = await drawnOrder();
+    expect(drawn.length).toBe(SEEDS.length);
+    expect(drawn.map(tagOf)).toEqual(walkOrder().map(tagOf));
+  });
+}
+
+// A filter mixing kinds (launch AND Top 3) narrows every pair the same way on screen and in the walk.
+for (const [group, sort, oldestFirst] of PAIRS) {
+  test(`${group} + ${sort}${oldestFirst ? " (oldest first)" : ""} under launch + Top 3: the same order on screen and in the walk`, async () => {
+    seed(group, sort, oldestFirst);
+    useInboxStore.getState().setChipFilter([{ id: LAUNCH, exclude: false }], [{ id: "pr:3", path: null, exclude: false }]);
+    const drawn = await drawnOrder();
+    expect([...drawn.map(tagOf)].sort()).toEqual(["a", "b", "h"]);
+    expect(drawn.map(tagOf)).toEqual(walkOrder().map(tagOf));
+  });
+}
+
+test("None + Priority is one flat list by rank, unranked after in recent order", async () => {
+  seed("none", "priority", false);
+  expect((await drawnOrder()).map(tagOf)).toEqual(["e", "b", "a", "g", "h", "d", "c", "f", "i"]);
+});
+
+test("None + Date created lists by creation, newest first, and flips for oldest first", async () => {
+  seed("none", "created", false);
+  const newest = (await drawnOrder()).map(tagOf);
+  expect(newest).toEqual(["b", "f", "d", "i", "g", "h", "c", "a", "e"]);
+  seed("none", "created", true);
+  expect((await drawnOrder()).map(tagOf)).toEqual([...newest].reverse());
+});
+
+test("Label + Date created: each label's group in creation order", async () => {
+  seed("bucket", "created", false);
+  const drawn = (await drawnOrder()).map(tagOf);
+  const launch = drawn.filter((t) => ["a", "b", "f", "h"].includes(t));
+  // The pinned row leads its group; the rest by creation, newest first.
+  expect(launch).toEqual(["h", "b", "f", "a"]);
+});
+
+test("Status + Priority draws the same as the legacy Priorities view", async () => {
+  seed("status", "priority", false);
+  const split = await drawnOrder();
+  __resetInboxPlacementCacheForTests();
+  useInboxStore.setState((s: any) => ({ clientState: { ui: { inbox_scope: "mine", show_old: true, inbox_view_mode: "priorities", active_team_id: "t1" } } }));
+  expect(await drawnOrder()).toEqual(split);
+});

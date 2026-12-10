@@ -4,7 +4,9 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { showUndoToast } from "../store/undoStack";
 import { undoAsOne } from "../store/undoActions";
-import { Check, ChevronLeft, ChevronRight, EyeOff, Filter, FilterX, ListFilter, Plus, Search, Trash2, X } from "lucide-react";
+import { Archive, Check, ChevronDown, ChevronLeft, ChevronRight, EyeOff, Filter, FilterX, ListFilter, Plus, Search, Trash2, Users, X, type LucideIcon } from "lucide-react";
+import { useShiftHeld } from "../hooks/useShiftHeld";
+import { filterKindIcon } from "../lib/filterKindIcon";
 import {
   useInboxStore,
   useTrackedStore,
@@ -14,7 +16,9 @@ import {
   chipBucketFilters,
   chipProjectFilters,
   type BucketItem,
+  type InboxSession,
 } from "../store/inboxStore";
+import { previewFilterCount } from "../store/filterPreview";
 import { clickBucketChip, clickProjectChip } from "../store/chipFilterClicks";
 import { axisKeyShowsCount, projectAxisNoun, workProjectIdOfChipKey } from "../store/workProjects";
 import { useProjectAxisLabel } from "../hooks/useProjectAxisLabel";
@@ -44,19 +48,24 @@ type ChipCtxPayload =
 // every folder a session ever ran in (scratch folders named after prompts or
 // UUIDs included) in front of the person all the time.
 //
-// The menu lists Codecast projects, then the five folders the person works in
-// most over the last 30 days (lib/railFolderFilter) with "All folders…", which
+// The menu opens with Show (the team's sessions, old ones), then lists
+// workspaces, Codecast projects, the five folders the person works in most
+// over the last 30 days (lib/railFolderFilter) with "All folders…", which
 // swaps the menu to the full list with a search field, then machines, then
 // Top 3 / 5 / 10 of the person's priorities. Labels come last, with
-// "New label…". Every chip capability survives in the menu:
+// "New label…". Each row wears its kind's icon in one column.
 //   - click filters to one term; ⇧-click adds or removes a term and keeps the
 //     menu open; ⌥-click hides (the same keys work with Enter on the keyboard);
+//     the hint line at the bottom says so;
+//   - counts are each row's total; while ⇧ is held they turn cyan and say how
+//     many cards the list would hold after ⇧-clicking that row
+//     (store/filterPreview, the predicate the list filters with);
 //   - right-click opens the shared chip menu (filter, add, hide, delete label);
 //   - labels drag to reorder, and a session card dragged onto the button opens
 //     the menu so it can be dropped on a label.
-// While a filter is on, the button names it ("littlebird", "Not littlebird",
-// "growth +1") and a × beside it clears it, so a narrowed list never passes
-// for the plain inbox.
+// While a filter is on, the button names every term ("billing, Top 3,
+// launch", "Not billing") and a × beside it clears them all, so a narrowed
+// list never passes for the plain inbox.
 
 /** The modifier keys behind the click or Enter that picked a menu item. */
 type Mods = { alt: boolean; shift: boolean };
@@ -70,6 +79,14 @@ export function RailFilterMenu({
   priorityCounts,
   workspaceCounts,
   dropSessionOnLabel,
+  countRows,
+  bucketByConv,
+  showTeam,
+  teamScope,
+  onTeamScope,
+  oldCount,
+  showOld,
+  onShowOld,
 }: {
   bucketCounts: Record<string, number>;
   projectCounts: Array<[string, number]>;
@@ -82,6 +99,17 @@ export function RailFilterMenu({
   /** `ws:` keys on the same axis; empty when every session is in one workspace. */
   workspaceCounts: Array<[string, number]>;
   dropSessionOnLabel: (draggedId: string, bucketId: string | null) => void;
+  /** The cards the counts count: what a ⇧ preview counts over. */
+  countRows: readonly InboxSession[];
+  bucketByConv: Record<string, string | undefined>;
+  /** Show: the team's sessions beside the viewer's own (offered outside Favorites). */
+  showTeam: boolean;
+  teamScope: boolean;
+  onTeamScope: (on: boolean) => void;
+  /** Show: sessions past the fold; the row appears only when there are some. */
+  oldCount: number;
+  showOld: boolean;
+  onShowOld: (on: boolean) => void;
 }) {
   const s = useTrackedStore([
     st => st.buckets,
@@ -112,6 +140,8 @@ export function RailFilterMenu({
   );
 
   const [open, setOpen] = useState(false);
+  // While ⇧ is held with the menu open, each count previews its row's ⇧-click.
+  const shiftHeld = useShiftHeld(open);
   // "main": short folder list + labels. "folders": every folder, searchable.
   const [view, setView] = useState<"main" | "folders">("main");
   const [query, setQuery] = useState("");
@@ -266,20 +296,17 @@ export function RailFilterMenu({
   }, [folders, query]);
 
   // ── The button's face ────────────────────────────────────────────────────
-  const activeTerms = labelFilters.length > 0 ? labelFilters : projectFilters;
-  const activeKind: "label" | "project" | null = labelFilters.length > 0 ? "label" : projectFilters.length > 0 ? "project" : null;
-  const headTerm = activeTerms[0];
-  const headName = !headTerm
-    ? null
-    : activeKind === "label"
-      ? s.buckets[headTerm.id]?.name ?? "label"
-      : chipLabel(headTerm.id);
-  const faceText = headName ? `${headTerm!.exclude ? "Not " : ""}${headName}` : "Filter";
-  const extraCount = activeTerms.length - 1;
-  const faceTitle = headName
-    ? activeTerms
-        .map((t) => `${t.exclude ? "Hiding" : "Showing"} ${activeKind === "label" ? "label" : projectAxisNoun(t.id)} "${activeKind === "label" ? s.buckets[t.id]?.name ?? t.id : chipLabel(t.id)}"`)
-        .join(", ")
+  // Every term, the project axis first: its name, its kind, its polarity.
+  const faceTerms = [
+    ...projectFilters.map((t) => ({ name: chipLabel(t.id), noun: projectAxisNoun(t.id), exclude: t.exclude })),
+    ...labelFilters.map((t) => ({ name: s.buckets[t.id]?.name ?? "label", noun: "label", exclude: t.exclude })),
+  ];
+  const filtered = faceTerms.length > 0;
+  const faceText = filtered ? faceTerms.map((t) => `${t.exclude ? "Not " : ""}${t.name}`).join(", ") : "Filter";
+  // A lone label wears its colour; anything else the filter icon.
+  const loneLabel = labelFilters.length === 1 && projectFilters.length === 0 ? faceTerms[0] : null;
+  const faceTitle = filtered
+    ? faceTerms.map((t) => `${t.exclude ? "Hiding" : "Showing"} ${t.noun} "${t.name}"`).join(", ")
     : "Filter by workspace, project, folder, machine, priority or label";
   const clearFilter = () => {
     const store = useInboxStore.getState();
@@ -296,6 +323,13 @@ export function RailFilterMenu({
   );
   const ROW = "text-[13px] gap-2 px-2 py-1.5 cursor-pointer";
   const COUNT = "ml-auto pl-3 text-meta tabular-nums text-sol-text-dim";
+  const PREVIEW = "ml-auto pl-3 text-meta tabular-nums text-sol-cyan";
+  // Each row's kind, as an icon in one column (a label's colour square sits in the same 14px box).
+  const kindIcon = (Icon: LucideIcon) => <Icon data-filter-kind-icon className="w-3.5 h-3.5 flex-shrink-0 text-sol-text-dim" />;
+  // A row's count: its total, or while ⇧ is held the cards left after ⇧-clicking it.
+  const preview = (term: { axis: "label" | "project"; id: string; path?: string | null }) => (
+    <span data-filter-preview className={PREVIEW}>{previewFilterCount(countRows, useInboxStore.getState(), bucketByConv, term)}</span>
+  );
 
   const folderItem = (name: string) => {
     const term = projectFilters.find((t) => t.id === name);
@@ -310,8 +344,11 @@ export function RailFilterMenu({
         title={term ? (term.exclude ? "Hidden — click to clear" : "In the filter — click to clear") : `Filter to this ${projectAxisNoun(name)} — ⇧-click adds, ⌥-click hides`}
       >
         {stateIcon(term)}
+        {kindIcon(filterKindIcon(name))}
         <span className={`truncate ${term ? "text-sol-text" : ""}`}>{chipLabel(name)}</span>
-        {axisKeyShowsCount(name) && <span className={COUNT}>{countByFolder.get(name) ?? 0}</span>}
+        {shiftHeld
+          ? preview({ axis: "project", id: name, path: projectPathByName[name] || null })
+          : axisKeyShowsCount(name) && <span className={COUNT}>{countByFolder.get(name) ?? 0}</span>}
       </DropdownMenuItem>
     );
   };
@@ -370,9 +407,11 @@ export function RailFilterMenu({
         title={term ? (term.exclude ? "Hidden — click to clear" : "In the filter — click to clear") : "Filter to this label — ⇧-click adds, ⌥-click hides, drag to reorder"}
       >
         {stateIcon(term)}
-        <span className={`w-2 h-2 flex-shrink-0 rounded-[2px] ${getLabelColor(bucket.name).dot}`} />
+        <span className="w-3.5 h-3.5 flex-shrink-0 inline-flex items-center justify-center">
+          <span className={`w-2 h-2 rounded-[2px] ${getLabelColor(bucket.name).dot}`} />
+        </span>
         <span className={`truncate ${term ? "text-sol-text" : ""}`}>{bucket.name}</span>
-        <span className={COUNT}>{bucketCounts[bucket._id] || 0}</span>
+        {shiftHeld ? preview({ axis: "label", id: bucket._id }) : <span className={COUNT}>{bucketCounts[bucket._id] || 0}</span>}
       </DropdownMenuItem>
     );
   };
@@ -388,8 +427,8 @@ export function RailFilterMenu({
             <button
               type="button"
               data-sv-filter-button
-              data-active={headName ? "true" : undefined}
-              aria-label={headName ? `Filter: ${faceText}${extraCount > 0 ? ` and ${extraCount} more` : ""}` : "Filter"}
+              data-active={filtered ? "true" : undefined}
+              aria-label={filtered ? `Filter: ${faceText}` : "Filter"}
               onDragOver={(e) => {
                 // A session card dragged here opens the menu, whose labels
                 // take the drop.
@@ -402,24 +441,22 @@ export function RailFilterMenu({
                 }
               }}
               className={`flex min-w-0 items-center gap-1 h-6 px-2 rounded-control text-meta font-medium transition-colors data-[state=open]:bg-sol-text/[0.06] ${
-                headName
+                filtered
                   ? "bg-sol-text/[0.06] text-sol-text hover:bg-sol-text/[0.09]"
                   : "text-sol-text-secondary hover:text-sol-text hover:bg-sol-text/[0.06]"
-              } ${headName ? "rounded-r-none" : ""}`}
+              } ${filtered ? "rounded-r-none" : ""}`}
             >
-              {activeKind === "label" && headName ? (
-                <span className={`w-2 h-2 flex-shrink-0 rounded-[2px] ${getLabelColor(headName).dot}`} />
-              ) : headTerm?.exclude ? (
-                <EyeOff className="w-3 h-3 shrink-0" />
+              {loneLabel ? (
+                <span data-filter-face-label className={`w-2 h-2 flex-shrink-0 rounded-[2px] ${getLabelColor(loneLabel.name).dot}`} />
               ) : (
                 <ListFilter className="w-3 h-3 shrink-0" />
               )}
-              <span className="truncate max-w-[10rem]">{faceText}</span>
-              {extraCount > 0 && <span className="shrink-0 tabular-nums text-sol-text-dim">+{extraCount}</span>}
+              <span data-filter-face-text className="truncate max-w-[14rem]">{faceText}</span>
+              {!filtered && <ChevronDown className="w-2.5 h-2.5 shrink-0 opacity-60" />}
             </button>
           </DropdownMenuTrigger>
         </ShortcutTooltip>
-        {headName && (
+        {filtered && (
           <button
             type="button"
             data-sv-rail-filter-clear
@@ -456,12 +493,45 @@ export function RailFilterMenu({
         >
           {view === "main" ? (
             <>
-              {headName && (
+              {filtered && (
                 <>
-                  <DropdownMenuItem onSelect={clearFilter} className={ROW}>
+                  <DropdownMenuItem data-filter-clear onSelect={clearFilter} className={ROW}>
                     <FilterX className="w-3.5 h-3.5 text-sol-text-dim" />
                     <span>Clear filter</span>
                   </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                </>
+              )}
+              {(showTeam || oldCount > 0) && (
+                <>
+                  {/* Which sessions the list draws at all: the team's beside
+                      the viewer's own, and those past the fold. */}
+                  <DropdownMenuLabel className={groupLabel}>Show</DropdownMenuLabel>
+                  {showTeam && (
+                    <DropdownMenuItem
+                      data-filter-show="team"
+                      data-term={teamScope ? "include" : undefined}
+                      onSelect={(e) => { e.preventDefault(); onTeamScope(!teamScope); }}
+                      className={ROW}
+                    >
+                      {stateIcon(teamScope ? { exclude: false } : undefined)}
+                      {kindIcon(Users)}
+                      <span className={teamScope ? "text-sol-text" : ""}>Team&apos;s sessions</span>
+                    </DropdownMenuItem>
+                  )}
+                  {oldCount > 0 && (
+                    <DropdownMenuItem
+                      data-filter-show="old"
+                      data-term={showOld ? "include" : undefined}
+                      onSelect={(e) => { e.preventDefault(); onShowOld(!showOld); }}
+                      className={ROW}
+                    >
+                      {stateIcon(showOld ? { exclude: false } : undefined)}
+                      {kindIcon(Archive)}
+                      <span className={showOld ? "text-sol-text" : ""}>Old sessions</span>
+                      <span className={COUNT}>{oldCount}</span>
+                    </DropdownMenuItem>
+                  )}
                   <DropdownMenuSeparator />
                 </>
               )}
@@ -628,6 +698,12 @@ export function RailFilterMenu({
               )}
             </>
           )}
+          <div data-filter-keys className="mt-1 flex items-center gap-x-2.5 border-t border-sol-border/40 px-2 pt-2 pb-1 text-meta text-sol-text-dim">
+            <span data-filter-keys-shift={shiftHeld ? "held" : undefined} className={`flex items-center gap-1 ${shiftHeld ? "text-sol-cyan" : ""}`}>
+              <KeyCap size="xs" tone={shiftHeld ? "held" : "default"}>⇧</KeyCap>combine
+            </span>
+            <span className="flex items-center gap-1"><KeyCap size="xs">{isMac ? "⌥" : "Alt"}</KeyCap>exclude</span>
+          </div>
         </DropdownMenuContent>
       </DropdownMenu>
 
