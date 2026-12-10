@@ -1,5 +1,6 @@
 import { createContext, useMemo } from "react";
-import { useTrackedStore, sessionsWakeSig, filterInboxScope, resolveInboxViewMode } from "../store/inboxStore";
+import { useTrackedStore, sessionsWakeSig, filterInboxScope, resolveInboxArrange } from "../store/inboxStore";
+import { arrangeRows, type InboxArrange } from "../store/inboxArrange";
 import { priorityOrderSig, priorityPlaceReader, sortQueueByPriority } from "../store/priorityOrder";
 import { agentStatusAt } from "../lib/liveness";
 import { makeCollectionSig } from "../store/wakeSig";
@@ -160,23 +161,43 @@ export function useDecisionQueue(): QueueItem[] {
     (st: any) => sessionsWakeSig(st.sessions),
     (st: any) => st.questionResolutions,
     (st: any) => st.currentUser?._id,
-    (st: any) => prioritiesSig(st),
+    (st: any) => arrangeSig(st),
   ]);
-  const byRank = prioritiesSig(s);
+  const arranged = arrangeSig(s);
 
   return useMemo(() => {
     const queue = buildDecisionQueue(s.sessionDecisions, s.sessions, s.questionResolutions, s.currentUser?._id);
-    if (!byRank) return queue;
-    // The inbox's Priorities view: the panel numbers and the stepper walks one order, by rank.
-    const placeOf = priorityPlaceReader(s);
-    return sortQueueByPriority(queue, (id) => placeOf(s.sessions[id] ?? {}));
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- byRank is the signature of the priorities and links the sort reads
-  }, [s.sessionDecisions, s.sessions, s.questionResolutions, s.currentUser?._id, byRank]);
+    if (!arranged) return queue;
+    // Grouped by Status, Decisions is a status section: the panel numbers and the
+    // stepper walks one order, the chosen sort (as the keyboard walk sorts it).
+    const arrange = resolveInboxArrange(s);
+    if (arrange.sort === "priority") {
+      const placeOf = priorityPlaceReader(s);
+      return sortQueueByPriority(queue, (id) => placeOf(s.sessions[id] ?? {}));
+    }
+    return arrangeQueue(queue, arrange, (id) => s.sessions[id]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- arranged is the signature of what the sort reads
+  }, [s.sessionDecisions, s.sessions, s.questionResolutions, s.currentUser?._id, arranged]);
 }
 
-/** While the inbox's Priorities view is up, a signature of what orders the queue by rank (store/priorityOrder priorityOrderSig); "" otherwise. */
-function prioritiesSig(st: any): string {
-  return resolveInboxViewMode(st) === "priorities" ? priorityOrderSig(st) : "";
+/** While the inbox is grouped by Status with a sort other than its queue's own
+ *  (Recent, newest first), a signature of what orders it; "" otherwise. */
+function arrangeSig(st: any): string {
+  const { group, sort, oldestFirst } = resolveInboxArrange(st);
+  if (group !== "status" || (sort === "recent" && !oldestFirst)) return "";
+  return sort === "priority" ? `priority|${priorityOrderSig(st)}` : `${sort}|${oldestFirst}`;
+}
+
+/** The queue by conversation in a time sort (arrangeRows), each conversation's asks kept in their order. */
+function arrangeQueue(queue: QueueItem[], arrange: Pick<InboxArrange, "sort" | "oldestFirst">, sessionOf: (id: string) => { started_at?: number; updated_at?: number } | undefined): QueueItem[] {
+  const byConv = new Map<string, QueueItem[]>();
+  for (const item of queue) {
+    const list = byConv.get(item.conversationId);
+    if (list) list.push(item);
+    else byConv.set(item.conversationId, [item]);
+  }
+  const convs = [...byConv.keys()].map((id) => ({ _id: id, started_at: sessionOf(id)?.started_at, updated_at: sessionOf(id)?.updated_at }));
+  return arrangeRows(convs, arrange).flatMap((c) => byConv.get(c._id)!);
 }
 
 /** Options minus Claude Code's synthetic affordance rows, keeping true indices. */
