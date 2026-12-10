@@ -23,6 +23,8 @@ const restoreGlobals = replaceGlobals({
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 const { createRoot } = await import("react-dom/client");
+// The app mounts the chips inside its router; opening a session reads it.
+const { MemoryRouter } = await import("react-router");
 const { useInboxStore } = await import("../../../store/inboxStore");
 const { CallSessionChips } = await import("../CallSessionChips");
 
@@ -36,7 +38,7 @@ async function render(node: React.ReactNode) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  await act(() => root.render(node));
+  await act(() => root.render(<MemoryRouter>{node}</MemoryRouter>));
   return container;
 }
 

@@ -21,6 +21,7 @@ import { settleComposerAttachments } from "../../lib/draftImages";
 import { getRoom, startTranscribing } from "../../lib/calls/callManager";
 import { getScribeStatus, subscribeScribe } from "../../lib/calls/transcription";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
+import { useOpenSession } from "../../hooks/useOpenSession";
 import { scrollIntoContainer } from "../../lib/scrollWithin";
 import { useRoomTranscribeOff } from "../../hooks/useRoomTranscribeOff";
 import { useConversationFileDrop } from "../../hooks/useConversationFileDrop";
@@ -442,13 +443,17 @@ export const RoomThread = memo(function RoomThread({
   };
 
   // Stable, so the memoized rows that take it do not redraw with the thread.
+  // The desktop call window has no app under it, so the session opens in the
+  // main window; elsewhere it opens the way every other open does (in place on
+  // the inbox, else leaving for it with the session current).
+  const openInApp = useOpenSession();
   const openSession = useCallback(
     (id: string) => {
       if (panel) return void navigateMainWindow(`/conversation/${id}`);
-      useInboxStore.getState().openSidePanel(id);
+      openInApp(id);
       onOpenedSession?.();
     },
-    [panel, onOpenedSession],
+    [panel, openInApp, onOpenedSession],
   );
 
   // A meeting on another platform is talked in where it happens: its chat

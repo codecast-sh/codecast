@@ -74,6 +74,9 @@ const restoreGlobals = replaceGlobals({
 // react-dom/client decides at load whether a DOM exists, so it is loaded
 // here, after the globals above, not as a static import.
 const { createRoot } = await import("react-dom/client");
+// The app mounts every surface inside its router, and an agent chip's open
+// reads where the person stands, so each render here does too.
+const { MemoryRouter } = await import("react-router");
 
 afterAll(() => {
   closeDomWindow(dom);
@@ -83,13 +86,14 @@ afterAll(() => {
   mock.module("../../../hooks/useQueryNoThrow", () => realNoThrow);
 });
 
-const roots = new WeakMap<HTMLElement, ReturnType<typeof createRoot>>();
+const roots = new WeakMap<HTMLElement, { render: (node: React.ReactNode) => void }>();
 async function render(node: React.ReactNode) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  roots.set(container, root);
-  await act(() => root.render(node));
+  const routed = { render: (n: React.ReactNode) => root.render(<MemoryRouter>{n}</MemoryRouter>) };
+  roots.set(container, routed);
+  await act(() => routed.render(node));
   return { container, unmount: () => act(() => root.unmount()) };
 }
 /** The root a render made, to render the same tree again with new props. */
@@ -406,11 +410,8 @@ test("a 1:1 lists its own earlier calls, not the group call held in the same roo
     { id: "u-me", name: "Me Self" },
     { id: "u-ann", name: "Ann Lee" },
   ];
-  const { MemoryRouter } = await import("react-router");
   const r = await render(
-    <MemoryRouter>
-      <RoomThread roomKey={DM} call={call()} rows={rows as any} liveTranscriptId="t1" surface="stage" seated people={two} />
-    </MemoryRouter>,
+    <RoomThread roomKey={DM} call={call()} rows={rows as any} liveTranscriptId="t1" surface="stage" seated people={two} />,
   );
   const listed = () => [...r.container.querySelectorAll(".rt-earlier-title")].map((t) => t.textContent);
   // The group call is the three people's: neither its lines nor its row show in the 1:1.
@@ -421,17 +422,15 @@ test("a 1:1 lists its own earlier calls, not the group call held in the same roo
   // Bo is rung in: the list turns to the three people's calls, wherever they were held.
   await act(() =>
     root(r).render(
-      <MemoryRouter>
-        <RoomThread
-          roomKey={DM}
-          call={call()}
-          rows={rows as any}
-          liveTranscriptId="t1"
-          surface="stage"
-          seated
-          people={[...two, { id: "u-bo", name: "Bo Diaz" }]}
-        />
-      </MemoryRouter>,
+      <RoomThread
+        roomKey={DM}
+        call={call()}
+        rows={rows as any}
+        liveTranscriptId="t1"
+        surface="stage"
+        seated
+        people={[...two, { id: "u-bo", name: "Bo Diaz" }]}
+      />,
     ),
   );
   expect(r.container.querySelector(".rt-divider")?.textContent).toBe("Earlier with Ann · Bo");
