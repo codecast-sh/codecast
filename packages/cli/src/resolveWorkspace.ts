@@ -129,6 +129,17 @@ export function resolveWorkspaceForRead(
 
 export class WorkspaceUnresolved extends Error {}
 
+/** The calling session's server stamp for resolveWorkspaceForRead, read once
+ *  per process: null outside a session or when the server cannot say. */
+let stampRead: { session: string; stamp: Promise<string | null> } | null = null;
+export function sessionTeamStamp(post: (route: string, body: Record<string, unknown>) => Promise<any>, session: string | undefined): Promise<string | null> {
+  if (!session) return Promise.resolve(null);
+  if (stampRead?.session !== session) {
+    stampRead = { session, stamp: post("/cli/workflows/workspace-facts", { session }).then((r) => (typeof r?.workspace === "string" ? r.workspace : null), () => null) };
+  }
+  return stampRead.stamp;
+}
+
 /**
  * Resolve the workspace for a WRITE. Same inputs, but the answer must be
  * something the caller can be told: an unknown `--team`, or no team at all

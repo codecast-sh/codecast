@@ -110,7 +110,7 @@ import { registerOrgRoleOpsCommands } from "./orgRoleOps.js";
 import { registerRouteCommand } from "./routeCommand.js";
 import {
   loadWorkspaceRoster,
-  resolveWorkspaceForRead,
+  resolveWorkspaceForRead, sessionTeamStamp,
   resolveWorkspaceForWrite,
   workspaceArgs,
   workspaceScope,
@@ -17250,32 +17250,14 @@ async function requireOrgFeatureHook(_group: Command, actionCommand: Command): P
   await requireWorkspaceFeature(await orgWorkspace(typeof team === "string" ? team : undefined), "org");
 }
 
-/** Workspace for an org, role or anchor verb: --team, else the team the
- *  calling session works for, else the canonical pointer. A role handle like
- *  @release exists in several teams, and the pointer follows the person's
- *  last pick in an app, not the work this session does. */
-let sessionStampRead: Promise<string | null> | null = null;
-async function orgWorkspace(explicitTeam?: string): Promise<Workspace> {
-  const session = explicitTeam ? undefined : callingSession();
-  const stamp = session
-    ? await (sessionStampRead ??= tryCliPost("/cli/workflows/workspace-facts", { session }).then((r) => (typeof r?.workspace === "string" ? r.workspace : null)))
-    : null;
-  try {
-    return resolveWorkspaceForRead(await workspaceRoster(), explicitTeam, stamp);
-  } catch (e) {
-    if (e instanceof WorkspaceUnresolved) {
-      console.error(e.message);
-      process.exit(1);
-    }
-    throw e;
-  }
-}
+/** Workspace for an org, role or anchor verb: --team, else the calling session's team, else the pointer (sessionTeamStamp). */
+async function orgWorkspace(team?: string) { return readWorkspace(team, team ? null : await sessionTeamStamp(tryCliPost, callingSession())); }
 
 /** Workspace for a READ. Defaults through the canonical pointer. */
-async function readWorkspace(explicitTeam?: string): Promise<Workspace> {
+async function readWorkspace(explicitTeam?: string, sessionStamp?: string | null): Promise<Workspace> {
   const roster = await workspaceRoster();
   try {
-    return resolveWorkspaceForRead(roster, explicitTeam);
+    return resolveWorkspaceForRead(roster, explicitTeam, sessionStamp);
   } catch (e) {
     if (e instanceof WorkspaceUnresolved) {
       console.error(e.message);
