@@ -55,7 +55,7 @@ export const ORG_INIT_LABEL = "org-init";
 import { HEAD_OF_PEOPLE_HANDLE, isHeadOfPeopleRole } from "@codecast/shared/contracts/orgLead";
 export { HEAD_OF_PEOPLE_HANDLE, isHeadOfPeopleRole };
 
-const TEAM_OPT = ["--team <name|id|personal>", "Team workspace (default: the active workspace); personal for your own"] as const;
+const TEAM_OPT = ["--team <name|id|personal>", "Team workspace (default: this session's team, else the active workspace); personal for your own"] as const;
 
 /** commander collector for a flag that repeats. */
 function collectValues(value: string, previous: string[]): string[] { return [...previous, value]; }

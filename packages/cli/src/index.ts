@@ -14486,7 +14486,7 @@ roleGroup
 roleGroup
   .command("ls")
   .alias("list")
-  .description("List the roles in the active workspace")
+  .description("List the roles in this session's team, else the active workspace")
   .option("--team <name|id>", "Team workspace")
   .option("--json", "Machine-readable output")
   .action(async (options: any) => {
@@ -14972,7 +14972,7 @@ org
 org
   .command("ls")
   .alias("list")
-  .description("Show the org tree for the active workspace: people and roles with their session counts")
+  .description("Show the org tree for this session's team, else the active workspace: people and roles with their session counts")
   .option("--sessions", "Also list the sessions under each person and role")
   .option("--team <name|id>", "Team workspace (default: this session's team, else the active workspace)")
   .option("--json", "Machine-readable output")
@@ -15089,7 +15089,7 @@ org
 
 org
   .command("create")
-  .description("Create a role in the active workspace")
+  .description("Create a role in this session's team, else the active workspace")
   .argument("<name>", "Display name, e.g. \"Head of Growth\"")
   .requiredOption("--handle <handle>", "Unique handle in the workspace: a-z, 0-9 and -, 2 to 32 chars")
   .option("--team <name|id>", "Team workspace (default: this session's team, else the active workspace)")
