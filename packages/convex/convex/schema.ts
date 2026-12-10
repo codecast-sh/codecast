@@ -3689,6 +3689,9 @@ export default defineSchema({
     // this mutually exclusive.
     cc_recovery_ask: v.optional(v.boolean()),
     cc_auto_switch_state: v.optional(ccAutoSwitchStateValidator),
+    // When this machine's heartbeat last booked a switch-ahead check
+    // (lib/hostRecovery.switchAheadSlot): at most one per two minutes.
+    switch_ahead_at: v.optional(v.number()),
     // The in-flight browser sign-in round trip (web CTA → daemon `claude auth
     // login` → outcome). Web-set to pending; daemon-set to confirmed/rejected.
     cc_login_flow: v.optional(ccLoginFlowValidator),
