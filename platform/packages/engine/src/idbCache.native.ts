@@ -10,6 +10,7 @@ import type { IdbCache } from "./cacheContract";
 export {
   PERSISTENCE_AVAILABLE,
   DEFAULT_EXCLUDE_TOMBSTONE_TTL_MS,
+  adoptShardPending,
   expireExcludeTombstones,
   type DetailRecord,
   type PlatformCache,

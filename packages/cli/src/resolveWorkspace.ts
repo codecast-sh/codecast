@@ -102,7 +102,17 @@ export function matchTeam(
 export function resolveWorkspaceForRead(
   roster: WorkspaceRoster,
   explicitTeam?: string,
+  /** The calling session's server stamp (`team:<id>`, `personal`, or null
+   *  outside a session). A session working for one of the caller's teams
+   *  reads that team before the pointer, which follows whatever the person
+   *  last picked in an app: a Codecast session of someone whose pointer says
+   *  Union otherwise woke Union's @release for Codecast work. */
+  sessionStamp?: string | null,
 ): Workspace {
+  if (!explicitTeam && sessionStamp?.startsWith("team:")) {
+    const hit = roster.teams.find((t) => t._id === sessionStamp.slice("team:".length));
+    if (hit) return { kind: "team", teamId: hit._id, name: hit.name };
+  }
   if (explicitTeam) {
     const hit = matchTeam(roster, explicitTeam);
     if (hit) return { kind: "team", teamId: hit._id, name: hit.name };
@@ -118,6 +128,17 @@ export function resolveWorkspaceForRead(
 }
 
 export class WorkspaceUnresolved extends Error {}
+
+/** The calling session's server stamp for resolveWorkspaceForRead, read once
+ *  per process: null outside a session or when the server cannot say. */
+let stampRead: { session: string; stamp: Promise<string | null> } | null = null;
+export function sessionTeamStamp(post: (route: string, body: Record<string, unknown>) => Promise<any>, session: string | undefined): Promise<string | null> {
+  if (!session) return Promise.resolve(null);
+  if (stampRead?.session !== session) {
+    stampRead = { session, stamp: post("/cli/workflows/workspace-facts", { session }).then((r) => (typeof r?.workspace === "string" ? r.workspace : null), () => null) };
+  }
+  return stampRead.stamp;
+}
 
 /**
  * Resolve the workspace for a WRITE. Same inputs, but the answer must be
