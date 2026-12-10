@@ -50,6 +50,10 @@ async function undoOfSettled(gesture: () => void): Promise<Array<[string, unknow
 
 const label = () => getUndoHistory().items[0]?.label;
 
+/** Let the forward's and the undo's sends settle: an echo equal to the undo's
+ *  value is the server's word only once no older send of the cell is in flight. */
+const sendsSettle = () => Bun.sleep(10);
+
 describe("conversation inverses", () => {
   const seed = (fields: Record<string, unknown>) =>
     useInboxStore.setState({
@@ -63,11 +67,12 @@ describe("conversation inverses", () => {
     expect(s().conversations[CONV].project_path).toBe("/src/a");
   });
 
-  it("switchProject undo writes git_root as the server will, so the echo of a subdirectory session retires every lock", () => {
+  it("switchProject undo writes git_root as the server will, so the echo of a subdirectory session retires every lock", async () => {
     seed({ project_path: "/src/repo/sub", git_root: "/src/repo" });
     expect(undoOf(() => s().switchProject(CONV, "/src/b"))).toEqual([["switchProject", [CONV, "/src/repo/sub"]]]);
     // The server's switchProject stores git_root = path.
     expect(s().conversations[CONV]).toMatchObject({ project_path: "/src/repo/sub", git_root: "/src/repo/sub" });
+    await sendsSettle();
     for (const store of ["conversations", "sessions"]) {
       s().syncTable(store, [{ ...s()[store][CONV], project_path: "/src/repo/sub", git_root: "/src/repo/sub" }], { isDelta: true });
       expect(s()[store][CONV].git_root).toBe("/src/repo/sub");
@@ -114,7 +119,7 @@ describe("conversation inverses", () => {
     expect(undoOf(() => s().setTeamVisibility(CONV, "full"))).toEqual([["setPrivacy", [CONV, true]]]);
   });
 
-  it("unsharing a session born private leaves no lock its echo cannot retire", () => {
+  it("unsharing a session born private leaves no lock its echo cannot retire", async () => {
     // The server creates private sessions with no team_visibility; its
     // setPrivacy(true) then stores "private".
     for (const share of [() => s().setTeamVisibility(CONV, "full"), () => s().setPrivacy(CONV, false)]) {
@@ -122,6 +127,7 @@ describe("conversation inverses", () => {
       useInboxStore.setState({ pending: {} } as any);
       seed({ is_private: true });
       expect(undoOf(share)).toEqual([["setPrivacy", [CONV, true]]]);
+      await sendsSettle();
       for (const store of ["conversations", "sessions"]) {
         s().syncTable(store, [{ ...s()[store][CONV], is_private: true, team_visibility: "private" }], { isDelta: true });
         expect(s()[store][CONV]).toMatchObject({ is_private: true, team_visibility: "private" });
@@ -239,33 +245,36 @@ describe("conversation inverses", () => {
       for (let i = 0; i < 2; i++) s().syncTable("conversations", [loaded(fields)], { isDelta: true });
     };
 
-    it("setTeamVisibility from the member default is undone by clearing the level", () => {
+    it("setTeamVisibility from the member default is undone by clearing the level", async () => {
       const prior = { is_private: false, team_id: TEAM };
       metaOnly(prior);
       expect(undoOf(() => s().setTeamVisibility(CONV, "full"))).toEqual([["setTeamVisibility", [CONV, null]]]);
       expect(getUndoHistory().items[0]?.status).toBe("undone");
       expect(s().conversations[CONV].team_visibility ?? null).toBe(null);
+      await sendsSettle();
       echo(prior);
       expect(s().conversations[CONV].team_visibility ?? null).toBe(null);
       expect(s().conversations[CONV].is_private).toBe(false);
       expect(convLocks()).toEqual([]);
     });
 
-    it("setPrivacy undo takes the stamped level off the row at once", () => {
+    it("setPrivacy undo takes the stamped level off the row at once", async () => {
       const prior = { is_private: false, team_id: TEAM };
       metaOnly(prior);
       expect(undoOf(() => s().setPrivacy(CONV, true))).toEqual([["setTeamVisibility", [CONV, null]]]);
       expect(s().conversations[CONV].is_private).toBe(false);
       expect(s().conversations[CONV].team_visibility ?? null).toBe(null);
+      await sendsSettle();
       echo(prior);
       expect(s().conversations[CONV].team_visibility ?? null).toBe(null);
       expect(convLocks()).toEqual([]);
     });
 
-    it("switchProject undo of a row with no git_root writes the server's spelling at once", () => {
+    it("switchProject undo of a row with no git_root writes the server's spelling at once", async () => {
       metaOnly({ project_path: "/tmp/scratch" });
       expect(undoOf(() => s().switchProject(CONV, "/src/b"))).toEqual([["switchProject", [CONV, "/tmp/scratch"]]]);
       expect(s().conversations[CONV]).toMatchObject({ project_path: "/tmp/scratch", git_root: "/tmp/scratch" });
+      await sendsSettle();
       echo({ project_path: "/tmp/scratch", git_root: "/tmp/scratch" });
       expect(s().conversations[CONV]).toMatchObject({ project_path: "/tmp/scratch", git_root: "/tmp/scratch" });
       expect(convLocks()).toEqual([]);
