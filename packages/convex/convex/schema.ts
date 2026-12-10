@@ -1775,8 +1775,8 @@ export default defineSchema({
     // these, not every station its hosts run, so it commits against their
     // transcript writes instead of retrying forever in a scheduler slot.
     .index("by_user_cloud_placement", ["user_id", "cloud_placement", "owner_device_id"])
-    // Sparse and written only at a worker's start, queue and end: the fleet's
-    // running and queued rows for one user (subagentFleet.ts).
+    // Sparse: the fleet's queued rows for one user (subagentFleet.ts), plus
+    // "running" rows from before subagent_slots held running slots.
     .index("by_user_subagent_slot", ["user_id", "subagent_slot", "subagent_slot_at"])
     // Sparse: only rows waiting in the work queue, in drain order (workQueue.ts).
     .index("by_user_start_queue", ["user_id", "start_queue_key"])
@@ -1827,6 +1827,24 @@ export default defineSchema({
   // record here and createConversation / updateSessionId consume it (patching
   // conversations.stable_context, deleting the row). Rows are transient — any
   // consumer also lazily prunes leftovers older than a day for its user.
+  // ── Subagent fleet slots (subagentFleet.ts) ──────────────────────────────
+  // One row per worker holding a running slot, written only when it takes the
+  // slot, restarts its start window and gives the slot back. A spawn reads
+  // these to count what runs, never the workers' conversation rows, which every
+  // transcript sync rewrites: reading those lost each spawn of a large fan-out
+  // to write conflicts. A queued worker waits on its conversation row instead
+  // (subagent_slot "queued"), since nothing runs there yet.
+  subagent_slots: defineTable({
+    user_id: v.id("users"),
+    conversation_id: v.id("conversations"),
+    parent_conversation_id: v.optional(v.id("conversations")),
+    device: v.optional(v.string()),
+    caps: v.object({ per_session: v.number(), per_machine: v.number() }),
+    // When it took the slot, or when its start left the work queue: its start window opens here.
+    at: v.number(),
+  })
+    .index("by_user", ["user_id", "at"])
+    .index("by_conversation", ["conversation_id"]),
   // ── Bulk session migration (sessionMigrations.ts) ────────────────────────
   // One batch = one gesture ("move these N sessions to <device>"). The rows
   // under it are the unit of progress the web narrates and the runner
@@ -3689,6 +3707,9 @@ export default defineSchema({
     // this mutually exclusive.
     cc_recovery_ask: v.optional(v.boolean()),
     cc_auto_switch_state: v.optional(ccAutoSwitchStateValidator),
+    // When this machine's heartbeat last booked a switch-ahead check
+    // (lib/hostRecovery.switchAheadSlot): at most one per two minutes.
+    switch_ahead_at: v.optional(v.number()),
     // The in-flight browser sign-in round trip (web CTA → daemon `claude auth
     // login` → outcome). Web-set to pending; daemon-set to confirmed/rejected.
     cc_login_flow: v.optional(ccLoginFlowValidator),

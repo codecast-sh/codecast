@@ -708,23 +708,90 @@ export function baseSweepAt(now: number, minDelayMs: number): number {
   return Math.ceil((now + minDelayMs) / BASE_SWEEP_WINDOW_MS) * BASE_SWEEP_WINDOW_MS;
 }
 
-/** Schedule merge state refreshes for many pull requests at once. A base-push sweep runs at its window's end. */
+/** Schedule merge state refreshes for many pull requests at once. */
 export async function scheduleMergeStateRefreshes(
   ctx: { scheduler: any },
   prIds: Id<"pull_requests">[],
   delayMs: number,
-  base?: SweepBase,
 ): Promise<void> {
   for (let i = 0; i < prIds.length; i += MERGE_STATE_BATCH_SIZE) {
-    const args = {
+    await ctx.scheduler.runAfter(delayMs, internal.prShepherd.refreshMergeStates, {
       pr_ids: prIds.slice(i, i + MERGE_STATE_BATCH_SIZE),
       attempt: 0,
-      ...(base ? { base } : {}),
-    };
-    if (base) await ctx.scheduler.runAt(baseSweepAt(Date.now(), delayMs), internal.prShepherd.refreshMergeStates, args);
-    else await ctx.scheduler.runAfter(delayMs, internal.prShepherd.refreshMergeStates, args);
+    });
   }
 }
+
+/**
+ * Sweep every open PR aimed at `base.branch` at the end of the push's window.
+ * The push mutation names only the repository and the push: an open PR row
+ * carries its files, commits and checks (~80 KB), and reading a busy
+ * repository's ~600 of them inside the push handler ran it out of memory or
+ * time (2026-12-09: 285 failed pushes in 3h, each a push whose commits were
+ * never recorded). The sweep reads ids a page at a time, after the stand-down
+ * check, so a superseded push reads one row.
+ */
+export async function scheduleBaseSweep(
+  ctx: { scheduler: any },
+  repository: string,
+  base: SweepBase,
+  delayMs: number,
+): Promise<void> {
+  await ctx.scheduler.runAt(baseSweepAt(Date.now(), delayMs), internal.prShepherd.sweepBasePush, { repository, base });
+}
+
+const OPEN_PR_PAGE_SIZE = 100;
+
+/** One page of the repository's open PRs, as the ids of those aimed at `branch`. */
+export const openPRIdsForBase = internalQuery({
+  args: { repository: v.string(), branch: v.string(), cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, args): Promise<{ ids: Id<"pull_requests">[]; cursor: string; done: boolean }> => {
+    const page = await ctx.db
+      .query("pull_requests")
+      .withIndex("by_repository_state", (q: any) => q.eq("repository", args.repository).eq("state", "open"))
+      .paginate({ numItems: OPEN_PR_PAGE_SIZE, cursor: args.cursor });
+    return {
+      ids: page.page.filter((pr: PR) => pr.base_ref === args.branch).map((pr: PR) => pr._id),
+      cursor: page.continueCursor,
+      done: page.isDone,
+    };
+  },
+});
+
+/** True when the branch has moved past `base.sha`, read with the token for `prId`. */
+async function baseSuperseded(
+  ctx: { runQuery: any },
+  prId: Id<"pull_requests">,
+  base: SweepBase,
+  tokenFor: (pr: PR) => Promise<string | null>,
+): Promise<boolean> {
+  const first: PR | null = await ctx.runQuery(internal.prShepherd.getPR, { pr_id: prId });
+  const token = first ? await tokenFor(first) : null;
+  return !!(first && token && (await basePushedSince(first, base, token)));
+}
+
+export const sweepBasePush = internalAction({
+  args: { repository: v.string(), base: sweepBaseValidator },
+  handler: async (ctx, args): Promise<{ swept: number; stood_down: boolean }> => {
+    const ids: Id<"pull_requests">[] = [];
+    let cursor: string | null = null;
+    for (;;) {
+      const page: { ids: Id<"pull_requests">[]; cursor: string; done: boolean } = await ctx.runQuery(
+        internal.prShepherd.openPRIdsForBase,
+        { repository: args.repository, branch: args.base.branch, cursor },
+      );
+      if (ids.length === 0 && page.ids.length > 0) {
+        const tokenFor = (pr: PR) => ctx.runAction(internal.prShepherd.tokenForPR, { pr_id: pr._id });
+        if (await baseSuperseded(ctx, page.ids[0], args.base, tokenFor)) return { swept: 0, stood_down: true };
+      }
+      ids.push(...page.ids);
+      if (page.done) break;
+      cursor = page.cursor;
+    }
+    await scheduleMergeStateRefreshes(ctx, ids, 0);
+    return { swept: ids.length, stood_down: false };
+  },
+});
 
 /** True when GitHub's head of `base.branch` is a later commit than the push this sweep was scheduled for. */
 async function basePushedSince(pr: PR, base: SweepBase, token: string): Promise<boolean> {
@@ -756,11 +823,7 @@ export const refreshMergeStates = internalAction({
       return await asked;
     };
 
-    if (args.base && args.attempt === 0 && args.pr_ids.length > 0) {
-      const first: PR | null = await ctx.runQuery(internal.prShepherd.getPR, { pr_id: args.pr_ids[0] });
-      const token = first ? await tokenFor(first) : null;
-      if (first && token && (await basePushedSince(first, args.base, token))) return;
-    }
+    if (args.base && args.attempt === 0 && args.pr_ids.length > 0 && (await baseSuperseded(ctx, args.pr_ids[0], args.base, tokenFor))) return;
 
     const queue = [...args.pr_ids];
     const unanswered: Id<"pull_requests">[] = [];
