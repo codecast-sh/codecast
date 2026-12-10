@@ -114,13 +114,26 @@ async function queuedCount(ctx: any, conversationId: Id<"conversations">): Promi
 }
 
 /** The machines `ownerId` may move this session to, each with what the move
- *  would check: their own, and a team machine only for a session they own
- *  (performReparentSessionToDevice refuses the rest). */
-async function candidateHosts(ctx: any, ownerId: Id<"users">, conv: any): Promise<any[]> {
+ *  would check, and only machines of the role's own workspace (ct-108562: a
+ *  personal lead once moved onto a Union box and ran under a teammate). A
+ *  personal role: the owner's own machines. A team role: the owner's own
+ *  machines that are not shared only to other teams, and, for a session they
+ *  own, machines shared to that team (performReparentSessionToDevice refuses
+ *  the rest). */
+async function candidateHosts(ctx: any, ownerId: Id<"users">, conv: any, role: any): Promise<any[]> {
   const own = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", ownerId)).collect();
+  const teamId = role.scope_type === "team" ? role.team_id : null;
+  if (!teamId) return own;
+  const ownHere: any[] = [];
+  for (const d of own) {
+    const sharedTo = (await ctx.db.query("device_shares")
+      .withIndex("by_user_device", (q: any) => q.eq("user_id", d.user_id).eq("device_id", d.device_id)).collect())
+      .map((s: any) => String(s.team_id));
+    if (sharedTo.length === 0 || sharedTo.includes(String(teamId))) ownHere.push(d);
+  }
   const ownsIt = (await checkConversationAccess(ctx, ownerId, conv)) === "owner";
-  const team = ownsIt ? (await listTeamMachines(ctx, ownerId)).map((m) => m.device) : [];
-  return [...own, ...team];
+  const team = ownsIt ? (await listTeamMachines(ctx, ownerId, { teamId })).map((m) => m.device) : [];
+  return [...ownHere, ...team];
 }
 
 const hostOf = (d: any) => ({ device_id: d.device_id as string, label: (d.label as string) || d.device_id, user_id: d.user_id as Id<"users"> });
@@ -164,7 +177,7 @@ export async function performRoleFailover(ctx: any, role: any, now: number, minC
 
   const ownerId = await roleOwnerOf(ctx, role);
   const mayMove = (await userCanAdminRole(ctx, ownerId, role)) && !!(await findPullableConversation(ctx, ownerId, String(conv._id)));
-  const host = mayMove ? pickFailoverHost(await candidateHosts(ctx, ownerId, conv), conv.owner_device_id, { now, minCliVersion }) : null;
+  const host = mayMove ? pickFailoverHost(await candidateHosts(ctx, ownerId, conv, role), conv.owner_device_id, { now, minCliVersion }) : null;
   const from = device ? hostOf(device) : { device_id: conv.owner_device_id, label: conv.owner_device_id, user_id: conv.user_id };
   const anchor = role.anchor_id ? await ctx.db.get(role.anchor_id) : null;
 
