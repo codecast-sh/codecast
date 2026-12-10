@@ -102,7 +102,17 @@ export function matchTeam(
 export function resolveWorkspaceForRead(
   roster: WorkspaceRoster,
   explicitTeam?: string,
+  /** The calling session's server stamp (`team:<id>`, `personal`, or null
+   *  outside a session). A session working for one of the caller's teams
+   *  reads that team before the pointer, which follows whatever the person
+   *  last picked in an app: a Codecast session of someone whose pointer says
+   *  Union otherwise woke Union's @release for Codecast work. */
+  sessionStamp?: string | null,
 ): Workspace {
+  if (!explicitTeam && sessionStamp?.startsWith("team:")) {
+    const hit = roster.teams.find((t) => t._id === sessionStamp.slice("team:".length));
+    if (hit) return { kind: "team", teamId: hit._id, name: hit.name };
+  }
   if (explicitTeam) {
     const hit = matchTeam(roster, explicitTeam);
     if (hit) return { kind: "team", teamId: hit._id, name: hit.name };
