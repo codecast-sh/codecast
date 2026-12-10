@@ -8,7 +8,7 @@
 // the runs just did. Full view gives the map the whole stage. The queue sits
 // below. A team with no live flow lands on the library; an address that names
 // the steps (their view, a flow, a step or a run) draws them.
-import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
+import { memo, useCallback, useDeferredValue, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { BookOpen, Maximize, Minimize } from "lucide-react";
 import { useFlowMapRow } from "../../../../../hooks/useFlowMap";
@@ -55,6 +55,11 @@ export const FlowsStage = memo(function FlowsStage(props: LineViewProps) {
   // The page opens on the whole loop; the flows one by one are a press away, and the choice is kept on this device.
   const [kept, setKept] = useState<StageView>(readStageView);
   const view: StageView = selection.view === "volume" ? "volume" : kept;
+  // A press lights its tab at once and draws the view it picked in a later task: drawing the map, its list, activity
+  // and queue (or Volume) inside the press froze the page for ~470 ms (ct-108043). The body reads the view and the
+  // address a press leaves behind; the tabs read the live ones.
+  const picked = useMemo(() => ({ view, selection }), [view, selection]);
+  const shown = useDeferredValue(picked);
   const pickView = (v: StageView) => {
     if (v === "volume") return select({ view: "volume" });
     setKept(v);
@@ -137,13 +142,13 @@ export const FlowsStage = memo(function FlowsStage(props: LineViewProps) {
           <a className="lw-chip fs-lib" href={href(library)} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.button !== 0) return; e.preventDefault(); select(library); }} data-flows-library-link><BookOpen className="w-3.5 h-3.5" aria-hidden />Library</a>
         </LiveFlowHead>
       </section>
-      {view === "loop" ? <LoopPane space={space ?? null} workspace={workspace} href={href} select={select} liveKey={drawnLane ? processKeyOf(drawnLane.key) : null} onShowFlows={() => pickView("flows")} /> : null}
-      {view === "volume" && map ? <VolumePage map={map} live={live} href={href} select={select} selection={selection} now={workspace.now} /> : null}
-      {view !== "flows" ? null : <>
+      {shown.view === "loop" ? <LoopPane space={space ?? null} workspace={workspace} href={href} select={select} liveKey={drawnLane ? processKeyOf(drawnLane.key) : null} onShowFlows={() => pickView("flows")} /> : null}
+      {shown.view === "volume" && map ? <VolumePage map={map} live={live} href={href} select={select} selection={shown.selection} now={workspace.now} /> : null}
+      {shown.view !== "flows" ? null : <>
       <div className="fs-app">
         {map ? <FlowList map={map} drawn={model.graphKey} select={select} href={href} /> : null}
         {/* In full view the map moves to the window's own layer (FullView); its place here stays, so leaving puts it back. */}
-        <div className="fs-map" data-mode={selection.mode}>{full ? null : <ProcessView {...props} expand={expand} live={liveAt} />}</div>
+        <div className="fs-map" data-mode={shown.selection.mode}>{full ? null : <ProcessView {...props} selection={shown.selection} expand={expand} live={liveAt} />}</div>
         <FlowActivity runs={runs} flowLabel={flowLabel} now={workspace.now} href={href} filter={activity} onFilter={setActivity} />
       </div>
       <section className="fll-live fs-work" id="fs-queue"><LiveFlowWork live={live} workspace={workspace} href={href} /></section>
