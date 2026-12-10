@@ -11,7 +11,8 @@ import { lazy, type ComponentType, type LazyExoticComponent } from "react";
 // import with undefined. The raw mapping threw "Cannot read properties of
 // undefined (reading 'SettingsModal')" from DashboardLayout (ct-91263), a
 // TypeError the error boundary cannot tell from a code bug. Here an undefined
-// module stays suspended instead: the page is already leaving.
+// module stays suspended instead, since the page is already leaving, and fails
+// as a stale chunk if the reload has not landed within a bounded wait.
 export function lazyNamed<K extends string, M extends Record<K, ComponentType<any>>>(
   load: () => Promise<M>,
   name: K,
@@ -47,9 +48,25 @@ export function namedExport<K extends string, M extends Record<K, unknown>>(
 // The module a lazy import resolved to, for a loader that reads it in its own
 // way (a figure picked by name, an icon set). The import resolves with
 // undefined only when the stale-chunk guard cancelled the preload, which it
-// does after starting a reload, so that answer stays suspended.
+// does after starting a reload, so that answer stays suspended while the page
+// leaves. A reload that never lands (a held navigation, a service worker that
+// swallowed it) would hold the Suspense fallback forever with no way out
+// (ct-108579: a seat's role page sat on the loading placeholder until the
+// person went back), so the wait is bounded: past it the import fails as the
+// stale chunk it is, and the boundary shows its reload control.
+export const STALE_CHUNK_RELOAD_WAIT_MS = 10_000;
+
 export function loadedModule<M>(load: () => Promise<M>): Promise<M> {
-  return load().then((module: M | undefined) => (module == null ? new Promise<never>(() => {}) : module));
+  return load().then((module: M | undefined) => (module == null ? reloadThatDidNotLand(load) : module));
+}
+
+function reloadThatDidNotLand(load: () => unknown): Promise<never> {
+  return new Promise<never>((_, reject) =>
+    setTimeout(
+      () => reject(new Error(`Failed to fetch dynamically imported module: ${moduleSource(load)} (the reload it started did not land)`)),
+      STALE_CHUNK_RELOAD_WAIT_MS,
+    ),
+  );
 }
 
 // The specifier the loader imports: the source path in dev, the hashed chunk
