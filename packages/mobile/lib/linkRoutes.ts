@@ -310,6 +310,7 @@ export function mobileNotificationRoute(n: {
   entity_id?: string;
   chat_message_id?: string;
   conversation_id?: string;
+  message_id?: string;
 }): string {
   const candidates = [
     notificationHref(n),

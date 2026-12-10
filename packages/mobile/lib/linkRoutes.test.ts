@@ -377,6 +377,11 @@ describe('mobileNotificationRoute', () => {
     expect(mobileNotificationRoute({})).toBe('/(tabs)/inbox');
   });
 
+  test('a batch of new replies opens the session at the first of them', () => {
+    expect(mobileNotificationRoute({ conversation_id: 'jx72x09rbqp73a1ah3dg5p6dc98hmbwg', message_id: 'jn7abcdefghijklmnopqrstuvwxyz012' }))
+      .toBe('/session/jx72x09rbqp73a1ah3dg5p6dc98hmbwg?message=jn7abcdefghijklmnopqrstuvwxyz012');
+  });
+
   test('a link with no screen falls back to its entity', () => {
     expect(mobileNotificationRoute({ link: '/somewhere/unknown', entity_type: 'task', entity_id: 'ct-2' })).toBe('/task/ct-2');
   });

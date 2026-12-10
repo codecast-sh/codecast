@@ -214,6 +214,8 @@ export async function performWatchedActivityFlush(
       recipient_user_id: w.user_id,
       type: "session_activity",
       conversation_id: conversationId,
+      // Opening the row lands on the first new reply, where the batch starts.
+      message_id: replies[0]._id,
       message: subtitle ? `${subtitle}: ${body}` : body,
       read: false,
       created_at: now,
@@ -226,7 +228,7 @@ export async function performWatchedActivityFlush(
       title,
       subtitle,
       body,
-      data: { conversationId, type: "session_activity" },
+      data: { conversationId, sessionMessageId: replies[0]._id, type: "session_activity" },
     });
   }
   return { notified, count: replies.length };

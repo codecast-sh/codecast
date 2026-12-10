@@ -5428,6 +5428,10 @@ export default defineSchema({
     // Routing goes through entity_type + these ids, never through `link` — `link`
     // is for pages outside the app and web opens it in a new tab.
     chat_message_id: v.optional(v.id("chat_messages")),
+    // The session message a conversation notification opens on: for a batch
+    // of new replies (session_activity), the first of them, so opening the row
+    // lands where the batch starts rather than at the bottom.
+    message_id: v.optional(v.id("messages")),
     // Deep link the notification opens (e.g. codecast.sh/a/<slug>?c=<comment>
     // — the artifact page opens that comment thread). Takes precedence over
     // the entity_type route when present.

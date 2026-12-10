@@ -55,7 +55,8 @@ export default function NotificationsPage() {
     entityType?: string,
     entityId?: string,
     link?: string,
-    chatMessageId?: string
+    chatMessageId?: string,
+    messageId?: string
   ) => {
     markAsRead(notificationId);
     // A deep link wins. An app route opens here; a page outside the app (a
@@ -69,7 +70,7 @@ export default function NotificationsPage() {
     const route = notificationRoute(entityType, entityId, chatMessageId);
     if (route) { router.push(route); return; }
     if (conversationId) {
-      router.push(`/conversation/${conversationId}`);
+      router.push(`/conversation/${conversationId}${messageId ? `#msg-${messageId}` : ""}`);
     } else {
       router.push("/inbox");
     }
@@ -97,7 +98,7 @@ export default function NotificationsPage() {
     []
   );
   const openNotification = useCallback(
-    (n: any) => handleNotificationClick(n._id, n.conversation_id, n.entity_type, n.entity_id, n.link, n.chat_message_id),
+    (n: any) => handleNotificationClick(n._id, n.conversation_id, n.entity_type, n.entity_id, n.link, n.chat_message_id, n.message_id),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
@@ -208,7 +209,7 @@ export default function NotificationsPage() {
               <>
                 <CtxItem
                   icon={ArrowUpRight}
-                  onSelect={() => handleNotificationClick(n._id, n.conversation_id, n.entity_type, n.entity_id, n.link, n.chat_message_id)}
+                  onSelect={() => handleNotificationClick(n._id, n.conversation_id, n.entity_type, n.entity_id, n.link, n.chat_message_id, n.message_id)}
                 >
                   Open
                 </CtxItem>
