@@ -73,4 +73,10 @@ describe("killReviewOf", () => {
     expect(l.rows.find((r) => r.k === "Working")?.list).toEqual(["Row a"]);
     assertGlance(l);
   });
+
+  // ct-108220: a row the app already labels Unresponsive (statusFailure) has
+  // stalled, and the kill is undoable, so there is no live turn to protect.
+  test("a session the app labels unresponsive ends at once, though its row still says is_idle false", () => {
+    expect(killReviewOf([s("a", { is_idle: false, is_unresponsive: true } as any)], [])).toBeNull();
+  });
 });
