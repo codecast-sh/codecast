@@ -183,6 +183,27 @@ export function useSendExcerpt() {
   }, [convex]);
 }
 
+// One-shot: hand one typed line from the call's chat to a target, with its
+// author, so a request someone typed for the agent reaches it as written.
+export function chatLineBody(line: { text: string; author: string }, note?: string): string {
+  const lead = (note ?? "").trim();
+  const quoted = line.text.split("\n").map((l) => `> ${l}`).join("\n");
+  return `${lead ? lead + "\n\n" : ""}${line.author} wrote in a team huddle's chat:\n\n${quoted}`;
+}
+
+export async function sendChatLine(target: FeedTarget, line: { text: string; author: string }, note?: string) {
+  const store = useInboxStore.getState() as any;
+  const body = chatLineBody(line, note);
+  if (target.kind === "session") {
+    store.sendMessage(target.id, body);
+    store.openSidePanel(target.id);
+  } else if (target.kind === "new-session") {
+    await spawnSessionWithMessage(body);
+  } else if (target.kind === "new-doc") {
+    await store.createDoc({ title: `${line.author} in a huddle's chat`, content: body });
+  }
+}
+
 // Live feed: point the flowing words at a target. If nobody is scribing yet,
 // the caller becomes the scribe — one gesture, no separate transcribe toggle.
 export function useAddLiveFeed(opts: {

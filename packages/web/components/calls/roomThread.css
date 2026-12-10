@@ -764,6 +764,49 @@ button.rt-event-agent:hover {
 .rt-line-cont {
   margin-top: 4px;
 }
+/* A person's line carries Copy and Send to agent, laid over its top right
+   corner on the thread's own background, so revealing them neither widens
+   the rail nor re-wraps the text nor moves the rows below. */
+.rt-line {
+  position: relative;
+}
+.rt-line-acts {
+  position: absolute;
+  top: -4px;
+  right: 0;
+  display: flex;
+  gap: 2px;
+  padding: 1px;
+  border-radius: 6px;
+  border: 1px solid var(--sol-border);
+  background: var(--sol-card);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms;
+}
+.rt-line:hover .rt-line-acts,
+.rt-line-acts:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+/* A touch screen has no hover to reveal them. */
+@media (hover: none) {
+  .rt-line-acts {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+.rt-line-act {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 4px;
+  color: var(--sol-text-dim);
+}
+.rt-line-act:hover,
+.rt-line-act:focus-visible {
+  color: var(--sol-text);
+  background: color-mix(in srgb, var(--sol-text) 8%, transparent);
+}
 /* An agent's answer is what someone in the call asked for, among a stream of
    spoken words: it sits on its own tinted card so it is found at a glance. */
 .rt-line-agent {
