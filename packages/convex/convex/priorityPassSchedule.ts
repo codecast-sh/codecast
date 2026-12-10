@@ -107,10 +107,10 @@ async function requestPass(ctx: { db: any; scheduler: any }, userId: Id<"users">
   return next.due_at;
 }
 
-/** What a correction asks for: a pass PASS_DEBOUNCE_MS after the person's last one (passActivity). */
+/** What a correction asks for: a pass PASS_DEBOUNCE_MS after the person's last one (passActivity); a landed call's summary passes its own delay (passAfterCall). */
 export const request = internalMutation({
-  args: pair,
-  handler: async (ctx, args): Promise<number | null> => requestPass(ctx, args.user_id, args.workspace, PASS_DEBOUNCE_MS),
+  args: { ...pair, delay_ms: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<number | null> => requestPass(ctx, args.user_id, args.workspace, args.delay_ms ?? PASS_DEBOUNCE_MS),
 });
 
 /** The pair's job: stands down when another job owns the row, waits while the pass is not due or the gap holds it, else starts the pass. */

@@ -53,6 +53,17 @@ export function usePriorityListMeta(): PriorityListMeta {
   return listMeta(data as PriorityListMeta | null | undefined);
 }
 
+const NO_READ_TO: Record<string, number> = {};
+
+/** How far each named person's priorities pass has read in a workspace (priorities.passReadTo), by user id: the calls board marks a call still being allocated on their list. It only enriches the board. */
+export function usePassReadTo(workspace: string | null, userIds: string[]): Record<string, number> {
+  const settled = useServerAuthSettled();
+  const key = [...new Set(userIds)].sort().join(",");
+  const args = useMemo(() => (settled && workspace && key ? { workspace, user_ids: key.split(",") } : "skip"), [settled, workspace, key]);
+  const { data } = useQueryNoThrow(api.priorities.passReadTo, args, { remember: true });
+  return (data as Record<string, number> | null | undefined) ?? NO_READ_TO;
+}
+
 /** Every workspace the viewer holds: each of their teams, and their own. */
 export function useHeldWorkspaceKeys(): string[] {
   const teams = useInboxStore((s) => (s.teams ?? []).map((t: any) => `team:${t._id}`).join("\n"));

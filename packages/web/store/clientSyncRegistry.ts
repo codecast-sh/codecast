@@ -13,7 +13,7 @@ import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 
 type ObjectFieldOf<T> = { [K in keyof T]-?: NonNullable<T[K]> extends object ? K : never }[keyof T];
 /** Each object a priority row joins (steps, counts, sessions, links, mapped_links, plan), typed over the row: a new object field fails the typecheck until it is listed here, and so a deep field. */
-export const PRIORITY_OBJECT_FIELDS: Record<ObjectFieldOf<PriorityRow>, true> = { steps: true, counts: true, sessions: true, links: true, mapped_links: true, plan: true };
+export const PRIORITY_OBJECT_FIELDS: Record<ObjectFieldOf<PriorityRow>, true> = { steps: true, counts: true, sessions: true, links: true, mapped_links: true, plan: true, call_items: true };
 export { DATA_SCOPE, EPHEMERAL_SLOT_SCOPE, SCOPED_READ_KEYS, type DataScope } from "./clientSyncRegistry.scope";
 
 export type PersistenceKind = "collection" | "meta";

@@ -123,6 +123,9 @@ export function parsePriorityPassOutput(raw: unknown, input: PriorityPassInput):
       mappedHere.push(step ? { session: id, step } : { session: id });
     }
 
+    // Call action item ids: kept as written, resolved against the calls the prompt showed when the plan is made (mergePriorities).
+    const calls = [...new Set((Array.isArray(r.calls) ? r.calls : []).map(str).filter((s): s is string => !!s))];
+
     const rank = Number.isInteger(r.rank) && (r.rank as number) >= 1 ? (r.rank as number) : proposals.length + 1;
     proposals.push({
       ...(short_id ? { short_id } : {}),
@@ -135,6 +138,7 @@ export function parsePriorityPassOutput(raw: unknown, input: PriorityPassInput):
       steps,
       sessions: mappedHere,
       ...whyOf(r.why),
+      ...(calls.length ? { calls } : {}),
     });
   }
 

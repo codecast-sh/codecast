@@ -116,6 +116,8 @@ export function shapeCallRow(t: Doc<"transcripts">) {
     idle_since: t.idle_since ?? null,
     started_at: t.started_at,
     ended_at: t.ended_at ?? null,
+    // When its summary landed: the calls page marks the people whose priorities pass has not read past it yet.
+    summary_at: t.summary_at ?? null,
     title: t.title ?? null,
     participants: t.participants ?? [],
     summary: t.summary ?? null,

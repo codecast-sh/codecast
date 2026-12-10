@@ -85,6 +85,12 @@ export const priorityTables = {
     // The call this priority was pulled from (a transcripts row). Set by `cast
     // priorities create --from-call`.
     from_call: v.optional(v.id("transcripts")),
+    // The call action items the pass said this priority takes up, oldest
+    // first: the item's words as the call's summary wrote them. Appended by
+    // each pass that cites one, carried over on a merge, capped at
+    // CALL_ITEMS_MAX (priorityPassRun writePlan). The calls page reads them to
+    // show what each call became on whose list.
+    call_items: v.optional(v.array(v.object({ call: v.id("transcripts"), item: v.string(), at: v.number() }))),
     created_at: v.number(),
     updated_at: v.number(),
   })
