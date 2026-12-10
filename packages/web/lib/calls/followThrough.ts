@@ -1,12 +1,28 @@
 // What came of each call: its asks (the summary's action items and the tasks
 // pulled from it), and for each one who picked it up and where it stands.
 // Pure, over store rows, so the calls page derives it at render and a task
-// moving anywhere moves its row here at once.
+// moving anywhere moves its row here at once. Each ask also names the
+// priorities that took it up, and each call the people whose priorities list
+// it fed, ranked, or whose pass is still reading it.
+
+import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 
 export type FollowStage = "unfiled" | "guessed" | "filed" | "working" | "deciding" | "review" | "done" | "dropped";
 
 /** Left to right, the way an ask travels. */
 export const FOLLOW_STAGES: FollowStage[] = ["unfiled", "guessed", "filed", "working", "deciding", "review", "done"];
+
+/** What the board reads off a priority (shared/contracts PriorityRow). */
+export type CallPriorityRow = Pick<PriorityRow, "_id" | "short_id" | "title" | "status" | "rank" | "user_id" | "owner" | "steps" | "call_items">;
+
+/** One person on a call and what the call became on their priorities list, best ranked first. */
+export type CallPerson = {
+  user_id: string;
+  name: string;
+  priorities: CallPriorityRow[];
+  /** Their priorities pass has not read the call yet: what it becomes on their list is still being worked out. */
+  allocating: boolean;
+};
 
 export type FollowItem = {
   key: string;
@@ -23,6 +39,8 @@ export type FollowItem = {
   sessions: string[];
   decisions: any[];
   stage: FollowStage;
+  /** The priorities that took it up (best ranked first): ones that cite it, or whose milestones name its task. */
+  priorities: CallPriorityRow[];
 };
 
 export type FollowCall = {
@@ -30,6 +48,8 @@ export type FollowCall = {
   items: FollowItem[];
   sweepDocs: any[];
   counts: Record<FollowStage, number>;
+  /** Each person on the call with a priorities list here, and what the call became on it. */
+  people: CallPerson[];
 };
 
 const STOP = new Set(
@@ -102,6 +122,52 @@ function taskStage(task: any, sessions: string[], decisions: any[]): FollowStage
   return "filed";
 }
 
+const RANKED_LAST = Number.MAX_SAFE_INTEGER;
+/** Active ones by their owner's rank, then the rest (done, quiet, set aside) by title. */
+const byRank = (a: CallPriorityRow, b: CallPriorityRow) => (a.rank ?? RANKED_LAST) - (b.rank ?? RANKED_LAST) || a.title.localeCompare(b.title);
+
+const namesTask = (p: CallPriorityRow, shortId: string | undefined) =>
+  !!shortId && p.steps.some((st) => st.refs.some((r) => r.kind === "task" && r.id === shortId));
+
+/** The call items a priority cites from this call. */
+const citedFrom = (p: CallPriorityRow, callId: string) => (p.call_items ?? []).filter((c) => c.call === callId).map((c) => c.item);
+
+/** Whether a priority took up one ask of a call: it cites the ask's words (or the words its task was filed from), or a milestone names its task. */
+export function tookUp(p: CallPriorityRow, callId: string, item: Pick<FollowItem, "raw" | "task">): boolean {
+  if (namesTask(p, item.task?.short_id)) return true;
+  return citedFrom(p, callId).some((cited) => (item.raw ? itemKey(cited) === itemKey(item.raw) : !!item.task && !!taskForItem(cited, [item.task])));
+}
+
+/** When a call's summary landed: what a person's priorities pass must read past before the call is on their list. */
+export const summaryLanded = (call: any): number | null => (call.summary_status === "done" ? call.summary_at ?? call.ended_at ?? null : null);
+
+/**
+ * Whether a person's list is still taking in the call: its summary is still
+ * being written, or it landed past how far their pass has read (`readTo`, by
+ * user id; nobody absent from it has a pass here). A summary with nothing in
+ * it gives the pass nothing to read.
+ */
+export function stillAllocating(call: any, userId: string, readTo: Record<string, number>): boolean {
+  const cursor = readTo[userId];
+  if (cursor === undefined) return false;
+  if (call.summary_status === "pending") return true;
+  const landed = summaryLanded(call);
+  return landed !== null && landed > cursor && !!(call.summary?.trim() || call.action_items?.length);
+}
+
+/** The people on a call (spoke there, or own a priority it fed) with what it became on their list. */
+function callPeople(call: any, fed: CallPriorityRow[], readTo: Record<string, number>): CallPerson[] {
+  const people = new Map<string, CallPerson>();
+  const add = (user_id: string, name: string) => {
+    if (!people.has(user_id)) people.set(user_id, { user_id, name, priorities: [], allocating: stillAllocating(call, user_id, readTo) });
+    return people.get(user_id)!;
+  };
+  for (const p of call.participants ?? []) if (p?.id) add(String(p.id), String(p.name ?? ""));
+  for (const p of fed) add(String(p.user_id), p.owner).priorities.push(p);
+  // Only those with a list here: a priority from the call, or a pass still reading it.
+  return [...people.values()].filter((x) => x.priorities.length || x.allocating).map((x) => ({ ...x, priorities: x.priorities.sort(byRank) }));
+}
+
 /** The sweep docs' titles name the calls they read: "cl-176 to cl-180",
  *  "cl-172 and cl-173", "cl-171, plus cl-170". */
 export function sweepCallNumbers(title: string): number[] {
@@ -122,7 +188,10 @@ export function buildFollowThrough(
   tasks: any[],
   decisions: any[],
   docs: any[],
+  priorities: CallPriorityRow[] = [],
+  readTo: Record<string, number> = {},
 ): FollowCall[] {
+  const live = priorities.filter((p) => p.status !== "merged");
   const tasksByCall = new Map<string, any[]>();
   for (const t of tasks) {
     if (!t.from_call) continue;
@@ -152,7 +221,7 @@ export function buildFollowThrough(
       const filer = task.created_from_conversation ? String(task.created_from_conversation) : null;
       const sessions = [...(task.conversation_ids ?? [])].map(String).filter((id) => id !== filer).reverse();
       const decs = (decisionsByTask.get(String(task._id)) ?? []).sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0));
-      return { key: String(task._id), title: task.title, task, sessions, decisions: decs, stage: taskStage(task, sessions, decs) };
+      return { key: String(task._id), title: task.title, task, sessions, decisions: decs, stage: taskStage(task, sessions, decs), priorities: [] as CallPriorityRow[] };
     });
     // A summary's action item no task took up is an ask nobody filed.
     const names = (call.participants ?? []).map((p: any) => String(p.name ?? ""));
@@ -160,11 +229,15 @@ export function buildFollowThrough(
       if (taskForItem(raw, callTasks)) continue;
       const { who, text } = splitAsk(raw, names);
       const guess = likelyTaskForItem(raw, callTasks);
-      items.push({ key: `ask:${raw}`, raw, title: text, askedOf: who, guess, sessions: [], decisions: [], stage: guess ? "guessed" : "unfiled" });
+      items.push({ key: `ask:${raw}`, raw, title: text, askedOf: who, guess, sessions: [], decisions: [], stage: guess ? "guessed" : "unfiled", priorities: [] });
     }
+    const callId = String(call._id);
+    for (const it of items) it.priorities = live.filter((p) => tookUp(p, callId, it)).sort(byRank);
+    // The call fed a priority that cites any of its items, or names any of its tasks, whether or not that item is on the board.
+    const fed = live.filter((p) => citedFrom(p, callId).length > 0 || callTasks.some((t) => namesTask(p, t.short_id)));
     const counts = Object.fromEntries([...FOLLOW_STAGES, "dropped"].map((s) => [s, 0])) as Record<FollowStage, number>;
     for (const it of items) counts[it.stage]++;
     const num = Number(/^cl-(\d+)$/.exec(call.short_id ?? "")?.[1]);
-    return { call, items, sweepDocs: Number.isFinite(num) ? docsByCall.get(num) ?? [] : [], counts };
+    return { call, items, sweepDocs: Number.isFinite(num) ? docsByCall.get(num) ?? [] : [], counts, people: callPeople(call, fed, readTo) };
   });
 }

@@ -13,6 +13,7 @@ import type { PriorDone, PriorityCorrection, PriorityRow, PriorityStep } from "@
 import type { Doc, Id } from "./_generated/dataModel";
 import { type Ctx, OWN_SCAN_READ, type Priority, type Result, correctionOut, echo, owned } from "./priorityRead";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { appendCallItems } from "./lib/priorityCallItems";
 
 /** Where the person moves a priority: a position (1 = first), or one up or down from where it shows. */
 type MoveTo = number | "up" | "down";
@@ -196,6 +197,7 @@ export async function doMerge(ctx: Ctx & { scheduler: any }, viewer: Id<"users">
   // Every session of it, however many: a page now, the rest by scheduled runs.
   await moveMergedSessionsNow(ctx, p._id, into._id, Object.fromEntries(remap));
   await moveCorrections(ctx, p._id, into._id, (key) => (key ? remap.get(key) : undefined));
+  await appendCallItems(ctx, into._id, p.call_items ?? []);
   return echo(ctx, viewer, into._id);
 }
 
