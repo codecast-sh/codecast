@@ -627,3 +627,21 @@ export function CardSubagentRows({ rows, activeSessionId, onOpen }: {
     </div>
   );
 }
+
+/** A row whose session waits on the person for decisions (its own, or ones
+ *  its pinned state names) offers them in one press: it opens the session,
+ *  where the first one docks with its options. */
+export function CardDecideButton({ count, onOpen }: { count?: number; onOpen: () => void }) {
+  if (!count) return null;
+  return (
+    <button
+      type="button"
+      data-sv-decide={count}
+      title={count === 1 ? "Answer the decision this session waits on" : `Answer the ${count} decisions this session waits on`}
+      onClick={(e) => { e.stopPropagation(); onOpen(); }}
+      className="flex flex-shrink-0 items-center gap-1 rounded px-1.5 text-[12px] font-semibold text-sol-yellow border border-sol-yellow/40 hover:bg-sol-yellow/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring/60"
+    >
+      Decide{count > 1 ? ` ${count}` : ""}
+    </button>
+  );
+}

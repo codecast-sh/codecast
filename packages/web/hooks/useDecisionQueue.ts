@@ -6,11 +6,13 @@ import { makeCollectionSig } from "../store/wakeSig";
 import { mapSlots } from "../store/simSlot";
 import {
   decisionQueueItems,
+  inViewerQueue,
   queuesDecision,
   queuesOwnAsk,
   sortQueue,
   type QueueItem,
 } from "../lib/decisionQueue";
+import { messageDecisionRefs } from "../lib/messageDecisionRefs";
 import { SYNTHETIC_POLL_OPTION, type PollQuestion } from "../lib/pollPayload";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
 
@@ -208,17 +210,72 @@ export const DecisionStepperContext = createContext<DecisionStepper | null>(null
 
 // A conversation's pending `cast decide` rows as queue items, in the order
 // they are answered: the first is the one its card shows, the rest follow as
-// each is answered. Signature-gated: rows change only on ask/answer. A
-// priority card sitting in the session is not one of its asks (THE RULE on
-// isPriorityCard): it lives in its person's queue.
+// each is answered. Signature-gated: rows change only on ask/answer and the
+// pinned state's wording. A priority card sitting in the session is not one of
+// its asks (THE RULE on isPriorityCard): it lives in its person's queue.
 export const sessionAsk = (d: { conversation_id?: string; priority_card?: unknown }, conversationId: string) => d.conversation_id === conversationId && !isPriorityCard(d);
+
+/** The decision rows a session's page answers: the ones it asked itself
+ *  (sessionAsk), and every open one its pinned state names by `sd-N`,
+ *  whoever asked it. A lead pins "approve sd-6172 and sd-6169" while its
+ *  workers asked both, and the person who opens the lead to approve must find
+ *  them there (ct-108561). A named decision already answered or withdrawn
+ *  adds nothing, and neither does a priority card. */
+export function sessionAskRows(decisions: Record<string, any>, conversationId: string, threadState: string | null | undefined): any[] {
+  const named = threadState ? new Set(messageDecisionRefs(threadState).map((r) => r.toLowerCase())) : null;
+  const out: any[] = [];
+  for (const d of Object.values(decisions) as any[]) {
+    if (sessionAsk(d, conversationId)) out.push(d);
+    else if (named?.size && d.status === "pending" && !isPriorityCard(d) && named.has(String(d.short_id ?? "").toLowerCase())) out.push(d);
+  }
+  return out;
+}
+
+/** The pinned state a page and its inbox row read, wherever the store holds the conversation. */
+const pinnedStateOf = (st: any, conversationId: string): string | undefined =>
+  st.sessions[conversationId]?.thread_state ?? st.conversations?.[conversationId]?.thread_state ?? undefined;
+
+// The open decisions in the person's queue, indexed once per collection ref:
+// every inbox card asks on each store change, so none scans the collection.
+type OpenAskIndex = { own: Map<string, number>; byShortId: Map<string, any> };
+const openAskIndexes = new WeakMap<object, OpenAskIndex>();
+function openAskIndex(decisions: Record<string, any>): OpenAskIndex {
+  let idx = openAskIndexes.get(decisions);
+  if (!idx) {
+    idx = { own: new Map(), byShortId: new Map() };
+    for (const d of Object.values(decisions) as any[]) {
+      if (d.status !== "pending" || !inViewerQueue(d) || isPriorityCard(d)) continue;
+      idx.own.set(d.conversation_id, (idx.own.get(d.conversation_id) ?? 0) + 1);
+      if (d.short_id) idx.byShortId.set(String(d.short_id).toLowerCase(), d);
+    }
+    openAskIndexes.set(decisions, idx);
+  }
+  return idx;
+}
+
+/** How many open decisions in the person's queue this session's page answers
+ *  (sessionAskRows): its own, and the ones its pinned state names. The inbox
+ *  row offers them in one press. */
+export function openAskCount(st: any, conversationId: string): number {
+  const idx = openAskIndex(st.sessionDecisions ?? {});
+  let n = idx.own.get(conversationId) ?? 0;
+  const state = pinnedStateOf(st, conversationId);
+  if (state) {
+    for (const ref of new Set(messageDecisionRefs(state).map((r) => r.toLowerCase()))) {
+      const d = idx.byShortId.get(ref);
+      if (d && d.conversation_id !== conversationId) n++;
+    }
+  }
+  return n;
+}
+
 export function usePendingDecisionItems(conversationId: string | null | undefined): QueueItem[] {
   const s = useTrackedStore([
     (st: any) => {
       if (!conversationId) return "";
       let sig = "";
-      for (const d of Object.values(st.sessionDecisions) as any[]) {
-        if (sessionAsk(d, conversationId) && d.status === "pending") sig += `${d._id}:${d.created_at}:${d.updated_at ?? 0}|`;
+      for (const d of sessionAskRows(st.sessionDecisions, conversationId, pinnedStateOf(st, conversationId))) {
+        if (d.status === "pending") sig += `${d._id}:${d.created_at}:${d.updated_at ?? 0}|`;
       }
       return sig;
     },
@@ -230,13 +287,11 @@ export function usePendingDecisionItems(conversationId: string | null | undefine
   return useMemo(() => {
     if (!conversationId) return [];
     const mine: Record<string, any> = {};
-    for (const d of Object.values(s.sessionDecisions) as any[]) {
-      if (sessionAsk(d, conversationId)) mine[d._id] = d;
-    }
+    for (const d of sessionAskRows(s.sessionDecisions, conversationId, pinnedStateOf(s, conversationId))) mine[d._id] = d;
     // A blocking ask parks the session, so it outranks an advisory one that
     // happened to be posted earlier; otherwise oldest first, as in the queue.
     return decisionQueueItems(mine, s.sessions).sort(
       (a, b) => Number(b.blocking) - Number(a.blocking) || a.createdAt - b.createdAt
     );
-  }, [conversationId, s.sessionDecisions, s.sessions]);
+  }, [conversationId, s.sessionDecisions, s.sessions, s.conversations]);
 }
