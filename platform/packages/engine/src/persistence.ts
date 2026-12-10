@@ -1,6 +1,8 @@
 import { createIdbCache, PERSISTENCE_AVAILABLE, type PlatformCache } from "./idbCache";
 import { deriveRegistryMaps, type RegistryMaps } from "./registry";
 import type { PlatformConfig } from "./types";
+import { SHARD_KEYS, SHARD_PENDING_KEY, isSharded, shardify, type Sharded } from "./shards";
+import { isEmptySharded } from "./shardedSync";
 
 // Cache-as-floor hydration merge for id-keyed collections. Persisted rows are
 // the base; whatever live data already landed in the store wins per id. A
@@ -28,12 +30,16 @@ export function hydrateMergeValue(
   mergeStrategy: (key: string) => "shape" | "fill",
 ): { apply: boolean; value?: unknown } {
   if (mergeStrategy(key) === "fill") {
-    return cur == null ? { apply: true, value: val } : { apply: false };
+    // An empty container is the empty slot of a large key.
+    return cur == null || isEmptySharded(cur) ? { apply: true, value: val } : { apply: false };
   }
   if (Array.isArray(val)) {
     return (cur as unknown[] | undefined)?.length === 0
       ? { apply: true, value: val }
       : { apply: false };
+  }
+  if (isSharded(val) || isSharded(cur)) {
+    return { apply: true, value: unionSharded(val as Sharded, cur as Sharded | undefined) };
   }
   if (typeof val === "object") {
     return {
@@ -42,6 +48,39 @@ export function hydrateMergeValue(
     };
   }
   return { apply: true, value: val };
+}
+
+/** unionHydrate per bucket: cache as floor, live wins per id; untouched buckets keep identity. */
+export function unionSharded(idbVal: Sharded | Record<string, unknown> | undefined, liveVal: Sharded | Record<string, unknown> | undefined): Sharded {
+  const a = shardify(idbVal);
+  const b = liveVal == null ? undefined : shardify(liveVal);
+  if (!b) return a;
+  const out: Sharded = { ...a };
+  for (const s of SHARD_KEYS) {
+    const sa = a[s] ?? {};
+    const sb = b[s] ?? {};
+    let shard: Record<string, Record<string, unknown>> = sa;
+    for (const bucket in sb) {
+      const lb = sb[bucket]!;
+      const la = sa[bucket];
+      if (la === lb) continue;
+      if (shard === sa) shard = { ...sa };
+      shard[bucket] = la ? { ...la, ...lb } : lb;
+    }
+    out[s] = shard;
+  }
+  return out;
+}
+
+/** Loaded locks of large keys under the live ones (live wins per lock key). */
+export function mergeShardPending(
+  loaded: Record<string, Sharded> | undefined,
+  live: Record<string, Sharded> | undefined,
+): Record<string, Sharded> | undefined {
+  if (!loaded) return live;
+  const out: Record<string, Sharded> = { ...(live ?? {}) };
+  for (const [store, c] of Object.entries(loaded)) out[store] = unionSharded(c, live?.[store]);
+  return out;
 }
 
 export type StoreLike = {
@@ -85,7 +124,7 @@ export function createPersistence(
   async function hydrate(): Promise<boolean> {
     const internals = store.getState();
     internals._setIDBWrite(cache.writePatchesToIDB);
-    internals._setOutbox(cache.enqueueDispatch, cache.removeDispatch, cache.loadOutbox);
+    internals._setOutbox(cache.enqueueDispatch, cache.removeDispatch, cache.loadOutbox, cache.updateDispatch);
     internals._setStorageHealth?.((healthy: boolean, elapsedMs: number) => {
       hooks?.onStorageHealth?.(healthy, elapsedMs);
     });
@@ -117,6 +156,12 @@ export function createPersistence(
     // deferred phase or "manual" handling, so a new key can never silently
     // skip hydration.
     apply(maps.hydrationCriticalKeys);
+    // The locks of large keys are the engine's own key, not the registry's;
+    // they land with the critical keys so no row syncs unprotected.
+    if (cached[SHARD_PENDING_KEY]) {
+      const live = store.getState()[SHARD_PENDING_KEY];
+      store.setState({ [SHARD_PENDING_KEY]: mergeShardPending(cached[SHARD_PENDING_KEY], live) });
+    }
     hooks?.onCritical?.(cached);
 
     // Deferred: list views + secondary data hydrate just after first paint.
