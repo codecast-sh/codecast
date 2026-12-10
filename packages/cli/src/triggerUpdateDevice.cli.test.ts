@@ -14,7 +14,7 @@ const TASK_ID = 'k57abcdefghijklmnopqrstuvwx';
 
 // Runs `cast trigger update` against a stub backend: the device list answers
 // the Convex query, and the update route records what it was sent.
-async function triggerUpdate(args: string[]) {
+async function triggerUpdate(args: string[], stdin?: string) {
   const updates: any[] = [];
   const server = Bun.serve({
     port: 0,
@@ -37,7 +37,7 @@ async function triggerUpdate(args: string[]) {
   try {
     const child = Bun.spawn(
       [process.execPath, '--no-env-file', join(root, 'packages/cli/src/main.ts'), 'trigger', 'update', TASK_ID, ...args],
-      { env: { PATH: process.env.PATH!, HOME: home, NODE_ENV: 'test', CODECAST_NO_AUTOSTART: '1' }, stdout: 'pipe', stderr: 'pipe', timeout: 20_000, killSignal: 'SIGKILL' },
+      { env: { PATH: process.env.PATH!, HOME: home, NODE_ENV: 'test', CODECAST_NO_AUTOSTART: '1' }, stdin: stdin === undefined ? 'ignore' : new Blob([stdin]), stdout: 'pipe', stderr: 'pipe', timeout: 20_000, killSignal: 'SIGKILL' },
     );
     const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
     return { code, out: out.replace(/\x1b\[[0-9;]*m/g, ''), err, updates };
@@ -72,4 +72,21 @@ test('an edit without --device sends no device', async () => {
   expect(r.code).toBe(0);
   expect(r.updates[0].title).toBe('Renamed');
   expect('created_device_id' in r.updates[0]).toBe(false);
+});
+
+// `cast trigger add` takes its prompt as a positional, so agents write the same
+// shape for an edit. Commander drops a stray positional silently, and the edit
+// reported success with the old prompt still in place (jx79c4v:2701).
+test('trigger update takes a positional prompt, from stdin with -', async () => {
+  const r = await triggerUpdate(['--title', 'Renamed', '-'], 'New brief\n');
+  expect(r.err).toBe('');
+  expect(r.code).toBe(0);
+  expect(r.updates[0]).toMatchObject({ title: 'Renamed', prompt: 'New brief' });
+});
+
+test('trigger update refuses a positional prompt alongside --prompt', async () => {
+  const r = await triggerUpdate(['first', '--prompt', 'second']);
+  expect(r.code).toBe(1);
+  expect(r.err).toContain('--prompt');
+  expect(r.updates).toHaveLength(0);
 });
