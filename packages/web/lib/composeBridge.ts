@@ -11,26 +11,46 @@
 // outbox path, so a missed broadcast (e.g. the main window was closed) degrades to
 // the server pending_messages rail, never to a lost message. Same-origin only
 // (palette + main share an origin); BroadcastChannel never crosses it.
+//
+// Every send from the popup, opened or not, also broadcasts the new session's
+// id on a second channel, so the main window puts it in its recents.
 
 export type ComposeOptimistic = { conversationId: string; content: string; clientId: string };
 
 const CHANNEL = "codecast-compose-optimistic";
+const STARTED_CHANNEL = "codecast-compose-started";
 
-function open(): BroadcastChannel | null {
+function open(name: string): BroadcastChannel | null {
   if (typeof window === "undefined" || typeof BroadcastChannel === "undefined") return null;
-  try { return new BroadcastChannel(CHANNEL); } catch { return null; }
+  try { return new BroadcastChannel(name); } catch { return null; }
+}
+
+function post(name: string, data: unknown): void {
+  const ch = open(name);
+  if (!ch) return;
+  try { ch.postMessage(data); } finally { ch.close(); }
+}
+
+function subscribe<T extends { conversationId: string }>(name: string, cb: (info: T) => void): () => void {
+  const ch = open(name);
+  if (!ch) return () => {};
+  const handler = (e: MessageEvent) => { if (e.data?.conversationId) cb(e.data as T); };
+  ch.addEventListener("message", handler);
+  return () => { ch.removeEventListener("message", handler); ch.close(); };
 }
 
 export function broadcastComposeOptimistic(info: ComposeOptimistic): void {
-  const ch = open();
-  if (!ch) return;
-  try { ch.postMessage(info); } finally { ch.close(); }
+  post(CHANNEL, info);
 }
 
 export function subscribeComposeOptimistic(cb: (info: ComposeOptimistic) => void): () => void {
-  const ch = open();
-  if (!ch) return () => {};
-  const handler = (e: MessageEvent) => { if (e.data?.conversationId) cb(e.data as ComposeOptimistic); };
-  ch.addEventListener("message", handler);
-  return () => { ch.removeEventListener("message", handler); ch.close(); };
+  return subscribe(CHANNEL, cb);
+}
+
+export function broadcastComposeStarted(conversationId: string): void {
+  post(STARTED_CHANNEL, { conversationId });
+}
+
+export function subscribeComposeStarted(cb: (info: { conversationId: string }) => void): () => void {
+  return subscribe(STARTED_CHANNEL, cb);
 }

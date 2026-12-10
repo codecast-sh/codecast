@@ -30,7 +30,7 @@ import { MobileDrawer } from "./MobileDrawer";
 import { TeamSwitcher } from "./TeamSwitcher";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { ComposeHost } from "./ComposeHost";
-import { subscribeComposeOptimistic } from "../lib/composeBridge";
+import { subscribeComposeOptimistic, subscribeComposeStarted } from "../lib/composeBridge";
 import { NEW_SESSION_EVENT } from "../lib/utils";
 import { PanelLeft, PanelRight, Menu, SquareTerminal, ChevronLeft, ChevronRight } from "lucide-react";
 import { SetupPromptBanner } from "./SetupPromptBanner";
@@ -1038,6 +1038,10 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
   // falls back to the server pending_messages rail (never a lost message).
   useMountEffect(() => subscribeComposeOptimistic(({ conversationId, content, clientId }) => {
     useInboxStore.getState().addOptimisticMessage(conversationId, content, undefined, clientId);
+  }));
+  // A session started from the popup heads this window's recents, opened or not.
+  useMountEffect(() => subscribeComposeStarted(({ conversationId }) => {
+    useInboxStore.getState().recordRecentVisit({ kind: "session", key: conversationId });
   }));
 
   // Browser back/forward within the dashboard tab shell. Tab navigations push real

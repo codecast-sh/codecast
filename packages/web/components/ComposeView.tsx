@@ -13,7 +13,7 @@ import { KeyCap } from "./KeyboardShortcutsHelp";
 import { formatShortcutParts } from "../shortcuts";
 import { isElectron, bridge } from "../lib/desktop";
 import { resolveSessionSkills } from "../lib/sessionSkills";
-import { broadcastComposeOptimistic } from "../lib/composeBridge";
+import { broadcastComposeOptimistic, broadcastComposeStarted } from "../lib/composeBridge";
 import { agentDisplayName, isHostedAgentType } from "@codecast/shared/contracts";
 import { newConversationAgentType } from "../lib/defaultAgent";
 import { bindComposeLaunch, bindComposeStart, bindComposeTask, composeDraftContent, findKeptComposeDraft, type ComposeContext, type ComposeInstance } from "../store/composeSlice";
@@ -458,6 +458,10 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
     if (first && ready) settleHostedStart(ready, sessionId, first.clientId, (m) => toast.error(m));
     navIntentRef.current = navigate;
     const store = useInboxStore.getState();
+    // A session you start is one you went to, even when Enter leaves you
+    // where you were: it heads recents now (under the stub, which the rekey
+    // carries to the real id), not only once you open it.
+    store.recordRecentVisit({ kind: "session", key: store.getConvexId(sessionId) ?? sessionId });
     const resolveConvexId = async () => {
       if (isConvexId(sessionId)) return sessionId;
       return store.getConvexId(sessionId) ?? (await store.awaitConvexId(sessionId).catch(() => undefined));
@@ -495,6 +499,9 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
     }
     if (isElectron()) {
       const submit = bridge("composeSubmit");
+      // The popup's store is its own: the main window's recents learn of the
+      // session from this broadcast.
+      void resolveConvexId().then((convexId) => { if (convexId) broadcastComposeStarted(convexId); });
       // Enter → fire-and-forget: hide the popup + step out of the app now.
       if (!navigate) {
         // composeSubmit (hide popup + app.hide) only exists in builds that
