@@ -14435,7 +14435,7 @@ roleGroup
   .option("--team <name|id>", "Team workspace (default: this session's team, else the active workspace)")
   .option("--json", "Machine-readable output")
   .action(async (name: string, options: any) => {
-    const ws = await writeWorkspace(options.team);
+    const ws = await sessionWriteWorkspace(options.team);
     const reports_to = options.reportsTo ? await resolveOrgTarget(options.reportsTo, ws) : undefined;
     const project_ids = await Promise.all((options.project as string[]).map((r) => resolveProjectId(r)));
     const plan_ids = await Promise.all((options.plan as string[]).map((r) => resolvePlanId(r)));
@@ -15097,7 +15097,7 @@ org
   .option("--charter <text>", stdinText("One or two sentences on what the role owns"))
   .option("--json", "Machine-readable output")
   .action(async (name: string, options: any) => {
-    const ws = await writeWorkspace(options.team);
+    const ws = await sessionWriteWorkspace(options.team);
     const reports_to = options.reportsTo ? await resolveOrgTarget(options.reportsTo, ws) : undefined;
     const role = await cliPost("/cli/org/create", { ...workspaceArgs(ws), name, handle: options.handle, reports_to, charter: options.charter, from_session: callingSession() });
     if (options.json) { console.log(JSON.stringify(role, null, 2)); return; }
@@ -15156,7 +15156,7 @@ org
   .option("-y, --yes", "Skip the confirmation")
   .option("--json", "Machine-readable output")
   .action(async (options: any) => {
-    const ws = await writeWorkspace(options.team);
+    const ws = await sessionWriteWorkspace(options.team);
     const body = { ...workspaceArgs(ws), from_session: callingSession() };
     const preview = await cliPost("/cli/org/reset", { ...body, dry_run: true });
     const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -15323,7 +15323,7 @@ chat
     // A WRITE resolves its workspace here and sends it explicitly. Letting the
     // server fall back to users.active_team_id is how `cast chat new` once put
     // a channel in team Union while the shell context said codecast.
-    const ws = await writeWorkspace(options.team ?? workspaceArgs(await sessionWorkspace()).team_id, { teamRequired: true });
+    const ws = await sessionWriteWorkspace(options.team, { teamRequired: true });
     const result = await cliPost("/cli/chat/create-channel", {
       ...workspaceArgs(ws), name, topic: options.topic,
       ...(options.community ? { kind: "community" } : options.private ? { kind: "private" } : {}),
@@ -17252,6 +17252,8 @@ async function requireOrgFeatureHook(_group: Command, actionCommand: Command): P
 
 /** Workspace for an org, role, anchor or chat read: --team, else the calling session's team, else the pointer (sessionTeamStamp). */
 async function sessionWorkspace(team?: string) { return readWorkspace(team, team ? null : await sessionTeamStamp(tryCliPost, callingSession())); }
+/** The same default for a create or reset: --team, else the calling session's team, else the pointer. */
+async function sessionWriteWorkspace(team?: string, opts?: { teamRequired?: boolean }) { return writeWorkspace(team ?? workspaceArgs(await sessionWorkspace()).team_id, opts); }
 
 /** Workspace for a READ. Defaults through the canonical pointer. */
 async function readWorkspace(explicitTeam?: string, sessionStamp?: string | null): Promise<Workspace> {
