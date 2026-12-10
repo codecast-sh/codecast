@@ -28,9 +28,12 @@ export interface AskResult {
 }
 
 /** When a side answer still pending is settled failed (convex sideAnswers.expire),
- *  and when the web stops showing it as coming. The read is bounded well inside
- *  this (convex sessionAsk.ts: a 120s scan, 20s and 90s model calls). */
-export const SIDE_ANSWER_EXPIRE_MS = 10 * 60 * 1000;
+ *  and when the web stops showing it as coming and offers Ask again. The read
+ *  stays inside 300s (convex sessionAsk.ts: a 120s scan, 20s and 90s model
+ *  calls), so a row pending past that is not being answered: its action died
+ *  without settling, or the answer never reached this window. A late settle
+ *  still replaces the failure with the answer. */
+export const SIDE_ANSWER_EXPIRE_MS = 5 * 60 * 1000;
 
 /** A side answer (`/btw` in the composer, convex/sideAnswers.ts): one person's
  *  question about a conversation and the cheap model's answer, private to the
