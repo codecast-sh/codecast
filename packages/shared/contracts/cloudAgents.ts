@@ -451,6 +451,12 @@ export interface CloudAgentSetupRules {
 interface CloudAgentSetupKindInfo extends CloudAgentSetupRules { copy: CloudAgentProblemInfo | null }
 
 const CREDENTIAL: CloudAgentSetupKindInfo = { pauses: "any", liftedBySignIn: true, copy: null };
+/**
+ * Credentials the provider refused: asking again with the same sign-in only
+ * hears the same refusal, so a held message waits on the lane's own check
+ * (every mirror pass) or a passing sign-in check, never a send of its own.
+ */
+const REFUSED_CREDENTIAL: CloudAgentSetupKindInfo = { ...CREDENTIAL, blocksSend: true };
 /** The copy of a setup problem whose kind says nothing more (a repository to give access to), and what the web falls back on for one with no kind. */
 export const CLOUD_AGENT_SETUP_NEEDED: CloudAgentProblemInfo = { heading: "setup needed", held: "needs setup", until: () => "this is fixed" };
 
@@ -464,7 +470,7 @@ export const CLOUD_AGENT_CHANGED_PROBE_MS = 5 * 60_000;
  */
 const CLOUD_AGENT_SETUP_KIND_INFO: Record<CloudAgentSetupKind, CloudAgentSetupKindInfo> = {
   key_missing: CREDENTIAL,
-  key_invalid: CREDENTIAL,
+  key_invalid: REFUSED_CREDENTIAL,
   repo: { pauses: "list", copy: CLOUD_AGENT_SETUP_NEEDED },
   access: { pauses: "list", liftedBySignIn: true, copy: { heading: "access needed", held: "no access", until: (spec) => `${spec.label} lets this account in` } },
   // Nothing is read or sent until a check passes: codecast never guesses at an answer it can't read.
