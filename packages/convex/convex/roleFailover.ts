@@ -12,7 +12,7 @@
 // back. With no host to move to, the owner gets the line once and nothing
 // moves.
 import { v } from "convex/values";
-import { internalMutation, mutation } from "./functions";
+import { internalMutation, internalQuery, mutation } from "./functions";
 import type { Id } from "./_generated/dataModel";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { isBelowMinimum } from "@platform/flags";
@@ -113,14 +113,36 @@ async function queuedCount(ctx: any, conversationId: Id<"conversations">): Promi
   return n;
 }
 
+/** Whether `device` is a machine of the role's own workspace for its owner
+ *  (ct-108562: a personal lead once moved onto a Union box and ran under a
+ *  teammate). A personal role: the owner's own machines. A team role: the
+ *  owner's own machines not shared only to other teams, machines shared to
+ *  that team, and that team's agent boxes (listTeamMachines, the same set). */
+async function inRoleWorkspace(ctx: any, role: any, ownerId: Id<"users">, device: { user_id: Id<"users">; device_id: string }): Promise<boolean> {
+  const own = String(device.user_id) === String(ownerId);
+  const teamId = role.scope_type === "team" ? role.team_id : null;
+  if (!teamId) return own;
+  const sharedTo = (await ctx.db.query("device_shares")
+    .withIndex("by_user_device", (q: any) => q.eq("user_id", device.user_id).eq("device_id", device.device_id)).collect())
+    .map((s: any) => String(s.team_id));
+  if (sharedTo.includes(String(teamId))) return true;
+  if (own) return sharedTo.length === 0;
+  const runner = await ctx.db.get(device.user_id);
+  return !!runner?.is_bot && String(runner.team_id) === String(teamId);
+}
+
 /** The machines `ownerId` may move this session to, each with what the move
  *  would check: their own, and a team machine only for a session they own
- *  (performReparentSessionToDevice refuses the rest). */
-async function candidateHosts(ctx: any, ownerId: Id<"users">, conv: any): Promise<any[]> {
+ *  (performReparentSessionToDevice refuses the rest), and of those only the
+ *  ones of the role's own workspace. */
+async function candidateHosts(ctx: any, ownerId: Id<"users">, conv: any, role: any): Promise<any[]> {
   const own = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", ownerId)).collect();
-  const ownsIt = (await checkConversationAccess(ctx, ownerId, conv)) === "owner";
-  const team = ownsIt ? (await listTeamMachines(ctx, ownerId)).map((m) => m.device) : [];
-  return [...own, ...team];
+  const teamId = role.scope_type === "team" ? role.team_id : null;
+  const ownsIt = teamId && (await checkConversationAccess(ctx, ownerId, conv)) === "owner";
+  const team = ownsIt ? (await listTeamMachines(ctx, ownerId, { teamId })).map((m) => m.device) : [];
+  const out: any[] = [];
+  for (const d of [...own, ...team]) if (await inRoleWorkspace(ctx, role, ownerId, d)) out.push(d);
+  return out;
 }
 
 const hostOf = (d: any) => ({ device_id: d.device_id as string, label: (d.label as string) || d.device_id, user_id: d.user_id as Id<"users"> });
@@ -164,7 +186,7 @@ export async function performRoleFailover(ctx: any, role: any, now: number, minC
 
   const ownerId = await roleOwnerOf(ctx, role);
   const mayMove = (await userCanAdminRole(ctx, ownerId, role)) && !!(await findPullableConversation(ctx, ownerId, String(conv._id)));
-  const host = mayMove ? pickFailoverHost(await candidateHosts(ctx, ownerId, conv), conv.owner_device_id, { now, minCliVersion }) : null;
+  const host = mayMove ? pickFailoverHost(await candidateHosts(ctx, ownerId, conv, role), conv.owner_device_id, { now, minCliVersion }) : null;
   const from = device ? hostOf(device) : { device_id: conv.owner_device_id, label: conv.owner_device_id, user_id: conv.user_id };
   const anchor = role.anchor_id ? await ctx.db.get(role.anchor_id) : null;
 
@@ -203,6 +225,24 @@ export async function performRoleFailoverSweep(ctx: any, now = Date.now()): Prom
   }
   return { checked: roles.length, outcomes };
 }
+
+/** The roles a failover left on a machine outside their own workspace (the
+ *  rule before ct-108562 picked any team machine shared with the owner): each
+ *  still carries `failover.to`, so its row and header offer Move back. Run
+ *  read-only: `packages/convex/run.sh roleFailover:crossWorkspaceMoves`. */
+export const crossWorkspaceMoves = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const roles: any[] = await ctx.db.query("org_roles").filter((q: any) => q.eq(q.field("status"), "active")).take(SWEEP_ROLES_CAP);
+    const out: Array<{ handle: string; short_id: string; scope: string; at: number; from: string; to: string }> = [];
+    for (const role of roles) {
+      const to = role.failover?.to;
+      if (!to || (await inRoleWorkspace(ctx, role, role.failover.owner_user_id, to))) continue;
+      out.push({ handle: role.handle, short_id: role.short_id, scope: role.scope_type === "team" ? `team:${role.team_id}` : `user:${role.scope_user_id}`, at: role.failover.at, from: role.failover.from.label, to: to.label });
+    }
+    return out;
+  },
+});
 
 export const sweep = internalMutation({
   args: {},

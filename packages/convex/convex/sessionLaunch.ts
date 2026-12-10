@@ -12,10 +12,14 @@ import { addSessionOwnerRow, isSessionOwner, syncPrimaryOwnerCache } from "./ses
  * `canEdit` is whether the viewer may annotate the machine (its SSH host): a
  * team admin for an agent box, which has no person behind it; nobody for a
  * teammate's machine, which its owner manages on their own page.
+ *
+ * `teamId` keeps only that one team's machines: a session of one workspace
+ * runs only on machines of that workspace.
  */
-export async function listTeamMachines(ctx: { db: any }, userId: Id<"users">) {
-  const memberships = await ctx.db.query("team_memberships")
-    .withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
+export async function listTeamMachines(ctx: { db: any }, userId: Id<"users">, opts: { teamId?: Id<"teams"> } = {}) {
+  const memberships = (await ctx.db.query("team_memberships")
+    .withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect())
+    .filter((m: any) => !opts.teamId || String(m.team_id) === String(opts.teamId));
   const machines: Array<{ device: any; runner: any; teamId: Id<"teams">; canEdit: boolean }> = [];
   const seen = new Set<string>();
   const add = (device: any, runner: any, teamId: Id<"teams">, canEdit: boolean) => {

@@ -38,6 +38,7 @@ import { withOwnerShown } from "../../lib/withOwner";
 import "./modernSessionCard.css";
 import { PriorityRankChip } from "./PriorityRankChip";
 import { useQueuedPlace } from "../../hooks/useWorkQueue";
+import { StandingFailoverLine } from "../org/RoleFailoverNote";
 
 // The inbox session card in the Modern style: the same props as SessionCardView
 // (SessionCard chooses between them by the person's style), drawn for a glance.
@@ -95,6 +96,7 @@ export function ModernSessionCardView({
   coOwners = null,
   anchorIdentity,
   placeDevice,
+  failoverRole,
   thumbSrc,
   ship = null,
   activity = null,
@@ -389,6 +391,7 @@ export function ModernSessionCardView({
           {chips}
         </div>
         <AssignedPingStrip session={session} now={now} onAckAssignment={onAckAssignment} />
+        {failoverRole && <StandingFailoverLine role={failoverRole} className="mr-5 mt-1.5 ml-7" />}
       </div>
       {hasThumb && (
         <button
