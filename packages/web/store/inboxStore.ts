@@ -277,6 +277,7 @@ import { pathOnMyMachines, savedDefaultProject, wakesOnUse, type MachineCandidat
 import type { DeviceNameSource } from "@codecast/shared/contracts";
 import { priorityRankOfForFilters, type PriorityRankOf } from "./priorityChips";
 export { cardPriorityRankOf, priorityChipRows, priorityRankOfFromState, type PriorityRankOf } from "./priorityChips";
+import { chipBucketFilters, chipProjectFilters, passesFilterTerms, toggleTermList, writeBucketTerms, writeProjectTerms, type BucketFilterTerm, type ProjectFilterTerm } from "./filterTerms";
 import { machineChipKey, priorityChipKeysOf, projectAxisLabel, projectAxisNoun, projectChipLabel, workProjectChipKey, workProjectOf, workspaceChipKeyOf, workspaceChipName, type WorkProjectSource } from "./workProjects";
 import { pendingJoinRow } from "../lib/teamMachines";
 import { browserTabsByConversation, groupSessionsByBrowser, type BrowserTabRow } from "./browserTabsView";
@@ -1962,8 +1963,9 @@ export type DocDetail = DocItem & {
 };
 
 import type { KeyBindingOverride } from "@codecast/shared/contracts/keyBindings";
-export type { TaskViewPrefs, DocViewPrefs, PlanViewPrefs, SavedView, SavedViewRow, InboxViewMode, ClientLayouts, ClientDismissed, ClientTips } from "./clientPrefsTypes";
-import type { TaskViewPrefs, DocViewPrefs, PlanViewPrefs, DecisionViewPrefs, DecisionRowStamps, SavedView, SavedViewRow, InboxViewMode, ClientLayouts, ClientDismissed, ClientTips } from "./clientPrefsTypes";
+export type { TaskViewPrefs, DocViewPrefs, PlanViewPrefs, SavedView, SavedViewRow, InboxViewMode, InboxGroup, InboxSort, ClientLayouts, ClientDismissed, ClientTips } from "./clientPrefsTypes";
+import type { TaskViewPrefs, DocViewPrefs, PlanViewPrefs, DecisionViewPrefs, DecisionRowStamps, SavedView, SavedViewRow, InboxViewMode, InboxGroup, InboxSort, ClientLayouts, ClientDismissed, ClientTips } from "./clientPrefsTypes";
+import { arrangeOfMode, arrangeRows, modeOfArrange, nextInboxGroup, resolveInboxArrange, resolveInboxOldestFirst, resolveInboxViewMode, type InboxArrange } from "./inboxArrange";
 import { showsModern } from "../lib/modernStyle";
 
 /** What the header slide-over shows (components/anchor/AnchorPanel). */
@@ -2318,8 +2320,12 @@ export type ClientUI = HuddleClientUI & import("../lib/sessionStarts").StartsCli
   // Successor to inbox_flat_view: see InboxViewMode. The legacy boolean is kept
   // coherent (true for either flat mode) so older readers still flatten. Ctrl+, cycles.
   inbox_view_mode?: InboxViewMode;
-  // The flat views (Updated, Created) list oldest first instead of newest
-  // first. Read through resolveInboxOldestFirst.
+  // Successor to inbox_view_mode: the grouping and the sort inside each group
+  // (store/inboxArrange resolveInboxArrange, which falls back to the mode).
+  inbox_group?: InboxGroup;
+  inbox_sort?: InboxSort;
+  // The time sorts (Recent, Created) list oldest first instead of newest
+  // first. Read through resolveInboxArrange.
   inbox_sort_oldest_first?: boolean;
   // Per-user manual order for the "time" view: a SPARSE map of conversation id →
   // sort key, where the key lives in the SAME epoch-ms space as started_at. Rows
@@ -5247,7 +5253,7 @@ export function resolveComposeProjectPath(opts: {
   // Exclude-mode chip: "everything but this project" expresses no preference
   // for where a NEW session should live, so the filter neither vetoes the
   // conversation's path nor seeds its own.
-  chipFilterExclude?: boolean;
+  projectFilterExclude?: boolean;
   recentProjects?: Array<{ path: string; team_id?: string | null }>;
   machineRoster?: Array<Pick<MachineCandidate, "local_project_roots">>;
   teamId?: string | null;
@@ -5260,8 +5266,8 @@ export function resolveComposeProjectPath(opts: {
   const teamPath = teamId
     ? recentProjects?.find((p) => p.team_id != null && String(p.team_id) === teamId && (!machineRoster || pathOnMyMachines(machineRoster, p.path)))?.path
     : undefined;
-  const activeProjectFilter = opts.chipFilterExclude ? null : opts.activeProjectFilter;
-  const activeProjectPath = opts.chipFilterExclude ? null : opts.activeProjectPath;
+  const activeProjectFilter = opts.projectFilterExclude ? null : opts.activeProjectFilter;
+  const activeProjectPath = opts.projectFilterExclude ? null : opts.activeProjectPath;
   // Only a folder chip names a folder; a project or machine chip leaves the
   // conversation's own folder free to seed.
   const rawConvPath =
@@ -5302,7 +5308,7 @@ export function defaultNewSessionPath(st: {
   currentConversation: { projectPath?: string; gitRoot?: string };
   activeProjectFilter?: string | null;
   activeProjectPath?: string | null;
-  chipFilterExclude?: boolean;
+  projectFilterExclude?: boolean;
   recentProjects?: Array<{ path: string; team_id?: string | null }>;
   machineRoster?: Array<Pick<MachineCandidate, "local_project_roots">>;
   clientState?: { ui?: { default_project?: string | null } | null };
@@ -5313,7 +5319,7 @@ export function defaultNewSessionPath(st: {
     conversation: st.currentConversation,
     activeProjectFilter: st.activeProjectFilter,
     activeProjectPath: st.activeProjectPath,
-    chipFilterExclude: st.chipFilterExclude,
+    projectFilterExclude: st.projectFilterExclude,
     recentProjects: st.recentProjects,
     machineRoster: st.machineRoster,
   });
@@ -5326,12 +5332,12 @@ export function defaultNewSessionPath(st: {
 // exclude chip ("everything but X") is a hide, not a place to start work.
 export function bucketProjectPath(state: {
   activeBucketFilter: string | null;
-  chipFilterExclude: boolean;
+  bucketFilterExclude: boolean;
   sessions: Record<string, InboxSession>;
   bucketAssignments: Record<string, BucketAssignmentItem>;
   machineRoster?: Array<Pick<MachineCandidate, "local_project_roots">>;
 }): string | undefined {
-  if (!state.activeBucketFilter || state.chipFilterExclude) return undefined;
+  if (!state.activeBucketFilter || state.bucketFilterExclude) return undefined;
   const bucketByConv = convBucketMap(state.bucketAssignments);
   let best: InboxSession | undefined;
   for (const s of Object.values(state.sessions)) {
@@ -5802,29 +5808,8 @@ export function resolveInboxCompact(ui: { inbox_compact?: boolean; visual_style?
   return ui?.inbox_compact ?? resolveVisualStyle(ui) === "minimal";
 }
 
-// Resolve the active inbox view mode from client UI state. Shared by the
-// inboxViewMode getter and computeVisualOrder so every consumer agrees on
-// which ordering is on screen. With no view chosen, a workspace with
-// Priorities on opens on the Priorities view and every other one on the
-// grouped view. A stored Priorities view in a workspace with Priorities off
-// reads as the grouped view, so nothing sorts or labels by the cached ranks
-// there.
-export type InboxViewModeSource = {
-  clientState?: { ui?: { inbox_view_mode?: InboxViewMode; inbox_flat_view?: boolean; active_team_id?: string | null } };
-  teams?: readonly unknown[] | null;
-};
-export function resolveInboxViewMode(s: InboxViewModeSource): InboxViewMode {
-  const ui = s.clientState?.ui;
-  const mode = ui?.inbox_view_mode ?? (ui?.inbox_flat_view ? "time" : "priorities");
-  if (mode === "priorities" && !workspaceFeatureEnabled((s.teams ?? []) as Parameters<typeof workspaceFeatureEnabled>[0], ui?.active_team_id, "priorities")) return "grouped";
-  return mode;
-}
-
-// Whether the flat views list oldest first. Shared by the panel's render and
-// computeVisualOrder so Ctrl+J/K walks the order on screen.
-export function resolveInboxOldestFirst(ui: { inbox_sort_oldest_first?: boolean } | undefined): boolean {
-  return ui?.inbox_sort_oldest_first ?? false;
-}
+// Group, Sort and the structural view mode they draw live in store/inboxArrange.
+export { resolveInboxArrange, resolveInboxViewMode, resolveInboxOldestFirst, type InboxArrange } from "./inboxArrange";
 
 // Resolve the "show old sessions" toggle from client UI state. Shared by the
 // panel, the sidebar/dashboard badges, keyboard nav and mobile so every
@@ -5934,92 +5919,8 @@ function newestFirstComparator(mode: "time" | "recent", manualOrder?: Record<str
   };
 }
 
-// One term of the label filter: a label id plus polarity. The active filter is
-// an ordered list of these — head = (activeBucketFilter, chipFilterExclude),
-// tail = extraBucketFilters (shift-added chips). The list is assembled at read
-// time by chipBucketFilters, never stored twice.
-export type BucketFilterTerm = { id: string; exclude: boolean };
-
-// The full label filter as a list. Invariant (kept by the setters): the tail
-// is nonempty only while a head exists, so single-chip readers that only know
-// activeBucketFilter (label inheritance on create, workbench capture, project
-// seeding) keep meaning "the focused chip" untouched.
-export function chipBucketFilters(state: {
-  // Optional to match every caller's narrowed state shape (computeVisualOrder
-  // declares both as optional); absent reads the same as "no chip focused".
-  activeBucketFilter?: string | null;
-  chipFilterExclude?: boolean;
-  extraBucketFilters?: readonly BucketFilterTerm[];
-}): BucketFilterTerm[] {
-  if (!state.activeBucketFilter) return [];
-  return [{ id: state.activeBucketFilter, exclude: !!state.chipFilterExclude }, ...(state.extraBucketFilters ?? [])];
-}
-
-// One term of the project filter: the project NAME is the id (what the chip
-// shows and what sessions match on), plus the directory the chip resolved to
-// so a focused project can seed new sessions. Same head/tail shape as labels —
-// head = (activeProjectFilter, activeProjectPath, chipFilterExclude), tail =
-// extraProjectFilters.
-export type ProjectFilterTerm = BucketFilterTerm & { path: string | null };
-
-// The full project filter as a list — the project twin of chipBucketFilters,
-// with the same head invariant (the tail is nonempty only while a head exists).
-export function chipProjectFilters(state: {
-  activeProjectFilter?: string | null;
-  activeProjectPath?: string | null;
-  chipFilterExclude?: boolean;
-  extraProjectFilters?: readonly ProjectFilterTerm[];
-}): ProjectFilterTerm[] {
-  if (!state.activeProjectFilter) return [];
-  return [
-    { id: state.activeProjectFilter, path: state.activeProjectPath ?? null, exclude: !!state.chipFilterExclude },
-    ...(state.extraProjectFilters ?? []),
-  ];
-}
-
-// One shift-click step over a (head, tail) term list — the same arithmetic for
-// both chip axes. Same id + same polarity = remove; same id + other polarity =
-// flip in place; new id = append to the tail. Removing the head promotes the
-// first tail term so the head invariant holds (extras never outlive the head).
-export function toggleFilterTerm<T extends BucketFilterTerm>(
-  head: T,
-  extras: readonly T[],
-  term: T,
-): { head: T | null; extras: T[] } {
-  if (head.id === term.id) {
-    if (head.exclude === term.exclude) {
-      const [next, ...rest] = extras;
-      return { head: next ?? null, extras: rest };
-    }
-    return { head: term, extras: [...extras] };
-  }
-  const at = extras.findIndex((t) => t.id === term.id);
-  if (at < 0) return { head, extras: [...extras, term] };
-  if (extras[at].exclude === term.exclude) return { head, extras: extras.filter((t) => t.id !== term.id) };
-  return { head, extras: extras.map((t) => (t.id === term.id ? term : t)) };
-}
-
-// Does `id` pass a polarity-carrying term list? With any include terms the id
-// must be one of them (a session has ONE label and ONE project, so includes
-// are a union); with only excludes it must miss every one. An empty list
-// passes everything. ONE predicate for labels and projects alike.
-export function passesFilterTerms(terms: readonly BucketFilterTerm[] | undefined, id: string | undefined | readonly string[]): boolean {
-  if (!terms?.length) return true;
-  // A session answers to several keys on the project axis (its folder and
-  // its project, projectAxisKeys): it matches a term when any key does.
-  const has = (termId: string) => (typeof id === "string" || id === undefined ? termId === id : id.includes(termId));
-  let hasInclude = false;
-  let matchedExclude = false;
-  for (const term of terms) {
-    if (!term.exclude) {
-      hasInclude = true;
-      if (has(term.id)) return true;
-    } else if (has(term.id)) {
-      matchedExclude = true;
-    }
-  }
-  return hasInclude ? false : !matchedExclude;
-}
+// The filter's term lists, predicate and draft writers live in store/filterTerms.
+export { chipBucketFilters, chipProjectFilters, passesFilterTerms, toggleTermList, filterTermKind, type BucketFilterTerm, type ProjectFilterTerm, type FilterKind, type FilterAxis } from "./filterTerms";
 
 /** The keys a session answers to on the project chip axis: its folder's name,
  *  `pj:<id>` for the project it works in, `mc:<device>` for the machine
@@ -6237,19 +6138,20 @@ export function visualOrderViewSig(state: {
   teams?: readonly unknown[] | null;
   activeProjectFilter?: string | null;
   activeBucketFilter?: string | null;
-  chipFilterExclude?: boolean;
+  bucketFilterExclude?: boolean;
+  projectFilterExclude?: boolean;
   extraBucketFilters?: readonly BucketFilterTerm[];
   extraProjectFilters?: readonly ProjectFilterTerm[];
   showFavorites?: boolean;
   teamInboxIds?: Set<string>;
 }): string {
   const ui = state.clientState.ui;
-  const terms = (list?: readonly BucketFilterTerm[]) => (list ?? []).map((t) => `${t.exclude ? "-" : "+"}${t.id}`).join(",");
+  const terms = (list?: readonly BucketFilterTerm[]) => list.map((t) => `${t.exclude ? "-" : "+"}${t.id}`).join(",");
+  const { group, sort, oldestFirst } = resolveInboxArrange(state);
   return [
-    resolveInboxViewMode(state), resolveShowOld(ui), ui?.inbox_scope ?? "mine", resolveShowSubagents(ui), resolveSubagentFilter(ui),
-    state.activeProjectFilter ?? "", state.activeBucketFilter ?? "", !!state.chipFilterExclude,
-    terms(state.extraBucketFilters), terms(state.extraProjectFilters), !!state.showFavorites, state.teamInboxIds?.size ?? 0,
-    nestsWorkers(ui), resolveInboxOldestFirst(ui),
+    group, sort, resolveShowOld(ui), ui?.inbox_scope ?? "mine", resolveShowSubagents(ui), resolveSubagentFilter(ui),
+    terms(chipProjectFilters(state)), terms(chipBucketFilters(state)), !!state.showFavorites, state.teamInboxIds?.size ?? 0,
+    nestsWorkers(ui), oldestFirst,
   ].join("|");
 }
 
@@ -6284,7 +6186,8 @@ function visualOrderOf(state: {
   currentSessionId?: string | null;
   pendingSessionCreates: Record<string, unknown>;
   activeBucketFilter?: string | null;
-  chipFilterExclude?: boolean;
+  bucketFilterExclude?: boolean;
+  projectFilterExclude?: boolean;
   extraBucketFilters?: readonly BucketFilterTerm[];
   bucketAssignments: Record<string, BucketAssignmentItem>;
   buckets: Record<string, BucketItem>;
@@ -7431,22 +7334,20 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   dropRows: (key: string, ids: string[]) => void;
 
   // -- Active project scope (non-persisted, resets on reload) --
-  // The project filter is a LIST like the label filter: this head chip plus
-  // the shift-added tail (see chipProjectFilters). Mutually exclusive with the
-  // label axis — the chip row is ONE filter.
+  // The project-axis filter (store/filterTerms): this head term plus the
+  // ⇧-added tail, each term with its own exclude flag. It ANDs with the label
+  // axis. A non-null name replaces the WHOLE filter, label axis included;
+  // null clears this axis only.
   activeProjectPath: string | null;
   activeProjectFilter: string | null;
-  setActiveProjectFilter: (name: string | null, path?: string | null, exclude?: boolean, extras?: ProjectFilterTerm[]) => void;
-  // Shift-added project terms beyond the head chip, each with its own polarity.
-  // Invariant: nonempty only while activeProjectFilter is set (the setters
-  // keep it), so head-only readers never see a filter they can't represent.
+  projectFilterExclude: boolean;
+  setActiveProjectFilter: (name: string | null, path?: string | null, exclude?: boolean) => void;
+  // Invariant: nonempty only while activeProjectFilter is set (writeProjectTerms keeps it).
   extraProjectFilters: ProjectFilterTerm[];
-  // The shift-click gesture on a project chip — the twin of toggleBucketFilterTerm.
+  // The ⇧-click gesture: toggle one project-axis term, leaving the label axis be.
   toggleProjectFilterTerm: (name: string, path: string | null, exclude: boolean) => void;
-  // Whether the HEAD chip (project or bucket) is in exclude mode —
-  // "everything but this" instead of "only this". Click toggles include;
-  // exclude is entered only via ⌥/Alt-click or the chip's context menu.
-  chipFilterExclude: boolean;
+  // Replace the whole filter, both axes at once (history restore, layouts).
+  setChipFilter: (labels: readonly BucketFilterTerm[], projects: readonly ProjectFilterTerm[]) => void;
 
   // -- Capability library --
   // What every machine reports it has (fleet mirror, server truth).
@@ -7550,22 +7451,24 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   // -- Manual session buckets --
   buckets: Record<string, BucketItem>;
   bucketAssignments: Record<string, BucketAssignmentItem>;
-  // Mutually exclusive with activeProjectFilter: the chip row is ONE filter
-  // axis. The label filter itself is a LIST — this head chip plus the
-  // shift-added tail below (see chipBucketFilters).
+  // The label-axis filter, the project axis's twin (head + ⇧-added tail, each
+  // term with its own exclude flag). A non-null id replaces the WHOLE filter.
   activeBucketFilter: string | null;
-  setActiveBucketFilter: (bucketId: string | null, exclude?: boolean, extras?: BucketFilterTerm[]) => void;
-  // Shift-added label terms beyond the head chip, each with its own polarity.
-  // Invariant: nonempty only while activeBucketFilter is set (the setters keep
-  // it), so head-only readers never see a filter they can't represent.
+  bucketFilterExclude: boolean;
+  setActiveBucketFilter: (bucketId: string | null, exclude?: boolean) => void;
+  // Invariant: nonempty only while activeBucketFilter is set (writeBucketTerms keeps it).
   extraBucketFilters: BucketFilterTerm[];
-  // The shift-click gesture: toggle one label term in/out of the filter list.
-  // No active label filter → behaves like a plain click (becomes the head).
+  // The ⇧-click gesture: toggle one label term, leaving the project axis be.
   toggleBucketFilterTerm: (bucketId: string, exclude: boolean) => void;
-  // Panel view mode with back-compat for the pre-bucket inbox_flat_view bool.
+  // The structural view mode (resolveInboxViewMode) and its legacy setter,
+  // which writes the Group and Sort the mode meant.
   inboxViewMode: () => InboxViewMode;
   setInboxViewMode: (mode: InboxViewMode) => void;
+  // The two synced arrangement prefs (store/inboxArrange).
+  setInboxGroup: (group: InboxGroup) => void;
+  setInboxSort: (sort: InboxSort) => void;
   setInboxOldestFirst: (oldestFirst: boolean) => void;
+  // Ctrl+,: the next grouping the panel offers, keeping the sort.
   cycleInboxViewMode: () => void;
   /** Drag-to-reorder in the "time" view: pin each id at its key (epoch-ms
    *  space). Several cards' sort keys in one write: one drag, one undo entry. */
@@ -14009,7 +13912,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
   },
 
   freezeRecentForNav: () => {
-    if (resolveInboxViewMode(get()) !== "recent") return;
+    const { group, sort } = resolveInboxArrange(get());
+    if (group !== "none" || sort !== "recent") return;
     // Snapshot the live order once; later presses within the window just re-arm
     // the thaw timer so the same frozen order keeps being walked.
     if (!get().recentFreezeOrder) {
