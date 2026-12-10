@@ -13,7 +13,8 @@ import { ChevronRight } from "lucide-react";
 import { onPrHead, type ShippingRun, type ShippingShipper } from "@codecast/shared/contracts/deployTargets";
 import { normalizeRepository } from "@codecast/shared/contracts";
 import type { CheckoutRow } from "@codecast/shared/contracts/checkouts";
-import { CHANGE_STEPS, ago, byUrgency, openPrs, prState, prStepper, repositoryOfRun, runOwner, runState, runWordTarget, shippingRuns, stepper, trackFor, type CardId, type OpenPr } from "../../lib/deploys/board";
+import { CHANGE_STEPS, ago, byUrgency, openPrs, prState, prStepper, repositoryOfRun, runOwner, runState, runWordTarget, shippingRuns, stepper, trackFor, type CardId, type OpenPr, type RunWordTarget } from "../../lib/deploys/board";
+import { runHref } from "../../lib/decisionLinks";
 import { prMatches, runMatches, type DeployFocus } from "../../lib/deploys/focus";
 import { EntityIdPill } from "../EntityIdPill";
 import { usePullRequestRun } from "../../hooks/useSyncWorkflows";
@@ -160,11 +161,16 @@ export function DecisionWord({ id, word }: { id: string; word: string }) {
   return <Link href={`/decisions/${id}`} className="dpp-decide" data-deploy-decision={id}>{word}</Link>;
 }
 
-/** A run's state word, opening what it waits on (board runWordTarget) when it waits on someone. */
-export function RunWord({ to, word }: { to: { decision: string } | { session: string }; word: string }) {
+/** A run's state word, opening what it waits on, or why it stopped (board runWordTarget). */
+export function RunWord({ to, word }: { to: RunWordTarget; word: string }) {
   if ("decision" in to) return <DecisionWord id={to.decision} word={word} />;
+  if ("run" in to) return <Link href={runHref(to.run)} className="dpp-decide" data-deploy-stopped={to.run}>{word}</Link>;
   return <Link href={`/conversation/${to.session}`} className="dpp-decide" data-deploy-asking={to.session}>{word}</Link>;
 }
+
+/** Where a run's target opens (board runWordTarget). */
+export const runTargetHref = (to: RunWordTarget) =>
+  "decision" in to ? `/decisions/${to.decision}` : "run" in to ? runHref(to.run) : `/conversation/${to.session}`;
 
 /** An open pull request no run carries: its title opens its page; the stepper reads what GitHub says of it, and the
  *  review a codecast run's reviewer gave on its head, as the PR's page does (PRShipStrip). */

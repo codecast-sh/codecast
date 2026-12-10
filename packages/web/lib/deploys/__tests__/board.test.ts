@@ -258,6 +258,13 @@ describe("what a run's state word opens", () => {
     expect(runWordTarget(run("p", { status: "paused", gate_decision_short_id: "sd-9" }), null)).toEqual({ decision: "sd-9" });
     expect(runWordTarget(run("r"), null)).toBeNull();
   });
+  test("a stopped run opens the decision whose dismissal or withdrawal stopped it, else its own page (ct-108045)", () => {
+    const stopped = (status: string | null, id: string | null = "sd-6") => run("f", { status: "failed", fail_reason: "gate dismissed", gate_decision_short_id: id, gate_decision_status: status });
+    expect(runWordTarget(stopped("dismissed"), null)).toEqual({ decision: "sd-6" });
+    expect(runWordTarget(stopped("withdrawn"), null)).toEqual({ decision: "sd-6" });
+    expect(runWordTarget(stopped("answered"), null)).toEqual({ run: "f" });
+    expect(runWordTarget(stopped(null, null), null)).toEqual({ run: "f" });
+  });
 });
 
 describe("crediting a commit to the session that pressed Ship", () => {
