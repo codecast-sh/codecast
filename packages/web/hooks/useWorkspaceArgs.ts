@@ -35,7 +35,7 @@ export function useWorkspaceArgs(): WorkspaceArgs {
   // in this project". Without this guard, excluding a project would narrow
   // those panes to ONLY it, the inverse of the chip.
   const activeProjectPath = useInboxStore(
-    (s) => (s.chipFilterExclude ? null : s.activeProjectPath)
+    (s) => (s.projectFilterExclude ? null : s.activeProjectPath)
   );
   const initialized = useInboxStore((s) => s.clientStateInitialized);
 

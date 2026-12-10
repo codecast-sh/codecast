@@ -194,7 +194,7 @@ describe("capturing the chip", () => {
   it("records the live bucket by id AND name — a shared layout resolves either way", () => {
     const filter = chipFilterOf({
       activeBucketFilter: "b1",
-      chipFilterExclude: true,
+      bucketFilterExclude: true,
       buckets: bucketMap({ b1: "triage" }),
     });
     expect(filter).toEqual({ bucket: { id: "b1", name: "triage" }, exclude: true });
@@ -256,7 +256,7 @@ describe("matching the chip (the active highlight)", () => {
     expect(matchesWorkbench(createWorkspace(), snap, { buckets, filter: live({ activeBucketFilter: "mine" }) })).toBe(true);
     expect(matchesWorkbench(createWorkspace(), snap, { buckets, filter: live({ activeBucketFilter: "other" }) })).toBe(false);
     expect(matchesWorkbench(createWorkspace(), snap, { buckets, filter: live({ activeProjectFilter: "web" }) })).toBe(false);
-    expect(matchesWorkbench(createWorkspace(), snap, { buckets, filter: live({ activeBucketFilter: "mine", chipFilterExclude: true }) })).toBe(false);
+    expect(matchesWorkbench(createWorkspace(), snap, { buckets, filter: live({ activeBucketFilter: "mine", bucketFilterExclude: true }) })).toBe(false);
   });
 
   it("an identical arrangement still drifts when the chip is gone", () => {
@@ -305,7 +305,7 @@ function resetChipStore() {
     activeBucketFilter: null,
     activeProjectFilter: null,
     activeProjectPath: null,
-    chipFilterExclude: false,
+    bucketFilterExclude: false, projectFilterExclude: false,
     currentSessionId: null,
     viewingDismissedId: null,
     sidePanelSessionId: null,
@@ -330,7 +330,7 @@ describe("applying a workbench's chip filter", () => {
       activeBucketFilter: null,
       activeProjectFilter: null,
       activeProjectPath: null,
-      chipFilterExclude: false,
+      bucketFilterExclude: false, projectFilterExclude: false,
       currentSessionId: null,
       viewingDismissedId: null,
       sidePanelSessionId: null,
@@ -345,7 +345,7 @@ describe("applying a workbench's chip filter", () => {
     useInboxStore.getState().applyWorkbench(withFilter({ bucket: { id: "mine", name: "triage" }, exclude: true }));
     const s = useInboxStore.getState();
     expect(s.activeBucketFilter).toBe("mine");
-    expect(s.chipFilterExclude).toBe(true);
+    expect(s.bucketFilterExclude).toBe(true);
   });
 
   it("resolves a shared layout's label by name", () => {
@@ -368,11 +368,11 @@ describe("applying a workbench's chip filter", () => {
   });
 
   it("a layout saved with no chip clears the live one — a layout is the whole view", () => {
-    useInboxStore.setState({ activeBucketFilter: "mine", chipFilterExclude: true } as any);
+    useInboxStore.setState({ activeBucketFilter: "mine", bucketFilterExclude: true } as any);
     useInboxStore.getState().applyWorkbench(withFilter());
     const s = useInboxStore.getState();
     expect(s.activeBucketFilter).toBeNull();
-    expect(s.chipFilterExclude).toBe(false);
+    expect(s.bucketFilterExclude).toBe(false);
   });
 });
 
@@ -392,7 +392,7 @@ describe("focus eviction after the chip changes", () => {
       activeBucketFilter: null,
       activeProjectFilter: null,
       activeProjectPath: null,
-      chipFilterExclude: false,
+      bucketFilterExclude: false, projectFilterExclude: false,
       currentSessionId: null,
       viewingDismissedId: null,
       sidePanelSessionId: null,

@@ -127,7 +127,7 @@ export const sortSessions: any = () => null;
 export const stampedTabPath: any = () => null;
 export const store: any = () => null;
 export const syncLogScopeMetaKey: any = () => null;
-export const toggleFilterTerm: any = () => null;
+export const toggleTermList: any = () => null;
 export const unionHydrate: any = () => null;
 export const verdictOfWorkState: any = () => null;
 export const visualOrderSessions: any = () => null;

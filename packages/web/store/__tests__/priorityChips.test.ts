@@ -34,7 +34,7 @@ const state = (extra: Record<string, unknown> = {}) => ({
 });
 const visible = (filter: string, exclude = false, extra: Record<string, unknown> = {}) =>
   sessions
-    .filter((s) => chipMatchesSession(s, chipFilterOpts(state({ activeProjectFilter: filter, chipFilterExclude: exclude, ...extra }) as any, {})))
+    .filter((s) => chipMatchesSession(s, chipFilterOpts(state({ activeProjectFilter: filter, projectFilterExclude: exclude, ...extra }) as any, {})))
     .map((s) => s.session_id);
 
 describe("Top N keys", () => {
@@ -92,10 +92,14 @@ describe("Top N filter", () => {
     expect(visible("pr:3", true)).toEqual(["s4", "s7", "s12", "theirs", "none"]);
   });
 
-  it("⇧-adds alongside a folder like any other key", () => {
-    const other = row("other", undefined, { project_path: "/Users/me/src/other", git_root: "/Users/me/src/other" });
-    const opts = chipFilterOpts(state({ activeProjectFilter: "pr:3", extraProjectFilters: [{ id: "other", path: null, exclude: false }] }) as any, {});
-    expect([...sessions, other].filter((s) => chipMatchesSession(s, opts)).map((s) => s.session_id)).toEqual(["s1", "s3", "elsewhere", "other"]);
+  it("⇧-added beside a folder, it ANDs with it: a folder and a Top N are different kinds", () => {
+    const other = row("other", "p1", { project_path: "/Users/me/src/other", git_root: "/Users/me/src/other" });
+    const shown = (folder: string) => {
+      const opts = chipFilterOpts(state({ activeProjectFilter: "pr:3", extraProjectFilters: [{ id: folder, path: null, exclude: false }] }) as any, {});
+      return [...sessions, other].filter((s) => chipMatchesSession(s, opts)).map((s) => s.session_id);
+    };
+    expect(shown("app")).toEqual(["s1", "s3", "elsewhere"]);
+    expect(shown("other")).toEqual(["other"]);
   });
 
   it("follows a re-rank: the reader is built from the state it is given", () => {
