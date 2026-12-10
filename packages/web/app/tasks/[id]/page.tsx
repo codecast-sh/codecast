@@ -26,6 +26,7 @@ import { teamMembersOf } from "../../../lib/activeTeam";
 // TaskCommandPalette replaced by unified CommandPalette
 import { TaskDecisions } from "../../../components/decisions/TaskDecisions";
 import { useTaskIsBlocked } from "../../../hooks/useTaskDecisions";
+import { useSyncTaskDecisions } from "../../../hooks/useSyncSessionDecisions";
 import { CollapsibleBody } from "../../../components/CollapsibleBody";
 import { TaskLineStory, TaskRunPanel } from "../../../components/tasks/TaskLineStory";
 import { ProblemSummary } from "../../../components/tasks/ProblemSummary";
@@ -359,6 +360,8 @@ export function TaskDetailContent({ taskId, variant = "page", onClose, onOpen, c
   // id, so match on both it and the convex id.
   const taskConvexId = (data as any)?._id as string | undefined;
   useSyncTaskExternalEvents(taskConvexId);
+  // The task's own decisions, whoever they were asked of: a change held at a team's gate is answered here (ct-108164).
+  useSyncTaskDecisions(taskConvexId);
   const externalWhere = useMemo(
     () => (row: ExternalEventRecord) =>
       (!!taskConvexId && (row.task_id === taskConvexId || !!row.task_ids?.includes(taskConvexId))) ||

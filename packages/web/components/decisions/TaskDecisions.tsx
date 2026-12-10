@@ -45,7 +45,12 @@ export function TaskDecisions({ taskId }: { taskId: string }) {
       </h2>
       {open.length > 0 && (
         <div className="space-y-2">
-          {open.map((d) => <DecisionCompactCard key={d._id} decision={d} showTask={false} cta={d.blocking} />)}
+          {open.map((d) => (
+            // Its refs let the page's pointers to it (the held pill, the flow's station) bring it into view (focusDecisionCard).
+            <div key={d._id} data-decision-card-refs={[d.short_id, d._id].filter(Boolean).join(" ")} className="rounded-lg transition-shadow data-[decision-card-focused]:ring-2 data-[decision-card-focused]:ring-sol-yellow/60">
+              <DecisionCompactCard decision={d} showTask={false} cta={d.blocking} />
+            </div>
+          ))}
         </div>
       )}
       {resolved.length > 0 && (

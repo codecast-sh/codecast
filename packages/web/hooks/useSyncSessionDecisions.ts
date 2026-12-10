@@ -63,6 +63,18 @@ export function useSyncTeamDecisions(workspace: string | null) {
   return useSyncCollection("sessionDecisions", api.decisionTeamList.listForTeam, args as any, opts);
 }
 
+/** Feeder: every decision bound to one task the viewer may read, whoever it was asked of (decisionTaskList.listForTask),
+ *  so a task page opened directly draws a change held at a team's gate as its answer card (ct-108164). The feed
+ *  answers for the task's rows that are not in the viewer's queue. Per view: it never gates on the sync host. */
+export function useSyncTaskDecisions(taskId: string | null | undefined) {
+  const args = useMemo(() => (taskId ? { task_id: taskId } : "skip"), [taskId]);
+  const opts = useMemo(
+    () => ({ syncOpts: { isDelta: true, pruneAbsentScope: (r: SessionDecisionItem) => r.task_id === taskId && r.in_queue === false && !r.asker_ended } }),
+    [taskId],
+  );
+  return useSyncCollection("sessionDecisions", api.decisionTaskList.listForTask, args as any, opts);
+}
+
 /** Feeder (the sync host's): the open line decisions of every workspace the line reads, and the active one, so the
  *  Line's decision inbox paints from the store before its page mounts. */
 export function useSyncLineDecisionsEverywhere() {

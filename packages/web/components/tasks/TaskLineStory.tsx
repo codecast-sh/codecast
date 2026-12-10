@@ -52,7 +52,7 @@ export function TaskLineStory({ task }: { task: StoryTask }) {
 
 /** The task's run panel. A problem's story above already says how a run that
  *  is over went, so on a problem the panel shows only while its run is live
- *  (its gate holds the card); any other task always shows it. */
+ *  (its gate's card is drawn by the page's TaskDecisions); any other task always shows it. */
 export function TaskRunPanel({ task }: { task: { _id: string; workflow_run_id?: string | null; cause?: unknown } }) {
   const runs = useCauseRuns(task.cause ? task._id : null);
   if (!task.workflow_run_id) return null;
@@ -60,7 +60,8 @@ export function TaskRunPanel({ task }: { task: { _id: string; workflow_run_id?: 
   if (task.cause && (!run || !isLiveRun(run))) return null;
   return (
     <div className="mb-6">
-      <WorkflowContextPanel workflowRunId={task.workflow_run_id as any} />
+      {/* The gate's card is the page's own (TaskDecisions, fed by the task's decisions), so the panel leaves it out. */}
+      <WorkflowContextPanel workflowRunId={task.workflow_run_id as any} gate={false} />
     </div>
   );
 }
