@@ -84,13 +84,15 @@ export function useScribe(roomKey: string | null, live: ScribeLive, onError: (ti
 
   // `auto`: the person's "Invite Scribe to every huddle", not a press: the
   // server refuses it once somebody removed Scribe from this call.
+  // `onFailed`: this window held the slot and could not seat Scribe.
   // Resolves whether this press seated Scribe.
-  const invite = useCallback((opts?: { auto?: boolean }): Promise<boolean> => {
+  const invite = useCallback((opts?: { auto?: boolean; onFailed?: () => void }): Promise<boolean> => {
     if (!roomKey || !live || status !== "absent") return Promise.resolve(false);
     notePress(roomKey, "invite");
     return inviteScribeFlow(roomKey, live, scribeDeps(), { auto: opts?.auto, onClaimed: () => notePress(roomKey, null) })
       .then((r) => r === "claimed")
       .catch((err) => {
+        opts?.onFailed?.();
         onError(
           "Couldn't invite Scribe",
           err instanceof SessionCreatePendingError

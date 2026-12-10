@@ -21,7 +21,15 @@ const restoreGlobals = replaceGlobals({
 });
 
 let live: any = null;
-const invite = mock((_opts?: { auto?: boolean }) => {});
+// What the call's Scribe status reads (useScribe): a successful invite makes
+// it "listening", as the server's route would.
+let scribeStatus: "absent" | "joining" | "listening" = "absent";
+let inviteOutcome: "seated" | "taken" | "failed" = "seated";
+const invite = mock(async (opts?: { auto?: boolean; onFailed?: () => void }) => {
+  if (inviteOutcome === "seated") scribeStatus = "listening";
+  if (inviteOutcome === "failed") opts?.onFailed?.();
+  return inviteOutcome === "seated";
+});
 const realQuery = { ...(await import("../../../hooks/useQueryNoThrow")) };
 mock.module("../../../hooks/useQueryNoThrow", () => ({ ...realQuery, useQueryNoThrow: (_q: unknown, args: unknown) => ({ data: args === "skip" ? undefined : live }) }));
 // The walkie engine's status, as a test sets it: a listening seat or none.
@@ -40,7 +48,7 @@ const setWalkie = (room: typeof walkieRoom) => {
   walkieListeners.forEach((fn) => fn());
 };
 const realScribe = { ...(await import("../useScribe")) };
-mock.module("../useScribe", () => ({ ...realScribe, useScribe: () => ({ present: false, status: "absent", invite, remove: () => {} }) }));
+mock.module("../useScribe", () => ({ ...realScribe, useScribe: () => ({ present: scribeStatus !== "absent", status: scribeStatus, invite, remove: () => {} }) }));
 
 const { createRoot } = await import("react-dom/client");
 const { useInboxStore } = await import("../../../store/inboxStore");
@@ -52,7 +60,10 @@ afterAll(() => {
 
 const seat = (roomKey: string | null) =>
   useInboxStore.setState((s: any) => ({ call: { ...s.call, roomKey, phase: roomKey ? "connected" : "idle" } }));
-const liveCall = (id: string, team = "t1") => ({ transcript_id: id, team_id: team, routes: [], scribe_claim: null });
+const liveCall = (id: string, team = "t1") => {
+  scribeStatus = "absent";
+  return { transcript_id: id, team_id: team, routes: [], scribe_claim: null };
+};
 
 test("invites once per call where the workspace asks for it, and not elsewhere", async () => {
   useInboxStore.setState((s: any) => ({ currentUser: { _id: "u1" }, clientState: { ...s.clientState, ui: { huddleAutoScribe: { "team:t1": true, "team:t2": false } } } }));
@@ -65,7 +76,7 @@ test("invites once per call where the workspace asks for it, and not elsewhere",
   live = liveCall("call-1");
   await render();
   expect(invite).toHaveBeenCalledTimes(1);
-  expect(invite.mock.calls[0][0]).toEqual({ auto: true });
+  expect(invite.mock.calls[0][0]?.auto).toBe(true);
   // The same call, rendered again and rejoined: no second invite.
   await render();
   seat(null);
@@ -130,7 +141,7 @@ test("a workspace nobody set invites Scribe by default", async () => {
   live = liveCall("call-default", "t9");
   await act(() => root.render(<HuddleAutoScribe />));
   expect(invite).toHaveBeenCalledTimes(1);
-  expect(invite.mock.calls[0][0]).toEqual({ auto: true });
+  expect(invite.mock.calls[0][0]?.auto).toBe(true);
   await act(() => root.unmount());
 });
 
@@ -152,5 +163,57 @@ test("a walkie's listening seat never asks; stepping in for real does", async ()
   await act(() => setWalkie({ key: "channel:w", mode: "call", since: 1 }));
   expect(invite).toHaveBeenCalledTimes(1);
   setWalkie(null);
+  await act(() => root.unmount());
+});
+
+test("asks again when the slot opens because another window failed to seat Scribe, and stands back after its own failure", async () => {
+  useInboxStore.setState((s: any) => ({ currentUser: { _id: "u1" }, clientState: { ...s.clientState, ui: {} } }));
+  invite.mockClear();
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const render = () => act(() => root.render(<HuddleAutoScribe />));
+
+  // Another window won the race: this one is told Scribe is joining.
+  inviteOutcome = "taken";
+  seat("channel:r");
+  live = liveCall("call-race");
+  await render();
+  expect(invite).toHaveBeenCalledTimes(1);
+  scribeStatus = "joining";
+  live = { ...live };
+  await render();
+  expect(invite).toHaveBeenCalledTimes(1);
+
+  // That window's spawn failed and it gave the slot back: this one asks.
+  inviteOutcome = "seated";
+  scribeStatus = "absent";
+  live = { ...live };
+  await render();
+  expect(invite).toHaveBeenCalledTimes(2);
+  live = { ...live };
+  await render();
+  expect(invite).toHaveBeenCalledTimes(2);
+
+  // This window's own claim fails: it does not try again on this call.
+  inviteOutcome = "failed";
+  seat("channel:f");
+  live = liveCall("call-fail");
+  await render();
+  expect(invite).toHaveBeenCalledTimes(3);
+  scribeStatus = "joining";
+  live = { ...live };
+  await render();
+  scribeStatus = "absent";
+  live = { ...live };
+  await render();
+  expect(invite).toHaveBeenCalledTimes(3);
+
+  // Somebody removed Scribe: no automatic invite, whatever the status says.
+  inviteOutcome = "seated";
+  seat("channel:x");
+  live = { ...liveCall("call-removed"), scribe_claim: { by: "u2", at: 1, removed: true } };
+  await render();
+  expect(invite).toHaveBeenCalledTimes(3);
   await act(() => root.unmount());
 });

@@ -511,3 +511,22 @@ test("Scribe's arrival makes the call's board and pins it on the stage, as any f
   const pins = await t.run(async (ctx: any) => await ctx.db.query("call_stage_pins").collect());
   expect(pins.map((p: any) => p.ref)).toEqual([`doc:${board}`]);
 });
+
+test("a board someone opened for themselves goes on the stage when Scribe joins", async () => {
+  const { t, ana, room, anaAgent, as, seat, call } = await seed();
+  const opened = await as(String(ana)).mutation(api.callStage.openCallBoard, { room_key: room });
+  const pins = () => t.run(async (ctx: any) => (await ctx.db.query("call_stage_pins").collect()).map((p: any) => p.ref));
+  expect(await pins()).toEqual([]);
+  const claim = await as(String(ana)).mutation(api.transcriptsScribe.inviteScribe, { room_key: room });
+  await seat(String(ana), String(anaAgent), claim.claim_id);
+  const [forScribe] = await t.run(async (ctx: any) =>
+    (await ctx.db.system.query("_scheduled_functions").collect()).filter((f: any) => f.name.includes("ensureBoardForFeed")).map((f: any) => f.args[0]),
+  );
+  expect(forScribe).toMatchObject({ conversation_id: anaAgent, scribe: true });
+  await t.mutation(internal.callStage.ensureBoardForFeed, forScribe);
+  expect(String((await call()).board_doc_id)).toBe(String(opened.doc_id));
+  expect(await pins()).toEqual([`doc:${opened.doc_id}`]);
+  // Run again (a replay): still one pin.
+  await t.mutation(internal.callStage.ensureBoardForFeed, forScribe);
+  expect(await pins()).toEqual([`doc:${opened.doc_id}`]);
+});
