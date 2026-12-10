@@ -14,7 +14,7 @@
 import { useRouter } from "next/navigation";
 import { ChevronDown } from "lucide-react";
 import { callExcerptHref, callLinkHow } from "@codecast/shared/contracts";
-import { useInboxStore } from "../../store/inboxStore";
+import { useOpenSession } from "../../hooks/useOpenSession";
 import { SessionFace } from "../identity";
 import { fmtClock } from "../triggerCadence";
 import { FeedChip } from "./FeedChip";
@@ -30,8 +30,6 @@ import {
 
 const SHOWN = 3;
 
-const openSession = (id: string) => useInboxStore.getState().openSidePanel(id);
-
 export function CallSessionChips({
   callId,
   sessions,
@@ -43,6 +41,7 @@ export function CallSessionChips({
   inThread?: ReadonlySet<string>;
 }) {
   const router = useRouter();
+  const openSession = useOpenSession();
   if (sessions.length === 0) return null;
   const own = sessions.filter((s) => !inThread?.has(String(s.conversation_id)));
   const shown = own.slice(0, SHOWN);

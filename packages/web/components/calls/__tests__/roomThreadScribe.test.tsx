@@ -66,6 +66,8 @@ const restoreGlobals = replaceGlobals({
 // react-dom/client decides at load whether a DOM exists, so it is loaded
 // here, after the globals above, not as a static import.
 const { createRoot } = await import("react-dom/client");
+// The app mounts the thread inside its router; an agent chip's open reads it.
+const { MemoryRouter } = await import("react-router");
 
 afterAll(() => {
   closeDomWindow(dom);
@@ -81,7 +83,7 @@ async function render(node: React.ReactNode) {
   document.body.append(container);
   const root = createRoot(container);
   roots.set(container, root);
-  await act(() => root.render(node));
+  await act(() => root.render(<MemoryRouter>{node}</MemoryRouter>));
   return { container, unmount: () => act(() => root.unmount()) };
 }
 
