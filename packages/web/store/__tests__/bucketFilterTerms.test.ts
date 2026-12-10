@@ -9,7 +9,7 @@ describe("toggleBucketFilterTerm (shift-click filter list)", () => {
       extraBucketFilters: [],
       activeProjectFilter: null,
       activeProjectPath: null,
-      chipFilterExclude: false,
+      bucketFilterExclude: false, projectFilterExclude: false,
       pending: {},
     });
   };
@@ -17,14 +17,15 @@ describe("toggleBucketFilterTerm (shift-click filter list)", () => {
   afterEach(resetFilters);
   const filters = () => chipBucketFilters(useInboxStore.getState());
 
-  it("the first term behaves like a plain/alt click, clearing the project axis", () => {
+  it("a ⇧-added first label keeps the project axis, its exclusion included", () => {
     const store = useInboxStore.getState();
-    store.setActiveProjectFilter("codecast", "/x/codecast");
-    store.toggleBucketFilterTerm("b1", false);
+    store.setActiveProjectFilter("billing", "/x/billing", true);
+    store.toggleBucketFilterTerm("launch", false);
     const st = useInboxStore.getState();
-    expect(st.activeBucketFilter).toBe("b1");
-    expect(st.activeProjectFilter).toBeNull();
-    expect(filters()).toEqual([{ id: "b1", exclude: false }]);
+    expect(filters()).toEqual([{ id: "launch", exclude: false }]);
+    expect(chipProjectFilters(st)).toEqual([{ id: "billing", path: "/x/billing", exclude: true }]);
+    expect(st.bucketFilterExclude).toBe(false);
+    expect(st.projectFilterExclude).toBe(true);
   });
 
   it("appends terms in click order and removes them on a same-polarity re-toggle", () => {
@@ -48,7 +49,7 @@ describe("toggleBucketFilterTerm (shift-click filter list)", () => {
     store.toggleBucketFilterTerm("b2", true);
     expect(filters()).toEqual([{ id: "b1", exclude: false }, { id: "b2", exclude: true }]);
     store.toggleBucketFilterTerm("b1", true);
-    expect(useInboxStore.getState().chipFilterExclude).toBe(true);
+    expect(useInboxStore.getState().bucketFilterExclude).toBe(true);
     expect(filters()).toEqual([{ id: "b1", exclude: true }, { id: "b2", exclude: true }]);
   });
 
@@ -59,7 +60,7 @@ describe("toggleBucketFilterTerm (shift-click filter list)", () => {
     store.toggleBucketFilterTerm("b1", false);
     const st = useInboxStore.getState();
     expect(st.activeBucketFilter).toBe("b2");
-    expect(st.chipFilterExclude).toBe(true);
+    expect(st.bucketFilterExclude).toBe(true);
     expect(st.extraBucketFilters).toEqual([]);
     store.toggleBucketFilterTerm("b2", true);
     expect(useInboxStore.getState().activeBucketFilter).toBeNull();
@@ -74,17 +75,21 @@ describe("toggleBucketFilterTerm (shift-click filter list)", () => {
     expect(filters()).toEqual([{ id: "b2", exclude: false }]);
   });
 
-  it("history restore: setActiveBucketFilter with extras re-applies a full list at once", () => {
+  it("history restore: setChipFilter re-applies both axes' full lists at once", () => {
     const store = useInboxStore.getState();
-    store.setActiveBucketFilter("b2", true, [{ id: "b3", exclude: false }, { id: "b4", exclude: true }]);
+    store.setChipFilter(
+      [{ id: "b2", exclude: true }, { id: "b3", exclude: false }, { id: "b4", exclude: true }],
+      [{ id: "web", path: "/x/web", exclude: false }],
+    );
     expect(filters()).toEqual([
       { id: "b2", exclude: true },
       { id: "b3", exclude: false },
       { id: "b4", exclude: true },
     ]);
-    // Extras never survive a cleared head.
-    store.setActiveBucketFilter(null, false, [{ id: "b3", exclude: false }]);
+    expect(chipProjectFilters(useInboxStore.getState())).toEqual([{ id: "web", path: "/x/web", exclude: false }]);
+    store.setChipFilter([], []);
     expect(useInboxStore.getState().extraBucketFilters).toEqual([]);
+    expect(useInboxStore.getState().activeProjectFilter).toBeNull();
   });
 
   it("picking a project clears the whole label list", () => {
@@ -105,7 +110,7 @@ describe("toggleProjectFilterTerm (shift-click on project chips)", () => {
       activeProjectFilter: null,
       activeProjectPath: null,
       extraProjectFilters: [],
-      chipFilterExclude: false,
+      bucketFilterExclude: false, projectFilterExclude: false,
       pending: {},
     });
   };
@@ -113,7 +118,7 @@ describe("toggleProjectFilterTerm (shift-click on project chips)", () => {
   afterEach(resetFilters);
   const filters = () => chipProjectFilters(useInboxStore.getState());
 
-  it("the first term behaves like a plain/alt click, clearing the label axis", () => {
+  it("a ⇧-added first project-axis term keeps the label axis", () => {
     const store = useInboxStore.getState();
     store.toggleBucketFilterTerm("b1", false);
     store.toggleBucketFilterTerm("b2", true);
@@ -121,8 +126,7 @@ describe("toggleProjectFilterTerm (shift-click on project chips)", () => {
     const st = useInboxStore.getState();
     expect(st.activeProjectFilter).toBe("web");
     expect(st.activeProjectPath).toBe("/x/web");
-    expect(st.activeBucketFilter).toBeNull();
-    expect(st.extraBucketFilters).toEqual([]);
+    expect(chipBucketFilters(st)).toEqual([{ id: "b1", exclude: false }, { id: "b2", exclude: true }]);
     expect(filters()).toEqual([{ id: "web", path: "/x/web", exclude: false }]);
   });
 
@@ -143,15 +147,15 @@ describe("toggleProjectFilterTerm (shift-click on project chips)", () => {
     const st = useInboxStore.getState();
     expect(st.activeProjectFilter).toBe("cli");
     expect(st.activeProjectPath).toBe("/x/cli");
-    expect(st.chipFilterExclude).toBe(true);
+    expect(st.projectFilterExclude).toBe(true);
     expect(st.extraProjectFilters).toEqual([{ id: "docs", path: "/x/docs", exclude: true }]);
     store.toggleProjectFilterTerm("cli", "/x/cli", true);
     store.toggleProjectFilterTerm("docs", "/x/docs", true);
     expect(filters()).toEqual([]);
-    expect(useInboxStore.getState().chipFilterExclude).toBe(false);
+    expect(useInboxStore.getState().projectFilterExclude).toBe(false);
   });
 
-  it("a plain click collapses the list; a label click clears it; history restores it whole", () => {
+  it("a plain click collapses the list; a plain label click replaces it", () => {
     const store = useInboxStore.getState();
     store.toggleProjectFilterTerm("web", "/x/web", false);
     store.toggleProjectFilterTerm("cli", "/x/cli", false);
@@ -161,13 +165,7 @@ describe("toggleProjectFilterTerm (shift-click on project chips)", () => {
     store.setActiveBucketFilter("b1");
     expect(filters()).toEqual([]);
     expect(useInboxStore.getState().extraProjectFilters).toEqual([]);
-    store.setActiveProjectFilter("web", "/x/web", true, [{ id: "cli", path: "/x/cli", exclude: false }]);
-    expect(filters()).toEqual([
-      { id: "web", path: "/x/web", exclude: true },
-      { id: "cli", path: "/x/cli", exclude: false },
-    ]);
-    store.setActiveProjectFilter(null, null, false, [{ id: "cli", path: "/x/cli", exclude: false }]);
-    expect(useInboxStore.getState().extraProjectFilters).toEqual([]);
+    expect(chipBucketFilters(useInboxStore.getState())).toEqual([{ id: "b1", exclude: false }]);
   });
 
   it("a multi-project include list is a union; the matcher is the label matcher", () => {

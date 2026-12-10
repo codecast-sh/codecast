@@ -17,7 +17,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useLocation } from "react-router";
 import { isNonTabRoute } from "../src/compat/tabRouting";
 import { PANE_EMBED } from "../lib/browserPane";
-import { withApplyingViewHistory, sameFilterExtras, type InboxViewSnapshot } from "../lib/inboxViewHistory";
+import { withApplyingViewHistory, sameFilterTerms, type InboxViewSnapshot } from "../lib/inboxViewHistory";
 import { RecentlyViewedMenu } from "./RecentlyViewedMenu";
 import { useConvex, useMutation } from "convex/react";
 import { startWarmLoop } from "../hooks/inboxWarm";
@@ -86,7 +86,7 @@ import { FindBar } from "./FindBar";
 import { KeyboardShortcutsPanel, ShortcutTooltip } from "./KeyboardShortcutsHelp";
 import { AppLoader, SlowBootNote } from "./AppLoader";
 import { freshHomeLaunchPending, settleFreshHomeLaunch } from "../store/viewNav";
-import { useInboxStore, useTrackedStore, selectSessionRailOpen, selectSessionRailUserClosed, selectNavCollapsed, selectNavHidden, bucketProjectPath, ownCheckoutPath, projectAxisKeys, projectOfFromState, priorityRankOfFromState, resolveSimpleView, resolveInboxCompact, resolveVisualStyle, resolveInboxHome, isModernFocused } from "../store/inboxStore";
+import { useInboxStore, useTrackedStore, selectSessionRailOpen, selectSessionRailUserClosed, selectNavCollapsed, selectNavHidden, bucketProjectPath, ownCheckoutPath, projectAxisKeys, projectOfFromState, priorityRankOfFromState, resolveSimpleView, resolveInboxCompact, resolveVisualStyle, resolveInboxHome, isModernFocused, chipBucketFilters, chipProjectFilters, resolveInboxArrange } from "../store/inboxStore";
 import { newConversationAgentType } from "../lib/defaultAgent";
 import { ConnectToast } from "./simple/ConnectToast";
 import { pathOnMyMachines, savedDefaultProject } from "../lib/machinePicker";
@@ -891,9 +891,9 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
     const store = useInboxStore.getState();
     // An exclude chip ("everything but X") expresses no project preference for
     // new sessions — only include mode constrains/seeds below.
-    const activeProjectFilter = store.chipFilterExclude ? null : store.activeProjectFilter;
+    const activeProjectFilter = store.projectFilterExclude ? null : store.activeProjectFilter;
     // A label chip nulls activeProjectPath — derive the label's directory instead.
-    const activeProjectPath = store.chipFilterExclude ? null : store.activeProjectPath ?? bucketProjectPath(store);
+    const activeProjectPath = store.projectFilterExclude ? null : store.activeProjectPath ?? bucketProjectPath(store);
     // Ctrl+N clones the selected session's project path (preserving its worktree /
     // subdirectory) — the session the user sees highlighted (sessionListActiveIdOf).
     // But a project-filter chip is an explicit "I'm working in this project": when
@@ -1059,18 +1059,12 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
         const v = popped.inboxView;
         const store = useInboxStore.getState();
         withApplyingViewHistory(() => {
-          if (
-            v.bucket !== store.activeBucketFilter || v.project !== store.activeProjectFilter || !!v.exclude !== store.chipFilterExclude ||
-            !sameFilterExtras(v.extras, store.extraBucketFilters) || !sameFilterExtras(v.projectExtras, store.extraProjectFilters)
-          ) {
-            if (v.bucket) store.setActiveBucketFilter(v.bucket, v.exclude, v.extras);
-            else if (v.project) store.setActiveProjectFilter(v.project, v.projectPath, v.exclude, v.projectExtras);
-            else {
-              store.setActiveBucketFilter(null);
-              store.setActiveProjectFilter(null, null);
-            }
+          if (!sameFilterTerms(v.labels, chipBucketFilters(store)) || !sameFilterTerms(v.projects, chipProjectFilters(store))) {
+            store.setChipFilter(v.labels ?? [], v.projects ?? []);
           }
-          if (v.mode && v.mode !== store.inboxViewMode()) store.setInboxViewMode(v.mode);
+          const now = resolveInboxArrange(store);
+          if (v.group && v.group !== now.group) store.setInboxGroup(v.group);
+          if (v.sort && v.sort !== now.sort) store.setInboxSort(v.sort);
         });
       }
       if (isNonTabRoute(window.location.pathname)) return;

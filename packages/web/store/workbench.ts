@@ -131,15 +131,15 @@ export function chipFilterOf(s: {
   activeBucketFilter?: string | null;
   activeProjectFilter?: string | null;
   activeProjectPath?: string | null;
-  chipFilterExclude?: boolean;
+  bucketFilterExclude?: boolean;
+  projectFilterExclude?: boolean;
   buckets?: BucketNames;
 }): WorkbenchFilter | undefined {
-  const exclude = !!s.chipFilterExclude;
   if (s.activeBucketFilter) {
-    return { bucket: { id: s.activeBucketFilter, name: s.buckets?.[s.activeBucketFilter]?.name ?? "" }, exclude };
+    return { bucket: { id: s.activeBucketFilter, name: s.buckets?.[s.activeBucketFilter]?.name ?? "" }, exclude: !!s.bucketFilterExclude };
   }
   if (s.activeProjectFilter) {
-    return { project: { name: s.activeProjectFilter, path: s.activeProjectPath ?? null }, exclude };
+    return { project: { name: s.activeProjectFilter, path: s.activeProjectPath ?? null }, exclude: !!s.projectFilterExclude };
   }
   return undefined;
 }

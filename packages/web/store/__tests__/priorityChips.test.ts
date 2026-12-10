@@ -34,7 +34,7 @@ const state = (extra: Record<string, unknown> = {}) => ({
 });
 const visible = (filter: string, exclude = false, extra: Record<string, unknown> = {}) =>
   sessions
-    .filter((s) => chipMatchesSession(s, chipFilterOpts(state({ activeProjectFilter: filter, chipFilterExclude: exclude, ...extra }) as any, {})))
+    .filter((s) => chipMatchesSession(s, chipFilterOpts(state({ activeProjectFilter: filter, projectFilterExclude: exclude, ...extra }) as any, {})))
     .map((s) => s.session_id);
 
 describe("Top N keys", () => {
