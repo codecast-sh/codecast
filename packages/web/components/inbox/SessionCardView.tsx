@@ -51,6 +51,7 @@ import {
   SessionProjectChip,
   SelectTick,
   UnreadDot,
+  CardDecideButton,
 } from "./SessionCardParts";
 import { SessionCloseTip } from "./SessionCloseTip";
 import { CardAuthor } from "./CardAuthor";
@@ -100,6 +101,7 @@ export function SessionCardView({
   thumbSrc,
   ship = null,
   linkedPrs = NO_PRS,
+  openAsks,
   onSelect,
   onClose,
   onDefer,
@@ -562,6 +564,7 @@ export function SessionCardView({
               </>
             }
           />
+          {!liveness.asksOk && <CardDecideButton count={openAsks} onOpen={() => onSelect(session)} />}
           {liveness.asksOk && !liveness.stopped && (
             // Short, so the title keeps the row: the dot and "OK?" say it,
             // the tooltip says it in full.

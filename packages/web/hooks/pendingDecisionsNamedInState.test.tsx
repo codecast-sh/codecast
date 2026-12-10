@@ -24,7 +24,10 @@ const restoreGlobals = replaceGlobals({
 
 const { createRoot } = await import("react-dom/client");
 const { useInboxStore } = await import("../store/inboxStore");
-const { usePendingDecisionItems } = await import("./useDecisionQueue");
+const { usePendingDecisionItems, openAskCount } = await import("./useDecisionQueue");
+const { MemoryRouter } = await import("react-router");
+const { SessionCardView } = await import("../components/inbox/SessionCardView");
+const { DEFAULT_IDENTITY_PREFS } = await import("../lib/sessionIdentity");
 
 const before = useInboxStore.getState();
 afterAll(() => {
@@ -36,6 +39,8 @@ afterAll(() => {
 const ME = "u_jason";
 const BLOCKED = "conv_card_upkeep"; // jx76kbg, blocked on the person's approvals
 const OTHER = "conv_fix_flow"; // jx7f8gr, asked sd-6172
+const SETTLED = "conv_settled"; // its state names sd-6000, already answered
+const QUIET = "conv_quiet"; // names no decision and asked none
 
 const decision = (id: string, shortId: string, conversationId: string, extra: Record<string, any> = {}) => ({
   _id: id, short_id: shortId, conversation_id: conversationId, session_id: conversationId,
@@ -52,6 +57,8 @@ useInboxStore.setState({
       thread_state_status: "blocked", thread_state_at: 2,
     },
     [OTHER]: { _id: OTHER, session_id: OTHER, title: "Fix flow repairs", updated_at: 2 },
+    [SETTLED]: { _id: SETTLED, session_id: SETTLED, title: "Old review", updated_at: 2, thread_state: "Waiting on review\nYou: answer sd-6000", thread_state_status: "blocked" },
+    [QUIET]: { _id: QUIET, session_id: QUIET, title: "Quiet", updated_at: 2, thread_state: "Refactor under way", thread_state_status: "working" },
   },
   sessionDecisions: {
     d6169: decision("d6169", "sd-6169", BLOCKED),
@@ -76,4 +83,41 @@ async function answerableOn(conversationId: string): Promise<string[]> {
 test("the session page offers every open decision its pinned state names, including one another session asked", async () => {
   // sd-6169 (its own ask) passes today; sd-6172 (asked by jx7f8gr) is the miss.
   expect(await answerableOn(BLOCKED)).toEqual(["sd-6169", "sd-6172"]);
+});
+
+test("a named decision already answered, or a state that names none, offers nothing on the page", async () => {
+  expect(await answerableOn(SETTLED)).toEqual([]);
+  expect(await answerableOn(QUIET)).toEqual([]);
+});
+
+test("the Needs you row offers the same open decisions in one press that opens the session", async () => {
+  const st = useInboxStore.getState();
+  expect(openAskCount(st, BLOCKED)).toBe(2); // sd-6169 (own) and sd-6172 (named)
+  expect(openAskCount(st, OTHER)).toBe(2); // its own sd-6172 and sd-9999
+  expect(openAskCount(st, SETTLED)).toBe(0);
+  expect(openAskCount(st, QUIET)).toBe(0);
+
+  const opened: string[] = [];
+  const props: any = {
+    isActive: false, now: 3, sessionLabel: "",
+    chrome: { showModelBadge: false, showAgentIcon: true, showBranchPill: true, prefs: DEFAULT_IDENTITY_PREFS },
+    liveness: { isLive: false, pendingSend: false, restarting: false, draft: "" },
+    viewerId: ME, author: null, viewers: [], spawnedByTitle: null, anchorIdentity: null,
+    onSelect: (s: any) => opened.push(s._id), onPin: () => {}, onClose: () => {},
+  };
+  const root = createRoot(document.getElementById("root")!);
+  const draw = (id: string) => act(async () => root.render(
+    <MemoryRouter><SessionCardView {...props} session={st.sessions[id]} openAsks={openAskCount(st, id)} /></MemoryRouter>,
+  ));
+  await draw(BLOCKED);
+  const button = document.querySelector<HTMLButtonElement>("[data-sv-decide]");
+  expect(button?.getAttribute("data-sv-decide")).toBe("2");
+  await act(async () => button!.click());
+  expect(opened).toEqual([BLOCKED]);
+
+  await draw(SETTLED);
+  expect(document.querySelector("[data-sv-decide]")).toBeNull();
+  await draw(QUIET);
+  expect(document.querySelector("[data-sv-decide]")).toBeNull();
+  await act(async () => root.unmount());
 });

@@ -41,6 +41,8 @@ const CLASSIFIED: Record<string, Kind> = {
   "components/decisions/InboxDecisionQueue.tsx:InboxDecisionQueue": { handles: "lists the card by its short form, under no session" },
   "components/agentDock/AgentDock.tsx:AgentDock": { handles: "the dock never lists a card as its session's ask" },
   "hooks/useDecisionQueue.ts:sessionAsk": { handles: "a card is not among its session's docked asks" },
+  "hooks/useDecisionQueue.ts:openAskIndex": { handles: "a card is never an open ask its session's row offers" },
+  "hooks/useDecisionQueue.ts:openAskCount": { handles: "counts only what openAskIndex holds, which leaves cards out", via: "openAskIndex" },
   "lib/decisionGroups.ts:decisionScopeKey": { handles: "a card files under Priorities, never its session" },
   "lib/decisionQueue.ts:pendingDecisionConvIds": { handles: "a card never lifts its session as asking" },
   "lib/decisions/decisionBulk.ts:assignDecisions": { handles: "no bulk verb takes a card (handable)" },
