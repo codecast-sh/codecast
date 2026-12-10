@@ -33,6 +33,16 @@ export const queryCircuitOpenError = new Error(
 // typed a second time, or the palette reopened on it, paints at once and the
 // live answer replaces it when it lands. See rememberedResult.
 //
+// A backend timeout ("Function execution timed out", the 3s cap a stalled
+// host hits on every query at once, ct-108262) is terminal to Convex but not
+// to us: the same query answers fine once the stall passes, and nothing else
+// re-sends it, so a feeder whose data rarely changes (org.roles) would stay
+// errored and stale until a reload. The hook re-subscribes by itself after a
+// timeout, backing off 2s, 4s, 8s, 16s, then every 30s, and returns the
+// stall's FIRST error until a good answer lands, so a caller that reports
+// errors (useFeederError) sees one stall, not one error per retry. Any other
+// terminal error (a validator, a missing function) is never retried.
+//
 // retry() re-subscribes the same query: it drops the subscription for one
 // render (so the client forgets the terminal result) and re-adds it, and it
 // re-arms the breaker. A surface that shows the error can offer it as its
@@ -42,6 +52,15 @@ const remembered = new Map<string, unknown>();
 /** Test seam: forgets every remembered answer (the sim resets memos between windows). */
 export function _resetRememberedResults(): void {
   remembered.clear();
+}
+const STALL_FIRST_RETRY_MS = 2_000;
+const STALL_MAX_RETRY_MS = 30_000;
+/** A query that hit the backend's execution time cap: transient, worth sending again. */
+function isBackendTimeoutError(e: unknown): e is Error {
+  return e instanceof Error && /Function execution timed out/i.test(e.message ?? "");
+}
+function stallRetryDelayMs(attempt: number): number {
+  return Math.min(STALL_FIRST_RETRY_MS * 2 ** attempt, STALL_MAX_RETRY_MS);
 }
 const argsKey = (args: Record<string, Value>) => JSON.stringify(convexToJson(args));
 
@@ -96,6 +115,24 @@ export function useQueryNoThrow<Query extends FunctionReference<"query">>(
     setPausedKey(key);
   }, [key]);
 
+  // The stall: the first timeout for this key and how many retries it took.
+  const [stall, setStall] = useState<{ key: string; error: Error; attempt: number } | null>(null);
+  const stalled = stall?.key === key ? stall : null;
+  const timedOut = isBackendTimeoutError(value) ? value : undefined;
+  useWatchEffect(() => {
+    if (!timedOut) return;
+    if (!stalled) setStall({ key, error: timedOut, attempt: 0 });
+    const timer = setTimeout(() => {
+      setStall((s) => (s && s.key === key ? { ...s, attempt: s.attempt + 1 } : s));
+      retry();
+    }, stallRetryDelayMs(stalled?.attempt ?? 0));
+    return () => clearTimeout(timer);
+  }, [key, timedOut, stalled?.attempt, retry]); // eslint-disable-line react-hooks/exhaustive-deps
+  const answered = value !== undefined && !timedOut;
+  useWatchEffect(() => {
+    if (answered && stalled) setStall(null);
+  }, [answered, stalled]);
+
   const breakAfterMs = opts?.breakAfterMs;
   useWatchEffect(() => {
     if (!breakAfterMs || !loading) return;
@@ -104,6 +141,7 @@ export function useQueryNoThrow<Query extends FunctionReference<"query">>(
   }, [key, loading, breakAfterMs]);
 
   if (broken) return { data: undefined, error: queryCircuitOpenError, retry };
+  if (stalled && !answered) return { data: undefined, error: stalled.error, retry };
   if (value instanceof Error) return { data: undefined, error: value, retry };
   return { data: value, error: undefined, retry };
 }
