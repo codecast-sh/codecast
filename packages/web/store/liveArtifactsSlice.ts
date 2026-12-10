@@ -10,6 +10,7 @@
 // batches gestures (preview + commit) and keeps the undo stack.
 import { action, asyncAction, sync } from "./mutativeMiddleware";
 import { applyOp, fromElement, type ArtifactOp, type ElementState } from "@codecast/shared/artifacts";
+import { forEachLock, forEachRow, lockRowId, rowOf, setLock, setRow } from "@platform/engine";
 
 export type LiveLayer = "main" | "draft" | "comments";
 
@@ -27,22 +28,22 @@ export function writeRowState(row: Record<string, any>, state: ElementState) {
   else if (row.deleted) delete row.deleted;
 }
 
-/** Apply ops to the liveElements slice (a draft or a plain object). Shared with the tests. */
+/** Apply ops to the liveElements slice (a draft or a plain object, flat or sharded). Shared with the tests. */
 export function applyOpsToRows(rows: Record<string, any>, docId: string, layer: LiveLayer, ops: readonly ArtifactOp[], by?: string) {
   for (const op of ops) {
     const id = liveRowId(docId, layer, op.k);
-    let row = rows[id];
+    let row = rowOf(rows, id);
     let prev: ElementState | undefined = row ? fromElement(row) : undefined;
     // A draft edit of an element the draft has not touched starts from main.
     if (!row && layer === "draft") {
-      const main = rows[liveRowId(docId, "main", op.k)];
+      const main = rowOf(rows, liveRowId(docId, "main", op.k));
       if (main) prev = fromElement(main);
     }
     if ("set" in op && (!prev || prev.deleted)) continue;
     const next = applyOp(prev, op);
     if (!row) {
-      row = { _id: id, doc_id: docId, layer, key: op.k, kind: next.kind, rev: 0, ...(by ? { by } : {}) };
-      rows[id] = row;
+      setRow(rows, id, { _id: id, doc_id: docId, layer, key: op.k, kind: next.kind, rev: 0, ...(by ? { by } : {}) });
+      row = rowOf(rows, id);
     }
     writeRowState(row, next);
   }
@@ -138,13 +139,13 @@ export function createLiveArtifactsSlice(): LiveArtifactsSliceActions {
       }
       if (op === "save") {
         const prefix = `${docId}|draft|`;
-        for (const id of Object.keys(this.liveElements)) {
-          if (!id.startsWith(prefix)) continue;
-          const row = this.liveElements[id];
+        const ops: ArtifactOp[] = [];
+        forEachRow(this.liveElements, (row, id) => {
+          if (!id.startsWith(prefix)) return;
           const state = fromElement(row);
-          const ops: ArtifactOp[] = state.deleted ? [{ k: row.key, del: true }] : [{ k: row.key, put: { kind: state.kind, ...state.fields } as any }];
-          applyOpsToRows(this.liveElements, docId, "main", ops);
-        }
+          ops.push(state.deleted ? { k: row.key, del: true } : { k: row.key, put: { kind: state.kind, ...state.fields } as any });
+        });
+        applyOpsToRows(this.liveElements, docId, "main", ops);
       }
       head.draft = null;
     }),
@@ -153,15 +154,14 @@ export function createLiveArtifactsSlice(): LiveArtifactsSliceActions {
     // so the next echo stands. An exclude stays (it authorizes the row's removal from disk). One pass
     // over the pending map for any number of rows.
     settleLiveRows: sync(function (this: { pending: Record<string, any> }, settled: Record<string, number>) {
-      const prefix = "liveElements:";
-      for (const key of Object.keys(this.pending)) {
-        if (!key.startsWith(prefix)) continue;
-        const entry = this.pending[key];
-        const rest = key.slice(prefix.length);
-        const id = entry?.type === "include" ? rest : entry?.type === "field" ? rest.slice(0, rest.lastIndexOf(":")) : null;
-        const before = id === null ? undefined : settled[id];
-        if (before !== undefined && (entry.ts ?? 0) <= before) delete this.pending[key];
-      }
+      const gone: Array<{ id: string; key: string }> = [];
+      forEachLock(this, "liveElements", (key, entry) => {
+        if (entry?.type !== "include" && entry?.type !== "field") return;
+        const { id } = lockRowId(key, entry);
+        const before = settled[id];
+        if (before !== undefined && (entry.ts ?? 0) <= before) gone.push({ id, key });
+      });
+      for (const { id, key } of gone) setLock(this, "liveElements", id, key, undefined);
     }),
 
     // Nothing to paint: the version list fills from the server.
