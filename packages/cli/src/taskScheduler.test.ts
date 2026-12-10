@@ -626,6 +626,18 @@ describe("precheck gate", () => {
     expect([calls.claimed, calls.injected]).toEqual([[], []]);
   });
 
+  // tr-18247 (2026-12-10): bound to the eval Mac mini but carrying the Linux
+  // session's /home/ubuntu, its "exit 1" gate never ran and every firing woke Ops.
+  it("a trigger bound to this device whose directory is missing here skips and says why, never runs ungated", async () => {
+    const task = injectTask("exit 0", { project_path: path.join(dir, "vanished"), created_device_id: deviceId() });
+    const { scheduler, calls } = makeScheduler([task], { claimResult: (t) => t });
+    await scheduler.poll();
+    expect(calls.claimed).toEqual(["t1"]);
+    expect(calls.injected).toEqual([]);
+    expect(calls.skipped).toHaveLength(1);
+    expect(calls.skipped[0].reason).toContain(`${path.join(dir, "vanished")} does not exist on this device`);
+  });
+
   it("a trigger with no precheck runs exactly as before", async () => {
     const task = { ...spawnTask("t1"), originating_conversation_id: "conv123" };
     const { scheduler, calls } = makeScheduler([task], { claimResult: (t) => t });
