@@ -83,6 +83,12 @@ export function sessionLiveAt(s: Parameters<typeof sessionIdleAt>[0], now: numbe
   return (s.message_count ?? 0) > 0 && !sessionIdleAt(s, now);
 }
 
+// Labelled Unresponsive at `now` (statusFailure): the server's settled flag,
+// or the same derived from the row's facts before the server catches up.
+export function sessionUnresponsiveAt(s: Parameters<typeof liveFactsOf>[0] & { is_unresponsive?: boolean | null }, now: number): boolean {
+  return !!s.is_unresponsive || deriveLiveAt(liveFactsOf(s), now).is_unresponsive;
+}
+
 // Has a process behind it at `now`: producing, or a daemon heartbeat inside the
 // liveness window on a row that is not hibernated. Working rows are awake too.
 export function sessionAwakeAt(s: Parameters<typeof sessionIdleAt>[0], now: number): boolean {

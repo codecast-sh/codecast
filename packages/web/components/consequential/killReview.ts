@@ -7,6 +7,7 @@
 import { closeInFlightReason, type InFlightReason } from "@codecast/shared/contracts";
 import type { InboxSession } from "../../store/inboxStore";
 import { inFlightFactsOfRow, type CloseRow } from "../../lib/sessionClose";
+import { sessionUnresponsiveAt } from "../../lib/liveness";
 import { armedInjectTasksFor, taskDisplayTitle, type TaskRow } from "../triggerTasks";
 import type { SwitchLedger } from "./ConsequentialSwitch";
 import { killSessionsLedger } from "./ledgers";
@@ -27,10 +28,12 @@ const CUT_OFF: Record<InFlightReason, string | null> = {
 };
 
 /** What a kill of this session cuts off, or null. The inbox row's is_idle
- *  false is a live turn too. */
+ *  false is a live turn too, unless the app already labels the row
+ *  Unresponsive: that turn has stalled, and the kill is undoable. */
 function cutOffOf(s: InboxSession, now: number): string | null {
   const facts = inFlightFactsOfRow(s as CloseRow, now);
-  const reason = closeInFlightReason({ ...facts, turnLive: facts.turnLive || s.is_idle === false });
+  const stalled = sessionUnresponsiveAt(s, now);
+  const reason = closeInFlightReason({ ...facts, turnLive: facts.turnLive || (s.is_idle === false && !stalled) });
   return reason ? CUT_OFF[reason] : null;
 }
 
