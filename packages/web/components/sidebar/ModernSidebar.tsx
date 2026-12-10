@@ -8,6 +8,7 @@
 // The look lives in modernRail.css under [data-modern-rail], so Simple view's
 // and Minimal's [data-sv-nav] rules keep to the classic rail.
 
+import Link from "next/link";
 import { memo, Suspense, useRef, type ReactNode, type Ref } from "react";
 import { PhoneCall, Plus } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
@@ -99,9 +100,17 @@ const CallsRow = memo(function CallsRow({ isActive, isNarrow, onMobileClose }: R
   );
 });
 
-/** The needs-you count on a level's Back row, so going in never hides it. */
-const NeedsYouPeek = memo(function NeedsYouPeek() {
-  return <NeedsInputCount n={useNeedsInputCount()} />;
+/** The needs-you count beside a level's Back row, so going in never hides
+ *  it: a link of its own that says it is the inbox and opens it. */
+const NeedsYouPeek = memo(function NeedsYouPeek({ onMobileClose }: { onMobileClose?: () => void }) {
+  const n = useNeedsInputCount();
+  if (n === 0) return null;
+  const label = `Inbox: ${n} ${n === 1 ? "session needs" : "sessions need"} you`;
+  return (
+    <Link href="/inbox" onClick={onMobileClose} aria-label={label} title={label} className="flex-shrink-0 p-1 rounded-md hover:bg-sol-bg-highlight/60">
+      <NeedsInputCount n={n} />
+    </Link>
+  );
 });
 
 export function ModernSidebar({
@@ -276,7 +285,7 @@ export function ModernSidebar({
         level={drill.level}
         shown={drill.shown}
         label={drill.shown === "tasks" ? "Tasks" : drill.shown === "more" ? "More" : "Chat"}
-        peek={<NeedsYouPeek />}
+        peek={<NeedsYouPeek onMobileClose={onMobileClose} />}
         onBack={drill.back}
         pane={drill.shown === "chat" ? (
           <ChatDrillList pathname={pathname} onMobileClose={onMobileClose} />

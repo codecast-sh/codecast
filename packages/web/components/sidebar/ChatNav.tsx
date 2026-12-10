@@ -114,6 +114,7 @@ function useChatNavRows(pathname: string | null, onMobileClose?: () => void) {
 
   return {
     rail,
+    teamMembers,
     unpinned,
     toRow,
     pinned: pinnedRooms.map(toRow),
@@ -179,7 +180,11 @@ export const ChatNavRow = memo(function ChatNavRow({
   // Count what no row on screen already shows: a pinned room badges its pinned
   // row, a listed room badges itself, and repeating either on Chat points at
   // nothing new. What's left is the overflow past the list.
-  const { channels, mentions } = chatUnreadTotals(visible.filter((c) => !listedIds.has(c.id)));
+  const uncounted = visible.filter((c) => !listedIds.has(c.id));
+  const { channels, mentions } = chatUnreadTotals(uncounted);
+  // The number leads to what it counts: the oldest unread mention in the
+  // first room that holds one, so a mention no row shows is one click away.
+  const mentionRoom = mentions > 0 ? uncounted.find((c) => (c.mentionCount ?? 0) > 0) : undefined;
   const overflow = unread.length - listed.length;
   return (
     <>
@@ -189,6 +194,10 @@ export const ChatNavRow = memo(function ChatNavRow({
         onMobileClose={onMobileClose}
         channels={channels}
         mentions={mentions}
+        mentionTarget={mentionRoom && {
+          href: `/chat/${mentionRoom.id}${mentionRoom.firstMentionId ? `?m=${mentionRoom.firstMentionId}` : ""}`,
+          label: `${mentions} ${mentions === 1 ? "mention" : "mentions"}: open ${channelDisplayName(mentionRoom, rows.teamMembers)}`,
+        }}
         // Channels first, then direct messages: the icon carries the
         // distinction (a hash is a room, a face is a person), so the sublist
         // needs no group headers. A pinned room already has its row up top.

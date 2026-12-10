@@ -50,21 +50,26 @@ export function SidebarDrillStack({
         className={`absolute inset-0 overflow-y-auto scrollbar-auto pt-2 pb-3 bg-sol-bg-alt ${motion} ${level ? "" : "translate-x-full"}`}
       >
         {shown && (
-          <button
-            type="button"
-            onClick={onBack}
-            className="group/back w-[calc(100%-12px)] mx-1.5 mb-1 flex items-center gap-2 pl-2.5 pr-2 py-2 rounded-md text-sm font-semibold text-sol-text hover:bg-sol-bg-highlight/60"
-            title="Back to the menu"
-          >
-            <svg className="w-3.5 h-3.5 text-sol-text-dim" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5} aria-hidden="true">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
-            </svg>
-            <span className="flex-1 text-left">{label}</span>
-            <span className="hidden group-hover/back:flex gap-0.5">
-              {backKeys?.map((k) => <KeyCap key={k} size="xs">{k}</KeyCap>)}
-            </span>
+          // The count rides beside Back, never inside it: inside, "Chat 1"
+          // read as a chat mention and sent people hunting through rooms for
+          // what was waiting in the inbox (ct-108544).
+          <div className="w-[calc(100%-12px)] mx-1.5 mb-1 flex items-center gap-1">
+            <button
+              type="button"
+              onClick={onBack}
+              className="group/back flex-1 min-w-0 flex items-center gap-2 pl-2.5 pr-2 py-2 rounded-md text-sm font-semibold text-sol-text hover:bg-sol-bg-highlight/60"
+              title="Back to the menu"
+            >
+              <svg className="w-3.5 h-3.5 text-sol-text-dim" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2.5} aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
+              </svg>
+              <span className="flex-1 text-left">{label}</span>
+              <span className="hidden group-hover/back:flex gap-0.5">
+                {backKeys?.map((k) => <KeyCap key={k} size="xs">{k}</KeyCap>)}
+              </span>
+            </button>
             {peek}
-          </button>
+          </div>
         )}
         {pane}
       </div>
