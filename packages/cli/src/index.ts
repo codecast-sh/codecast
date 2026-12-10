@@ -16747,6 +16747,7 @@ withMessageEventOptions(trigger.command("update"))
   .alias("edit")
   .description("Edit a scheduled or paused trigger in place, passing only what changes; every edit is kept (cast trigger history). A running trigger takes --prompt, --title, --every and --precheck; to look again after this run, end it with cast trigger complete <id> --again-in 30m")
   .argument("<id>", TRIGGER_ID_ARG)
+  .argument("[prompt]", stdinText("New prompt, the same as --prompt"))
   .option("--prompt <prompt>", stdinText("New prompt"))
   .option("--title <title>", stdinText("New title"))
   .option("--in <duration>", "Reschedule as a one-shot after delay (e.g., 30m, 2h, 4h40m, 1d); with --every, the first run")
@@ -16772,7 +16773,16 @@ withMessageEventOptions(trigger.command("update"))
   .option("--thread <session>", "Post each run's result into this conversation. Pass \"\" to stop posting.")
   .option("--wake", "With --spawn on a trigger that fires once: wake the creating session even on a clean report.")
   .option("--no-wake", "Clear --wake: a clean report is posted without a wake.")
-  .action(async (id, options) => {
+  .action(async (id, positionalPrompt: string | undefined, options) => {
+    // `cast trigger add` takes its prompt as a positional, so an edit written
+    // the same way must change the prompt rather than be dropped.
+    if (positionalPrompt !== undefined) {
+      if (options.prompt !== undefined) {
+        console.error("Pass the new prompt once: either as the argument after the id or with --prompt.");
+        process.exit(1);
+      }
+      options.prompt = positionalPrompt;
+    }
     const config = readConfig();
     if (!config?.auth_token || !config?.convex_url) {
       console.error("Not authenticated. Run: cast auth");
