@@ -30,7 +30,15 @@ export function ReactionEmojiField({ onPick }: { onPick: (emoji: string) => void
     bridge("call")?.<boolean>("showEmojiPanel").then((ok) => setNativePanel(!!ok), () => setNativePanel(false));
   }, []);
   return (
-    <div className={nativePanel ? "ch-emoji-field" : "ch-emoji-field ch-emoji-field-shown"}>
+    <div
+      className={nativePanel ? "ch-emoji-field" : "ch-emoji-field ch-emoji-field-shown"}
+      // A press on the hint box would take focus to the page, and an invisible
+      // field cannot be clicked back into: the OS picker would then have
+      // nothing to type into.
+      onMouseDown={(e) => {
+        if (hidden) e.preventDefault();
+      }}
+    >
       <input
         ref={inputRef}
         className={hidden ? "ch-emoji-field-input ch-emoji-field-input-hidden" : "ch-emoji-field-input"}

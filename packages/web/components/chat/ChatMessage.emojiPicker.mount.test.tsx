@@ -33,7 +33,8 @@ async function openPicker(opts: { shell?: (name: string) => Promise<unknown>; pl
     await React.act(async () => root.unmount());
     restore();
   };
-  return { field, type, reacted, close };
+  const pressMore = () => React.act(async () => document.querySelector<HTMLButtonElement>('button[title="More reactions"]')!.click());
+  return { field, type, reacted, close, pressMore, window: dom.window };
 }
 
 // The desktop app: the shell opens the OS panel, which is the whole picker. Our
@@ -48,6 +49,14 @@ test("in the desktop app, more reactions opens the OS panel on an invisible fiel
     assert.ok(page.field()!.classList.contains("ch-emoji-field-input-hidden"), "field is invisible");
     assert.equal(document.querySelector(".ch-emoji-field-shown"), null, "no box drawn beside the OS panel");
     assert.equal(document.querySelector(".ch-emoji-field-keys"), null, "no key hint");
+
+    // The panel closed on its own (Escape goes to it, not the page): the next
+    // press opens it again on a fresh field instead of closing the picker.
+    const first = page.field();
+    await page.pressMore();
+    assert.deepEqual(shellCalls, ["showEmojiPanel", "showEmojiPanel"]);
+    assert.ok(page.field() && page.field() !== first, "a fresh field for the panel");
+    assert.equal(document.activeElement, page.field());
 
     await page.type("✅");
     assert.deepEqual(page.reacted, ["✅"]);
@@ -65,6 +74,10 @@ test("when the shell cannot open the panel, the key hint shows and the field sta
     assert.ok(document.querySelector(".ch-emoji-field-keys"), "key hint shown");
     assert.ok(document.querySelector(".ch-emoji-field-shown"), "box drawn around the hint");
     assert.ok(page.field()!.classList.contains("ch-emoji-field-input-hidden"), "field is invisible");
+    // A press on the hint box must not take focus off the invisible field.
+    const down = new page.window.MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    document.querySelector(".ch-emoji-field-keys")!.dispatchEvent(down);
+    assert.equal(down.defaultPrevented, true, "the box keeps focus on the field");
   } finally {
     await page.close();
   }
