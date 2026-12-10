@@ -94,6 +94,7 @@ afterEach(async () => {
 // The cards the counts count: sessions in three folders, one labelled growth.
 const row = (id: string, folder: string) => ({ _id: id.padEnd(32, "0"), session_id: id, title: id, project_path: `/code/${folder}`, status: "active", started_at: now, updated_at: now });
 const countRows = [row("c1", "codecast"), row("c2", "codecast"), row("c3", "codecast"), row("i1", "infra"), row("i2", "infra"), row("l1", "littlebird")] as any[];
+const NO_NESTING = new Map();
 const bucketByConv: Record<string, string> = { [countRows[0]._id]: A, [countRows[3]._id]: A };
 
 type Extra = Partial<Pick<Parameters<typeof RailFilterMenu>[0], "showTeam" | "teamScope" | "onTeamScope" | "oldCount" | "showOld" | "onShowOld">>;
@@ -115,6 +116,7 @@ async function mount(priorityCounts: Array<[string, number]> = [], machineCounts
           dropSessionOnLabel={() => {}}
           countRows={countRows}
           bucketByConv={bucketByConv}
+          subsByParent={NO_NESTING}
           showTeam={extra.showTeam ?? false}
           teamScope={extra.teamScope ?? false}
           onTeamScope={extra.onTeamScope ?? (() => {})}
@@ -393,7 +395,7 @@ test("holding ⇧ turns each count into its ⇧-click's result, and the list aft
   await act(async () => {
     document.querySelector<HTMLElement>('[data-filter-folder="codecast"]')!.dispatchEvent(new w.MouseEvent("click", { bubbles: true, shiftKey: true }));
   });
-  expect(countFilterMatches(countRows, useInboxStore.getState(), bucketByConv)).toBe(3);
+  expect(countFilterMatches(countRows, useInboxStore.getState(), bucketByConv, NO_NESTING)).toBe(3);
   expect(count("infra")).toBe("5");
   // A checked row previews its removal.
   expect(count("codecast")).toBe("6");

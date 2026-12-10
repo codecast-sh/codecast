@@ -23,6 +23,8 @@ import { compactAge } from "../../lib/threadState";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { priorityCardAsk } from "../../lib/priorityCardDecision";
 import { useJumpToDecisionAsk } from "../../hooks/useJumpToDecisionAsk";
+import { useWatchEffect } from "../../hooks/useWatchEffect";
+import { useMountEffect } from "../../hooks/useMountEffect";
 
 // The inbox panel's Decisions section IS the decision queue: one row per
 // decision waiting on the viewer, grouped under the session that asked. Its
@@ -148,6 +150,10 @@ export function InboxDecisionQueue({
   const covered = useMemo(() => new Set(queue.map((i) => i.conversationId)), [queue]);
   const asking = extraSessions.filter((s) => !covered.has(s._id));
   const extras = arrange ? arrange(asking) : asking;
+  // Ctrl+J/K walks the sessions in the order drawn here (store/panelNavSets orderDrawnQuestions).
+  const drawnSig = [...shown.filter((g) => !g.card).map((g) => g.conversationId), ...extras.map((x) => x._id)].join(",");
+  useWatchEffect(() => useInboxStore.getState().setDecisionNavOrder(drawnSig ? drawnSig.split(",") : []), [drawnSig]);
+  useMountEffect(() => () => useInboxStore.getState().setDecisionNavOrder(null));
   const rankOf = (id: string, row?: InboxSession) => (priorityPlaceOf ? rankLabelOf(placeOfConv(id, row)) : undefined);
   // Collapsed, the section still draws the open session's card under its
   // header (the rail's peek, GlobalSessionPanel's renderSection), and nothing else.
