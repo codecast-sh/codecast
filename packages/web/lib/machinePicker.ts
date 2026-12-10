@@ -208,9 +208,16 @@ export function projectOfPath(
   return { path: p, checkouts: row ? [row.path, ...(row.checkouts ?? [])] : undefined };
 }
 
+/** Whether `path` is a folder above one of the machine's project folders (the home folder above ~/src/app). */
+const deviceHoldsFolderAbove = (d: Pick<MachineCandidate, "local_project_roots">, path: string): boolean => {
+  const dir = path.endsWith("/") ? path : path + "/";
+  return !!d.local_project_roots?.some((r) => r.startsWith(dir));
+};
+
 /**
  * Where a listed project lives on one machine: the variant of it that machine
- * holds (the row's own path or one of its other machines' checkouts), else a
+ * holds (the row's own path or one of its other machines' checkouts, or a
+ * folder above one of its project folders, such as the home folder), else a
  * project folder of the machine named after it, else null. Undefined when the
  * machine reports no project folders at all, so nothing is known either way.
  */
@@ -219,7 +226,8 @@ export function projectCheckoutOn(
   project: { path: string; checkouts?: string[] },
 ): string | null | undefined {
   if (!d.local_project_roots?.length) return undefined;
-  const held = [project.path, ...(project.checkouts ?? [])].find((p) => deviceSeesPath(d, p));
+  const variants = [project.path, ...(project.checkouts ?? [])];
+  const held = variants.find((p) => deviceSeesPath(d, p)) ?? variants.find((p) => deviceHoldsFolderAbove(d, p));
   if (held) return held;
   const name = repoName(project.path).toLowerCase();
   return d.local_project_roots.find((r) => repoName(r).toLowerCase() === name) ?? null;
