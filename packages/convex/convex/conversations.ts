@@ -70,7 +70,7 @@ import {
   type InboxTruncation,
   type SessionActivity,
 } from "@codecast/shared/contracts";
-import { rowLiveDeadlines, pinPredatesUserMessage, placeProjectableRow } from "@codecast/shared/contracts/inboxPlacement";
+import { rowLiveDeadlines, pinPredatesUserMessage, placeProjectableRow, pinAskSettledByPrs, pinNamedPrNumbers } from "@codecast/shared/contracts/inboxPlacement";
 import { Doc, Id } from "./_generated/dataModel";
 import { checkRateLimit } from "./rateLimit";
 import { verifyApiToken } from "./apiTokens";
@@ -10123,10 +10123,11 @@ export async function computeInboxSessions(
     // never spends child message probes (see buildAskingParents).
     const pendingDecisionIds = await loadPendingDecisionConvIds(ctx, userId);
     const { asking: askingParents } = await buildAskingParents(ctx, childrenByParent, maps, now, pendingDecisionIds);
-    for (const r of enrichedRows) {
+    const pinPrSettled = await Promise.all(enrichedRows.map((r) => readPinPrSettled(ctx, r.conv)));
+    for (const [i, r] of enrichedRows.entries()) {
       const cid = r.conv._id.toString();
       const asking = rowAsks(r.conv, ownAsk(r.row, r.conv), pendingDecisionIds.has(cid), askingParents.has(cid));
-      const placement = placeConversationRow(r.conv, r.row, asking, r.row.last_user_message, now);
+      const placement = placeConversationRow({ ...r.conv, pin_pr_settled: pinPrSettled[i] }, r.row, asking, r.row.last_user_message, now);
       r.row.bucket = placement.bucket;
       r.row.work_state = placement.work_state;
       r.row.asking = asking;
@@ -10787,6 +10788,23 @@ export function placeConversationRow(
   );
 }
 
+// The PR half of a blocked pin's placement (shared pinAskSettledByPrs): its
+// every named PR is the shepherded one (pr_status) or one the session links
+// (pull_request_sessions), and each merged or closed. The web replica asks the
+// same rule of the PRs it holds. Reads only for a blocked pin naming a #number
+// the shepherd alone does not settle.
+async function readPinPrSettled(ctx: any, conv: any): Promise<boolean> {
+  if (conv.thread_state_status !== "blocked" || pinNamedPrNumbers(conv.thread_state).length === 0) return false;
+  const prs: Array<{ number: number; state?: string | null } | null> = [conv.pr_status ?? null];
+  if (pinAskSettledByPrs(conv, prs)) return true;
+  const links = await ctx.db
+    .query("pull_request_sessions")
+    .withIndex("by_conversation", (q: any) => q.eq("conversation_id", conv._id))
+    .take(50);
+  for (const link of links) prs.push(await ctx.db.get(link.pull_request_id));
+  return pinAskSettledByPrs(conv, prs);
+}
+
 // Everything one liveness row needs that costs a read, gathered once per row at
 // the epoch. The derivation over it (deriveLivenessAt) is pure in `now`, which
 // is what lets the time flip re-run it at a later instant with zero reads.
@@ -10798,6 +10816,8 @@ type LivenessRowReads = {
   // epoch is idle at every later instant (isIdle is monotone in time), so the
   // gate never re-opens and the answer stays valid for the flip.
   auqOpen: boolean;
+  // readPinPrSettled: a merged or closed PR settled the row's blocked pin.
+  pinPrSettled?: boolean;
 };
 
 // The instant after which the daemon behind this row no longer counts as
@@ -10931,7 +10951,7 @@ function placeLivenessRowAt(
 ): { lv: LivenessFields; asking: boolean; placement: InboxPlacement } {
   const lv = deriveLivenessAt(conv, maps, reads, producingUntil, t);
   const asking = askingFor(lv, t);
-  return { lv, asking, placement: placeConversationRow(conv, lv, asking, reads.lastUserMessage, t) };
+  return { lv, asking, placement: placeConversationRow({ ...conv, pin_pr_settled: !!reads.pinPrSettled }, lv, asking, reads.lastUserMessage, t) };
 }
 
 // The classifier verdict for rows OUTSIDE the inbox scan (the org tree,
@@ -10994,7 +11014,7 @@ async function readLivenessRowInputs(ctx: any, conv: any, maps: InboxSessionMaps
       if (facts.userText !== null) lastUserMessage = facts.userText;
     }
   }
-  const reads: LivenessRowReads = { lastMsgRole, lastUserMessage, auqOpen: false };
+  const reads: LivenessRowReads = { lastMsgRole, lastUserMessage, auqOpen: false, pinPrSettled: await readPinPrSettled(ctx, conv) };
   const base = deriveLivenessAt(conv, maps, reads, null, now);
   if ((!base.is_idle || base.agent_status === "hibernated") && conv.message_count > 0) {
     if (facts === undefined) facts = await newestMessageFacts(ctx, conv);
