@@ -199,6 +199,28 @@ describe("every-message subscribers", () => {
     expect(await pings(ben)).toHaveLength(1);
   });
 
+  test("a batch of several replies points the bell at the first of them", async () => {
+    const { t, ben, conv, as, pings } = await setup();
+    await as(ben).mutation(api.sessionWatch.setLevel, { conversation_id: conv, level: "all" });
+    const now = Date.now();
+    const first = await t.run(async (ctx) => {
+      const id = await ctx.db.insert("messages", { conversation_id: conv, role: "assistant", content: "I caught one before it went out", timestamp: now - 4_000 } as any);
+      await ctx.db.insert("messages", { conversation_id: conv, role: "assistant", content: "Checking the other path", timestamp: now - 3_000 } as any);
+      await ctx.db.insert("messages", { conversation_id: conv, role: "assistant", content: "That one is fine too", timestamp: now - 2_000 } as any);
+      await ctx.db.insert("messages", { conversation_id: conv, role: "assistant", content: "All four done", timestamp: now - 1_000 } as any);
+      await ctx.db.patch(conv, { watch_flushed_at: now - 5_000 });
+      return id;
+    });
+    await t.mutation(internal.sessionWatch.flushWatchedActivity, { conversation_id: conv });
+    const rows = await pings(ben);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ type: "session_activity", message: "4 new messages: All four done" });
+    // Opening the row must land on where the four replies start, so the row
+    // names that message, by whatever field the bell reads.
+    const { _id, _creationTime, recipient_user_id, conversation_id, ...rest } = rows[0] as any;
+    expect(JSON.stringify(rest)).toContain(String(first));
+  });
+
   test("assistant text arriving opens one batch, and a second write inside it opens none", async () => {
     const { t, ben, conv, as } = await setup();
     await as(ben).mutation(api.sessionWatch.setLevel, { conversation_id: conv, level: "all" });
