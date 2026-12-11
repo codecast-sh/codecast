@@ -1389,7 +1389,16 @@ async function deliverNative(title: string, body: string, data?: NotifyNativeDat
   // The gate can hold a banner through a short grace; ask again after it.
   if (!verdict.shown || (due && !due())) return false;
   if (hasBrowserNotificationPermission()) {
-    const n = new Notification(title, { body, icon: "/icon-192.png", tag: data?.conversationId ?? route, silent: true });
+    const options = { body, icon: "/icon-192.png", tag: data?.conversationId ?? route, silent: true };
+    let n: Notification;
+    try {
+      n = new Notification(title, options);
+    } catch {
+      // Chrome on Android allows notifications only through the service
+      // worker and throws "Illegal constructor" here (ct-108885). The worker's
+      // click handler (public/sw-notification-click.js) opens `data.route`.
+      return showWorkerNotification(title, { ...options, data: { route } });
+    }
     if (route) {
       n.onclick = () => {
         window.focus();
@@ -1398,6 +1407,17 @@ async function deliverNative(title: string, body: string, data?: NotifyNativeDat
     }
   }
   return true;
+}
+
+async function showWorkerNotification(title: string, options: NotificationOptions): Promise<boolean> {
+  try {
+    const registration = await navigator.serviceWorker?.getRegistration();
+    if (!registration) return false;
+    await registration.showNotification(title, options);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------

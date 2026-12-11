@@ -189,6 +189,9 @@ export default defineConfig(({ mode, command }) => ({
       injectRegister: null, // registered manually from src/boot.tsx after first paint
       manifest: false, // offline shell only; not an installable PWA
       workbox: {
+        // Opens a banner's route when one shown through the worker is
+        // clicked (lib/desktop.ts showWorkerNotification, ct-108885).
+        importScripts: ["/sw-notification-click.js"],
         globPatterns: APP_SHELL_GLOB_PATTERNS,
         globIgnores: APP_SHELL_GLOB_IGNORES,
         manifestTransforms: [appShell.manifestTransform],
