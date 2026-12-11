@@ -27,10 +27,10 @@ describe("pushDefaultBranch", () => {
 
   test("with one, the App's token goes in an Authorization header through the environment, never in argv", () => {
     const r = recorder();
-    expect(pushDefaultBranch(r.exec, "/t", { tip: TIP, into: "main", repository: "union-ai/union-mobile", tokenCommand: "mint-token" }).status).toBe(0);
+    expect(pushDefaultBranch(r.exec, "/t", { tip: TIP, into: "main", repository: "acme/app", tokenCommand: "mint-token" }).status).toBe(0);
     const [mint, push] = r.calls;
     expect(mint).toMatchObject({ cmd: "bash", args: ["-c", "mint-token"] });
-    expect(push!.args).toEqual(["push", "https://github.com/union-ai/union-mobile.git", `${TIP}:refs/heads/main`]);
+    expect(push!.args).toEqual(["push", "https://github.com/acme/app.git", `${TIP}:refs/heads/main`]);
     expect(push!.args.join(" ")).not.toContain(TOKEN);
     expect(push!.env).toMatchObject({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader", GIT_TERMINAL_PROMPT: "0" });
     expect(Buffer.from(push!.env.GIT_CONFIG_VALUE_0!.replace("AUTHORIZATION: basic ", ""), "base64").toString()).toBe(`x-access-token:${TOKEN}`);
