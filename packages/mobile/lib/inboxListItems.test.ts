@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { flatViewSessions, type InboxSession } from '@codecast/web/store/inboxStore';
 import type { QueueItem } from '@codecast/web/lib/decisionQueue';
-import { flatAllItems, foldedPeek, listHeaderTotal, needsYouItems, sectionItems, withSharedBlockers, type InboxListItem } from './inboxListItems';
+import { flatAllItems, flatCountRows, foldedPeek, listHeaderTotal, needsYouItems, sectionItems, withSharedBlockers, type InboxListItem } from './inboxListItems';
 
 const NOW = 1_700_000_000_000;
 const id = (tag: string) => tag.padEnd(32, '0');
@@ -52,6 +52,12 @@ describe("the phone's flat All run", () => {
     const items = flatAllItems(alone, subsByParent, { collapsed: false, meId: 'me' });
     expect(items[0]).toMatchObject({ kind: 'header', count: 2 });
     expect(items.some((item) => item.kind === 'row' && item.underParent)).toBe(false);
+  });
+
+  test('the Filter counts the cards the run draws: a Task subagent card, never an owned child', () => {
+    expect(flatCountRows(flat, subsByParent, 'me').map((s) => s._id)).toEqual([PARENT, TASK, OTHER]);
+    const [header] = flatAllItems(flat, subsByParent, { collapsed: false, meId: 'me' });
+    expect(header).toMatchObject({ count: flatCountRows(flat, subsByParent, 'me').length });
   });
 
   test('collapsed, the run is its header alone', () => {

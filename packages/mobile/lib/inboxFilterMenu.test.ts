@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { useInboxStore, type BucketItem, type InboxSession } from '@codecast/web/store/inboxStore';
 import { clickBucketChip, clickProjectChip } from '@codecast/web/store/chipFilterClicks';
 import { clearedFilterState, countFilterMatches, pickFilterCount } from '@codecast/web/store/filterPreview';
-import { filterMenuSections, filterOn } from './inboxFilterMenu';
+import { filterMenuSections, filterOn, filterSig } from './inboxFilterMenu';
 
 const NOW = Date.now();
 const id = (tag: string) => tag.padEnd(32, '0');
@@ -87,6 +87,23 @@ describe('filterMenuSections', () => {
     const sections = filterMenuSections({ state: useInboxStore.getState() as never, countRows: rows, bucketByConv, subsByParent: subs, labels, namedMachine: named });
     const launch = sections.find((s) => s.heading === 'Labels')!.rows.find((r) => r.term.id === LAUNCH)!;
     expect(launch.count).toBe(3);
+  });
+
+  test('the matcher key moves with every term, exclusion and path, not only the head', () => {
+    seed();
+    const st = () => useInboxStore.getState();
+    const billing = { id: 'billing', path: '/src/billing', exclude: false };
+    st().setChipFilter([], [billing]);
+    const one = filterSig(st() as never);
+    expect(countFilterMatches(rows, st() as never, bucketByConv, subs)).toBe(2);
+    st().setChipFilter([], [billing, { id: 'gateway', path: '/src/gateway', exclude: false }]);
+    expect(st().activeProjectFilter).toBe('billing');
+    expect(filterSig(st() as never)).not.toBe(one);
+    expect(countFilterMatches(rows, st() as never, bucketByConv, subs)).toBe(3);
+    st().setChipFilter([], [{ ...billing, exclude: true }]);
+    expect(filterSig(st() as never)).not.toBe(one);
+    st().setChipFilter([], [{ ...billing, path: '/elsewhere/billing' }]);
+    expect(filterSig(st() as never)).not.toBe(one);
   });
 
   test('the term in the filter is marked and stays listed', () => {

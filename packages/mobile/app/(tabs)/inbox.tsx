@@ -48,6 +48,7 @@ import * as Haptics from 'expo-haptics';
 import { InboxControls, FilterTitle, useFilterFace } from '@/components/inbox/InboxControls';
 import { useInboxLenses } from '@/hooks/useInboxLenses';
 import type { LensGroup } from '@/lib/inboxLensGroups';
+import { filterSig } from '@/lib/inboxFilterMenu';
 import { cardBarLines, cardTriggerRows } from '@/lib/cardBars';
 import { CardBars } from '@/components/inbox/CardBars';
 import { AreaBar } from '@/components/nav/AreaBar';
@@ -57,7 +58,7 @@ import { SessionStatusMark, useWebColor } from '@/components/marks';
 import { SECTION_HEADER_STATUS, SESSION_STATUS } from '@codecast/web/lib/sessionStatus';
 import { useInboxPriorityView } from '@/hooks/useInboxPriorityView';
 import { useSubagentLines } from '@/hooks/useSubagentLines';
-import { flatAllItems, listHeaderTotal, needsYouItems, sectionItems, withSharedBlockers, type InboxListItem } from '@/lib/inboxListItems';
+import { flatAllItems, flatCountRows, listHeaderTotal, needsYouItems, sectionItems, withSharedBlockers, type InboxListItem } from '@/lib/inboxListItems';
 import { movedWeight } from '@codecast/web/lib/railActivity';
 import { workspaceSheetItems } from '@/lib/workspaceSheet';
 import { useDormantSplit } from '@/hooks/useDormantSplit';
@@ -216,11 +217,12 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
 
   // The desktop's matcher (store chipFilterOpts): it resolves each session's
   // project and priority rank, so project and Top N terms match too.
+  const filterKey = useInboxStore((s) => filterSig(s as never));
   const priorityRanksKey = useInboxStore((s) => (activeProjectFilter ? priorityOrderSig(s) : ''));
   const chipOpts = useMemo(
     () => chipFilterOpts(useInboxStore.getState() as never, bucketByConv),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the filter fields and the ranks' signature are the wake; the body reads the store they describe
-    [activeProjectFilter, activeBucketFilter, bucketByConv, priorityRanksKey, sessionsSig],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- every filter field (filterKey) and the ranks' signature are the wake; the body reads the store they describe
+    [filterKey, bucketByConv, priorityRanksKey, sessionsSig],
   );
   const chipMatches = useCallback((s: InboxSession) => chipMatchesSession(s, chipOpts), [chipOpts]);
   const chipFilter = useCallback((items: InboxSession[]) => {
@@ -558,9 +560,21 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   });
   // The cards the Filter counts, the desktop's: the asking rows and the
   // status sections' cards (placed.sorted also holds the asking rows).
+  // No groups: the "All" run's order, and the Full rows' nested ones it keeps.
+  const flatOpts = useMemo(() => (viewMode === 'recent' || viewMode === 'time' ? {
+    mode: arrangeSort === 'priority' ? 'priority' as const : viewMode, priorityPlaceOf: sortPlaceOf, showSubagents, focusedId: currentSessionId, oldestFirst,
+    manualOrder: useInboxStore.getState().clientState?.ui?.inbox_manual_order,
+    keepSub: showSubagents ? subagentKeepOf(subagentFilter, coarseNow, currentSessionId) : undefined,
+  } : null),
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- manualOrderKey gates the getState() manual-order read
+  [viewMode, arrangeSort, sortPlaceOf, showSubagents, currentSessionId, oldestFirst, manualOrderKey, subagentFilter, coarseNow]);
+  // A flat run counts its own rows unfiltered, so a subagent drawn as a card counts too.
+  const meId = useInboxStore((s) => s.currentUser?._id?.toString() ?? null);
   const countRows = useMemo(
-    () => (showFavorites ? allFavorites : [...questions, ...pinned, ...newSessions, ...needsInput, ...done, ...dormant, ...working]),
-    [showFavorites, allFavorites, questions, pinned, newSessions, needsInput, done, dormant, working],
+    () => (showFavorites ? allFavorites
+      : flatOpts ? flatCountRows(flatViewSessions(sortedAll, subsByParent, flatOpts), subsByParent, meId)
+      : [...questions, ...pinned, ...newSessions, ...needsInput, ...done, ...dormant, ...working]),
+    [showFavorites, allFavorites, flatOpts, sortedAll, subsByParent, meId, questions, pinned, newSessions, needsInput, done, dormant, working],
   );
 
   const listData = useMemo((): InboxListItem[] => {
@@ -616,19 +630,9 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     }
     // No groups: one "All" run, by recent activity, by creation (honoring any
     // manual order dragged on desktop), or by priority rank.
-    if (viewMode === "recent" || viewMode === "time") {
-      const flat = flatViewSessions(sortedAll, subsByParent, {
-        mode: arrangeSort === 'priority' ? 'priority' : viewMode,
-        priorityPlaceOf: sortPlaceOf,
-        showSubagents,
-        focusedId: currentSessionId,
-        manualOrder: useInboxStore.getState().clientState?.ui?.inbox_manual_order,
-        chipMatches,
-        oldestFirst,
-        // Full rows: the nested ones the filter keeps, as the rail lists them.
-        keepSub: showSubagents ? subagentKeepOf(subagentFilter, coarseNow, currentSessionId) : undefined,
-      });
-      return flatAllItems(flat, subsByParent, { collapsed: !!collapsedSections?.all, color: Theme.cyan, meId: useInboxStore.getState().currentUser?._id?.toString() ?? null, titleOf: sessionTitle });
+    if (flatOpts) {
+      const flat = flatViewSessions(sortedAll, subsByParent, { ...flatOpts, chipMatches });
+      return flatAllItems(flat, subsByParent, { collapsed: !!collapsedSections?.all, color: Theme.cyan, meId, titleOf: sessionTitle });
     }
     // Browser: the sessions with a tab open, one run.
     if (browserView) {
@@ -664,7 +668,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     sections.push(renderSection('Sleeping', statusSleeping, Theme.blue, "dormant", plus(dormantCount, -moved([...filteredDormantWorking, ...filteredShipping]))));
     return sections.flat();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- sessionsSig gates the sessions map; manualOrderKey gates the getState() manual-order read
-  }, [showFavorites, allFavorites, chipFilter, arranged, arrangeSort, sortPlaceOf, browserView, lensView, statusQuestions, activeProjectFilter, activeBucketFilter, activeSessions, sessionsSig, sessionsFirstLoad, hydrated, filteredQuestions, filteredPinned, statusWorking, statusNeedsInput, decisions, statusDone, statusSleeping, statusShipping, filteredWorking, filteredDormant, filteredDormantWorking, filteredShipping, filteredNew, statusNew, renderSection, openSession, viewMode, sortedAll, subsByParent, showSubagents, subagentFilter, oldestFirst, manualOrderKey, currentSessionId, chipMatches, buckets, bucketByConv, sectionCounts, pinned, newSessions, needsInput, done, dormant, working, appearance, unreadByConv, coarseNow, planRows, placed]);
+  }, [showFavorites, allFavorites, chipFilter, flatOpts, meId, arranged, arrangeSort, sortPlaceOf, browserView, lensView, statusQuestions, activeProjectFilter, activeBucketFilter, activeSessions, sessionsSig, sessionsFirstLoad, hydrated, filteredQuestions, filteredPinned, statusWorking, statusNeedsInput, decisions, statusDone, statusSleeping, statusShipping, filteredWorking, filteredDormant, filteredDormantWorking, filteredShipping, filteredNew, statusNew, renderSection, openSession, viewMode, sortedAll, subsByParent, showSubagents, subagentFilter, oldestFirst, manualOrderKey, currentSessionId, chipMatches, buckets, bucketByConv, sectionCounts, pinned, newSessions, needsInput, done, dormant, working, appearance, unreadByConv, coarseNow, planRows, placed]);
 
   // The schedules, the stashed and the closed: one line under the list.
   const ListFooter = useMemo(() => (
@@ -713,7 +717,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
             behind the tabs, so it leaves for the inbox tab with it open. */}
         <MenuButton onPress={panel ? onOpenMenu : undefined} />
         {face || showFavorites ? (
-          <FilterTitle countRows={countRows} bucketByConv={bucketByConv} subsByParent={subsByParent} favoritesCount={allFavorites.length} searching={isSearching} onPress={panel ? onExit : undefined} titleStyle={styles.headerTitle} countStyle={styles.headerCount} />
+          <FilterTitle countRows={countRows} bucketByConv={bucketByConv} subsByParent={subsByParent} favoritesCount={allFavorites.length} searching={isSearching} badge={!isSearching && !needsYouListed} onPress={panel ? onExit : undefined} titleStyle={styles.headerTitle} countStyle={styles.headerCount} />
         ) : (
           <>
             <RNText style={styles.headerTitle} onPress={panel ? onExit : undefined}>Inbox</RNText>
@@ -727,8 +731,9 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
         )}
         {/* Title-side badges (counts that link elsewhere) sit here; the
             panel's narrow header moves them down beside the order. */}
-        {!isSearching && !needsYouListed && <DecisionsBadge />}
-        <RNView style={{ flex: 1 }} />
+        {!face && !showFavorites && !isSearching && !needsYouListed && <DecisionsBadge />}
+        {/* A filter's title takes the free room itself (FilterTitle). */}
+        {!face && !showFavorites && <RNView style={{ flex: 1 }} />}
         {!searchOpen && (
           <TouchableOpacity
             style={styles.headerIconBtn}
