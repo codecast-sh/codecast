@@ -46,8 +46,8 @@ Pin a short state on this session saying where the work stands. The human sees i
 
 **End every turn by declaring who acts next** with `--status`. It decides where the session files in the human's inbox:
 
-- `blocked`: a human must act first, or you offer them named work, even optional (a choice, a follow-up, a step outside the session). Files under **Needs You**.
-- `done`: delivered, no work for them ("shout if you want changes" is fine); read at leisure.
+- `blocked`: the work you were asked for is not finished and needs a human to go on (a choice, an answer, access, a step only they can take). Files under **Needs You**.
+- `done`: the work you were asked for is delivered. Follow-ups or polish beyond it that you offer or suggest leave it done; read at leisure.
 - `dormant`: a machine wakes you (a trigger you armed, a background task, another session's reply, a blocker on the task you hold: a PR, a decision, a time, or a wait you set on another task while holding yours). Only when you can **name the wake** in the text; if you can't say what resumes you, you are `blocked`.
 - `working` (the default): still moving.
 

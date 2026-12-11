@@ -5,12 +5,9 @@ function input(partial: Partial<InboxPlacementInput> = {}): InboxPlacementInput 
   return { agentStatus: undefined, isIdle: true, awaitingInput: false, hasPending: false, isUnresponsive: false, messageCount: 5, dismissed: false, stashed: false, pinned: false, isAnchor: false, asking: false, ...partial };
 }
 
-// A done claim is the agent's word, checked against its final message: words
-// that ask, offer named work or hand the person an item need them (Jason,
-// 2026-11-26: "it needs me to take an action, so it needs me"). jx79vne
-// pinned done and ended offering a class search; it filed Done only because
-// its daemon carried the pin, where a sibling the daemon reported idle filed
-// Needs You.
+// A done claim is the agent's word, checked against its final message: when
+// the work asked for is unfinished and needs the person, the session needs
+// them; offered follow-ups beyond the ask leave it done (Jason, 2026-12-11).
 describe("classifyWorkState — a done claim the classifier checks", () => {
   test("a needs_input verdict overrules the daemon's done and the pinned done alike", () => {
     expect(classifyWorkState(input({ agentStatus: "done", isIdle: true, settleVerdict: "needs_input" }))).toBe("needs_input");

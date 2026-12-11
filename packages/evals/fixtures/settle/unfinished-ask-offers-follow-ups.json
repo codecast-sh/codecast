@@ -1,0 +1,19 @@
+{
+  "asOf": "2026-09-01T12:00:00.000Z",
+  "notes": "half the ask is still broken and the agent does not know why; the follow-up offer at the end does not make it done",
+  "label": {
+    "verdict": "needs_input"
+  },
+  "snapshot": {
+    "newestFirst": [
+      {
+        "role": "assistant",
+        "content": "CSV export now streams, so the 50k-row workspace downloads in 4s. XLSX export still times out on the same workspace, and the profile doesn't show where the time goes, so I haven't fixed it. While in there I noticed the PDF export builds in memory too; I could file that as a task."
+      },
+      {
+        "role": "user",
+        "content": "the CSV and XLSX exports time out on big workspaces, fix them"
+      }
+    ]
+  }
+}
