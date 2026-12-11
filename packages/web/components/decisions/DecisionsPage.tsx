@@ -7,6 +7,7 @@
 // decision beside the list: the one place a decision is read and answered,
 // whether it was opened from here, the inbox or a link. Team carries the
 // admins' area controls: Change areas and Share out (DecisionAreas).
+import { NoMachineNote } from "../NoMachineNote";
 import { useCallback, type ReactNode } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { BookOpen, LayoutList, Newspaper, Rows3 } from "lucide-react";
@@ -99,6 +100,7 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
         </a>
       </>}
       displayExtra={viewControls}
+      emptyNote={<NoMachineNote className="mt-3" />}
       customContent={cards ? () => <div className="flex-1 overflow-y-auto"><DecisionQueueList /></div> : feed ? (items) => <AnsweredFeed rows={items} /> : undefined}
     />
   );

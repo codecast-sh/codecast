@@ -1,4 +1,5 @@
 import Link from "next/link";
+import type { ReactNode } from "react";
 
 /** The decision closed most recently, said as what happened to it: the verdict and the change it settled, as every surface leads with it. */
 /** The last thing answered. `line` is the whole phrase when the answer
@@ -8,15 +9,17 @@ export type LastClosed = { verdict: string; title: string; line?: string; ago: s
 // The queue with nothing in it: said plainly, so an empty queue reads as
 // good news rather than a page that failed to load. The last thing closed
 // shows under it, so "nothing needs you" reads as earned, not as unknown.
-export function QueueEmpty({ last, title, lede }: {
+export function QueueEmpty({ last, title, lede, children }: {
   last?: LastClosed | null;
   title: string;
   lede: string;
+  children?: ReactNode;
 }) {
   return (
     <div className="flex flex-col items-center justify-center gap-3 text-center py-24" data-queue-empty>
       <div className="text-2xl text-sol-text">{title}</div>
       <div className="text-sm text-sol-text-muted max-w-md">{lede}</div>
+      {children}
       {last && (
         // The line keeps inside the screen at any width: only the title gives way.
         // One muted run with single spaces: "You said yes to the routine

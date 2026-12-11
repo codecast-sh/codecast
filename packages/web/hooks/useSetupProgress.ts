@@ -12,6 +12,7 @@ import { snippetEnabledOn } from "../lib/newSnippets";
 import { nativeAppOffer } from "../lib/nativeApps";
 import { teamFeatureEnabled } from "@codecast/shared/contracts";
 import { TEAM_VISIBILITY_RANK, currentMembershipVisibility } from "../lib/teamVisibility";
+import { isMachineConnected } from "./useMachineConnected";
 import { setupSteps, type SetupFacts, type SetupStep, type SetupTeamFacts } from "../lib/setupProgress";
 
 /** The team the steps are about: the one the person works in now, else
@@ -55,7 +56,7 @@ export function useSetupProgress(): { steps: SetupStep[]; done: number; total: n
         }
       : null;
     const facts: SetupFacts = {
-      connected: !!(user?.cli_version || user?.daemon_last_seen || devices.some((d) => !d.is_remote)),
+      connected: isMachineConnected(user, devices),
       team: teamFacts,
       agentFeatures: { on: agentsOn, total: features.length },
       notifications: readiness,
