@@ -54,9 +54,12 @@ export const CLASSIFY_HOLD_USD = worstCaseCost(PRIORITY_CLASSIFIER_MODEL, CLASSI
  * role's standing session, a trigger's run, a workflow's run log or one of its
  * station agents), nor a Task-tool subagent, which rolls up under its parent
  * (lib/priorityLinks inheritLink). A worker is read: it takes its parent's
- * placement when that has one.
+ * placement when that has one, and is asked on its own when none reached it
+ * (a role's seat is never placed). A worker another session started carries
+ * is_subagent too; spawned_by_conversation_id or ship_target_key tells it apart.
  */
-export const classifierReads = (conv: Doc<"conversations">): boolean => !machineSession(conv) && !conv.is_subagent;
+export const classifierReads = (conv: Doc<"conversations">): boolean =>
+  !machineSession(conv) && (!conv.is_subagent || !!conv.spawned_by_conversation_id || !!conv.ship_target_key);
 
 /** Whether the classifier may run where it would write: the priorities feature on there (passOn) and the classifier's own flag, by the same rule. */
 export async function classifierOn(ctx: { db: any }, userId: Id<"users">, workspace: string): Promise<boolean> {

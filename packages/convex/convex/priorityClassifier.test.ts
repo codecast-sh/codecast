@@ -178,6 +178,27 @@ describe("when it asks", () => {
     expect(await classifications(w)).toHaveLength(0);
   });
 
+  test("a worker another session started is asked about on its own when its parent gave it no placement", async () => {
+    const w = await classifierWorld();
+    model.reply = () => answer("pri-1/s1");
+    const { sub, ship } = await w.t.run(async (ctx) => {
+      const make = (short_id: string, fields: Record<string, unknown>) =>
+        ctx.db.insert("conversations", { user_id: w.ana, agent_type: "claude_code", session_id: short_id, short_id, team_id: w.acme, is_private: false, team_visibility: "full", started_at: 1, updated_at: 1, message_count: 3, status: "active", ...fields } as any);
+      // A role's seat is never placed, so nothing reaches the workers it spawns.
+      const seat = await ctx.db.insert("org_roles", { team_id: w.acme, title: "Prompting lead", created_at: 1 } as any);
+      const lead = await make("jx7lead", { standing_role_id: seat });
+      return {
+        sub: await make("jx7sub", { is_subagent: true, parent_conversation_id: lead, spawned_by_conversation_id: lead }),
+        ship: await make("jx7ship", { is_subagent: true, parent_conversation_id: lead, ship_target_key: "task:ct-11" }),
+      };
+    });
+    await title(w, sub, "Retry the flaky grader calls");
+    await title(w, ship, "Ship the grader retries");
+    expect(classifierPrompts()).toHaveLength(2);
+    expect(await w.conversation(sub)).toMatchObject({ priority_id: w.grader, priority_step_key: "s1", priority_set_by: "classifier" });
+    expect(await w.conversation(ship)).toMatchObject({ priority_id: w.grader, priority_step_key: "s1", priority_set_by: "classifier" });
+  });
+
   test("a session already linked is never asked about", async () => {
     const w = await classifierWorld();
     await w.t.run((ctx) => ctx.db.patch(w.teamConv, { priority_id: w.deploys, priority_set_by: "link" } as any));
@@ -601,7 +622,7 @@ describe('"new" and the re-run', () => {
         role: await make("jx7role", { standing_role_id: seat }),
         // A handoff: live asks about it, and it takes its source's placement first.
         worker: await make("jx7work", { handed_off_from_conversation_id: w.teamConv }),
-        // A `cast spawn` subagent: never asked about live, yet it takes its parent's placement when spawned.
+        // A `cast spawn` subagent: it takes its parent's placement when spawned, and is asked about only when none reached it.
         sub: await make("jx7sub", { is_subagent: true, parent_conversation_id: w.teamConv, spawned_by_conversation_id: w.teamConv }),
         // A ship session started with no requester: a spawn.ts subagent with no spawner, which inherits all the same.
         ship: await make("jx7ship", { is_subagent: true, parent_conversation_id: w.teamConv, ship_target_key: "task:ct-11" }),
