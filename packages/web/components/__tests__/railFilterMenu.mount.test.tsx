@@ -417,6 +417,8 @@ test("a term whose label is gone reads Deleted label on the button and in the me
   useInboxStore.setState({ activeBucketFilter: "bkgone", bucketFilterExclude: false, extraBucketFilters: [] } as any);
   const m = await mount();
   expect(m.button().textContent).toBe("Deleted label");
+  // No colour hashed from the words "Deleted label": the filter icon.
+  expect(m.button().querySelector("[data-filter-face-label]")).toBeNull();
   await m.open();
   const row = document.querySelector<HTMLElement>('[data-filter-label="bkgone"]')!;
   expect(row.textContent).toContain("Deleted label");
