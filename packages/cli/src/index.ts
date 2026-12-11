@@ -153,7 +153,8 @@ import { DAEMON_BUILD_ID } from "./daemonBuildId.js";
 import { BUILD_ID_VALUE_RE, daemonBuildUnchanged } from "./daemonBuildGate.js";
 import { DAEMON_STOP_SIGKILL_MS } from "./shutdownBudget.js";
 import { findAgentAncestor, ownDaemonPids, snapshotProcessTable } from "./processTable.js";
-import { autostartDisabledByEnv, findSystemDaemonUnit, isTemplateInstance, setDaemonWanted, unitUsesWantedFlag } from "./systemdDaemonUnit.js";
+import { autostartDisabledByEnv, findSystemDaemonUnit, isTemplateInstance, retireUserDaemonService, setDaemonWanted, unitUsesWantedFlag } from "./systemdDaemonUnit.js";
+import { deferToMacSystemDaemonJob, startMacSystemDaemonJob } from "./macSystemDaemonJob.js";
 import { expandCommandStdinDashes, readStdinBody, rejectBareDash, stdinText } from "./sendBody.js";
 import { registerDocDraftingCommands } from "./docDraftingCommand.js";
 import { briefKey, docKey, docReadBase, latestDocReadBase, noteDocRevisions, planKey } from "./docReads.js";
@@ -1080,8 +1081,8 @@ function startDaemonQuiet(): void {
   ensureConfigDir();
   if (isDaemonRunning()) return;
   if (systemdDaemon("start")) return;
-  // Never beside this user's unit, even when it could not be started from here.
-  if (findSystemDaemonUnit()) return;
+  // Never beside this user's unit or Mac system job, even when it could not be started from here.
+  if (findSystemDaemonUnit() || startMacSystemDaemonJob()) return;
 
   if (kickstartManagedDaemon()) {
     return;
@@ -1645,6 +1646,13 @@ function startDaemon(opts: { afterStop?: boolean } = {}): void {
   if (unit) {
     console.error(`This user's daemon runs under the system unit ${unit}, which could not be started from here. Start it with: sudo systemctl enable --now ${unit}`);
     process.exitCode = 1;
+    return;
+  }
+  const mac = startMacSystemDaemonJob();
+  if (mac) {
+    if (mac.started) console.log(`Daemon started (system/${mac.job})`);
+    else console.error(`This user's daemon runs under the system job ${mac.job}, which could not be started from here. Start it with: sudo launchctl kickstart system/${mac.job}`);
+    if (!mac.started) process.exitCode = 1;
     return;
   }
 
@@ -9626,16 +9634,6 @@ function removeWslAutostart(): void {
   } catch {}
 }
 
-/** A user-level codecast.service from before a system unit took over would start a second daemon beside it. */
-function retireUserDaemonService(): void {
-  const servicePath = path.join(process.env.HOME || "", ".config", "systemd", "user", "codecast.service");
-  try {
-    if (!fs.readFileSync(servicePath, "utf-8").includes("ExecStart=")) return;
-    spawnSync("systemctl", ["--user", "disable", "codecast.service"], { stdio: "ignore", timeout: 15_000 });
-    fs.unlinkSync(servicePath);
-  } catch {}
-}
-
 function ensureAutostart(): boolean {
   const platform = process.platform;
   // Something else supervises the daemon: a second, user-level one would race it.
@@ -9646,6 +9644,8 @@ function ensureAutostart(): boolean {
     retireUserDaemonService();
     return false;
   }
+  // A Mac host's system job runs the daemon the same way (macSystemDaemonJob.ts).
+  if (deferToMacSystemDaemonJob()) return false;
   try {
     if (platform === "linux" && isWSL() && ensureWslAutostart()) {
       return true;
@@ -9787,9 +9787,13 @@ program
       process.exit(1);
     }
     switch (process.platform) {
-      case "darwin":
-        setupMacOS(options.disable);
+      case "darwin": {
+        // A Mac host's system job starts the daemon at boot; a login-session job would run a second one.
+        const job = options.disable ? null : deferToMacSystemDaemonJob();
+        if (job) console.log(`This user's daemon runs under the system job ${job}, which starts it at boot`);
+        else setupMacOS(options.disable);
         break;
+      }
       case "linux":
         setupLinux(options.disable);
         break;

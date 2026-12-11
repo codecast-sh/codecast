@@ -10,6 +10,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { spawnSync } from "./proc.js";
 
 export function daemonUnitFor(units: { name: string; content: string }[], user: string): string | null {
   let template: string | null = null;
@@ -32,6 +33,16 @@ export function findSystemDaemonUnit(user = os.userInfo().username, dir = "/etc/
     try { return [{ name, content: fs.readFileSync(path.join(dir, name), "utf-8") }]; } catch { return []; }
   });
   return daemonUnitFor(units, user);
+}
+
+/** A user-level codecast.service from before a system unit took over would start a second daemon beside it. */
+export function retireUserDaemonService(): void {
+  const servicePath = path.join(process.env.HOME || "", ".config", "systemd", "user", "codecast.service");
+  try {
+    if (!fs.readFileSync(servicePath, "utf-8").includes("ExecStart=")) return;
+    spawnSync("systemctl", ["--user", "disable", "codecast.service"], { stdio: "ignore", timeout: 15_000 });
+    fs.unlinkSync(servicePath);
+  } catch {}
 }
 
 /** `name@instance.service`: one person's copy of a shared box's template unit. */
