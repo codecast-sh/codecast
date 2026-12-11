@@ -48,6 +48,20 @@ describe("resolving Group and Sort", () => {
     expect(resolveInboxArrange(ui({ inbox_view_mode: "plan", inbox_group: "none", inbox_sort: "created", inbox_sort_oldest_first: true }))).toEqual({ group: "none", sort: "created", oldestFirst: true });
   });
 
+  it("a legacy grouped account's leftover oldest-first flag stays off until a pair is chosen", () => {
+    // Main applied the flag in flat views only; a grouped account that once tried it keeps its sections newest first.
+    expect(resolveInboxArrange(ui({ inbox_view_mode: "grouped", inbox_sort_oldest_first: true }))).toEqual({ group: "status", sort: "recent", oldestFirst: false });
+    expect(resolveInboxArrange(ui({ inbox_view_mode: "bucket", inbox_sort_oldest_first: true })).oldestFirst).toBe(false);
+    expect(resolveInboxArrange(ui({ inbox_view_mode: "time", inbox_sort_oldest_first: true })).oldestFirst).toBe(true);
+    expect(resolveInboxArrange(ui({ inbox_flat_view: true, inbox_sort_oldest_first: true })).oldestFirst).toBe(true);
+    useInboxStore.setState({ teams: [TEAM], clientState: { ui: { active_team_id: TEAM._id, inbox_view_mode: "grouped", inbox_sort_oldest_first: true } }, pending: {} } as any);
+    useInboxStore.getState().setInboxGroup("bucket");
+    expect(resolveInboxArrange(useInboxStore.getState()).oldestFirst).toBe(false);
+    useInboxStore.getState().setInboxOldestFirst(true);
+    expect(resolveInboxArrange(useInboxStore.getState())).toMatchObject({ group: "bucket", oldestFirst: true });
+    useInboxStore.setState({ clientState: {} } as any);
+  });
+
   it("Priority sort in a workspace with Priorities off reads as Recent", () => {
     expect(resolveInboxArrange({ ...ui({ inbox_group: "machine", inbox_sort: "priority" }), teams: [OFF_TEAM] })).toMatchObject({ group: "machine", sort: "recent" });
   });

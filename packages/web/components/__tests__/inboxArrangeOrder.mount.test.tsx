@@ -220,19 +220,23 @@ test("Status + Priority draws the same as the legacy Priorities view", async () 
   expect(await drawnOrder()).toEqual(split);
 });
 
-test("an account with only the legacy Status view and oldest first: every status section reversed, as the walk walks it", async () => {
+test("an account with only the legacy Status view and a leftover oldest-first flag: sections stay newest first, as the walk walks them", async () => {
   seed("status", "recent", false);
   const newest = await drawnOrder();
   __resetInboxPlacementCacheForTests();
-  // The prefs as an older client left them: no inbox_group or inbox_sort.
+  // The prefs as an older client left them: no inbox_group or inbox_sort, and
+  // the flag from once trying Oldest first in a flat view, which main never
+  // applied to the status sections.
   useInboxStore.setState({ clientState: { ui: { inbox_scope: "mine", show_old: true, inbox_view_mode: "grouped", inbox_sort_oldest_first: true, active_team_id: "t1" } } } as any);
+  const legacy = await drawnOrder();
+  expect(legacy).toEqual(walkOrder());
+  expect(legacy).toEqual(newest);
+  // Chosen in the Sort menu, it applies: Done (a … i) runs backwards.
+  await act(async () => useInboxStore.getState().setInboxOldestFirst(true));
   const oldest = await drawnOrder();
   expect(oldest).toEqual(walkOrder());
-  // Decisions (e, f, g) and Done (a … i) each run backwards; Pinned (h) keeps its place.
   const within = (order: string[], tags: string[]) => order.map(tagOf).filter((t) => tags.includes(t));
-  expect(within(oldest, ["e", "f", "g"])).toEqual(within(newest, ["e", "f", "g"]).reverse());
   expect(within(oldest, ["a", "b", "c", "d", "i"])).toEqual(within(newest, ["a", "b", "c", "d", "i"]).reverse());
-  expect(oldest.map(tagOf).indexOf("h")).toBe(newest.map(tagOf).indexOf("h"));
 });
 
 // Authored decisions on a, c and i, asked in an order unlike their activity:

@@ -1966,7 +1966,7 @@ import type { KeyBindingOverride } from "@codecast/shared/contracts/keyBindings"
 export type { TaskViewPrefs, DocViewPrefs, PlanViewPrefs, SavedView, SavedViewRow, InboxViewMode, InboxGroup, InboxSort, ClientLayouts, ClientDismissed, ClientTips } from "./clientPrefsTypes";
 import type { TaskViewPrefs, DocViewPrefs, PlanViewPrefs, DecisionViewPrefs, DecisionRowStamps, SavedView, SavedViewRow, InboxViewMode, InboxGroup, InboxSort, ClientLayouts, ClientDismissed, ClientTips } from "./clientPrefsTypes";
 import { watchRailFilter } from "./railFilterPersist";
-import { arrangeOfMode, arrangeRows, groupsOfModes, modeOfArrange, nextInboxGroup, resolveInboxArrange, storedInboxArrange, resolveInboxViewMode, type InboxArrange } from "./inboxArrange";
+import { arrangeOfMode, arrangeRows, groupsOfModes, modeOfArrange, nextInboxGroup, resolveInboxArrange, resolveInboxOldestFirst, storedInboxArrange, resolveInboxViewMode, type InboxArrange } from "./inboxArrange";
 import { showsModern } from "../lib/modernStyle";
 
 /** What the header slide-over shows (components/anchor/AnchorPanel). */
@@ -9800,12 +9800,13 @@ function commitChipFilterChange(draft: Draft, prev: InboxViewSnapshot) {
 // Write Group and Sort together (the field not given keeps its stored value),
 // with the legacy mode they draw for clients that predate them. Leaving the
 // flat Recent list drops its frozen nav order, so a return starts live.
-function writeInboxArrange(get: () => any, change: { group?: InboxGroup; sort?: InboxSort }) {
+function writeInboxArrange(get: () => any, change: { group?: InboxGroup; sort?: InboxSort; oldestFirst?: boolean }) {
   const state = get();
   const prev = snapshotInboxViewFromDraft(state);
   const stored = storedInboxArrange(state.clientState.ui);
-  const next = { group: change.group ?? stored.group, sort: change.sort ?? stored.sort };
-  state.updateClientUI({ inbox_group: next.group, inbox_sort: next.sort, inbox_view_mode: modeOfArrange(next), inbox_flat_view: next.group === "none" });
+  const next = { group: change.group ?? stored.group, sort: change.sort ?? stored.sort, oldestFirst: change.oldestFirst ?? resolveInboxOldestFirst(state.clientState.ui) };
+  // The pair and the direction are written together, so a legacy account's flag only takes effect once chosen.
+  state.updateClientUI({ inbox_group: next.group, inbox_sort: next.sort, inbox_sort_oldest_first: next.oldestFirst, inbox_view_mode: modeOfArrange(next), inbox_flat_view: next.group === "none" });
   if (next.group !== "none" || next.sort !== "recent") state.thawRecentOrder();
   pushInboxViewHistory(prev, snapshotInboxViewFromDraft(get()));
 }
@@ -11570,10 +11571,9 @@ const inboxStoreConfig = (set: any, get: any) => ({
   setInboxGroup: (group: InboxGroup) => writeInboxArrange(get, { group }),
   setInboxSort: (sort: InboxSort) => writeInboxArrange(get, { sort }),
   setInboxOldestFirst: (oldestFirst: boolean) => {
-    const state = get();
-    state.updateClientUI({ inbox_sort_oldest_first: oldestFirst });
+    writeInboxArrange(get, { oldestFirst });
     // A frozen recent order was taken in the old direction.
-    state.thawRecentOrder();
+    get().thawRecentOrder();
   },
   // Steps through the tabs the panel shows, so the key never lands on a
   // grouping without a tab. With no panel showing them there is nothing to

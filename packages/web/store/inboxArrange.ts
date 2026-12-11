@@ -59,7 +59,7 @@ function prioritiesOn(s: InboxArrangeSource): boolean {
  */
 export function resolveInboxArrange(s: InboxArrangeSource): InboxArrange {
   const { group, sort } = storedInboxArrange(s.clientState?.ui);
-  return { group, sort: sort === "priority" && !prioritiesOn(s) ? "recent" : sort, oldestFirst: s.clientState?.ui?.inbox_sort_oldest_first ?? false };
+  return { group, sort: sort === "priority" && !prioritiesOn(s) ? "recent" : sort, oldestFirst: resolveInboxOldestFirst(s.clientState?.ui) };
 }
 
 /** The pair as stored, before any workspace rule: what a setter keeps of the
@@ -75,8 +75,11 @@ export function resolveInboxViewMode(s: InboxArrangeSource): InboxViewMode {
   return modeOfArrange(resolveInboxArrange(s));
 }
 
-/** Whether the time sorts list oldest first. */
-export function resolveInboxOldestFirst(ui: { inbox_sort_oldest_first?: boolean } | undefined): boolean {
+/** Whether the sorts list oldest first. An account on a legacy grouped mode
+ *  (neither new pref written) never had the flag applied to its sections, so
+ *  a flag left over from a flat view reads as off there. */
+export function resolveInboxOldestFirst(ui: NonNullable<InboxArrangeSource["clientState"]>["ui"]): boolean {
+  if (!ui?.inbox_group && !ui?.inbox_sort && storedInboxArrange(ui).group !== "none") return false;
   return ui?.inbox_sort_oldest_first ?? false;
 }
 
