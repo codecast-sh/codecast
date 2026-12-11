@@ -76,7 +76,7 @@ const ITEMS: SectionItem[] = [
   item(row('u1', { workspace: 'team:b', title: 'Union one' }), ['ws:team:b']),
 ];
 
-/** View options' Collapse all row, as the toolbar wires it: its word from allFolded, its press folds.toggleAll. */
+/** A stand-in for View options' Collapse all row (the real sheet wiring is PrioritiesToolbar.test's): its word from allFolded, its press folds.toggleAll. */
 function CollapseAll({ allFolded, onToggle }: { allFolded: boolean; onToggle: () => void }) {
   return React.createElement('CollapseAll', { testID: 'priorities-collapse-all', accessibilityLabel: allFolded ? 'Expand all' : 'Collapse all', onPress: onToggle });
 }

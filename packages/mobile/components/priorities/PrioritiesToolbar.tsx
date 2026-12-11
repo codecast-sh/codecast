@@ -18,7 +18,7 @@
 // beside Group by and Compact, so they follow the person to every device.
 // Also the marks the list's headings and rows share: a workspace's icon and
 // a person's face.
-import { memo, useState, type ReactNode } from 'react';
+import { memo, useCallback, useState, type ReactNode } from 'react';
 import { Image, ScrollView, StyleSheet, TouchableOpacity, View as RNView, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import Feather from '@expo/vector-icons/Feather';
 import Svg, { Path } from 'react-native-svg';
@@ -116,6 +116,7 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   const { filters, sort, set } = filtering;
   const [filterOpen, setFilterOpen] = useState(false);
   const [searching, setSearching] = useState(false);
+  const closeSearch = useCallback(() => setSearching(false), []);
   // The picker sheet up now, so its face reads as open beneath it.
   const sheet = usePopups((s) => shownPopup(s)?.title);
   const terms = filterTerms({ q: filtering.text, filters, people, off, workspaces: controls.workspaces, showDone: view.showDone, showPolish: view.showPolish });
@@ -131,7 +132,7 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
     <RNView testID="priorities-toolbar">
       <RNView style={styles.bar} onLayout={words.onBar}>
         {searching ? (
-          <SearchField text={filtering.text} set={set} onDone={() => setSearching(false)} />
+          <SearchField text={filtering.text} set={set} onDone={closeSearch} />
         ) : (
           <>
             <FilterFace terms={terms} open={filterOpen} onOpen={() => setFilterOpen(true)} onClear={clear} />
@@ -194,8 +195,8 @@ function useFaceWords(terms: readonly string[], groupBy: GroupBy, sort: Priority
   const filtered = terms.length > 0;
   const filter = filtered ? FACE_PAD + ICON + FACE_GAP + w.filter + CLEAR_W : BARE_FACE + FACE_GAP + w.filter;
   const faces = hasGroup ? 3 : 2;
-  // The faces, the gaps between every item and inside the right pair, and the two icon buttons (the row's width already holds the hang past each edge).
-  const room = bar - 2 * ICON_BUTTON - ROW_GAP * (faces + 2);
+  // The faces, a gap after each (the last before the right pair), the one inside the right pair, and its two icon buttons (the row's width already holds the hang past each edge).
+  const room = bar - 2 * ICON_BUTTON - ROW_GAP * (faces + 1);
   const fit = bar === 0 ? { group: true, sort: true } : faceWords({
     room,
     filter,
@@ -241,7 +242,8 @@ function FilterFace({ terms, open, onOpen, onClear }: { terms: readonly string[]
       {filtered && (
         <TouchableOpacity
           onPress={onClear}
-          hitSlop={{ ...FACE_SLOP, right: 44 - CLEAR_W }}
+          // 44pt wide: its last 8pt of reach lie over the face's ellipsis, never under the Group face beside it.
+          hitSlop={{ ...FACE_SLOP, left: 44 - CLEAR_W - ROW_GAP, right: ROW_GAP }}
           style={[styles.clear, styles.fill]}
           accessibilityRole="button"
           accessibilityLabel="Clear filter"

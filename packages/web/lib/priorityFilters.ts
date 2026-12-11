@@ -281,15 +281,6 @@ export function filterTerms({ q, filters, people, off, workspaces, showDone, sho
   ];
 }
 
-/** What narrows the list, in words: each filter by name, the search text, the workspaces turned off (the narrowed line's middle). */
-export function narrowedBy(f: PriorityFilters, people: readonly FilterPerson[], hiddenNames: readonly string[]): string[] {
-  return [
-    ...filterPills(f, people).map((p) => p.label),
-    ...(f.q.trim() ? [`‘${f.q.trim()}’`] : []),
-    ...hiddenNames.map((n) => `${n} hidden`),
-  ];
-}
-
 // ── Sorts ────────────────────────────────────────────────────────────────
 
 const byRankThenTitle = (a: PriorityRow, b: PriorityRow) =>
