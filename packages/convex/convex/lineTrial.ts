@@ -85,7 +85,7 @@ export async function askTrialGate(
   const open: Doc<"trial_cards">[] = await ctx.db.query("trial_cards").withIndex("by_run", (q: any) => q.eq("run_id", run._id)).collect();
   for (const row of open) if (row.status === "waiting" && !(await proposalHolds(ctx, row.decision_id))) await ctx.db.patch(row._id, { status: "closed", updated_at: now });
 
-  const station = await stationSession(ctx, args.asker_session_id, run._id);
+  const station = await stationSession(ctx, args.asker_session_id, run);
   const own = station ? await openDecisionOf(ctx, station._id) : null;
   let decision: { _id: Id<"session_decisions">; short_id?: string };
   if (own) {
@@ -292,7 +292,7 @@ export async function cardBranch(ctx: Ctx, run: Doc<"workflow_runs"> | null, sou
   const nodes = [...run.node_statuses].reverse().filter((n) => n.session_id);
   let slug: string | null = null;
   for (const n of [...nodes.filter((x) => BRANCH_STATIONS.has(x.node_id)), ...nodes.filter((x) => !BRANCH_STATIONS.has(x.node_id))].slice(0, 3)) {
-    const conv = await stationSession(ctx, n.session_id, run._id);
+    const conv = await stationSession(ctx, n.session_id, run);
     const hit = conv?.project_path ? WORKTREE_PATH.exec(conv.project_path) : null;
     if (hit) { slug = hit[1]; break; }
   }

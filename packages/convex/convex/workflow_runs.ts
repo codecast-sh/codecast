@@ -191,13 +191,20 @@ async function taskCommentsOf(ctx: Ctx, taskId: Id<"tasks">) {
   return ctx.db.query("task_comments").withIndex("by_task_id", (q: any) => q.eq("task_id", taskId)).collect();
 }
 
-/** A session's newest decision still waiting and bound to no run: the one it posted for the gate to adopt. */
 /** The session of the station a gate names (`asker=`), by any ref the runner sends (its hand's short id, or a full
- *  session id): the run's own session wins a short-id collision. */
-export async function stationSession(ctx: Ctx, ref: string | undefined, runId: Id<"workflow_runs">): Promise<Doc<"conversations"> | null> {
+ *  session id). A short id is only a 7-char prefix and collides across accounts, so the run's own sessions win: one
+ *  stamped with the run, or a hand nested under the run's session (isRunHand: hands carry no stamp); then a session of
+ *  the run's owner; then any match. Taking the newest match outright sent ct-104807's gate to another account's
+ *  session that shared its Build hand's short id, so the card the hand posted (sd-6274) never stood. */
+export async function stationSession(
+  ctx: Ctx,
+  ref: string | undefined,
+  run: { _id: Id<"workflow_runs">; user_id?: unknown; primary_conversation_id?: unknown },
+): Promise<Doc<"conversations"> | null> {
   if (!ref) return null;
-  return ((await findConversationByAnyRefWhere(ctx as any, ref, (c: any) => String(c.workflow_run_id ?? "") === String(runId)))
-    ?? (await findConversationByAnyRefWhere(ctx as any, ref, () => true))) as Doc<"conversations"> | null;
+  const ofRun = (c: any) => String(c.workflow_run_id ?? "") === String(run._id) || (!!run.primary_conversation_id && isRunHand(c, run));
+  const rank = (c: any) => (ofRun(c) ? 0 : String(c.user_id ?? "") === String(run.user_id ?? "") ? 1 : 2);
+  return (await findConversationByAnyRefWhere(ctx as any, ref, () => true, rank)) as Doc<"conversations"> | null;
 }
 
 export async function openDecisionOf(ctx: Ctx, conversationId: Id<"conversations">) {
@@ -224,7 +231,7 @@ export async function pauseAtGateCore(
   // run's question, so it goes with the run: a runner from before runOver carries on to here.
   const over = runOver(run);
   if (over) {
-    const station = await stationSession(ctx, args.asker_session_id, run._id);
+    const station = await stationSession(ctx, args.asker_session_id, run);
     const card = station && isRunHand(station, run) ? await openDecisionOf(ctx, station._id) : null;
     const why = over.ended.reason ?? over.ended.status;
     if (card) await withdrawCore(ctx, card as any, now, undefined, `The run that asked it was over (${why}) before its gate took the question up, so an answer would drive nothing.`);
@@ -277,7 +284,7 @@ export async function pauseAtGateCore(
   // wrote it and a person can talk to that session before answering. The gate takes the card that session posted and
   // asks nothing of its own: an answered card is the gate's answer at once, and with no card standing nobody is asked
   // and the run goes back to the station to present one.
-  const station = await stationSession(ctx, args.asker_session_id, run._id);
+  const station = await stationSession(ctx, args.asker_session_id, run);
   const own = station ? await standingCard(ctx, run, station._id, args.node_id, args.asker_session_id) : null;
   if (!own && (station || args.asker)) return { error: `${args.asker ?? "the presenting station"} posted no card for this gate`, present_again: true };
   if (own) {
@@ -464,7 +471,7 @@ export async function stopStationHands(ctx: Ctx, run: any, nodeIds?: string[]): 
   let stopped = 0;
   for (const node of run.node_statuses ?? []) {
     if (!node.session_id || (nodeIds && !nodeIds.includes(node.node_id))) continue;
-    const conv: any = await findConversationByAnyRef(ctx as any, node.session_id, run.user_id);
+    const conv: any = await stationSession(ctx, node.session_id, run);
     if (!conv || conv.inbox_killed_at || !isRunHand(conv, run)) continue;
     await killConversation(ctx, run.user_id, { conversation_id: conv._id, mark_completed: true }, { cause: "station_ended", keepWorkspace: true });
     stopped++;
@@ -489,7 +496,7 @@ async function withdrawOpenGate(ctx: Ctx, run: any, now: number): Promise<void> 
   const why = `The run that asked it ${run.status === "failed" && run.fail_reason ? `stopped (${run.fail_reason})` : "ended"} before its gate took the question up, so an answer would drive nothing.`;
   for (const node of run.node_statuses ?? []) {
     if (!node.session_id || !askers.has(node.node_id)) continue;
-    const conv: any = await findConversationByAnyRef(ctx as any, node.session_id, run.user_id);
+    const conv: any = await stationSession(ctx, node.session_id, run);
     if (!conv || !isRunHand(conv, run)) continue;
     const open = await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", "pending")).collect();
     for (const d of open) if (!d.workflow_run_id && !isPriorityCard(d)) await withdrawCore(ctx, d as any, now, undefined, why);
