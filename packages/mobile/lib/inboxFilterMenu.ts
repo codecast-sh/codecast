@@ -2,34 +2,29 @@
 // as rows, each with the count of cards the list would hold after picking it.
 // The phone picks one term at a time and a pick replaces the whole filter, so
 // a row's count is the shared predicate run over that one term
-// (store/filterPreview countFilterMatches), the same call the title's count
-// makes once the row is picked: the two cannot disagree. No React Native
-// here, so lib/inboxFilterMenu.test.ts reads the menu the phone draws.
+// (store/filterPreview pickFilterCount), the same call the title's count
+// makes once the row is picked: the two cannot disagree. The phone's list
+// filters card by card, without the desktop's nested-session rescue, so its
+// counts pass NO_NESTING. No React Native here, so
+// lib/inboxFilterMenu.test.ts reads the menu the phone draws.
 import {
   computeChipCounts, chipBucketFilters, chipProjectFilters, priorityChipRows, projectOfFromState,
   type BucketItem, type InboxSession,
 } from '@codecast/web/store/inboxStore';
-import { countFilterMatches, toggledFilterState, type FilterTermRef } from '@codecast/web/store/filterPreview';
+import { pickFilterCount, type FilterTermRef, type NestedRows } from '@codecast/web/store/filterPreview';
 import { priorityMenuRows, type PriorityRankOf } from '@codecast/web/store/priorityChips';
 import { machineIdOfChipKey, projectAxisNoun, workProjectIdOfChipKey, workspaceRefOfChipKey } from '@codecast/web/store/workProjects';
 import { folderShortList } from '@codecast/web/lib/railFolderFilter';
 
-type FilterState = Parameters<typeof countFilterMatches>[1];
+type FilterState = Parameters<typeof pickFilterCount>[1];
 
 export type FilterMenuRow = { term: FilterTermRef; count: number; selected: boolean };
 export type FilterMenuHeading = 'Workspaces' | 'Projects' | 'Folders' | 'Machines' | 'Priorities' | 'Labels';
 /** `more`: folders past the short list; `empty`: labels with nothing in them, both one tap away. */
 export type FilterMenuSection = { heading: FilterMenuHeading; rows: FilterMenuRow[]; more?: number; empty?: number };
 
-/** The state with no filter at all. */
-export function clearedFilterState<S extends FilterState>(state: S): S {
-  return { ...state, activeBucketFilter: null, bucketFilterExclude: false, extraBucketFilters: [], activeProjectFilter: null, activeProjectPath: null, projectFilterExclude: false, extraProjectFilters: [] };
-}
-
-/** How many of `rows` the list holds once `term` is picked (it alone is the filter). */
-export function pickCount(rows: readonly InboxSession[], state: FilterState, bucketByConv: Record<string, string | undefined>, term: FilterTermRef): number {
-  return countFilterMatches(rows, toggledFilterState(clearedFilterState(state), term), bucketByConv);
-}
+/** The phone's list keeps no card for a nested match (app/(tabs)/inbox.tsx filters card by card). */
+export const NO_NESTING: NestedRows = new Map();
 
 /** Whether any filter is on. */
 export function filterOn(state: FilterState): boolean {
@@ -66,7 +61,7 @@ export function filterMenuSections(input: {
   };
   const axisRow = (id: string): FilterMenuRow => {
     const term: FilterTermRef = { axis: 'project', id, path: projectAxisNoun(id) === 'folder' ? counts.projectPathByName[id] || null : null };
-    return { term, count: pickCount(countRows, state, bucketByConv, term), selected: inFilter.has(id) };
+    return { term, count: pickFilterCount(countRows, state, bucketByConv, NO_NESTING, term), selected: inFilter.has(id) };
   };
 
   const workspaces = counts.workspaceCounts.length > 1 || projectTerms.some((t) => workspaceRefOfChipKey(t.id))
@@ -82,7 +77,7 @@ export function filterMenuSections(input: {
   const labelSelected = new Set(labelTerms.map((t) => t.id));
   const labelRows = input.labels.map((b): FilterMenuRow => {
     const term: FilterTermRef = { axis: 'label', id: b._id };
-    return { term, count: pickCount(countRows, state, bucketByConv, term), selected: labelSelected.has(b._id) };
+    return { term, count: pickFilterCount(countRows, state, bucketByConv, NO_NESTING, term), selected: labelSelected.has(b._id) };
   });
   const full = labelRows.filter((r) => (counts.bucketCounts[r.term.id] || 0) > 0 || r.selected);
   const empty = labelRows.length - full.length;

@@ -205,6 +205,8 @@ describe("clicks across the two axes", () => {
   });
 });
 
+const NO_NESTING = new Map();
+
 describe("the ⇧ preview count", () => {
   const terms: FilterTermRef[] = [
     { axis: "label", id: LAUNCH }, { axis: "label", id: OPS },
@@ -225,10 +227,10 @@ describe("the ⇧ preview count", () => {
       for (const term of terms) {
         load(start);
         const before = useInboxStore.getState();
-        const preview = previewFilterCount(rows, before as any, bucketByConv, term);
+        const preview = previewFilterCount(rows, before as any, bucketByConv, NO_NESTING, term);
         if (term.axis === "label") clickBucketChip(term.id, false, true);
         else clickProjectChip(term.id, term.path ?? null, false, true);
-        expect({ start, term: term.id, count: countFilterMatches(rows, useInboxStore.getState() as any, bucketByConv) })
+        expect({ start, term: term.id, count: countFilterMatches(rows, useInboxStore.getState() as any, bucketByConv, NO_NESTING) })
           .toEqual({ start, term: term.id, count: preview });
       }
     }
@@ -237,9 +239,9 @@ describe("the ⇧ preview count", () => {
   it("a checked row previews the count after removing it; an unchecked one after adding it", () => {
     load({ projects: [["billing"], ["gateway"]] });
     const st = useInboxStore.getState() as any;
-    expect(countFilterMatches(rows, st, bucketByConv)).toBe(5);
-    expect(previewFilterCount(rows, st, bucketByConv, { axis: "project", id: "gateway" })).toBe(3);
-    expect(previewFilterCount(rows, st, bucketByConv, { axis: "project", id: TOP3 })).toBe(2);
-    expect(previewFilterCount(rows, st, bucketByConv, { axis: "label", id: LAUNCH })).toBe(3);
+    expect(countFilterMatches(rows, st, bucketByConv, NO_NESTING)).toBe(5);
+    expect(previewFilterCount(rows, st, bucketByConv, NO_NESTING, { axis: "project", id: "gateway" })).toBe(3);
+    expect(previewFilterCount(rows, st, bucketByConv, NO_NESTING, { axis: "project", id: TOP3 })).toBe(2);
+    expect(previewFilterCount(rows, st, bucketByConv, NO_NESTING, { axis: "label", id: LAUNCH })).toBe(3);
   });
 });

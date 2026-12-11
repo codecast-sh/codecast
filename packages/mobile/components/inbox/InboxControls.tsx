@@ -18,7 +18,7 @@ import { projectAxisLabel, projectAxisNoun, workspaceChipName, workspaceRefOfChi
 import { clickBucketChip, clickProjectChip } from '@codecast/web/store/chipFilterClicks';
 import { resolveCardBars } from '@codecast/web/lib/uiPrefDefaults';
 import { countFilterMatches } from '@codecast/web/store/filterPreview';
-import { filterMenuSections, type FilterMenuRow } from '@/lib/inboxFilterMenu';
+import { filterMenuSections, NO_NESTING, type FilterMenuRow } from '@/lib/inboxFilterMenu';
 
 type Glyph = keyof typeof Feather.glyphMap;
 type RosterDevice = { device_id: string; name?: string; hostname?: string };
@@ -195,7 +195,7 @@ export function FilterTitle({ countRows, bucketByConv, favoritesCount, searching
   const face = useFilterFace();
   const filterKey = useInboxStore((s) => `${s.activeBucketFilter ?? ''}|${s.activeProjectFilter ?? ''}`);
   const count = useMemo(
-    () => (face ? countFilterMatches([...countRows], store() as never, bucketByConv) : favoritesCount),
+    () => (face ? countFilterMatches([...countRows], store() as never, bucketByConv, NO_NESTING) : favoritesCount),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- filterKey wakes on every filter change
     [face, filterKey, countRows, bucketByConv, favoritesCount],
   );

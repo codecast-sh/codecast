@@ -91,9 +91,14 @@ afterEach(async () => {
   cleanup = null;
 });
 
-// The cards the counts count: sessions in three folders, one labelled growth.
-const row = (id: string, folder: string) => ({ _id: id.padEnd(32, "0"), session_id: id, title: id, project_path: `/code/${folder}`, status: "active", started_at: now, updated_at: now });
-const countRows = [row("c1", "codecast"), row("c2", "codecast"), row("c3", "codecast"), row("i1", "infra"), row("i2", "infra"), row("l1", "littlebird")] as any[];
+// The cards the counts count: sessions in three folders, one labelled growth;
+// four on machine m2 in team t1's workspace, two in u1's own.
+const row = (id: string, folder: string, team: boolean) => ({
+  _id: id.padEnd(32, "0"), session_id: id, title: id, project_path: `/code/${folder}`, status: "active", started_at: now, updated_at: now, user_id: "u1",
+  ...(team ? { owner_device_id: "m2", team_id: "t1", team_visibility: "full" } : {}),
+});
+const countRows = [row("c1", "codecast", true), row("c2", "codecast", true), row("c3", "codecast", true), row("i1", "infra", true), row("i2", "infra", false), row("l1", "littlebird", false)] as any[];
+const NO_NESTING = new Map();
 const bucketByConv: Record<string, string> = { [countRows[0]._id]: A, [countRows[3]._id]: A };
 
 type Extra = Partial<Pick<Parameters<typeof RailFilterMenu>[0], "showTeam" | "teamScope" | "onTeamScope" | "oldCount" | "showOld" | "onShowOld">>;
@@ -115,6 +120,7 @@ async function mount(priorityCounts: Array<[string, number]> = [], machineCounts
           dropSessionOnLabel={() => {}}
           countRows={countRows}
           bucketByConv={bucketByConv}
+          subsByParent={NO_NESTING}
           showTeam={extra.showTeam ?? false}
           teamScope={extra.teamScope ?? false}
           onTeamScope={extra.onTeamScope ?? (() => {})}
@@ -258,7 +264,8 @@ test("the menu reads Projects, Folders, Machines, Priorities, then Labels", asyn
     expect(document.querySelector('[data-filter-folder="pr:5"]')?.textContent).toContain("Top 5");
     // No count on a Top N row: what its filter keeps differs by view.
     expect(document.querySelector('[data-filter-folder="pr:5"]')?.textContent?.trim()).toBe("Top 5");
-    expect(document.querySelector('[data-filter-folder="mc:m2"]')?.textContent).toContain("4");
+    // A total is the cards a plain click leaves: the four rows on m2.
+    expect(document.querySelector('[data-filter-folder="mc:m2"] [data-filter-count]')?.textContent).toBe("4");
   } finally {
     useInboxStore.setState({ machineRoster: [] } as any);
   }
@@ -275,7 +282,8 @@ test("sessions across workspaces: a Workspaces section first, named by team, and
       .filter((t): t is string => ["Workspaces", "Folders", "Labels"].includes(t ?? ""));
     expect([...new Set(headings)]).toEqual(["Workspaces", "Folders", "Labels"]);
     expect(document.querySelector('[data-filter-folder="ws:team:t1"]')?.textContent).toContain("Union");
-    expect(document.querySelector('[data-filter-folder="ws:team:t1"]')?.textContent).toContain("7");
+    expect(document.querySelector('[data-filter-folder="ws:team:t1"] [data-filter-count]')?.textContent).toBe("4");
+    expect(document.querySelector('[data-filter-folder="ws:user:u1"] [data-filter-count]')?.textContent).toBe("2");
     expect(document.querySelector('[data-filter-folder="ws:user:u1"]')?.textContent).toContain("Personal");
     await act(async () => {
       document.querySelector<HTMLElement>('[data-filter-folder="ws:team:t1"]')!.click();
@@ -381,7 +389,8 @@ test("holding ⇧ turns each count into its ⇧-click's result, and the list aft
   await m.open();
   const count = (key: string) => document.querySelector<HTMLElement>(`[data-filter-folder="${key}"] [data-filter-preview]`)?.textContent ?? null;
   expect(count("codecast")).toBeNull();
-  expect(document.querySelector('[data-filter-folder="codecast"]')?.textContent).toContain("12"); // the total
+  // The total: the cards a plain click on codecast leaves.
+  expect(document.querySelector('[data-filter-folder="codecast"] [data-filter-count]')?.textContent).toBe("3");
   await act(async () => { window.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Shift", shiftKey: true })); });
   expect(count("codecast")).toBe("3");
   expect(count("infra")).toBe("2");
@@ -393,7 +402,7 @@ test("holding ⇧ turns each count into its ⇧-click's result, and the list aft
   await act(async () => {
     document.querySelector<HTMLElement>('[data-filter-folder="codecast"]')!.dispatchEvent(new w.MouseEvent("click", { bubbles: true, shiftKey: true }));
   });
-  expect(countFilterMatches(countRows, useInboxStore.getState(), bucketByConv)).toBe(3);
+  expect(countFilterMatches(countRows, useInboxStore.getState(), bucketByConv, NO_NESTING)).toBe(3);
   expect(count("infra")).toBe("5");
   // A checked row previews its removal.
   expect(count("codecast")).toBe("6");
