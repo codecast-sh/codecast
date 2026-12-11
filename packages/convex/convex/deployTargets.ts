@@ -34,6 +34,7 @@ import { lineDeployTargets } from "./deployCarries";
 import {
   DEPLOY_TARGET_NAME_RE,
   canRedeploySha,
+  commitRowFiles,
   commitTouchesTarget,
   decidingCi,
   isLiveVersionBump,
@@ -255,9 +256,8 @@ export async function fillDeployRange(ctx: any, deployId: Id<"deploys">): Promis
     const t = (await targetRows(ctx, d.workspace, d.repository)).find((r) => r.name === d.target);
     const range = await mainCommitsAfter(ctx, d.repository!, previous, d.sha);
     if (range.known) {
-      const filesOf = (c: Doc<"commits">) => (c.files ?? []).map((f) => f.filename);
       const commits = await deployCommitsOf(ctx, range.commits
-        .filter((c) => commitTouchesTarget(t ?? { paths: [] }, filesOf(c)) && !(t && isLiveVersionBump(t, { subject: c.message, files: filesOf(c) }, previousVersion)))
+        .filter((c) => commitTouchesTarget(t ?? { paths: [] }, commitRowFiles(c)) && !(t && isLiveVersionBump(t, { subject: c.message, files: commitRowFiles(c) }, previousVersion)))
         .reverse()
         .slice(0, COMMITS_MAX));
       if (commits.length) patch.commits = commits;
