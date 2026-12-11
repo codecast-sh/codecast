@@ -7,8 +7,10 @@
 .fs-n { padding: 0 6px; border-radius: 9px; background: color-mix(in srgb, var(--lw-ink) 7%, transparent); color: var(--lw-ink-2); font-size: var(--fs-mark, 11px); font-variant-numeric: tabular-nums; font-weight: 500; }
 .fs-n[data-bad] { color: var(--lw-bad); background: color-mix(in srgb, var(--lw-bad) 12%, transparent); }
 
-.fs-strip { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0 0 16px; font-size: 12.5px; color: var(--lw-ink-2); }
-.fs-fig { color: inherit; text-decoration: none; white-space: nowrap; }
-.fs-fig:hover { color: var(--lw-ink); text-decoration: underline; text-underline-offset: 2px; }
+/* Each figure is a filled chip (it reads as something to press before any hover) and chips sit 4px apart, so a click
+   along the strip lands on a figure rather than in a gap (ct-108981). */
+.fs-strip { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 16px; font-size: 12.5px; color: var(--lw-ink-2); }
+.fs-fig { padding: 3px 9px; border-radius: var(--lw-r-sm, 6px); background: color-mix(in srgb, var(--lw-ink) 5%, transparent); color: inherit; text-decoration: none; white-space: nowrap; }
+.fs-fig:hover, .fs-fig:focus-visible { color: var(--lw-ink); background: color-mix(in srgb, var(--lw-ink) 10%, transparent); }
 .fs-fig b { font-weight: 600; color: var(--lw-ink); font-variant-numeric: tabular-nums; }
 .fs-fig [data-bad] { color: var(--lw-bad); }
