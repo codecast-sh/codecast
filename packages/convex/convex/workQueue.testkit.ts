@@ -12,7 +12,7 @@ import type { Id } from "./_generated/dataModel";
 export const GB = 1024 ** 3;
 export const TOKEN = "work-queue-token";
 
-export type MachineSpec = { id: string; roots?: string[]; total?: number; free?: number; pressure?: "normal" | "elevated"; estimate?: boolean; online?: boolean; reported?: boolean };
+export type MachineSpec = { id: string; roots?: string[]; total?: number; free?: number; pressure?: "normal" | "elevated"; estimate?: boolean; online?: boolean; reported?: boolean; reserved?: string };
 
 export const snapshot = (device: string, at: number, m: MachineSpec) => ({
   version: 1 as const, deviceId: device, platform: "darwin", collectionDurationMs: 4, limitations: [], processes: [], groups: [], omittedProcessCount: 0,
@@ -29,7 +29,7 @@ export async function world(opts: { flag?: boolean; machines?: MachineSpec[] } =
     await ctx.db.insert("team_memberships", { user_id: user, team_id: team, role: "member", joined_at: 1 } as any);
     await ctx.db.insert("api_tokens", { user_id: user, token_hash: await hashToken(TOKEN), name: "test", created_at: now, last_used_at: now } as any);
     for (const m of machines) {
-      await ctx.db.insert("devices", { user_id: user, device_id: m.id, label: m.id, platform: "darwin", last_seen: m.online === false ? now - 3_600_000 : now, local_project_roots: m.roots ?? ["/repo"] } as any);
+      await ctx.db.insert("devices", { user_id: user, device_id: m.id, label: m.id, platform: "darwin", last_seen: m.online === false ? now - 3_600_000 : now, local_project_roots: m.roots ?? ["/repo"], ...(m.reserved ? { reserved_for: m.reserved } : {}) } as any);
       if (m.reported !== false) await ctx.db.insert("machine_resources", { user_id: user, device_id: m.id, received_at: now, snapshot: snapshot(m.id, now - 5_000, m), history: [] } as any);
     }
     return { user, team };

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  NO_PRIORITY_RANK, QUEUE_MIN_FREE_BYTES, queueFreeFloor, QUEUE_MIN_TOTAL_BYTES, QUEUE_START_SPACING_MS,
+  NO_PRIORITY_RANK, QUEUE_MIN_FREE_BYTES, queueFreeFloor, QUEUE_START_SPACING_MS,
   QUEUE_KEY_GAP, canRun, movedKey, ordinal, placeStart, queueKey, respacedKeys, roomOf, startNowDevice,
   type QueueDevice, type QueueSample,
 } from "./workQueue";
@@ -15,7 +15,14 @@ describe("roomOf", () => {
   test("a fresh, big, calm machine with 16 GB free has room", () => {
     expect(roomOf(dev("a"), sample(), NOW)).toEqual({ state: "room", free: 32 * GB });
     expect(roomOf(dev("a"), sample({ memoryAvailable: QUEUE_MIN_FREE_BYTES }), NOW).state).toBe("room");
-    expect(roomOf(dev("a"), sample({ memoryTotal: QUEUE_MIN_TOTAL_BYTES }), NOW).state).toBe("room");
+  });
+  test("a 16 GB machine is held to the same rule: a quarter free, or calm pressure on a Mac", () => {
+    // jb-m2-pro: 16 GB, about 3 GB estimated free, elevated pressure most of the day.
+    const server = sample({ memoryTotal: 16 * GB, memoryAvailable: 3 * GB, memoryAvailableIsEstimate: true, pressure: "elevated" });
+    expect(roomOf(dev("a"), server, NOW)).toEqual({ state: "full", free: 3 * GB });
+    expect(roomOf(dev("a"), { ...server, pressure: "normal" }, NOW)).toEqual({ state: "room", free: 3 * GB });
+    expect(roomOf(dev("a"), sample({ memoryTotal: 16 * GB, memoryAvailable: 4 * GB }), NOW).state).toBe("room");
+    expect(roomOf(dev("a"), sample({ memoryTotal: 16 * GB, memoryAvailable: 4 * GB - 1 }), NOW).state).toBe("full");
   });
   test("a 24 GB laptop needs a quarter free, and an estimated figure leaves it to OS pressure", () => {
     // Armen's MacBook Air: 24 GB, 10.4 GB estimated free, normal pressure, agents running.
@@ -34,7 +41,6 @@ describe("roomOf", () => {
     expect(roomOf(dev("a"), sample({ pressure: "elevated" }), NOW).state).toBe("full");
     expect(roomOf(dev("a"), sample({ pressure: "unknown" }), NOW).state).toBe("full");
     expect(roomOf(dev("a", { online: false }), sample(), NOW).state).toBe("full");
-    expect(roomOf(dev("a", { reserved_for: "Union line" }), sample(), NOW).state).toBe("full");
     expect(roomOf(dev("a"), null, NOW)).toEqual({ state: "full", free: null });
   });
   test("a sample counts for two minutes and no longer", () => {
@@ -44,10 +50,6 @@ describe("roomOf", () => {
   test("a queued start there in the last two minutes leaves no room", () => {
     expect(roomOf(dev("a", { queue_started_at: NOW - QUEUE_START_SPACING_MS + 1 }), sample(), NOW).state).toBe("full");
     expect(roomOf(dev("a", { queue_started_at: NOW - QUEUE_START_SPACING_MS }), sample(), NOW).state).toBe("room");
-  });
-  test("under 20 GB in all is too small, whatever the sample's age", () => {
-    expect(roomOf(dev("a"), sample({ memoryTotal: QUEUE_MIN_TOTAL_BYTES - 1, memoryAvailable: 1 }), NOW)).toEqual({ state: "too_small", total: QUEUE_MIN_TOTAL_BYTES - 1 });
-    expect(roomOf(dev("a"), sample({ at: NOW - 3_600_000, memoryTotal: 16 * GB, memoryAvailable: GB }), NOW).state).toBe("too_small");
   });
 });
 
@@ -88,7 +90,7 @@ describe("placeStart", () => {
     ];
     expect(placeStart(path, machines, NOW)).toEqual({ start: true, device: "b" });
   });
-  test("waits while every big machine that can run it is full", () => {
+  test("waits while every machine that can run it is full", () => {
     expect(placeStart(path, [{ device: dev("a"), sample: sample({ memoryAvailable: 4 * GB }) }], NOW)).toEqual({ start: false });
   });
   test("only machines holding the checkout count", () => {
@@ -115,10 +117,18 @@ describe("placeStart", () => {
     expect(placeStart({ paths: [], pinned: null }, machines, NOW)).toEqual({ start: true, device: "laptop" });
     expect(canRun({ paths: [], pinned: null }, machines[0].device)).toBe(false);
   });
-  test("too small, never stuck: with no big machine able to run it, it starts on its normal route", () => {
-    const small = sample({ memoryTotal: 16 * GB, memoryAvailable: GB });
-    expect(placeStart(path, [{ device: dev("a"), sample: small }], NOW)).toEqual({ start: true, device: null });
-    // An offline or unreporting machine does not hold it back either.
+  test("a reserved machine holds back only the work sent to it by name", () => {
+    const reserved = dev("server", { reserved_for: "home server" });
+    const full = [{ device: reserved, sample: sample({ memoryTotal: 16 * GB, memoryAvailable: GB }) }];
+    expect(placeStart({ ...path, pinned: "server" }, full, NOW)).toEqual({ start: false });
+    expect(placeStart({ ...path, pinned: "server" }, [{ device: reserved, sample: sample({ memoryTotal: 16 * GB }) }], NOW)).toEqual({ start: true, device: "server" });
+    // Unnamed work never lands there, so it does not wait on it either.
+    expect(canRun(path, reserved)).toBe(false);
+    expect(placeStart(path, full, NOW)).toEqual({ start: true, device: null });
+    expect(startNowDevice(path, full)).toBeNull();
+  });
+  test("never stuck: with no reporting machine able to run it, it starts on its normal route", () => {
+    // An offline or unreporting machine does not hold it back.
     expect(placeStart(path, [{ device: dev("a", { online: false }), sample: sample({ memoryAvailable: GB }) }], NOW)).toEqual({ start: true, device: null });
     expect(placeStart(path, [{ device: dev("a"), sample: null }], NOW)).toEqual({ start: true, device: null });
     // Nor does one whose reports stopped: a stale sample counts like none.
