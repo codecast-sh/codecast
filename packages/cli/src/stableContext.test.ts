@@ -94,6 +94,7 @@ describe("stable-context recording", () => {
     // The org leads; the pool's one <flows> line (flows.md FL7) may sit between it and the feed.
     expect(built!.text).toMatch(/^<org-context workspace="Acme">[\s\S]*<\/org-context>\n\n(<flows>[^\n]*<\/flows>\n\n)?<stable-context mode="team">/);
     expect(built!.text).toContain("@growth Growth lead · reports to Dev · looks after Growth");
+    expect(built!.data).toMatchObject({ org: true, bytes: Buffer.byteLength(built!.text) });
   });
 
   test("leaves the org out when the workspace has none", async () => {
@@ -101,6 +102,7 @@ describe("stable-context recording", () => {
       new Response(String(input).endsWith("/cli/org/where") ? "null" : JSON.stringify({ conversations: [] }), { status: 200 })) as typeof fetch;
     const built = await buildStableContext({ auth_token: "secret", convex_url: "https://example.cloud" }, { mode: "solo", global: false, cwd: "/repo" });
     expect(built!.text.endsWith("</stable-context>")).toBe(true);
+    expect(built!.data.org).toBe(false);
   });
 
   test("fits the hook budget by dropping the oldest feed cards, never the mods' instructions", async () => {
