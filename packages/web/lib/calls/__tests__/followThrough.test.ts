@@ -73,17 +73,21 @@ describe("followThrough", () => {
     const ads = pri({ short_id: "pri-3", title: "Ads", rank: 3, user_id: "u-sam", owner: "Samvit", steps: [{ key: "s1", title: "x", tier: "critical", tier_set_by: "pass", refs: [{ kind: "task", id: "ct-5" }], done: false }] });
     const elsewhere = pri({ short_id: "pri-4", title: "Other call", call_items: [{ call: "c2", item: "Jason: ship the calls board" }] });
 
-    test("an ask names the priorities that cite its words or whose milestone names its task, best ranked first; a person lists what the call fed, ranked, and only people with a list", () => {
+    test("each ask sits under the best-ranked priority that took it up (its words cited, or its task on a milestone); the rest go last, and the call names who is still allocating", () => {
       const [fc] = buildFollowThrough([call], [task], [], [], [board, inbox, ads, elsewhere], { "u-jason": 2_000, "u-sam": 2_000, "u-cam": 500 });
       const byTitle = (t: string) => fc.items.find((i) => i.title.includes(t))!;
       expect(byTitle("calls board").priorities.map((p) => p.short_id)).toEqual(["pri-2", "pri-1"]);
-      expect(byTitle("paid ads").priorities.map((p) => p.short_id)).toEqual(["pri-3"]);
-      expect(byTitle("securities").priorities).toEqual([]);
-      expect(fc.people.map((p) => [p.name, p.priorities.map((x) => x.short_id), p.allocating])).toEqual([
-        ["Jason Benn", ["pri-2", "pri-1"], false],
-        ["Cam", [], true],
-        ["Samvit", ["pri-3"], false],
+      expect(fc.groups.map((g) => [g.priority?.short_id ?? null, g.items.map((i) => i.title)])).toEqual([
+        ["pri-2", ["ship the calls board"]],
+        ["pri-3", ["Samvit: take on paid ads"]],
+        [null, ["pass the securities exam"]],
       ]);
+      expect(fc.allocating).toEqual(["Cam"]);
+    });
+
+    test("a call no priority took anything from has one ungrouped group", () => {
+      const [fc] = buildFollowThrough([call], [], [], [], [elsewhere], {});
+      expect(fc.groups.map((g) => [g.priority, g.items.length])).toEqual([[null, 3]]);
     });
 
     test("still allocating: while the summary is written, or once it landed past how far the person's pass has read; never for someone with no pass or an empty summary", () => {

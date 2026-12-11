@@ -99,7 +99,7 @@ describe("priority pass prompt", () => {
       action_items: Array.from({ length: c.call_action_items + 3 }, (_, j) => `item ${i}.${j}`),
     }));
     const { system, prompt } = buildPriorityPassPrompt(input({ calls }));
-    expect(system).toContain("A priority can also come from a call");
+    expect(system).toContain("Being said on a call does not make it a priority");
     expect(prompt).toContain("# Calls they were in since the last pass");
     expect(prompt).not.toContain("## Call cl-1 ");
     expect(prompt).toContain(`## Call cl-${c.calls + 1} · "Call ${c.calls + 1}"`);
