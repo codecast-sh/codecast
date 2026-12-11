@@ -183,7 +183,8 @@ export function runEndMessage(graph: WorkflowGraph, opts: { taskId?: string; end
   // Handed to the role behind the run: nothing merged, and the server ends the run at Live once the role's merge is.
   if (handed) return `The ${flow} run${on} handed its merge to @${handed}: @${handed}'s merge is off, so @${handed} merges the change itself. The run ends at Live once that merge goes live; nothing is waiting on this session for it meanwhile.`;
   if (!opts.failed) {
-    const said = (opts.lastOutput ?? "").replace(ANSI, "").split("\n").map((l) => l.trim()).filter(Boolean).pop();
+    // A fenced block (a log, a diff) is detail, not the station's last words: its closing fence was quoted as them.
+    const said = (opts.lastOutput ?? "").replace(ANSI, "").replace(/^\s*```[^\n]*\n[\s\S]*?(^\s*```\s*$|(?![\s\S]))/gm, "").split("\n").map((l) => l.trim()).filter(Boolean).pop();
     // Words that open with the end's own name ("Live: e180ae0 on …") say it once.
     const words = !said || said.startsWith("{") ? `${opts.endLabel}.` : said.startsWith(`${opts.endLabel}:`) ? (/[.!?]$/.test(said) ? said : `${said}.`) : `${opts.endLabel}. ${said}`;
     // Words that leave a step to someone (a command to run) are not "nothing more is waiting".
@@ -211,11 +212,16 @@ export function sentBackWords(stage: string, times: number): string {
   return `${stage} sent the change back ${times} times, the most one run allows, and the last round still found something to fix.`;
 }
 
-/** A gate's answer, said to the session whose change it was about. A note that only repeats the choice says nothing. */
-export function gateAnswerMessage(gateLabel: string, choice: string, note: string | undefined): string {
+/**
+ * A gate's answer, said to the session whose change it was about. A note that only repeats the choice says nothing.
+ * It names the change (its task, else its branch): a session with several runs in flight hears every run's answer in
+ * the same words, and one that cannot tell them apart spends turns matching each to its run.
+ */
+export function gateAnswerMessage(gateLabel: string, choice: string, note: string | undefined, change?: { taskId?: string; branch?: string }): string {
   const words = choice.replace(/^\[.\]\s*/, "").replace(/\s*::.*$/, "").trim();
   const said = (note ?? "").trim();
   const plain = (s: string) => s.replace(/[.!\s]+$/, "").toLowerCase();
   const own = said && plain(said) !== plain(words) ? ` Their note: ${/[.!?]$/.test(said) ? said : `${said}.`}` : "";
-  return `${gateLabel}: ${words}.${own} The run goes on; this session will hear how it ends.`;
+  const on = change?.taskId || change?.branch ? ` on ${change.taskId || change.branch}` : "";
+  return `${gateLabel}: ${words}${on}.${own} The run goes on; this session will hear how it ends.`;
 }
