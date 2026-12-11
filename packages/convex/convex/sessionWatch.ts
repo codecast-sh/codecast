@@ -202,22 +202,34 @@ export async function performWatchedActivityFlush(
   for (const w of await watchersOf(ctx, conversationId, ["all"])) {
     const user = await ctx.db.get(w.user_id);
     if (!user || !(await canAccessConversation(ctx, w.user_id, conv))) continue;
-    // One row per session in the bell: the newest batch replaces the last.
-    const prior = await ctx.db
-      .query("notifications")
-      .withIndex("by_recipient_conversation", (q: any) =>
-        q.eq("recipient_user_id", w.user_id).eq("conversation_id", conversationId),
-      )
-      .collect();
-    for (const n of prior) if (n.type === "session_activity") await ctx.db.delete(n._id);
-    const notifId = await ctx.db.insert("notifications", {
+    // One row per session in the bell: the newest batch rewrites the last in
+    // place, keeping its id, so a click on the row the bell painted before this
+    // batch still names a live row (ct-109029).
+    const prior = (
+      await ctx.db
+        .query("notifications")
+        .withIndex("by_recipient_conversation", (q: any) =>
+          q.eq("recipient_user_id", w.user_id).eq("conversation_id", conversationId),
+        )
+        .collect()
+    ).filter((n) => n.type === "session_activity");
+    const fields = {
       recipient_user_id: w.user_id,
-      type: "session_activity",
+      type: "session_activity" as const,
       conversation_id: conversationId,
       message: subtitle ? `${subtitle}: ${body}` : body,
       read: false,
       created_at: now,
-    });
+    };
+    const [kept, ...extra] = prior;
+    for (const n of extra) await ctx.db.delete(n._id);
+    let notifId: Id<"notifications">;
+    if (kept) {
+      await ctx.db.patch(kept._id, fields);
+      notifId = kept._id;
+    } else {
+      notifId = await ctx.db.insert("notifications", fields);
+    }
     notified++;
     await enqueuePush(ctx, {
       user,

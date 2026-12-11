@@ -451,9 +451,8 @@ export const markAsRead = mutation({
     }
 
     const notification = await ctx.db.get(args.notificationId);
-    if (!notification) {
-      throw new Error("Notification not found");
-    }
+    // A row that is gone has nothing left to mark: the click went through.
+    if (!notification) return;
 
     if (notification.recipient_user_id !== userId) {
       throw new Error("Unauthorized");
