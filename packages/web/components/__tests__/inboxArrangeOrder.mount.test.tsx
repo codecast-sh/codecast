@@ -149,12 +149,16 @@ async function drawnOrder(): Promise<string[]> {
   const root = createRoot(host);
   await act(async () => root.render(<MemoryRouter initialEntries={["/inbox"]}><SessionListPanel activeSessionId={null} /></MemoryRouter>));
   const order = [...host.querySelectorAll("[data-session-id]")].map((el) => el.getAttribute("data-session-id")!);
+  // The walk as Ctrl+J/K takes it while the panel is up (it publishes what it draws).
+  lastWalk = computeVisualOrder(useInboxStore.getState() as any).map((s) => s._id);
   await act(async () => root.unmount());
   host.remove();
   return order;
 }
 
-const walkOrder = () => computeVisualOrder(useInboxStore.getState() as any).map((s) => s._id);
+let lastWalk: string[] = [];
+/** The walk read during the last drawnOrder(). */
+const walkOrder = () => lastWalk;
 const tagOf = (sid: string) => sid.replace(/0+$/, "");
 
 beforeEach(() => { document.body.innerHTML = ""; });
@@ -229,6 +233,33 @@ test("an account with only the legacy Status view and oldest first: every status
   expect(within(oldest, ["e", "f", "g"])).toEqual(within(newest, ["e", "f", "g"]).reverse());
   expect(within(oldest, ["a", "b", "c", "d", "i"])).toEqual(within(newest, ["a", "b", "c", "d", "i"]).reverse());
   expect(oldest.map(tagOf).indexOf("h")).toBe(newest.map(tagOf).indexOf("h"));
+});
+
+// Authored decisions on a, c and i, asked in an order unlike their activity:
+// the queue numbers them i, c, a while placement files them a, c, i.
+function seedDecisions() {
+  const ask = (tag: string, askedMinAgo: number) => ({
+    _id: `dec-${tag}`, conversation_id: id(tag), status: "pending", blocking: true, question: `Ask ${tag}`, options: [], created_at: NOW - askedMinAgo * MIN, asked_user_ids: ["me"],
+  });
+  useInboxStore.setState({ sessionDecisions: { "dec-i": ask("i", 100), "dec-c": ask("c", 50), "dec-a": ask("a", 5) } } as any);
+}
+
+for (const [group, sort, oldestFirst] of PAIRS) {
+  test(`${group} + ${sort}${oldestFirst ? " (oldest first)" : ""} with authored decisions: Ctrl+J/K walks the Decisions section as drawn`, async () => {
+    seed(group, sort, oldestFirst);
+    seedDecisions();
+    const drawn = await drawnOrder();
+    expect(drawn.map(tagOf)).toEqual(walkOrder().map(tagOf));
+  });
+}
+
+test("Status + Recent with authored decisions: the section draws the queue's numbered order, and the walk follows it", async () => {
+  seed("status", "recent", false);
+  seedDecisions();
+  const drawn = (await drawnOrder()).map(tagOf);
+  // The queue's order (longest waiting first), not placement's (a, c, i by activity).
+  expect(drawn.filter((t) => ["a", "c", "i"].includes(t))).toEqual(["i", "c", "a"]);
+  expect(drawn).toEqual(walkOrder().map(tagOf));
 });
 
 // A subagent nested under i matches launch while i does not: the list keeps

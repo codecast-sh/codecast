@@ -5179,6 +5179,7 @@ export function visualOrderSessions(
     // (lib/hostedNotice hostedStopOf).
     messagesOf?: (id: string) => readonly any[] | undefined;
     dormantSplit?: DormantSplitNav | null; // The rail's split of Dormant: those rows walk where they draw.
+    decisionOrder?: readonly string[] | null; // The Decisions section's drawn order (orderDrawnQuestions).
   } = {},
 ): InboxSession[] {
   const collapsed = opts.collapsedSections;
@@ -5201,15 +5202,17 @@ export function visualOrderSessions(
   // The status view's order (questions … working, shipping, dormant split as the rail
   // draws it): the chokepoint's own sections, so the walk and the render agree.
   const [working, shipping, sleeping] = splitDormantWalk(chipped(placed.working), [...chipped(placed.dormant), ...chipped(placed.snoozed)], opts.dormantSplit);
+  const drawnQuestions = orderDrawnQuestions(chipped(placed.questions), opts.decisionOrder);
   const sections: Array<[InboxSession[], string]> = [
-    [chipped(placed.questions), "questions"], [chipped(placed.pinned), "pinned"], [chipped(placed.newSessions), "new"],
+    [drawnQuestions ?? chipped(placed.questions), "questions"], [chipped(placed.pinned), "pinned"], [chipped(placed.newSessions), "new"],
     [needs.asks, "needs_input"], [needs.stopped, "hosted_stopped"], [chipped(placed.done), "done"],
     [working, "working"], [shipping, "shipping"], [sleeping, "dormant"],
   ];
   const result: InboxSession[] = [];
   for (const [all, key] of sections) {
     const rows = collapsed?.[key] ? peekRows(all, opts.peekId, placed.subsByParent) : all;
-    result.push(...(arrange && key !== "pinned" ? arrangeRows(rows, arrange, { placeOf }) : rows));
+    const asDrawn = key === "pinned" || (key === "questions" && drawnQuestions);
+    result.push(...(arrange && !asDrawn ? arrangeRows(rows, arrange, { placeOf }) : rows));
   }
   if (!opts.walk) return result;
   const walked = result.filter(walkFilterOf(placed, opts.walk));
@@ -5652,7 +5655,7 @@ export { ORG_LENS_MODES, groupSessionsForOrgLens, isOrgLensMode, orgLensAvailabl
 import { ORG_LENS_MODES, isOrgLensMode, groupSessionsForOrgLens, orgLensAvailable, orgLensSourcesOf, type OrgLensMode, type OrgLensSources, type OrgLensState } from "./orgLens";
 import { priorityPlaceReader, sortByPriority, type PriorityOrderState, type PriorityRankEntry, type PriorityStanding } from "./priorityOrder";
 import { hostedStopOf, splitHostedStops } from "../lib/hostedNotice";
-import { splitDormantWalk, type DormantSplitNav, type ScheduleNavSets } from "./panelNavSets";
+import { orderDrawnQuestions, splitDormantWalk, type DormantSplitNav, type ScheduleNavSets } from "./panelNavSets";
 import type { WaitingOn } from "@codecast/shared/contracts/waitingOn";
 import { SESSION_STATUSES, sessionStatusOf, type SessionStatus, type StatusLive } from "../lib/sessionStatus";
 import type { SubagentActivityOf } from "../lib/railActivity";
@@ -6227,6 +6230,7 @@ function visualOrderOf(state: {
   // store). Null until the panel has schedule data.
   scheduleNavSets?: ScheduleNavSets | null;
   dormantSplitNav?: DormantSplitNav | null;
+  decisionNavOrder?: readonly string[] | null;
   // Pending `cast decide` rows — with the viewer's own sessions they define the
   // status view's QUESTIONS section (the questions bucket). Optional for callers
   // (tests) that model no questions.
@@ -6306,6 +6310,7 @@ function visualOrderOf(state: {
     priorityPlaceOf: placeOf,
     messagesOf: (id) => state.messages?.[id],
     dormantSplit: mode === "grouped" || mode === "priorities" ? state.dormantSplitNav : null, // the lenses regroup Dormant whole
+    decisionOrder: mode === "grouped" || mode === "priorities" ? state.decisionNavOrder : null,
   });
   if (mode === "bucket") {
     const { labelGroups, projectGroups } = groupSessionsForLabelView(base, state.buckets, bucketByConv);
@@ -6488,6 +6493,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   // never persisted or synced.
   scheduleNavSets: ScheduleNavSets | null;
   dormantSplitNav: DormantSplitNav | null; // The rail's split of Dormant for keyboard nav. Ephemeral.
+  decisionNavOrder: readonly string[] | null; // The Decisions section's drawn session order, for keyboard nav. Ephemeral.
   // The groupings the inbox panel offers as tabs, published by
   // GlobalSessionPanel so Ctrl+, cycles exactly the tabs on screen. Null
   // while no panel shows them. Ephemeral: never persisted or synced.
@@ -7083,6 +7089,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   // itself lives in the agentTasks.webList Convex subscription, never the store.
   setScheduleNavSets: (sets: ScheduleNavSets | null) => void;
   setDormantSplitNav: (split: DormantSplitNav | null) => void;
+  setDecisionNavOrder: (ids: readonly string[] | null) => void;
   setInboxViewModesShown: (modes: readonly InboxViewMode[] | null) => void;
   setTriggerStripRequest: (req: TriggerStripRequest | null) => void;
   setComposerPrefill: (req: { convId: string; fill: string; add: string } | null) => void;
@@ -10446,6 +10453,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   collapsedSections: {},
   scheduleNavSets: null,
   dormantSplitNav: null,
+  decisionNavOrder: null,
   inboxViewModesShown: null,
   triggerStripRequest: null,
   composerPrefill: null,
@@ -13949,6 +13957,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     set({ scheduleNavSets: sets }),
 
   setDormantSplitNav: (split: DormantSplitNav | null) => set({ dormantSplitNav: split }), // Raw set: ephemeral, like the schedule sets.
+  setDecisionNavOrder: (ids: readonly string[] | null) => set({ decisionNavOrder: ids }),
   // Raw set: ephemeral, like the nav sets above.
   setInboxViewModesShown: (modes: readonly InboxViewMode[] | null) =>
     set({ inboxViewModesShown: modes }),
