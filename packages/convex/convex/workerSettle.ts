@@ -7,6 +7,7 @@ import { workerSettleWhy } from "./lib/sessionSettle";
 import { isUserMessageNoise, stripMessageTags } from "./lib/userSend";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { drainFleet } from "./subagentFleet";
+import { fleetSlotOf } from "./lib/fleetSlots";
 import { internal } from "./_generated/api";
 import { isSpawnedWorker, type WorkerRow } from "./lib/workerSettleTrigger";
 
@@ -119,7 +120,7 @@ export async function performTellParent(
     if (why && !reportedItself(c, why, status?.agent_status_updated_at ?? now)) told.push({ worker: c, why });
   }
   // A settled worker gives its slot back, and the queue behind it starts.
-  if ((worker as any).subagent_slot === "running") await drainFleet(ctx, worker.user_id);
+  if ((await fleetSlotOf(ctx, worker)) === "running") await drainFleet(ctx, worker.user_id);
   if (told.length === 0) return { told: 0, reason: "already" };
   for (const t of told) {
     if (!threadStateHeadline(t.worker.thread_state ?? "")) t.typed = await lastTypedLine(ctx, t.worker._id);

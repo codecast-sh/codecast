@@ -464,7 +464,7 @@ export async function buildStableContext(
 
     return {
       text,
-      data: { mode: opts.mode, global: opts.global, injected_at: Date.now(), items },
+      data: { mode: opts.mode, global: opts.global, injected_at: Date.now(), items, org: text.includes("<org-context"), bytes: Buffer.byteLength(text) },
       ...(stale ? { stale: true } : {}),
     };
   } catch {
