@@ -79,6 +79,8 @@ export const PREFERENCE_MAP: Record<string, string> = {
   metric_alert: "mention",
   // A role the person answers for moved machines: addressed to them by name.
   role_moved: "mention",
+  // A proposal the person's own session posted for them to decide: addressed to them.
+  proposal_waiting: "mention",
 };
 
 function isNotificationEnabled(
