@@ -18,6 +18,7 @@ import { projectAxisLabel, projectAxisNoun, workspaceChipName, workspaceRefOfChi
 import { clickBucketChip, clickProjectChip } from '@codecast/web/store/chipFilterClicks';
 import { resolveCardBars } from '@codecast/web/lib/uiPrefDefaults';
 import { countFilterMatches } from '@codecast/web/store/filterPreview';
+import { filterFace } from '@codecast/web/store/filterFace';
 import { filterMenuSections, filterSig, type FilterMenuRow } from '@/lib/inboxFilterMenu';
 import { badgeFit, nameFloor, nameMinWidth } from '@/lib/titleFit';
 import { DecisionsBadge } from '@/components/decisions/DecisionsBadge';
@@ -53,9 +54,9 @@ export function useAxisKeyName(): (key: string) => string {
   );
 }
 
-/** The filter's name and mark as the title shows it: each term by name
- *  (an exclusion as "Not …"), a lone label by its colour, else the first
- *  term's kind. Null while no filter is on. */
+/** The filter's name and mark as the title shows it (store/filterFace, the
+ *  desktop's rule): each term by name, a lone live label by its colour, else
+ *  the first term's kind. Null while no filter is on. */
 export function useFilterFace(): { name: string; label?: string; axisKey?: string } | null {
   const buckets = useInboxStore((s) => s.buckets);
   const labelTerms = useInboxStore((s) => s.activeBucketFilter);
@@ -64,14 +65,8 @@ export function useFilterFace(): { name: string; label?: string; axisKey?: strin
   const nameOf = useAxisKeyName();
   if (!labelTerms && !projectTerms) return null;
   const st = useInboxStore.getState();
-  const projects = chipProjectFilters(st);
-  const labels = chipBucketFilters(st);
-  const name = [
-    ...projects.map((t) => `${t.exclude ? 'Not ' : ''}${nameOf(t.id)}`),
-    ...labels.map((t) => `${t.exclude ? 'Not ' : ''}${buckets[t.id]?.name ?? 'Deleted label'}`),
-  ].join(', ');
-  if (labels.length === 1 && projects.length === 0) return { name, label: buckets[labels[0].id]?.name ?? '' };
-  return { name, axisKey: projects[0]?.id };
+  const face = filterFace(chipProjectFilters(st), chipBucketFilters(st), { axis: nameOf, noun: projectAxisNoun, label: (id) => buckets[id]?.name });
+  return face && { name: face.text, label: face.label, axisKey: face.axisKey };
 }
 
 /** What a filter is, as a mark: a label's colour square, else its kind's
@@ -356,7 +351,7 @@ function FilterMenu({ countRows, bucketByConv, subsByParent, onPicked }: {
     return (
       <Row
         key={`${r.term.axis}:${r.term.id}`}
-        mark={isLabel ? <FilterMark label={buckets[r.term.id]?.name ?? ''} /> : <FilterMark axisKey={r.term.id} />}
+        mark={isLabel ? <FilterMark label={buckets[r.term.id]?.name} /> : <FilterMark axisKey={r.term.id} />}
         name={name}
         count={r.count}
         selected={r.selected}

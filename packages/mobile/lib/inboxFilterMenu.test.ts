@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { useInboxStore, type BucketItem, type InboxSession } from '@codecast/web/store/inboxStore';
 import { clickBucketChip, clickProjectChip } from '@codecast/web/store/chipFilterClicks';
 import { clearedFilterState, countFilterMatches, pickFilterCount } from '@codecast/web/store/filterPreview';
+import { filterFace } from '@codecast/web/store/filterFace';
 import { filterMenuSections, filterOn, filterSig } from './inboxFilterMenu';
 
 const NOW = Date.now();
@@ -116,3 +117,21 @@ describe('filterMenuSections', () => {
     expect(filterOn(clearedFilterState(useInboxStore.getState() as never))).toBe(false);
   });
 });
+
+// The title's face (useFilterFace reads filterFace, the desktop's rule): a lone
+// label that was deleted wears the filter mark, never a colour hashed from no name.
+describe('the filter face', () => {
+  const names = { axis: (k: string) => k, noun: () => 'folder', label: (bid: string) => (bid === 'live' ? 'billing' : undefined) };
+  test('a lone deleted label reads "Deleted label" with no label colour and no kind glyph', () => {
+    const face = filterFace([], [{ id: 'gone', exclude: false }], names)!;
+    expect(face.text).toBe('Deleted label');
+    expect(face.label).toBeUndefined();
+    expect(face.axisKey).toBeUndefined();
+  });
+  test('a lone live label wears its colour; anything more, the first term\'s kind', () => {
+    expect(filterFace([], [{ id: 'live', exclude: false }], names)).toMatchObject({ text: 'billing', label: 'billing' });
+    expect(filterFace([{ id: 'web', path: null, exclude: true }], [{ id: 'live', exclude: false }], names)).toMatchObject({ text: 'Not web, billing', axisKey: 'web' });
+    expect(filterFace([], [], names)).toBeNull();
+  });
+});
+

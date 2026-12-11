@@ -18,6 +18,7 @@ import {
   type BucketItem,
   type InboxSession,
 } from "../store/inboxStore";
+import { DELETED_LABEL, filterFace } from "../store/filterFace";
 import { pickFilterCount, previewFilterCount, type FilterTermRef, type NestedRows } from "../store/filterPreview";
 import { clickBucketChip, clickProjectChip } from "../store/chipFilterClicks";
 import { axisKeyShowsCount, projectAxisNoun, workProjectIdOfChipKey } from "../store/workProjects";
@@ -64,10 +65,10 @@ type ChipCtxPayload =
 //   - labels drag to reorder, and a session card dragged onto the button opens
 //     the menu so it can be dropped on a label.
 // While a filter is on, the button names every term ("billing, Not web",
-// a gone label as "Deleted label") with a × that clears them all.
+// a gone label as "Deleted label"), and the Show rows that widen the list
+// ("Team's sessions"), with a × that clears the terms and turns those off.
 
 type Mods = { alt: boolean; shift: boolean }; // the keys behind the click or Enter that picked an item
-const DELETED_LABEL = "Deleted label";
 
 export function RailFilterMenu({
   bucketCounts,
@@ -293,22 +294,18 @@ export function RailFilterMenu({
   }, [folders, query]);
 
   // ── The button's face ────────────────────────────────────────────────────
-  // Every term, the project axis first: its name, its kind, its polarity.
-  const faceTerms = [
-    ...projectFilters.map((t) => ({ name: chipLabel(t.id), noun: projectAxisNoun(t.id), exclude: t.exclude })),
-    ...labelFilters.map((t) => ({ name: s.buckets[t.id]?.name ?? DELETED_LABEL, noun: "label", exclude: t.exclude })),
-  ];
-  const filtered = faceTerms.length > 0;
-  const faceText = filtered ? faceTerms.map((t) => `${t.exclude ? "Not " : ""}${t.name}`).join(", ") : "Filter";
-  // A lone label wears its colour; anything else the filter icon.
-  const loneLabel = labelFilters.length === 1 && projectFilters.length === 0 && s.buckets[labelFilters[0].id] ? faceTerms[0] : null;
-  const faceTitle = filtered
-    ? faceTerms.map((t) => `${t.exclude ? "Hiding" : "Showing"} ${t.noun} "${t.name}"`).join(", ")
-    : "Filter by workspace, project, folder, machine, priority or label";
+  // Every term, the project axis first, led by the Show rows that are on, so a widened list never looks like the plain inbox.
+  const shown = [...(showTeam && teamScope ? ["Team's sessions"] : []), ...(showOld && oldCount > 0 ? ["Old sessions"] : [])];
+  const face = filterFace(projectFilters, labelFilters, { axis: chipLabel, noun: projectAxisNoun, label: (id) => s.buckets[id]?.name }, shown);
+  const filtered = !!face;
+  const faceText = face?.text ?? "Filter";
+  const faceTitle = face?.title ?? "Filter by workspace, project, folder, machine, priority or label";
   const clearFilter = () => {
     const store = useInboxStore.getState();
     if (labelFilters.length > 0) store.setActiveBucketFilter(null);
     if (projectFilters.length > 0) store.setActiveProjectFilter(null, null);
+    if (showTeam && teamScope) onTeamScope(false);
+    if (showOld) onShowOld(false);
   };
 
   // ── Rows ─────────────────────────────────────────────────────────────────
@@ -442,8 +439,8 @@ export function RailFilterMenu({
                   : "text-sol-text-secondary hover:text-sol-text hover:bg-sol-text/[0.06]"
               } ${filtered ? "rounded-r-none" : ""}`}
             >
-              {loneLabel ? (
-                <span data-filter-face-label className={`w-2 h-2 flex-shrink-0 rounded-[2px] ${getLabelColor(loneLabel.name).dot}`} />
+              {face?.label !== undefined ? (
+                <span data-filter-face-label className={`w-2 h-2 flex-shrink-0 rounded-[2px] ${getLabelColor(face.label).dot}`} />
               ) : (
                 <ListFilter className="w-3 h-3 shrink-0" />
               )}
@@ -592,9 +589,9 @@ export function RailFilterMenu({
               )}
               <DropdownMenuLabel className={groupLabel}>Labels</DropdownMenuLabel>
               {labels.map((b) => (listedLabelIds.has(b._id) || showEmpty ? labelItem(b) : null))}
-              {/* A term whose label is gone (restored after a reload, or deleted on another device): click clears it. */}
+              {/* A term whose label is gone (restored after a reload, or deleted on another device): any click removes just it. */}
               {labelFilters.filter((t) => !s.buckets[t.id]).map((t) => (
-                <DropdownMenuItem key={t.id} data-filter-label={t.id} data-term={t.exclude ? "exclude" : "include"} {...pickLabel(t.id)} className={ROW} title="This label was deleted — click to clear">
+                <DropdownMenuItem key={t.id} data-filter-label={t.id} data-term={t.exclude ? "exclude" : "include"} onSelect={() => useInboxStore.getState().toggleBucketFilterTerm(t.id, t.exclude)} className={ROW}>
                   {stateIcon(t)}<span className="w-3.5 h-3.5 flex-shrink-0" /><span className="truncate text-sol-text-dim">{DELETED_LABEL}</span>
                 </DropdownMenuItem>
               ))}

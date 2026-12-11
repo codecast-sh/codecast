@@ -6,7 +6,7 @@ import { closeDomWindow } from "../../test-helpers/domGlobals";
 import type { FolderActivity } from "../../lib/railFolderFilter";
 // Imported before the DOM globals exist, so the store skips its browser-only
 // cache hydration (IndexedDB), which JSDOM can't serve.
-import { useInboxStore } from "../../store/inboxStore";
+import { chipBucketFilters, chipProjectFilters, useInboxStore } from "../../store/inboxStore";
 import { RailFilterMenu } from "../RailFilterMenu";
 import { countFilterMatches } from "../../store/filterPreview";
 import { isMac } from "../../shortcuts";
@@ -413,16 +413,41 @@ test("holding ⇧ turns each count into its ⇧-click's result, and the list aft
   expect(document.querySelector('[data-filter-keys-shift="held"]')).toBeNull();
 });
 
-test("a term whose label is gone reads Deleted label on the button and in the menu, and clicking it there clears it", async () => {
+test("a term whose label is gone reads Deleted label on the button and in the menu, and any click there removes just it", async () => {
   useInboxStore.setState({ activeBucketFilter: "bkgone", bucketFilterExclude: false, extraBucketFilters: [] } as any);
   const m = await mount();
   expect(m.button().textContent).toBe("Deleted label");
   // No colour hashed from the words "Deleted label": the filter icon.
   expect(m.button().querySelector("[data-filter-face-label]")).toBeNull();
+  // With other terms on, a plain click takes out the dead term and leaves the rest.
+  await act(async () => useInboxStore.getState().setChipFilter([{ id: "bkgone", exclude: false }, { id: A, exclude: false }], [{ id: "codecast", path: "/code/codecast", exclude: false }]));
   await m.open();
   const row = document.querySelector<HTMLElement>('[data-filter-label="bkgone"]')!;
   expect(row.textContent).toContain("Deleted label");
   expect(row.getAttribute("data-term")).toBe("include");
+  expect(row.hasAttribute("title")).toBe(false);
   await act(async () => row.click());
+  const st = useInboxStore.getState();
+  expect(chipBucketFilters(st).map((t) => t.id)).toEqual([A]);
+  expect(chipProjectFilters(st).map((t) => t.id)).toEqual(["codecast"]);
+  expect(m.button().textContent).toBe("codecast, growth");
+});
+
+test("Team's sessions and Old sessions on read in the face like terms, and × turns them off with the terms", async () => {
+  const picks: string[] = [];
+  useInboxStore.setState({ activeBucketFilter: A, bucketFilterExclude: false, extraBucketFilters: [] } as any);
+  const m = await mount([], [], [], { showTeam: true, teamScope: true, oldCount: 12, showOld: true, onTeamScope: (on) => picks.push(`team:${on}`), onShowOld: (on) => picks.push(`old:${on}`) });
+  expect(m.button().textContent).toBe("Team's sessions, Old sessions, growth");
+  expect(m.button().getAttribute("data-active")).toBe("true");
+  // Not a lone label any more: the filter icon.
+  expect(m.button().querySelector("[data-filter-face-label]")).toBeNull();
+  await act(async () => m.container.querySelector<HTMLButtonElement>("[data-sv-rail-filter-clear]")!.click());
+  expect(picks).toEqual(["team:false", "old:false"]);
   expect(useInboxStore.getState().activeBucketFilter).toBeNull();
+});
+
+test("Team's sessions alone still reads on the face, with its ×; Old sessions with none past the fold does not", async () => {
+  const m = await mount([], [], [], { showTeam: true, teamScope: true, oldCount: 0, showOld: true });
+  expect(m.button().textContent).toBe("Team's sessions");
+  expect(m.container.querySelector("[data-sv-rail-filter-clear]")).toBeTruthy();
 });
