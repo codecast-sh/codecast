@@ -12,7 +12,7 @@ import {
   useInboxStore, chipBucketFilters, chipProjectFilters, sortLabels, priorityRankOfFromState, cardPriorityRankOf, resolveSubagentRows,
   type InboxSession,
 } from '@codecast/web/store/inboxStore';
-import { resolveInboxArrange } from '@codecast/web/store/inboxArrange';
+import { arrangeHasDirection, resolveInboxArrange } from '@codecast/web/store/inboxArrange';
 import type { InboxGroup, InboxSort } from '@codecast/web/store/clientPrefsTypes';
 import { projectAxisLabel, projectAxisNoun, workspaceChipName, workspaceRefOfChipKey } from '@codecast/web/store/workProjects';
 import { clickBucketChip, clickProjectChip } from '@codecast/web/store/chipFilterClicks';
@@ -267,7 +267,7 @@ export function InboxControls({ groups, sorts, countRows, bucketByConv, subsByPa
   const close = () => setOpen(null);
   const pick = (apply: () => void) => { void Haptics.selectionAsync(); apply(); close(); };
   const muted = (g: Glyph) => <Feather name={g} size={15} color={Theme.textMuted} />;
-  const timeSort = sort !== 'priority';
+  const timeSort = arrangeHasDirection({ group, sort });
   // The desktop rail's squeeze (hooks/useRailHead): when the row is wider
   // than the bar, it first tightens (the side panel's compact faces), then
   // Group and Sort drop their values to icon + ⌄, before anything clips.
