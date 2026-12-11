@@ -89,6 +89,11 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
   // that frame the question stay with it and the comments sit near the top.
   const hasWords = !!(gateDoc(detail.doc?.content ?? "") || decision.context_md);
   const body = hasWords && !restated ? <DecisionBody decision={decision} detail={detail} report={false} /> : null;
+  // A form waiting on the reader answers on its fields, so they sit straight
+  // under the question and its context, as the session card draws them, and
+  // nothing further down stands in for them.
+  const formFirst = (decision.kind ?? "single") === "form" && pending && answerable && a.answerSection && !priorityCard && !decision.card;
+  const answerPanel = <DecisionAnswerPanel decision={decision} detail={detail} answerable={answerable} a={a} />;
 
   return (
     <div className={`h-full overflow-y-auto decision-doc${pager ? " decision-doc-nav" : ""}`} data-main-scroll>
@@ -143,6 +148,8 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
 
         {/* What the question is about, straight under the question. */}
         {!decision.card && !priorityCard && body && <section className="mt-6">{body}</section>}
+
+        {formFirst && <section className="mt-6 decision-footer rounded-xl border border-sol-border/70 bg-sol-card/50 p-4 sm:p-5">{answerPanel}</section>}
 
         {/* The card asks, answers and records in one place: no option list or answer footer beside it. */}
         {priorityCard && <section className="mt-5" data-decision-priority-card><PriorityCardDecision decision={decision} card={priorityCard} onAnswer={onAnswer} /></section>}
@@ -211,7 +218,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
 
         {/* ── Options ── */}
         {/* A settled card's options collapse into its outcome line. */}
-        {!verdictBar && !outcome && !priorityCard && <section className="mt-8">
+        {!formFirst && !verdictBar && !outcome && !priorityCard && <section className="mt-8">
           <h2 className="decision-kicker">{!pending && a.changeable ? "Change your answer" : decision.card ? "Your call" : "Options"}{decision.kind && decision.kind !== "single" ? ` · ${decision.kind === "multi" ? "pick several" : decision.kind === "rank" ? "rank them" : "a form"}` : ""}</h2>
           {/* Option pages (L6) compare side by side above the list; a card's
               number answers on a single kind, where one option is the answer. */}
@@ -226,8 +233,9 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
           {/* While the reader may answer, the option rows ARE the answer
               surface (the same controls the queue card uses), so the page
               never lists the options once to read and again to click. A
-              form's options are context for its fields, which sit in the
-              footer; a settled or held decision reads its rows plainly. */}
+              form waiting on the reader has no rows here (its fields sit
+              under the context); a settled or held decision reads its rows
+              plainly. */}
           <div className="mt-3">
             {answerInOptions ? (
               <>
@@ -250,18 +258,11 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
               />
             )}
           </div>
-          {decision.kind === "form" && decision.form && (
-            <div className="mt-3 text-[12px] text-sol-text-dim">
-              Fields: {decision.form.fields.map((f) => `${f.label} (${f.type})`).join(", ")}
-            </div>
-          )}
           <RunFallbackLine run={pending ? decision.run : undefined} className="mt-3" />
         </section>}
 
         {/* ── Answer ── */}
-        {a.answerSection && !priorityCard && <section className="mt-8 decision-footer rounded-xl border border-sol-border/70 bg-sol-card/50 p-4 sm:p-5">
-          <DecisionAnswerPanel decision={decision} detail={detail} answerable={answerable} a={a} />
-        </section>}
+        {!formFirst && a.answerSection && !priorityCard && <section className="mt-8 decision-footer rounded-xl border border-sol-border/70 bg-sol-card/50 p-4 sm:p-5">{answerPanel}</section>}
 
         {/* Settled: where to go from here, the thread that asked or the next decision waiting. */}
         {!pending && !nav && <DecisionNext decisionId={decision._id} step={step} openSession={priorityCard ? undefined : jumpToAsk} />}
