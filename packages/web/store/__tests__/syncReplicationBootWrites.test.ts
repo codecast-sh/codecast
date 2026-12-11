@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { createReplicationHost } from "@platform/engine";
 
 // A window that boots beside a living host must not write the shared slice
@@ -16,6 +16,9 @@ mock.module("../idbCache", () => ({
 const { replicationChannelName, replicationTransport, startSyncReplication, stopSyncReplication } = await import("../syncReplication");
 const { useInboxStore } = await import("../inboxStore");
 const { writePatchesToIDB } = await import("../idbCache");
+// A module mock outlives the file in bun's one-process run: later cache tests
+// would get the stub and write nothing to disk.
+afterAll(() => { mock.module("../idbCache", () => realCache); });
 
 const sharedKeysWritten = () => writes.flat().map((p) => String(p.path[0])).filter((k) => k === "sessions");
 
