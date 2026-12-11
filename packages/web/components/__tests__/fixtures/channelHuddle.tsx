@@ -33,19 +33,22 @@ const { HuddleButton } = await import("../../calls/OccupancyChip");
 const gate = await import("../../../lib/calls/huddleStart");
 const root = createRoot(document.getElementById("root")!);
 const roomKey = "channel:design";
-const render = (count?: number, room = roomKey) => act(async () => root.render(<HuddleButton roomKey={room} channelMemberCount={count} anchorTitle="#design" />));
+const buzz = { memberIds: ["me", "a", "b", "c", "d", "e", "f", "g"], wholeTeam: true };
+const render = (channelBuzz?: typeof buzz, room = roomKey) => act(async () => root.render(<HuddleButton roomKey={room} channelBuzz={channelBuzz} anchorTitle="#design" />));
 const button = () => document.querySelector<HTMLButtonElement>("[data-huddle-idle]")!;
 
 // A window that draws no dialog starts at once rather than queue one nobody sees.
-await render(8);
+await render(buzz);
 await act(async () => button().click());
 assert.equal(gate.pendingHuddleStart(), null);
 assert.deepEqual(starts.pop(), { roomKey, toUserIds: [], anchorTitle: "#design", ringChannel: true, private: undefined });
 
 const unregister = gate.registerHuddleStartHost();
-// The request waits for the confirm and carries how many members the buzz reaches.
+// The request waits for the confirm and carries who the buzz reaches.
+// A public channel's button says the buzz reaches the whole team.
+assert.equal(button().title, "Start a huddle and buzz the whole team");
 await act(async () => button().click());
-assert.equal(gate.pendingHuddleStart()?.channelMemberCount, 8);
+assert.deepEqual(gate.pendingHuddleStart()?.channelBuzz, buzz);
 assert.equal(gate.pendingHuddleStart()?.ringChannel, true);
 assert.equal(starts.length, 0);
 assert.equal(joins.length, 0);
@@ -58,12 +61,12 @@ await act(async () => button().click());
 gate.runHuddleStart(gate.pendingHuddleStart()!);
 assert.equal(gate.pendingHuddleStart(), null);
 assert.deepEqual(starts, [{ roomKey, toUserIds: [], anchorTitle: "#design", ringChannel: true, private: undefined }]);
-// A channel whose member count is not known yet cannot start.
+// A channel whose members are not known yet cannot start.
 await render();
 assert.equal(button().disabled, true);
 // An occupied room is joined at once, no confirm.
 state.callOccupancy[roomKey] = [{ user_id: "other", user_name: "Other" }];
-await render(8);
+await render(buzz);
 await act(async () => document.querySelector<HTMLButtonElement>("#root button")!.click());
 assert.deepEqual(joins, [roomKey]);
 assert.equal(starts.length, 1);

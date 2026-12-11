@@ -15,7 +15,7 @@ import { useOpenThreadPrefetch, useThreadPrefetch } from '@codecast/web/hooks/us
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Theme, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { lineGroupKey, buildChatTimeline, dmOtherIds, memberHandle, plainPreview } from '@codecast/shared/chat';
-import { channelHuddleMemberIds, chatRoomKey } from '@codecast/shared/contracts';
+import { channelBuzzOf, chatRoomKey } from '@codecast/shared/contracts';
 import { HuddleButton } from '@/components/calls/SessionHuddleButton';
 import { MessageRow, DayDivider, NewDivider, ChatAvatar, fromChatView, type MobileChatMessage } from '@/components/chat/MessageRow';
 import { threadRootOf } from '@codecast/web/components/chat/chatTypes';
@@ -428,7 +428,7 @@ export default function ChatChannelScreen() {
             })}
             teamId={channel.team_id ? String(channel.team_id) : null}
             ring={isDm ? dmOthers : undefined}
-            channelMemberCount={channelHuddleMemberIds(channel.kind, railRow?.memberIds, teamMembers)?.length}
+            channelBuzz={channelBuzzOf(channel.kind, railRow?.memberIds, teamMembers)}
             anchorTitle={isDm ? (dmOthers.length > 1 ? `with ${roomName}` : undefined) : `#${channel.name}`}
           />
         )}
