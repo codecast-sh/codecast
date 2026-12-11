@@ -304,6 +304,16 @@ describe("openBeside — the reused Option-click target", () => {
     expect(activeTab().focusedLeafId).toBe(besideLeafId("t1"));
   });
 
+  it("from a codecast page framed in a browser pane, replaces the pane beside the frame", () => {
+    // The frame focuses its own leaf before it splits (FrameBackend): a click
+    // inside an iframe never reaches the cell's pointer-down focus.
+    const browser = "/browser?u=http%3A%2F%2Flocalhost%3A3200%2Ftasks";
+    useInboxStore.setState({ tabs: [tab({ path: "/priorities" })], activeTabId: "t1" } as any);
+    state().stageInsertLeaf("root", "right", browser);
+    expect(openBeside("/tasks/ct-1", { reuse: true })).toBe(true);
+    expect(leavesOf(activeTab().layout).map((l) => l.path)).toEqual(["/tasks/ct-1", browser]);
+  });
+
   it("is called Open beside when it would add a pane", () => {
     expect(besideLabel()).toBe("Open beside");
     state().stageInsertLeaf("root", "right", "/docs");

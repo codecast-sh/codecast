@@ -28,6 +28,7 @@ mock.module("../../lib/stage", () => ({
     placed.push({ pane: source });
     return true;
   },
+  stageFocus: (leafId: string) => placed.push({ focus: leafId }),
 }));
 mock.module("../../lib/openIntent", () => ({
   ...realOpenIntent,
@@ -35,6 +36,7 @@ mock.module("../../lib/openIntent", () => ({
 }));
 
 const { FrameBackend } = await import("../browser/backends/FrameBackend");
+const { TabParamsCtx } = await import("../../lib/tabParams");
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
 const restoreGlobals = replaceGlobals({
@@ -71,16 +73,22 @@ test("a pane gesture from the framed page lands on this window's stage", async (
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
+  // The frame is a stage leaf: an Option-click inside it must focus that leaf
+  // before splitting, since the click never reached the cell's pointer-down
+  // focus — otherwise "the other pane" was this pane, and it got replaced.
+  const pane = { tabId: "t1", pathname: "/browser", params: {}, searchParams: new URLSearchParams(), isActive: true, leafId: "leaf-frame" };
   await act(() =>
     root.render(
-      <FrameBackend
-        source={{ kind: "url", url: "https://codecast.sh/inbox" }}
-        focused
-        reloadToken={0}
-        onTitle={() => {}}
-        onUrl={() => {}}
-        onState={(_s: BrowserPaneState) => {}}
-      />,
+      <TabParamsCtx.Provider value={pane}>
+        <FrameBackend
+          source={{ kind: "url", url: "https://codecast.sh/inbox" }}
+          focused
+          reloadToken={0}
+          onTitle={() => {}}
+          onUrl={() => {}}
+          onState={(_s: BrowserPaneState) => {}}
+        />
+      </TabParamsCtx.Provider>,
     ),
   );
   try {
@@ -91,12 +99,12 @@ test("a pane gesture from the framed page lands on this window's stage", async (
     const source = { kind: "url", url: "http://localhost:8765" };
     await send({ type: "codecast:open-pane", source }, "https://codecast.sh", framed);
     await send({ type: "codecast:open-beside", path: "/tasks/ct-1" }, "https://codecast.sh", framed);
-    expect(placed).toEqual([{ pane: source }, { target: "split", path: "/tasks/ct-1" }]);
+    expect(placed).toEqual([{ pane: source }, { focus: "leaf-frame" }, { target: "split", path: "/tasks/ct-1" }]);
 
     // Not this pane's frame, and not an app origin: neither reaches the stage.
     await send({ type: "codecast:open-beside", path: "/docs" }, "https://codecast.sh", dom.window);
     await send({ type: "codecast:open-beside", path: "/docs" }, "https://evil.example", framed);
-    expect(placed).toHaveLength(2);
+    expect(placed).toHaveLength(3);
   } finally {
     await act(() => root.unmount());
   }
