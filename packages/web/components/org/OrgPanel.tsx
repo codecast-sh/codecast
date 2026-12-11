@@ -36,6 +36,8 @@ import type { OrgProposalListRow } from "./orgStaffingTypes";
 import type { OrgTree } from "./orgTypes";
 import { entityRoute } from "@codecast/shared/entities";
 import { ShareControl } from "../ShareControl";
+import { useDevices } from "../DeviceBadge";
+import { Button } from "../ui/button";
 
 /** What the drawer shows, as the address names it. */
 export type OrgPanelTarget = { kind: "home" } | { kind: "proposal"; ref: string; /** One of its changes, by seq. */ focus?: string } | { kind: "session"; id: string };
@@ -88,6 +90,26 @@ function Thread({ id, placeholder, lead }: { id: string; placeholder?: string; l
       leadNode={lead}
       leadPinned={!!lead}
     />
+  );
+}
+
+/** The hired head before its session exists. When the viewer hosts it and none
+ *  of their machines is online, that is what it waits for, and connecting one
+ *  is the way on. */
+export function HeadNotStarted({ head }: { head: OrgTree["roles"][number] }) {
+  const meId = useInboxStore((s) => s.currentUser?._id);
+  const { onlineLocals } = useDevices();
+  if (String(meId) !== head.host_user_id || onlineLocals.length > 0) {
+    return <CenteredNote>{head.name} has not started yet. Its conversation appears here when it does.</CenteredNote>;
+  }
+  return (
+    <CenteredNote>
+      <div className="max-w-xs" data-org-panel-no-machine>
+        <div className="text-sol-text font-medium mb-1">No machine online</div>
+        <div className="mb-4">{head.name} starts on your machine as soon as one connects.</div>
+        <Button asChild variant="cyan" size="sm"><Link href="/settings/cli" data-org-panel-connect>Connect a machine</Link></Button>
+      </div>
+    </CenteredNote>
   );
 }
 
@@ -231,7 +253,7 @@ export function OrgPanel({ tree, target, onTarget, onClose, onFocusChange, onRes
     );
     body = headConversation
       ? <Thread id={headConversation} placeholder={`Ask ${head.name}`} lead={<HomeLead tree={tree} head={head} onOpen={(ref) => onTarget({ kind: "proposal", ref })} />} />
-      : <CenteredNote>{head.name} has not started yet. Its conversation appears here when it does.</CenteredNote>;
+      : <HeadNotStarted head={head} />;
   }
   // A proposal referenced in the drawer's own thread opens here, in the drawer, never as a band redrawing the page inside it.
   const inPlace = useMemo<RevealInPlace>(() => ({

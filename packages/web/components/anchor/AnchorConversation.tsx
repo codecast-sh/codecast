@@ -25,6 +25,7 @@ import { findProposalCardMessage, type JumpRequest } from "../org/orgScreenModel
 import { useAnchorSpace } from "../../hooks/useSyncAnchorSpace";
 import { SwitchReview } from "../consequential/ConsequentialSwitch";
 import { hireAssistantLedger, hireHeadLedger } from "../consequential/roleOnline";
+import { useDevices } from "../DeviceBadge";
 
 /** How many newer pages a time jump reads while looking for its card. */
 const FIND_PAGES_MAX = 4;
@@ -203,7 +204,9 @@ export function HireHeadOfPeopleCard({ compact, onHired }: { compact?: boolean; 
   const me = useTrackedStore([(st) => st.currentUser?.name]).currentUser as { name?: string } | undefined;
   const { space } = useAnchorSpace(team ? "team" : "user", team?.id);
   const seats = (space?.anchor?.bot_name as string | undefined) ?? (space?.anchor ? "The standing agent" : null);
-  const ledger = hireHeadLedger({ workspace: tree?.workspace.name ?? "This workspace", host: me?.name || "Your", seats });
+  // A new standing session starts on one of the host's own machines (a cloud box runs only what is moved there).
+  const machinesOnline = useDevices().onlineLocals.length;
+  const ledger = hireHeadLedger({ workspace: tree?.workspace.name ?? "This workspace", host: me?.name || "Your", seats, machinesOnline });
 
   const create = async () => {
     if (!tree || !meId) return;
