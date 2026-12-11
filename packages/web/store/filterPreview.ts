@@ -1,11 +1,10 @@
-// The Filter menu's counts, in CARDS as the list draws them. A row's total is
-// how many cards the list holds after a plain click on it (that term alone);
-// its ⇧ preview, how many after ⇧-clicking it (the same toggle the click
-// makes, toggleTermList, include polarity). Both run the list's own rule:
-// the predicate it filters with (chipFilterOpts + chipMatchesSession) and its
-// nested-session rescue (chipFilterSection: a card stays when a session
-// nested under it matches), so no count can disagree with the list after the
-// click. No React here: the phone counts through these too.
+// The filter state a Filter menu row's click leaves: a plain click picks its
+// term alone (clearedFilterState then toggledFilterState), a ⇧-click toggles
+// it (toggleTermList, include polarity). The web rail counts the cards its
+// view draws under that state (GlobalSessionPanel cardsFor); the phone counts
+// its list's rows under it with countFilterMatches, the list's own rule (the
+// predicate, chipFilterOpts + chipMatchesSession, and the nested-session
+// rescue, chipFilterSection). No React here.
 import { chipFilterOpts, chipFilterSection, chipMatchesSession, type InboxSession } from "./inboxStore";
 import { chipBucketFilters, chipProjectFilters, toggleTermList, writeBucketTerms, writeProjectTerms, type ChipFilterFields, type FilterAxis } from "./filterTerms";
 
@@ -15,7 +14,8 @@ export type FilterTermRef = { axis: FilterAxis; id: string; path?: string | null
 /** The sessions nested under each card (placeInboxRows' subsByParent), whose match keeps the card. */
 export type NestedRows = ReadonlyMap<string, readonly InboxSession[]>;
 
-type FilterState = Parameters<typeof chipFilterOpts>[0];
+/** The store fields a filter reads (chipFilterOpts). */
+export type FilterState = Parameters<typeof chipFilterOpts>[0];
 
 /** The filter fields after a ⇧-click on `term`: added as an include, or
  *  removed when it already is one (an exclusion flips to an include). */

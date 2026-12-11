@@ -16,10 +16,9 @@ import {
   chipBucketFilters,
   chipProjectFilters,
   type BucketItem,
-  type InboxSession,
 } from "../store/inboxStore";
 import { DELETED_LABEL, filterFace } from "../store/filterFace";
-import { pickFilterCount, previewFilterCount, type FilterTermRef, type NestedRows } from "../store/filterPreview";
+import { clearedFilterState, toggledFilterState, type FilterState, type FilterTermRef } from "../store/filterPreview";
 import { clickBucketChip, clickProjectChip } from "../store/chipFilterClicks";
 import { axisKeyShowsCount, projectAxisNoun, workProjectIdOfChipKey } from "../store/workProjects";
 import { useProjectAxisLabel } from "../hooks/useProjectAxisLabel";
@@ -79,9 +78,7 @@ export function RailFilterMenu({
   priorityCounts,
   workspaceCounts,
   dropSessionOnLabel,
-  countRows,
-  bucketByConv,
-  subsByParent,
+  cardsFor,
   showTeam,
   teamScope,
   onTeamScope,
@@ -100,10 +97,8 @@ export function RailFilterMenu({
   /** `ws:` keys on the same axis; empty when every session is in one workspace. */
   workspaceCounts: Array<[string, number]>;
   dropSessionOnLabel: (draggedId: string, bucketId: string | null) => void;
-  /** The cards the counts count, and what nests under each (a nested match keeps its card). */
-  countRows: readonly InboxSession[];
-  bucketByConv: Record<string, string | undefined>;
-  subsByParent: NestedRows;
+  /** How many cards the list on screen draws under a filter state, by the calls that draw it (GlobalSessionPanel). */
+  cardsFor: (state: FilterState) => number;
   /** Show: the team's sessions beside the viewer's own (offered outside Favorites). */
   showTeam: boolean;
   teamScope: boolean;
@@ -322,8 +317,8 @@ export function RailFilterMenu({
   const kindIcon = (Icon: LucideIcon) => <Icon data-filter-kind-icon className="w-3.5 h-3.5 flex-shrink-0 text-sol-text-dim" />;
   // A row's count, in cards (store/filterPreview): the list after a plain click, or while ⇧ is held after a ⇧-click.
   const count = (term: FilterTermRef) => shiftHeld
-    ? <span data-filter-preview className={PREVIEW}>{previewFilterCount(countRows, useInboxStore.getState(), bucketByConv, subsByParent, term)}</span>
-    : <span data-filter-count className={COUNT}>{pickFilterCount(countRows, useInboxStore.getState(), bucketByConv, subsByParent, term)}</span>;
+    ? <span data-filter-preview className={PREVIEW}>{cardsFor(toggledFilterState(useInboxStore.getState(), term))}</span>
+    : <span data-filter-count className={COUNT}>{cardsFor(toggledFilterState(clearedFilterState(useInboxStore.getState()), term))}</span>;
 
   const folderItem = (name: string) => {
     const term = projectFilters.find((t) => t.id === name);

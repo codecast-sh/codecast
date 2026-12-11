@@ -9,7 +9,7 @@ import { useInboxStore } from "../../store/inboxStore";
 import { useCollectionRows } from "../../hooks/useCollectionRows";
 import { useDecisionQueue } from "../../hooks/useDecisionQueue";
 import { SectionHeader } from "../inbox/SectionHeader";
-import { askedOfViewer, isStackedAsk, type QueueItem } from "../../lib/decisionQueue";
+import { askedOfViewer, askingOutsideQueue, decisionGroupKey, isStackedAsk, numberedQueue, type QueueItem } from "../../lib/decisionQueue";
 import { WorkspaceTile } from "../identity/WorkspaceTile";
 import { ACTIVE_CARD_CLASS } from "../inbox/sessionCardTypes";
 import { ModernFlowChip, ModernProjectChip } from "../inbox/ModernCardParts";
@@ -102,7 +102,7 @@ export function InboxDecisionQueue({
     const live = (useInboxStore.getState().sessions as Record<string, InboxSession | undefined>)[id] ?? row;
     return live && priorityPlaceOf ? priorityPlaceOf(live) : null;
   };
-  const numbered = useMemo(() => fullQueue.map((item, i) => ({ item, n: i + 1 })).filter(({ item }) => !matches || matches(item.conversationId)), [fullQueue, matches]);
+  const numbered = useMemo(() => numberedQueue(fullQueue, matches), [fullQueue, matches]);
   const queue = useMemo(() => numbered.map(({ item }) => item), [numbered]);
   // The decision whose page is open, by the address: its row is lit.
   const open = openRef(usePathname());
@@ -119,7 +119,7 @@ export function InboxDecisionQueue({
     const byConv = new Map<string, Group>();
     numbered.forEach(({ item, n }) => {
       const card = item.decisionId ? cardAsk.get(item.decisionId) : undefined;
-      const key = card ? `card:${item.key}` : item.conversationId;
+      const key = decisionGroupKey(item, !!card);
       let g = byConv.get(key);
       if (!g) {
         g = {
@@ -147,8 +147,7 @@ export function InboxDecisionQueue({
     if (budget > 0) budget -= g.asks.length;
   }
   const hidden = queue.length - shown.reduce((n, g) => n + g.asks.length, 0);
-  const covered = useMemo(() => new Set(queue.map((i) => i.conversationId)), [queue]);
-  const asking = extraSessions.filter((s) => !covered.has(s._id));
+  const asking = useMemo(() => askingOutsideQueue(queue, extraSessions), [queue, extraSessions]);
   const extras = arrange ? arrange(asking) : asking;
   // Ctrl+J/K walks the sessions in the order drawn here (store/panelNavSets orderDrawnQuestions).
   const drawnSig = [...shown.filter((g) => !g.card).map((g) => g.conversationId), ...extras.map((x) => x._id)].join(",");

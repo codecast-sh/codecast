@@ -526,3 +526,26 @@ export function oldestBlocked<T extends { agent_status?: string | null; agent_st
   }
   return oldest;
 }
+
+/** The queue under the inbox's chip filter, each ask keeping its place number in the whole queue. */
+export function numberedQueue(fullQueue: readonly QueueItem[], matches?: (conversationId: string) => boolean) {
+  return fullQueue.map((item, i) => ({ item, n: i + 1 })).filter(({ item }) => !matches || matches(item.conversationId));
+}
+
+/** The card an ask draws in on the inbox's Decisions section: a priority card's own, never its session's. */
+export const decisionGroupKey = (item: QueueItem, priorityCard: boolean) => (priorityCard ? `card:${item.key}` : item.conversationId);
+
+/** The asking sessions the inbox files that hold nothing in the queue: each its own card after it. */
+export function askingOutsideQueue<T extends { _id: string }>(queue: readonly QueueItem[], extraSessions: readonly T[]): T[] {
+  const covered = new Set(queue.map((i) => i.conversationId));
+  return extraSessions.filter((s) => !covered.has(s._id));
+}
+
+/** The Decisions section's cards (InboxDecisionQueue): one per group of asks,
+ *  one per asking session outside the queue. The rail's Filter counts read it
+ *  (GlobalSessionPanel cardsFor). */
+export function decisionCardCount(fullQueue: readonly QueueItem[], priorityCard: (decisionId: string) => boolean, matches: ((conversationId: string) => boolean) | undefined, extraSessions: readonly { _id: string }[]): number {
+  const queue = numberedQueue(fullQueue, matches).map(({ item }) => item);
+  const groups = new Set(queue.map((item) => decisionGroupKey(item, !!item.decisionId && priorityCard(item.decisionId))));
+  return groups.size + askingOutsideQueue(queue, extraSessions).length;
+}

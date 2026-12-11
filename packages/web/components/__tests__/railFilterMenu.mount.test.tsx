@@ -118,9 +118,7 @@ async function mount(priorityCounts: Array<[string, number]> = [], machineCounts
           workspaceCounts={workspaceCounts}
           projectActivity={projectActivity}
           dropSessionOnLabel={() => {}}
-          countRows={countRows}
-          bucketByConv={bucketByConv}
-          subsByParent={NO_NESTING}
+          cardsFor={(state) => countFilterMatches(countRows, state, bucketByConv, NO_NESTING)}
           showTeam={extra.showTeam ?? false}
           teamScope={extra.teamScope ?? false}
           onTeamScope={extra.onTeamScope ?? (() => {})}
