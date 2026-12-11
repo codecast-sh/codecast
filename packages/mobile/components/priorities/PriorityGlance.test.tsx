@@ -1,8 +1,8 @@
-// The phone's /priorities at a glance: Helping on (HelpingOn) and Collapse
-// all (FoldToggle), drawn over host stand-ins for React Native. Proves: an
-// empty list draws nothing; each helping row draws the session's mark, the
-// owner's face, priority and milestone, and opens the session's target;
-// Collapse all flips its word and state.
+// The phone's /priorities at a glance: Helping on (HelpingOn), drawn over
+// host stand-ins for React Native. Proves: an empty list draws nothing; each
+// helping row draws the session's mark, the owner's face, priority and
+// milestone, and opens the session's target. (Collapse all lives in the
+// toolbar's View options: PrioritiesToolbar.test.tsx.)
 import { beforeAll, describe, expect, mock, test } from 'bun:test';
 import React from 'react';
 
@@ -22,7 +22,6 @@ mock.module('@/components/priorities/PrioritiesToolbar', () => ({ OwnerFace: hos
 
 let TestRenderer: typeof import('react-test-renderer');
 let HelpingOn: typeof import('./HelpingOn').HelpingOn;
-let CollapseAllButton: typeof import('./FoldToggle').CollapseAllButton;
 
 beforeAll(async () => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -30,7 +29,6 @@ beforeAll(async () => {
   console.error = (...args: unknown[]) => { if (!String(args[0]).includes('react-test-renderer is deprecated')) error(...args); };
   TestRenderer = await import('react-test-renderer');
   ({ HelpingOn } = await import('./HelpingOn'));
-  ({ CollapseAllButton } = await import('./FoldToggle'));
 });
 
 function render(node: React.ReactElement) {
@@ -70,17 +68,5 @@ describe('HelpingOn', () => {
     expect(textOf(a)).toBe('Faster inbox  ·  Cut the boot');
     TestRenderer.act(() => { b.props.onPress(); });
     expect(opened).toEqual(['lead-helpb']);
-  });
-});
-
-describe('CollapseAllButton', () => {
-  test('Collapse all until every heading is folded, then Expand all', () => {
-    const open = render(<CollapseAllButton allFolded={false} onToggle={() => {}} />).root.findByProps({ testID: 'priorities-collapse-all' });
-    expect([open.props.accessibilityLabel, open.props.accessibilityState.selected]).toEqual(['Collapse all', false]);
-    let pressed = 0;
-    const folded = render(<CollapseAllButton allFolded onToggle={() => pressed++} />).root.findByProps({ testID: 'priorities-collapse-all' });
-    expect([folded.props.accessibilityLabel, folded.props.accessibilityState.selected]).toEqual(['Expand all', true]);
-    TestRenderer.act(() => { folded.props.onPress(); });
-    expect(pressed).toBe(1);
   });
 });

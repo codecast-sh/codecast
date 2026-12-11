@@ -1,8 +1,9 @@
 // The phone's Priorities list, the twin of web's /priorities: every priority
 // the viewer can read, in every workspace they hold, in sections per
 // workspace and person (web's lib/prioritySections, laid out as rows by
-// web lib/prioritySections sectionItems), under one row of chips, Group by and
-// Compact (components/priorities/PrioritiesToolbar). Each priority has its
+// web lib/prioritySections sectionItems), under the one-row toolbar of
+// Filter, Group and Sort faces, Search and View options
+// (components/priorities/PrioritiesToolbar). Each priority has its
 // title, its ⋯ and ten days of typing, then its open critical milestones,
 // each carrying its state as a session mark (needs you and New session are
 // the two that act, on a teammate's as on the viewer's own); polish and done
@@ -14,14 +15,14 @@
 // (web lib/priorityTimeline, components/priorities/CompletedTimeline): with
 // no status filter, or Completed picked. A heading is its mark, name, count
 // and a rule to the chevron; a tap anywhere on it folds it to that one line,
-// and the toolbar's last icon folds or opens them all (web lib/priorityGlance;
+// and View options' Collapse all folds or opens them all (web lib/priorityGlance;
 // the folds are priorities_view.collapsed, so they follow to web). Above the list, Helping on lists the sessions the
 // viewer started on teammates' priorities. The toolbar's search,
 // Filter and Sort narrow and order it (web lib/priorityFilters, the pref
-// usePriorityFilters reads): while anything narrows it, a line at the top
-// says how many of how many show and why, the foot says what is hidden (and
-// how many of those need the viewer) with one press to show it, and a list
-// narrowed to nothing says so with the way back.
+// usePriorityFilters reads): while anything narrows it, the Filter face
+// names what does, the title reads "n of m", the foot says what is hidden
+// (and how many of those need the viewer) with one press to show it, and a
+// list narrowed to nothing says so with the way back.
 // Store-fed as web is: priorities.list feeds the `priorities` collection and
 // the screen reads it; typing per day is an enrichment read beside it. Every
 // model is web's (lib/priorityList buildModels), and every override is web's
@@ -41,7 +42,7 @@ import { linkedPrRefs, linkedSessionIds, usePriorityLiveStates, usePriorityLooku
 import { LIST_DAYS, buildModels, lastDays, localDayKey, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { nextPassLabel, pastBadge } from '@codecast/web/lib/priorities';
 import { buildSections, itemRows, pageControls, sectionItems, visibleCount, type SectionItem } from '@codecast/web/lib/prioritySections';
-import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, kindsOfModels, narrowedBy, pageRows, peopleOf, type MilestoneFacet } from '@codecast/web/lib/priorityFilters';
+import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, kindsOfModels, pageRows, peopleOf, type MilestoneFacet } from '@codecast/web/lib/priorityFilters';
 import { completedTimeline } from '@codecast/web/lib/priorityTimeline';
 import type { MilestoneShow } from '@codecast/web/lib/priorityNav';
 import { activeUnder, helpingOn, visibleItems } from '@codecast/web/lib/priorityGlance';
@@ -58,7 +59,6 @@ import { Legend } from '@/components/priorities/Legend';
 import { PriorityHeading } from '@/components/priorities/PriorityHeading';
 import { HelpingOn } from '@/components/priorities/HelpingOn';
 import { CompletedTimeline } from '@/components/priorities/CompletedTimeline';
-import { CollapseAllButton } from '@/components/priorities/FoldToggle';
 import { showActionSheet } from '@/lib/popups';
 
 const api = _api as any;
@@ -214,16 +214,8 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
           counts={counts}
           showCounts={added}
           people={people}
-          trailing={items.some((i) => i.kind === 'heading') ? <CollapseAllButton allFolded={folds.allFolded} onToggle={folds.toggleAll} /> : undefined}
+          folds={items.some((i) => i.kind === 'heading') ? { allFolded: folds.allFolded, onToggle: folds.toggleAll } : undefined}
         />
-        {narrowed && (
-          <FilterSummary
-            listed={counts.listed}
-            total={counts.total}
-            what={narrowedBy(filters, people, controls.workspaces.filter((w) => off.includes(w.key)).map((w) => w.name))}
-            onClear={clearAll}
-          />
-        )}
         {/* Above the sections, whatever the filters leave of them: it reads only the hidden workspaces. */}
         <HelpingOn items={helping} />
         {allHidden ? (
@@ -256,22 +248,6 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
         )}
       </ScrollView>
     </PriorityFiltersProvider>
-  );
-}
-
-/** The line at the top of a narrowed list: how many of how many show, what narrows them, and Clear. */
-function FilterSummary({ listed, total, what, onClear }: { listed: number; total: number; what: string[]; onClear: () => void }) {
-  const Theme = useTheme();
-  return (
-    <RNView style={styles.summary} accessibilityRole="summary" testID="priorities-filter-summary">
-      <Feather name="filter" size={13} color={Theme.text} />
-      <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.summaryCount}>{listed} of {total}</RNText>
-      <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.summaryDot}>·</RNText>
-      <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} numberOfLines={1} style={styles.summaryWhat}>{what.join(', ')}</RNText>
-      <TouchableOpacity onPress={onClear} style={styles.summaryClear} accessibilityRole="button" testID="priorities-filter-summary-clear">
-        <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.summaryClearText}>Clear</RNText>
-      </TouchableOpacity>
-    </RNView>
   );
 }
 
@@ -407,12 +383,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   milestones: { marginLeft: 18 },
   pastHead: { flexDirection: 'row', alignItems: 'center', gap: 5, minHeight: 44, paddingLeft: 26 },
 
-  summary: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44, marginTop: 2, marginBottom: 6, paddingLeft: 10, borderRadius: 8, borderWidth: 1, borderColor: Theme.textDim, backgroundColor: Theme.bgAlt },
-  summaryCount: { fontSize: 13, fontWeight: '700', color: Theme.text, fontVariant: ['tabular-nums'] },
   summaryDot: { fontSize: 13, color: Theme.textDim },
-  summaryWhat: { flex: 1, minWidth: 0, fontSize: 13, color: Theme.textMuted },
-  summaryClear: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 10 },
-  summaryClearText: { fontSize: 13, fontWeight: '700', color: Theme.text, textDecorationLine: 'underline' },
   hiddenLine: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
   hiddenText: { fontSize: 13, color: Theme.textMuted },
   needsYouText: { fontSize: 13, fontWeight: '700', color: Theme.text },

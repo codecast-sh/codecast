@@ -1,11 +1,11 @@
 // The phone's Priorities folds, headings and Helping on, wired as
 // app/priorities.tsx wires them (the screen itself cannot load under bun): the
-// real PriorityHeading, CollapseAllButton and HelpingOn over web's
+// real PriorityHeading and HelpingOn over web's
 // usePriorityFolds and lib/priorityGlance, drawn over host stand-ins for
 // React Native. Proves: a heading is its mark, name, count, a rule and a
 // chevron at the right, with no state counts and no summary; a tap on it
-// hides the rows under it; Collapse all folds every heading and Expand all
-// opens them; a nested heading with no count shows its active rows'; Helping
+// hides the rows under it; Collapse all (the toolbar's View options row,
+// stood in for here) folds every heading and Expand all opens them; a nested heading with no count shows its active rows'; Helping
 // on shows the viewer's sessions on teammates' priorities, caps at five with
 // "+n more", and is absent when there are none.
 import { beforeAll, describe, expect, mock, test } from 'bun:test';
@@ -30,7 +30,6 @@ mock.module('@/components/priorities/PrioritiesToolbar', () => ({ OwnerFace: hos
 type Glance = typeof import('@codecast/web/lib/priorityGlance');
 let TestRenderer: typeof import('react-test-renderer');
 let PriorityHeading: typeof import('./PriorityHeading').PriorityHeading;
-let CollapseAllButton: typeof import('./FoldToggle').CollapseAllButton;
 let HelpingOn: typeof import('./HelpingOn').HelpingOn;
 let usePriorityFolds: typeof import('@codecast/web/hooks/usePriorityFolds').usePriorityFolds;
 let glance: Glance;
@@ -41,7 +40,6 @@ beforeAll(async () => {
   console.error = (...args: unknown[]) => { if (!String(args[0]).includes('react-test-renderer is deprecated')) error(...args); };
   TestRenderer = await import('react-test-renderer');
   ({ PriorityHeading } = await import('./PriorityHeading'));
-  ({ CollapseAllButton } = await import('./FoldToggle'));
   ({ HelpingOn } = await import('./HelpingOn'));
   ({ usePriorityFolds } = await import('@codecast/web/hooks/usePriorityFolds'));
   glance = await import('@codecast/web/lib/priorityGlance');
@@ -78,6 +76,11 @@ const ITEMS: SectionItem[] = [
   item(row('u1', { workspace: 'team:b', title: 'Union one' }), ['ws:team:b']),
 ];
 
+/** View options' Collapse all row, as the toolbar wires it: its word from allFolded, its press folds.toggleAll. */
+function CollapseAll({ allFolded, onToggle }: { allFolded: boolean; onToggle: () => void }) {
+  return React.createElement('CollapseAll', { testID: 'priorities-collapse-all', accessibilityLabel: allFolded ? 'Expand all' : 'Collapse all', onPress: onToggle });
+}
+
 /** The screen's list, as app/priorities.tsx PrioritiesView draws it: the toolbar's Collapse all, then headings and rows. */
 function List({ items }: { items: SectionItem[] }) {
   const [collapsed, setCollapsed] = useState<string[]>([]);
@@ -86,7 +89,7 @@ function List({ items }: { items: SectionItem[] }) {
   const activeCounts = useMemo(() => glance.activeUnder(items), [items]);
   return (
     <>
-      <CollapseAllButton allFolded={folds.allFolded} onToggle={folds.toggleAll} />
+      <CollapseAll allFolded={folds.allFolded} onToggle={folds.toggleAll} />
       {shown.map((i, index) => (i.kind === 'heading' ? (
         <PriorityHeading
           key={i.key}

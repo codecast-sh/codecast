@@ -1,39 +1,39 @@
-// The phone Priorities list's view controls (web's PrioritiesToolbar). Row
-// one: the search field, Filter (a sheet: Show, the Done and Polish
-// milestones the list leaves out unless turned on, then every facet with its
-// faceted count, web lib/priorityFilters), Sort and Group by (picker sheets), Compact,
-// each a 44pt icon; Sort and Group by off their default are filled and
-// dotted. Row two, when the page holds more than one workspace or anything
-// narrows it: a chip per workspace (they are the workspace facet: filled
-// when shown; dashed, unfilled, struck through, eye-off and an × when off),
-// then a pill per filter that is on (square, filled in the text colour, with
-// its ×), in one sideways scroller under edge fades, Clear all pinned after
-// it. Which controls show is web's lib/prioritySections pageControls; the
-// filters ride clientState.ui.priorities_view through usePriorityFilters
+// The phone Priorities list's controls (web's PrioritiesToolbar): one row,
+// drawn as web draws its own after the inbox rail's header. Filter names what
+// narrows or widens the list on its face ("‘eval’, You, Not Society Library")
+// with one × that clears it all, search text, hidden workspaces and Show
+// included (web lib/priorityFilters filterTerms); with nothing on, it reads
+// "Filter". It opens the Filter sheet: Show (the Done and Polish milestones
+// the list leaves out unless turned on), then every facet with its faceted
+// count, Workspace among them while the page holds more than one. Group and
+// Sort are faces of their own (an icon, the choice's short name, a chevron)
+// opening picker sheets. On the right, Search opens a field across the row,
+// and View options (a sheet) holds one line per priority and Collapse all;
+// its dot says one line per priority is on. When the row runs short, Group's
+// name goes first, then Sort's, and the Filter face truncates last, measured
+// (lib/prioritiesList faceWords). Every press is 44pt. Which controls show is
+// web's lib/prioritySections pageControls; the filters ride
+// clientState.ui.priorities_view through usePriorityFilters
 // (hooks/usePriorityList), and Show rides it as show_done and show_polish
 // beside Group by and Compact, so they follow the person to every device.
-// Clear all (the chip row's and the sheet's, web's Filter ×) clears the
-// filters and turns Show off. Also
-// the marks the list's headings and rows share: a workspace's icon and a
-// person's face.
-import { memo, useRef, useState, type ReactNode } from 'react';
-import { Image, ScrollView, StyleSheet, TouchableOpacity, View as RNView, useWindowDimensions } from 'react-native';
+// Also the marks the list's headings and rows share: a workspace's icon and
+// a person's face.
+import { memo, useState, type ReactNode } from 'react';
+import { Image, ScrollView, StyleSheet, TouchableOpacity, View as RNView, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import Feather from '@expo/vector-icons/Feather';
-import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
+import Svg, { Path } from 'react-native-svg';
 import { Text as RNText, TextInput } from '@/components/Themed';
-import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
+import { CHROME_FONT_CAP, mixHex, themedStyles, useTheme } from '@/constants/Theme';
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
-import { DEFAULT_GROUP_BY, GROUP_BY_LABEL, type GroupBy, type PageControls } from '@codecast/web/lib/prioritySections';
-import { DEFAULT_SORT, SORT_LABEL, filterPills, hasFilters, type FacetCounts, type FilterPerson, type FilterPill, type MilestoneFacet } from '@codecast/web/lib/priorityFilters';
-import { sameEdges, scrollEdges, type ScrollEdges } from '@codecast/web/lib/scrollEdges';
+import { GROUP_BY_LABEL, type GroupBy, type PageControls } from '@codecast/web/lib/prioritySections';
+import { GROUP_SHORT, SORT_LABEL, SORT_SHORT, filterTerms, type FacetCounts, type FilterPerson, type MilestoneFacet, type PrioritySort } from '@codecast/web/lib/priorityFilters';
 import { workspaceMarkOf } from '@codecast/web/store/priorityOrder';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import type { PrioritiesViewPatch, PrioritiesViewPrefs, PriorityFiltersState } from '@/hooks/usePriorityList';
 import { TEAM_ICON_EMOJI } from '@/lib/teamIconEmoji';
-import { CLEAR_ALL_FILTERS, filterSheetSections, filtersOn, groupBySheet, sortSheet, toggleHidden, type FilterSheetRow } from '@/lib/prioritiesList';
+import { CLEAR_ALL_FILTERS, faceWords, filterSheetSections, groupBySheet, sortSheet, viewOptionsSheet, type FilterSheetRow } from '@/lib/prioritiesList';
 import type { ShowCounts } from '@codecast/web/lib/priorityNav';
-import { showActionSheet } from '@/lib/popups';
+import { showActionSheet, shownPopup, usePopups } from '@/lib/popups';
 import { BottomSheet } from '@/components/BottomSheet';
 import { SessionStatusMark } from '@/components/marks';
 
@@ -65,15 +65,42 @@ export function OwnerFace({ row, size = 18 }: { row: Pick<PriorityRow, 'owner' |
   );
 }
 
-const FADE = 24;
+/** One size for every icon in the row; the faces' chevrons are a quieter mark beside them. */
+const ICON = 15;
+const CHEVRON = 12;
+/** The visual face's height; its press reaches 44pt through hitSlop. */
+const FACE_H = 32;
+const FACE_SLOP = { top: (44 - FACE_H) / 2, bottom: (44 - FACE_H) / 2 };
+const FACE_PAD = 8;
+const FACE_GAP = 5;
+/** A face's width with its icon and chevron alone; its words add FACE_GAP and their own width. */
+const BARE_FACE = FACE_PAD * 2 + ICON + FACE_GAP + CHEVRON;
+const CLEAR_W = 32;
+const ICON_BUTTON = 44;
+/** How far View options' 44pt press hangs past the content edge: its glyph's right edge sits on it. */
+const EDGE_HANG = (ICON_BUTTON - ICON) / 2;
+const ROW_GAP = 4;
 
-export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering, off, counts, showCounts, people, trailing }: {
+/** web's lucide ArrowUpDown and ListFilter, stroked as Feather strokes its own, which have no such glyph. */
+const GLYPHS = {
+  sort: ['m21 16-4 4-4-4', 'M17 20V4', 'm3 8 4-4 4 4', 'M7 4v16'],
+  filter: ['M3 6h18', 'M7 12h10', 'M10 18h4'],
+} as const;
+function Glyph({ name, color }: { name: keyof typeof GLYPHS; color: string }) {
+  return (
+    <Svg width={ICON} height={ICON} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+      {GLYPHS[name].map((d) => <Path key={d} d={d} />)}
+    </Svg>
+  );
+}
+
+export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering, off, counts, showCounts, people, folds }: {
   controls: PageControls;
   view: PrioritiesViewPrefs;
   /** The grouping the list draws (lib/prioritySections effectiveGroupBy). */
   groupBy: GroupBy;
   onChange: (patch: PrioritiesViewPatch) => void;
-  /** The filters (hooks/usePriorityList usePriorityFiltersState): the chips are the workspace facet. */
+  /** The filters (hooks/usePriorityList usePriorityFiltersState). */
   filtering: PriorityFiltersState;
   /** The workspaces the list hides (web lib/priorityFilters effectiveHidden): none on a one-workspace page. */
   off: readonly string[];
@@ -83,81 +110,57 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   showCounts: ShowCounts;
   /** Everyone with a priority on the page, the viewer first. */
   people: FilterPerson[];
-  /** Drawn last, after Compact. */
-  trailing?: ReactNode;
+  /** Collapse all / Expand all in View options, while the list draws headings. */
+  folds?: { allFolded: boolean; onToggle: () => void };
 }) {
-  const Theme = useTheme();
-  const { filters, hidden, sort, set } = filtering;
+  const { filters, sort, set } = filtering;
   const [filterOpen, setFilterOpen] = useState(false);
-  const narrowed = hasFilters({ ...filters, q: filtering.text }) || controls.workspaces.some((w) => off.includes(w.key));
-  const pills = filterPills(filters, people);
-  const showing = view.showDone || view.showPolish;
-  // The badge counts the Show rows that are on too: web's Filter face names them.
-  const on = filtersOn(filters) + Number(view.showDone) + Number(view.showPolish);
+  const [searching, setSearching] = useState(false);
+  // The picker sheet up now, so its face reads as open beneath it.
+  const sheet = usePopups((s) => shownPopup(s)?.title);
+  const terms = filterTerms({ q: filtering.text, filters, people, off, workspaces: controls.workspaces, showDone: view.showDone, showPolish: view.showPolish });
   const clear = () => {
     set(CLEAR_ALL_FILTERS);
-    if (showing) onChange({ show_done: false, show_polish: false });
+    if (view.showDone || view.showPolish) onChange({ show_done: false, show_polish: false });
   };
+  const words = useFaceWords(terms, groupBy, sort, controls.showGroupBy);
   const pickGroupBy = () => showActionSheet('Group by', groupBySheet(controls.groupByOptions, groupBy, (g) => onChange({ group_by: g })));
   const pickSort = () => showActionSheet('Sort', sortSheet(sort, (s) => set({ sort: s })));
-  const sortOff = sort !== DEFAULT_SORT;
-  const groupOff = groupBy !== DEFAULT_GROUP_BY;
+  const pickView = () => showActionSheet('View options', viewOptionsSheet(view.compact, (compact) => onChange({ compact }), folds));
   return (
     <RNView testID="priorities-toolbar">
-      <RNView style={styles.bar}>
-        <SearchField text={filtering.text} set={set} />
-        <TouchableOpacity
-          onPress={() => setFilterOpen(true)}
-          style={[styles.icon, on > 0 && { backgroundColor: Theme.bgAlt }]}
-          accessibilityRole="button"
-          accessibilityLabel={on ? `Filter, ${on} on` : 'Filter'}
-          testID="priorities-filter"
-        >
-          <Feather name="filter" size={16} color={on ? Theme.text : Theme.textMuted} />
-          {on > 0 && <RNView style={styles.badge}><RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.badgeText}>{on}</RNText></RNView>}
-        </TouchableOpacity>
-        <TouchableOpacity
-          onPress={pickSort}
-          style={[styles.icon, sortOff && { backgroundColor: Theme.bgAlt }]}
-          accessibilityRole="button"
-          accessibilityLabel={`Sorted by ${SORT_LABEL[sort].toLowerCase()}`}
-          testID="priorities-sort"
-        >
-          <MaterialCommunityIcons name="sort" size={17} color={sortOff ? Theme.text : Theme.textMuted} />
-          {sortOff && <RNView style={styles.dot} testID="priorities-sort-off-default" />}
-        </TouchableOpacity>
-        {controls.showGroupBy && (
-          <TouchableOpacity
-            onPress={pickGroupBy}
-            style={[styles.icon, groupOff && { backgroundColor: Theme.bgAlt }]}
-            accessibilityRole="button"
-            accessibilityLabel={`Grouped by ${GROUP_BY_LABEL[groupBy].toLowerCase()}`}
-            testID="priorities-group-by"
-          >
-            <Feather name="layers" size={16} color={groupOff ? Theme.text : Theme.textMuted} />
-            {groupOff && <RNView style={styles.dot} />}
-          </TouchableOpacity>
+      <RNView style={styles.bar} onLayout={words.onBar}>
+        {searching ? (
+          <SearchField text={filtering.text} set={set} onDone={() => setSearching(false)} />
+        ) : (
+          <>
+            <FilterFace terms={terms} open={filterOpen} onOpen={() => setFilterOpen(true)} onClear={clear} />
+            {controls.showGroupBy && (
+              <Face
+                icon="layers"
+                words={words.group ? GROUP_SHORT[groupBy] : null}
+                open={sheet === 'Group by'}
+                onPress={pickGroupBy}
+                label={`Group by: ${GROUP_BY_LABEL[groupBy]}`}
+                testID="priorities-group-by"
+              />
+            )}
+            <Face
+              icon="sort"
+              words={words.sort ? SORT_SHORT[sort] : null}
+              open={sheet === 'Sort'}
+              onPress={pickSort}
+              label={`Sort: ${SORT_LABEL[sort]}`}
+              testID="priorities-sort"
+            />
+            <RNView style={styles.right}>
+              <IconButton icon="search" onPress={() => setSearching(true)} label="Search priorities" testID="priorities-search-open" />
+              <IconButton icon="sliders" onPress={pickView} label="View options" open={sheet === 'View options'} dot={view.compact} testID="priorities-view-options" />
+            </RNView>
+          </>
         )}
-        <TouchableOpacity
-          onPress={() => onChange({ compact: !view.compact })}
-          style={[styles.icon, view.compact && { backgroundColor: Theme.bgAlt }]}
-          accessibilityRole="button"
-          accessibilityLabel="Compact"
-          accessibilityState={{ selected: view.compact }}
-          testID="priorities-compact"
-        >
-          <Feather name="align-justify" size={16} color={view.compact ? Theme.text : Theme.textMuted} />
-        </TouchableOpacity>
-        {trailing}
       </RNView>
-      {(controls.showChips || pills.length > 0 || narrowed) && (
-        <ChipRow clear={narrowed || showing ? <ClearAll onPress={clear} testID="priorities-clear-all" /> : null}>
-          {controls.showChips && controls.workspaces.map((w) => (
-            <WorkspaceChip key={w.key} workspace={w.key} name={w.name} on={!hidden.includes(w.key)} onToggle={() => set({ hidden: toggleHidden(hidden, w.key) })} />
-          ))}
-          {pills.map((p) => <PillButton key={p.key} pill={p} onRemove={() => set(p.remove)} />)}
-        </ChipRow>
-      )}
+      {words.measure}
       <FilterSheet
         visible={filterOpen}
         onClose={() => setFilterOpen(false)}
@@ -169,7 +172,7 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
         people={people}
         workspaces={controls.workspaces}
         showWorkspaces={controls.showChips}
-        clearable={narrowed || showing}
+        clearable={terms.length > 0}
         onClear={clear}
       />
     </RNView>
@@ -177,21 +180,127 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
 }
 
 /**
- * The search field: its text is the screen's own (no store write per key),
- * and the list filters on it a beat behind. Memoized, so only a change of
- * its text renders it.
+ * Which faces keep their words: each face's words measured as drawn (an
+ * invisible copy beside the row) against the row's own width, so it holds on
+ * every phone and text size (lib/prioritiesList faceWords).
  */
-const SearchField = memo(function SearchField({ text, set }: { text: string; set: PriorityFiltersState['set'] }) {
+function useFaceWords(terms: readonly string[], groupBy: GroupBy, sort: PrioritySort, hasGroup: boolean) {
+  const [bar, setBar] = useState(0);
+  const [w, setW] = useState({ filter: 0, group: 0, sort: 0 });
+  const take = (k: keyof typeof w) => (e: LayoutChangeEvent) => {
+    const v = Math.ceil(e.nativeEvent.layout.width);
+    setW((p) => (p[k] === v ? p : { ...p, [k]: v }));
+  };
+  const filtered = terms.length > 0;
+  const filter = filtered ? FACE_PAD + ICON + FACE_GAP + w.filter + CLEAR_W : BARE_FACE + FACE_GAP + w.filter;
+  const faces = hasGroup ? 3 : 2;
+  // The faces, the gaps between every item and inside the right pair, and the two icon buttons (the row's width already holds the hang past each edge).
+  const room = bar - 2 * ICON_BUTTON - ROW_GAP * (faces + 2);
+  const fit = bar === 0 ? { group: true, sort: true } : faceWords({
+    room,
+    filter,
+    group: hasGroup ? BARE_FACE + FACE_GAP + w.group : 0,
+    groupBare: hasGroup ? BARE_FACE : 0,
+    sort: BARE_FACE + FACE_GAP + w.sort,
+    sortBare: BARE_FACE,
+  });
+  const measure = (
+    <RNView pointerEvents="none" style={styles.measure} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.faceText} onLayout={take('filter')}>{filtered ? terms.join(', ') : 'Filter'}</RNText>
+      <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.faceText} onLayout={take('group')}>{GROUP_SHORT[groupBy]}</RNText>
+      <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.faceText} onLayout={take('sort')}>{SORT_SHORT[sort]}</RNText>
+    </RNView>
+  );
+  return { ...fit, measure, onBar: (e: LayoutChangeEvent) => { const v = Math.floor(e.nativeEvent.layout.width); setBar((b) => (b === v ? b : v)); } };
+}
+
+/**
+ * Filter's face (web's FilterMenu trigger): the terms by name while any is
+ * on, truncated, with one × that clears them all; else "Filter" and a
+ * chevron. Filled while anything is on or its sheet is up.
+ */
+function FilterFace({ terms, open, onOpen, onClear }: { terms: readonly string[]; open: boolean; onOpen: () => void; onClear: () => void }) {
+  const Theme = useTheme();
+  const filtered = terms.length > 0;
+  const text = filtered ? terms.join(', ') : 'Filter';
+  const color = filtered || open ? Theme.text : Theme.textMuted;
+  return (
+    <RNView style={styles.filterWrap}>
+      <TouchableOpacity
+        onPress={onOpen}
+        hitSlop={FACE_SLOP}
+        style={[styles.face, styles.filterFace, (filtered || open) && styles.fill, filtered && styles.joinedLeft]}
+        accessibilityRole="button"
+        accessibilityLabel={filtered ? `Filter: ${text}` : 'Filter'}
+        testID="priorities-filter"
+      >
+        <Glyph name="filter" color={color} />
+        <RNText numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.faceText, styles.filterText, { color }]} testID="priorities-filter-face-text">{text}</RNText>
+        {!filtered && <Feather name="chevron-down" size={CHEVRON} color={color} style={styles.chevron} />}
+      </TouchableOpacity>
+      {filtered && (
+        <TouchableOpacity
+          onPress={onClear}
+          hitSlop={{ ...FACE_SLOP, right: 44 - CLEAR_W }}
+          style={[styles.clear, styles.fill]}
+          accessibilityRole="button"
+          accessibilityLabel="Clear filter"
+          testID="priorities-clear-filter"
+        >
+          <Feather name="x" size={ICON} color={Theme.textMuted} />
+        </TouchableOpacity>
+      )}
+    </RNView>
+  );
+}
+
+/** Group's or Sort's face (web's GroupMenu and SortMenu triggers): its icon, the choice's short name while there is room, a chevron. */
+function Face({ icon, words, open, onPress, label, testID }: { icon: 'layers' | 'sort'; words: string | null; open: boolean; onPress: () => void; label: string; testID: string }) {
+  const Theme = useTheme();
+  const color = open ? Theme.text : Theme.textMuted;
+  return (
+    <TouchableOpacity onPress={onPress} hitSlop={FACE_SLOP} style={[styles.face, open && styles.fill]} accessibilityRole="button" accessibilityLabel={label} testID={testID}>
+      {icon === 'sort' ? <Glyph name="sort" color={color} /> : <Feather name={icon} size={ICON} color={color} />}
+      {words != null && <RNText numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.faceText, { color }]} testID={`${testID}-words`}>{words}</RNText>}
+      <Feather name="chevron-down" size={CHEVRON} color={color} style={styles.chevron} />
+    </TouchableOpacity>
+  );
+}
+
+/** Search and View options: a 44pt press around a face the faces' size, the dot on its corner when the view is off its default. */
+function IconButton({ icon, onPress, label, open, dot, testID }: { icon: 'search' | 'sliders'; onPress: () => void; label: string; open?: boolean; dot?: boolean; testID: string }) {
   const Theme = useTheme();
   return (
-    <RNView style={styles.search}>
-      <Feather name="search" size={14} color={Theme.textDim} style={styles.searchIcon} />
+    <TouchableOpacity onPress={onPress} style={styles.iconButton} accessibilityRole="button" accessibilityLabel={label} testID={testID}>
+      <RNView style={[styles.iconFace, open && styles.fill]}>
+        <Feather name={icon} size={ICON} color={open ? Theme.text : Theme.textMuted} />
+        {dot && <RNView style={styles.dot} testID={`${testID}-dot`} />}
+      </RNView>
+    </TouchableOpacity>
+  );
+}
+
+/**
+ * The search field, across the row while it is open: its text is the
+ * screen's own (no store write per key), and the list filters on it a beat
+ * behind. Search or leaving it closes it, its text staying on the Filter
+ * face; × clears it and closes it. Memoized, so only a change of its text
+ * renders it.
+ */
+const SearchField = memo(function SearchField({ text, set, onDone }: { text: string; set: PriorityFiltersState['set']; onDone: () => void }) {
+  const Theme = useTheme();
+  return (
+    <RNView style={[styles.search, styles.fill]}>
+      <Feather name="search" size={ICON} color={Theme.textMuted} style={styles.searchIcon} />
       <TextInput
         value={text}
         onChangeText={(q) => set({ q })}
-        placeholder="Search"
+        autoFocus
+        onBlur={onDone}
+        onSubmitEditing={onDone}
+        placeholder="Search priorities"
         placeholderTextColor={Theme.textDim}
-        accessibilityLabel="Filter priorities"
+        accessibilityLabel="Search priorities"
         autoCapitalize="none"
         autoCorrect={false}
         spellCheck={false}
@@ -199,11 +308,9 @@ const SearchField = memo(function SearchField({ text, set }: { text: string; set
         style={styles.searchInput}
         testID="priorities-search"
       />
-      {text ? (
-        <TouchableOpacity onPress={() => set({ q: '' })} style={styles.searchClear} accessibilityRole="button" accessibilityLabel="Clear search" testID="priorities-search-clear">
-          <Feather name="x" size={14} color={Theme.textDim} />
-        </TouchableOpacity>
-      ) : null}
+      <TouchableOpacity onPress={() => { set({ q: '' }); onDone(); }} style={styles.searchClear} accessibilityRole="button" accessibilityLabel="Clear search" testID="priorities-search-clear">
+        <Feather name="x" size={ICON} color={Theme.textMuted} />
+      </TouchableOpacity>
     </RNView>
   );
 });
@@ -213,75 +320,6 @@ function ClearAll({ onPress, testID }: { onPress: () => void; testID: string }) 
     <TouchableOpacity onPress={onPress} style={styles.clearAll} accessibilityRole="button" testID={testID}>
       <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.clearAllText}>Clear all</RNText>
     </TouchableOpacity>
-  );
-}
-
-/** A workspace chip. Turned off it narrows the page, so it reads as off without colour: a dashed edge, no fill, an eye struck out, its name struck through and an × (the press shows it again). */
-function WorkspaceChip({ workspace, name, on, onToggle }: { workspace: string; name: string; on: boolean; onToggle: () => void }) {
-  const Theme = useTheme();
-  return (
-    <TouchableOpacity
-      onPress={onToggle}
-      style={styles.chipPress}
-      accessibilityRole="button"
-      accessibilityLabel={on ? name : `${name}, hidden`}
-      accessibilityState={{ selected: on }}
-      accessibilityHint={on ? `Hides ${name}` : `Shows ${name}`}
-      testID={`priorities-chip-${workspace}`}
-    >
-      <RNView style={[styles.chip, on ? styles.chipOn : styles.chipOff]}>
-        {on ? <WorkspaceMark workspace={workspace} size={12} /> : <Feather name="eye-off" size={12} color={Theme.textMuted} />}
-        <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} numberOfLines={1} style={[styles.chipText, !on && styles.chipTextOff]}>{name}</RNText>
-        {!on && <Feather name="x" size={13} color={Theme.text} testID={`priorities-chip-x-${workspace}`} />}
-      </RNView>
-    </TouchableOpacity>
-  );
-}
-
-/** A filter that is on: square-cornered and filled in the text colour, unlike any round chip, with its × always drawn. The whole pill takes it off. */
-function PillButton({ pill, onRemove }: { pill: FilterPill; onRemove: () => void }) {
-  const Theme = useTheme();
-  return (
-    <TouchableOpacity onPress={onRemove} style={styles.chipPress} accessibilityRole="button" accessibilityLabel={`Remove ${pill.label}`} testID={`priorities-pill-${pill.key}`}>
-      <RNView style={styles.pill}>
-        <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} numberOfLines={1} style={styles.pillText}>{pill.label}</RNText>
-        <Feather name="x" size={13} color={Theme.bg} />
-      </RNView>
-    </TouchableOpacity>
-  );
-}
-
-/** Row two: chips then pills in one sideways scroller under an edge fade, Clear all pinned after it. */
-function ChipRow({ children, clear }: { children: ReactNode; clear: ReactNode }) {
-  const [edges, setEdges] = useState<ScrollEdges>({ left: false, right: false });
-  const scroll = useRef(0);
-  const viewport = useRef(0);
-  const content = useRef(0);
-  const measure = () => {
-    const next = scrollEdges(scroll.current, viewport.current, content.current);
-    setEdges((e) => (sameEdges(e, next) ? e : next));
-  };
-  return (
-    <RNView style={styles.row2}>
-      <RNView style={styles.chipsBox}>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.chips}
-          testID="priorities-chips"
-          scrollEventThrottle={32}
-          onScroll={(e) => { scroll.current = e.nativeEvent.contentOffset.x; measure(); }}
-          onLayout={(e) => { viewport.current = e.nativeEvent.layout.width; measure(); }}
-          onContentSizeChange={(w) => { content.current = w; measure(); }}
-        >
-          {children}
-        </ScrollView>
-        {/* A fade on each edge with more past it: the right while more lie that way, the left once scrolled. */}
-        {edges.left && <EdgeFade side="left" />}
-        {edges.right && <EdgeFade side="right" />}
-      </RNView>
-      {clear}
-    </RNView>
   );
 }
 
@@ -365,51 +403,33 @@ function FilterRow({ row, onPress }: { row: FilterSheetRow; onPress: () => void 
   );
 }
 
-/** The fade over one edge of the chip row, toward the page's background. */
-function EdgeFade({ side }: { side: 'left' | 'right' }) {
-  const Theme = useTheme();
-  const id = `chipFade-${side}`;
-  return (
-    <RNView pointerEvents="none" style={[styles.fade, side === 'left' ? { left: 0 } : { right: 0 }]} testID={`priorities-chips-fade-${side}`}>
-      <Svg width={FADE} height="100%">
-        <Defs>
-          <LinearGradient id={id} x1={side === 'left' ? '1' : '0'} y1="0" x2={side === 'left' ? '0' : '1'} y2="0">
-            <Stop offset="0" stopColor={Theme.bg} stopOpacity={0} />
-            <Stop offset="1" stopColor={Theme.bg} stopOpacity={1} />
-          </LinearGradient>
-        </Defs>
-        <Rect x="0" y="0" width={FADE} height="100%" fill={`url(#${id})`} />
-      </Svg>
-    </RNView>
-  );
-}
-
 const styles = themedStyles((Theme) => StyleSheet.create({
-  bar: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-  search: { flex: 1, minWidth: 0, height: 44, flexDirection: 'row', alignItems: 'center', borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, borderColor: Theme.border, backgroundColor: Theme.bgAlt, marginRight: 4 },
+  // The row hangs past the content edges by the faces' own padding, so the first and last icons line up with the list's edges.
+  bar: { flexDirection: 'row', alignItems: 'center', gap: ROW_GAP, minHeight: 44, marginLeft: -FACE_PAD, marginRight: -EDGE_HANG },
+  // Pushed right by an auto margin, not a growing spacer: a spacer's share made Yoga truncate the Filter face with room to spare.
+  right: { flexDirection: 'row', alignItems: 'center', gap: ROW_GAP, marginLeft: 'auto', flexShrink: 0 },
+  measure: { position: 'absolute', top: 0, left: 0, opacity: 0, alignItems: 'flex-start' },
+  // web's faces: quiet text, a soft fill while on or open, no border.
+  fill: { backgroundColor: mixHex(Theme.text, 7, Theme.bg) },
+  face: { flexDirection: 'row', alignItems: 'center', gap: FACE_GAP, height: FACE_H, paddingHorizontal: FACE_PAD, borderRadius: 8, flexShrink: 0 },
+  faceText: { fontSize: 13, fontWeight: '500', color: Theme.textMuted },
+  chevron: { opacity: 0.6 },
+  filterWrap: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 0 },
+  filterFace: { flexShrink: 1, minWidth: 0 },
+  filterText: { flexShrink: 1, minWidth: 0 },
+  // Joined to its ×, which carries the right-hand space.
+  joinedLeft: { borderTopRightRadius: 0, borderBottomRightRadius: 0, paddingRight: 0 },
+  clear: { width: CLEAR_W, height: FACE_H, alignItems: 'center', justifyContent: 'center', borderTopRightRadius: 8, borderBottomRightRadius: 8 },
+  iconButton: { width: ICON_BUTTON, height: ICON_BUTTON, alignItems: 'center', justifyContent: 'center' },
+  iconFace: { width: FACE_H, height: FACE_H, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  dot: { position: 'absolute', top: 3, right: 3, width: 7, height: 7, borderRadius: 4, backgroundColor: Theme.cyan, borderWidth: 1, borderColor: Theme.bg },
+  search: { flex: 1, minWidth: 0, height: 38, flexDirection: 'row', alignItems: 'center', borderRadius: 8, marginRight: EDGE_HANG - FACE_PAD },
   searchIcon: { marginLeft: 10 },
   // 16pt text: the phone never zooms on focus, and it reads at a glance.
-  searchInput: { flex: 1, minWidth: 0, height: 44, paddingHorizontal: 8, fontSize: 16, color: Theme.text },
+  searchInput: { flex: 1, minWidth: 0, height: 38, paddingHorizontal: 8, fontSize: 16, color: Theme.text },
   searchClear: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  icon: { width: 44, height: 44, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
-  badge: { position: 'absolute', top: 4, right: 3, minWidth: 16, height: 16, borderRadius: 8, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center', backgroundColor: Theme.cyan },
-  badgeText: { fontSize: 10, fontWeight: '700', color: Theme.bg, fontVariant: ['tabular-nums'] },
-  dot: { position: 'absolute', top: 6, right: 6, width: 7, height: 7, borderRadius: 4, backgroundColor: Theme.cyan, borderWidth: 1, borderColor: Theme.bg },
-
-  row2: { flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 4 },
-  chipsBox: { flex: 1, minWidth: 0 },
-  chips: { alignItems: 'center', gap: 6 },
-  chipPress: { minHeight: 44, justifyContent: 'center' },
-  chip: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 30, paddingHorizontal: 11, borderRadius: 15, borderWidth: 1 },
-  chipOn: { borderColor: Theme.border, backgroundColor: Theme.bgAlt },
-  chipOff: { borderColor: Theme.textDim, borderStyle: 'dashed' },
-  chipText: { fontSize: 12.5, fontWeight: '500', color: Theme.text },
-  chipTextOff: { color: Theme.textMuted, textDecorationLine: 'line-through' },
-  pill: { flexDirection: 'row', alignItems: 'center', gap: 5, height: 30, paddingLeft: 9, paddingRight: 7, borderRadius: 5, borderWidth: 1, borderColor: Theme.text, backgroundColor: Theme.text },
-  pillText: { fontSize: 12.5, fontWeight: '600', color: Theme.bg },
   clearAll: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 6 },
   clearAllText: { fontSize: 13, fontWeight: '600', color: Theme.textMuted },
-  fade: { position: 'absolute', top: 0, bottom: 0, width: FADE },
 
   sheetHead: { flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 2 },
   sheetTitle: { flex: 1, fontSize: 16, fontWeight: '600', color: Theme.text },

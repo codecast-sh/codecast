@@ -231,7 +231,7 @@ export function sessionTargets(row: PriorityRow, own: readonly PriorityRow[], st
   ];
 }
 
-/** A workspace chip's press: turn it off, or back on. */
+/** A Workspace row's press in the Filter sheet: hide that workspace, or show it again. */
 export const toggleHidden = (hidden: readonly string[], key: string): string[] =>
   hidden.includes(key) ? hidden.filter((k) => k !== key) : [...hidden, key];
 
@@ -290,7 +290,7 @@ const toggled = <T,>(list: readonly T[], v: T): T[] => (list.includes(v) ? list.
  * milestones, which widen the list, each with what it would add), then
  * Person, Workspace, Status, Milestones and More, each option with its
  * faceted count. A person whose count is 0 is left out unless picked; every
- * workspace is listed (they are the chips), while the page holds more than one.
+ * workspace is listed (hiding one is done here), while the page holds more than one.
  */
 export function filterSheetSections({ show, showCounts, counts, filters, hidden, people, workspaces, showWorkspaces }: {
   show: MilestoneShow;
@@ -340,8 +340,28 @@ export function filterSheetSections({ show, showCounts, counts, filters, hidden,
   return out;
 }
 
-/** How many filters are on (the Filter control's badge): search text and workspaces aside. */
-export const filtersOn = (f: PriorityFilters) => f.people.length + f.statuses.length + f.milestones.length + Number(f.critical) + Number(f.plan);
+/**
+ * Which toolbar faces keep their words in `room` points (web's
+ * priorities-toolbar.css, by measure rather than a container query): Group's
+ * name goes first, then Sort's; the Filter face truncates last. Each width is
+ * a face drawn whole; `groupBare`/`sortBare` the same face with its icon and
+ * chevron alone. No Group face: pass 0 for both.
+ */
+export function faceWords({ room, filter, group, groupBare, sort, sortBare }: {
+  room: number; filter: number; group: number; groupBare: number; sort: number; sortBare: number;
+}): { group: boolean; sort: boolean } {
+  if (filter + group + sort <= room) return { group: true, sort: true };
+  if (filter + groupBare + sort <= room) return { group: false, sort: true };
+  return { group: false, sort: false };
+}
+
+/** View options (web's InboxViewOptions-style menu) as a sheet: one line per priority, checked while on; Collapse all or Expand all while the list draws headings. */
+export function viewOptionsSheet(compact: boolean, onCompact: (on: boolean) => void, folds?: { allFolded: boolean; onToggle: () => void }): SheetItem[] {
+  return [
+    { label: 'One line per priority', icon: 'align-justify', selected: compact, onPress: () => onCompact(!compact) },
+    ...(folds ? [{ label: folds.allFolded ? 'Expand all' : 'Collapse all', icon: folds.allFolded ? 'chevrons-down' as const : 'chevrons-up' as const, onPress: folds.onToggle }] : []),
+  ];
+}
 
 /** Sort as a picker sheet, like Group by: the five sorts, the current one checked. */
 export function sortSheet(value: PrioritySort, choose: (s: PrioritySort) => void): SheetItem[] {

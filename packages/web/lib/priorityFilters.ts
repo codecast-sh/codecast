@@ -10,11 +10,15 @@
 import type { MilestoneStateKind } from "@codecast/shared/contracts/priorityDerive";
 import type { PriorityRow } from "./priorities";
 import type { PriorityModel } from "./priorityList";
+import type { GroupBy } from "./prioritySections";
 
 export type PrioritySort = "rank" | "recent" | "needs_you" | "critical" | "newest";
 export const SORTS: readonly PrioritySort[] = ["rank", "recent", "needs_you", "critical", "newest"];
 export const DEFAULT_SORT: PrioritySort = "rank";
 export const SORT_LABEL: Record<PrioritySort, string> = { rank: "Rank", recent: "Recent activity", needs_you: "Needs you first", critical: "Most open critical", newest: "Newest" };
+// The menus spell a choice out (SORT_LABEL, lib/prioritySections GROUP_BY_LABEL); the toolbar's faces keep a short name, as the rail's do.
+export const SORT_SHORT: Record<PrioritySort, string> = { rank: "Rank", recent: "Recent", needs_you: "Needs you", critical: "Critical", newest: "Newest" };
+export const GROUP_SHORT: Record<GroupBy, string> = { workspace_person: "Workspace, person", person_workspace: "Person, workspace", workspace: "Workspace", none: "None" };
 
 /** Every state an open milestone can show (a past priority's "none" has nothing to pick), so a new state is a compile error here, never a milestone no filter finds. */
 export type MilestoneFacet = Exclude<MilestoneStateKind, "done" | "none">;
@@ -249,6 +253,32 @@ export function filterPills(f: PriorityFilters, people: readonly FilterPerson[])
   if (f.critical) out.push({ key: "critical", label: "Open critical", remove: { critical: false } });
   if (f.plan) out.push({ key: "plan", label: "Has a plan", remove: { plan: false } });
   return out;
+}
+
+/**
+ * What the toolbar's Filter face names, as the rail names its terms: the
+ * search text in curly quotes, each filter, "Not <name>" for each hidden
+ * workspace (only while the page holds several), then the Show rows that are
+ * on. Its × clears every one of them. Web's and the phone's toolbars both read it.
+ */
+export function filterTerms({ q, filters, people, off, workspaces, showDone, showPolish }: {
+  q: string;
+  filters: PriorityFilters;
+  people: readonly FilterPerson[];
+  /** The workspaces the page hides (effectiveHidden). */
+  off: readonly string[];
+  /** Every workspace on the page, by name. */
+  workspaces: readonly { key: string; name: string }[];
+  showDone: boolean;
+  showPolish: boolean;
+}): string[] {
+  return [
+    ...(q.trim() ? [`‘${q.trim()}’`] : []),
+    ...filterPills(filters, people).map((p) => p.label),
+    ...(workspaces.length > 1 ? workspaces.filter((w) => off.includes(w.key)).map((w) => `Not ${w.name}`) : []),
+    ...(showDone ? ["Done"] : []),
+    ...(showPolish ? ["Polish"] : []),
+  ];
 }
 
 /** What narrows the list, in words: each filter by name, the search text, the workspaces turned off (the narrowed line's middle). */

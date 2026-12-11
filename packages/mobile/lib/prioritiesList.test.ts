@@ -11,8 +11,8 @@ import { DEFAULT_FILTERS, facetCounts, kindsOfModels, pageRows, peopleOf } from 
 import { completedTimeline } from '@codecast/web/lib/priorityTimeline';
 import { listedMilestones } from '@codecast/web/lib/priorityNav';
 import {
-  CLEAR_ALL_FILTERS, completedBar, filterSheetSections, timelineMilestones, filtersOn, hiddenByFiltersText, prefAfter, sortSheet, viewOfPref,
-  age, connectedOf, dayBar, dayLabel, groupBySheet, milestoneMark, toggleHidden, workflowRef, milestoneMenu, moveToItems, priorityMenu, sessionLabel, sessionMenu, sessionTargets, startCompose,
+  CLEAR_ALL_FILTERS, completedBar, filterSheetSections, timelineMilestones, faceWords, hiddenByFiltersText, prefAfter, sortSheet, viewOfPref,
+  age, connectedOf, dayBar, dayLabel, groupBySheet, milestoneMark, toggleHidden, viewOptionsSheet, workflowRef, milestoneMenu, moveToItems, priorityMenu, sessionLabel, sessionMenu, sessionTargets, startCompose,
 } from './prioritiesList';
 import { showCounts } from '@codecast/web/lib/priorityNav';
 import { linkedCreateArgs, openCompose, useCompose } from './compose';
@@ -424,7 +424,7 @@ describe('the list across workspaces', () => {
     expect(itemRows(layout('workspace')).map((r) => r.short_id).sort()).toEqual(rows.filter((r) => r.status !== 'done').map((r) => r.short_id).sort());
   });
 
-  it('a chip press turns its workspace off, and back on', () => {
+  it("a Workspace row's press hides its workspace, and shows it again", () => {
     expect(toggleHidden([], 'team:union')).toEqual(['team:union']);
     expect(toggleHidden(['team:union', 'user:me'], 'team:union')).toEqual(['user:me']);
   });
@@ -524,9 +524,27 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
     expect(show({ done: true, polish: true }, 'Polish milestones')).toMatchObject({ checked: true, show: { show_polish: false } });
   });
 
-  it('the Filter badge counts facets that are on, the search text and workspaces aside', () => {
-    expect(filtersOn({ ...DEFAULT_FILTERS, q: 'x' })).toBe(0);
-    expect(filtersOn({ ...DEFAULT_FILTERS, people: ['a', 'b'], critical: true })).toBe(3);
+  it("the toolbar's faces lose Group's words first, then Sort's; Filter truncates last", () => {
+    const faces = { filter: 100, group: 186, groupBare: 48, sort: 84, sortBare: 48 };
+    expect(faceWords({ room: 370, ...faces })).toEqual({ group: true, sort: true });
+    expect(faceWords({ room: 369, ...faces })).toEqual({ group: false, sort: true });
+    expect(faceWords({ room: 232, ...faces })).toEqual({ group: false, sort: true });
+    expect(faceWords({ room: 231, ...faces })).toEqual({ group: false, sort: false });
+    // No Group face: Sort keeps its words while it fits beside Filter.
+    expect(faceWords({ room: 184, ...faces, group: 0, groupBare: 0 }).sort).toBe(true);
+    expect(faceWords({ room: 183, ...faces, group: 0, groupBare: 0 }).sort).toBe(false);
+  });
+
+  it('View options holds one line per priority, checked while on, and Collapse all or Expand all only with headings', () => {
+    const compact: boolean[] = [];
+    let folded = 0;
+    const items = viewOptionsSheet(false, (on) => compact.push(on), { allFolded: false, onToggle: () => folded++ });
+    expect(items.map((i) => [i.label, !!i.selected, i.icon])).toEqual([['One line per priority', false, 'align-justify'], ['Collapse all', false, 'chevrons-up']]);
+    items[0].onPress();
+    items[1].onPress();
+    expect([compact, folded]).toEqual([[true], 1]);
+    expect(viewOptionsSheet(true, () => {}, { allFolded: true, onToggle: () => {} }).map((i) => [i.label, !!i.selected])).toEqual([['One line per priority', true], ['Expand all', false]]);
+    expect(viewOptionsSheet(true, () => {}).map((i) => i.label)).toEqual(['One line per priority']);
   });
 
   it('Sort offers the five sorts, the current one checked, and a press on it changes nothing', () => {

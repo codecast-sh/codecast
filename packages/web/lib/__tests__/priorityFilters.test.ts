@@ -8,7 +8,7 @@ import { describe, expect, test } from "bun:test";
 import type { MilestoneStateKind } from "@codecast/shared/contracts/priorityDerive";
 import type { PriorityRow } from "../priorities";
 import {
-  DEFAULT_FILTERS, facetCounts, filterParams, filterRows, hasFilters, hiddenByFilters, namesFilters, openCritical, parseFilterParams, peopleOf, rememberedFilters, sortRows,
+  DEFAULT_FILTERS, facetCounts, filterParams, filterTerms, filterRows, hasFilters, hiddenByFilters, namesFilters, openCritical, parseFilterParams, peopleOf, rememberedFilters, sortRows,
   storedFilters, storedSort, type KindsOf, type PriorityFilters,
 } from "../priorityFilters";
 
@@ -207,5 +207,25 @@ describe("address", () => {
     expect(storedFilters(undefined)).toEqual(DEFAULT_FILTERS);
     expect(storedSort("newest")).toBe("newest");
     expect(storedSort("bogus")).toBe("rank");
+  });
+});
+
+describe("filterTerms (the toolbar's Filter face)", () => {
+  const people = [{ user_id: "u-ashot", name: "Ashot", image: null, mine: false }];
+  const workspaces = [{ key: "team:a", name: "Codecast" }, { key: "team:b", name: "Union" }];
+  const base = { q: "", filters: f(), people, off: [] as string[], workspaces, showDone: false, showPolish: false };
+
+  test("nothing narrowing it names nothing", () => {
+    expect(filterTerms(base)).toEqual([]);
+    expect(filterTerms({ ...base, q: "   " })).toEqual([]);
+  });
+
+  test("in order: the search in curly quotes, each filter, Not <workspace>, Done, Polish", () => {
+    expect(filterTerms({ ...base, q: " eval ", filters: f({ people: ["u-ashot"], statuses: ["active"], critical: true }), off: ["team:b"], showDone: true, showPolish: true }))
+      .toEqual(["‘eval’", "Ashot", "Active", "Open critical", "Not Union", "Done", "Polish"]);
+  });
+
+  test("a one-workspace page never names its workspace as hidden", () => {
+    expect(filterTerms({ ...base, off: ["team:a"], workspaces: [workspaces[0]!] })).toEqual([]);
   });
 });
