@@ -1627,6 +1627,8 @@ export type SessionDecisionItem = {
   /** Whether it sits in the viewer's own queue (convex decisionRowsForViewer). A row the team's line decisions
    *  brought in that is not the viewer's says false; the queue surfaces read inViewerQueue. */
   in_queue?: boolean;
+  /** The team it routes to (convex lib/decisionTeam); unset is a personal decision, which has no team to comment to. */
+  team_id?: string;
   /** The workspace the team's line decisions read it from (sessionDecisions.listOpenForLines); that feed prunes by it. */
   line_workspace?: string;
   /** A line decision's problem: the worst finding's severity, 1 to 10, when a judge scored one. */

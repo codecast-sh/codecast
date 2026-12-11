@@ -72,6 +72,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
   const guide = useTaskEvidenceByShortId(a.cardTask)?.change_guide ?? null;
   const discussion = useDecisionThread(decision._id);
   const [discussOpen, setDiscussOpen] = useState(false);
+  const teamThread = !priorityCard && !!decision.team_id;
 
   // Once answered, "Open the session" selects the session that asked, at its ask.
   const jumpToAsk = useJumpToDecisionAsk(decision.conversation_id, decision._id, decision.question);
@@ -147,9 +148,12 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
         {/* The card asks, answers and records in one place: no option list or answer footer beside it. */}
         {priorityCard && <section className="mt-5" data-decision-priority-card><PriorityCardDecision decision={decision} card={priorityCard} onAnswer={onAnswer} /></section>}
 
-        {/* Comments are for the team. A priority card is its person's alone
-            and is acted on only through the card, so it has none. */}
-        {!priorityCard && <div className="mt-4 flex items-center gap-2.5 flex-wrap" data-decision-discuss>
+        {/* Comments are for the team. A decision with no team (a personal
+            session's; convex lib/decisionTeam: unset is personal) has nobody
+            to read them, so it offers only the boxes that answer the agent.
+            A priority card is its person's alone and is acted on only through
+            the card, so it has none either. */}
+        {teamThread && <div className="mt-4 flex items-center gap-2.5 flex-wrap" data-decision-discuss>
           <Button
             type="button"
             variant="outline"
