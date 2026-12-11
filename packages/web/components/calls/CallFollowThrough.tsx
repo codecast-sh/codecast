@@ -5,9 +5,9 @@
 // action item nobody filed): a dot for where it stands, its title, and who
 // holds it. The totals at the top filter the board to one group, so "what
 // did nobody pick up" is one press; a long call folds after a few rows.
-// Under each call, the people it fed priorities to, each priority at its
-// rank on its owner's list, and a spinner for anyone whose list is still
-// taking the call in; each row names the priority that took it up.
+// A call's rows sit under each person's priority that took the ask up, at its
+// rank on its owner's list, with the asks no priority took up last; the header says when
+// someone's priorities are still taking the call in.
 
 import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import Link from "next/link";
@@ -21,7 +21,7 @@ import { useInboxStore, useMyUserId } from "../../store/inboxStore";
 import { callTitle } from "../../lib/calls/roomLabels";
 import { fmtClock } from "../triggerCadence";
 import type { WorkspaceKey } from "../../lib/workspaceScope";
-import { buildFollowThrough, type CallPerson, type CallPriorityRow, type FollowCall, type FollowItem, type FollowStage } from "../../lib/calls/followThrough";
+import { buildFollowThrough, type CallPriorityRow, type FollowCall, type FollowItem, type FollowStage } from "../../lib/calls/followThrough";
 import { priorityHref } from "../../lib/priorities";
 import { usePassReadTo, usePriorities } from "../../hooks/usePriorities";
 import { firstName } from "./speakers";
@@ -54,50 +54,42 @@ const STAGE_WORDS: Record<FollowStage, string> = {
 
 const STATUS_WORDS: Record<string, string> = { done: "Done", quiet: "Quiet", set_aside: "Set aside" };
 
-/** A priority at its place on its owner's list: "#3 Title", or its status once it left the active list. */
-function PriorityChip({ p, className = "" }: { p: CallPriorityRow; className?: string }) {
-  const place = p.rank != null ? `#${p.rank}` : STATUS_WORDS[p.status] ?? p.status;
+/** A priority heading a call's asks: its place on its owner's list ("#3", or its status once it left the active list), its title and its owner. */
+function PriorityRow({ p }: { p: CallPriorityRow | null }) {
+  const place = p && (p.rank != null ? `#${p.rank}` : STATUS_WORDS[p.status] ?? p.status);
   return (
-    <Link
-      href={priorityHref(p.short_id)}
-      title={`${firstName(p.owner)}'s ${place}: ${p.title}`}
-      className={`flex min-w-0 items-baseline gap-1 text-meta hover:underline ${className}`}
-    >
-      <span className={`shrink-0 tabular-nums ${p.rank != null ? "font-medium text-sol-blue" : "text-sol-text-dim"}`}>{place}</span>
-      <span className="truncate text-sol-text-muted">{p.title}</span>
-    </Link>
-  );
-}
-
-/** Whose priorities the call fed, ranked, and whose list is still taking it in. */
-function CallPeople({ people }: { people: CallPerson[] }) {
-  if (people.length === 0) return null;
-  return (
-    <div className="grid grid-cols-[64px_minmax(0,1fr)] gap-x-2.5 gap-y-0.5 px-4 pb-1.5 pl-8" data-call-people>
-      {people.map((person) => (
-        <div key={person.user_id} className="contents">
-          <span className="truncate text-meta text-sol-text-dim">{firstName(person.name)}</span>
-          <span className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5">
-            {person.priorities.map((p) => (
-              <PriorityChip key={p._id} p={p} className="max-w-[240px]" />
-            ))}
-            {person.allocating && (
-              <span className="flex items-center gap-1 text-meta text-sol-text-dim" data-allocating>
-                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                Allocating priorities
-              </span>
-            )}
-          </span>
-        </div>
-      ))}
-    </div>
+    <li className="flex min-h-[30px] items-center gap-2.5 px-4" data-priority-row>
+      {p ? (
+        <Link href={priorityHref(p.short_id)} className="flex min-w-0 flex-1 items-baseline gap-1.5 text-[12.5px] font-medium text-sol-text hover:underline">
+          <span className={`shrink-0 tabular-nums ${p.rank != null ? "text-sol-blue" : "font-normal text-sol-text-dim"}`}>{place}</span>
+          <span className="truncate">{p.title}</span>
+        </Link>
+      ) : (
+        <span className="min-w-0 flex-1 text-[12.5px] text-sol-text-dim">No priority</span>
+      )}
+      <span className="w-16 shrink-0 truncate text-right text-meta text-sol-text-dim">{p ? firstName(p.owner) : ""}</span>
+    </li>
   );
 }
 
 const groupOf = (stage: FollowStage) => GROUPS.find((g) => g.stages.includes(stage));
 
-/** Rows a call shows before "N more". */
+/** Asks a call shows before "N more". */
 const FOLD = 4;
+
+type Row = { kind: "priority"; p: CallPriorityRow | null } | { kind: "item"; it: FollowItem };
+
+/** The rows up to and including the FOLDth ask. */
+function fold(rows: Row[]): Row[] {
+  const out: Row[] = [];
+  let asks = 0;
+  for (const r of rows) {
+    if (asks === FOLD) break;
+    if (r.kind === "item") asks++;
+    out.push(r);
+  }
+  return out;
+}
 
 const taskSig = (t: any) =>
   `${t.from_call ?? ""}|${t.status}|${t.title}|${t.assignee ?? ""}|${(t.conversation_ids ?? []).length}|${t.updated_at ?? ""}`;
@@ -105,14 +97,14 @@ const hasTask = (d: any) => !!d.task_id;
 const decisionSig = (d: any) => `${d.task_id}|${d.status}|${d.short_id ?? ""}`;
 const titleSig = (d: any) => d.title ?? "";
 
-function ItemRow({ item, call }: { item: FollowItem; call: any }) {
+function ItemRow({ item, call, indent }: { item: FollowItem; call: any; indent: boolean }) {
   const openTask = useOpenTask();
   const t = item.task;
   const owner = t?.assignee_info?.name ?? item.askedOf;
   const color = groupOf(item.stage)?.color ?? "var(--sol-text-dim)";
   const decision = item.stage === "deciding" ? item.decisions[0]?.short_id : null;
   return (
-    <li className={`group flex min-h-[30px] items-center gap-2.5 px-4 hover:bg-sol-bg-alt/40 ${item.stage === "dropped" ? "opacity-50" : ""}`}>
+    <li className={`group flex min-h-[30px] items-center gap-2.5 px-4 hover:bg-sol-bg-alt/40 ${indent ? "pl-8" : ""} ${item.stage === "dropped" ? "opacity-50" : ""}`}>
       <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: color }} title={STAGE_WORDS[item.stage]} />
       {t ? (
         <a
@@ -139,8 +131,6 @@ function ItemRow({ item, call }: { item: FollowItem; call: any }) {
         </span>
       )}
       {decision && <EntityIdPill shortId={decision} compact />}
-      {item.priorities[0] && <PriorityChip p={item.priorities[0]} className="max-w-[200px] shrink-0" />}
-      {item.priorities.length > 1 && <span className="shrink-0 text-meta text-sol-text-dim" title={item.priorities.slice(1).map((p) => `${firstName(p.owner)}: ${p.title}`).join("\n")}>+{item.priorities.length - 1}</span>}
       {item.raw && (
         <button
           type="button"
@@ -160,8 +150,16 @@ function CallBlock({ fc, filter }: { fc: FollowCall; filter: Group | null }) {
   const { call, counts } = fc;
   const [open, setOpen] = useState(false);
   const stages = filter ? GROUPS.find((g) => g.key === filter)!.stages : null;
-  const items = stages ? fc.items.filter((i) => stages.includes(i.stage)) : fc.items;
-  const shown = open ? items : items.slice(0, FOLD);
+  const keep = (i: FollowItem) => !stages || stages.includes(i.stage);
+  // Headings only once some ask has a priority; a filter keeps only the groups holding a matching ask.
+  const grouped = fc.groups.some((g) => g.priority);
+  const groups = fc.groups.map((g) => ({ ...g, items: g.items.filter(keep) })).filter((g) => !stages || g.items.length > 0);
+  const rows: Row[] = grouped
+    ? groups.flatMap((g) => [{ kind: "priority" as const, p: g.priority }, ...g.items.map((it) => ({ kind: "item" as const, it }))])
+    : fc.items.filter(keep).map((it) => ({ kind: "item" as const, it }));
+  const folded = fold(rows);
+  const shown = open ? rows : folded;
+  const hidden = rows.filter((r) => r.kind === "item").length - folded.filter((r) => r.kind === "item").length;
   const title = useInboxStore((s) => callTitle(call, s as any));
   const people = (call.participants ?? []).map((p: any) => firstName(p.name)).join(", ");
   const total = fc.items.length - counts.dropped;
@@ -175,6 +173,12 @@ function CallBlock({ fc, filter }: { fc: FollowCall; filter: Group | null }) {
         <span className="min-w-0 truncate text-meta text-sol-text-dim">{people}</span>
         <span className="flex-1" />
         {call.summary_status === "failed" && <span className="shrink-0 text-meta text-sol-red">No summary</span>}
+        {fc.allocating.length > 0 && (
+          <span className="flex shrink-0 items-center gap-1 text-meta text-sol-text-dim" title={fc.allocating.map(firstName).join(", ")} data-allocating>
+            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+            Allocating priorities
+          </span>
+        )}
         {fc.sweepDocs.length > 0 && <span className="flex shrink-0 items-center gap-1 whitespace-nowrap text-meta">{fc.sweepDocs.map((d) => (
           <EntityIdPill key={d._id} type="doc" id={String(d._id)} compact fallback={<FileText className="h-3 w-3" />} />
         ))}</span>}
@@ -184,25 +188,24 @@ function CallBlock({ fc, filter }: { fc: FollowCall; filter: Group | null }) {
           </span>
         )}
       </header>
-      <CallPeople people={fc.people} />
       {fc.items.length === 0 ? (
         <p className="px-4 text-meta text-sol-text-dim">No action items</p>
       ) : (
         <ul>
-          {shown.map((it) => (
-            <ItemRow key={it.key} item={it} call={call} />
-          ))}
-          {items.length > FOLD && (
+          {shown.map((r) =>
+            r.kind === "priority" ? <PriorityRow key={`p:${r.p?._id ?? "none"}`} p={r.p} /> : <ItemRow key={r.it.key} item={r.it} call={call} indent={grouped} />,
+          )}
+          {folded.length < rows.length ? (
             <li>
               <button
                 type="button"
                 onClick={() => setOpen(!open)}
                 className="px-4 py-1 pl-8 text-meta text-sol-text-dim hover:text-sol-text"
               >
-                {open ? "Show fewer" : `${items.length - FOLD} more`}
+                {open ? "Show fewer" : `${hidden} more`}
               </button>
             </li>
-          )}
+          ) : null}
         </ul>
       )}
     </section>
