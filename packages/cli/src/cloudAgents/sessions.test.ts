@@ -8,6 +8,7 @@ import { CloudApiError } from "./http.js";
 import { CloudAgentSessions, githubRepoAt } from "./sessions.js";
 import { CloudShapeError } from "./shape.js";
 import { CloudAgentSetupError, CloudAgentUnsentError } from "./types.js";
+import { CloudAgentWatcher } from "./watcher.js";
 import { fakeSessionWatcher } from "../test-helpers/cloudAgentFakes.js";
 import { deviceLabel } from "../remote/device.js";
 
@@ -63,6 +64,25 @@ describe("Cursor Cloud sessions: failures", () => {
     expect(err.holdReason).toBe("waiting until Cursor Cloud can reach this repository");
     expect(err.recheckMs).toBeGreaterThan(5_000);
     expect(err.message).toBe("Cursor Cloud can't reach this repository (Failed to verify existence of branch 'main' in repository codecast-sh/codecast). Give Cursor's GitHub app access to it at https://cursor.com/dashboard/integrations; the message retries on its own.");
+  });
+
+  test("a refused sign-in holds the next tries without asking the provider again, until a sign-in check passes", async () => {
+    let creates = 0;
+    let refuse = true;
+    const api = { createAgent: async () => { creates++; if (refuse) throw new CloudApiError(401, "error", "Invalid User API Key"); return { agent: { id: "bc-new" } }; } } as unknown as CursorCloudApi;
+    const adapter = adapterWith(api);
+    const watcher = new CloudAgentWatcher(adapter, { rootDir: tmp(), now: () => 1_000_000, importAll: () => false, ownAgents: () => new Set() });
+    watcher.follow = async () => {};
+    const s = new CloudAgentSessions(adapter, { watcher: () => watcher, bindSession: () => {}, agentForConversation: () => undefined, setStatus: () => {}, log: () => {} }, path.join(tmp(), "sessions.json"));
+    await s.start("c", undefined, "cloud");
+    await expect(s.deliver("c", "hi")).rejects.toMatchObject({ kind: "key_invalid" });
+    // Held retries (every few seconds for a credential) read the lane's verdict: one refusal, one call.
+    for (let i = 0; i < 3; i++) await expect(s.deliver("c", "hi")).rejects.toMatchObject({ kind: "key_invalid" });
+    expect(creates).toBe(1);
+    refuse = false;
+    watcher.signInPassed();
+    expect(await s.deliver("c", "hi")).toBe(true);
+    expect(creates).toBe(2);
   });
 
   test("a message held for a folder with no GitHub remote goes out once the folder has one", async () => {

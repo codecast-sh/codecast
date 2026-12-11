@@ -6,7 +6,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { conversationFromSessionTrailer, normalizeRepository, resolveTaskLinksFromText } from "./lib/gitRefs";
 import { afterFor, deployStepsOf } from "./deploysView";
 import { ciOf } from "./deployTargetsCi";
-import { canRedeploySha, commitTouchesTarget, groupQueueBySession, isLiveVersionBump, type QueueCommit } from "@codecast/shared/contracts/deployTargets";
+import { canRedeploySha, commitRowFiles, commitTouchesTarget, groupQueueBySession, isLiveVersionBump, type QueueCommit } from "@codecast/shared/contracts/deployTargets";
 import { deviceDisplayName, parseOwnerRepo } from "@codecast/shared/contracts";
 import { liveDeployOf, type DeployPushSummary } from "@codecast/shared/contracts/deploys";
 import type { TargetDevPush } from "@codecast/shared/contracts/deployTargets";
@@ -342,10 +342,9 @@ export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: I
     return a ? { new_errors: a.new_errors, regressions: a.regressions, reopened: a.reopened, quiet: a.quiet, open: a.open } : null;
   };
   const after = await mainCommitsAfter(ctx, t.repository, live?.sha ?? null);
-  const filesOf = (c: Doc<"commits">) => (c.files ?? []).map((f) => f.filename);
-  const touching = after.commits.filter((c) => commitTouchesTarget(t, filesOf(c)));
+  const touching = after.commits.filter((c) => commitTouchesTarget(t, commitRowFiles(c)));
   // The release's own version bump for the version now live, committed to main after its cut, waits on nothing.
-  const waiting = touching.filter((c) => !isLiveVersionBump(t, { subject: c.message, files: filesOf(c) }, live?.version));
+  const waiting = touching.filter((c) => !isLiveVersionBump(t, { subject: c.message, files: commitRowFiles(c) }, live?.version));
   const skipped = after.commits.length - touching.length;
   const head = after.commits[after.commits.length - 1] ?? null;
   const headCi = head ? await ciOf(ctx, t.workspace, t.repository, head.sha, t.ci_workflow) : live?.sha ? await ciOf(ctx, t.workspace, t.repository, live.sha, t.ci_workflow) : null;
@@ -416,7 +415,7 @@ export async function upsertMainCommits(ctx: any, args: { repository: string; te
       if (existing) {
         const patch: Partial<Doc<"commits">> = {};
         if (existing.main_at == null) { patch.main_at = at; ordered++; }
-        if (!existing.files?.length && files?.length) patch.files = files;
+        if (!existing.files?.length && files && (files.length || !existing.files)) patch.files = files;
         if (!existing.conversation_id) {
           const conv = await conversationFromSessionTrailer(ctx, c.message, { teamId: args.team_id, current: undefined });
           if (conv) patch.conversation_id = conv;
@@ -441,7 +440,7 @@ export async function upsertMainCommits(ctx: any, args: { repository: string; te
         ...(c.author_login ? { author_login: c.author_login } : {}),
         ...(conv ? { conversation_id: conv } : {}),
         ...(links.task_ids.length ? { task_ids: links.task_ids } : {}),
-        ...(files?.length ? { files } : {}),
+        ...(files ? { files } : {}),
         main_at: at,
       });
       inserted++;
