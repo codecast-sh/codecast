@@ -1,18 +1,17 @@
-// The phone's Priorities folds, person counts and Helping on, wired as
+// The phone's Priorities folds, headings and Helping on, wired as
 // app/priorities.tsx wires them (the screen itself cannot load under bun): the
 // real PriorityHeading, CollapseAllButton and HelpingOn over web's
 // usePriorityFolds and lib/priorityGlance, drawn over host stand-ins for
-// React Native. Proves: a tap on a heading hides the rows under it and shows
-// its count and summary on one line; Collapse all folds every heading and
-// Expand all opens them; a count press filters and does not fold; a nested
-// heading with no count shows its active rows'; Helping on shows the
-// viewer's sessions on teammates' priorities, caps at five with "+n more",
-// and is absent when there are none.
+// React Native. Proves: a heading is its mark, name, count, a rule and a
+// chevron at the right, with no state counts and no summary; a tap on it
+// hides the rows under it; Collapse all folds every heading and Expand all
+// opens them; a nested heading with no count shows its active rows'; Helping
+// on shows the viewer's sessions on teammates' priorities, caps at five with
+// "+n more", and is absent when there are none.
 import { beforeAll, describe, expect, mock, test } from 'bun:test';
 import React, { useMemo, useState } from 'react';
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
 import type { SectionItem } from '@codecast/web/lib/prioritySections';
-import type { StateCountKind } from '@codecast/web/lib/priorityGlance';
 
 const host = (name: string) => name;
 mock.module('react-native', () => ({
@@ -35,7 +34,6 @@ let CollapseAllButton: typeof import('./FoldToggle').CollapseAllButton;
 let HelpingOn: typeof import('./HelpingOn').HelpingOn;
 let usePriorityFolds: typeof import('@codecast/web/hooks/usePriorityFolds').usePriorityFolds;
 let glance: Glance;
-let buildModels: typeof import('@codecast/web/lib/priorityList').buildModels;
 
 beforeAll(async () => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -47,7 +45,6 @@ beforeAll(async () => {
   ({ HelpingOn } = await import('./HelpingOn'));
   ({ usePriorityFolds } = await import('@codecast/web/hooks/usePriorityFolds'));
   glance = await import('@codecast/web/lib/priorityGlance');
-  ({ buildModels } = await import('@codecast/web/lib/priorityList'));
 });
 
 const step = (key: string) => ({ key, title: `Step ${key}`, tier: 'critical' as const, tier_set_by: 'pass' as const, refs: [], done: false });
@@ -80,17 +77,13 @@ const ITEMS: SectionItem[] = [
   head('ws:team:b', 'Union', 1),
   item(row('u1', { workspace: 'team:b', title: 'Union one' }), ['ws:team:b']),
 ];
-const NAMES: Record<string, string> = { 'team:a': 'Codecast', 'team:b': 'Union' };
 
 /** The screen's list, as app/priorities.tsx PrioritiesView draws it: the toolbar's Collapse all, then headings and rows. */
-function List({ items, picked }: { items: SectionItem[]; picked: Array<[string, StateCountKind]> }) {
+function List({ items }: { items: SectionItem[] }) {
   const [collapsed, setCollapsed] = useState<string[]>([]);
   const folds = usePriorityFolds(collapsed, setCollapsed, items);
   const shown = useMemo(() => glance.visibleItems(items, folds.folded), [items, folds.folded]);
-  const summaries = useMemo(() => glance.foldSummaries(items, folds.folded, { workspaceName: (k) => NAMES[k.slice(3)] ?? NAMES[k] ?? k }), [items, folds.folded]);
   const activeCounts = useMemo(() => glance.activeUnder(items), [items]);
-  const byId = useMemo(() => new Map(buildModels(items.flatMap((i) => (i.kind === 'row' ? [i.row] : [])), undefined, () => undefined, []).map((m) => [m.row.short_id, m])), [items]);
-  const personCounts = useMemo(() => glance.countsByPerson(items, byId), [items, byId]);
   return (
     <>
       <CollapseAllButton allFolded={folds.allFolded} onToggle={folds.toggleAll} />
@@ -102,9 +95,6 @@ function List({ items, picked }: { items: SectionItem[]; picked: Array<[string, 
           folded={folds.folded.has(i.key)}
           onToggle={folds.toggle}
           count={i.count ?? activeCounts.get(i.key)}
-          summary={summaries.get(i.key)}
-          person={personCounts.get(i.key)}
-          onPickCount={(uid, kind) => picked.push([uid, kind])}
         />
       ) : <React.Fragment key={i.key}>{React.createElement('Row', { testID: `row-${i.key}` })}</React.Fragment>))}
     </>
@@ -122,12 +112,27 @@ const rowsOf = (root: import('react-test-renderer').ReactTestInstance) => root.f
 const headingOf = (root: import('react-test-renderer').ReactTestInstance, key: string) => root.findByProps({ testID: `priorities-heading-${key}` });
 
 describe('folds on the phone', () => {
-  test('a tap on a heading hides its rows and shows its count and summary on one line; a second tap opens it', () => {
-    const root = render(<List items={ITEMS} picked={[]} />).root;
+  test('a heading is its mark, name, count, a rule and a chevron at the right: no state counts, no summary', () => {
+    const root = render(<List items={ITEMS} />).root;
+    const ashot = headingOf(root, 'ws:team:a/person:u-ashot');
+    const parts = ashot.children.filter((c): c is import('react-test-renderer').ReactTestInstance => typeof c !== 'string');
+    expect(parts.map((p) => p.props.testID ?? p.type)).toEqual(['View', 'Text', 'priorities-heading-count', 'priorities-heading-rule', 'Feather']);
+    expect(textOf(parts[1])).toBe('ASHOT PETROSIAN');
+    expect(parts[3].props.style).toMatchObject({ flex: 1, height: 1 });
+    // Ashot has milestones needing him and working, and the heading counts none of them.
+    expect(root.findAll((n) => String(n.props.testID ?? '').startsWith('priorities-state-count'))).toHaveLength(0);
+    expect(root.findAllByProps({ testID: 'priorities-fold-summary' })).toHaveLength(0);
+    // One button for a screen reader: its name and count, with no actions.
+    expect(ashot.props.accessibilityLabel).toBe('Ashot Petrosian, 1');
+    expect(ashot.props.accessibilityActions).toBeUndefined();
+  });
+
+  test('a tap on a heading hides its rows and leaves it as its one line; a second tap opens it', () => {
+    const root = render(<List items={ITEMS} />).root;
     expect(rowsOf(root)).toEqual(['row-m1', 'row-m2', 'row-a1', 'row-u1']);
     const codecast = headingOf(root, 'ws:team:a');
     expect(codecast.props.accessibilityState).toEqual({ expanded: true });
-    expect(codecast.findAllByProps({ testID: 'priorities-fold-summary' })).toHaveLength(0);
+    expect(codecast.findByType('Feather' as any).props).toMatchObject({ name: 'chevron-down', style: false });
     TestRenderer.act(() => { codecast.props.onPress(); });
     expect(rowsOf(root)).toEqual(['row-u1']);
     // Its nested headings go with it; it stays, as its one line.
@@ -135,28 +140,22 @@ describe('folds on the phone', () => {
     const folded = headingOf(root, 'ws:team:a');
     expect(folded.props.accessibilityState).toEqual({ expanded: false });
     expect(textOf(folded.findByProps({ testID: 'priorities-heading-count' }))).toBe('3');
-    const summary = folded.findByProps({ testID: 'priorities-fold-summary' });
-    expect([textOf(summary), summary.props.numberOfLines, summary.props.ellipsizeMode]).toEqual(['You 2 · Ashot 1', 1, 'tail']);
-    // The summary is the one that gives way: basis 0, the count does not shrink.
-    expect(summary.props.style).toMatchObject({ flex: 1, minWidth: 0 });
-    // The chevron points right folded, down open.
-    expect(folded.findByType('Feather' as any).props).toMatchObject({ name: 'chevron-right', style: false });
+    // The chevron turns to point right folded.
+    expect(folded.findByType('Feather' as any).props.style).toEqual({ transform: [{ rotate: '-90deg' }] });
     TestRenderer.act(() => { folded.props.onPress(); });
     expect(rowsOf(root)).toEqual(['row-m1', 'row-m2', 'row-a1', 'row-u1']);
-    expect(headingOf(root, 'ws:team:a').findByType('Feather' as any).props.style).toEqual({ transform: [{ rotate: '90deg' }] });
   });
 
-  test('a nested heading with no count shows its active rows; a folded group names its first titles', () => {
-    const root = render(<List items={ITEMS} picked={[]} />).root;
+  test('a nested heading with no count shows its active rows', () => {
+    const root = render(<List items={ITEMS} />).root;
     const mine = headingOf(root, 'ws:team:a/person:me');
     expect(textOf(mine.findByProps({ testID: 'priorities-heading-count' }))).toBe('2');
     TestRenderer.act(() => { mine.props.onPress(); });
     expect(rowsOf(root)).toEqual(['row-a1', 'row-u1']);
-    expect(textOf(headingOf(root, 'ws:team:a/person:me').findByProps({ testID: 'priorities-fold-summary' }))).toBe('#1 Ship it · #2 Fix it');
   });
 
   test('every heading row is a 44pt press', () => {
-    const root = render(<List items={ITEMS} picked={[]} />).root;
+    const root = render(<List items={ITEMS} />).root;
     for (const key of ['ws:team:a', 'ws:team:a/person:me', 'ws:team:b']) {
       const h = headingOf(root, key);
       expect(h.type).toBe('Pressable' as any);
@@ -165,43 +164,15 @@ describe('folds on the phone', () => {
   });
 
   test('Collapse all folds every heading drawn, then Expand all opens them', () => {
-    const root = render(<List items={ITEMS} picked={[]} />).root;
+    const root = render(<List items={ITEMS} />).root;
     const button = () => root.findByProps({ testID: 'priorities-collapse-all' });
     expect(button().props.accessibilityLabel).toBe('Collapse all');
     TestRenderer.act(() => { button().props.onPress(); });
     expect(rowsOf(root)).toEqual([]);
-    expect(root.findAllByProps({ testID: 'priorities-fold-summary' }).map(textOf)).toEqual(['You 2 · Ashot 1', 'You 1']);
+    expect(root.findAll((n) => n.type === ('Pressable' as any) && String(n.props.testID).startsWith('priorities-heading-')).map((n) => n.props.testID)).toEqual(['priorities-heading-ws:team:a', 'priorities-heading-ws:team:b']);
     expect(button().props.accessibilityLabel).toBe('Expand all');
     TestRenderer.act(() => { button().props.onPress(); });
     expect(rowsOf(root)).toEqual(['row-m1', 'row-m2', 'row-a1', 'row-u1']);
-  });
-});
-
-describe('person counts on the phone', () => {
-  test("a person heading counts their milestones by state; a count press filters to that person and state and does not fold", () => {
-    const picked: Array<[string, StateCountKind]> = [];
-    const root = render(<List items={ITEMS} picked={picked} />).root;
-    const ashot = headingOf(root, 'ws:team:a/person:u-ashot');
-    const counts = ashot.findAllByProps({ testID: 'priorities-state-counts' });
-    expect(counts).toHaveLength(1);
-    const presses = ashot.findAllByType('Pressable' as any).filter((p) => p !== ashot);
-    expect(presses.map((p) => p.props.accessibilityLabel)).toEqual(['1 needs Ashot', '2 working']);
-    // The count's press is its own, nested in the heading's: the innermost press takes the touch.
-    TestRenderer.act(() => { presses[1].props.onPress(); });
-    expect(picked).toEqual([['u-ashot', 'working']]);
-    expect(rowsOf(root)).toContain('row-a1');
-    expect(headingOf(root, 'ws:team:a/person:u-ashot').props.accessibilityState).toEqual({ expanded: true });
-    // One element for a screen reader, its counts as actions.
-    expect(ashot.props.accessibilityLabel).toBe('Ashot Petrosian, 1, 1 needs Ashot, 2 working');
-    TestRenderer.act(() => { ashot.props.onAccessibilityAction({ nativeEvent: { actionName: 'needs_you' } }); });
-    expect(picked).toEqual([['u-ashot', 'working'], ['u-ashot', 'needs_you']]);
-    // A screen reader's activate folds (iOS calls onAccessibilityTap; otherwise it would tap the row's centre, which can land on a count).
-    expect(ashot.props.accessibilityActions.map((a: { name: string }) => a.name)).not.toContain('activate'); // iOS would list it in the rotor
-    TestRenderer.act(() => { headingOf(root, 'ws:team:a/person:u-ashot').props.onAccessibilityTap(); });
-    expect(picked).toHaveLength(2);
-    expect(headingOf(root, 'ws:team:a/person:u-ashot').props.accessibilityState).toEqual({ expanded: false });
-    // The viewer's heading has no milestones in a state, so no counts.
-    expect(headingOf(root, 'ws:team:a/person:me').findAllByProps({ testID: 'priorities-state-counts' })).toHaveLength(0);
   });
 });
 

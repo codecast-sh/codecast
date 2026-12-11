@@ -2,9 +2,10 @@
 // draw each page's own header (`legacy`) and nothing else, so they look as
 // they did before; Modern draws one bar: the page's name as the h1, its count,
 // crumbs, tabs, actions and the share control last. In a split pane
-// (components/stage/paneStripSlot) a bar with only its title row draws no row:
-// its count, actions and share go into the pane's strip; a bar with tabs keeps
-// its row. PageFrame pins that bar above the page's scroller in Modern and
+// (components/stage/paneStripSlot) the bar draws no title row: its title and
+// count name the pane's strip, and its tabs, actions and share go into it (a
+// page's own close drops out there); its second row stays at the page's top; a
+// page drawn inside a page, and a list beside its open item, keep their row. PageFrame pins that bar above the page's scroller in Modern and
 // keeps the page's own frame elsewhere.
 // Run: cd packages/web && bun test --isolate components/ui/__tests__/pageHeader.modern.test.tsx
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
@@ -37,6 +38,8 @@ const { PageFrame, PageHeader } = await import("../page-header");
 const { GenericListView } = await import("../../GenericListView");
 const { ownsCanvasInModern } = await import("../../../lib/pageLayout");
 const { PaneStripSlotCtx } = await import("../../stage/paneStripSlot");
+const { DetailListCtx } = await import("../../../lib/detailSplitContext");
+const { SlotActions } = await import("../../workspace/Slot");
 
 const host = document.createElement("div");
 document.body.append(host);
@@ -140,11 +143,50 @@ describe("PageHeader in a split pane", () => {
     expect(document.querySelector("[data-cc-page-head-strip]")).toBeNull();
   });
 
-  test("a bar with tabs keeps its row in the page, and leaves the strip empty", async () => {
+  test("a bar's tabs go into the strip too, after its status and before its actions", async () => {
     await mount("modern", inPane(slot, header));
-    expect(host.querySelector("header[data-cc-page-head] h1")?.textContent).toBe("Triggers");
+    expect(host.querySelector("header[data-cc-page-head]")).toBeNull();
+    const strip = slot.querySelector("[data-cc-page-head-strip]")!;
+    expect(strip.querySelector("[data-cc-page-tabs]")?.textContent).toBe("Tab");
+    expect([...strip.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Tab", "Act", "Share"]);
+    expect(stripHead).toEqual({ title: "Triggers", count: "7" });
+  });
+
+  test("a bar's second row (filters, a search field) stays at the page's top, alone", async () => {
+    await mount("modern", inPane(slot, (
+      <PageHeader legacy={legacy} title="Tasks" back={false} actions={<button type="button">Act</button>}>
+        <input data-filter-row aria-label="Filter" />
+      </PageHeader>
+    )));
+    const sub = host.querySelector("header[data-cc-page-head]")!;
+    expect(sub.querySelector("[data-filter-row]")).not.toBeNull();
+    expect(sub.querySelector("h1")).toBeNull();
+    expect(sub.querySelector("button")).toBeNull();
+    expect(slot.querySelector("[data-cc-page-head-strip] button")?.textContent).toBe("Act");
+  });
+
+  test("a header that asks for its own row (its class styles what it holds) keeps it", async () => {
+    await mount("modern", inPane(slot, <PageHeader legacy={legacy} title="Ops" className="ops-page-head" ownRow actions={<button type="button">Act</button>} />));
+    expect(host.querySelector("header.ops-page-head h1")?.textContent).toBe("Ops");
     expect(slot.childElementCount).toBe(0);
     expect(stripHead).toBeNull();
+  });
+
+  test("a list beside its open item keeps its own row: the item's header heads the pane", async () => {
+    await mount("modern", inPane(slot, <DetailListCtx.Provider value={true}>{titleOnly}</DetailListCtx.Provider>));
+    expect(host.querySelector("header[data-cc-page-head] h1")?.textContent).toBe("Priorities");
+    expect(slot.childElementCount).toBe(0);
+    expect(stripHead).toBeNull();
+  });
+
+  test("a page's own close drops out in the strip, where the pane's close and the way back stand beside it", async () => {
+    const closing = <PageHeader legacy={legacy} title="A doc" back={false} share={<><button type="button">Share</button><SlotActions slot="primary" onClose={() => {}} /></>} />;
+    await mount("modern", inPane(slot, closing));
+    expect([...slot.querySelectorAll("button")].map((b) => b.getAttribute("title") ?? b.textContent)).toEqual(["Share"]);
+    await act(() => root!.unmount());
+    root = null;
+    await mount("modern", closing);
+    expect(host.querySelector("header[data-cc-page-head] button.is-close")).not.toBeNull();
   });
 });
 

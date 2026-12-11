@@ -103,7 +103,11 @@ function PaneStrip({ leafId, path, focused, slotRef, head }: { leafId: string; p
   // so React's events never pass through the strip: watch the DOM's own pointerdown.
   const [stripEl, setStripEl] = useState<HTMLDivElement | null>(null);
   const pressedInSlot = useRef(false);
-  useEventListener("pointerdown", (e: Event) => { pressedInSlot.current = !!(e.target as Element | null)?.closest?.("[data-pane-strip-slot]"); }, stripEl, { capture: true });
+  // For that press the strip stops being draggable at all, so a drag in a field there (Tasks' search) selects its text.
+  useEventListener("pointerdown", (e: Event) => {
+    pressedInSlot.current = !!(e.target as Element | null)?.closest?.("[data-pane-strip-slot]");
+    if (stripEl) stripEl.draggable = !pressedInSlot.current;
+  }, stripEl, { capture: true });
   return (
     <div
       ref={setStripEl}
@@ -117,8 +121,9 @@ function PaneStrip({ leafId, path, focused, slotRef, head }: { leafId: string; p
     >
       {/* The first line is always the pane's name and its controls; the page's own controls (its count,
           status, actions and share: components/stage/paneStripSlot) sit beside the name when they fit,
-          and drop to a second line as one block when they don't. */}
-      <div className="flex min-h-[26px] min-w-0 flex-1 flex-wrap items-center gap-x-1.5">
+          and drop to a second line as one block when they don't. It is their query container, as the
+          header row was, so tabs fold into a dropdown and toolbars shed labels off the pane's width. */}
+      <div className="flex min-h-[26px] min-w-0 flex-1 flex-wrap items-center gap-x-1.5 [container-type:inline-size]">
         <span className="flex min-h-[26px] min-w-0 max-w-full items-center gap-1.5">
           <PageIcon path={path} className={`w-3 h-3 flex-shrink-0 ${focused ? "text-sol-text-dim" : "text-sol-text-dim/50"}`} />
           <span title={title} className={`text-meta truncate min-w-0 leading-none ${focused ? "text-sol-text-muted" : "text-sol-text-dim/70"}`}>

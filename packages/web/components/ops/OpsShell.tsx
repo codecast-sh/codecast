@@ -278,6 +278,8 @@ export function OpsShell({ view, children }: { view: OpsView; children: ReactNod
           </header>
         }
         className="ops-page-head"
+        // Its narrow-width rules answer to the header's own container (ops-head), so it keeps its row in a split pane.
+        ownRow
         title="Ops"
         icon={Radar}
         tabs={source || sourceFilter || activeTab || item ? <nav className="ops-crumbs" aria-label="Breadcrumb">{crumbTail}</nav> : null}

@@ -9,9 +9,10 @@ import { parseComposeLink } from '@codecast/web/lib/composeLink';
 import { buildSections, itemRows, pageControls, sectionItems } from '@codecast/web/lib/prioritySections';
 import { DEFAULT_FILTERS, facetCounts, kindsOfModels, pageRows, peopleOf } from '@codecast/web/lib/priorityFilters';
 import { completedTimeline } from '@codecast/web/lib/priorityTimeline';
+import { listedMilestones } from '@codecast/web/lib/priorityNav';
 import {
   CLEAR_ALL_FILTERS, completedBar, filterSheetSections, timelineMilestones, filtersOn, hiddenByFiltersText, prefAfter, sortSheet, viewOfPref,
-  age, connectedOf, dayBar, dayLabel, groupBySheet, milestoneMark, toggleHidden, workflowRef, milestoneMenu, milestoneSections, moveToItems, priorityMenu, sectionRuns, sessionLabel, sessionMenu, sessionTargets, startCompose,
+  age, connectedOf, dayBar, dayLabel, groupBySheet, milestoneMark, toggleHidden, workflowRef, milestoneMenu, moveToItems, priorityMenu, sessionLabel, showCounts, sessionMenu, sessionTargets, startCompose,
 } from './prioritiesList';
 import { linkedCreateArgs, openCompose, useCompose } from './compose';
 
@@ -83,45 +84,32 @@ describe("a milestone's mark", () => {
   });
 });
 
-describe('DONE and POLISH', () => {
-  it('open critical milestones first, then Done n before Polish x/y', () => {
-    const { open, sections } = milestoneSections(model(row()));
-    expect(open.map((m) => m.key)).toEqual(['s2', 's3', 's4']);
-    expect(sections.map((s) => [s.kind, s.label, s.count, s.rows.map((m) => m.key)])).toEqual([
-      ['done', 'Done', '1', ['s1']],
-      ['polish', 'Polish', '1/2', ['p1', 'p2']],
-    ]);
+describe("a list row's milestones (web lib/priorityNav listedMilestones, the Filter sheet's Show rows)", () => {
+  const keys = (m: ReturnType<typeof model>, show = { done: false, polish: false }) => listedMilestones(m, show).map((x) => x.key);
+
+  it('Show off: the open critical ones alone; done and polish are not drawn', () => {
+    expect(keys(model(row()))).toEqual(['s2', 's3', 's4']);
   });
 
-  it('needs you outranks done: a done milestone that asks sits with the open ones, and returns to Done once answered', () => {
+  it('Show on: polish (open, then done) after the open ones, then the done critical ones', () => {
+    expect(keys(model(row()), { done: false, polish: true })).toEqual(['s2', 's3', 's4', 'p1', 'p2']);
+    expect(keys(model(row()), { done: true, polish: false })).toEqual(['s2', 's3', 's4', 's1']);
+    expect(keys(model(row()), { done: true, polish: true })).toEqual(['s2', 's3', 's4', 'p1', 'p2', 's1']);
+  });
+
+  it('needs you outranks done and polish: one that asks is drawn with the open ones whatever Show says', () => {
+    const asking = row({ links: [link('s1', [session('q', 'working')]), link('s2'), link('s3'), link('s4'), link('p1', [session('pq', 'working')]), link('p2')] });
+    expect(keys(model(asking, ['conv-q', 'conv-pq']))).toEqual(['s1', 's2', 's3', 's4', 'p1']);
+    expect(keys(model(asking))).toEqual(['s2', 's3', 's4']);
+  });
+
+  it("each Show row's count is what turning it on alone would add across the listed priorities", () => {
+    expect(showCounts([model(row())])).toEqual({ done: 1, polish: 2 });
+    expect(showCounts([model(row()), model(row({ _id: 'p8', short_id: 'pri-8', steps: [step('s9', 'Done too', { done: true })], links: [link('s9')] }))])).toEqual({ done: 2, polish: 2 });
+    // One that asks is listed already, so turning Show on adds nothing for it.
     const asking = row({ links: [link('s1', [session('q', 'working')]), link('s2'), link('s3'), link('s4'), link('p1'), link('p2')] });
-    const { open, sections } = milestoneSections(model(asking, ['conv-q']));
-    expect(open.map((m) => m.key)).toEqual(['s1', 's2', 's3', 's4']);
-    expect(open[0].state.kind).toBe('needs_you');
-    expect(sections.map((s) => s.kind)).toEqual(['polish']);
-    const answered = milestoneSections(model(asking));
-    expect(answered.open.map((m) => m.key)).toEqual(['s2', 's3', 's4']);
-    expect(answered.sections[0]).toMatchObject({ kind: 'done', count: '1', rows: [expect.objectContaining({ key: 's1' })] });
-  });
-
-  it('a polish milestone that needs you sits with the open ones, never folded, and still counts in Polish x/y', () => {
-    const asking = row({ links: [link('s1'), link('s2'), link('s3'), link('s4'), link('p1', [session('pq', 'working')]), link('p2')] });
-    const { open, sections } = milestoneSections(model(asking, ['conv-pq']));
-    expect(open.map((m) => m.key)).toEqual(['s2', 's3', 's4', 'p1']);
-    expect(sections.map((s) => [s.kind, s.count, s.rows.map((m) => m.key)])).toEqual([['done', '1', ['s1']], ['polish', '1/2', ['p2']]]);
-    // Answered: it folds back.
-    expect(milestoneSections(model(asking)).sections[1].rows.map((m) => m.key)).toEqual(['p1', 'p2']);
-  });
-
-  it('a priority with nothing done and no polish has no sections', () => {
-    expect(milestoneSections(model(row({ steps: [step('s2', 'Calibrate goal finding')] }))).sections).toEqual([]);
-  });
-
-  it('closed sections share a line; an open one is its head over its milestones', () => {
-    const { sections } = milestoneSections(model(row()));
-    expect(sectionRuns(sections, new Set()).map((r) => [r.open, r.sections.map((s) => s.kind)])).toEqual([[false, ['done', 'polish']]]);
-    expect(sectionRuns(sections, new Set(['done'])).map((r) => [r.open, r.sections.map((s) => s.kind)])).toEqual([[true, ['done']], [false, ['polish']]]);
-    expect(sectionRuns(sections, new Set(['polish'])).map((r) => [r.open, r.sections.map((s) => s.kind)])).toEqual([[false, ['done']], [true, ['polish']]]);
+    expect(showCounts([model(asking, ['conv-q'])])).toEqual({ done: 0, polish: 2 });
+    expect(showCounts([])).toEqual({ done: 0, polish: 0 });
   });
 });
 
@@ -471,7 +459,8 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
   ];
   const workspaces = [{ key: 'team:codecast', name: 'Codecast', count: 3 }, { key: 'team:union', name: 'Union', count: 1 }];
   const kindsOf = kindsOfModels(buildModels(rows, undefined, () => undefined, lastDays(10, NOW)));
-  const sheet = (filters = DEFAULT_FILTERS, hidden: string[] = []) => filterSheetSections({ counts: facetCounts(rows, filters, hidden, kindsOf), filters, hidden, people: peopleOf(rows), workspaces, showWorkspaces: true });
+  const sheet = (filters = DEFAULT_FILTERS, hidden: string[] = [], show = { done: false, polish: false }) =>
+    filterSheetSections({ show, showCounts: { done: 4, polish: 1 }, counts: facetCounts(rows, filters, hidden, kindsOf), filters, hidden, people: peopleOf(rows), workspaces, showWorkspaces: true });
   const said = (sections: ReturnType<typeof sheet>) => Object.fromEntries(sections.map((s) => [s.title, s.rows.map((r) => `${r.label}${r.checked ? ' ✓' : ''} ${r.count}`)]));
 
   it('reads the pref with defaults: unknown values dropped, never a search text', () => {
@@ -496,8 +485,10 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
     expect(prefAfter(current, opened, CLEAR_ALL_FILTERS)).toEqual({ ...current, filters: { people: [], statuses: [], milestones: [], critical: false, plan: false }, hidden: [] });
   });
 
-  it('the sheet lists every facet with faceted counts', () => {
+  it('the sheet lists Show first, then every facet with faceted counts', () => {
+    expect(Object.keys(said(sheet()))[0]).toBe('Show');
     expect(said(sheet())).toEqual({
+      Show: ['Done milestones 4', 'Polish milestones 1'],
       // c-me-2 (its one critical milestone done) and c-me-done are Completed, never Active.
       Person: ['You 1', 'Ashot 2'],
       Workspace: ['Codecast ✓ 2', 'Union ✓ 1'],
@@ -521,6 +512,15 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
     expect(press('Status', 'Quiet')).toEqual({ statuses: ['completed', 'quiet'] });
     expect(press('Workspace', 'Union')).toEqual({ hidden: [] });
     expect(press('More', 'Has a plan')).toEqual({ plan: true });
+  });
+
+  it("a Show row writes the view pref, not the filters: it turns its milestones on, and off again", () => {
+    const show = (on: { done: boolean; polish: boolean }, label: string) => sheet(DEFAULT_FILTERS, [], on).find((x) => x.title === 'Show')!.rows.find((r) => r.label === label)!;
+    expect(show({ done: false, polish: false }, 'Done milestones')).toMatchObject({ checked: false, show: { show_done: true } });
+    expect(show({ done: false, polish: false }, 'Done milestones').patch).toBeUndefined();
+    expect(show({ done: false, polish: false }, 'Polish milestones')).toMatchObject({ checked: false, show: { show_polish: true } });
+    expect(show({ done: true, polish: true }, 'Done milestones')).toMatchObject({ checked: true, show: { show_done: false } });
+    expect(show({ done: true, polish: true }, 'Polish milestones')).toMatchObject({ checked: true, show: { show_polish: false } });
   });
 
   it('the Filter badge counts facets that are on, the search text and workspaces aside', () => {

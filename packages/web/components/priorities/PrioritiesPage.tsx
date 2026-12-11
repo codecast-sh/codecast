@@ -32,7 +32,7 @@ import { effectivePriorityOrder } from "@codecast/shared/contracts/priorities";
 import { useServerAuthSettled } from "../../hooks/useServerAuthSettled";
 import { useInboxStore } from "../../store/inboxStore";
 import { behindLabel, nextPassLabel, passDue, type PriorityRow } from "../../lib/priorities";
-import { buildSections, pageControls, rankDraggable, sectionItems, visibleCount, type SectionItem, type Sections } from "../../lib/prioritySections";
+import { buildSections, itemRows, pageControls, rankDraggable, sectionItems, visibleCount, type SectionItem, type Sections } from "../../lib/prioritySections";
 import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, isOpen, kindsOfModels, pageRows, peopleOf, type KindsOf } from "../../lib/priorityFilters";
 import { completedTimeline } from "../../lib/priorityTimeline";
 import type { TimelineFolds } from "../../lib/priorityNav";
@@ -277,9 +277,9 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const togglePolish = useCallback((id: string) => setPolishClosed((o) => toggled(o, id)), []);
   const byId = useMemo(() => new Map(models.map((m) => [m.row.short_id, m])), [models]);
   const show = useMemo(() => ({ done: view.showDone, polish: view.showPolish }), [view.showDone, view.showPolish]);
-  // What each Show row would add across the listed priorities, not the set-aside folds (lib/priorityNav listedMilestones, with it on against off).
+  // What each Show row would add across the listed priorities, the set-aside folds included (lib/priorityNav listedMilestones, with it on against off).
   const showCounts = useMemo<ShowCounts>(() => {
-    const listed = items.flatMap((i) => { const m = i.kind === "row" ? byId.get(i.row.short_id) : undefined; return m ? [m] : []; });
+    const listed = itemRows(items).flatMap((r) => { const m = byId.get(r.short_id); return m ? [m] : []; });
     const added = (show: { done: boolean; polish: boolean }) => listed.reduce((n, m) => n + listedMilestones(m, show).length - listedMilestones(m).length, 0);
     return { done: added({ done: true, polish: false }), polish: added({ done: false, polish: true }) };
   }, [items, byId]);

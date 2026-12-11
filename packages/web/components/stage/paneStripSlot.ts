@@ -15,3 +15,8 @@ export type PaneStripSlot = { el: HTMLElement | null; setHead: (head: PaneStripH
 export const PaneStripSlotCtx = createContext<PaneStripSlot | undefined>(undefined);
 
 export const usePaneStripSlot = () => useContext(PaneStripSlotCtx);
+
+/** True for what a page header put into the strip: a page's own close drops out there, since the pane's close and the way back already stand beside it. */
+export const InPaneStripCtx = createContext(false);
+
+export const useInPaneStrip = () => useContext(InPaneStripCtx);

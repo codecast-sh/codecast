@@ -1,6 +1,7 @@
 // The phone Priorities list's view controls (web's PrioritiesToolbar). Row
-// one: the search field, Filter (a sheet of every facet with its faceted
-// count, web lib/priorityFilters), Sort and Group by (picker sheets), Compact,
+// one: the search field, Filter (a sheet: Show, the Done and Polish
+// milestones the list leaves out unless turned on, then every facet with its
+// faceted count, web lib/priorityFilters), Sort and Group by (picker sheets), Compact,
 // each a 44pt icon; Sort and Group by off their default are filled and
 // dotted. Row two, when the page holds more than one workspace or anything
 // narrows it: a chip per workspace (they are the workspace facet: filled
@@ -9,7 +10,10 @@
 // its ×), in one sideways scroller under edge fades, Clear all pinned after
 // it. Which controls show is web's lib/prioritySections pageControls; the
 // filters ride clientState.ui.priorities_view through usePriorityFilters
-// (hooks/usePriorityList), so they follow the person to every device. Also
+// (hooks/usePriorityList), and Show rides it as show_done and show_polish
+// beside Group by and Compact, so they follow the person to every device.
+// Clear all (the chip row's and the sheet's, web's Filter ×) clears the
+// filters and turns Show off. Also
 // the marks the list's headings and rows share: a workspace's icon and a
 // person's face.
 import { memo, useRef, useState, type ReactNode } from 'react';
@@ -27,7 +31,7 @@ import { workspaceMarkOf } from '@codecast/web/store/priorityOrder';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import type { PrioritiesViewPatch, PrioritiesViewPrefs, PriorityFiltersState } from '@/hooks/usePriorityList';
 import { TEAM_ICON_EMOJI } from '@/lib/teamIconEmoji';
-import { CLEAR_ALL_FILTERS, filterSheetSections, filtersOn, groupBySheet, sortSheet, toggleHidden, type FilterSheetRow } from '@/lib/prioritiesList';
+import { CLEAR_ALL_FILTERS, filterSheetSections, filtersOn, groupBySheet, sortSheet, toggleHidden, type FilterSheetRow, type ShowCounts } from '@/lib/prioritiesList';
 import { showActionSheet } from '@/lib/popups';
 import { BottomSheet } from '@/components/BottomSheet';
 import { SessionStatusMark } from '@/components/marks';
@@ -62,7 +66,7 @@ export function OwnerFace({ row, size = 18 }: { row: Pick<PriorityRow, 'owner' |
 
 const FADE = 24;
 
-export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering, off, counts, people, trailing }: {
+export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering, off, counts, showCounts, people, trailing }: {
   controls: PageControls;
   view: PrioritiesViewPrefs;
   /** The grouping the list draws (lib/prioritySections effectiveGroupBy). */
@@ -74,6 +78,8 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   off: readonly string[];
   /** Each option's faceted count (web lib/priorityFilters facetCounts). */
   counts: FacetCounts;
+  /** What the Filter sheet's Show rows would add to the list (lib/prioritiesList showCounts). */
+  showCounts: ShowCounts;
   /** Everyone with a priority on the page, the viewer first. */
   people: FilterPerson[];
   /** Drawn last, after Compact. */
@@ -84,7 +90,13 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   const [filterOpen, setFilterOpen] = useState(false);
   const narrowed = hasFilters({ ...filters, q: filtering.text }) || controls.workspaces.some((w) => off.includes(w.key));
   const pills = filterPills(filters, people);
-  const on = filtersOn(filters);
+  const showing = view.showDone || view.showPolish;
+  // The badge counts the Show rows that are on too: web's Filter face names them.
+  const on = filtersOn(filters) + Number(view.showDone) + Number(view.showPolish);
+  const clear = () => {
+    set(CLEAR_ALL_FILTERS);
+    if (showing) onChange({ show_done: false, show_polish: false });
+  };
   const pickGroupBy = () => showActionSheet('Group by', groupBySheet(controls.groupByOptions, groupBy, (g) => onChange({ group_by: g })));
   const pickSort = () => showActionSheet('Sort', sortSheet(sort, (s) => set({ sort: s })));
   const sortOff = sort !== DEFAULT_SORT;
@@ -138,7 +150,7 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
         {trailing}
       </RNView>
       {(controls.showChips || pills.length > 0 || narrowed) && (
-        <ChipRow clear={narrowed ? <ClearAll onPress={() => set(CLEAR_ALL_FILTERS)} testID="priorities-clear-all" /> : null}>
+        <ChipRow clear={narrowed || showing ? <ClearAll onPress={clear} testID="priorities-clear-all" /> : null}>
           {controls.showChips && controls.workspaces.map((w) => (
             <WorkspaceChip key={w.key} workspace={w.key} name={w.name} on={!hidden.includes(w.key)} onToggle={() => set({ hidden: toggleHidden(hidden, w.key) })} />
           ))}
@@ -149,11 +161,15 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
         visible={filterOpen}
         onClose={() => setFilterOpen(false)}
         filtering={filtering}
+        view={view}
+        onChange={onChange}
         counts={counts}
+        showCounts={showCounts}
         people={people}
         workspaces={controls.workspaces}
         showWorkspaces={controls.showChips}
-        narrowed={narrowed}
+        clearable={narrowed || showing}
+        onClear={clear}
       />
     </RNView>
   );
@@ -280,28 +296,34 @@ const MILESTONE_MARK: Record<MilestoneFacet, ReactNode> = {
 };
 
 /**
- * Filter (web's FilterMenu) as a sheet: Person, Workspace, Status,
- * Milestones and More, checkbox rows with each option's faceted count on the
- * right (lib/prioritiesList filterSheetSections). It stays up while several
- * are picked; Clear all and Done at its head.
+ * Filter (web's FilterMenu) as a sheet: Show (Done and Polish milestones,
+ * each with what it would add), then Person, Workspace, Status, Milestones
+ * and More, checkbox rows with each option's count on the right
+ * (lib/prioritiesList filterSheetSections). It stays up while several are
+ * picked; Clear all and Done at its head.
  */
-function FilterSheet({ visible, onClose, filtering, counts, people, workspaces, showWorkspaces, narrowed }: {
+function FilterSheet({ visible, onClose, filtering, view, onChange, counts, showCounts, people, workspaces, showWorkspaces, clearable, onClear }: {
   visible: boolean;
   onClose: () => void;
   filtering: PriorityFiltersState;
+  view: PrioritiesViewPrefs;
+  onChange: (patch: PrioritiesViewPatch) => void;
   counts: FacetCounts;
+  showCounts: ShowCounts;
   people: readonly FilterPerson[];
   workspaces: PageControls['workspaces'];
   showWorkspaces: boolean;
-  narrowed: boolean;
+  clearable: boolean;
+  onClear: () => void;
 }) {
   const { height } = useWindowDimensions();
-  const sections = visible ? filterSheetSections({ counts, filters: filtering.filters, hidden: filtering.hidden, people, workspaces, showWorkspaces }) : [];
+  const show = { done: view.showDone, polish: view.showPolish };
+  const sections = visible ? filterSheetSections({ show, showCounts, counts, filters: filtering.filters, hidden: filtering.hidden, people, workspaces, showWorkspaces }) : [];
   return (
     <BottomSheet visible={visible} onClose={onClose}>
       <RNView style={styles.sheetHead}>
         <RNText style={styles.sheetTitle}>Filter</RNText>
-        {narrowed && <ClearAll onPress={() => filtering.set(CLEAR_ALL_FILTERS)} testID="priorities-filter-clear-all" />}
+        {clearable && <ClearAll onPress={onClear} testID="priorities-filter-clear-all" />}
         <TouchableOpacity onPress={onClose} style={styles.done} accessibilityRole="button" testID="priorities-filter-done">
           <RNText style={styles.doneText}>Done</RNText>
         </TouchableOpacity>
@@ -310,7 +332,7 @@ function FilterSheet({ visible, onClose, filtering, counts, people, workspaces, 
         {sections.map((s) => (
           <RNView key={s.title} style={styles.sheetSection}>
             <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.sheetLabel}>{s.title.toUpperCase()}</RNText>
-            {s.rows.map((r) => <FilterRow key={r.id} row={r} onPress={() => filtering.set(r.patch)} />)}
+            {s.rows.map((r) => <FilterRow key={r.id} row={r} onPress={() => (r.show ? onChange(r.show) : filtering.set(r.patch))} />)}
           </RNView>
         ))}
       </ScrollView>

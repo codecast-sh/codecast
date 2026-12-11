@@ -225,6 +225,8 @@ export function TimelineHeader(props: {
         </header>
       }
       className="chg-root"
+      // chg-root gives its picker and controls their tokens and focus ring, so it keeps its row in a split pane.
+      ownRow
       data-changes-header
       title="Changes"
       tabs={repoPicker}

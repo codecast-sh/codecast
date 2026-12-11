@@ -1,7 +1,8 @@
 // One priority on /priorities: its rank, its title with the ⋯ right after it
 // (on hover; always on touch), and its ten days of typing; then its open
 // critical milestones, each with its state mark in the box column
-// (components/priorities/parts), then DONE n and POLISH x/y. A milestone
+// (components/priorities/parts), then its polish and done ones when the
+// Filter menu's Show turns them on (lib/priorityNav listedMilestones). A milestone
 // opens in place to everything it is connected to (Connected); its ⋯ holds
 // Done/Undone and the rest of the owner's controls (controls), and a
 // double-click on its title renames it. On a desktop list the owner's rank is

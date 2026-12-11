@@ -1,8 +1,9 @@
 // What the phone's priorities (the list, app/priorities.tsx, and a priority's
 // screen, app/priority/[id].tsx) say and offer, as pure functions over web's
 // models (lib/priorityList), so they are tested without React Native: each
-// milestone's mark, the list's DONE and POLISH sections (the priority's screen
-// lists every milestone by state instead: milestonesByState), an open milestone's
+// milestone's mark, what the Filter sheet's Show rows would add to the list
+// (web lib/priorityNav listedMilestones decides which milestones a list row
+// draws; the priority's screen lists every one by state: milestonesByState), an open milestone's
 // connected groups, the ten-day bars, the owner's ⋯ menus as sheet rows
 // whose presses are web's writes (lib/priorityWrites), the list's
 // sections per workspace and person as the rows it draws in order, and its
@@ -12,7 +13,7 @@
 import type { PriorityPlanRef, PriorityRow, PriorityStep } from '@codecast/shared/contracts/priorities';
 import { MILESTONE_MARK, MILESTONE_STATE_WORD, ago, sessionRows, type MilestoneModel, type PriorityModel, type SessionLine } from '@codecast/web/lib/priorityList';
 import { milestoneStart, rankProvenance, type PriorityWrites } from '@codecast/web/lib/priorities';
-import { polishInOrder } from '@codecast/web/lib/priorityNav';
+import { listedMilestones, polishInOrder, type MilestoneShow } from '@codecast/web/lib/priorityNav';
 import { GROUP_BY_LABEL, type GroupBy, type PageControls, type Sections } from '@codecast/web/lib/prioritySections';
 import {
   DEFAULT_FILTERS, MILESTONE_FACETS, MILESTONE_LABEL, SORTS, SORT_LABEL, STATUS_FACETS, STATUS_LABEL, isOpen, rememberedFilters, storedFilters, storedSort,
@@ -63,25 +64,15 @@ export function startCompose(
   return { seed: draft, start, task: first && t?._id ? { _id: String(t._id), short_id: first, title: t.title, status: t.status } : null };
 }
 
-// ── Sections ────────────────────────────────────────────────────────────
+// ── A row's milestones ──────────────────────────────────────────────
 
-export type SectionKind = 'done' | 'polish';
-export type MilestoneSection = { kind: SectionKind; label: string; count: string; rows: MilestoneModel[] };
+/** How many milestones each Show row of the Filter sheet would add to the list. */
+export type ShowCounts = { done: number; polish: number };
 
-/**
- * A priority's milestones: its open critical ones and any that need you, then DONE n and POLISH x/y, Done first, each
- * only when its fold holds any. A milestone that reads Needs you, whatever its tier and whether done, sits with the open
- * ones, never folded. DONE n counts its fold; POLISH x/y counts every polish milestone (x the done ones), asking or not.
- */
-export function milestoneSections(model: Pick<PriorityModel, 'milestones'>): { open: MilestoneModel[]; sections: MilestoneSection[] } {
-  const unfolded = (m: MilestoneModel) => m.state.kind === 'needs_you' || (m.tier === 'critical' && !m.done);
-  const polish = model.milestones.filter((m) => m.tier === 'polish');
-  const done = model.milestones.filter((m) => m.tier === 'critical' && !unfolded(m));
-  const polishFolded = polish.filter((m) => !unfolded(m));
-  const sections: MilestoneSection[] = [];
-  if (done.length) sections.push({ kind: 'done', label: 'Done', count: `${done.length}`, rows: done });
-  if (polishFolded.length) sections.push({ kind: 'polish', label: 'Polish', count: `${polish.filter((m) => m.done).length}/${polish.length}`, rows: polishFolded });
-  return { open: model.milestones.filter(unfolded), sections };
+/** What turning on Done or Polish alone would add across `models` (the listed priorities): listedMilestones with it on, against both off. */
+export function showCounts(models: readonly Pick<PriorityModel, 'milestones'>[]): ShowCounts {
+  const added = (show: MilestoneShow) => models.reduce((n, m) => n + listedMilestones(m, show).length - listedMilestones(m).length, 0);
+  return { done: added({ done: true, polish: false }), polish: added({ done: false, polish: true }) };
 }
 
 /**
@@ -98,18 +89,6 @@ export function completedBar(n: number, peak: number, max = 18): { height: numbe
   if (n <= 0) return { height: 2, green: null };
   const share = n / Math.max(1, peak);
   return { height: Math.max(4, Math.round(max * share)), green: Math.round(35 + 65 * share) };
-}
-
-/** Sections in order: closed ones side by side share a line; an open one is its head over its milestones. */
-export function sectionRuns(sections: readonly MilestoneSection[], open: ReadonlySet<SectionKind>): Array<{ open: boolean; sections: MilestoneSection[] }> {
-  const runs: Array<{ open: boolean; sections: MilestoneSection[] }> = [];
-  for (const s of sections) {
-    const isOpen = open.has(s.kind);
-    const last = runs[runs.length - 1];
-    if (!isOpen && last && !last.open) last.sections.push(s);
-    else runs.push({ open: isOpen, sections: [s] });
-  }
-  return runs;
 }
 
 // ── An open milestone ───────────────────────────────────────────────────
@@ -300,26 +279,31 @@ export function prefAfter(current: ViewPref | null | undefined, opened: FilterSt
   return { ...current, filters: rememberedFilters({ ...opened.filters, ...facets, q: '' }), sort, hidden };
 }
 
-/** One checkbox row of the Filter sheet: its mark, its name, its faceted count, and the change a press makes. */
+/** A Show row's write to the view pref (clientState.ui.priorities_view). */
+export type ShowPatch = { show_done: boolean } | { show_polish: boolean };
+
+/** One checkbox row of the Filter sheet: its mark, its name, its count, and the change a press makes: to the filters (`patch`), or to the view (`show`). */
 export type FilterSheetRow = {
   id: string;
   label: string;
   checked: boolean;
   count: number;
-  patch: PriorityFiltersPatch;
   mark?: { person: FilterPerson } | { workspace: string } | { milestone: MilestoneFacet };
-};
+} & ({ patch: PriorityFiltersPatch; show?: undefined } | { show: ShowPatch; patch?: undefined });
 export type FilterSheetSection = { title: string; rows: FilterSheetRow[] };
 
 const toggled = <T,>(list: readonly T[], v: T): T[] => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
 /**
- * The Filter sheet (web's FilterMenu): Person, Workspace, Status, Milestones
- * and More, each option with its faceted count. A person whose count is 0 is
- * left out unless picked; every workspace is listed (they are the chips),
- * while the page holds more than one.
+ * The Filter sheet (web's FilterMenu): Show first (Done and Polish
+ * milestones, which widen the list, each with what it would add), then
+ * Person, Workspace, Status, Milestones and More, each option with its
+ * faceted count. A person whose count is 0 is left out unless picked; every
+ * workspace is listed (they are the chips), while the page holds more than one.
  */
-export function filterSheetSections({ counts, filters, hidden, people, workspaces, showWorkspaces }: {
+export function filterSheetSections({ show, showCounts, counts, filters, hidden, people, workspaces, showWorkspaces }: {
+  show: MilestoneShow;
+  showCounts: ShowCounts;
   counts: FacetCounts;
   filters: PriorityFilters;
   hidden: readonly string[];
@@ -327,7 +311,13 @@ export function filterSheetSections({ counts, filters, hidden, people, workspace
   workspaces: PageControls['workspaces'];
   showWorkspaces: boolean;
 }): FilterSheetSection[] {
-  const out: FilterSheetSection[] = [];
+  const out: FilterSheetSection[] = [{
+    title: 'Show',
+    rows: [
+      { id: 'show:done', label: 'Done milestones', checked: show.done, count: showCounts.done, show: { show_done: !show.done } },
+      { id: 'show:polish', label: 'Polish milestones', checked: show.polish, count: showCounts.polish, show: { show_polish: !show.polish } },
+    ],
+  }];
   const listed = people.filter((p) => (counts.people[p.user_id] ?? 0) > 0 || filters.people.includes(p.user_id));
   if (listed.length) {
     out.push({

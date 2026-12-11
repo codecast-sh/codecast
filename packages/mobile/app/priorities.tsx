@@ -5,17 +5,17 @@
 // Compact (components/priorities/PrioritiesToolbar). Each priority has its
 // title, its ⋯ and ten days of typing, then its open critical milestones,
 // each carrying its state as a session mark (needs you and New session are
-// the two that act, on a teammate's as on the viewer's own), then DONE n and
-// POLISH x/y. A milestone opens in place to everything it is connected to.
+// the two that act, on a teammate's as on the viewer's own); polish and done
+// milestones join them inline only while the Filter sheet's Show rows are on
+// (web lib/priorityNav listedMilestones; priorities_view show_polish and
+// show_done, off by default). A milestone opens in place to everything it is connected to.
 // Each group ends in "Set aside and quiet n", folded, and under every section
 // the Completed timeline holds the priorities whose critical path is done
 // (web lib/priorityTimeline, components/priorities/CompletedTimeline): with
-// no status filter, or Completed picked. A tap on a heading
-// folds it to one line (its count and what it folds away), and the toolbar's
-// last icon folds or opens them all (web lib/priorityGlance; the folds are
-// priorities_view.collapsed, so they follow to web). A person heading counts
-// their milestones by state, each count a press that narrows the list to
-// that person and state. Above the list, Helping on lists the sessions the
+// no status filter, or Completed picked. A heading is its mark, name, count
+// and a rule to the chevron; a tap anywhere on it folds it to that one line,
+// and the toolbar's last icon folds or opens them all (web lib/priorityGlance;
+// the folds are priorities_view.collapsed, so they follow to web). Above the list, Helping on lists the sessions the
 // viewer started on teammates' priorities. The toolbar's search,
 // Filter and Sort narrow and order it (web lib/priorityFilters, the pref
 // usePriorityFilters reads): while anything narrows it, a line at the top
@@ -40,15 +40,15 @@ import { useActiveWorkspaceKey } from '@codecast/web/hooks/useWorkspaceCollectio
 import { linkedPrRefs, linkedSessionIds, usePriorityLiveStates, usePriorityLookups, type LinkLookups } from '@codecast/web/hooks/usePriorityModels';
 import { LIST_DAYS, buildModels, lastDays, localDayKey, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { nextPassLabel, pastBadge } from '@codecast/web/lib/priorities';
-import { buildSections, pageControls, sectionItems, visibleCount, type SectionItem } from '@codecast/web/lib/prioritySections';
+import { buildSections, itemRows, pageControls, sectionItems, visibleCount, type SectionItem } from '@codecast/web/lib/prioritySections';
 import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, kindsOfModels, narrowedBy, pageRows, peopleOf, type MilestoneFacet } from '@codecast/web/lib/priorityFilters';
 import { completedTimeline } from '@codecast/web/lib/priorityTimeline';
-import { activeUnder, countsByPerson, foldSummaries, helpingOn, visibleItems, type StateCountKind } from '@codecast/web/lib/priorityGlance';
-import { workspaceLabel } from '@codecast/web/lib/prioritySections';
+import type { MilestoneShow } from '@codecast/web/lib/priorityNav';
+import { activeUnder, helpingOn, visibleItems } from '@codecast/web/lib/priorityGlance';
 import { usePriorityFolds } from '@codecast/web/hooks/usePriorityFolds';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { PriorityFiltersProvider, usePriorityFiltersState, usePriorityList, usePrioritiesView } from '@/hooks/usePriorityList';
-import { CLEAR_ALL_FILTERS, hiddenByFiltersText } from '@/lib/prioritiesList';
+import { CLEAR_ALL_FILTERS, hiddenByFiltersText, showCounts } from '@/lib/prioritiesList';
 import { SessionStatusMark } from '@/components/marks';
 import { ObjectMissing, objectStyles } from '@/components/objects/ObjectParts';
 import { DayStrip, Milestones, More, PendingMark, priorityMenuSheet, type OwnOf } from '@/components/priorities/PriorityParts';
@@ -149,10 +149,7 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
   const timeline = useMemo(() => completedTimeline(rows, filters, hidden, sectionKinds, now), [rows, filters, hidden, sectionKinds, now]);
   const folds = usePriorityFolds(view.collapsed, useCallback((collapsed: string[]) => setView({ collapsed }), [setView]), items);
   const shown = useMemo(() => visibleItems(items, folds.folded), [items, folds.folded]);
-  // A folded heading's one line, over every item, the ones it folds away included.
-  const summaries = useMemo(() => foldSummaries(items, folds.folded, { workspaceName: (k) => workspaceLabel(k, workspaceNames) }), [items, folds.folded, workspaceNames]);
   const activeCounts = useMemo(() => activeUnder(items), [items]);
-  const pickCount = useCallback((uid: string, kind: StateCountKind) => filtering.set({ people: [uid], milestones: [kind] }), [filtering]);
   // Helping on reads the hidden workspaces the sections apply, and no other filter.
   const helping = useMemo(() => helpingOn(rows, effectiveHidden(rows, hidden), live), [rows, hidden, live]);
   const hiddenNow = useMemo(() => (narrowed ? hiddenByFilters(rows, filters, hidden, kindsOf) : null), [narrowed, rows, filters, hidden, kindsOf]);
@@ -160,13 +157,15 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
   const clearAll = useCallback(() => filtering.set(CLEAR_ALL_FILTERS), [filtering]);
   const [openFolds, setOpenFolds] = useState<ReadonlySet<string>>(new Set());
   const byId = useMemo(() => new Map(models.map((m) => [m.row.short_id, m])), [models]);
-  const personCounts = useMemo(() => countsByPerson(items, byId), [items, byId]);
+  const show = useMemo(() => ({ done: view.showDone, polish: view.showPolish }), [view.showDone, view.showPolish]);
+  // What each Show row would add across the listed priorities, the set-aside folds included (as web counts it).
+  const added = useMemo(() => showCounts(itemRows(items).flatMap((r) => { const m = byId.get(r.short_id); return m ? [m] : []; })), [items, byId]);
   // The owner's active priorities per workspace, in order: where a move, a merge or a session can go.
   const ownOf = useCallback<OwnOf>((row) => effectivePriorityOrder(rows.filter((r) => r.mine && r.workspace === row.workspace && r.status === 'active')), [rows]);
   const dim = filters.milestones.length ? filters.milestones : undefined;
   const block = (r: PriorityRow, face: boolean) => {
     const m = byId.get(r.short_id);
-    return m ? <PriorityBlock key={r.short_id} model={m} days={days} todayIndex={todayIndex} peak={peak} now={now} lookups={lookups} own={ownOf} compact={view.compact} face={face} dim={dim} /> : null;
+    return m ? <PriorityBlock key={r.short_id} model={m} days={days} todayIndex={todayIndex} peak={peak} now={now} lookups={lookups} own={ownOf} compact={view.compact} face={face} dim={dim} show={show} /> : null;
   };
   const toggleFold = (key: string) => setOpenFolds((s) => {
     const next = new Set(s);
@@ -186,9 +185,6 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
           folded={folds.folded.has(i.key)}
           onToggle={folds.toggle}
           count={i.count ?? activeCounts.get(i.key)}
-          summary={summaries.get(i.key)}
-          person={personCounts.get(i.key)}
-          onPickCount={pickCount}
         />
       );
     }
@@ -215,6 +211,7 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
           filtering={filtering}
           off={off}
           counts={counts}
+          showCounts={added}
           people={people}
           trailing={items.some((i) => i.kind === 'heading') ? <CollapseAllButton allFolded={folds.allFolded} onToggle={folds.toggleAll} /> : undefined}
         />
@@ -322,7 +319,7 @@ function PastFold({ item, open, onToggle }: { item: Extract<SectionItem, { kind:
 }
 
 /** Memoized: typing in the search field re-renders the list with every block's props unchanged. */
-const PriorityBlock = memo(function PriorityBlock({ model, days, todayIndex, peak, now, lookups, own, compact, face, dim }: {
+const PriorityBlock = memo(function PriorityBlock({ model, days, todayIndex, peak, now, lookups, own, compact, face, dim, show }: {
   model: PriorityModel;
   days: string[];
   todayIndex: number;
@@ -336,6 +333,8 @@ const PriorityBlock = memo(function PriorityBlock({ model, days, todayIndex, pea
   face: boolean;
   /** A milestone-state filter is on: milestones in none of these states are dimmed, still listed. */
   dim?: readonly MilestoneFacet[];
+  /** Which finished milestones show (the Filter sheet's Show rows). */
+  show: MilestoneShow;
 }) {
   const router = useRouter();
   const { row } = model;
@@ -369,7 +368,7 @@ const PriorityBlock = memo(function PriorityBlock({ model, days, todayIndex, pea
       )}
       {!compact && (
         <RNView style={styles.milestones}>
-          <Milestones model={model} now={now} lookups={lookups} own={own} dim={dim} />
+          <Milestones model={model} now={now} lookups={lookups} own={own} dim={dim} show={show} />
           {/* The list judged only part of this teammate's milestones (it reads only so many); the priority's screen has them all. */}
           {row.milestones_cut && (
             <TouchableOpacity style={styles.cut} onPress={openPriority} accessibilityRole="link" testID={`priorities-cut-${row.short_id}`}>

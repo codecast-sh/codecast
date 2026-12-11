@@ -3,7 +3,10 @@
 // eye-off) and carries an × as a filter pill does; pressing it shows the
 // workspace. A one-workspace page whose workspace is remembered as hidden
 // hides nothing (web lib/priorityFilters effectiveHidden), so it is not
-// narrowed and offers no Clear all.
+// narrowed and offers no Clear all. The Filter sheet opens on Show: Done and
+// Polish milestones, each with what it would add, whose presses write the
+// view pref (show_done, show_polish); Clear all clears the filters and turns
+// Show off, and is offered while Show alone is on.
 import { beforeAll, expect, mock, test } from 'bun:test';
 import React from 'react';
 
@@ -42,17 +45,18 @@ const A = 'team:alpha';
 const B = 'team:beta';
 const COUNTS = { listed: 0, total: 0, people: {}, workspaces: {}, statuses: {}, milestones: {}, critical: 0, plan: 0 } as any;
 
-function render(workspaces: string[], hidden: string[], off: string[]) {
+function render(workspaces: string[], hidden: string[], off: string[], show = { showDone: false, showPolish: false }) {
   const patches: unknown[] = [];
+  const viewPatches: unknown[] = [];
   const controls = { workspaces: workspaces.map((key) => ({ key, name: key.slice(5), count: 1 })), showChips: workspaces.length > 1, showGroupBy: false, groupByOptions: [], showSectionHeadings: workspaces.length > 1 } as any;
   const filtering = { filters: filtersLib.DEFAULT_FILTERS, text: '', sort: 'rank', hidden, set: (p: unknown) => patches.push(p) } as any;
   let r!: import('react-test-renderer').ReactTestRenderer;
   TestRenderer.act(() => {
     r = TestRenderer.create(
-      <toolbar.PrioritiesToolbar controls={controls} view={{ groupBy: 'workspace_person', compact: false } as any} groupBy="workspace_person" onChange={() => {}} filtering={filtering} off={off} counts={COUNTS} people={[]} />,
+      <toolbar.PrioritiesToolbar controls={controls} view={{ groupBy: 'workspace_person', compact: false, collapsed: [], ...show }} groupBy="workspace_person" onChange={(p) => viewPatches.push(p)} filtering={filtering} off={off} counts={COUNTS} showCounts={{ done: 5, polish: 2 }} people={[]} />,
     );
   });
-  return { root: r.root, patches };
+  return { root: r.root, patches, viewPatches };
 }
 
 const byTestID = (root: import('react-test-renderer').ReactTestInstance, id: string) => root.findAll((n) => n.props.testID === id && typeof n.type === 'string');
@@ -78,4 +82,48 @@ test('a one-workspace page whose workspace is remembered as hidden is not narrow
   const { root } = render([A], [A], []);
   expect(byTestID(root, 'priorities-clear-all')).toHaveLength(0);
   expect(byTestID(root, 'priorities-chips')).toHaveLength(0);
+});
+
+const textOf = (n: import('react-test-renderer').ReactTestInstance): string => n.children.map((c) => (typeof c === 'string' ? c : textOf(c))).join('');
+function openSheet(root: import('react-test-renderer').ReactTestInstance) {
+  TestRenderer.act(() => { byTestID(root, 'priorities-filter')[0]!.props.onPress(); });
+  return byTestID(root, 'priorities-filter-sheet')[0]!;
+}
+
+test("the Filter sheet opens on Show: Done and Polish milestones, off, each with what it would add; a press writes the view pref", () => {
+  const { root, patches, viewPatches } = render([A], [], []);
+  const sheet = openSheet(root);
+  const options = sheet.findAll((n) => typeof n.type === 'string' && String(n.props.testID ?? '').startsWith('priorities-filter-option-'));
+  expect(options.slice(0, 2).map((o) => [o.props.testID, o.props.accessibilityLabel, o.props.accessibilityState.checked])).toEqual([
+    ['priorities-filter-option-show:done', 'Done milestones, 5', false],
+    ['priorities-filter-option-show:polish', 'Polish milestones, 2', false],
+  ]);
+  expect(textOf(sheet).startsWith('SHOW')).toBe(true);
+  TestRenderer.act(() => { options[0]!.props.onPress(); options[1]!.props.onPress(); });
+  expect(viewPatches).toEqual([{ show_done: true }, { show_polish: true }]);
+  expect(patches).toEqual([]);
+  // Nothing narrows and nothing shows: no Clear all.
+  expect(byTestID(root, 'priorities-filter-clear-all')).toHaveLength(0);
+});
+
+test('with Show on, the rows are checked, the badge counts them, and Clear all clears the filters and turns Show off', () => {
+  const { root, patches, viewPatches } = render([A], [], [], { showDone: true, showPolish: true });
+  expect(byTestID(root, 'priorities-filter')[0]!.props.accessibilityLabel).toBe('Filter, 2 on');
+  openSheet(root);
+  expect(byTestID(root, 'priorities-filter-option-show:done')[0]!.props.accessibilityState.checked).toBe(true);
+  TestRenderer.act(() => { byTestID(root, 'priorities-filter-option-show:done')[0]!.props.onPress(); });
+  expect(viewPatches).toEqual([{ show_done: false }]);
+  TestRenderer.act(() => { byTestID(root, 'priorities-filter-clear-all')[0]!.props.onPress(); });
+  expect(patches).toEqual([{ people: [], statuses: [], milestones: [], critical: false, plan: false, q: '', hidden: [] }]);
+  expect(viewPatches).toEqual([{ show_done: false }, { show_done: false, show_polish: false }]);
+});
+
+test("the chip row's Clear all turns Show off too; with Show off it writes the filters alone", () => {
+  const on = render([A, B], [B], [B], { showDone: false, showPolish: true });
+  TestRenderer.act(() => { byTestID(on.root, 'priorities-clear-all')[0]!.props.onPress(); });
+  expect(on.viewPatches).toEqual([{ show_done: false, show_polish: false }]);
+  const off = render([A, B], [B], [B]);
+  TestRenderer.act(() => { byTestID(off.root, 'priorities-clear-all')[0]!.props.onPress(); });
+  expect(off.patches).toHaveLength(1);
+  expect(off.viewPatches).toEqual([]);
 });

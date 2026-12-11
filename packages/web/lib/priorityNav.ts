@@ -152,8 +152,8 @@ export const SHOW_NONE: MilestoneShow = { done: false, polish: false };
  * The milestones a list row draws: the open critical ones and any that read
  * Needs you, done or polish, always, in the row's order; then the polish ones
  * (open, then done) while Polish shows; then the done critical ones while
- * Done shows. `focus`, a milestone a link names, shows whatever is on. The rule of components/priorities/PriorityBlock Milestones; with
- * nothing shown, the phone's milestoneSections(...).open.
+ * Done shows. `focus`, a milestone a link names, shows whatever is on. The rule of components/priorities/PriorityBlock Milestones
+ * and the phone's list (packages/mobile components/priorities/PriorityParts Milestones).
  */
 export function listedMilestones<T extends Pick<MilestoneModel, "key" | "tier" | "done" | "state">>(model: { milestones: readonly T[] }, show: MilestoneShow = SHOW_NONE, focus?: string | null): T[] {
   const place = (m: T): number | null => {

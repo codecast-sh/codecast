@@ -3,8 +3,8 @@
 // hooks/usePriorityFeeds, which the inbox's polled feeder shares), read across
 // every workspace, each rank read live from its place; the active workspace's pass
 // timing from its own small query (priorities.timing); and the viewer's view
-// of the list (Group by, Compact, folded headings, and the filters, sort and hidden
-// workspaces) from clientState.ui.priorities_view, so it follows them to every
+// of the list (Group by, Compact, folded headings, Show done and polish
+// milestones, and the filters, sort and hidden workspaces) from clientState.ui.priorities_view, so it follows them to every
 // device. The phone has no address: the pref is the filters' truth, and the
 // search text alone is the screen's own, never remembered. Web's
 // hooks/usePriorities is the twin, with the same args, prefs key and
@@ -41,9 +41,9 @@ export function usePriorityList(): { feed: ReturnType<typeof useSyncCollection>;
   return { feed, rows, meta };
 }
 
-/** The viewer's view of the list: the grouping as stored, Compact, folded headings (web lib/priorityGlance). The workspaces turned off, the filters and the sort are usePriorityFilters'. */
-export type PrioritiesViewPrefs = { groupBy: unknown; compact: boolean; collapsed: string[] };
-export type PrioritiesViewPatch = Partial<{ group_by: GroupBy; compact: boolean; collapsed: string[] }>;
+/** The viewer's view of the list: the grouping as stored, Compact, folded headings (web lib/priorityGlance), and whether Done and Polish milestones show (both off unless turned on). The workspaces turned off, the filters and the sort are usePriorityFilters'. */
+export type PrioritiesViewPrefs = { groupBy: unknown; compact: boolean; collapsed: string[]; showDone: boolean; showPolish: boolean };
+export type PrioritiesViewPatch = Partial<{ group_by: GroupBy; compact: boolean; collapsed: string[]; show_done: boolean; show_polish: boolean }>;
 
 const NO_COLLAPSED: string[] = [];
 
@@ -54,7 +54,9 @@ export function usePrioritiesView(): [PrioritiesViewPrefs, (patch: PrioritiesVie
   const groupBy = stored?.group_by ?? DEFAULT_GROUP_BY;
   const compact = !!stored?.compact;
   const collapsed = stored?.collapsed ?? NO_COLLAPSED;
-  const view = useMemo(() => ({ groupBy, compact, collapsed }), [groupBy, compact, collapsed]);
+  const showDone = stored?.show_done === true;
+  const showPolish = stored?.show_polish === true;
+  const view = useMemo(() => ({ groupBy, compact, collapsed, showDone, showPolish }), [groupBy, compact, collapsed, showDone, showPolish]);
   const set = useCallback((patch: PrioritiesViewPatch) => {
     const current = useInboxStore.getState().clientState.ui?.priorities_view;
     updateClientUI({ priorities_view: { ...current, ...patch } });

@@ -1,10 +1,8 @@
-// The phone's /priorities at a glance: Helping on (HelpingOn), a person
-// heading's state counts (StateCounts) and Collapse all (FoldToggle), drawn
-// over host stand-ins for React Native. Proves: an empty list and all-zero
-// counts draw nothing; each helping row draws the session's mark, the owner's
-// face, priority and milestone, and opens the session's target; counts omit
-// zero, say whose they are in words, and press only with onPick; Collapse all
-// flips its word and state.
+// The phone's /priorities at a glance: Helping on (HelpingOn) and Collapse
+// all (FoldToggle), drawn over host stand-ins for React Native. Proves: an
+// empty list draws nothing; each helping row draws the session's mark, the
+// owner's face, priority and milestone, and opens the session's target;
+// Collapse all flips its word and state.
 import { beforeAll, describe, expect, mock, test } from 'bun:test';
 import React from 'react';
 
@@ -24,7 +22,6 @@ mock.module('@/components/priorities/PrioritiesToolbar', () => ({ OwnerFace: hos
 
 let TestRenderer: typeof import('react-test-renderer');
 let HelpingOn: typeof import('./HelpingOn').HelpingOn;
-let StateCounts: typeof import('./StateCounts').StateCounts;
 let CollapseAllButton: typeof import('./FoldToggle').CollapseAllButton;
 
 beforeAll(async () => {
@@ -33,7 +30,6 @@ beforeAll(async () => {
   console.error = (...args: unknown[]) => { if (!String(args[0]).includes('react-test-renderer is deprecated')) error(...args); };
   TestRenderer = await import('react-test-renderer');
   ({ HelpingOn } = await import('./HelpingOn'));
-  ({ StateCounts } = await import('./StateCounts'));
   ({ CollapseAllButton } = await import('./FoldToggle'));
 });
 
@@ -74,36 +70,6 @@ describe('HelpingOn', () => {
     expect(textOf(a)).toBe('Faster inbox  ·  Cut the boot');
     TestRenderer.act(() => { b.props.onPress(); });
     expect(opened).toEqual(['lead-helpb']);
-  });
-});
-
-describe('StateCounts', () => {
-  test('nothing when every count is zero', () => {
-    expect(render(<StateCounts counts={{ needs_you: 0, working: 0, dormant: 0 }} who="you" />).toJSON()).toBeNull();
-  });
-
-  test('zero omitted, named in words, plain without onPick', () => {
-    const root = render(<StateCounts counts={{ needs_you: 2, working: 0, dormant: 1 }} who="Ashot" />).root;
-    expect(root.findAllByType('Pressable' as any)).toHaveLength(0);
-    expect(root.findAllByProps({ testID: 'priorities-state-count-working' })).toHaveLength(0);
-    const ny = root.findByProps({ testID: 'priorities-state-count-needs_you' });
-    expect([ny.props.accessibilityLabel, textOf(ny)]).toEqual(['2 need Ashot', '2']);
-    expect(ny.findByType('SessionStatusMark' as any).props.status).toBe('needs_you');
-    expect(root.findByProps({ testID: 'priorities-state-count-dormant' }).props.accessibilityLabel).toBe('1 sleeping');
-  });
-
-  test('with onPick each count is its own 44pt box with no hitSlop, and presses with its kind', () => {
-    const picked: string[] = [];
-    const root = render(<StateCounts counts={{ needs_you: 1, working: 3, dormant: 0 }} who="you" onPick={(k) => picked.push(k)} />).root;
-    const presses = root.findAllByType('Pressable' as any);
-    expect(presses.map((p) => p.props.accessibilityLabel)).toEqual(['1 needs you', '3 working']);
-    for (const p of presses) {
-      expect(p.props.hitSlop).toBeUndefined();
-      const style = Object.assign({}, ...[p.props.style({ pressed: false })].flat(Infinity).filter(Boolean));
-      expect([style.minWidth, style.minHeight]).toEqual([44, 44]);
-    }
-    TestRenderer.act(() => { presses[1].props.onPress(); presses[0].props.onPress(); });
-    expect(picked).toEqual(['working', 'needs_you']);
   });
 });
 

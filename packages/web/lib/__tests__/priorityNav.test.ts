@@ -6,7 +6,6 @@ import { describe, expect, test } from "bun:test";
 import { milestoneStartHref, type PriorityRow } from "../priorities";
 import { buildModels, lastDays, type PriorityModel } from "../priorityList";
 import { focusAction, focusStops, headingAncestors, listedMilestones, moveFocus, resolveFocus, timelineMilestones, timelineStops, type FocusStop, type NavItem } from "../priorityNav";
-import { milestoneSections } from "../../../mobile/lib/prioritiesList";
 
 const NOW = Date.now();
 const HOUR = 3_600_000;
@@ -152,10 +151,6 @@ describe("listedMilestones", () => {
   const keys = (show?: { done: boolean; polish: boolean }, focus?: string) => listedMilestones(model(r), show, focus).map((m) => m.key);
   test("open critical ones and any that read Needs you, in the row's order", () => {
     expect(keys()).toEqual(["s2", "s3", "p1", "s4"]);
-  });
-  test("the same list the phone draws open", () => {
-    const m = model(r);
-    expect(listedMilestones(m).map((x) => x.key)).toEqual(milestoneSections(m).open.map((x) => x.key));
   });
   test("Polish shown adds the polish ones after, open then done; Done shown adds the done critical ones last", () => {
     expect(keys({ done: false, polish: true })).toEqual(["s2", "s3", "p1", "s4", "p3", "p2"]);
