@@ -39,7 +39,7 @@ import { mayForceTeamFleet, teamFleet } from "./teamCliFloor";
 import { liveRetireRefusal } from "./retireOnLive";
 import { workspaceKeyHasFeature } from "./lib/teamFeatureGuard";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
-import { commitTouchesTarget, deployDeadlineMs, isLiveVersionBump } from "@codecast/shared/contracts/deployTargets";
+import { commitRowFiles, commitTouchesTarget, deployDeadlineMs, isLiveVersionBump } from "@codecast/shared/contracts/deployTargets";
 import { CLI_RELEASE_REPOSITORY, DEPLOY_SHORT_ID_RE, liveDeployOf } from "@codecast/shared/contracts/deploys";
 import { getSystemConfig, highestFloor } from "./systemConfig";
 import { isBelowMinimum } from "@platform/flags";
@@ -137,7 +137,7 @@ export const lateCommitsPage = internalQuery({
     const t = { name: a.target, paths: a.paths, unless: a.unless };
     const late = page.page
       .filter((c) => {
-        const files = (c.files ?? []).map((f) => f.filename);
+        const files = commitRowFiles(c);
         return commitTouchesTarget(t, files) && !isLiveVersionBump(t, { subject: c.message, files }, a.live_version);
       })
       .map((c) => ({ sha: c.sha, main_at: c.main_at! }));
