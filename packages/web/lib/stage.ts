@@ -442,18 +442,43 @@ export function openSessionInSessionPane(sessionId: string, messageId?: string):
   const target = sessionPaneLeaf();
   const tab = activeTab();
   if (!target || !tab?.layout) return false;
+  const isInbox = !stageLeafSession(target.path);
+  // A focused inbox shows the store's pointer, which the caller has moved: it
+  // keeps focus, even onto a session a pinned conversation pane beside it
+  // shows. Jumping there handed that pane the next Ctrl+J and re-pointed it.
+  if (isInbox && target.id === tab.focusedLeafId) return true;
   const path = sessionPanePath(sessionId, messageId);
   const existing = leavesOf(tab.layout).find((l) => l.path === path);
   const pane = existing ?? target;
   // An inbox pane names its session in ?s=, and re-asserts that param on the
   // store when it gains focus: write the new one first, or focusing it snaps
   // the view back to the session it showed before.
-  if (!existing && pane.id !== tab.focusedLeafId && pathnameOf(target.path) === "/inbox") {
+  if (!existing && isInbox && pathnameOf(target.path) === "/inbox") {
     useInboxStore.getState().stageSetLeafPath(target.id, `/inbox?s=${sessionId}`);
   }
   if (pane.id !== tab.focusedLeafId) stageFocus(pane.id);
-  if (!existing && stageLeafSession(target.path)) tabNavigate(path, "push");
+  if (!existing && !isInbox) tabNavigate(path, "push");
   return true;
+}
+
+/**
+ * Ctrl+J/K on a split stage whose session pane is a conversation: the next
+ * session after the one that pane SHOWS. The store's pointer can sit elsewhere
+ * (a session dragged onto the stage, an Option-click beside, a picker choice
+ * never move it), and stepping from it jumped the pane somewhere unrelated.
+ * Undefined when it doesn't apply (no such pane, an inbox pane, or a session
+ * not in the list): the caller steps from the pointer. Null at either end.
+ */
+export function nextFromSessionPane(dir: 1 | -1): string | null | undefined {
+  const pane = sessionPaneLeaf();
+  const shown = pane ? stageLeafSession(pane.path)?.sessionId : undefined;
+  if (!shown) return undefined;
+  const store = useInboxStore.getState();
+  store.freezeRecentForNav();
+  const ordered = store.visualOrder();
+  const idx = ordered.findIndex((s) => s._id === shown);
+  if (idx === -1) return undefined;
+  return ordered[idx + dir]?._id ?? null;
 }
 
 /** Resolve a pending placement into a pane (or a fresh tab). */

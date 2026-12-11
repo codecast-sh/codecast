@@ -32,7 +32,7 @@ import { checkMilestone } from "../tips/useTips";
 import { menuVerb, noteKeyboardNavigation, noteRowVerbActed, rowVerbIds, watchHoverTarget } from "../lib/hoverTarget";
 import { animatedCloseSessions, animatedHideSessions, fileSessionsAsRest, toggleSessionsLikeFirst } from "../store/undoActions";
 import { switchToWorkbench, sortedWorkbenches } from "../lib/workbenchSwitch";
-import { openSessionInSessionPane, sessionPaneLeaf, stageLeafSession } from "../lib/stage";
+import { nextFromSessionPane, openSessionInSessionPane, sessionPaneLeaf } from "../lib/stage";
 
 // The session a per-session chord (stash/kill/defer/pin/rename/label) acts on:
 // the row the user sees highlighted. The fleet board's drill-in overlay wins
@@ -76,24 +76,6 @@ export function rowVerbTarget(
   const focused = focusedActionSessionId(store, isOnInboxPage);
   const ids = rowVerbIds(focused);
   return ids.length ? { ids, advance: ids.length === 1 && ids[0] === focused } : null;
-}
-
-// Ctrl+J/K on a split stage whose session pane is a conversation: the next
-// session after the one that pane SHOWS. The store's pointer can sit elsewhere
-// (a session dragged onto the stage, an Option-click beside, a picker choice
-// never move it), and stepping from it jumped the pane somewhere unrelated.
-// Undefined when it doesn't apply (no such pane, or its session isn't in the
-// list): the caller steps from the pointer instead. Null at either end.
-function nextFromSessionPane(dir: 1 | -1): string | null | undefined {
-  const pane = sessionPaneLeaf();
-  const shown = pane ? stageLeafSession(pane.path)?.sessionId : undefined;
-  if (!shown) return undefined;
-  const store = useInboxStore.getState();
-  store.freezeRecentForNav();
-  const ordered = store.visualOrder();
-  const idx = ordered.findIndex((s) => s._id === shown);
-  if (idx === -1) return undefined;
-  return ordered[idx + dir]?._id ?? null;
 }
 
 // Ctrl+J/K has just moved the store's pointer: an inbox session pane on a
