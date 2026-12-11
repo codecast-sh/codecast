@@ -42,6 +42,7 @@ import {
   wakeShepherd,
   ensureShepherdTask,
   scheduleMergeStateRefreshes,
+  scheduleBaseSweep,
 } from "./prShepherd";
 import {
   type CheckEntry,
@@ -207,19 +208,6 @@ async function prsForSha(
     .withIndex("by_repository_head", (q: any) => q.eq("repository", repository).eq("head_sha", headSha))
     .collect();
   return atHead.filter((pr) => pr.state === "open");
-}
-
-/**
- * The open pull requests of a repository. A busy repository has thousands of
- * closed PRs with their files and commits on the row: reading all of them cost
- * every check_run delivery ~20 MB, and the wide read set made concurrent
- * deliveries conflict with each other and with any PR write in the repository.
- */
-async function openPRsInRepository(ctx: { db: any }, repository: string): Promise<Doc<"pull_requests">[]> {
-  return await ctx.db
-    .query("pull_requests")
-    .withIndex("by_repository_state", (q: any) => q.eq("repository", repository).eq("state", "open"))
-    .collect();
 }
 
 /**
@@ -1775,9 +1763,8 @@ export const processPushEvent = internalMutation({
     // behind, and GitHub says nothing about that. Ask again shortly.
     // A sweep stands down when a later push has moved the branch by the time it
     // runs (prShepherd SweepBase), so pushes inside the delay share one sweep.
-    const behind = (await openPRsInRepository(ctx, repository)).filter((pr) => pr.base_ref === branch);
-    const pushed: string | undefined = payload.after ?? commits[commits.length - 1]?.id;
-    await scheduleMergeStateRefreshes(ctx, behind.map((pr) => pr._id), BASE_PUSH_SWEEP_DELAY_MS, pushed ? { branch, sha: pushed } : undefined);
+    const pushed: string = payload.after ?? commits[commits.length - 1].id;
+    await scheduleBaseSweep(ctx, repository, { branch, sha: pushed }, BASE_PUSH_SWEEP_DELAY_MS);
 
     return { success: true, commits_created: created };
   },

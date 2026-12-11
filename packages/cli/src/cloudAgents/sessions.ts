@@ -117,9 +117,9 @@ export class CloudAgentSessions {
     const client = this.adapter.client();
     if (client instanceof CloudAgentSetupError) throw client;
     const watcher = this.deps.watcher();
-    // A lane paused for a kind that blocks sends (the provider changed): nothing is sent to an API codecast can't
-    // read until a check passes. Every other problem is the send's own to find: its answer carries the provider's
-    // current word (a limit's wait).
+    // A lane paused for a kind that blocks sends (the provider changed, or it refused this sign-in): nothing is sent
+    // until the lane's own check or a sign-in check passes, so a held message's retries never ask the provider.
+    // Every other problem is the send's own to find: its answer carries the provider's current word (a limit's wait).
     const paused = watcher?.setupProblem;
     if (paused?.policy.blocksSend) throw paused;
     if (!session.agentId) {
