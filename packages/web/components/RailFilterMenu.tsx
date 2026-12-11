@@ -301,7 +301,7 @@ export function RailFilterMenu({
   const filtered = faceTerms.length > 0;
   const faceText = filtered ? faceTerms.map((t) => `${t.exclude ? "Not " : ""}${t.name}`).join(", ") : "Filter";
   // A lone label wears its colour; anything else the filter icon.
-  const loneLabel = labelFilters.length === 1 && projectFilters.length === 0 ? faceTerms[0] : null;
+  const loneLabel = labelFilters.length === 1 && projectFilters.length === 0 && s.buckets[labelFilters[0].id] ? faceTerms[0] : null;
   const faceTitle = filtered
     ? faceTerms.map((t) => `${t.exclude ? "Hiding" : "Showing"} ${t.noun} "${t.name}"`).join(", ")
     : "Filter by workspace, project, folder, machine, priority or label";
