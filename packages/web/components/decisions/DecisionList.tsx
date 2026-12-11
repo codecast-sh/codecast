@@ -57,6 +57,8 @@ export type DecisionListProps = {
   /** Draws the tab's rows another way (cards, the answered feed), handed the rows the list would show, filters applied. */
   customContent?: (items: ReadonlyArray<SessionDecisionItem>) => ReactNode;
   emptyMessage?: ReactNode;
+  /** Shown under the empty message, whichever it is. */
+  emptyNote?: ReactNode;
   /** Draw narrow rows (the list beside a reader). */
   compact?: boolean;
   /** Hand the rows' order to the decision page's ‹ › (lib/decisions/decisionSet). */
@@ -66,7 +68,7 @@ export type DecisionListProps = {
 /** A priority card is acted on only through the card (isPriorityCard): it never joins a selection, so no bulk verb reaches it. */
 const selectableDecision = (d: SessionDecisionItem) => !isPriorityCard(d);
 
-export function DecisionList({ title, page, state, rows, tabs = ["mine", "team", "unassigned", "escalated", "answered"], hideAxes = [], routeOf, renderPreview, activeItemId, savedViews, headerExtra, displayExtra, customContent, emptyMessage, compact, publishOrder }: DecisionListProps) {
+export function DecisionList({ title, page, state, rows, tabs = ["mine", "team", "unassigned", "escalated", "answered"], hideAxes = [], routeOf, renderPreview, activeItemId, savedViews, headerExtra, displayExtra, customContent, emptyMessage, emptyNote, compact, publishOrder }: DecisionListProps) {
   const { view, set, prefs, replace } = state;
   const now = useCoarseNow(60_000);
   const { me, people, roles, parties: owners, partyOf: ownerOf } = useDecisionParties();
@@ -186,7 +188,7 @@ export function DecisionList({ title, page, state, rows, tabs = ["mine", "team",
       paletteTargetType="decision"
       paletteShortcuts={[{ action: "task.assign", mode: "assign", label: "assign" }]}
       emptyIcon={<Inbox className="w-8 h-8 opacity-30" />}
-      emptyMessage={emptyMessage ?? (view.tab === "mine" ? "Nothing waits on you" : view.tab === "answered" ? "Nothing answered this week" : "No open decisions")}
+      emptyMessage={<>{emptyMessage ?? (view.tab === "mine" ? "Nothing waits on you" : view.tab === "answered" ? "Nothing answered this week" : "No open decisions")}{emptyNote}</>}
       activeItemId={activeItemId}
       headerExtra={headerExtra}
       displayExtra={displayExtra}
