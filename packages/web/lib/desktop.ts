@@ -1389,7 +1389,20 @@ async function deliverNative(title: string, body: string, data?: NotifyNativeDat
   // The gate can hold a banner through a short grace; ask again after it.
   if (!verdict.shown || (due && !due())) return false;
   if (hasBrowserNotificationPermission()) {
-    const n = new Notification(title, { body, icon: "/icon-192.png", tag: data?.conversationId ?? route, silent: true });
+    const options = { body, icon: "/icon-192.png", tag: data?.conversationId ?? route, silent: true };
+    let n: Notification;
+    try {
+      n = new Notification(title, options);
+    } catch {
+      // Android Chrome refuses the constructor even with permission granted
+      // ("Illegal constructor. Use ServiceWorkerRegistration.showNotification()
+      // instead"), so the banner goes up through the service worker there, and
+      // its click is handled by public/sw-notifications.js (ct-108893).
+      const registration = await navigator.serviceWorker?.getRegistration().catch(() => undefined);
+      if (!registration) return false;
+      await registration.showNotification(title, { ...options, data: { route } });
+      return true;
+    }
     if (route) {
       n.onclick = () => {
         window.focus();
