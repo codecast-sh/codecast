@@ -14,7 +14,8 @@ import { useOpenSession } from "../hooks/useOpenSession";
 import { goBackInTrail } from "../hooks/useNavTrail";
 import { isModernStyle } from "../lib/visualStyle";
 import { usePathname, useRouter } from "next/navigation";
-import { useInboxStore, selectCommentRailOpen, selectNavCollapsed, type InboxViewMode, type InboxWalk } from "../store/inboxStore";
+import { useInboxStore, selectCommentRailOpen, selectNavCollapsed, type InboxWalk } from "../store/inboxStore";
+import type { InboxGroup, InboxSort } from "../store/clientPrefsTypes";
 import { walkPick } from "../store/priorityOrder";
 import { useInboxSelection } from "../lib/inboxSelection";
 import { isInboxRoute, isInboxSessionView } from "../lib/inboxRouting";
@@ -341,17 +342,10 @@ export function useGlobalShortcutActions() {
   }, []));
 
   // No chord: the palette's direct routes to an arrangement, for a person who
-  // searches "sort" instead of cycling. Favorites draws its own grouping and
-  // ignores the view, so the command leaves it first: the list it changes is
-  // the one on screen afterwards.
-  const arrangeInbox = useCallback((mode: InboxViewMode) => {
-    const store = useInboxStore.getState();
-    if (store.showFavorites) store.setShowFavorites(false);
-    store.setInboxViewMode(mode);
-  }, []);
-  useShortcutAction('inbox.sortRecent', useCallback(() => arrangeInbox("recent"), [arrangeInbox]));
-  useShortcutAction('inbox.sortCreated', useCallback(() => arrangeInbox("time"), [arrangeInbox]));
-  useShortcutAction('inbox.groupStatus', useCallback(() => arrangeInbox("grouped"), [arrangeInbox]));
+  // searches "sort" instead of cycling.
+  useShortcutAction('inbox.sortRecent', useCallback(() => arrangeInboxAxis({ sort: "recent" }), []));
+  useShortcutAction('inbox.sortCreated', useCallback(() => arrangeInboxAxis({ sort: "created" }), []));
+  useShortcutAction('inbox.groupStatus', useCallback(() => arrangeInboxAxis({ group: "status" }), []));
 
   // No chord: the bar hides from its own menu, and the palette is the way
   // back — a hidden bar is not something to toggle by reflex.
@@ -418,4 +412,14 @@ export function useGlobalShortcutActions() {
   // ui.undo, ui.redo and ui.undoHistory, plus the held-modifier peek of the timeline.
   useUndoWalk();
 
+}
+
+/** A palette pick of one axis: it changes that axis alone. Favorites draws its
+ *  own grouping and ignores the view, so the pick leaves it first: the list it
+ *  changes is the one on screen afterwards. */
+export function arrangeInboxAxis(change: { group: InboxGroup } | { sort: InboxSort }) {
+  const store = useInboxStore.getState();
+  if (store.showFavorites) store.setShowFavorites(false);
+  if ("group" in change) store.setInboxGroup(change.group);
+  else store.setInboxSort(change.sort);
 }

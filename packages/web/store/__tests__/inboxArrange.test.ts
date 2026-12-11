@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { computeVisualOrder, useInboxStore, type InboxSession } from "../inboxStore";
 import { arrangeOfMode, inboxArrangeOptions, modeOfArrange, resolveInboxArrange } from "../inboxArrange";
 import type { InboxGroup, InboxSort, InboxViewMode } from "../clientPrefsTypes";
+import { arrangeInboxAxis } from "../../shortcuts/actions";
 
 // Group and Sort: two synced prefs, read with a fallback to the legacy
 // inbox_view_mode, and every grouping orders its sessions by the chosen sort.
@@ -81,6 +82,19 @@ describe("resolving Group and Sort", () => {
 });
 
 describe("setting Group and Sort", () => {
+  it("the palette's Sort and Group commands each change only their own axis", () => {
+    useInboxStore.setState({ teams: [TEAM], showFavorites: false, clientState: { ui: { active_team_id: TEAM._id, inbox_group: "bucket", inbox_sort: "priority" } }, pending: {} } as any);
+    const now = () => resolveInboxArrange(useInboxStore.getState());
+    arrangeInboxAxis({ sort: "recent" });
+    expect(now()).toMatchObject({ group: "bucket", sort: "recent" });
+    arrangeInboxAxis({ sort: "created" });
+    expect(now()).toMatchObject({ group: "bucket", sort: "created" });
+    useInboxStore.getState().setInboxSort("priority");
+    arrangeInboxAxis({ group: "status" });
+    expect(now()).toMatchObject({ group: "status", sort: "priority" });
+    useInboxStore.setState({ clientState: {} } as any);
+  });
+
   it("each setter keeps the other field as stored and writes the legacy mode older clients read", () => {
     useInboxStore.setState({ teams: [TEAM], clientState: { ui: { active_team_id: TEAM._id, inbox_view_mode: "priorities" } }, pending: {} } as any);
     const ui = () => useInboxStore.getState().clientState.ui!;
