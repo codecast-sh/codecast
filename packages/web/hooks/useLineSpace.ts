@@ -12,6 +12,7 @@ import { decisionTask } from "../lib/line/fixDecision";
 import { lineSpaces, pickLineSpace, readLastLineSpace, rememberLineSpace, type LineSpace } from "../lib/line/lineSpaces";
 import { resolveLineProject, type LineSelection } from "../lib/line/lineWorkspaceUrl";
 import { activeWorkspaceKeyOf, type WorkspaceKey } from "../lib/workspaceScope";
+import { useSwitchWorkspace } from "./useSwitchWorkspace";
 
 type Row = { _id?: string; short_id?: string; cause?: unknown; status?: string; workspace?: string | null; title?: string };
 type State = ReturnType<typeof useInboxStore.getState>;
@@ -88,7 +89,7 @@ export type LineSpaceState = {
   key: WorkspaceKey | null;
   /** Every team of the viewer's, busiest first, then Personal when it holds problems. */
   spaces: LineSpace[];
-  /** Read another workspace, remembered on this device. */
+  /** Read another workspace, remembered on this device, and make it the app's active one, so leaving Flows stays there. */
   pick: (key: WorkspaceKey) => void;
 };
 
@@ -107,6 +108,13 @@ export function useLineSpace(sel: LineSelection): LineSpaceState {
   const linked = useInboxStore((s) => linkedWorkspace(s, own ? { ...sel, need: null } : sel));
   const active = useInboxStore(activeWorkspaceKeyOf);
   const key = pickLineSpace(spaces, [linked], remembered) ?? active;
-  const pick = useCallback((k: WorkspaceKey) => { rememberLineSpace(k); setRemembered(k); }, []);
+  // An explicit pick is the person choosing a workspace, so the app follows it (Inbox opens there next); a workspace
+  // taken from a link stays scoped to Flows.
+  const switchWorkspace = useSwitchWorkspace();
+  const pick = useCallback((k: WorkspaceKey) => {
+    rememberLineSpace(k);
+    setRemembered(k);
+    if (k !== activeWorkspaceKeyOf(useInboxStore.getState())) void switchWorkspace(k.startsWith("team:") ? k.slice(5) : null);
+  }, [switchWorkspace]);
   return useMemo(() => ({ key, spaces, pick }), [key, spaces, pick]);
 }
