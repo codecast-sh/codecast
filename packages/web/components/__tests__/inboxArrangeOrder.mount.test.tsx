@@ -266,44 +266,81 @@ test("Status + Recent with authored decisions: the section draws the queue's num
   expect(drawn).toEqual(walkOrder().map(tagOf));
 });
 
-// A subagent nested under i matches launch while i does not: the list keeps
-// i's card for it (chipFilterSection), and every count the Filter menu shows
-// is that many cards, for a plain click and for a ⇧-click alike.
-for (const group of ["none", "status", "bucket"] as InboxGroup[]) test(`${group}: a card kept by its nested session counts in the Filter menu's totals and ⇧ previews`, async () => {
+// The Filter menu's launch row, read the way a person reads it: its total,
+// then the cards a plain click leaves; its ⇧ preview, then the cards a ⇧-click
+// leaves. `setup` runs on the seeded store before the panel mounts.
+async function launchCounts(group: InboxGroup, setup: (st: any) => object) {
   const w = dom.window as any;
   seed(group, "recent", false);
-  const st = useInboxStore.getState() as any;
-  const sub = { ...row("j", 30, 1, null, "idle"), parent_conversation_id: id("i"), is_subagent: true, title: "Sub of i" };
-  useInboxStore.setState({
-    sessions: { ...st.sessions, [sub._id]: sub },
-    bucketAssignments: { ...st.bucketAssignments, "ba-j": { _id: "ba-j", conversation_id: sub._id, bucket_id: LAUNCH, updated_at: NOW } },
-    clientState: { ui: { ...st.clientState.ui, show_subagents: false } },
-  } as any);
+  useInboxStore.setState(setup(useInboxStore.getState()) as any);
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
   await act(async () => root.render(<MemoryRouter initialEntries={["/inbox"]}><SessionListPanel activeSessionId={null} /></MemoryRouter>));
   const cards = () => [...new Set([...host.querySelectorAll("[data-session-id]")].filter((el) => !el.parentElement?.closest("[data-session-id]")).map((el) => tagOf(el.getAttribute("data-session-id")!)))].sort();
   const openMenu = () => act(async () => { host.querySelector<HTMLElement>("[data-sv-filter-button]")!.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
-  const labelRow = (b: string) => document.querySelector<HTMLElement>(`[data-filter-label="${b}"]`)!;
+  const labelRow = () => document.querySelector<HTMLElement>(`[data-filter-label="${LAUNCH}"]`)!;
+  const before = useInboxStore.getState() as any;
+  const baseFilter = { labels: [...(before.extraBucketFilters ?? [])], active: before.activeBucketFilter };
   try {
     await openMenu();
-    const total = Number(labelRow(LAUNCH).querySelector("[data-filter-count]")!.textContent);
-    await act(async () => labelRow(LAUNCH).click());
-    // a, b, f, h carry the label; i stays for its subagent.
-    expect(cards()).toEqual(["a", "b", "f", "h", "i"]);
-    expect(total).toBe(5);
+    const total = Number(labelRow().querySelector("[data-filter-count]")!.textContent);
+    await act(async () => labelRow().click());
+    const plain = cards();
 
-    await act(async () => useInboxStore.getState().setChipFilter([], []));
+    await act(async () => useInboxStore.getState().setChipFilter(baseFilter.active ? [{ id: baseFilter.active, exclude: false }, ...baseFilter.labels] : [], []));
     await openMenu();
     await act(async () => { window.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Shift", shiftKey: true })); });
-    const preview = Number(labelRow(LAUNCH).querySelector("[data-filter-preview]")!.textContent);
-    await act(async () => { labelRow(LAUNCH).dispatchEvent(new w.MouseEvent("click", { bubbles: true, shiftKey: true })); });
+    const preview = Number(labelRow().querySelector("[data-filter-preview]")!.textContent);
+    await act(async () => { labelRow().dispatchEvent(new w.MouseEvent("click", { bubbles: true, shiftKey: true })); });
     await act(async () => { window.dispatchEvent(new w.KeyboardEvent("keyup", { key: "Shift", shiftKey: false })); });
-    expect(cards().length).toBe(preview);
-    expect(preview).toBe(5);
+    return { total, plain, preview, shifted: cards() };
   } finally {
     await act(async () => root.unmount());
     host.remove();
+    await act(async () => useInboxStore.setState({ showFavorites: false, favorites: [] } as any));
   }
+}
+
+// A subagent nested under i matches launch while i does not: the list keeps
+// i's card for it (chipFilterSection), and every count the Filter menu shows
+// is that many cards, for a plain click and for a ⇧-click alike.
+for (const group of ["none", "status", "bucket"] as InboxGroup[]) test(`${group}: a card kept by its nested session counts in the Filter menu's totals and ⇧ previews`, async () => {
+  const sub = { ...row("j", 30, 1, null, "idle"), parent_conversation_id: id("i"), is_subagent: true, title: "Sub of i" };
+  const c = await launchCounts(group, (st) => ({
+    sessions: { ...st.sessions, [sub._id]: sub },
+    bucketAssignments: { ...st.bucketAssignments, "ba-j": { _id: "ba-j", conversation_id: sub._id, bucket_id: LAUNCH, updated_at: NOW } },
+    clientState: { ui: { ...st.clientState.ui, show_subagents: false } },
+  }));
+  // a, b, f, h carry the label; i stays for its subagent.
+  expect(c.plain).toEqual(["a", "b", "f", "h", "i"]);
+  expect(c.total).toBe(5);
+  expect(c.preview).toBe(5);
+  expect(c.shifted.length).toBe(5);
+});
+
+// A snoozed session in launch: Status draws it under Sleeping, the other views
+// leave it out, and in each the menu counts what that view draws.
+for (const group of ["none", "status", "bucket"] as InboxGroup[]) test(`${group}: a snoozed session counts exactly where the view draws it`, async () => {
+  const k = { ...row("k", 70, 4, null, "idle"), inbox_snoozed_until: NOW + 60 * MIN };
+  const c = await launchCounts(group, (st) => ({
+    sessions: { ...st.sessions, [k._id]: k },
+    bucketAssignments: { ...st.bucketAssignments, "ba-k": { _id: "ba-k", conversation_id: k._id, bucket_id: LAUNCH, updated_at: NOW } },
+  }));
+  expect(c.plain).toEqual(group === "status" ? ["a", "b", "f", "h", "k"] : ["a", "b", "f", "h"]);
+  expect(c.total).toBe(c.plain.length);
+  expect(c.preview).toBe(c.shifted.length);
+  expect(c.shifted).toEqual(c.plain);
+});
+
+// Favorites applies both filter axes, so its label rows count true too.
+test("Favorites: a label filter narrows the favorites, and the counts are its cards", async () => {
+  const c = await launchCounts("status", (st) => ({
+    showFavorites: true,
+    favorites: ["a", "c", "h", "i"].map((t) => ({ _id: id(t), title: st.sessions[id(t)].title })),
+  }));
+  expect(c.plain).toEqual(["a", "h"]);
+  expect(c.total).toBe(2);
+  expect(c.preview).toBe(2);
+  expect(c.shifted).toEqual(["a", "h"]);
 });

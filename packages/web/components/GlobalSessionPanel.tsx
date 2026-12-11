@@ -21,7 +21,7 @@ import { LoginCodePaste } from "./LoginCodePaste";
 import { ORG_STATE_META } from "./org/orgMeta";
 import { StatusDot } from "./StatusDot";
 import type { WorkState } from "@codecast/shared/contracts";
-import { useInboxStore, useTrackedStore, InboxSession, InboxViewMode, flatViewComparator, flatViewSessions, chipMatchesSession, chipFilterSection, computeManualSortKey, isConvexId, placeInboxRows, placementDecisionsSig, getProjectName, pendingSendWakeSig, isSessionHidden, convBucketMap, sessionUnreadMap, sessionUnreadWakeSig, chipBucketFilters, chipFilterOpts, chipProjectFilters, passesFilterTerms, priorityRankOfFromState, cardPriorityRankOf, priorityChipRows, projectAxisKeys, projectOfFromState, groupSessionsForLabelView, groupSessionsByPlan, groupSessionsByMachine, groupSessionsForOrgLens, isOrgLensMode, orgLensAvailable, orgLensSourcesOf, orgLensWakeSig, ORG_LENS_MODES, sessionWorkState, personSessionWorkState, selectFavoriteSessions, isFavoriteInStore, sortLabels, computeChipCounts, BucketItem } from "../store/inboxStore";
+import { useInboxStore, useTrackedStore, InboxSession, InboxViewMode, flatViewComparator, flatViewSessions, chipMatchesSession, chipFilterSection, computeManualSortKey, isConvexId, placeInboxRows, placementDecisionsSig, getProjectName, pendingSendWakeSig, isSessionHidden, convBucketMap, sessionUnreadMap, sessionUnreadWakeSig, chipBucketFilters, chipFilterOpts, chipProjectFilters, passesFilterTerms, priorityRankOfFromState, cardPriorityRankOf, priorityChipRows, projectOfFromState, groupSessionsForLabelView, groupSessionsByPlan, groupSessionsByMachine, groupSessionsForOrgLens, isOrgLensMode, orgLensAvailable, orgLensSourcesOf, orgLensWakeSig, ORG_LENS_MODES, sessionWorkState, personSessionWorkState, selectFavoriteSessions, isFavoriteInStore, sortLabels, computeChipCounts, BucketItem } from "../store/inboxStore";
 import { inboxFoldsOf } from "../store/inboxFolds";
 import { hiddenBucketTree, killAllIds } from "../store/hiddenBucketTree";
 import { sessionsWakeSig, teamInboxIdsOf, resolveInboxViewMode, resolveInboxOldestFirst, manualOrderKeysForDrop, resolveShowOld, classifySession, inboxNestParentOf, drawnUnderParentIds, flatHeaderCount, isSpawnedWorker, nestsWorkers, NEW_SESSION_HOLD_MS, ensureHydrated } from "../store/inboxStore";
@@ -1977,19 +1977,36 @@ function SessionListPanelImpl({
   const priorityRanksKey = priorityOrderSig(s);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const priorityRankOf = useMemo(() => priorityRankOfFromState(useInboxStore.getState()), [priorityRanksKey]);
+  // Favorites view: the SAME session cache filtered to the kept set, grouped by
+  // project — the shelf's organization ("what is it about"), distinct from the
+  // active desk's status buckets ("what needs me now").
+  const favoritesView = s.showFavorites;
+  const allFavorites = useMemo(
+    () => (favoritesView ? selectFavoriteSessions(s.sessions, undefined, s.favorites) : EMPTY_FAVORITES),
+    [favoritesView, s.sessions, s.favorites],
+  );
+  // The cards the view on screen draws before the filter: Favorites its kept
+  // set, Status the Decisions section, the placed sections and the snoozed rows
+  // Sleeping holds, every other view the Decisions rows and the placed sections.
+  // Each list draws them through filterByChip, and every Filter menu row, total
+  // and ⇧ preview counts these same rows (store/filterPreview), so a count is
+  // the cards its click leaves.
+  const drawnMode = resolveInboxViewMode(s);
+  const statusDrawn = drawnMode === "grouped" || drawnMode === "priorities";
+  const chipCountRows = useMemo(
+    () => (favoritesView ? allFavorites : statusDrawn ? [...placedQuestions, ...activeSessions, ...snoozedList] : [...placedQuestions, ...activeSessions]),
+    [favoritesView, allFavorites, statusDrawn, placedQuestions, activeSessions, snoozedList],
+  );
   const { bucketCounts, projectCounts, projectPathByName, projectActivity, machineCounts, workspaceCounts } = useMemo(
     // Project chips resolve each session's project off the store's sessions,
     // tasks and plans (store/workProjects, memoized on their refs).
-    // The Decisions section's rows count too: the filter draws them.
-    () => computeChipCounts([...placedQuestions, ...activeSessions], bucketByConv, projectOfFromState(useInboxStore.getState())),
-    [placedQuestions, activeSessions, bucketByConv],
+    () => computeChipCounts(chipCountRows, bucketByConv, projectOfFromState(useInboxStore.getState())),
+    [chipCountRows, bucketByConv],
   );
-  // The cards the Filter menu counts, for its ⇧ previews (store/filterPreview).
-  const chipCountRows = useMemo(() => [...placedQuestions, ...activeSessions], [placedQuestions, activeSessions]);
   // Whether the menus offer Top N (shown without counts): a card counts when it or a nested session ranks there.
   const priorityCounts = useMemo(
-    () => priorityChipRows([...placedQuestions, ...activeSessions], cardPriorityRankOf(priorityRankOf, globalSubByParent)),
-    [placedQuestions, activeSessions, priorityRankOf, globalSubByParent],
+    () => priorityChipRows(chipCountRows, cardPriorityRankOf(priorityRankOf, globalSubByParent)),
+    [chipCountRows, priorityRankOf, globalSubByParent],
   );
   // Machines are offered (as chips and as a grouping) only when the viewer can
   // name them: their own roster. A teammate's machine has no name here.
@@ -2563,17 +2580,10 @@ function SessionListPanelImpl({
   };
   const rolesById = useMemo(() => new Map((windowOrgTree(s)?.roles ?? []).map((r) => [String(r._id), r])), [lensSig]);
 
-  // Favorites view: the SAME session cache filtered to the kept set, grouped by
-  // project — the shelf's organization ("what is it about"), distinct from the
-  // active desk's status buckets ("what needs me now"). allFavorites (unscoped)
-  // feeds the project chips so every project a favorite lives in is offered;
-  // favoriteGroups is the rendered list, narrowed by the active project chip.
-  // No label tier — everything falls to project groups via the shared grouper.
-  const favoritesView = s.showFavorites;
-  const allFavorites = useMemo(
-    () => (favoritesView ? selectFavoriteSessions(s.sessions, undefined, s.favorites) : EMPTY_FAVORITES),
-    [favoritesView, s.sessions, s.favorites],
-  );
+  // Favorites: allFavorites (unscoped) feeds the menu so every folder and label
+  // a favorite carries is offered; favoriteGroups is the rendered list, through
+  // the same filter as every other list. No label tier — everything falls to
+  // project groups via the shared grouper.
 
   // The groupings offered as tabs, published so Ctrl+, cycles exactly these.
   const showViewTabs = !favoritesView;
@@ -2594,26 +2604,17 @@ function SessionListPanelImpl({
 
   const favoriteGroups = useMemo(() => {
     if (!favoritesView) return null;
-    const projectFilters = chipProjectFilters(s);
-    const scoped = projectFilters.length
-      ? allFavorites.filter((x) => passesFilterTerms(projectFilters, projectAxisKeys(x, projectOfFromState(useInboxStore.getState()), priorityRankOf)))
-      : allFavorites;
+    const scoped = filterByChip(allFavorites);
     const pinned = scoped.filter((x) => x.is_pinned).sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0));
     const rest = scoped.filter((x) => !x.is_pinned);
     const { projectGroups } = groupSessionsForLabelView(rest, {}, {});
     return { pinned, projectGroups, count: scoped.length };
-  }, [favoritesView, allFavorites, s.activeProjectFilter, s.projectFilterExclude, s.extraProjectFilters, priorityRankOf]);
-  const favChipCounts = useMemo(
-    () => (favoritesView ? { ...computeChipCounts(allFavorites, bucketByConv, projectOfFromState(useInboxStore.getState())), priorityCounts: priorityChipRows(allFavorites, priorityRankOf) } : null),
-    [favoritesView, allFavorites, bucketByConv, priorityRankOf],
-  );
+  }, [favoritesView, allFavorites, filterByChip]);
   // Machines are a filter only once sessions run on more than one.
-  const machineChipsAll = favoritesView ? favChipCounts!.machineCounts.filter(([key]) => namedMachine(machineIdOfChipKey(key)!)) : namedMachineCounts;
-  const machineChips = machineChipsAll.length > 1 ? machineChipsAll : NO_MACHINE_CHIPS;
+  const machineChips = namedMachineCounts.length > 1 ? namedMachineCounts : NO_MACHINE_CHIPS;
   // Workspaces likewise, once sessions span more than one, or while one is in
   // the filter, so it can be seen and undone.
-  const workspaceChipsAll = favoritesView ? favChipCounts!.workspaceCounts : workspaceCounts;
-  const workspaceChips = workspaceChipsAll.length > 1 || chipProjectFilters(s).some((t) => workspaceRefOfChipKey(t.id)) ? workspaceChipsAll : NO_WORKSPACE_CHIPS;
+  const workspaceChips = workspaceCounts.length > 1 || chipProjectFilters(s).some((t) => workspaceRefOfChipKey(t.id)) ? workspaceCounts : NO_WORKSPACE_CHIPS;
 
   // Shared drop sink for every label target — chips AND the "by label" view's
   // sections. bucketId null = remove the label (dropping onto a project group
@@ -3298,15 +3299,15 @@ function SessionListPanelImpl({
             order inside each. Which sessions show (the team's, old ones) is
             the Filter menu's Show section. */}
         <RailFilterMenu
-          bucketCounts={favoritesView ? favChipCounts!.bucketCounts : bucketCounts}
-          projectCounts={favoritesView ? favChipCounts!.projectCounts : projectCounts}
-          projectPathByName={favoritesView ? favChipCounts!.projectPathByName : projectPathByName}
-          projectActivity={favoritesView ? favChipCounts!.projectActivity : projectActivity}
+          bucketCounts={bucketCounts}
+          projectCounts={projectCounts}
+          projectPathByName={projectPathByName}
+          projectActivity={projectActivity}
           machineCounts={machineChips}
           workspaceCounts={workspaceChips}
-          priorityCounts={!topNOn ? NO_PRIORITY_CHIPS : favoritesView ? favChipCounts!.priorityCounts : priorityCounts}
+          priorityCounts={!topNOn ? NO_PRIORITY_CHIPS : priorityCounts}
           dropSessionOnLabel={dropSessionOnLabel}
-          countRows={favoritesView ? allFavorites : chipCountRows}
+          countRows={chipCountRows}
           bucketByConv={bucketByConv}
           subsByParent={globalSubByParent}
           showTeam={!favoritesView}
