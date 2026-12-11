@@ -55,6 +55,9 @@ export const PRIORITY_PASS_CAPS = {
   call_summary_chars: 1_200,
   call_action_items: 8,
   call_action_item_chars: 200,
+  /** One turn the person spoke on a call (their consecutive lines joined), and how much of one call's turns the prompt holds: the longest kept, shown in order. */
+  call_said_turn_chars: 600,
+  call_said_chars: 6_000,
   /** Recent sessions no priority holds: how many the prompt lists, how far back, and how much of each. */
   unfiled: 60,
   unfiled_days: 14,
@@ -154,7 +157,8 @@ export const unfiledGist = (s: Pick<PassSession, "pin" | "idle_summary" | "typed
 
 export type PassCorrection = { priority: string; step_key: string | null; text: string; at: number };
 
-export type PassCall = { id: string; title: string; at: number; summary: string; action_items: string[] };
+/** `said`: the person's own turns on the call, oldest first (a call's summary can leave out what they said about their own work). `tasks`: tasks made from the call and assigned to them. */
+export type PassCall = { id: string; title: string; at: number; summary: string; action_items: string[]; said?: Array<{ at: number; text: string }>; tasks?: PassTask[] };
 
 const clip = (s: string, n: number) => {
   const t = s.trim().replace(/\s+\n/g, "\n");
@@ -306,6 +310,19 @@ export const PRIORITY_PASS_SCHEMA_WHY = {
 /** `why`: ask for the evidence a priority card shows (the experiment's prompt and schema). */
 export type PassPromptOpts = { why?: boolean };
 
+/** The longest turns that fit the call's budget, kept in the order they were said: the short ones are acknowledgements. */
+function longestWithin<T extends { text: string }>(items: T[], each: number, total: number): T[] {
+  const clipped = items.map((m) => ({ ...m, text: clip(m.text, each) })).filter((m) => m.text);
+  const kept = new Set<T>();
+  let chars = 0;
+  for (const m of [...clipped].sort((a, b) => b.text.length - a.text.length)) {
+    if (chars + m.text.length > total) continue;
+    chars += m.text.length;
+    kept.add(m);
+  }
+  return clipped.filter((m) => kept.has(m));
+}
+
 /** The newest messages that fit the session's budget, kept oldest first. */
 function newestWithin<T extends { text: string }>(items: T[], each: number, total: number): T[] {
   const kept: T[] = [];
@@ -392,6 +409,9 @@ function callBlock(call: PassCall): string {
   if (call.summary.trim()) lines.push(clip(call.summary, c.call_summary_chars));
   const items = call.action_items.slice(0, c.call_action_items).map((a, i) => `- [${callItemId(call, i)}] ${clip(a, c.call_action_item_chars)}`);
   if (items.length) lines.push(`Action items:\n${items.join("\n")}`);
+  const said = longestWithin(call.said ?? [], c.call_said_turn_chars, c.call_said_chars);
+  if (said.length) lines.push(`What they said on it:\n${said.map((m) => `- ${when(m.at)} · ${m.text}`).join("\n")}`);
+  if (call.tasks?.length) lines.push(`Tasks made from it for them: ${call.tasks.map((t) => `${t.short_id} "${clip(t.title, 160)}" (${t.status})`).join("; ")}`);
   return lines.join("\n");
 }
 
