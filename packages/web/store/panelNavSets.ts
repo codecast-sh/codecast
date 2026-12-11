@@ -17,6 +17,16 @@ export type DormantSplitNav = {
   shipping: ReadonlySet<string>;
 };
 
+/** The Decisions section's cards as it draws them (InboxDecisionQueue
+ *  publishes the order): its numbered sessions, then the asking ones outside
+ *  the viewer's queue. Rows it does not draw (folded past its cap) are not
+ *  walked. Without a published order, null: the walk arranges the section. */
+export function orderDrawnQuestions<T extends { _id: string }>(rows: readonly T[], drawn: readonly string[] | null | undefined): T[] | null {
+  if (!drawn) return null;
+  const byId = new Map(rows.map((r) => [r._id, r]));
+  return drawn.flatMap((id) => byId.get(id) ?? []);
+}
+
 /** Working, Shipping and Sleeping as the rail draws them: Working's own rows
  *  then the dormant rows drawn there, the Shipping rows, and the rest of
  *  Dormant. Without a split, Dormant stays whole. */
