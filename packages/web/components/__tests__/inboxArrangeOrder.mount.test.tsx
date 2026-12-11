@@ -231,12 +231,38 @@ test("an account with only the legacy Status view and a leftover oldest-first fl
   const legacy = await drawnOrder();
   expect(legacy).toEqual(walkOrder());
   expect(legacy).toEqual(newest);
-  // Chosen in the Sort menu, it applies: Done (a … i) runs backwards.
+  // Chosen, it still has no say under Status + Recent: the sections keep their queue order (arrangeHasDirection).
   await act(async () => useInboxStore.getState().setInboxOldestFirst(true));
-  const oldest = await drawnOrder();
-  expect(oldest).toEqual(walkOrder());
+  expect(await drawnOrder()).toEqual(newest);
+  expect(newest).toEqual(walkOrder());
+  // Under Status + Created it applies: Done (a … i) runs backwards.
+  await act(async () => useInboxStore.getState().setInboxSort("created"));
+  const created = await drawnOrder();
+  await act(async () => useInboxStore.getState().setInboxOldestFirst(false));
+  const createdNewest = await drawnOrder();
   const within = (order: string[], tags: string[]) => order.map(tagOf).filter((t) => tags.includes(t));
-  expect(within(oldest, ["a", "b", "c", "d", "i"])).toEqual(within(newest, ["a", "b", "c", "d", "i"]).reverse());
+  expect(within(created, ["a", "b", "c", "d", "i"])).toEqual(within(createdNewest, ["a", "b", "c", "d", "i"]).reverse());
+});
+
+test("the Sort menu offers Newest/Oldest first except under Status + Recent and Priority", async () => {
+  const w = dom.window as any;
+  const offered = async (group: InboxGroup, sort: InboxSort) => {
+    seed(group, sort, false);
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    await act(async () => root.render(<MemoryRouter initialEntries={["/inbox"]}><SessionListPanel activeSessionId={null} /></MemoryRouter>));
+    await act(async () => { host.querySelector<HTMLElement>("[data-sv-sort-menu]")!.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    const rows = document.querySelectorAll("[data-sort-direction]").length;
+    await act(async () => root.unmount());
+    host.remove();
+    return rows;
+  };
+  expect(await offered("status", "recent")).toBe(0);
+  expect(await offered("status", "priority")).toBe(0);
+  expect(await offered("status", "created")).toBe(2);
+  expect(await offered("none", "recent")).toBe(2);
+  expect(await offered("bucket", "recent")).toBe(2);
 });
 
 // Authored decisions on a, c and i, asked in an order unlike their activity:

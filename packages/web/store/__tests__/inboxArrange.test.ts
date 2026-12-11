@@ -191,10 +191,11 @@ describe("every grouping orders its sessions by the chosen sort", () => {
     it(`${group}: recent, oldest first, created both ways, priority`, () => {
       // Recent keeps each grouping's own activity order. A status section
       // has its own: this one (settled turns waiting on the person) leads
-      // with the longest wait, exactly as the grouped view always has.
+      // with the longest wait, exactly as the grouped view always has, and
+      // has no direction to flip (arrangeHasDirection).
       const recent = group === "status" ? [...RECENT].reverse() : RECENT;
       expect(groupOrder({ inbox_group: group, inbox_sort: "recent" })).toEqual(recent);
-      expect(groupOrder({ inbox_group: group, inbox_sort: "recent", inbox_sort_oldest_first: true })).toEqual([...recent].reverse());
+      expect(groupOrder({ inbox_group: group, inbox_sort: "recent", inbox_sort_oldest_first: true })).toEqual(group === "status" ? recent : [...recent].reverse());
       expect(groupOrder({ inbox_group: group, inbox_sort: "created" })).toEqual(CREATED);
       expect(groupOrder({ inbox_group: group, inbox_sort: "created", inbox_sort_oldest_first: true })).toEqual([...CREATED].reverse());
       expect(groupOrder({ inbox_group: group, inbox_sort: "priority" })).toEqual(PRIORITY);

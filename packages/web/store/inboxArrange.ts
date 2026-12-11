@@ -58,8 +58,16 @@ function prioritiesOn(s: InboxArrangeSource): boolean {
  * Recent, so nothing sorts by cached ranks there.
  */
 export function resolveInboxArrange(s: InboxArrangeSource): InboxArrange {
-  const { group, sort } = storedInboxArrange(s.clientState?.ui);
-  return { group, sort: sort === "priority" && !prioritiesOn(s) ? "recent" : sort, oldestFirst: resolveInboxOldestFirst(s.clientState?.ui) };
+  const { group, sort: stored } = storedInboxArrange(s.clientState?.ui);
+  const sort = stored === "priority" && !prioritiesOn(s) ? "recent" : stored;
+  return { group, sort, oldestFirst: arrangeHasDirection({ group, sort }) && resolveInboxOldestFirst(s.clientState?.ui) };
+}
+
+/** Whether the pair runs either way (the Sort menu's Newest/Oldest first).
+ *  Priority has one order; so does Status + Recent, whose sections keep their
+ *  own queue order (longest waiting first), which a direction would only mislabel. */
+export function arrangeHasDirection({ group, sort }: { group: InboxGroup; sort: InboxSort }): boolean {
+  return sort !== "priority" && !(group === "status" && sort === "recent");
 }
 
 // Every value this bundle draws. A newer client may sync one it doesn't know;

@@ -1,6 +1,6 @@
 // The rail header's Group and Sort: two menus over the two synced prefs
 // (store/inboxArrange). Group decides the sections, Sort orders the sessions
-// inside each one; Newest/Oldest first applies to the two time sorts.
+// inside each one; Newest/Oldest first applies where the pair runs either way.
 import { forwardRef } from "react";
 import { ArrowDownWideNarrow, ArrowUpDown, ArrowUpNarrowWide, CalendarPlus, Check, ChevronDown, Flag, FolderKanban, Globe, History, Laptop, Layers, List, Map as MapIcon, Network, Square, Tag, Target, Zap, type LucideIcon } from "lucide-react";
 import type { InboxGroup, InboxSort } from "../store/clientPrefsTypes";
@@ -84,10 +84,11 @@ export function InboxGroupMenu({ value, groups, onChange }: { value: InboxGroup;
   );
 }
 
-/** Sort by: Recent activity, Date created, Priority (when on); the time sorts run either way. */
-export function InboxSortMenu({ value, sorts, oldestFirst, onChange, onOldestFirst }: {
+/** Sort by: Recent activity, Date created, Priority (when on); `direction` offers Newest/Oldest first (arrangeHasDirection). */
+export function InboxSortMenu({ value, sorts, direction, oldestFirst, onChange, onOldestFirst }: {
   value: InboxSort;
   sorts: readonly InboxSort[];
+  direction: boolean;
   oldestFirst: boolean;
   onChange: (s: InboxSort) => void;
   onOldestFirst: (oldestFirst: boolean) => void;
@@ -104,7 +105,7 @@ export function InboxSortMenu({ value, sorts, oldestFirst, onChange, onOldestFir
         {sorts.map((s) => (
           <Row key={s} data-sort-option={s} icon={SORTS[s].icon} label={SORTS[s].label} on={s === value} onSelect={() => onChange(s)} />
         ))}
-        {value !== "priority" && (
+        {direction && (
           <>
             <DropdownMenuSeparator />
             <Row data-sort-direction="newest" icon={ArrowDownWideNarrow} label="Newest first" on={!oldestFirst} onSelect={() => onOldestFirst(false)} />

@@ -84,7 +84,7 @@ import { railRowSelector } from "../lib/subagentRows";
 import { blockedInboxSessions, sectionWindow, staleInboxSessions, useCardSubagents } from "../hooks/useCardSubagents";
 import { resolveCardBars } from "../lib/uiPrefDefaults";
 import { inboxViewModes } from "../store/inboxViewModes";
-import { arrangeRows, groupsOfModes, resolveInboxArrange } from "../store/inboxArrange";
+import { arrangeHasDirection, arrangeRows, groupsOfModes, resolveInboxArrange } from "../store/inboxArrange";
 import type { InboxSort } from "../store/clientPrefsTypes";
 import { browserTabsByConversation, groupSessionsByBrowser, type BrowserTabRow } from "../store/browserTabsView";
 import { SessionBrowserTabs } from "./inbox/SessionBrowserTabs";
@@ -3318,7 +3318,7 @@ function SessionListPanelImpl({
           onShowOld={(on) => s.setShowOldSessions(on)}
         />
         {showViewTabs && <InboxGroupMenu value={arrangeGroup} groups={groupOptions} onChange={s.setInboxGroup} />}
-        {showViewTabs && <InboxSortMenu value={arrangeSort} sorts={sortOptions} oldestFirst={oldestFirst} onChange={s.setInboxSort} onOldestFirst={s.setInboxOldestFirst} />}
+        {showViewTabs && <InboxSortMenu value={arrangeSort} sorts={sortOptions} direction={arrangeHasDirection({ group: arrangeGroup, sort: arrangeSort })} oldestFirst={arrangeOldestFirst} onChange={s.setInboxSort} onOldestFirst={s.setInboxOldestFirst} />}
         {/* The rail header's tools: the blocked-fleet alert when there is
             one, then one menu for how the list is shown (team scope,
             subagents, old sessions, the bars under cards, favorites). The
