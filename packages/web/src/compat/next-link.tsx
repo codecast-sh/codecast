@@ -34,17 +34,14 @@ const Link = forwardRef<HTMLAnchorElement, LinkProps>(
         if (settings.carryUrl) navigate(settings.carryUrl, { replace: true });
         return;
       }
-      // A session link in a pane beside the session pane (priorities beside a
-      // conversation) opens there; the pane it was clicked in stays put.
-      if (openLinkInSessionPane(href)) {
-        e.preventDefault();
-        return;
-      }
       // When tabs are active and we're inside the dashboard shell, navigate within
       // the active tab instead of via React Router. A link click pushes a history
       // entry (back/forward traversable) unless the caller asked to replace.
       if (shouldUseTabRouting(href)) {
         e.preventDefault();
+        // A session link in a pane beside the session pane (priorities beside
+        // a conversation) opens there; the pane it was clicked in stays put.
+        if (!replace && openLinkInSessionPane(href)) return;
         tabNavigate(href, replace ? "replace" : "push");
       }
     }, [href, onClick, replace, navigate]);

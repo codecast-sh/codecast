@@ -261,7 +261,9 @@ export function stageExpand(leafId: string) {
 export function stageNavigateLeaf(leafId: string, path: string, mode: "push" | "replace") {
   const tab = activeTab();
   if (!tab) return;
-  if (openLinkInSessionPane(path, leafId)) return;
+  // Only a followed link: a page's own replace (a bad id redirecting) stays
+  // in its pane.
+  if (mode === "push" && openLinkInSessionPane(path, leafId)) return;
   const from = mode === "push" ? findLeaf(tab.layout, leafId)?.path : null;
   if (from && pathnameOf(from) !== pathnameOf(path)) {
     const seen = leafVisits.get(leafId) ?? new Set<string>();
@@ -416,8 +418,14 @@ export function openLinkInSessionPane(href: string, fromLeafId?: string): boolea
   const tab = activeTab();
   if (!linked || !tab?.layout) return false;
   const from = findLeaf(tab.layout, fromLeafId ?? tab.focusedLeafId ?? "");
-  if (!from || showsSessions(from.path) || !sessionPaneLeaf()) return false;
-  useInboxStore.getState().requestNavigate(linked.sessionId, { scrollToMessageId: linked.messageId ?? null });
+  const target = sessionPaneLeaf();
+  if (!from || !target || showsSessions(from.path)) return false;
+  // The rail's pointer follows, as for a rail click. An inbox pane also takes
+  // the message to scroll to from requestNavigate, which only an inbox reads;
+  // a conversation pane takes it from its path.
+  const st = useInboxStore.getState();
+  if (stageLeafSession(target.path)) st.navigateToSession(linked.sessionId);
+  else st.requestNavigate(linked.sessionId, { scrollToMessageId: linked.messageId ?? null });
   return openSessionInSessionPane(linked.sessionId, linked.messageId);
 }
 
@@ -437,6 +445,12 @@ export function openSessionInSessionPane(sessionId: string, messageId?: string):
   const path = sessionPanePath(sessionId, messageId);
   const existing = leavesOf(tab.layout).find((l) => l.path === path);
   const pane = existing ?? target;
+  // An inbox pane names its session in ?s=, and re-asserts that param on the
+  // store when it gains focus: write the new one first, or focusing it snaps
+  // the view back to the session it showed before.
+  if (!existing && pane.id !== tab.focusedLeafId && pathnameOf(target.path) === "/inbox") {
+    useInboxStore.getState().stageSetLeafPath(target.id, `/inbox?s=${sessionId}`);
+  }
   if (pane.id !== tab.focusedLeafId) stageFocus(pane.id);
   if (!existing && stageLeafSession(target.path)) tabNavigate(path, "push");
   return true;

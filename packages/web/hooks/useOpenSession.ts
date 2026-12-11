@@ -32,9 +32,7 @@ export function useOpenSession(): (id: string) => void {
     if (sess?.forked_from) {
       store.navigateToSession(id);
       if (store.showMySessions) store.setShowMySessions(false);
-      return;
-    }
-    if (sess) {
+    } else if (sess) {
       if (isSessionHidden(sess)) {
         store.setViewingDismissedId(id);
       } else {
