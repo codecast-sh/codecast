@@ -55,6 +55,9 @@ export const PRIORITY_PASS_CAPS = {
   call_summary_chars: 1_200,
   call_action_items: 8,
   call_action_item_chars: 200,
+  /** One turn the person spoke on a call (their consecutive lines joined), and how much of one call's turns the prompt holds: the longest kept, shown in order. */
+  call_said_turn_chars: 600,
+  call_said_chars: 6_000,
   /** Recent sessions no priority holds: how many the prompt lists, how far back, and how much of each. */
   unfiled: 60,
   unfiled_days: 14,
@@ -154,7 +157,8 @@ export const unfiledGist = (s: Pick<PassSession, "pin" | "idle_summary" | "typed
 
 export type PassCorrection = { priority: string; step_key: string | null; text: string; at: number };
 
-export type PassCall = { id: string; title: string; at: number; summary: string; action_items: string[] };
+/** `said`: the person's own turns on the call, oldest first (a call's summary can leave out what they said about their own work). `tasks`: tasks made from the call and assigned to them. */
+export type PassCall = { id: string; title: string; at: number; summary: string; action_items: string[]; said?: Array<{ at: number; text: string }>; tasks?: PassTask[] };
 
 const clip = (s: string, n: number) => {
   const t = s.trim().replace(/\s+\n/g, "\n");
@@ -175,14 +179,14 @@ What a priority is:
 
 Not every session belongs to a priority. A standing role (a recurring duty, such as a lead or "Head of" seat, a daily digest or a triage sweep) is not a priority, and neither is a one-off (a single question, a quick fix, a lookup, a task no priority holds). Put those sessions in unassigned, with kind "standing" or "one_off". A session marked as a role is a standing role's seat: a standing duty, never a priority; put it in unassigned as standing. A session marked as a worker was started by another session to do part of its work: it belongs with its parent's priority.
 
-Calls: what the person took on in a call they were in (an item they own, or one given to everyone on the call) is work toward an end, like a session. File it under the priority whose end it serves. Being said on a call does not make it a priority: it starts a new one only when it names an end no priority holds and is an initiative by everything above, and a fix, a one-off or a single feature from a call is never one. Calls are context, never sessions: name only sessions in sessions and refs. Each call action item has an id in brackets ([cl-12.3]). On each priority you return, list in calls the ids of the action items it is the work of. A priority an item feeds counts as changed, so return it with that id. Leave calls empty when no item is its work, and never cite another person's item.
+Calls: what the person took on in a call they were in (an item they own, or one given to everyone on the call) is work toward an end, like a session. File it under the priority whose end it serves. Being said on a call does not make it a priority: it starts a new one only when it names an end no priority holds and is an initiative by everything above, and a fix, a one-off or a single feature from a call is never one. What the person said on a call is their own words, read like what they typed; the summary and action items are another reader's account of the whole call. Calls are context, never sessions: name only sessions in sessions and refs. Each call action item has an id in brackets ([cl-12.3]). On each priority you return, list in calls the ids of the action items it is the work of. A priority an item feeds counts as changed, so return it with that id. Leave calls empty when no item is its work, and never cite another person's item.
 
 Keeping the list:
 - Return only the priorities that changed or gained sessions: an existing one with its short_id, a new one without. A priority you leave out stays as it is. Always return a priority marked "rewrite": it lost sessions you can no longer see, so write its title and summary again from only what is shown of it now. It is the same priority when it is the same end, even if the words changed; rename it freely, wider when it has grown to hold more of its end.
 - Before you create a priority, read every existing one: when an existing priority's end holds the new work, file the work there (widening its title if needed) rather than starting another.
 - Every pass, read the whole list as one: when two existing priorities serve the same end, return one of them, named for that end, and list the other's short_id in merges. An existing priority that is only a feature, a fix, polish or a part of another priority's end goes the same way: merge it into the priority whose end it serves. Never merge two priorities that serve different ends, and never gather unrelated work under one broad title: a grab-bag (research on several subjects, a stream of unrelated chores, everything on one screen or system) is not a priority. When a priority has come to hold two ends, keep the larger there and start a priority for the other, moving its sessions.
 - status: "done" only when the end the priority names is reached: every step on its critical path is done and the person has stopped building toward that end. A launch, a version going live or a milestone shipping is not the end while they keep building toward it (the next feature, design round or version): keep it active and add that work to its critical path as a new step. "quiet" when nothing in it moved for about ${QUIET_DAYS} days and it is not done. Otherwise "active". Never set a priority aside; only the person does that, and one they set aside stays set aside whatever you return.
-- rank: your proposed position among all the active priorities, 1 first, by where the person is putting their time and attention. A priority marked "placed by the person" keeps its place among the others they placed, whatever you return; you slot the rest anywhere between them.
+- rank: your proposed position among all the active priorities, 1 first, by where the person is putting their time and attention. What the person says outranks what you infer: when, in what they typed or said on a call, they name something as blocking their other work, or say it is their top priority or what they are turning to now, that end is their top priority, rank 1, and their word makes it an initiative. Name it as they stated it, wide enough to hold every part they named together. When an existing priority serves part of it, return that one renamed to the stated end; otherwise create it. Every other priority that serves a part of it (a system, flow or feature they named in the same breath) goes in its merges, so its unfinished milestones carry over as steps. A complaint about one bug or a single fix is not such a statement. A priority marked "placed by the person" keeps its place among the others they placed, whatever you return; you slot the rest anywhere between them.
 - serves: the short id of a company goal the priority clearly advances, else null. Most work serves none.
 
 Steps:
@@ -306,6 +310,19 @@ export const PRIORITY_PASS_SCHEMA_WHY = {
 /** `why`: ask for the evidence a priority card shows (the experiment's prompt and schema). */
 export type PassPromptOpts = { why?: boolean };
 
+/** The longest turns that fit the call's budget, kept in the order they were said: the short ones are acknowledgements. */
+function longestWithin<T extends { text: string }>(items: T[], each: number, total: number): T[] {
+  const clipped = items.map((m) => ({ ...m, text: clip(m.text, each) })).filter((m) => m.text);
+  const kept = new Set<T>();
+  let chars = 0;
+  for (const m of [...clipped].sort((a, b) => b.text.length - a.text.length)) {
+    if (chars + m.text.length > total) continue;
+    chars += m.text.length;
+    kept.add(m);
+  }
+  return clipped.filter((m) => kept.has(m));
+}
+
 /** The newest messages that fit the session's budget, kept oldest first. */
 function newestWithin<T extends { text: string }>(items: T[], each: number, total: number): T[] {
   const kept: T[] = [];
@@ -392,6 +409,9 @@ function callBlock(call: PassCall): string {
   if (call.summary.trim()) lines.push(clip(call.summary, c.call_summary_chars));
   const items = call.action_items.slice(0, c.call_action_items).map((a, i) => `- [${callItemId(call, i)}] ${clip(a, c.call_action_item_chars)}`);
   if (items.length) lines.push(`Action items:\n${items.join("\n")}`);
+  const said = longestWithin(call.said ?? [], c.call_said_turn_chars, c.call_said_chars);
+  if (said.length) lines.push(`What they said on it:\n${said.map((m) => `- ${when(m.at)} · ${m.text}`).join("\n")}`);
+  if (call.tasks?.length) lines.push(`Tasks made from it for them: ${call.tasks.map((t) => `${t.short_id} "${clip(t.title, 160)}" (${t.status})`).join("; ")}`);
   return lines.join("\n");
 }
 

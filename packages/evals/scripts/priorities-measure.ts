@@ -382,7 +382,8 @@ export function convexRun<T>(fn: string, args: Record<string, unknown>): T {
   // Into a file, not a pipe: the convex CLI exits before a pipe drains, which cuts a large reply off near 64 KB.
   const file = join(tmpdir(), `priorities-measure-${process.pid}-${Date.now()}.json`);
   try {
-    const r = Bun.spawnSync([join(REPO_ROOT, 'packages/convex/run.sh'), fn, JSON.stringify(args)], { stdout: Bun.file(file), stderr: 'inherit' });
+    // SCRATCH (not part of the change): run this worktree's query code against prod, read-only.
+    const r = process.env.PRIORITIES_ADHOC ? Bun.spawnSync(['bun', process.env.PRIORITIES_ADHOC, fn, JSON.stringify(args), file], { stdout: 'inherit', stderr: 'inherit' }) : Bun.spawnSync([join(REPO_ROOT, 'packages/convex/run.sh'), fn, JSON.stringify(args)], { stdout: Bun.file(file), stderr: 'inherit' });
     if (r.exitCode !== 0) throw new Error(`${fn} failed (exit ${r.exitCode})`);
     const out = readFileSync(file, 'utf8');
     return JSON.parse(out.slice(out.search(/^[{[]/m)));

@@ -47,6 +47,12 @@ const PR_ROWS_READ = 8;
 const PRIORITIES_READ = 200;
 /** The newest calls one pass looks through for the ones the person was in; the prompt keeps fewer (PRIORITY_PASS_CAPS.calls). */
 const CALLS_READ = 30;
+/** The lines of one call read for what the person said on it (an hour's call holds about a thousand). */
+const CALL_SEGMENTS_READ = 3_000;
+/** Tasks made from one call read for the ones assigned to the person. */
+const CALL_TASKS_READ = 50;
+/** A turn shorter than this many words ("Yeah", "Okay", "Mhm") says nothing about their work. */
+const CALL_TURN_MIN_WORDS = 6;
 /** A call started this long before the cursor can still have ended after it. */
 const CALL_LONGEST_MS = DAY;
 const INITIATIVES_READ = 200;
@@ -409,13 +415,48 @@ async function teamWideCall(ctx: { db: any }, vis: SessionVisibility, t: Doc<"tr
 }
 
 /**
+ * What the person said on a call: their own turns (consecutive lines joined),
+ * oldest first, each long enough to say something. A summary is about the
+ * call's main subject and can leave out what they said of their own work.
+ */
+async function saidOn(ctx: { db: any }, t: Doc<"transcripts">, me: string): Promise<NonNullable<PassCall["said"]>> {
+  const segments: Doc<"transcript_segments">[] = await ctx.db
+    .query("transcript_segments")
+    .withIndex("by_transcript_seq", (q: any) => q.eq("transcript_id", t._id))
+    .take(CALL_SEGMENTS_READ);
+  const turns: NonNullable<PassCall["said"]> = [];
+  let lastMine = false;
+  for (const s of segments) {
+    const text = s.text.trim();
+    if (!text) continue;
+    const mine = s.speaker_id === me;
+    if (mine && lastMine) turns[turns.length - 1].text += ` ${text}`;
+    else if (mine) turns.push({ at: t.started_at + s.t0, text });
+    lastMine = mine;
+  }
+  return turns.filter((m) => m.text.split(/\s+/).length >= CALL_TURN_MIN_WORDS).map((m) => ({ ...m, text: m.text.slice(0, PRIORITY_PASS_CAPS.call_said_turn_chars) }));
+}
+
+/** Tasks made from a call that are assigned to the person and filed in `workspace`, as they stood at `asOf` in a replay. */
+async function callTasksFor(ctx: { db: any }, t: Doc<"transcripts">, me: string, workspace: string, asOf?: number): Promise<PassTask[]> {
+  const rows: Doc<"tasks">[] = await ctx.db.query("tasks").withIndex("by_from_call", (q: any) => q.eq("from_call", t._id)).take(CALL_TASKS_READ);
+  const out: PassTask[] = [];
+  for (const task of rows) {
+    if (task.assignee !== me || task.workspace !== workspace || (asOf !== undefined && task._creationTime > asOf)) continue;
+    out.push({ short_id: task.short_id, title: task.title, status: asOf === undefined ? task.status : await taskStatusAsOf(ctx, task, asOf) });
+  }
+  return out;
+}
+
+/**
  * The team's calls whose summary landed in (since, until] and that `fresh`
  * keeps (a summary below the cursor counts only if it landed after the run
  * that set it), which the person was in (spoke, was filmed, or ran the scribe)
- * and the whole team may read, oldest first. A call is a team's record: a
+ * and the whole team may read, oldest first, with what the person said on
+ * each and the tasks made from it for them. A call is a team's record: a
  * personal workspace has none.
  */
-async function callsIn(ctx: { db: any }, vis: SessionVisibility, userId: Id<"users">, teamId: Id<"teams">, since: number, until: number, fresh: (landed: number) => boolean = () => true): Promise<PassCall[]> {
+async function callsIn(ctx: { db: any }, vis: SessionVisibility, userId: Id<"users">, teamId: Id<"teams">, workspace: string, since: number, until: number, asOf: number | undefined, fresh: (landed: number) => boolean = () => true): Promise<PassCall[]> {
   const rows: Doc<"transcripts">[] = await ctx.db
     .query("transcripts")
     .withIndex("by_team_started", (q: any) => q.eq("team_id", teamId).gt("started_at", since - CALL_LONGEST_MS).lte("started_at", until))
@@ -428,7 +469,9 @@ async function callsIn(ctx: { db: any }, vis: SessionVisibility, userId: Id<"use
     if (!t.ended_at || !landed || landed <= since || landed > until || !fresh(landed) || !(t.summary?.trim() || t.action_items?.length)) continue;
     const joined = (t.participants ?? []).some((p) => String(p.id) === me) || (t.recorded_people ?? []).some((id) => String(id) === me) || String(t.started_by) === me;
     if (!joined || !(await teamWideCall(ctx, vis, t)) || !(await canReadCall(ctx, userId, t))) continue;
-    out.push({ id: t.short_id ?? String(t._id), title: t.title ?? "Call", at: landed, summary: t.summary ?? "", action_items: t.action_items ?? [] });
+    const said = await saidOn(ctx, t, me);
+    const tasks = await callTasksFor(ctx, t, me, workspace, asOf);
+    out.push({ id: t.short_id ?? String(t._id), title: t.title ?? "Call", at: landed, summary: t.summary ?? "", action_items: t.action_items ?? [], ...(said.length ? { said } : {}), ...(tasks.length ? { tasks } : {}) });
   }
   return out.sort((a, b) => a.at - b.at);
 }
@@ -663,7 +706,7 @@ export const passInputs = internalQuery({
     const ws = parseWorkspaceKey(args.workspace);
     const team: Doc<"teams"> | null = ws?.type === "team" ? await ctx.db.get(ws.teamId) : null;
     const corrections = await correctionsFor(ctx, args.user_id, args.workspace, shortId);
-    const calls = team ? await callsIn(ctx, vis, args.user_id, team._id, overlap ? cursor_at - OVERLAP_MS : cursor_at, until, (landed) => fresh(landed, landed)) : [];
+    const calls = team ? await callsIn(ctx, vis, args.user_id, team._id, args.workspace, overlap ? cursor_at - OVERLAP_MS : cursor_at, until, args.now, (landed) => fresh(landed, landed)) : [];
     return {
       input: {
         person: user?.name ?? "this person",
