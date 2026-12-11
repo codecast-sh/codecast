@@ -3,7 +3,7 @@ import { useRouter, usePathname } from "next/navigation";
 import { useLocation } from "react-router";
 import { useInboxStore, isSessionHidden } from "../store/inboxStore";
 import { isInboxSessionView, resolveSessionSelectKind } from "../lib/inboxRouting";
-import { openSessionInFocusedPane, requestStagePlacement, sessionPanePath } from "../lib/stage";
+import { openSessionInSessionPane, requestStagePlacement, sessionPaneLeaf, sessionPanePath } from "../lib/stage";
 import { isNonTabRoute } from "../lib/tabRoutes";
 
 // The one way to open a session from wherever the user is standing — the rail
@@ -44,24 +44,28 @@ export function useOpenSession(): (id: string) => void {
     } else {
       store.requestNavigate(id, { showMySessions: false });
     }
-    // The pointer above keeps the rail's highlight; a focused conversation
-    // pane needs its own path moved to show the session. Only when the open
-    // landed here: a Cmd-click diverts it to a background tab and the pointer
-    // stays put, and so must the pane.
+    // The pointer above keeps the rail's highlight; on a split stage the
+    // session pane takes focus, and a conversation pane needs its own path
+    // moved to show the session. Only when the open landed here: a Cmd-click
+    // diverts it to a background tab and the pointer stays put, and so must
+    // the panes.
     const after = useInboxStore.getState();
     if ([after.currentSessionId, after.viewingDismissedId, after.pendingNavigateId].includes(id)) {
-      openSessionInFocusedPane(id);
+      openSessionInSessionPane(id);
     }
   }, []);
 
   // Leave the current page and open the session in the inbox. Routes through
   // navigateToSession so forks/dismissed/pending all resolve correctly.
   const leaveAndOpen = useCallback((id: string) => {
+    // A split stage with one pane that shows sessions (a priorities pane
+    // beside a conversation): the session goes there, whatever has focus.
+    if (sessionPaneLeaf()) return openInPlace(id);
     const store = useInboxStore.getState();
-    // A SPLIT stage makes "open this session" ambiguous — which pane? Offer
-    // the pane picker with the conversation as the payload; the session opens
-    // as a pane right where the user points. Un-split stages keep the direct
-    // path: the conversation takes the stage.
+    // Otherwise a SPLIT stage makes "open this session" ambiguous — which
+    // pane? Offer the pane picker with the conversation as the payload; the
+    // session opens as a pane right where the user points. Un-split stages
+    // keep the direct path: the conversation takes the stage.
     if (requestStagePlacement(sessionPanePath(id), store.sessions[id]?.title ?? undefined)) return;
     store.navigateToSession(id);
     // The inbox carrying the session: the tab's own spelling of "this
@@ -69,7 +73,7 @@ export function useOpenSession(): (id: string) => void {
     // recents rail knows this push is the session's visit rather than a
     // visit to the Inbox page (tabNavigate).
     router.push(`/inbox?s=${id}`);
-  }, [router]);
+  }, [router, openInPlace]);
 
   return kind === "leave" ? leaveAndOpen : openInPlace;
 }

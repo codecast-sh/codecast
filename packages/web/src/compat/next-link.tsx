@@ -2,6 +2,7 @@ import { Link as RRLink, useNavigate } from "react-router";
 import { forwardRef, useCallback, type AnchorHTMLAttributes, type ReactNode } from "react";
 import { interceptSettingsNav, shouldUseTabRouting, tabNavigate } from "./tabRouting";
 import { divertNavigation } from "@/lib/openIntent";
+import { openLinkInSessionPane } from "@/lib/stage";
 
 interface LinkProps extends Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href"> {
   href: string;
@@ -31,6 +32,12 @@ const Link = forwardRef<HTMLAnchorElement, LinkProps>(
       if (settings) {
         e.preventDefault();
         if (settings.carryUrl) navigate(settings.carryUrl, { replace: true });
+        return;
+      }
+      // A session link in a pane beside the session pane (priorities beside a
+      // conversation) opens there; the pane it was clicked in stays put.
+      if (openLinkInSessionPane(href)) {
+        e.preventDefault();
         return;
       }
       // When tabs are active and we're inside the dashboard shell, navigate within

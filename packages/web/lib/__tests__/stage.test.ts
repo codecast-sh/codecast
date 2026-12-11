@@ -2,7 +2,7 @@ import { replaceGlobals } from "../../test-helpers/globals";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore, type AppTab } from "../../store/inboxStore";
 import { besideLeafId, leavesOf, seedLeafId } from "../../store/stageSplit";
-import { openBeside, openBrowserPane, openSessionInFocusedPane, paneSessionId, performStageDrop, sessionPanePath, stageLeafSession, stageRenderLayout } from "../stage";
+import { openBeside, openBrowserPane, openSessionInSessionPane, paneSessionId, performStageDrop, sessionPaneLeaf, sessionPanePath, stageLeafSession, stageNavigateLeaf, stageRenderLayout } from "../stage";
 import { parseBrowserRoute } from "../browserPane";
 
 // performStageDrop is the one entry point every drag source funnels into;
@@ -291,9 +291,12 @@ describe("openBeside — the reused Option-click target", () => {
   });
 });
 
-describe("openSessionInFocusedPane", () => {
+describe("openSessionInSessionPane", () => {
   // A conversation pane is pinned to its own id and never reads the store's
   // current session, so the rail moving that pointer changed nothing on screen.
+  // And focus alone was the wrong signal for which pane takes a session: one
+  // click into a priorities pane beside a conversation made Ctrl+J/K dead and
+  // put the pane picker in front of every session opened from the rail.
   const A = "jx78fqbv9gb9kkj14ehq4fhcx98hqhjf";
   const B = "jx7ct5p3n0j464man0t1fvqtrh8j2hra";
   let restoreLocation: () => void;
@@ -308,37 +311,83 @@ describe("openSessionInFocusedPane", () => {
   });
   afterAll(() => restoreLocation());
 
-  const split = (left: string, right: string) => {
+  const split = (left: string, right: string, ...more: string[]) => {
     useInboxStore.setState({ tabs: [tab({ path: left })], activeTabId: "t1" } as any);
     state().stageInsertLeaf("root", "right", right);
+    for (const p of more) state().stageInsertLeaf("root", "right", p);
   };
+  const paths = () => leavesOf(activeTab().layout!).map((l) => l.path);
+  const focusPane = (i: number) => state().stageFocusLeaf(leavesOf(activeTab().layout!)[i].id);
+  const focusedIndex = () => leavesOf(activeTab().layout!).findIndex((l) => l.id === activeTab().focusedLeafId);
 
   it("re-points the focused conversation pane and leaves the other pane alone", () => {
     split(`/inbox?s=${A}`, `/conversation/${A}`);
-    expect(openSessionInFocusedPane(B)).toBe(true);
-    const t = activeTab();
-    expect(leavesOf(t.layout!).map((l) => l.path)).toEqual([`/inbox?s=${A}`, `/conversation/${B}`]);
-    expect(t.path).toBe(`/conversation/${B}`);
+    expect(openSessionInSessionPane(B)).toBe(true);
+    expect(paths()).toEqual([`/inbox?s=${A}`, `/conversation/${B}`]);
+    expect(activeTab().path).toBe(`/conversation/${B}`);
   });
 
   it("focuses a pane already showing the session instead of doubling it", () => {
     split(`/conversation/${B}`, `/conversation/${A}`);
-    expect(openSessionInFocusedPane(B)).toBe(true);
-    const t = activeTab();
-    expect(leavesOf(t.layout!).map((l) => l.path)).toEqual([`/conversation/${B}`, `/conversation/${A}`]);
-    expect(t.focusedLeafId).toBe(leavesOf(t.layout!)[0].id);
+    expect(openSessionInSessionPane(B)).toBe(true);
+    expect(paths()).toEqual([`/conversation/${B}`, `/conversation/${A}`]);
+    expect(focusedIndex()).toBe(0);
   });
 
   it("leaves a focused inbox pane to follow the store pointer itself", () => {
     split(`/conversation/${A}`, `/inbox?s=${A}`);
-    expect(openSessionInFocusedPane(B)).toBe(false);
-    expect(leavesOf(activeTab().layout!).map((l) => l.path)).toEqual([`/conversation/${A}`, `/inbox?s=${A}`]);
+    expect(openSessionInSessionPane(B)).toBe(true);
+    expect(paths()).toEqual([`/conversation/${A}`, `/inbox?s=${A}`]);
+    expect(focusedIndex()).toBe(1);
+  });
+
+  it("opens in the conversation pane beside a focused priorities pane, and focuses it", () => {
+    split("/priorities", `/conversation/${A}`);
+    focusPane(0);
+    expect(sessionPaneLeaf()?.path).toBe(`/conversation/${A}`);
+    expect(openSessionInSessionPane(B)).toBe(true);
+    expect(paths()).toEqual(["/priorities", `/conversation/${B}`]);
+    expect(focusedIndex()).toBe(1);
+    expect(activeTab().path).toBe(`/conversation/${B}`);
+  });
+
+  it("focuses the inbox pane beside a focused priorities pane", () => {
+    split("/priorities", `/inbox?s=${A}`);
+    focusPane(0);
+    expect(openSessionInSessionPane(B)).toBe(true);
+    expect(paths()).toEqual(["/priorities", `/inbox?s=${A}`]);
+    expect(focusedIndex()).toBe(1);
+  });
+
+  it("leaves the choice to the person when two panes could take it", () => {
+    split("/priorities", `/conversation/${A}`, `/conversation/${B}`);
+    focusPane(0);
+    expect(sessionPaneLeaf()).toBeNull();
+    expect(openSessionInSessionPane("jx7aaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).toBe(false);
+    expect(paths()).toEqual(["/priorities", `/conversation/${A}`, `/conversation/${B}`]);
+    expect(focusedIndex()).toBe(0);
   });
 
   it("does nothing on an unsplit tab", () => {
     useInboxStore.setState({ tabs: [tab({ path: `/conversation/${A}` })], activeTabId: "t1" } as any);
-    expect(openSessionInFocusedPane(B)).toBe(false);
+    expect(sessionPaneLeaf()).toBeNull();
+    expect(openSessionInSessionPane(B)).toBe(false);
     expect(activeTab().path).toBe(`/conversation/${A}`);
+  });
+
+  it("a session link in the priorities pane opens in the session pane, keeping priorities in place", () => {
+    split("/priorities", `/conversation/${A}`);
+    focusPane(0);
+    stageNavigateLeaf(leavesOf(activeTab().layout!)[0].id, `/conversation/${B}`, "push");
+    expect(paths()).toEqual(["/priorities", `/conversation/${B}`]);
+    expect(focusedIndex()).toBe(1);
+  });
+
+  it("a session link with no session pane beside it navigates its own pane", () => {
+    split("/priorities", "/tasks");
+    focusPane(0);
+    stageNavigateLeaf(leavesOf(activeTab().layout!)[0].id, `/conversation/${B}`, "push");
+    expect(paths()[0]).toBe(`/conversation/${B}`);
   });
 });
 

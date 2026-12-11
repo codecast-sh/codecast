@@ -19,11 +19,13 @@ import {
   seedLeafId,
   type DropZone,
   type SplitEdge,
+  type StageLeaf,
   type StageNode,
   setLeafPath,
 } from "../store/stageSplit";
 import { tabNavigate } from "../src/compat/tabRouting";
 import { DEFAULT_TAB_PATH, isNonTabRoute } from "./tabRoutes";
+import { isInboxRoute } from "./inboxRouting";
 import { inboxTabSessionId, pathLabel, tabNeedsUrlRestore } from "./pathLabel";
 import { borrowsTabShell } from "./desktop";
 import { directConversationId } from "./desktopHandoff";
@@ -259,6 +261,7 @@ export function stageExpand(leafId: string) {
 export function stageNavigateLeaf(leafId: string, path: string, mode: "push" | "replace") {
   const tab = activeTab();
   if (!tab) return;
+  if (openLinkInSessionPane(path, leafId)) return;
   const from = mode === "push" ? findLeaf(tab.layout, leafId)?.path : null;
   if (from && pathnameOf(from) !== pathnameOf(path)) {
     const seen = leafVisits.get(leafId) ?? new Set<string>();
@@ -377,28 +380,65 @@ export function requestStagePlacement(path: string, title?: string): boolean {
   return true;
 }
 
+/** A pane that shows sessions: a conversation pane, or the inbox (which shows
+ *  the store's current session). */
+function showsSessions(path: string): boolean {
+  return stageLeafSession(path) !== null || isInboxRoute(pathnameOf(path));
+}
+
 /**
- * Opening a session in place (the rail, the switcher) on a split stage whose
- * focused pane is a conversation. That pane is pinned to its own id and never
- * reads the store's current session, so moving that pointer alone changes
- * nothing on screen: the focused pane takes the session instead. A pane
- * already showing it is focused rather than doubled. False when the focused
- * pane is not a conversation (the inbox follows the pointer on its own).
+ * The pane sessions open into on a split stage, whatever has focus: the
+ * focused pane when it shows sessions, else the ONE pane that does. Null with
+ * no split, or when no pane or several could take it: then where the session
+ * goes is a real choice (the pane picker). Focus alone was the wrong signal:
+ * one click into a priorities pane beside a conversation made Ctrl+J/K move
+ * only the rail's highlight and put the picker in front of every session
+ * opened from the rail.
  */
-export function openSessionInFocusedPane(sessionId: string): boolean {
-  if (borrowsTabShell()) return false;
+export function sessionPaneLeaf(): StageLeaf | null {
+  if (borrowsTabShell()) return null;
   const tab = activeTab();
   const layout = tab ? tabStageLayout(tab) : null;
-  const focused = layout && tab?.focusedLeafId ? findLeaf(layout, tab.focusedLeafId) : null;
-  if (!layout || !focused || !paneSessionId(focused.path)) return false;
-  const path = sessionPanePath(sessionId);
-  if (focused.path === path) return true;
-  const existing = leavesOf(layout).find((l) => l.path === path);
-  if (existing) {
-    stageFocus(existing.id);
-    return true;
-  }
-  tabNavigate(path, "push");
+  if (!tab || !layout) return null;
+  const panes = leavesOf(layout).filter((l) => showsSessions(l.path));
+  return panes.find((l) => l.id === tab.focusedLeafId) ?? (panes.length === 1 ? panes[0] : null);
+}
+
+/**
+ * A session link followed in a pane that doesn't show sessions (a priority's
+ * milestone, a task) opens in the session pane, and the pane it was clicked in
+ * stays as it was. `fromLeafId` defaults to the focused pane, which a click
+ * has just focused. False when there is nothing to redirect: the link
+ * navigates its own pane as usual.
+ */
+export function openLinkInSessionPane(href: string, fromLeafId?: string): boolean {
+  const linked = stageLeafSession(href);
+  const tab = activeTab();
+  if (!linked || !tab?.layout) return false;
+  const from = findLeaf(tab.layout, fromLeafId ?? tab.focusedLeafId ?? "");
+  if (!from || showsSessions(from.path) || !sessionPaneLeaf()) return false;
+  useInboxStore.getState().requestNavigate(linked.sessionId, { scrollToMessageId: linked.messageId ?? null });
+  return openSessionInSessionPane(linked.sessionId, linked.messageId);
+}
+
+/**
+ * Opening a session (the rail, the switcher, Ctrl+J/K, a link in another
+ * pane) on a split stage: the session pane (sessionPaneLeaf) takes focus and
+ * shows it. A conversation pane is pinned to its own id and never reads the
+ * store's current session, so it is re-pointed; an inbox pane follows that
+ * pointer on its own, which the caller moves. A pane already showing the
+ * session is focused rather than doubled. False when there is no session pane
+ * to take it.
+ */
+export function openSessionInSessionPane(sessionId: string, messageId?: string): boolean {
+  const target = sessionPaneLeaf();
+  const tab = activeTab();
+  if (!target || !tab?.layout) return false;
+  const path = sessionPanePath(sessionId, messageId);
+  const existing = leavesOf(tab.layout).find((l) => l.path === path);
+  const pane = existing ?? target;
+  if (pane.id !== tab.focusedLeafId) stageFocus(pane.id);
+  if (!existing && stageLeafSession(target.path)) tabNavigate(path, "push");
   return true;
 }
 

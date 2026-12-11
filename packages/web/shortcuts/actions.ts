@@ -32,6 +32,7 @@ import { checkMilestone } from "../tips/useTips";
 import { menuVerb, noteKeyboardNavigation, noteRowVerbActed, rowVerbIds, watchHoverTarget } from "../lib/hoverTarget";
 import { animatedCloseSessions, animatedHideSessions, fileSessionsAsRest, toggleSessionsLikeFirst } from "../store/undoActions";
 import { switchToWorkbench, sortedWorkbenches } from "../lib/workbenchSwitch";
+import { openSessionInSessionPane, sessionPaneLeaf } from "../lib/stage";
 
 // The session a per-session chord (stash/kill/defer/pin/rename/label) acts on:
 // the row the user sees highlighted. The fleet board's drill-in overlay wins
@@ -75,6 +76,15 @@ export function rowVerbTarget(
   const focused = focusedActionSessionId(store, isOnInboxPage);
   const ids = rowVerbIds(focused);
   return ids.length ? { ids, advance: ids.length === 1 && ids[0] === focused } : null;
+}
+
+// Ctrl+J/K has just moved the store's pointer. On a split stage the session
+// pane takes focus and, when it is a conversation pane (pinned to its own id),
+// shows the session the pointer landed on; an inbox pane follows the pointer.
+function stepSessionPane() {
+  const s = useInboxStore.getState();
+  const id = s.viewingDismissedId ?? s.currentSessionId;
+  if (id) openSessionInSessionPane(id);
 }
 
 // Every input to focusedActionSessionId, whichever page it is read on.
@@ -135,8 +145,9 @@ export function useGlobalShortcutActions() {
 
   useShortcutAction('session.next', useCallback(() => {
     const store = useInboxStore.getState();
-    if (isOnInboxPage) {
+    if (isOnInboxPage || sessionPaneLeaf()) {
       store.navigateDown();
+      stepSessionPane();
     } else {
       const ordered = store.visualOrder();
       if (ordered.length === 0) return;
@@ -149,8 +160,9 @@ export function useGlobalShortcutActions() {
 
   useShortcutAction('session.prev', useCallback(() => {
     const store = useInboxStore.getState();
-    if (isOnInboxPage) {
+    if (isOnInboxPage || sessionPaneLeaf()) {
       store.navigateUp();
+      stepSessionPane();
     } else {
       const ordered = store.visualOrder();
       if (ordered.length === 0) return;
