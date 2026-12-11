@@ -14,7 +14,7 @@
 import { useSyncExternalStore } from "react";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { useInboxStore } from "../../store/inboxStore";
-import { parseRoomKey } from "@codecast/shared/contracts";
+import { channelHuddleMemberIds, parseRoomKey } from "@codecast/shared/contracts";
 import { acceptInvite, declineInvite, holdRing, joinCall, releaseRing, startHuddle } from "./actions";
 import { readJoinPrefs } from "./joinPrefs";
 
@@ -26,14 +26,49 @@ export type HuddleStartRequest = {
   anchorTitle?: string;
   /** Buzz everyone in the channel. */
   ringChannel?: boolean;
-  /** For a channel: how many members the buzz reaches. */
-  channelMemberCount?: number;
+  /** For a channel: who the buzz reaches, the caller included, and whether
+   *  that is the whole team (a public channel has no member list of its own,
+   *  so calls.startHuddle rings every teammate: channelHuddleMemberIds). */
+  channelBuzz?: ChannelBuzz;
   /** What this room's huddle is for, when it is more than "talk here". */
   hint?: string;
   /** Set when the request answers a ring rather than starts a huddle: the
    *  invite row, as myCalls.incoming listed it. */
   answer?: { _id: unknown; room_key: string; from_user?: unknown; from_name?: string };
 };
+
+export type ChannelBuzz = { memberIds: string[]; wholeTeam: boolean };
+
+/** Who a channel's buzz reaches, the same set calls.startHuddle rings;
+ *  undefined until the roster (or a private channel's members) has loaded. */
+export function channelBuzzOf(...args: Parameters<typeof channelHuddleMemberIds>): ChannelBuzz | undefined {
+  const memberIds = channelHuddleMemberIds(...args);
+  if (!memberIds) return undefined;
+  const kind = args[0];
+  return { memberIds, wholeTeam: kind !== "private" && kind !== "dm" && kind !== "community" };
+}
+
+/** The people a channel buzz rings, other than the caller. */
+export function buzzRecipients(buzz: ChannelBuzz, viewerId: string | null | undefined): string[] {
+  return buzz.memberIds.filter((id) => id !== viewerId);
+}
+
+const BUZZ_NAMES_SHOWN = 6;
+
+/**
+ * What a channel huddle's start says it reaches, by name. A public channel's
+ * buzz rings the whole team, including people who never post there (or are
+ * not in the Slack channel it mirrors), so the line says "the whole team" and
+ * names them: otherwise their ringing faces read as strangers in the room.
+ */
+export function channelBuzzLine(buzz: ChannelBuzz, viewerId: string | null | undefined, nameOf: (id: string) => string): string {
+  const names = buzzRecipients(buzz, viewerId).map(nameOf);
+  if (names.length === 0) return "Nobody else to buzz yet";
+  const shown = names.slice(0, BUZZ_NAMES_SHOWN);
+  const rest = names.length - shown.length;
+  const list = rest > 0 ? `${shown.join(", ")} and ${rest} more` : shown.length > 1 ? `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}` : shown[0];
+  return buzz.wholeTeam ? `Buzzes the whole team: ${list}` : `Buzzes ${list}`;
+}
 
 let pending: HuddleStartRequest | null = null;
 // Windows that draw the dialog (the dashboard, the people window). A window

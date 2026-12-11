@@ -6,7 +6,7 @@ import { roomHeldAsBurst } from "../../lib/faces/faceRow";
 import { Headphones, Link2 } from "lucide-react";
 import { useInboxStore, useTrackedStore } from "../../store/inboxStore";
 import { joinCall } from "../../lib/calls/actions";
-import { requestHuddleStart } from "../../lib/calls/huddleStart";
+import { requestHuddleStart, type ChannelBuzz } from "../../lib/calls/huddleStart";
 import { guestDisplayName, parseRoomKey, sessionRoomKey } from "@codecast/shared/contracts";
 import { useGuestsWaiting } from "../../hooks/useLiveRooms";
 import { AvatarImg } from "../../lib/avatarCache";
@@ -131,7 +131,7 @@ export function HuddleButton({
   roomKey,
   ring,
   anchorTitle,
-  channelMemberCount,
+  channelBuzz,
   hint,
   className = "",
   compact = false,
@@ -139,7 +139,8 @@ export function HuddleButton({
   roomKey: string;
   ring?: string[];
   anchorTitle?: string;
-  channelMemberCount?: number;
+  /** For a channel: who its buzz reaches (lib/calls/huddleStart). */
+  channelBuzz?: ChannelBuzz;
   /** What this room's huddle is for, when it is more than "talk here" — the
    *  session room says the agent listens. */
   hint?: string;
@@ -156,7 +157,9 @@ export function HuddleButton({
   const label =
     hint ??
     (isChannel
-      ? "Start a huddle and buzz everyone in the channel"
+      ? channelBuzz?.wholeTeam
+        ? "Start a huddle and buzz the whole team"
+        : "Start a huddle and buzz everyone in the channel"
       : ring?.length
         ? `Start a huddle and ring ${ring.length === 1 ? "them" : "everyone here"}`
         : "Start a huddle here — teammates see it and can join");
@@ -164,10 +167,10 @@ export function HuddleButton({
     <button
       type="button"
       data-huddle-idle
-      disabled={isChannel && channelMemberCount === undefined}
+      disabled={isChannel && channelBuzz === undefined}
       onClick={(e) => {
         e.stopPropagation();
-        requestHuddleStart({ roomKey, toUserIds: ring, anchorTitle, ringChannel: isChannel, channelMemberCount, hint });
+        requestHuddleStart({ roomKey, toUserIds: ring, anchorTitle, ringChannel: isChannel, channelBuzz, hint });
       }}
       className={`flex items-center gap-1 rounded-full border text-sol-text-dim transition-colors hover:border-sol-violet/40 hover:text-sol-violet disabled:opacity-50 ${compact ? "border-sol-border/40 px-1.5 py-1 text-meta font-medium" : "border-sol-border px-2 py-0.5 text-xs"} ${className} modern:h-6 modern:rounded-control modern:py-0`}
       title={label}
@@ -205,7 +208,7 @@ function GuestsWaitingChip(props: Parameters<typeof HuddleButton>[0]) {
   return anyWaiting ? <GuestsWaitingAtDoor {...props} /> : null;
 }
 
-function GuestsWaitingAtDoor({ roomKey, ring, anchorTitle, channelMemberCount, hint, compact }: Parameters<typeof HuddleButton>[0]) {
+function GuestsWaitingAtDoor({ roomKey, ring, anchorTitle, channelBuzz, hint, compact }: Parameters<typeof HuddleButton>[0]) {
   const waiting = useGuestsWaiting().find((r) => r.roomKey === roomKey)?.names ?? NO_NAMES;
   if (waiting.length === 0) return null;
   const line = `${guestDisplayName(waiting[0])}${waiting.length > 1 ? ` and ${waiting.length - 1} more` : ""} ${waiting.length > 1 ? "are" : "is"} waiting to join. Start the huddle to let them in`;
@@ -214,7 +217,7 @@ function GuestsWaitingAtDoor({ roomKey, ring, anchorTitle, channelMemberCount, h
       type="button"
       onClick={(e) => {
         e.stopPropagation();
-        requestHuddleStart({ roomKey, toUserIds: ring, anchorTitle, ringChannel: parseRoomKey(roomKey)?.kind === "channel", channelMemberCount, hint });
+        requestHuddleStart({ roomKey, toUserIds: ring, anchorTitle, ringChannel: parseRoomKey(roomKey)?.kind === "channel", channelBuzz, hint });
       }}
       className={`relative flex items-center gap-1 rounded-full border border-sol-yellow/40 text-sol-yellow transition-colors hover:bg-sol-yellow/10 ${compact ? "px-1.5 py-1 text-meta font-medium" : "px-2 py-0.5 text-xs"} modern:h-6 modern:rounded-control modern:py-0`}
       title={line}
