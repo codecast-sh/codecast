@@ -64,6 +64,16 @@ export function railFilterFields(filter: SavedRailFilter): ChipFilterFields & { 
   return fields;
 }
 
+/** A scope a page imposes on the rail (a project page's own folder) is the
+ *  page's, not the person's: while the filter is exactly that scope, what is
+ *  saved is the person's filter from underneath it, so a reload or a closed
+ *  tab never keeps the page's scope. */
+export type RailPageScope = { imposed: (state: RailFilterState) => boolean; underneath: Pick<SavedRailFilter, "labels" | "projects"> };
+let pageScope: RailPageScope | null = null;
+export function setRailPageScope(scope: RailPageScope | null): void {
+  pageScope = scope;
+}
+
 /** Restore the saved filter into `store` now (before anything paints) and
  *  save every change after. A restored term that points at nothing any more
  *  (a deleted label, a folder no session is in) stays: the Filter button
@@ -81,7 +91,8 @@ export function watchRailFilter<S extends RailFilterState>(store: RailStore<S>, 
       state.activeProjectFilter !== prev.activeProjectFilter || state.activeProjectPath !== prev.activeProjectPath || state.projectFilterExclude !== prev.projectFilterExclude ||
       state.extraProjectFilters !== prev.extraProjectFilters || state.showFavorites !== prev.showFavorites;
     if (!filterChanged) return;
-    const next = savedRailFilterOf(state);
+    const shown = savedRailFilterOf(state);
+    const next = pageScope?.imposed(state) ? { ...shown, labels: pageScope.underneath.labels, projects: pageScope.underneath.projects } : shown;
     const sig = JSON.stringify(next);
     if (sig === last) return;
     last = sig;

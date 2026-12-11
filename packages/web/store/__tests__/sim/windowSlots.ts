@@ -134,6 +134,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/orgSlice.ts:NO_REVERT_TREE_KINDS": CONSTANT,
   "store/prioritiesSlice.ts:PRIORITY_ACTIONS": CONSTANT,
   "store/pendingMessageJournal.ts:sequence": { shared: "process-wide counter: journal stamps stay unique across windows" },
+  "store/railFilterPersist.ts:pageScope": { shared: "the scope a mounted project page imposes on the rail (useProjectInboxScope); the sim mounts no React, so it stays null" },
   "store/stageSplit.ts:idCounter": { shared: "process-wide counter: pane ids stay unique across windows" },
   "store/storeListenerCensus.ts:liveListenerCount": { shared: "dev listener census, read only from the console" },
   "store/idbCache.ts:upgradeBlockedListener": IDB,
