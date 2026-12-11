@@ -93,8 +93,9 @@ export function registerHashedAssets(app: Hono, distDir: string) {
 // that had never installed the worker got the new build.
 //
 // workbox-<hash>.js is deliberately absent: its name carries the hash, so it
-// stays immutable like any other build artifact.
-export const STABLE_ENTRY_POINTS = new Set(["/sw.js", "/registerSW.js", "/manifest.webmanifest"]);
+// stays immutable like any other build artifact. /sw-notifications.js is
+// ours (public/), imported into sw.js under a stable name for the same reason.
+export const STABLE_ENTRY_POINTS = new Set(["/sw.js", "/sw-notifications.js", "/registerSW.js", "/manifest.webmanifest"]);
 
 // Register BEFORE the static file handler: it wraps whatever serves the file
 // and replaces the caching policy on the way out.

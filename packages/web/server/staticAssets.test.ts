@@ -16,6 +16,7 @@ beforeAll(async () => {
   await writeFile(join(dist, "assets", "CommandPalette-DoysUxap.js"), "export const live = 1;\n");
   await writeFile(join(dist, "sw.js"), "// worker\n");
   await writeFile(join(dist, "registerSW.js"), "// register\n");
+  await writeFile(join(dist, "sw-notifications.js"), "// notification clicks\n");
   await writeFile(join(dist, "manifest.webmanifest"), "{}\n");
   await writeFile(join(dist, "workbox-abc12345.js"), "// workbox\n");
   app = new Hono();

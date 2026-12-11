@@ -198,6 +198,8 @@ export default defineConfig(({ mode, command }) => ({
         // Explicitly off: vite-plugin-pwa fills in "index.html" when unset, and that
         // route answers every navigation from the precache ahead of NAVIGATION_ROUTE.
         navigateFallback: null,
+        // Click handling for banners shown through the worker (Android Chrome).
+        importScripts: ["/sw-notifications.js"],
         runtimeCaching: [
           NAVIGATION_ROUTE,
           // Hashed build files the precache leaves out (a grammar, an icon, a
