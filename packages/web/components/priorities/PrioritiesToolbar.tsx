@@ -15,7 +15,7 @@ import { useInboxStore } from "../../store/inboxStore";
 import { workspaceMarkOf } from "../../store/priorityOrder";
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from "../../lib/prioritySections";
 import {
-  MILESTONE_FACETS, MILESTONE_LABEL, SORTS, SORT_LABEL, STATUS_FACETS, STATUS_LABEL, filterPills,
+  GROUP_SHORT, MILESTONE_FACETS, MILESTONE_LABEL, SORTS, SORT_LABEL, SORT_SHORT, STATUS_FACETS, STATUS_LABEL, filterTerms,
   type FacetCounts, type FilterPerson, type MilestoneFacet, type PrioritySort,
 } from "../../lib/priorityFilters";
 import { CLEAR_ALL_FILTERS, type PrioritiesViewPatch, type PrioritiesViewPrefs, type PriorityFiltersState } from "../../hooks/usePriorities";
@@ -63,14 +63,7 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   const { filters, hidden, set } = filtering;
   const toggleHidden = (key: string) => set({ hidden: hidden.includes(key) ? hidden.filter((k) => k !== key) : [...hidden, key] });
   const [searching, setSearching] = useState(false);
-  // What the Filter face names, as the rail names its terms: the search, each filter, each hidden workspace as "Not <name>", then the Show rows that are on.
-  const terms = [
-    ...(filtering.text.trim() ? [`‘${filtering.text.trim()}’`] : []),
-    ...filterPills(filters, people).map((p) => p.label),
-    ...(controls.showChips ? controls.workspaces.filter((w) => off.includes(w.key)).map((w) => `Not ${w.name}`) : []),
-    ...(view.showDone ? ["Done"] : []),
-    ...(view.showPolish ? ["Polish"] : []),
-  ];
+  const terms = filterTerms({ q: filtering.text, filters, people, off, workspaces: controls.workspaces, showDone: view.showDone, showPolish: view.showPolish });
   const clear = () => {
     set(CLEAR_ALL_FILTERS);
     if (view.showDone || view.showPolish) onChange({ show_done: false, show_polish: false });
@@ -195,10 +188,6 @@ const FACE = cn(
   COARSE_TALL,
 );
 
-
-// The menus spell a choice out; the faces keep a short name, as the rail's do.
-const SORT_SHORT: Record<PrioritySort, string> = { rank: "Rank", recent: "Recent", needs_you: "Needs you", critical: "Critical", newest: "Newest" };
-const GROUP_SHORT: Record<GroupBy, string> = { workspace_person: "Workspace, person", person_workspace: "Person, workspace", workspace: "Workspace", none: "None" };
 
 const OPTION = "gap-2 text-xs [@media(pointer:coarse)]:min-h-11";
 const SECTION_LABEL = "text-mark uppercase tracking-wide text-sol-text-dim";
