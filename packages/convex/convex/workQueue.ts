@@ -28,6 +28,7 @@ import { rankPriorityId, startRank } from "./lib/startQueueRank";
 import { positionOf, rankMemo, type RankMemo } from "./lib/priorityGroup";
 import { canAccessConversation } from "./lib/access";
 import { readerFor, type Reader } from "./lib/priorityAccess";
+import { restartSlotClock } from "./lib/fleetSlots";
 import {
   deviceDisplayName,
   isClosedSession,
@@ -124,7 +125,7 @@ async function startQueued(ctx: Ctx, conv: Doc<"conversations">, device: string 
   await leaveStartQueue(ctx, conv);
   // A fleet worker's start window begins now, not when it took its slot and
   // queued here (subagentFleet atRest).
-  if (conv.subagent_slot === "running") await ctx.db.patch(conv._id, { subagent_slot_at: now });
+  await restartSlotClock(ctx, conv, now);
   let commandId: Id<"daemon_commands"> | null = null;
   try {
     commandId = await enqueueStartSession(ctx, conv.user_id, {
