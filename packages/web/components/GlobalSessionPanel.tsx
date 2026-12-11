@@ -3308,6 +3308,7 @@ function SessionListPanelImpl({
           dropSessionOnLabel={dropSessionOnLabel}
           countRows={favoritesView ? allFavorites : chipCountRows}
           bucketByConv={bucketByConv}
+          subsByParent={globalSubByParent}
           showTeam={!favoritesView}
           teamScope={inboxScope === "team"}
           onTeamScope={(on) => s.updateClientUI({ inbox_scope: on ? "team" : "mine" })}

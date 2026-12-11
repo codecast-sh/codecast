@@ -6042,7 +6042,9 @@ export function flatViewSessions(
     const fresh = list.filter((s) => !frozenIds.has(s._id)); // new since the snapshot, still in live order
     ordered = [...frozen, ...fresh];
   }
-  const hoisted = hoistNestedUnderParent(dropOrphanSubagents(opts.chipMatches ? ordered.filter(opts.chipMatches) : ordered, opts.focusedId, opts.nestWorkers), opts.nestWorkers);
+  // The chip filter keeps a card whose nested session matches, as every other view does (chipFilterSection).
+  const chipped = opts.chipMatches ? chipFilterSection(ordered, subsByParent, opts.chipMatches) : ordered;
+  const hoisted = hoistNestedUnderParent(dropOrphanSubagents(chipped, opts.focusedId, opts.nestWorkers), opts.nestWorkers);
   const keepOwned = (s: InboxSession) => s._id === opts.focusedId || (opts.showSubagents && (opts.keepSub?.(s) ?? true));
   return nestOwnedChildren(hoisted, subsByParent, keepOwned);
 }

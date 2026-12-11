@@ -13,8 +13,17 @@ const restoreGlobals = replaceGlobals({
   document: dom.window.document,
   navigator: dom.window.navigator,
   HTMLElement: dom.window.HTMLElement,
+  HTMLButtonElement: dom.window.HTMLButtonElement,
+  HTMLInputElement: dom.window.HTMLInputElement,
   Element: dom.window.Element,
   Node: dom.window.Node,
+  Event: dom.window.Event,
+  CustomEvent: dom.window.CustomEvent,
+  MouseEvent: dom.window.MouseEvent,
+  PointerEvent: (dom.window as any).PointerEvent ?? dom.window.MouseEvent,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  FocusEvent: dom.window.FocusEvent,
+  DOMRect: dom.window.DOMRect,
   MutationObserver: dom.window.MutationObserver,
   ResizeObserver: class { observe() {} disconnect() {} },
   IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
@@ -220,4 +229,46 @@ test("an account with only the legacy Status view and oldest first: every status
   expect(within(oldest, ["e", "f", "g"])).toEqual(within(newest, ["e", "f", "g"]).reverse());
   expect(within(oldest, ["a", "b", "c", "d", "i"])).toEqual(within(newest, ["a", "b", "c", "d", "i"]).reverse());
   expect(oldest.map(tagOf).indexOf("h")).toBe(newest.map(tagOf).indexOf("h"));
+});
+
+// A subagent nested under i matches launch while i does not: the list keeps
+// i's card for it (chipFilterSection), and every count the Filter menu shows
+// is that many cards, for a plain click and for a ⇧-click alike.
+for (const group of ["none", "status", "bucket"] as InboxGroup[]) test(`${group}: a card kept by its nested session counts in the Filter menu's totals and ⇧ previews`, async () => {
+  const w = dom.window as any;
+  seed(group, "recent", false);
+  const st = useInboxStore.getState() as any;
+  const sub = { ...row("j", 30, 1, null, "idle"), parent_conversation_id: id("i"), is_subagent: true, title: "Sub of i" };
+  useInboxStore.setState({
+    sessions: { ...st.sessions, [sub._id]: sub },
+    bucketAssignments: { ...st.bucketAssignments, "ba-j": { _id: "ba-j", conversation_id: sub._id, bucket_id: LAUNCH, updated_at: NOW } },
+    clientState: { ui: { ...st.clientState.ui, show_subagents: false } },
+  } as any);
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => root.render(<MemoryRouter initialEntries={["/inbox"]}><SessionListPanel activeSessionId={null} /></MemoryRouter>));
+  const cards = () => [...new Set([...host.querySelectorAll("[data-session-id]")].filter((el) => !el.parentElement?.closest("[data-session-id]")).map((el) => tagOf(el.getAttribute("data-session-id")!)))].sort();
+  const openMenu = () => act(async () => { host.querySelector<HTMLElement>("[data-sv-filter-button]")!.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  const labelRow = (b: string) => document.querySelector<HTMLElement>(`[data-filter-label="${b}"]`)!;
+  try {
+    await openMenu();
+    const total = Number(labelRow(LAUNCH).querySelector("[data-filter-count]")!.textContent);
+    await act(async () => labelRow(LAUNCH).click());
+    // a, b, f, h carry the label; i stays for its subagent.
+    expect(cards()).toEqual(["a", "b", "f", "h", "i"]);
+    expect(total).toBe(5);
+
+    await act(async () => useInboxStore.getState().setChipFilter([], []));
+    await openMenu();
+    await act(async () => { window.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Shift", shiftKey: true })); });
+    const preview = Number(labelRow(LAUNCH).querySelector("[data-filter-preview]")!.textContent);
+    await act(async () => { labelRow(LAUNCH).dispatchEvent(new w.MouseEvent("click", { bubbles: true, shiftKey: true })); });
+    await act(async () => { window.dispatchEvent(new w.KeyboardEvent("keyup", { key: "Shift", shiftKey: false })); });
+    expect(cards().length).toBe(preview);
+    expect(preview).toBe(5);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
 });
