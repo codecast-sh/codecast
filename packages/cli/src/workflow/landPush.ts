@@ -1,0 +1,28 @@
+// The push that moves the default branch at a direct landing (`cast ship land`, mergeStation.ts). With no token
+// command it is the machine's own `git push origin`. With one (`--push-token-command`, a repository whose branch rules
+// let only one GitHub App move it) the command prints an installation token, and this one push goes to the
+// repository's https URL as that App: the token rides in an Authorization header set through GIT_CONFIG_COUNT
+// environment variables, so it is never in argv, a remote URL or a file. Every other git call keeps the machine's login.
+
+import type { Exec } from "../lineMerge.js";
+
+type Ran = { status: number; stdout: string; stderr: string };
+
+/** The environment that makes one git command send `token` to github.com as an App installation. */
+export function tokenPushEnv(token: string): Record<string, string> {
+  const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+  return { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader", GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${basic}`, GIT_TERMINAL_PROMPT: "0" };
+}
+
+/** Push `tip` onto `into`; a refusal says why without ever printing what the token command printed. */
+export function pushDefaultBranch(exec: Exec, at: string, o: { tip: string; into: string; repository?: string | null; tokenCommand?: string | null }): Ran {
+  const ref = `${o.tip}:refs/heads/${o.into}`;
+  if (!o.tokenCommand) return exec("git", ["push", "origin", ref], at, { CODECAST_SHIP_PUSH: "1" });
+  if (!o.repository) return { status: 2, stdout: "", stderr: "no GitHub repository is named for this checkout's origin, so there is nowhere to push with the token" };
+  const minted = exec("bash", ["-c", o.tokenCommand], at);
+  const token = minted.stdout.trim().split("\n").pop()?.trim() ?? "";
+  if (minted.status !== 0 || !token || /\s/.test(token)) {
+    return { status: 2, stdout: "", stderr: `the push token command ${minted.status !== 0 ? `exited ${minted.status}` : "printed no token"}, so nothing was pushed` };
+  }
+  return exec("git", ["push", `https://github.com/${o.repository}.git`, ref], at, { CODECAST_SHIP_PUSH: "1", ...tokenPushEnv(token) });
+}
