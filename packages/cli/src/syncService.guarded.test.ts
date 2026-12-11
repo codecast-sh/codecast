@@ -22,8 +22,27 @@ describe("SyncService.guarded", () => {
 
   it("does not treat transient server errors as auth errors", async () => {
     const sync = makeSync();
-    const transient = new Error("invalid token (Request ID: abc123)");
-    await expect((sync as any).guarded(async () => { throw transient; })).rejects.toBe(transient);
+    for (const text of [
+      "[Request ID: 06bf526a48c37932] Server Error",
+      "[CONVEX M(conversations:createConversation)] [Request ID: abc] Server Error\nUncaught Error: Function execution timed out (maximum duration: 1s)\n",
+      "[Request ID: abc] Server Error\nUncaught Error: OptimisticConcurrencyControlFailure\n",
+    ]) {
+      const transient = new Error(text);
+      await expect((sync as any).guarded(async () => { throw transient; })).rejects.toBe(transient);
+    }
+  });
+
+  // The exact text ConvexHttpClient throws for a rejected token (prod, 2026-12-10).
+  // The Request ID / Server Error prefix wraps every server throw, auth ones included.
+  it("maps a server-thrown auth failure to AuthExpiredError despite the transport prefix", async () => {
+    const sync = makeSync();
+    for (const text of [
+      "[Request ID: 9a2ddc9e2d13ec6a] Server Error\nUncaught Error: Authentication failed: invalid token or session\n    at handler [as handler] (../../convex/conversations.ts:1502:13)\n",
+      "[CONVEX M(conversations:createConversation)] [Request ID: abc] Server Error\nUncaught Error: Authentication failed: invalid token or session\n",
+      '[Request ID: abc] Server Error\nUncaught ConvexError: {"code":"UNAUTHENTICATED","message":"Unauthorized"}\n',
+    ]) {
+      await expect((sync as any).guarded(async () => { throw new Error(text); })).rejects.toBeInstanceOf(AuthExpiredError);
+    }
   });
 
   it("passes the resolved value through", async () => {
