@@ -351,12 +351,15 @@ describe("openSessionInSessionPane", () => {
     expect(activeTab().path).toBe(`/conversation/${B}`);
   });
 
-  it("focuses the inbox pane beside a focused priorities pane", () => {
+  it("focuses the inbox pane beside a focused priorities pane, naming the new session first", () => {
+    // The inbox re-asserts its ?s= on the store when it gains focus: a stale
+    // one snapped the view back to the session it showed before.
     split("/priorities", `/inbox?s=${A}`);
     focusPane(0);
     expect(openSessionInSessionPane(B)).toBe(true);
-    expect(paths()).toEqual(["/priorities", `/inbox?s=${A}`]);
+    expect(paths()).toEqual(["/priorities", `/inbox?s=${B}`]);
     expect(focusedIndex()).toBe(1);
+    expect(activeTab().path).toBe(`/inbox?s=${B}`);
   });
 
   it("leaves the choice to the person when two panes could take it", () => {
@@ -381,6 +384,13 @@ describe("openSessionInSessionPane", () => {
     stageNavigateLeaf(leavesOf(activeTab().layout!)[0].id, `/conversation/${B}`, "push");
     expect(paths()).toEqual(["/priorities", `/conversation/${B}`]);
     expect(focusedIndex()).toBe(1);
+  });
+
+  it("a page's own replace to a session stays in its pane", () => {
+    split("/priorities", `/conversation/${A}`);
+    focusPane(0);
+    stageNavigateLeaf(leavesOf(activeTab().layout!)[0].id, `/conversation/${B}`, "replace");
+    expect(paths()).toEqual([`/conversation/${B}`, `/conversation/${A}`]);
   });
 
   it("a session link with no session pane beside it navigates its own pane", () => {
