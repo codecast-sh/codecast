@@ -382,10 +382,14 @@ export function requestStagePlacement(path: string, title?: string): boolean {
   return true;
 }
 
-/** A pane that shows sessions: a conversation pane, or the inbox (which shows
- *  the store's current session). */
+/** One decision's page (/decisions/sd-12), not the queue or a stack. */
+const isDecisionPath = (path: string) => /^\/decisions\/(?!stacks(?:\/|$))[^/]+$/.test(pathnameOf(path));
+
+/** A pane that shows sessions: a conversation pane, the inbox (which shows
+ *  the store's current session), or a decision, which reads like a session
+ *  and is worked through in the same pane. */
 function showsSessions(path: string): boolean {
-  return stageLeafSession(path) !== null || isInboxRoute(pathnameOf(path));
+  return stageLeafSession(path) !== null || isInboxRoute(pathnameOf(path)) || isDecisionPath(path);
 }
 
 /**
@@ -407,25 +411,31 @@ export function sessionPaneLeaf(): StageLeaf | null {
 }
 
 /**
- * A session link followed in a pane that doesn't show sessions (a priority's
- * milestone, a task) opens in the session pane, and the pane it was clicked in
- * stays as it was. `fromLeafId` defaults to the focused pane, which a click
- * has just focused. False when there is nothing to redirect: the link
- * navigates its own pane as usual.
+ * A session or decision link followed in a pane that doesn't show sessions (a
+ * priority's milestone, a task, the rail with priorities focused) opens in the
+ * session pane, and the pane it was clicked in stays as it was. `fromLeafId`
+ * defaults to the focused pane, which a click has just focused. False when
+ * there is nothing to redirect: the link navigates its own pane as usual.
  */
 export function openLinkInSessionPane(href: string, fromLeafId?: string): boolean {
   const linked = stageLeafSession(href);
   const tab = activeTab();
-  if (!linked || !tab?.layout) return false;
+  if ((!linked && !isDecisionPath(href)) || !tab?.layout) return false;
   const from = findLeaf(tab.layout, fromLeafId ?? tab.focusedLeafId ?? "");
   const target = sessionPaneLeaf();
   if (!from || !target || showsSessions(from.path)) return false;
+  if (!linked) {
+    const existing = leavesOf(tab.layout).find((l) => l.path === href);
+    stageFocus((existing ?? target).id);
+    if (!existing) tabNavigate(href, "push");
+    return true;
+  }
   // The rail's pointer follows, as for a rail click. An inbox pane also takes
   // the message to scroll to from requestNavigate, which only an inbox reads;
   // a conversation pane takes it from its path.
   const st = useInboxStore.getState();
-  if (stageLeafSession(target.path)) st.navigateToSession(linked.sessionId);
-  else st.requestNavigate(linked.sessionId, { scrollToMessageId: linked.messageId ?? null });
+  if (isInboxRoute(pathnameOf(target.path))) st.requestNavigate(linked.sessionId, { scrollToMessageId: linked.messageId ?? null });
+  else st.navigateToSession(linked.sessionId);
   return openSessionInSessionPane(linked.sessionId, linked.messageId);
 }
 
@@ -433,7 +443,8 @@ export function openLinkInSessionPane(href: string, fromLeafId?: string): boolea
  * Opening a session (the rail, the switcher, Ctrl+J/K, a link in another
  * pane) on a split stage: the session pane (sessionPaneLeaf) takes focus and
  * shows it. A conversation pane is pinned to its own id and never reads the
- * store's current session, so it is re-pointed; an inbox pane follows that
+ * store's current session, so it is re-pointed (so is a pane showing a
+ * decision); an inbox pane follows that
  * pointer on its own, which the caller moves. A pane already showing the
  * session is focused rather than doubled. False when there is no session pane
  * to take it.
@@ -442,7 +453,7 @@ export function openSessionInSessionPane(sessionId: string, messageId?: string):
   const target = sessionPaneLeaf();
   const tab = activeTab();
   if (!target || !tab?.layout) return false;
-  const isInbox = !stageLeafSession(target.path);
+  const isInbox = isInboxRoute(pathnameOf(target.path));
   // A focused inbox shows the store's pointer, which the caller has moved: it
   // keeps focus, even onto a session a pinned conversation pane beside it
   // shows. Jumping there handed that pane the next Ctrl+J and re-pointed it.
@@ -542,30 +553,45 @@ export function openBeside(path: string, opts?: { reuse?: boolean }): boolean {
   return true;
 }
 
+/** The pane an Option-click opens into: on a two-pane stage, the one not
+ *  focused (a click focuses the pane it lands in, so that is "the other
+ *  pane"); otherwise the tab's stable beside pane, if it is open. */
+function besideTarget(tab: AppTab): StageLeaf | null {
+  const leaves = tab.layout ? leavesOf(tab.layout) : [];
+  if (leaves.length === 2) return leaves.find((l) => l.id !== tab.focusedLeafId) ?? null;
+  return findLeaf(tab.layout, besideLeafId(tab.id));
+}
+
+/** What the link menu calls the Option-click destination right now. */
+export function besideLabel(): string {
+  const tab = activeTab();
+  return tab?.layout && leavesOf(tab.layout).length === 2 ? "Open in other pane" : "Open beside";
+}
+
 /**
- * The Option-click form of "beside": ONE stable target pane per tab, and
- * what is on stage does not move. The first gesture opens the target pane
- * (besideLeafId) beside the stage; every later one re-points that same pane.
- * The pane opens UNFOCUSED, so the focused leaf, `tab.path` and the URL stay
- * exactly as they were: the page the reader clicked in neither re-renders
- * for a focus change nor sees its address rewritten. A path already on
- * stage is left where it is — nothing to open, nothing to move.
+ * The Option-click form of "beside", and what is on stage does not move. On
+ * a two-pane stage it re-points the other pane (priorities beside a session:
+ * a task Option-clicked in priorities replaces the session). Otherwise the
+ * first gesture opens ONE stable target pane (besideLeafId) beside the stage
+ * and every later one re-points it. The target is never focused, so the
+ * focused leaf, `tab.path` and the URL stay exactly as they were: the page
+ * the reader clicked in neither re-renders for a focus change nor sees its
+ * address rewritten. A path already on stage is left where it is — nothing
+ * to open, nothing to move.
  */
 function openBesideReused(tab: AppTab, path: string): boolean {
   const st = useInboxStore.getState();
-  const targetId = besideLeafId(tab.id);
-  const target = findLeaf(tab.layout, targetId);
+  if (leavesOf(tab.layout).some((l) => l.path === path)) return true;
+  const target = besideTarget(tab);
   if (target) {
-    if (target.path !== path) {
-      st.stageSetLeafPath(targetId, path);
-      leafVisits.delete(targetId); // opens afresh: its old trail is not this one's
-      // Re-pointing the focused pane moves `tab.path`; mirror it (a no-op
-      // when the target is unfocused, the ordinary case).
-      syncUrl();
-    }
+    st.stageSetLeafPath(target.id, path);
+    leafVisits.delete(target.id); // opens afresh: its old trail is not this one's
+    // Re-pointing the focused pane moves `tab.path`; mirror it (a no-op
+    // when the target is unfocused, the ordinary case).
+    syncUrl();
     return true;
   }
-  if (leavesOf(tab.layout).some((l) => l.path === path)) return true;
+  const targetId = besideLeafId(tab.id);
   const leafId = st.stageInsertLeaf("root", "right", path, { id: targetId, focus: false });
   if (!leafId) return false;
   firstSplitMilestone();

@@ -2,7 +2,7 @@ import { replaceGlobals } from "../../test-helpers/globals";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore, type AppTab } from "../../store/inboxStore";
 import { besideLeafId, leavesOf, seedLeafId } from "../../store/stageSplit";
-import { nextFromSessionPane, openBeside, openBrowserPane, openSessionInSessionPane, paneSessionId, performStageDrop, sessionPaneLeaf, sessionPanePath, stageLeafSession, stageNavigateLeaf, stageRenderLayout } from "../stage";
+import { besideLabel, nextFromSessionPane, openBeside, openLinkInSessionPane, openBrowserPane, openSessionInSessionPane, paneSessionId, performStageDrop, sessionPaneLeaf, sessionPanePath, stageLeafSession, stageNavigateLeaf, stageRenderLayout } from "../stage";
 import { parseBrowserRoute } from "../browserPane";
 
 // performStageDrop is the one entry point every drag source funnels into;
@@ -282,6 +282,35 @@ describe("openBeside — the reused Option-click target", () => {
     expect(activeTab()).toBe(before);
   });
 
+  it("on a two-pane stage re-points the other pane, focus staying where the click was", () => {
+    // Priorities beside a session: a task Option-clicked in priorities
+    // replaces the session rather than opening a third pane.
+    state().stageInsertLeaf("root", "right", "/conversation/jx78fqbv9gb9kkj14ehq4fhcx98hqhjf");
+    const [left] = leavesOf(activeTab().layout!);
+    state().stageFocusLeaf(left.id);
+    expect(besideLabel()).toBe("Open in other pane");
+    expect(openBeside("/tasks/ct-1", { reuse: true })).toBe(true);
+    const t = activeTab();
+    expect(leavesOf(t.layout).map((l) => l.path)).toEqual(["/tasks", "/tasks/ct-1"]);
+    expect(t.focusedLeafId).toBe(left.id);
+    expect(t.path).toBe("/tasks");
+  });
+
+  it("targets whichever pane the click was not in, the beside pane included", () => {
+    openBeside("/docs", { reuse: true });
+    state().stageFocusLeaf(besideLeafId("t1"));
+    expect(openBeside("/plans", { reuse: true })).toBe(true);
+    expect(leavesOf(activeTab().layout).map((l) => l.path)).toEqual(["/plans", "/docs"]);
+    expect(activeTab().focusedLeafId).toBe(besideLeafId("t1"));
+  });
+
+  it("is called Open beside when it would add a pane", () => {
+    expect(besideLabel()).toBe("Open beside");
+    state().stageInsertLeaf("root", "right", "/docs");
+    state().stageInsertLeaf("root", "right", "/plans");
+    expect(besideLabel()).toBe("Open beside");
+  });
+
   it("the ordinary open beside still adds and focuses a fresh pane", () => {
     openBeside("/docs");
     openBeside("/plans");
@@ -434,6 +463,51 @@ describe("openSessionInSessionPane", () => {
       expect(nextFromSessionPane(1)).toBeUndefined();
       split("/priorities", "/conversation/jx7aaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
       expect(nextFromSessionPane(1)).toBeUndefined();
+    });
+  });
+
+  describe("decisions", () => {
+    const D = "/decisions/sd-12";
+
+    it("a decision link from priorities opens in the session pane, keeping priorities", () => {
+      split("/priorities", `/conversation/${A}`);
+      focusPane(0);
+      stageNavigateLeaf(leavesOf(activeTab().layout!)[0].id, D, "push");
+      expect(paths()).toEqual(["/priorities", D]);
+      expect(focusedIndex()).toBe(1);
+      expect(activeTab().path).toBe(D);
+    });
+
+    it("the rail's decision link (no pane named) takes the same route", () => {
+      split("/priorities", `/conversation/${A}`);
+      focusPane(0);
+      expect(openLinkInSessionPane(D)).toBe(true);
+      expect(paths()).toEqual(["/priorities", D]);
+    });
+
+    it("a pane showing a decision is the session pane: the next session re-points it", () => {
+      split("/priorities", D);
+      focusPane(0);
+      expect(sessionPaneLeaf()?.path).toBe(D);
+      useInboxStore.getState().navigateToSession(B);
+      expect(openSessionInSessionPane(B)).toBe(true);
+      expect(paths()).toEqual(["/priorities", `/conversation/${B}`]);
+      expect(focusedIndex()).toBe(1);
+    });
+
+    it("a decision beside a conversation makes two session panes: the person chooses", () => {
+      split("/priorities", `/conversation/${A}`, D);
+      focusPane(0);
+      expect(sessionPaneLeaf()).toBeNull();
+      expect(openLinkInSessionPane("/decisions/sd-13")).toBe(false);
+    });
+
+    it("the decision queue and stacks are not decisions", () => {
+      split("/priorities", `/conversation/${A}`);
+      focusPane(0);
+      expect(openLinkInSessionPane("/decisions")).toBe(false);
+      expect(openLinkInSessionPane("/decisions/stacks/st-3")).toBe(false);
+      expect(paths()).toEqual(["/priorities", `/conversation/${A}`]);
     });
   });
 
