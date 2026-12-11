@@ -1,10 +1,11 @@
-// A priority's DONE and POLISH heads (components/priorities/PriorityBlock
-// Milestones), mounted in jsdom over the list's fixtures. Proves: opening or
-// closing a section from the keyboard keeps focus on the head that was
-// pressed, the very same element (never remounted), so the next Space or
-// Enter acts again; for Done, and for Polish with Done open and closed.
+// A priority's Done and Polish milestones behind the Filter menu's Show rows
+// (components/priorities/PrioritiesToolbar, PriorityBlock Milestones),
+// mounted in jsdom over the list's fixtures. Proves: a Show row's press
+// leaves the menu open on that same option, so the next press acts again;
+// the milestones it adds are drawn inline after the open ones and the open
+// ones keep their elements (never remounted) as Show turns on and off.
 // Run: cd packages/web && bun test --isolate components/priorities/PrioritySections.mount.test.tsx
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { installDom, installMissingBackend, seedViewer } from "../../test-helpers/missingBackend";
 
 installDom("https://app.test/priorities");
@@ -15,6 +16,7 @@ await seedViewer();
 
 const React = await import("react");
 const { act } = React as any;
+const { useInboxStore } = await import("../../store/inboxStore");
 const { DAY, NOW, block, mount, row, step, view } = await import("../../test-helpers/prioritiesList");
 
 const r = row(21, "Sections", 1, [
@@ -23,55 +25,49 @@ const r = row(21, "Sections", 1, [
   step("p1", "Polish open", "polish"),
 ], { links: [] });
 
-/** A keyboard press on a focused button: the key, then the click a browser sends for Enter or Space. */
-const press = (el: HTMLElement, key: "Enter" | " ") => act(async () => {
-  el.dispatchEvent(new (window as any).KeyboardEvent("keydown", { key, bubbles: true }));
-  el.click();
-});
+afterEach(() => useInboxStore.setState((s: any) => ({ clientState: { ...s.clientState, ui: { ...s.clientState.ui, priorities_view: undefined } } })));
 
-test("Enter on DONE opens it and focus stays on that same head; Space then closes it", async () => {
+const press = (el: Element) => act(async () => { (el as HTMLElement).click(); });
+const option = (id: string) => document.querySelector(`[data-filter-option="${id}"]`) as HTMLElement;
+const drawn = (b: Element) => [...b.querySelectorAll("li[data-milestone]")].map((li) => li.getAttribute("data-milestone"));
+
+test("a Show row's press keeps the menu open on that option, and the next press turns it off again", async () => {
   const page = await mount(view({ rows: [r] }));
   try {
     const b = block(page.container, "pri-21");
-    const done = b.querySelector('[data-section="done"]') as HTMLElement;
-    done.focus();
-    await press(done, "Enter");
-    expect(b.querySelector('[data-section-open="done"]')).not.toBeNull();
-    expect(b.querySelector('[data-section="done"]')).toBe(done);
-    expect(document.activeElement).toBe(done);
-    await press(done, " ");
-    expect(b.querySelector('[data-section-open="done"]')).toBeNull();
-    expect(document.activeElement).toBe(done);
+    expect(drawn(b)).toEqual(["s1"]);
+    await act(async () => { page.container.querySelector("[data-filter-menu]")!.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    // Each Show row counts what it would add.
+    expect(option("show:done").querySelector("[data-filter-count]")!.textContent).toBe("1");
+    expect(option("show:polish").querySelector("[data-filter-count]")!.textContent).toBe("1");
+    const done = option("show:done");
+    await press(done);
+    expect(option("show:done")).toBe(done);
+    expect(done.getAttribute("aria-checked")).toBe("true");
+    expect(drawn(b)).toEqual(["s1", "s2"]);
+    await press(done);
+    expect(done.getAttribute("aria-checked")).toBe("false");
+    expect(drawn(b)).toEqual(["s1"]);
   } finally {
     await page.unmount();
   }
 }, 60_000);
 
-test("POLISH keeps focus too, with DONE closed and with DONE open", async () => {
+test("the open milestones keep their elements as Done and Polish turn on and off", async () => {
   const page = await mount(view({ rows: [r] }));
   try {
     const b = block(page.container, "pri-21");
-    const polish = b.querySelector('[data-section="polish"]') as HTMLElement;
-    // Done closed: Polish leaves the shared line for its own.
-    polish.focus();
-    await press(polish, "Enter");
-    expect(b.querySelector('[data-section-open="polish"]')).not.toBeNull();
-    expect(document.activeElement).toBe(polish);
-    await press(polish, " ");
-    expect(document.activeElement).toBe(polish);
-    // Done open: Polish opens and closes below it.
-    const done = b.querySelector('[data-section="done"]') as HTMLElement;
-    done.focus();
-    await press(done, "Enter");
-    expect(document.activeElement).toBe(done);
-    polish.focus();
-    await press(polish, "Enter");
-    expect(b.querySelector('[data-section-open="polish"]')).not.toBeNull();
-    expect(b.querySelector('[data-section="polish"]')).toBe(polish);
-    expect(document.activeElement).toBe(polish);
-    await press(polish, " ");
-    expect(b.querySelector('[data-section-open="polish"]')).toBeNull();
-    expect(document.activeElement).toBe(polish);
+    const open = b.querySelector('li[data-milestone="s1"]');
+    await act(async () => { page.container.querySelector("[data-filter-menu]")!.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    await press(option("show:polish"));
+    expect(drawn(b)).toEqual(["s1", "p1"]);
+    await press(option("show:done"));
+    expect(drawn(b)).toEqual(["s1", "p1", "s2"]);
+    const polish = b.querySelector('li[data-milestone="p1"]');
+    await press(option("show:done"));
+    expect(drawn(b)).toEqual(["s1", "p1"]);
+    expect(b.querySelector('li[data-milestone="s1"]')).toBe(open);
+    expect(b.querySelector('li[data-milestone="p1"]')).toBe(polish);
   } finally {
     await page.unmount();
   }

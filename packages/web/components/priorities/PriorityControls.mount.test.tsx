@@ -221,12 +221,14 @@ test("Person, then workspace: a drag reorders within its workspace, rides movePr
   }
 }, 60_000);
 
-test("a chip turned off stays off when the page is drawn again from the store", async () => {
+test("a workspace turned off in the Filter menu stays off when the page is drawn again from the store", async () => {
   useInboxStore.getState().syncTable("priorities", [...rows(), PERSONAL] as any);
   setView(undefined);
+  const personal = () => document.querySelector(`[data-filter-option="ws:user:${VIEWER_ID}"]`) as HTMLElement;
   const first = await mount(<Live />);
   try {
-    await press(document.querySelector(`[data-workspace-chip="user:${VIEWER_ID}"]`)!);
+    await key(document.querySelector("[data-filter-menu]")!, "Enter");
+    await press(personal());
     expect(block("pri-7")).toBeNull();
     expect(await dispatched("updateClientUI")).not.toEqual([]);
   } finally {
@@ -234,7 +236,9 @@ test("a chip turned off stays off when the page is drawn again from the store", 
   }
   const again = await mount(<Live />);
   try {
-    expect(document.querySelector(`[data-workspace-chip="user:${VIEWER_ID}"]`)!.getAttribute("aria-pressed")).toBe("false");
+    expect(document.querySelector("[data-filter-face-text]")!.textContent).toBe("Not Personal");
+    await key(document.querySelector("[data-filter-menu]")!, "Enter");
+    expect(personal().getAttribute("aria-checked")).toBe("false");
     expect(block("pri-7")).toBeNull();
     expect(block("pri-1")).not.toBeNull();
   } finally {
@@ -268,10 +272,9 @@ test("a check-off leaves the open milestones (or the active list), and its recei
   const { performUndo } = await import("../../store/undoStack");
   const page = await mount(<Live />);
   try {
-    // A milestone (one of two critical ones): into DONE, then back open and the pass's again.
+    // A milestone (one of two critical ones): off the row with the done ones (drawn only while Done shows), then back open and the pass's again.
     await choose(line("pri-1", "s1").querySelector('[data-milestone-menu="s1"]')!, '[data-act="step-done"]');
     expect(line("pri-1", "s1")).toBeNull();
-    expect(block("pri-1").querySelector('[data-section="done"]')!.textContent).toBe("Done 1");
     const undoStep = undoButtons.get("Marked “Work the open eval requests” done");
     expect(undoStep).toBeDefined();
     await act(async () => undoStep!());
@@ -369,7 +372,8 @@ test("a milestone's ⋯: Done, Rename in place, Move to polish and Correct… pa
     const menu = () => line("pri-1", "s1").querySelector('[data-milestone-menu="s1"]')!;
     await choose(menu(), '[data-act="step-done"]');
     expect(stored("pri-1").steps[0].done).toBe(true);
-    expect(block("pri-1").querySelector('[data-section="done"]')!.textContent).toBe("Done 1");
+    // Done, it leaves the row: done milestones are drawn only while the Filter menu shows them.
+    expect(line("pri-1", "s1")).toBeNull();
     expect(await dispatched("setPriorityStepDone")).toEqual([["pri-1", "s1", true]]);
 
     const ship = () => line("pri-2", "s1").querySelector('[data-milestone-menu="s1"]')!;
@@ -503,8 +507,7 @@ test("the page: a milestone's ⋯ writes as on the list, and the header's ⋯ ho
     await page.waitFor(() => !!page.container.querySelector("[data-milestones]"));
     await choose(page.container.querySelector('[data-milestones] [data-milestone-menu="s1"]')!, '[data-act="step-done"]');
     expect(stored("pri-2").steps[0].done).toBe(true);
-    // No sections on the page: the done milestone stays in the one list, last, still open.
-    expect(page.container.querySelector("[data-milestones] [data-section]")).toBeNull();
+    // The page draws every milestone in one list: the done one stays, last, still open.
     const s1 = () => page.container.querySelector('[data-milestones] li[data-milestone="s1"]')!;
     expect(s1().getAttribute("data-state")).toBe("done");
     expect(page.container.querySelector("[data-milestones] li[data-milestone]:last-child")).toBe(s1());
@@ -601,7 +604,6 @@ test("a refused write takes back only what it painted, keeps a server push that 
     // The receipt's toast is up already: wait for the refusal's.
     await page.waitFor(() => stored("pri-3").steps[0].done === false && !!line("pri-3", "s1") && toasts.length > 1);
     expect(stored("pri-3").steps[0].done).toBe(false);
-    expect(block("pri-3").querySelector('[data-section="done"]')).toBeNull();
     expect(stored("pri-2").title).toBe("One ship flow, renamed by the pass");
     expect(block("pri-2").textContent).toContain("One ship flow, renamed by the pass");
     // The check-off's receipt, then why the server refused it.

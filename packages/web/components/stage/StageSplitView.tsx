@@ -37,6 +37,8 @@ import { TabParamsCtx } from "../../lib/tabParams";
 import { SessionPane } from "./SessionPane";
 import { PageIcon } from "../RecentVisitRow";
 import { ErrorBoundary } from "../ErrorBoundary";
+import { PaneStripSlotCtx, type PaneStripHead } from "./paneStripSlot";
+import { useEventListener } from "../../hooks/useEventListener";
 import { teamMembersOf } from "../../lib/activeTeam";
 
 // What a pane's strip should CALL itself. A section pane is its section
@@ -93,20 +95,42 @@ function PaneGrip({ leafId, path }: { leafId: string; path: string }) {
 
 // The strip is the pane's window title AND its drag handle: grab it to move
 // the pane to another position (the drop layer treats it as a move).
-function PaneStrip({ leafId, path, focused }: { leafId: string; path: string; focused: boolean }) {
-  const title = usePaneTitle(path);
+function PaneStrip({ leafId, path, focused, slotRef, head }: { leafId: string; path: string; focused: boolean; slotRef: (el: HTMLElement | null) => void; head: PaneStripHead | null }) {
+  const named = usePaneTitle(path);
+  // The page's own header names the strip when it moved into it (its plan, run or call title, and its count).
+  const title = head?.title || named;
+  // A press on the page's controls in the slot is a click, never a pane drag. They are portaled in,
+  // so React's events never pass through the strip: watch the DOM's own pointerdown.
+  const [stripEl, setStripEl] = useState<HTMLDivElement | null>(null);
+  const pressedInSlot = useRef(false);
+  useEventListener("pointerdown", (e: Event) => { pressedInSlot.current = !!(e.target as Element | null)?.closest?.("[data-pane-strip-slot]"); }, stripEl, { capture: true });
   return (
     <div
+      ref={setStripEl}
       draggable
-      onDragStart={(e) => startPaneDrag(e, { path, title, from: { kind: "leaf", leafId } })}
-      className="flex items-center gap-1.5 h-[26px] px-2 flex-shrink-0 border-b cursor-grab active:cursor-grabbing select-none"
+      onDragStart={(e) => {
+        if (pressedInSlot.current) { e.preventDefault(); return; }
+        startPaneDrag(e, { path, title, from: { kind: "leaf", leafId } });
+      }}
+      className="flex items-start gap-1.5 px-2 flex-shrink-0 border-b cursor-grab active:cursor-grabbing select-none"
       style={{ background: "var(--cc-panel-head-bg)", borderColor: "var(--cc-panel-rule)" }}
     >
-      <PageIcon path={path} className={`w-3 h-3 flex-shrink-0 ${focused ? "text-sol-text-dim" : "text-sol-text-dim/50"}`} />
-      <span className={`text-meta truncate flex-1 leading-none ${focused ? "text-sol-text-muted" : "text-sol-text-dim/70"}`}>
-        {title}
-      </span>
-      <PaneControls onExpand={() => stageExpand(leafId)} onClose={() => stageClose(leafId)} />
+      {/* The first line is always the pane's name and its controls; the page's own controls (its count,
+          status, actions and share: components/stage/paneStripSlot) sit beside the name when they fit,
+          and drop to a second line as one block when they don't. */}
+      <div className="flex min-h-[26px] min-w-0 flex-1 flex-wrap items-center gap-x-1.5">
+        <span className="flex min-h-[26px] min-w-0 max-w-full items-center gap-1.5">
+          <PageIcon path={path} className={`w-3 h-3 flex-shrink-0 ${focused ? "text-sol-text-dim" : "text-sol-text-dim/50"}`} />
+          <span title={title} className={`text-meta truncate min-w-0 leading-none ${focused ? "text-sol-text-muted" : "text-sol-text-dim/70"}`}>
+            {title}
+          </span>
+          {head?.count ? <span data-pane-strip-count className="shrink-0 text-meta tabular-nums leading-none text-sol-text-dim">{head.count}</span> : null}
+        </span>
+        <span ref={slotRef} data-pane-strip-slot className="flex min-w-0 max-w-full grow items-center cursor-auto" />
+      </div>
+      <div className="flex h-[26px] shrink-0 items-center">
+        <PaneControls onExpand={() => stageExpand(leafId)} onClose={() => stageClose(leafId)} />
+      </div>
     </div>
   );
 }
@@ -154,6 +178,9 @@ const StageCell = memo(function StageCell({
   const leafSession = stageLeafSession(path);
   const sessionId = leafSession?.sessionId ?? null;
   const title = usePaneTitle(path);
+  const [stripSlot, setStripSlot] = useState<HTMLElement | null>(null);
+  const [stripHead, setStripHead] = useState<PaneStripHead | null>(null);
+  const strip = useMemo(() => ({ el: stripSlot, setHead: setStripHead }), [stripSlot]);
   const restore = useCallback(() => {
     useInboxStore.getState().setStageWide(null);
     stageFocus(leafId);
@@ -210,10 +237,12 @@ const StageCell = memo(function StageCell({
         </>
       ) : (
         <div className="h-full flex flex-col min-h-0">
-          {!solo && <PaneStrip leafId={leafId} path={path} focused={focused} />}
+          {!solo && <PaneStrip leafId={leafId} path={path} focused={focused} slotRef={setStripSlot} head={stripHead} />}
           <div className="flex-1 min-h-0">
             <ErrorBoundary name="StagePane" level="panel">
-              <RoutePane tabId={tabId} path={path} isActive={active && !rail} isVisible={visible} navigate={navigate} leafId={paneLeafId} />
+              <PaneStripSlotCtx.Provider value={solo ? undefined : strip}>
+                <RoutePane tabId={tabId} path={path} isActive={active && !rail} isVisible={visible} navigate={navigate} leafId={paneLeafId} />
+              </PaneStripSlotCtx.Provider>
             </ErrorBoundary>
           </div>
         </div>

@@ -443,7 +443,7 @@ describe('the list across workspaces', () => {
   it('Group by offers what the page allows, the current one checked, and a press on it changes nothing', () => {
     const chosen: string[] = [];
     const items = groupBySheet(pageControls(rows, opts).groupByOptions, 'workspace', (g) => chosen.push(g));
-    expect(items.map((i) => `${i.label}${i.selected ? ' ✓' : ''}`)).toEqual(['Workspace, then person', 'Person, then workspace', 'Workspace ✓']);
+    expect(items.map((i) => `${i.label}${i.selected ? ' ✓' : ''}`)).toEqual(['Workspace, then person', 'Person, then workspace', 'Workspace ✓', 'None']);
     items[2].onPress();
     items[1].onPress();
     expect(chosen).toEqual(['person_workspace']);

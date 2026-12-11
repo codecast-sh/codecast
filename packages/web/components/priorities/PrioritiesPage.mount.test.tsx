@@ -4,10 +4,10 @@
 // milestone shows one state in the session language, and only Needs you and
 // New session are actions; a milestone needs you exactly when the sidebar's
 // Needs You holds one of its sessions (the inbox's live verdict wins over the
-// server's); DONE and POLISH sections; only the viewer's own priorities, the
-// past ones folded; the ten-day strip and its hover card; the legend; a
-// double-click renames a milestone; phone and desktop layouts; and the page's
-// empty, error, behind and feature-off states. The priority's title is in
+// server's); Done and Polish milestones hidden until shown, then inline; only
+// the viewer's own priorities, the past ones folded; the ten-day strip and its
+// hover card; the legend; a double-click renames a milestone; phone and
+// desktop layouts; and the page's empty, error, behind and feature-off states. The priority's title is in
 // PriorityTitle.mount.test.tsx, the strips' loading and tap and the breakdown
 // in PriorityStrips.mount.test.tsx.
 // Run: cd packages/web && bun test --isolate components/priorities/PrioritiesPage.mount.test.tsx
@@ -230,7 +230,12 @@ test("a session nested under a Needs You lead still waits on you, as the sidebar
   }
 }, 60_000);
 
-test("DONE n and POLISH x/y: closed they share one line, Done first; open, the caret's head sits over its milestones", async () => {
+const setShow = (show: { show_done?: boolean; show_polish?: boolean } | undefined) => (React as any).act(async () => {
+  useInboxStore.setState((s: any) => ({ clientState: { ...s.clientState, ui: { ...s.clientState.ui, priorities_view: show } } }));
+});
+const drawn = (b: Element) => [...b.querySelectorAll("li[data-milestone]")].map((li) => li.getAttribute("data-milestone"));
+
+test("Done and Polish milestones are not drawn until the Filter menu shows them; then inline, after the open ones: polish open then done, then done critical", async () => {
   const r = row(11, "Sections", 1, [
     step("s1", "Open one", "critical"),
     step("s2", "Landed one", "critical", true, { done_at: NOW - DAY }),
@@ -239,33 +244,26 @@ test("DONE n and POLISH x/y: closed they share one line, Done first; open, the c
     step("p2", "Polish open", "polish"),
   ], { links: [] });
   const page = await mount(view({ rows: [r] }));
-  const { act } = React as any;
   try {
     const b = block(page.container, "pri-11");
-    const heads = () => [...b.querySelectorAll("[data-section]")].map((h) => `${h.getAttribute("data-section")}:${h.textContent}:${h.getAttribute("aria-expanded")}`);
-    expect(heads()).toEqual(["done:Done 2:false", "polish:Polish 1/2:false"]);
-    // Closed, both heads sit on one line.
-    expect(b.querySelector('[data-section="done"]')!.parentElement).toBe(b.querySelector('[data-section="polish"]')!.parentElement);
     expect(states(b)).toEqual({ s1: "start" });
-    await act(async () => { (b.querySelector('[data-section="polish"]') as HTMLElement).click(); });
-    // Polish open: its head on its own line over its milestones; Done stays before it, nothing repeated below.
-    const polish = b.querySelector('[data-section-open="polish"]')!;
-    const polishHead = b.querySelector('[data-section="polish"]')!;
-    expect(polishHead.getAttribute("aria-expanded")).toBe("true");
-    // The head comes right before its milestones (a line break between them is CSS).
-    expect(polishHead.nextElementSibling).toBe(polish);
-    expect([...polish.querySelectorAll("li[data-milestone]")].map((li) => li.getAttribute("data-milestone"))).toEqual(["p1", "p2"]);
+    // No section heads at all: what is hidden is named on the Filter menu's Show rows.
+    expect(b.querySelector("[data-section], [data-section-open], [data-sections]")).toBeNull();
+    await setShow({ show_polish: true });
+    expect(drawn(b)).toEqual(["s1", "p2", "p1"]);
     expect(states(b)).toEqual({ s1: "start", p1: "done", p2: "start" });
-    expect(heads()).toEqual(["done:Done 2:false", "polish:Polish 1/2:true"]);
-    await act(async () => { (b.querySelector('[data-section="done"]') as HTMLElement).click(); });
-    expect([...b.querySelectorAll("li[data-milestone]")].map((li) => li.getAttribute("data-milestone"))).toEqual(["s1", "s2", "s3", "p1", "p2"]);
+    await setShow({ show_polish: true, show_done: true });
+    expect(drawn(b)).toEqual(["s1", "p2", "p1", "s2", "s3"]);
     expect(b.querySelector('[data-milestone="s2"] [data-status-mark="done"]')).not.toBeNull();
+    await setShow({ show_done: true });
+    expect(drawn(b)).toEqual(["s1", "s2", "s3"]);
   } finally {
+    await setShow(undefined);
     await page.unmount();
   }
 }, 60_000);
 
-test("needs you outranks done: a done milestone whose session asks sits with the open ones, out of DONE, until the ask is answered", async () => {
+test("needs you outranks done: a done milestone whose session asks is drawn with the open ones until the ask is answered, then hidden with Done", async () => {
   const r = row(12, "Landed but asking", 1, [
     step("s1", "Open one", "critical"),
     step("s2", "Landed, still asking", "critical", true, { done_at: NOW - DAY }),
@@ -275,24 +273,23 @@ test("needs you outranks done: a done milestone whose session asks sits with the
   const page = await mount(view({ rows: [r] }));
   try {
     const b = block(page.container, "pri-12");
-    const head = () => b.querySelector('[data-section="done"]')!;
-    const openRows = () => [...b.querySelectorAll("li[data-milestone]")].filter((li) => !li.closest("[data-section-open]")).map((li) => li.getAttribute("data-milestone"));
-    expect(openRows()).toEqual(["s1", "s2"]);
+    expect(drawn(b)).toEqual(["s1", "s2"]);
     expect(states(b)).toEqual({ s1: "start", s2: "needs_you" });
-    expect(head().textContent).toBe("Done 1");
     expect(b.querySelector('[data-milestone="s2"] [data-state-action="needs_you"]')!.getAttribute("href")).toBe(`/conversation/${fixtureId("relpipe")}`);
-    // Answered: the inbox no longer holds it as asking, and the milestone goes back into DONE.
+    // Answered: the inbox no longer holds it as asking, and it is a done milestone like the rest.
     await (React as any).act(async () => { unseed(); });
-    await page.waitFor(() => openRows().length === 1, 2000);
-    expect(openRows()).toEqual(["s1"]);
-    expect(head().textContent).toBe("Done 2");
+    await page.waitFor(() => drawn(b).length === 1, 2000);
+    expect(drawn(b)).toEqual(["s1"]);
+    await setShow({ show_done: true });
+    expect(drawn(b)).toEqual(["s1", "s2", "s3"]);
   } finally {
     unseed();
+    await setShow(undefined);
     await page.unmount();
   }
 }, 60_000);
 
-test("a polish milestone that needs you sits with the open ones, never behind POLISH, and still counts in POLISH x/y", async () => {
+test("a polish milestone that needs you is drawn with the open ones, Polish hidden or not; answered, it goes with the polish", async () => {
   const r = row(13, "Polish asking", 1, [
     step("s1", "Open one", "critical"),
     step("p1", "Polish asking", "polish"),
@@ -303,18 +300,19 @@ test("a polish milestone that needs you sits with the open ones, never behind PO
   const page = await mount(view({ rows: [r] }));
   try {
     const b = block(page.container, "pri-13");
-    const openRows = () => [...b.querySelectorAll("li[data-milestone]")].filter((li) => !li.closest("[data-section-open]")).map((li) => li.getAttribute("data-milestone"));
-    expect(openRows()).toEqual(["s1", "p1"]);
+    expect(drawn(b)).toEqual(["s1", "p1"]);
     expect(states(b)).toEqual({ s1: "start", p1: "needs_you" });
-    expect(b.querySelector('[data-section="polish"]')!.textContent).toBe("Polish 1/3");
-    await (React as any).act(async () => { (b.querySelector('[data-section="polish"]') as HTMLElement).click(); });
-    expect([...b.querySelectorAll('[data-section-open="polish"] li[data-milestone]')].map((li) => li.getAttribute("data-milestone"))).toEqual(["p2", "p3"]);
-    // Answered: it folds back behind POLISH.
+    await setShow({ show_polish: true });
+    expect(drawn(b)).toEqual(["s1", "p1", "p3", "p2"]);
+    // Answered: it takes its place among the open polish.
     await (React as any).act(async () => { unseed(); });
-    await page.waitFor(() => openRows().length === 1, 2000);
-    expect([...b.querySelectorAll('[data-section-open="polish"] li[data-milestone]')].map((li) => li.getAttribute("data-milestone"))).toEqual(["p1", "p2", "p3"]);
+    await page.waitFor(() => states(b).p1 !== "needs_you", 2000);
+    expect(drawn(b)).toEqual(["s1", "p1", "p3", "p2"]);
+    await setShow(undefined);
+    expect(drawn(b)).toEqual(["s1"]);
   } finally {
     unseed();
+    await setShow(undefined);
     await page.unmount();
   }
 }, 60_000);

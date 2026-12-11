@@ -32,13 +32,13 @@ import { effectivePriorityOrder } from "@codecast/shared/contracts/priorities";
 import { useServerAuthSettled } from "../../hooks/useServerAuthSettled";
 import { useInboxStore } from "../../store/inboxStore";
 import { behindLabel, nextPassLabel, passDue, type PriorityRow } from "../../lib/priorities";
-import { buildSections, pageControls, rankDraggable, sectionItems, visibleCount, workspaceLabel, type SectionItem, type Sections } from "../../lib/prioritySections";
+import { buildSections, pageControls, rankDraggable, sectionItems, visibleCount, type SectionItem, type Sections } from "../../lib/prioritySections";
 import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, isOpen, kindsOfModels, pageRows, peopleOf, type KindsOf } from "../../lib/priorityFilters";
 import { completedTimeline } from "../../lib/priorityTimeline";
 import type { TimelineFolds } from "../../lib/priorityNav";
 import { CompletedTimeline } from "./CompletedTimeline";
-import { activeUnder, foldSummaries, helpingOn, countsByPerson, visibleItems, type StateCountKind } from "../../lib/priorityGlance";
-import { milestoneFocusKey, rowFocusKey } from "../../lib/priorityNav";
+import { activeUnder, helpingOn, visibleItems } from "../../lib/priorityGlance";
+import { listedMilestones, milestoneFocusKey, rowFocusKey } from "../../lib/priorityNav";
 import { lookup } from "../../lib/liveEntities";
 import type { StartTask } from "../../lib/priorities";
 import { usePriorityFolds } from "../../hooks/usePriorityFolds";
@@ -46,8 +46,7 @@ import { useTabActive } from "../../hooks/usePagePresence";
 import { useRouter } from "next/navigation";
 import { usePriorityFocus } from "./usePriorityFocus";
 import { HelpingOnStrip } from "./HelpingOn";
-import { CollapseAllButton } from "./FoldToggle";
-import { FilterSummary, HiddenByFilters, HiddenByFiltersText, PrioritiesToolbar } from "./PrioritiesToolbar";
+import { HiddenByFilters, HiddenByFiltersText, PrioritiesToolbar, type ShowCounts } from "./PrioritiesToolbar";
 import { PrioritySections, type BlockOf } from "./PrioritySections";
 import { COARSE_TALL, LIST_DAYS, lastDays, layoutForWidth, TABLET_QUERY, localDayKey, type ListLayout, type PriorityModel } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
@@ -277,11 +276,14 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const toggleCritical = useCallback((id: string) => setCriticalOpen((o) => toggled(o, id)), []);
   const togglePolish = useCallback((id: string) => setPolishClosed((o) => toggled(o, id)), []);
   const byId = useMemo(() => new Map(models.map((m) => [m.row.short_id, m])), [models]);
-  // A folded heading's one line (lib/priorityGlance foldSummary), over every item, the ones it folds away included.
-  const summaries = useMemo(() => foldSummaries(items, folds.folded, { workspaceName: (k) => workspaceLabel(k, workspaceNames) }), [items, folds.folded, workspaceNames]);
-  const personCounts = useMemo(() => countsByPerson(items, byId), [items, byId]);
+  const show = useMemo(() => ({ done: view.showDone, polish: view.showPolish }), [view.showDone, view.showPolish]);
+  // What each Show row would add across the listed priorities, not the set-aside folds (lib/priorityNav listedMilestones, with it on against off).
+  const showCounts = useMemo<ShowCounts>(() => {
+    const listed = items.flatMap((i) => { const m = i.kind === "row" ? byId.get(i.row.short_id) : undefined; return m ? [m] : []; });
+    const added = (show: { done: boolean; polish: boolean }) => listed.reduce((n, m) => n + listedMilestones(m, show).length - listedMilestones(m).length, 0);
+    return { done: added({ done: true, polish: false }), polish: added({ done: false, polish: true }) };
+  }, [items, byId]);
   const activeCounts = useMemo(() => activeUnder(items), [items]);
-  const pickCount = useCallback((uid: string, kind: StateCountKind) => filtering.set({ people: [uid], milestones: [kind] }), [filtering]);
   // Helping on reads the hidden workspaces the sections apply, and no other filter.
   const helping = useMemo(() => helpingOn(rows, effectiveHidden(rows, hidden), live), [rows, hidden, live]);
   const root = useRef<HTMLDivElement>(null);
@@ -294,6 +296,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
     openPast,
     timeline: timelineRows,
     timelineFolds,
+    show,
     active: useTabActive(),
     root,
     onUnfold: folds.toggle,
@@ -355,6 +358,8 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
         face={o?.face}
         focus={focusOf(r.short_id, focused)}
         dim={filters.milestones.length ? filters.milestones : undefined}
+        showDone={view.showDone}
+        showPolish={view.showPolish}
       />
     );
   };
@@ -369,20 +374,10 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
           filtering={filtering}
           off={off}
           counts={counts}
+          showCounts={showCounts}
           people={people}
-          layout={layout}
-          trailing={items.some((i) => i.kind === "heading") ? <CollapseAllButton allFolded={folds.allFolded} onToggle={folds.toggleAll} layout={layout} /> : undefined}
+          folds={items.some((i) => i.kind === "heading") ? { allFolded: folds.allFolded, onToggle: folds.toggleAll } : undefined}
         />
-        {narrowed && (
-          <FilterSummary
-            listed={counts.listed}
-            total={counts.total}
-            filters={filters}
-            hiddenNames={controls.workspaces.filter((w) => off.includes(w.key)).map((w) => w.name)}
-            people={people}
-            onClear={clearAll}
-          />
-        )}
         {/* Above the sections, whatever the filters leave of them: it reads only the hidden workspaces. */}
         <HelpingOnStrip items={helping} layout={layout} />
         {controls.showChips && controls.workspaces.every((w) => hidden.includes(w.key)) ? (
@@ -400,15 +395,12 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
               <DayCardHost>
                 <PrioritySections
                   items={shown}
-                  face={sections.groupBy === "workspace"}
+                  face={sections.groupBy === "workspace" || sections.groupBy === "none"}
                   block={block}
                   layout={layout}
                   folded={folds.folded}
                   onFold={folds.toggle}
-                  summaries={summaries}
-                  counts={personCounts}
                   activeCounts={activeCounts}
-                  onPickCount={pickCount}
                   openPast={openPast}
                   onTogglePast={togglePast}
                   focused={focused}
@@ -439,7 +431,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
 
 /** Whether the sections hold any priority, listed or folded. */
 function drawsAny(sections: Sections): boolean {
-  if (sections.groupBy === "workspace") return sections.sections.some((s) => s.active.length || s.past.length);
+  if (sections.groupBy === "workspace" || sections.groupBy === "none") return sections.sections.some((s) => s.active.length || s.past.length);
   if (sections.groupBy === "person_workspace") return sections.sections.some((p) => p.workspaces.some((w) => w.active.length || w.past.length));
   return sections.sections.some((s) => s.people.some((p) => p.active.length || p.past.length));
 }

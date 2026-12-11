@@ -144,14 +144,24 @@ export function resolveFocus(current: string | null, prevStops: readonly FocusSt
   return nextStops[0].key;
 }
 
+/** Which of a list row's finished milestones show (the Filter menu's Show rows): both off unless turned on. */
+export type MilestoneShow = { done: boolean; polish: boolean };
+export const SHOW_NONE: MilestoneShow = { done: false, polish: false };
+
 /**
- * The milestones a list row always draws, in its order: the open critical
- * ones and any that read Needs you, done or polish (the rule of
- * components/priorities/PriorityBlock Milestones and the phone's
- * milestoneSections(...).open).
+ * The milestones a list row draws: the open critical ones and any that read
+ * Needs you, done or polish, always, in the row's order; then the polish ones
+ * (open, then done) while Polish shows; then the done critical ones while
+ * Done shows. `focus`, a milestone a link names, shows whatever is on. The rule of components/priorities/PriorityBlock Milestones; with
+ * nothing shown, the phone's milestoneSections(...).open.
  */
-export function listedMilestones(model: Pick<PriorityModel, "milestones">): string[] {
-  return model.milestones.filter((m) => m.state.kind === "needs_you" || (m.tier === "critical" && !m.done)).map((m) => m.key);
+export function listedMilestones<T extends Pick<MilestoneModel, "key" | "tier" | "done" | "state">>(model: { milestones: readonly T[] }, show: MilestoneShow = SHOW_NONE, focus?: string | null): T[] {
+  const place = (m: T): number | null => {
+    if (m.state.kind === "needs_you" || (m.tier === "critical" && !m.done)) return 0;
+    if (m.tier === "polish") return show.polish || m.key === focus ? (m.done ? 2 : 1) : null;
+    return show.done || m.key === focus ? 3 : null;
+  };
+  return model.milestones.flatMap((m) => { const p = place(m); return p == null ? [] : [{ m, p }]; }).sort((a, b) => a.p - b.p).map(({ m }) => m);
 }
 
 /** What a key does on a stop, as data for the page to carry out. */

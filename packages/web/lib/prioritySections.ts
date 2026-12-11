@@ -7,7 +7,7 @@
 import { ownerGroups, type OwnerGroup, type PriorityRow } from "./priorities";
 import { DEFAULT_FILTERS, DEFAULT_SORT, effectiveHidden, filterRows, isCompleted, isOpen, noKinds, pageRows, sortRows, type KindsOf, type PriorityFilters, type PrioritySort } from "./priorityFilters";
 
-export type GroupBy = "workspace_person" | "person_workspace" | "workspace";
+export type GroupBy = "workspace_person" | "person_workspace" | "workspace" | "none";
 
 export const DEFAULT_GROUP_BY: GroupBy = "workspace_person";
 
@@ -15,8 +15,9 @@ export const GROUP_BY_LABEL: Record<GroupBy, string> = {
   workspace_person: "Workspace, then person",
   person_workspace: "Person, then workspace",
   workspace: "Workspace",
+  none: "None",
 };
-const GROUP_BYS: readonly GroupBy[] = ["workspace_person", "person_workspace", "workspace"];
+const GROUP_BYS: readonly GroupBy[] = ["workspace_person", "person_workspace", "workspace", "none"];
 
 export type SectionOptions = {
   /** The workspace key the viewer has open (`team:<id>`, or `user:<id>` for personal, never null for it): its section comes first. */
@@ -43,7 +44,9 @@ export type WorkspaceSection = { key: string; name: string; active: RankedRow[];
 export type Sections =
   | { groupBy: "workspace_person"; sections: WorkspacePersonSection[] }
   | { groupBy: "person_workspace"; sections: PersonWorkspaceSection[] }
-  | { groupBy: "workspace"; sections: WorkspaceSection[] };
+  | { groupBy: "workspace"; sections: WorkspaceSection[] }
+  /** One section holding every workspace's rows, drawn with no heading. */
+  | { groupBy: "none"; sections: WorkspaceSection[] };
 
 export function workspaceLabel(key: string, workspaceNames: Readonly<Record<string, string>>): string {
   return key.startsWith("user:") ? "Personal" : workspaceNames[key] ?? key;
@@ -117,10 +120,11 @@ export function buildSections(rows: readonly PriorityRow[], opts: SectionOptions
     ? { ...g, active: sortRows(flat ? [...g.active, ...g.past] : g.active, sort, kindsOf), past: flat ? [] : g.past }
     : g);
 
-  if (groupBy === "workspace") {
+  if (groupBy === "workspace" || groupBy === "none") {
+    const groups = groupBy === "none" ? [{ key: "all", name: "", rows: workspaces.flatMap((w) => w.rows) }] : workspaces;
     return {
       groupBy,
-      sections: workspaces.map(({ key, name, rows }) => {
+      sections: groups.filter((g) => g.rows.length > 0).map(({ key, name, rows }) => {
         const people = ownerGroups(rows);
         const past = people.flatMap((p) => p.past);
         const active: RankedRow[] = sort === "rank"
@@ -183,11 +187,11 @@ export function visibleCount(rows: readonly PriorityRow[], hidden: readonly stri
 
 /**
  * Drag to rank: the viewer's own active priorities, in the two nested
- * groupings only, while the list is in rank order with no status filter.
+ * groupings only (not Workspace or None), while the list is in rank order with no status filter.
  * `groupBy` is the one buildSections used.
  */
 export function rankDraggable(groupBy: GroupBy, row: Pick<PriorityRow, "mine" | "status">, view: { sort?: PrioritySort; filters?: Pick<PriorityFilters, "statuses"> } = {}): boolean {
-  return groupBy !== "workspace" && row.mine && row.status === "active" && (view.sort ?? DEFAULT_SORT) === "rank" && !view.filters?.statuses.length;
+  return groupBy !== "workspace" && groupBy !== "none" && row.mine && row.status === "active" && (view.sort ?? DEFAULT_SORT) === "rank" && !view.filters?.statuses.length;
 }
 
 /** A heading's mark: a workspace's icon, or a person's face (their first row carries it). */
@@ -225,7 +229,9 @@ export function sectionItems(sections: Sections, { headings, people }: { heading
     if (past.length) out.push({ kind: "past", key: `${key}/past`, under, rows: past });
   };
   const faceOf = (rows: readonly PriorityRow[]): HeadingMark => (rows[0] ? { face: rows[0] } : null);
-  if (sections.groupBy === "workspace") {
+  if (sections.groupBy === "none") {
+    for (const s of sections.sections) group("all", [], s.active.map((x) => x.row), s.past, true);
+  } else if (sections.groupBy === "workspace") {
     for (const s of sections.sections) {
       const key = wsKey(s.key);
       if (headings) heading(key, "section", { workspace: s.key }, s.name, s.active.length);

@@ -21,7 +21,7 @@ import { Connected } from "./Connected";
 import { LooksDone, MilestoneMenu, MilestoneTitleInput, PriorityMenu } from "./controls";
 import { KB_FOCUS } from "./glance";
 import { OwnerFace } from "./PrioritySections";
-import { milestoneFocusKey, rowFocusKey } from "../../lib/priorityNav";
+import { listedMilestones, milestoneFocusKey, rowFocusKey } from "../../lib/priorityNav";
 
 /**
  * A desktop drag of the owner's rank (PrioritiesView): this row's part in it.
@@ -50,7 +50,6 @@ const C_RANK = "text-center text-ui tabular-nums text-sol-text-dim";
 
 /** A title on one line on a mouse; under a coarse pointer it wraps onto a second, since nothing there hovers for the rest. */
 const COARSE_WRAP = "[@media(pointer:coarse)]:line-clamp-2 [@media(pointer:coarse)]:whitespace-normal";
-const LABEL = "text-mark font-semibold uppercase tracking-wide tabular-nums text-sol-text-dim";
 
 /*
  * A title runs to its row's edge. On a mouse the controls that show only on hover (a ⋯, a milestone's chevron) float
@@ -69,7 +68,7 @@ const LINE_FADE_CHEVRON = "[@media(hover:hover)_and_(pointer:fine)]:group-hover/
  * (PrioritiesView keeps each row's model, the days, the lookups and the drag
  * parts), so a render of the page re-renders only the rows that changed.
  */
-export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, todayIndex, peak, typingPending, drag, compact, face, dim, focus }: {
+export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, todayIndex, peak, typingPending, drag, compact, face, dim, focus, showDone, showPolish }: {
   model: PriorityModel;
   layout: ListLayout;
   days: readonly string[];
@@ -88,6 +87,9 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
   dim?: readonly MilestoneFacet[];
   /** The keyboard focus's key when this row holds it: the row's own (`row:<id>`) or one of its milestones' (`ms:<id>/<step>`). */
   focus?: string;
+  /** Done and Polish milestones show (the Filter menu's Show rows); off, they are not drawn. */
+  showDone?: boolean;
+  showPolish?: boolean;
 }) {
   const { row } = model;
   const headFocus = focus === rowFocusKey(row.short_id) ? focus : undefined;
@@ -155,8 +157,8 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
         <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={peak} pending={typingPending} className="[@container(max-width:16rem)]:hidden" />
       </div>
       {drawn && (
-        <div data-milestones-wrap hidden={compact || undefined} className={wide ? "ml-[28px] mt-1 pb-1" : "ml-[24px] mt-1 pb-1"}>
-          <Milestones model={model} layout={layout} dim={dim} kbFocus={headFocus ? undefined : focus} />
+        <div data-milestones-wrap hidden={compact || undefined} className={cn(wide ? "ml-[28px] mt-1 pb-1" : "ml-[24px] mt-1 pb-1", "empty:hidden")}>
+          <Milestones model={model} layout={layout} dim={dim} kbFocus={headFocus ? undefined : focus} showDone={showDone} showPolish={showPolish} />
           {/* The list judged only part of this teammate's milestones (it reads only so many); the priority's page has them all. */}
           {row.milestones_cut && (
             <Link data-milestones-cut href={priorityHref(row.short_id)} className="inline-flex min-h-6 items-center text-meta text-sol-text-dim hover:text-sol-text hover:underline [@media(pointer:coarse)]:min-h-11">
@@ -283,35 +285,15 @@ function PendingMark() {
   return <span data-correction-pending title="Your correction waits for the next pass" className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-mark text-sol-text-dim"><i aria-hidden className="block size-[5px] rounded-full border border-sol-text-dim" />correction pending</span>;
 }
 
-/** A section's head: DONE 4 or POLISH 0/2, the number after the word, its caret beside it. */
-function SectionHead({ kind, label, count, open, onClick, className }: { kind: string; label: string; count: string; open: boolean; onClick: () => void; className?: string }) {
-  return (
-    <button
-      type="button"
-      data-section={kind}
-      aria-expanded={open}
-      onClick={onClick}
-      className={cn("-ml-1 inline-flex min-h-6 items-center gap-1 rounded px-1 hover:bg-sol-bg-alt hover:text-sol-text [@media(pointer:coarse)]:min-h-11", LABEL, className)}
-    >
-      {label} <span className="font-normal">{count}</span>
-      <ChevronRight className={cn("size-3 transition-transform", open && "rotate-90")} aria-hidden />
-    </button>
-  );
-}
-
-type Section = { kind: string; label: string; count: string; open: boolean; toggle: () => void; rows: MilestoneModel[] };
-
 /**
- * A priority's milestones. On the list: the open critical ones and any that
- * need you, then Done and Polish. A closed section is its head, sharing one
- * line with the next closed one; an open one is its head, caret and all, over
- * its milestones; `focus` opens the one a link named, and the section that
- * holds it. On the priority's page (`expand`): no sections, every milestone
- * in one list by state (lib/priorityList milestonesByState), each open.
- * Memoized: a block that re-renders for its head alone (its rank becoming a
- * drag handle or not) leaves its milestones be.
+ * A priority's milestones. On the list: the ones lib/priorityNav
+ * listedMilestones gives (the open ones, then Polish and Done while the
+ * Filter menu shows them). On the priority's page (`expand`): every milestone in one list
+ * by state (lib/priorityList milestonesByState), each open. Memoized: a block
+ * that re-renders for its head alone (its rank becoming a drag handle or not)
+ * leaves its milestones be.
  */
-export const Milestones = memo(function Milestones({ model, layout, expand, focus, focusSession, focusSessionStep, dim, kbFocus }: {
+export const Milestones = memo(function Milestones({ model, layout, expand, focus, focusSession, focusSessionStep, dim, kbFocus, showDone = false, showPolish = false }: {
   model: PriorityModel;
   layout: ListLayout;
   expand?: boolean;
@@ -322,37 +304,16 @@ export const Milestones = memo(function Milestones({ model, layout, expand, focu
   dim?: readonly MilestoneFacet[];
   /** The keyboard focus's key when it is on one of these milestones (`ms:<id>/<step>`). */
   kbFocus?: string;
+  showDone?: boolean;
+  showPolish?: boolean;
 }) {
-  // A milestone that reads Needs you, whatever its tier and whether done, sits with the open ones, never folded.
-  // DONE n counts its fold; POLISH x/y counts every polish milestone; a head with an empty fold is hidden (lib/priorityList).
-  const unfolded = (m: MilestoneModel) => m.state.kind === "needs_you" || (m.tier === "critical" && !m.done);
-  const polish = model.milestones.filter((m) => m.tier === "polish");
-  const done = model.milestones.filter((m) => m.tier === "critical" && !unfolded(m));
-  const [doneOpen, setDoneOpen] = useState(() => done.some((m) => m.key === focus));
-  const [polishOpen, setPolishOpen] = useState(() => polish.some((m) => m.key === focus));
   if (expand) return <ul data-milestone-list>{milestonesByState(model.milestones).map((m) => <MilestoneRow key={m.key} model={model} m={m} layout={layout} defaultOpen page focusSession={!focusSessionStep || m.key === focusSessionStep ? focusSession : null} />)}</ul>;
-  const line = (m: MilestoneModel) => <MilestoneRow key={m.key} model={model} m={m} layout={layout} defaultOpen={m.key === focus} dimmed={!!dim && !(dim as readonly string[]).includes(m.state.kind)} kbFocus={kbFocus === milestoneFocusKey(model.row.short_id, m.key) ? kbFocus : undefined} />;
-  const sections: Section[] = [];
-  if (done.length) sections.push({ kind: "done", label: "Done", count: `${done.length}`, open: doneOpen, toggle: () => setDoneOpen((o) => !o), rows: done });
-  const polishFolded = polish.filter((m) => !unfolded(m));
-  if (polishFolded.length) sections.push({ kind: "polish", label: "Polish", count: `${polish.filter((m) => m.done).length}/${polish.length}`, open: polishOpen, toggle: () => setPolishOpen((o) => !o), rows: polishFolded });
-  // In order: consecutive closed sections share one line; an open one is its head over its milestones. Every head
-  // stays a child of this one container, keyed by its kind, and only CSS moves it, so pressing one never remounts
-  // it and its focus stays put. A section starts a line when it is open or follows an open one.
-  const starts = (i: number) => i === 0 || sections[i].open || sections[i - 1].open;
+  const rows = listedMilestones(model, { done: showDone, polish: showPolish }, focus);
+  if (!rows.length) return null;
   return (
-    <>
-      <ul>{model.milestones.filter(unfolded).map(line)}</ul>
-      {sections.length > 0 && (
-        <div data-sections className="mt-0.5 flex flex-wrap items-center gap-x-5">
-          {sections.flatMap((x, i) => [
-            i > 0 && <span key={`${x.kind}-break`} aria-hidden className={cn("h-0", starts(i) ? "basis-full" : "hidden")} />,
-            <SectionHead key={`${x.kind}-head`} kind={x.kind} label={x.label} count={x.count} open={x.open} onClick={x.toggle} className={starts(i) ? "ml-7" : undefined} />,
-            x.open && <ul key={`${x.kind}-rows`} data-section-open={x.kind} className="basis-full">{x.rows.map(line)}</ul>,
-          ])}
-        </div>
-      )}
-    </>
+    <ul>
+      {rows.map((m) => <MilestoneRow key={m.key} model={model} m={m} layout={layout} defaultOpen={m.key === focus} dimmed={!!dim && !(dim as readonly string[]).includes(m.state.kind)} kbFocus={kbFocus === milestoneFocusKey(model.row.short_id, m.key) ? kbFocus : undefined} />)}
+    </ul>
   );
 });
 

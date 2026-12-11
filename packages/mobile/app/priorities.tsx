@@ -174,7 +174,7 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
     return next;
   });
   // Workspace grouping puts the owner's face after each rank, folded rows' too.
-  const foldFace = sections.groupBy === 'workspace';
+  const foldFace = sections.groupBy === 'workspace' || sections.groupBy === 'none';
   const item = (i: SectionItem, index: number) => {
     if (i.kind === 'row') return block(i.row, !!i.face);
     if (i.kind === 'heading') {

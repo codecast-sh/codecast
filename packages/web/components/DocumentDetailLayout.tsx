@@ -29,6 +29,7 @@ import { useTabActive } from "../hooks/usePagePresence";
 import { useFollowScroll } from "../hooks/useFollowSurface";
 import { useNavCloseTarget } from "../hooks/useNavTrail";
 import { PageHeader } from "./ui/page-header";
+import { PaneStripSlotCtx, usePaneStripSlot } from "./stage/paneStripSlot";
 // Module-level so MessageReview's memo holds (a fresh inline arrow would defeat
 // it). Renders the doc's markdown as a flat run of blocks — each a direct child
 // of MessageReview's measurement container, so every block is hover-quotable.
@@ -217,8 +218,11 @@ export function DocumentDetailLayout({
       )
   );
 
+  const outerStrip = usePaneStripSlot();
   return (
     <div className="flex flex-col h-full">
+      {/* A doc drawn inside another page (a role's brief) keeps its header on its own card, not the host pane's strip. */}
+      <PaneStripSlotCtx.Provider value={embedded ? undefined : outerStrip}>
       <PageHeader
         legacy={
           // One fixed-height row. When it runs out of width (a narrow split pane)
@@ -267,6 +271,7 @@ export function DocumentDetailLayout({
         </>}
         share={!embedded ? <SlotActions slot="primary" onClose={navClose} /> : null}
       />
+      </PaneStripSlotCtx.Provider>
 
       {showMeta && metaContent && (
         <div className="px-4 sm:px-10 py-3 border-b border-sol-border/10 flex-shrink-0 max-w-5xl mx-auto w-full">

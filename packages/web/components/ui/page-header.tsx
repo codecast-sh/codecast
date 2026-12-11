@@ -1,4 +1,6 @@
 import type { ComponentType, HTMLAttributes, ReactNode } from "react";
+import { useEffect } from "react";
+import { createPortal } from "react-dom";
 import { ChevronRight } from "lucide-react";
 import { useTitlebarHead } from "../../hooks/useTitlebarHead";
 import { useIsModernStyle } from "../../hooks/useVisualStyle";
@@ -10,6 +12,7 @@ import { BackControl } from "../nav/BackControl";
 import { useBackTarget } from "../../hooks/useNavTrail";
 import { PlaceCrumbs } from "../nav/PlaceCrumbs";
 import { PageHeaderTitle } from "./page-header-title";
+import { usePaneStripSlot } from "../stage/paneStripSlot";
 import "./page-header.css";
 
 // THE page header of the Modern style. Every top-level page names itself with
@@ -27,6 +30,12 @@ import "./page-header.css";
 // The bar is the page's titlebar in zen mode (hooks/useTitlebarHead), so a
 // page that draws it never lends a TitlebarStrip of its own. Sizes and
 // wrapping live in page-header.css.
+//
+// In a split pane the strip above the page already names it, so a header
+// with nothing but its title row draws no row: its title and count name the
+// strip, and its status, way back, actions and share go into it (components/stage/paneStripSlot). A
+// header with tabs, a second row, or a title that is the page's own content
+// (renamable, or drawn by the page) keeps its row.
 //
 // Wayfinding: the row opens with the back control, which names where it goes
 // (the trail's last step, else the page's parent), then the page's place as
@@ -89,6 +98,33 @@ function PageHeaderBar({ title, icon: Icon, count, crumbs, tabs, actions, share,
   const besideItem = useIsListBesideItem();
   const backTarget = useBackTarget(backFallback);
   const backShown = back === undefined && !besideItem;
+  // A list beside its open item keeps its own row: the item's header heads the pane.
+  const strip = usePaneStripSlot();
+  const inStrip = strip !== undefined && !besideItem && !tabs && !children && !onRename && !titleNode;
+  const setStripHead = inStrip ? strip.setHead : null;
+  // The count names the pane beside its title.
+  const stripCount = count != null && count !== "" ? String(count) : null;
+  // eslint-disable-next-line no-restricted-syntax -- hands the title to the strip that draws it, and takes it back on unmount
+  useEffect(() => {
+    if (!setStripHead) return;
+    setStripHead({ title, count: stripCount });
+    return () => setStripHead(null);
+  }, [setStripHead, title, stripCount]);
+  if (inStrip) {
+    if (!strip.el) return null;
+    // Out of room, the strip's title gives way first, then these wrap onto a second line rather than clip.
+    return createPortal(
+      <div data-cc-page-head-strip className="flex min-w-0 grow flex-wrap items-center gap-x-1.5 gap-y-0.5 py-0.5">
+        {status ? <div data-cc-page-status className="flex min-w-0 flex-wrap items-center gap-1.5">{status}</div> : null}
+        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
+          {back === undefined ? <BackControl fallback={backFallback} /> : back || null}
+          {actions}
+          {share}
+        </div>
+      </div>,
+      strip.el,
+    );
+  }
   return (
     <header data-cc-page-head className={cn("border-b border-sol-border bg-sol-bg", className)} {...rest}>
       <div ref={titlebarRef} className="cc-page-head__row">
