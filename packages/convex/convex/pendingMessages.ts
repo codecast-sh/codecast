@@ -994,13 +994,21 @@ async function resolveSendTarget(ctx: { db: any }, authUserId: Id<"users">, to: 
       await canSendProductMessage(ctx, authUserId, conversation)
         || (!!sender && await wroteTo(ctx, conversation, sender) && await standsWithRunner(ctx, authUserId, conversation.user_id)),
     async (conversation) => {
-      if (sender && ledBy(sender, String(conversation._id))) return 0;
-      if (sender && ledBy(conversation, String(sender._id))) return 1;
-      const wrote = !!sender && await wroteTo(ctx, conversation, sender);
-      return 2 + 2 * callerFirst(authUserId)(conversation) + (wrote ? 0 : 1);
+      // A session the send below would refuse (ended, or inside its parent's
+      // process) ranks after every one it would take: when it shares a short
+      // id with a live session, the live one is who the sender means.
+      const refused = !!conversation.ended_at || (!!sender && runsInParentProcess(conversation) && conversation.parent_released_at == null);
+      return (refused ? 10 : 0) + await sendRank(conversation);
     },
   );
   return { target, role: false };
+
+  async function sendRank(conversation: any): Promise<number> {
+    if (sender && ledBy(sender, String(conversation._id))) return 0;
+    if (sender && ledBy(conversation, String(sender._id))) return 1;
+    const wrote = !!sender && await wroteTo(ctx, conversation, sender);
+    return 2 + 2 * callerFirst(authUserId)(conversation) + (wrote ? 0 : 1);
+  }
 }
 
 // Send a message from one of the user's sessions to another — your own OR a teammate's. The

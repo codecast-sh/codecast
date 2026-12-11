@@ -160,6 +160,19 @@ describe("another session's message to an in-process child", () => {
     const sent = await w.t.mutation(api.pendingMessages.sendSessionMessage, { to: "jxkid01", from: "jxpar01", body: "here is what I had", api_token: TOKEN });
     expect(sent.message_id).toBeTruthy();
   });
+  test("a short id shared with a newer in-process child reaches the live session", async () => {
+    const w = await world();
+    const lead = await w.t.run(async (ctx) => {
+      const lead = await ctx.db.insert("conversations", { user_id: w.ids.me, agent_type: "claude_code", project_path: "/tmp/p", started_at: 1, updated_at: 1, message_count: 2, status: "active", session_id: "0b6e2c1a-0000-4000-8000-0000000000aa", short_id: "jxdup01" } as any);
+      // Inserted after the lead, so newest-first alone would pick this child.
+      await ctx.db.insert("conversations", { user_id: w.ids.me, agent_type: "claude_code", project_path: "/tmp/p", started_at: 2, updated_at: 2, message_count: 2, status: "active", session_id: "agent-dup", short_id: "jxdup01", parent_conversation_id: w.ids.parent, is_subagent: true, runs_in_parent: true } as any);
+      return lead;
+    });
+    const sent = await w.t.mutation(api.pendingMessages.sendSessionMessage, { to: "jxdup01", from: "jxown01", body: "heads-up", api_token: TOKEN });
+    expect(sent.message_id).toBeTruthy();
+    const row = await w.row(sent.message_id);
+    expect(String(row.conversation_id)).toBe(String(lead));
+  });
   test("reaches a child with its own process as before", async () => {
     const w = await world();
     const sent = await w.t.mutation(api.pendingMessages.sendSessionMessage, { to: "jxown01", from: "jxpar01", body: "status?", api_token: TOKEN });
