@@ -76,19 +76,24 @@ export function ledgerLines(l: SwitchLedger): string[] {
 
 /** Hiring the Head of People: its standing session starts (or the workspace's
  *  standing agent takes the seat), and its first company review runs at once,
- *  then weekly, each ending in proposals the person decides. */
-export function hireHeadLedger(r: { workspace: string; host: string; seats: string | null }): SwitchLedger {
+ *  then weekly, each ending in proposals the person decides. A new session
+ *  needs one of the host's machines online; with none, the hire still goes
+ *  through and the session waits for a machine, and the sheet says so rather
+ *  than promise a session now. */
+export function hireHeadLedger(r: { workspace: string; host: string; seats: string | null; machinesOnline: number }): SwitchLedger {
+  const waits = !r.seats && r.machinesOnline === 0;
   return {
     name: "Hire the Head of People",
     subject: r.workspace,
     shift: null,
+    ...(waits ? { alert: "No machine online" } : {}),
     figures: [
-      r.seats ? { value: "0", label: "new sessions" } : { value: "1", label: "session now", tone: "warn" },
-      { value: "1", label: "review now", tone: "warn" },
+      r.seats ? { value: "0", label: "new sessions" } : waits ? { value: "1", label: "session once a machine connects", tone: "warn" } : { value: "1", label: "session now", tone: "warn" },
+      { value: "1", label: waits ? "review once it starts" : "review now", tone: "warn" },
     ],
     rows: [
-      r.seats ? { k: "Seat", v: `${r.seats}, kept as it is` } : { k: "Runs on", v: `${r.host}'s machine` },
-      { k: "Reviews", v: "Now, then weekly", tone: "warn" },
+      r.seats ? { k: "Seat", v: `${r.seats}, kept as it is` } : { k: "Runs on", v: waits ? `${r.host}'s machine, waiting for it to connect` : `${r.host}'s machine` },
+      { k: "Reviews", v: waits ? "Once it starts, then weekly" : "Now, then weekly", tone: "warn" },
       { k: "Changes", v: "Only what you approve", tone: "ok" },
     ],
     stop: "Pause or retire",
