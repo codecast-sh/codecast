@@ -192,6 +192,52 @@ describe("listing", () => {
     const result = await call(ls, await ctx({ pull_requests: rows }), { api_token: TOKEN, state: "open", limit: 2 });
     expect(result.pull_requests.map((p: any) => p.number)).toEqual([5, 4]);
   });
+
+  // A team with fewer open pull requests than the page streamed every row it
+  // ever had looking for more, and at ~80 KB a row the default `cast pr ls`
+  // passed the 100 MB read limit (1,351 rows, 2026-12-11). Open pull requests
+  // come from each repository's open set; the closed history is never read.
+  test("open pull requests are read from each repository's open set, never the closed history", async () => {
+    const pr = (n: number, repository: string, state: string, updated_at: number, team_id = TEAM) => ({
+      _id: `pr_${n}`, team_id, github_pr_id: 2000 + n, repository, number: n,
+      title: `PR ${n}`, body: "", state, linked_session_ids: [], created_at: 1, updated_at,
+    });
+    const closed = Array.from({ length: 50 }, (_, i) => pr(100 + i, "codecast-sh/codecast", "merged", 1000 + i));
+    const rows = [
+      ...closed,
+      pr(1, "codecast-sh/codecast", "open", 10),
+      pr(2, "codecast-sh/site", "open", 30),
+      pr(3, "codecast-sh/codecast", "open", 20, OTHER_TEAM),
+    ];
+    const testCtx = await ctx({ pull_requests: rows });
+    let read = 0;
+    const query = testCtx.db.query.bind(testCtx.db);
+    testCtx.db.query = (table: string) => {
+      const q = query(table);
+      if (table !== "pull_requests") return q;
+      const count = (built: any): any => new Proxy(built, {
+        get(target, key) {
+          const value = Reflect.get(target, key);
+          if (key === Symbol.asyncIterator) {
+            return async function* () { for await (const row of target) { read++; yield row; } };
+          }
+          if (key === "first") return async () => { const row = await target.first(); if (row) read++; return row; };
+          return typeof value === "function" ? (...a: any[]) => count(value.apply(target, a)) : value;
+        },
+      });
+      return count(q);
+    };
+
+    const result = await call(ls, testCtx, { api_token: TOKEN, state: "open", limit: 20 });
+    expect(result.pull_requests.map((p: any) => p.number)).toEqual([2, 1]);
+    // Two repository probes, then the three open rows: none of the 50 merged.
+    expect(read).toBeLessThanOrEqual(5);
+
+    const scoped = await call(ls, await ctx({ pull_requests: rows }), {
+      api_token: TOKEN, state: "open", repository: "codecast-sh/codecast",
+    });
+    expect(scoped.pull_requests.map((p: any) => p.number)).toEqual([1]);
+  });
 });
 
 describe("show", () => {

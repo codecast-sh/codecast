@@ -3,8 +3,9 @@ import { stampCacheOwner } from "./fixtures/signedInPrincipal";
 import { indexedDB, IDBKeyRange } from "fake-indexeddb";
 import { describe, expect, it } from "bun:test";
 import Dexie from "dexie";
-import { _reopenForTests, _resetPersistedShadow, flushLivenessWrites, setHydrating, writePatchesToIDB } from "../idbCache";
+import { _reopenForTests, _resetPersistedShadow, flushLivenessWrites, loadCache, setHydrating, writePatchesToIDB } from "../idbCache";
 import { noteSnapshotSync } from "../idbCollectionDiff";
+import { SEEN_ABSENT } from "@platform/engine";
 
 await _reopenForTests({ indexedDB, IDBKeyRange });
 Dexie.dependencies.indexedDB = indexedDB;
@@ -23,6 +24,9 @@ const write = (key: string, value: any) => writePatchesToIDB([{ op: "replace", p
 
 describe("incremental persistence", () => {
   it("writes the patched rows, keeps unpatched ones, and still honors a whole-collection replace and snapshot drops", async () => {
+    // Earlier files share this process's IndexedDB, and rows already on disk
+    // survive a shadow reset by design (never wipe on a store-shrink).
+    await db().liveElements.clear();
     _resetPersistedShadow();
     const rows: Record<string, any> = {};
     for (let i = 0; i < 2000; i++) rows[ID(i)] = { _id: ID(i), doc_id: "d", layer: "main", key: `k${i}`, v: i };
@@ -54,6 +58,26 @@ describe("incremental persistence", () => {
     writePatchesToIDB([{ op: "replace", path: ["pending"], value: {} } as any], { pending: { "liveElements:k:v": { type: "field", value: 1 } } });
     await settle();
     expect((await db().meta.get("pending"))?.value).toEqual({ "liveElements:k:v": { type: "field", value: 1 } });
+  });
+
+  it("a loaded row shows the value of the field lock held on it (engine F31)", async () => {
+    // The row and the lock map reach disk separately: a row the store dropped
+    // keeps its old value on disk while a lock on it is kept.
+    _resetPersistedShadow();
+    const row = { _id: ID(3001), doc_id: "d", layer: "main", key: "k3001", v: 0 };
+    const lock = { type: "field", value: 5, ts: 1, lock: "L97", mirror: true };
+    const state = { liveElements: { [ID(3001)]: row }, pending: { [`liveElements:${ID(3001)}:v`]: lock } };
+    writePatchesToIDB([{ op: "replace", path: ["liveElements", ID(3001)], value: row } as any, { op: "replace", path: ["pending"], value: {} } as any], state);
+    await settle();
+    const cached = await loadCache(["liveElements", "pending"]);
+    expect(cached?.liveElements?.[ID(3001)]?.v).toBe(5);
+  });
+
+  it("a lock's record of an absent field reaches disk as undefined, so a tab on an older build reads it as absent (engine F35, mixed versions)", async () => {
+    const lock = { type: "field", value: "x", ts: 1, lock: "L35", seen: [SEEN_ABSENT, "y"] };
+    writePatchesToIDB([{ op: "replace", path: ["pending"], value: {} } as any], { pending: { "liveElements:k:note": lock } });
+    await settle();
+    expect((await db().meta.get("pending"))?.value["liveElements:k:note"].seen).toEqual([undefined, "y"]);
   });
 
   it("still writes other meta blobs once for a run of actions, with their last value", async () => {
