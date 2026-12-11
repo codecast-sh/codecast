@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, TouchableOpacity, View, useWindowDimensions, type StyleProp, type TextStyle } from 'react-native';
+import { Modal, Pressable, ScrollView, StyleSheet, TouchableOpacity, View, useWindowDimensions, type LayoutChangeEvent, type StyleProp, type TextStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Feather from '@expo/vector-icons/Feather';
 import Ionicons from '@expo/vector-icons/Ionicons';
@@ -18,7 +18,11 @@ import { projectAxisLabel, projectAxisNoun, workspaceChipName, workspaceRefOfChi
 import { clickBucketChip, clickProjectChip } from '@codecast/web/store/chipFilterClicks';
 import { resolveCardBars } from '@codecast/web/lib/uiPrefDefaults';
 import { countFilterMatches } from '@codecast/web/store/filterPreview';
-import { filterMenuSections, type FilterMenuRow } from '@/lib/inboxFilterMenu';
+import { filterMenuSections, filterSig, type FilterMenuRow } from '@/lib/inboxFilterMenu';
+import { badgeFit, nameFloor } from '@/lib/titleFit';
+import { DecisionsBadge } from '@/components/decisions/DecisionsBadge';
+
+const TITLE_GAP = 7;
 
 type Glyph = keyof typeof Feather.glyphMap;
 type RosterDevice = { device_id: string; name?: string; hostname?: string };
@@ -56,8 +60,7 @@ export function useFilterFace(): { name: string; label?: string; axisKey?: strin
   const buckets = useInboxStore((s) => s.buckets);
   const labelTerms = useInboxStore((s) => s.activeBucketFilter);
   const projectTerms = useInboxStore((s) => s.activeProjectFilter);
-  useInboxStore((s) => s.extraBucketFilters);
-  useInboxStore((s) => s.extraProjectFilters);
+  useInboxStore((s) => filterSig(s as never)); // every term, exclusion and path
   const nameOf = useAxisKeyName();
   if (!labelTerms && !projectTerms) return null;
   const st = useInboxStore.getState();
@@ -182,19 +185,21 @@ const SORT: Record<InboxSort, { label: string; short: string; glyph: Glyph }> = 
 /** The title while a filter or the Favorites shelf is on: its mark, name,
  *  count and ⊗. Under a filter the count is the shared countFilterMatches
  *  over `countRows`, the same call each Filter menu row makes. */
-export function FilterTitle({ countRows, bucketByConv, subsByParent, favoritesCount, searching, onPress, titleStyle, countStyle }: {
+export function FilterTitle({ countRows, bucketByConv, subsByParent, favoritesCount, searching, badge, onPress, titleStyle, countStyle }: {
   countRows: readonly InboxSession[];
   bucketByConv: Record<string, string | undefined>;
   subsByParent: ReadonlyMap<string, readonly InboxSession[]>;
   favoritesCount: number;
   searching: boolean;
+  /** Whether the decisions badge sits beside the title. */
+  badge: boolean;
   onPress?: () => void;
   titleStyle: StyleProp<TextStyle>;
   countStyle: StyleProp<TextStyle>;
 }) {
   const Theme = useTheme();
   const face = useFilterFace();
-  const filterKey = useInboxStore((s) => `${s.activeBucketFilter ?? ''}|${s.activeProjectFilter ?? ''}`);
+  const filterKey = useInboxStore((s) => filterSig(s as never));
   const count = useMemo(
     () => (face ? countFilterMatches([...countRows], store() as never, bucketByConv, subsByParent) : favoritesCount),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- filterKey wakes on every filter change
@@ -205,14 +210,33 @@ export function FilterTitle({ countRows, bucketByConv, subsByParent, favoritesCo
     if (face) { store().setActiveBucketFilter(null); store().setActiveProjectFilter(null); }
     else store().setShowFavorites(false);
   };
+  // What gives way when the header is narrow (lib/titleFit), from the drawn
+  // widths: a hidden copy of the title, the name's floor and both badges.
+  const name = face ? face.name : 'Favorites';
+  const [w, setW] = useState<Record<string, number>>({});
+  const measure = (k: string) => (e: LayoutChangeEvent) => {
+    const v = Math.ceil(e.nativeEvent.layout.width);
+    setW((p) => (p[k] === v ? p : { ...p, [k]: v }));
+  };
+  const fit = badge && w.room && w.title && w.badge && w.short ? badgeFit(w.room, w.title, { full: w.badge, count: w.short }, TITLE_GAP) : 'none';
+  const countText = !searching && <Text style={countStyle}>{count}</Text>;
   return (
-    <View style={styles.filterTitle}>
+    <View style={styles.filterTitle} onLayout={measure('room')}>
+      <View style={styles.measure} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        <View style={styles.measureRow} onLayout={measure('title')}>
+          <View style={styles.markBox} /><Text style={titleStyle}>{name}</Text>{countText}<View style={styles.clearBox} />
+        </View>
+        <Text style={titleStyle} onLayout={measure('floor')}>{nameFloor(name)}</Text>
+        {badge && <DecisionsBadge onLayout={measure('badge')} />}
+        {badge && <DecisionsBadge short onLayout={measure('short')} />}
+      </View>
       {face ? <FilterMark axisKey={face.axisKey} label={face.label} size={16} /> : <Feather name="star" size={16} color={Theme.textMuted} />}
-      <Text style={[titleStyle, styles.shrink]} numberOfLines={1} onPress={onPress}>{face ? face.name : 'Favorites'}</Text>
-      {!searching && <Text style={countStyle}>{count}</Text>}
+      <Text style={[titleStyle, styles.shrink, { minWidth: w.floor ?? 0 }]} numberOfLines={1} onPress={onPress}>{name}</Text>
+      {countText}
       <TouchableOpacity onPress={clear} hitSlop={10} accessibilityLabel={face ? 'Clear filter' : 'Leave favorites'}>
         <Feather name="x-circle" size={17} color={Theme.textMuted0} />
       </TouchableOpacity>
+      {fit !== 'none' && <DecisionsBadge short={fit === 'count'} />}
     </View>
   );
 }
@@ -373,7 +397,12 @@ function FilterMenu({ countRows, bucketByConv, subsByParent, onPicked }: {
 }
 
 const styles = themedStyles((Theme) => StyleSheet.create({
-  filterTitle: { flexDirection: 'row', alignItems: 'center', gap: 7, flexShrink: 1 },
+  // Takes the header's free room, so the title measures what it may use.
+  filterTitle: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: TITLE_GAP, minWidth: 0 },
+  measure: { position: 'absolute', left: 0, top: 0, width: 4000, flexDirection: 'row', alignItems: 'flex-start', opacity: 0 },
+  measureRow: { flexDirection: 'row', alignItems: 'center', gap: TITLE_GAP },
+  markBox: { width: 16 },
+  clearBox: { width: 17 },
   shrink: { flexShrink: 1 },
   bar: {
     flexDirection: 'row',

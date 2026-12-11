@@ -27,6 +27,12 @@ export function filterOn(state: FilterState): boolean {
   return !!state.activeBucketFilter || !!state.activeProjectFilter;
 }
 
+/** Every filter field the matcher reads (each term, its exclusion, a
+ *  folder's path), as one string: what a memo of the matcher keys on. */
+export function filterSig(state: FilterState): string {
+  return JSON.stringify([chipBucketFilters(state), chipProjectFilters(state)]);
+}
+
 /**
  * The menu's sections in the desktop's order: Workspaces (once sessions span
  * more than one), Projects, Folders (the short list, or all of them),

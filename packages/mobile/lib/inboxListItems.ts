@@ -3,7 +3,7 @@
 // drawn under its card and counts as web's rail does. No React Native here,
 // so lib/inboxListItems.test.ts reads the lines the list draws.
 import type { ReactNode } from 'react';
-import { drawnUnderParentIds, flatHeaderCount, type InboxSession } from '@codecast/web/store/inboxStore';
+import { drawnUnderParentIds, flatHeaderCount, isOwnedChildRow, type InboxSession } from '@codecast/web/store/inboxStore';
 import { groupSharedBlockers, type SharedBlockerGroup } from '@codecast/shared/contracts';
 import type { QueueItem } from '@codecast/web/lib/decisionQueue';
 
@@ -42,6 +42,15 @@ export function flatAllItems(flat: readonly InboxSession[], subsByParent: Readon
   const { meId, ...look } = opts;
   const underParent = drawnUnderParentIds(flat, subsByParent);
   return sectionItems('All', flat, { key: 'all', ...look, count: flatHeaderCount(flat, underParent, meId), underParent });
+}
+
+/** The cards a flat "All" run counts (flatHeaderCount's rule): its rows less
+ *  the children their sessions own drawn under that card. A subagent drawn as
+ *  a card of its own (Full rows) counts, so the Filter's counts and the title
+ *  read what the list draws in every subagent mode. */
+export function flatCountRows(flat: readonly InboxSession[], subsByParent: ReadonlyMap<string, readonly InboxSession[]>, meId: string | null | undefined): InboxSession[] {
+  const under = drawnUnderParentIds(flat, subsByParent);
+  return flat.filter((s) => !(under.has(s._id) && isOwnedChildRow(s, meId)));
 }
 
 /** Needs You's lines: sessions stuck on the same machine's setup are one thing
