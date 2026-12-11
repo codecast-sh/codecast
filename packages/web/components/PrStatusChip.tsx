@@ -19,6 +19,9 @@ import { KEEP_DRAG_OFF_CARD, KEEP_OFF_CARD } from "../lib/keepOffCard";
 import { repoObjectId } from "../lib/entityLinks";
 import { useDeployReach } from "../hooks/useDeployReach";
 import { prFace } from "../lib/prStateGlyph";
+import { openBeside } from "../lib/stage";
+
+const isPlainClick = (e: React.MouseEvent) => e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
 
 type ChipProps = {
   status: PrStatus | null | undefined;
@@ -174,7 +177,12 @@ export function LinkedPrChips({
   );
 }
 
-/** A row of the full list: the chip, then the title. */
+/**
+ * A row of the full list: the chip, then the title. Both lists sit beside a
+ * conversation, so a plain click opens the pull request in a pane beside it
+ * rather than in its place; a modified click (new tab, new window) and a
+ * stage that cannot split fall back to the link.
+ */
 function PrListRow({ repository, number, title, chip, onOpen }: { repository: string; number: number; title?: string | null; chip: React.ReactNode; onOpen: () => void }) {
   const href = prPath({ repository, number });
   const row = "flex items-center gap-2 px-2 py-1 rounded min-w-0";
@@ -185,7 +193,7 @@ function PrListRow({ repository, number, title, chip, onOpen }: { repository: st
     </>
   );
   return href
-    ? <Link href={href} draggable={false} onClick={(e) => { e.stopPropagation(); onOpen(); }} className={`${row} hover:bg-sol-bg-highlight`}>{body}</Link>
+    ? <Link href={href} draggable={false} onClick={(e) => { e.stopPropagation(); onOpen(); if (isPlainClick(e) && openBeside(href)) e.preventDefault(); }} className={`${row} hover:bg-sol-bg-highlight`}>{body}</Link>
     : <div className={row}>{body}</div>;
 }
 
