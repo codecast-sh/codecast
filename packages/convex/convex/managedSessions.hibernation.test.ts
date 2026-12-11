@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { heartbeat, updateAgentStatus, reapStaleManagedSessions, REAP_PAGE_SIZE } from "./managedSessions";
+import { heartbeat, updateAgentStatus, reapStaleManagedSessions, REAP_PAGE_SIZE, REAP_WATERMARK_KEY } from "./managedSessions";
 import { performListActiveSessions } from "./managedSessionsList";
 import { makeFakeDb } from "./testDb";
 
@@ -108,5 +108,33 @@ describe("hibernation status mutation ordering", () => {
     expect(await reap(next)).toEqual({ deleted: 7, more: false });
     expect(f.scheduled).toHaveLength(1);
     expect(f.db._tables.managed_sessions.map((r: any) => r._id)).toEqual(["managed"]);
+  });
+
+  test("a finished pass records its cutoff, and the next pass scans only from there", async () => {
+    const f = fixture({ last_heartbeat: Date.now() });
+    const reap = (args: object) => (reapStaleManagedSessions as any)._handler(f.ctx, args);
+    const firstCutoff = Date.now() - 3 * 3600_000;
+    expect(await reap({ cutoff: firstCutoff })).toEqual({ deleted: 0, more: false });
+    const mark = () => f.db._tables.system_config.find((r: any) => r.key === REAP_WATERMARK_KEY)?.value;
+    expect(mark()).toBe(String(firstCutoff));
+
+    // Inside the 6h window but below the watermark: a pass already covered it, so the next one skips it.
+    f.db._tables.managed_sessions.push({ _id: "below", last_heartbeat: firstCutoff - 3600_000, agent_status: "stopped" });
+    f.db._tables.managed_sessions.push({ _id: "fresh", last_heartbeat: firstCutoff + 60_000, agent_status: "stopped" });
+    expect(await reap({})).toEqual({ deleted: 1, more: false });
+    const ids = f.db._tables.managed_sessions.map((r: any) => r._id);
+    expect(ids).toContain("below");
+    expect(ids).not.toContain("fresh");
+    expect(Number(mark())).toBeGreaterThan(firstCutoff);
+  });
+
+  test("a pass that stops mid-range leaves the watermark where it was", async () => {
+    const f = fixture({ last_heartbeat: Date.now() });
+    const base = Date.now() - 2 * 3600_000;
+    for (let i = 0; i < REAP_PAGE_SIZE + 1; i++) {
+      f.db._tables.managed_sessions.push({ _id: `dead${i}`, last_heartbeat: base + i, agent_status: "stopped" });
+    }
+    expect(await (reapStaleManagedSessions as any)._handler(f.ctx, {})).toEqual({ deleted: REAP_PAGE_SIZE, more: true });
+    expect((f.db._tables.system_config ?? []).length).toBe(0);
   });
 });

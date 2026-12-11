@@ -557,10 +557,12 @@ describe("replay mechanics", () => {
     expect(notices).toEqual(["Undid: Deferred"]);
   });
 
-  it("a deferSession-shaped undo restores the snooze and leaves no forward lock behind", () => {
+  it("a deferSession-shaped undo restores the snooze and leaves no forward lock behind", async () => {
     const h = makeStore();
     h.wrapped.seed(A, { title: "t", snoozed_until: SNOOZE });
     h.wrapped.defer(A);
+    // The forward has settled, so the undo's lock is not behind it (F14).
+    await waitFor(() => h.outbox.size === 0);
     const forwardKeys = Object.entries(h.state.pending).filter(([k]) => k.startsWith(`items:${A}:`));
     performUndo();
     for (const [key, lock] of forwardKeys) expect(h.state.pending[key]).not.toBe(lock);
@@ -616,7 +618,7 @@ describe("replay mechanics", () => {
     expect(h.state.docs[A].labels).toEqual(["y"]);
   });
 
-  it("a spec's spell writes a restored value the way its inverse's server half stores it", () => {
+  it("a spec's spell writes a restored value the way its inverse's server half stores it", async () => {
     const calls: Calls = { beforeReplay: [], afterReplay: [], restoreView: [] };
     const base = undoConfig(calls);
     // The server's restore stamps hidden_at null on a row that never had it.
@@ -625,6 +627,8 @@ describe("replay mechanics", () => {
     const h = makeStore({ undo: undoConfig(calls, { specs: { ...base.specs, stash: { ...base.specs.stash!, spell } } }) });
     h.wrapped.seed(A, { title: "t" });
     h.wrapped.stash(A);
+    // The forward has settled, so the undo's lock is not behind it (F14).
+    await waitFor(() => h.outbox.size === 0);
     performUndo();
     expect(h.state.items[A].hidden_at).toBeNull();
     expect(h.state.pending[`items:${A}:hidden_at`]).toMatchObject({ type: "field", value: null });
@@ -1262,7 +1266,7 @@ describe("ADV optional-clear fields", () => {
     expect(h.state.items[A].pinned_at).toBe(5);
   });
 
-  it("ADV2 redo of a pin survives the echo of the undo's null", () => {
+  it("ADV2 redo of a pin survives the echo of the undo's null", async () => {
     const h = makeStore({
       optionalClearFields: OPTIONAL,
       extra: { pinIt: action(function (this: any, id: string) { this.items[id].pinned_at = 5; }) },
@@ -1270,6 +1274,8 @@ describe("ADV optional-clear fields", () => {
     });
     h.wrapped.seed(A, { title: "t", pinned_at: null });
     h.wrapped.pinIt(A);
+    // The forward has settled, so the undo's lock is not behind it (F14).
+    await waitFor(() => h.outbox.size === 0);
     performUndo();
     expect(h.state.items[A].pinned_at).toBeNull();
     echo(h, [{ _id: A, title: "t" }]);
