@@ -56,7 +56,8 @@ export type StartQueueOpts = {
   queueable?: boolean;
   // targetDeviceId is the person's saved default (`cast spawn` with no
   // --device), not a choice: the queued row is pinned to no machine, and the
-  // default is its route only when no machine is eligible (the too-small route).
+  // default is its route only when no online machine that can run it has
+  // reported recently (placeStart's normal route).
   targetIsDefault?: boolean;
   // The work queue's own start of a queued row (its drain, Start now).
   // Every other start for a row still in the queue updates what it will
@@ -177,7 +178,8 @@ export async function drainStartQueue(ctx: Ctx, userId: Id<"users">, now = Date.
 /**
  * Called by enqueueStartSession for a queueable start with the feature on:
  * file the row under its frozen rank, then drain, which starts it at once
- * when a machine has room (or no machine is big enough to hold it back).
+ * when a machine has room (or no online machine that can run it has reported
+ * recently, so none can hold it back).
  * Returns its start_session command, or null while it waits.
  */
 export async function joinStartQueue(ctx: Ctx, userId: Id<"users">, conv: Doc<"conversations">, opts: StartOpts): Promise<Id<"daemon_commands"> | null> {
