@@ -6,7 +6,7 @@
 // releases it (managedSessions.scheduleNeedsInputCheck → releaseDecisionPushes).
 import type { Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
-import { ACTIVE_AGENT_STATUSES } from "@codecast/shared/contracts";
+import { ACTIVE_AGENT_STATUSES, decisionPushOn } from "@codecast/shared/contracts";
 import { AWAY_DEBOUNCE_MS, HOLD_WHILE_ACTIVE_MS, enqueuePush } from "../pushRouter";
 import { DECISION_PUSH_TYPE, decisionPushContent, lineNoticesCard, ringsPhone, sessionLabel } from "./decisionRing";
 import { stageTextAlert } from "./textRail";
@@ -51,8 +51,8 @@ export async function announceDecisionWaiting(
   for (const userId of userIds) {
     const user = await ctx.db.get(userId);
     if (!user || user.is_bot) continue;
-    // Rides the mention switch, as every other decision notice does (notificationRouter PREFERENCE_MAP).
-    if (user.notification_preferences?.mention === false) continue;
+    // The decision switch, as every other decision notice reads it (notificationRouter PREFERENCE_MAP).
+    if (!decisionPushOn(user.notification_preferences)) continue;
     // A person who paired a phone with decisions on also gets the card by
     // text, numbered so a reply of "2" answers it (channels/textRail.flush
     // renders it and holds while their desktop is active).

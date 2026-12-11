@@ -91,11 +91,55 @@ describe("a card waiting on you rings your phone", () => {
     expect(hostOutbox(t2)).toHaveLength(0);
   });
 
-  test("muting mentions mutes card pushes, like every other decision notice", async () => {
+  test("with no decision switch set, muting mentions still mutes card pushes, as it always did", async () => {
     const { ctx, tables } = world();
     tables.users.find((u: any) => u._id === HOST).notification_preferences = { mention: false, session_idle: true };
     await ask(ctx, "Ship the billing fix now?");
     expect(hostOutbox(tables)).toHaveLength(0);
+  });
+
+  test("the decision switch decides card pushes on its own once set", async () => {
+    const off = world();
+    off.tables.users.find((u: any) => u._id === HOST).notification_preferences = { mention: true, decision: false, session_idle: true };
+    await ask(off.ctx, "Ship the billing fix now?");
+    expect(hostOutbox(off.tables)).toHaveLength(0);
+
+    const on = world();
+    on.tables.users.find((u: any) => u._id === HOST).notification_preferences = { mention: false, decision: true, session_idle: true };
+    await ask(on.ctx, "Ship the billing fix now?");
+    expect(hostOutbox(on.tables)).toHaveLength(1);
+  });
+
+  test("a decision notice sent through the router reads the decision switch, not mentions", async () => {
+    const { ctx, tables } = world();
+    const host = tables.users.find((u: any) => u._id === HOST);
+    const notice = (message: string) => emitNotification(ctx, {
+      event_type: "decision_passed", actor_user_id: BOSS, entity_type: "conversation",
+      entity_id: "conversations_plain", message, direct_recipient_id: HOST,
+    });
+    host.notification_preferences = { mention: false, decision: true, session_idle: true };
+    expect((await notice("Passed to you")).notified).toBe(1);
+    host.notification_preferences = { mention: true, decision: false, session_idle: true };
+    expect((await notice("Passed again")).notified).toBe(0);
+  });
+});
+
+describe("a card push is never folded into a batch", () => {
+  test("a card and other news due together go out as two pushes, the card naming its question", async () => {
+    const { ctx, tables } = world();
+    await ask(ctx, "Ship the billing fix now?");
+    const host = tables.users.find((u: any) => u._id === HOST);
+    await emitNotification(ctx, {
+      event_type: "task_completed", entity_type: "task", entity_id: "ct-1", message: "Task done", direct_recipient_id: HOST,
+    });
+    for (const row of hostOutbox(tables)) row.due_at = Date.now();
+    expect(host.push_token).toBeDefined();
+    await performPushFlush(ctx, HOST);
+    const ring = [...tables.push_ring].sort((a: any, b: any) => a.seq - b.seq);
+    expect(ring.map((p: any) => [p.type, p.body])).toEqual([
+      ["decision_waiting", "Ship the billing fix now?"],
+      ["task_completed", "Task done"],
+    ]);
   });
 });
 

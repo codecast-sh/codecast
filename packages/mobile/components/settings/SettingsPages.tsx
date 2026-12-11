@@ -18,7 +18,7 @@ import { VoicePage } from './VoicePage';
 import { PhonePage } from './PhonePage';
 import { useTeamRosterIdentity } from '@codecast/web/hooks/useTeamRoster';
 import { peopleOf } from '@codecast/shared/team/memberKind';
-import { sessionIdleOn } from '@codecast/shared/contracts';
+import { decisionPushOn, sessionIdleOn } from '@codecast/shared/contracts';
 import { Text as RNText, TextInput } from '@/components/Themed';
 import { Theme, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { copyToClipboard } from '@/lib/clipboard';
@@ -44,18 +44,21 @@ export const STATUS_OPTIONS = [
   { key: 'away', label: 'Away', icon: 'clock-o' as const, color: Theme.accent },
 ] as const;
 
-type NotificationType = 'team_session_start' | 'mention' | 'permission_request' | 'session_idle' | 'session_idle_digest' | 'session_error' | 'task_activity' | 'doc_activity' | 'plan_activity' | 'chat_activity' | 'live_activity' | 'machine_alerts';
+type NotificationType = 'team_session_start' | 'mention' | 'permission_request' | 'session_idle' | 'session_idle_digest' | 'session_error' | 'task_activity' | 'doc_activity' | 'plan_activity' | 'chat_activity' | 'live_activity' | 'machine_alerts' | 'decision';
 
 // Every switch reads as on when unset, except "Session idle", which is off
-// until the person turns it on (shared/contracts/idleDigest.ts).
+// until the person turns it on (shared/contracts/idleDigest.ts), and
+// "Decisions", which follows "Mentions" until set (decisionPushPref.ts).
 function prefOn(prefs: Record<string, any> | null | undefined, type: NotificationType): boolean {
   if (type === 'session_idle') return sessionIdleOn(prefs);
+  if (type === 'decision') return decisionPushOn(prefs);
   return prefs?.[type] ?? true;
 }
 
 const SESSION_NOTIFICATIONS: Array<{ type: NotificationType; label: string; description: string }> = [
   { type: 'team_session_start', label: 'Team Sessions', description: 'When a team member starts a session' },
   { type: 'mention', label: 'Mentions', description: 'When someone mentions you' },
+  { type: 'decision', label: 'Decisions', description: "When an agent's card waits on you, or a decision is passed to you" },
   { type: 'permission_request', label: 'Permission Requests', description: 'When a session needs approval' },
   { type: 'session_idle', label: 'Session Idle', description: 'When a session is waiting for input' },
   { type: 'session_idle_digest', label: 'Hourly Digest', description: 'Fold waiting sessions into one alert an hour' },
@@ -248,6 +251,9 @@ export function useNotificationToggles() {
         doc_activity: currentPrefs.doc_activity ?? true,
         plan_activity: currentPrefs.plan_activity ?? true,
         chat_activity: (currentPrefs as any).chat_activity ?? true,
+        // Flipping Mentions while Decisions still follows it pins Decisions
+        // where it reads now, so muting mentions no longer mutes decisions.
+        ...(type === 'mention' && (currentPrefs as any).decision === undefined ? { decision: prefOn(currentPrefs, 'decision') } : {}),
         [type]: !currentVal,
       },
     });
