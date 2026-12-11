@@ -21,6 +21,7 @@ import {
 import { CLEAR_ALL_FILTERS, type PrioritiesViewPatch, type PrioritiesViewPrefs, type PriorityFiltersState } from "../../hooks/usePriorities";
 import { COARSE_TALL, TOUCH_AREA } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
+import type { ShowCounts } from "../../lib/priorityNav";
 import { TeamIcon } from "../TeamIcon";
 import { SessionStatusMark } from "../inbox/SessionStatusMark";
 import { Face } from "./PrioritySections";
@@ -40,9 +41,6 @@ export function WorkspaceMark({ workspace, className }: { workspace: string; cla
   if (!mark || mark.personal) return <User aria-hidden className={cn("text-sol-text-muted", className)} />;
   return <TeamIcon icon={mark.icon} color={mark.color} className={className} />;
 }
-
-/** How many Done and Polish milestones the Show rows would add. */
-export type ShowCounts = { done: number; polish: number };
 
 export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering, off, counts, showCounts, people, folds }: {
   controls: PageControls;

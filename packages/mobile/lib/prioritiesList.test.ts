@@ -12,8 +12,9 @@ import { completedTimeline } from '@codecast/web/lib/priorityTimeline';
 import { listedMilestones } from '@codecast/web/lib/priorityNav';
 import {
   CLEAR_ALL_FILTERS, completedBar, filterSheetSections, timelineMilestones, filtersOn, hiddenByFiltersText, prefAfter, sortSheet, viewOfPref,
-  age, connectedOf, dayBar, dayLabel, groupBySheet, milestoneMark, toggleHidden, workflowRef, milestoneMenu, moveToItems, priorityMenu, sessionLabel, showCounts, sessionMenu, sessionTargets, startCompose,
+  age, connectedOf, dayBar, dayLabel, groupBySheet, milestoneMark, toggleHidden, workflowRef, milestoneMenu, moveToItems, priorityMenu, sessionLabel, sessionMenu, sessionTargets, startCompose,
 } from './prioritiesList';
+import { showCounts } from '@codecast/web/lib/priorityNav';
 import { linkedCreateArgs, openCompose, useCompose } from './compose';
 
 const NOW = Date.now();

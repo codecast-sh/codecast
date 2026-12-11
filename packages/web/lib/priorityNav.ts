@@ -164,6 +164,15 @@ export function listedMilestones<T extends Pick<MilestoneModel, "key" | "tier" |
   return model.milestones.flatMap((m) => { const p = place(m); return p == null ? [] : [{ m, p }]; }).sort((a, b) => a.p - b.p).map(({ m }) => m);
 }
 
+/** How many milestones each Show row of the Filter menu (web) and sheet (phone) would add to the list. */
+export type ShowCounts = { done: number; polish: number };
+
+/** What turning on Done or Polish alone would add across `models` (the listed priorities, set-aside folds included): listedMilestones with it on, against both off. */
+export function showCounts<T extends Pick<MilestoneModel, "key" | "tier" | "done" | "state">>(models: readonly { milestones: readonly T[] }[]): ShowCounts {
+  const added = (show: MilestoneShow) => models.reduce((n, m) => n + listedMilestones(m, show).length - listedMilestones(m).length, 0);
+  return { done: added({ done: true, polish: false }), polish: added({ done: false, polish: true }) };
+}
+
 /** What a key does on a stop, as data for the page to carry out. */
 export type FocusAction =
   | { open: string }

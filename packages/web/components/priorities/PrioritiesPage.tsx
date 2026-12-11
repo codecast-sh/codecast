@@ -38,7 +38,7 @@ import { completedTimeline } from "../../lib/priorityTimeline";
 import type { TimelineFolds } from "../../lib/priorityNav";
 import { CompletedTimeline } from "./CompletedTimeline";
 import { activeUnder, helpingOn, visibleItems } from "../../lib/priorityGlance";
-import { listedMilestones, milestoneFocusKey, rowFocusKey } from "../../lib/priorityNav";
+import { milestoneFocusKey, rowFocusKey, showCounts } from "../../lib/priorityNav";
 import { lookup } from "../../lib/liveEntities";
 import type { StartTask } from "../../lib/priorities";
 import { usePriorityFolds } from "../../hooks/usePriorityFolds";
@@ -46,7 +46,7 @@ import { useTabActive } from "../../hooks/usePagePresence";
 import { useRouter } from "next/navigation";
 import { usePriorityFocus } from "./usePriorityFocus";
 import { HelpingOnStrip } from "./HelpingOn";
-import { HiddenByFilters, HiddenByFiltersText, PrioritiesToolbar, type ShowCounts } from "./PrioritiesToolbar";
+import { HiddenByFilters, HiddenByFiltersText, PrioritiesToolbar } from "./PrioritiesToolbar";
 import { PrioritySections, type BlockOf } from "./PrioritySections";
 import { COARSE_TALL, LIST_DAYS, lastDays, layoutForWidth, TABLET_QUERY, localDayKey, type ListLayout, type PriorityModel } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
@@ -277,12 +277,8 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const togglePolish = useCallback((id: string) => setPolishClosed((o) => toggled(o, id)), []);
   const byId = useMemo(() => new Map(models.map((m) => [m.row.short_id, m])), [models]);
   const show = useMemo(() => ({ done: view.showDone, polish: view.showPolish }), [view.showDone, view.showPolish]);
-  // What each Show row would add across the listed priorities, the set-aside folds included (lib/priorityNav listedMilestones, with it on against off).
-  const showCounts = useMemo<ShowCounts>(() => {
-    const listed = itemRows(items).flatMap((r) => { const m = byId.get(r.short_id); return m ? [m] : []; });
-    const added = (show: { done: boolean; polish: boolean }) => listed.reduce((n, m) => n + listedMilestones(m, show).length - listedMilestones(m).length, 0);
-    return { done: added({ done: true, polish: false }), polish: added({ done: false, polish: true }) };
-  }, [items, byId]);
+  // What each Show row would add across the listed priorities, the set-aside folds included (lib/priorityNav).
+  const added = useMemo(() => showCounts(itemRows(items).flatMap((r) => { const m = byId.get(r.short_id); return m ? [m] : []; })), [items, byId]);
   const activeCounts = useMemo(() => activeUnder(items), [items]);
   // Helping on reads the hidden workspaces the sections apply, and no other filter.
   const helping = useMemo(() => helpingOn(rows, effectiveHidden(rows, hidden), live), [rows, hidden, live]);
@@ -374,7 +370,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
           filtering={filtering}
           off={off}
           counts={counts}
-          showCounts={showCounts}
+          showCounts={added}
           people={people}
           folds={items.some((i) => i.kind === "heading") ? { allFolded: folds.allFolded, onToggle: folds.toggleAll } : undefined}
         />

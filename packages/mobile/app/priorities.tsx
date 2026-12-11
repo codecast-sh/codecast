@@ -48,7 +48,8 @@ import { activeUnder, helpingOn, visibleItems } from '@codecast/web/lib/priority
 import { usePriorityFolds } from '@codecast/web/hooks/usePriorityFolds';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { PriorityFiltersProvider, usePriorityFiltersState, usePriorityList, usePrioritiesView } from '@/hooks/usePriorityList';
-import { CLEAR_ALL_FILTERS, hiddenByFiltersText, showCounts } from '@/lib/prioritiesList';
+import { CLEAR_ALL_FILTERS, hiddenByFiltersText } from '@/lib/prioritiesList';
+import { showCounts } from '@codecast/web/lib/priorityNav';
 import { SessionStatusMark } from '@/components/marks';
 import { ObjectMissing, objectStyles } from '@/components/objects/ObjectParts';
 import { DayStrip, Milestones, More, PendingMark, priorityMenuSheet, type OwnOf } from '@/components/priorities/PriorityParts';

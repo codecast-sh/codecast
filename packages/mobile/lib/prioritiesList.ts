@@ -13,7 +13,7 @@
 import type { PriorityPlanRef, PriorityRow, PriorityStep } from '@codecast/shared/contracts/priorities';
 import { MILESTONE_MARK, MILESTONE_STATE_WORD, ago, sessionRows, type MilestoneModel, type PriorityModel, type SessionLine } from '@codecast/web/lib/priorityList';
 import { milestoneStart, rankProvenance, type PriorityWrites } from '@codecast/web/lib/priorities';
-import { listedMilestones, polishInOrder, type MilestoneShow } from '@codecast/web/lib/priorityNav';
+import { listedMilestones, polishInOrder, type MilestoneShow, type ShowCounts } from '@codecast/web/lib/priorityNav';
 import { GROUP_BY_LABEL, type GroupBy, type PageControls, type Sections } from '@codecast/web/lib/prioritySections';
 import {
   DEFAULT_FILTERS, MILESTONE_FACETS, MILESTONE_LABEL, SORTS, SORT_LABEL, STATUS_FACETS, STATUS_LABEL, isOpen, rememberedFilters, storedFilters, storedSort,
@@ -65,15 +65,6 @@ export function startCompose(
 }
 
 // ── A row's milestones ──────────────────────────────────────────────
-
-/** How many milestones each Show row of the Filter sheet would add to the list. */
-export type ShowCounts = { done: number; polish: number };
-
-/** What turning on Done or Polish alone would add across `models` (the listed priorities): listedMilestones with it on, against both off. */
-export function showCounts(models: readonly Pick<PriorityModel, 'milestones'>[]): ShowCounts {
-  const added = (show: MilestoneShow) => models.reduce((n, m) => n + listedMilestones(m, show).length - listedMilestones(m).length, 0);
-  return { done: added({ done: true, polish: false }), polish: added({ done: false, polish: true }) };
-}
 
 /**
  * A Completed timeline entry's milestones (web CompletedTimeline): its critical ones, folded behind "N critical

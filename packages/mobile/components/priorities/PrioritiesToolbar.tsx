@@ -31,7 +31,8 @@ import { workspaceMarkOf } from '@codecast/web/store/priorityOrder';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import type { PrioritiesViewPatch, PrioritiesViewPrefs, PriorityFiltersState } from '@/hooks/usePriorityList';
 import { TEAM_ICON_EMOJI } from '@/lib/teamIconEmoji';
-import { CLEAR_ALL_FILTERS, filterSheetSections, filtersOn, groupBySheet, sortSheet, toggleHidden, type FilterSheetRow, type ShowCounts } from '@/lib/prioritiesList';
+import { CLEAR_ALL_FILTERS, filterSheetSections, filtersOn, groupBySheet, sortSheet, toggleHidden, type FilterSheetRow } from '@/lib/prioritiesList';
+import type { ShowCounts } from '@codecast/web/lib/priorityNav';
 import { showActionSheet } from '@/lib/popups';
 import { BottomSheet } from '@/components/BottomSheet';
 import { SessionStatusMark } from '@/components/marks';
@@ -78,7 +79,7 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   off: readonly string[];
   /** Each option's faceted count (web lib/priorityFilters facetCounts). */
   counts: FacetCounts;
-  /** What the Filter sheet's Show rows would add to the list (lib/prioritiesList showCounts). */
+  /** What the Filter sheet's Show rows would add to the list (web lib/priorityNav showCounts). */
   showCounts: ShowCounts;
   /** Everyone with a priority on the page, the viewer first. */
   people: FilterPerson[];
