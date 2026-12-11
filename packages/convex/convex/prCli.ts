@@ -30,6 +30,7 @@ import { foldShepherdState, normalizeRepository, prUrl, PASSING_CONCLUSIONS, typ
 import { parsePrRef, codecastPrUrl } from "@codecast/shared/contracts";
 import { pullRequestsLinkedToConversation } from "./lib/prSessions";
 import { canAccessConversation, canAccessTask } from "./lib/access";
+import { teamRepositories } from "./lib/teamRepositories";
 
 const EVENT_LIMIT = 10;
 const LIST_LIMIT = 20;
@@ -79,22 +80,44 @@ async function callerTeams(ctx: any, userId: Id<"users">): Promise<Id<"teams">[]
   return memberships.map((m: any) => m.team_id);
 }
 
-/** Every pull request in the caller's teams. */
 /**
  * The caller's teams' pull requests that `keep` accepts, each team's newest
  * change first, at most `take` per team. Rows stream through the index and
  * only the kept ones are held: collecting every pull request a team ever had
  * ran out of the function's 64 MB heap on a long-lived team (cast pr ls,
  * 2026-11-08).
+ *
+ * `openOnly` reads open pull requests through by_repository_state, one
+ * repository of the team at a time. The team walk cannot stop early for
+ * them: a team with fewer open pull requests than `take` streamed every row
+ * it ever had, and at ~80 KB a row (files, commits and checks ride on it)
+ * `cast pr ls`, whose default is open, passed the 100 MB read limit on a team
+ * with 1,351 (2026-12-11).
  */
 async function pullRequestsForCaller(
   ctx: any,
   teams: Id<"teams">[],
   keep: (pr: PR) => boolean = () => true,
   take: number = Infinity,
+  openOnly?: { repository?: string | null },
 ): Promise<PR[]> {
   const rows: PR[] = [];
   for (const team of teams) {
+    if (openOnly) {
+      const repositories = openOnly.repository
+        ? [openOnly.repository]
+        : await teamRepositories(ctx, "pull_requests", team);
+      const open: PR[] = [];
+      for (const repository of repositories) {
+        for await (const pr of ctx.db
+          .query("pull_requests")
+          .withIndex("by_repository_state", (q: any) => q.eq("repository", repository).eq("state", "open"))) {
+          if (String(pr.team_id) === String(team) && keep(pr)) open.push(pr);
+        }
+      }
+      rows.push(...open.sort(newestFirst).slice(0, take));
+      continue;
+    }
     let kept = 0;
     for await (const pr of ctx.db
       .query("pull_requests")
@@ -326,7 +349,7 @@ export const ls = query({
       if (args.mine && pr.author_github_username !== user?.github_username) return false;
       if (args.shepherded && !pr.shepherd_conversation_id) return false;
       return true;
-    }, limit);
+    }, limit, args.state === "open" ? { repository } : undefined);
 
     wanted.sort(newestFirst);
     const page = wanted.slice(0, limit);
@@ -452,6 +475,8 @@ export const watchPRs = query({
       // Without an explicit set, a closed pull request has nothing left to
       // report, and leaving it in makes every watcher carry dead rows forever.
       return pr.state === "open";
+    }, Infinity, wantedIds ? undefined : {
+      repository: args.repository ? normalizeRepository(args.repository) : null,
     });
     watched.sort(newestFirst);
 
