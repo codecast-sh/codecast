@@ -145,7 +145,7 @@ export function tallyInboxRows(
     // The projection placement (shared placeInboxRow) and the fold flag, next
     // to the verdict the CLI has always tallied.
     bucket: InboxBucket;
-    // Under the owners model, the agent owner a wait files under working for
+    // Under the owners model, the agent owner a wait files under dormant for
     // ("With <owner>": @role, or the owning session's id); null otherwise.
     // work_state stays raw for the agents that watch it.
     with_owner: string | null;
@@ -234,7 +234,7 @@ export function tallyInboxRows(
       continue;
     }
     const is_live = !!s.is_connected && s.agent_status !== "hibernated";
-    // A person's figures: a wait an agent owner answers counts as working
+    // A person's figures: a wait an agent owner answers counts as dormant
     // (personWorkState), the way the inbox files it.
     const shownState = personWorkState(s, { bucket, work_state });
     const agent = shownState !== work_state ? agentOwnerOfRow(s) : null;

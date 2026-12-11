@@ -177,7 +177,7 @@ export type StatusRow = {
   inbox_snoozed_until?: number | null;
   /** The person's own filing (Needs You, Done, Dormant), current until the next activity. */
   user_rest?: string | null;
-  // The owners model (shared personStateOf): a wait its agent owner answers reads working.
+  // The owners model (shared personStateOf): a wait its agent owner answers reads dormant.
   owners_model?: boolean | null;
   org_role_id?: string | null;
   owner_session_id?: string | null;
@@ -371,7 +371,7 @@ export function sessionStatusOf({ row, section, placement, now, live = {}, hoste
   if (live.asking) return "needs_you";
   if ((row.message_count ?? 0) === 0) return statusStarting(row, now, live, hosted) ? "starting" : "idle";
   // As a person reads it, the same rule the sections file by (shared
-  // personStateOf): a wait its agent owner answers is working, except in
+  // personStateOf): a wait its agent owner answers is dormant, except in
   // Questions and where the person filed it themselves.
   const state = placement?.state ?? workStateOfRow(row, now);
   switch (personStateOf(row, (placement?.bucket ?? state) as InboxBucket, state)) {

@@ -956,6 +956,9 @@ export type InboxSession = ToolBlockerRow & {
   // That rule's fallback with no last_turn_at, answered by the server
   // (pinPredatesUserMessage): a bit, not the churning timestamp.
   pin_predates_user_message?: boolean | null;
+  // Its current settle reached the session it reports to, answered by the
+  // server (shared ownerToldThisEpisode): a worker its lead was told about.
+  owner_told?: boolean | null;
   // The pull request this session shepherds, folded onto the row by the server
   // so a card can show its state without reading pull_requests. `state` is the
   // shepherd state (review_pending, ci_red, behind, approved, merged, ...).
@@ -3986,6 +3989,7 @@ function projectableRowOf(s: InboxSession, live: LiveFacts): ProjectableInboxRow
     settle_verdict: s.settle_verdict ?? null,
     settle_verdict_at: s.settle_verdict ? (s.updated_at || 1) : null,
     thread_state_status: s.thread_state_status ?? null,
+    owner_told: s.owner_told ?? null,
     pending_api_error: s.pending_api_error === true,
     session_error: s.session_error ?? null,
     last_user_message: s.last_user_message ?? null,

@@ -250,8 +250,24 @@ export function agentOwnerOfRow(row: OwnersModelRow): InboxAgentOwner | null {
   return null;
 }
 
-/** An agent owner answers what this row waits on: it files under working
+/** An agent owner answers what this row waits on: it files under dormant
  *  ("With <owner>") and rings nobody, until the wait reaches its people. */
 export function agentAnswersRow(row: OwnersModelRow): boolean {
   return !!agentOwnerOfRow(row) && !waitReachedPeople(row);
+}
+
+/** The session's current settle reached the session it reports to: the server
+ *  told its lead (hand_wake_notified_key holds the episode's message count, as
+ *  workerSettle and the route-up write it), or the session reported to its
+ *  lead itself during its latest turn (`cast send`, reported_to_parent_at).
+ *  Read off the doc by the server; rows carry the answer as owner_told. */
+export function ownerToldThisEpisode(conv: {
+  hand_wake_notified_key?: string | null;
+  message_count?: number | null;
+  reported_to_parent_at?: number | null;
+  last_turn_at?: number | null;
+}): boolean {
+  const key = conv.hand_wake_notified_key;
+  if (key && Number(key.slice(0, key.indexOf(":"))) === (conv.message_count ?? 0)) return true;
+  return conv.reported_to_parent_at != null && conv.last_turn_at != null && conv.reported_to_parent_at >= conv.last_turn_at;
 }

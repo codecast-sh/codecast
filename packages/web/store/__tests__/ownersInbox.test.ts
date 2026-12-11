@@ -81,7 +81,7 @@ describe("membership: the inbox is the sessions you own", () => {
       on({ ...peer, owner_session_id: null, implicit_owner: ME }, []),
     ]);
     expect(shown(onPlaced)).toEqual(["parent", "spawned", "sub"]);
-    expect(onPlaced.placements.get("sub")).toMatchObject({ bucket: "working", work_state: "needs_input" });
+    expect(onPlaced.placements.get("sub")).toMatchObject({ bucket: "dormant", work_state: "needs_input" });
     expect(isSpawnedWorker(on(peer, []))).toBe(false);
     const offPlaced = place([parent, sub, worker, peer]);
     expect(offPlaced.placements.has("sub")).toBe(false);
@@ -106,17 +106,17 @@ describe("membership: the inbox is the sessions you own", () => {
   });
 });
 
-describe("placement: a wait its agent owner answers files as working, With <owner>", () => {
-  it("a role owner: flag on working with the raw state kept; flag off needs input as today", () => {
+describe("placement: a wait its agent owner answers files as dormant, With <owner>", () => {
+  it("a role owner: flag on dormant with the raw state kept; flag off needs input as today", () => {
     const hand = row("hand", { org_role_id: "r" });
-    expect(place([on(hand)]).placements.get("hand")).toMatchObject({ bucket: "working", work_state: "needs_input" });
+    expect(place([on(hand)]).placements.get("hand")).toMatchObject({ bucket: "dormant", work_state: "needs_input" });
     expect(place([hand]).placements.get("hand")).toMatchObject({ bucket: "needs_input", work_state: "needs_input" });
   });
 
   it("an open prompt is the agent's under the flag; a decision asked of the viewer still reaches them; flag off the prompt is a question", () => {
     const asking = row("ask", { org_role_id: "r", awaiting_input: true });
     expect(ids(place([on(asking)]).questions)).toEqual([]);
-    expect(ids(place([on(asking)]).working)).toEqual(["ask"]);
+    expect(ids(place([on(asking)]).dormant)).toEqual(["ask"]);
     const decide: SessionDecisionItem = { _id: "d1", conversation_id: "ask", session_id: "sess-ask", question: "q", options: [{ label: "a" }, { label: "b" }], blocking: true, status: "pending", created_at: T0 } as any;
     expect(ids(place([on(asking)], { d1: decide }).questions)).toEqual(["ask"]);
     expect(ids(place([asking]).questions)).toEqual(["ask"]);
@@ -178,10 +178,10 @@ describe("review of ct-100061: escalations, pins and mixed teams", () => {
     }
   });
 
-  it("a pinned agent-answered wait reads working for project counts and plan groups", () => {
+  it("a pinned agent-answered wait reads dormant for project counts and plan groups", () => {
     const pinned = on(row("h1234567890123456789012345678901", { org_role_id: "r", project_id: "proj1", is_pinned: true, inbox_pinned_at: T0 - 1000 }));
-    expect(personSessionWorkState(pinned)).toBe("working");
-    expect(countsDigest({ sessions: { [pinned._id]: pinned } }, "*", null, T0, { current: null })).toBe("proj1=working:1");
+    expect(personSessionWorkState(pinned)).toBe("dormant");
+    expect(countsDigest({ sessions: { [pinned._id]: pinned } }, "*", null, T0, { current: null })).toBe("proj1=dormant:1");
   });
 
   it("a flag-off child's ask never lifts a parent under the model (the server's rowAsks agrees)", () => {
@@ -195,7 +195,7 @@ describe("re-review of ct-100061: a card's word agrees with its section", () => 
   it("an agent-answered wait in Questions, or one the person filed, says Needs you; otherwise Working", () => {
     const hand = on(row("hand", { org_role_id: "r" }));
     const word = (r: InboxSession, bucket: string) => sessionStatusOf({ row: r as any, section: null, placement: { bucket, state: "needs_input" }, now: T0 });
-    expect(word(hand, "pinned")).toBe("working");
+    expect(word(hand, "pinned")).toBe("dormant");
     expect(word(hand, "questions")).toBe("needs_you");
     expect(word({ ...hand, user_rest: "needs_input" }, "pinned")).toBe("needs_you");
     // The person's filing as the server stamps it (inbox_rest, current by userRestOf), before user_rest is derived.
@@ -212,14 +212,14 @@ describe("person-facing readers read the person's state", () => {
     expect(waitingSoundKey(hand, new Set())).not.toBeNull();
   });
 
-  it("project counts, the palette and the fleet read working; agents still read the raw state", () => {
-    expect(personSessionWorkState(on(hand))).toBe("working");
+  it("project counts, the palette and the fleet read it as the agent's; agents still read the raw state", () => {
+    expect(personSessionWorkState(on(hand))).toBe("dormant");
     expect(sessionWorkState(on(hand))).toBe("needs_input");
     expect(personSessionWorkState(hand)).toBe("needs_input");
     const counts = (s: InboxSession) => countsDigest({ sessions: { [s._id]: s } }, "*", null, T0, { current: null });
-    expect(counts(on(hand))).toBe("proj1=working:1");
+    expect(counts(on(hand))).toBe("proj1=dormant:1");
     expect(counts(hand)).toBe("proj1=needs_input:1");
-    expect(sessionStanding(on(hand), ME, on(hand)).state).toBe("working");
+    expect(sessionStanding(on(hand), ME, on(hand)).state).toBe("dormant");
     expect(sessionStanding(hand, ME, hand).state).toBe("needs_input");
     const opts = { now: T0, queued: new Set<string>(), pendingSendIds: new Set<string>() } as any;
     expect(fleetBandFor(on({ ...hand, awaiting_input: true }), opts)).toBe("running");

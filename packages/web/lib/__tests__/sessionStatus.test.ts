@@ -297,11 +297,11 @@ describe("a nested subagent whose turn ended", () => {
   });
 
   // The real shape: a child its owners-model parent owns, finished, with no
-  // live status. The agent-answers rule files its settled wait Working
+  // live status. The agent-answers rule files its settled wait Dormant
   // ("With <owner>"), which used to read Working in every mode.
-  test("a finished subagent its session owns reads Done, not the agent-answers Working", () => {
+  test("a finished subagent its session owns reads Done, not the agent-answers Dormant", () => {
     const sub = row({ is_subagent: true, parent_conversation_id: "jx7parent", owner_session_id: "jx7parent", owners_model: true, owned_by_me: false, status: "completed", agent_status: undefined, is_idle: undefined });
-    expect(sessionStatusOf({ row: sub, now: NOW, placement: railRowPlacement(sub, NOW) })).toBe("working");
+    expect(sessionStatusOf({ row: sub, now: NOW, placement: railRowPlacement(sub, NOW) })).toBe("dormant");
     expect(status(sub)).toBe("done");
   });
 

@@ -47,6 +47,15 @@ async function scheduleNeedsInputCheck(
   if (sessionBoundary) return;
   // A spawned worker that settles tells the session it reports to, and the sessions waiting on it (cast state --on).
   if (!ACTIVE_AGENT_STATUSES.has(agentStatus)) for (const schedule of [scheduleWorkerSettle, scheduleSessionWaiters]) await schedule(ctx, conversationId, statusTs);
+  // A done claim gets the settle classifier's check (shared doneClaimRefuted)
+  // and no push check: the verdict's own write pushes when it refutes the claim.
+  if (agentStatus === "done") {
+    await ctx.scheduler.runAfter(NEEDS_INPUT_IDLE_CHECK_DELAY_MS, internal.idleSummary.classifySettle, {
+      conversation_id: conversationId,
+      status_ts: statusTs,
+    });
+    return;
+  }
   const delay =
     agentStatus === "idle"
       ? NEEDS_INPUT_IDLE_CHECK_DELAY_MS
