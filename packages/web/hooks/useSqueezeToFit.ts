@@ -28,7 +28,7 @@ import { useLayoutEffect, type RefObject } from "react";
  * One measured pass: the smallest level whose content fits, applied to the row.
  * Exported so a harness (and a test) can drive the real logic, not a copy.
  */
-export function applySqueeze(row: HTMLElement, maxLevel: number): number {
+export function applySqueeze(row: HTMLElement, maxLevel: number, slack = 1): number {
   // Every level from zero, never a walk from the last answer: shedding is not
   // monotonic. Level 5 gives the title a floor, which widens a short title, so
   // level 5 can overflow where level 4 fits; a walk down from 6 stopped at 5
@@ -40,7 +40,7 @@ export function applySqueeze(row: HTMLElement, maxLevel: number): number {
     const tokens = Array.from({ length: level }, (_, i) => String(i + 1)).join(" ");
     if (tokens) row.setAttribute("data-squeeze", tokens);
     else row.removeAttribute("data-squeeze");
-    if (row.scrollWidth <= row.clientWidth + 1) return level;
+    if (row.scrollWidth <= row.clientWidth + slack) return level;
   }
   return maxLevel;
 }
@@ -49,6 +49,8 @@ export function useSqueezeToFit(
   rowRef: RefObject<HTMLElement | null>,
   maxLevel: number,
   contentKey?: unknown,
+  /** Pixels of overflow a level may leave (rounding); 0 for a row that must never spill. */
+  slack = 1,
 ): void {
   useLayoutEffect(() => {
     const row = rowRef.current;
@@ -58,7 +60,7 @@ export function useSqueezeToFit(
 
     const fit = () => {
       raf = 0;
-      applySqueeze(row, maxLevel);
+      applySqueeze(row, maxLevel, slack);
     };
     const schedule = () => {
       if (!raf) raf = requestAnimationFrame(fit);
@@ -86,5 +88,5 @@ export function useSqueezeToFit(
       mo?.disconnect();
       if (raf) cancelAnimationFrame(raf);
     };
-  }, [rowRef, maxLevel, contentKey]);
+  }, [rowRef, maxLevel, contentKey, slack]);
 }
