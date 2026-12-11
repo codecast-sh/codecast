@@ -2436,7 +2436,11 @@ async function userSummary(ctx: Ctx, userId: Id<"users">) {
 // Everything the document page renders around the row: the doc body, the
 // task, the stack, the ladder with role names, the people, the holder role,
 // and (on an answered row) whether the card may offer a grant.
-async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">) {
+/** Each category's agreement history, read once per call. A prefetch of many answered decisions in one category read
+ *  the category's whole 90-day history once per decision (17k rows, 40 MB, past the time limit). */
+type AgreementMemo = Map<string, Promise<AgreementMap>>;
+
+async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, agreementMemo: AgreementMemo = new Map()) {
   const doc = row.doc_id ? await ctx.db.get(row.doc_id) : null;
   const task = row.task_id ? await ctx.db.get(row.task_id) : null;
   const stack = row.stack_id ? await ctx.db.get(row.stack_id) : null;
@@ -2460,7 +2464,9 @@ async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">
     const scopeKeys: string[] = (row as any).scope_keys ?? [];
     const now = Date.now();
     // One category read for the whole card, whatever the hop and scope count.
-    const history = await agreementHistoryForCategory(ctx, row.category, now);
+    const category = row.category;
+    if (!agreementMemo.has(category)) agreementMemo.set(category, agreementHistoryForCategory(ctx, category, now));
+    const history = await agreementMemo.get(category)!;
     for (const hop of row.hops ?? []) {
       if (hop.recommendation === undefined || hop.recommendation !== row.answer_index) continue;
       for (const scopeKey of scopeKeys) {
@@ -2496,9 +2502,9 @@ async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">
 // One decision's page payload: the row with its live session, its context,
 // and what replaced it. Unfiltered: a superseded decision's own page opens,
 // and says what replaced it (line-versions.md LV3).
-async function decisionDetail(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, memo?: LineMemo) {
+async function decisionDetail(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, memo?: LineMemo, agreementMemo?: AgreementMemo) {
   const [live] = await withLiveSession(ctx, [row]);
-  return { decision: live, ...(await decisionContext(ctx, row, viewerId)), superseded: await decisionSuperseded(ctx, row, memo) };
+  return { decision: live, ...(await decisionContext(ctx, row, viewerId, agreementMemo)), superseded: await decisionSuperseded(ctx, row, memo) };
 }
 
 // The document page (D4): the decision, its doc body, task title, stack,
@@ -2526,12 +2532,13 @@ export const getWithDocMany = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
     const memo = newLineMemo();
+    const agreementMemo: AgreementMemo = new Map();
     const out = [];
     for (const id of [...new Set(args.decision_ids)].slice(0, DETAIL_PREFETCH_CAP)) {
       const docId = ctx.db.normalizeId("session_decisions", id);
       const row: DecisionRow | null = docId ? await ctx.db.get(docId) : null;
       if (!row || !(await userMayRead(ctx, userId, row))) continue;
-      out.push(await decisionDetail(ctx, row, userId, memo));
+      out.push(await decisionDetail(ctx, row, userId, memo, agreementMemo));
     }
     return out;
   },
