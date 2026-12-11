@@ -1082,7 +1082,7 @@ export function formatMonitor(result: MonitorResult, options: MonitorOptions = {
   }
 
   const renderRow = (s: MonitorSession) => {
-    const badge = s.with_owner ? `${formatStateBadge({ ...s, work_state: "working" })} ${c.dim}with ${s.with_owner}${c.reset}` : formatStateBadge(s);
+    const badge = s.with_owner ? `${formatStateBadge({ ...s, work_state: "dormant" })} ${c.dim}with ${s.with_owner}${c.reset}` : formatStateBadge(s);
     const idPart = `${c.magenta}${truncateId(s.id)}${c.reset}`;
     const mark = changes[s.id] ? `  ${changeLabel(changes[s.id])}` : "";
     // Second-party-owned rows: show who runs it (this inbox shows it because
@@ -1161,7 +1161,7 @@ export function formatMonitor(result: MonitorResult, options: MonitorOptions = {
     if (options.all) groups.push(["idle", `${c.gray}IDLE${c.reset}`]);
 
     for (const [ws, label] of groups) {
-      const group = result.sessions.filter((s) => (s.with_owner ? "working" : s.work_state) === ws);
+      const group = result.sessions.filter((s) => (s.with_owner ? "dormant" : s.work_state) === ws);
       if (group.length === 0) continue;
       lines.push(`${c.bold}${label}${c.reset} ${c.dim}(${group.length})${c.reset}`);
       lines.push("");

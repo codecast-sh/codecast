@@ -147,10 +147,13 @@ export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
 // riding, no child_live lift, no teammate ride, no child ask lifting its
 // parent. A wait its agent owner answers (agentAnswersRow: its role, or the
 // session it works for, until the wait reaches its people) files as
-// working, "With <owner>". A row without owners_model places exactly as v29.
+// working, "With <owner>" (dormant since v33). A row without owners_model places exactly as v29.
 // v31: a pinned block holds through hibernation (declaredBlockHolds).
 // v32: a classifier machine_wait files dormant behind a verified wake, else needs_input.
-export const INBOX_PROJECTION_VERSION = 32 as const;
+// v33: a done claim the settle classifier refutes (needs_input) files needs_input;
+// a wait an agent owner answers files dormant, not working; a settle its owner
+// was handed (ownerHanded) files done.
+export const INBOX_PROJECTION_VERSION = 33 as const;
 
 export type InboxProjection = {
   v: typeof INBOX_PROJECTION_VERSION;
@@ -204,7 +207,7 @@ export interface WorkStateInput {
   armedOnceTriggerHome?: boolean;
   /** A park the server sees is live (rowParkedWakeLive): a routine run this session started (a ship flow waiting on CI), an open blocker on the task it holds, or a wait. Like armedOnceTriggerHome it only demotes a `done` rest to dormant: the run's end wakes the session, so nothing waits on the person yet. Computed by rowWakeInputs. */
   parkedWakeLive?: boolean;
-  /** The settle classifier's verdict for THIS settle (settle_verdict, current per isSettleVerdictCurrent), when no declaration exists. "done" files the rest as done; "machine_wait" parks it dormant only behind a verifiedWake, since prose cannot supply a wake (idleSummary.SETTLE_VERDICTS); anything else is needs_input. */
+  /** The settle classifier's verdict for THIS settle (settle_verdict, current per isSettleVerdictCurrent). With no declaration, "done" files the rest as done; "machine_wait" parks it dormant only behind a verifiedWake, since prose cannot supply a wake (idleSummary.SETTLE_VERDICTS); anything else is needs_input. Over a declared `done` it is the check on the claim: "needs_input" (the final words ask, offer or hand the person an item) overrules it (doneClaimRefuted). */
   settleVerdict?: string | null;
   /** conversations.thread_state_status — the agent's declaration ON THE ROW, for rows with no daemon status at all (see the fallback in classifyWorkState). */
   declaredStatus?: string | null;
@@ -218,6 +221,8 @@ export interface WorkStateInput {
   dormantClaimExpired?: boolean;
   /** The settled status is a SESSION BOUNDARY — a resume, a clear, or a manual /compact landing at an idle prompt (statusHook's SessionStart / PostCompact, carried as managed_sessions.agent_status_boundary). No turn ended, so the status is evidence that the agent is quiet and never a verdict about work: the row keeps its own declaration instead of the boundary consuming it, and every completion-reactive consumer (the needs-input push, unread) ignores it. */
   sessionBoundary?: boolean;
+  /** The session's agent owner answers its waits (agentAnswersRow) and was handed this settle (ownerToldThisEpisode): its lead was told, or it reported to its lead itself. A settle that would otherwise wait on someone is then the owner's to act on, and the row is done for its person; a declared block still holds. Computed by placeProjectableRow. */
+  ownerHanded?: boolean;
   /** conversations.pending_api_error — the latest turn is an unresolved auth / API-error banner; the CLI is parked on the user (or a limit reset). */
   pendingApiError?: boolean;
   sessionError?: boolean;
@@ -273,8 +278,9 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   // The rest verdicts, resolved once so both settled arms below agree. Sources
   // in trust order: the agent's own declaration (carried as the settle status),
   // structure (an open background task, an armed inject trigger), the user's
-  // park gesture, and last the settle classifier — which only speaks when no
-  // declaration exists, and only for THIS settle.
+  // park gesture, and last the settle classifier — which speaks when no
+  // declaration exists, checks a done claim (doneClaimRefuted), and speaks
+  // only for THIS settle.
   // A declared dormant is a promise about a wake. Verified wakes (an armed
   // trigger or loop, checked open work, a server-seen run, blocker or wait) park in
   // their own right below; a bare promise parks only until
@@ -323,8 +329,10 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
     verdictStatus === "waiting" ||
     (!verdictStatus && input.declaredStatus === "dormant" && !!input.verifiedWake && !input.pinPredatesTurn);
   // The same freshness holds for a pinned `done`: one older than the latest
-  // turn answered an earlier turn, not the one that ran since.
-  const declaredDone = verdictStatus === "done" || (!verdictStatus && input.declaredStatus === "done" && !input.pinPredatesTurn);
+  // turn answered an earlier turn, not the one that ran since. A done claim is
+  // checked against the final words (doneClaimRefuted): one that asks, offers
+  // or hands the person an item needs them, whatever the pin says.
+  const declaredDone = (verdictStatus === "done" || (!verdictStatus && input.declaredStatus === "done" && !input.pinPredatesTurn)) && !doneClaimRefuted(input);
   // A `done` rest with an armed once trigger into the session parks instead:
   // the follow-up names the next actor (the machine fires in N days), and
   // nothing is left for the human to unblock. Only `done` demotes — a once
@@ -348,6 +356,8 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
     if (declaredDone) return doneRest();
     if ((verdictStatus === "idle" || !verdictStatus) && input.settleVerdict === "done") return doneRest();
     if ((verdictStatus === "idle" || !verdictStatus) && input.settleVerdict === "machine_wait" && input.verifiedWake) return "dormant";
+    // Its lead was handed this settle: what is left is the lead's to act on.
+    if (input.ownerHanded) return doneRest();
     return "needs_input";
   };
 
@@ -426,7 +436,7 @@ export interface InboxPlacementInput extends WorkStateInput {
   personTurn?: boolean;
   /** Own open ask or permission prompt, a pending `cast decide`, or a child's open ask. */
   asking: boolean;
-  /** An agent owner answers its waits (agentAnswersRow): a settled wait files as working ("With <owner>"). Its `asking` then counts only a question that reached the viewer. */
+  /** An agent owner answers its waits (agentAnswersRow): a settled wait files as dormant ("With <owner>"). Its `asking` then counts only a question that reached the viewer. */
   agentAnswers?: boolean;
 }
 
@@ -441,6 +451,16 @@ export function declaredBlockHolds(input: Pick<WorkStateInput, "agentStatus" | "
   return !s || s === "idle" || s === "hibernated" || DEAD_AGENT_STATUSES.has(s);
 }
 
+// A done claim (the daemon's settle status or the pinned `done`) is the
+// agent's word, and the settle classifier reads the final message to check
+// it: a "needs_input" verdict means those words ask the person something,
+// offer them named work or hand them an item, so the session needs them
+// (a person spawns sessions for offered options). Only that verdict
+// overrules: a done claim with no verdict yet, or a machine_wait one, stands.
+export function doneClaimRefuted(input: Pick<WorkStateInput, "settleVerdict">): boolean {
+  return input.settleVerdict === "needs_input";
+}
+
 // The process exited AFTER the agent declared the work delivered, with nothing
 // queued behind it, and no turn opened after that declaration. Nobody is owed anything: the exit is the ordinary end of a
 // headless run (every trigger run in a fresh session ends this way, and
@@ -448,12 +468,13 @@ export function declaredBlockHolds(input: Pick<WorkStateInput, "agentStatus" | "
 // The declaration is read off the row because the daemon's "stopped" replaced
 // the settle status that carried it. Queued work or a hanging message on a
 // dead agent still needs a restart, so those keep the dead arm.
-export function isExitAfterDone(input: Pick<WorkStateInput, "agentStatus" | "declaredStatus" | "hasPending" | "isUnresponsive" | "pinPredatesTurn">): boolean {
+export function isExitAfterDone(input: Pick<WorkStateInput, "agentStatus" | "declaredStatus" | "hasPending" | "isUnresponsive" | "pinPredatesTurn" | "settleVerdict">): boolean {
   return (
     !!input.agentStatus &&
     DEAD_AGENT_STATUSES.has(input.agentStatus) &&
     input.declaredStatus === "done" &&
     !input.pinPredatesTurn &&
+    !doneClaimRefuted(input) &&
     !input.hasPending &&
     !input.isUnresponsive
   );
@@ -525,9 +546,11 @@ export function placeInboxRow(input: InboxPlacementInput): InboxPlacement {
   else if (input.pinned) bucket = "pinned";
   else if (input.messageCount === 0 && !input.startQueued) bucket = "new"; // a queued row files as dormant, its card in every window
   // A wait an agent owner answers is the agent's, not the person's: it files
-  // as working, where the card says "With <owner>". The work state keeps
-  // saying what the session waits on. The person's own filing still wins.
-  else if (input.agentAnswers && work_state === "needs_input" && !input.userRest) bucket = "working";
+  // under dormant (a machine acts next), where the card says "With <owner>".
+  // Working means something is producing, and a settled row is not. The work
+  // state keeps saying what the session waits on. The person's own filing
+  // still wins.
+  else if (input.agentAnswers && work_state === "needs_input" && !input.userRest) bucket = "dormant";
   else bucket = work_state;
   return { bucket, work_state };
 }
@@ -978,8 +1001,8 @@ export function isAssignedAwayFromViewer(
 }
 
 // The state a person reads for a placed row: its work state, except a wait an
-// agent owner answers, which is the agent's work whatever section holds the
-// row (a pin keeps its place, and still reads working). The work state still
+// agent owner answers, which waits on that agent whatever section holds the
+// row (a pin keeps its place, and still reads dormant). The work state still
 // says what the session waits on, for the agents that watch it. A question
 // that reached the person, and the person's own filing, stay theirs. Every
 // person-facing surface reads this: the card, counts, plan groups, the
@@ -1000,7 +1023,7 @@ export function personStateOf(
 ): WorkState {
   if (state !== "needs_input" || bucket === "questions" || !agentAnswersRow(row)) return state;
   const ownRest = row.user_rest ?? (row.inbox_rest ? userRestOf({ ...row, updated_at: row.updated_at ?? 0 }) : null);
-  return ownRest ? state : "working";
+  return ownRest ? state : "dormant";
 }
 
 // `inbox_dismissed_at` is an absolute flag: a truthy value means dismissed until
@@ -1387,6 +1410,8 @@ export interface ProjectableInboxRow extends WorkingSetRow, Omit<OwnersModelRow,
   settle_verdict?: string | null;
   settle_verdict_at?: number | null;
   thread_state_status?: string | null;
+  /** The current settle reached the session it reports to (shared ownerToldThisEpisode), as the server answers it: the row's own count fields would move without it. */
+  owner_told?: boolean | null;
   pending_api_error?: boolean | null;
   session_error?: string | null;
   /** conversations.started_at — when the session was created. The creation grace in inboxSortTimeOfRow is its only reader. */

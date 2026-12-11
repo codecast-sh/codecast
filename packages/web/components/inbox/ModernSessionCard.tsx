@@ -6,7 +6,7 @@ import { shipHref } from "../../lib/ship/sessionShip";
 import { closedBackWords } from "@codecast/shared/contracts/closeKind";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { drawsNested, formatRowTime, sessionCardTitle } from "../../lib/sessionCard";
-import { sessionCardSummary } from "../../lib/sessionSummary";
+import { overruledDoneLine, sessionCardSummary } from "../../lib/sessionSummary";
 import { isHandoffFrom } from "../../lib/sessionHandoff";
 import { threadStateView } from "../../lib/threadState";
 import { formatModel } from "../../lib/conversationProcessor";
@@ -153,7 +153,7 @@ export function ModernSessionCardView({
   });
   const meta = SESSION_STATUS[status];
   // Under the owners model a wait its agent owner answers says who has it.
-  const shown = withOwnerShown(ownerLabel, status === "working", isPendingSend);
+  const shown = withOwnerShown(ownerLabel, status === "working" || status === "dormant", isPendingSend);
   const withOwner = shown ? `With ${shown}` : null;
   const queuedPlace = useQueuedPlace(session._id);
   const line = sessionCardLine({
@@ -161,7 +161,7 @@ export function ModernSessionCardView({
     status,
     now,
     live: { pendingSend: isPendingSend, blocked, asking: liveness.asking, restarting: liveness.restarting && !liveness.isLive, asksOk: liveness.asksOk, stoppedKind: liveness.stopped ?? null },
-    stateLine: stateView?.cardLine,
+    stateLine: overruledDoneLine(session) ?? stateView?.cardLine,
     summary: sessionCardSummary(session),
     prompt: cleanUserMessage(session.last_user_message),
     draft: liveness.draft,

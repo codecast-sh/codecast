@@ -236,6 +236,7 @@ export function placeProjectableRow(
     personTurn: row.last_turn_origin === "person",
     asking,
     agentAnswers: agentAnswersRow(row),
+    ownerHanded: agentAnswersRow(row) && row.owner_told === true,
   });
 }
 

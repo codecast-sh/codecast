@@ -107,8 +107,8 @@
         "new": 0,
         "needs_input": 2,
         "done": 1,
-        "dormant": 0,
-        "working": 2,
+        "dormant": 2,
+        "working": 0,
         "idle": 0,
         "snoozed": 0,
         "stashed": 0,
@@ -130,10 +130,10 @@
         "hidden": 0
       }
     },
-    "set_digest": "bd4879e3f548e4bb",
+    "set_digest": "63fa56fb10f9e06b",
     "placements": {
       "ownchildwaitingz1500000000000000": [
-        "working",
+        "dormant",
         "needs_input",
         false
       ],
@@ -153,7 +153,7 @@
         false
       ],
       "ownhandwaitingz14000000000000000": [
-        "working",
+        "dormant",
         "needs_input",
         false
       ],
@@ -184,13 +184,13 @@
       "ownplainz80000000000000000000000": -300000
     },
     "sort_order": {
+      "dormant": [
+        "ownhandwaitingz14000000000000000",
+        "ownchildwaitingz1500000000000000"
+      ],
       "needs_input": [
         "ownhandpassedupz1500000000000000",
         "ownplainz80000000000000000000000"
-      ],
-      "working": [
-        "ownhandwaitingz14000000000000000",
-        "ownchildwaitingz1500000000000000"
       ]
     }
   }

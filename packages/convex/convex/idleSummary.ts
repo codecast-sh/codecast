@@ -49,7 +49,8 @@ export function isRefusalProse(text: string): boolean {
 }
 
 // The settle verdicts the classifier may return — the who-acts-next answer for
-// a settle the agent did not declare itself. Anything else the model says maps
+// a settle the agent did not declare itself, and the check on one it declared
+// done (shared doneClaimRefuted). Anything else the model says maps
 // to null (no verdict written), so the row falls to needs-input, the safe side
 // of the asymmetry: a blocked session misfiled as done stalls work silently,
 // while a finished one misfiled as needs-input is merely today's noise.
@@ -156,6 +157,12 @@ export async function performSetIdleSummary(ctx: any, args: { conversation_id: a
         }
       } else if (conv && (conv.org_role_id || conv.standing_role_id) && conv.thread_state_status !== "blocked") {
         await routeUpWaitingSession(ctx, conv, { why: "waiting", since: conv.updated_at ?? Date.now() });
+      }
+      // A done claim this verdict refutes had no push check at its settle
+      // (managedSessions schedules none for "done"): the row needs its person now.
+      if (conv && args.settle_verdict === "needs_input" && !conv.inbox_killed_at) {
+        const session = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).first();
+        if (session?.agent_status === "done") await ctx.scheduler.runAfter(0, internal.notifications.checkNeedsInput, { conversation_id: conv._id });
       }
     }
   }
@@ -336,8 +343,9 @@ export const generateIdleSummary = internalAction({
 // notification, not about what a settled row IS — so whole populations (every
 // `cast spawn` audit, every pinned thread) could never be classified and sat
 // in Needs You forever. This is the classifier's own gate: it runs for any
-// top-level settled row with content whose agent made no declaration and whose
-// verdict does not already cover this settle.
+// top-level settled row with content whose agent declared no park (a done
+// claim is checked, not trusted) and whose verdict does not already cover
+// this settle.
 export const classifySettle = internalMutation({
   args: { conversation_id: v.id("conversations"), status_ts: v.optional(v.number()) },
   handler: async (ctx, args) => {
@@ -354,10 +362,12 @@ export const classifySettle = internalMutation({
     if (args.status_ts !== undefined && session?.agent_status_updated_at !== args.status_ts) {
       return { scheduled: false, reason: "superseded" };
     }
-    // A declaration outranks the classifier; don't spend the call.
+    // A declared park outranks the classifier; don't spend the call. A done
+    // claim is checked: final words that ask, offer or hand the person an item
+    // need them whatever the pin says (shared doneClaimRefuted).
     const st = session?.agent_status;
-    if (st === "dormant" || st === "done" || st === "waiting") return { scheduled: false, reason: "declared" };
-    if (st && st !== "idle") return { scheduled: false, reason: `status_${st}` };
+    if (st === "dormant" || st === "waiting") return { scheduled: false, reason: "declared" };
+    if (st && st !== "idle" && st !== "done") return { scheduled: false, reason: `status_${st}` };
     if (conv.settle_verdict_at && conv.settle_verdict_at >= conv.updated_at) return { scheduled: false, reason: "current" };
     await ctx.scheduler.runAfter(0, internal.idleSummary.generateIdleSummary, { conversation_id: conv._id });
     return { scheduled: true };
