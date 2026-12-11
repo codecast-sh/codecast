@@ -1,4 +1,3 @@
-import { doneClaimRefuted } from "@codecast/shared/contracts";
 // The single source of truth for "what is this session about?" card text.
 //
 // idle_summary is the purpose-built one-liner (the AI-generated session-insight
@@ -17,18 +16,4 @@ export function sessionCardSummary(s: {
     || s.subtitle?.split("\n").find((l) => l.trim())?.trim().replace(/^[-*]\s+/, "")
     || ""
   );
-}
-
-// A done pin the settle classifier overruled (shared doneClaimRefuted): the
-// final words ask, offer or hand the person an item, so the row files under
-// Needs You. The pin's own line would say the work is delivered there, so the
-// card carries the classifier's line instead: the action it reads as theirs.
-// Null when the pin stands or the classifier wrote no line.
-export function overruledDoneLine(s: {
-  thread_state_status?: string | null;
-  settle_verdict?: string | null;
-  idle_summary?: string | null;
-}): string | null {
-  if (s.thread_state_status !== "done" || !doneClaimRefuted({ settleVerdict: s.settle_verdict })) return null;
-  return s.idle_summary?.trim() || null;
 }

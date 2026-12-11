@@ -161,6 +161,20 @@ test('a role-owned row lifted into Questions by a pending blocking decide draws 
   store.useInboxStore.setState({ sessionDecisions: {} } as any);
 });
 
+// Shared threadStateView: a done pin the settle classifier overruled sits in
+// Needs You, so the phone row shows the classifier's line, not the pin's.
+test("an overruled done pin shows the classifier's line on the phone row, as on web", () => {
+  const pin = { thread_state: 'Found the classes; all done', thread_state_status: 'done', thread_state_at: Date.now(), thread_state_msg_count: 3 };
+  const refuted = row(S, { owners_model: false, ...pin, settle_verdict: 'needs_input', idle_summary: 'Choose whether to run the class search' });
+  store.useInboxStore.setState({ sessions: { [S]: refuted } } as any);
+  const text = JSON.stringify(rowTree(refuted).toJSON());
+  expect(text).toContain('Choose whether to run the class search');
+  expect(text).not.toContain('Found the classes; all done');
+  const stands = { ...refuted, settle_verdict: 'done' };
+  store.useInboxStore.setState({ sessions: { [S]: stands } } as any);
+  expect(JSON.stringify(rowTree(stands).toJSON())).toContain('Found the classes; all done');
+});
+
 test('a row with no detail line ends at its owner, with no separator after it', () => {
   const working = row(S, { owned_by_me: true, org_role_id: ROLE.role_id, agent_status: 'working', is_idle: false, status: 'active', last_heartbeat: Date.now() });
   store.useInboxStore.setState({ sessions: { [S]: working } } as any);

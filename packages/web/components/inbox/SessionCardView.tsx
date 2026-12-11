@@ -11,7 +11,7 @@ import { drawsNested, formatIdleDuration, formatRowTime, sessionCardTitle } from
 import { isHostedAgentType } from "@codecast/shared/contracts";
 import { ImageLightbox } from "../ImageGallery";
 import { FormattedSummary } from "../FormattedSummary";
-import { overruledDoneLine, sessionCardSummary } from "../../lib/sessionSummary";
+import { sessionCardSummary } from "../../lib/sessionSummary";
 import { isHandoffFrom } from "../../lib/sessionHandoff";
 import { threadStateView, THREAD_STATE_PIN_CLASS, THREAD_STATE_STATUS_META } from "../../lib/threadState";
 import { getProjectName, isFork, isAgentActive, showsBlockedBadge } from "../../store/inboxStore";
@@ -188,7 +188,6 @@ export function SessionCardView({
   // Judged against where the inbox files the card (its section, else the
   // row's own placement), so the chip never names a status it overrules.
   const stateView = threadStateView(session, session.message_count, now, sectionStatus ?? placedStatus);
-  const stateLine = overruledDoneLine(session) ?? stateView?.cardLine;
   // "Working" = the agent is actively running right now. The green pulse keys
   // off this ACTUAL state rather than the section the card lives in, so pinned
   // and flat-view cards — which always render with the "default" variant —
@@ -348,7 +347,7 @@ export function SessionCardView({
                 strokeWidth={2.4}
               />
               <span className="text-meta text-sol-text-secondary truncate leading-snug">
-                {stateLine}
+                {stateView.cardLine}
               </span>
             </div>
           )}
@@ -595,7 +594,7 @@ export function SessionCardView({
                   </span>
                 )}
                 <span className="min-w-0 text-meta truncate leading-snug text-sol-text-secondary">
-                  {stateLine}
+                  {stateView.cardLine}
                 </span>
               </div>
             )}

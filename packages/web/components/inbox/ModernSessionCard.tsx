@@ -6,7 +6,7 @@ import { shipHref } from "../../lib/ship/sessionShip";
 import { closedBackWords } from "@codecast/shared/contracts/closeKind";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { drawsNested, formatRowTime, sessionCardTitle } from "../../lib/sessionCard";
-import { overruledDoneLine, sessionCardSummary } from "../../lib/sessionSummary";
+import { sessionCardSummary } from "../../lib/sessionSummary";
 import { isHandoffFrom } from "../../lib/sessionHandoff";
 import { threadStateView } from "../../lib/threadState";
 import { formatModel } from "../../lib/conversationProcessor";
@@ -161,7 +161,7 @@ export function ModernSessionCardView({
     status,
     now,
     live: { pendingSend: isPendingSend, blocked, asking: liveness.asking, restarting: liveness.restarting && !liveness.isLive, asksOk: liveness.asksOk, stoppedKind: liveness.stopped ?? null },
-    stateLine: overruledDoneLine(session) ?? stateView?.cardLine,
+    stateLine: stateView?.cardLine,
     summary: sessionCardSummary(session),
     prompt: cleanUserMessage(session.last_user_message),
     draft: liveness.draft,

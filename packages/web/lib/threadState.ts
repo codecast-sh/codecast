@@ -9,6 +9,7 @@
 // rewrites it (`cast state` resets the counters); the CLI still prints it.
 
 import {
+  doneClaimRefuted,
   threadStateFreshness,
   threadStateHeadline,
   threadStateCardLine,
@@ -155,8 +156,18 @@ export function compactAge(ms: number): string {
  * run past (stale) — so callers can render the panel or the card line with a
  * single truthy check and never show an old claim.
  */
+// A done pin the settle classifier overruled (shared doneClaimRefuted): the
+// final words ask, offer or hand the person an item, so the row files under
+// Needs You, where the pin's line would say the work is delivered. The card
+// line is then the classifier's: the action it reads as theirs.
+type VerdictFields = { settle_verdict?: string | null; idle_summary?: string | null };
+function overruledDoneLine(f: ThreadStateFields & VerdictFields): string | null {
+  if (f.thread_state_status !== "done" || !doneClaimRefuted({ settleVerdict: f.settle_verdict })) return null;
+  return f.idle_summary?.trim() || null;
+}
+
 export function threadStateView(
-  fields: ThreadStateFields | null | undefined,
+  fields: (ThreadStateFields & VerdictFields) | null | undefined,
   liveMessageCount: number,
   now: number,
   /** Where the inbox files the row (declaredOfWorkState of its placement, or
@@ -185,7 +196,7 @@ export function threadStateView(
     text,
     headline: threadStateHeadline(text),
     rows,
-    cardLine: threadStateCardLine(text, rows),
+    cardLine: overruledDoneLine(fields!) ?? threadStateCardLine(text, rows),
     status: declaredStatusShown(parseThreadStateStatus(fields?.thread_state_status), placed),
     freshness,
     age,
