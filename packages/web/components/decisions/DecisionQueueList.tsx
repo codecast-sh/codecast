@@ -1,5 +1,7 @@
 "use client";
 
+import { NoMachineNote } from "../NoMachineNote";
+import { useMachineConnected } from "../../hooks/useMachineConnected";
 import { PageHeading } from "../PageHeading";
 import { useIsModernStyle } from "../../hooks/useVisualStyle";
 import { useCallback, useMemo, useState } from "react";
@@ -48,6 +50,7 @@ const answeredSig = (d: SessionDecisionItem) => `${d.resolved_at ?? 0}:${d.answe
 // prompt) have no authored row; theirs open the session.
 export function DecisionQueueList() {
   const modern = useIsModernStyle();
+  const connected = useMachineConnected();
   // The same argument set the stacks index and the stack page use: the feed
   // is a snapshot, so two feeders that disagree on include_done would drop
   // and restore each other's done rows while both are mounted. Done stacks
@@ -153,7 +156,9 @@ export function DecisionQueueList() {
         )}
 
         {empty && (
-          <QueueEmpty last={last} title="Nothing needs you." lede="Your agents are working. New decisions appear here the moment an agent asks." />
+          <QueueEmpty last={last} title="Nothing needs you." lede={connected === false ? "New decisions appear here the moment an agent asks." : "Your agents are working. New decisions appear here the moment an agent asks."}>
+            <NoMachineNote />
+          </QueueEmpty>
         )}
 
         <div className="space-y-7">

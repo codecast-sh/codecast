@@ -34,6 +34,7 @@
 // component exists. A hidden tab that marks the channel read and silences its
 // own toasts is the exact failure this file's read rule exists to prevent.
 
+import { NoMachineNote } from "../../components/NoMachineNote";
 import { useCallsAvailable, useTeamFeature } from "../../lib/teamFeatures";
 import { TeamFeatureOff } from "../../components/TeamFeatureOff";
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -805,6 +806,7 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
             <div className="ch-empty-sub">
               The personal workspace has no channels. Switch to a team to see its rooms.
             </div>
+            <NoMachineNote className="mt-3" />
           </div>
         ) : (
           <div className="ch-empty">
@@ -816,6 +818,7 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
               <Plus className="w-3 h-3" />
               New channel
             </button>
+            <NoMachineNote className="mt-3" />
           </div>
         )}
       </div>

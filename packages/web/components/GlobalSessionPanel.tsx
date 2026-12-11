@@ -1,3 +1,4 @@
+import { NoMachineNote } from "./NoMachineNote";
 import { cliNeverConnected } from "../lib/cliConnected";
 import { InboxDecisionQueue } from "./decisions/InboxDecisionQueue";
 import { decisionCardCount } from "../lib/decisionQueue";
@@ -3683,6 +3684,7 @@ function SessionListPanelImpl({
         {sortedSessions.length === 0 && (
           <div className="px-3 py-8 text-center text-sm text-sol-text-dim">
             No active sessions
+            <NoMachineNote className="mt-3" />
           </div>
         )}
         {renderHiddenBucket({

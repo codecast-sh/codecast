@@ -13,6 +13,7 @@
 // answers inline. The words, the room's typed lines, the agents' answers
 // and the recap read as one thread (components/calls/RoomThread.tsx).
 
+import { NoMachineNote } from "../../components/NoMachineNote";
 import { useRecordCallRecordingOpen } from "../../lib/accessLogOpen";
 import { isCallLive } from "../../lib/calls/callStatus";
 import { DeleteCallButton } from "../../components/calls/DeleteCallButton";
@@ -1240,6 +1241,7 @@ export default function CallsPage() {
                   title="A huddle with transcription on, or a voice note, lands here with a live transcript and, when it ends, a summary and action items."
                 >
                   No calls yet
+                  <NoMachineNote className="mt-3" />
                 </div>
               ) : (
                 <>
