@@ -1160,3 +1160,45 @@ describe("handoffBoot plugin registration", () => {
     expect(cfg).toMatch(/handoffBootPlugin\(\)/);
   });
 });
+
+// Android Chrome rejects `new Notification(...)` outright ("Illegal
+// constructor. Use ServiceWorkerRegistration.showNotification() instead.")
+// even with permission granted, so the banner must go through the service
+// worker registration there (ct-108893).
+describe("notifyNative on Android Chrome", () => {
+  const g = globalThis as any;
+
+  test("a granted tab whose browser rejects the constructor still shows the banner through the service worker", async () => {
+    const shown: any[] = [];
+    const registration = {
+      showNotification: async (title: string, opts: any) => { shown.push({ title, ...opts }); },
+    };
+    const serviceWorker = {
+      controller: {},
+      ready: Promise.resolve(registration),
+      getRegistration: async () => registration,
+    };
+    const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const prev = { window: g.window, document: g.document, Notification: g.Notification };
+    g.window = { focus: () => {}, location: { href: "" }, navigator: { serviceWorker } };
+    g.document = { hasFocus: () => false };
+    Object.defineProperty(globalThis, "navigator", { value: { serviceWorker }, configurable: true, writable: true });
+    g.Notification = class {
+      static permission = "granted";
+      constructor() {
+        throw new TypeError("Failed to construct 'Notification': Illegal constructor. Use ServiceWorkerRegistration.showNotification() instead.");
+      }
+    };
+    try {
+      const result = await notifyNative("Agent waiting", "needs your answer", { conversationId: "android1", kind: "permission_request", key: "android-1" })
+        .catch((err: unknown) => `threw: ${(err as Error).message}`);
+      expect(result).toBe(true);
+      expect(shown.length).toBe(1);
+      expect(shown[0].title).toBe("Agent waiting");
+      expect(shown[0].body).toBe("needs your answer");
+    } finally {
+      Object.assign(g, prev);
+      if (prevNavigator) Object.defineProperty(globalThis, "navigator", prevNavigator);
+    }
+  });
+});
