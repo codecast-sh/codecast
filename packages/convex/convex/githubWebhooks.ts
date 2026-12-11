@@ -1665,8 +1665,7 @@ export const processPushEvent = internalMutation({
       // landed on (lib/orgActivity.commitAreaPrefixes). A push payload names
       // the files but not their line counts; those stay zero.
       const files = pushCommitFiles(commit);
-      // The payload's lists name every file the commit changed, so none at all is an empty commit, recorded as `[]`
-      // (commitTouchesTarget: it ships nowhere). Without the lists the files are unknown.
+      // The payload lists every changed file: none is an empty commit, kept as `[]` (it ships nowhere); no lists, unknown.
       const filesKnown = [commit.added, commit.modified, commit.removed].some(Array.isArray);
 
       const links = await resolveTaskLinksFromText(ctx, { userId: pusherId, teamId }, message, branch);
