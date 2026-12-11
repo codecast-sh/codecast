@@ -74,3 +74,13 @@ export function normalizeWorkStateFilter(raw: string | undefined | null): WorkSt
       return null;
   }
 }
+
+// A done claim (the daemon's settle status or the pinned `done`) is the
+// agent's word, and the settle classifier reads the final message to check
+// it: a "needs_input" verdict means those words ask the person something,
+// offer them named work or hand them an item, so the session needs them
+// (a person spawns sessions for offered options). Only that verdict
+// overrules: a done claim with no verdict yet, or a machine_wait one, stands.
+export function doneClaimRefuted(input: { settleVerdict?: string | null }): boolean {
+  return input.settleVerdict === "needs_input";
+}

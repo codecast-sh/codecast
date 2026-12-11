@@ -230,40 +230,40 @@ describe("the flag is the session's own: its team's, or its runner's teams' for 
     const row = sessions.find((s: any) => s._id === "conversations_union_for_mate");
     expect(row).toMatchObject({ owners_model: true, owned_by_me: true, implicit_owner: null });
     const { liveness } = await computeSessionsLiveness({ db: mixed() }, MATE as any);
-    expect(liveness["conversations_union_for_mate"]).toMatchObject({ bucket: "working", work_state: "needs_input" });
+    expect(liveness["conversations_union_for_mate"]).toMatchObject({ bucket: "dormant", work_state: "needs_input" });
   });
 });
 
-describe("placement: a wait its agent owner answers files as working", () => {
-  test("flag on: the role-owned wait is working with its raw state; the parent-owned child is With its parent", async () => {
+describe("placement: a wait its agent owner answers files as dormant", () => {
+  test("flag on: the role-owned wait is dormant with its raw state; the parent-owned child is With its parent", async () => {
     const { liveness, projection } = await computeSessionsLiveness({ db: world(true) }, ME as any);
-    expect(liveness["conversations_role_hand"]).toMatchObject({ bucket: "working", work_state: "needs_input" });
-    expect(liveness["conversations_added_sub"]).toMatchObject({ bucket: "working", work_state: "needs_input" });
+    expect(liveness["conversations_role_hand"]).toMatchObject({ bucket: "dormant", work_state: "needs_input" });
+    expect(liveness["conversations_added_sub"]).toMatchObject({ bucket: "dormant", work_state: "needs_input" });
     expect(liveness["conversations_own"]).toMatchObject({ bucket: "needs_input" });
     expect(liveness["conversations_child"]).toBeUndefined();
-    expect(projection.tally.shown.working).toBe(2);
+    expect(projection.tally.shown.dormant).toBe(2);
   });
 
-  test("flag off: the role's hand rides as today and nothing reads working", async () => {
+  test("flag off: the role's hand rides as today and nothing reads dormant", async () => {
     const { liveness } = await computeSessionsLiveness({ db: world(false) }, ME as any);
     expect(liveness["conversations_role_hand"].work_state).toBe("needs_input");
-    expect(liveness["conversations_role_hand"].bucket).not.toBe("working");
+    expect(liveness["conversations_role_hand"].bucket).not.toBe("dormant");
   });
 
   test("the CLI counts a person's figures and says who it is with; work_state stays raw", async () => {
     const { sessions } = await computeInboxSessions({ db: world(true) }, ME as any, { projection: true });
     const { counts, rows } = tallyInboxRows(sessions, { labelByConv: new Map(), now: EPOCH });
     const hand = rows.find((r) => r.id === "conversations_role_hand")!;
-    expect(hand).toMatchObject({ work_state: "needs_input", bucket: "working", with_owner: "@role" });
+    expect(hand).toMatchObject({ work_state: "needs_input", bucket: "dormant", with_owner: "@role" });
     expect(rows.find((r) => r.id === "conversations_own")!.with_owner).toBeNull();
     // A plain spawn's wait is its starter's own, with no agent owner.
     expect(rows.find((r) => r.id === "conversations_peer")).toMatchObject({ bucket: "needs_input", with_owner: null });
-    expect(counts.working).toBe(2);
+    expect(counts.dormant).toBe(2);
     // own, released and peer.
     expect(counts.needs_input).toBe(3);
     const off = tallyInboxRows((await computeInboxSessions({ db: world(false) }, ME as any, { projection: true })).sessions, { labelByConv: new Map(), now: EPOCH });
     expect(off.rows.every((r) => r.with_owner === null)).toBe(true);
-    expect(off.counts.working).toBe(0);
+    expect(off.counts.dormant).toBe(0);
   });
 });
 
@@ -297,7 +297,7 @@ describe("an escalated wait is in the inbox of whoever it rings (review of ct-10
         conv("orphan_live", { is_subagent: true, parent_conversation_id: "conversations_killed_parent" }),
         conv("orphan_idle", { is_subagent: true, parent_conversation_id: "conversations_killed_parent" }),
         conv("orphan_done", { is_subagent: true, parent_conversation_id: "conversations_killed_parent", status: "completed" }),
-        // Pinned, its role answering: a person's figures read working.
+        // Pinned, its role answering: a person's figures read dormant.
         conv("pinned_hand", { org_role_id: "org_roles_r", owner_user_id: ME, inbox_pinned_at: EPOCH - H }),
       ],
       session_owners: [{ _id: "so_p", conversation_id: "conversations_pinned_hand", user_id: ME, added_by: ME, added_at: 1 }],
@@ -402,11 +402,11 @@ describe("an escalated wait is in the inbox of whoever it rings (review of ct-10
     expect(ids(sessions)).toEqual([]);
   });
 
-  test("a pinned agent-answered wait counts as working, with its owner named, in the CLI's figures", async () => {
+  test("a pinned agent-answered wait counts as dormant, with its owner named, in the CLI's figures", async () => {
     const { sessions } = await computeInboxSessions({ db: escalated() }, ME as any, { projection: true });
     const { counts, rows } = tallyInboxRows(sessions, { labelByConv: new Map(), now: EPOCH });
     expect(rows.find((r) => r.id === "conversations_pinned_hand")).toMatchObject({ bucket: "pinned", work_state: "needs_input", with_owner: "@role" });
-    expect(counts.working).toBeGreaterThanOrEqual(1);
+    expect(counts.dormant).toBeGreaterThanOrEqual(1);
     expect(rows.filter((r) => r.with_owner === null && r.work_state === "needs_input").map((r) => r.id).sort()).toEqual(["conversations_closed_parent_child", "conversations_orphan_sub"]);
     expect(counts.needs_input).toBe(2);
   });
