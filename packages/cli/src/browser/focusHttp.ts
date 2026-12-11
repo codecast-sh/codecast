@@ -32,6 +32,7 @@ import { readState } from "./instance.js";
 import { knownRealChromePid, lastBrowserProcesses, listChromeDebugPorts } from "./localChrome.js";
 import { sessionPinnedTabs } from "./engineReap.js";
 import { bridgeEndpoint, proveBridgeHost, readBridgeState, type BridgeState, type ProvenBridge } from "./bridge/host.js";
+import { browserOfRef } from "./bridge/chromeProfiles.js";
 import { isPidAlive } from "../workspace/chrome.js";
 import {
   authorizeLocalRequest,
@@ -202,7 +203,11 @@ export const bridgeFocusEngine: FocusEngine = makeBridgeFocusEngine({
   isPidAlive,
   prove: (state) => proveBridgeHost(state, BRIDGE_FOCUS_TIMEOUT_MS),
   listTargets: (ep) => listTargets(ep, BRIDGE_FOCUS_TIMEOUT_MS),
-  realChromePid: knownRealChromePid,
+  // The browser that holds the paired profile (Chrome, Brave, Edge); any of them before a pairing.
+  realChromePid: () => {
+    const pinned = readBridgeState()?.profile;
+    return knownRealChromePid(pinned ? browserOfRef(pinned) : undefined);
+  },
 });
 
 // Activating a tab selects it inside its window, but a window behind other
