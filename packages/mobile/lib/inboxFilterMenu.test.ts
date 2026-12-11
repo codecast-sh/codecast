@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { useInboxStore, type BucketItem, type InboxSession } from '@codecast/web/store/inboxStore';
 import { clickBucketChip, clickProjectChip } from '@codecast/web/store/chipFilterClicks';
 import { clearedFilterState, countFilterMatches, pickFilterCount } from '@codecast/web/store/filterPreview';
-import { filterMenuSections, filterOn, NO_NESTING } from './inboxFilterMenu';
+import { filterMenuSections, filterOn } from './inboxFilterMenu';
 
 const NOW = Date.now();
 const id = (tag: string) => tag.padEnd(32, '0');
@@ -34,7 +34,10 @@ const rows = [
   row('c', { git_root: '/src/gateway', owner_device_id: 'mbp', team_id: 'team1' }),
   row('d', { project_path: '/src/web', owner_device_id: 'mbp', team_id: 'team1' }),
 ];
-const bucketByConv = { [id('a')]: LAUNCH, [id('c')]: LAUNCH, [id('d')]: BUGS };
+// 'e' is a subagent nested under 'b': its launch label keeps b's card.
+const sub = row('e', { git_root: '/src/billing', owner_device_id: 'linux', is_private: true, parent_conversation_id: id('b') });
+const subs = new Map([[id('b'), [sub]]]);
+const bucketByConv = { [id('a')]: LAUNCH, [id('c')]: LAUNCH, [id('d')]: BUGS, [id('e')]: LAUNCH };
 const labels = [buckets[LAUNCH], buckets[BUGS], buckets[EMPTY]];
 const named = (d: string) => d === 'mbp' || d === 'linux';
 
@@ -47,7 +50,7 @@ afterEach(() => useInboxStore.getState().setChipFilter([], []));
 describe('filterMenuSections', () => {
   test('lists the desktop sections in order, single machine and workspace axes kept only when they split', () => {
     seed();
-    const sections = filterMenuSections({ state: useInboxStore.getState() as never, countRows: rows, bucketByConv, labels, namedMachine: named });
+    const sections = filterMenuSections({ state: useInboxStore.getState() as never, countRows: rows, bucketByConv, subsByParent: subs, labels, namedMachine: named });
     expect(sections.map((s) => s.heading)).toEqual(['Workspaces', 'Folders', 'Machines', 'Labels']);
     const labelSection = sections.find((s) => s.heading === 'Labels')!;
     expect(labelSection.rows.map((r) => r.term.id)).toEqual([LAUNCH, BUGS]);
@@ -56,7 +59,7 @@ describe('filterMenuSections', () => {
 
   test('every row counts what the list holds once that row is picked (count parity)', () => {
     seed();
-    const sections = filterMenuSections({ state: useInboxStore.getState() as never, countRows: rows, bucketByConv, labels, namedMachine: named, showEmptyLabels: true });
+    const sections = filterMenuSections({ state: useInboxStore.getState() as never, countRows: rows, bucketByConv, subsByParent: subs, labels, namedMachine: named, showEmptyLabels: true });
     const all = sections.flatMap((s) => s.rows);
     expect(all.length).toBeGreaterThan(6);
     for (const r of all) {
@@ -65,7 +68,7 @@ describe('filterMenuSections', () => {
       else clickProjectChip(r.term.id, r.term.path ?? null);
       const state = useInboxStore.getState();
       expect(filterOn(state as never)).toBe(true);
-      expect(countFilterMatches(rows, state as never, bucketByConv, NO_NESTING)).toBe(r.count);
+      expect(countFilterMatches(rows, state as never, bucketByConv, subs)).toBe(r.count);
     }
   });
 
@@ -73,16 +76,23 @@ describe('filterMenuSections', () => {
     seed();
     clickBucketChip(LAUNCH);
     const billing = { axis: 'project' as const, id: 'billing', path: '/src/billing' };
-    expect(pickFilterCount(rows, useInboxStore.getState() as never, bucketByConv, NO_NESTING, billing)).toBe(2);
+    expect(pickFilterCount(rows, useInboxStore.getState() as never, bucketByConv, subs, billing)).toBe(2);
     clickProjectChip('billing', '/src/billing');
     expect(useInboxStore.getState().activeBucketFilter ?? null).toBeNull();
-    expect(countFilterMatches(rows, useInboxStore.getState() as never, bucketByConv, NO_NESTING)).toBe(2);
+    expect(countFilterMatches(rows, useInboxStore.getState() as never, bucketByConv, subs)).toBe(2);
+  });
+
+  test('a card counts when only a session nested under it matches, as the list keeps it', () => {
+    seed();
+    const sections = filterMenuSections({ state: useInboxStore.getState() as never, countRows: rows, bucketByConv, subsByParent: subs, labels, namedMachine: named });
+    const launch = sections.find((s) => s.heading === 'Labels')!.rows.find((r) => r.term.id === LAUNCH)!;
+    expect(launch.count).toBe(3);
   });
 
   test('the term in the filter is marked and stays listed', () => {
     seed();
     clickProjectChip('mc:linux', null);
-    const sections = filterMenuSections({ state: useInboxStore.getState() as never, countRows: rows, bucketByConv, labels, namedMachine: named });
+    const sections = filterMenuSections({ state: useInboxStore.getState() as never, countRows: rows, bucketByConv, subsByParent: subs, labels, namedMachine: named });
     const machines = sections.find((s) => s.heading === 'Machines')!;
     expect(machines.rows.find((r) => r.term.id === 'mc:linux')?.selected).toBe(true);
     expect(machines.rows.find((r) => r.term.id === 'mc:linux')?.count).toBe(1);

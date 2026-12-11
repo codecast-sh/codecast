@@ -17,7 +17,7 @@ import {
 } from '@/components/SessionItem';
 import {
   useInboxStore, type InboxSession, type BucketItem,
-  chipMatchesSession, chipFilterOpts, resolveInboxViewMode, subagentKeepOf, flatViewSessions, convBucketMap,
+  chipMatchesSession, chipFilterOpts, chipFilterSection, resolveInboxViewMode, subagentKeepOf, flatViewSessions, convBucketMap,
   groupSessionsForLabelView, sortLabels,
   sessionUnreadMap, sessionUnreadWakeSig, sectionHeaderCount,
 } from '@codecast/web/store/inboxStore';
@@ -225,8 +225,9 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   const chipMatches = useCallback((s: InboxSession) => chipMatchesSession(s, chipOpts), [chipOpts]);
   const chipFilter = useCallback((items: InboxSession[]) => {
     if (!activeProjectFilter && !activeBucketFilter) return items;
-    return items.filter(chipMatches);
-  }, [activeProjectFilter, activeBucketFilter, chipMatches]);
+    // A card stays when a session nested under it matches, as on the desktop.
+    return chipFilterSection(items, subsByParent, chipMatches);
+  }, [activeProjectFilter, activeBucketFilter, chipMatches, subsByParent]);
 
   const handleSearchChange = useCallback((text: string) => {
     setSearchQuery(text);
@@ -599,7 +600,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     // Favorites (the ⋯ menu): the kept sessions, pinned first, then by
     // folder, the filter narrowing them.
     if (showFavorites) {
-      const kept = allFavorites.filter(chipMatches);
+      const kept = chipFilter(allFavorites);
       if (kept.length === 0) {
         return [{ kind: 'node', key: 'empty', node: (
           <RNView style={styles.emptyInbox}>
@@ -663,7 +664,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     sections.push(renderSection('Sleeping', statusSleeping, Theme.blue, "dormant", plus(dormantCount, -moved([...filteredDormantWorking, ...filteredShipping]))));
     return sections.flat();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- sessionsSig gates the sessions map; manualOrderKey gates the getState() manual-order read
-  }, [showFavorites, allFavorites, arranged, arrangeSort, sortPlaceOf, browserView, lensView, statusQuestions, activeProjectFilter, activeBucketFilter, activeSessions, sessionsSig, sessionsFirstLoad, hydrated, filteredQuestions, filteredPinned, statusWorking, statusNeedsInput, decisions, statusDone, statusSleeping, statusShipping, filteredWorking, filteredDormant, filteredDormantWorking, filteredShipping, filteredNew, statusNew, renderSection, openSession, viewMode, sortedAll, subsByParent, showSubagents, subagentFilter, oldestFirst, manualOrderKey, currentSessionId, chipMatches, buckets, bucketByConv, sectionCounts, pinned, newSessions, needsInput, done, dormant, working, appearance, unreadByConv, coarseNow, planRows, placed]);
+  }, [showFavorites, allFavorites, chipFilter, arranged, arrangeSort, sortPlaceOf, browserView, lensView, statusQuestions, activeProjectFilter, activeBucketFilter, activeSessions, sessionsSig, sessionsFirstLoad, hydrated, filteredQuestions, filteredPinned, statusWorking, statusNeedsInput, decisions, statusDone, statusSleeping, statusShipping, filteredWorking, filteredDormant, filteredDormantWorking, filteredShipping, filteredNew, statusNew, renderSection, openSession, viewMode, sortedAll, subsByParent, showSubagents, subagentFilter, oldestFirst, manualOrderKey, currentSessionId, chipMatches, buckets, bucketByConv, sectionCounts, pinned, newSessions, needsInput, done, dormant, working, appearance, unreadByConv, coarseNow, planRows, placed]);
 
   // The schedules, the stashed and the closed: one line under the list.
   const ListFooter = useMemo(() => (
@@ -712,7 +713,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
             behind the tabs, so it leaves for the inbox tab with it open. */}
         <MenuButton onPress={panel ? onOpenMenu : undefined} />
         {face || showFavorites ? (
-          <FilterTitle countRows={countRows} bucketByConv={bucketByConv} favoritesCount={allFavorites.length} searching={isSearching} onPress={panel ? onExit : undefined} titleStyle={styles.headerTitle} countStyle={styles.headerCount} />
+          <FilterTitle countRows={countRows} bucketByConv={bucketByConv} subsByParent={subsByParent} favoritesCount={allFavorites.length} searching={isSearching} onPress={panel ? onExit : undefined} titleStyle={styles.headerTitle} countStyle={styles.headerCount} />
         ) : (
           <>
             <RNText style={styles.headerTitle} onPress={panel ? onExit : undefined}>Inbox</RNText>

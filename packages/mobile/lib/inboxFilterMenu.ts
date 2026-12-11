@@ -3,9 +3,8 @@
 // The phone picks one term at a time and a pick replaces the whole filter, so
 // a row's count is the shared predicate run over that one term
 // (store/filterPreview pickFilterCount), the same call the title's count
-// makes once the row is picked: the two cannot disagree. The phone's list
-// filters card by card, without the desktop's nested-session rescue, so its
-// counts pass NO_NESTING. No React Native here, so
+// makes once the row is picked: the two cannot disagree. Both count cards
+// with the list's nested-session rescue (`subsByParent`). No React Native here, so
 // lib/inboxFilterMenu.test.ts reads the menu the phone draws.
 import {
   computeChipCounts, chipBucketFilters, chipProjectFilters, priorityChipRows, projectOfFromState,
@@ -22,9 +21,6 @@ export type FilterMenuRow = { term: FilterTermRef; count: number; selected: bool
 export type FilterMenuHeading = 'Workspaces' | 'Projects' | 'Folders' | 'Machines' | 'Priorities' | 'Labels';
 /** `more`: folders past the short list; `empty`: labels with nothing in them, both one tap away. */
 export type FilterMenuSection = { heading: FilterMenuHeading; rows: FilterMenuRow[]; more?: number; empty?: number };
-
-/** The phone's list keeps no card for a nested match (app/(tabs)/inbox.tsx filters card by card). */
-export const NO_NESTING: NestedRows = new Map();
 
 /** Whether any filter is on. */
 export function filterOn(state: FilterState): boolean {
@@ -43,6 +39,8 @@ export function filterMenuSections(input: {
   /** The cards the list counts: placed questions and active sessions. */
   countRows: readonly InboxSession[];
   bucketByConv: Record<string, string | undefined>;
+  /** The sessions nested under each card, whose match keeps the card. */
+  subsByParent: NestedRows;
   labels: readonly BucketItem[];
   namedMachine: (deviceId: string) => boolean;
   /** Top N: the viewer's rank resolver while any workspace has priorities on (a card's best among its nested rows). */
@@ -50,7 +48,7 @@ export function filterMenuSections(input: {
   allFolders?: boolean;
   showEmptyLabels?: boolean;
 }): FilterMenuSection[] {
-  const { state, countRows, bucketByConv } = input;
+  const { state, countRows, bucketByConv, subsByParent } = input;
   const counts = computeChipCounts([...countRows], bucketByConv, projectOfFromState(state as never));
   const projectTerms = chipProjectFilters(state);
   const labelTerms = chipBucketFilters(state);
@@ -61,7 +59,7 @@ export function filterMenuSections(input: {
   };
   const axisRow = (id: string): FilterMenuRow => {
     const term: FilterTermRef = { axis: 'project', id, path: projectAxisNoun(id) === 'folder' ? counts.projectPathByName[id] || null : null };
-    return { term, count: pickFilterCount(countRows, state, bucketByConv, NO_NESTING, term), selected: inFilter.has(id) };
+    return { term, count: pickFilterCount(countRows, state, bucketByConv, subsByParent, term), selected: inFilter.has(id) };
   };
 
   const workspaces = counts.workspaceCounts.length > 1 || projectTerms.some((t) => workspaceRefOfChipKey(t.id))
@@ -77,7 +75,7 @@ export function filterMenuSections(input: {
   const labelSelected = new Set(labelTerms.map((t) => t.id));
   const labelRows = input.labels.map((b): FilterMenuRow => {
     const term: FilterTermRef = { axis: 'label', id: b._id };
-    return { term, count: pickFilterCount(countRows, state, bucketByConv, NO_NESTING, term), selected: labelSelected.has(b._id) };
+    return { term, count: pickFilterCount(countRows, state, bucketByConv, subsByParent, term), selected: labelSelected.has(b._id) };
   });
   const full = labelRows.filter((r) => (counts.bucketCounts[r.term.id] || 0) > 0 || r.selected);
   const empty = labelRows.length - full.length;
