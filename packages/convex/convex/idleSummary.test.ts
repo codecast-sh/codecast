@@ -76,9 +76,11 @@ describe("buildSettlePrompt / parseSettleReply", () => {
     expect(p).not.toMatch(/\bdormant\b/);
   });
 
-  test("an audit is done when its report lands only when it offers no further work", () => {
+  test("follow-ups offered beyond the asked-for work leave it done", () => {
     const p = buildSettlePrompt(shapeSettleTail([{ role: "assistant", content: "ok" }]));
-    expect(p).toContain("An audit asked for as an audit is finished when the report lands (done), unless it recommends or offers further work (above).");
+    expect(p).toContain("An audit asked for as an audit is finished when the report lands (done).");
+    expect(p).toContain("Whatever comes after the delivery and goes beyond the ask leaves it done");
+    expect(p).not.toContain("even optional");
   });
 
   test("parses the two-line reply and ignores anything but the three verdicts", () => {

@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { applyUnattended, unattendedGuidance } from "./unattended";
 
-test("an unattended run pins blocked when it could not finish, a person must act, or it hands them anything", () => {
-  expect(unattendedGuidance()).toContain("`--status blocked` if you could not finish, a person must act, or you offer them named work, even optional.");
+test("an unattended run pins blocked only when its work could not finish without a person", () => {
+  expect(unattendedGuidance()).toContain("`--status blocked` if you could not finish or it cannot go on until a person acts. Follow-ups you suggest beyond the brief leave it done.");
 });
 
 test("the brief comes first, in its own words, and how to work follows it", () => {

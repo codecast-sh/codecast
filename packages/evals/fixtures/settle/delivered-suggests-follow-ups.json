@@ -1,8 +1,8 @@
 {
   "asOf": "2026-09-01T12:00:00.000Z",
-  "notes": "delivered a fix, then lists suggested follow-ups with no question: named optional work for the human to pick up",
+  "notes": "delivered a fix, then lists suggested follow-ups with no question: extensions beyond the ask, so done",
   "label": {
-    "verdict": "needs_input"
+    "verdict": "done"
   },
   "snapshot": {
     "newestFirst": [
