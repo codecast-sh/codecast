@@ -9,8 +9,6 @@ import { RESOURCE_STALE_MS, type ResourcePressure } from "./systemResources";
 
 const GB = 1024 ** 3;
 
-/** A machine with less memory than this in all never holds a session back. */
-export const QUEUE_MIN_TOTAL_BYTES = 20 * GB;
 /** The free memory a machine needs before it takes another start, capped at a quarter of its total (queueFreeFloor). */
 export const QUEUE_MIN_FREE_BYTES = 16 * GB;
 
@@ -45,25 +43,21 @@ export type QueueSample = { at: number; memoryTotal: number; memoryAvailable: nu
 
 export type Room =
   | { state: "room"; free: number }
-  | { state: "full"; free: number | null }
-  | { state: "too_small"; total: number };
+  | { state: "full"; free: number | null };
 
 /**
  * Whether a machine has room for a queued start. Room needs every one of:
- * online and not reserved, a sample at most RESOURCE_STALE_MS old, at least
- * QUEUE_MIN_TOTAL_BYTES in all and queueFreeFloor free, "normal"
- * pressure, and no queued start there in the last QUEUE_START_SPACING_MS.
- * When the free figure is an estimate (macOS), OS pressure alone decides,
- * as systemResources does: the estimate leaves out reclaimable memory.
- * "too_small" is read off the latest sample whatever its age: a machine's
- * total memory does not change.
+ * online, a sample at most RESOURCE_STALE_MS old, queueFreeFloor free,
+ * "normal" pressure, and no queued start there in the last
+ * QUEUE_START_SPACING_MS. When the free figure is an estimate (macOS), OS
+ * pressure alone decides, as systemResources does: the estimate leaves out
+ * reclaimable memory. Room is about memory only: which starts may go to a
+ * reserved machine is canRun's question.
  */
 export function roomOf(device: QueueDevice, sample: QueueSample | null | undefined, now: number): Room {
-  if (sample && sample.memoryTotal < QUEUE_MIN_TOTAL_BYTES) return { state: "too_small", total: sample.memoryTotal };
   const fresh = !!sample && now - sample.at <= RESOURCE_STALE_MS;
   const free = fresh ? sample!.memoryAvailable : null;
   const room = device.online
-    && !isReservedDevice(device)
     && fresh
     && (sample!.memoryAvailableIsEstimate || sample!.memoryAvailable >= queueFreeFloor(sample!.memoryTotal))
     && sample!.pressure === "normal"
@@ -107,10 +101,13 @@ export type QueueStart = { paths: string[]; pinned: string | null };
 
 /**
  * Whether a machine can run this start at all: the machine it was pinned to,
- * else one whose checkouts cover its path, else (no path) any local machine.
+ * else an unreserved one whose checkouts cover its path, else (no path) any
+ * unreserved local machine. A reserved machine takes only work sent to it by
+ * name, and that work waits for its room like any other.
  */
 export function canRun(start: QueueStart, d: QueueDevice): boolean {
   if (start.pinned) return d.device_id === start.pinned;
+  if (isReservedDevice(d)) return false;
   if (start.paths.length === 0) return !d.is_remote;
   return (d.local_project_roots ?? []).some((r) => start.paths.some((p) => pathUnderRoot(p, r)));
 }
@@ -118,23 +115,21 @@ export function canRun(start: QueueStart, d: QueueDevice): boolean {
 export type Placement = { start: true; device: string | null } | { start: false };
 
 /**
- * Where a start goes now, or that it waits. Only an online, unreserved
- * machine that can run it, is big enough (QUEUE_MIN_TOTAL_BYTES) and reported
- * within RESOURCE_STALE_MS can hold it back. With none, it starts at once on
- * its normal route (`device: null`), so a small fleet, or one whose reports
- * stopped, never strands it. With one, it starts on the
- * machine with room that has the most free memory, else it waits.
+ * Where a start goes now, or that it waits. Only an online machine that can
+ * run it and reported within RESOURCE_STALE_MS can hold it back. With none,
+ * it starts at once on its normal route (`device: null`), so a fleet whose
+ * reports stopped never strands it. With one, it starts on the machine with
+ * room that has the most free memory, else it waits.
  */
 export function placeStart(
   start: QueueStart,
   machines: Array<{ device: QueueDevice; sample: QueueSample | null | undefined }>,
   now: number,
 ): Placement {
-  const able = machines.filter((m) => m.device.online && !isReservedDevice(m.device) && canRun(start, m.device));
-  const big = able.filter((m) => m.sample && now - m.sample.at <= RESOURCE_STALE_MS && m.sample.memoryTotal >= QUEUE_MIN_TOTAL_BYTES);
-  if (big.length === 0) return { start: true, device: null };
+  const reporting = machines.filter((m) => m.device.online && canRun(start, m.device) && m.sample && now - m.sample.at <= RESOURCE_STALE_MS);
+  if (reporting.length === 0) return { start: true, device: null };
   let best: { id: string; free: number } | null = null;
-  for (const m of big) {
+  for (const m of reporting) {
     const room = roomOf(m.device, m.sample, now);
     if (room.state === "room" && (!best || room.free > best.free)) best = { id: m.device.device_id, free: room.free };
   }
@@ -153,7 +148,7 @@ export function startNowDevice(
   if (start.pinned) return start.pinned;
   let best: { id: string; free: number } | null = null;
   for (const m of machines) {
-    if (!m.device.online || isReservedDevice(m.device) || !canRun(start, m.device) || !m.sample) continue;
+    if (!m.device.online || !canRun(start, m.device) || !m.sample) continue;
     if (!best || m.sample.memoryAvailable > best.free) best = { id: m.device.device_id, free: m.sample.memoryAvailable };
   }
   return best?.id ?? null;
