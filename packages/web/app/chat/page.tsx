@@ -52,7 +52,7 @@ import { useChannelSlackLink } from "../../hooks/useChannelSlackLink";
 import { WalkiePttButton } from "../../components/calls/WalkiePtt";
 import { HuddleWithGuest, OccupancyChip } from "../../components/calls/OccupancyChip";
 import { chatViewRoomKey } from "../../lib/chatViews";
-import { channelHuddleMemberIds } from "@codecast/shared/contracts";
+import { channelBuzzOf } from "@codecast/shared/contracts";
 import { NewMessageModal } from "../../components/chat/NewMessageModal";
 import { ChatSearch } from "../../components/chat/ChatSearch";
 import { useShortcutAction } from "../../shortcuts";
@@ -656,7 +656,7 @@ export default function ChatPage({ scope = "team" }: { scope?: ChatRailScope } =
                 <HuddleWithGuest
                   roomKey={chatViewRoomKey(activeChannel, viewerId, teamMembers)}
                   anchorTitle={`#${activeChannel.name}`}
-                  channelMemberCount={channelHuddleMemberIds(activeChannel.kind, activeChannel.memberIds, teamMembers)?.length}
+                  channelBuzz={channelBuzzOf(activeChannel.kind, activeChannel.memberIds, teamMembers)}
                   className="shrink-0"
                   compact
                 />
