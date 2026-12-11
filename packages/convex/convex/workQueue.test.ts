@@ -58,13 +58,26 @@ describe("joining the queue", () => {
     expect((await w.row(b)).start_queue_key).toBeUndefined();
   });
 
-  test("too small, never stuck: a machine under 20 GB in all starts it at once", async () => {
-    const w = await world({ machines: [{ id: "mac", total: 16 * GB, free: GB }] });
+  test("a 16 GB Mac under elevated pressure holds a start back like any other machine", async () => {
+    const w = await world({ machines: [{ id: "mac", total: 16 * GB, free: 3 * GB, estimate: true, pressure: "elevated" }] });
     const a = await w.conv("a");
-    const b = await w.conv("b");
-    await w.start(a);
-    await w.start(b);
-    expect((await w.starts()).map((s) => s.conversation)).toEqual([a, b]);
+    expect(await w.start(a)).toBeNull();
+    expect(await w.starts()).toEqual([]);
+    await w.setMachine("mac", { total: 16 * GB, free: 3 * GB, estimate: true, pressure: "normal" });
+    await w.drain();
+    expect(await w.starts()).toEqual([{ conversation: a, device: "mac" }]);
+  });
+
+  test("work sent by name to a full reserved machine waits for it; unnamed work never lands there", async () => {
+    const w = await world({ machines: [{ id: "server", total: 16 * GB, free: GB, reserved: "home server" }, { id: "laptop" }] });
+    const named = await w.conv("named");
+    const unnamed = await w.conv("unnamed");
+    expect(await w.start(named, { targetDeviceId: "server" })).toBeNull();
+    expect(await w.start(unnamed)).not.toBeNull();
+    expect(await w.starts()).toEqual([{ conversation: unnamed, device: "laptop" }]);
+    await w.setMachine("server", { total: 16 * GB, free: 8 * GB });
+    await w.drain();
+    expect((await w.starts())[1]).toEqual({ conversation: named, device: "server" });
   });
 
   test("a 24 GB Mac with an estimated 10 GB free and normal pressure starts it, where a fixed 16 GB floor held it forever", async () => {

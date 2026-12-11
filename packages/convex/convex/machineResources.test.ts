@@ -5,7 +5,7 @@ import { makeFunctionReference } from "convex/server";
 const listMine = makeFunctionReference<"query">("machineResources:listMine");
 const getMine = makeFunctionReference<"query">("machineResources:getMine");
 import { hashToken } from "./apiTokens";
-import { ATTENDANCE_REREAD_MS, ATTENDED_AFTER_MESSAGE_MS, OVERLOAD_REALERT_MS, overloadAlertDue, overloadMessage, storeResourceSnapshot, validateResourceSnapshot } from "./machineResources";
+import { ATTENDANCE_REREAD_MS, ATTENDED_AFTER_MESSAGE_MS, nextOverloadAlert, OVERLOAD_QUIET_MS, overloadAlertDue, overloadMessage, storeResourceSnapshot, validateResourceSnapshot } from "./machineResources";
 import type { MachineResourceSnapshot } from "@codecast/shared/contracts";
 
 const modules = {
@@ -127,17 +127,27 @@ test("a session put at background priority reaches its machine's daemon in the n
   expect((await as.query(listMine, {}))[0].background_sessions).toEqual([]);
 });
 
-test("an overload incident rings once when it starts, again only when it turns critical or after a quiet spell", () => {
+test("an overload episode rings once when it starts, again only when it turns critical or after an hour with no incident", () => {
   const now = 10 * 3600_000;
-  const elevated = { level: "elevated" as const, since: now - 3 * 60_000, reason: "CPU use has stayed above 90%" };
+  const elevated = { level: "elevated" as const, since: now - 3 * 60_000, reason: "The operating system reports elevated memory pressure" };
   expect(overloadAlertDue(null, undefined, now)).toBeNull();
   expect(overloadAlertDue(elevated, undefined, now)).toEqual(elevated);
-  const rang = { since: elevated.since, level: "elevated" as const, at: now };
-  expect(overloadAlertDue(elevated, rang, now + 60_000)).toBeNull();
-  expect(overloadAlertDue({ ...elevated, level: "critical" }, rang, now + 60_000)?.level).toBe("critical");
-  const next = { ...elevated, since: now + 5 * 60_000 };
-  expect(overloadAlertDue(next, rang, now + 8 * 60_000)).toBeNull();
-  expect(overloadAlertDue(next, rang, now + OVERLOAD_REALERT_MS)).toEqual(next);
+  let last = nextOverloadAlert(elevated, elevated, undefined, now)!;
+  // A machine hovering at the bar: each report sees an incident whose `since` keeps moving, for hours.
+  for (let t = now + 90_000; t < now + 4 * 3600_000; t += 90_000) {
+    const incident = { ...elevated, since: t - 4 * 60_000 };
+    expect(overloadAlertDue(incident, last, t)).toBeNull();
+    last = nextOverloadAlert(incident, null, last, t)!;
+  }
+  const lastSeen = last.seen!;
+  expect(overloadAlertDue({ ...elevated, level: "critical" }, last, lastSeen + 60_000)).toEqual({ ...elevated, level: "critical", since: elevated.since });
+  // A report without an incident leaves the episode's clock where it was.
+  expect(nextOverloadAlert(null, null, last, lastSeen + 60_000)).toBeUndefined();
+  const next = { ...elevated, since: lastSeen + 50 * 60_000 };
+  expect(overloadAlertDue(next, last, lastSeen + 50 * 60_000)).toBeNull();
+  expect(overloadAlertDue(next, last, lastSeen + OVERLOAD_QUIET_MS)).toEqual(next);
+  // Rows stamped before `seen` existed count from when they rang.
+  expect(overloadAlertDue(next, { since: 0, level: "elevated", at: now }, now + OVERLOAD_QUIET_MS)).toEqual(next);
 });
 
 test("the overload message names the cause, the vitals and the heaviest sessions", () => {
