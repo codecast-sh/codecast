@@ -59,6 +59,8 @@ export const socialTypes = new Set([
   "metric_alert",
   // A role the person answers for moved machines, or could not (convex roleFailover.ts).
   "role_moved",
+  // A session posted an org proposal whose changes wait on the person (convex orgProposals.ts).
+  "proposal_waiting",
   "artifact_commented",
   "chat_mention",
   "chat_reply",
@@ -138,6 +140,7 @@ export const typeLabels: Record<string, string> = {
   weekly_card: "your week is ready",
   metric_alert: "metric alert",
   role_moved: "moved machines",
+  proposal_waiting: "has proposals to decide",
 };
 
 export const typeColors: Record<string, string> = {
@@ -189,6 +192,7 @@ export const typeColors: Record<string, string> = {
   weekly_card: "text-sol-magenta",
   metric_alert: "text-red-400",
   role_moved: "text-sol-orange",
+  proposal_waiting: "text-sol-orange",
 };
 
 /** Who a notification is FROM. A snapshot on the row (Slack person, anonymous

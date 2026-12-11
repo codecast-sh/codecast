@@ -377,6 +377,10 @@ describe('mobileNotificationRoute', () => {
     expect(mobileNotificationRoute({})).toBe('/(tabs)/inbox');
   });
 
+  test('a proposal waiting to be decided opens the session that posted it, where its card is', () => {
+    expect(mobileNotificationRoute({ entity_type: 'conversation', entity_id: 'jx7c6zk', conversation_id: 'jx7c6zk' })).toBe('/session/jx7c6zk');
+  });
+
   test('a link with no screen falls back to its entity', () => {
     expect(mobileNotificationRoute({ link: '/somewhere/unknown', entity_type: 'task', entity_id: 'ct-2' })).toBe('/task/ct-2');
   });

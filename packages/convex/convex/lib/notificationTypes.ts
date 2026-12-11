@@ -117,5 +117,7 @@ export const NOTIFICATION_TYPE = v.union(
   // it, or recovered (metricAlerts.ts).
   v.literal("metric_alert"),
   // A role's standing session moved off a quiet host, or could not (roleFailover.ts).
-  v.literal("role_moved")
+  v.literal("role_moved"),
+  // A session posted an org proposal whose changes wait on the recipient (orgProposals.ts).
+  v.literal("proposal_waiting")
 );

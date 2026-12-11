@@ -5385,7 +5385,11 @@ export default defineSchema({
       v.literal("metric_alert"),
       // A role's standing session failed over off a quiet host, or could not
       // (roleFailover.ts). Entity is the role: it opens the role's page.
-      v.literal("role_moved")
+      v.literal("role_moved"),
+      // A session or a role's standing session posted an org proposal whose
+      // changes wait on the recipient (orgProposals.noticeProposalWaiting).
+      // Entity is that conversation: the proposal is a card in it (S24).
+      v.literal("proposal_waiting")
     ),
     actor_user_id: v.optional(v.id("users")),
     // Display identity for actors without an account (an anonymous artifact

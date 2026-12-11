@@ -23,6 +23,7 @@ import { STABILITY } from "@codecast/shared/contracts/orgCapacity";
 import { performProvisionRole, rolesInBoundary } from "./orgRoles";
 import { setInboxStatus } from "./sessionDecisions";
 import { scheduleDecisionSettle } from "./taskWaits";
+import { emitNotification } from "./notificationRouter";
 import {
   andList,
   applyCharterEdits,
@@ -288,7 +289,32 @@ export async function performCreateProposal(
   // Routing may have applied the changes just written: report them as they stand.
   const stood = hire.applied ? new Map((await changesOf(ctx, proposalId)).map((c) => [c.seq, c.status])) : null;
   if (stood) for (const c of changes) c.status = stood.get(c.seq) ?? c.status;
+  // A session's review can run for minutes while the person works elsewhere,
+  // so the card alone reaches nobody: the bell (and the phone) says it is ready.
+  if (conversation) await noticeProposalWaiting(ctx, userId, { short_id, title: spec.title }, conversation, actor, changes.filter((c) => c.status === "proposed").length);
   return { id: proposalId, short_id, status: hire.applied ? (await ctx.db.get(proposalId))!.status : "open", author, changes, link: PROPOSAL_LINK(short_id), ...hire, ...(older ? { supersedes: { id: String(older._id), short_id: older.short_id, status: "open", created_at: older.created_at } } : {}) };
+}
+
+/**
+ * Tell the person a session's proposal waits on them (ct-108771): one bell
+ * row, which also drives the phone push, opening the posting conversation
+ * where the card is. Nothing when every change already applied.
+ */
+async function noticeProposalWaiting(ctx: Ctx, userId: Id<"users">, proposal: { short_id: string; title?: string }, conversation: any, actor: any, open: number): Promise<void> {
+  if (!open) return;
+  const from = actor.kind === "role" && actor.role ? `@${String(actor.role.handle).replace(/^@/, "")}` : conversation.title || "A session";
+  const what = `${open} change${open === 1 ? "" : "s"} to decide`;
+  const message = `${from} posted ${proposal.short_id}${proposal.title ? ` · ${proposal.title}` : ""}: ${what}`;
+  await emitNotification(ctx as any, {
+    event_type: "proposal_waiting",
+    entity_type: "conversation",
+    entity_id: String(conversation._id),
+    conversation_id: conversation._id,
+    direct_recipient_id: userId,
+    actor_name: from,
+    message,
+    push_body: `${proposal.short_id}: ${what}`,
+  });
 }
 
 /**
