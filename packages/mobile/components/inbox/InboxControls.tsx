@@ -18,7 +18,7 @@ import { projectAxisLabel, projectAxisNoun, workspaceChipName, workspaceRefOfChi
 import { clickBucketChip, clickProjectChip } from '@codecast/web/store/chipFilterClicks';
 import { resolveCardBars } from '@codecast/web/lib/uiPrefDefaults';
 import { countFilterMatches } from '@codecast/web/store/filterPreview';
-import { filterMenuSections, NO_NESTING, type FilterMenuRow } from '@/lib/inboxFilterMenu';
+import { filterMenuSections, type FilterMenuRow } from '@/lib/inboxFilterMenu';
 
 type Glyph = keyof typeof Feather.glyphMap;
 type RosterDevice = { device_id: string; name?: string; hostname?: string };
@@ -182,9 +182,10 @@ const SORT: Record<InboxSort, { label: string; short: string; glyph: Glyph }> = 
 /** The title while a filter or the Favorites shelf is on: its mark, name,
  *  count and ⊗. Under a filter the count is the shared countFilterMatches
  *  over `countRows`, the same call each Filter menu row makes. */
-export function FilterTitle({ countRows, bucketByConv, favoritesCount, searching, onPress, titleStyle, countStyle }: {
+export function FilterTitle({ countRows, bucketByConv, subsByParent, favoritesCount, searching, onPress, titleStyle, countStyle }: {
   countRows: readonly InboxSession[];
   bucketByConv: Record<string, string | undefined>;
+  subsByParent: ReadonlyMap<string, readonly InboxSession[]>;
   favoritesCount: number;
   searching: boolean;
   onPress?: () => void;
@@ -195,9 +196,9 @@ export function FilterTitle({ countRows, bucketByConv, favoritesCount, searching
   const face = useFilterFace();
   const filterKey = useInboxStore((s) => `${s.activeBucketFilter ?? ''}|${s.activeProjectFilter ?? ''}`);
   const count = useMemo(
-    () => (face ? countFilterMatches([...countRows], store() as never, bucketByConv, NO_NESTING) : favoritesCount),
+    () => (face ? countFilterMatches([...countRows], store() as never, bucketByConv, subsByParent) : favoritesCount),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- filterKey wakes on every filter change
-    [face, filterKey, countRows, bucketByConv, favoritesCount],
+    [face, filterKey, countRows, bucketByConv, subsByParent, favoritesCount],
   );
   const clear = () => {
     void Haptics.selectionAsync();
@@ -316,6 +317,7 @@ function FilterMenu({ countRows, bucketByConv, subsByParent, onPicked }: {
       state: st as never,
       countRows,
       bucketByConv,
+      subsByParent,
       labels: sortLabels(st.buckets),
       namedMachine: (id) => machines.has(id),
       priorityRankOf: topNOn ? cardPriorityRankOf(priorityRankOfFromState(st as never), subsByParent as never) : undefined,

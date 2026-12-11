@@ -37,7 +37,16 @@ function write(label: string, fn: () => void) {
  *  session screen reads. */
 export function stampAcmeSessions(now: number) {
   const st = useInboxStore.getState();
-  const inbox = [...INBOX(now), ...ACME_PARTS.flatMap((p) => p.sessions?.(now) ?? [])];
+  const devs = ["acme-mbp-alex", "acme-mbp-alex", "acme-mbp-alex", "acme-linux"];
+  const projs = ["pjcheckout000000000000000000000", "pjwebhooks000000000000000000000", null, null];
+  // DESIGN PROTOTYPE ONLY: spread the inbox over workspaces, machines and projects.
+  const inbox = [...INBOX(now), ...ACME_PARTS.flatMap((p) => p.sessions?.(now) ?? [])].map((x: any, i: number) => ({
+    ...x,
+    ...(i % 5 === 3 ? { team_id: null, is_private: true } : i % 7 === 4 ? { team_id: "heroteamcodecast0000000000000000" } : {}),
+    owner_device_id: devs[i % 4],
+    project_id: projs[i % 4] ?? x.project_id,
+    priority_id: i < 12 ? ["pri1", "pri2", "pri3", "pri4", "pri6", "pri9"][i % 6] : undefined,
+  }));
   st.syncTable("sessions", inbox);
   for (const row of inbox) st.syncRecord("conversations", row._id, row);
 }

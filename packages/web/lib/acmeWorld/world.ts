@@ -62,11 +62,12 @@ export const TEAMS = [
     _id: TEAM_ID,
     name: "Acme",
     timezone: "UTC",
-    features: { chat: true, calls: true, org: true, line: true, changes: true, agent_faces: true, agent_realtime: true, ship: true, member_spend: false },
+    features: { priorities: true, chat: true, calls: true, org: true, line: true, changes: true, agent_faces: true, agent_realtime: true, ship: true, member_spend: false },
     role: "admin",
     // Settings and the share review count teammates from this.
     member_count: 5,
   },
+  { _id: "heroteamcodecast0000000000000000", name: "Codecast", timezone: "UTC", features: {}, role: "member", member_count: 3 },
 ];
 
 export const TEAM_MEMBERS = (now: number) =>
