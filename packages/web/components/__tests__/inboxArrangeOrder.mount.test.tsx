@@ -370,3 +370,17 @@ test("Favorites: a label filter narrows the favorites, and the counts are its ca
   expect(c.preview).toBe(2);
   expect(c.shifted).toEqual(["a", "h"]);
 });
+
+// Ctrl+J/K in Favorites walks the cards the view draws under a label filter (store favoriteSections).
+test("Favorites under a label filter: Ctrl+J/K walks the cards drawn", async () => {
+  seed("status", "recent", false);
+  useInboxStore.setState({ showFavorites: true, favorites: ["a", "c", "h", "i"].map((t) => ({ _id: id(t), title: `Session ${t}` })) } as any);
+  useInboxStore.getState().setChipFilter([{ id: LAUNCH, exclude: false }], []);
+  try {
+    const drawn = await drawnOrder();
+    expect(drawn.map(tagOf)).toEqual(["h", "a"]);
+    expect(walkOrder().map(tagOf)).toEqual(drawn.map(tagOf));
+  } finally {
+    useInboxStore.setState({ showFavorites: false, favorites: [] } as any);
+  }
+});

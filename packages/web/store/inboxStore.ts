@@ -5780,18 +5780,18 @@ export function selectFavoriteSessions(
 // organization — answers "what is it about", not "what needs me now"), pinned
 // favorites first. Reuses the bucket view's project grouping with no label tier
 // so keyboard nav (visualOrder) walks exactly the on-screen order.
-export function favoritesVisualOrder(
-  sessions: Record<string, InboxSession>,
-  projectFilters?: readonly ProjectFilterTerm[],
-  favoritesList?: any[],
-  projectOf?: (sessionId: string) => string | null,
-  priorityRankOf?: PriorityRankOf,
-): InboxSession[] {
-  const favs = selectFavoriteSessions(sessions, projectFilters, favoritesList, projectOf, priorityRankOf);
-  const pinned = favs.filter((s) => s.is_pinned).sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0));
-  const rest = favs.filter((s) => !s.is_pinned);
-  const { projectGroups } = groupSessionsForLabelView(rest, {}, {});
-  return [...pinned, ...projectGroups.flatMap((g) => g.items)];
+/** The Favorites view as drawn: the kept set through the rail's one chip
+ *  filter (chipFilterSection: both axes, a nested match keeps its card), pinned
+ *  first, then by project. The panel draws it and Ctrl+J/K walks it. */
+export function favoriteSections(
+  favs: readonly InboxSession[],
+  subsByParent: ReadonlyMap<string, readonly InboxSession[]>,
+  matches?: (s: InboxSession) => boolean,
+): { pinned: InboxSession[]; projectGroups: Array<{ name: string; items: InboxSession[] }>; count: number } {
+  const scoped = matches ? chipFilterSection(favs, subsByParent, matches) : [...favs];
+  const pinned = scoped.filter((s) => s.is_pinned).sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0));
+  const { projectGroups } = groupSessionsForLabelView(scoped.filter((s) => !s.is_pinned), {}, {});
+  return { pinned, projectGroups, count: scoped.length };
 }
 
 // The style on screen, the viewer's own pick. Every reader of the style goes
@@ -6248,8 +6248,10 @@ function visualOrderOf(state: {
   // Favorites view walks its own project-grouped order so Ctrl+J/K moves through
   // the shelf, not the active desk underneath it.
   if (state.showFavorites) {
-    const projectFilters = chipProjectFilters(state);
-    const order = favoritesVisualOrder(state.sessions, projectFilters, state.favorites, projectOfFromState(state), priorityRankOfForFilters(state, projectFilters));
+    const chip = chipFilterOpts(state, convBucketMap(state.bucketAssignments));
+    const on = !!(chip.projectFilters?.length || chip.bucketFilters?.length);
+    const { pinned, projectGroups } = favoriteSections(selectFavoriteSessions(state.sessions, undefined, state.favorites), placed.subsByParent, on ? (s) => chipMatchesSession(s, chip) : undefined);
+    const order = [...pinned, ...projectGroups.flatMap((g) => g.items)];
     return opts.walk ? order.filter(walkFilterOf(placed, opts.walk)) : order;
   }
   const bucketByConv = convBucketMap(state.bucketAssignments);

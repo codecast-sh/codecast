@@ -71,7 +71,7 @@ export const convBucketMap: any = () => null;
 export const dropLatchedFeedHasMore: any = () => null;
 export const ensureHydrated: any = () => null;
 export const evictInactiveMessages: any = () => null;
-export const favoritesVisualOrder: any = () => null;
+export const favoriteSections: any = () => null;
 export const feedPagePersistence: any = () => null;
 export const filterInboxScope: any = () => null;
 export const filterInboxScopeFromState: any = () => null;
