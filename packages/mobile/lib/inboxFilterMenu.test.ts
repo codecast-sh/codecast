@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { useInboxStore, type BucketItem, type InboxSession } from '@codecast/web/store/inboxStore';
+import { useInboxStore, chipBucketFilters, chipProjectFilters, type BucketItem, type InboxSession } from '@codecast/web/store/inboxStore';
 import { clickBucketChip, clickProjectChip } from '@codecast/web/store/chipFilterClicks';
 import { clearedFilterState, countFilterMatches, pickFilterCount } from '@codecast/web/store/filterPreview';
 import { filterFace } from '@codecast/web/store/filterFace';
-import { filterMenuSections, filterOn, filterSig } from './inboxFilterMenu';
+import { clearFilter, filterMenuSections, filterOn, filterShown, filterSig } from './inboxFilterMenu';
 
 const NOW = Date.now();
 const id = (tag: string) => tag.padEnd(32, '0');
@@ -105,6 +105,23 @@ describe('filterMenuSections', () => {
     expect(filterSig(st() as never)).not.toBe(one);
     st().setChipFilter([], [{ ...billing, path: '/elsewhere/billing' }]);
     expect(filterSig(st() as never)).not.toBe(one);
+  });
+
+  test("the team scope is on in the filter: named first, and ⊗ / All sessions turn it off", () => {
+    seed();
+    const st = () => useInboxStore.getState();
+    st().updateClientUI({ inbox_scope: 'team' } as never);
+    expect(filterShown(st() as never)).toEqual(["Team's sessions"]);
+    expect(filterOn(st() as never)).toBe(true);
+    st().setChipFilter([], [{ id: 'billing', path: '/src/billing', exclude: false }]);
+    const names = { axis: (k: string) => k, noun: () => 'folder', label: () => undefined };
+    expect(filterFace(chipProjectFilters(st()), chipBucketFilters(st()), names, filterShown(st() as never))?.text).toBe("Team's sessions, billing");
+    useInboxStore.setState({ showFavorites: true } as never);
+    expect(filterShown(st() as never)).toEqual([]);
+    useInboxStore.setState({ showFavorites: false } as never);
+    clearFilter();
+    expect(st().clientState.ui?.inbox_scope).toBe('mine');
+    expect(filterOn(st() as never)).toBe(false);
   });
 
   test('the term in the filter is marked and stays listed', () => {

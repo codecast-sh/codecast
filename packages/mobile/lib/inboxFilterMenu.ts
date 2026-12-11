@@ -7,7 +7,7 @@
 // with the list's nested-session rescue (`subsByParent`). No React Native here, so
 // lib/inboxFilterMenu.test.ts reads the menu the phone draws.
 import {
-  computeChipCounts, chipBucketFilters, chipProjectFilters, priorityChipRows, projectOfFromState,
+  useInboxStore, computeChipCounts, chipBucketFilters, chipProjectFilters, priorityChipRows, projectOfFromState,
   type BucketItem, type InboxSession,
 } from '@codecast/web/store/inboxStore';
 import { pickFilterCount, type FilterTermRef, type NestedRows } from '@codecast/web/store/filterPreview';
@@ -22,9 +22,27 @@ export type FilterMenuHeading = 'Workspaces' | 'Projects' | 'Folders' | 'Machine
 /** `more`: folders past the short list; `empty`: labels with nothing in them, both one tap away. */
 export type FilterMenuSection = { heading: FilterMenuHeading; rows: FilterMenuRow[]; more?: number; empty?: number };
 
-/** Whether any filter is on. */
-export function filterOn(state: FilterState): boolean {
-  return !!state.activeBucketFilter || !!state.activeProjectFilter;
+type ShowState = { showFavorites?: boolean; clientState?: { ui?: { inbox_scope?: string } } };
+
+/** The Show settings that widen the list, as the face names them (the
+ *  desktop rail's `shown`): the team's sessions while that scope is on, except
+ *  on the Favorites shelf, which has no team scope. */
+export function filterShown(state: ShowState): string[] {
+  return !state.showFavorites && state.clientState?.ui?.inbox_scope === 'team' ? ["Team's sessions"] : [];
+}
+
+/** Whether any filter is on: a term, or a Show setting that widens the list. */
+export function filterOn(state: FilterState & ShowState): boolean {
+  return !!state.activeBucketFilter || !!state.activeProjectFilter || filterShown(state).length > 0;
+}
+
+/** ⊗ and "All sessions": every term off and the team scope back to the
+ *  viewer's own, as the desktop's clearFilter does. */
+export function clearFilter(): void {
+  const st = useInboxStore.getState();
+  st.setActiveBucketFilter(null);
+  st.setActiveProjectFilter(null);
+  if (filterShown(st as never).length) st.updateClientUI({ inbox_scope: 'mine' } as never);
 }
 
 /** Every filter field the matcher reads (each term, its exclusion, a

@@ -717,7 +717,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
             behind the tabs, so it leaves for the inbox tab with it open. */}
         <MenuButton onPress={panel ? onOpenMenu : undefined} />
         {face || showFavorites ? (
-          <FilterTitle countRows={countRows} bucketByConv={bucketByConv} subsByParent={subsByParent} favoritesCount={allFavorites.length} searching={isSearching} badge={!isSearching && !needsYouListed} onPress={panel ? onExit : undefined} titleStyle={styles.headerTitle} countStyle={styles.headerCount} />
+          <FilterTitle countRows={countRows} bucketByConv={bucketByConv} subsByParent={subsByParent} listCount={shownCount} favoritesCount={allFavorites.length} searching={isSearching} badge={!isSearching && !needsYouListed} onPress={panel ? onExit : undefined} titleStyle={styles.headerTitle} countStyle={styles.headerCount} />
         ) : (
           <>
             <RNText style={styles.headerTitle} onPress={panel ? onExit : undefined}>Inbox</RNText>

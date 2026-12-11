@@ -62,11 +62,21 @@ export function resolveInboxArrange(s: InboxArrangeSource): InboxArrange {
   return { group, sort: sort === "priority" && !prioritiesOn(s) ? "recent" : sort, oldestFirst: resolveInboxOldestFirst(s.clientState?.ui) };
 }
 
+// Every value this bundle draws. A newer client may sync one it doesn't know;
+// that reads as unset, so an older bundle falls back rather than throws.
+const GROUPS: Record<InboxGroup, true> = { none: true, status: true, bucket: true, plan: true, project: true, goal: true, reports: true, trigger: true, machine: true, browser: true };
+const SORTS: Record<InboxSort, true> = { recent: true, created: true, priority: true };
+const known = <T extends string>(v: T | undefined, set: Record<T, true>): T | undefined => (v && Object.prototype.hasOwnProperty.call(set, v) ? v : undefined);
+
 /** The pair as stored, before any workspace rule: what a setter keeps of the
  *  field it does not change. */
 export function storedInboxArrange(ui: NonNullable<InboxArrangeSource["clientState"]>["ui"]): { group: InboxGroup; sort: InboxSort } {
   const legacy = arrangeOfMode(ui?.inbox_view_mode ?? (ui?.inbox_flat_view ? "time" : "priorities"));
-  return { group: ui?.inbox_group ?? legacy.group, sort: ui?.inbox_sort ?? legacy.sort };
+  const fallback = arrangeOfMode("priorities");
+  return {
+    group: known(ui?.inbox_group, GROUPS) ?? known(legacy.group, GROUPS) ?? fallback.group,
+    sort: known(ui?.inbox_sort, SORTS) ?? legacy.sort,
+  };
 }
 
 /** The structural view mode on screen (modeOfArrange of resolveInboxArrange):

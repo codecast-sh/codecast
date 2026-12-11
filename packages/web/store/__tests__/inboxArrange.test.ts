@@ -63,6 +63,13 @@ describe("resolving Group and Sort", () => {
     useInboxStore.setState({ clientState: {} } as any);
   });
 
+  it("a group or sort this bundle doesn't know (a newer client's) reads as unset", () => {
+    expect(resolveInboxArrange(ui({ inbox_group: "folder", inbox_sort: "size" }))).toMatchObject({ group: "status", sort: "priority" });
+    expect(resolveInboxArrange(ui({ inbox_view_mode: "folder", inbox_group: "folder" }))).toMatchObject({ group: "status", sort: "recent" });
+    expect(resolveInboxArrange(ui({ inbox_view_mode: "time", inbox_group: "folder", inbox_sort: "size" }))).toMatchObject({ group: "none", sort: "created" });
+    expect(resolveInboxArrange({ ...ui({ inbox_group: "folder" }), teams: [OFF_TEAM] })).toMatchObject({ group: "status", sort: "recent" });
+  });
+
   it("Priority sort in a workspace with Priorities off reads as Recent", () => {
     expect(resolveInboxArrange({ ...ui({ inbox_group: "machine", inbox_sort: "priority" }), teams: [OFF_TEAM] })).toMatchObject({ group: "machine", sort: "recent" });
   });

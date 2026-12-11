@@ -19,7 +19,7 @@ import { clickBucketChip, clickProjectChip } from '@codecast/web/store/chipFilte
 import { resolveCardBars } from '@codecast/web/lib/uiPrefDefaults';
 import { countFilterMatches } from '@codecast/web/store/filterPreview';
 import { filterFace } from '@codecast/web/store/filterFace';
-import { filterMenuSections, filterSig, type FilterMenuRow } from '@/lib/inboxFilterMenu';
+import { clearFilter, filterMenuSections, filterOn, filterShown, filterSig, type FilterMenuRow } from '@/lib/inboxFilterMenu';
 import { badgeFit, nameFloor, nameMinWidth } from '@/lib/titleFit';
 import { DecisionsBadge } from '@/components/decisions/DecisionsBadge';
 
@@ -55,17 +55,16 @@ export function useAxisKeyName(): (key: string) => string {
 }
 
 /** The filter's name and mark as the title shows it (store/filterFace, the
- *  desktop's rule): each term by name, a lone live label by its colour, else
- *  the first term's kind. Null while no filter is on. */
+ *  desktop's rule): the team scope while it is on, each term by name, a lone
+ *  live label by its colour, else the first term's kind. Null while no filter
+ *  is on. */
 export function useFilterFace(): { name: string; label?: string; axisKey?: string } | null {
   const buckets = useInboxStore((s) => s.buckets);
-  const labelTerms = useInboxStore((s) => s.activeBucketFilter);
-  const projectTerms = useInboxStore((s) => s.activeProjectFilter);
   useInboxStore((s) => filterSig(s as never)); // every term, exclusion and path
+  useInboxStore((s) => filterShown(s as never).join('|')); // the team scope
   const nameOf = useAxisKeyName();
-  if (!labelTerms && !projectTerms) return null;
   const st = useInboxStore.getState();
-  const face = filterFace(chipProjectFilters(st), chipBucketFilters(st), { axis: nameOf, noun: projectAxisNoun, label: (id) => buckets[id]?.name });
+  const face = filterFace(chipProjectFilters(st), chipBucketFilters(st), { axis: nameOf, noun: projectAxisNoun, label: (id) => buckets[id]?.name }, filterShown(st as never));
   return face && { name: face.text, label: face.label, axisKey: face.axisKey };
 }
 
@@ -99,7 +98,7 @@ function Dropdown({ anchor, open, onClose, align = 'left', width = 290, children
   const bottomGap = insets.bottom + 56;
   const left = at ? (align === 'right' ? at.x + at.w - w : at.x) : 0;
   return (
-    <Modal visible={open} transparent animationType="fade" onShow={measure} onRequestClose={onClose} supportedOrientations={['portrait', 'landscape']}>
+    <Modal visible={open} transparent statusBarTranslucent animationType="fade" onShow={measure} onRequestClose={onClose} supportedOrientations={['portrait', 'landscape']}>
       <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close menu" />
       {at && (
         <View style={[styles.menu, { top, width: w, maxHeight: Math.max(160, screenH - top - bottomGap), left: Math.max(8, Math.min(left, screenW - w - 8)) }]}>
@@ -137,8 +136,9 @@ function Fold({ open, label, onPress }: { open: boolean; label: string; onPress:
 }
 
 /** A control on the bar: its icon, then its value and ⌄ when it has one. */
-function Control({ innerRef, icon, value, active, onPress, label, compact }: {
-  innerRef: RefObject<View | null>; icon: (color: string) => ReactNode; value?: string; active?: boolean; onPress: () => void; label: string; compact?: boolean;
+/** A control's face: icon, value, ⌄. `bare` drops the value and keeps the ⌄. */
+function Control({ innerRef, icon, value, bare, active, onPress, label, compact }: {
+  innerRef?: RefObject<View | null>; icon: (color: string) => ReactNode; value?: string; bare?: boolean; active?: boolean; onPress: () => void; label: string; compact?: boolean;
 }) {
   const Theme = useTheme();
   return (
@@ -152,7 +152,7 @@ function Control({ innerRef, icon, value, active, onPress, label, compact }: {
         accessibilityState={{ selected: !!active }}
       >
         {icon(active ? Theme.text : Theme.textMuted)}
-        {value !== undefined && <Text style={[styles.controlValue, compact && styles.controlValueCompact]} numberOfLines={1}>{value}</Text>}
+        {value !== undefined && !bare && <Text style={[styles.controlValue, compact && styles.controlValueCompact]} numberOfLines={1}>{value}</Text>}
         {value !== undefined && <Feather name="chevron-down" size={13} color={Theme.textMuted0} />}
       </TouchableOpacity>
     </View>
@@ -178,12 +178,14 @@ const SORT: Record<InboxSort, { label: string; short: string; glyph: Glyph }> = 
 };
 
 /** The title while a filter or the Favorites shelf is on: its mark, name,
- *  count and ⊗. Under a filter the count is the shared countFilterMatches
- *  over `countRows`, the same call each Filter menu row makes. */
-export function FilterTitle({ countRows, bucketByConv, subsByParent, favoritesCount, searching, badge, onPress, titleStyle, countStyle }: {
+ *  count and ⊗. Under a term the count is the shared countFilterMatches over
+ *  `countRows`, the same call each Filter menu row makes; with the team scope
+ *  alone, no term narrows the list, so it is the list's own count. */
+export function FilterTitle({ countRows, bucketByConv, subsByParent, listCount, favoritesCount, searching, badge, onPress, titleStyle, countStyle }: {
   countRows: readonly InboxSession[];
   bucketByConv: Record<string, string | undefined>;
   subsByParent: ReadonlyMap<string, readonly InboxSession[]>;
+  listCount: number;
   favoritesCount: number;
   searching: boolean;
   /** Whether the decisions badge sits beside the title. */
@@ -195,14 +197,15 @@ export function FilterTitle({ countRows, bucketByConv, subsByParent, favoritesCo
   const Theme = useTheme();
   const face = useFilterFace();
   const filterKey = useInboxStore((s) => filterSig(s as never));
+  const terms = useInboxStore((s) => !!s.activeBucketFilter || !!s.activeProjectFilter);
   const count = useMemo(
-    () => (face ? countFilterMatches([...countRows], store() as never, bucketByConv, subsByParent) : favoritesCount),
+    () => (!face ? favoritesCount : terms ? countFilterMatches([...countRows], store() as never, bucketByConv, subsByParent) : listCount),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- filterKey wakes on every filter change
-    [face, filterKey, countRows, bucketByConv, subsByParent, favoritesCount],
+    [face, terms, filterKey, countRows, bucketByConv, subsByParent, listCount, favoritesCount],
   );
   const clear = () => {
     void Haptics.selectionAsync();
-    if (face) { store().setActiveBucketFilter(null); store().setActiveProjectFilter(null); }
+    if (face) clearFilter();
     else store().setShowFavorites(false);
   };
   // What gives way when the header is narrow (lib/titleFit), from the drawn
@@ -252,7 +255,7 @@ export function InboxControls({ groups, sorts, countRows, bucketByConv, subsByPa
   const group = useInboxStore((s) => resolveInboxArrange(s).group);
   const sort = useInboxStore((s) => resolveInboxArrange(s).sort);
   const oldestFirst = useInboxStore((s) => resolveInboxArrange(s).oldestFirst);
-  const filtered = useInboxStore((s) => !!s.activeBucketFilter || !!s.activeProjectFilter);
+  const filtered = useInboxStore((s) => filterOn(s as never));
   const showFavorites = useInboxStore((s) => s.showFavorites);
   const subagentRows = useInboxStore((s) => resolveSubagentRows(s.clientState?.ui));
   const cardBars = useInboxStore((s) => resolveCardBars(s.clientState?.ui as never));
@@ -265,15 +268,39 @@ export function InboxControls({ groups, sorts, countRows, bucketByConv, subsByPa
   const pick = (apply: () => void) => { void Haptics.selectionAsync(); apply(); close(); };
   const muted = (g: Glyph) => <Feather name={g} size={15} color={Theme.textMuted} />;
   const timeSort = sort !== 'priority';
+  // The desktop rail's squeeze (hooks/useRailHead): when the row is wider
+  // than the bar, it first tightens (the side panel's compact faces), then
+  // Group and Sort drop their values to icon + ⌄, before anything clips.
+  // Widths come from hidden copies of the row at each size.
+  const [w, setW] = useState<{ room?: number; full?: number; tight?: number }>({});
+  const put = (k: 'room' | 'full' | 'tight') => (e: LayoutChangeEvent) => {
+    const v = k === 'room' ? Math.floor(e.nativeEvent.layout.width) : Math.ceil(e.nativeEvent.layout.width);
+    setW((p) => (p[k] === v ? p : { ...p, [k]: v }));
+  };
+  const fits = (k: 'full' | 'tight') => w.room === undefined || (w[k] !== undefined && w[k] <= w.room);
+  const size = !compact && fits('full') ? 'full' : fits('tight') ? 'tight' : 'bare';
+  const row = (live: boolean, at: 'full' | 'tight' | 'bare') => {
+    const c = at !== 'full';
+    const bare = at === 'bare';
+    return (
+      <>
+        <Control innerRef={live ? filterRef : undefined} compact={c} icon={(col) => <Ionicons name="filter" size={14} color={col} />} value="Filter" active={filtered} onPress={() => setOpen('filter')} label={filtered ? 'Filter, on' : 'Filter'} />
+        {/* The Favorites shelf has its own layout (by folder), as on the desktop. */}
+        {!showFavorites && <Control innerRef={live ? groupRef : undefined} compact={c} bare={bare} icon={(col) => <Feather name="layers" size={13} color={col} />} value={group === 'none' ? 'No groups' : GROUP[group].label} onPress={() => setOpen('group')} label="Group by" />}
+        {!showFavorites && <Control innerRef={live ? sortRef : undefined} compact={c} bare={bare} icon={(col) => <Ionicons name="swap-vertical" size={14} color={col} />} value={SORT[sort].short} onPress={() => setOpen('sort')} label="Sort by" />}
+        <View style={live ? styles.spacer : undefined} />
+        <Control innerRef={live ? optionsRef : undefined} compact={c} icon={(col) => <Feather name="more-horizontal" size={16} color={col} />} active={showFavorites} onPress={() => setOpen('options')} label="View options" />
+      </>
+    );
+  };
 
   return (
-    <View style={[styles.bar, compact && styles.barCompact]} testID="inbox-controls">
-      <Control innerRef={filterRef} compact={compact} icon={(c) => <Ionicons name="filter" size={14} color={c} />} value="Filter" active={filtered} onPress={() => setOpen('filter')} label={filtered ? 'Filter, on' : 'Filter'} />
-      {/* The Favorites shelf has its own layout (by folder), as on the desktop. */}
-      {!showFavorites && <Control innerRef={groupRef} compact={compact} icon={(c) => <Feather name="layers" size={13} color={c} />} value={group === 'none' ? 'No groups' : GROUP[group].label} onPress={() => setOpen('group')} label="Group by" />}
-      {!showFavorites && <Control innerRef={sortRef} compact={compact} icon={(c) => <Ionicons name="swap-vertical" size={14} color={c} />} value={SORT[sort].short} onPress={() => setOpen('sort')} label="Sort by" />}
-      <View style={styles.spacer} />
-      <Control innerRef={optionsRef} compact={compact} icon={(c) => <Feather name="more-horizontal" size={16} color={c} />} active={showFavorites} onPress={() => setOpen('options')} label="View options" />
+    <View style={[styles.bar, size !== 'full' && styles.barCompact]} testID="inbox-controls" onLayout={put('room')}>
+      <View style={styles.measure} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        {!compact && <View style={styles.measureBar} onLayout={put('full')}>{row(false, 'full')}</View>}
+        <View style={[styles.measureBar, styles.barCompact]} onLayout={put('tight')}>{row(false, 'tight')}</View>
+      </View>
+      {row(true, size)}
 
       <Dropdown anchor={filterRef} open={open === 'filter'} onClose={close}>
         <FilterMenu countRows={countRows} bucketByConv={bucketByConv} subsByParent={subsByParent} onPicked={close} />
@@ -323,7 +350,7 @@ function FilterMenu({ countRows, bucketByConv, subsByParent, onPicked }: {
 }) {
   const Theme = useTheme();
   const buckets = useInboxStore((s) => s.buckets);
-  const filtered = useInboxStore((s) => !!s.activeBucketFilter || !!s.activeProjectFilter);
+  const filtered = useInboxStore((s) => filterOn(s as never));
   const teamScope = useInboxStore((s) => s.clientState?.ui?.inbox_scope === 'team');
   const topNOn = useAnyWorkspaceFeatureState('priorities') === true;
   const machines = useRosterMachines();
@@ -366,7 +393,7 @@ function FilterMenu({ countRows, bucketByConv, subsByParent, onPicked }: {
         mark={<Feather name="inbox" size={15} color={Theme.textMuted} />}
         name="All sessions"
         selected={!filtered}
-        onPress={() => pick(() => { store().setActiveBucketFilter(null); store().setActiveProjectFilter(null); })}
+        onPress={() => pick(clearFilter)}
       />
       <Heading>Show</Heading>
       <Row
@@ -396,6 +423,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   filterTitle: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: TITLE_GAP, minWidth: 0 },
   measure: { position: 'absolute', left: 0, top: 0, width: 4000, flexDirection: 'row', alignItems: 'flex-start', opacity: 0 },
   measureRow: { flexDirection: 'row', alignItems: 'center', gap: TITLE_GAP },
+  measureBar: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 16 },
   markBox: { width: 16 },
   clearBox: { width: 17 },
   shrink: { flexShrink: 1 },
