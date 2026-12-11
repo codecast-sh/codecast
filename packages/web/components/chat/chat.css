@@ -625,6 +625,14 @@
   max-width: 78ch;
 }
 
+/* A line from a session or role: its words open what it is from. */
+.ch-msg-opens {
+  cursor: pointer;
+}
+.ch-msg-opens:hover {
+  color: var(--sol-text);
+}
+
 .ch-msg-body pre,
 .ch-msg-body table {
   max-width: none;

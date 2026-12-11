@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useState } from "react";
+import { memo, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import { SmilePlus, MessageSquare, MoreHorizontal, RotateCw, AlertTriangle, Link2, Pencil, Trash2, Forward, PhoneCall, EyeOff, ExternalLink, Bot } from "lucide-react";
 import { SlackLogo } from "../SlackLogo";
@@ -12,6 +12,7 @@ import { RevealHost } from "../ObjectReveal";
 import { ChatAuthorFace } from "./ChatAuthorFace";
 import { EntityIdPill } from "../EntityIdPill";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { remarkChatMentions, channelNameMap } from "../../lib/remarkChatMentions";
 import { remarkEntityCards } from "../../lib/remarkEntityCards";
 import { compactAge } from "../../lib/threadState";
@@ -96,6 +97,58 @@ function headerTime(ts: number, now: number): string {
 export function relativeReplyTime(ts: number, now: number): string {
   const age = compactAge(Math.max(0, now - ts));
   return age === "just now" ? age : `${age} ago`;
+}
+
+/** Where a message's text leads: the page its author's name opens. A session's
+ *  line opens that session and a role's line the role; a person, a Slack
+ *  author or the bare anchor has nowhere to go. Mirrors the header's link, so a
+ *  grouped follow-up (no header) reaches the same place. */
+function openTarget(author: ChatMessageView["author"]): { href: string; label: string } | null {
+  const sessionId = author.session?.id ?? (author.role ? undefined : author.standingSessionId);
+  if (sessionId) return { href: `/conversation/${encodeURIComponent(sessionId)}`, label: `Open ${author.name}` };
+  if (author.role) return { href: `/org/${author.role.shortId}`, label: `Open ${author.name}` };
+  return null;
+}
+
+/** What inside the text keeps its own click: links, pills, chips, controls,
+ *  media and the object cards a line unfurls. */
+const OWN_CLICK = "a, button, input, textarea, select, summary, label, img, video, audio, [role], [tabindex], [contenteditable], .entity-card-row";
+
+/** A plain click on a message's words opens what the message is from. Readers
+ *  clicked an agent's text over and over and nothing answered (ct-101355).
+ *  Selecting stays selecting: a drag, a double click, or a click that only
+ *  clears an existing selection opens nothing. Its own component so a
+ *  person's line mounts no router hook. */
+function OpensOnClick({ target, children }: { target: { href: string; label: string } | null; children: ReactNode }) {
+  if (!target) return <>{children}</>;
+  return <OpensOnClickInner target={target}>{children}</OpensOnClickInner>;
+}
+
+function OpensOnClickInner({ target, children }: { target: { href: string; label: string }; children: ReactNode }) {
+  const router = useRouter();
+  const hadSelection = useRef(false);
+  return (
+    <div
+      className="ch-msg-opens"
+      title={target.label}
+      onMouseDown={() => {
+        hadSelection.current = !(window.getSelection()?.isCollapsed ?? true);
+      }}
+      onClick={(e) => {
+        const wasSelecting = hadSelection.current;
+        hadSelection.current = false;
+        if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.detail > 1) return;
+        if (wasSelecting || !(window.getSelection()?.isCollapsed ?? true)) return;
+        const el = e.target as Element;
+        // A reveal band is portalled in: its clicks bubble here through React
+        // but are not inside this element in the page.
+        if (!e.currentTarget.contains(el) || el.closest(OWN_CLICK)) return;
+        router.push(target.href);
+      }}
+    >
+      {children}
+    </div>
+  );
 }
 
 /** Reactions the toolbar shows directly, one tap each, no picker. */
@@ -473,16 +526,18 @@ export const ChatMessage = memo(function ChatMessage({
           </div>
         ) : (
           <div className="ch-msg-body">
-            <RevealHost persistKey={message.id}>
-              <ReactMarkdown
-                remarkPlugins={remarkPlugins}
-                rehypePlugins={MESSAGE_MD_REHYPE}
-                components={getChatMdComponents()}
-              >
-                {/* The digest's lead line moved into the header above. */}
-                {callHead ? callHead.body : message.content}
-              </ReactMarkdown>
-            </RevealHost>
+            <OpensOnClick target={isCall ? null : openTarget(author)}>
+              <RevealHost persistKey={message.id}>
+                <ReactMarkdown
+                  remarkPlugins={remarkPlugins}
+                  rehypePlugins={MESSAGE_MD_REHYPE}
+                  components={getChatMdComponents()}
+                >
+                  {/* The digest's lead line moved into the header above. */}
+                  {callHead ? callHead.body : message.content}
+                </ReactMarkdown>
+              </RevealHost>
+            </OpensOnClick>
             {message.attachments && message.attachments.length > 0 && (
               <ChatAttachments messageId={message.id} attachments={message.attachments} />
             )}

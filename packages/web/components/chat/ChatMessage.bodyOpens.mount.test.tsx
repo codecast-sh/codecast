@@ -18,7 +18,16 @@ const sessionAuthor: ChatMessageView["author"] = {
   session: { id: SESSION_ID, agentType: "claude_code", via: "Jason" },
 };
 
-async function clickBodyText(message: ChatMessageView, grouped: boolean) {
+type ClickOpts = {
+  /** What to click inside the body; the first paragraph by default. */
+  pick?: (body: Element) => Element | null;
+  /** Runs just before the click, in the test's window (e.g. select text). */
+  before?: (win: Window, el: Element) => void;
+  detail?: number;
+  target?: string;
+};
+
+async function clickBodyText(message: ChatMessageView, grouped: boolean, opts: ClickOpts = {}) {
   const { JSDOM } = await import("jsdom");
   const dom = new JSDOM('<div id="root"></div>', { url: "https://local.codecast.sh/chat/c1" });
   const restore = replaceGlobals({ window: dom.window, document: dom.window.document, navigator: dom.window.navigator, Element: dom.window.Element, HTMLElement: dom.window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true });
@@ -52,13 +61,14 @@ async function clickBodyText(message: ChatMessageView, grouped: boolean) {
     );
     const body = document.querySelector(".ch-msg-body");
     assert.ok(body, "message body rendered");
-    const para = body!.querySelector("p");
-    assert.ok(para, "body text paragraph rendered");
+    const para = opts.pick ? opts.pick(body!) : body!.querySelector("p");
+    assert.ok(para, "click target rendered");
+    opts.before?.(dom.window as unknown as Window, para!);
     // A plain click: no text selected, primary button, no modifiers.
     await React.act(async () => {
-      para!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+      para!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0, detail: opts.detail ?? 1 }));
     });
-    const target = `/conversation/${SESSION_ID}`;
+    const target = opts.target ?? `/conversation/${SESSION_ID}`;
     const opened = paths.includes(target) || followedLinks.some((h) => decodeURIComponent(h) === target);
     return { opened, paths: [...new Set(paths)], followedLinks };
   } finally {
@@ -82,4 +92,41 @@ test("clicking the text of a session's message opens that session", async () => 
 test("clicking the text of a grouped (headerless) session message opens that session", async () => {
   const r = await clickBodyText({ ...base, id: "m2" }, true);
   assert.ok(r.opened, `expected a click on the grouped message text to open /conversation/${SESSION_ID}; router saw ${JSON.stringify(r.paths)}, followed links ${JSON.stringify(r.followedLinks)}`);
+}, 120_000);
+
+test("a role's message opens the role's page", async () => {
+  const r = await clickBodyText(
+    { ...base, id: "m3", author: { id: "u2", name: "Eng lead", isAgent: true, role: { shortId: "eng", handle: "eng", title: "Engineering lead" } } },
+    false,
+    { target: "/org/eng" },
+  );
+  assert.ok(r.opened, `role message should open /org/eng; router saw ${JSON.stringify(r.paths)}`);
+}, 120_000);
+
+test("a person's message opens nothing", async () => {
+  const r = await clickBodyText({ ...base, id: "m4", author: { id: "u3", name: "Jason" } }, false);
+  assert.deepEqual(r.paths, ["/chat/c1"], "a person's line stays put");
+}, 120_000);
+
+test("clicking with text selected, or a double click, opens nothing", async () => {
+  const selected = await clickBodyText({ ...base, id: "m5" }, false, {
+    before: (win, el) => {
+      const range = win.document.createRange();
+      range.selectNodeContents(el);
+      win.getSelection()!.removeAllRanges();
+      win.getSelection()!.addRange(range);
+    },
+  });
+  assert.deepEqual(selected.paths, ["/chat/c1"], "a click that ends a selection does not navigate");
+  const dbl = await clickBodyText({ ...base, id: "m6" }, false, { detail: 2 });
+  assert.deepEqual(dbl.paths, ["/chat/c1"], "the second click of a double click does not navigate");
+}, 120_000);
+
+test("a link inside the text keeps its own click", async () => {
+  const r = await clickBodyText(
+    { ...base, id: "m7", content: "See [the docs](https://example.com/docs) for the rule." },
+    false,
+    { pick: (body) => body.querySelector("a") },
+  );
+  assert.ok(!r.paths.includes(`/conversation/${SESSION_ID}`), `the link's own click must win; router saw ${JSON.stringify(r.paths)}`);
 }, 120_000);
