@@ -167,10 +167,33 @@ describe("CI deliveries drain per repository", () => {
   test("a delivery after the drain emptied the queue schedules a fresh drain", async () => {
     const s = await setup();
     await s.checkRun(1000, HEAD, [12]);
-    await s.drain();
+    expect((await s.drain()).events).toBe(1);
+    // The pass that drained something keeps the claim; the empty pass after it releases.
+    expect((await s.drain()).events).toBe(0);
     const before = (await s.named(":drainCiEvents")).length;
     await s.checkRun(1001, HEAD, [12]);
     expect((await s.named(":drainCiEvents")).length).toBe(before + 1);
+  });
+
+  test("a pass reads only what existed when it began, and the queue is never released with a delivery in it", async () => {
+    const s = await setup();
+    const start = Date.now();
+    await s.checkRun(1000, HEAD, [12]);
+    // A delivery that lands while the drain runs is stamped after the pass began.
+    setSystemTime(new Date(start + 10_000));
+    await s.checkRun(1001, HEAD, [12]);
+    setSystemTime(new Date(start + 1_000));
+    expect((await s.drain()).events).toBe(1);
+    // The delivery that joined during the pass saw the claim and scheduled nothing.
+    // A pass that finds nothing in its window still sees it in the queue, keeps
+    // the claim and goes again instead of releasing.
+    setSystemTime(new Date(start + 2_000));
+    expect((await s.drain()).events).toBe(0);
+    const marker = await s.t.run(async (ctx) => (await ctx.db.query("drain_markers").collect())[0]);
+    expect(marker.scheduled).toBe(true);
+    setSystemTime(new Date(start + 20_000));
+    expect((await s.drain()).events).toBe(1);
+    expect(await s.unprocessed()).toHaveLength(0);
   });
 
   test("a delivery that finds the queue stale schedules a fresh drain, once per window", async () => {

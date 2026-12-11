@@ -994,13 +994,21 @@ async function resolveSendTarget(ctx: { db: any }, authUserId: Id<"users">, to: 
       await canSendProductMessage(ctx, authUserId, conversation)
         || (!!sender && await wroteTo(ctx, conversation, sender) && await standsWithRunner(ctx, authUserId, conversation.user_id)),
     async (conversation) => {
-      if (sender && ledBy(sender, String(conversation._id))) return 0;
-      if (sender && ledBy(conversation, String(sender._id))) return 1;
-      const wrote = !!sender && await wroteTo(ctx, conversation, sender);
-      return 2 + 2 * callerFirst(authUserId)(conversation) + (wrote ? 0 : 1);
+      // A session the send below would refuse (ended, or inside its parent's
+      // process) ranks after every one it would take: when it shares a short
+      // id with a live session, the live one is who the sender means.
+      const refused = !!conversation.ended_at || (!!sender && runsInParentProcess(conversation) && conversation.parent_released_at == null);
+      return (refused ? 10 : 0) + await sendRank(conversation);
     },
   );
   return { target, role: false };
+
+  async function sendRank(conversation: any): Promise<number> {
+    if (sender && ledBy(sender, String(conversation._id))) return 0;
+    if (sender && ledBy(conversation, String(sender._id))) return 1;
+    const wrote = !!sender && await wroteTo(ctx, conversation, sender);
+    return 2 + 2 * callerFirst(authUserId)(conversation) + (wrote ? 0 : 1);
+  }
 }
 
 // Send a message from one of the user's sessions to another — your own OR a teammate's. The
@@ -2236,6 +2244,12 @@ export function planStuckMessageHeal(
   return { kind: "skip" };
 }
 
+/** A pending row a repend (retry count 0, no hold) would write back unchanged. */
+function isAlreadyRepended(msg: { status: string; retry_count?: number; delivered_at?: number; paste_verified_at?: number; delivery_disposition_reason?: string; delivery_hold_screen?: string }): boolean {
+  return msg.status === "pending" && (msg.retry_count ?? 0) === 0 && msg.delivered_at === undefined
+    && msg.paste_verified_at === undefined && msg.delivery_disposition_reason === undefined && msg.delivery_hold_screen === undefined;
+}
+
 async function failUnconfirmed(ctx: { db: any }, msg: any): Promise<void> {
   await ctx.db.patch(msg._id, { status: "failed" as const, delivery_disposition_reason: UNCONFIRMED_DELIVERY_REASON });
   await clearHasPendingIfQuiet(ctx, msg.conversation_id);
@@ -2597,6 +2611,7 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
     const rewoken = new Set<string>();
     const hostedChecked = new Set<string>();
     const registerOnly = new Set<string>();
+    const pendingFlag = new Map<string, boolean>();
     for (const msg of candidates) {
       // Fenced rows use delivery attempts and permits; legacy elapsed-time
       // healing must never reinterpret their state or synthesize a retry.
@@ -2607,6 +2622,7 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
         safetyBlocked.set(conversationId, !!conversation && isConversationSafetyBlocked(conversation));
         if (conversation && isHostedAgentType(conversation.agent_type)) hosted.set(conversationId, conversation);
         if (conversation?.register_only) registerOnly.add(conversationId);
+        pendingFlag.set(conversationId, !!conversation?.has_pending_messages);
         if (!conversation) {
           gone.add(conversationId);
           ready.delete(conversationId);
@@ -2693,6 +2709,18 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
       }
       const action = planStuckMessageHeal(msg, now);
       if (action.kind === "skip") continue;
+      // A row already in the state a repend writes gains nothing from the
+      // write: the daemon's query answers the same, so it is not woken. The
+      // write only bumped the row and fanned a sync row out to every reader,
+      // about 240 rows a minute on prod, racing syncOutbox:drain (2026-12-09).
+      // The conversation flag is the part that can still be wrong.
+      if (action.kind === "repend" && isAlreadyRepended(msg)) {
+        if (!pendingFlag.get(conversationId)) {
+          acted.add(msg._id);
+          reflag.add(msg.conversation_id);
+        }
+        continue;
+      }
       acted.add(msg._id);
       if (action.kind === "deliver_control") {
         await markPendingDelivered(ctx, msg);
