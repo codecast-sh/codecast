@@ -848,15 +848,15 @@ describe("classifyWorkState", () => {
     expect(classifyWorkState(wsi({ isIdle: true, declaredStatus: "blocked", userRest: "dormant" }))).toBe("dormant");
   });
 
-  test("the settle classifier speaks only for an UNDECLARED settle", () => {
+  test("the settle classifier speaks for an UNDECLARED settle and checks a done claim", () => {
     expect(classifyWorkState(wsi({ isIdle: true, settleVerdict: "done" }))).toBe("done");
     // The classifier never parks a session: dormancy needs a verifiable wake, so
     // a stored "dormant" verdict (pre-rule rows) is ignored.
     expect(classifyWorkState(wsi({ agentStatus: "idle", isIdle: true, settleVerdict: "dormant" }))).toBe("needs_input");
     expect(classifyWorkState(wsi({ isIdle: true, settleVerdict: "needs_input" }))).toBe("needs_input");
-    // A declaration always outranks it.
+    // A declaration outranks it, except a done claim whose final words ask or offer (doneClaimRefuted).
     expect(classifyWorkState(wsi({ agentStatus: "dormant", isIdle: true, settleVerdict: "done" }))).toBe("dormant");
-    expect(classifyWorkState(wsi({ agentStatus: "done", isIdle: true, settleVerdict: "needs_input" }))).toBe("done");
+    expect(classifyWorkState(wsi({ agentStatus: "done", isIdle: true, settleVerdict: "needs_input" }))).toBe("needs_input");
   });
 
   test("deliverable pending work on a live daemon → working", () => {
