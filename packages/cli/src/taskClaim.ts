@@ -67,7 +67,7 @@ export function taskHintBody(options: { model?: string; effort?: string; ephemer
   return body;
 }
 
-/** `cast task create --under <id>`: a task takes the new one as its subtask, a plan as one of its tasks, a priority as a new milestone. */
+/** `cast task create --under <id>`: a task takes the new one as its subtask, a plan as one of its tasks, a priority as one of its linked tasks. */
 export function underTarget(raw: string, options: { parent?: string; plan?: string }): { parent_id?: string; plan_id?: string; under_priority?: string } {
   const ref = raw.trim().toLowerCase();
   const kind = /^(ct|pl|pri)-\d+$/.exec(ref)?.[1];

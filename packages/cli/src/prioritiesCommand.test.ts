@@ -2,8 +2,8 @@
 import { describe, expect, test } from "bun:test";
 import { useCliHarness } from "./externalDataCli.testHarness.js";
 import { clearWorkspaceCache } from "./resolveWorkspace.js";
-import { formatHistory, formatPriorityDetail, formatPriorityLines, priorityId } from "./prioritiesCommand.js";
-import type { PriorityRow } from "@codecast/shared/contracts/priorities";
+import { formatHistory, formatPriorityDetail, formatPriorityLines, itemCritical, priorityId } from "./prioritiesCommand.js";
+import type { PriorityItem, PriorityRow, PrioritySessionItem, PriorityTaskItem } from "@codecast/shared/contracts/priorities";
 
 const NOW = Date.UTC(2026, 10, 24, 18);
 const HOUR = 3_600_000;
@@ -37,22 +37,29 @@ describe("output", () => {
   });
 
   test("show: the rank says who placed it", () => {
-    const detail = (over: Partial<PriorityRow>) => formatPriorityDetail({ ...row(over), steps: [], other_sessions: [], corrections: [], shipped_sessions: [] }, NOW)[1];
+    const detail = (over: Partial<PriorityRow>) => formatPriorityDetail({ ...row(over), other_sessions: [], corrections: [], shipped_sessions: [] }, NOW)[1];
     expect(detail({ rank: 3, rank_source: "person", person_pos: 2.5 })).toBe("active · #3 (you placed it) · critical 3/6 · last active 2h ago");
     expect(detail({ rank: 2 })).toBe("active · #2 (ranked by AI) · critical 3/6 · last active 2h ago");
     expect(detail({ rank: 2, rank_source: null, mine: false, owner: "Bea" })).toContain("active · #2 · critical 3/6");
   });
 
-  test("show: steps under Critical path and Polish, done ones ticked, with their refs", () => {
+  test("show: the flat items best first, critical ones marked, a session naming what it stands for, done ones counted", () => {
+    const at = NOW - HOUR;
+    const session = (over: Partial<PrioritySessionItem>): PrioritySessionItem => ({ kind: "session", id: "c", short_id: "jx7", title: "", state: "idle", last_active_at: at, session_state: "idle", mine: true, started_by_viewer: true, ...over });
+    const task = (over: Partial<PriorityTaskItem>): PriorityTaskItem => ({ kind: "task", id: "t", short_id: "ct-1", title: "", state: "unstarted", last_active_at: at, status: "open", priority: "medium", critical: false, by: "pass", ...over });
+    const items: PriorityItem[] = [
+      session({ short_id: "jx7abc1", title: "Fix the grader", state: "needs_you", session_state: "needs_you", task: "ct-12", task_status: "in_progress", task_priority: "high" }),
+      session({ short_id: "jx7abc2", title: "Roll out evals", state: "working", session_state: "working", plan: "pl-3" }),
+      { kind: "plan", id: "p", short_id: "pl-8", title: "Judge window", state: "idle", last_active_at: at, status: "active", done: 2, total: 5, by: "pass" },
+      task({ short_id: "ct-14", title: "Grader faults under 10%", priority: "urgent", critical: true }),
+      task({ short_id: "ct-20", title: "Docs" }),
+      task({ short_id: "ct-9", title: "Old grader", state: "done", status: "done", priority: "high", critical: true }),
+      session({ short_id: "jx7abc3", title: "Spike", state: "done", session_state: "done" }),
+    ];
     const detail = formatPriorityDetail({
-      ...row({ summary: "Grader faults are the last blocker.", serves: "in-5", session_count: 50, session_count_more: true }),
-      steps: [
-        { key: "s1", title: "Judge window", tier: "critical", tier_set_by: "pass", refs: [{ kind: "task", id: "ct-12" }], done: true },
-        { key: "s2", title: "Grader faults under 10%", tier: "critical", tier_set_by: "person", refs: [{ kind: "pr", id: "acme/web#4" }], done: false },
-        { key: "s3", title: "Docs", title_set_by: "person", tier: "polish", tier_set_by: "pass", refs: [], done: false },
-      ],
-      other_sessions: [{ short_id: "jx7zzz9", title: "", step_key: null }],
-      corrections: [{ _id: "c1", step_key: "s2", text: "The grader shipped already", status: "pending", created_at: NOW }],
+      ...row({ summary: "Grader faults are the last blocker.", serves: "in-5", session_count: 50, session_count_more: true, items }),
+      other_sessions: [],
+      corrections: [{ _id: "c1", text: "The grader shipped already", status: "pending", created_at: NOW }],
       shipped_sessions: [],
     }, NOW);
     expect(detail).toEqual([
@@ -60,18 +67,26 @@ describe("output", () => {
       "active · #1 (ranked by AI) · critical 3/6 · serves in-5 · 50+ sessions · last active 2h ago",
       "Grader faults are the last blocker.",
       "",
-      "Critical path",
-      "  ✓ s1  Judge window  ct-12",
-      "    s2  Grader faults under 10%  (yours)  acme/web#4",
-      "",
-      "Polish",
-      "    s3  Docs  (yours)",
-      "",
-      "Other sessions  jx7zzz9",
+      "  needs you  session  jx7abc1  Fix the grader  for ct-12 · critical",
+      "  working    session  jx7abc2  Roll out evals  for pl-3",
+      "  idle       plan     pl-8     Judge window  2/5 tasks",
+      "  unstarted  task     ct-14    Grader faults under 10%  critical",
+      "  unstarted  task     ct-20    Docs",
+      "  2 done  ct-9 · jx7abc3",
       "",
       "Corrections",
-      "  pending  s2  The grader shipped already  c1",
+      "  pending  The grader shipped already  c1",
     ]);
+  });
+
+  test("show: a session standing for a dropped high task is not critical; an empty priority says so; a cut list says so", () => {
+    const base = { kind: "session", id: "c", short_id: "jx7abc1", title: "x", state: "idle", last_active_at: NOW, session_state: "idle", mine: true, started_by_viewer: true, task: "ct-1", task_priority: "high" } as const;
+    expect(itemCritical({ ...base, task_status: "dropped" })).toBe(false);
+    expect(itemCritical({ ...base, task_status: "open" })).toBe(true);
+    expect(itemCritical({ ...base, task: undefined })).toBe(false);
+    const detail = (over: Partial<PriorityRow>) => formatPriorityDetail({ ...row(over), other_sessions: [], corrections: [], shipped_sessions: [] }, NOW).slice(2);
+    expect(detail({})).toEqual(["", "Nothing on it yet."]);
+    expect(detail({ items: [{ ...base, state: "done" }], items_partial: true })).toEqual(["", "  1 done  jx7abc1", "  Some of its tasks and plans are not listed."]);
   });
 
   test("history: a sparkline and a total per lane", () => {
@@ -139,68 +154,73 @@ describe("cast priorities on the wire", () => {
     clearWorkspaceCache();
     h.answer = (p, body) => (p === "/cli/teams" ? roster : p === "/cli/priorities/run" ? { scheduled: ["team:t1"], note: "A pass is running." } : row({ short_id: body.short_id, rank: body.to ?? 1 }));
     await h.run("rank", "pri-3", "2");
-    await h.run("milestone", "tier", "3/S2", "--polish");
     await h.run("set-aside", "pri-3");
     await h.run("restore", "pri-3");
     await h.run("run");
     expect(h.calls.filter((c) => c.path !== "/cli/teams")).toEqual([
       { path: "/cli/priorities/move", body: { short_id: "pri-3", to: 2 } },
-      { path: "/cli/priorities/step", body: { short_id: "pri-3", step_key: "s2", tier: "polish" } },
       { path: "/cli/priorities/set-aside", body: { short_id: "pri-3" } },
       { path: "/cli/priorities/restore", body: { short_id: "pri-3" } },
       { path: "/cli/priorities/run", body: { team_id: "t1" } },
     ]);
-    expect(h.logs).toEqual(["ok pri-3 now #2", "ok pri-3/s2 -> polish", "ok pri-3 set aside", "ok pri-3 active", "A pass is running."]);
+    expect(h.logs).toEqual(["ok pri-3 now #2", "ok pri-3 set aside", "ok pri-3 active", "A pass is running."]);
     h.logs.length = 0;
     await h.run("set-aside", "pri-3", "--json");
     expect(JSON.parse(h.out())).toMatchObject({ short_id: "pri-3", session_count: 0 });
   });
 
-  test("overrides and corrections post what they name, milestones as pri-N/sK", async () => {
+  test("overrides and corrections post what they name; an old pri-N/sK names its priority", async () => {
     clearWorkspaceCache();
-    h.answer = (p, body) => (p === "/cli/priorities/correct" ? { _id: "c1", step_key: body.step_key ?? null, text: body.text, status: "pending", created_at: NOW } : p === "/cli/priorities/correction-delete" ? { deleted: "c1" } : row({ short_id: p === "/cli/priorities/merge" ? body.into : body.short_id ?? "pri-3" }));
-    await h.run("milestone", "done", "pri-3/s1");
-    await h.run("milestone", "undone", "pri-3/s1");
-    await h.run("milestone", "rename", "pri-3/s2", "Judge", "window", "live");
-    await h.run("milestone", "drop", "pri-3/s3");
+    h.answer = (p, body) => (p === "/cli/priorities/correct" ? { _id: "c1", text: body.text, status: "pending", created_at: NOW } : p === "/cli/priorities/correction-delete" ? { deleted: "c1" } : row({ short_id: p === "/cli/priorities/merge" ? body.into : body.short_id ?? "pri-3" }));
     await h.run("rename", "3", "Grader", "in", "prod");
     await h.run("done", "pri-3");
     await h.run("merge", "pri-3", "--into", "4");
-    await h.run("session", "move", "jx7abc1", "pri-3/s2");
+    await h.run("session", "move", "jx7abc1", "PRI-3/S2");
     await h.run("session", "move", "jx7abc2", "pri-3");
     await h.run("session", "not-this", "jx7abc1");
     await h.run("correct", "pri-3/s2", "the", "grader", "already", "shipped");
+    await h.run("correct", "3", "not", "mine");
     await h.run("correction", "delete", "c1");
     expect(h.calls).toEqual([
-      { path: "/cli/priorities/milestone", body: { short_id: "pri-3", step_key: "s1", done: true } },
-      { path: "/cli/priorities/milestone", body: { short_id: "pri-3", step_key: "s1", done: false } },
-      { path: "/cli/priorities/milestone", body: { short_id: "pri-3", step_key: "s2", title: "Judge window live" } },
-      { path: "/cli/priorities/milestone", body: { short_id: "pri-3", step_key: "s3", drop: true } },
       { path: "/cli/priorities/rename", body: { short_id: "pri-3", title: "Grader in prod" } },
       { path: "/cli/priorities/done", body: { short_id: "pri-3" } },
       { path: "/cli/priorities/merge", body: { short_id: "pri-3", into: "pri-4" } },
-      { path: "/cli/priorities/session-move", body: { session: "jx7abc1", short_id: "pri-3", step_key: "s2" } },
+      { path: "/cli/priorities/session-move", body: { session: "jx7abc1", short_id: "pri-3" } },
       { path: "/cli/priorities/session-move", body: { session: "jx7abc2", short_id: "pri-3" } },
       { path: "/cli/priorities/session-not-this", body: { session: "jx7abc1" } },
-      { path: "/cli/priorities/correct", body: { short_id: "pri-3", step_key: "s2", text: "the grader already shipped" } },
+      { path: "/cli/priorities/correct", body: { short_id: "pri-3", text: "the grader already shipped" } },
+      { path: "/cli/priorities/correct", body: { short_id: "pri-3", text: "not mine" } },
       { path: "/cli/priorities/correction-delete", body: { correction_id: "c1" } },
     ]);
     expect(h.logs).toEqual([
-      "ok pri-3/s1 done", "ok pri-3/s1 not done", "ok pri-3/s2 renamed", "ok pri-3/s3 dropped", "ok pri-3 renamed", "ok pri-3 done", "ok pri-3 merged into pri-4",
-      "ok jx7abc1 -> pri-3/s2", "ok jx7abc2 -> pri-3", "ok jx7abc1 is not part of pri-3",
-      "ok correction c1 on pri-3/s2: the next pass reads it", "ok correction c1 deleted",
+      "ok pri-3 renamed", "ok pri-3 done", "ok pri-3 merged into pri-4",
+      "ok jx7abc1 -> pri-3", "ok jx7abc2 -> pri-3", "ok jx7abc1 is not part of pri-3",
+      "ok correction c1 on pri-3: the next pass reads it", "ok correction c1 on pri-3: the next pass reads it", "ok correction c1 deleted",
     ]);
   });
 
-  test("a milestone verb needs pri-N/sK; nothing is posted otherwise", async () => {
-    await expect(h.run("milestone", "done", "pri-3")).rejects.toThrow(/exit 1/);
-    await expect(h.run("milestone", "drop", "pri-3/s1/x")).rejects.toThrow(/exit 1/);
+  test("show prints the flat list, and --json the row as the server sends it", async () => {
+    const sent = { ...row({ items: [{ kind: "task", id: "t", short_id: "ct-14", title: "Grader", state: "working", last_active_at: NOW, status: "in_progress", priority: "high", critical: true, by: "pass" }] }), other_sessions: [], corrections: [], shipped_sessions: [] };
+    h.answer = () => sent;
+    await h.run("show", "pri-1");
+    expect(h.calls).toEqual([{ path: "/cli/priorities/show", body: { short_id: "pri-1" } }]);
+    expect(h.logs).toContain("  working  task  ct-14  Grader  critical");
+    h.logs.length = 0;
+    await h.run("show", "1", "--json");
+    expect(JSON.parse(h.out())).toEqual(sent);
+  });
+
+  test("milestones are gone: the verb is unknown, and a target is pri-N or pri-N/sK; nothing is posted otherwise", async () => {
+    await expect(h.run("milestone", "done", "pri-3/s1")).rejects.toThrow(/exit 1/);
+    expect(h.out()).toContain("priorities no longer have milestones");
+    await expect(h.run("session", "move", "jx7abc1", "pri-3/s1/x")).rejects.toThrow(/exit 1/);
+    await expect(h.run("session", "move", "jx7abc1", "pri-3/")).rejects.toThrow(/exit 1/);
+    await expect(h.run("correct", "pri-3/x", "wrong")).rejects.toThrow(/exit 1/);
     await expect(h.run("correct", "ct-3", "wrong")).rejects.toThrow(/exit 1/);
     expect(h.calls).toHaveLength(0);
   });
 
-  test("a step needs exactly one tier, and a rank a whole number; nothing is posted otherwise", async () => {
-    await expect(h.run("milestone", "tier", "pri-3/s2")).rejects.toThrow(/exit 1/);
+  test("a rank needs a whole number, and show a priority id; nothing is posted otherwise", async () => {
     await expect(h.run("rank", "pri-3", "first")).rejects.toThrow(/exit 1/);
     await expect(h.run("show", "ct-3")).rejects.toThrow(/exit 1/);
     expect(h.calls).toHaveLength(0);
