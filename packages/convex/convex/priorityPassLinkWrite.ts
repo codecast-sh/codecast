@@ -11,6 +11,7 @@ import { passMayTier, tierPriority } from "./lib/priorityTaskTier";
 import { patchTask } from "./lib/taskWrite";
 import { bySystem, recordTaskChange } from "./lib/taskHistory";
 import { createTaskAs } from "./tasks";
+import { isTeamMember } from "./privacy";
 import { sameTitle, type PriorityLinks } from "./lib/priorityPass";
 import { PRIORITY_NEW_TASKS_MAX, personHeld, type PriorityLinkRef } from "@codecast/shared/contracts/priorities";
 
@@ -55,7 +56,7 @@ export async function heldElsewhere(ctx: MutationCtx, userId: Id<"users">, works
  * holds (personHeld), and no new task for one they snoozed or one that is
  * done (the pass's done too). Nothing another of the owner's priorities
  * holds (heldElsewhere), nor a task inside a plan one holds, is linked here or
- * re-tiered. Returns how many tasks it
+ * re-tiered. No task is made for one in a team its owner has left. Returns how many tasks it
  * made.
  */
 export async function writeLinks(ctx: MutationCtx, userId: Id<"users">, priorityId: Id<"priorities"> | null, links: PriorityLinks, held: Map<string, Id<"priorities">>): Promise<number> {
@@ -87,7 +88,11 @@ export async function writeLinks(ctx: MutationCtx, userId: Id<"users">, priority
   let made = 0;
   // No new task for one asleep, nor one done: work past done is a new priority.
   const closed = (row.snoozed_until ?? 0) > Date.now() || row.status === "done";
-  for (const t of closed ? [] : links.new_tasks.slice(0, PRIORITY_NEW_TASKS_MAX)) {
+  // createTaskAs refuses a team the owner left, which would fail the whole plan: its tasks wait, the rest is written.
+  const ws = parseWorkspaceKey(row.workspace);
+  const left = !closed && links.new_tasks.length > 0 && ws?.type === "team" && !(await isTeamMember(ctx, userId, ws.teamId));
+  if (left) console.log(`priorityPass ${row.short_id}: made no task for it, its owner is not in its team`);
+  for (const t of closed || left ? [] : links.new_tasks.slice(0, PRIORITY_NEW_TASKS_MAX)) {
     if (have.has(sameTitle(t.title))) continue;
     have.add(sameTitle(t.title));
     const { short_id } = await createTaskAs(ctx, userId, { title: t.title, priority: t.critical ? "high" : "medium", assignee: "me", ...taskWorkspace(row.workspace) }, { source: "priority_pass" });
