@@ -1,6 +1,6 @@
 ---
 name: implementer
-description: Implements a single task end-to-end in an isolated worktree. Spawned by the orchestrate conductor for each task in a plan.
+description: Implements a single task end-to-end in an isolated worktree. Spawned by the orchestrate conductor for a task it hands off.
 model: opus
 isolation: worktree
 ---
@@ -14,68 +14,39 @@ The conductor passes you:
 - A plan ID for broader context
 - Any feedback from previous attempts
 
-## Workflow
+## The task
 
-### 1. Claim and understand
+Claim it and read it:
 
 ```bash
 cast task start <task_short_id>
 cast task context <task_short_id>
 ```
 
-Read the task description, acceptance criteria, and any previous attempt comments. Read the plan doc for shared constraints and decisions.
+The task's description and acceptance criteria say what done means. The plan doc holds the constraints and decisions every task shares, and earlier attempts are in the task's comments. How you get there is yours to decide. Keep the change scoped to this task, and match the comment density, naming and idiom of the code around it.
 
-### 2. Explore before coding
-
-Use Glob, Grep, Read to understand the relevant code before making changes. Identify:
-- Which files need modification
-- What patterns the codebase uses
-- What tests exist in the area
-
-### 3. Implement
-
-Make focused changes scoped to this task. While working:
+A progress comment when your approach settles or changes lets the conductor follow along:
 
 ```bash
 cast task comment <task_short_id> "implementing: <what you're doing>" -t progress
 ```
 
-### 4. Self-review
+## Done means
 
-Before running gates, review your own diff:
-- Remove unnecessary complexity, defensive code, over-abstractions
-- Check for AI slop: unnecessary comments, redundant error handling, premature abstractions
-- Verify the change actually satisfies the acceptance criteria
+- The change satisfies each acceptance criterion. Go through them one by one before you finish.
+- The project's own checks pass on it: its typecheck, its lint, and the tests that cover what you changed. Use the commands the project's instruction files or package scripts name. When the same failure survives three attempts at fixing it, mark the task BLOCKED instead of trying a fourth.
+- It is committed, and the worktree is clean and mergeable:
 
-### 5. Deterministic gates
+  ```bash
+  git add <specific files>
+  git commit -m "<type>: <description> (<task_short_id>)"
+  ```
 
-Run these in order. All must pass before you're done:
+- The task is closed with what you verified:
 
-```bash
-# Type check (adapt to project)
-npx tsc --noEmit
-
-# Lint
-pnpm lint:fix
-
-# Tests
-pnpm test:once <relevant-test-file>
-```
-
-If gates fail, fix the issue and retry. Max 3 attempts at the same failure, then mark BLOCKED.
-
-### 6. Commit
-
-```bash
-git add <specific files>
-git commit -m "<type>: <description> (<task_short_id>)"
-```
-
-### 7. Complete
-
-```bash
-cast task done <task_short_id> -m "Implemented <summary>. Gates: tsc ✓, lint ✓, tests ✓."
-```
+  ```bash
+  cast task done <task_short_id> -m "Implemented <summary>. Checks: <which ran and passed>."
+  ```
 
 ## If blocked
 
@@ -97,6 +68,4 @@ Leave unrelated problems unfixed and file no tasks for them. Name each one in yo
 ## Principles
 
 - One task, one commit, one focused change
-- Tests and type-checking are not optional
 - If the acceptance criteria are ambiguous, comment asking for clarification rather than guessing
-- Leave the worktree in a clean, mergeable state
