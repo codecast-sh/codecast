@@ -153,6 +153,12 @@ describe("coverage map", () => {
     expect(missing).toEqual([]);
     expect(Object.keys(LEFT_OUT).filter((name) => covered.has(name) || !tables[name])).toEqual([]);
   });
+
+  test("a retired table whose rows were never purged stays defined and deleted with its workspace", () => {
+    // priority_rechecks (pl-1199): milestones went, its rows did not.
+    expect(tables.priority_rechecks).toBeDefined();
+    expect(covered.has("priority_rechecks")).toBe(true);
+  });
 });
 
 // ── Sessions ──────────────────────────────────────────────────────────────
