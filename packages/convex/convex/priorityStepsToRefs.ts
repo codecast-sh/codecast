@@ -38,11 +38,11 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { attributePlans, type PlanFacts } from "@codecast/shared/contracts/priorityDerive";
 import { pathStatus, type PriorityLinkRef } from "@codecast/shared/contracts/priorities";
 import { criticalPathOf, settleStatus } from "./lib/priorityLinks";
+import { stepTaskRefs } from "./lib/priorityRefs";
 import { moveSessionCount } from "./lib/prioritySessionCount";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
 
-type Step = NonNullable<Doc<"priorities">["steps"]>[number];
 
 /** Priorities a page reads unless `pageSize` says otherwise. */
 const PRIORITY_PAGE = 25;
@@ -56,9 +56,7 @@ function planFacts(plan: Doc<"plans">): PlanFacts {
   return { id: String(plan._id), short_id: plan.short_id, title: plan.title, status: plan.status, done: plan.progress?.done ?? 0, total: plan.progress?.total ?? size, size };
 }
 
-const personSet = (s: Step) => s.tier_set_by === "person" || s.title_set_by === "person" || s.done_set_by === "person";
-
-/** The refs a priority's milestones give it, after any it has: their tasks, then the plans the old rules attributed, each only when its row is in the priority's workspace. */
+/** The refs a priority's milestones give it, after any it has: their tasks (lib/priorityRefs stepTaskRefs, as every reader reads them until now), then the plans the old rules attributed, each only when its row is in the priority's workspace. */
 async function refsFromSteps(ctx: { db: any }, p: Doc<"priorities">): Promise<PriorityLinkRef[]> {
   const out: PriorityLinkRef[] = [...(p.refs ?? [])];
   const add = (r: PriorityLinkRef) => {
@@ -66,22 +64,17 @@ async function refsFromSteps(ctx: { db: any }, p: Doc<"priorities">): Promise<Pr
   };
   const live = (p.steps ?? []).filter((s) => !s.dropped);
   const facts = new Map<string, PlanFacts>();
-  const taskPlans = new Map<string, Array<string | null>>();
-  for (const s of live) {
-    const plans: Array<string | null> = [];
-    for (const ref of s.refs) {
-      if (ref.kind !== "task") continue;
-      const task: Doc<"tasks"> | null = await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", ref.id)).first();
-      if (!task || task.workspace !== p.workspace) continue;
-      add({ kind: "task", id: ref.id, by: personSet(s) ? "person" : "pass" });
-      const id = task.plan_id ? String(task.plan_id) : null;
-      if (id && !facts.has(id)) {
-        const plan: Doc<"plans"> | null = await ctx.db.get(id as Id<"plans">);
-        if (plan?.workspace === p.workspace) facts.set(id, planFacts(plan));
-      }
-      plans.push(id && facts.has(id) ? id : null);
+  const taskPlans = new Map<string, Array<string | null>>(live.map((s) => [s.key, []]));
+  for (const { step, ref } of stepTaskRefs(p.steps)) {
+    const task: Doc<"tasks"> | null = await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", ref.id)).first();
+    if (!task || task.workspace !== p.workspace) continue;
+    add(ref);
+    const id = task.plan_id ? String(task.plan_id) : null;
+    if (id && !facts.has(id)) {
+      const plan: Doc<"plans"> | null = await ctx.db.get(id as Id<"plans">);
+      if (plan?.workspace === p.workspace) facts.set(id, planFacts(plan));
     }
-    taskPlans.set(s.key, plans);
+    taskPlans.get(step)!.push(id && facts.has(id) ? id : null);
   }
   const attribution = attributePlans(live.map((s) => ({ key: s.key, taskPlans: taskPlans.get(s.key) ?? [] })), (id) => facts.get(id));
   for (const plan of [attribution.priority, ...[...attribution.steps.values()].map((x) => x.plan)]) if (plan) add({ kind: "plan", id: plan.short_id, by: "pass" });

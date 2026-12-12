@@ -8,7 +8,7 @@ import { moveCorrections } from "./priorityPassRun";
 import { moveMergedSessionsNow, sessionMover } from "./priorityPassSessions";
 import { activeGroup, positionsOf } from "./lib/priorityGroup";
 import { passActivity, passOn } from "./lib/priorityPassSchedule";
-import { addRefs, settleStatus } from "./lib/priorityLinks";
+import { addRefs, refsOf, settleStatus } from "./lib/priorityLinks";
 import type { PriorDone, PriorityCorrection, PriorityRow } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
 import { type Ctx, OWN_SCAN_READ, type Priority, type Result, correctionOut, echo, owned } from "./priorityRead";
@@ -181,7 +181,7 @@ export async function doMerge(ctx: Ctx & { scheduler: any }, viewer: Id<"users">
   if (String(p._id) === String(into._id)) return { error: "a priority cannot be merged into itself" };
   if (p.workspace !== into.workspace) return { error: `${p.short_id} and ${into.short_id} are in different workspaces` };
   // Its links join the survivor's (an open critical task carried onto a finished survivor reopens it).
-  await addRefs(ctx, into._id, p.refs ?? []);
+  await addRefs(ctx, into._id, refsOf(p));
   await ctx.db.patch(p._id, { status: "merged", merged_into: into._id, status_set_by: "person", ...UNRANKED, updated_at: Date.now() });
   // Every session of it, however many: a page now, the rest by scheduled runs.
   await moveMergedSessionsNow(ctx, p._id, into._id);
@@ -266,7 +266,7 @@ export async function doCorrect(ctx: Ctx & { scheduler: any }, viewer: Id<"users
   const row = {
     user_id: viewer, workspace: p.workspace, priority_id: p._id, text: body, status: "pending" as const, created_at: Date.now(),
     // Frozen as the person saw it: with the text, the eval case (exportCases).
-    snapshot: { short_id: p.short_id, title: p.title, summary: p.summary, status: p.status, refs: p.refs ?? [] },
+    snapshot: { short_id: p.short_id, title: p.title, summary: p.summary, status: p.status, refs: refsOf(p) },
     ...(client_key ? { client_key } : {}),
   };
   const id = await ctx.db.insert("priority_corrections", row);
