@@ -199,24 +199,26 @@ function SnoozeItems({ row }: { row: PriorityRow }) {
 }
 
 /**
- * The hover Snooze: a small menu of presets. Its tooltip is mounted from the
- * start (`eager`): a lazy one swaps its tree when it arms, and the focus the
- * open menu takes bubbles to it through the portal and would remount the
- * menu shut. It stays shut while the menu is open.
+ * The hover Snooze: a small menu of presets. Its tooltip sits inside the
+ * button, around the glyph, and mounts on first hover like every other: arming
+ * it swaps only the glyph, never the menu's tree, and the focus the open menu
+ * takes never reaches it. It stays shut while the menu is open.
  */
 function SnoozeButton({ row }: { row: PriorityRow }) {
   const [open, setOpen] = useState(false);
   return (
-    <ShortcutTooltip label="Snooze…" side="bottom" eager held={open}>
-      <span className="inline-flex" onClick={stop} onKeyDown={stop}>
-        <LazyMenu onOpenChange={setOpen} button={<button type="button" data-row-act="snooze" aria-label="Snooze…" onClick={stop} className={cn(ROW_ACT, "data-[state=open]:bg-sol-bg-highlight data-[state=open]:text-sol-text")}><Clock className={ICON} /></button>}>
-          <DropdownMenuContent align="end" data-snooze-menu className={cn("min-w-[10rem]", TOUCH_ITEMS)} onClick={stop} onCloseAutoFocus={(e) => e.preventDefault()}>
-            <DropdownMenuLabel className="text-meta font-normal text-sol-text-dim">Snooze until</DropdownMenuLabel>
-            <SnoozeItems row={row} />
-          </DropdownMenuContent>
-        </LazyMenu>
-      </span>
-    </ShortcutTooltip>
+    <span className="inline-flex" onClick={stop} onKeyDown={stop}>
+      <LazyMenu onOpenChange={setOpen} button={(
+        <button type="button" data-row-act="snooze" aria-label="Snooze…" onClick={stop} className={cn(ROW_ACT, "data-[state=open]:bg-sol-bg-highlight data-[state=open]:text-sol-text")}>
+          <ShortcutTooltip label="Snooze…" side="bottom" held={open}><Clock className={ICON} /></ShortcutTooltip>
+        </button>
+      )}>
+        <DropdownMenuContent align="end" data-snooze-menu className={cn("min-w-[10rem]", TOUCH_ITEMS)} onClick={stop} onCloseAutoFocus={(e) => e.preventDefault()}>
+          <DropdownMenuLabel className="text-meta font-normal text-sol-text-dim">Snooze until</DropdownMenuLabel>
+          <SnoozeItems row={row} />
+        </DropdownMenuContent>
+      </LazyMenu>
+    </span>
   );
 }
 
