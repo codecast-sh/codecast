@@ -53,6 +53,7 @@ import { registerHostResizeCommand } from "./resize.js";
 import { registerHostTeamCommand } from "./team.js";
 import { registerHostLoginsCommand } from "./logins.js";
 import type { MacDesktop } from "./macLogin.js";
+import type { MacDaemon } from "./provisionMac.js";
 import { remoteExec } from "../browser/remote.js";
 import { SHARED_HOST_MARKER } from "../remote/sharedHostGuard.js";
 
@@ -520,9 +521,11 @@ export function briefError(err: unknown, max = 140): string {
  * desktop needs one. A box running no agent session restarts now (a new host
  * is the ordinary case); a busy one keeps its sessions and is told the cost.
  */
-async function settleMacDesktop(up: CloudHost, remote: RemoteHost, report: { desktop: MacDesktop; previous: string | null }): Promise<void> {
-  const { macDesktop, macMissingGrants, macRunsSessions } = await import("./provisionMac.js");
+async function settleMacDesktop(up: CloudHost, remote: RemoteHost, report: { desktop: MacDesktop; previous: string | null; daemon?: MacDaemon; deviceId?: string }): Promise<void> {
+  const { macDesktop, macMissingGrants, macRunsSessions, waitForMacDaemon } = await import("./provisionMac.js");
   const handover = report.previous ? `, taking the console from ${report.previous}` : "";
+  // The daemon runs in the desktop session (provisionMac.ts), so it starts when the login signs in.
+  const daemonWaits = report.daemon === "at-login";
   const live = () => {
     console.log(`${OK} ${remote.user} is signed into the desktop: a headed browser works there`);
     const missing = macMissingGrants(remote);
@@ -539,9 +542,9 @@ async function settleMacDesktop(up: CloudHost, remote: RemoteHost, report: { des
   if (report.desktop === "live") {
     live();
   } else if (report.desktop === "password-unknown") {
-    console.log(fmt.muted(`  ${remote.user} has a password Codecast does not hold, so it cannot sign in at boot; until it is signed in on the console, cast computer refuses and the browser runs headless`));
+    console.log(fmt.muted(`  ${remote.user} has a password Codecast does not hold, so it cannot sign in at boot; until it is signed in on the console, cast computer refuses and the browser runs headless${daemonWaits ? ", and the daemon does not run" : ""}`));
   } else if (macRunsSessions(remote)) {
-    console.log(fmt.muted(`  ${remote.user} signs into the desktop at the next boot${handover}; restarting now would end the sessions running there (sudo shutdown -r now on the Mac when that is fine)`));
+    console.log(fmt.muted(`  ${remote.user} signs into the desktop at the next boot${handover}${daemonWaits ? ", and its daemon starts then" : ""}; restarting now would end the sessions running there (sudo shutdown -r now on the Mac when that is fine)`));
   } else {
     console.log(fmt.muted(`  restarting so ${remote.user} signs into the desktop${handover}…`));
     remoteExec(remote, "sudo -n shutdown -r now >/dev/null 2>&1 &", 30_000);
@@ -553,6 +556,7 @@ async function settleMacDesktop(up: CloudHost, remote: RemoteHost, report: { des
       if (Date.now() > deadline) die(`${remote.user} is still not signed into the Mac's desktop after a restart`);
       await new Promise((r) => setTimeout(r, 10_000));
     }
+    if (daemonWaits && report.deviceId) await waitForMacDaemon(report.deviceId, (m) => console.log(fmt.muted(`  ${m}`)));
     live();
   }
 }

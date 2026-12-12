@@ -154,7 +154,6 @@ import { BUILD_ID_VALUE_RE, daemonBuildUnchanged } from "./daemonBuildGate.js";
 import { DAEMON_STOP_SIGKILL_MS } from "./shutdownBudget.js";
 import { findAgentAncestor, ownDaemonPids, snapshotProcessTable } from "./processTable.js";
 import { autostartDisabledByEnv, findSystemDaemonUnit, isTemplateInstance, retireUserDaemonService, setDaemonWanted, unitUsesWantedFlag } from "./systemdDaemonUnit.js";
-import { deferToMacSystemDaemonJob, startMacSystemDaemonJob } from "./macSystemDaemonJob.js";
 import { expandCommandStdinDashes, readStdinBody, rejectBareDash, stdinText } from "./sendBody.js";
 import { registerDocDraftingCommands } from "./docDraftingCommand.js";
 import { briefKey, docKey, docReadBase, latestDocReadBase, noteDocRevisions, planKey } from "./docReads.js";
@@ -1081,8 +1080,8 @@ function startDaemonQuiet(): void {
   ensureConfigDir();
   if (isDaemonRunning()) return;
   if (systemdDaemon("start")) return;
-  // Never beside this user's unit or Mac system job, even when it could not be started from here.
-  if (findSystemDaemonUnit() || startMacSystemDaemonJob()) return;
+  // Never beside this user's unit, even when it could not be started from here.
+  if (findSystemDaemonUnit()) return;
 
   if (kickstartManagedDaemon()) {
     return;
@@ -1646,13 +1645,6 @@ function startDaemon(opts: { afterStop?: boolean } = {}): void {
   if (unit) {
     console.error(`This user's daemon runs under the system unit ${unit}, which could not be started from here. Start it with: sudo systemctl enable --now ${unit}`);
     process.exitCode = 1;
-    return;
-  }
-  const mac = startMacSystemDaemonJob();
-  if (mac) {
-    if (mac.started) console.log(`Daemon started (system/${mac.job})`);
-    else console.error(`This user's daemon runs under the system job ${mac.job}, which could not be started from here. Start it with: sudo launchctl kickstart system/${mac.job}`);
-    if (!mac.started) process.exitCode = 1;
     return;
   }
 
@@ -9587,8 +9579,6 @@ function ensureAutostart(): boolean {
     retireUserDaemonService();
     return false;
   }
-  // A Mac host's system job runs the daemon the same way (macSystemDaemonJob.ts).
-  if (deferToMacSystemDaemonJob()) return false;
   try {
     if (platform === "linux" && isWSL() && ensureWslAutostart()) {
       return true;
@@ -9730,13 +9720,9 @@ program
       process.exit(1);
     }
     switch (process.platform) {
-      case "darwin": {
-        // A Mac host's system job starts the daemon at boot; a login-session job would run a second one.
-        const job = options.disable ? null : deferToMacSystemDaemonJob();
-        if (job) console.log(`This user's daemon runs under the system job ${job}, which starts it at boot`);
-        else setupMacOS(options.disable);
+      case "darwin":
+        setupMacOS(options.disable);
         break;
-      }
       case "linux":
         setupLinux(options.disable);
         break;

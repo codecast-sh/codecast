@@ -486,7 +486,6 @@ import { planGatedSnippets } from "./gatedSnippets";
 import { readThreadStateStamp } from "./threadStateStamp.js";
 import { compactionVerdict, noteCompactionStatus, spendCompactionVerdict } from "./idleCompactionVerdict.js";
 import { supervisedBySystemdUnit } from "./systemdDaemonUnit.js";
-import { findMacSystemDaemonJob, retireLoginDaemonAgents } from "./macSystemDaemonJob.js";
 import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { type Config, getAgentArgs, isCloudMirrorEnabled, isOpencodeServerEnabled, opencodeServerPort } from "./config/types.js";
 import { applyManagedPolicy, effectivePolicy, managedExcludedPaths, policySnippetAvailability, writeEffectivePolicyFile } from "./config/managedPolicy.js";
@@ -29478,15 +29477,6 @@ function restartDaemonProcess(reason: string): void {
   const job = readLaunchdDaemonJob();
   const managed = job.pid !== null && job.pid === process.pid;
   log(`Restarting daemon (${reason}); launchd job: ${job.loaded ? (managed ? "managed" : "loaded, not ours") : "absent"}`);
-  // A Mac host's system job (macSystemDaemonJob.ts, KeepAlive) brings its
-  // daemon back on exit, as the systemd unit below does. Kicking the
-  // login-session job or spawning a replacement would put a second daemon
-  // beside it, and the job's own copy would exit "already running" every 10 s.
-  if (findMacSystemDaemonJob()) {
-    skipRespawn = true;
-    persistLogQueue();
-    process.exit(0);
-  }
   if (managed) {
     // kickstart -k kills us externally in ~1s, so the restart does not depend on
     // our own timers (dead in the post-sleep self-heal case). The delayed exit
@@ -31541,17 +31531,6 @@ async function main(): Promise<void> {
   // ssh, which falls through to the ssh config block's IdentityFile.
   if (isRemoteDevice() && !process.env.SSH_AUTH_SOCK) process.env.SSH_AUTH_SOCK = HOST_AGENT_SOCK;
 
-  // A Mac host's system job runs this daemon (macSystemDaemonJob.ts): retire
-  // any login-session job beside it before taking the lock. Booting the agent
-  // out ends its daemon, so a copy the agent started leaves the lock to the job.
-  const macSystemJob = findMacSystemDaemonJob();
-  if (macSystemJob) {
-    const agentCopy = isManagedByLaunchd();
-    const retired = retireLoginDaemonAgents();
-    if (retired.length) log(`[SUPERVISION] ${macSystemJob} runs this daemon; retired ${retired.join(", ")}`, "warn");
-    if (agentCopy) process.exit(0);
-  }
-
   if (!acquireLock()) {
     const existingPid = fs.readFileSync(PID_FILE, "utf-8").trim();
     console.error(`Daemon already running (PID: ${existingPid}). Exiting.`);
@@ -31590,9 +31569,8 @@ async function main(): Promise<void> {
   assertClaudePersistencePin();
 
   // Exit guard: respawn with backoff if crash looping.
-  // Skip self-respawn when running under launchd (KeepAlive handles restarts),
-  // a Mac host's system job included.
-  const underLaunchd = isManagedByLaunchd() || macSystemJob !== null;
+  // Skip self-respawn when running under launchd (KeepAlive handles restarts).
+  const underLaunchd = isManagedByLaunchd();
   process.on("exit", (code) => {
     closeDaemonWorkers();
     // Reap the opencode serve sidecar on EVERY exit path (crash, self-update respawn,
@@ -35484,12 +35462,6 @@ export async function runWatchdog(): Promise<void> {
   const blockedReason = !daemonAlive ? noRestartReason(CONFIG_DIR) : null;
   if (blockedReason) {
     logLine(`Daemon exited ${EXIT_DO_NOT_RESTART} (do not restart): ${blockedReason} — fix it and run 'cast start'`);
-    return;
-  }
-  // A Mac host's system job restarts its own daemon; one started from here
-  // would hold the pid file beside it (macSystemDaemonJob.ts).
-  if (!daemonAlive && findMacSystemDaemonJob()) {
-    logLine("Daemon not running; its system job restarts it");
     return;
   }
   if (!daemonAlive) {

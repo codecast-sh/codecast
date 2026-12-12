@@ -20,7 +20,7 @@ import { getVersion } from "../cliVersion.js";
 import { remoteExec } from "../browser/remote.js";
 import type { RemoteHost } from "../remote/session-move.js";
 import { installMacCast } from "./updateMac.js";
-import { MAC_HOST_PATH, macServiceLabel } from "./provisionMac.js";
+import { MAC_DAEMON_RESTART_SCRIPT, MAC_HOST_PATH } from "./provisionMac.js";
 
 export type HostCastPlatform = "linux" | "darwin" | "devbox";
 
@@ -55,10 +55,7 @@ export function updateHostCast(host: RemoteHost, platform: HostCastPlatform, opt
   if (platform === "darwin") {
     const version = installMacCast(host, log, source, opts.release);
     if (!opts.restart) return { version };
-    // Stop the daemon itself, then have launchd start the service again. A
-    // `kickstart -k` takes the job down whole and ended every session on the
-    // Mac with it (2026-10-16); a plain stop leaves their panes running.
-    remoteExec(host, `${MAC_HOST_PATH}; cast stop; sudo -n launchctl kickstart system/${macServiceLabel(host.user)}`, 60_000);
+    remoteExec(host, `${MAC_HOST_PATH}\n${MAC_DAEMON_RESTART_SCRIPT}`, 60_000);
     return { version, restart: { pid: "launchd" } };
   }
   const { version } = installLinuxCast(host, log, source, opts.release);
