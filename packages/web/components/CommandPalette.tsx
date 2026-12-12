@@ -13,6 +13,7 @@ import { docTypeIcon } from "../lib/docTypeStyle";
 import { DocTypeMark } from "./docs/DocTypeMark";
 import { useAnyWorkspaceFeature, useTeamFeature, useCallsAvailable, useWorkspaceFeature, workspaceHasFeatureNow } from "../lib/teamFeatures";
 import { meetingLinkIn } from "@codecast/shared/contracts/meetingLinks";
+import { DEFAULT_TASK_LEAD } from "@codecast/shared/tasks";
 import { sendBotToMeeting } from "../lib/meetingBots";
 import type { TeamFeatureKey } from "@codecast/shared/contracts";
 import { pagePath, palettePages, queryNamesPage } from "../lib/navPages";
@@ -255,7 +256,7 @@ const TARGETLESS_MODES = new Set<ActionMode>(["view", "layout_save", "layout_upd
 // The layout modes all pick from (or name) a saved workbench.
 const isLayoutMode = (m: ActionMode) => m.startsWith("layout_");
 
-const DEFAULT_AGENT_RUN_MESSAGE = "lets do this task";
+const DEFAULT_AGENT_RUN_MESSAGE = DEFAULT_TASK_LEAD;
 
 // Draft key for the palette confirm-step composer. One pick at a time, so a
 // single slot is enough — and going back to the list keeps the note.

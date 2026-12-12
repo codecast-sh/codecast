@@ -30,7 +30,7 @@ import { computeWorkspaceKey } from "./lib/access";
 import { redactSecrets } from "./redact";
 import { storeHostedReplay } from "./hostedReplay";
 import { canSendProductMessage, markPendingDelivered } from "./pendingMessages";
-import { personTurnAnswersPinPatch, personTurnStampPatch, pinTurnKind, queuedBy, scheduleUserSend, turnOpener, turnOpenerPatch, type TurnOpener } from "./lib/userSend";
+import { personTurnAnswersPinPatch, personTurnStampPatch, pinTurnKind, scheduleUserSend, sendQueuedBy, turnOpener, turnOpenerPatch, type TurnOpener } from "./lib/userSend";
 import { recordUsageDays, type UsageTurn } from "./lib/usageDaily";
 import { validateCommandId } from "./localFirstCommands";
 import {
@@ -1210,7 +1210,7 @@ export const addMessage = mutation({
       ...navPromptField({ role: args.role, content: contentToStore, tool_results: safeToolResults, images, subtype: args.subtype }),
     });
     if (matchingPending) await settleEchoedPending(ctx, matchingPending, messageId);
-    const sendMsg = { _id: messageId, role: args.role, content: contentToStore, tool_results: safeToolResults, from_user_id: fromUserIdToStore, queued: queuedBy(matchingPending) };
+    const sendMsg = { _id: messageId, role: args.role, content: contentToStore, tool_results: safeToolResults, from_user_id: fromUserIdToStore, queued: await sendQueuedBy(ctx, args.conversation_id, matchingPending, { role: args.role, tool_results: safeToolResults }, msgTimestamp) };
     await scheduleUserSend(ctx, conversation, sendMsg, msgTimestamp);
     const opener = turnOpener(conversation, sendMsg);
     await materializeFileChanges(ctx, args.conversation_id, messageId, msgTimestamp, safeToolCalls, safeToolResults);
@@ -1924,7 +1924,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     ids.push(messageId);
     insertedCount++;
     insertedIndexes.add(batchIndex);
-    const sendMsg = { _id: messageId, role: msg.role, content: contentToStore, tool_results: safeToolResults, from_user_id: matchingPending?.from_user_id, queued: queuedBy(matchingPending) };
+    const sendMsg = { _id: messageId, role: msg.role, content: contentToStore, tool_results: safeToolResults, from_user_id: matchingPending?.from_user_id, queued: await sendQueuedBy(ctx, args.conversation_id, matchingPending, { role: msg.role, tool_results: safeToolResults }, msgTimestamp) };
     await scheduleUserSend(ctx, conversation, sendMsg, msgTimestamp);
     const opener = turnOpener(conversation, sendMsg);
     lastTurnOpener = opener ?? lastTurnOpener;

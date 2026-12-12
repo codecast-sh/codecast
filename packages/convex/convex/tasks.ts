@@ -30,6 +30,7 @@ import {
   TASK_STATUS_CATEGORIES,
   TERMINAL_TASK_CATEGORIES,
   buildTaskSpawnPrompt,
+  isTypedTaskLead,
   findTeamTaskStatus,
   invalidTaskStatusMessage,
   isActiveTask,
@@ -4102,7 +4103,7 @@ export async function spawnSessionForTask(
   // Single canonical writer: stamps owner_user_id for the daemon's delivery poll and flips
   // has_pending_messages. The task session is the launcher's own, so owner == sender.
   const taskConversation = await ctx.db.get(conversationId);
-  await enqueuePendingMessage(ctx, taskConversation, userId, { content, human: (opts.lead_typed && !!initial_message?.trim()) || undefined });
+  await enqueuePendingMessage(ctx, taskConversation, userId, { content, human: (opts.lead_typed && isTypedTaskLead(initial_message)) || undefined });
 
   await enqueueStartSession(ctx, userId, {
     conversationId,

@@ -170,6 +170,30 @@ export function queuedBy(pending: { human?: boolean } | null | undefined): SendM
   return pending ? (pending.human ? "person" : "program") : undefined;
 }
 
+// A loop's wakeup or a scheduled task: Claude Code writes the prompt it fires
+// ("/loop <args>", or the prompt itself) as a plain user row tens of ms after a
+// system row marking the fire, and nothing on the user row says so. A user row
+// right behind such a row is the scheduler's send, never the person's.
+const SCHEDULER_FIRE_SUBTYPES = new Set(["scheduled_task_fire", "scheduled_task_prompt"]);
+const SCHEDULER_FIRE_WINDOW_MS = 2_000;
+export async function sendQueuedBy(
+  ctx: { db: any },
+  conversationId: Id<"conversations">,
+  pending: { human?: boolean } | null | undefined,
+  msg: Pick<SendMessage, "role" | "tool_results">,
+  timestamp: number,
+): Promise<SendMessage["queued"]> {
+  const queued = queuedBy(pending);
+  if (queued || msg.role !== "user" || (msg.tool_results && msg.tool_results.length > 0)) return queued;
+  const fires = await ctx.db
+    .query("messages")
+    .withIndex("by_conversation_role_timestamp", (q: any) =>
+      q.eq("conversation_id", conversationId).eq("role", "system").gte("timestamp", timestamp - SCHEDULER_FIRE_WINDOW_MS).lte("timestamp", timestamp),
+    )
+    .take(10);
+  return fires.some((m: any) => SCHEDULER_FIRE_SUBTYPES.has(m.subtype)) ? "program" : undefined;
+}
+
 // A session a program started: a subagent, a spawned worker, a workflow or
 // trigger run, a headless `claude -p`, or a codecast test run that reached a
 // real account before the CLI refused them. Its opening prompt and whatever

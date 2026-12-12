@@ -1,4 +1,8 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
+import { convexTest } from "convex-test";
+import schema from "./schema";
+import { api } from "./_generated/api";
+import { allModules } from "./testModules.testkit";
 import { getFunctionName } from "convex/server";
 import { dayStartUtc, maybeRecordUserSend, resolveCounterTeam, scheduleUserSend } from "./lib/userSend";
 import { makeFakeDb } from "./testDb";
@@ -213,4 +217,38 @@ test("a send a person queued is recorded at once; a terminal one waits for launc
   await scheduleUserSend(ctx, conversation, { role: "user", content: "from the composer", queued: "person" }, 1);
   await scheduleUserSend(ctx, conversation, { role: "user", content: "typed at the terminal" }, 1);
   expect(delays).toEqual([0, 60_000]);
+});
+
+// A /loop wakeup: Claude Code fires the loop's line again as a plain user row,
+// tens of ms after a "scheduled_task_fire" system row. The scheduler sent it,
+// so it is no send of the person's and opens no turn of theirs.
+test("a loop's wakeup is the scheduler's send; the same line typed is the person's", async () => {
+  const t = convexTest(schema, allModules);
+  const { owner, conv } = await t.run(async (ctx) => {
+    const owner = await ctx.db.insert("users", { name: "Owner" } as any);
+    const conv = await ctx.db.insert("conversations", { user_id: owner, title: "qa", status: "active", message_count: 0, started_at: 1_000, updated_at: 1_000 } as any);
+    return { owner, conv };
+  });
+  const as = t.withIdentity({ subject: `${owner}|s` });
+  const line = "<command-message>loop</command-message>\n<command-name>/loop</command-name>\n<command-args>continue qa</command-args>";
+  // A terminal send is recorded a minute later (LAUNCH_LINK_GRACE_MS), so run that minute out.
+  const settle = async () => {
+    await t.finishAllScheduledFunctions(() => jest.advanceTimersByTime(61_000));
+    return t.run(async (ctx) => ({ sends: await ctx.db.query("user_sends").collect(), conv: await ctx.db.get(conv) }));
+  };
+  jest.useFakeTimers();
+  try {
+    await as.mutation(api.messages.addMessage, { conversation_id: conv, role: "system", subtype: "scheduled_task_fire", content: "Claude resuming /loop wakeup", timestamp: 500_000 });
+    await as.mutation(api.messages.addMessage, { conversation_id: conv, role: "user", content: line, timestamp: 500_030 });
+    const fired = await settle();
+    expect(fired.sends).toEqual([]);
+    expect((fired.conv as any).last_turn_origin).not.toBe("person");
+
+    await as.mutation(api.messages.addMessage, { conversation_id: conv, role: "user", content: line, timestamp: 900_000 });
+    const typed = await settle();
+    expect(typed.sends).toHaveLength(1);
+    expect(typed.sends[0]).toMatchObject({ words: 2, text: "/loop continue qa" });
+  } finally {
+    jest.useRealTimers();
+  }
 });

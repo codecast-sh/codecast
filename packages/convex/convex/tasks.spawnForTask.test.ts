@@ -5,6 +5,7 @@ import { api, internal } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
 import { hashToken } from "./apiTokens";
 import { worktreeNameFor } from "./lib/taskLaunch";
+import { DEFAULT_TASK_LEAD } from "@codecast/shared/tasks";
 
 const TOKEN = "e".repeat(64);
 const T0 = 1_790_000_000_000;
@@ -271,6 +272,12 @@ describe("a task Start's lead in the per-send log", () => {
     const sends = await echoAndSettle(t, owner);
     expect(sends).toHaveLength(1);
     expect(sends[0]).toMatchObject({ user_id: owner, words: 8, text: LEAD });
+  });
+
+  test("Start with the palette's pre-filled lead unedited is a press, and logs nothing", async () => {
+    const { t, owner } = await setup();
+    await t.withIdentity({ subject: `${owner}|s` }).mutation(api.tasks.assignToAgent, { short_id: "ct-1", agent_type: "claude_code", initial_message: DEFAULT_TASK_LEAD });
+    expect(await echoAndSettle(t, owner)).toEqual([]);
   });
 
   test("a lead the CLI passes is a program's, and logs nothing", async () => {
