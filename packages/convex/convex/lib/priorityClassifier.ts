@@ -4,6 +4,7 @@
 // priorityClassifier.ts gathers the input and writes the link.
 
 import { CHEAP_MODEL } from "./anthropic";
+import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 
 /** The cheap tier: placement onto known priorities is a pick from a short list (calibrate with priorities-measure --classifier --model). */
 export const PRIORITY_CLASSIFIER_MODEL = CHEAP_MODEL;
@@ -13,6 +14,16 @@ export const CLASSIFIER_CAPS = {
   priorities: 30,
   /** Example sessions shown under each priority. */
   examples: 3,
+  /**
+   * Tasks shown under each priority: its open ones newest first, then its
+   * newest done (classifierTaskShare). A priority's tasks after the backfill
+   * can run to hundreds, and one such list used to take the whole prompt. Twelve
+   * of about 120 characters each is about 1.5k per priority, so the 5 to 12
+   * active priorities a person keeps (each about 850 characters besides) fit
+   * the prompt's 40k beside a full session (about 6k); past that the prompt
+   * cap drops the least recently active, as it did before.
+   */
+  tasks: 12,
   title_chars: 160,
   summary_chars: 300,
   first_prompt_chars: 1_200,
@@ -26,7 +37,15 @@ export const CLASSIFIER_CAPS = {
   max_tokens: 300,
 } as const;
 
-export type ClassifierTask = { short_id: string; title: string; status: string; plan?: string; project?: string };
+export type ClassifierTask = {
+  short_id: string;
+  title: string;
+  status: string;
+  plan?: string;
+  project?: string;
+  /** When it was made, or closed once it is done or dropped: orders a priority's share (classifierTaskShare). */
+  at?: number;
+};
 
 export type ClassifierPriority = { short_id: string; title: string; summary: string; tasks: ClassifierTask[]; examples: string[] };
 
@@ -76,9 +95,19 @@ export function classifierPriorities(
     short_id: p.short_id,
     title: p.title,
     summary: p.summary,
-    tasks: p.tasks.map((t) => known.get(t.short_id) ?? { short_id: t.short_id, title: "", status: "unknown" }),
+    tasks: classifierTaskShare(p.tasks.map((t) => known.get(t.short_id) ?? { short_id: t.short_id, title: "", status: "unknown" })),
     examples: p.sessions.map((s) => s.title).filter((t) => t.trim()).slice(0, CLASSIFIER_CAPS.examples),
   }));
+}
+
+const OPEN = 0;
+const CLOSED = 1;
+const UNREAD = 2;
+const shareGroup = (t: ClassifierTask) => (t.status === "unknown" ? UNREAD : isTerminalTaskStatus(t.status) ? CLOSED : OPEN);
+
+/** The tasks a priority shows the classifier, at most CLASSIFIER_CAPS.tasks: its open ones, then its done and dropped ones, then any it could not read; within each, the newest first. */
+export function classifierTaskShare(tasks: readonly ClassifierTask[]): ClassifierTask[] {
+  return [...tasks].sort((a, b) => shareGroup(a) - shareGroup(b) || (b.at ?? 0) - (a.at ?? 0)).slice(0, CLASSIFIER_CAPS.tasks);
 }
 
 const clip = (s: string, n: number) => {
