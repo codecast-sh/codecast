@@ -399,7 +399,7 @@ test("the page opened at a done or a polish milestone shows it open and brings i
   }
 }, 60_000);
 
-test("the page: title, Correct…, Share and ⋯; ten days; the plan once; milestones; corrections; no meta line or AI summary", async () => {
+test("the page: title, Brainstorm, Share and ⋯; ten days; the plan once; milestones; corrections; no meta line or AI summary", async () => {
   const page = await inRouter(<PriorityPage id="pri-60" />, "/priorities/pri-60");
   try {
     await page.waitFor(() => !!page.container.querySelector("[data-priority-page]"));
@@ -417,13 +417,14 @@ test("the page: title, Correct…, Share and ⋯; ten days; the plan once; miles
     // The viewer's own priority names no owner.
     expect(el.querySelector("[data-priority-owner]")).toBeNull();
 
-    // Correct…, Share and ⋯ in the header; on a phone they take a row of their own above the title, which gets the whole width.
+    // Brainstorm, Share and ⋯ in the header; on a phone they take a row of their own above the title, which gets the whole width.
     const actions = el.querySelector("header [data-priority-actions]")!;
-    // On a phone Correct… is its pencil, its name kept for a screen reader rather than removed.
-    const correct = actions.querySelector("[data-correct-priority]")!;
-    expect(correct.textContent).toContain("Correct…");
-    expect(correct.querySelector("span")!.className).toContain("[@container(max-width:40rem)]:sr-only");
-    expect(correct.innerHTML).not.toContain("[@container(max-width:40rem)]:hidden");
+    // On a phone Brainstorm is its glyph, its name kept for a screen reader rather than removed.
+    const brainstorm = actions.querySelector("[data-brainstorm-priority]")!;
+    expect(brainstorm.textContent).toContain("Brainstorm");
+    expect(brainstorm.querySelector("span")!.className).toContain("[@container(max-width:40rem)]:sr-only");
+    expect(brainstorm.innerHTML).not.toContain("[@container(max-width:40rem)]:hidden");
+    expect(el.querySelector("[data-correct-priority]")).toBeNull();
     expect(actions.querySelector("[data-share-trigger]")?.getAttribute("aria-label")).toBe("Share priority");
     expect(actions.querySelector('[data-priority-menu="pri-60"]')).not.toBeNull();
     expect(actions.className).toContain("[@container(max-width:40rem)]:order-first");

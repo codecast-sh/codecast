@@ -42,6 +42,16 @@ const f = (over: Partial<PriorityFilters> = {}): PriorityFilters => ({ ...DEFAUL
 const ids = (rows: readonly { short_id: string }[]) => rows.map((r) => r.short_id);
 const entryIds = (t: ReturnType<typeof completedTimeline>) => t.days.flatMap((d) => d.entries.map((e) => e.row.short_id));
 
+test("a priority the person hid from the timeline (archived) is left out; a closed one stays, abandoned", () => {
+  const t = completedTimeline([
+    row({ short_id: "kept", status: "done", done_at: NOW - HOUR }),
+    row({ short_id: "closed", status: "done", done_at: NOW - 2 * HOUR, abandoned: true }),
+    row({ short_id: "hidden", status: "done", done_at: NOW - 3 * HOUR, archived: true }),
+  ], f(), [], undefined, NOW, TZ);
+  expect(entryIds(t)).toEqual(["kept", "closed"]);
+  expect(t.count).toBe(2);
+});
+
 describe("isCompleted", () => {
   test("done, or active with a critical path every milestone of which is done", () => {
     expect(isCompleted(row({ status: "done" }))).toBe(true);
