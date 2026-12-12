@@ -21,7 +21,18 @@ import type {
   PriorityStep,
   PriorityStepTier,
 } from "@codecast/shared/contracts/priorities";
-import { criticalDoneAt, effectivePriorityOrder, pathStatus } from "@codecast/shared/contracts/priorities";
+import { effectivePriorityOrder } from "@codecast/shared/contracts/priorities";
+
+// pl-1199 wave 2: the pass still judges done from its milestones until its prompt and plan are rewritten. Nothing
+// else reads milestones: settleStatus (lib/priorityLinks) settles every priority the pass updates from its linked tasks.
+const criticalSteps = (steps: readonly PriorityStep[]) => steps.filter((s) => s.tier === "critical" && !s.dropped);
+const criticalDoneAt = (steps: readonly PriorityStep[]): number | null => Math.max(0, ...criticalSteps(steps).map((s) => s.done_at ?? 0)) || null;
+function pathStatus(p: { status: string; status_set_by?: string | null }, steps: readonly PriorityStep[]): "done" | "active" | null {
+  if (p.status === "set_aside" || p.status === "merged" || p.status_set_by === "person") return null;
+  const critical = criticalSteps(steps);
+  if (critical.length > 0 && critical.every((s) => s.done)) return p.status === "done" ? null : "done";
+  return p.status === "done" ? "active" : null;
+}
 import type { SurfaceRequest } from "./anthropic";
 import { STRONG_MODEL, parseJsonBlock } from "./anthropic";
 import { MODEL_CALL_LIMITS } from "@codecast/shared/contracts/modelCall";

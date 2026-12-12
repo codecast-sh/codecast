@@ -618,7 +618,7 @@ export const passInputs = internalQuery({
     const shortId = shortIds(ctx);
     // The person's priorities in this workspace, read first: a short id a stored step ref holds is that ref's conversation's to bear.
     const rows = await livePriorities(ctx, args.user_id, args.workspace, now, PRIORITIES_READ);
-    const storedRefs = new Set(rows.flatMap((p) => p.steps.flatMap((st) => st.refs.filter((r) => r.kind === "session").map((r) => r.id))));
+    const storedRefs = new Set(rows.flatMap((p) => (p.steps ?? []).flatMap((st) => st.refs.filter((r) => r.kind === "session").map((r) => r.id))));
     const holders = new Map<string, Promise<string | null>>();
     const names = sessionNames((shortId) => {
       if (!storedRefs.has(shortId)) return Promise.resolve(null);
@@ -690,14 +690,14 @@ export const passInputs = internalQuery({
         ...(p.status_set_by ? { status_set_by: p.status_set_by } : {}),
         ...(p.snoozed_until ? { snoozed_until: p.snoozed_until } : {}),
         serves: p.serves ?? null,
-        steps: p.steps,
+        steps: p.steps ?? [], // pl-1199 wave 2
         last_active_at: p.last_active_at,
         sessions: sessionsOf,
         // Its title and summary may come from a session it no longer holds: the pass writes them again.
         ...(p.needs_rewrite || left ? { needs_rewrite: true } : {}),
         ...(p.step_key_max ? { step_key_max: p.step_key_max } : {}),
       });
-      for (const s of p.steps) for (const r of s.refs) if (r.kind === "task") stepTaskIds.add(r.id);
+      for (const s of p.steps ?? []) for (const r of s.refs) if (r.kind === "task") stepTaskIds.add(r.id);
     }
     const step_tasks: PassTask[] = [];
     for (const short_id of stepTaskIds) {
