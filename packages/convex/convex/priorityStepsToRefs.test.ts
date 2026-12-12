@@ -1,0 +1,117 @@
+// The milestones-to-refs backfill (priorityStepsToRefs.ts, pl-1199): dry by
+// default, writes refs from steps, maps unmapped step sessions, settles the
+// critical path, clears step keys from sessions, and a second run is a no-op.
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { convexTest } from "convex-test";
+import schema from "./schema";
+import { allModules } from "./testModules.testkit";
+import { internal } from "./_generated/api";
+
+setDefaultTimeout(60_000);
+
+const NOW = Date.now();
+const H = 3_600_000;
+const run = (internal as any).priorityStepsToRefs.run;
+
+const step = (key: string, refs: Array<{ kind: "task" | "pr" | "session"; id: string }>, fields: Record<string, unknown> = {}) =>
+  ({ key, title: `Milestone ${key}`, tier: "critical", tier_set_by: "pass", refs, done: false, ...fields });
+
+/**
+ * pri-1: s1 (pass) names ct-1 and session jx7a, s2 (the person re-tiered it)
+ * names ct-2 and ct-1 again, s3 is dropped and names ct-9, s4 names ct-3 and
+ * ct-4 of plan pl-1 (so the plan is attributed to it), and ct-1 is already a
+ * ref. jx7a is on no priority; jx7b sits on pri-1 at step s1.
+ */
+async function world() {
+  const t = convexTest(schema, allModules);
+  const ids = await t.run(async (ctx) => {
+    const ada = await ctx.db.insert("users", { name: "Ada" } as any);
+    const ws = `user:${ada}`;
+    const plan = await ctx.db.insert("plans", { user_id: ada, workspace: ws, short_id: "pl-1", title: "Plan", status: "active", source: "human", task_ids: [], progress: { total: 2, done: 0, in_progress: 0, open: 2 }, created_at: NOW, updated_at: NOW } as any);
+    const task = (short_id: string, priority: string, fields: Record<string, unknown> = {}) => ctx.db.insert("tasks", {
+      user_id: ada, workspace: ws, short_id, title: short_id, status: "done", closed_at: NOW - H, task_type: "task", priority, source: "human", created_at: NOW, updated_at: NOW, ...fields,
+    } as any);
+    await task("ct-1", "high");
+    await task("ct-2", "medium");
+    await task("ct-3", "urgent", { plan_id: plan, closed_at: NOW - 2 * H });
+    await task("ct-4", "low", { plan_id: plan });
+    await task("ct-9", "high", { status: "open", closed_at: undefined });
+    const p1 = await ctx.db.insert("priorities", {
+      user_id: ada, workspace: ws, short_id: "pri-1", title: "Ship it", summary: "", status: "active", ai_rank: 1,
+      refs: [{ kind: "task", id: "ct-1", by: "link" }],
+      steps: [
+        step("s1", [{ kind: "task", id: "ct-1" }, { kind: "session", id: "jx7a" }]),
+        step("s2", [{ kind: "task", id: "ct-2" }, { kind: "task", id: "ct-1" }], { tier_set_by: "person" }),
+        step("s3", [{ kind: "task", id: "ct-9" }], { dropped: true }),
+        step("s4", [{ kind: "task", id: "ct-3" }, { kind: "task", id: "ct-4" }]),
+      ],
+      step_key_max: 4, first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW, session_count: 1,
+    } as any);
+    const conv = (short_id: string, fields: Record<string, unknown> = {}) => ctx.db.insert("conversations", {
+      user_id: ada, agent_type: "claude_code", session_id: `sess-${short_id}`, short_id, title: short_id, started_at: NOW, updated_at: NOW, message_count: 1, is_private: true, status: "active", ...fields,
+    } as any);
+    const a = await conv("jx7a");
+    const b = await conv("jx7b", { priority_id: p1, priority_step_key: "s1" });
+    return { p1, a, b };
+  });
+  return { t, ...ids };
+}
+
+const get = (t: any, id: any) => t.run((ctx: any) => ctx.db.get(id));
+
+async function runAll(t: any, dryRun: boolean) {
+  const out = [];
+  for (const kind of ["priorities", "conversations"] as const) {
+    let cursor: string | null = null;
+    for (;;) {
+      const page: any = await t.mutation(run, { dryRun, kind, cursor });
+      out.push(page);
+      if (page.done) break;
+      cursor = page.cursor;
+    }
+  }
+  return out;
+}
+
+describe("priorityStepsToRefs", () => {
+  test("a dry run counts what it would write and writes nothing", async () => {
+    const { t, p1, a, b } = await world();
+    const before = await get(t, p1);
+    const [pri, convs] = await runAll(t, true);
+    expect(pri).toMatchObject({ dryRun: true, priorities_written: 1, task_refs: 3, plan_refs: 1, sessions_mapped: 1, finishes: 1 });
+    expect(convs).toMatchObject({ dryRun: true, keys_cleared: 1 });
+    expect(await get(t, p1)).toEqual(before);
+    expect((await get(t, a)).priority_id).toBeUndefined();
+    expect((await get(t, b)).priority_step_key).toBe("s1");
+  });
+
+  test("a real run moves the live milestones' tasks and attributed plans into refs, maps the unmapped session, settles, and clears step keys", async () => {
+    const { t, p1, a, b } = await world();
+    await runAll(t, false);
+    const row = await get(t, p1);
+    expect(row.refs).toEqual([
+      { kind: "task", id: "ct-1", by: "link" },
+      { kind: "task", id: "ct-2", by: "person" },
+      { kind: "task", id: "ct-3", by: "pass" },
+      { kind: "task", id: "ct-4", by: "pass" },
+      { kind: "plan", id: "pl-1", by: "pass" },
+    ]);
+    expect(row.steps).toBeUndefined();
+    expect(row.step_key_max).toBeUndefined();
+    // ct-1 (high) and ct-3 (urgent) are its critical tasks, both done: done at the later close.
+    expect(row).toMatchObject({ status: "done", done_at: NOW - H, critical_done: 2, critical_total: 2, session_count: 2 });
+    expect((await get(t, a)).priority_id).toEqual(p1);
+    expect((await get(t, b)).priority_step_key).toBeUndefined();
+    expect((await get(t, b)).priority_id).toEqual(p1);
+  });
+
+  test("a second run changes nothing", async () => {
+    const { t, p1 } = await world();
+    await runAll(t, false);
+    const after = await get(t, p1);
+    const [pri, convs] = await runAll(t, false);
+    expect(pri).toMatchObject({ priorities_written: 0, task_refs: 0, plan_refs: 0, sessions_mapped: 0 });
+    expect(convs).toMatchObject({ keys_cleared: 0 });
+    expect(await get(t, p1)).toEqual(after);
+  });
+});

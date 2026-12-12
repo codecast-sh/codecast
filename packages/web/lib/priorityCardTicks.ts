@@ -3,21 +3,13 @@
 import type { PriorityCard } from "@codecast/shared/contracts/priorityCard";
 
 /**
- * The ticks after pressing one row. Unticking a new priority unticks the
- * milestones that hang off it (`parent`), and ticking such a milestone ticks
- * its priority back on, since a milestone of a new priority cannot land alone.
+ * The ticks after pressing one row.
  * Returned in card order.
  */
 export function toggleTicked(card: PriorityCard, ticked: readonly string[], id: string): string[] {
   const on = new Set(ticked);
-  if (on.has(id)) {
-    on.delete(id);
-    for (const c of card.changes) if (c.parent === id) on.delete(c.id);
-  } else {
-    on.add(id);
-    const parent = card.changes.find((c) => c.id === id)?.parent;
-    if (parent) on.add(parent);
-  }
+  if (on.has(id)) on.delete(id);
+  else on.add(id);
   return card.changes.map((c) => c.id).filter((x) => on.has(x));
 }
 

@@ -36,14 +36,15 @@ export type PriorityDetailRow = {
 
 /** How one `show` answer lands: only what the list row (if the store holds one) lacks. */
 export function detailRowOf(show: PriorityDetail, listed: PriorityRow | undefined, prev: PriorityDetailRow | undefined, now: number): PriorityDetailRow {
-  const { corrections, other_sessions, shipped_sessions, links, plan, steps, ...rest } = show;
-  const row: PriorityDetailRow = { _id: String(show._id), short_id: show.short_id, corrections, other_sessions, shipped_sessions: shipped_sessions ?? NO_IDS, _cachedAt: cachedAt(prev, now) };
+  // pl-1199: `show` sends no milestones and no milestone-less sessions; wave 3 rewrites this page.
+  const { corrections, shipped_sessions, links, plan, steps, ...rest } = show;
+  const row: PriorityDetailRow = { _id: String(show._id), short_id: show.short_id, corrections, other_sessions: NO_SESSIONS, shipped_sessions: shipped_sessions ?? NO_IDS, _cachedAt: cachedAt(prev, now) };
   if (!listed?.links) {
     row.links = links;
     row.plan = plan ?? null;
   }
   // `show`'s steps carry their sessions; the base keeps a list row's shape. A teammate's rank is the server's (1..n over what the viewer reads), kept as the list keeps it.
-  if (!listed) row.base = { ...rest, steps: steps.map(({ sessions: _s, ...step }) => step) } as PriorityRow;
+  if (!listed) row.base = { ...rest, steps } as PriorityRow;
   return row;
 }
 
