@@ -363,7 +363,7 @@ ${steps ? `\n## Steps\n${steps}\n` : ""}${sharedLog ? `\n${sharedLog}` : ""}
 1. Read the acceptance criteria and relevant code. If anything is unclear, output NEEDS_CONTEXT: <what you need>.
 2. Implement in small commits. Conventional commits format with trailers:
    \`git commit -m "feat(scope): description\n\nCodecast-Plan: ${plan.short_id}\nCodecast-Task: ${task.short_id}"\`
-3. Before reporting done, verify: typecheck (\`npx tsc --noEmit\`), run related tests, review your diff for dead code and slop.
+3. Before reporting done, run the project's own typecheck and the tests that cover your change, with the commands its instruction files or package scripts name, and read your diff for anything the task did not need.
 4. If the change is user-facing, take a screenshot as evidence.
 
 ## When done
