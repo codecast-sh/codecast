@@ -641,13 +641,13 @@ describe("rank follows the priority until a drag", () => {
     const [a, b, c] = [await w.conv("a"), await w.conv("b"), await w.conv("c")];
     for (const id of [a, b, c]) await w.start(id);
     // c is linked to the top priority: it jumps the no-priority rows.
-    await w.t.run(async (ctx) => { await linkSession(ctx, (await ctx.db.get(c))!, p1, undefined); });
+    await w.t.run(async (ctx) => { await linkSession(ctx, (await ctx.db.get(c))!, p1); });
     expect((await w.row(c)).start_queue.rank).toBe(1);
     expect(await w.asUser.query(api.workQueue.places, {})).toEqual({ [c]: 1, [a]: 2, [b]: 3 });
     // b is dragged to the end, then linked: it stays where the person put it.
     await w.asUser.mutation(api.workQueue.move, { id: b, before_id: null });
     expect((await w.row(b)).start_queue.moved).toBe(true);
-    await w.t.run(async (ctx) => { await linkSession(ctx, (await ctx.db.get(b))!, p1, undefined); });
+    await w.t.run(async (ctx) => { await linkSession(ctx, (await ctx.db.get(b))!, p1); });
     expect(await w.asUser.query(api.workQueue.places, {})).toEqual({ [c]: 1, [a]: 2, [b]: 3 });
   });
 
@@ -661,7 +661,7 @@ describe("rank follows the priority until a drag", () => {
     const t3 = await w.priority("t-3", 3);
     const [a, b] = [await w.conv("a"), await w.conv("b")];
     for (const id of [a, b]) expect(await w.start(id)).toBeNull();
-    expect(await w.t.run(async (ctx) => linkSession(ctx, (await ctx.db.get(b))!, t3, undefined, "classifier"))).toBe(true);
+    expect(await w.t.run(async (ctx) => linkSession(ctx, (await ctx.db.get(b))!, t3, "classifier"))).toBe(true);
     const row = await w.row(b);
     expect(row.priority_across).toBe(true);
     expect(row.start_queue.rank).toBe(3);
