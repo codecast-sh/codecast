@@ -50,6 +50,7 @@ const priorDoneArg = v.object({
   status_set_by: v.optional(setByArg),
   person_pos: v.optional(v.number()),
   ai_rank: v.optional(v.number()),
+  snoozed_until: v.optional(v.number()),
 });
 const cliScope = { team_id: v.optional(v.id("teams")), personal: v.optional(v.boolean()) };
 

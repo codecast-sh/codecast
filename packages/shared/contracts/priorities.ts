@@ -29,9 +29,10 @@ export type PrioritySetBy = "pass" | "person";
 
 /**
  * What the person's own done replaced, which its undo puts back: a
- * priority's status, who held it, and its place (convex priorities.undoDone).
+ * priority's status, who held it, its place, and its snooze when it was
+ * sleeping (convex priorities.undoDone).
  */
-export type PriorDone = { status: "active" | "quiet" | "set_aside"; status_set_by?: PrioritySetBy; person_pos?: number; ai_rank?: number };
+export type PriorDone = { status: "active" | "quiet" | "set_aside"; status_set_by?: PrioritySetBy; person_pos?: number; ai_rank?: number; snoozed_until?: number };
 
 export type PriorityRankSource = "person" | "ai";
 
