@@ -16,7 +16,9 @@ that is the first finding.
 
 ## Excavate, in parallel
 
-Fan out subagents, one per angle, each reporting a short brief:
+These angles are independent of each other. On a feature with a long
+history, give each to a subagent that reports a short brief; on a small one,
+run the searches yourself:
 
 - Origin: `cast context "<feature>"` and `cast search "<keywords>" -s 90d`
   for the session where it was first asked for. What problem was the human

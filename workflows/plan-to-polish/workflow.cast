@@ -16,7 +16,7 @@ digraph PlanToPolish {
     plan [
         label="Plan with User",
         reasoning_effort="high",
-        prompt="Iterate with the user to define the goal, scope, and approach. Ask clarifying questions until you have a clear, complete picture. Think hard about edge cases, dependencies, and risks. Write a detailed plan to plan.md with: goal summary, scope, implementation steps, acceptance criteria, and any open questions resolved."
+        prompt="Iterate with the user to define the goal, scope, and approach. Ask clarifying questions until you have a clear, complete picture. Cover edge cases, dependencies, and risks. Write a detailed plan to plan.md with: goal summary, scope, implementation steps, acceptance criteria, and any open questions resolved."
     ]
 
     approve [shape=hexagon, label="Approve Plan"]
@@ -48,13 +48,13 @@ digraph PlanToPolish {
 
     polish1 [
         label="Polish: Round 1",
-        prompt="Read review.md. Address every [bug] and [quality] issue. Fix all bugs, improve error handling, add missing tests for edge cases. Be thorough — quality over speed.",
+        prompt="Read review.md. Address every [bug] and [quality] issue. Fix all bugs, improve error handling, add missing tests for edge cases.",
         max_visits=3
     ]
 
     polish2 [
         label="Polish: Round 2",
-        prompt="Read review.md and the current codebase state. Address [style] and [suggestion] items. Simplify complex code, ensure naming consistency, remove duplication, improve readability. Delete dead code. Make it excellent.",
+        prompt="Read review.md and the current codebase state. Address [style] and [suggestion] items. Simplify complex code, ensure naming consistency, remove duplication, improve readability. Delete dead code.",
         max_visits=3
     ]
 
