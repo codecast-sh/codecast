@@ -1842,6 +1842,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     ctx.runMutation!((api as any).priorities.setStepTier, { short_id: shortId, step_key: stepKey, tier }),
   setPriorityAside: async (ctx, _userId, [shortId]: [string]) => ctx.runMutation!((api as any).priorities.setAside, { short_id: shortId }),
   restorePriority: async (ctx, _userId, [shortId]: [string]) => ctx.runMutation!((api as any).priorities.restore, { short_id: shortId }),
+  closePriority: async (ctx, _userId, [shortId]: [string]) => ctx.runMutation!((api as any).priorities.close, { short_id: shortId }),
+  snoozePriority: async (ctx, _userId, [shortId, until]: [string, number | null]) => ctx.runMutation!((api as any).priorities.snooze, { short_id: shortId, until }),
+  archivePriority: async (ctx, _userId, [shortId, archived]: [string, boolean]) => ctx.runMutation!((api as any).priorities.archive, { short_id: shortId, archived }),
   setPriorityStepDone: async (ctx, _userId, [shortId, stepKey, done]: [string, string, boolean]) =>
     ctx.runMutation!((api as any).priorities.setStepDone, { short_id: shortId, step_key: stepKey, done }),
   renamePriorityStep: async (ctx, _userId, [shortId, stepKey, title]: [string, string, string]) =>

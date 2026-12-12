@@ -189,7 +189,7 @@ describe("writes", () => {
     expect(await positions(as(ada))).toEqual(["1:pri-2", "2:pri-3"]);
     expect(await t.mutation(pri.cliRestore, { api_token: TOKEN, short_id: "pri-1" })).toMatchObject({ short_id: "pri-1", status: "active", rank: 2, rank_source: "ai", ai_rank: 3 });
     expect(await positions(as(ada))).toEqual(["1:pri-2", "2:pri-1", "3:pri-3"]);
-    await expect(as(ada).mutation(pri.restore, { short_id: "pri-1" })).rejects.toThrow("pri-1 is active; only a set-aside or done priority is restored");
+    await expect(as(ada).mutation(pri.restore, { short_id: "pri-1" })).rejects.toThrow("pri-1 is already active");
     // Reopening one the pass marked done is the person's call: the pass keeps it open.
     expect(await t.mutation(pri.cliRestore, { api_token: TOKEN, short_id: "pri-4" })).toMatchObject({ short_id: "pri-4", status: "active", status_set_by: "person", done_at: null });
   });
@@ -212,6 +212,42 @@ describe("writes", () => {
     expect(await positions(as(ada))).toEqual(["1:pri-8", "2:pri-1", "3:pri-4", "4:pri-3"]);
     await t.run(async (ctx) => ctx.db.patch(p2, { status: "active" }));
     expect(await positions(as(ada))).toEqual(["1:pri-8", "2:pri-1", "3:pri-2", "4:pri-4", "5:pri-3"]);
+  });
+
+  test("snooze keeps the rank and the pass's status off it until it wakes; restore wakes it early", async () => {
+    const { t, as, ada, p2 } = await world();
+    const until = Date.now() + 2 * DAY;
+    expect(await as(ada).mutation(pri.snooze, { short_id: "pri-2", until })).toMatchObject({ short_id: "pri-2", status: "active", snoozed_until: until });
+    expect((await t.run(async (ctx) => ctx.db.get(p2)))!.ai_rank).toBe(2);
+    await expect(as(ada).mutation(pri.snooze, { short_id: "pri-4", until })).rejects.toThrow("pri-4 is done; only an active priority sleeps");
+    await expect(as(ada).mutation(pri.snooze, { short_id: "pri-2", until: Date.now() - 1 })).rejects.toThrow("a snooze ends in the future");
+    const woke = await as(ada).mutation(pri.restore, { short_id: "pri-2" });
+    expect(woke.snoozed_until).toBeUndefined();
+    expect((await t.run(async (ctx) => ctx.db.get(p2)))!.ai_rank).toBe(2);
+    // Stash ends a snooze; so does the CLI's null.
+    await t.mutation(pri.cliSnooze, { api_token: TOKEN, short_id: "pri-2", until });
+    await as(ada).mutation(pri.setAside, { short_id: "pri-2" });
+    expect((await t.run(async (ctx) => ctx.db.get(p2)))!.snoozed_until).toBeUndefined();
+  });
+
+  test("close is done, unfinished; mark done clears it; restore and hide work on both", async () => {
+    const { t, as, ada, p1 } = await world();
+    expect(await as(ada).mutation(pri.close, { short_id: "pri-1" })).toMatchObject({ status: "done", status_set_by: "person", abandoned: true, rank: null });
+    expect((await as(ada).mutation(pri.markDone, { short_id: "pri-1" })).abandoned).toBeUndefined();
+    await t.mutation(pri.cliClose, { api_token: TOKEN, short_id: "pri-1" });
+    expect(await as(ada).mutation(pri.archive, { short_id: "pri-1", archived: true })).toMatchObject({ archived: true, abandoned: true });
+    await expect(as(ada).mutation(pri.archive, { short_id: "pri-2", archived: true })).rejects.toThrow("pri-2 is active; only a done priority is hidden from the timeline");
+    const back = await as(ada).mutation(pri.restore, { short_id: "pri-1" });
+    expect(back).toMatchObject({ status: "active" });
+    expect(back.abandoned).toBeUndefined();
+    expect(back.archived).toBeUndefined();
+    expect((await t.run(async (ctx) => ctx.db.get(p1)))!.abandoned).toBeUndefined();
+  });
+
+  test("a quiet priority restores in its own place, and the pass keeps it active", async () => {
+    const { t, as, ada, p2 } = await world();
+    await t.run(async (ctx) => ctx.db.patch(p2, { status: "quiet" }));
+    expect(await as(ada).mutation(pri.restore, { short_id: "pri-2" })).toMatchObject({ status: "active", status_set_by: "person", ai_rank: 2 });
   });
 
   test("only the owner changes a priority", async () => {
