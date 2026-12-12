@@ -301,7 +301,7 @@ describe("with priorities off, an ask, title or link costs about a read", () => 
     const p = await w.t.run((ctx) => ctx.db.insert("priorities", {
       user_id: carl, workspace: `team:${other}`, short_id: "pri-9", title: "x", summary: "", status: "active", steps: [], first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1,
     } as any));
-    const linkCost = await reads(w, (ctx) => linkSession(ctx, conv!, p, undefined));
+    const linkCost = await reads(w, (ctx) => linkSession(ctx, conv!, p));
     expect(linkCost).toEqual(["get", "get"]);
     expect((await w.conversation(carlConv))?.priority_id).toBeUndefined();
   });
