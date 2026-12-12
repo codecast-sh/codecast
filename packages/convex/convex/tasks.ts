@@ -4283,7 +4283,8 @@ export const webCreate = mutation({
 
 /** Create a task as `userId`, the way the web's create does: the hosted
  *  assistant's create_task runs this same path for the person it works for. */
-export async function createTaskAs(ctx: MutationCtx, userId: Id<"users">, args: ObjectType<typeof webCreateArgs>) {
+/** `source`: a task the priority pass made for the person (priorityPassRun writeLinks), not one they made; every other caller is a person's create. */
+export async function createTaskAs(ctx: MutationCtx, userId: Id<"users">, args: ObjectType<typeof webCreateArgs>, { source }: { source?: "priority_pass" } = {}) {
   // Idempotency: a retried or replayed create carries the same client_key,
   // so return the row it already made instead of inserting a duplicate.
   if (args.client_key) {
@@ -4400,7 +4401,7 @@ export async function createTaskAs(ctx: MutationCtx, userId: Id<"users">, args: 
     labels: args.labels,
     assignee: resolvedAssignee,
     from_call,
-    source: "human",
+    source: source ?? "human",
     attempt_count: 0,
     retry_count: 0,
     max_retries: 3,
@@ -4430,7 +4431,7 @@ export async function createTaskAs(ctx: MutationCtx, userId: Id<"users">, args: 
   await ctx.db.insert("task_history", {
     task_id: id,
     user_id: userId,
-    actor_type: "user",
+    actor_type: source ? "system" : "user",
     action: "created",
     created_at: now,
   });
