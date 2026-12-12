@@ -117,7 +117,8 @@ const NO_HIDDEN: readonly string[] = [];
 
 type Facet = "person" | "workspace" | "status" | "item" | "critical" | "plan" | "q";
 
-const hasPlan = (r: PriorityRow) => (r.items ?? []).some((i) => i.kind === "plan");
+/** It carries a plan: a plan item, or a session standing for one. */
+const hasPlan = (r: PriorityRow) => (r.items ?? []).some((i) => i.kind === "plan" || (i.kind === "session" && !!i.plan));
 type Test = (row: PriorityRow) => boolean;
 
 /** One predicate per facet that narrows, so a count can leave its own facet out. Status here is "listed": open unless a status filter names others. */
@@ -202,14 +203,14 @@ export function facetCounts(rows: readonly PriorityRow[], f: PriorityFilters, hi
 const NO_OPEN_KINDS: ReadonlyMap<PriorityItemState, number> = new Map();
 
 /** A priority's open items counted by live state: what a KindsOf hands back. */
-export function openKinds(m: Pick<PriorityModel, "open">): ReadonlyMap<PriorityItemState, number> {
+export function openKinds(m: Pick<PriorityModel, "open" | "low">): ReadonlyMap<PriorityItemState, number> {
   const out = new Map<PriorityItemState, number>();
-  for (const x of m.open) out.set(x.state, (out.get(x.state) ?? 0) + 1);
+  for (const x of [...m.open, ...m.low]) out.set(x.state, (out.get(x.state) ?? 0) + 1);
   return out.size ? out : NO_OPEN_KINDS;
 }
 
 /** Each row's open items by live state, read off the models built for the page (a row without one has none). */
-export function kindsOfModels(models: readonly Pick<PriorityModel, "row" | "open">[]): KindsOf {
+export function kindsOfModels(models: readonly Pick<PriorityModel, "row" | "open" | "low">[]): KindsOf {
   const byId = new Map(models.map((m) => [m.row.short_id, openKinds(m)]));
   return (r) => byId.get(r.short_id) ?? NO_OPEN_KINDS;
 }
