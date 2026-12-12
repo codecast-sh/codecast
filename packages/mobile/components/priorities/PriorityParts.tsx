@@ -21,6 +21,8 @@ import { SESSION_STATUS } from '@codecast/web/lib/sessionStatus';
 import { milestoneLinksOf, priorityHref } from '@codecast/web/lib/priorities';
 import { listedMilestones, SHOW_NONE, type MilestoneShow } from '@codecast/web/lib/priorityNav';
 import { priorityWrites } from '@codecast/web/lib/priorityWrites';
+import { brainstormPrompt } from '@codecast/web/lib/priorityBrainstorm';
+import { getUndoHistory, pushUndo, showUndoToast } from '@platform/engine';
 import { branchesOf, type LinkLookups } from '@codecast/web/hooks/usePriorityModels';
 import { lookup } from '@codecast/web/lib/liveEntities';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
@@ -30,8 +32,9 @@ import { mobileEntityRoute } from '@/lib/linkRoutes';
 import { appAlert, appPrompt, showActionSheet } from '@/lib/popups';
 import { copyToClipboard } from '@/lib/clipboard';
 import {
-  age, connectedOf, dayBar, dayLabel, milestoneMenu, moveToItems, priorityMenu, sessionLabel, sessionMenu, sessionTargets, workflowRef, type MenuUi,
+  age, connectedOf, dayBar, dayLabel, milestoneMenu, priorityMenu, sessionLabel, sessionMenu, sessionTargets, snoozeItems, workflowRef, type MenuUi,
 } from '@/lib/prioritiesList';
+import { openCompose } from '@/lib/compose';
 
 /** The owner's writes; a refusal puts the paint back and says the server's reason. */
 const writes = priorityWrites((message) => appAlert("Couldn't save that", message));
@@ -87,13 +90,17 @@ export function More({ label, onPress, testID }: { label: string; onPress: () =>
   );
 }
 
-const correctPrompt = (subject: string, save: (text: string) => void) => appPrompt('Correct', {
-  message: `${subject}\nThe next pass keeps this.`,
-  placeholder: 'What did it get wrong?',
-  confirm: 'Save',
-  accepts: (t) => t.trim().length > 0,
-  onSubmit: (t) => { if (t.trim()) save(t.trim()); },
-});
+/** Brainstorm: the new-session composer, prefilled with web's prompt on the priority (or `pri-N/sK`). */
+const brainstorm = (row: Pick<PriorityRow, 'short_id'>, stepKey?: string) => openCompose(brainstormPrompt(row, stepKey));
+
+/** Hide a done or closed priority from the Completed timeline, with Undo on the undo bar (its screen's ⋯ shows it again later). */
+function hideFromTimeline(row: Pick<PriorityRow, 'short_id'>) {
+  const label = 'Hidden from the timeline';
+  const set = (archived: boolean) => () => { writes.archive(row.short_id, archived); return { ok: true as const, applied: 1, skipped: 0 }; };
+  set(true)();
+  const id = pushUndo({ label, undo: set(false), redo: set(true) });
+  if (getUndoHistory().head === id) showUndoToast(label);
+}
 
 const renamePrompt = (title: string, what: string, save: (next: string) => void) => appPrompt(`Rename ${what}`, {
   defaultValue: title,
@@ -114,7 +121,7 @@ export function priorityMenuSheet(row: PriorityRow, own: OwnOf, open?: () => voi
   const ui: MenuUi = {
     open,
     rename: () => renamePrompt(row.title, 'priority', (next) => writes.renamePriority(row.short_id, next)),
-    moveTo: () => showActionSheet('Move to', moveToItems(row, ownRows, writes)),
+    snooze: () => showActionSheet('Snooze until', snoozeItems(row, writes, Date.now())),
     mergeInto: () => showActionSheet('Merge into', ownRows.filter((r) => r.short_id !== row.short_id).map((into) => ({
       label: `${into.rank ?? ''} ${into.title}`.trim(),
       onPress: () => {
@@ -126,7 +133,8 @@ export function priorityMenuSheet(row: PriorityRow, own: OwnOf, open?: () => voi
         ]);
       },
     }))),
-    correct: () => correctPrompt(row.title, (text) => writes.correct(row.short_id, text, null)),
+    hide: () => hideFromTimeline(row),
+    brainstorm: () => brainstorm(row),
     copyLink: () => { void copyToClipboard(CODECAST_BASE_URL + priorityHref(row.short_id)); void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success); },
   };
   return priorityMenu(row, ownRows, writes, ui);
@@ -199,7 +207,7 @@ export function MilestoneLine({ model, m, now, lookups, own, defaultOpen, page =
         { text: 'Drop', style: 'destructive', onPress: () => writes.dropStep(row.short_id, step.key) },
       ]);
     },
-    correct: () => correctPrompt(step.title, (text) => writes.correct(row.short_id, text, step.key)),
+    brainstorm: () => brainstorm(row, step.key),
   }));
 
   return (
