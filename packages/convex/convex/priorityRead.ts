@@ -309,10 +309,13 @@ const isLive = (state: PrioritySessionState) => state !== "done" && state !== "k
  * A priority's items as the viewer sees them, best first (orderItems): the
  * sessions mapped to it among the newest `mapped` (each one a person drives,
  * listed to the viewer), then, when `refs` are given, each linked task and
- * plan. A task whose owning session is live and listable is that session
- * alone, carrying the task's id; a plan whose current session is, likewise.
- * A session appears once. Without `refs` (a list's rows past its link caps)
- * no task or plan is read.
+ * plan. A task whose owning session is live, listable and filed on this
+ * priority is that session alone, carrying the task's id; a plan whose current
+ * session is, likewise. Filed here is what says the person typed in it (the
+ * classifier and the pass file only those, lib/priorityPassSchedule
+ * personTyped), and no cheaper stored signal says so; any other session
+ * leaves the task or plan its own row. A session appears once. Without
+ * `refs` (a list's rows past its link caps) no task or plan is read.
  */
 async function itemsFor(r: Reader, reads: LinkReads, p: Priority, refs: PriorityLinkRef[] | null, mapped: number, now: number): Promise<PriorityItem[]> {
   const sessions = new Map<string, PrioritySessionItem>();
@@ -336,20 +339,21 @@ async function itemsFor(r: Reader, reads: LinkReads, p: Priority, refs: Priority
     });
   };
   for (const c of await r.sessionsOf(p, mapped)) if (await listable(reads, c)) await addSession(c);
+  const standsIn = (c: Doc<"conversations"> | null): c is Doc<"conversations"> => !!c && String(c.priority_id ?? "") === String(p._id) && isLive(linkedSessionState(c, now));
   const others: PriorityItem[] = [];
   for (const ref of refs ?? []) {
     if (ref.kind === "task") {
       const t = await reads.task(ref.id);
       if (!t) continue;
       const owner = await listable(reads, await reads.owner(t));
-      if (owner && isLive(linkedSessionState(owner, now))) await addSession(owner, { task: t.short_id });
+      if (standsIn(owner)) await addSession(owner, { task: t.short_id });
       else others.push({ kind: "task", id: String(t._id), short_id: t.short_id, title: t.title, state: taskState(t), last_active_at: roundActive(t.updated_at), status: t.status, priority: t.priority, critical: isCriticalTask(t), by: ref.by });
       continue;
     }
     const plan = await reads.plan(ref.id);
     if (!plan) continue;
     const current = await listable(reads, plan.current_session_id ? await reads.conv(String(plan.current_session_id)) : null);
-    if (current && isLive(linkedSessionState(current, now))) await addSession(current, { plan: plan.short_id });
+    if (standsIn(current)) await addSession(current, { plan: plan.short_id });
     else others.push({ kind: "plan", id: String(plan._id), short_id: plan.short_id, title: plan.title, state: planState(plan), last_active_at: roundActive(plan.updated_at), status: plan.status, done: plan.progress?.done ?? 0, total: plan.progress?.total ?? plan.task_ids?.length ?? 0, by: ref.by });
   }
   return orderItems([...sessions.values(), ...others]);
