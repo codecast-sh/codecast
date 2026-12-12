@@ -199,7 +199,7 @@ function rowFor(viewer: Id<"users">, p: Priority, owner: Owner, position: number
     status_set_by: p.status_set_by ?? "pass",
     serves: p.serves ?? null,
     items,
-    counts: criticalCounts(p),
+    counts: { ...criticalCounts(p), ...(p.reopened_total != null ? { reopened_total: p.reopened_total } : {}) },
     workspace: p.workspace,
     user_id: p.user_id,
     owner: owner.name,
