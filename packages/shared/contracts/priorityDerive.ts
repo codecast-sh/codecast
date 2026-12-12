@@ -16,9 +16,14 @@ export function itemStateOfSession(state: PrioritySessionState): PriorityItemSta
   return state;
 }
 
-/** A priority's items in the order they show: needs you, working, idle, unstarted tasks, done; within each, the most recent first. */
-export function orderItems<T extends Pick<PriorityItem, "state" | "last_active_at">>(items: readonly T[]): T[] {
-  return [...items].sort((a, b) => ITEM_RANK[a.state] - ITEM_RANK[b.state] || b.last_active_at - a.last_active_at);
+type Orderable = Pick<PriorityItem, "state" | "last_active_at"> & { kind?: PriorityItem["kind"]; created_at?: number };
+
+/** The time an item's row shows its age from: a task's making, anything else's last activity. */
+const shownAt = (i: Orderable): number => (i.kind === "task" ? i.created_at ?? i.last_active_at : i.last_active_at);
+
+/** A priority's items in the order they show: needs you, working, idle, unstarted tasks, done; within each, the newest by the age its row shows first (shownAt). */
+export function orderItems<T extends Orderable>(items: readonly T[]): T[] {
+  return [...items].sort((a, b) => ITEM_RANK[a.state] - ITEM_RANK[b.state] || shownAt(b) - shownAt(a));
 }
 
 // ── Plan attribution ─────────────────────────────────────────────────────
