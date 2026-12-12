@@ -12,7 +12,7 @@ import { completedTimeline } from '@codecast/web/lib/priorityTimeline';
 import { listedMilestones } from '@codecast/web/lib/priorityNav';
 import {
   CLEAR_ALL_FILTERS, completedBar, filterSheetSections, timelineMilestones, faceWords, hiddenByFiltersText, prefAfter, sortSheet, viewOfPref,
-  age, connectedOf, dayBar, dayLabel, groupBySheet, milestoneMark, toggleHidden, viewOptionsSheet, workflowRef, milestoneMenu, priorityMenu, rowBadge, snoozeItems, standingOf, sessionLabel, sessionMenu, sessionTargets, startCompose,
+  age, connectedOf, dayBar, dayLabel, groupBySheet, milestoneMark, toggleHidden, viewOptionsSheet, workflowRef, milestoneMenu, moveToItems, priorityMenu, rowBadge, snoozeItems, standingOf, sessionLabel, sessionMenu, sessionTargets, startCompose,
 } from './prioritiesList';
 import { showCounts } from '@codecast/web/lib/priorityNav';
 import { linkedCreateArgs, openCompose, useCompose } from './compose';
@@ -57,7 +57,7 @@ function recorder() {
   const writes = new Proxy({}, { get: (_t, name: string) => (...args: unknown[]) => { calls.push([name, ...args]); } }) as PriorityWrites;
   return { calls, writes };
 }
-const noUi = { open: () => {}, rename: () => {}, snooze: () => {}, mergeInto: () => {}, hide: () => {}, brainstorm: () => {}, copyLink: () => {} };
+const noUi = { open: () => {}, rename: () => {}, moveTo: () => {}, snooze: () => {}, mergeInto: () => {}, hide: () => {}, brainstorm: () => {}, copyLink: () => {} };
 
 describe("a milestone's mark", () => {
   it('needs you wins over working, and is the session to answer', () => {
@@ -244,23 +244,32 @@ describe('the menus press web\'s writes', () => {
   const labels = (r: any) => priorityMenu(r, own, recorder().writes, noUi, NOW).items.map((i) => i.label);
   const DAY = 24 * HOUR;
 
-  it("an open priority's ⋯: web's verbs in web's order, each pressing the same write", () => {
+  it("an open priority's ⋯: the moves (the phone has no drag), then web's verbs in web's order, each pressing the same write", () => {
     const { calls, writes } = recorder();
     let snoozed = false;
     let brainstormed = false;
-    const { title, items } = priorityMenu(row(), own, writes, { ...noUi, snooze: () => { snoozed = true; }, brainstorm: () => { brainstormed = true; } }, NOW);
+    let movedTo = false;
+    const { title, items } = priorityMenu(row(), own, writes, { ...noUi, moveTo: () => { movedTo = true; }, snooze: () => { snoozed = true; }, brainstorm: () => { brainstormed = true; } }, NOW);
     expect(title).toBe('#2 · you placed it');
-    expect(items.map((i) => i.label)).toEqual(['Open', 'Rename', 'Snooze…', 'Defer', 'Stash', 'Mark done', 'Close', 'Merge into…', 'Brainstorm', 'Copy link']);
-    for (const label of ['Snooze…', 'Defer', 'Stash', 'Mark done', 'Close', 'Brainstorm']) items.find((i) => i.label === label)!.onPress();
-    expect(snoozed && brainstormed).toBe(true);
-    expect(calls).toEqual([['defer', 'pri-7'], ['setAside', 'pri-7'], ['markDone', 'pri-7'], ['close', 'pri-7']]);
+    expect(items.map((i) => i.label)).toEqual(['Open', 'Rename', 'Move up', 'Move down', 'Move to #…', 'Snooze…', 'Defer', 'Stash', 'Mark done', 'Close', 'Merge into…', 'Brainstorm', 'Copy link']);
+    for (const label of ['Move up', 'Move down', 'Move to #…', 'Snooze…', 'Defer', 'Stash', 'Mark done', 'Close', 'Brainstorm']) items.find((i) => i.label === label)!.onPress();
+    expect(snoozed && brainstormed && movedTo).toBe(true);
+    expect(calls).toEqual([['move', 'pri-7', 'up'], ['move', 'pri-7', 'down'], ['defer', 'pri-7'], ['setAside', 'pri-7'], ['markDone', 'pri-7'], ['close', 'pri-7']]);
+    // The first has no Move up, the last no Move down; Move to #… lists every open place, its own marked.
+    expect(labels(own[0])).not.toContain('Move up');
+    expect(labels(own[2])).not.toContain('Move down');
+    const places = moveToItems(row(), own, writes, NOW);
+    expect(places.map((p) => [p.label, !!p.selected])).toEqual([['#1', false], ['#2', true], ['#3', false]]);
+    places[0].onPress();
+    expect(calls.at(-1)).toEqual(['move', 'pri-7', 1]);
   });
 
-  it('no menu anywhere offers a move, Set aside or Correct…', () => {
-    const states = [row(), row({ snoozed_until: NOW + DAY }), row({ status: 'set_aside', rank: null }), row({ status: 'quiet', rank: null }), row({ status: 'done', rank: null })];
+  it('only an open priority moves; no menu offers Set aside or Correct…', () => {
+    const states = [row({ snoozed_until: NOW + DAY }), row({ status: 'set_aside', rank: null }), row({ status: 'quiet', rank: null }), row({ status: 'done', rank: null })];
     for (const r of states) {
       for (const l of labels(r)) expect(['Move up', 'Move down', 'Move to #…', 'Set aside', 'Correct…']).not.toContain(l);
     }
+    for (const l of labels(row())) expect(['Set aside', 'Correct…']).not.toContain(l);
     const s = row().steps[1];
     expect(milestoneMenu(row(), s, recorder().writes, { rename: () => {}, drop: () => {}, brainstorm: () => {} }).map((i) => i.label)).not.toContain('Correct…');
   });

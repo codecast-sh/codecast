@@ -32,7 +32,7 @@ import { mobileEntityRoute } from '@/lib/linkRoutes';
 import { appAlert, appPrompt, showActionSheet } from '@/lib/popups';
 import { copyToClipboard } from '@/lib/clipboard';
 import {
-  age, connectedOf, dayBar, dayLabel, milestoneMenu, priorityMenu, sessionLabel, sessionMenu, sessionTargets, snoozeItems, workflowRef, type MenuUi,
+  age, connectedOf, dayBar, dayLabel, milestoneMenu, moveToItems, priorityMenu, sessionLabel, sessionMenu, sessionTargets, snoozeItems, workflowRef, type MenuUi,
 } from '@/lib/prioritiesList';
 import { openCompose } from '@/lib/compose';
 
@@ -121,6 +121,7 @@ export function priorityMenuSheet(row: PriorityRow, own: OwnOf, open?: () => voi
   const ui: MenuUi = {
     open,
     rename: () => renamePrompt(row.title, 'priority', (next) => writes.renamePriority(row.short_id, next)),
+    moveTo: () => showActionSheet('Move to', moveToItems(row, ownRows, writes)),
     snooze: () => showActionSheet('Snooze until', snoozeItems(row, writes, Date.now())),
     mergeInto: () => showActionSheet('Merge into', ownRows.filter((r) => r.short_id !== row.short_id).map((into) => ({
       label: `${into.rank ?? ''} ${into.title}`.trim(),
