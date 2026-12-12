@@ -63,7 +63,7 @@ export async function setupInboxPrioritiesPref({ act, useInboxStore, measure, se
 
 // /priorities on a busy account: 150 priorities in four workspaces (the
 // viewer's own and three teams, each team with the viewer and three of four
-// teammates), four milestones each, two of them linked to a session (300
+// teammates), four items each, two of them sessions (300
 // linked sessions in the store beside 2,000 unrelated ones), ten days of
 // typing. The real page (PrioritiesPage) mounts with its own feeders: the
 // server confirms the caller, and priorities.list and priorities.history
@@ -113,30 +113,29 @@ function priorityWorld(realNow: number, { ME, convId, sessionRows }: Lent) {
     const status = pos % 10 === 0 ? "done" : pos % 10 === 9 ? "set_aside" : "active";
     const active = status === "active";
     const id = `pr7${String(i).padStart(29, "0")}`;
-    const steps = [
-      { key: "s1", title: `Milestone one of priority ${i}: wire the sync path`, tier: "critical", tier_set_by: "pass", refs: [], done: false },
-      { key: "s2", title: `Milestone two of priority ${i}: ship the review flow`, tier: "critical", tier_set_by: "pass", refs: i % 5 === 0 ? [{ kind: "pr", id: `codecast-sh/codecast#${4000 + i}` }] : [], done: false },
-      { key: "s3", title: `Milestone three of priority ${i}: measure it`, tier: "critical", tier_set_by: "pass", refs: [], done: i % 3 === 0, ...(i % 3 === 0 ? { done_at: realNow - 2 * 24 * HOUR } : {}) },
-      { key: "p1", title: `Polish for priority ${i}`, tier: "polish", tier_set_by: "pass", refs: [], done: false },
-    ];
+    // Four items each: two sessions (one standing for a task), a critical task and a plan.
     const linked = (n: number) => {
       const k = nextLinked++ % PRI_LINKED;
       const r = sessions[k] as any;
-      return { short_id: linkedId(k).slice(0, 7), conversation_id: linkedId(k), title: r.title, state: k % 25 === 0 ? "needs_you" : "dormant", mine: r.user_id === ME, started_by_viewer: r.user_id === ME, workflow: false, why: ["mapped"], last_active_at: r.updated_at - n };
+      return { kind: "session", id: linkedId(k), short_id: linkedId(k).slice(0, 7), title: r.title, state: k % 25 === 0 ? "needs_you" : "idle", session_state: k % 25 === 0 ? "needs_you" : "dormant", mine: r.user_id === ME, started_by_viewer: r.user_id === ME, last_active_at: r.updated_at - n };
     };
-    const links = steps.map((st) => ({ key: st.key, sessions: st.key === "s1" || st.key === "s2" ? [linked(0)] : [], sessions_more: 0, plan: null, part_of: [], looks_done: false, correction_pending: false }));
-    // Full links on each owner's first eight (the list's read budget), the
-    // sessions mapped to it alone on the rest (priorityRead listFor).
+    const taskDone = i % 3 === 0;
+    const items = [
+      { ...linked(0), task: `ct-${9000 + i}`, task_status: "in_progress", task_priority: "high" },
+      linked(1),
+      { kind: "task", id: `tk7${String(i).padStart(29, "0")}`, short_id: `ct-${8000 + i}`, title: `Task of priority ${i}: measure it`, status: taskDone ? "done" : "open", priority: "urgent", critical: true, state: taskDone ? "done" : "unstarted", last_active_at: realNow - (i % 30) * HOUR, by: "pass" },
+      { kind: "plan", id: `pl7${String(i).padStart(29, "0")}`, short_id: `pl-${700 + i}`, title: `Plan for priority ${i}`, status: "active", done: 2, total: 5, state: "idle", last_active_at: realNow - (i % 30) * HOUR, by: "pass" },
+    ];
+    // Full items on each owner's first eight (the list's read budget); the rest are cut (priorityRead listFor).
     const full = active && pos <= 8;
     return {
       _id: id, short_id: `pri-${i + 1}`, title: `Priority ${i + 1}: ${["broker fixes from the intro call", "one ship flow", "priorities for Union", "smooth inbox"][i % 4]}`,
       summary: "Where it stands now, in a line.", status, status_set_by: "pass",
       rank: active ? pos : null, person_pos: null, ai_rank: mine && active ? pos : null, rank_source: mine ? "ai" : null,
-      serves: null, steps, counts: { critical_done: steps.filter((s) => s.tier === "critical" && s.done).length, critical_total: 3 },
+      serves: null, steps: [], items: full ? items : items.slice(0, 2), ...(full ? {} : { items_cut: true }), counts: { critical_done: (taskDone ? 1 : 0), critical_total: 2 },
       workspace, user_id, owner: mine ? "Perf" : `Mate ${user_id.slice(-1)}`, owner_image: null, mine,
       first_seen_at: realNow - (5 + (i % 20)) * 24 * HOUR, last_active_at: realNow - (i % 30) * HOUR, done_at: active ? null : realNow - 3 * 24 * HOUR,
-      session_count: 2, session_count_more: false, sessions: [{ short_id: "jx7aaaa", title: "Mapped session", step_key: "s1" }], correction_pending: false,
-      ...(full ? { links, plan: null } : { mapped_links: links }),
+      session_count: 2, session_count_more: false, sessions: [{ short_id: "jx7aaaa", title: "Mapped session" }], correction_pending: false,
     };
   });
   return { sessions, rows, unrelated };
@@ -226,13 +225,13 @@ export async function setupPriorities(mode: PrioritiesWorkload, h: Lent): Promis
       };
     case "priorities-compact":
     case "priorities-compact-off": {
-      // Compact keeps every drawn row's milestones mounted and hides them (PriorityBlock); -off measures the press back.
-      const shown = () => !!host.querySelector("[data-milestones-wrap]:not([hidden])");
+      // Compact keeps every drawn row's items mounted and hides them (PriorityBlock); -off measures the press back.
+      const shown = () => !!host.querySelector("[data-items-wrap]:not([hidden])");
       // One line per priority, pressed in the open View options menu (it stays open between presses).
       await openMenu("[data-priorities-view-options]", () => !!host.ownerDocument.querySelector("[data-compact-toggle]"), "View options to open");
       const click = async (sel: string) => { await act(async () => { host.ownerDocument.querySelector<HTMLElement>(sel)!.click(); }); };
-      const fold = async () => { await click("[data-compact-toggle]"); await until(() => !shown(), "the milestones to fold"); await settle(); };
-      const unfold = async () => { await click("[data-compact-toggle]"); await until(shown, "the milestones to return"); await settle(); };
+      const fold = async () => { await click("[data-compact-toggle]"); await until(() => !shown(), "the items to fold"); await settle(); };
+      const unfold = async () => { await click("[data-compact-toggle]"); await until(shown, "the items to return"); await settle(); };
       if (mode === "priorities-compact") return { run: async () => withNodes(await measure(fold)), reset: unfold };
       await fold();
       return { run: async () => withNodes(await measure(unfold)), reset: fold };
@@ -315,7 +314,7 @@ export async function setupPriorities(mode: PrioritiesWorkload, h: Lent): Promis
       };
     }
     case "priorities-focus": {
-      // j twice from the first priority's last stop: onto the second priority, then its first milestone; reset walks back.
+      // j twice from the first priority's last stop: onto the second priority, then its first item; reset walks back.
       const focusKey = () => host.querySelector("[data-kb-focus]")?.getAttribute("data-kb-focus") ?? null;
       const key = async (k: string) => { await act(async () => { w.document.body.dispatchEvent(new w.KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })); }); };
       let rowsSeen = 0;
@@ -324,7 +323,7 @@ export async function setupPriorities(mode: PrioritiesWorkload, h: Lent): Promis
       await settle();
       const start = focusKey();
       return {
-        run: () => measure(async () => { await key("j"); await key("j"); await until(() => !!focusKey()?.startsWith("ms:") && focusKey() !== start, "the second priority's milestone"); await settle(); }),
+        run: () => measure(async () => { await key("j"); await key("j"); await until(() => !!focusKey()?.startsWith("it:") && focusKey() !== start, "the second priority's item"); await settle(); }),
         reset: async () => { await key("k"); await key("k"); await until(() => focusKey() === start, "the first priority's last stop"); await settle(); },
       };
     }

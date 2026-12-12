@@ -341,6 +341,16 @@ function PlanHoverContent({ plan }: { plan: any }) {
 // What a decision reference has to answer at a glance: the question, whether
 // it is still open, and the option labels with the chosen ones marked. What
 // each option means lives on the decision page, one click away.
+/** A task's or a plan's hover card body by short id, resolved only once the card opens (the priority page's item rows). */
+export function WorkItemHoverContent({ id, kind }: { id: string; kind: "task" | "plan" }) {
+  const entity = useEntityResolution(id, kind).entity;
+  return (
+    <div className="p-3">
+      {!entity ? <div className="text-meta text-sol-text-dim">{id}</div> : kind === "task" ? <TaskHoverContent task={entity} /> : <PlanHoverContent plan={entity} />}
+    </div>
+  );
+}
+
 function DecisionHoverContent({ decision }: { decision: SessionDecisionItem }) {
   const state = DECISION_STATE[decision.status] ?? DECISION_STATE.pending;
   const chosen = new Set(chosenOptions(decision));
