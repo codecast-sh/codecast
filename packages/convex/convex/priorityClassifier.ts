@@ -81,9 +81,10 @@ async function candidatesFor(ctx: { db: any }, userId: Id<"users">, workspaces: 
       .filter((q: any) => q.neq(q.field("priority_across"), true)).take(EXAMPLES_READ);
     const examples: Doc<"conversations">[] = [];
     for (const c of held) if ((await vis.workspaceOf(c)) === p.workspace) examples.push(c);
-    withSessions.push({ ...p, sessions: examples.map((c) => ({ title: c.title ?? "", step_key: c.priority_step_key ?? null })) });
+    // pl-1199 wave 2: the classifier's prompt still reads milestones.
+    withSessions.push({ ...p, steps: p.steps ?? [], sessions: examples.map((c) => ({ title: c.title ?? "", step_key: c.priority_step_key ?? null })) });
     // A milestone's tasks are read in its own priority's workspace.
-    const refs = p.steps.flatMap((s) => s.refs.filter((r) => r.kind === "task" && !tasks.has(r.id)).map((r) => r.id));
+    const refs = (p.steps ?? []).flatMap((s) => s.refs.filter((r) => r.kind === "task" && !tasks.has(r.id)).map((r) => r.id));
     for (const [id, t] of await classifierTasks(ctx, refs, p.workspace)) tasks.set(id, t);
   }
   return classifierPriorities(withSessions, tasks);
@@ -180,11 +181,12 @@ export const settle = internalMutation({
     // None of the person's priorities holds it: the next daily pass reads it (lib/priorityPassSchedule).
     if (args.choice === "new") return done("new");
     const conv = await ctx.db.get(row.conversation_id);
-    const { priority: shortId, step } = args.choice;
+    // pl-1199 wave 2: the choice's step is ignored until the classifier stops asking for one.
+    const { priority: shortId } = args.choice;
     const p = await ctx.db.query("priorities").withIndex("by_short_id", (q) => q.eq("short_id", shortId)).first();
     if (!p || !conv || p.status !== "active" || String(p.user_id) !== String(row.user_id)) return done("skipped", { error: `${shortId} is not an active priority of theirs` });
-    if (!(await linkSession(ctx, conv, p._id, step ?? undefined, "classifier"))) return done("skipped", { error: "the link was refused" });
-    return done("placed", { priority_id: p._id, ...(step ? { step_key: step } : {}) });
+    if (!(await linkSession(ctx, conv, p._id, "classifier"))) return done("skipped", { error: "the link was refused" });
+    return done("placed", { priority_id: p._id });
   },
 });
 
