@@ -489,7 +489,8 @@ export async function writePlan(
       return findConversationByAnyRefWhere(ctx, ref, (c) => inWorkspace(vis, c, args.user_id, args.workspace), (c) => c._creationTime);
     };
     for (const c of plan.creates) {
-      const { ref, ...w } = c;
+      // A new priority starts open: its critical tasks, linked below, are what finish it.
+      const { ref, ...w } = c.status === "done" ? { ...c, status: "active" as const, done_at: null } : c;
       const short_id = await nextShortId(ctx.db, "pri");
       const id = await ctx.db.insert("priorities", {
         ...(rowFields(writable(w), true) as any),
@@ -517,6 +518,11 @@ export async function writePlan(
         delete patch.status;
         delete patch.done_at;
         if (row.status !== "active") delete patch.ai_rank;
+      }
+      // Only its critical tasks finish it (settleStatus, below): a plan's done never lands on a priority not done already.
+      if (patch.status === "done" && row.status !== "done") {
+        delete patch.status;
+        delete patch.done_at;
       }
       // A rewrite the priority needed is done: its title and summary are this pass's.
       const rewrote = plan.rewritten.includes(row.short_id) ? { needs_rewrite: undefined } : {};

@@ -522,9 +522,11 @@ export function mergePriorities(input: PriorityPassInput, output: PriorityPassOu
     }
 
     // Status: the person's set-aside or done stands. Otherwise the reply's, which its linked tasks then settle (writePlan settleStatus).
+    // The reply never finishes a priority: its critical tasks do, at their own time (pathStatus). One already done stays done.
     let status: PriorityWrite["status"] = prop.status;
     if (prior?.status === "set_aside") status = "set_aside";
     else if (prior?.status_set_by === "person") status = prior.status;
+    else if (status === "done" && prior?.status !== "done") status = prior?.status ?? "active";
 
     // Absorbing a priority the person placed carries their place over, unless the survivor has its own.
     const heldPlace = prior?.person_pos == null ? Math.min(...absorbed.map((a) => a.person_pos ?? Infinity)) : Infinity;
@@ -605,15 +607,14 @@ export function mergePriorities(input: PriorityPassInput, output: PriorityPassOu
   for (const r of rows) {
     const w = r.write;
     if (!r.prior) {
-      plan.creates.push({ ref: r.target, first_seen_at: now, ...w, done_at: w.status === "done" ? now : null });
+      plan.creates.push({ ref: r.target, first_seen_at: now, ...w, done_at: null });
       continue;
     }
     const patch: Partial<PriorityWrite> = {};
     for (const k of Object.keys(w) as Array<keyof PriorityWrite>) {
       if (k === "pass_at" && !r.proposal) continue;
       if (k === "done_at") {
-        if (w.status === "done" && r.prior.status !== "done") patch.done_at = now;
-        else if (w.status !== "done" && r.prior.status === "done") patch.done_at = null;
+        if (w.status !== "done" && r.prior.status === "done") patch.done_at = null;
         continue;
       }
       if (JSON.stringify(w[k]) !== JSON.stringify((r.prior as unknown as PriorityWrite)[k])) (patch as any)[k] = w[k];
