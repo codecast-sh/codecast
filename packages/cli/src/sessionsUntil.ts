@@ -97,8 +97,8 @@ export function feedToSessions(feed: any): { sessions: any[]; counts: any; scope
   // reports fold rows as their own figure, mirroring inboxForCLI's counts.
   const counts: any = { working: 0, needs_input: 0, done: 0, dormant: 0, idle: 0, pinned: 0, live: 0, below_fold: 0, total: 0 };
   for (const s of sessions) {
-    // A person's figures: a wait its agent owner answers counts as working.
-    const shown = s.with_owner ? "working" : s.work_state;
+    // A person's figures: a wait its agent owner answers counts as dormant.
+    const shown = s.with_owner ? "dormant" : s.work_state;
     counts.total++; counts[shown] = (counts[shown] || 0) + 1;
     if (s.is_pinned) counts.pinned++; if (s.is_live) counts.live++;
     if (s.below_fold) counts.below_fold++;

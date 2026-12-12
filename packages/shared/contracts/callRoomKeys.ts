@@ -35,6 +35,39 @@ export function channelHuddleMemberIds(
   return [...new Set(teammates.flatMap((m) => isPerson(m) && (!allowed || allowed.has(String(m._id))) ? [String(m._id)] : []))];
 }
 
+export type ChannelBuzz = { memberIds: string[]; wholeTeam: boolean };
+
+/** Who a channel's buzz reaches, the same set calls.startHuddle rings;
+ *  undefined until the roster (or a private channel's members) has loaded. */
+export function channelBuzzOf(...args: Parameters<typeof channelHuddleMemberIds>): ChannelBuzz | undefined {
+  const memberIds = channelHuddleMemberIds(...args);
+  if (!memberIds) return undefined;
+  const kind = args[0];
+  return { memberIds, wholeTeam: kind !== "private" && kind !== "dm" && kind !== "community" };
+}
+
+/** The people a channel buzz rings, other than the caller. */
+export function buzzRecipients(buzz: ChannelBuzz, viewerId: string | null | undefined): string[] {
+  return buzz.memberIds.filter((id) => id !== viewerId);
+}
+
+const BUZZ_NAMES_SHOWN = 6;
+
+/**
+ * What a channel huddle's start says it reaches, by name. A public channel's
+ * buzz rings the whole team, including people who never post there (or are
+ * not in the Slack channel it mirrors), so the line says "the whole team" and
+ * names them: otherwise their ringing faces read as strangers in the room.
+ */
+export function channelBuzzLine(buzz: ChannelBuzz, viewerId: string | null | undefined, nameOf: (id: string) => string): string {
+  const names = buzzRecipients(buzz, viewerId).map(nameOf);
+  if (names.length === 0) return "Nobody else to buzz yet";
+  const shown = names.slice(0, BUZZ_NAMES_SHOWN);
+  const rest = names.length - shown.length;
+  const list = rest > 0 ? `${shown.join(", ")} and ${rest} more` : shown.length > 1 ? `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}` : shown[0];
+  return buzz.wholeTeam ? `Buzzes the whole team: ${list}` : `Buzzes ${list}`;
+}
+
 const MAX_ROOM_KEY_LENGTH = 400;
 
 export type ParsedRoomKey =

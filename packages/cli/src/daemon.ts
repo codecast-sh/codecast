@@ -30222,7 +30222,10 @@ async function sweepHostDiskIfDue(): Promise<void> {
   try {
     const rows = await syncServiceRef.liveSessionsOnThisDevice();
     const inUsePaths = rows.flatMap((r) => [r.project_path, r.cloud_checkout_path]).filter((p): p is string => !!p);
-    const r = await sweepHostDisk({ workDir, checkouts: await enumerateLocalRootsAsync(process.env.HOME || ""), inUsePaths, runTreesInUse: runTreesInUseVia(liveWorkflowRunIds), log });
+    // The agent session ids behind the live conversations: a workspace records who acquired it by those.
+    const liveConvs = new Set(rows.map((r) => r.conversation_id));
+    const liveSessionIds = new Set(Object.entries(conversationCacheRef ?? readConversationCache()).filter(([, conv]) => liveConvs.has(conv)).map(([sid]) => sid));
+    const r = await sweepHostDisk({ workDir, checkouts: await enumerateLocalRootsAsync(process.env.HOME || ""), inUsePaths, liveSessionIds, runTreesInUse: runTreesInUseVia(liveWorkflowRunIds), log });
     log(`[DISK] sweep${low && free !== null ? ` (disk ${Math.round((1 - free) * 100)}% full)` : ""}: released ${r.released.length}, kept ${r.kept.length}${r.kept.length ? ` (${r.kept.slice(0, 5).map((k) => `${path.basename(k.path)}: ${k.reason}`).join("; ")})` : ""}`);
   } catch (err) {
     log(`[DISK] sweep failed: ${err instanceof Error ? err.message : String(err)}`);

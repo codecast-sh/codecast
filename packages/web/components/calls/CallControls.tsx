@@ -50,7 +50,7 @@ export function HangUpButton({ size = "regular" }: { size?: keyof typeof SIZES }
       size={size === "regular" ? "default" : "icon-sm"}
       onClick={() => void leaveCall()}
       className={sz.radius}
-      title="End call"
+      title="Leave the call: it goes on for everyone else"
     >
       <Phone className="rotate-[135deg]" />
     </Button>

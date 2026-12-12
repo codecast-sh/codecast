@@ -119,6 +119,14 @@ export function getBuiltinCommands(agentType?: string): Skill[] {
   return BUILTIN_COMMANDS[agentType || "claude_code"] || CLAUDE_CODE;
 }
 
+const CLIENT_COMMAND_NAMES = new Set(Object.values(BUILTIN_COMMANDS).flat().map((c) => c.name));
+
+/** A command an agent client runs itself (`/effort high`, `/rename x`), as
+ *  opposed to a skill or prompt command whose arguments are an ask. */
+export function isClientCommand(name: string): boolean {
+  return CLIENT_COMMAND_NAMES.has(name.toLowerCase());
+}
+
 /** Codecast's own composer command: `/btw <question>` asks a side question
  *  about the session (lib/sideAnswers), answered beside the conversation and
  *  never sent to the agent. In a conversation's composer it replaces the

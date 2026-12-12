@@ -580,9 +580,9 @@ const CLAUDE_MODEL: AgentModelConfig = {
   efforts: CLAUDE_EFFORT_LEVELS,
   midSession: true,
 };
-// The Agents API runs the Codex models the API serves: every listed one but
-// Codex Spark, which /v1/models does not list.
-const AGENTS_API_MODELS = CODEX_MODEL_OPTIONS.filter((m) => m.cliAlias && m.key !== "gpt-5.3-codex-spark");
+// The Agents API runs the Codex models the API serves, which /v1/models lists
+// for every one in the catalog.
+const AGENTS_API_MODELS = CODEX_MODEL_OPTIONS.filter((m) => m.cliAlias);
 const AGENTS_API_DEFAULT = AGENTS_API_MODELS.find((m) => m.key === CLOUD_AGENT_PROVIDERS.codex_api.defaultModel)?.label;
 const CODEX_MODEL: AgentModelConfig = {
   models: [

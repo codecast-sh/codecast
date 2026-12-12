@@ -10,6 +10,7 @@ import {
   agentDisplayName,
   isPinnableAgentId,
   launchRailOptions,
+  findModelOption,
   agentSupportsExecutionTransport,
   agentSupportsFork,
   agentReconstitutes,
@@ -173,14 +174,15 @@ describe("new-session launch options", () => {
   it("offers the current Codex models and extended reasoning levels", () => {
     const codex = launchRailOptions(AGENT_CLIENTS.codex.modelConfig!);
     expect(codex.models.map((model) => model.key)).toEqual([
-      "default", "gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
-      "gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5.3-codex-spark",
+      "default", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol",
+      "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
       // Codex Cloud's plain launch; its ask mode and attempts are hidden keys the composer's own switches set.
       "cloud",
       // The Agents API lane: its default launch, then one key per model it runs.
-      "api", "api:gpt-6-astra", "api:gpt-5.6-sol", "api:gpt-5.6-terra", "api:gpt-5.6-luna",
-      "api:gpt-5.5", "api:gpt-5.4", "api:gpt-5.4-mini",
+      "api", "api:gpt-6.3-astra", "api:gpt-6.2-sol", "api:gpt-6.2-astra", "api:gpt-6.1-terra", "api:gpt-6.1-sol",
+      "api:gpt-6-astra", "api:gpt-6-sol", "api:gpt-6-luna", "api:gpt-5.6-sol", "api:gpt-5.6-terra", "api:gpt-5.6-luna",
     ]);
+    expect(findModelOption("codex", "gpt-6.3-astra")).toMatchObject({ label: "GPT-6.3 Astra", cliAlias: "gpt-6.3-astra" });
     expect(codex.efforts).toEqual(["default", "low", "medium", "high", "xhigh", "max", "ultra"]);
   });
 

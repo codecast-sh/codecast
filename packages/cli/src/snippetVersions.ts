@@ -30,7 +30,7 @@ const VAULT_VERSION = "2"; // 2: a missing credential comes through cast vault r
 const SKILLS_VERSION = "8"; // 8: cast-deploy ends only on a clean checkout level with origin and ships again until it is; 7: cast-deploy drives a flow pass to merge and ends on cast land leftovers; 6: cast-pass and cast-handoff say passing adds an owner and you stay one; 5: cast-deploy names gate, rollout and follow --jobs; 4: cast-deploy, a release through the repository's deploy targets; 3: cast-ship ships a whole shared checkout with cast ship checkout
 const PR_VERSION = "2"; // bumped: cast pr create, the change guide as the walkthrough
 const MODS_VERSION = "1"; // first release: cast mod, panes, commands and fences in the app
-const STATE_VERSION = "8"; // 8: You: names a card, link or choice, never a command to type; 7: 7: the note's shape, a headline then You / Done / Next; 6: blocked declaration resurfaces a stashed session (the attention claim)
+const STATE_VERSION = "9"; // 9: done covers offered follow-ups; blocked only when the asked-for work needs a human; 8: You: names a card, link or choice, never a command to type; 7: 7: the note's shape, a headline then You / Done / Next; 6: blocked declaration resurfaces a stashed session (the attention claim)
 
 export function getMemoryVersion(): string {
   return MEMORY_VERSION;

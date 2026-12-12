@@ -1,5 +1,6 @@
 // /priorities across workspaces as pure functions: each grouping's order, the
-// Workspace grouping's interleave by rank, hidden workspaces, and the controls.
+// Workspace grouping's interleave by rank, None's one headingless list, hidden
+// workspaces, and the controls.
 // Run: bun test lib/__tests__/prioritySections.test.ts
 import { describe, expect, test } from "bun:test";
 import type { PriorityRow } from "../priorities";
@@ -141,6 +142,26 @@ describe("Workspace", () => {
   });
 });
 
+describe("None", () => {
+  const s = buildSections(ROWS, opts({ groupBy: "none", hidden: ["team:alpha", `user:${ME}`] }));
+  if (s.groupBy !== "none") throw new Error(s.groupBy);
+
+  test("one section holding every shown workspace's rows, interleaved by rank; the viewer's rank is their place across workspaces", () => {
+    expect(s.sections).toHaveLength(1);
+    expect(ranked(s.sections[0].active)).toEqual(["me-u1#1", "ash-u1#1", "ash-c1#1", "zoe-c1#1", "me-c1#2", "ash-c2#2", "me-c2#3", "me-c3#4"]);
+    expect(ids(s.sections[0].past)).toEqual(["me-cquiet", "me-caside"]);
+  });
+
+  test("a stored None is kept while a teammate is shown", () => {
+    expect(effectiveGroupBy("none", { workspaces: 3, teammates: true })).toBe("none");
+    expect(effectiveGroupBy("none", { workspaces: 3, teammates: false })).toBe("workspace_person");
+  });
+
+  test("no rows: no section", () => {
+    expect(buildSections([], opts({ groupBy: "none" })).sections).toEqual([]);
+  });
+});
+
 describe("hidden workspaces", () => {
   const hidden = ["team:codecast", "team:alpha"];
 
@@ -181,7 +202,7 @@ describe("page controls", () => {
     expect(pageControls(ROWS, opts())).toMatchObject({
       showChips: true,
       showGroupBy: true,
-      groupByOptions: ["workspace_person", "person_workspace", "workspace"],
+      groupByOptions: ["workspace_person", "person_workspace", "workspace", "none"],
       showSectionHeadings: true,
     });
   });
@@ -191,7 +212,7 @@ describe("page controls", () => {
     expect(pageControls(one, opts())).toMatchObject({
       showChips: false,
       showGroupBy: true,
-      groupByOptions: ["workspace_person", "workspace"],
+      groupByOptions: ["workspace_person", "workspace", "none"],
       showSectionHeadings: false,
     });
   });
@@ -224,7 +245,7 @@ describe("page controls", () => {
   test("one workspace left visible: no headings, no Person then workspace", () => {
     const c = pageControls(ROWS, opts({ hidden: ["team:codecast", "team:alpha", `user:${ME}`] }));
     expect(c.showSectionHeadings).toBe(false);
-    expect(c.groupByOptions).toEqual(["workspace_person", "workspace"]);
+    expect(c.groupByOptions).toEqual(["workspace_person", "workspace", "none"]);
   });
 });
 
@@ -263,10 +284,45 @@ describe("rankDraggable", () => {
     expect(rankDraggable("workspace_person", mine)).toBe(true);
     expect(rankDraggable("person_workspace", mine)).toBe(true);
   });
-  test("never in Workspace grouping, never a teammate's, never a past row", () => {
-    expect(rankDraggable("workspace", mine)).toBe(false);
+  test("in every grouping, Workspace and None included; never a teammate's, a past or a sleeping row", () => {
+    expect(rankDraggable("workspace", mine)).toBe(true);
+    expect(rankDraggable("none", mine)).toBe(true);
     expect(rankDraggable("workspace_person", row({ user_id: "ashot" }))).toBe(false);
     expect(rankDraggable("workspace_person", row({ status: "done" }))).toBe(false);
+    expect(rankDraggable("none", row({ snoozed_until: Date.now() + 60_000 }))).toBe(false);
+    expect(rankDraggable("none", row({ snoozed_until: Date.now() - 60_000 }))).toBe(true);
+  });
+});
+
+describe("the Sleeping fold", () => {
+  const soon = Date.now() + 3_600_000;
+  const later = Date.now() + 7_200_000;
+  const rows = [
+    row({ short_id: "a", person_pos: 1 }),
+    row({ short_id: "b", person_pos: 2, snoozed_until: later }),
+    row({ short_id: "c", person_pos: 3, snoozed_until: soon }),
+    row({ short_id: "d", person_pos: 4 }),
+    row({ short_id: "e", status: "set_aside" }),
+    row({ short_id: "f", person_pos: 5, snoozed_until: Date.now() - 1 }),
+  ];
+  test("a sleeping row leaves the ranked list for its group's Sleeping fold, soonest to wake first, keyed above Stashed", () => {
+    const o = opts();
+    const items = sectionItems(buildSections(rows, o), { headings: false, people: false });
+    expect(items.map((i) => (i.kind === "past" ? `${i.key}:${i.fold}:${ids(i.rows).join(",")}` : i.key))).toEqual([
+      "a", "d", "f", "ws:team:codecast/person:u-me/sleeping:sleeping:c,b", "ws:team:codecast/person:u-me/past:stashed:e",
+    ]);
+    // Every grouping folds it the same way.
+    for (const groupBy of ["workspace", "none"]) {
+      const flat = sectionItems(buildSections([...rows, row({ short_id: "t1", user_id: "ashot", rank: 1 })], opts({ groupBy })), { headings: false, people: true });
+      expect(flat.filter((i) => i.kind === "past").map((i) => (i.kind === "past" ? i.fold : ""))).toEqual(["sleeping", "stashed"]);
+    }
+    // It counts as no open priority.
+    expect(visibleCount(rows, [])).toBe(3);
+  });
+  test("a status filter lists it with the rest, unfolded", () => {
+    const items = sectionItems(buildSections(rows, { ...opts(), filters: { ...DEFAULT_FILTERS, statuses: ["active"] } }), { headings: false, people: false });
+    expect(items.every((i) => i.kind === "row")).toBe(true);
+    expect(items.map((i) => i.key).sort()).toEqual(["a", "b", "c", "d", "f"]);
   });
 });
 
@@ -313,10 +369,19 @@ describe("sectionItems: one flat keyed list", () => {
     ]);
   });
 
+  test("None: no headings, every row carries the face, one fold of the past", () => {
+    const list = items("none", ["team:alpha", `user:${ME}`]);
+    expect(list.some((i) => i.kind === "heading")).toBe(false);
+    expect(said(list)).toEqual([
+      "me-u1 @ []", "ash-u1 @ []", "ash-c1 @ []", "zoe-c1 @ []", "me-c1 @ []", "ash-c2 @ []", "me-c2 @ []", "me-c3 @ []", "all/past [] 2",
+    ]);
+  });
+
   test("a row keeps its key across groupings, so it keeps its identity; folded rows are in itemRows", () => {
     const keys = (list: SectionItem[]) => list.filter((i) => i.kind === "row").map((i) => i.key).sort();
     expect(keys(items("workspace_person"))).toEqual(keys(items("person_workspace")));
     expect(keys(items("workspace"))).toEqual(keys(items("workspace_person")));
+    expect(keys(items("none"))).toEqual(keys(items("workspace_person")));
     expect(itemRows(items("workspace")).map((r) => r.short_id).sort()).toEqual(ids(ROWS.filter((r) => r.status !== "merged" && r.status !== "done")).sort());
   });
 

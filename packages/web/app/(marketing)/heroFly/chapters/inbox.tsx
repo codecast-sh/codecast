@@ -18,7 +18,7 @@ import { ViewerFaces } from "@/components/presence/ViewerFaces";
 import { SearchField } from "@/components/search/SearchField";
 import { TeamSwitcherButton } from "@/components/TeamSwitcher";
 import { TopbarButton } from "@/components/TopbarButton";
-import { InboxViewPickerStill } from "@/components/InboxViewPicker";
+import { InboxGroupStill } from "@/components/InboxArrangeMenus";
 import { SectionHeader } from "@/components/inbox/SectionHeader";
 import { SessionCardView, type SessionCardChrome } from "@/components/inbox/SessionCardView";
 import { ChatNavSectionView, FeedNavRowView, QuestionsNavRowView, SidebarNavView, ThreadsNavRowView } from "@/components/sidebar/SidebarNav";
@@ -210,7 +210,7 @@ function InboxListAt({ now }: PartProps) {
   return (
     <div data-sv-rail className="h-full w-full flex flex-col bg-sol-bg-alt overflow-hidden border-x border-sol-border/30">
       <div className="cc-panel__head min-w-0">
-        <InboxViewPickerStill value="grouped" />
+        <InboxGroupStill group="status" />
       </div>
       <div data-hero-live className="flex flex-col">
         {INBOX_SECTIONS.map((sec) => {

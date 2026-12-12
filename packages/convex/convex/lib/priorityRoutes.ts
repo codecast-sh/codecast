@@ -14,6 +14,8 @@ const MUTATIONS = {
   "set-aside": "cliSetAside",
   restore: "cliRestore",
   done: "cliDone",
+  close: "cliClose",
+  snooze: "cliSnooze",
   merge: "cliMerge",
   "session-move": "cliMoveSession",
   "session-not-this": "cliSessionNotThis",

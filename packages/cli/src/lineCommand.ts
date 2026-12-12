@@ -17,6 +17,7 @@ import { registerLineTrialCommands } from "./lineTrialCommand.js";
 import { registerLineDissolveCommand } from "./lineDissolveCommand.js";
 import { registerJudgingCommands } from "./judgingCommand.js";
 import { registerDeployPauseCommands } from "./deployPauseCommand.js";
+import { teamIdForFlag } from "./resolveWorkspace.js";
 
 export function registerLineCommand(program: Command, deps: GroupDeps): void {
   const line = program.command("line", { hidden: true }).description(commandGroup("line").description);
@@ -33,16 +34,16 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
     .option("--cwd <path>", "The repository checkout (default: the current directory)")
     .option("--json", "Machine-readable output")
     .option("--record", "Store what landed on main and what each fix repaired on the server, read from this machine's own mirror of origin (the nightly run)")
-    .option("--team <id>", "With --record: the team the repository belongs to")
+    .option("--team <name|id>", "With --record: the team the repository belongs to")
     .option("--from <dir...>", "With --record: checkouts naming the repositories (only their origin is read; default: --cwd)")
     .option("--backfill-days <n>", "With --record: read this many days back instead of resuming after the newest recorded change")
     .action(async (options: any) => {
       if (options.record) {
-        if (!options.team) throw new Error("--record needs --team <id>");
+        if (!options.team) throw new Error("--record needs --team <name|id>");
         const { recordFixloop } = await import("./lineFixloopRecord.js");
         const out = await recordFixloop({
           roots: options.from?.length ? options.from : [options.cwd || process.cwd()],
-          teamId: options.team,
+          teamId: await teamIdOf(deps, String(options.team)),
           post: (p, body) => apiPost(deps, p, body, { exitOnError: false }),
           log: options.json ? undefined : (s) => console.log(s),
           ...(options.backfillDays ? { backfillDays: Number(options.backfillDays) } : {}),
@@ -173,7 +174,7 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
     .description("This repository's deploy targets: what runs on each (its live deploy), what is going out, and the commits on main waiting for it, by session, with CI")
     .option("--target <name>", "One target")
     .option("--publish", "Publish this checkout's declared targets (.codecast/deploy.toml) first")
-    .option("--team <id>", "With --publish: the team, for a repository no GitHub installation or published checkout ties to one")
+    .option("--team <name|id>", "With --publish: the team, for a repository no GitHub installation or published checkout ties to one")
     .option("--strict", "With --publish: publish nothing and exit 3 when this cast does not read a key the files name, since a publish by it would drop that key")
     .option("--json", "Machine-readable output")
     .action(async (_opts: any, cmd: any) => {
@@ -191,10 +192,11 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
       }
       const repository = readLocalGitContext(root).repository;
       if (!repository) { console.error("No GitHub repository here: run inside a checkout with a GitHub origin"); process.exit(1); }
+      const teamId = options.team ? await teamIdOf(deps, String(options.team)) : undefined;
       if (options.publish) {
         const { publishDeployTargets, refuseUnknownKeys } = await import("./lineProfileCommand.js");
         if (options.strict) await refuseUnknownKeys(root);
-        const r = await publishDeployTargets(deps, root, await checkoutTargets(root), options.team);
+        const r = await publishDeployTargets(deps, root, await checkoutTargets(root), teamId);
         const notPublished = r.skipped ?? r.refused;
         if (notPublished) console.error(`Not published: ${notPublished}`);
         else {
@@ -202,7 +204,7 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
           await apiPost(deps, "/cli/deploys/targets/poll", { team_id: r.team_id }, { exitOnError: false }).catch(() => null);
         }
       }
-      const view = await apiPost(deps, "/cli/deploys/targets", { repository, ...(options.team ? { team_id: options.team } : {}), ...(options.target ? { target: String(options.target).toLowerCase() } : {}) }, { read: true });
+      const view = await apiPost(deps, "/cli/deploys/targets", { repository, ...(teamId ? { team_id: teamId } : {}), ...(options.target ? { target: String(options.target).toLowerCase() } : {}) }, { read: true });
       console.log(options.json ? JSON.stringify(view, null, 2) : formatTargets(view));
     });
   deploy
@@ -384,4 +386,9 @@ export function registerLineSubcommands(line: Command, deps: GroupDeps): void {
   registerLineDissolveCommand(line, deps);
   // Setting up and improving a project's judges (learning-loop.md LL4).
   registerJudgingCommands(line, deps);
+}
+
+/** `--team <name|id>` as the id the deploy routes take, read through the caller's roster. */
+function teamIdOf(deps: GroupDeps, team: string): Promise<string> {
+  return teamIdForFlag(() => apiPost(deps, "/cli/teams", {}, { read: true }), team);
 }

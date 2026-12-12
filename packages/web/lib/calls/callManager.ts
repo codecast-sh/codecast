@@ -54,7 +54,7 @@ import {
   showCallPanel,
   voiceHostElsewhere,
 } from "../desktop";
-import { shouldRejoinAfterDisconnect, shouldYieldCallOnDisconnect } from "./callHandoff";
+import { callTakenOverBy, shouldRejoinAfterDisconnect } from "./callHandoff";
 import { track as trackEvent } from "../analytics";
 import { bindCallCursors } from "./callCursors";
 import { attachAudio, audioElementCount, clearAudio, detachAudio, markAudioBlocked, playRoomAudio, rebuildRoomAudio, roomBlocked, startAudioWatch } from "./remoteAudio";
@@ -480,6 +480,9 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
   setCall({
     ...(rejoin ? {} : { phase: "connecting" as const }),
     roomKey,
+    // Joining anything here, the room moved back included, is this machine
+    // holding a call again.
+    onOtherDevice: null,
     error: null, errorFix: null,
     micDenied: false,
     speaking: [],
@@ -620,19 +623,20 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
       // Another WINDOW of mine took this call over (the call panel popping out,
       // or the main window taking it back as the panel closes). Not a
       // disconnect to recover from and not a hang-up: the call is still going,
-      // one room over. Hand the room across quietly.
+      // one room over. Hand the room across quietly. Another DEVICE of mine
+      // joining evicts this one the same way (one identity per person): the
+      // room is let go the same way, and remembered as that device's.
       //
       // The policy lives in callHandoff so a LiveKit version that reports the
       // eviction as a number, a name, or PARTICIPANT_REMOVED cannot hang up a
       // call you just popped out — leaveRoom would delete the seat the other
       // window is sitting in.
-      if (
-        shouldYieldCallOnDisconnect(reason, {
-          elsewhere: hasCallPanel() && !isCallPanelWindow(),
-          outlivesWindow: callOutlivesWindow,
-        })
-      ) {
-        void yieldRoomToOtherWindow();
+      const takenBy = callTakenOverBy(reason, {
+        elsewhere: hasCallPanel() && !isCallPanelWindow(),
+        outlivesWindow: callOutlivesWindow,
+      });
+      if (takenBy) {
+        void yieldRoomToOtherWindow(takenBy === "device" ? roomKey : null);
         return;
       }
       // The media gave up under a person who never pressed End: a network
@@ -852,7 +856,10 @@ export function setCallOutlivesWindow(on: boolean): void {
 // no `leaveRoom` (the seat moved, it did not empty) and no error state (this
 // is the plan working). The scribe's local pipes close, but the transcript
 // stays live on the server so the window taking over rejoins the same run.
-async function yieldRoomToOtherWindow(): Promise<void> {
+// `onOtherDevice`: the room went to another DEVICE of mine; the seat is its
+// now, and the room is remembered so this machine offers to move it back
+// rather than drawing that seat as its own call (lib/faces/ownSeat).
+async function yieldRoomToOtherWindow(onOtherDevice: string | null = null): Promise<void> {
   callGen++;
   deliberateRoomKey = null;
   walkieJoinedSeat = null;
@@ -868,6 +875,7 @@ async function yieldRoomToOtherWindow(): Promise<void> {
     error: null, errorFix: null,
     muted: true,
     reconnecting: false,
+    onOtherDevice: onOtherDevice ? { roomKey: onOtherDevice, at: Date.now() } : null,
   });
 }
 

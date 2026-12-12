@@ -1,0 +1,13 @@
+/*
+ * /priorities' toolbar row (PrioritiesToolbar) as its list narrows. The list
+ * root is the query container ([data-priorities], inline-size). When the row
+ * runs out of room, words go in this order: Group's name first, then Sort's;
+ * the Filter face truncates last. Each face keeps its icon and its chevron,
+ * and its name in its title.
+ */
+@container (max-width: 400px) {
+  [data-priorities-toolbar] [data-face-words="group"] { display: none; }
+}
+@container (max-width: 260px) {
+  [data-priorities-toolbar] [data-face-words="sort"] { display: none; }
+}

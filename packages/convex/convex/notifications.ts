@@ -4,6 +4,7 @@ import { mutation, query, internalAction, internalMutation, internalQuery } from
 import { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn } from "./lib/sessionNotify";
 import { notifyNeedsInputWatchers } from "./sessionWatch";
 import { sessionNotifyLevel } from "./lib/sessionWatch";
+import { focusHolds } from "./lib/priorityFocus";
 export { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn };
 import { routeUpHears, routeUpWaitingSession } from "./agentTasks";
 import { agentOwnerFor, agentOwnerHears, escalateWait, routeWaitToAgentOwner } from "./lib/agentOwnerWaits";
@@ -1064,6 +1065,8 @@ export async function performIdleDigestFlush(
     if (!conv || conv.inbox_killed_at || conv.inbox_stashed_at || conv.inbox_dismissed_at) continue;
     // Rows written before hosted conversations stood down above.
     if (isHostedAgentType(conv.agent_type)) continue;
+    // Held by "only my top priorities": it stays in the bell, never in an alert.
+    if (await focusHolds(ctx, user, conv)) continue;
     // The episode this row announced, still current: the dedupe key names the
     // message count the session settled at, so a reply (which grows the count)
     // reads as answered.

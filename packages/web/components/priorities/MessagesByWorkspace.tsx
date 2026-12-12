@@ -23,13 +23,17 @@ const BAR = 28;
 /**
  * `days`: local day keys, oldest first, the same the priority rows' strips
  * draw; `todayIndex`: today's place in them; `history`: the page's answer
- * over every workspace. Memoized: all three hold until the history moves, so
- * a render of the list above leaves it alone.
+ * over every workspace; `off`: the workspaces the page's filter hides
+ * (lib/priorityFilters effectiveHidden), left out here too. Memoized: all
+ * four hold until the history or the filter moves, so a render of the list
+ * above leaves it alone.
  */
-export const MessagesByWorkspace = memo(function MessagesByWorkspace({ days, todayIndex, history }: { days: string[]; todayIndex: number; history: PriorityHistory | undefined }) {
-  const spaces = busiestFirst(useWorkspaceDays(days, history));
+export const MessagesByWorkspace = memo(function MessagesByWorkspace({ days, todayIndex, history, off }: { days: string[]; todayIndex: number; history: PriorityHistory | undefined; off: readonly string[] }) {
+  const all = useWorkspaceDays(days, history);
+  const spaces = busiestFirst(all.filter((s) => !off.includes(s.workspace)));
   if (!spaces.length) return null;
-  const totals = dayTotals(spaces, days.length);
+  // "Of all that day" stays every workspace's typing, hidden ones included.
+  const totals = dayTotals(all, days.length);
   const peak = Math.max(1, ...spaces.flatMap((s) => s.days.map((d) => d.total)));
   return (
     <section data-messages-by-workspace className="mt-6 border-t border-sol-border/60 pt-3 [container-type:inline-size]">

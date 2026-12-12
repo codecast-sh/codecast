@@ -39,6 +39,12 @@ export type R2Bucket = {
   bucket: string;
 };
 
+/** The SigV4 region every bucket is signed for. R2 takes "auto"; another
+ *  S3 store (AWS S3, Garage, MinIO) names its own in R2_REGION. */
+export function r2Region(): string {
+  return process.env.R2_REGION || "auto";
+}
+
 /** codecast-media, or null when media hosting is not configured. */
 export function mediaBucketFromEnv(): (R2Bucket & { publicBase: string }) | null {
   const endpoint = process.env.R2_ENDPOINT, accessKeyId = process.env.R2_ACCESS_KEY_ID, secretAccessKey = process.env.R2_SECRET_ACCESS_KEY;
@@ -142,7 +148,7 @@ export function r2Presign(
     method,
     endpoint: b.endpoint,
     path: object ? `/${b.bucket}/${object}` : `/${b.bucket}`,
-    region: "auto",
+    region: r2Region(),
     service: "s3",
     accessKeyId: b.accessKeyId,
     secretAccessKey: b.secretAccessKey,

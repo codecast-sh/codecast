@@ -22,6 +22,8 @@ export * from "./workState";
 // The needs-input digest: the window, the wording and the row grouping, shared
 // by the Convex fold-up and the web bell so both name the same set.
 export * from "./idleDigest";
+// "Only my top priorities": which sessions may interrupt a person.
+export * from "./priorityFocus";
 // The Lock Screen Live Activity wire contract and the merge that produces it,
 // shared by Convex (the pusher) and the app (the local starter).
 export * from "./liveActivity";

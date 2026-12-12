@@ -19,8 +19,8 @@ export function CoOwnerFaces({ owners }: { owners: CoOwners | null | undefined }
 }
 
 /** Under the owners model a wait its agent owner answers says who has it. */
-export function WithOwnerMark({ withOwner, working, pendingSend }: { withOwner: string | null; working: boolean; pendingSend: boolean }) {
-  if (!withOwnerShown(withOwner, working, pendingSend)) return null;
+export function WithOwnerMark({ withOwner, withAgent, pendingSend }: { withOwner: string | null; withAgent: boolean; pendingSend: boolean }) {
+  if (!withOwnerShown(withOwner, withAgent, pendingSend)) return null;
   return (
     <span data-sv-with-owner className="flex-shrink-0 truncate max-w-[160px] text-meta font-medium text-sol-green">
       With {withOwner}

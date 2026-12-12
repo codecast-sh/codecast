@@ -21,7 +21,7 @@
 
 import type { CallRecordingStatus } from "@codecast/shared/contracts";
 import { signLivekitJwt } from "./livekitJwt";
-import type { R2Bucket } from "./r2";
+import { r2Region, type R2Bucket } from "./r2";
 
 export type LivekitServerConfig = { url: string; apiKey: string; apiSecret: string };
 
@@ -101,13 +101,13 @@ export async function livekitTwirp<T = any>(
 // ── Egress: request bodies ────────────────────────────────────────────────
 
 /** Where an egress uploads its file: an S3 bucket, which R2 is with region
- *  "auto" and path-style addressing (R2 has no per-bucket hostnames under a
- *  custom endpoint). */
+ *  "auto" (or R2_REGION for another S3 store) and path-style addressing (R2
+ *  has no per-bucket hostnames under a custom endpoint). */
 export function egressS3Upload(b: R2Bucket) {
   return {
     access_key: b.accessKeyId,
     secret: b.secretAccessKey,
-    region: "auto",
+    region: r2Region(),
     endpoint: b.endpoint,
     bucket: b.bucket,
     force_path_style: true,

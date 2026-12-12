@@ -75,10 +75,15 @@ describe("another run's worktree holding the branch (ct-98893)", () => {
   });
 
   // A second `cast flow run --branch` seconds after the first: its run may not be listed yet, pending or not made.
-  test("a worktree made moments ago is taken for a run on its way, whatever the server lists", async () => {
+  // It never claims a run is live: the command that made the tree may have been stopped (jx79aq0:973).
+  test("a worktree made moments ago is taken for a run that may be on its way, whatever the server lists", async () => {
     await runTreeOn(OTHER);
-    await expect(claimRunBranch(repo, null, BRANCH, { rewrites: false, live: live() }))
-      .rejects.toThrow("where a run is live (just made)");
+    const made = fs.statSync(path.join(treeOf(OTHER), ".git")).mtimeMs;
+    const refusal = claimRunBranch(repo, null, BRANCH, { rewrites: false, live: live(), now: made + 30_000 });
+    await expect(refusal).rejects.toThrow(`${BRANCH} is checked out by worktree ${OTHER}, made 30s ago, where a run may be starting: no run there is listed yet.`);
+    await expect(refusal).rejects.toThrow(`If another cast flow run on ${BRANCH} is still going, let it finish`);
+    await expect(refusal).rejects.toThrow("if that command was stopped, run this again in 150s");
+    await expect(refusal).rejects.not.toThrow("is live");
     expect(fs.existsSync(treeOf(OTHER))).toBe(true);
   });
 
@@ -229,10 +234,16 @@ describe("a run of the same task (ct-98893)", () => {
     }
   });
 
-  test("one whose tree was made moments ago and has not started yet is live too; once it has run, its tree is the rerun's", async () => {
+  test("one whose tree was made moments ago and has not started yet refuses as maybe starting, saying when to retry; once it has run, its tree is the rerun's", async () => {
     git(repo, "worktree", "add", "-q", treeOf(OURS), BRANCH);
     writeFrozenChange(lineRunDir(repo, OURS), frozen(git(repo, "rev-parse", BRANCH)));
-    await expect(claimRunBranch(repo, OURS, BRANCH, { task: "ct-1", rewrites: true, live: live() })).rejects.toThrow("is live (starting)");
+    // It never claims a run exists: the command that made the tree may have been stopped (jx79aq0:973, where an agent
+    // read "is live (starting)" after killing a hung start, closed its trigger, and no run of the task ever existed).
+    const made = fs.statSync(path.join(treeOf(OURS), ".git")).mtimeMs;
+    const refusal = claimRunBranch(repo, OURS, BRANCH, { task: "ct-1", rewrites: true, live: live(), now: made + 40_000 });
+    await expect(refusal).rejects.toThrow(`A run of ct-1 may be starting: its worktree ${OURS} was made 40s ago and no run of it exists yet.`);
+    await expect(refusal).rejects.toThrow("if that command was stopped, run this again in 140s");
+    await expect(refusal).rejects.not.toThrow("is live");
     fs.mkdirSync(path.join(lineRunDir(repo, OURS), "runs"), { recursive: true });
     fs.writeFileSync(path.join(lineRunDir(repo, OURS), "runs", "run1.json"), "{}");
     expect(await claimRunBranch(repo, OURS, BRANCH, { task: "ct-1", rewrites: true, live: live() })).toBeNull();

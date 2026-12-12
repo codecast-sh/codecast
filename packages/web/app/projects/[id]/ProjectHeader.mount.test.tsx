@@ -75,6 +75,7 @@ async function verifyProjectHeader() {
     activeProjectFilter: null,
     setActiveProjectFilter: (key: string | null) => { state.activeProjectFilter = key; },
     setActiveBucketFilter: () => {},
+    setChipFilter: (_labels: unknown[], projects: Array<{ id: string }>) => { state.activeProjectFilter = projects[0]?.id ?? null; },
   };
   const useInboxStore = Object.assign((sel: any) => sel(state), { getState: () => state, setState: () => {} });
   mock.module("../../../store/inboxStore", () => ({ ...realInboxStore, useInboxStore, useTrackedStore: () => state }));

@@ -5,10 +5,13 @@
 // action item nobody filed): a dot for where it stands, its title, and who
 // holds it. The totals at the top filter the board to one group, so "what
 // did nobody pick up" is one press; a long call folds after a few rows.
+// A call's rows sit under each person's priority that took the ask up, at its
+// rank on its owner's list, with the asks no priority took up last; the header says when
+// someone's priorities are still taking the call in.
 
 import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import Link from "next/link";
-import { FileText, Plus } from "lucide-react";
+import { FileText, Loader2, Plus } from "lucide-react";
 import { callPathRef, isRecRoomKey } from "@codecast/shared/contracts";
 import { EntityIdPill } from "../EntityIdPill";
 import { taskFacePath } from "../../lib/workUnit";
@@ -18,7 +21,9 @@ import { useInboxStore, useMyUserId } from "../../store/inboxStore";
 import { callTitle } from "../../lib/calls/roomLabels";
 import { fmtClock } from "../triggerCadence";
 import type { WorkspaceKey } from "../../lib/workspaceScope";
-import { buildFollowThrough, type FollowCall, type FollowItem, type FollowStage } from "../../lib/calls/followThrough";
+import { buildFollowThrough, type CallPriorityRow, type FollowCall, type FollowItem, type FollowStage } from "../../lib/calls/followThrough";
+import { priorityHref } from "../../lib/priorities";
+import { usePassReadTo, usePriorities } from "../../hooks/usePriorities";
 import { firstName } from "./speakers";
 import { makeCallTask, useOpenTask } from "./CallTasks";
 
@@ -47,10 +52,45 @@ const STAGE_WORDS: Record<FollowStage, string> = {
   dropped: "Dropped",
 };
 
+const STATUS_WORDS: Record<string, string> = { done: "Done", quiet: "Idle", set_aside: "Stashed" };
+
+/** A priority heading a call's asks: its place on its owner's list ("#3", or its status once it left the active list), its title and its owner. */
+function PriorityRow({ p }: { p: CallPriorityRow | null }) {
+  const place = p && (p.rank != null ? `#${p.rank}` : STATUS_WORDS[p.status] ?? p.status);
+  return (
+    <li className="flex min-h-[30px] items-center gap-2.5 px-4" data-priority-row>
+      {p ? (
+        <Link href={priorityHref(p.short_id)} className="flex min-w-0 flex-1 items-baseline gap-1.5 text-[12.5px] font-medium text-sol-text hover:underline">
+          <span className={`shrink-0 tabular-nums ${p.rank != null ? "text-sol-blue" : "font-normal text-sol-text-dim"}`}>{place}</span>
+          <span className="truncate">{p.title}</span>
+        </Link>
+      ) : (
+        <span className="min-w-0 flex-1 text-[12.5px] text-sol-text-dim">No priority</span>
+      )}
+      <span className="w-16 shrink-0 truncate text-right text-meta text-sol-text-dim">{p ? firstName(p.owner) : ""}</span>
+    </li>
+  );
+}
+
 const groupOf = (stage: FollowStage) => GROUPS.find((g) => g.stages.includes(stage));
 
-/** Rows a call shows before "N more". */
+/** Asks a call shows before "N more". */
 const FOLD = 4;
+
+// An item row carries its group: an ask two people's lists took up sits under both, so its own key repeats.
+type Row = { kind: "priority"; p: CallPriorityRow | null } | { kind: "item"; it: FollowItem; group: string };
+
+/** The rows up to and including the FOLDth ask. */
+function fold(rows: Row[]): Row[] {
+  const out: Row[] = [];
+  let asks = 0;
+  for (const r of rows) {
+    if (asks === FOLD) break;
+    if (r.kind === "item") asks++;
+    out.push(r);
+  }
+  return out;
+}
 
 const taskSig = (t: any) =>
   `${t.from_call ?? ""}|${t.status}|${t.title}|${t.assignee ?? ""}|${(t.conversation_ids ?? []).length}|${t.updated_at ?? ""}`;
@@ -58,14 +98,14 @@ const hasTask = (d: any) => !!d.task_id;
 const decisionSig = (d: any) => `${d.task_id}|${d.status}|${d.short_id ?? ""}`;
 const titleSig = (d: any) => d.title ?? "";
 
-function ItemRow({ item, call }: { item: FollowItem; call: any }) {
+function ItemRow({ item, call, indent }: { item: FollowItem; call: any; indent: boolean }) {
   const openTask = useOpenTask();
   const t = item.task;
   const owner = t?.assignee_info?.name ?? item.askedOf;
   const color = groupOf(item.stage)?.color ?? "var(--sol-text-dim)";
   const decision = item.stage === "deciding" ? item.decisions[0]?.short_id : null;
   return (
-    <li className={`group flex min-h-[30px] items-center gap-2.5 px-4 hover:bg-sol-bg-alt/40 ${item.stage === "dropped" ? "opacity-50" : ""}`}>
+    <li className={`group flex min-h-[30px] items-center gap-2.5 px-4 hover:bg-sol-bg-alt/40 ${indent ? "pl-8" : ""} ${item.stage === "dropped" ? "opacity-50" : ""}`}>
       <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: color }} title={STAGE_WORDS[item.stage]} />
       {t ? (
         <a
@@ -111,8 +151,16 @@ function CallBlock({ fc, filter }: { fc: FollowCall; filter: Group | null }) {
   const { call, counts } = fc;
   const [open, setOpen] = useState(false);
   const stages = filter ? GROUPS.find((g) => g.key === filter)!.stages : null;
-  const items = stages ? fc.items.filter((i) => stages.includes(i.stage)) : fc.items;
-  const shown = open ? items : items.slice(0, FOLD);
+  const keep = (i: FollowItem) => !stages || stages.includes(i.stage);
+  // Headings only once some ask has a priority; a filter keeps only the groups holding a matching ask.
+  const grouped = fc.groups.some((g) => g.priority);
+  const groups = fc.groups.map((g) => ({ ...g, items: g.items.filter(keep) })).filter((g) => !stages || g.items.length > 0);
+  const rows: Row[] = grouped
+    ? groups.flatMap((g) => [{ kind: "priority" as const, p: g.priority }, ...g.items.map((it) => ({ kind: "item" as const, it, group: g.priority?._id ?? "none" }))])
+    : fc.items.filter(keep).map((it) => ({ kind: "item" as const, it, group: "none" }));
+  const folded = fold(rows);
+  const shown = open ? rows : folded;
+  const hidden = rows.filter((r) => r.kind === "item").length - folded.filter((r) => r.kind === "item").length;
   const title = useInboxStore((s) => callTitle(call, s as any));
   const people = (call.participants ?? []).map((p: any) => firstName(p.name)).join(", ");
   const total = fc.items.length - counts.dropped;
@@ -126,6 +174,12 @@ function CallBlock({ fc, filter }: { fc: FollowCall; filter: Group | null }) {
         <span className="min-w-0 truncate text-meta text-sol-text-dim">{people}</span>
         <span className="flex-1" />
         {call.summary_status === "failed" && <span className="shrink-0 text-meta text-sol-red">No summary</span>}
+        {fc.allocating.length > 0 && (
+          <span className="flex shrink-0 items-center gap-1 text-meta text-sol-text-dim" title={fc.allocating.map(firstName).join(", ")} data-allocating>
+            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+            Allocating priorities
+          </span>
+        )}
         {fc.sweepDocs.length > 0 && <span className="flex shrink-0 items-center gap-1 whitespace-nowrap text-meta">{fc.sweepDocs.map((d) => (
           <EntityIdPill key={d._id} type="doc" id={String(d._id)} compact fallback={<FileText className="h-3 w-3" />} />
         ))}</span>}
@@ -139,20 +193,20 @@ function CallBlock({ fc, filter }: { fc: FollowCall; filter: Group | null }) {
         <p className="px-4 text-meta text-sol-text-dim">No action items</p>
       ) : (
         <ul>
-          {shown.map((it) => (
-            <ItemRow key={it.key} item={it} call={call} />
-          ))}
-          {items.length > FOLD && (
+          {shown.map((r) =>
+            r.kind === "priority" ? <PriorityRow key={`p:${r.p?._id ?? "none"}`} p={r.p} /> : <ItemRow key={`${r.group}:${r.it.key}`} item={r.it} call={call} indent={grouped} />,
+          )}
+          {folded.length < rows.length ? (
             <li>
               <button
                 type="button"
                 onClick={() => setOpen(!open)}
                 className="px-4 py-1 pl-8 text-meta text-sol-text-dim hover:text-sol-text"
               >
-                {open ? "Show fewer" : `${items.length - FOLD} more`}
+                {open ? "Show fewer" : `${hidden} more`}
               </button>
             </li>
-          )}
+          ) : null}
         </ul>
       )}
     </section>
@@ -166,15 +220,23 @@ export function CallFollowThrough({ calls, fallback }: { calls: any[]; fallback:
   const teamDocs = useWorkspaceCollection<any>("docs", titleSig, workspace);
   const myDocs = useWorkspaceCollection<any>("docs", titleSig, (me ? `user:${me}` : null) as WorkspaceKey | null);
   const decisions = useCollectionRows<any>("sessionDecisions", { where: hasTask, sig: decisionSig });
+  // Read from the store the sync host polls every minute (useSyncInboxPriorities), never the live list, which
+  // re-runs on every streamed message (hooks/usePriorityFeeds): a priority the pass just made lands within a minute.
+  const priorities = usePriorities();
   const [filter, setFilter] = useState<Group | null>(null);
 
-  const board = useMemo(() => {
+  const recent = useMemo(() => {
     const since = Date.now() - WINDOW_MS;
-    const recent = calls.filter(
+    return calls.filter(
       (c) => c.status !== "live" && !isRecRoomKey(c.room_key) && (c.started_at ?? 0) >= since && `team:${c.team_id}` === workspace,
     );
-    return buildFollowThrough(recent, tasks, decisions, [...teamDocs, ...myDocs]);
-  }, [calls, tasks, decisions, teamDocs, myDocs, workspace]);
+  }, [calls, workspace]);
+  const people = useMemo(() => recent.flatMap((c) => (c.participants ?? []).map((p: any) => String(p.id))), [recent]);
+  const readTo = usePassReadTo(workspace, people);
+  const board = useMemo(
+    () => buildFollowThrough(recent, tasks, decisions, [...teamDocs, ...myDocs], priorities, readTo),
+    [recent, tasks, decisions, teamDocs, myDocs, priorities, readTo],
+  );
 
   const totals = useMemo(() => {
     const out = { untasked: 0, waiting: 0, moving: 0, done: 0 } as Record<Group, number>;

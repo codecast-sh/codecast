@@ -24,7 +24,7 @@ export type PriorityKeyHandlers = {
 /**
  * A layer over the page owns the keyboard: an open menu or listbox
  * (layerOpen), or an open dialog or popover (Radix popover content is a
- * role=dialog: the correction popover, controls CorrectPopover). A tooltip
+ * role=dialog). A tooltip
  * is no layer: it never takes the keys.
  */
 export function overlayOpen(doc: Pick<Document, "querySelector"> = document): boolean {

@@ -205,14 +205,30 @@ export const grantLiveBoards = internalMutation({
   },
 });
 
-/** The board for a call an agent just joined (transcripts.syncAgentFeeds). */
+/** The board for a call an agent just joined (transcripts.syncAgentFeeds).
+ *  `scribe`: Scribe joined, so a board the call already had goes on the stage
+ *  too, unless it is there already. */
 export const ensureBoardForFeed = internalMutation({
   // `pin` is accepted and ignored for runs scheduled before every agent's board was pinned.
-  args: { transcript_id: v.id("transcripts"), user_id: v.id("users"), conversation_id: v.id("conversations"), pin: v.optional(v.boolean()) },
+  args: {
+    transcript_id: v.id("transcripts"),
+    user_id: v.id("users"),
+    conversation_id: v.id("conversations"),
+    pin: v.optional(v.boolean()),
+    scribe: v.optional(v.boolean()),
+  },
   handler: async (ctx, args) => {
     const t = await ctx.db.get(args.transcript_id);
     if (!t) return null;
-    return await ensureCallBoard(ctx, t, args.user_id, args.conversation_id);
+    const had = t.board_doc_id ?? null;
+    const boardId = await ensureCallBoard(ctx, t, args.user_id, args.conversation_id);
+    if (args.scribe && boardId && String(boardId) === String(had)) {
+      const ref = `doc:${boardId}`;
+      if (!(await roomPins(ctx, t.room_key)).some((p) => p.ref === ref)) {
+        await writePin(ctx, t.room_key, t.team_id, args.user_id, { kind: "doc", id: String(boardId), ref }, args.conversation_id, "the call's board");
+      }
+    }
+    return boardId;
   },
 });
 

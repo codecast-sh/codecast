@@ -1,11 +1,8 @@
 // /priorities at a glance, mounted in jsdom: the Helping on strip
-// (components/priorities/HelpingOn), a person heading's state counts
-// (StateCounts) and the fold controls (FoldToggle). Proves: an empty strip
-// and all-zero counts draw nothing; each helping line draws the session's
-// mark, the owner's face, the priority and milestone, and opens the session;
-// counts omit zero, say in words whose they are, and are buttons only with
-// onPick, which gets the kind; the fold controls flip and report their state;
-// the strip shows five lines and "+n more" opens the rest, then "Show less".
+// (components/priorities/HelpingOn). Proves: an empty strip draws nothing;
+// each helping line draws the session's mark, the owner's face, the priority
+// and milestone, and opens the session; the strip shows five lines and "+n
+// more" opens the rest, then "Show less".
 // Run: cd packages/web && bun test --isolate components/priorities/PriorityGlance.mount.test.tsx
 import { describe, expect, test } from "bun:test";
 import { installDom, installMissingBackend, seedViewer } from "../../test-helpers/missingBackend";
@@ -19,8 +16,6 @@ const React = await import("react");
 const { act } = React as any;
 const { mount, row, sess, step } = await import("../../test-helpers/prioritiesList");
 const { HelpingOnStrip } = await import("./HelpingOn");
-const { StateCounts } = await import("./StateCounts");
-const { CollapseAllButton, FoldChevron } = await import("./FoldToggle");
 
 const line = (tag: string, title: string, state: string, extra: Record<string, unknown> = {}) => {
   const s = sess(tag, title, state, 1, { started_by_viewer: true, mine: true, ...extra }) as any;
@@ -97,80 +92,6 @@ describe("HelpingOnStrip cap", () => {
     try {
       expect(shown(page.container)).toHaveLength(5);
       expect(page.container.querySelector("[data-helping-more]")).toBeNull();
-    } finally { await page.unmount(); }
-  });
-});
-
-describe("StateCounts", () => {
-  test("nothing when every count is zero", async () => {
-    const page = await mount(<StateCounts counts={{ needs_you: 0, working: 0, dormant: 0 }} who="you" />);
-    try { expect(page.container.querySelector("[data-state-counts]")).toBeNull(); } finally { await page.unmount(); }
-  });
-
-  test("zero omitted, each count its mark and number, named in words; plain without onPick", async () => {
-    const page = await mount(<StateCounts counts={{ needs_you: 2, working: 0, dormant: 1 }} who="Ashot" />);
-    try {
-      const counts = [...page.container.querySelectorAll<HTMLElement>("[data-state-count]")];
-      expect(counts.map((c) => c.dataset.stateCount)).toEqual(["needs_you", "dormant"]);
-      expect(counts.map((c) => c.getAttribute("aria-label"))).toEqual(["2 need Ashot", "1 sleeping"]);
-      expect(counts.map((c) => c.textContent)).toEqual(["2", "1"]);
-      expect(counts[0].querySelector('[data-status-mark="needs_you"]')).not.toBeNull();
-      expect(counts[1].querySelector('[data-status-mark="dormant"]')).not.toBeNull();
-      expect(page.container.querySelector("button")).toBeNull();
-      // One tooltip per count: its words (the marks inside are quiet).
-      expect(counts.map((c) => c.title)).toEqual(["2 need Ashot", "1 sleeping"]);
-    } finally { await page.unmount(); }
-  });
-
-  test("with onPick each count is a button that gets its kind; the viewer's read 'you'", async () => {
-    const picked: string[] = [];
-    const page = await mount(<StateCounts counts={{ needs_you: 1, working: 3, dormant: 0 }} who="you" onPick={(k) => picked.push(k)} />);
-    try {
-      const buttons = [...page.container.querySelectorAll<HTMLButtonElement>("button[data-state-count]")];
-      expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["1 needs you", "3 working"]);
-      await act(async () => { buttons[1].click(); buttons[0].click(); });
-      expect(picked).toEqual(["working", "needs_you"]);
-    } finally { await page.unmount(); }
-  });
-});
-
-describe("FoldToggle", () => {
-  function Heading() {
-    const [folded, setFolded] = React.useState(false);
-    return <FoldChevron folded={folded} onToggle={() => setFolded((f) => !f)} label="Codecast" />;
-  }
-  function All({ layout = "wide" }: { layout?: "wide" | "phone" }) {
-    const [all, setAll] = React.useState(false);
-    return <CollapseAllButton allFolded={all} onToggle={() => setAll((f) => !f)} layout={layout} />;
-  }
-
-  test("the chevron folds and unfolds its heading, saying which", async () => {
-    const page = await mount(<Heading />);
-    try {
-      const b = page.container.querySelector("[data-fold-toggle]") as HTMLButtonElement;
-      expect(b.getAttribute("aria-expanded")).toBe("true");
-      expect(b.getAttribute("aria-label")).toBe("Collapse Codecast");
-      await act(async () => { b.click(); });
-      expect(b.getAttribute("aria-expanded")).toBe("false");
-      expect(b.getAttribute("aria-label")).toBe("Expand Codecast");
-    } finally { await page.unmount(); }
-  });
-
-  test("Collapse all becomes Expand all once pressed, printing its word on the wide layout", async () => {
-    const page = await mount(<All />);
-    try {
-      const b = page.container.querySelector("[data-collapse-all]") as HTMLButtonElement;
-      expect([b.getAttribute("aria-pressed"), b.getAttribute("aria-label"), b.textContent]).toEqual(["false", "Collapse all", "Collapse all"]);
-      await act(async () => { b.click(); });
-      expect([b.getAttribute("aria-pressed"), b.getAttribute("aria-label"), b.textContent]).toEqual(["true", "Expand all", "Expand all"]);
-    } finally { await page.unmount(); }
-  });
-
-  test("on the phone layout it is the icon alone, named by its label and tooltip", async () => {
-    const page = await mount(<All layout="phone" />);
-    try {
-      const b = page.container.querySelector("[data-collapse-all]") as HTMLButtonElement;
-      expect([b.textContent, b.getAttribute("aria-label"), b.title]).toEqual(["", "Collapse all", "Collapse all"]);
     } finally { await page.unmount(); }
   });
 });

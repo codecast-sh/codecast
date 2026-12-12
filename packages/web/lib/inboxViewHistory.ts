@@ -1,5 +1,5 @@
 // Browser-history integration for the inbox session panel's view settings —
-// the label/project filter chips and the view mode (by status / time / label).
+// the label/project filter terms and the Group and Sort.
 // These live in the store, not the URL, so without this a chip click is
 // invisible to back/forward. Each user-initiated change pushes a history entry
 // tagged `{ inboxView }` (alongside the existing `{ inboxId }` / `{ tabNav }`
@@ -11,21 +11,16 @@
 // re-apply in `withApplyingViewHistory` so those same setters don't push
 // again (and don't record a recents visit) while history is driving them.
 
-import type { InboxViewMode } from "../store/clientPrefsTypes";
+import type { InboxGroup, InboxSort } from "../store/clientPrefsTypes";
 
 export type InboxViewSnapshot = {
-  bucket: string | null;
-  project: string | null;
-  projectPath: string | null;
-  // Whether the active chip was in exclude mode ("everything but this").
-  // Optional: entries pushed before this field existed restore as include.
-  exclude?: boolean;
-  // Shift-added label terms beyond the head chip (store extraBucketFilters),
-  // each with its own polarity. Optional: older entries restore as none.
-  extras?: Array<{ id: string; exclude: boolean }>;
-  // Shift-added project terms beyond the head chip (store extraProjectFilters).
-  projectExtras?: Array<{ id: string; path: string | null; exclude: boolean }>;
-  mode: InboxViewMode;
+  // The whole filter, both axes (store/filterTerms), each term with its own
+  // polarity, in click order. Optional: an entry pushed before these existed
+  // restores as no filter.
+  labels?: Array<{ id: string; exclude: boolean }>;
+  projects?: Array<{ id: string; path: string | null; exclude: boolean }>;
+  group: InboxGroup;
+  sort: InboxSort;
 };
 
 let applying = false;
@@ -43,20 +38,19 @@ export function withApplyingViewHistory(fn: () => void) {
   }
 }
 
-// Elementwise: an extras list is ordered (click order), so order counts.
-// Serves both axes — a project term's path is derived from its id, so id +
-// polarity is the whole identity here too.
-export function sameFilterExtras(
-  a?: Array<{ id: string; exclude: boolean }>,
-  b?: Array<{ id: string; exclude: boolean }>,
+// Elementwise: a term list is ordered (click order), so order counts. A
+// project term's path is derived from its id, so id + polarity is the whole
+// identity on both axes.
+export function sameFilterTerms(
+  a?: ReadonlyArray<{ id: string; exclude: boolean }>,
+  b?: ReadonlyArray<{ id: string; exclude: boolean }>,
 ): boolean {
   const la = a ?? [], lb = b ?? [];
   return la.length === lb.length && la.every((t, i) => t.id === lb[i].id && !!t.exclude === !!lb[i].exclude);
 }
 
 export function sameInboxView(a: InboxViewSnapshot, b: InboxViewSnapshot): boolean {
-  return a.bucket === b.bucket && a.project === b.project && !!a.exclude === !!b.exclude &&
-    sameFilterExtras(a.extras, b.extras) && sameFilterExtras(a.projectExtras, b.projectExtras) && a.mode === b.mode;
+  return sameFilterTerms(a.labels, b.labels) && sameFilterTerms(a.projects, b.projects) && a.group === b.group && a.sort === b.sort;
 }
 
 // Push a traversable entry for a view-settings change. The CURRENT entry is

@@ -123,6 +123,17 @@ describe("threadStateView", () => {
 // The inbox owns who acts next. A surface that knows where the row files
 // passes it, and a pin claim the placement overrules shows no status: jx75e8s
 // sat under Needs You wearing "Dormant" after a wake turn left its pin stale.
+// Every surface reads its card line here, so a done pin the settle classifier
+// overruled (it files under Needs You) shows the classifier's line everywhere.
+test("threadStateView: an overruled done pin's card line is the classifier's", () => {
+  const pin = { thread_state: "Found the classes; all done", thread_state_at: NOW - 60_000, thread_state_msg_count: 10, thread_state_status: "done" };
+  expect(threadStateView({ ...pin, settle_verdict: "needs_input", idle_summary: "Choose whether to run the class search" }, 10, NOW)!.cardLine).toBe("Choose whether to run the class search");
+  expect(threadStateView({ ...pin, settle_verdict: "done", idle_summary: "Found them" }, 10, NOW)!.cardLine).toContain("Found the classes");
+  // No classifier line to show: the pin's line stays rather than nothing.
+  expect(threadStateView({ ...pin, settle_verdict: "needs_input" }, 10, NOW)!.cardLine).toContain("Found the classes");
+  expect(threadStateView({ ...pin, thread_state_status: "blocked", settle_verdict: "needs_input", idle_summary: "x" }, 10, NOW)!.cardLine).toContain("Found the classes");
+});
+
 describe("threadStateView: the placement overrules the declared status", () => {
   const pin = (status: string) => ({
     thread_state: "Waiting on typecheck",

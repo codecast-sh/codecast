@@ -128,8 +128,11 @@ function Item({ icon, title, meta, href, menu, focused, ...data }: { icon: React
   const body = (
     <>
       <span className="flex size-4 shrink-0 items-center justify-center">{icon}</span>
-      <span data-item-title className={cn("min-w-0 truncate text-ui text-sol-text", TITLE_WRAP)}>{title}</span>
-      {meta && <span className="shrink-0 whitespace-nowrap text-meta text-sol-text-dim">{meta}</span>}
+      {/* In a narrow column the meta drops under the title rather than squeezing it. */}
+      <span className="flex min-w-0 flex-1 items-center gap-x-2 [@container(max-width:40rem)]:flex-wrap">
+        <span data-item-title className={cn("min-w-0 truncate text-ui text-sol-text", TITLE_WRAP)}>{title}</span>
+        {meta && <span className="shrink-0 whitespace-nowrap text-meta text-sol-text-dim">{meta}</span>}
+      </span>
     </>
   );
   return (

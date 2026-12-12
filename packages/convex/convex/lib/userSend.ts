@@ -11,13 +11,16 @@ import {
   isTestArtifactPath,
   parseTaskCommentMessage,
   parseDecisionAnswer,
+  parseSlashCommand,
   parseUserMessage,
   stripMentionContext,
 } from "@codecast/shared/contracts";
+import { taskSpawnLead } from "@codecast/shared/tasks";
 import { PIN_TURN_SLACK_MS } from "@codecast/shared/contracts/inboxPlacement";
 import { isStickyEligible, stickyPromptContent } from "../../../web/lib/stickyPrompt";
 import { commandExpansionName } from "../../../web/lib/conversationProcessor";
 import { isFlowPressMessage } from "../../../web/lib/line/flowMessages";
+import { isClientCommand } from "../../../web/lib/builtinCommands";
 import { countSessionSend } from "./sessionSendDaily";
 
 // Human-send detection + the per-day counters behind the "Typed" and "Words"
@@ -87,14 +90,32 @@ export function isPressedMessage(content: string): boolean {
   return isHuddleFeedNotice(content) || isFlowPressMessage(content) || SETUP_CONTINUE_LINES.has(content.trim());
 }
 
+// A skill or prompt command the person typed with an ask after it
+// ("/design <ask>"), in the composer's shape or Claude Code's tagged one: its
+// arguments are their typing. Null for anything else: a bare command
+// ("/clear"), and any command the agent client runs itself, whose arguments
+// are a setting and often a press ("/effort high" from the model picker).
+function slashCommandAsk(content: string): { name: string; args: string } | null {
+  const t = content.trim();
+  if (!(t.startsWith("/") || /^<command-(?:name|message)>/.test(t))) return null;
+  const command = parseSlashCommand(t);
+  return command?.args && !isClientCommand(command.name) ? command : null;
+}
+
 // The part of a send its person wrote: the text of a decision answer, the
-// note above a huddle excerpt, the body of a message typed into someone
-// else's session (<user-message from=…>), otherwise the whole message.
+// note above a huddle excerpt, the lead typed above a task's brief at the
+// palette's Start, a slash command with its ask, the body of a message typed
+// into someone else's session (<user-message from=…>), otherwise the whole
+// message.
 export function ownText(content: string): string {
   const decision = parseDecisionAnswer(content);
   if (decision?.id) return decision.answer;
   const note = huddleExcerptNote(content);
   if (note !== null) return note;
+  const lead = taskSpawnLead(content);
+  if (lead !== null) return lead;
+  const command = slashCommandAsk(content);
+  if (command) return `/${command.name} ${command.args}`;
   return parseUserMessage(content)?.body.trim() ?? content;
 }
 
@@ -103,9 +124,16 @@ const wordCount = (s: string) => s.split(/\s+/).filter(Boolean).length;
 // The words a person typed in a user-role message, or null when the message
 // is not a send. A message that is only a paste is a send of zero words.
 // A tagged decision answer counts here by its text; whether the person typed
-// it or picked an option is on the decision row (decisionOf).
+// it or picked an option is on the decision row (decisionOf). A task's brief
+// counts by the lead its launcher typed above it, and a slash command by its
+// ask; the brief and the command's name are not typing.
 export function typedWords(content: string | undefined): number | null {
-  if (!content || isUserMessageNoise(content) || isPressedMessage(content)) return null;
+  if (!content) return null;
+  const lead = taskSpawnLead(content);
+  if (lead !== null) return lead ? wordCount(lead.replace(PASTED_BLOCK_RE, "")) : null;
+  const command = slashCommandAsk(content);
+  if (command) return wordCount(command.args.replace(PASTED_BLOCK_RE, ""));
+  if (isUserMessageNoise(content) || isPressedMessage(content)) return null;
   if (parseDecisionAnswer(content)?.id) return wordCount(ownText(content).replace(PASTED_BLOCK_RE, ""));
   const note = huddleExcerptNote(content);
   if (note !== null) return note ? wordCount(note.replace(PASTED_BLOCK_RE, "")) : null;
@@ -140,6 +168,30 @@ type SendAt = { conversation_id: Id<"conversations">; message_id: Id<"messages">
 
 export function queuedBy(pending: { human?: boolean } | null | undefined): SendMessage["queued"] {
   return pending ? (pending.human ? "person" : "program") : undefined;
+}
+
+// A loop's wakeup or a scheduled task: Claude Code writes the prompt it fires
+// ("/loop <args>", or the prompt itself) as a plain user row tens of ms after a
+// system row marking the fire, and nothing on the user row says so. A user row
+// right behind such a row is the scheduler's send, never the person's.
+const SCHEDULER_FIRE_SUBTYPES = new Set(["scheduled_task_fire", "scheduled_task_prompt"]);
+const SCHEDULER_FIRE_WINDOW_MS = 2_000;
+export async function sendQueuedBy(
+  ctx: { db: any },
+  conversationId: Id<"conversations">,
+  pending: { human?: boolean } | null | undefined,
+  msg: Pick<SendMessage, "role" | "tool_results">,
+  timestamp: number,
+): Promise<SendMessage["queued"]> {
+  const queued = queuedBy(pending);
+  if (queued || msg.role !== "user" || (msg.tool_results && msg.tool_results.length > 0)) return queued;
+  const fires = await ctx.db
+    .query("messages")
+    .withIndex("by_conversation_role_timestamp", (q: any) =>
+      q.eq("conversation_id", conversationId).eq("role", "system").gte("timestamp", timestamp - SCHEDULER_FIRE_WINDOW_MS).lte("timestamp", timestamp),
+    )
+    .take(10);
+  return fires.some((m: any) => SCHEDULER_FIRE_SUBTYPES.has(m.subtype)) ? "program" : undefined;
 }
 
 // A session a program started: a subagent, a spawned worker, a workflow or

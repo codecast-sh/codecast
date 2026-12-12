@@ -12,7 +12,7 @@ import crons from "./crons";
 import { performSetThreadState } from "./conversations";
 import { patchTask } from "./lib/taskWrite";
 import { priorityPassRequest } from "./lib/priorityPass";
-import { PASS_DEBOUNCE_MS, PASS_MAX_WAIT_MS, passActivity, passOn } from "./lib/priorityPassSchedule";
+import { PASS_AFTER_CALL_MS, PASS_DEBOUNCE_MS, PASS_MAX_WAIT_MS, passActivity, passOn } from "./lib/priorityPassSchedule";
 import { askClassifier, classifierOn } from "./lib/priorityClassifierHook";
 import { inheritLink, linkFromPlan, linkFromTask, linkSession, pullRequestMoved, taskStatusChanged } from "./lib/priorityLinks";
 import { passAllowedAt } from "./priorityPassSchedule";
@@ -66,6 +66,30 @@ async function fireAt(w: World, at: number): Promise<string> {
   await settle(w);
   return out;
 }
+
+describe("a call's summary", () => {
+  test("its final summary asks each person in the call for a pass PASS_AFTER_CALL_MS later and marks when it landed; a live recap asks nothing", async () => {
+    const w = await world();
+    const now = Date.UTC(2026, 11, 8, 18);
+    setSystemTime(new Date(now));
+    const call = await w.t.run((ctx) => ctx.db.insert("transcripts", {
+      room_key: "test:room", team_id: w.acme, started_by: w.ana, status: "live", started_at: now - H, routes: [], last_seq: 0,
+      summary_status: "pending", summary_at: now - 30 * MIN, participants: [{ id: String(w.ana), name: "Ana" }, { id: String(w.ben), name: "Ben" }, { id: "guest-1", name: "Guest" }],
+    } as any));
+
+    await w.t.mutation(fn.transcripts.setSummary, { transcript_id: call, summary_status: "done", summary: "recap", action_items: ["Ana: ship it"], rolling: true });
+    await settle(w);
+    expect(await w.t.run((ctx) => ctx.db.query("priority_pass_schedules").collect())).toEqual([]);
+
+    await w.t.run((ctx) => ctx.db.patch(call, { status: "ended", ended_at: now }));
+    await w.t.mutation(fn.transcripts.setSummary, { transcript_id: call, summary_status: "done", summary: "what we said", action_items: ["Ana: ship it"] });
+    await settle(w);
+    expect((await w.t.run((ctx) => ctx.db.get(call)))?.summary_at).toBe(now);
+    expect((await scheduleOf(w, w.ana, w.team))?.due_at).toBe(now + PASS_AFTER_CALL_MS);
+    expect((await scheduleOf(w, w.ben, w.team))?.due_at).toBe(now + PASS_AFTER_CALL_MS);
+    expect(await w.t.run((ctx) => ctx.db.query("priority_pass_schedules").collect())).toHaveLength(2);
+  });
+});
 
 describe("debounce", () => {
   test("several asks in a burst become one pass, PASS_DEBOUNCE_MS after the last", async () => {

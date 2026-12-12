@@ -219,7 +219,7 @@ export function SimulatorPane() {
             <RotateCw className="w-3 h-3" />
           </PaneButton>
         )}
-        {leafId && <PaneControls onExpand={() => stageExpand(leafId)} onClose={() => stageClose(leafId)} />}
+        {leafId && <PaneControls leafId={leafId} onExpand={() => stageExpand(leafId)} onClose={() => stageClose(leafId)} />}
       </div>
 
       <div className="relative flex-1 min-h-0 bg-sol-bg-inset">

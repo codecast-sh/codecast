@@ -12,7 +12,7 @@ beforeEach(() => {
   calls.length = 0;
   useInboxStore.setState({
     sessions: {}, conversations: {}, buckets: {}, bucketAssignments: {}, pending: {},
-    pendingSessionCreates: {}, activeBucketFilter: null, chipFilterExclude: false,
+    pendingSessionCreates: {}, activeBucketFilter: null, bucketFilterExclude: false, projectFilterExclude: false,
   });
   useInboxStore.getState()._setDispatch(async (action, args, _patches, result) => {
     calls.push({ action, args, result });

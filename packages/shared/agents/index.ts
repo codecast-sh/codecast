@@ -10,7 +10,7 @@
 //   name: reviewer
 //   description: Reviews a diff for correctness and spec adherence
 //   agent: codex
-//   model: gpt-5.5
+//   model: gpt-6.2-sol
 //   effort: high
 //   tools: read, grep, bash
 //   disallowedTools: Write, Edit

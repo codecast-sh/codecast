@@ -362,10 +362,20 @@ export function fileShipsTo(t: TargetPaths, file: string): boolean {
   return (!t.paths?.length || hit(t.paths)) && !(t.unless?.length && hit(t.unless));
 }
 
-/** Whether a commit ships to a target: it touches a file the target ships. A commit whose files are unknown counts. */
+/**
+ * Whether a commit ships to a target: it touches a file the target ships. A commit whose files are unknown (null)
+ * counts; one known to change no file (`[]`, an empty merge whose work landed in an earlier commit) ships nowhere.
+ */
 export function commitTouchesTarget(t: TargetPaths, files: readonly string[] | null | undefined): boolean {
-  if ((!t.paths?.length && !t.unless?.length) || !files?.length) return true;
+  if (files == null) return true;
+  if (!files.length) return false;
+  if (!t.paths?.length && !t.unless?.length) return true;
   return files.some((f) => fileShipsTo(t, f));
+}
+
+/** A commit row's file names for commitTouchesTarget: null when they were never recorded, `[]` for an empty commit. */
+export function commitRowFiles(c: { files?: ReadonlyArray<{ filename: string }> | null }): string[] | null {
+  return c.files ? c.files.map((f) => f.filename) : null;
 }
 
 /** A target as far as its releases' version bumps: its name and the paths it ships. */

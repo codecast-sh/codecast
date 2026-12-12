@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildFollowThrough, likelyTaskForItem, splitAsk, sweepCallNumbers, taskForItem } from "../followThrough";
+import { buildFollowThrough, likelyTaskForItem, splitAsk, stillAllocating, sweepCallNumbers, taskForItem, type CallPriorityRow } from "../followThrough";
 
 describe("followThrough", () => {
   test("only the same words count an ask as filed; a reworded title is a guess", () => {
@@ -58,5 +58,48 @@ describe("followThrough", () => {
     expect(fc.items[4].askedOf).toBe("Jo");
     expect(fc.items[5].guess._id).toBe("t1");
     expect(fc.sweepDocs.map((d) => d._id)).toEqual(["d1"]);
+  });
+
+  describe("what each call became on whose priorities list", () => {
+    const call = {
+      _id: "c1", short_id: "cl-9", status: "ended", summary_status: "done", summary: "talked", ended_at: 1_000, summary_at: 1_100,
+      participants: [{ id: "u-jason", name: "Jason Benn" }, { id: "u-cam", name: "Cam" }, { id: "u-sam", name: "Samvit" }, { id: "guest-1", name: "Guest" }],
+      action_items: ["Jason: ship the calls board", "Cam: pass the securities exam", "Samvit: take on paid ads"],
+    };
+    const task = { _id: "t1", short_id: "ct-5", from_call: "c1", title: "Samvit: take on paid ads", status: "open", created_at: 1 };
+    const pri = (over: Partial<CallPriorityRow>): CallPriorityRow => ({ _id: over.short_id!, title: "T", status: "active", rank: 1, user_id: "u-jason", owner: "Jason Benn", steps: [], ...over } as CallPriorityRow);
+    const board = pri({ short_id: "pri-1", title: "Calls board", rank: 2, call_items: [{ call: "c1", item: "jason: Ship the calls board" }] });
+    const inbox = pri({ short_id: "pri-2", title: "Inbox", rank: 1, call_items: [{ call: "c1", item: "Jason: ship the calls board" }] });
+    const ads = pri({ short_id: "pri-3", title: "Ads", rank: 3, user_id: "u-sam", owner: "Samvit", steps: [{ key: "s1", title: "x", tier: "critical", tier_set_by: "pass", refs: [{ kind: "task", id: "ct-5" }], done: false }] });
+    const elsewhere = pri({ short_id: "pri-4", title: "Other call", call_items: [{ call: "c2", item: "Jason: ship the calls board" }] });
+
+    test("each ask sits under each person's best-ranked priority that took it up (its words cited, or its task on a milestone), owner by owner; the rest go last, and the call names who is still allocating", () => {
+      const samBoard = pri({ short_id: "pri-5", title: "Sam's board", rank: 4, user_id: "u-sam", owner: "Samvit", call_items: [{ call: "c1", item: "Jason: ship the calls board" }] });
+      const [fc] = buildFollowThrough([call], [task], [], [], [board, inbox, ads, elsewhere, samBoard], { "u-jason": 2_000, "u-sam": 2_000, "u-cam": 500 });
+      const byTitle = (t: string) => fc.items.find((i) => i.title.includes(t))!;
+      expect(byTitle("calls board").priorities.map((p) => p.short_id)).toEqual(["pri-2", "pri-1", "pri-5"]);
+      expect(fc.groups.map((g) => [g.priority?.short_id ?? null, g.items.map((i) => i.title)])).toEqual([
+        ["pri-2", ["ship the calls board"]],
+        ["pri-3", ["Samvit: take on paid ads"]],
+        ["pri-5", ["ship the calls board"]],
+        [null, ["pass the securities exam"]],
+      ]);
+      expect(fc.allocating).toEqual(["Cam"]);
+    });
+
+    test("a call no priority took anything from has one ungrouped group", () => {
+      const [fc] = buildFollowThrough([call], [], [], [], [elsewhere], {});
+      expect(fc.groups.map((g) => [g.priority, g.items.length])).toEqual([[null, 3]]);
+    });
+
+    test("still allocating: while the summary is written, or once it landed past how far the person's pass has read; never for someone with no pass or an empty summary", () => {
+      expect(stillAllocating(call, "u-cam", { "u-cam": 1_099 })).toBe(true);
+      expect(stillAllocating(call, "u-cam", { "u-cam": 1_100 })).toBe(false);
+      expect(stillAllocating(call, "u-cam", {})).toBe(false);
+      expect(stillAllocating({ ...call, summary_status: "pending" }, "u-cam", { "u-cam": 5_000 })).toBe(true);
+      expect(stillAllocating({ ...call, summary_status: "failed" }, "u-cam", { "u-cam": 0 })).toBe(false);
+      expect(stillAllocating({ ...call, summary: "", action_items: [] }, "u-cam", { "u-cam": 0 })).toBe(false);
+      expect(stillAllocating({ ...call, summary_at: null }, "u-cam", { "u-cam": 999 })).toBe(true);
+    });
   });
 });

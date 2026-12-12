@@ -32,6 +32,7 @@ import { RoundStrip } from "./RoundStrip";
 import { HandToAgentReview } from "./HandToAgent";
 import { isConvexId } from "../../lib/entityLinks";
 import { ReactionEmojiField } from "./ReactionEmojiField";
+import { bridge } from "../../lib/desktop";
 // One chat message.
 //
 // The row is a two column grid: a fixed gutter (--ch-gutter in chat.css) and the body. When a message
@@ -167,6 +168,8 @@ export const ChatMessage = memo(function ChatMessage({
   const { author, agentStatus } = message;
   const [menuOpen, setMenuOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  // Bumped to open the OS emoji panel again on a picker that is already open.
+  const [pickerRound, setPickerRound] = useState(0);
   const [editing, setEditing] = useState(false);
   const [handing, setHanding] = useState(false);
   const [draft, setDraft] = useState(message.content);
@@ -599,7 +602,12 @@ export const ChatMessage = memo(function ChatMessage({
               aria-expanded={pickerOpen}
               onClick={() => {
                 setMenuOpen(false);
-                setPickerOpen((v) => !v);
+                // In the desktop app the picker is the OS panel alone, which
+                // closes on its own (Escape, a pick) while our invisible field
+                // stays open: a press then opens the panel again rather than
+                // closing a picker nobody can see.
+                if (pickerOpen && bridge("call")) setPickerRound((r) => r + 1);
+                else setPickerOpen((v) => !v);
               }}
             >
               <SmilePlus className="w-3.5 h-3.5" />
@@ -636,7 +644,7 @@ export const ChatMessage = memo(function ChatMessage({
 
           {pickerOpen && (
             <div ref={placeToolsPopover} className="ch-emoji-picker">
-              <ReactionEmojiField onPick={react} />
+              <ReactionEmojiField key={pickerRound} onPick={react} />
             </div>
           )}
 

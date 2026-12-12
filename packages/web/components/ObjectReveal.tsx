@@ -49,6 +49,7 @@ import {
 } from "../lib/revealHost";
 import { revealWheelGoesToParent } from "../lib/revealWheel";
 import { parseMessageHash } from "../lib/messageHash";
+import { PaneStripSlotCtx } from "./stage/paneStripSlot";
 
 export type { RevealTarget } from "../lib/revealHost";
 
@@ -528,7 +529,10 @@ function RevealBand({ reveal }: { reveal: OpenReveal }) {
           ) : sessionId ? (
             <SessionPane sessionId={sessionId} targetMessageId={targetMessageId} />
           ) : (
-            <RoutePane tabId={tab?.tabId ?? "reveal"} path={path} isActive={tab?.isActive ?? true} navigate={navigate} />
+            // The revealed page's header stays in the band (hidden there), never in the host pane's strip.
+            <PaneStripSlotCtx.Provider value={undefined}>
+              <RoutePane tabId={tab?.tabId ?? "reveal"} path={path} isActive={tab?.isActive ?? true} navigate={navigate} />
+            </PaneStripSlotCtx.Provider>
           )}
         </ErrorBoundary>
         </RevealInBandCtx.Provider>

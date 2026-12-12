@@ -459,6 +459,9 @@ export type VoiceMirror = {
      *  (callMedia.guestMediaOf): a guest has no seat to say either. Absent
      *  from an older host. */
     guests?: GuestMedia[];
+    /** The room another device of mine took from the host (the call slice's
+     *  `onOtherDevice`). Absent from an older host. */
+    onOtherDevice?: { roomKey: string; at: number } | null;
   };
 };
 

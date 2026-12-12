@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import type { PriorityStep } from "@codecast/shared/contracts/priorities";
 import {
-  behindLabel, listMeta, listRows, passDue, milestoneStartHref, nextPassLabel, ownerGroups, paintDrop, paintMerge, paintMove, paintSessionMove, paintSessionNotThis, paintStatus, paintStepDone, paintTier, paintUndoStepDone, pastBadge, prioritySig,
+  behindLabel, listMeta, listRows, passDue, milestoneStartHref, nextPassLabel, ownerGroups, paintArchive, paintDrop, paintMerge, paintPriorityDone, paintSnooze, snoozePresets, wakesLabel, paintMove, paintSessionMove, paintSessionNotThis, paintStatus, paintStepDone, paintTier, paintUndoStepDone, pastBadge, prioritySig,
   withLiveRanks, writeOrRestore,
   type PriorityRow,
 } from "../priorities";
@@ -224,16 +224,60 @@ describe("the store actions' paints", () => {
     expect(held.status).toBe("active");
   });
 
-  test("set aside leaves the ranking; restore comes back last", () => {
+  test("stash leaves the ranking; restore comes back last", () => {
     const rows = fresh();
     paintStatus(rows, "pri-1", "set_aside");
     expect(ids(ownerGroups(rows)[0].active)).toEqual(["pri-2", "pri-3"]);
     expect(ids(ownerGroups(rows)[0].past)).toEqual(["pri-1"]);
-    const back = [...fresh(), row("pri-6", { status: "quiet" })];
+    const back = [...fresh(), row("pri-6", { status: "set_aside" })];
     paintStatus(back, "pri-6", "active");
     expect(ids(ownerGroups(back)[0].active)).toEqual(["pri-1", "pri-2", "pri-3", "pri-6"]);
     // Restored with the place after every ranked one, as the server writes it: no active priority is left without a place.
     expect(back.find((r) => r.short_id === "pri-6")!.ai_rank).toBe(4);
+  });
+
+  test("restore keeps the place of a quiet or sleeping one, and clears a close and a hide", () => {
+    const quiet = [...fresh().map((r) => (r.short_id === "pri-2" ? { ...r, status: "quiet" as const } : r))];
+    paintStatus(quiet, "pri-2", "active");
+    expect(ids(ownerGroups(quiet)[0].active)).toEqual(["pri-1", "pri-2", "pri-3"]);
+    expect(quiet.find((r) => r.short_id === "pri-2")!.status_set_by).toBe("person");
+    const asleep = fresh().map((r) => (r.short_id === "pri-1" ? { ...r, snoozed_until: Date.now() + 3_600_000 } : r));
+    expect(ids(ownerGroups(asleep)[0].sleeping)).toEqual(["pri-1"]);
+    expect(ids(ownerGroups(asleep)[0].active)).toEqual(["pri-2", "pri-3"]);
+    paintStatus(asleep, "pri-1", "active");
+    expect(asleep.find((r) => r.short_id === "pri-1")!.snoozed_until).toBeUndefined();
+    expect(ids(ownerGroups(asleep)[0].active)).toEqual(["pri-1", "pri-2", "pri-3"]);
+    const closed = fresh();
+    paintPriorityDone(closed.find((r) => r.short_id === "pri-2")!, 1000, true);
+    paintArchive(closed.find((r) => r.short_id === "pri-2")!, true);
+    expect(closed.find((r) => r.short_id === "pri-2")).toMatchObject({ status: "done", abandoned: true, archived: true });
+    paintStatus(closed, "pri-2", "active");
+    expect(closed.find((r) => r.short_id === "pri-2")).toMatchObject({ status: "active", abandoned: undefined, archived: undefined, done_at: null });
+  });
+
+  test("a sleeping priority holds no rank and leaves no gap; it wakes into its place when the time passes", () => {
+    const at = Date.now() + 3_600_000;
+    const rows = fresh().map((r) => (r.short_id === "pri-2" ? { ...r, snoozed_until: at } : r));
+    const ranks = (list: PriorityRow[]) => Object.fromEntries(withLiveRanks(list).map((r) => [r.short_id, r.rank]));
+    expect(ranks(rows)).toMatchObject({ "pri-1": 1, "pri-2": null, "pri-3": 2 });
+    const realNow = Date.now;
+    Date.now = () => at + 1;
+    try {
+      expect(ranks(rows)).toMatchObject({ "pri-1": 1, "pri-2": 2, "pri-3": 3 });
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  test("snooze sets the wake on an active row only; null wakes it", () => {
+    const [a] = fresh();
+    paintSnooze(a, 5_000);
+    expect(a.snoozed_until).toBe(5_000);
+    paintSnooze(a, null);
+    expect(a.snoozed_until).toBeUndefined();
+    const stashed = row("pri-9", { status: "set_aside" });
+    paintSnooze(stashed, 5_000);
+    expect(stashed.snoozed_until).toBeUndefined();
   });
 });
 
@@ -287,11 +331,32 @@ describe("steps", () => {
   });
 });
 
-test("finished reads won, quiet and set aside say so", () => {
+test("finished reads won (or closed), idle and stashed say so", () => {
   const day = new Date(2026, 10, 19, 12).getTime();
   expect(pastBadge({ status: "done", done_at: day, last_active_at: 0 })).toBe("✓ Done Nov 19");
-  expect(pastBadge({ status: "quiet", done_at: null, last_active_at: day })).toBe("Quiet since Nov 19");
-  expect(pastBadge({ status: "set_aside", done_at: null, last_active_at: day })).toBe("Set aside");
+  expect(pastBadge({ status: "done", done_at: day, last_active_at: 0, abandoned: true })).toBe("✕ Closed Nov 19");
+  expect(pastBadge({ status: "quiet", done_at: null, last_active_at: day })).toBe("Idle since Nov 19");
+  expect(pastBadge({ status: "set_aside", done_at: null, last_active_at: day })).toBe("Stashed");
+});
+
+test("a sleeping row says when it wakes", () => {
+  const now = new Date(2026, 11, 12, 14).getTime();
+  expect(wakesLabel(new Date(2026, 11, 12, 17).getTime(), now)).toBe("Wakes today 5 PM");
+  expect(wakesLabel(new Date(2026, 11, 13, 9).getTime(), now)).toBe("Wakes tomorrow 9 AM");
+  expect(wakesLabel(new Date(2026, 11, 14, 9).getTime(), now)).toBe("Wakes Mon Dec 14");
+  expect(wakesLabel(new Date(2027, 0, 12, 9).getTime(), now)).toBe("Wakes Tue Jan 12 2027");
+});
+
+test("snooze presets: tomorrow and next Monday at 9am, two weeks and a month on", () => {
+  const now = new Date(2026, 11, 12, 14).getTime(); // a Saturday
+  const p = Object.fromEntries(snoozePresets(now).map((x) => [x.key, new Date(x.until)]));
+  expect([p.tomorrow.getDate(), p.tomorrow.getHours()]).toEqual([13, 9]);
+  expect([p.monday.getDay(), p.monday.getDate(), p.monday.getHours()]).toEqual([1, 14, 9]);
+  expect(p["2w"].getTime() - now).toBe(14 * 86_400_000);
+  expect([p.month.getMonth(), p.month.getDate()]).toEqual([0, 12]);
+  // From a Monday, next Monday is a week on.
+  const monday = new Date(2026, 11, 14, 8).getTime();
+  expect(new Date(snoozePresets(monday)[1].until).getDate()).toBe(21);
 });
 
 describe("the pass's timing", () => {

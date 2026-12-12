@@ -17,7 +17,7 @@ import { SAFE_MODE_DENY_RULES, SAFE_MODE_MANDATE, definitionLaunchFlags } from "
 import { resolveAgentLaunch, type AgentDefinitionSpec } from "@codecast/shared/contracts";
 import { precheckFingerprint, runTriggerPrecheck } from "./precheckRunner.js";
 import { buildTriggerFrame } from "./triggerFrame.js";
-import { describeTriggerPrecheckFailure, judgeTriggerPrecheck, precheckMessageBlock, triggerFiringContinues, triggerFiringSource, triggerPrecheckApplies, triggerPrecheckMode, triggerLifecycleInstructions, STASHED_RUN_NOTE, TRIGGER_PRECHECK_STATE_ENV } from "@codecast/shared/contracts";
+import { describeTriggerPrecheckFailure, judgeTriggerPrecheck, precheckMessageBlock, triggerFiringContinues, triggerFiringSource, triggerPrecheckApplies, triggerPrecheckMode, triggerLifecycleInstructions, STASHED_RUN_NOTE, TRIGGER_PRECHECK_STATE_ENV, type TriggerFiringSource, type TriggerPrecheckMode, type TriggerPrecheckResult } from "@codecast/shared/contracts";
 
 const ENRICHED_PATH = [process.env.PATH, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].filter(Boolean).join(":");
 const _execAsync = promisify(exec);
@@ -617,17 +617,23 @@ export class TaskScheduler {
     const source = claimed?.last_run_source ?? triggerFiringSource(task.schedule_type);
     if (!triggerPrecheckApplies(source)) return false;
 
-    // The gate is an optimization, not a fence, so it only speaks where it can
-    // speak truthfully. Run it somewhere else and "has this checkout moved?"
-    // answers about the wrong directory — worse than not asking. The missing
-    // checkout itself is already handled downstream (the spawn path fails
-    // loudly; an inject run is delivered by the server, wherever it lives).
+    // The gate only speaks where it can speak truthfully: run somewhere else and
+    // "has this checkout moved?" answers about the wrong directory. When its
+    // directory is not on this device it fails closed like any gate that could
+    // not run, and the skip names the directory. A trigger bound to one device
+    // with another machine's path (tr-18247: the Mac mini, /home/ubuntu) used to
+    // run ungated here and wake its session on every firing.
     const cwd = task.project_path || process.env.HOME;
-    if (!cwd || !fs.existsSync(cwd)) {
-      this.log(`Precheck for task "${task.title}" has no directory to run in (${task.project_path}) — running ungated`, "warn");
-      return false;
-    }
     const mode = triggerPrecheckMode(gate.precheck_mode);
+    if (!cwd || !fs.existsSync(cwd)) {
+      const missing: TriggerPrecheckResult = {
+        command: gate.precheck,
+        timedOut: false,
+        durationMs: 0,
+        error: `its directory ${cwd ?? "(none)"} does not exist on this device`,
+      };
+      return this.recordPrecheckSkip(task, source, missing, describeTriggerPrecheckFailure(missing), gate.precheck_state, mode);
+    }
     if (mode !== "exit" && triggerFiringContinues(gate)) {
       this.log(`Running "${task.title}" ungated: it continues a firing its precheck already woke`);
       return false;
@@ -651,10 +657,14 @@ export class TaskScheduler {
       return false;
     }
 
-    const reason = verdict.reason ?? describeTriggerPrecheckFailure(result);
+    return this.recordPrecheckSkip(task, source, result, verdict.reason ?? describeTriggerPrecheckFailure(result), verdict.state, mode);
+  }
+
+  /** Records a firing the gate refused; returns true, the caller's "stop here". */
+  private async recordPrecheckSkip(task: any, source: TriggerFiringSource, result: TriggerPrecheckResult, reason: string, state: string | undefined, mode: TriggerPrecheckMode): Promise<true> {
     this.log(`Skipping ${source} run of task "${task.title}": ${reason}`);
     await this.untilAnswered(`record the skip of task ${task._id}`, () =>
-      this.syncService.skipTaskRun(task._id, this.daemonId, result, reason, source, verdict.state, mode),
+      this.syncService.skipTaskRun(task._id, this.daemonId, result, reason, source, state, mode),
     ).catch(() => {});
     return true;
   }

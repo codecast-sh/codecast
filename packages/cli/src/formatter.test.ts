@@ -683,13 +683,13 @@ describe("formatReadResult with a shared short id", () => {
 });
 
 // Under the owners model (team feature session_owners) a wait an agent owner
-// answers is the agent's: `cast sessions` files it under WORKING, "with
+// answers is the agent's: `cast sessions` files it under DORMANT, "with
 // @role", while work_state stays the session's own for agents watching it.
-describe("formatMonitor files an agent-answered wait under WORKING", () => {
-  test("with_owner moves the row from NEEDS YOU to WORKING and names the owner; without it the row is NEEDS YOU", () => {
+describe("formatMonitor files an agent-answered wait under DORMANT", () => {
+  test("with_owner moves the row from NEEDS YOU to DORMANT and names the owner; without it the row is NEEDS YOU", () => {
     const waiting = session({ work_state: "needs_input" });
-    const withOwner = strip(formatMonitor(result([{ ...waiting, with_owner: "@growth" }], { needs_input: 0, working: 1 })));
-    expect(withOwner).toContain("WORKING (1)");
+    const withOwner = strip(formatMonitor(result([{ ...waiting, with_owner: "@growth" }], { needs_input: 0, dormant: 1 })));
+    expect(withOwner).toContain("DORMANT (1)");
     expect(withOwner).not.toContain("NEEDS YOU");
     expect(withOwner).toContain("with @growth");
     const plain = strip(formatMonitor(result([waiting], { needs_input: 1 })));

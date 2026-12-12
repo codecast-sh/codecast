@@ -40,7 +40,8 @@ export type OrgLensSources = {
   // with it.
   sessions: Record<string, InboxSession>;
 };
-export type OrgLensGroup = { key: string; label: string; items: InboxSession[]; roleId?: string; userId?: string; image?: string };
+// `lead`: the first item is the role's standing session, which opens the group whatever the sort.
+export type OrgLensGroup = { key: string; label: string; items: InboxSession[]; roleId?: string; userId?: string; image?: string; lead?: boolean };
 
 export type OrgLensState = {
   tasks: OrgLensSources["tasks"];
@@ -181,7 +182,7 @@ export function groupSessionsForOrgLens(
           const lead = (leadId && byKey.get(roleId)?.find((x) => x._id === leadId)) || (leadId ? src.sessions[leadId] : undefined);
           const leadRow = lead && !lead.is_pinned && !lead.inbox_killed_at ? [lead] : [];
           const list = [...leadRow, ...rest];
-          return list.length ? [{ key: roleId, label: role.name, items: list, roleId }] : [];
+          return list.length ? [{ key: roleId, label: role.name, items: list, roleId, lead: leadRow.length > 0 }] : [];
         }),
         ...src.people.flatMap((p): OrgLensGroup[] => {
           const key = personReportKey(String(p.user_id));

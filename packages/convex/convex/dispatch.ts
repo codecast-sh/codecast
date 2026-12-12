@@ -196,7 +196,7 @@ const PATCH_ONLY_ACTIONS = new Set([
   "setIsolatedWorktreeMode", "setNavCollapsed", "setPagination", "setRecentProjects",
   "setSessionCharacter", "setSessionCharacters", "setSessionRest", "setViewingDismissedId",
   "snoozeSession", "stageCloseLeaf", "stageExpandLeaf", "stageFocusLeaf",
-  "stageInsertLeaf", "stageMoveLeaf", "stageSetLeafPath", "stageSetSizes",
+  "stageInsertLeaf", "stageMoveLeaf", "stageSetLeafPath", "stageSetLeafPinned", "stageSetSizes",
   "switchTab", "toggleBucketFilterTerm", "toggleCollapsedSection",
   "toggleFavorite", "toggleProjectFilterTerm", "toggleSidePanel", "touchMru",
   "updateClientDismissed", "updateSessionProject", "updateTab", "wakeSnoozedSession",
@@ -1842,6 +1842,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     ctx.runMutation!((api as any).priorities.setStepTier, { short_id: shortId, step_key: stepKey, tier }),
   setPriorityAside: async (ctx, _userId, [shortId]: [string]) => ctx.runMutation!((api as any).priorities.setAside, { short_id: shortId }),
   restorePriority: async (ctx, _userId, [shortId]: [string]) => ctx.runMutation!((api as any).priorities.restore, { short_id: shortId }),
+  closePriority: async (ctx, _userId, [shortId]: [string]) => ctx.runMutation!((api as any).priorities.close, { short_id: shortId }),
+  snoozePriority: async (ctx, _userId, [shortId, until]: [string, number | null]) => ctx.runMutation!((api as any).priorities.snooze, { short_id: shortId, until }),
+  archivePriority: async (ctx, _userId, [shortId, archived]: [string, boolean]) => ctx.runMutation!((api as any).priorities.archive, { short_id: shortId, archived }),
   setPriorityStepDone: async (ctx, _userId, [shortId, stepKey, done]: [string, string, boolean]) =>
     ctx.runMutation!((api as any).priorities.setStepDone, { short_id: shortId, step_key: stepKey, done }),
   renamePriorityStep: async (ctx, _userId, [shortId, stepKey, title]: [string, string, string]) =>
@@ -3452,6 +3455,10 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // currentUser first).
   updateNotificationSettings: async (ctx, _userId, [patch]: [Record<string, any>]) => {
     return await ctx.runMutation!(api.users.updateNotificationPreferences, patch as any);
+  },
+  // "Only my top priorities" (store setPriorityFocus paints currentUser.priority_focus first).
+  setPriorityFocus: async (ctx, _userId, [workspace, top]: [string, number | null]) => {
+    return await ctx.runMutation!(api.priorityFocus.set, { workspace, top });
   },
   setSessionNotify: async (ctx, _userId, [conversation_id, level]: [string, any]) => ctx.runMutation!(api.sessionWatch.setLevel, { conversation_id, level }),
   setAgentPermissionModes: async (ctx, _userId, [modes]: [Record<string, any>]) => {

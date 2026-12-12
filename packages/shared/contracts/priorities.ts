@@ -29,9 +29,10 @@ export type PrioritySetBy = "pass" | "person";
 
 /**
  * What the person's own done replaced, which its undo puts back: a
- * priority's status, who held it, and its place (convex priorities.undoDone).
+ * priority's status, who held it, its place, and its snooze when it was
+ * sleeping (convex priorities.undoDone).
  */
-export type PriorDone = { status: "active" | "quiet" | "set_aside"; status_set_by?: PrioritySetBy; person_pos?: number; ai_rank?: number };
+export type PriorDone = { status: "active" | "quiet" | "set_aside"; status_set_by?: PrioritySetBy; person_pos?: number; ai_rank?: number; snoozed_until?: number };
 
 export type PriorityRankSource = "person" | "ai";
 
@@ -85,7 +86,12 @@ export type PriorityProposal = {
   sessions: Array<{ session: string; step?: string }>;
   /** Asked only behind the priority cards experiment: excerpts copied verbatim from what the person typed (or a call's action item) that justify the change; each step carries its own. */
   why?: string[];
+  /** Ids of the call action items it takes up, as the prompt showed them ("cl-12.3"). */
+  calls?: string[];
 };
+
+/** One call action item a priority takes up: the call (a short id in a pass, a transcript id on a list row) and the item as the call's summary wrote it. */
+export type PriorityCallItem = { call: string; item: string };
 
 export type PriorityPassOutput = {
   priorities: PriorityProposal[];
@@ -145,6 +151,12 @@ export type PriorityRow = {
   first_seen_at: number;
   last_active_at: number;
   done_at: number | null;
+  /** The person closed it unfinished: done, shown with an ✕. */
+  abandoned?: boolean;
+  /** The person snoozed it until then: while that is ahead it sleeps, out of the ranked list, keeping its rank. */
+  snoozed_until?: number | null;
+  /** The person hid it from the Completed timeline. */
+  archived?: boolean;
   /** Mapped sessions the reader can open, counted among the newest read (50 in a list, 200 in `show`). */
   session_count: number;
   /** More sessions were mapped than were read: show the count as "50+". */
@@ -161,6 +173,8 @@ export type PriorityRow = {
   plan?: PriorityPlanRef | null;
   /** The call it was made in (a transcript id), present only when it was: a board marks frames of that call's objects "new". */
   from_call?: string;
+  /** The call action items the pass said it takes up (transcript id and the item's words), present only when there are some: the calls page shows what each call became. */
+  call_items?: PriorityCallItem[];
 };
 
 /** A correction the person wrote on a priority or one of its milestones: every later pass reads it until it is deleted. */

@@ -1,21 +1,23 @@
 // What the phone's priorities (the list, app/priorities.tsx, and a priority's
 // screen, app/priority/[id].tsx) say and offer, as pure functions over web's
 // models (lib/priorityList), so they are tested without React Native: each
-// milestone's mark, the list's DONE and POLISH sections (the priority's screen
-// lists every milestone by state instead: milestonesByState), an open milestone's
+// milestone's mark, what the Filter sheet's Show rows would add to the list
+// (web lib/priorityNav listedMilestones decides which milestones a list row
+// draws; the priority's screen lists every one by state: milestonesByState), an open milestone's
 // connected groups, the ten-day bars, the owner's ⋯ menus as sheet rows
-// whose presses are web's writes (lib/priorityWrites), the list's
+// whose presses are web's writes (lib/priorityWrites), what a row says under
+// its title (when a sleeping one wakes, where a past one stands), the list's
 // sections per workspace and person as the rows it draws in order, and its
 // filters and sort (web lib/priorityFilters) as the pref keeps them and the
 // Filter and Sort sheets offer them, and the Completed timeline's entries and
 // bars (web lib/priorityTimeline completedTimeline holds the rest).
 import type { PriorityPlanRef, PriorityRow, PriorityStep } from '@codecast/shared/contracts/priorities';
 import { MILESTONE_MARK, MILESTONE_STATE_WORD, ago, sessionRows, type MilestoneModel, type PriorityModel, type SessionLine } from '@codecast/web/lib/priorityList';
-import { milestoneStart, rankProvenance, type PriorityWrites } from '@codecast/web/lib/priorities';
-import { polishInOrder } from '@codecast/web/lib/priorityNav';
+import { milestoneStart, pastBadge, rankProvenance, snoozePresets, wakesLabel, type PriorityWrites } from '@codecast/web/lib/priorities';
+import { listedMilestones, polishInOrder, type MilestoneShow, type ShowCounts } from '@codecast/web/lib/priorityNav';
 import { GROUP_BY_LABEL, type GroupBy, type PageControls, type Sections } from '@codecast/web/lib/prioritySections';
 import {
-  DEFAULT_FILTERS, MILESTONE_FACETS, MILESTONE_LABEL, SORTS, SORT_LABEL, STATUS_FACETS, STATUS_LABEL, isOpen, rememberedFilters, storedFilters, storedSort,
+  DEFAULT_FILTERS, MILESTONE_FACETS, MILESTONE_LABEL, SORTS, SORT_LABEL, STATUS_FACETS, STATUS_LABEL, isSleeping, rememberedFilters, storedFilters, storedSort,
   type FacetCounts, type FilterPerson, type FilterState, type MilestoneFacet, type PriorityFilters, type PrioritySort,
 } from '@codecast/web/lib/priorityFilters';
 import type { SessionStatus } from '@codecast/web/lib/sessionStatus';
@@ -63,26 +65,7 @@ export function startCompose(
   return { seed: draft, start, task: first && t?._id ? { _id: String(t._id), short_id: first, title: t.title, status: t.status } : null };
 }
 
-// ── Sections ────────────────────────────────────────────────────────────
-
-export type SectionKind = 'done' | 'polish';
-export type MilestoneSection = { kind: SectionKind; label: string; count: string; rows: MilestoneModel[] };
-
-/**
- * A priority's milestones: its open critical ones and any that need you, then DONE n and POLISH x/y, Done first, each
- * only when its fold holds any. A milestone that reads Needs you, whatever its tier and whether done, sits with the open
- * ones, never folded. DONE n counts its fold; POLISH x/y counts every polish milestone (x the done ones), asking or not.
- */
-export function milestoneSections(model: Pick<PriorityModel, 'milestones'>): { open: MilestoneModel[]; sections: MilestoneSection[] } {
-  const unfolded = (m: MilestoneModel) => m.state.kind === 'needs_you' || (m.tier === 'critical' && !m.done);
-  const polish = model.milestones.filter((m) => m.tier === 'polish');
-  const done = model.milestones.filter((m) => m.tier === 'critical' && !unfolded(m));
-  const polishFolded = polish.filter((m) => !unfolded(m));
-  const sections: MilestoneSection[] = [];
-  if (done.length) sections.push({ kind: 'done', label: 'Done', count: `${done.length}`, rows: done });
-  if (polishFolded.length) sections.push({ kind: 'polish', label: 'Polish', count: `${polish.filter((m) => m.done).length}/${polish.length}`, rows: polishFolded });
-  return { open: model.milestones.filter(unfolded), sections };
-}
+// ── A row's milestones ──────────────────────────────────────────────
 
 /**
  * A Completed timeline entry's milestones (web CompletedTimeline): its critical ones, folded behind "N critical
@@ -98,18 +81,6 @@ export function completedBar(n: number, peak: number, max = 18): { height: numbe
   if (n <= 0) return { height: 2, green: null };
   const share = n / Math.max(1, peak);
   return { height: Math.max(4, Math.round(max * share)), green: Math.round(35 + 65 * share) };
-}
-
-/** Sections in order: closed ones side by side share a line; an open one is its head over its milestones. */
-export function sectionRuns(sections: readonly MilestoneSection[], open: ReadonlySet<SectionKind>): Array<{ open: boolean; sections: MilestoneSection[] }> {
-  const runs: Array<{ open: boolean; sections: MilestoneSection[] }> = [];
-  for (const s of sections) {
-    const isOpen = open.has(s.kind);
-    const last = runs[runs.length - 1];
-    if (!isOpen && last && !last.open) last.sections.push(s);
-    else runs.push({ open: isOpen, sections: [s] });
-  }
-  return runs;
 }
 
 // ── An open milestone ───────────────────────────────────────────────────
@@ -173,46 +144,76 @@ export const dayLabel = (day: string, today: boolean) => (today ? 'Today' : Stri
 
 // ── Menus ───────────────────────────────────────────────────────────────
 
-/** What a sheet row asks the screen to open next: a second sheet, a prompt, or a confirm. `open` is left out on the priority's own screen. */
+/** What a sheet row asks the screen to open next: a second sheet, a prompt, the composer. `open` is left out on the priority's own screen. */
 export type MenuUi = {
   open?: () => void;
   rename: () => void;
   moveTo: () => void;
+  snooze: () => void;
   mergeInto: () => void;
-  correct: () => void;
+  hide: () => void;
+  brainstorm: () => void;
   copyLink: () => void;
 };
 
+/** Where a priority stands for its controls (web components/priorities/controls): open (ranked), sleeping, stashed (or quiet), done (or closed). */
+export type Standing = 'open' | 'sleeping' | 'stashed' | 'done' | null;
+export function standingOf(row: Pick<PriorityRow, 'status' | 'snoozed_until'>, now: number = Date.now()): Standing {
+  if (row.status === 'active') return isSleeping(row, now) ? 'sleeping' : 'open';
+  if (row.status === 'set_aside' || row.status === 'quiet') return 'stashed';
+  return row.status === 'done' ? 'done' : null;
+}
+
 /**
  * The priority's ⋯ (web's PriorityMenu): who placed it, then for the owner
- * Rename, the moves, done, set aside or restore, merge and Correct…; Open
- * and Copy link for anyone. `own` is the owner's active priorities in order;
- * the moves count only the open ones (a completed one has no rank).
+ * Rename and the verbs for where it stands (open: the moves, which stand in
+ * for web's drag, Snooze…, Defer, Stash, Mark done, Close, Merge into…; sleeping: Wake now, Close; stashed or
+ * quiet: Restore, Close; done or closed: Restore, Hide from timeline) and
+ * Brainstorm; Open and Copy link for anyone. `own` is the owner's active
+ * priorities in order.
  */
-export function priorityMenu(row: PriorityRow, own: readonly PriorityRow[], writes: PriorityWrites, ui: MenuUi): { title: string; items: SheetItem[] } {
-  const rank = row.status === 'active' ? row.rank : null;
+export function priorityMenu(row: PriorityRow, own: readonly PriorityRow[], writes: PriorityWrites, ui: MenuUi, now: number = Date.now()): { title: string; items: SheetItem[] } {
+  const standing = standingOf(row, now);
+  const rank = standing === 'open' ? row.rank : null;
   const why = rank != null ? rankProvenance(row) : null;
+  const id = row.short_id;
   const items: SheetItem[] = ui.open ? [{ label: 'Open', icon: 'arrow-right', onPress: ui.open }] : [];
-  if (row.mine) {
-    const count = Math.max(own.filter(isOpen).length, rank ?? 0);
+  if (row.mine && standing) {
+    const close: SheetItem = { label: 'Close', icon: 'x', onPress: () => writes.close(id) };
     items.push({ label: 'Rename', icon: 'type', onPress: ui.rename });
-    if (rank != null && rank > 1) items.push({ label: 'Move up', icon: 'arrow-up', onPress: () => writes.move(row.short_id, 'up') });
-    if (rank != null && rank < count) items.push({ label: 'Move down', icon: 'arrow-down', onPress: () => writes.move(row.short_id, 'down') });
-    if (rank != null && count > 1) items.push({ label: 'Move to #…', icon: 'hash', onPress: ui.moveTo });
-    if (row.status !== 'done') items.push({ label: 'Mark done', icon: 'check-square', onPress: () => writes.markDone(row.short_id) });
-    if (row.status === 'active') items.push({ label: 'Set aside', icon: 'archive', onPress: () => writes.setAside(row.short_id) });
-    if (row.status === 'set_aside' || row.status === 'done') items.push({ label: 'Restore', icon: 'rotate-ccw', onPress: () => writes.restore(row.short_id) });
-    if (row.status === 'active' && own.some((r) => r.short_id !== row.short_id)) items.push({ label: 'Merge into…', icon: 'git-merge', onPress: ui.mergeInto });
-    items.push({ label: 'Correct…', icon: 'edit-3', onPress: ui.correct });
+    if (standing === 'open') {
+      const count = Math.max(own.filter((r) => standingOf(r, now) === 'open').length, rank ?? 0);
+      if (rank != null && rank > 1) items.push({ label: 'Move up', icon: 'arrow-up', onPress: () => writes.move(id, 'up') });
+      if (rank != null && rank < count) items.push({ label: 'Move down', icon: 'arrow-down', onPress: () => writes.move(id, 'down') });
+      if (rank != null && count > 1) items.push({ label: 'Move to #…', icon: 'hash', onPress: ui.moveTo });
+      items.push(
+        { label: 'Snooze…', icon: 'clock', onPress: ui.snooze },
+        { label: 'Defer', icon: 'chevrons-down', onPress: () => writes.defer(id) },
+        { label: 'Stash', icon: 'archive', onPress: () => writes.setAside(id) },
+        { label: 'Mark done', icon: 'check', onPress: () => writes.markDone(id) },
+        close,
+      );
+      if (own.some((r) => r.short_id !== id)) items.push({ label: 'Merge into…', icon: 'git-merge', onPress: ui.mergeInto });
+    } else if (standing === 'done') {
+      items.push(
+        { label: 'Restore', icon: 'corner-up-left', onPress: () => writes.restore(id) },
+        row.archived
+          ? { label: 'Show in timeline', icon: 'eye', onPress: () => writes.archive(id, false) }
+          : { label: 'Hide from timeline', icon: 'eye-off', onPress: ui.hide },
+      );
+    } else {
+      items.push({ label: standing === 'sleeping' ? 'Wake now' : 'Restore', icon: 'corner-up-left', onPress: () => writes.restore(id) }, close);
+    }
+    items.push({ label: 'Brainstorm', icon: 'edit', onPress: ui.brainstorm });
   }
   items.push({ label: 'Copy link', icon: 'link', onPress: ui.copyLink });
   return { title: why ? `#${rank} · ${why}` : row.title, items };
 }
 
-/** Move to #…: every place in the owner's order, the current one marked. */
-export function moveToItems(row: PriorityRow, own: readonly PriorityRow[], writes: PriorityWrites): SheetItem[] {
-  const rank = row.status === 'active' ? row.rank : null;
-  const count = Math.max(own.filter(isOpen).length, rank ?? 0);
+/** Move to #…: every place in the owner's open order, the current one marked. */
+export function moveToItems(row: PriorityRow, own: readonly PriorityRow[], writes: PriorityWrites, now: number = Date.now()): SheetItem[] {
+  const rank = standingOf(row, now) === 'open' ? row.rank : null;
+  const count = Math.max(own.filter((r) => standingOf(r, now) === 'open').length, rank ?? 0);
   return Array.from({ length: count }, (_, i) => i + 1).map((n) => ({
     label: `#${n}`,
     selected: n === rank,
@@ -220,15 +221,26 @@ export function moveToItems(row: PriorityRow, own: readonly PriorityRow[], write
   }));
 }
 
-/** The milestone's ⋯ (web's MilestoneMenu), for the owner: Done or Undone, Rename, its tier, Drop, Correct…. */
-export function milestoneMenu(row: PriorityRow, step: PriorityStep, writes: PriorityWrites, ui: { rename: () => void; drop: () => void; correct: () => void }): SheetItem[] {
+/** Snooze…: web's presets, each a wake time counted from when the sheet opens. */
+export function snoozeItems(row: Pick<PriorityRow, 'short_id'>, writes: PriorityWrites, now: number): SheetItem[] {
+  return snoozePresets(now).map((p) => ({ label: p.label, icon: 'clock', onPress: () => writes.snooze(row.short_id, p.until) }));
+}
+
+/** What a row says under its title, where a count would be: when a sleeping one wakes, else where a past one stands (Idle since, Stashed, Done, Closed); nothing for an open one. */
+export function rowBadge(row: Pick<PriorityRow, 'status' | 'snoozed_until' | 'done_at' | 'last_active_at' | 'abandoned'>, now: number): string | null {
+  if (isSleeping(row, now) && row.snoozed_until != null) return wakesLabel(row.snoozed_until, now);
+  return row.status === 'active' ? null : pastBadge(row);
+}
+
+/** The milestone's ⋯ (web's MilestoneMenu), for the owner: Done or Undone, Rename, its tier, Drop, Brainstorm (on `pri-N/sK`). */
+export function milestoneMenu(row: PriorityRow, step: PriorityStep, writes: PriorityWrites, ui: { rename: () => void; drop: () => void; brainstorm: () => void }): SheetItem[] {
   const polish = step.tier === 'polish';
   return [
     { label: step.done ? 'Undone' : 'Done', icon: step.done ? 'square' : 'check-square', onPress: () => writes.setStepDone(row.short_id, step.key, !step.done) },
     { label: 'Rename', icon: 'type', onPress: ui.rename },
     { label: polish ? 'Move to critical' : 'Move to polish', icon: polish ? 'arrow-up-circle' : 'arrow-down-circle', onPress: () => writes.setStepTier(row.short_id, step.key, polish ? 'critical' : 'polish') },
     { label: 'Drop…', icon: 'trash-2', destructive: true, onPress: ui.drop },
-    { label: 'Correct…', icon: 'edit-3', onPress: ui.correct },
+    { label: 'Brainstorm', icon: 'edit', onPress: ui.brainstorm },
   ];
 }
 
@@ -261,7 +273,7 @@ export function sessionTargets(row: PriorityRow, own: readonly PriorityRow[], st
   ];
 }
 
-/** A workspace chip's press: turn it off, or back on. */
+/** A Workspace row's press in the Filter sheet: hide that workspace, or show it again. */
 export const toggleHidden = (hidden: readonly string[], key: string): string[] =>
   hidden.includes(key) ? hidden.filter((k) => k !== key) : [...hidden, key];
 
@@ -300,26 +312,31 @@ export function prefAfter(current: ViewPref | null | undefined, opened: FilterSt
   return { ...current, filters: rememberedFilters({ ...opened.filters, ...facets, q: '' }), sort, hidden };
 }
 
-/** One checkbox row of the Filter sheet: its mark, its name, its faceted count, and the change a press makes. */
+/** A Show row's write to the view pref (clientState.ui.priorities_view). */
+export type ShowPatch = { show_done: boolean } | { show_polish: boolean };
+
+/** One checkbox row of the Filter sheet: its mark, its name, its count, and the change a press makes: to the filters (`patch`), or to the view (`show`). */
 export type FilterSheetRow = {
   id: string;
   label: string;
   checked: boolean;
   count: number;
-  patch: PriorityFiltersPatch;
   mark?: { person: FilterPerson } | { workspace: string } | { milestone: MilestoneFacet };
-};
+} & ({ patch: PriorityFiltersPatch; show?: undefined } | { show: ShowPatch; patch?: undefined });
 export type FilterSheetSection = { title: string; rows: FilterSheetRow[] };
 
 const toggled = <T,>(list: readonly T[], v: T): T[] => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
 /**
- * The Filter sheet (web's FilterMenu): Person, Workspace, Status, Milestones
- * and More, each option with its faceted count. A person whose count is 0 is
- * left out unless picked; every workspace is listed (they are the chips),
- * while the page holds more than one.
+ * The Filter sheet (web's FilterMenu): Show first (Done and Polish
+ * milestones, which widen the list, each with what it would add), then
+ * Person, Workspace, Status, Milestones and More, each option with its
+ * faceted count. A person whose count is 0 is left out unless picked; every
+ * workspace is listed (hiding one is done here), while the page holds more than one.
  */
-export function filterSheetSections({ counts, filters, hidden, people, workspaces, showWorkspaces }: {
+export function filterSheetSections({ show, showCounts, counts, filters, hidden, people, workspaces, showWorkspaces }: {
+  show: MilestoneShow;
+  showCounts: ShowCounts;
   counts: FacetCounts;
   filters: PriorityFilters;
   hidden: readonly string[];
@@ -327,7 +344,13 @@ export function filterSheetSections({ counts, filters, hidden, people, workspace
   workspaces: PageControls['workspaces'];
   showWorkspaces: boolean;
 }): FilterSheetSection[] {
-  const out: FilterSheetSection[] = [];
+  const out: FilterSheetSection[] = [{
+    title: 'Show',
+    rows: [
+      { id: 'show:done', label: 'Done milestones', checked: show.done, count: showCounts.done, show: { show_done: !show.done } },
+      { id: 'show:polish', label: 'Polish milestones', checked: show.polish, count: showCounts.polish, show: { show_polish: !show.polish } },
+    ],
+  }];
   const listed = people.filter((p) => (counts.people[p.user_id] ?? 0) > 0 || filters.people.includes(p.user_id));
   if (listed.length) {
     out.push({
@@ -359,8 +382,28 @@ export function filterSheetSections({ counts, filters, hidden, people, workspace
   return out;
 }
 
-/** How many filters are on (the Filter control's badge): search text and workspaces aside. */
-export const filtersOn = (f: PriorityFilters) => f.people.length + f.statuses.length + f.milestones.length + Number(f.critical) + Number(f.plan);
+/**
+ * Which toolbar faces keep their words in `room` points (web's
+ * priorities-toolbar.css, by measure rather than a container query): Group's
+ * name goes first, then Sort's; the Filter face truncates last. Each width is
+ * a face drawn whole; `groupBare`/`sortBare` the same face with its icon and
+ * chevron alone. No Group face: pass 0 for both.
+ */
+export function faceWords({ room, filter, group, groupBare, sort, sortBare }: {
+  room: number; filter: number; group: number; groupBare: number; sort: number; sortBare: number;
+}): { group: boolean; sort: boolean } {
+  if (filter + group + sort <= room) return { group: true, sort: true };
+  if (filter + groupBare + sort <= room) return { group: false, sort: true };
+  return { group: false, sort: false };
+}
+
+/** View options (web's InboxViewOptions-style menu) as a sheet: one line per priority, checked while on; Collapse all or Expand all while the list draws headings. */
+export function viewOptionsSheet(compact: boolean, onCompact: (on: boolean) => void, folds?: { allFolded: boolean; onToggle: () => void }): SheetItem[] {
+  return [
+    { label: 'One line per priority', icon: 'align-justify', selected: compact, onPress: () => onCompact(!compact) },
+    ...(folds ? [{ label: folds.allFolded ? 'Expand all' : 'Collapse all', icon: folds.allFolded ? 'chevrons-down' as const : 'chevrons-up' as const, onPress: folds.onToggle }] : []),
+  ];
+}
 
 /** Sort as a picker sheet, like Group by: the five sorts, the current one checked. */
 export function sortSheet(value: PrioritySort, choose: (s: PrioritySort) => void): SheetItem[] {

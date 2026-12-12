@@ -28,7 +28,8 @@ const LEGACY_FINGERPRINTS: Record<string, string> = {
   'earlier-machine-wait-final-delivers': '0ba15cc614b23f52edc6b80c0c87f0a839feadca7f8ba221f99031c3901560c1',
   'halted-mid-tool-call': '220f94df8712b908b56335e8f5a96a605401258969dbe63dd2783bffa951d276',
   'findings-report-no-ask': 'd3f9364c54329d60301e6079f64c48778a7042c61224c6f4badc95e5bb72ccce',
-  'report-hands-human-decisions': 'c1b3d6a3cf865cb2f97089d6b6d3e69115f0d2ef34fa7c13cf0c101508afdd53',
+  // Relabeled done on purpose (2026-12-11): calls about acting on findings are follow-ups beyond the audit.
+  'report-hands-human-decisions': 'f951ec5a18ea2617f138c59583beedea8184528465a055a3819413b83006b013',
   'single-word-ack': '39764f941558f0f87859985c0eb979545397be47d9f51691c58ff8f2466a0128',
   'yes-no-buried-after-report': '01ac4f8cdc95e4db3ff63dd7603a83bdc9eed1d056fdace9fc7db88a1f3b0a94',
   'unresolvable-error': '84edafcffef8518494a1774756f3f1a072582fc728aca41fc5aae3c7639c5ce2',

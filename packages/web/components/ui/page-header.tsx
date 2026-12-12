@@ -1,4 +1,6 @@
 import type { ComponentType, HTMLAttributes, ReactNode } from "react";
+import { useEffect } from "react";
+import { createPortal } from "react-dom";
 import { ChevronRight } from "lucide-react";
 import { useTitlebarHead } from "../../hooks/useTitlebarHead";
 import { useIsModernStyle } from "../../hooks/useVisualStyle";
@@ -10,6 +12,7 @@ import { BackControl } from "../nav/BackControl";
 import { useBackTarget } from "../../hooks/useNavTrail";
 import { PlaceCrumbs } from "../nav/PlaceCrumbs";
 import { PageHeaderTitle } from "./page-header-title";
+import { InPaneStripCtx, usePaneStripSlot } from "../stage/paneStripSlot";
 import "./page-header.css";
 
 // THE page header of the Modern style. Every top-level page names itself with
@@ -27,6 +30,14 @@ import "./page-header.css";
 // The bar is the page's titlebar in zen mode (hooks/useTitlebarHead), so a
 // page that draws it never lends a TitlebarStrip of its own. Sizes and
 // wrapping live in page-header.css.
+//
+// In a split pane the strip above the page already names it, so the header
+// draws no title row: its title and count name the strip, and its status,
+// tabs, way back, actions and share go into it (components/stage/paneStripSlot);
+// a second row (filters, a search field) stays at the page's top. A header
+// whose title is the page's own content (renamable, or drawn by the page),
+// one that asks to (`ownRow`: its class styles what it holds), and a list
+// beside its open item, keep their row.
 //
 // Wayfinding: the row opens with the back control, which names where it goes
 // (the trail's last step, else the page's parent), then the page's place as
@@ -70,6 +81,9 @@ export interface PageHeaderProps extends Omit<HTMLAttributes<HTMLElement>, "titl
   renameLabel?: string;
   /** The title as the page draws it (its own rename field), in place of the h1. */
   titleNode?: ReactNode;
+  /** Keeps the header's own row in a split pane rather than moving into the pane's strip: for a page
+   *  whose header styles what it holds through its own class (Ops' named container, Changes' tokens). */
+  ownRow?: boolean;
 }
 
 export function PageHeader({ legacy, ...props }: PageHeaderProps) {
@@ -81,7 +95,7 @@ function AutoCrumbs({ title, backLabel }: { title: string; backLabel?: string | 
   return <PlaceCrumbs crumbs={crumbsForTitle(usePlaceCrumbs(), title, backLabel)} />;
 }
 
-function PageHeaderBar({ title, icon: Icon, count, crumbs, tabs, actions, share, children, className, back, backFallback, glyph, status, onRename, renameLabel, titleNode, ...rest }: Omit<PageHeaderProps, "legacy">) {
+function PageHeaderBar({ title, icon: Icon, count, crumbs, tabs, actions, share, children, className, back, backFallback, glyph, status, onRename, renameLabel, titleNode, ownRow, ...rest }: Omit<PageHeaderProps, "legacy">) {
   // The first row is the titlebar, not the whole header: it holds the side
   // padding the zen inset replaces, and it sits on the header's own surface.
   const titlebarRef = useTitlebarHead<HTMLDivElement>();
@@ -89,6 +103,45 @@ function PageHeaderBar({ title, icon: Icon, count, crumbs, tabs, actions, share,
   const besideItem = useIsListBesideItem();
   const backTarget = useBackTarget(backFallback);
   const backShown = back === undefined && !besideItem;
+  // A list beside its open item keeps its own row: the item's header heads the pane.
+  const strip = usePaneStripSlot();
+  const inStrip = strip !== undefined && !besideItem && !onRename && !titleNode && !ownRow;
+  const setStripHead = inStrip ? strip.setHead : null;
+  // The count names the pane beside its title.
+  const stripCount = count != null && count !== "" ? String(count) : null;
+  // eslint-disable-next-line no-restricted-syntax -- hands the title to the strip that draws it, and takes it back on unmount
+  useEffect(() => {
+    if (!setStripHead) return;
+    setStripHead({ title, count: stripCount });
+    return () => setStripHead(null);
+  }, [setStripHead, title, stripCount]);
+  if (inStrip) {
+    if (!strip.el) return null;
+    // Out of room, the strip's title gives way first, then these wrap onto a second line rather than clip.
+    const head = createPortal(
+      <InPaneStripCtx.Provider value={true}>
+        <div data-cc-page-head-strip className="flex min-w-0 grow flex-wrap items-center gap-x-1.5 gap-y-0.5 py-0.5">
+          {status ? <div data-cc-page-status className="flex min-w-0 flex-wrap items-center gap-1.5">{status}</div> : null}
+          {tabs ? <div data-cc-page-tabs className="flex min-w-0 flex-wrap items-center gap-1.5">{tabs}</div> : null}
+          <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
+            {back === undefined ? <BackControl fallback={backFallback} /> : back || null}
+            {actions}
+            {share}
+          </div>
+        </div>
+      </InPaneStripCtx.Provider>,
+      strip.el,
+    );
+    // The second row (filters, a search field) is the page's own: it stays at the page's top.
+    return children ? (
+      <>
+        {head}
+        <header data-cc-page-head className={cn("border-b border-sol-border bg-sol-bg", className)} {...rest}>
+          <div className="cc-page-head__sub pt-2">{children}</div>
+        </header>
+      </>
+    ) : head;
+  }
   return (
     <header data-cc-page-head className={cn("border-b border-sol-border bg-sol-bg", className)} {...rest}>
       <div ref={titlebarRef} className="cc-page-head__row">

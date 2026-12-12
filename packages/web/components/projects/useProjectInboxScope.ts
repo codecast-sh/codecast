@@ -4,37 +4,31 @@
 // project's own chip, so the panel lists this project's sessions and nothing
 // else. Leaving the page hands back the view the inbox had before, unless the
 // person changed the chip meanwhile; then their pick stays. The chip in the
-// panel is the control: its × shows everything again.
+// panel is the control: its × shows everything again. The scope is never saved
+// as the person's filter (setRailPageScope): a reload here restores, and
+// leaving then hands back, the filter from before the page.
 import { useLayoutEffect } from "react";
-import { useInboxStore } from "../../store/inboxStore";
+import { chipBucketFilters, chipProjectFilters, useInboxStore } from "../../store/inboxStore";
 import { workProjectChipKey } from "../../store/workProjects";
 import { withApplyingViewHistory } from "../../lib/inboxViewHistory";
+import { setRailPageScope } from "../../store/railFilterPersist";
 
 export function useProjectInboxScope(projectId: string | undefined) {
   useLayoutEffect(() => {
     if (!projectId) return;
     const key = workProjectChipKey(projectId);
     const s = useInboxStore.getState();
-    const prev = {
-      project: s.activeProjectFilter,
-      path: s.activeProjectPath,
-      exclude: !!s.chipFilterExclude,
-      projectExtras: [...(s.extraProjectFilters ?? [])],
-      bucket: s.activeBucketFilter,
-      bucketExtras: [...(s.extraBucketFilters ?? [])],
-    };
-    const already = prev.project === key && !prev.exclude && prev.projectExtras.length === 0;
-    if (already) return;
+    const prev = { labels: chipBucketFilters(s), projects: chipProjectFilters(s) };
+    // Whether the whole filter is just this project, included.
+    const scoped = (st: typeof s) => !st.activeBucketFilter && st.activeProjectFilter === key && !st.projectFilterExclude && !(st.extraProjectFilters?.length);
+    if (scoped(s)) return;
+    setRailPageScope({ imposed: scoped as (st: unknown) => boolean, underneath: prev });
     // The page's own scope, not a step the person took: no back-button entry.
     withApplyingViewHistory(() => s.setActiveProjectFilter(key, null));
     return () => {
       const now = useInboxStore.getState();
-      const untouched = now.activeProjectFilter === key && !now.chipFilterExclude && !(now.extraProjectFilters?.length);
-      if (!untouched) return;
-      withApplyingViewHistory(() => {
-        if (prev.bucket) now.setActiveBucketFilter(prev.bucket, prev.exclude, prev.bucketExtras);
-        else now.setActiveProjectFilter(prev.project, prev.path, prev.exclude, prev.projectExtras);
-      });
+      if (scoped(now)) withApplyingViewHistory(() => now.setChipFilter(prev.labels, prev.projects));
+      setRailPageScope(null);
     };
   }, [projectId]);
 }

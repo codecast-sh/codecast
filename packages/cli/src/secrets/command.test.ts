@@ -275,6 +275,20 @@ describe("cast vault on the wire", () => {
     expect(h.calls).toEqual([]);
   });
 
+  test("a verb given more arguments than it takes is refused and asks for nothing: request show sec-406 once filed a request named show", async () => {
+    h.answer = (p) => (p === "/cli/teams" ? TEAMS : []);
+    await expect(h.run("request", "show", "sec-406")).rejects.toThrow();
+    await expect(h.run("show", "sec-406", "extra")).rejects.toThrow();
+    expect(h.calls.filter((c) => c.path === "/cli/vault/request")).toEqual([]);
+  });
+
+  test("request refuses a vault verb as the secret's name and points at the verb", async () => {
+    h.answer = (p) => (p === "/cli/teams" ? TEAMS : []);
+    await expect(h.run("request", "show")).rejects.toThrow("exit 1");
+    expect(h.calls.filter((c) => c.path === "/cli/vault/request")).toEqual([]);
+    expect(h.out()).toContain("cast vault show sec-N");
+  });
+
   test("request is bound to the session and says how to wait", async () => {
     let listed: SecretMeta[] = [];
     h.answer = (p) => (p === "/cli/teams" ? TEAMS : p === "/cli/vault/list" ? listed : { id: "x", short_id: "sec-9", name: "github-bot", requested: true });

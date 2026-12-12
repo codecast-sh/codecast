@@ -68,7 +68,7 @@ import { orgRoleTokenTables } from "./orgRoleTokensSchema";
 import { liveFlowTables } from "./liveFlowsSchema";
 import { flowMapTables } from "./flowMapSchema";
 import { sessionFlowTables } from "./sessionFlowsSchema";
-import { priorityTables } from "./prioritiesSchema";
+import { priorityFocusValidator, priorityTables } from "./prioritiesSchema";
 import { folderMoveFields, folderTables } from "./foldersSchema";
 import { landedChangeTables } from "./landedChangesSchema";
 import { slackTables } from "./slackSchema";
@@ -393,6 +393,14 @@ export default defineSchema({
     // (lib/sessionWatch.ts).
     muted_projects: v.optional(v.array(v.id("projects"))),
     muted_folders: v.optional(v.array(v.string())),
+    // "Only my top priorities" (shared/contracts/priorityFocus): each listed
+    // workspace's top N. A session there waiting on this person, asking
+    // permission, failing or asking a decision interrupts them only when it
+    // serves one of their top N priorities; the rest land quiet in the bell
+    // (lib/priorityFocus.ts). A workspace not listed is All.
+    // Its own field, not a notification_preferences key: the phone rebuilds
+    // that object by hand on every toggle.
+    priority_focus: v.optional(priorityFocusValidator),
     team_conversations_last_seen: v.optional(v.number()),
     cli_version: v.optional(v.string()),
     cli_platform: v.optional(v.string()),
@@ -3689,6 +3697,9 @@ export default defineSchema({
     // this mutually exclusive.
     cc_recovery_ask: v.optional(v.boolean()),
     cc_auto_switch_state: v.optional(ccAutoSwitchStateValidator),
+    // When this machine's heartbeat last booked a switch-ahead check
+    // (lib/hostRecovery.switchAheadSlot): at most one per two minutes.
+    switch_ahead_at: v.optional(v.number()),
     // The in-flight browser sign-in round trip (web CTA → daemon `claude auth
     // login` → outcome). Web-set to pending; daemon-set to confirmed/rejected.
     cc_login_flow: v.optional(ccLoginFlowValidator),

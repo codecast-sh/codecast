@@ -1,8 +1,8 @@
 {
   "asOf": "2026-09-01T12:00:00.000Z",
-  "notes": "audit asked for as an audit, delivered, ending with two recommended follow-ups: named optional work for the human to pick up",
+  "notes": "audit asked for as an audit, delivered, ending with two recommended follow-ups: extensions of the work asked for, so done",
   "label": {
-    "verdict": "needs_input"
+    "verdict": "done"
   },
   "snapshot": {
     "newestFirst": [

@@ -21,10 +21,10 @@ const INTERNAL = never("internal: engine or sync plumbing, never a user gesture"
 const DRAFT = never("draft: unsent text or a pick on an unsent session, changed back in the same field");
 // The person's own call on a priority (store/prioritiesSlice): the server marks
 // the field as theirs, and no verb hands it back to the pass that set it before.
-const PRIORITY = never("priority control: a rank, tier or set aside becomes the person's own, and the server has no verb to give it back to the pass; the same control sets it again");
+const PRIORITY = never("priority control: a rank, tier, stash or snooze becomes the person's own, and the server has no verb to give it back to the pass; the same control sets it again");
 // A check-off's undo is written by hand (lib/priorityWrites): the server's echo
 // stamps its own done_at, so the generic guard would read every undo as changed since.
-const PRIORITY_DONE = never("priority done: a check-off records its own undo (lib/priorityWrites), whose verbs (undoStepDone, undoDone) put back what it replaced; recording the action too would undo it twice");
+const PRIORITY_DONE = never("priority done: a check-off or a Close records its own undo (lib/priorityWrites), whose verbs (undoStepDone, undoDone) put back what it replaced; recording the action too would undo it twice");
 const LOCAL_ECHO = never("local echo: the store's copy of a send or an answer, which the server's reply settles");
 const QUEUE_ORDER = never("work queue order: a drag is put back by another drag; the server has no verb to restore a prior place");
 
@@ -57,6 +57,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   stageInsertLeaf: LAYOUT,
   stageMoveLeaf: LAYOUT,
   stageSetLeafPath: LAYOUT,
+  stageSetLeafPinned: LAYOUT,
   stageSetSizes: LAYOUT,
   wsHide: LAYOUT,
   wsSetPresentation: LAYOUT,
@@ -75,6 +76,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   setActiveProjectFilter: VIEW_STATE,
   toggleBucketFilterTerm: VIEW_STATE,
   toggleProjectFilterTerm: VIEW_STATE,
+  setChipFilter: VIEW_STATE,
   clearSelection: VIEW_STATE,
   initPagination: VIEW_STATE,
   setPagination: VIEW_STATE,
@@ -228,6 +230,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   writeSessionUnread: READ_STATE,
   updateClientDismissed: READ_STATE,
   markSessionSeen: READ_STATE,
+  recordRecentVisit: never("history: recents record where you went, they change no work"),
   clearAssignedPing: READ_STATE,
   markBlockedAcknowledged: never("banner: \"never restart this\" answers the blocked banner; the row's restart control asks again"),
   toggleChatReaction: never("reaction: the same click takes it back, and it notifies the author"),
@@ -289,6 +292,9 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   setPriorityStepTier: PRIORITY,
   setPriorityAside: PRIORITY,
   restorePriority: PRIORITY,
+  closePriority: PRIORITY_DONE,
+  snoozePriority: PRIORITY,
+  archivePriority: never("priority control: Hide records its own Undo on its receipt (components/priorities/controls hideFromTimeline)"),
   setPriorityStepDone: PRIORITY_DONE,
   renamePriorityTitle: PRIORITY,
   renamePriorityStep: PRIORITY,
@@ -300,11 +306,12 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   dropPriorityStep: never("priority control: a dropped milestone stays a tombstone the pass sees, and the server has no verb to bring it back; the drop is confirmed first"),
   mergePriority: never("priority control: a merge moves milestones, sessions and corrections and the server has no unmerge; the merge is confirmed first"),
   correctPriority: never("correction: the page lists it with its own delete"),
-  deletePriorityCorrection: never("correction: a deleted correction is written again from Correct…"),
+  deletePriorityCorrection: never("correction: a deleted correction is written again with `cast priorities correct`"),
   runPriorities: MACHINE,
   snoozeWalkie: SETTINGS,
   updateNotificationSettings: SETTINGS,
   setSessionNotify: SETTINGS,
+  setPriorityFocus: SETTINGS,
   updateIssueSyncSource: SETTINGS,
   setOpsSourceStatus: SETTINGS,
   setAnchorCleanChat: SEND,

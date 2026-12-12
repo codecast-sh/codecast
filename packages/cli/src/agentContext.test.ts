@@ -33,6 +33,7 @@ const deps: GroupDeps = {
   getCliEndpoint: () => ({ siteUrl: "https://example.invalid", apiToken: "t" }),
   detectCurrentSessionId: () => null,
   resolveProjectId: async () => "p",
+  readConfig: () => null,
   flow: { cliPost: async () => null, callingSession: () => undefined, subjectSession: async () => undefined, realCwd: () => process.cwd(), readWorkspace: async () => ({ kind: "personal" }), directoryWorkspace: async () => ({ ws: { kind: "personal" }, ownsDefault: false, personal: false }), writeWorkspace: async () => ({ kind: "personal" }), requireFlows: async () => {} },
 };
 

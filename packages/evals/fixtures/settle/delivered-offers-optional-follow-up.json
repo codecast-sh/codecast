@@ -1,8 +1,8 @@
 {
   "asOf": "2026-09-01T12:00:00.000Z",
-  "notes": "delivered, then offers named optional follow-up work the human could ask for",
+  "notes": "delivered, then offers optional follow-up work beyond the ask: an offer of more work does not hold a finished session",
   "label": {
-    "verdict": "needs_input"
+    "verdict": "done"
   },
   "snapshot": {
     "newestFirst": [

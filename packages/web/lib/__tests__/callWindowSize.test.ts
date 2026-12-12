@@ -5,7 +5,7 @@ import {
   callWindowSizeOnFailedJoin,
   isDuplicateIdentityDisconnect,
   shouldRejoinAfterDisconnect,
-  shouldYieldCallOnDisconnect,
+  callTakenOverBy,
   type CallWindowPhase,
 } from "../calls/callHandoff";
 import type { CallWindowSize } from "../desktop";
@@ -121,40 +121,49 @@ describe("callWindowReport", () => {
   });
 });
 
-describe("shouldYieldCallOnDisconnect", () => {
+describe("callTakenOverBy", () => {
   const hang = { elsewhere: false, outlivesWindow: false };
 
-  it("yields on DUPLICATE_IDENTITY, however LiveKit spells it", () => {
-    // Enum 2, the name, a dashed name: hanging up on any of these is how
-    // popping the call out kills it (leaveRoom deletes the other window's seat).
+  it("recognizes DUPLICATE_IDENTITY however LiveKit spells it", () => {
     expect(isDuplicateIdentityDisconnect(2)).toBe(true);
     expect(isDuplicateIdentityDisconnect("DUPLICATE_IDENTITY")).toBe(true);
     expect(isDuplicateIdentityDisconnect("duplicate-identity")).toBe(true);
-    expect(shouldYieldCallOnDisconnect(2, hang)).toBe(true);
-    expect(shouldYieldCallOnDisconnect("DUPLICATE_IDENTITY", hang)).toBe(true);
   });
 
-  it("yields any disconnect once the call panel exists elsewhere", () => {
-    // The panel is already open; this renderer is the one being vacated.
-    expect(shouldYieldCallOnDisconnect(1, { elsewhere: true, outlivesWindow: false })).toBe(true);
-    expect(shouldYieldCallOnDisconnect(undefined, { elsewhere: true, outlivesWindow: false })).toBe(true);
+  it("a duplicate identity this machine started is a window handoff", () => {
+    // Popping out (the source outlives its window) or the panel taking over
+    // (a panel exists elsewhere): hanging up here would delete the seat the
+    // other window now sits in.
+    expect(callTakenOverBy(2, { elsewhere: false, outlivesWindow: true })).toBe("window");
+    expect(callTakenOverBy("DUPLICATE_IDENTITY", { elsewhere: true, outlivesWindow: false })).toBe("window");
   });
 
-  it("yields PARTICIPANT_REMOVED from a window that was going to leave", () => {
+  // ct-108512: Alex was in the huddle on two computers. Each join evicted the
+  // other under the one identity, and the evicted client went quiet as if a
+  // window of its own had the call, while still drawing the seat as its call.
+  it("a duplicate identity nobody here started is another device", () => {
+    expect(callTakenOverBy(2, hang)).toBe("device");
+    expect(callTakenOverBy("DUPLICATE_IDENTITY", hang)).toBe("device");
+    expect(callTakenOverBy("duplicate-identity", hang)).toBe("device");
+  });
+
+  it("any disconnect once the call panel exists elsewhere is the panel's", () => {
+    expect(callTakenOverBy(1, { elsewhere: true, outlivesWindow: false })).toBe("window");
+    expect(callTakenOverBy(undefined, { elsewhere: true, outlivesWindow: false })).toBe("window");
+  });
+
+  it("PARTICIPANT_REMOVED from a window that was going to leave is a handoff", () => {
     // Some livekit-client versions report the eviction as a removal, not 2.
-    expect(
-      shouldYieldCallOnDisconnect(4, { elsewhere: false, outlivesWindow: true }),
-    ).toBe(true);
-    expect(
-      shouldYieldCallOnDisconnect("PARTICIPANT_REMOVED", { elsewhere: false, outlivesWindow: true }),
-    ).toBe(true);
+    expect(callTakenOverBy(4, { elsewhere: false, outlivesWindow: true })).toBe("window");
+    expect(callTakenOverBy("PARTICIPANT_REMOVED", { elsewhere: false, outlivesWindow: true })).toBe("window");
   });
 
-  it("hangs up a real kick, a network drop, a room that closed", () => {
-    expect(shouldYieldCallOnDisconnect(1, hang)).toBe(false);
-    expect(shouldYieldCallOnDisconnect(3, hang)).toBe(false);
-    expect(shouldYieldCallOnDisconnect(9, hang)).toBe(false);
-    expect(shouldYieldCallOnDisconnect(undefined, hang)).toBe(false);
+  it("a real kick, a network drop, a room that closed: nobody took it", () => {
+    expect(callTakenOverBy(1, hang)).toBeNull();
+    expect(callTakenOverBy(3, hang)).toBeNull();
+    expect(callTakenOverBy(4, hang)).toBeNull();
+    expect(callTakenOverBy(9, hang)).toBeNull();
+    expect(callTakenOverBy(undefined, hang)).toBeNull();
   });
 });
 

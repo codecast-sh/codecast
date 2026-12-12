@@ -6,7 +6,7 @@ import { callRoomOf } from "../../lib/faces/faceRow";
 import { useFaceRowSelect } from "../../hooks/useFaceRow";
 import type { LiveRoomRow } from "../../hooks/useLiveRooms";
 import { useDesktopWindowRole } from "../../hooks/useDesktopWindowRole";
-import { showCallPanel } from "../../lib/desktop";
+import { showCallPanel, voiceHostElsewhere } from "../../lib/desktop";
 import { huddleInOtherWindow } from "../../lib/calls/huddleWindow";
 import { walkieCallState } from "../../lib/calls/walkie";
 
@@ -74,47 +74,94 @@ export function useMemberHuddle(
   const callHere = useFaceRowSelect(callHereOf);
   const ownRoomLive = !!ownRoom && room?.roomKey === ownRoom;
 
+  // With a voice host the host holds every call and its room is mirrored
+  // here, so "which room is my call in" has an answer even when this window
+  // holds nothing. On an older shell the panel's room is unknown here.
+  const callKnown = voiceHostElsewhere() || !!callHere;
   return useMemo(() => {
-    if (elsewhere) return { label: "Open huddle", title: "Show the huddle window", waiting: false, go: () => { void showCallPanel(); } };
-    if (ownRoom) {
-      if (callHere === ownRoom) return { label: "In huddle", title: "You are in your huddle", waiting: true, go: () => {} };
-      if (myCall && myCall !== ownRoom) return { label: "Huddle", title: "", waiting: true, go: () => {}, hidden: true };
-      return ownRoomLive
-        ? { label: "Join huddle", title: "Join your huddle — you arrive muted", waiting: false, go: () => { void joinCall(ownRoom, { intent: "deliberate" }); } }
-        : { label: "Huddle", title: "Start a huddle with just you", waiting: false, go: () => requestHuddleStart({ roomKey: ownRoom, hint: "Only you" }) };
-    }
-    if (addTo) return { label: "Add to call", title: `Ring ${displayName} into your call`, waiting: false, go: () => { void ringInto(addTo, [memberId]); } };
-    const label = inRoomKey
-      ? "Join huddle"
-      : !lockedRoomKey
-        ? "Huddle"
-        : knocked
-          ? "Knocked"
-          : "Knock";
-    // "Knocked" is a state, not a gesture: the knock is already at the door and
-    // there is nothing left to do but wait for it to open. The button used to
-    // stay fully enabled and hover-lit in that state while its handler returned
-    // immediately, so a click on a perfectly ordinary-looking button did nothing
-    // at all and said nothing about why. LiveNow answers this same state by
-    // rendering no control; in a row of equal-width siblings the button keeps
-    // its place and stops pretending instead.
-    const title = inRoomKey
-      ? "Join the huddle — you arrive muted"
-      : !lockedRoomKey
-        ? `Ring ${displayName} into a huddle`
-        : knocked
-          ? "They can see you at the door"
-          : "This huddle is locked — knock to ask in";
+    const gesture = memberHuddleGesture({
+      elsewhere, callHere, callKnown, ownRoom, ownRoomLive, myCall, addTo,
+      inRoomKey, lockedRoomKey, knocked, displayName,
+    });
+    const act = gesture.act;
     const go = () => {
-      if (inRoomKey) void joinCall(inRoomKey, { intent: "deliberate" });
-      else if (lockedRoomKey) {
-        if (!knocked) void knockRoom(lockedRoomKey);
-      } else
-        requestHuddleStart({
-          roomKey: dmRoomKey(viewerId, memberId),
-          toUserIds: [memberId],
-        });
+      switch (act.kind) {
+        case "show-call": void showCallPanel(); return;
+        case "join": void joinCall(act.roomKey, { intent: "deliberate" }); return;
+        case "ring-into": void ringInto(act.roomKey, [memberId]); return;
+        case "knock": void knockRoom(act.roomKey); return;
+        case "start-own": requestHuddleStart({ roomKey: act.roomKey, hint: "Only you" }); return;
+        case "start-dm": requestHuddleStart({ roomKey: dmRoomKey(viewerId, memberId), toUserIds: [memberId] }); return;
+        case "none": return;
+      }
     };
-    return { label, title, waiting: knocked, go };
-  }, [inRoomKey, lockedRoomKey, knocked, displayName, viewerId, memberId, elsewhere, addTo, ownRoom, ownRoomLive, myCall, callHere]);
+    const { act: _act, ...rest } = gesture;
+    return { ...rest, go };
+  }, [inRoomKey, lockedRoomKey, knocked, displayName, viewerId, memberId, elsewhere, addTo, ownRoom, ownRoomLive, myCall, callHere, callKnown]);
+}
+
+export type MemberHuddleAct =
+  | { kind: "show-call" }
+  | { kind: "join"; roomKey: string }
+  | { kind: "ring-into"; roomKey: string }
+  | { kind: "knock"; roomKey: string }
+  | { kind: "start-own"; roomKey: string }
+  | { kind: "start-dm" }
+  | { kind: "none" };
+
+export type MemberHuddleGesture = Omit<MemberHuddle, "go"> & { act: MemberHuddleAct };
+
+/**
+ * What the control says and does, from the facts the hook reads.
+ *
+ * `elsewhere` (a call window of this machine holds a room) turns the control
+ * into "Open huddle", the way back to that call, but ONLY when it is the
+ * member's room or the room is unknown here. When they sit in a different
+ * room, raising my own call is a dead end: the card would keep offering my
+ * call while the person tries to reach theirs. The control joins their room
+ * instead, and the join leaves my current one (calls.joinRoom keeps one seat
+ * per person).
+ */
+export function memberHuddleGesture(f: {
+  elsewhere: boolean;
+  /** The room my call is in, as this window knows it. */
+  callHere: string | null;
+  /** Whether `callHere` is an answer (a voice host mirrors its call). */
+  callKnown: boolean;
+  ownRoom: string | null;
+  ownRoomLive: boolean;
+  myCall: string | null;
+  addTo: string | null;
+  inRoomKey: string | undefined;
+  lockedRoomKey: string | undefined;
+  knocked: boolean;
+  displayName: string;
+}): MemberHuddleGesture {
+  const theirOtherRoom = !!f.inRoomKey && f.callKnown && f.inRoomKey !== f.callHere;
+  if (f.elsewhere && !theirOtherRoom) {
+    return { label: "Open huddle", title: "Show the huddle window", waiting: false, act: { kind: "show-call" } };
+  }
+  if (f.ownRoom) {
+    if (f.callHere === f.ownRoom) return { label: "In huddle", title: "You are in your huddle", waiting: true, act: { kind: "none" } };
+    if (f.myCall && f.myCall !== f.ownRoom) return { label: "Huddle", title: "", waiting: true, hidden: true, act: { kind: "none" } };
+    return f.ownRoomLive
+      ? { label: "Join huddle", title: "Join your huddle — you arrive muted", waiting: false, act: { kind: "join", roomKey: f.ownRoom } }
+      : { label: "Huddle", title: "Start a huddle with just you", waiting: false, act: { kind: "start-own", roomKey: f.ownRoom } };
+  }
+  if (f.addTo) {
+    return { label: "Add to call", title: `Ring ${f.displayName} into your call`, waiting: false, act: { kind: "ring-into", roomKey: f.addTo } };
+  }
+  if (f.inRoomKey) {
+    return { label: "Join huddle", title: "Join the huddle — you arrive muted", waiting: false, act: { kind: "join", roomKey: f.inRoomKey } };
+  }
+  // "Knocked" is a state, not a gesture: the knock is already at the door and
+  // there is nothing left to do but wait for it to open. LiveNow answers this
+  // same state by rendering no control; in a row of equal-width siblings the
+  // button keeps its place and stops pretending instead.
+  if (f.lockedRoomKey) {
+    return f.knocked
+      ? { label: "Knocked", title: "They can see you at the door", waiting: true, act: { kind: "none" } }
+      : { label: "Knock", title: "This huddle is locked — knock to ask in", waiting: false, act: { kind: "knock", roomKey: f.lockedRoomKey } };
+  }
+  return { label: "Huddle", title: `Ring ${f.displayName} into a huddle`, waiting: false, act: { kind: "start-dm" } };
 }

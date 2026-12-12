@@ -21,7 +21,7 @@ const state = {
   tasks: { t1: { project_id: "projB" } } as any,
   plans: {} as any,
   activeProjectFilter: null as string | null,
-  chipFilterExclude: false,
+  bucketFilterExclude: false, projectFilterExclude: false,
 };
 
 describe("workProjectsBySession", () => {
@@ -55,7 +55,7 @@ describe("project chips", () => {
   it("a project chip shows the session put in it and its workers, a folder chip still shows its folder", () => {
     const visible = (filter: string, exclude = false) =>
       Object.values(sessions)
-        .filter((s) => chipMatchesSession(s, chipFilterOpts({ ...state, activeProjectFilter: filter, chipFilterExclude: exclude }, {})))
+        .filter((s) => chipMatchesSession(s, chipFilterOpts({ ...state, activeProjectFilter: filter, projectFilterExclude: exclude }, {})))
         .map((s) => s.session_id);
     expect(visible(workProjectChipKey("projA"))).toEqual(["lead", "worker", "spawned"]);
     expect(visible("app")).toEqual(["lead", "worker", "spawned", "taskbound"]);

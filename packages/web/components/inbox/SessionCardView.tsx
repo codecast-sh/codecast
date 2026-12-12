@@ -729,7 +729,7 @@ export function SessionCardView({
                 card (same family as schedule/monitor bars) — no chip here. */}
             <CommentThreadsChip session={session} viewerId={viewerId} onOpenComments={onOpenComments} />
             <CardPinMark session={session} onPin={onPin} />
-            <WithOwnerMark withOwner={withOwner} working={isWorking} pendingSend={isPendingSend} />
+            <WithOwnerMark withOwner={withOwner} withAgent={isWorking || (sectionStatus ?? placedStatus) === "dormant"} pendingSend={isPendingSend} />
             <CardStatusSignals
               session={session}
               showBlockedBadge={showBlockedBadge}

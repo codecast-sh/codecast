@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { commitCiState, commitTouchesTarget, DeployTargetError, fileShipsTo, globMatch, groupQueueBySession, isLiveVersionBump, parseLiveReader, readJsonLive, parseDeployTargetEntries, parseDeployTargets, publishableTarget, releaseOrder, targetFromLineDeploy, type QueueCommit } from "./deployTargets";
+import { commitCiState, commitRowFiles, commitTouchesTarget, DeployTargetError, fileShipsTo, globMatch, groupQueueBySession, isLiveVersionBump, parseLiveReader, readJsonLive, parseDeployTargetEntries, parseDeployTargets, publishableTarget, releaseOrder, targetFromLineDeploy, type QueueCommit } from "./deployTargets";
 
 describe("deploy targets from config (deploys.md DP10)", () => {
   const SHIP = [{ name: "convex", when: ["api/**"], run: "deploy.sh", stage: "before_push" as const }];
@@ -51,6 +51,15 @@ describe("what waits on a target (DP12)", () => {
     expect(commitTouchesTarget(cli, ["packages/cli/src/a.ts", "packages/shared/contracts/b.test.ts"])).toBe(true);
     expect(commitTouchesTarget(cli, null)).toBe(true);
     expect(commitTouchesTarget({ unless: ["**/*.test.ts"] }, ["a.test.ts"])).toBe(false);
+  });
+
+  test("an empty commit ships nowhere, while a commit whose files were never recorded still counts", () => {
+    // An empty merge (its work landed in an earlier commit) kept flagging a web target late (union-mobile 1412a56a6b).
+    expect(commitTouchesTarget({ paths: ["outreach/landing/**"] }, [])).toBe(false);
+    expect(commitTouchesTarget({ paths: [] }, [])).toBe(false);
+    expect(commitTouchesTarget({ paths: ["outreach/landing/**"] }, commitRowFiles({ files: [] }))).toBe(false);
+    expect(commitTouchesTarget({ paths: ["outreach/landing/**"] }, commitRowFiles({}))).toBe(true);
+    expect(commitRowFiles({ files: [{ filename: "a.ts" }] })).toEqual(["a.ts"]);
   });
 
   test("a glob: ** spans directories, none included; * stays inside one; a path as written matches itself", () => {

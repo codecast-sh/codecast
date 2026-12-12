@@ -74,6 +74,39 @@ describe("a target's deciding CI (ci_workflow)", () => {
     expect(t.deploys.find((d) => d.short_id === out[0].deploy).sha).toBe(sha(3));
   });
 
+  test("when no waiting commit passed, a newer main commit the runner passed goes, though it touches none of its paths: the runner tested the whole tree", async () => {
+    const { t, ctx } = await waiting("runner:union-ci");
+    runner(t, 3, "failure");
+    await pushMain(t, ctx, [{ n: 4, files: ["docs/fix.md"] }, { n: 5, files: ["docs/bump.md"] }], NOW - 30_000);
+    runner(t, 4, "success");
+    const out = await autoDeployTargetsCore(ctx);
+    expect(out).toEqual([{ target: "production", deploy: expect.any(String) }]);
+    expect(t.deploys.find((d) => d.short_id === out[0].deploy).sha).toBe(sha(4));
+  });
+
+  test("GitHub CI runs only what a push touched, so a later green docs-only commit never stands in for a red waiting one", async () => {
+    for (const ci_workflow of [undefined, "ci.yml"]) {
+      const { t, ctx } = await waiting(ci_workflow);
+      github(t, 3, "failure");
+      await pushMain(t, ctx, [{ n: 4, files: ["docs/fix.md"] }], NOW - 30_000);
+      github(t, 4, "success");
+      expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: expect.stringContaining("no waiting commit's CI passed") }]);
+      expect(t.deploys.filter((d) => d.status === "requested")).toEqual([]);
+    }
+  });
+
+  test("a green main commit older than the newest waiting commit never stands in for it", async () => {
+    const t = await seed();
+    const ctx = ctxFor(t);
+    await (publish as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, targets: [AUTO("runner:union-ci")], device_id: "ana-mac", root: "/repo" });
+    await pushMain(t, ctx, [{ n: 1, files: ["api/a.ts"] }], NOW - 90_000);
+    await recordDeployMarker(ctx, { workspace: WS, team_id: TEAM, target: "production", sha: sha(1), repository: REPO, source: "m", at: NOW - 80_000 });
+    await pushMain(t, ctx, [{ n: 2, files: ["docs/x.md"] }, { n: 3, files: ["api/c.ts"] }], NOW - 60_000);
+    runner(t, 2, "success");
+    runner(t, 3, "failure");
+    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: expect.stringContaining("no waiting commit's CI passed") }]);
+  });
+
   test("a target whose command sends its tree, not a sha, goes only once main's newest waiting commit passed", async () => {
     const t = await seed();
     const ctx = ctxFor(t);

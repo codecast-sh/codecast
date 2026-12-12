@@ -99,10 +99,8 @@ export const MILESTONE_STATE_WORD: Record<Exclude<MilestoneStateKind, "none">, s
  * Needs you outranks done. A done milestone with a session the inbox counts
  * as needing you reads Needs you until the ask is answered. Any milestone that
  * reads Needs you, whatever its tier and whether done, sits with the open
- * milestones and is never folded. DONE n counts what its fold holds, so a done
- * milestone that asks leaves it; POLISH x/y is a progress count over every
- * polish milestone (x the done ones), asking or not. A section head whose fold
- * is empty is hidden.
+ * milestones and is never hidden: the list draws it whether or not Show turns
+ * on done or polish milestones (lib/priorityNav listedMilestones).
  *
  * `live` answers what the inbox draws (hooks/usePriorityModels liveMarkOf
  * over store/inboxMark inboxMarkOf), or undefined when it draws nothing: then

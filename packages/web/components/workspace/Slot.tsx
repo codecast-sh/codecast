@@ -3,6 +3,7 @@ import { useContext } from "react";
 import { X } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
 import { RevealInBandCtx } from "../../lib/revealHost";
+import { useInPaneStrip } from "../stage/paneStripSlot";
 import type { SlotId } from "../../store/workspace";
 
 // The standard close affordance for a workspace-slot region, dropped into a
@@ -24,7 +25,9 @@ export function SlotActions({
   // Inside an inline reveal band the band's own header is the one close; a
   // second X here would navigate the page away instead of closing the band.
   const inBand = useContext(RevealInBandCtx);
-  if (inBand) return null;
+  // In a split pane's strip the pane's own close and the way back stand beside it.
+  const inStrip = useInPaneStrip();
+  if (inBand || inStrip) return null;
   const close = () => {
     if (onClose) return onClose();
     // remember:true — a close BY HAND is sticky; automatic rules must not

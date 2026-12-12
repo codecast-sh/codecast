@@ -274,11 +274,12 @@ describe("a known link maps a session at creation, with no pass", () => {
     expect((await convOf(t, ids.d)).priority_id).toBeUndefined();
   });
 
-  test("a `cast spawn --subagent` worker inherits its parent's milestone", async () => {
-    const { t, ada, p1, cDec } = await world();
+  test("a `cast spawn --subagent` worker inherits nothing from its parent: priorities read only the places the person types", async () => {
+    const { t, ada, cDec } = await world();
     const { conversationId } = await t.run((ctx: any) => spawnSessionCore(ctx, ada, { subagentFields: { parent_conversation_id: cDec, is_subagent: true }, projectPath: "/tmp/x" }));
     const conv = await convOf(t, conversationId);
-    expect([String(conv.priority_id), conv.priority_step_key]).toEqual([String(p1), "s4"]);
+    expect(conv.priority_id).toBeUndefined();
+    expect(conv.priority_step_key).toBeUndefined();
   });
 
   test("a fork inherits its source's milestone", async () => {

@@ -201,7 +201,12 @@ owns it is the owners read (below).
    - A parent session is told directly: a frame is queued as its next turn
      (`lib/agentOwnerWaits.routeWaitToAgentOwner`), once per ask
      (`hand_wake_notified_key`).
-   - The row files under Working, "With <owner>" (`agentAnswersRow`).
+   - The row files under Dormant, "With <owner>" (`agentAnswersRow`). Once
+     its settle has reached the owner (`owner_told`: the tell's
+     `hand_wake_notified_key` holds the row's message count, or the session
+     reported to its lead during its latest turn) it files under Done, since
+     what is left is the owner's. A declared block or an open prompt keeps it
+     under Dormant.
    - A session waiting on its own open decision tells no agent: a decision
      goes to people.
 2. **Otherwise the wait escalates** (`lib/inboxOwners.escalateWait`). This

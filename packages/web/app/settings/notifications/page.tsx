@@ -14,6 +14,7 @@ import { PermissionRow } from "../../../components/permissions/PermissionRow";
 import { peopleOf } from "@codecast/shared/team/memberKind";
 import { SESSION_IDLE_DEFAULT } from "@codecast/shared/contracts";
 import { SessionNotifySettings } from "../../../components/settings/SessionNotifySettings";
+import { PriorityFocusRows } from "../../../components/settings/PriorityFocusRows";
 
 /* This device's OS-level permission (System Settings / browser site
  * permission) — a separate axis from the in-app prefs below: with it off,
@@ -183,6 +184,7 @@ export default function NotificationsSettingsPage() {
                   />
                 </SettingsRow>
               ))}
+              {section.title === "Sessions" && <PriorityFocusRows />}
             </SettingsSection>
           ))}
 

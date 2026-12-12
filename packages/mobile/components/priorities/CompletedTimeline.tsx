@@ -2,8 +2,10 @@
 // CompletedTimeline from the same pure function (web lib/priorityTimeline
 // completedTimeline): a header with this week's and this month's counts and a
 // bar per day for the last seven, then a green spine down the rank column
-// with a check node per completed priority, newest first under its local day.
-// Each entry is its title (to its screen) and ⋯, a meta line whose
+// with a check node per completed priority (an ✕ and Closed for one the
+// person closed unfinished), newest first under its local day; one the
+// person hid is left out. Each entry is its title (to its screen) and ⋯
+// (the owner's Restore and Hide from timeline), a meta line whose
 // "N critical milestones" opens its critical list, and its polish milestones
 // open beneath a POLISH x/y head that folds. Milestone lines are the list's
 // own (PriorityParts MilestoneLine), so a completed priority stays fully
@@ -118,6 +120,8 @@ const Entry = memo(function Entry({ model, critical, days, newest, face, workspa
   const [criticalOpen, setCriticalOpen] = useState(false);
   const [polishOpen, setPolishOpen] = useState(true);
   const lines = timelineMilestones(model);
+  const closed = row.status === 'done' && !!row.abandoned;
+  const dim = Theme.textDim;
   const openPriority = () => router.push(`/priority/${row.short_id}` as never);
   const menu = () => {
     const { title, items } = priorityMenuSheet(row, own, openPriority);
@@ -130,9 +134,9 @@ const Entry = memo(function Entry({ model, critical, days, newest, face, workspa
     <RNView style={styles.entry} testID={`priorities-completed-${row.short_id}`}>
       <RNView style={styles.head}>
         <RNView style={styles.rankColumn}>
-          <RNView style={newest ? [styles.halo, { backgroundColor: mixColor(green, 18, 'transparent') }] : undefined} testID={newest ? 'priorities-completed-newest' : undefined}>
-            <RNView style={[styles.node, { backgroundColor: green }]}>
-              <Feather name="check" size={11} color={Theme.bg} />
+          <RNView style={newest && !closed ? [styles.halo, { backgroundColor: mixColor(green, 18, 'transparent') }] : undefined} testID={newest ? 'priorities-completed-newest' : undefined}>
+            <RNView style={[styles.node, { backgroundColor: closed ? dim : green }]} testID={`priorities-completed-node-${row.short_id}`}>
+              <Feather name={closed ? 'x' : 'check'} size={11} color={Theme.bg} />
             </RNView>
           </RNView>
         </RNView>
@@ -142,8 +146,8 @@ const Entry = memo(function Entry({ model, critical, days, newest, face, workspa
             <RNText style={styles.title} numberOfLines={2}>{row.title}</RNText>
           </TouchableOpacity>
           {row.status === 'done' && (
-            <RNView style={[styles.pill, { borderColor: mixColor(green, 40, 'transparent') }]} testID={`priorities-completed-done-${row.short_id}`}>
-              <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.pillText, { color: green }]}>Done</RNText>
+            <RNView style={[styles.pill, { borderColor: closed ? Theme.border : mixColor(green, 40, 'transparent') }]} testID={`priorities-completed-${closed ? 'closed' : 'done'}-${row.short_id}`}>
+              <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.pillText, { color: closed ? dim : green }]}>{closed ? 'Closed' : 'Done'}</RNText>
             </RNView>
           )}
           <More label={`More for ${row.title}`} onPress={menu} testID={`priorities-completed-menu-${row.short_id}`} />

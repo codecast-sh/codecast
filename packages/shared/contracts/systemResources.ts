@@ -97,6 +97,13 @@ export function cpuBusy(p: { cpuPercent?: number }): boolean {
 // (a build, a test run, an agent fan-out) are normal work, not something to act on.
 const SUSTAIN_MS = 3 * 60_000;
 
+// The widest gap between two stored points that still continues an incident.
+// The daemon samples every 30 s and the server stores at most one report a
+// minute (RESOURCE_REPORT_MIN_MS), so stored points land 60, 90 or (one report
+// lost) 120 s apart. At 90 s the bar sat on the ordinary cadence: a gap of
+// 90,013 ms broke a continuous incident into "new" ones (jb-m2-pro, 2026-12-10).
+const MAX_POINT_GAP_MS = 150_000;
+
 export interface ResourceIncident {
   level: "elevated" | "critical";
   since: number;
@@ -119,7 +126,7 @@ export function sustainedResourcePressure(points: ResourcePoint[], now: number):
   let high: ResourcePoint[] = [], recovery: ResourcePoint[] = [];
   let previous: ResourcePoint | undefined;
   for (const point of recent) {
-    if (previous && point.at - previous.at > 90_000) { incident = null; high = []; recovery = []; }
+    if (previous && point.at - previous.at > MAX_POINT_GAP_MS) { incident = null; high = []; recovery = []; }
     previous = point;
     const why = reason(point);
     if (!incident) {

@@ -1,9 +1,10 @@
 // The Completed timeline under /priorities' sections, as a pure function both
 // apps draw (the phone's Metro bundle reads this file: relative imports
 // only). It holds every completed priority (lib/priorityFilters isCompleted)
-// the filters leave, across workspaces and people, newest first, grouped by
-// the viewer's local day, with the header's counts: this week (from Monday),
-// this month, and finishes per day over the last seven.
+// the filters leave and the person has not hidden (archived), across
+// workspaces and people, newest first, grouped by the viewer's local day,
+// with the header's counts: this week (from Monday), this month, and
+// finishes per day over the last seven.
 import type { PriorityRow } from "./priorities";
 import { completedRows, noKinds, type KindsOf, type PriorityFilters } from "./priorityFilters";
 
@@ -106,7 +107,8 @@ export function completedTimeline(
   now: number = Date.now(),
   tz?: string,
 ): CompletedTimeline {
-  const entries: Array<TimelineEntry & { key: string }> = completedRows(rows, filters, hidden, kindsOf).map((row) => {
+  // One the person hid from the timeline (archived) is left out.
+  const entries: Array<TimelineEntry & { key: string }> = completedRows(rows, filters, hidden, kindsOf).filter((row) => !row.archived).map((row) => {
     const at = completedAt(row);
     return {
       row,

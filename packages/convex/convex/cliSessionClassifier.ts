@@ -1,6 +1,6 @@
 import { wakeFieldsOf, wakeCost } from "./wakeCost";
 import { childProducingNow, deriveSessionActivity, classifyWorkState, trustedAgentStatus, userRestOf, isSettleVerdictCurrent, HEARTBEAT_ALIVE_MS, type WorkState } from "./inboxFilters";
-import { agentAnswersRow, agentOwnerOfRow, openTasksVouchForWaiting } from "@codecast/shared/contracts";
+import { agentAnswersRow, agentOwnerOfRow, openTasksVouchForWaiting, ownerToldThisEpisode } from "@codecast/shared/contracts";
 import { inboxOwnersOf } from "./lib/inboxOwners";
 import { rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
 import { armedTriggerHomeLoader, isArmedTriggerHome, isArmedLoopHome } from "./dormancy";
@@ -101,6 +101,9 @@ export function cliSessionClassifier(ctx: any, now: number) {
     // A settled parent whose subagent child is still producing is working on
     // its behalf, as in the inbox (producing_until) and the needs-input push.
     const childProducing = activity.isIdle && !awaitingInput && (await childProducingNow(ctx, conv, now));
+    // Its lead was handed this settle (placeProjectableRow's ownerHanded): the
+    // owners are read only for a row whose settle reached its lead.
+    const ownerHanded = ownerToldThisEpisode(conv) && agentAnswersRow({ ...conv, ...((await inboxOwnersOf(ctx, conv)) ?? {}) });
     const ws = classifyWorkState({
       agentStatus,
       isIdle: activity.isIdle,
@@ -123,6 +126,7 @@ export function cliSessionClassifier(ctx: any, now: number) {
       sessionBoundary: managed?.agent_status_boundary === true,
       pendingApiError: conv.pending_api_error === true,
       sessionError: !!conv.session_error,
+      ownerHanded,
     });
     const result = { work_state: ws, agent_status: agentStatus };
     classified.set(conv._id.toString(), result);
@@ -137,7 +141,7 @@ export function cliSessionClassifier(ctx: any, now: number) {
     const managed = await managedFor(conv);
     const { work_state, agent_status } = await classify(conv);
     // Under the owners model, the agent owner answering this wait: a person
-    // reads it as working, "with <owner>" (inboxForCLI's with_owner).
+    // reads it as dormant, "with <owner>" (inboxForCLI's with_owner).
     const withOwner = await withOwnerOf(conv, work_state);
     return {
       ...(isLiveManaged(managed) ? { is_live: true as const, agent_status: agent_status || undefined } : {}),

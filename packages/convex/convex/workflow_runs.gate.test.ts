@@ -684,6 +684,24 @@ describe("a gate asks from the station that wrote its card", () => {
     expect(tables.session_decisions[0]).toMatchObject({ workflow_run_id: RUN, gate_node_id: "decide" });
   });
 
+  // sd-6255, sd-6259, sd-6274 on ct-104807: the run's Build hand (jx7cnhc1…) carries no workflow_run_id, only its place
+  // under the run's own session, and another account's newer session (jx7cnhch…) shares its short id. The short id the
+  // runner sent resolved to that newer session, so the gate found no card and sent Build back to present again.
+  test("a station named by a short id another account's newer session shares is still the run's hand", async () => {
+    const { ctx, tables } = await seed();
+    tables.conversations.push({ ...station, short_id: "jx7card", parent_conversation_id: "conversations_primary", _creationTime: NOW });
+    tables.conversations.push({ _id: "conversations_stranger_card", session_id: "sess-stranger", short_id: "jx7card", user_id: STRANGER, message_count: 5, _creationTime: NOW + 1000 });
+    tables.workflow_runs[0].node_statuses = [{ node_id: "build", status: "running", session_id: "jx7card", started_at: NOW }];
+    await askCore(ctx, { userId: HOST }, { session_id: "sess-card", question: "Ship it?", options: [{ label: "Ship it" }, { label: "Drop" }], blocking: true });
+    for (const ref of ["jx7card", "conversations_card"]) {
+      tables.session_decisions[0].workflow_run_id = undefined;
+      const r = await pauseAtGateCore(ctx, { userId: HOST }, { run_id: RUN as any, node_id: "decide", prompt: "Ship this change?", choices: cardChoices, asker: "build", asker_session_id: ref });
+      expect((r as any)?.error).toBeUndefined();
+      expect(tables.session_decisions[0]).toMatchObject({ workflow_run_id: RUN, gate_node_id: "decide" });
+      expect(tables.workflow_runs[0].gate_decision_id).toBe(tables.session_decisions[0]._id);
+    }
+  });
+
   // A gate never asks its own Ship / Revise / Drop: the person would get a card without the change's own options, and a
   // bare Revise on it hands the build "Send it back with what to change" (sd-1594, sd-1595, sd-1601 on Oct 26).
   test("with no card of its station standing, the gate asks nobody and the run goes back to present one", async () => {

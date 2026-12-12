@@ -132,6 +132,16 @@ describe("cast release sweep's read", () => {
     expect((await w.sweep() as any).late_targets.map((t: any) => [t.target, t.oldest_sha])).toEqual([["web", sha(3)]]);
   });
 
+  test("an empty commit (its work landed in an earlier one) never makes a target late", async () => {
+    const w = await world();
+    await w.target("web", ["web/**"]);
+    await w.commit(1, ["web/a.tsx"], NOW - 5 * HOUR);
+    await w.live("web", 1);
+    // An empty merge on main, recorded with no files: it ships nothing (union-mobile 1412a56a6b, 5acecd05a4).
+    await w.commit(2, [], NOW - 2 * HOUR);
+    expect((await w.sweep() as any).late_targets).toEqual([]);
+  });
+
   test("a release's own version bump for the version live there is never late; a bump to another version, or one carrying other work, is", async () => {
     const w = await world();
     await w.target("cli", ["packages/cli/**"]);

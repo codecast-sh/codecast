@@ -200,11 +200,15 @@ function rowFor(viewer: Id<"users">, p: Priority, owner: Owner, position: number
     first_seen_at: p.first_seen_at,
     last_active_at: p.last_active_at,
     done_at: p.done_at ?? null,
+    ...(p.abandoned ? { abandoned: true } : {}),
+    ...(p.snoozed_until ? { snoozed_until: p.snoozed_until } : {}),
+    ...(p.archived ? { archived: true } : {}),
     session_count: count,
     session_count_more: more,
     sessions: mapped.filter((c): c is PrioritySession => c !== null).slice(0, limit),
     correction_pending: pending,
     ...(p.from_call ? { from_call: String(p.from_call) } : {}),
+    ...(p.call_items?.length ? { call_items: p.call_items.map((c) => ({ call: String(c.call), item: c.item })) } : {}),
   };
 }
 

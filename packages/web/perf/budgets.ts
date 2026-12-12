@@ -250,14 +250,17 @@ await test("priorities-load", "/priorities mounts 112 active priorities with one
       // The search box, Filter and Sort add 20 (was 11,506).
       // pl-1156: the helping-on strip (5 lines and "+n more"), the headings' folds and person counts, Collapse all, nested headings' active counts (was 11,638).
       // pl-1154: the Completed timeline draws the 14 done priorities below the sections (header, spine, a node, head, meta and open polish line each), which sat in closed folds before (was 11,936).
-      domNodes: 13078,
+      // ct-108871: Done and Polish milestones hidden until Show turns them on, one toolbar row, quieter headings (was 13,078).
+      // the owner's hover actions on each of the viewer's 48 active rows (Snooze, Defer, Stash, Close), Snooze's tooltip mounted from the start (controls SnoozeButton) (was 12,158).
+      domNodes: 13060,
       // Radix roots mounted: the 66 day parts of "Where your messages went"
       // and the toolbar's four (Filter, Sort and Group by are three; was two
       // before Filter and Sort). Every strip shares one day card (parts
       // DayCardHost) and each ⋯, its Correct… and the strip's tap card mount
       // theirs when first used (was 1,758 Poppers: 1,120 day cards, 241
       // menus, 240 Correct… popovers, 116 strip cards).
-      radix: { Popper: 70, HoverCard: 66, DropdownMenu: 3 },
+      // +48: Snooze's tooltip on each of the viewer's 48 active rows, mounted from the start (controls SnoozeButton) (was 71).
+      radix: { Popper: 119, HoverCard: 66, DropdownMenu: 4 },
     });
   }
 });
@@ -268,11 +271,13 @@ await test("priorities-chip", "turning one workspace chip off re-renders none of
     expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS) }).toEqual({
       // The pref write (clientState.ui.priorities_view).
       storeWrites: 1, keys: ["clientState"], convexSubscribes: 0,
-      // Clear all, the line saying what narrows the page and the foot saying
-      // what it hides join while a workspace is hidden, and the off chip's × (was 8,400 before the filter bar).
+      // Clear all, the line saying what narrows the page and the off chip's × join while a workspace is hidden (was 8,400 before the filter bar).
       // pl-1156: the helping-on strip (5 lines and "+n more"), the headings' folds and person counts, Collapse all, nested headings' active counts (was 8,521).
       // pl-1154: the Completed timeline's entries outside the hidden workspace (was 8,748).
-      priorities: 80, domNodes: 9573,
+      // ct-108871: Done and Polish milestones hidden until Show turns them on, one toolbar row, quieter headings (was 9,573).
+      // ct-109432: the hidden workspace's row leaves "Where your messages went" (-59); the hidden-by-filters foot is gone (-10) (was 8,906).
+      // the owner's hover actions on each of the viewer's 48 active rows (Snooze, Defer, Stash, Close), Snooze's tooltip mounted from the start (controls SnoozeButton) (was 8,837).
+      priorities: 80, domNodes: 9579,
       // The 80 rows still shown keep every prop (was 80 renders: the link
       // lookups changed whenever the set of shown sessions did). The list
       // renders for the pref write and again for the address (the hidden
@@ -291,7 +296,9 @@ await test("priorities-groupby", "switching Group by to person moves every prior
       // +1: the picker's off-default dot (PrioritiesToolbar).
       // pl-1156: the helping-on strip (5 lines and "+n more"), the headings' folds and person counts, Collapse all, nested headings' active counts (was 11,670).
       // pl-1154: the Completed timeline under the sections (was 11,880).
-      priorities: 112, domNodes: 13022,
+      // ct-108871: Done and Polish milestones hidden until Show turns them on, one toolbar row, quieter headings (was 13,022).
+      // the owner's hover actions on each of the viewer's 48 active rows (Snooze, Defer, Stash, Close), Snooze's tooltip mounted from the start (controls SnoozeButton) (was 12,192).
+      priorities: 112, domNodes: 13094,
       // The sections are one flat keyed list (PrioritySections), so each
       // block keeps its identity and only moves; only headings mount (was
       // 112 PriorityBlock, 299 MilestoneRow and 112 DayStrip mounts).
@@ -312,10 +319,12 @@ for (const [workload, what] of [["priorities-compact", "Compact hides every prio
         // Each block's classes and its milestones' hidden flag (340, as when they mounted and unmounted); the
         // milestones stay in the DOM, hidden (was 5,527 nodes compact). pl-1154: +14, each Completed timeline
         // entry's milestones' hidden flag, kept mounted the same way (was 340).
-        storeWrites: 1, keys: ["clientState"], domMutations: 354,
+        storeWrites: 1, keys: ["clientState"], domMutations: 352, // ct-108871: no Compact toolbar button to restyle (was 354).
         // pl-1156: the helping-on strip (5 lines and "+n more"), the headings' folds and person counts, Collapse all, nested headings' active counts (was 11,638).
         // pl-1154: the Completed timeline under the sections (was 11,936).
-        priorities: 112, domNodes: 13078,
+        // ct-108871: Done and Polish hidden by default; Compact on draws View options' dot (was 13,078 both).
+        // the owner's hover actions on each of the viewer's 48 active rows (Snooze, Defer, Stash, Close), Snooze's tooltip mounted from the start (controls SnoozeButton) (was 12,159 and 12,158).
+        priorities: 112, domNodes: workload === "priorities-compact" ? 13061 : 13060,
         // Every block's shape changes; its milestones and strip are memoized and keep (was 112 DayStrip).
         rendered: { PrioritiesView: 1, PriorityBlock: 112, MilestoneRow: 0, DayStrip: 0 },
         mounted: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
@@ -394,7 +403,10 @@ await test("priorities-filter", "picking a person in the Filter menu renders and
       // Mate 1's eight active priorities stay; the other 104 go.
       // pl-1156: the helping-on strip (5 lines and "+n more"), the headings' folds and person counts, Collapse all, nested headings' active counts (was 1,078).
       // pl-1154: Mate 1's done priority in the Completed timeline (was 1,180).
-      priorities: 8, domNodes: 1281,
+      // No "hidden by filters" foot under the list (was 1,186).
+      // ct-108871: Done and Polish milestones hidden until Show turns them on, one toolbar row, quieter headings (was 1,281).
+      // The owner's hover actions on the rows that stay (was 1,176).
+      priorities: 8, domNodes: 1181,
       // The list renders for the pref and again for the address (as for a
       // chip); the eight rows that stay keep every prop.
       rendered: { PrioritiesView: 2, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
@@ -411,7 +423,9 @@ await test("priorities-sort", "a sort change moves every priority without mounti
       // +1: the picker's off-default dot (PrioritiesToolbar).
       // pl-1156: the helping-on strip (5 lines and "+n more"), the headings' folds and person counts, Collapse all, nested headings' active counts (was 11,639).
       // pl-1154: the Completed timeline under the sections (was 11,937).
-      priorities: 112, domNodes: 13079,
+      // ct-108871: Done and Polish milestones hidden until Show turns them on, one toolbar row, quieter headings (was 13,079).
+      // the owner's hover actions on each of the viewer's 48 active rows (Snooze, Defer, Stash, Close), Snooze's tooltip mounted from the start (controls SnoozeButton) (was 12,158).
+      priorities: 112, domNodes: 13060,
       // Only the viewer's 48 active rows render: their rank stops being a
       // drag handle (drag needs rank order). Their milestones are memoized
       // and keep (was 128 MilestoneRow renders, 14.6 ms of React).
@@ -430,7 +444,10 @@ await test("priorities-type", "typing a search writes nothing to the store and r
       storeWrites: 0, keys: [], convexSubscribes: 0,
       // The 28 active titles holding "broker fix" stay.
       // pl-1156: the helping-on strip (5 lines and "+n more"), the headings' folds and person counts, Collapse all, nested headings' active counts (was 3,212).
-      priorities: 28, domNodes: 3612,
+      // No "hidden by filters" foot under the list (was 3,202).
+      // ct-108871: Done and Polish milestones hidden until Show turns them on, one toolbar row, quieter headings (was 3,612).
+      // The owner's hover actions on the 28 rows that stay (was 3,192).
+      priorities: 28, domNodes: 3425,
       // Each key renders the list twice (the box's text, then the deferred
       // filter); no row that stays renders or mounts.
       rendered: { PrioritiesView: 20, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
