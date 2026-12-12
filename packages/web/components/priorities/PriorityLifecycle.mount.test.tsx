@@ -27,7 +27,7 @@ afterAll(() => mock.module("sonner", () => realSonner));
 const { act } = (await import("react")) as any;
 const { useInboxStore } = await import("../../store/inboxStore");
 const { tickCoarseClocks } = await import("../../hooks/useCoarseNow");
-const { DAY, HOUR, Live, NOW, acts, block, choose, dispatched, item, key, mount, openPast, openSleeping, openSub, press, priorityMenu, ranks, row, rowAct, rows, setView, step, stored, tick, resetPriorities } = await import("../../test-helpers/priorityControls");
+const { DAY, HOUR, Live, NOW, acts, block, choose, dispatched, item, key, mount, openPast, openSleeping, openSub, press, priorityMenu, ranks, row, rowAct, rows, setView, stored, task, tick, resetPriorities } = await import("../../test-helpers/priorityControls");
 beforeEach(resetPriorities);
 afterAll(() => (useInboxStore.getState() as any)._clearRuntimeBindings?.());
 
@@ -78,7 +78,7 @@ test("Mark done, Stash, Close and Restore paint the row's status and ride their 
 }, 60_000);
 
 test("the hover actions follow where a priority stands: open, stashed, sleeping, done; none for a teammate's", async () => {
-  useInboxStore.getState().syncTable("priorities", [...rows(), row(6, "Snoozed for a while", 0, [step("s1", "Later", "critical")], { snoozed_until: NOW + DAY })] as any);
+  useInboxStore.getState().syncTable("priorities", [...rows(), row(6, "Snoozed for a while", 0, [task("ct-601", "Later", "open", "high")], { snoozed_until: NOW + DAY })] as any);
   const page = await mount(<Live />);
   try {
     expect(acts(block("pri-2"))).toEqual(["snooze", "defer", "stash", "close"]);
@@ -161,7 +161,7 @@ test("the Sleeping fold sits above Stashed; when the time passes the priority is
 }, 60_000);
 
 test("a closed priority's ✕ entry hides from the timeline through archivePriority, and the receipt's Undo shows it again", async () => {
-  useInboxStore.getState().syncTable("priorities", [...rows(), row(6, "Abandoned idea", 0, [step("s1", "Try it", "critical")], { status: "done", abandoned: true, status_set_by: "person", done_at: NOW - HOUR, rank: null, ai_rank: null })] as any);
+  useInboxStore.getState().syncTable("priorities", [...rows(), row(6, "Abandoned idea", 0, [task("ct-601", "Try it", "open", "high")], { status: "done", abandoned: true, status_set_by: "person", done_at: NOW - HOUR, rank: null, ai_rank: null })] as any);
   toasts.length = 0;
   undoButtons.clear();
   const page = await mount(<Live />);

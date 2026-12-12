@@ -6,7 +6,7 @@
 // header count over the sections shown; Group by's four groupings (None: one
 // headingless list, faces on rows) and where drag to rank works; Compact (in
 // View options) folds every priority to its head; and a teammate's priority
-// reads like the viewer's own: ranks, faces, and Start on its milestones.
+// reads like the viewer's own: ranks, faces, and its items' real states.
 // Run: cd packages/web && bun test --isolate components/priorities/PrioritiesSections.mount.test.tsx
 import { afterEach, expect, test } from "bun:test";
 import { describeFailures, installDom, installMissingBackend, seedViewer, TEAM_ID, VIEWER_ID } from "../../test-helpers/missingBackend";
@@ -21,7 +21,7 @@ const React = await import("react");
 const { useInboxStore } = await import("../../store/inboxStore");
 const { default: PrioritiesPage } = await import("./PrioritiesPage");
 const { ThemeContext } = await import("../ThemeProvider");
-const { HISTORY, block, links, listOf, mount, order, row, sess, step, states, view } = await import("../../test-helpers/prioritiesList");
+const { HISTORY, block, listOf, mount, order, row, sess, states, task, view } = await import("../../test-helpers/prioritiesList");
 const { act } = React as any;
 
 const OTHER_TEAM = "team-aardvark";
@@ -37,17 +37,14 @@ const mate = { mine: false, user_id: "user-sam", owner: "Sam Teammate", owner_im
 
 // The viewer: two in the active team, one in Aardvark, one personal. Sam: two in the active team, one in Aardvark.
 const ROWS = [
-  row(1, "Ship the redesign", 1, [step("s1", "Land it", "critical")], { links: [links("s1", [])] }),
-  row(2, "Cut eval spend", 2, [step("s1", "Drop the job", "critical")], { links: [links("s1", [])] }),
-  row(3, "Union launch", 1, [step("s1", "Pick a date", "critical")], { workspace: AARD, links: [links("s1", [])] }),
-  row(4, "Wardrobe", 1, [step("s1", "Shop", "critical")], { workspace: PERSONAL, links: [links("s1", [])] }),
-  row(5, "Sharded engine", 1, [step("s1", "Shadow mode", "critical"), step("s2", "Soak", "critical")], {
-    ...mate,
-    mapped_links: [links("s1", [sess("samwork", "Shadow mode run", "working", 0, { mine: false })]), links("s2", [])],
-  }),
-  row(6, "Meeting bots", 2, [step("s1", "Room kind", "critical")], { ...mate, mapped_links: [links("s1", [])] }),
-  row(7, "Deploy pipeline", 1, [step("s1", "Release lane", "critical")], { ...mate, workspace: AARD, mapped_links: [links("s1", [])] }),
-  row(8, "Old thing", null, [step("s1", "Done", "critical", true)], { ...mate, status: "set_aside" }),
+  row(1, "Ship the redesign", 1, [task("ct-11", "Land it", "open", "high")]),
+  row(2, "Cut eval spend", 2, [task("ct-21", "Drop the job", "open", "high")]),
+  row(3, "Union launch", 1, [task("ct-31", "Pick a date", "open", "high")], { workspace: AARD }),
+  row(4, "Wardrobe", 1, [task("ct-41", "Shop", "open", "high")], { workspace: PERSONAL }),
+  row(5, "Sharded engine", 1, [sess("samwork", "Shadow mode run", "working", 0, { mine: false, started_by_viewer: false }), task("ct-52", "Soak", "open", "high")], mate),
+  row(6, "Meeting bots", 2, [task("ct-61", "Room kind", "open", "high")], mate),
+  row(7, "Deploy pipeline", 1, [task("ct-71", "Release lane", "open", "high")], { ...mate, workspace: AARD }),
+  row(8, "Old thing", null, [task("ct-81", "Done", "done", "high")], { ...mate, status: "set_aside" }),
 ];
 
 const setView = (v: Record<string, unknown> | undefined) => useInboxStore.setState((s: any) => ({ clientState: { ...s.clientState, ui: { ...s.clientState.ui, priorities_view: v } } }));
@@ -79,7 +76,7 @@ test("a section per workspace, the active one first, then by name; the Filter me
     expect(page.container.querySelector("[data-filter-face-text]")!.textContent).toBe("Not Aardvark");
     expect(order(page.container)).toEqual(["pri-1", "pri-2", "pri-5", "pri-6", "pri-4"]);
     // Kept as a list of the workspaces turned off, in the ui prefs that follow the viewer to every device, beside the filters and sort.
-    expect(useInboxStore.getState().clientState.ui?.priorities_view).toEqual({ hidden: [AARD], filters: { people: [], statuses: [], milestones: [], critical: false, plan: false }, sort: "rank" });
+    expect(useInboxStore.getState().clientState.ui?.priorities_view).toEqual({ hidden: [AARD], filters: { people: [], statuses: [], items: [], critical: false, plan: false }, sort: "rank" });
     await toggleWorkspace(page.container, AARD);
     expect(order(page.container)).toContain("pri-3");
   } finally {
@@ -92,7 +89,7 @@ test("a page holding one workspace has no Workspace options and no section headi
   try {
     expect(page.container.querySelector("[data-section-heading]")).toBeNull();
     await openMenu(page.container, "[data-filter-menu]");
-    expect(document.querySelector("[data-filter-option=\"show:done\"]")).not.toBeNull();
+    expect(document.querySelector("[data-filter-option=\"critical\"]")).not.toBeNull();
     expect(workspaceOptions()).toEqual([]);
     expect(page.container.querySelector("[data-group-by-picker]")).not.toBeNull();
   } finally {
@@ -235,8 +232,8 @@ const oneLine = (root: Element) => [...root.querySelectorAll("[data-priority-tit
 test("Compact folds every priority to one line, in every grouping", async () => {
   const page = await mount(view({ rows: ROWS }));
   const c = page.container;
-  // Compact hides drawn milestones and keeps them mounted (PriorityBlock), so off shows the same elements again.
-  const shown = () => [...c.querySelectorAll("li[data-milestone]")].filter((li) => !li.closest("[hidden]"));
+  // Compact hides drawn items and keeps them mounted (PriorityBlock), so off shows the same elements again.
+  const shown = () => [...c.querySelectorAll("li[data-item]")].filter((li) => !li.closest("[hidden]"));
   try {
     const first = shown()[0];
     expect(first).toBeDefined();
@@ -273,45 +270,37 @@ test("Compact folds every priority to one line, in every grouping", async () => 
   }
 }, 60_000);
 
-test("a teammate's priority reads like the viewer's own: its rank, its milestones' real states, and Start linked to their milestone", async () => {
+test("a teammate's priority reads like the viewer's own: its rank and its items' real states", async () => {
   const page = await mount(view({ rows: ROWS }));
   try {
     const b = block(page.container, "pri-5");
     expect(b.querySelector("[data-rank]")!.textContent).toBe("1");
     expect(block(page.container, "pri-6").querySelector("[data-rank]")!.textContent).toBe("2");
-    // mapped_links carry their marks: working on one milestone, Start on the other.
-    expect(states(b)).toEqual({ s1: "working", s2: "start" });
-    const start = new URL(b.querySelector('[data-milestone="s2"] [data-state-action="start"]')!.getAttribute("href")!, "https://app.test");
-    const { parseComposeLink } = await import("../../lib/composeLink");
-    expect(parseComposeLink(start.searchParams)).toMatchObject({ priority: "pri-5", step: "s2" });
+    expect(states(b)).toEqual({ jx7samw: "working", "ct-52": "unstarted" });
   } finally {
     await page.unmount();
   }
 }, 60_000);
 
-test("a teammate's session that asks reads Needs you on their milestone, as the viewer's own would", async () => {
-  const asking = row(9, "Referral partners", 1, [step("s1", "Read the backlog", "critical")], {
-    ...mate,
-    mapped_links: [links("s1", [sess("samask", "Backlog dry run", "needs_you", 1, { mine: false })])],
-  });
+test("a teammate's session that asks reads Needs you on their priority, as the viewer's own would", async () => {
+  const asking = row(9, "Referral partners", 1, [sess("samask", "Backlog dry run", "needs_you", 1, { mine: false, started_by_viewer: false })], mate);
   const page = await mount(view({ rows: [...ROWS, asking] }));
   try {
-    expect(states(block(page.container, "pri-9"))).toEqual({ s1: "needs_you" });
+    expect(states(block(page.container, "pri-9"))).toEqual({ jx7sama: "needs_you" });
   } finally {
     await page.unmount();
   }
 }, 60_000);
 
-
-test("the session menu on a teammate's milestone: a session the viewer started may leave their priority, and nothing else; a teammate's or a co-owned one has no menu", async () => {
-  const theirs = row(10, "Shared grader", 1, [step("s1", "Pair on it", "critical")], {
-    ...mate,
-    mapped_links: [links("s1", [sess("minesess", "My pairing", "dormant", 1, { started_by_viewer: true }), sess("samsess", "Sam's run", "dormant", 2, { mine: false }), sess("coowned", "Co-owned run", "dormant", 3, { started_by_viewer: false })])],
-  });
+test("the session menu on a teammate's priority: a session the viewer started may leave their priority, and nothing else; a teammate's or a co-owned one has no menu", async () => {
+  const theirs = row(10, "Shared grader", 1, [
+    sess("minesess", "My pairing", "dormant", 1, { started_by_viewer: true }),
+    sess("samsess", "Sam's run", "dormant", 2, { mine: false, started_by_viewer: false }),
+    sess("coowned", "Co-owned run", "dormant", 3, { started_by_viewer: false }),
+  ], mate);
   const page = await mount(view({ rows: [...ROWS, theirs] }));
   try {
     const b = block(page.container, "pri-10");
-    await press(b.querySelector('[data-milestone="s1"] [role=button]')!);
     const menus = [...b.querySelectorAll("[data-session-menu]")].map((m) => m.getAttribute("data-session-menu"));
     expect(menus).toEqual([sess("minesess", "", "dormant", 0).short_id]);
     await act(async () => { b.querySelector("[data-session-menu]")!.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });

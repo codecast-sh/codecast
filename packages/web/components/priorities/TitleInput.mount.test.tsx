@@ -1,11 +1,10 @@
-// Renaming a title in place (components/priorities/controls
-// MilestoneTitleInput: milestones, and the priority's title on the list and
-// its page), mounted in jsdom. Proves: Enter saves and Escape cancels; a blur
-// saves only when the person left on purpose, by a press outside the box or
-// Tab; a bare blur (an extension that swallows Escape, a window switch)
-// cancels. On the list a bare blur leaves a priority's and a milestone's
-// title as they were, sends nothing, and gives focus back to the title (a
-// milestone's: its row).
+// Renaming a title in place (components/priorities/controls TitleInput: the
+// priority's title on the list and its page), mounted in jsdom. Proves: Enter
+// saves and Escape cancels; a blur saves only when the person left on
+// purpose, by a press outside the box or Tab; a bare blur (an extension that
+// swallows Escape, a window switch) cancels. On the list a bare blur leaves a
+// priority's title as it was, sends nothing, and gives focus back to the
+// title.
 // Run: cd packages/web && bun test --isolate components/priorities/TitleInput.mount.test.tsx
 import { expect, test } from "bun:test";
 import { installDom, installMissingBackend, seedViewer } from "../../test-helpers/missingBackend";
@@ -18,7 +17,7 @@ await seedViewer();
 
 const React = await import("react");
 const { act } = React as any;
-const { MilestoneTitleInput } = await import("./controls");
+const { TitleInput } = await import("./controls");
 const { useInboxStore } = await import("../../store/inboxStore");
 const { ROWS, block, mount, view } = await import("../../test-helpers/prioritiesList");
 
@@ -30,7 +29,7 @@ const typed = (el: HTMLInputElement, text: string) => act(async () => { el.value
 /** One rename from mount to its end; returns what it handed back. */
 async function rename(end: (input: HTMLInputElement) => Promise<void>) {
   const got: Array<string | null> = [];
-  const page = await mountSurface(<MilestoneTitleInput title="Old title" onDone={(t) => got.push(t)} />);
+  const page = await mountSurface(<TitleInput title="Old title" onDone={(t) => got.push(t)} />);
   try {
     const input = page.container.querySelector("[data-rename-input]") as HTMLInputElement;
     expect(document.activeElement).toBe(input);
@@ -60,7 +59,7 @@ test("a bare blur (no press, no key: an extension ate Escape, the window lost fo
   expect(await rename(async (i) => { await act(async () => { i.dispatchEvent(new (window as any).Event("pointerdown", { bubbles: true })); }); await blur(i); })).toEqual([null]);
 }, 30_000);
 
-test("on the list, a bare blur leaves the priority's and a milestone's title as they were and sends nothing", async () => {
+test("on the list, a bare blur leaves the priority's title as it was and sends nothing", async () => {
   useInboxStore.getState().syncTable("priorities", ROWS as any);
   const sent: string[] = [];
   (useInboxStore.getState() as any)._setDispatch(async (action: string) => { sent.push(action); return null; });
@@ -70,7 +69,7 @@ test("on the list, a bare blur leaves the priority's and a milestone's title as 
     const title = b.querySelector("[data-priority-title]")!;
     const before = title.textContent;
     await act(async () => { title.dispatchEvent(new (window as any).MouseEvent("dblclick", { bubbles: true, cancelable: true, detail: 2 })); });
-    let input = b.querySelector('[data-rename-input][aria-label="Priority title"]') as HTMLInputElement;
+    const input = b.querySelector('[data-rename-input][aria-label="Priority title"]') as HTMLInputElement;
     await typed(input, "Abandoned");
     await blur(input);
     expect(b.querySelector("[data-rename-input]")).toBeNull();
@@ -78,17 +77,8 @@ test("on the list, a bare blur leaves the priority's and a milestone's title as 
     // Focus goes back to the title, as Escape's does, never to the page.
     await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
     expect(document.activeElement).toBe(b.querySelector("[data-priority-title]"));
-    const ms = b.querySelector('[data-milestone="s1"] [data-milestone-title]')!;
-    const msBefore = ms.textContent;
-    await act(async () => { ms.dispatchEvent(new (window as any).MouseEvent("dblclick", { bubbles: true, cancelable: true, detail: 2 })); });
-    input = b.querySelector('[data-milestone="s1"] [data-rename-input]') as HTMLInputElement;
-    await typed(input, "Abandoned too");
-    await blur(input);
-    expect(b.querySelector('[data-milestone="s1"] [data-milestone-title]')!.textContent).toBe(msBefore);
-    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
-    expect(document.activeElement).toBe(b.querySelector('[data-milestone="s1"] [role=button]'));
     await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
-    expect(sent.filter((a) => a === "renamePriorityTitle" || a === "renamePriorityStep")).toEqual([]);
+    expect(sent.filter((a) => a === "renamePriorityTitle")).toEqual([]);
   } finally {
     await page.unmount();
     (useInboxStore.getState() as any)._clearRuntimeBindings?.();

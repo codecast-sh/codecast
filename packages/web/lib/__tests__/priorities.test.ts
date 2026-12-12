@@ -2,60 +2,60 @@
 // writes painted over the server's rows, and a refused write taking itself back.
 // Run: bun test lib/__tests__/priorities.test.ts
 import { describe, expect, test } from "bun:test";
-import type { PriorityStep } from "@codecast/shared/contracts/priorities";
+import type { PriorityItem, PrioritySessionState } from "@codecast/shared/contracts/priorities";
+import { itemStateOfSession } from "@codecast/shared/contracts/priorityDerive";
 import {
-  behindLabel, listMeta, listRows, passDue, milestoneStartHref, nextPassLabel, ownerGroups, paintArchive, paintDrop, paintMerge, paintPriorityDone, paintSnooze, snoozePresets, wakesLabel, paintMove, paintSessionMove, paintSessionNotThis, paintStatus, paintStepDone, paintTier, paintUndoStepDone, pastBadge, prioritySig,
+  behindLabel, listMeta, listRows, passDue, nextPassLabel, ownerGroups, paintArchive, paintMerge, paintPriorityDone, paintSnooze, snoozePresets, wakesLabel, paintMove, paintSessionMove, paintSessionNotThis, paintStatus, pastBadge, prioritySig,
   withLiveRanks, writeOrRestore,
   type PriorityRow,
 } from "../priorities";
-import { parseComposeLink } from "../composeLink";
 import { buildModels, lastDays } from "../priorityList";
 import { priorityPlaceReader } from "../../store/priorityOrder";
 
-describe("buildModels: each milestone's state", () => {
+describe("buildModels: each item's state", () => {
   const NOW = new Date(2026, 10, 26, 9).getTime();
-  const sess = (state: string, mine = true) => ({ short_id: `jx7${state}`, conversation_id: `c-${state}`, title: state, state, mine, workflow: false, why: ["mapped"], last_active_at: NOW } as any);
-  const model = (over: Partial<PriorityRow>, sessions: any[] = [], live: (id: string) => any = () => undefined) => buildModels([row("pri-1", {
-    steps: [step("s1", "critical")],
-    links: [{ key: "s1", sessions, sessions_more: 0, plan: null, part_of: [], looks_done: false, correction_pending: false }],
-    ...over,
-  } as any)], undefined, live, lastDays(10, NOW))[0].milestones[0].state;
-  test("the inbox's live verdict sets the state; with nobody on it, the owner's active priority offers New session", () => {
-    expect(model({}, [sess("dormant")]).kind).toBe("dormant");
+  const sess = (state: PrioritySessionState, mine = true, at = NOW) => ({
+    kind: "session", id: `c-${state}`, short_id: `jx7${state}`, title: state, state: itemStateOfSession(state), session_state: state,
+    mine, started_by_viewer: mine, last_active_at: at,
+  } as PriorityItem);
+  const models = (items: PriorityItem[], live: (id: string) => any = () => undefined) => buildModels([row("pri-1", { items })], undefined, live, lastDays(10, NOW))[0];
+  const stateOf = (item: PriorityItem, live?: (id: string) => any) => {
+    const m = models([item], live);
+    return [...m.open, ...m.done][0].state;
+  };
+
+  test("the inbox's live verdict sets a session's state", () => {
+    expect(stateOf(sess("dormant"))).toBe("idle");
     // Where the inbox counts it as needing you, whatever its glyph: an error in Needs You asks too.
-    expect(model({}, [sess("dormant")], () => ({ mark: "needs_you", asks: true, target: "c-dormant" })).kind).toBe("needs_you");
-    expect(model({}, [sess("dormant")], () => ({ mark: "error", asks: true, target: "c-dormant" })).kind).toBe("needs_you");
-    // Not counted there, the inbox's own mark stands: a hosted stop's error, a done check, a change on its way out.
-    expect(model({}, [sess("dormant")], () => ({ mark: "error", asks: false, target: "c-dormant" })).kind).toBe("error");
-    expect(model({}, [sess("dormant")], () => ({ mark: "done", asks: false, target: "c-dormant" })).kind).toBe("finished");
-    expect(model({}, [sess("dormant")], () => ({ mark: "shipping", asks: false, target: "c-dormant" })).kind).toBe("shipping");
-    // A stashed session is nobody on it: the owner's milestone offers a New session.
-    expect(model({}, [sess("dormant")], () => ({ mark: "stashed", asks: false, target: "c-dormant" })).kind).toBe("start");
-    expect(model({ mine: false }, [sess("dormant")], () => ({ mark: "stashed", asks: false, target: "c-dormant" })).kind).toBe("start");
-    expect(model({}, []).kind).toBe("start");
+    expect(stateOf(sess("dormant"), () => ({ mark: "needs_you", asks: true, target: "c-dormant" }))).toBe("needs_you");
+    expect(stateOf(sess("dormant"), () => ({ mark: "error", asks: true, target: "c-dormant" }))).toBe("needs_you");
+    // Not counted there, the inbox's own mark stands: an error still sorts with Needs you, a done check is done, a change on its way out works.
+    expect(stateOf(sess("dormant"), () => ({ mark: "error", asks: false, target: "c-dormant" }))).toBe("needs_you");
+    expect(stateOf(sess("dormant"), () => ({ mark: "done", asks: false, target: "c-dormant" }))).toBe("done");
+    expect(stateOf(sess("dormant"), () => ({ mark: "shipping", asks: false, target: "c-dormant" }))).toBe("working");
+    expect(stateOf(sess("dormant"), () => ({ mark: "stashed", asks: false, target: "c-dormant" }))).toBe("idle");
   });
-  test("a teammate's active priority offers Start as the viewer's own does; a past one nothing; a teammate's ask reads needs you", () => {
-    expect(model({ mine: false }).kind).toBe("start");
-    expect(model({ status: "set_aside" }).kind).toBe("none");
-    expect(model({}, [sess("needs_you", false)]).kind).toBe("needs_you");
-    // Drawn by the viewer's inbox as asking, though not asking the viewer: a teammate's own ask still reads needs you, never asleep.
-    expect(model({}, [sess("needs_you", false)], () => ({ mark: "needs_you", asks: false, target: "c-needs_you" })).kind).toBe("needs_you");
-    // The viewer's own drawn the same way is the inbox's verdict: asleep.
-    expect(model({}, [sess("needs_you")], () => ({ mark: "needs_you", asks: false, target: "c-needs_you" })).kind).toBe("dormant");
-    // Not drawn by the inbox, the viewer's own needs_you reads idle, never asleep.
-    expect(model({}, [sess("needs_you")]).kind).toBe("idle");
+
+  test("a teammate's ask reads needs you; the viewer's own reads needs you only when it asks them", () => {
+    expect(stateOf(sess("needs_you", false))).toBe("needs_you");
+    // Drawn by the viewer's inbox as asking, though not asking the viewer: a teammate's own ask still reads needs you.
+    expect(stateOf(sess("needs_you", false), () => ({ mark: "needs_you", asks: false, target: "c-needs_you" }))).toBe("needs_you");
+    // The viewer's own drawn the same way is the inbox's verdict: idle.
+    expect(stateOf(sess("needs_you"), () => ({ mark: "needs_you", asks: false, target: "c-needs_you" }))).toBe("idle");
+    // Not drawn by the inbox, the viewer's own needs_you reads idle.
+    expect(stateOf(sess("needs_you"))).toBe("idle");
   });
-  test("a milestone takes its sessions' best mark in the rail's order: shipping over a done or idle sibling, under working", () => {
-    const marks: Record<string, string> = { "c-idle": "idle", "c-dormant": "done", "c-working": "working", "c-shipping": "shipping" };
-    const live = (id: string) => ({ mark: marks[id], asks: false, target: id });
-    expect(model({}, [sess("idle"), sess("dormant"), sess("shipping")], live)).toMatchObject({ kind: "shipping", session: { conversation_id: "c-shipping" } });
-    expect(model({}, [sess("shipping"), sess("working")], live).kind).toBe("working");
-    // Checked off, it reads done whatever its sessions do, as long as none asks.
-    expect(model({ steps: [step("s1", "critical", true)] }, [sess("shipping")], live).kind).toBe("done");
+
+  test("open items sort needs you, working, idle, unstarted, the done ones apart; a press opens what the inbox draws", () => {
+    const task = (short_id: string, status: string) => ({ kind: "task", id: `t-${short_id}`, short_id, title: short_id, status, priority: "high", critical: true, state: status === "done" ? "done" : "unstarted", last_active_at: NOW, by: "pass" } as PriorityItem);
+    const live = (id: string) => (id === "c-working" ? { mark: "working", asks: false, target: "lead-conv" } : undefined);
+    const m = models([task("ct-1", "open"), task("ct-2", "done"), sess("dormant"), sess("working"), sess("needs_you", false)], live);
+    expect(m.open.map((l) => [l.short_id, l.state])).toEqual([["jx7needs_you", "needs_you"], ["jx7working", "working"], ["jx7dormant", "idle"], ["ct-1", "unstarted"]]);
+    expect(m.done.map((l) => l.short_id)).toEqual(["ct-2"]);
+    expect(m.open.find((l) => l.short_id === "jx7working")!.href).toBe("/conversation/lead-conv");
+    expect(m.open.find((l) => l.short_id === "ct-1")!.href).toBe("/tasks/ct-1");
   });
 });
-
-const step = (key: string, tier: "critical" | "polish", done = false, refs: PriorityStep["refs"] = []): PriorityStep => ({ key, title: `Step ${key}`, tier, tier_set_by: "pass", refs, done });
 
 function row(short_id: string, over: Partial<PriorityRow> = {}): PriorityRow {
   return {
@@ -70,6 +70,7 @@ function row(short_id: string, over: Partial<PriorityRow> = {}): PriorityRow {
     rank_source: "ai",
     serves: null,
     steps: [],
+    items: [],
     counts: { critical_done: 0, critical_total: 0 },
     workspace: "team:t1",
     user_id: "me" as any,
@@ -81,6 +82,7 @@ function row(short_id: string, over: Partial<PriorityRow> = {}): PriorityRow {
     done_at: null,
     session_count: 0,
     sessions: [],
+    correction_pending: false,
     ...over,
   } as PriorityRow;
 }
@@ -106,62 +108,97 @@ describe("ownerGroups", () => {
   });
 });
 
-describe("a session's move, \"not this\" and a merge relink its inbox row at once", () => {
-  // The links name each session's conversation; the inbox reads the conversation's own priority_id and step.
-  const linked = (key: string, conv: string) => ({ key, sessions: [{ short_id: `jx7${conv}`, conversation_id: conv, title: conv, state: "dormant", mine: true, workflow: false, why: ["mapped"], last_active_at: 0 }], sessions_more: 0, plan: null, part_of: [], looks_done: false, correction_pending: false });
+describe("a session's move, \"not this\" and a merge", () => {
+  const sessItem = (conv: string, extra: Record<string, unknown> = {}) => ({
+    kind: "session", id: conv, short_id: `jx7${conv}`, title: conv, state: "idle", session_state: "dormant", mine: true, started_by_viewer: true, last_active_at: 7, ...extra,
+  } as PriorityItem);
+  const taskItem = (short_id: string, priority = "high", status = "open") => ({
+    kind: "task", id: `t-${short_id}`, short_id, title: short_id, status, priority, critical: priority === "high" || priority === "urgent", state: "unstarted", last_active_at: 1, by: "pass",
+  } as PriorityItem);
+  // c-two stands for ct-7, one of pri-2's critical tasks.
   const world = () => {
-    const one = row("pri-1", { ai_rank: 1, steps: [step("s1", "critical"), step("s2", "critical")], links: [linked("s1", "c-one") as any, { ...linked("s2", "x"), sessions: [] } as any] });
-    const two = row("pri-2", { ai_rank: 2, steps: [step("s1", "critical")], links: [linked("s1", "c-two") as any], sessions: [{ short_id: "jx7c-two", title: "c-two", step_key: "s1" }], session_count: 1 });
-    const sessions: Record<string, any> = { "c-one": { _id: "c-one", priority_id: one._id, priority_step_key: "s1" }, "c-two": { _id: "c-two", priority_id: two._id, priority_step_key: "s1" } };
-    return { one, two, s: { priorities: { [one._id]: one, [two._id]: two }, sessions } };
+    const one = row("pri-1", { ai_rank: 1, items: [sessItem("c-one"), taskItem("ct-1")], sessions: [{ short_id: "jx7c-one", title: "c-one" }], session_count: 1 });
+    const two = row("pri-2", {
+      ai_rank: 2,
+      items: [sessItem("c-two", { task: "ct-7", task_status: "in_progress", task_priority: "high" }), taskItem("ct-8")],
+      sessions: [{ short_id: "jx7c-two", title: "c-two" }], session_count: 1,
+    });
+    const sessions: Record<string, any> = { "c-one": { _id: "c-one", priority_id: one._id }, "c-two": { _id: "c-two", priority_id: two._id } };
+    const tasks: Record<string, any> = { "t-ct-7": { _id: "t-ct-7", short_id: "ct-7", title: "Ship the thing" } };
+    return { one, two, s: { priorities: { [one._id]: one, [two._id]: two }, sessions, tasks } };
   };
   const rankOf = (w: ReturnType<typeof world>, conv: string) =>
     priorityPlaceReader({ priorities: w.s.priorities as any, sessions: w.s.sessions, currentUser: { _id: "me" }, clientState: { ui: { active_team_id: "t1" } } })(w.s.sessions[conv]);
+  const shorts = (r: PriorityRow) => r.items.map((i) => i.short_id);
 
-  test("a move puts the conversation on its new priority and milestone: its inbox rank follows before the server echoes", () => {
+  test("a move puts the conversation on its new priority: its inbox rank follows before the server echoes", () => {
     const w = world();
     expect(rankOf(w, "c-two")?.rank).toBe(2);
-    paintSessionMove(w.s as any, "jx7c-two", w.two, w.one, "s2");
-    expect(w.s.sessions["c-two"]).toMatchObject({ priority_id: w.one._id, priority_step_key: "s2" });
-    expect(rankOf(w, "c-two")).toMatchObject({ rank: 1, step: 1 });
-  });
-
-  test("\"not this priority\" leaves the conversation on none", () => {
-    const w = world();
-    paintSessionNotThis(w.s as any, "jx7c-two", w.two);
-    expect(w.s.sessions["c-two"]).toMatchObject({ priority_id: null, priority_step_key: null });
-    expect(rankOf(w, "c-two")).toBeNull();
-  });
-
-  test("\"not this priority\" on a teammate's mapped-only row takes the session off its milestone at once", () => {
-    const theirs = row("pri-5", { mine: false, user_id: "ash" as any, steps: [step("s1", "critical")], mapped_links: [linked("s1", "c-five") as any], sessions: [{ short_id: "jx7c-five", title: "c-five", step_key: "s1" }], session_count: 1 });
-    const s = { priorities: { [theirs._id]: theirs }, sessions: { "c-five": { _id: "c-five", priority_id: theirs._id, priority_step_key: "s1" } } };
-    paintSessionNotThis(s as any, "jx7c-five", theirs);
-    expect(theirs.mapped_links![0].sessions).toEqual([]);
-    expect(s.sessions["c-five"]).toMatchObject({ priority_id: null, priority_step_key: null });
-  });
-
-  test("dropping a milestone takes its mapped links with it", () => {
-    const theirs = row("pri-6", { steps: [step("s1", "critical"), step("s2", "critical")], mapped_links: [linked("s1", "c-six") as any, linked("s2", "c-seven") as any] });
-    paintDrop({ priorities: { [theirs._id]: theirs } } as any, theirs, "s1");
-    expect(theirs.mapped_links!.map((l) => l.key)).toEqual(["s2"]);
-  });
-
-  test("a merge carries every conversation on the merged priority to its new milestone keys", () => {
-    const w = world();
-    paintMerge(w.s as any, w.two, w.one);
-    expect(w.s.sessions["c-two"]).toMatchObject({ priority_id: w.one._id, priority_step_key: "s3" });
-    expect(w.s.sessions["c-one"]).toMatchObject({ priority_id: w.one._id, priority_step_key: "s1" });
+    paintSessionMove(w.s as any, "jx7c-two", w.two, w.one);
+    expect(w.s.sessions["c-two"]).toMatchObject({ priority_id: w.one._id });
     expect(rankOf(w, "c-two")?.rank).toBe(1);
   });
 
-  test("a merge into one of the viewer's own rows past the list's link budget (mapped links only) carries the merged milestones' links too", () => {
+  test("a session that stood for a task leaves that task behind on the old priority; it lands on the new one as itself", () => {
     const w = world();
-    w.one.mapped_links = w.one.links;
-    delete w.one.links;
+    paintSessionMove(w.s as any, "jx7c-two", w.two, w.one);
+    // The task takes the session's place, titled from the store's task row.
+    expect(shorts(w.two)).toEqual(["ct-7", "ct-8"]);
+    expect(w.two.items[0]).toMatchObject({ kind: "task", id: "t-ct-7", title: "Ship the thing", status: "in_progress", priority: "high", critical: true, state: "idle" });
+    expect(w.two.sessions).toEqual([]);
+    expect(w.two.session_count).toBe(0);
+    // The moved session leads its new priority, the person's, with no task fields.
+    expect(shorts(w.one)).toEqual(["jx7c-two", "jx7c-one", "ct-1"]);
+    const moved = w.one.items[0] as any;
+    expect(moved.set_by_person).toBe(true);
+    expect(moved.task).toBeUndefined();
+    expect(moved.task_status).toBeUndefined();
+    expect(moved.task_priority).toBeUndefined();
+    expect(w.one.sessions[0]).toEqual({ short_id: "jx7c-two", title: "c-two", set_by_person: true });
+    expect(w.one.session_count).toBe(2);
+  });
+
+  test("a move to the priority it is on changes nothing", () => {
+    const w = world();
+    const before = JSON.stringify(w.two);
+    paintSessionMove(w.s as any, "jx7c-two", w.two, w.two);
+    expect(JSON.stringify(w.two)).toBe(before);
+  });
+
+  test("\"not this priority\" leaves the conversation on none, and its stand-in task behind", () => {
+    const w = world();
+    paintSessionNotThis(w.s as any, "jx7c-two", w.two);
+    expect(w.s.sessions["c-two"]).toMatchObject({ priority_id: null });
+    expect(rankOf(w, "c-two")).toBeNull();
+    expect(shorts(w.two)).toEqual(["ct-7", "ct-8"]);
+    // A session that stood for nothing just goes.
+    paintSessionNotThis(w.s as any, "jx7c-one", w.one);
+    expect(shorts(w.one)).toEqual(["ct-1"]);
+  });
+
+  test("a priority page's full items paint with the list row's partial ones", () => {
+    const w = world();
+    w.two.items_partial = true;
+    const detail = { _id: w.two._id, short_id: "pri-2", corrections: [], shipped_sessions: [], items: [...w.two.items, taskItem("ct-9")] };
+    const s = { ...w.s, priorityDetails: { [w.two._id]: detail } };
+    paintSessionNotThis(s as any, "jx7c-two", w.two);
+    expect(detail.items.map((i) => i.short_id)).toEqual(["ct-7", "ct-8", "ct-9"]);
+  });
+
+  test("a merge joins the items each once, adds the critical paths and carries every conversation over", () => {
+    const w = world();
+    const shared = taskItem("ct-1");
+    w.two.items = [...w.two.items, shared];
+    w.one.counts = { critical_done: 0, critical_total: 1 };
+    w.two.counts = { critical_done: 1, critical_total: 3 };
     paintMerge(w.s as any, w.two, w.one);
-    expect(w.one.links).toBeUndefined();
-    expect(w.one.mapped_links!.map((l) => l.key)).toEqual(["s1", "s2", "s3"]);
+    expect(shorts(w.one)).toEqual(["jx7c-one", "ct-1", "jx7c-two", "ct-8"]);
+    expect(w.one.counts).toEqual({ critical_done: 1, critical_total: 4 });
+    expect(w.one.session_count).toBe(2);
+    expect(w.two).toMatchObject({ status: "merged", status_set_by: "person", person_pos: null, ai_rank: null });
+    expect(w.s.sessions["c-two"]).toMatchObject({ priority_id: w.one._id });
+    expect(w.s.sessions["c-one"]).toMatchObject({ priority_id: w.one._id });
+    expect(rankOf(w, "c-two")?.rank).toBe(1);
   });
 });
 
@@ -193,35 +230,6 @@ describe("the store actions' paints", () => {
     paintMove(rows, "pri-2", "down");
     expect(ids(ownerGroups(rows)[0].active)).toEqual(["pri-1", "pri-2", "pri-3"]);
     expect(withLiveRanks(rows).find((r) => r.short_id === "pri-2")!.rank).toBe(2);
-  });
-
-  test("a step dragged across the line changes tier and the critical count follows", () => {
-    const r = row("pri-1", { ai_rank: 1, steps: [step("s1", "critical", true), step("s2", "critical"), step("s3", "polish")] });
-    paintTier(r, "s2", "polish");
-    expect(r.steps.map((s) => s.tier)).toEqual(["critical", "polish", "polish"]);
-    expect(r.steps[1].tier_set_by).toBe("person");
-    expect(r.counts).toEqual({ critical_done: 1, critical_total: 1 });
-  });
-
-  test("checking off the last critical milestone paints the priority done at once, in its place; unchecking reopens it", () => {
-    const rows = [row("pri-1", { ai_rank: 1, steps: [step("s1", "critical", true), step("s2", "critical"), step("s3", "polish")] }), row("pri-2", { ai_rank: 2 })];
-    const [r] = rows;
-    paintStepDone(r, "s2", true, 5_000);
-    expect(r).toMatchObject({ status: "done", done_at: 5_000, ai_rank: 1 });
-    expect(ids(ownerGroups(rows)[0].active)).toEqual(["pri-2"]);
-    paintUndoStepDone(r, "s2", null);
-    expect(r).toMatchObject({ status: "active", done_at: null, ai_rank: 1 });
-    expect(ids(ownerGroups(rows)[0].active)).toEqual(["pri-1", "pri-2"]);
-    // Re-tiering or dropping the last open critical milestone finishes it too.
-    paintTier(r, "s2", "polish");
-    expect(r.status).toBe("done");
-    const d = row("pri-3", { steps: [step("s1", "critical", true), step("s2", "critical")] });
-    paintDrop({ priorities: {}, priorityDetails: {} } as any, d, "s2");
-    expect(d.status).toBe("done");
-    // A status the person holds, or a set-aside, is never painted over.
-    const held = row("pri-4", { status_set_by: "person", steps: [step("s1", "critical")] });
-    paintStepDone(held, "s1", true, 5_000);
-    expect(held.status).toBe("active");
   });
 
   test("stash leaves the ranking; restore comes back last", () => {
@@ -306,31 +314,6 @@ describe("writeOrRestore", () => {
   });
 });
 
-describe("steps", () => {
-  const s = step("s1", "critical", false, [{ kind: "task", id: "ct-12" }, { kind: "session", id: "jx2" }, { kind: "pr", id: "acme/web#4" }]);
-  const r = row("pri-1", { title: "Trusted evals", steps: [s] });
-
-  test("Start opens the composer on a brief of live references, linked to the milestone and its plan", () => {
-    const link = (href: string) => parseComposeLink(new URLSearchParams(href.split("?")[1]));
-    const tasks: Record<string, { title: string; status: string }> = { "ct-12": { title: "Grader faults", status: "done" }, "ct-13": { title: "Seed the goals", status: "in_progress" } };
-    const m = { step: step("s1", "critical", false, [{ kind: "task", id: "ct-12" }, { kind: "task", id: "ct-13" }, { kind: "task", id: "ct-14" }, { kind: "pr", id: "acme/web#4" }]), plan: { short_id: "pl-7" } };
-    // A finished task is left out; one the store does not know goes by its id.
-    expect(link(milestoneStartHref(r, m, (id) => tasks[id]))).toEqual({
-      draft: "pri-1, milestone: Step s1\nOpen tasks:\n- ct-13 Seed the goals\n- ct-14\nPlan: pl-7\nRun `cast priorities show pri-1` for current detail.",
-      task: "ct-13", priority: "pri-1", step: "s1", plan: "pl-7",
-    });
-    // No milestone plan: the priority's own. No task, no plan: the reference lines alone.
-    expect(link(milestoneStartHref({ ...r, plan: { short_id: "pl-2" } }, { step: step("s9", "polish"), plan: null }, () => undefined))).toEqual({
-      draft: "pri-1, milestone: Step s9\nPlan: pl-2\nRun `cast priorities show pri-1` for current detail.",
-      priority: "pri-1", step: "s9", plan: "pl-2",
-    });
-    expect(link(milestoneStartHref(r, { step: step("s9", "polish") }, () => undefined))).toEqual({
-      draft: "pri-1, milestone: Step s9\nRun `cast priorities show pri-1` for current detail.",
-      priority: "pri-1", step: "s9",
-    });
-  });
-});
-
 test("finished reads won (or closed), idle and stashed say so", () => {
   const day = new Date(2026, 10, 19, 12).getTime();
   expect(pastBadge({ status: "done", done_at: day, last_active_at: 0 })).toBe("✓ Done Nov 19");
@@ -390,29 +373,32 @@ describe("the pass's timing", () => {
 });
 
 describe("prioritySig", () => {
-  const plan = (short_id: string, title: string, done = 1) => ({ short_id, title, done, total: 4, size: 4 });
-  const sess = (over: Record<string, unknown> = {}) => ({ short_id: "jx7a", conversation_id: "conv-a", title: "A session", state: "dormant", mine: true, workflow: false, why: ["mapped"], last_active_at: 1, ...over });
-  const link = (over: Record<string, unknown> = {}) => ({ key: "s1", sessions: [sess()], sessions_more: 0, plan: plan("pl-1", "The plan"), part_of: [plan("pl-2", "The program")], looks_done: false, correction_pending: false, ...over });
-  const base = row("pri-1", { steps: [step("s1", "critical")], links: [link()] as any, plan: plan("pl-3", "Priority plan") as any });
-  const changed = (links: unknown, over: Partial<PriorityRow> = {}) => prioritySig({ ...base, links: links as any, ...over }) !== prioritySig(base);
+  const sessItem = (over: Record<string, unknown> = {}) => ({ kind: "session", id: "conv-a", short_id: "jx7a", title: "A session", state: "idle", session_state: "dormant", mine: true, started_by_viewer: true, last_active_at: 1, ...over } as PriorityItem);
+  const taskItem = (over: Record<string, unknown> = {}) => ({ kind: "task", id: "t1", short_id: "ct-1", title: "A task", status: "open", priority: "high", critical: true, state: "unstarted", last_active_at: 1, by: "pass", ...over } as PriorityItem);
+  const planItem = (over: Record<string, unknown> = {}) => ({ kind: "plan", id: "p1", short_id: "pl-1", title: "A plan", status: "active", done: 1, total: 4, state: "idle", last_active_at: 1, by: "pass", ...over } as PriorityItem);
+  const base = row("pri-1", { items: [sessItem(), taskItem(), planItem()] });
+  const changed = (items: PriorityItem[], over: Partial<PriorityRow> = {}) => prioritySig({ ...base, items, ...over }) !== prioritySig(base);
 
-  test("wakes on every field a row draws from its links: looks done, a session's identity and kind, plan titles, what a milestone is part of", () => {
-    expect(changed([link({ looks_done: true })])).toBe(true);
-    expect(changed([link({ sessions: [sess({ conversation_id: "conv-b" })] })])).toBe(true);
-    expect(changed([link({ sessions: [sess({ mine: false })] })])).toBe(true);
-    expect(changed([link({ sessions: [sess({ workflow: true })] })])).toBe(true);
-    expect(changed([link({ sessions: [sess({ started_by_viewer: true })] })])).toBe(true);
-    expect(changed([link({ plan: plan("pl-1", "The plan, renamed") })])).toBe(true);
-    expect(changed([link({ part_of: [plan("pl-2", "Another program")] })])).toBe(true);
-    expect(changed([link()], { plan: plan("pl-3", "Priority plan, renamed") as any })).toBe(true);
-    expect(changed([link()])).toBe(false);
+  test("wakes on every field an item line draws", () => {
+    expect(changed([sessItem({ state: "needs_you" }), taskItem(), planItem()])).toBe(true);
+    expect(changed([sessItem({ id: "conv-b" }), taskItem(), planItem()])).toBe(true);
+    expect(changed([sessItem({ mine: false }), taskItem(), planItem()])).toBe(true);
+    expect(changed([sessItem({ started_by_viewer: false }), taskItem(), planItem()])).toBe(true);
+    expect(changed([sessItem({ task: "ct-9", task_status: "open", task_priority: "high" }), taskItem(), planItem()])).toBe(true);
+    expect(changed([sessItem({ title: "Renamed" }), taskItem(), planItem()])).toBe(true);
+    expect(changed([sessItem(), taskItem({ status: "done" }), planItem()])).toBe(true);
+    expect(changed([sessItem(), taskItem({ priority: "low", critical: false }), planItem()])).toBe(true);
+    expect(changed([sessItem(), taskItem(), planItem({ done: 2 })])).toBe(true);
+    expect(changed([sessItem(), taskItem(), planItem({ title: "Renamed plan" })])).toBe(true);
+    expect(changed([sessItem(), taskItem(), planItem()])).toBe(false);
   });
 
-  test("wakes when a milestone's ref swaps kind or id at the same count", () => {
-    const withRefs = (refs: PriorityStep["refs"]) => prioritySig({ ...base, steps: [step("s1", "critical", false, refs)] });
-    const one = withRefs([{ kind: "task", id: "ct-1" }]);
-    expect(withRefs([{ kind: "pr", id: "ct-1" }])).not.toBe(one);
-    expect(withRefs([{ kind: "task", id: "ct-2" }])).not.toBe(one);
-    expect(withRefs([{ kind: "task", id: "ct-1" }])).toBe(one);
+  test("wakes when an item is added, dropped or swapped at the same count, and when the list is partial or cut", () => {
+    expect(changed([sessItem(), taskItem()])).toBe(true);
+    expect(changed([sessItem(), taskItem(), planItem(), taskItem({ id: "t2", short_id: "ct-2" })])).toBe(true);
+    expect(changed([sessItem(), taskItem({ id: "t2", short_id: "ct-2" }), planItem()])).toBe(true);
+    expect(changed(base.items, { items_partial: true })).toBe(true);
+    expect(changed(base.items, { items_cut: true })).toBe(true);
+    expect(changed(base.items, { counts: { critical_done: 1, critical_total: 1 } })).toBe(true);
   });
 });
