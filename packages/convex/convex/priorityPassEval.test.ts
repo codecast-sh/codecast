@@ -10,7 +10,7 @@ setDefaultTimeout(60_000);
 const model = stubModel();
 
 describe("what the model is told about sessions and calls", () => {
-  test("a standing role's seat reads as a role, a session another started as a worker of its parent; a fork and a session filed under a role are the person's own", async () => {
+  test("a standing role's seat reads as a role; a session another started (a worker) never reaches the pass; a fork and a session filed under a role are the person's own", async () => {
     const w = await world();
     await w.t.run(async (ctx) => {
       const orgRole = await ctx.db.insert("org_roles", {
@@ -34,11 +34,11 @@ describe("what the model is told about sessions and calls", () => {
     });
     await w.send(w.ana, w.teamConv, w.now - H, "work");
     const { input } = await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team });
-    const kinds = Object.fromEntries(input.sessions.map((s: any) => [s.id, s.parent ? `${s.kind} of ${s.parent}` : s.kind]));
-    expect(kinds).toEqual({ jx7role: "role", jx7work: "worker of jx7team", jx7fork: "session", jx7file: "session", jx7team: "session" });
+    const kinds = Object.fromEntries(input.sessions.map((s: any) => [s.id, s.kind]));
+    expect(kinds).toEqual({ jx7role: "role", jx7fork: "session", jx7file: "session", jx7team: "session" });
     await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team });
     expect(model.prompts[0]).toContain('## Session jx7role · "Session jx7role" · role ·');
-    expect(model.prompts[0]).toContain('## Session jx7work · "Session jx7work" · worker of jx7team ·');
+    expect(model.prompts[0]).not.toContain("## Session jx7work");
     expect(model.prompts[0]).toContain('## Session jx7fork · "Session jx7fork" · last active');
   });
 
@@ -179,7 +179,7 @@ describe("evalPass", () => {
   test("runs from empty over the window and writes nothing: no priority, no mapping, no run row", async () => {
     const w = await world();
     // A priority the person already has is not part of a calibration pass.
-    await w.t.run((ctx) => ctx.db.insert("priorities", { user_id: w.ana, workspace: w.team, short_id: "pri-60", title: "Already here", summary: "", status: "active", ai_rank: 1, steps: [], first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 }));
+    await w.t.run((ctx) => ctx.db.insert("priorities", { user_id: w.ana, workspace: w.team, short_id: "pri-60", title: "Already here", summary: "", status: "active", ai_rank: 1, first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 }));
     await w.send(w.ana, w.teamConv, w.now - 2 * H, "get grader faults under ten percent");
     await w.send(w.ana, w.oldConv, w.now - 30 * DAY, "before the window");
     model.reply = () => JSON.stringify({ priorities: [proposal()], unassigned: [] });
@@ -193,7 +193,7 @@ describe("evalPass", () => {
     expect(r.cost_usd).toBeGreaterThan(0);
     expect(r.resume).toBeUndefined();
     expect(r.priorities).toHaveLength(1);
-    expect(r.priorities[0]).toMatchObject({ short_id: "pri-1", title: "Trusted evals", status: "active", sessions: [{ id: String(w.teamConv), step_key: "s1" }] });
+    expect(r.priorities[0]).toMatchObject({ short_id: "pri-1", title: "Trusted evals", status: "active", sessions: [{ id: String(w.teamConv) }] });
 
     expect((await w.priorities()).map((p: any) => p.short_id)).toEqual(["pri-60"]);
     expect((await w.conversation(w.teamConv))?.priority_id).toBeUndefined();
@@ -205,8 +205,8 @@ describe("evalPass", () => {
     await w.send(w.ana, w.oldConv, w.now - 2 * DAY, "start the grader work");
     await w.send(w.ana, w.teamConv, w.now - H, "get grader faults under ten percent");
     model.reply = () => model.prompts.length === 1
-      ? JSON.stringify({ priorities: [proposal({ steps: [{ key: "s1", title: "Grader faults under 10%", tier: "critical", refs: [] }], sessions: [{ session: "jx7old", step: "s1" }] })], unassigned: [] })
-      : JSON.stringify({ priorities: [proposal({ short_id: "pri-1", steps: [{ key: "s1", title: "Grader faults under 10%", tier: "critical", refs: [] }], sessions: [{ session: "jx7team", step: "s1" }] })], unassigned: [] });
+      ? JSON.stringify({ priorities: [proposal({ sessions: ["jx7old"] })], unassigned: [] })
+      : JSON.stringify({ priorities: [proposal({ short_id: "pri-1", sessions: ["jx7team"] })], unassigned: [] });
 
     const r = await w.t.action(pass.evalPass, { user_id: w.ana, workspace: w.team, window_start: w.now - 3 * DAY, window_end: w.now, chunk: 1 });
     expect(model.prompts).toHaveLength(2);
@@ -244,8 +244,8 @@ describe("evalPass", () => {
     await w.send(w.ana, w.oldConv, w.now - 2 * DAY, "start the grader work");
     await w.send(w.ana, w.teamConv, w.now - H, "get grader faults under ten percent");
     model.reply = () => model.prompts.length === 1
-      ? JSON.stringify({ priorities: [proposal({ sessions: [{ session: "jx7old", step: "s1" }] })], unassigned: [] })
-      : JSON.stringify({ priorities: [proposal({ short_id: "pri-1", sessions: [{ session: "jx7team", step: "s1" }] })], unassigned: [] });
+      ? JSON.stringify({ priorities: [proposal({ sessions: ["jx7old"] })], unassigned: [] })
+      : JSON.stringify({ priorities: [proposal({ short_id: "pri-1", sessions: ["jx7team"] })], unassigned: [] });
     const args = { user_id: w.ana, workspace: w.team, window_start: w.now - 3 * DAY };
 
     const first = await w.t.action(pass.evalPass, { ...args, window_end: w.now - DAY });

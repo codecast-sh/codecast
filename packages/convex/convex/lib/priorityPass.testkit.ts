@@ -1,8 +1,8 @@
 // The priority pass's test fixtures (lib/priorityPass.test.ts): a pass input
 // with its sessions and priorities, proposals, and the order a plan leaves.
-import type { PriorityPassOutput, PriorityProposal, PriorityStep } from "@codecast/shared/contracts/priorities";
+import type { PriorityPassOutput, PriorityProposal } from "@codecast/shared/contracts/priorities";
 import { effectivePriorityOrder } from "@codecast/shared/contracts/priorities";
-import type { mergePriorities, PassPriority, PassSession, PriorityPassInput } from "./priorityPass";
+import type { mergePriorities, PassLinkedTask, PassPriority, PassSession, PriorityPassInput } from "./priorityPass";
 
 export const NOW = Date.UTC(2026, 10, 24, 15);
 export const H = 3_600_000;
@@ -22,8 +22,6 @@ export const session = (id: string, over: Partial<PassSession> = {}): PassSessio
   ...over,
 });
 
-export const step = (key: string, over: Partial<PriorityStep> = {}): PriorityStep => ({ key, title: `Step ${key}`, tier: "critical", tier_set_by: "pass", refs: [], done: false, ...over });
-
 export const priority = (short_id: string, over: Partial<PassPriority> = {}): PassPriority => ({
   short_id,
   title: `Priority ${short_id}`,
@@ -32,13 +30,16 @@ export const priority = (short_id: string, over: Partial<PassPriority> = {}): Pa
   person_pos: null,
   ai_rank: null,
   serves: null,
-  steps: [],
+  tasks: [],
+  plans: [],
   last_active_at: NOW - 48 * H,
   sessions: [],
   ...over,
 });
 
-export const held = (id: string, step_key: string | null = null, last_active = NOW - 48 * H) => ({ id, title: id, step_key, last_active });
+export const linked = (short_id: string, over: Partial<PassLinkedTask> = {}): PassLinkedTask => ({ short_id, title: `Task ${short_id}`, status: "open", priority: "medium", by: "pass", ...over });
+
+export const held = (id: string, last_active = NOW - 48 * H) => ({ id, title: id, last_active });
 
 export const input = (over: Partial<PriorityPassInput> = {}): PriorityPassInput => ({
   person: "Jason",
@@ -47,13 +48,12 @@ export const input = (over: Partial<PriorityPassInput> = {}): PriorityPassInput 
   window_start: NOW - 3 * H,
   priorities: [],
   initiatives: [{ short_id: "in-5", title: "Trusted evals" }],
-  step_tasks: [],
   sessions: [session("a"), session("b")],
   calls: [],
   ...over,
 });
 
-export const proposal = (over: Partial<PriorityProposal> = {}): PriorityProposal => ({ title: "Trusted evals", summary: "grader at 14%", status: "active", serves: null, rank: 1, steps: [], sessions: [], ...over });
+export const proposal = (over: Partial<PriorityProposal> = {}): PriorityProposal => ({ title: "Trusted evals", summary: "grader at 14%", status: "active", serves: null, rank: 1, sessions: [], tasks: [], plans: [], new_tasks: [], ...over });
 export const out = (priorities: PriorityProposal[], unassigned: PriorityPassOutput["unassigned"] = []): PriorityPassOutput => ({ priorities, unassigned });
 
 /** The order a plan leaves: the input's priorities with their patches, and the creates (under their refs), in effective order. */
