@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  setLeafPinned,
   insertLeaf,
   leafNode,
   leavesOf,
@@ -244,6 +245,14 @@ describe("sanitizeLayout", () => {
     const back = sanitizeLayout(JSON.parse(JSON.stringify(two.root)));
     expect(back).toBeDefined();
     expect(leavesOf(back!).map((l) => l.path)).toEqual(["/a", "/b"]);
+  });
+
+  test("keeps a pin, so a pane stays pinned across a reload", () => {
+    const two = insertLeaf(leaf("/a", "a"), { leafId: "a" }, "right", "/b")!;
+    const pinned = setLeafPinned(two.root, "a", true);
+    const back = sanitizeLayout(JSON.parse(JSON.stringify(pinned)));
+    expect(leavesOf(back!).map((l) => l.pinned)).toEqual([true, undefined]);
+    expect(back).toEqual(pinned);
   });
 
   test("rejects malformed shapes, duplicate ids, and bad paths", () => {

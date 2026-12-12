@@ -116,7 +116,7 @@ function PaneStrip({ leafId, path, focused, slotRef, head }: { leafId: string; p
         if (pressedInSlot.current) { e.preventDefault(); return; }
         startPaneDrag(e, { path, title, from: { kind: "leaf", leafId } });
       }}
-      className="flex items-start gap-1.5 px-2 flex-shrink-0 border-b cursor-grab active:cursor-grabbing select-none"
+      className="flex items-baseline gap-1.5 px-2 flex-shrink-0 border-b cursor-grab active:cursor-grabbing select-none"
       style={{ background: "var(--cc-panel-head-bg)", borderColor: "var(--cc-panel-rule)" }}
     >
       {/* The first line is always the pane's name and its controls; the page's own controls (its count,
@@ -133,8 +133,12 @@ function PaneStrip({ leafId, path, focused, slotRef, head }: { leafId: string; p
         </span>
         <span ref={slotRef} data-pane-strip-slot className="flex min-w-0 max-w-full grow items-center cursor-auto" />
       </div>
+      {/* The strip aligns on first baselines. The left column's is its title line's PageIcon
+          (12px, centred, so the line's middle + 6px) however tall the page's controls make that
+          line; this 12px strut gives the pane controls the same, so they centre on the title line. */}
       <div className="flex h-[26px] shrink-0 items-center">
-        <PaneControls onExpand={() => stageExpand(leafId)} onClose={() => stageClose(leafId)} />
+        <span aria-hidden className="h-3 w-0" />
+        <PaneControls leafId={leafId} onExpand={() => stageExpand(leafId)} onClose={() => stageClose(leafId)} />
       </div>
     </div>
   );
@@ -225,7 +229,7 @@ const StageCell = memo(function StageCell({
               expand, so the drag handle is a grip that surfaces on hover. */}
           {!solo && <PaneGrip leafId={leafId} path={path} />}
           <TabParamsCtx.Provider value={sessionScope}>
-            <SessionPane sessionId={sessionId} onClose={handleClose} onExpand={handleExpand} targetMessageId={leafSession?.messageId} />
+            <SessionPane sessionId={sessionId} leafId={leafId} onClose={handleClose} onExpand={handleExpand} targetMessageId={leafSession?.messageId} />
           </TabParamsCtx.Provider>
         </>
       ) : ownsHeader ? (

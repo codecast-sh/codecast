@@ -57,6 +57,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   stageInsertLeaf: LAYOUT,
   stageMoveLeaf: LAYOUT,
   stageSetLeafPath: LAYOUT,
+  stageSetLeafPinned: LAYOUT,
   stageSetSizes: LAYOUT,
   wsHide: LAYOUT,
   wsSetPresentation: LAYOUT,

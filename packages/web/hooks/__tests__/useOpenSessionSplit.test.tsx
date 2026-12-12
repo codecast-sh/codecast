@@ -4,7 +4,7 @@ import { replaceGlobals } from "../../test-helpers/globals";
 // first loads under a window, and that rebinds dispatch under later files.
 import { useInboxStore } from "../../store/inboxStore";
 
-// A split stage of priorities (focused) beside one conversation pane: every
+// A split stage of priorities (pinned, focused) beside one conversation pane: every
 // session opened goes to the conversation pane. A fork used to return early,
 // moving only the store's pointer, so the pane never showed it.
 const { JSDOM } = await import("jsdom");
@@ -42,10 +42,10 @@ afterAll(() => {
 });
 
 describe("useOpenSession on a split stage", () => {
-  it("opens a fork in the conversation pane beside a focused priorities pane", async () => {
+  it("opens a fork in the conversation pane beside a pinned, focused priorities pane", async () => {
     const layout = {
       type: "split", id: "b", dir: "row", sizes: [50, 50],
-      children: [{ type: "leaf", id: "left", path: "/priorities" }, { type: "leaf", id: "right", path: `/conversation/${A}` }],
+      children: [{ type: "leaf", id: "left", path: "/priorities", pinned: true }, { type: "leaf", id: "right", path: `/conversation/${A}` }],
     };
     useInboxStore.setState({
       tabs: [{ id: "tab_1", path: "/priorities", layout, focusedLeafId: "left" }],
