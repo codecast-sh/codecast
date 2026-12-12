@@ -24,8 +24,17 @@ const priorityRef = v.object({
   id: v.string(),
 });
 
-// A milestone. Every `*_set_by: "person"` field, and `dropped`, is the
-// person's: priorityPassRun applyPlan rejects a pass's change to it.
+/** A task or plan a priority links, by short id, and who linked it (shared/contracts/priorities PriorityLinkRef). */
+export const priorityLinkRef = v.object({
+  kind: v.union(v.literal("task"), v.literal("plan")),
+  id: v.string(),
+  by: v.union(v.literal("pass"), v.literal("person"), v.literal("link")),
+});
+
+// A milestone, from before milestones went (pl-1199): read only by the pass
+// until its prompt is rewritten (wave 2) and by the priorityStepsToRefs
+// backfill, which moves its task refs into `refs` and unsets `steps`. Delete
+// with the field once the backfill has run.
 export const priorityStep = v.object({
   key: v.string(),
   title: v.string(),
@@ -73,7 +82,13 @@ export const priorityTables = {
     ai_rank: v.optional(v.number()),
     /** The initiative short id ("in-5") it serves, if any. */
     serves: v.optional(v.string()),
-    steps: v.array(priorityStep),
+    /** The tasks and plans it links. Its sessions are conversations.priority_id. */
+    refs: v.optional(v.array(priorityLinkRef)),
+    /** Its critical path (shared/contracts/priorities criticalPath), as lib/priorityLinks settleStatus last read it from its linked tasks. */
+    critical_done: v.optional(v.number()),
+    critical_total: v.optional(v.number()),
+    /** Unset by the priorityStepsToRefs backfill; the field goes once it has run (pl-1199). */
+    steps: v.optional(v.array(priorityStep)),
     first_seen_at: v.number(),
     last_active_at: v.number(),
     done_at: v.optional(v.number()),
@@ -89,7 +104,7 @@ export const priorityTables = {
      * teammates until the pass writes them again (priorityPassRun applyPlan).
      */
     needs_rewrite: v.optional(v.boolean()),
-    /** The highest milestone key number it ever held ("s7": 7): a new milestone's key comes after it, so a removed one's key is never reused. */
+    /** No longer written; unset by the priorityStepsToRefs backfill, and the field goes once it has run (pl-1199). */
     step_key_max: v.optional(v.number()),
     // The call this priority was pulled from (a transcripts row). Set by `cast
     // priorities create --from-call`.
@@ -170,7 +185,7 @@ export const priorityTables = {
   // One ask of the per-session classifier (priorityClassifier.ts): written
   // "pending" when it is asked (the person's first message in a session, then
   // a message, title or pin while it is unfiled, or a re-run after a new
-  // priority or milestone), settled with what it chose. No
+  // priority), settled with what it chose. No
   // content: the choice, its cost and, while pending, the worst case it holds
   // against the pair's daily cap.
   priority_classifications: defineTable({
@@ -185,40 +200,15 @@ export const priorityTables = {
     held_usd: v.number(),
     cost_usd: v.optional(v.number()),
     priority_id: v.optional(v.id("priorities")),
+    /** The milestone an ask before milestones went chose; no longer written (pl-1199). */
     step_key: v.optional(v.string()),
     error: v.optional(v.string()),
   })
     .index("by_user_workspace_at", ["user_id", "workspace", "at"])
     .index("by_conversation_at", ["conversation_id", "at"]),
 
-  // One call that judges one milestone's done state again after its work
-  // went live (lib/priorityRecheck.ts, priorityRecheck.ts): pending while a
-  // burst of asks coalesces into it, running while the model reads, then its
-  // verdict. Its cost counts against the pair's daily pass ceiling.
-  priority_rechecks: defineTable({
-    user_id: v.id("users"),
-    workspace: v.string(),
-    priority_id: v.id("priorities"),
-    step_key: v.string(),
-    status: v.union(v.literal("pending"), v.literal("running"), v.literal("done"), v.literal("not_done"), v.literal("skipped"), v.literal("error")),
-    first_at: v.number(),
-    due_at: v.number(),
-    ran_at: v.optional(v.number()),
-    /** What asked, newest last: a pull request merging, a deploy going live, a done pin. */
-    events: v.array(v.object({ kind: v.union(v.literal("pr_merged"), v.literal("shipped"), v.literal("done_pin")), at: v.number(), ref: v.optional(v.string()) })),
-    model: v.string(),
-    held_usd: v.number(),
-    cost_usd: v.optional(v.number()),
-    reason: v.optional(v.string()),
-    error: v.optional(v.string()),
-  })
-    .index("by_priority_step_at", ["priority_id", "step_key", "first_at"])
-    .index("by_user_workspace_at", ["user_id", "workspace", "first_at"])
-    // A team's deletion (lib/deletionPlans) reaches its rows by workspace.
-    .index("by_workspace", ["workspace"]),
-
-  // What the person told the pass about one of their priorities (or one of
-  // its milestones), in their words. Every later pass in its workspace reads
+  // What the person told the pass about one of their priorities, in their
+  // words. Every later pass in its workspace reads
   // it until the person deletes it; the first that succeeds after reading it
   // marks it applied, with the window that run read (`applied_window`, so a
   // scorer can replay it through evalPass). `snapshot` freezes the priority
@@ -228,13 +218,14 @@ export const priorityTables = {
     user_id: v.id("users"),
     workspace: v.string(),
     priority_id: v.id("priorities"),
+    /** The milestone a correction written before milestones went was about; no longer written (pl-1199). */
     step_key: v.optional(v.string()),
     text: v.string(),
     status: v.union(v.literal("pending"), v.literal("applied")),
     created_at: v.number(),
     applied_at: v.optional(v.number()),
     applied_window: v.optional(v.object({ from: v.number(), to: v.number() })),
-    snapshot: v.object({ short_id: v.string(), title: v.string(), summary: v.string(), status: v.string(), steps: v.array(priorityStep) }),
+    snapshot: v.object({ short_id: v.string(), title: v.string(), summary: v.string(), status: v.string(), steps: v.optional(v.array(priorityStep)), refs: v.optional(v.array(priorityLinkRef)) }),
     /** The writer's own key for this correction: a retried write (the web outbox re-drives it until acknowledged) stores it once. */
     client_key: v.optional(v.string()),
     /** The person deleted it: no pass, list, pending mark or eval export (priorities exportCases) reads it again. */
@@ -261,7 +252,7 @@ export const priorityTables = {
     at: v.number(),
     text: v.string(),
     status: threadStateStatus,
-    /** `cast state --serves pri-N/sK`: the agent's word on what the session serves. The pass reads it as a hint; nothing links by it. */
+    /** `cast state --serves pri-N`: the agent's word on what the session serves. The pass reads it as a hint; nothing links by it. Older rows may hold a milestone suffix ("pri-N/sK"). */
     serves: v.optional(v.string()),
   })
     .index("by_conversation_at", ["conversation_id", "at"])
