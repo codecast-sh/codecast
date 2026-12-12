@@ -8,7 +8,8 @@
 // plan the old attribution rules gave the priority or one of its milestones
 // (priorityDerive attributePlans) becomes a plan ref by "pass". A milestone's
 // session ref whose conversation (the owner's own) is on no priority is mapped
-// to this one, as the pass would have. Then `steps` and `step_key_max` are
+// to this one, as the pass would have, unless the person said it is not part
+// of this priority. Then `steps` and `step_key_max` are
 // unset and its critical path settles (lib/priorityLinks settleStatus): an
 // active priority whose linked high and urgent tasks are all done becomes
 // done, and its counts are written.
@@ -109,6 +110,8 @@ export const run = internalMutation({
 
     const page = await ctx.db.query("priorities").paginate({ cursor, numItems: PRIORITY_PAGE });
     const counts = { priorities_read: page.page.length, priorities_written: 0, task_refs: 0, plan_refs: 0, sessions_mapped: 0, finishes: 0, reopens: 0 };
+    // A dry run writes no priority_id, so a session two priorities' milestones name counts once (the first, as a real run maps it).
+    const mapped = new Set<string>();
     for (const p of page.page) {
       if (p.steps === undefined && p.step_key_max === undefined) continue;
       counts.priorities_written++;
@@ -120,7 +123,9 @@ export const run = internalMutation({
       const sessionRefs = new Set((p.steps ?? []).filter((s) => !s.dropped).flatMap((s) => s.refs.filter((r) => r.kind === "session").map((r) => r.id)));
       for (const ref of sessionRefs) {
         const conv: Doc<"conversations"> | null = await findConversationByAnyRefWhere(ctx, ref, (c: Doc<"conversations">) => String(c.user_id) === String(p.user_id), (c: Doc<"conversations">) => c._creationTime);
-        if (!conv || conv.priority_id) continue;
+        // Never onto a priority the person said the session is not part of.
+        if (!conv || conv.priority_id || mapped.has(String(conv._id)) || (conv.priority_not ?? []).some((id) => String(id) === String(p._id))) continue;
+        mapped.add(String(conv._id));
         counts.sessions_mapped++;
         if (!dryRun) {
           await ctx.db.patch(conv._id, { priority_id: p._id });
