@@ -148,11 +148,11 @@ test("a role's lead asking: the session riding it needs you through the lead, an
   expect(l.href).toBe(`/conversation/${lead}`);
 });
 
-test("a session the sidebar draws under Done keeps its Done check on its row, and its item is done", () => {
+test("a session the sidebar draws under Done keeps its Done check on its row, and its item is still open, as delivered (its result not yet read)", () => {
   put({ [ID]: { ...asking(), thread_state_status: "done" } });
   expect(mark()).toBe("done");
   const l = line(ID, { server: "done" });
-  expect([l.state, l.mark]).toEqual(["done", "done"]);
+  expect([l.state, l.mark]).toEqual(["delivered", "done"]);
 });
 
 test("stashed: its row draws the stash tray, and its item reads idle", () => {
