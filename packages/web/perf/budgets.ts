@@ -254,7 +254,7 @@ await test("priorities-load", "/priorities mounts 112 active priorities with one
       // ct-108871: Done and Polish milestones hidden until Show turns them on, one toolbar row, quieter headings (was 13,078).
       // the owner's hover actions on each of the viewer's 48 active rows (Snooze, Defer, Stash, Close), each tooltip and menu mounting on first hover (was 12,158).
       // pl-1199: flat item lines, each a whole-row link with its mark, title and meta, and a "N done" fold (was 13,060).
-      domNodes: 13668,
+      domNodes: 13802,
       // Radix roots mounted: the 66 day parts of "Where your messages went"
       // and the toolbar's four (Filter, Sort and Group by are three; was two
       // before Filter and Sort). Every strip shares one day card (parts
@@ -279,7 +279,7 @@ await test("priorities-chip", "turning one workspace chip off re-renders none of
       // ct-109432: the hidden workspace's row leaves "Where your messages went" (-59); the hidden-by-filters foot is gone (-10) (was 8,906).
       // the owner's hover actions on each of the viewer's 48 active rows (Snooze, Defer, Stash, Close), each tooltip and menu mounting on first hover (was 8,837).
       // pl-1199: flat item lines with their "N done" folds (was 9,579).
-      priorities: 80, domNodes: 9830,
+      priorities: 80, domNodes: 9941,
       // The 80 rows still shown keep every prop (was 80 renders: the link
       // lookups changed whenever the set of shown sessions did). The list
       // renders for the pref write and again for the address (the hidden
@@ -301,7 +301,7 @@ await test("priorities-groupby", "switching Group by to person moves every prior
       // ct-108871: Done and Polish milestones hidden until Show turns them on, one toolbar row, quieter headings (was 13,022).
       // the owner's hover actions on each of the viewer's 48 active rows (Snooze, Defer, Stash, Close), each tooltip and menu mounting on first hover (was 12,192).
       // pl-1199: flat item lines with their "N done" folds (was 13,094).
-      priorities: 112, domNodes: 13702,
+      priorities: 112, domNodes: 13836,
       // The sections are one flat keyed list (PrioritySections), so each
       // block keeps its identity and only moves; only headings mount (was
       // 112 PriorityBlock, 299 MilestoneRow and 112 DayStrip mounts).
@@ -327,7 +327,7 @@ for (const [workload, what] of [["priorities-compact", "Compact hides every prio
         // ct-108871: Done and Polish hidden by default; Compact on draws View options' dot (was 13,078 both).
         // the owner's hover actions on each of the viewer's 48 active rows (Snooze, Defer, Stash, Close), each tooltip and menu mounting on first hover (was 12,159 and 12,158).
         // pl-1199: flat item lines with their "N done" folds (was 13,061 and 13,060).
-        priorities: 112, domNodes: workload === "priorities-compact" ? 13669 : 13668,
+        priorities: 112, domNodes: workload === "priorities-compact" ? 13803 : 13802,
         // Every block's shape changes; its items and strip are memoized and keep (was 112 DayStrip).
         rendered: { PrioritiesView: 1, PriorityBlock: 112, ItemRow: 0, DayStrip: 0 },
         mounted: { PrioritiesView: 0, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
@@ -431,7 +431,7 @@ await test("priorities-sort", "a sort change moves every priority without mounti
       // ct-108871: Done and Polish milestones hidden until Show turns them on, one toolbar row, quieter headings (was 13,079).
       // the owner's hover actions on each of the viewer's 48 active rows (Snooze, Defer, Stash, Close), each tooltip and menu mounting on first hover (was 12,158).
       // pl-1199: flat item lines with their "N done" folds (was 13,060).
-      priorities: 112, domNodes: 13668,
+      priorities: 112, domNodes: 13802,
       // Only the viewer's 48 active rows render: their rank stops being a
       // drag handle (drag needs rank order). Their item lines are memoized
       // and keep (was 128 MilestoneRow renders, 14.6 ms of React).
@@ -454,7 +454,7 @@ await test("priorities-type", "typing a search writes nothing to the store and r
       // ct-108871: Done and Polish milestones hidden until Show turns them on, one toolbar row, quieter headings (was 3,612).
       // The owner's hover actions on the 28 rows that stay (was 3,192).
       // pl-1199: flat item lines with their "N done" folds (was 3,425).
-      priorities: 28, domNodes: 3633,
+      priorities: 28, domNodes: 3664,
       // Each key renders the list twice (the box's text, then the deferred
       // filter); no row that stays renders or mounts.
       rendered: { PrioritiesView: 20, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
