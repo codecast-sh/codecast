@@ -17,6 +17,18 @@ const run = (internal as any).priorityStepsToRefs.run;
 const step = (key: string, refs: Array<{ kind: "task" | "pr" | "session"; id: string }>, fields: Record<string, unknown> = {}) =>
   ({ key, title: `Milestone ${key}`, tier: "critical", tier_set_by: "pass", refs, done: false, ...fields });
 
+/** A conversation of `user_id` they typed in (lib/priorityPassSchedule personTyped), unless `typed` is false. */
+async function insertConv(ctx: any, user_id: any, short_id: string, fields: Record<string, unknown> = {}, typed = true) {
+  const id = await ctx.db.insert("conversations", {
+    user_id, agent_type: "claude_code", session_id: `sess-${short_id}`, short_id, title: short_id, started_at: NOW, updated_at: NOW, message_count: 1, is_private: true, status: "active", ...fields,
+  } as any);
+  if (typed) {
+    const message_id = await ctx.db.insert("messages", { conversation_id: id, role: "user", content: "x", timestamp: NOW } as any);
+    await ctx.db.insert("user_sends", { user_id, conversation_id: id, message_id, timestamp: NOW, words: 1, text: "x", clipped: false });
+  }
+  return id;
+}
+
 /**
  * pri-1: s1 (pass) names ct-1 and session jx7a, s2 (the person re-tiered it)
  * names ct-2 and ct-1 again, s3 is dropped and names ct-9, s4 names ct-3 and
@@ -50,9 +62,7 @@ async function world() {
       ],
       step_key_max: 4, first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW, session_count: 1,
     } as any);
-    const conv = (short_id: string, fields: Record<string, unknown> = {}) => ctx.db.insert("conversations", {
-      user_id: ada, agent_type: "claude_code", session_id: `sess-${short_id}`, short_id, title: short_id, started_at: NOW, updated_at: NOW, message_count: 1, is_private: true, status: "active", ...fields,
-    } as any);
+    const conv = (short_id: string, fields: Record<string, unknown> = {}) => insertConv(ctx, ada, short_id, fields);
     const a = await conv("jx7a");
     const b = await conv("jx7b", { priority_id: p1, priority_step_key: "s1" });
     const c = await conv("jx7c", { priority_not: [p1] });
@@ -122,9 +132,7 @@ describe("priorityStepsToRefs", () => {
       const ada = await ctx.db.insert("users", { name: "Ada" } as any);
       const acme = await ctx.db.insert("teams", { name: "Acme", created_at: NOW } as any);
       await ctx.db.insert("team_memberships", { user_id: ada, team_id: acme, role: "member", joined_at: 1 } as any);
-      const conv = (short_id: string, fields: Record<string, unknown> = {}) => ctx.db.insert("conversations", {
-        user_id: ada, agent_type: "claude_code", session_id: `sess-${short_id}`, short_id, title: short_id, started_at: NOW, updated_at: NOW, message_count: 1, is_private: true, status: "active", ...fields,
-      } as any);
+      const conv = (short_id: string, fields: Record<string, unknown> = {}) => insertConv(ctx, ada, short_id, fields);
       const team = await conv("jx7t", { team_id: acme, is_private: false, team_visibility: "full" });
       const other = await conv("jx7m");
       const pri = (short_id: string, status: string, steps: unknown[]) => ctx.db.insert("priorities", {
@@ -220,5 +228,32 @@ describe("priorityStepsToRefs", () => {
     const tallies = ({ priorities_written, finishes, would_reopen }: any) => ({ priorities_written, finishes, would_reopen });
     expect(tallies(real)).toEqual(tallies(dry));
     expect(real).toMatchObject({ finishes: 1 });
+  });
+
+  test("a milestone's session the lists hide or nobody typed in is mapped nowhere: a subagent, a spawned worker, a role's seat, an untyped one", async () => {
+    const t = convexTest(schema, allModules);
+    const { p, ids } = await t.run(async (ctx) => {
+      const ada = await ctx.db.insert("users", { name: "Ada" } as any);
+      const parent = await insertConv(ctx, ada, "jx7par", { priority_id: undefined });
+      const ids = {
+        typed: await insertConv(ctx, ada, "jx7yes"),
+        subagent: await insertConv(ctx, ada, "jx7sub", { is_subagent: true, parent_conversation_id: parent }),
+        worker: await insertConv(ctx, ada, "jx7wrk", { parent_conversation_id: parent }),
+        untyped: await insertConv(ctx, ada, "jx7quiet", {}, false),
+      };
+      const sessions = ["jx7yes", "jx7sub", "jx7wrk", "jx7quiet"].map((id) => ({ kind: "session" as const, id }));
+      const p = await ctx.db.insert("priorities", {
+        user_id: ada, workspace: `user:${ada}`, short_id: "pri-1", title: "Mine", summary: "", status: "active", ai_rank: 1,
+        steps: [step("s1", sessions)], step_key_max: 1,
+        first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW, session_count: 0,
+      } as any);
+      return { p, ids };
+    });
+    const [dry] = await runAll(t, true);
+    expect(dry).toMatchObject({ sessions_mapped: 1 });
+    await runAll(t, false);
+    expect((await get(t, ids.typed)).priority_id).toEqual(p);
+    for (const id of [ids.subagent, ids.worker, ids.untyped]) expect((await get(t, id)).priority_id).toBeUndefined();
+    expect((await get(t, p)).session_count).toBe(1);
   });
 });
