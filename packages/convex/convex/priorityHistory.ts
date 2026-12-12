@@ -8,16 +8,15 @@ import { TEAM_VISIBILITY_RANK, effectiveMembershipVisibility } from "./teamVisib
 import type { PriorityHistory, PriorityHistoryLane, PriorityLooseSession } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
 import { QUARTER_MS, sessionSendDayStart } from "./lib/sessionSendDaily";
-import { type Ctx, DAY, HISTORY_CONVERSATION_CAP, HISTORY_SESSION_DAYS_CAP, LOOSE_SESSIONS, MAX_HISTORY_DAYS, type Priority, HISTORY_REACH_READS, OWN_PRIORITIES_READ, STATUS_ORDER, TEAMMATE_LINKED, type LinkReads, linkReads, owners, stepReach, visiblePriorities } from "./priorityRead";
+import { type Ctx, DAY, HISTORY_CONVERSATION_CAP, HISTORY_SESSION_DAYS_CAP, LOOSE_SESSIONS, MAX_HISTORY_DAYS, type Priority, HISTORY_REACH_READS, OWN_PRIORITIES_READ, STATUS_ORDER, TEAMMATE_LINKED, type LinkReads, linkReads, owners, refReach, visiblePriorities } from "./priorityRead";
 
 /**
- * The sessions each person's active priorities reach without holding them,
- * the way a row draws its links (priorityRead stepReach): a milestone names
- * the session or a task it worked, or the session is its plan's current one.
- * Every one of the viewer's own and the newest TEAMMATE_LINKED of teammates',
- * newest first until the links have made HISTORY_REACH_READS reads (each
- * task, plan and named session read once); past that a session counts only
- * where it is held. A session two of
+ * The sessions each person's active priorities reach without holding them
+ * (priorityRead refReach): a linked task's owning session or one of its
+ * newest, or a linked plan's current session. Every one of the viewer's own
+ * and the newest TEAMMATE_LINKED of teammates', newest first until the links
+ * have made HISTORY_REACH_READS reads (each task, its owner and each plan
+ * read once); past that a session counts only where it is held. A session two of
  * one person's priorities reach maps to null: it stays where it was, so a
  * message never counts in two lanes.
  */
@@ -31,16 +30,14 @@ async function reachedSessions(r: Reader, reads: LinkReads, priorities: Priority
     asked.add(`${kind}:${a.join(" ")}`);
     return fn(...a);
   };
-  const counted: LinkReads = { ...reads, task: once("task", reads.task), plan: once("plan", reads.plan), ownedConv: once("session", reads.ownedConv) };
+  const counted: LinkReads = { ...reads, task: once("task", reads.task), plan: once("plan", reads.plan), owner: (t: Doc<"tasks">) => once("owner", (_id: string) => reads.owner(t))(String(t._id)) };
   const byOwner = new Map<string, Map<string, Priority | null>>();
   for (const p of reaching) {
     if (asked.size >= HISTORY_REACH_READS) break;
     const owner = String(p.user_id);
     if (!byOwner.has(owner)) byOwner.set(owner, new Map());
     const reached = byOwner.get(owner)!;
-    await stepReach(counted, p, await r.stepsFor(p), async (_key, c) => {
-      if (!c) return;
-      const cid = typeof c === "string" ? c : String(c._id);
+    await refReach(counted, await r.refsFor(p), async (cid) => {
       reached.set(cid, reached.has(cid) && String(reached.get(cid)?._id) !== String(p._id) ? null : p);
     });
   }
