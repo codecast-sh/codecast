@@ -11,7 +11,7 @@
 // reads once per surface. A teammate's priority shows no write control anywhere.
 // Run: cd packages/web && bun test --isolate components/priorities/PriorityControls.mount.test.tsx
 import { afterAll, beforeEach, expect, mock, test } from "bun:test";
-import { fixtureId, installDom, installMissingBackend, seedViewer, TEAM_ID, VIEWER_ID } from "../../test-helpers/missingBackend";
+import { installDom, installMissingBackend, seedViewer } from "../../test-helpers/missingBackend";
 
 const { mountSurface } = installDom("https://app.test/priorities");
 (globalThis as any).NodeFilter ??= (window as any).NodeFilter;
@@ -19,9 +19,8 @@ const answers: Record<string, unknown> = {};
 await installMissingBackend({ answers });
 await seedViewer();
 
-// What a refusal tells the person (the writes report it as a toast).
+// What a refusal tells the person (the writes report it as a toast), and the Undo on a receipt, by its line.
 const toasts: string[] = [];
-// The Undo on a check-off's receipt, by the receipt's line.
 const undoButtons = new Map<string, () => void>();
 const realSonner = { ...(await import("sonner")) };
 const fakeToast = Object.assign((m: unknown, o?: { action?: { label: string; onClick: () => void } }) => {
@@ -31,102 +30,15 @@ const fakeToast = Object.assign((m: unknown, o?: { action?: { label: string; onC
 mock.module("sonner", () => ({ ...realSonner, toast: fakeToast }));
 afterAll(() => mock.module("sonner", () => realSonner));
 
-const React = await import("react");
-const { act } = React as any;
+const { act } = (await import("react")) as any;
 const { MemoryRouter } = await import("react-router");
 const { useInboxStore } = await import("../../store/inboxStore");
-const { PrioritiesView } = await import("./PrioritiesPage");
 const { default: PriorityPage } = await import("./PriorityPage");
 const { PriorityCard } = await import("./PriorityRef");
-const { usePriorities } = await import("../../hooks/usePriorities");
-const { lastDays } = await import("../../lib/priorityList");
-const { tickCoarseClocks } = await import("../../hooks/useCoarseNow");
-
-const HOUR = 3_600_000;
-const DAY = 24 * HOUR;
-const NOW = Date.now();
-const days = lastDays(10, NOW);
-const MATE = fixtureId("teammate");
-
-const step = (key: string, title: string, tier: "critical" | "polish", done = false) => ({ key, title, tier, tier_set_by: "pass", refs: [], done });
-const sess = (tag: string, title: string, state: string, extra: Record<string, unknown> = {}) => ({
-  short_id: `jx7${tag}`.slice(0, 7), conversation_id: fixtureId(tag), title, state, mine: true, workflow: false, why: ["mapped"], last_active_at: NOW - HOUR, ...extra,
-});
-const links = (key: string, sessions: unknown[], extra: Record<string, unknown> = {}) => ({ key, sessions, sessions_more: 0, plan: null, part_of: [], looks_done: false, correction_pending: false, ...extra });
-const counts = (steps: any[]) => ({ critical_done: steps.filter((s) => s.tier === "critical" && s.done).length, critical_total: steps.filter((s) => s.tier === "critical").length });
-const base = { summary: "", person_pos: null, rank_source: "ai", serves: null, workspace: `team:${TEAM_ID}`, user_id: VIEWER_ID, owner: "Dana Viewer", owner_image: null, mine: true, first_seen_at: NOW - 3 * DAY, last_active_at: NOW, done_at: null, session_count: 1, session_count_more: false, status: "active", status_set_by: "pass", correction_pending: false, plan: null };
-const row = (id: number, title: string, rank: number, steps: any[], extra: Record<string, unknown> = {}) => ({
-  ...base, _id: fixtureId(`pri${id}`), short_id: `pri-${id}`, title, rank, ai_rank: rank, steps, counts: counts(steps), sessions: [], links: steps.map((s) => links(s.key, [])), ...extra,
-});
-
-const FEED = sess("feed01", "Eval feed redesign", "dormant");
-const rows = () => [
-  row(1, "Cam's eval requests flow", 1, [step("s1", "Work the open eval requests", "critical"), step("s2", "Change request flow design", "critical")], {
-    sessions: [{ short_id: FEED.short_id, title: FEED.title, step_key: "s1" }],
-    links: [links("s1", [FEED]), links("s2", [])],
-  }),
-  row(2, "One simple ship flow", 2, [step("s1", "Auto-deploy from main", "critical"), step("p1", "Deploy notes", "polish")]),
-  row(3, "Cut eval spend", 3, [step("s1", "Deploy drops the eval job", "critical")]),
-  row(4, "Sam's own priority", 1, [step("s1", "Sam's milestone", "critical")], {
-    user_id: MATE, owner: "Sam Teammate", mine: false, session_count: 1,
-    links: [links("s1", [sess("samses", "Sam's session", "dormant", { mine: false })])],
-  }),
-  row(5, "An old set-aside one", 0, [step("s1", "Old", "critical")], { status: "set_aside", rank: null, ai_rank: null }),
-];
-
-let calls: Array<[string, unknown[]]> = [];
-beforeEach(() => {
-  calls = [];
-  // The stub dispatch never settles a write's locks (lib/dispatchBinding does), so each test starts with none.
-  useInboxStore.setState({ pending: {} } as any);
-  const st = useInboxStore.getState() as any;
-  st._setDispatch(async (action: string, args: unknown[]) => { calls.push([action, args]); return null; });
-  st.syncTable("priorities", rows());
-});
+const { DAY, FEED, Live, NOW, VIEWER_ID, acts, block, calls, choose, counts, days, dispatched, fixtureId, item, key, lastCompose, line, links, mount, openPast, openSub, press, priorityMenu, ranks, row, rowAct, rows, setView, step, stored, tick, typeInto, resetPriorities } = await import("../../test-helpers/priorityControls");
+beforeEach(resetPriorities);
 afterAll(() => (useInboxStore.getState() as any)._clearRuntimeBindings?.());
 
-/** The list as /priorities draws it, read from the store so each paint shows. */
-function Live({ layout = "wide" }: { layout?: "wide" | "phone" }) {
-  const live = usePriorities();
-  return <PrioritiesView rows={live} history={{ days, lanes: [] } as any} layout={layout} />;
-}
-const mount = (node: React.ReactNode) => mountSurface(<MemoryRouter initialEntries={["/priorities"]}>{node}</MemoryRouter>);
-
-const stored = (id: string) => (Object.values(useInboxStore.getState().priorities) as any[]).find((r) => r.short_id === id);
-const block = (id: string) => document.querySelector(`li[data-priority="${id}"]`) as HTMLElement;
-const line = (id: string, key: string) => block(id).querySelector(`li[data-milestone="${key}"]`) as HTMLElement;
-const key = (el: Element, k: string) => act(async () => { el.dispatchEvent(new window.KeyboardEvent("keydown", { key: k, bubbles: true })); });
-const press = (el: Element) => act(async () => { (el as HTMLElement).click(); });
-const tick = () => act(async () => { await new Promise((r) => setTimeout(r, 20)); });
-const item = (sel: string) => document.querySelector(`[role="menuitem"]${sel}`) as HTMLElement;
-async function choose(trigger: Element, sel: string) {
-  await key(trigger, "Enter");
-  const it = item(sel);
-  expect(it).not.toBeNull();
-  await press(it);
-  await tick();
-}
-async function openSub(trigger: Element, sub: string) {
-  await key(trigger, "Enter");
-  await press(item(sub));
-  await tick();
-}
-const dispatched = async (name: string) => {
-  for (let i = 0; i < 50 && !calls.some(([a]) => a === name); i++) await tick();
-  return calls.filter(([a]) => a === name).map(([, args]) => args);
-};
-const openPast = () => press(document.querySelector("[data-past-toggle]")!);
-const openSleeping = () => press(document.querySelector("[data-sleeping-toggle]")!);
-const acts = (el: Element) => [...el.querySelectorAll("[data-row-act]")].map((b) => b.getAttribute("data-row-act"));
-const rowAct = (id: string, act: string) => block(id).querySelector(`[data-row-act="${act}"]`) as HTMLElement;
-/** The last composer opened: its mode and the text it was prefilled with. */
-const lastCompose = () => { const c = (useInboxStore.getState() as any).composes.at(-1); return c && { mode: c.mode, text: c.initialQuery as string }; };
-const priorityMenu = (id: string) => block(id).querySelector(`[data-priority-menu="${id}"]`)!;
-const ranks = () => [...document.querySelectorAll("li[data-priority]")].filter((li) => li.getAttribute("data-status") === "active").map((li) => `${li.getAttribute("data-priority")}#${li.querySelector("[data-rank-source]")?.textContent}`);
-
-async function typeInto(el: HTMLTextAreaElement | HTMLInputElement, text: string) {
-  await act(async () => { el.value = text; el.dispatchEvent(new window.Event("input", { bubbles: true })); });
-}
 
 test("the row's ⋯ says who placed it and offers no Move up, down or to; Defer, from the ⋯ or on hover, sends it to the bottom through movePriority", async () => {
   const page = await mount(<Live />);
@@ -200,7 +112,6 @@ test("a drag of the rank number drops the priority where it is let go, and rides
   }
 }, 60_000);
 
-const setView = (v: Record<string, unknown> | undefined) => useInboxStore.setState((st: any) => ({ clientState: { ...st.clientState, ui: { ...st.clientState.ui, priorities_view: v } } }));
 const PERSONAL = row(7, "Wardrobe", 1, [step("s1", "Shop", "critical")], { workspace: `user:${VIEWER_ID}` });
 
 test("Person, then workspace: a drag reorders within its workspace, rides movePriority, and never drops into another workspace", async () => {
@@ -247,171 +158,6 @@ test("a workspace turned off in the Filter menu stays off when the page is drawn
     expect(block("pri-1")).not.toBeNull();
   } finally {
     await again.unmount();
-    setView(undefined);
-  }
-}, 60_000);
-
-test("Mark done, Stash, Close and Restore paint the row's status and ride their overrides", async () => {
-  const page = await mount(<Live />);
-  try {
-    await openPast();
-    await choose(priorityMenu("pri-3"), '[data-act="mark-done"]');
-    // Done, it leaves the list for the Completed timeline at once, with the green check.
-    expect(block("pri-3")).toBeNull();
-    expect(document.querySelector('[data-timeline-entry="pri-3"]')!.getAttribute("data-status")).toBe("done");
-    expect(document.querySelector('[data-timeline-entry="pri-3"] [data-timeline-node]')!.getAttribute("data-timeline-node")).toBe("done");
-    expect([stored("pri-3").status_set_by, stored("pri-3").ai_rank]).toEqual(["person", null]);
-    expect(await dispatched("markPriorityDone")).toEqual([["pri-3"]]);
-    await choose(priorityMenu("pri-2"), '[data-act="stash"]');
-    expect(block("pri-2").getAttribute("data-status")).toBe("set_aside");
-    expect(block("pri-2").querySelector("[data-past]")!.textContent).toBe("Stashed");
-    expect(await dispatched("setPriorityAside")).toEqual([["pri-2"]]);
-    await choose(priorityMenu("pri-5"), '[data-act="restore"]');
-    expect(block("pri-5").getAttribute("data-status")).toBe("active");
-    expect(await dispatched("restorePriority")).toEqual([["pri-5"]]);
-    // Close: done unfinished, an ✕ where the check would be.
-    await press(rowAct("pri-1", "close"));
-    expect(block("pri-1")).toBeNull();
-    expect(stored("pri-1")).toMatchObject({ status: "done", abandoned: true, status_set_by: "person" });
-    const entry = document.querySelector('[data-timeline-entry="pri-1"]')!;
-    expect(entry.querySelector("[data-timeline-node]")!.getAttribute("data-timeline-node")).toBe("closed");
-    expect(entry.querySelector("[data-closed-pill]")!.textContent).toBe("Closed");
-    expect(entry.querySelector("[data-done-pill]")).toBeNull();
-    expect(await dispatched("closePriority")).toEqual([["pri-1"]]);
-  } finally {
-    await page.unmount();
-  }
-}, 60_000);
-
-test("the hover actions follow where a priority stands: open, stashed, sleeping, done; none for a teammate's", async () => {
-  useInboxStore.getState().syncTable("priorities", [...rows(), row(6, "Snoozed for a while", 0, [step("s1", "Later", "critical")], { snoozed_until: NOW + DAY })] as any);
-  const page = await mount(<Live />);
-  try {
-    expect(acts(block("pri-2"))).toEqual(["snooze", "defer", "stash", "close"]);
-    expect(acts(block("pri-4"))).toEqual([]);
-    // Mouse only: a touch screen keeps the ⋯ alone.
-    expect(block("pri-2").querySelector("[data-row-actions]")!.className).toContain("[@media(hover:none)]:hidden");
-    await openPast();
-    expect(acts(block("pri-5"))).toEqual(["restore", "close"]);
-    await openSleeping();
-    expect(acts(block("pri-6"))).toEqual(["restore", "close"]);
-    expect(rowAct("pri-6", "restore").getAttribute("aria-label")).toBe("Wake now");
-    await press(rowAct("pri-5", "close"));
-    expect(await dispatched("closePriority")).toEqual([["pri-5"]]);
-    const entry = document.querySelector('[data-timeline-entry="pri-5"]')!;
-    expect(acts(entry)).toEqual(["restore", "hide"]);
-    // A sleeping one's ⋯: Wake now and Close, then Brainstorm and Copy link.
-    await key(priorityMenu("pri-6"), "Enter");
-    expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["rename", "restore", "close", "brainstorm", "copy-link"]);
-    expect(item('[data-act="restore"]').textContent).toBe("Wake now");
-  } finally {
-    await page.unmount();
-  }
-}, 60_000);
-
-test("Snooze offers its presets; one puts the priority to sleep in the Sleeping fold at once, the ranks closing over it, and rides snoozePriority", async () => {
-  const page = await mount(<Live />);
-  try {
-    await key(rowAct("pri-2", "snooze"), "Enter");
-    expect([...document.querySelectorAll("[data-snooze]")].map((n) => `${n.getAttribute("data-snooze")}:${n.textContent}`)).toEqual(["tomorrow:Tomorrow", "monday:Next Monday", "2w:In 2 weeks", "month:Next month"]);
-    const before = Date.now();
-    await press(item('[data-snooze="tomorrow"]'));
-    await tick();
-    const [[id, until]] = await dispatched("snoozePriority") as [[string, number]];
-    expect(id).toBe("pri-2");
-    const wake = new Date(until);
-    expect([wake.getHours(), wake.getMinutes()]).toEqual([9, 0]);
-    expect(until - before).toBeGreaterThan(0);
-    expect(until - before).toBeLessThan(DAY + 10 * HOUR);
-    // Out of the ranked list: the rest renumbered with no gap, the fold holding it.
-    expect(block("pri-2")).toBeNull();
-    expect(ranks().slice(0, 2)).toEqual(["pri-1#1", "pri-3#2"]);
-    const fold = document.querySelector("[data-sleeping-priorities]")!;
-    expect(fold.textContent).toContain("Sleeping1");
-    await openSleeping();
-    expect(block("pri-2").querySelector("[data-wakes]")!.textContent).toMatch(/^Wakes tomorrow 9 AM$/);
-    // From the ⋯ too: Snooze… is a submenu of the same presets.
-    await openSub(priorityMenu("pri-3"), '[data-act="snooze"]');
-    await press(item('[data-snooze="2w"]'));
-    await tick();
-    expect((await dispatched("snoozePriority")).map(([r]) => r)).toEqual(["pri-2", "pri-3"]);
-  } finally {
-    await page.unmount();
-  }
-}, 60_000);
-
-test("the Sleeping fold sits above Stashed; when the time passes the priority is back at its rank with no reload", async () => {
-  const realNow = Date.now;
-  useInboxStore.getState().syncTable("priorities", rows().map((r) => (r.short_id === "pri-2" ? { ...r, snoozed_until: NOW + HOUR } : r)) as any);
-  const page = await mount(<Live />);
-  try {
-    const sleeping = document.querySelector("[data-sleeping-priorities]")!;
-    const stashed = document.querySelector("[data-past-priorities]")!;
-    expect(sleeping.compareDocumentPosition(stashed) & window.Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // Its heading is the sessions' dormant mark, its name, its count.
-    expect(sleeping.querySelector('[data-mark="session.dormant"]')).not.toBeNull();
-    expect(stashed.querySelector('[data-mark="session.stashed"]')).not.toBeNull();
-    expect(block("pri-2")).toBeNull();
-    expect(ranks().slice(0, 2)).toEqual(["pri-1#1", "pri-3#2"]);
-    // An hour on, the clock's next tick reclassifies it.
-    Date.now = () => realNow() + 2 * HOUR;
-    await act(async () => { tickCoarseClocks(); });
-    await page.waitFor(() => !!block("pri-2"));
-    expect(document.querySelector("[data-sleeping-priorities]")).toBeNull();
-    expect(ranks().slice(0, 3)).toEqual(["pri-1#1", "pri-2#2", "pri-3#3"]);
-    expect(block("pri-2").querySelector("[data-wakes]")).toBeNull();
-  } finally {
-    Date.now = realNow;
-    await page.unmount();
-  }
-}, 60_000);
-
-test("a closed priority's ✕ entry hides from the timeline through archivePriority, and the receipt's Undo shows it again", async () => {
-  useInboxStore.getState().syncTable("priorities", [...rows(), row(6, "Abandoned idea", 0, [step("s1", "Try it", "critical")], { status: "done", abandoned: true, status_set_by: "person", done_at: NOW - HOUR, rank: null, ai_rank: null })] as any);
-  toasts.length = 0;
-  undoButtons.clear();
-  const page = await mount(<Live />);
-  const entry = () => document.querySelector('[data-timeline-entry="pri-6"]');
-  try {
-    expect(entry()!.querySelector("[data-timeline-node]")!.getAttribute("data-timeline-node")).toBe("closed");
-    const hide = entry()!.querySelector('[data-row-act="hide"]') as HTMLElement;
-    // Right-aligned on hover, mouse only, as the row's actions are.
-    expect(hide.closest("[data-timeline-actions]")!.className).toContain("ml-auto");
-    await press(hide);
-    expect(entry()).toBeNull();
-    expect(stored("pri-6").archived).toBe(true);
-    expect(await dispatched("archivePriority")).toEqual([["pri-6", true]]);
-    expect(toasts).toContain("Hidden from the timeline");
-    await act(async () => undoButtons.get("Hidden from the timeline")!());
-    expect(entry()).not.toBeNull();
-    expect(await dispatched("archivePriority")).toEqual([["pri-6", true], ["pri-6", false]]);
-    // Restore from the timeline: back in the ranked list, last.
-    await press(entry()!.querySelector('[data-row-act="restore"]')!);
-    expect(entry()).toBeNull();
-    expect(block("pri-6").getAttribute("data-status")).toBe("active");
-    expect(stored("pri-6").abandoned).toBeUndefined();
-    expect(await dispatched("restorePriority")).toEqual([["pri-6"]]);
-  } finally {
-    await page.unmount();
-  }
-}, 60_000);
-
-test("drag to rank works on a phone-width list and under Group by None", async () => {
-  try {
-    for (const [layout, groupBy] of [["phone", undefined], ["wide", "none"], ["phone", "none"]] as const) {
-      setView(groupBy ? { group_by: groupBy } : undefined);
-      const page = await mount(<Live layout={layout} />);
-      try {
-        if (groupBy) expect(document.querySelector("[data-priorities]")!.getAttribute("data-group-by")).toBe(groupBy);
-        for (const id of ["pri-1", "pri-2", "pri-3"]) expect(block(id).querySelector("[data-rank-handle]")).not.toBeNull();
-        expect(block("pri-4").querySelector("[data-rank-handle]")).toBeNull();
-        // No list bullet beside a row.
-        expect(block("pri-1").className).toContain("list-none");
-      } finally {
-        await page.unmount();
-      }
-    }
-  } finally {
     setView(undefined);
   }
 }, 60_000);

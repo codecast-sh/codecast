@@ -1,67 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import type { PriorityPassOutput, PriorityProposal, PriorityStep } from "@codecast/shared/contracts/priorities";
+import type { PriorityPassOutput } from "@codecast/shared/contracts/priorities";
 import { effectivePriorityOrder, lastPriorityKey, placePriority, rankSourceOf } from "@codecast/shared/contracts/priorities";
-import { PRIORITY_PASS_CAPS, PRIORITY_PASS_SCHEMA, buildPriorityPassPrompt, mergePriorities, type PassPriority, type PassSession, type PriorityPassInput } from "./priorityPass";
+import { PRIORITY_PASS_CAPS, PRIORITY_PASS_SCHEMA, buildPriorityPassPrompt, mergePriorities, type PassPriority } from "./priorityPass";
 import { holdPersonSteps, matchSteps, repeatsDropped } from "./priorityPassSteps";
 import { parsePriorityPassOutput } from "./priorityPassParse";
-
-const NOW = Date.UTC(2026, 10, 24, 15);
-const H = 3_600_000;
-
-const session = (id: string, over: Partial<PassSession> = {}): PassSession => ({
-  id,
-  kind: "session",
-  title: `Session ${id}`,
-  first_prompt: "make the grader trustworthy",
-  pin: { text: "Grader faults at 14%", status: "working" },
-  idle_summary: null,
-  last_active: NOW - H,
-  tasks: [],
-  prs: [],
-  pin_events: [],
-  typed: [],
-  ...over,
-});
-
-const step = (key: string, over: Partial<PriorityStep> = {}): PriorityStep => ({ key, title: `Step ${key}`, tier: "critical", tier_set_by: "pass", refs: [], done: false, ...over });
-
-const priority = (short_id: string, over: Partial<PassPriority> = {}): PassPriority => ({
-  short_id,
-  title: `Priority ${short_id}`,
-  summary: "moving",
-  status: "active",
-  person_pos: null,
-  ai_rank: null,
-  serves: null,
-  steps: [],
-  last_active_at: NOW - 48 * H,
-  sessions: [],
-  ...over,
-});
-
-const held = (id: string, step_key: string | null = null, last_active = NOW - 48 * H) => ({ id, title: id, step_key, last_active });
-
-const input = (over: Partial<PriorityPassInput> = {}): PriorityPassInput => ({
-  person: "Jason",
-  workspace: "Union",
-  now: NOW,
-  window_start: NOW - 3 * H,
-  priorities: [],
-  initiatives: [{ short_id: "in-5", title: "Trusted evals" }],
-  step_tasks: [],
-  sessions: [session("a"), session("b")],
-  calls: [],
-  ...over,
-});
-
-const proposal = (over: Partial<PriorityProposal> = {}): PriorityProposal => ({ title: "Trusted evals", summary: "grader at 14%", status: "active", serves: null, rank: 1, steps: [], sessions: [], ...over });
-const out = (priorities: PriorityProposal[], unassigned: PriorityPassOutput["unassigned"] = []): PriorityPassOutput => ({ priorities, unassigned });
-
-/** The order a plan leaves: the input's priorities with their patches, and the creates (under their refs), in effective order. */
-const orderAfter = (inp: PriorityPassInput, plan: ReturnType<typeof mergePriorities>): string[] => effectivePriorityOrder([
-  ...inp.priorities.map((p) => ({ ...p, ...plan.updates.find((u) => u.short_id === p.short_id)?.patch })),
-  ...plan.creates.map((c) => ({ ...c, short_id: c.ref, person_pos: null })),
-]).map((p) => p.short_id);
+import { NOW, H, session, step, priority, held, input, proposal, out, orderAfter } from "./priorityPass.testkit";
 
 describe("priority pass prompt", () => {
   test("states the existing list, the person's own settings and the touched sessions, under the caps", () => {
