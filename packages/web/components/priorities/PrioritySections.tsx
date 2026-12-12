@@ -10,6 +10,7 @@
 // keyboard focus (usePriorityFocus) reaches a row as its `focus` and a folded
 // heading by its key.
 import type { ReactNode } from "react";
+import { SessionStatusMark } from "../inbox/SessionStatusMark";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import type { PriorityRow } from "../../lib/priorities";
 import { FACE_TEXT_EDGE, RANK_COLUMN, TEXT_EDGE, type ListLayout } from "../../lib/priorityList";
@@ -99,18 +100,21 @@ function PastFold({ rows, block, layout, face, group, open, onToggle }: { rows: 
   return (
     // Not a priority: the list counts its rows, the fold's own list counts what it holds.
     <div role="presentation" data-past-priorities data-priority-group={group}>
-      <div className={cn(face ? FACE_TEXT_EDGE[layout] : TEXT_EDGE[layout], "py-1")}>
-        <button
-          type="button"
-          data-past-toggle
-          aria-expanded={open}
-          onClick={onToggle}
-          className={cn("-ml-1 inline-flex min-h-6 items-center gap-1 rounded px-1 hover:bg-sol-bg-alt hover:text-sol-text [@media(pointer:coarse)]:min-h-11", LABEL)}
-        >
-          Set aside and quiet <span className="font-normal tabular-nums">{rows.length}</span>
-          <ChevronRight className={cn("size-3 transition-transform", open && "rotate-90")} aria-hidden />
-        </button>
-      </div>
+      <button
+        type="button"
+        data-past-toggle
+        aria-expanded={open}
+        onClick={onToggle}
+        className={cn(RANK_COLUMN[layout], "mt-1 min-h-8 w-full items-center rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-sol-text-dim/60 [@media(pointer:coarse)]:min-h-11")}
+      >
+        <span className="flex justify-center"><SessionStatusMark status="stashed" /></span>
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="text-ui font-semibold text-sol-text-muted">Stashed</span>
+          <span className="shrink-0 text-meta tabular-nums text-sol-text-dim">{rows.length}</span>
+          <span aria-hidden className="h-px min-w-4 flex-1 bg-sol-border/60" />
+          <ChevronDown aria-hidden className={cn("size-3.5 shrink-0 text-sol-text-dim transition-transform", !open && "-rotate-90")} />
+        </span>
+      </button>
       {open && <ol>{rows.map((r) => block(r, { face }))}</ol>}
     </div>
   );

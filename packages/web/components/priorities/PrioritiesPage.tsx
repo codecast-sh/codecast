@@ -331,7 +331,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   }, [writes]);
 
   const dragOf = (r: PriorityRow): RankDrag | undefined => {
-    if (layout !== "wide" || !rankDraggable(sections.groupBy, r, { sort, filters })) return undefined;
+    if (!rankDraggable(sections.groupBy, r, { sort, filters })) return undefined;
     if (!drag) return parts.idle;
     if (drag.id === r.short_id) return parts.dragging;
     // A drop lands only among the viewer's priorities in the dragged one's workspace.
