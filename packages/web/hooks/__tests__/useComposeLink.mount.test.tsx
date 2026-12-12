@@ -167,31 +167,31 @@ test("an answer for a different task is never bound", async () => {
   expect(opened).toEqual([{ text: "x", context: {} }]);
 });
 
-test("a milestone's Start opens its brief as the draft and carries the priority, milestone and plan to the create", async () => {
-  const { milestoneStartHref } = await import("../../lib/priorities");
-  const href = milestoneStartHref(
-    { short_id: "pri-57", plan: null },
-    { step: { key: "s2", title: "Deploy drops the eval job", refs: [{ kind: "task", id: "ct-12" }] }, plan: { short_id: "pl-1075" } },
-    () => ({ title: "Fix the eval job", status: "open" }),
-  );
-  await open(href);
+test("a priority's compose link opens its brief as the draft and carries the priority and plan to the create, bound to its task", async () => {
+  const { composeLinkHref } = await import("../../lib/composeLink");
+  const brief = "pri-57: Deploy drops the eval job\nPlan: pl-1075";
+  await open(composeLinkHref(brief, { task: "ct-12", priority: "pri-57", plan: "pl-1075" }));
   await act(async () => setTaskAnswer({ _id: "k12", short_id: "ct-12", title: "Fix the eval job", status: "open" }));
   await flush();
-  expect(opened).toEqual([{
-    text: "pri-57, milestone: Deploy drops the eval job\nOpen tasks:\n- ct-12 Fix the eval job\nPlan: pl-1075\nRun `cast priorities show pri-57` for current detail.",
-    context: {
-      linkedTask: { _id: "k12", short_id: "ct-12", title: "Fix the eval job", status: "open" },
-      start: { priority: "pri-57", priority_step: "s2", plan: "pl-1075" },
-    },
-  }]);
+  expect(opened).toHaveLength(1);
+  expect(opened[0].text.startsWith(brief)).toBe(true);
+  expect(opened[0].context).toEqual({
+    linkedTask: { _id: "k12", short_id: "ct-12", title: "Fix the eval job", status: "open" },
+    start: { priority: "pri-57", plan: "pl-1075" },
+  });
   expect(location.search).toBe("");
   // The task link's second dismiss lands 500ms on (useComposeLink): let it, so it never lands in the next test's toasts.
   await act(async () => { await new Promise((r) => setTimeout(r, 520)); });
   expect(toasts.at(-1)).toBe("dismiss");
 });
 
+test("a retired step parameter is ignored: the start carries only the priority", async () => {
+  await open("/inbox?compose=x&priority=pri-57&step=s2");
+  expect(opened).toEqual([{ text: "x", context: { start: { priority: "pri-57" } } }]);
+});
+
 test("a Start on a team priority opens in a folder its owner maps to that team: an auto-share one, else a mapped one, never a preselected share", async () => {
-  const { milestoneStartHref } = await import("../../lib/priorities");
+  const { composeLinkHref } = await import("../../lib/composeLink");
   const { settingsDataKey } = await import("../../lib/settingsData");
   const key = settingsDataKey("directoryMappings", "me")!;
   const rules = (codecastAutoShare: boolean) => [
@@ -205,17 +205,17 @@ test("a Start on a team priority opens in a folder its owner maps to that team: 
     recentProjects: [{ path: "/Users/me/code/union/app", count: 9, lastActive: 2 }, { path: "/Users/me/code/codecast/web", count: 3, lastActive: 1 }],
     settingsData: { [key]: { _id: key, value: rules(true) } },
   } as any);
-  const href = milestoneStartHref({ short_id: "pri-58", plan: null }, { step: { key: "s1", title: "Ship it", refs: [] } }, () => undefined);
+  const href = composeLinkHref("Ship it", { priority: "pri-58" });
   await open(href);
-  expect(opened.at(-1)!.context).toEqual({ projectPath: "/Users/me/code/codecast/web", gitRoot: "/Users/me/code/codecast/web", start: { priority: "pri-58", priority_step: "s1" } });
+  expect(opened.at(-1)!.context).toEqual({ projectPath: "/Users/me/code/codecast/web", gitRoot: "/Users/me/code/codecast/web", start: { priority: "pri-58" } });
   useInboxStore.setState({ settingsData: { [key]: { _id: key, value: rules(false) } } } as any);
   await open(href);
   // Mapped without auto-share: the same folder, and nothing preselected, so the session is as private as the folder keeps it.
-  expect(opened.at(-1)!.context).toEqual({ projectPath: "/Users/me/code/codecast/web", gitRoot: "/Users/me/code/codecast/web", start: { priority: "pri-58", priority_step: "s1" } });
+  expect(opened.at(-1)!.context).toEqual({ projectPath: "/Users/me/code/codecast/web", gitRoot: "/Users/me/code/codecast/web", start: { priority: "pri-58" } });
   // A personal priority keeps the composer's usual folder.
   useInboxStore.setState({ priorities: { p58: { _id: "p58", short_id: "pri-58", workspace: "user:me" } } } as any);
   await open(href);
-  expect(opened.at(-1)!.context).toEqual({ start: { priority: "pri-58", priority_step: "s1" } });
+  expect(opened.at(-1)!.context).toEqual({ start: { priority: "pri-58" } });
 });
 
 test("an unknown folder and an unknown agent are dropped; known ones carry", async () => {
@@ -295,7 +295,7 @@ test("a folder the task pins wins over the link's, as on the server", async () =
 });
 
 test("a folder a teammate's task pins, on none of the viewer's machines, is never proposed: the Start folder is, and the task still binds", async () => {
-  const { milestoneStartHref } = await import("../../lib/priorities");
+  const { composeLinkHref } = await import("../../lib/composeLink");
   const { settingsDataKey } = await import("../../lib/settingsData");
   const key = settingsDataKey("directoryMappings", "me")!;
   useInboxStore.setState({
@@ -305,7 +305,7 @@ test("a folder a teammate's task pins, on none of the viewer's machines, is neve
     recentProjects: [{ path: "/Users/me/code/codecast/web", count: 3, lastActive: 1 }],
     settingsData: { [key]: { _id: key, value: [{ path_prefix: "/Users/me/code/codecast", team_id: "codecast", auto_share: true }] } },
   } as any);
-  const href = milestoneStartHref({ short_id: "pri-59", plan: null }, { step: { key: "s1", title: "Ship it", refs: [{ kind: "task", id: "ct-31" }] } }, () => ({ title: "Their task", status: "open" }));
+  const href = composeLinkHref("Ship it", { task: "ct-31", priority: "pri-59" });
   await open(href);
   await act(async () => setTaskAnswer({ _id: "k31", short_id: "ct-31", title: "Their task", status: "open", project_path: "/Users/ashot/code/codecast" }));
   await flush();
