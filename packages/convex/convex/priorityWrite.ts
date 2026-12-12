@@ -8,7 +8,7 @@ import { moveCorrections } from "./priorityPassRun";
 import { moveMergedSessionsNow, sessionMover } from "./priorityPassSessions";
 import { activeGroup, positionsOf } from "./lib/priorityGroup";
 import { passActivity, passOn } from "./lib/priorityPassSchedule";
-import { addRefs, refsOf, settleStatus } from "./lib/priorityLinks";
+import { addRefs, criticalPathOf, refsOf, settleStatus } from "./lib/priorityLinks";
 import type { PriorDone, PriorityCorrection, PriorityRow } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
 import { type Ctx, OWN_SCAN_READ, type Priority, type Result, correctionOut, echo, owned } from "./priorityRead";
@@ -89,20 +89,22 @@ export async function doSetAside(ctx: Ctx, viewer: Id<"users">, shortId: string,
     return echo(ctx, viewer, p._id);
   }
   if (p.status === "merged") return { error: `${p.short_id} is merged; only a stashed, quiet, sleeping or done priority is restored` };
-  // A quiet one never left the ranking: it comes back to the place it holds.
+  // A quiet one never left the ranking: it comes back to the place it holds, still the path's (quiet is not done), so its tasks finish it.
   if (p.status === "quiet") {
-    await ctx.db.patch(p._id, { status: "active", status_set_by: "person", updated_at: now });
+    await ctx.db.patch(p._id, { status: "active", status_set_by: undefined, updated_at: now });
+    await settleStatus(ctx, p._id);
     return echo(ctx, viewer, p._id);
   }
-  const status_set_by = p.status === "done" && p.status_set_by !== "person" ? ("person" as const) : undefined;
+  // A done or set-aside one back is the person's reopening: its path as it stands now is the baseline, and only work
+  // that finishes after it (shared pathStatus) makes it done again.
+  const path = await criticalPathOf(ctx, p);
   await ctx.db.patch(p._id, {
-    status: "active", status_set_by, done_at: undefined, abandoned: undefined, archived: undefined, snoozed_until: undefined,
+    status: "active", status_set_by: "person", done_at: undefined, abandoned: undefined, archived: undefined, snoozed_until: undefined,
+    critical_done: path.done, critical_total: path.total,
     // A restore is the person's touch: the quiet clock starts again, so the next pass does not quiet it at once.
     last_active_at: Math.max(p.last_active_at, now),
     person_pos: undefined, ai_rank: lastPriorityKey(await activeGroup(ctx, viewer, p.workspace)), updated_at: now,
   });
-  // Back as the pass's: its tasks may have finished it while it was set aside.
-  await settleStatus(ctx, p._id);
   return echo(ctx, viewer, p._id);
 }
 
