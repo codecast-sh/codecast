@@ -20,12 +20,12 @@ import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
 import { criticalModel, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { criticalLabel, durationLabel, type CompletedTimeline as Timeline } from '@codecast/web/lib/priorityTimeline';
 import { workspaceLabel } from '@codecast/web/lib/prioritySections';
-import { completedBar } from '@/lib/prioritiesList';
-import { mixColor, solColor } from '@/lib/solColor';
+import { mixColor } from '@/lib/solColor';
 import { showActionSheet } from '@/lib/popups';
 import { More, priorityMenuSheet, type OwnOf } from './PriorityParts';
 import { ItemList } from './Items';
 import { OwnerFace, WorkspaceMark } from './PrioritiesToolbar';
+import { GAP, RANK, TimelineDayLabel, TimelineHeader, TimelineNode, TimelineSpine, useTimelineGreen } from './timelineParts';
 
 export function CompletedTimeline({ timeline, models, now, own, compact, faces, workspaces, workspaceNames }: {
   timeline: Timeline;
@@ -40,19 +40,16 @@ export function CompletedTimeline({ timeline, models, now, own, compact, faces, 
   workspaces: boolean;
   workspaceNames: Readonly<Record<string, string>>;
 }) {
-  const Theme = useTheme();
+  const green = useTimelineGreen();
   if (timeline.count === 0) return null;
-  const green = solColor('var(--sol-green)', Theme);
   const newest = timeline.days[0].entries[0].row.short_id;
-  const last = Math.max(1, timeline.days.length - 1);
   return (
     <RNView style={styles.section} testID="priorities-completed">
-      <Header timeline={timeline} green={green} />
+      <TimelineHeader timeline={timeline} green={green} />
       {timeline.days.map((day, i) => (
         <RNView key={day.key} testID={`priorities-completed-day-${day.key}`}>
-          {/* The spine, a segment per day, fading toward older ones. */}
-          <RNView pointerEvents="none" style={[styles.spine, i === 0 && styles.spineFirst, { backgroundColor: mixColor(green, Math.round(100 - 75 * (i / last)), 'transparent') }]} />
-          <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.dayLabel}>{day.label.toUpperCase()}</RNText>
+          <TimelineSpine index={i} days={timeline.days.length} green={green} />
+          <TimelineDayLabel label={day.label} />
           {day.entries.map((e) => {
             const m = models.get(e.row.short_id);
             return m ? (
@@ -73,27 +70,6 @@ export function CompletedTimeline({ timeline, models, now, own, compact, faces, 
           })}
         </RNView>
       ))}
-    </RNView>
-  );
-}
-
-/** "Completed", this week's and this month's counts, and a bar per day for the last seven (today last). */
-function Header({ timeline, green }: { timeline: Timeline; green: string }) {
-  const Theme = useTheme();
-  const peak = Math.max(1, ...timeline.last7);
-  return (
-    <RNView style={styles.header} accessibilityRole="header">
-      <RNView style={styles.rankColumn}><Feather name="check" size={14} color={green} /></RNView>
-      <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.headerTitle}>Completed</RNText>
-      <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={styles.headerCounts} testID="priorities-completed-counts">
-        {timeline.thisWeek} this week · {timeline.thisMonth} in {timeline.month}
-      </RNText>
-      <RNView style={styles.bars} accessible accessibilityLabel={`Completed per day, the last seven days: ${timeline.last7.join(', ')}`} testID="priorities-completed-bars">
-        {timeline.last7.map((n, i) => {
-          const bar = completedBar(n, peak);
-          return <RNView key={i} style={[styles.bar, { height: bar.height, backgroundColor: bar.green == null ? mixColor(Theme.border, 70, 'transparent') : mixColor(green, bar.green, 'transparent') }]} />;
-        })}
-      </RNView>
     </RNView>
   );
 }
@@ -127,13 +103,7 @@ const Entry = memo(function Entry({ model, critical, days, newest, face, workspa
   return (
     <RNView style={styles.entry} testID={`priorities-completed-${row.short_id}`}>
       <RNView style={styles.head}>
-        <RNView style={styles.rankColumn}>
-          <RNView style={newest && !closed ? [styles.halo, { backgroundColor: mixColor(green, 18, 'transparent') }] : undefined} testID={newest ? 'priorities-completed-newest' : undefined}>
-            <RNView style={[styles.node, { backgroundColor: closed ? dim : green }]} testID={`priorities-completed-node-${row.short_id}`}>
-              <Feather name={closed ? 'x' : 'check'} size={11} color={Theme.bg} />
-            </RNView>
-          </RNView>
-        </RNView>
+        <TimelineNode closed={closed} newest={newest} green={green} testID={`priorities-completed-node-${row.short_id}`} />
         {face && <OwnerFace row={row} />}
         <RNView style={styles.headTitle}>
           <TouchableOpacity style={styles.titlePress} onPress={openPriority} accessibilityRole="link" testID={`priorities-completed-open-${row.short_id}`}>
@@ -183,25 +153,10 @@ const Entry = memo(function Entry({ model, critical, days, newest, face, workspa
   );
 });
 
-// The rank column is the list's (app/priorities.tsx: 18 wide, then 8): the spine and nodes centre in it, titles start after it.
-const RANK = 18;
-const GAP = 8;
-
 const styles = themedStyles((Theme) => StyleSheet.create({
   section: { marginTop: 20 },
-  header: { flexDirection: 'row', alignItems: 'center', gap: GAP, minHeight: 44, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Theme.borderLight },
-  rankColumn: { width: RANK, alignItems: 'center', justifyContent: 'center' },
-  headerTitle: { fontSize: 15, fontWeight: '700', color: Theme.text },
-  headerCounts: { flex: 1, minWidth: 0, fontSize: 12, color: Theme.textDim, fontVariant: ['tabular-nums'] },
-  bars: { flexDirection: 'row', alignItems: 'flex-end', gap: 3, height: 18 },
-  bar: { width: 6, borderRadius: 1 },
-  spine: { position: 'absolute', left: RANK / 2 - 1, top: 0, bottom: 0, width: 2 },
-  spineFirst: { top: 14 },
-  dayLabel: { paddingLeft: RANK + GAP, paddingTop: 14, paddingBottom: 2, fontSize: 11, fontWeight: '600', color: Theme.textDim, letterSpacing: 0.5, fontVariant: ['tabular-nums'] },
   entry: { paddingBottom: 6 },
   head: { flexDirection: 'row', alignItems: 'center', gap: GAP, minHeight: 44 },
-  node: { width: 16, height: 16, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
-  halo: { width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center', margin: -4 },
   headTitle: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 },
   titlePress: { flexShrink: 1, minHeight: 44, justifyContent: 'center', paddingVertical: 4 },
   title: { fontSize: 15, fontWeight: '700', color: Theme.text, lineHeight: 20 },

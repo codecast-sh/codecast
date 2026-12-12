@@ -26,11 +26,8 @@ export type TimelineDay = {
   entries: TimelineEntry[];
 };
 
-export type CompletedTimeline = {
-  /** Newest day first, each day's entries newest first. */
-  days: TimelineDay[];
-  /** Every entry drawn. */
-  count: number;
+/** The header's counts (components/priorities/timelineParts TimelineHeader). */
+export type TimelineCounts = {
   /** Completed since Monday, today included. */
   thisWeek: number;
   /** Completed this calendar month. */
@@ -39,6 +36,13 @@ export type CompletedTimeline = {
   month: string;
   /** Completions per local day, the last seven, oldest first and today last. */
   last7: number[];
+};
+
+export type CompletedTimeline = TimelineCounts & {
+  /** Newest day first, each day's entries newest first. */
+  days: TimelineDay[];
+  /** Every entry drawn. */
+  count: number;
 };
 
 const DAY = 86_400_000;
@@ -113,8 +117,13 @@ export function completedTimeline(
     };
   });
   entries.sort((a, b) => b.at - a.at || a.row.title.localeCompare(b.row.title));
+  return byDay(entries, now, tz);
+}
+
+/** Entries (newest first, each with its local day `key`) grouped under their days, with the header's counts. */
+function byDay<E extends { key: string }>(entries: readonly E[], now: number, tz?: string): TimelineCounts & { count: number; days: Array<{ key: string; label: string; entries: Array<Omit<E, "key">> }> } {
   const today = dayKeyIn(now, tz);
-  const days: TimelineDay[] = [];
+  const days: Array<{ key: string; label: string; entries: Array<Omit<E, "key">> }> = [];
   for (const { key, ...entry } of entries) {
     const last = days[days.length - 1];
     if (last?.key === key) last.entries.push(entry);
@@ -131,4 +140,10 @@ export function completedTimeline(
     month: MONTH_NAMES[keyDate(today).getUTCMonth()],
     last7: week.map((k) => perDay.get(k) ?? 0),
   };
+}
+
+/** A priority page's completed items as a timeline: newest first under their local days (an item's last activity is when it finished). Both apps. */
+export function itemsTimeline<I extends { last_active_at: number }>(done: readonly I[], now: number = Date.now(), tz?: string): TimelineCounts & { count: number; days: Array<{ key: string; label: string; entries: Array<{ item: I }> }> } {
+  const entries = [...done].sort((a, b) => b.last_active_at - a.last_active_at).map((item) => ({ item, key: dayKeyIn(item.last_active_at, tz) }));
+  return byDay(entries, now, tz);
 }
