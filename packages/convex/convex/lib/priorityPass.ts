@@ -697,8 +697,11 @@ function linkWork(input: PriorityPassInput, rows: Array<{ target: PriorityTarget
     const have = new Set([r.prior, ...r.absorbed].flatMap((p) => p?.tasks ?? []).map((t) => sameTitle(t.title)));
     const new_tasks: PriorityLinks["new_tasks"] = [];
     const asleep = !!r.prior && (r.prior.snoozed_until ?? 0) > input.now;
-    if (asleep && prop.new_tasks.length) plan.notes.push(`${r.target}: made no task for it, the person snoozed it`);
-    for (const t of asleep ? [] : prop.new_tasks) {
+    // Work past a done priority is a new priority, whoever marked it done.
+    const done = r.prior?.status === "done";
+    if (done && prop.new_tasks.length) plan.notes.push(`${r.target}: made no task for it, it is done`);
+    else if (asleep && prop.new_tasks.length) plan.notes.push(`${r.target}: made no task for it, the person snoozed it`);
+    for (const t of asleep || done ? [] : prop.new_tasks) {
       if (have.has(sameTitle(t.title))) { plan.notes.push(`${r.target}: did not make "${t.title}" again, it holds a task with that title`); continue; }
       if (new_tasks.length >= PRIORITY_NEW_TASKS_MAX) { plan.notes.push(`${r.target}: did not make "${t.title}", past ${PRIORITY_NEW_TASKS_MAX} new tasks a pass`); continue; }
       have.add(sameTitle(t.title));
