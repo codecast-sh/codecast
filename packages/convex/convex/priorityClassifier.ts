@@ -159,7 +159,9 @@ export const classifierInput = internalQuery({
   },
 });
 
-const choiceArg = v.union(v.literal("new"), v.object({ priority: v.string() }));
+// `step` is a pl-1199 deploy alias: a classify action that started before milestones went still sends it. It is
+// ignored; delete it once no such action can be running.
+const choiceArg = v.union(v.literal("new"), v.object({ priority: v.string(), step: v.optional(v.union(v.string(), v.null())) }));
 
 /**
  * Settles one ask: a placement links the session as the classifier's
