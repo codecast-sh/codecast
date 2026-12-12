@@ -2,12 +2,11 @@
 // phone's Metro bundle reads this file: relative imports only). A filter is
 // AND across facets and OR within one: person, workspace (the page's chips,
 // kept as the negative `hidden` list so a new workspace starts on), status,
-// milestone state, an open critical milestone, a plan, and search text over
-// titles. Each option's count is faceted: the rows it would list given every
+// item state, an open critical task, a plan, and search text over titles. Each option's count is faceted: the rows it would list given every
 // other facet. The address encodes them (parseFilterParams / filterParams);
 // lib/prioritySections lays the filtered rows out and sorts them, and
 // lib/priorityTimeline draws the completed ones (isCompleted) below them.
-import type { MilestoneStateKind } from "@codecast/shared/contracts/priorityDerive";
+import type { PriorityItemState } from "@codecast/shared/contracts/priorities";
 import type { PriorityRow } from "./priorities";
 import type { PriorityModel } from "./priorityList";
 import type { GroupBy } from "./prioritySections";
@@ -20,14 +19,12 @@ export const SORT_LABEL: Record<PrioritySort, string> = { rank: "Rank", recent: 
 export const SORT_SHORT: Record<PrioritySort, string> = { rank: "Rank", recent: "Recent", needs_you: "Needs you", critical: "Critical", newest: "Newest" };
 export const GROUP_SHORT: Record<GroupBy, string> = { workspace_person: "Workspace, person", person_workspace: "Person, workspace", workspace: "Workspace", none: "None" };
 
-/** Every state an open milestone can show (a past priority's "none" has nothing to pick), so a new state is a compile error here, never a milestone no filter finds. */
-export type MilestoneFacet = Exclude<MilestoneStateKind, "done" | "none">;
-export const MILESTONE_FACETS: readonly MilestoneFacet[] = ["needs_you", "error", "working", "shipping", "finished", "dormant", "idle", "start"];
-export const MILESTONE_LABEL: Record<MilestoneFacet, string> = {
-  needs_you: "Needs you", error: "Error", working: "Working", shipping: "Shipping", finished: "Finished", dormant: "Sleeping", idle: "Idle", start: "Nobody on it",
-};
+/** Every state an open item can show, so a new state is a compile error here, never an item no filter finds. */
+export type ItemFacet = Exclude<PriorityItemState, "done">;
+export const ITEM_FACETS: readonly ItemFacet[] = ["needs_you", "working", "idle", "unstarted"];
+export const ITEM_LABEL: Record<ItemFacet, string> = { needs_you: "Needs you", working: "Working", idle: "Idle", unstarted: "Not started" };
 
-/** Active is open (its critical path not finished); Completed is done or every critical milestone done (isCompleted). */
+/** Active is open (its critical path not finished); Completed is done (isCompleted). */
 export type StatusFacet = "active" | "completed" | "set_aside" | "quiet";
 export const STATUS_FACETS: readonly StatusFacet[] = ["active", "completed", "set_aside", "quiet"];
 export const STATUS_LABEL: Record<StatusFacet, string> = { active: "Active", completed: "Completed", set_aside: "Set aside", quiet: "Quiet" };
@@ -37,50 +34,43 @@ export type PriorityFilters = {
   people: string[];
   /** [] = the whole page: open ones listed, set aside and quiet folded, completed ones in the timeline below. */
   statuses: StatusFacet[];
-  milestones: MilestoneFacet[];
-  /** Has an open critical milestone. */
+  /** Has an open item in one of these states. */
+  items: ItemFacet[];
+  /** Has an open critical task. */
   critical: boolean;
-  /** row.plan != null. */
+  /** Has a plan among its items. */
   plan: boolean;
   /** Search text, never remembered. */
   q: string;
 };
 
-export const DEFAULT_FILTERS: PriorityFilters = Object.freeze({ people: [], statuses: [], milestones: [], critical: false, plan: false, q: "" }) as PriorityFilters;
+export const DEFAULT_FILTERS: PriorityFilters = Object.freeze({ people: [], statuses: [], items: [], critical: false, plan: false, q: "" }) as PriorityFilters;
 
 /**
- * A row's open milestones (not done, not dropped) counted by state kind, from
- * the live models (the inbox's verdict laid over the server's). The caller
- * builds it; this module never builds models.
+ * A row's open items counted by state, from the live models (the inbox's
+ * verdict laid over the server's). The caller builds it; this module never
+ * builds models.
  */
-export type KindsOf = (row: PriorityRow) => ReadonlyMap<MilestoneStateKind, number>;
-const NO_KINDS: ReadonlyMap<MilestoneStateKind, number> = new Map();
+export type KindsOf = (row: PriorityRow) => ReadonlyMap<PriorityItemState, number>;
+const NO_KINDS: ReadonlyMap<PriorityItemState, number> = new Map();
 export const noKinds: KindsOf = () => NO_KINDS;
 
 /** Any facet narrows the rows (the workspace chips aside). */
 export const hasFilters = (f: PriorityFilters): boolean =>
-  f.people.length > 0 || f.statuses.length > 0 || f.milestones.length > 0 || f.critical || f.plan || f.q.trim() !== "";
+  f.people.length > 0 || f.statuses.length > 0 || f.items.length > 0 || f.critical || f.plan || f.q.trim() !== "";
 
-/** Open critical milestones, read off the steps the page draws (an optimistic check-off moves them before `counts`). */
-export const openCritical = (row: Pick<PriorityRow, "steps">): number =>
-  row.steps.reduce((n, s) => n + (s.tier === "critical" && !s.done && !s.dropped ? 1 : 0), 0);
+/** Open critical tasks, off the row's counts (read live from the store's task rows, lib/priorityLive, so a task closed here moves them at once). */
+export const openCritical = (row: Pick<PriorityRow, "counts">): number => Math.max(0, row.counts.critical_total - row.counts.critical_done);
 
-type CompletionRow = Pick<PriorityRow, "status" | "steps" | "mine" | "counts">;
+type CompletionRow = Pick<PriorityRow, "status">;
 
 /**
- * Finished: done, or active with a critical path and every critical milestone
- * on it done. The viewer's own rows are read off the steps, as openCritical
- * is, so a check-off moves the priority into the timeline (and an uncheck
- * back into its ranked list) on the same paint. A teammate's steps are
- * redacted (a milestone whose sessions the viewer cannot see is left out), so
- * theirs are read off the server's counts, which cover every step.
+ * Finished: done. The row's status is read live (lib/priorityLive lays the
+ * store's task rows over it and takes the status its critical path gives), so
+ * closing the last critical task moves the priority into the timeline, and
+ * reopening one back into its ranked list, on the same paint.
  */
-export function isCompleted(row: CompletionRow): boolean {
-  if (row.status === "done") return true;
-  if (row.status !== "active") return false;
-  if (!row.mine) return row.counts.critical_total > 0 && row.counts.critical_done === row.counts.critical_total;
-  return row.steps.some((s) => s.tier === "critical" && !s.dropped) && openCritical(row) === 0;
-}
+export const isCompleted = (row: CompletionRow): boolean => row.status === "done";
 
 /** Active and not completed: what holds a rank and lists in the sections. */
 export const isOpen = (row: CompletionRow): boolean => row.status === "active" && !isCompleted(row);
@@ -93,11 +83,11 @@ export function statusOf(row: CompletionRow): StatusFacet | null {
 }
 
 const haystacks = new WeakMap<PriorityRow, string>();
-/** The row's title and its milestones' titles, lowercased, one per line: a term never matches across two. */
+/** The row's title and its items' titles, lowercased, one per line: a term never matches across two. */
 function haystackOf(row: PriorityRow): string {
   let h = haystacks.get(row);
   if (h === undefined) {
-    h = [row.title, ...row.steps.filter((s) => !s.dropped).map((s) => s.title)].join("\n").toLowerCase();
+    h = [row.title, ...(row.items ?? []).map((i) => i.title)].join("\n").toLowerCase();
     haystacks.set(row, h);
   }
   return h;
@@ -115,7 +105,9 @@ export function effectiveHidden(rows: readonly PriorityRow[], hidden: readonly s
 /** One empty list, so a memo that takes effectiveHidden holds on a one-workspace page. */
 const NO_HIDDEN: readonly string[] = [];
 
-type Facet = "person" | "workspace" | "status" | "milestone" | "critical" | "plan" | "q";
+type Facet = "person" | "workspace" | "status" | "item" | "critical" | "plan" | "q";
+
+const hasPlan = (r: PriorityRow) => (r.items ?? []).some((i) => i.kind === "plan");
 type Test = (row: PriorityRow) => boolean;
 
 /** One predicate per facet that narrows, so a count can leave its own facet out. Status here is "listed": open unless a status filter names others. */
@@ -125,9 +117,9 @@ function facetTests(rows: readonly PriorityRow[], f: PriorityFilters, hidden: re
   if (off.length) tests.push(["workspace", (r) => !off.includes(r.workspace)]);
   if (f.people.length) tests.push(["person", (r) => f.people.includes(String(r.user_id))]);
   tests.push(["status", f.statuses.length ? (r) => { const s = statusOf(r); return s != null && f.statuses.includes(s); } : isOpen]);
-  if (f.milestones.length) tests.push(["milestone", (r) => { const k = kindsOf(r); return f.milestones.some((m) => (k.get(m) ?? 0) > 0); }]);
+  if (f.items.length) tests.push(["item", (r) => { const k = kindsOf(r); return f.items.some((m) => (k.get(m) ?? 0) > 0); }]);
   if (f.critical) tests.push(["critical", (r) => openCritical(r) > 0]);
-  if (f.plan) tests.push(["plan", (r) => r.plan != null]);
+  if (f.plan) tests.push(["plan", hasPlan]);
   const terms = termsOf(f.q);
   if (terms.length) tests.push(["q", (r) => { const h = haystackOf(r); return terms.every((t) => h.includes(t)); }]);
   return tests;
@@ -160,7 +152,7 @@ export type FacetCounts = {
   /** By workspace key. */
   workspaces: Record<string, number>;
   statuses: Record<StatusFacet, number>;
-  milestones: Record<MilestoneFacet, number>;
+  items: Record<ItemFacet, number>;
   critical: number;
   plan: number;
   /** The rows listed now: open ones, or with a status filter the statuses it names (the header's n). */
@@ -184,30 +176,30 @@ export function facetCounts(rows: readonly PriorityRow[], f: PriorityFilters, hi
     return all.filter((r) => ts.every((t) => t(r)));
   };
   const listedStatus = tests.find(([k]) => k === "status")![1];
-  const out: FacetCounts = { people: {}, workspaces: {}, statuses: countBy(STATUS_FACETS), milestones: countBy(MILESTONE_FACETS), critical: 0, plan: 0, listed: 0, total: 0 };
+  const out: FacetCounts = { people: {}, workspaces: {}, statuses: countBy(STATUS_FACETS), items: countBy(ITEM_FACETS), critical: 0, plan: 0, listed: 0, total: 0 };
   for (const r of passing("person")) out.people[String(r.user_id)] = (out.people[String(r.user_id)] ?? 0) + 1;
   for (const r of all) out.workspaces[r.workspace] ??= 0;
   for (const r of passing("workspace")) out.workspaces[r.workspace]++;
   for (const r of passing("status")) { const s = statusOf(r); if (s) out.statuses[s]++; }
-  for (const r of passing("milestone")) { const k = kindsOf(r); for (const m of MILESTONE_FACETS) if ((k.get(m) ?? 0) > 0) out.milestones[m]++; }
+  for (const r of passing("item")) { const k = kindsOf(r); for (const m of ITEM_FACETS) if ((k.get(m) ?? 0) > 0) out.items[m]++; }
   for (const r of passing("critical")) if (openCritical(r) > 0) out.critical++;
-  for (const r of passing("plan")) if (r.plan != null) out.plan++;
+  for (const r of passing("plan")) if (hasPlan(r)) out.plan++;
   out.listed = all.filter((r) => tests.every(([, t]) => t(r))).length;
   out.total = all.filter(listedStatus).length;
   return out;
 }
 
-const NO_OPEN_KINDS: ReadonlyMap<MilestoneStateKind, number> = new Map();
+const NO_OPEN_KINDS: ReadonlyMap<PriorityItemState, number> = new Map();
 
-/** A priority's open milestones (not done; dropped ones have no model) counted by live state: what a KindsOf hands back. */
-export function openKinds(m: Pick<PriorityModel, "milestones">): ReadonlyMap<MilestoneStateKind, number> {
-  const out = new Map<MilestoneStateKind, number>();
-  for (const x of m.milestones) if (!x.done) out.set(x.state.kind, (out.get(x.state.kind) ?? 0) + 1);
+/** A priority's open items counted by live state: what a KindsOf hands back. */
+export function openKinds(m: Pick<PriorityModel, "open">): ReadonlyMap<PriorityItemState, number> {
+  const out = new Map<PriorityItemState, number>();
+  for (const x of m.open) out.set(x.state, (out.get(x.state) ?? 0) + 1);
   return out.size ? out : NO_OPEN_KINDS;
 }
 
-/** Each row's open milestones by live state, read off the models built for the page (a row without one has none). */
-export function kindsOfModels(models: readonly Pick<PriorityModel, "row" | "milestones">[]): KindsOf {
+/** Each row's open items by live state, read off the models built for the page (a row without one has none). */
+export function kindsOfModels(models: readonly Pick<PriorityModel, "row" | "open">[]): KindsOf {
   const byId = new Map(models.map((m) => [m.row.short_id, openKinds(m)]));
   return (r) => byId.get(r.short_id) ?? NO_OPEN_KINDS;
 }
@@ -228,7 +220,7 @@ export function peopleOf(rows: readonly PriorityRow[]): FilterPerson[] {
 /**
  * What the filters hide: the rows of the listed statuses (open ones, or a
  * status filter's) that some other facet or a hidden workspace keeps off the
- * page, and how many of them have an open milestone that needs the viewer.
+ * page, and how many of them have an open item that needs the viewer.
  */
 export function hiddenByFilters(rows: readonly PriorityRow[], f: PriorityFilters, hidden: readonly string[], kindsOf: KindsOf = noKinds): { count: number; needsYou: number } {
   const tests = facetTests(rows, f, hidden, kindsOf);
@@ -251,7 +243,7 @@ export function filterPills(f: PriorityFilters, people: readonly FilterPerson[])
   const out: FilterPill[] = [];
   for (const uid of f.people) out.push({ key: `person:${uid}`, label: people.find((p) => p.user_id === uid)?.name ?? uid, remove: { people: f.people.filter((x) => x !== uid) } });
   for (const s of f.statuses) out.push({ key: `status:${s}`, label: STATUS_LABEL[s], remove: { statuses: f.statuses.filter((x) => x !== s) } });
-  for (const m of f.milestones) out.push({ key: `ms:${m}`, label: MILESTONE_LABEL[m], remove: { milestones: f.milestones.filter((x) => x !== m) } });
+  for (const m of f.items) out.push({ key: `item:${m}`, label: ITEM_LABEL[m], remove: { items: f.items.filter((x) => x !== m) } });
   if (f.critical) out.push({ key: "critical", label: "Open critical", remove: { critical: false } });
   if (f.plan) out.push({ key: "plan", label: "Has a plan", remove: { plan: false } });
   return out;
@@ -259,11 +251,11 @@ export function filterPills(f: PriorityFilters, people: readonly FilterPerson[])
 
 /**
  * What the toolbar's Filter face names, as the rail names its terms: the
- * search text in curly quotes, each filter, the workspaces (workspaceTerms),
- * then the Show rows that are on. Its × clears every one of them. Web's and
+ * search text in curly quotes, each filter, then the workspaces
+ * (workspaceTerms). Its × clears every one of them. Web's and
  * the phone's toolbars both read it.
  */
-export function filterTerms({ q, filters, people, off, workspaces, showDone, showPolish }: {
+export function filterTerms({ q, filters, people, off, workspaces }: {
   q: string;
   filters: PriorityFilters;
   people: readonly FilterPerson[];
@@ -271,15 +263,11 @@ export function filterTerms({ q, filters, people, off, workspaces, showDone, sho
   off: readonly string[];
   /** Every workspace on the page, by name. */
   workspaces: readonly { key: string; name: string }[];
-  showDone: boolean;
-  showPolish: boolean;
 }): string[] {
   return [
     ...(q.trim() ? [`‘${q.trim()}’`] : []),
     ...filterPills(filters, people).map((p) => p.label),
     ...workspaceTerms(workspaces, off),
-    ...(showDone ? ["Done"] : []),
-    ...(showPolish ? ["Polish"] : []),
   ];
 }
 
@@ -323,7 +311,7 @@ export function sortRows<T extends PriorityRow>(list: T[], sort: PrioritySort, k
 // ── Address ──────────────────────────────────────────────────────────────
 
 /** Every param the filters own; an address naming none of them opens the remembered view. */
-export const FILTER_PARAMS = ["person", "hide", "status", "ms", "critical", "plan", "q", "sort"] as const;
+export const FILTER_PARAMS = ["person", "hide", "status", "item", "critical", "plan", "q", "sort"] as const;
 
 export type FilterState = { filters: PriorityFilters; sort: PrioritySort; hidden: string[] };
 
@@ -347,7 +335,7 @@ export function parseFilterParams(search: Params): FilterState {
     filters: {
       people: [...new Set(list(search.get("person")))],
       statuses: knownStatuses(list(search.get("status"))),
-      milestones: known(list(search.get("ms")), MILESTONE_FACETS),
+      items: known(list(search.get("item")), ITEM_FACETS),
       critical: search.get("critical") === "1",
       plan: search.get("plan") === "1",
       q: search.get("q") ?? "",
@@ -363,7 +351,7 @@ export function filterParams(f: PriorityFilters, sort: PrioritySort, hidden: rea
   if (f.people.length) out.set("person", f.people.join(","));
   if (hidden.length) out.set("hide", hidden.join(","));
   if (f.statuses.length) out.set("status", f.statuses.join(","));
-  if (f.milestones.length) out.set("ms", f.milestones.join(","));
+  if (f.items.length) out.set("item", f.items.join(","));
   if (f.critical) out.set("critical", "1");
   if (f.plan) out.set("plan", "1");
   if (f.q.trim()) out.set("q", f.q);
@@ -378,7 +366,7 @@ export function storedFilters(stored: unknown): PriorityFilters {
   return {
     people: strings(s.people),
     statuses: knownStatuses(strings(s.statuses)),
-    milestones: known(strings(s.milestones), MILESTONE_FACETS),
+    items: known(strings(s.items), ITEM_FACETS),
     critical: s.critical === true,
     plan: s.plan === true,
     q: "",

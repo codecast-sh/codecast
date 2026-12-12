@@ -1,13 +1,13 @@
 "use client";
 // /priorities: the page checked between sessions. Every priority the viewer
-// can read, in every workspace they hold, each with its milestones' states in
-// the session language (components/priorities/PriorityBlock; lib/priorityList,
-// shared/contracts/priorityDerive), grouped as the viewer chooses
+// can read, in every workspace they hold, each with its open items in the
+// app's own language (components/priorities/PriorityBlock, Items;
+// lib/priorityList), grouped as the viewer chooses
 // (lib/prioritySections, components/priorities/PrioritySections), then the
 // Completed timeline (lib/priorityTimeline, CompletedTimeline), then where
 // the viewer's messages went. The rows come from the store (useSyncPriorities
-// feeds convex priorities.list, whose rows carry each milestone's sessions
-// and plans); typing per day is an enrichment read beside them, and each
+// feeds convex priorities.list, whose rows carry each priority's sessions,
+// tasks and plans); typing per day is an enrichment read beside them, and each
 // session's live state is the inbox's own verdict when the store holds its
 // row. The list's own width picks the layout: the desktop rows down to a
 // Daylight-sized list, the phone layout below it.
@@ -32,15 +32,13 @@ import { effectivePriorityOrder } from "@codecast/shared/contracts/priorities";
 import { useServerAuthSettled } from "../../hooks/useServerAuthSettled";
 import { useInboxStore } from "../../store/inboxStore";
 import { behindLabel, nextPassLabel, passDue, type PriorityRow } from "../../lib/priorities";
-import { buildSections, itemRows, pageControls, rankDraggable, sectionItems, visibleCount, type SectionItem, type Sections } from "../../lib/prioritySections";
+import { buildSections, pageControls, rankDraggable, sectionItems, visibleCount, type SectionItem, type Sections } from "../../lib/prioritySections";
 import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, isOpen, kindsOfModels, pageRows, peopleOf, type KindsOf } from "../../lib/priorityFilters";
 import { completedTimeline } from "../../lib/priorityTimeline";
 import type { TimelineFolds } from "../../lib/priorityNav";
 import { CompletedTimeline } from "./CompletedTimeline";
 import { activeUnder, helpingOn, visibleItems } from "../../lib/priorityGlance";
-import { milestoneFocusKey, rowFocusKey, showCounts } from "../../lib/priorityNav";
-import { lookup } from "../../lib/liveEntities";
-import type { StartTask } from "../../lib/priorities";
+import { itemFocusKey, rowFocusKey } from "../../lib/priorityNav";
 import { usePriorityFolds } from "../../hooks/usePriorityFolds";
 import { useTabActive } from "../../hooks/usePagePresence";
 import { useRouter } from "next/navigation";
@@ -250,10 +248,10 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const live = usePriorityLiveStates(ids, now, "sidebar", useSidebarFocusId());
   const models = useRowModels(all, history, live, days);
   const peak = useMemo(() => Math.max(1, ...models.flatMap((m) => m.counts)), [models]);
-  // Each row's open milestones by live state (the inbox's verdict laid over the server's): the milestone facet and Needs you first.
+  // Each row's open items by live state (the inbox's verdict laid over the server's): the item facet and Needs you first.
   const kindsOf = useMemo<KindsOf>(() => kindsOfModels(models), [models]);
-  // Sections read the kinds only when a milestone filter or Needs you first asks, so a live mark moving re-lays nothing else.
-  const sectionKinds = filters.milestones.length || sort === "needs_you" ? kindsOf : undefined;
+  // Sections read the kinds only when an item filter or Needs you first asks, so a live mark moving re-lays nothing else.
+  const sectionKinds = filters.items.length || sort === "needs_you" ? kindsOf : undefined;
   const counts = useMemo(() => facetCounts(rows, filters, hidden, kindsOf), [rows, filters, hidden, kindsOf]);
   // A one-workspace page never hides it (lib/priorityFilters effectiveHidden), so it never reads as narrowed by it.
   const off = useMemo(() => effectiveHidden(rows, hidden), [rows, hidden]);
@@ -269,16 +267,10 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   // The Completed timeline under the sections: every facet but status applies, and a status filter shows it only with Completed.
   const timeline = useMemo(() => completedTimeline(rows, filters, hidden, sectionKinds, now), [rows, filters, hidden, sectionKinds, now]);
   const timelineRows = useMemo(() => timeline.days.flatMap((d) => d.entries.map((e) => e.row)), [timeline]);
-  // Each entry's critical list (folded by default) and polish (open by default), by short id: their milestones are focus stops.
-  const [criticalOpen, setCriticalOpen] = useState<ReadonlySet<string>>(NO_KEYS);
-  const [polishClosed, setPolishClosed] = useState<ReadonlySet<string>>(NO_KEYS);
-  const timelineFolds = useMemo<TimelineFolds>(() => ({ criticalOpen, polishClosed }), [criticalOpen, polishClosed]);
-  const toggleCritical = useCallback((id: string) => setCriticalOpen((o) => toggled(o, id)), []);
-  const togglePolish = useCallback((id: string) => setPolishClosed((o) => toggled(o, id)), []);
+  // The entries whose items are open (folded by default), by short id: their items are focus stops.
+  const [timelineFolds, setTimelineFolds] = useState<TimelineFolds>(NO_KEYS);
+  const toggleEntry = useCallback((id: string) => setTimelineFolds((o) => toggled(o, id)), []);
   const byId = useMemo(() => new Map(models.map((m) => [m.row.short_id, m])), [models]);
-  const show = useMemo(() => ({ done: view.showDone, polish: view.showPolish }), [view.showDone, view.showPolish]);
-  // What each Show row would add across the listed priorities, the set-aside folds included (lib/priorityNav).
-  const added = useMemo(() => showCounts(itemRows(items).flatMap((r) => { const m = byId.get(r.short_id); return m ? [m] : []; })), [items, byId]);
   const activeCounts = useMemo(() => activeUnder(items), [items]);
   // Helping on reads the hidden workspaces the sections apply, and no other filter.
   const helping = useMemo(() => helpingOn(rows, effectiveHidden(rows, hidden), live), [rows, hidden, live]);
@@ -292,13 +284,9 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
     openPast,
     timeline: timelineRows,
     timelineFolds,
-    show,
     active: useTabActive(),
     root,
     onUnfold: folds.toggle,
-    // The milestone line toggles itself open.
-    onExpandMilestone: (key) => root.current?.querySelector<HTMLElement>(`[data-kb-focus="${key.replace(/["\\]/g, "\\$&")}"]`)?.click(),
-    task: storeTask,
     navigate: router.push,
   });
   const countLabel = narrowed ? `${counts.listed} of ${counts.total}` : null;
@@ -353,9 +341,6 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
         compact={view.compact}
         face={o?.face}
         focus={focusOf(r.short_id, focused)}
-        dim={filters.milestones.length ? filters.milestones : undefined}
-        showDone={view.showDone}
-        showPolish={view.showPolish}
       />
     );
   };
@@ -370,7 +355,6 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
           filtering={filtering}
           off={off}
           counts={counts}
-          showCounts={added}
           people={people}
           folds={items.some((i) => i.kind === "heading") ? { allFolded: folds.allFolded, onToggle: folds.toggleAll } : undefined}
         />
@@ -411,8 +395,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
               workspaces={controls.showSectionHeadings}
               workspaceNames={workspaceNames}
               folds={timelineFolds}
-              onToggleCritical={toggleCritical}
-              onTogglePolish={togglePolish}
+              onToggle={toggleEntry}
               focused={focused}
               compact={view.compact}
             />
@@ -440,11 +423,8 @@ function toggled(set: ReadonlySet<string>, key: string): ReadonlySet<string> {
   return n;
 }
 
-/** A task from the store, for the Start brief `s` opens (read when the key is pressed, as StartMark reads it). */
-const storeTask = (id: string): StartTask | undefined => lookup(useInboxStore.getState().tasks, id) as StartTask | undefined;
-
-/** The focus key a row holds (its own, or one of its milestones'), else undefined: only the rows a focus move touches re-render. */
+/** The focus key a row holds (its own, or one of its items'), else undefined: only the rows a focus move touches re-render. */
 function focusOf(shortId: string, focused: string | null): string | undefined {
   if (!focused) return undefined;
-  return focused === rowFocusKey(shortId) || focused.startsWith(milestoneFocusKey(shortId, "")) ? focused : undefined;
+  return focused === rowFocusKey(shortId) || focused.startsWith(itemFocusKey(shortId, "")) ? focused : undefined;
 }
