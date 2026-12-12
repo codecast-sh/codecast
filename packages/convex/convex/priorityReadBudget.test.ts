@@ -9,7 +9,7 @@ import { DENSE_BUDGET, DOCS_BUDGET, DOCS_CAP, NOW, OWN, counting, world } from "
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
-import { OWN_LINKED, TEAMMATE_ALL_CAP, TEAMMATE_LINKED, TEAMMATE_PRIORITIES_CAP, TEAMMATE_TOTAL_CAP, listFor, showFor } from "./priorityRead";
+import { OWN_DONE_LINKED, OWN_LINKED, TEAMMATE_ALL_CAP, TEAMMATE_LINKED, TEAMMATE_PRIORITIES_CAP, TEAMMATE_TOTAL_CAP, listFor, showFor } from "./priorityRead";
 import { sessionPriorityReader } from "./lib/sessionPriority";
 import { ACCESS_SESSIONS_READ, ACCESS_SESSIONS_WIDE, ACCESS_WIDEN_BUDGET, REF_JUDGE_BUDGET, readerFor } from "./lib/priorityAccess";
 import { isSessionOwner } from "./sessionOwners";
@@ -515,6 +515,54 @@ test("whether a closed session shipped is asked only by show, one indexed read e
   // One read per closed session it sends, and every one of them landed.
   expect(shown.seen.commits).toBe(closed.size);
   expect(new Set(shown.show.shipped_sessions)).toEqual(closed);
+});
+
+test("a list gives full items to the viewer's newest completed priorities too, after every active one, within the read cap", async () => {
+  const t = convexTest(schema, allModules);
+  const bea = await t.run(async (ctx: any) => {
+    const bea = await ctx.db.insert("users", { name: "Bea" });
+    const team = await ctx.db.insert("teams", { name: "T", created_at: NOW, features: { priorities: true } });
+    await ctx.db.insert("team_memberships", { user_id: bea, team_id: team, role: "member", joined_at: 1 });
+    const ws = `team:${team}`;
+    let n = 0;
+    const conv = async (fields: Record<string, unknown> = {}) => {
+      const sid = `jx7d${n++}`;
+      return await ctx.db.insert("conversations", {
+        user_id: bea, team_id: team, agent_type: "claude_code", session_id: sid, short_id: sid, title: sid,
+        started_at: NOW, updated_at: NOW, message_count: 1, is_private: false, team_visibility: "full", status: "active", ...fields,
+      });
+    };
+    const priority = async (status: "active" | "done", at: number) => {
+      const refs = [];
+      for (let s = 1; s <= 4; s++) {
+        const short_id = `ct-${n++}`;
+        await ctx.db.insert("tasks", { user_id: bea, team_id: team, workspace: ws, short_id, title: short_id, status: status === "done" ? "done" : "open", priority: "high", conversation_ids: [await conv()], created_at: NOW, updated_at: NOW });
+        refs.push({ kind: "task", id: short_id, by: "pass" });
+      }
+      const p = await ctx.db.insert("priorities", {
+        user_id: bea, workspace: ws, short_id: `pri-${n++}`, title: "p", summary: "", status, ai_rank: at, refs,
+        first_seen_at: NOW - 30 * 86_400_000, last_active_at: NOW - at, ...(status === "done" ? { done_at: NOW - at } : {}), pass_at: NOW, created_at: NOW, updated_at: NOW,
+      });
+      for (let m = 0; m < 3; m++) await conv({ priority_id: p });
+    };
+    for (let rank = 1; rank <= OWN_LINKED + 5; rank++) await priority("active", rank);
+    for (let i = 1; i <= OWN_DONE_LINKED + 10; i++) await priority("done", 1_000 + i);
+    return bea;
+  });
+  const { list, calls } = await t.run(async (ctx: any) => {
+    const counted = counting(ctx);
+    return { list: await listFor(counted.ctx, bea, {}), calls: counted.calls() };
+  });
+  console.log(`priority list with ${OWN_LINKED + 5} active and ${OWN_DONE_LINKED + 10} completed heavy priorities: ${calls} db calls`);
+  const done = list.priorities.filter((r: any) => r.status === "done");
+  const full = done.filter((r: any) => !r.items_partial);
+  expect(full).toHaveLength(OWN_DONE_LINKED);
+  // The newest completed ones, each with its four critical tasks.
+  const newest = [...done].sort((a: any, b: any) => b.done_at - a.done_at).slice(0, OWN_DONE_LINKED);
+  expect(new Set(full.map((r: any) => r.short_id))).toEqual(new Set(newest.map((r: any) => r.short_id)));
+  for (const r of full) expect(r.items.filter((i: any) => i.kind === "task" && i.critical)).toHaveLength(4);
+  expect(list.priorities.filter((r: any) => r.status === "active" && !r.items_partial)).toHaveLength(OWN_LINKED);
+  expect(calls).toBeLessThan(DOCS_CAP);
 });
 
 test("the viewer's own full links go round the workspaces by rank: every workspace's #1, then each #2, and so on", async () => {
