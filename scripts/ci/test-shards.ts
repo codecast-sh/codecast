@@ -19,11 +19,14 @@ const TIMES_PATH = join(import.meta.dir, "test-times.json");
 /**
  * What each package's test job hands bun, relative to the package: where it looks, what its bunfig ignores, and how
  * many files a shard runs at once (web and cli run --parallel on a runner's four cores; convex runs one process).
+ * `fileCost` is what each file costs beyond its JUnit time, which leaves out loading the file and its imports. In
+ * cli that is about 0.85s: on 2026-12-08 (main run 48040508433) two shards with equal JUnit sums (1024s, 1017s) took
+ * 439s with 905 files and 305s with 290. web's shards show no such pattern, so it counts none.
  */
-export const SUITES: Record<string, { roots: string[]; ignore: RegExp[]; workers: number }> = {
-  "packages/web": { roots: ["."], ignore: [], workers: 4 },
-  "packages/cli": { roots: ["src"], ignore: [/^src\/computer\//], workers: 4 },
-  "packages/convex": { roots: ["convex", "scripts"], ignore: [], workers: 1 },
+export const SUITES: Record<string, { roots: string[]; ignore: RegExp[]; workers: number; fileCost: number }> = {
+  "packages/web": { roots: ["."], ignore: [], workers: 4, fileCost: 0 },
+  "packages/cli": { roots: ["src"], ignore: [/^src\/computer\//], workers: 4, fileCost: 0.85 },
+  "packages/convex": { roots: ["convex", "scripts"], ignore: [], workers: 1, fileCost: 0 },
 };
 
 const TEST_FILE = /(\.test|_test|\.spec|_spec)\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/;
@@ -52,12 +55,13 @@ export function testFiles(pkg: string): string[] {
 /**
  * Longest first onto the shard it finishes soonest on. A shard running `workers` files at once takes about its total
  * over the workers, and never less than its longest file: one long file gets a shard with room to spare, rather than
- * a full share of the rest on top. Deterministic: ties break by load, then name.
+ * a full share of the rest on top. Each file also costs `fileCost` (its load, which JUnit does not time).
+ * Deterministic: ties break by load, then name.
  */
-export function shard(files: string[], times: Record<string, number>, n: number, workers = 1): string[][] {
+export function shard(files: string[], times: Record<string, number>, n: number, workers = 1, fileCost = 0): string[][] {
   const known = files.map((f) => times[f]).filter((t): t is number => t !== undefined).sort((a, b) => a - b);
   const median = known.length ? known[Math.floor(known.length / 2)] : 1;
-  const cost = (f: string) => times[f] ?? median;
+  const cost = (f: string) => (times[f] ?? median) + fileCost;
   const order = [...files].sort((a, b) => cost(b) - cost(a) || a.localeCompare(b));
   const shards = Array.from({ length: n }, () => ({ load: 0, longest: 0, files: [] as string[] }));
   const finish = (s: (typeof shards)[number], add: number) => Math.max(s.longest, add, (s.load + add) / workers);
@@ -116,6 +120,6 @@ if (import.meta.main) {
       console.error("usage: test-shards.ts <package> <k>/<n> | --record <dir>...");
       process.exit(2);
     }
-    for (const f of shard(testFiles(pkg), readTimes()[pkg] ?? {}, n, SUITES[pkg]!.workers)[k - 1]) console.log(`./${f}`);
+    for (const f of shard(testFiles(pkg), readTimes()[pkg] ?? {}, n, SUITES[pkg]!.workers, SUITES[pkg]!.fileCost)[k - 1]) console.log(`./${f}`);
   }
 }
