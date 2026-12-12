@@ -253,6 +253,16 @@ describe('redirectSystemPath (+native-intent)', () => {
     expect(redirectSystemPath({ path: 'https://codecast.sh/settings/keyboard', initial: false })).toBe('https://codecast.sh/settings/keyboard');
     expect(redirectSystemPath({ path: 'exp://192.168.1.5:8081/--/session/x', initial: true })).toBe('exp://192.168.1.5:8081/--/session/x');
   });
+
+  test('a server link waits on the sign-in screen without connecting', () => {
+    const { getPendingServerLink, setPendingServerLink } = require('./pendingServerLink');
+    setPendingServerLink(null);
+    expect(redirectSystemPath({ path: 'codecast://server?url=https%3A%2F%2Fconvex.example.com', initial: true })).toBe('/auth/login');
+    expect(getPendingServerLink()).toBe('https://convex.example.com');
+    setPendingServerLink(null);
+    expect(redirectSystemPath({ path: 'codecast://server', initial: false })).toBe('codecast://server');
+    expect(getPendingServerLink()).toBeNull();
+  });
 });
 
 describe('pull request links', () => {

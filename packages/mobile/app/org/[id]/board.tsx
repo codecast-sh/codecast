@@ -32,6 +32,7 @@ import { FEED_KIND_META, type FeedKind, type FeedRow } from '@codecast/web/compo
 import type { OrgRole, OrgTree } from '@codecast/web/components/org/orgTypes';
 import { parseStandingSection, projectsWithLines, standingLineAgeDays, standingLineFor, standingLineStale } from '@codecast/shared/contracts/briefStanding';
 import { EntityPill } from '@/components/EntityPill';
+import { serverImageSource } from '@/lib/serverSources';
 
 const KIND_ICON: Record<FeedKind, React.ComponentProps<typeof FontAwesome>['name']> = {
   session: 'terminal',
@@ -211,7 +212,7 @@ function Board({ scope, head }: { scope: ScopeRef; head: React.ReactElement }) {
     // A row's link can resolve to a tab; openAppRoute goes there without stacking one.
     if (route) openAppRoute(router, route);
     // A page the phone has no screen for (an artifact, a decision) opens on the web.
-    else void openLink(/^https?:/i.test(row.href) ? row.href : `https://codecast.sh${row.href}`);
+    else void openLink(row.href);
   }, [router]);
 
   const renderItem = useCallback(({ item: row }: { item: FeedRow }) => {
@@ -223,7 +224,7 @@ function Board({ scope, head }: { scope: ScopeRef; head: React.ReactElement }) {
       <TouchableOpacity style={styles.row} activeOpacity={0.6} onPress={() => open(row)}>
         <RNView style={[styles.rail, { backgroundColor: tone === FEED_NEUTRAL_TONE ? Theme.borderLight : stateColor }]} />
         {row.image_url ? (
-          <Image source={{ uri: row.image_url }} style={styles.thumb} />
+          <Image source={serverImageSource(row.image_url)} style={styles.thumb} />
         ) : (
           <RNView style={[styles.kindIcon, { backgroundColor: kindColor + '1f' }]}><FontAwesome name={KIND_ICON[row.kind]} size={12} color={kindColor} /></RNView>
         )}

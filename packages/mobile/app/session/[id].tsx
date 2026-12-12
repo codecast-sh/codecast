@@ -146,7 +146,7 @@ import { useRecordConversationOpen } from '@/lib/accessLogOpen';
 import type { ParsedApiError } from '@codecast/web/components/conversation/types';
 import { compactionProgressMessage, type CompactionProgress } from '@codecast/web/lib/compactionProgress';
 import { CastCommandBlock } from '@/components/session/CastCommandBlock';
-import { openLink } from '@/lib/links';
+import { openLink, webLink } from '@/lib/links';
 import { PERF_PROBE, probeRender } from '@/lib/perfProbe';
 import { useShallowStable } from '@/hooks/useShallowStable';
 import { RelativeTime } from '@/components/RelativeTime';
@@ -183,6 +183,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CollapsibleBody, FadeGradient as LinearGradient, blendOver } from '@/components/CollapsibleBody';
 import { SkillCard, TaskListBlock, TodoWriteBlock } from '@/components/session/TodoBlocks';
+import { serverImageSource } from '@/lib/serverSources';
 
 type ToolCall = {
   id: string;
@@ -649,7 +650,7 @@ function ImageBlock({ image, onPress, conversationId }: { image: ImageData; onPr
     <Pressable onPress={onPress} onLongPress={messageLongPress ? () => messageLongPress() : undefined} style={styles.imageContainer}>
       <RNView style={{ height: IMAGE_COLLAPSED_HEIGHT, overflow: 'hidden' }}>
         <Image
-          source={{ uri: src }}
+          source={serverImageSource(src)}
           style={{ width: '100%', height: IMAGE_COLLAPSED_HEIGHT * 2.5 }}
           resizeMode="cover"
         />
@@ -1935,12 +1936,14 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
       // selection can be commented on too.
       items.push({ label: 'Select text', icon: 'type', onPress: () => openSelectText(readableText(messageText), target ?? undefined) });
     }
-    items.push(
+    // A self-hosted server that never named its web app has no link to copy.
+    const messageLink = webLink(`/conversation/${conversationId}#msg-${message._id}`);
+    if (messageLink) items.push(
       {
         label: 'Copy message link',
         icon: 'link',
         onPress: () => {
-          void copyToClipboard(`https://codecast.sh/conversation/${conversationId}#msg-${message._id}`);
+          void copyToClipboard(messageLink);
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           showToast?.('Link copied');
         },

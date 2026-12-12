@@ -23,6 +23,7 @@ import { DEFAULT_PRIORITY_FOCUS, PRIORITY_FOCUS_TOPS, type PriorityFocus } from 
 import { Text as RNText, TextInput } from '@/components/Themed';
 import { Theme, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { copyToClipboard } from '@/lib/clipboard';
+import { webLink } from '@/lib/links';
 import { useAuth } from '@/lib/auth';
 import { appAlert, appPrompt, showActionSheet } from '@/lib/popups';
 import { showNotice } from '@/lib/undoBar';
@@ -32,6 +33,7 @@ import type { MobileSettingsSection } from '@/lib/settingsSections';
 import { SettingsScroll, SettingsGroup, ToggleRow, NavRow, SettingsSwitch, settingsStyles } from './SettingsUI';
 import { STYLE_ROW_SHOWN, StyleRow } from './StyleRow';
 import { TextSizeRow } from './TextSizeRow';
+import { serverImageSource } from '@/lib/serverSources';
 
 export const THEME_OPTIONS = [
   { key: undefined, label: 'System', icon: 'mobile' as const },
@@ -99,7 +101,7 @@ export function UserAvatar({ user, size = 50 }: { user: any; size?: number }) {
   useTheme();
   const initial = user?.name?.[0]?.toUpperCase() || user?.email?.[0]?.toUpperCase() || '?';
   if (user?.github_avatar_url) {
-    return <Image source={{ uri: user.github_avatar_url }} style={{ width: size, height: size, borderRadius: size / 2 }} />;
+    return <Image source={serverImageSource(user.github_avatar_url)} style={{ width: size, height: size, borderRadius: size / 2 }} />;
   }
   return (
     <RNView style={[styles.avatar, { width: size, height: size, borderRadius: size / 2 }]}>
@@ -458,7 +460,7 @@ function TeamPage() {
   const currentUser = useSettingsUser();
   const { activeTeamId, activeTeam } = useActiveTeamSettings();
   const regenerateInvite = useMutation(api.teams.regenerateInviteCode);
-  const inviteUrl = activeTeam?.invite_code ? `https://codecast.sh/join/${activeTeam.invite_code}` : null;
+  const inviteUrl = activeTeam?.invite_code ? webLink(`/join/${activeTeam.invite_code}`) : null;
 
   const handleShareInvite = useCallback(async () => {
     if (!inviteUrl) return;

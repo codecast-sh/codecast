@@ -36,6 +36,7 @@ import type { ShowCounts } from '@codecast/web/lib/priorityNav';
 import { showActionSheet, shownPopup, usePopups } from '@/lib/popups';
 import { BottomSheet } from '@/components/BottomSheet';
 import { SessionStatusMark } from '@/components/marks';
+import { serverImageSource } from '@/lib/serverSources';
 
 /** A workspace's mark: the person icon for the viewer's own, else its team's emoji, else the team glyph. */
 export function WorkspaceMark({ workspace, size = 13, dim }: { workspace: string; size?: number; dim?: boolean }) {
@@ -56,7 +57,7 @@ export function OwnerFace({ row, size = 18 }: { row: Pick<PriorityRow, 'owner' |
   const box = { width: size, height: size, borderRadius: size / 2 };
   const label = row.mine ? 'You' : row.owner;
   if (row.owner_image && !failed) {
-    return <Image source={{ uri: row.owner_image }} style={box} accessibilityLabel={label} onError={() => setFailed(true)} />;
+    return <Image source={serverImageSource(row.owner_image)} style={box} accessibilityLabel={label} onError={() => setFailed(true)} />;
   }
   return (
     <RNView style={[styles.initial, box]} accessible accessibilityLabel={label}>

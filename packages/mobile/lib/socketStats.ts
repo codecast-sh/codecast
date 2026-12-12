@@ -18,9 +18,10 @@ export const socketStats = {
   activeMutations: 0,
 };
 
-/** The shared recovering socket, counted. */
-export function countingWebSocket(): typeof WebSocket | undefined {
-  const Base = recoveringWebSocket();
+/** The shared recovering socket, counted, over `Native` (the platform's
+ *  socket, or lib/accessHeadersConfig's when a server needs access headers). */
+export function countingWebSocket(Native?: typeof WebSocket): typeof WebSocket | undefined {
+  const Base = recoveringWebSocket(Native ? { Native } : {});
   if (!Base) return undefined;
   return class extends Base {
     constructor(url: string | URL, protocols?: string | string[]) {

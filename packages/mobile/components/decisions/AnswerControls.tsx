@@ -91,7 +91,7 @@ export function appAnswerLook(t: Palette): AnswerLook {
   };
 }
 
-const pageUrl = (slug: string) => `https://codecast.sh/a/${slug}`;
+const pagePath = (slug: string) => `/a/${slug}`;
 
 export function AnswerControls({
   decisionId,
@@ -169,7 +169,7 @@ export function AnswerControls({
                 {o.description ? <Text style={[styles.optionDesc, { color: look.muted }]}>{o.description}</Text> : null}
                 {proceedingWith === i ? <Text style={[styles.tag, { color: look.faint }]}>{ANSWER_WORDS.proceeding}</Text> : null}
                 {o.page_slug ? (
-                  <Press look={look} accessibilityRole="link" onPress={() => openLink(pageUrl(o.page_slug!))} hitSlop={6} style={styles.linkRow}>
+                  <Press look={look} accessibilityRole="link" onPress={() => openLink(pagePath(o.page_slug!))} hitSlop={6} style={styles.linkRow}>
                     <Text style={[styles.link, { color: look.accent }]}>{ANSWER_WORDS.openPage}</Text>
                     <LookIcon look={look} name="page" size={12} color={look.accent} />
                   </Press>

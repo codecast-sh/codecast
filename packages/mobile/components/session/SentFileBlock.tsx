@@ -13,6 +13,7 @@ import Feather from '@expo/vector-icons/Feather';
 import { fileKind, formatFileSize, fileTypeLabel, type FileKind, type SentFileData } from '@codecast/shared/files';
 import { Theme } from '@/constants/Theme';
 import { openLink } from '@/lib/links';
+import { serverImageSource } from '@/lib/serverSources';
 
 export type { SentFileData };
 
@@ -64,7 +65,7 @@ function FileCard({ file }: { file: SentFileData }) {
       }}
     >
       {kind === 'image' && url ? (
-        <Image source={{ uri: url }} style={{ width: 40, height: 40, borderRadius: 6 }} />
+        <Image source={serverImageSource(url)} style={{ width: 40, height: 40, borderRadius: 6 }} />
       ) : (
         <RNView
           style={{

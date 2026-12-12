@@ -37,7 +37,8 @@ import { usePushNotifications } from '@/hooks/usePushNotifications';
 import { noteRouteSegments } from '@/lib/tabNavigation';
 import { useLiveActivity } from '@/hooks/useLiveActivity';
 import { useViewerIdentity } from '@codecast/web/hooks/useTeamRoster';
-import { initAnalytics, identifyUser, resetUser, trackScreen, wrapRoot } from '@/lib/analytics';
+import { initAnalytics, identifyUser, resetUser, Sentry, trackScreen, wrapRoot } from '@/lib/analytics';
+import { redactAccessHeadersInSentry } from '@/lib/accessHeadersConfig';
 import { startCallKitBridge, republishVoipToken, notifyCallKitAuth } from '@/lib/calls/callKit';
 import { startPhoneScribe } from '@/lib/calls/phoneScribe';
 import { STORE_SHOTS } from '@/lib/storeShots/flag';
@@ -49,6 +50,7 @@ import { setForegroundRoute, startForegroundResume } from '@/lib/foregroundResum
 import * as Font from 'expo-font';
 import { setTaskErrorReporter } from '@codecast/web/lib/taskActions';
 import { StoreSyncBridge } from '@/components/StoreSyncBridge';
+import { useServerHealth, useServerLinkWhileSignedIn } from '@/lib/serverSwitch';
 import { appAlert } from '@/lib/popups';
 
 // A task write the server refuses (createTaskAndAdopt drops its stub) says so,
@@ -125,6 +127,7 @@ function RootLayout() {
   // already rendered, so even a failure here cannot trigger a rollback.
   useEffect(() => {
     initAnalytics();
+    redactAccessHeadersInSentry(Sentry);
   }, []);
 
   useEffect(() => {
@@ -423,13 +426,15 @@ function AnalyticsIdentify() {
 }
 
 function RealAuthGate({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, isLoading } = useAuth();
+  const { isAuthenticated, isLoading, signOut } = useAuth();
   const segments = useSegments();
   const router = useRouter();
 
   usePushNotifications();
   useLiveActivity();
   useShareInbox(isAuthenticated);
+  useServerHealth(isAuthenticated);
+  useServerLinkWhileSignedIn(isAuthenticated, isLoading, signOut);
 
   // The PushKit token often arrives before sign-in on a cold start; publish
   // it once auth is up so invites route through APNs VoIP.
