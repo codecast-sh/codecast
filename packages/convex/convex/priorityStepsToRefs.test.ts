@@ -187,4 +187,15 @@ describe("priorityStepsToRefs", () => {
     await runAll(t, false);
     expect((await get(t, p)).refs).toEqual([]);
   });
+
+  test("pageSize sets how many priorities a page reads, and a real run counts what its settle did as a dry run counts what it would", async () => {
+    const { t } = await world();
+    const first: any = await t.mutation(run, { kind: "priorities", pageSize: 1 });
+    expect(first).toMatchObject({ priorities_read: 1, done: false });
+    const [dry] = await runAll(t, true);
+    const [real] = await runAll(t, false);
+    const tallies = ({ priorities_written, finishes, would_reopen }: any) => ({ priorities_written, finishes, would_reopen });
+    expect(tallies(real)).toEqual(tallies(dry));
+    expect(real).toMatchObject({ finishes: 1 });
+  });
 });
