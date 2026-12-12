@@ -1,14 +1,13 @@
 // The per-session classifier (priorityClassifier.ts, lib/priorityClassifierHook.ts):
 // a session's first typed message, title or pin asks it, behind its flag, and
 // later ones ask again only while its last answer was "new"; it reads only
-// the person's active priorities in the session's own workspace, with each
-// milestone's tasks, plan and project (pl-1199 wave 2: its prompt still reads
-// milestones, and the step of its answer is ignored); it never reads a role's
-// seat or a machine's run; it files the session on the priority alone through
-// linkSession as the classifier's, under the person and known links and at the
-// pass's strength, so the pass may revise it; a fork takes its parent's
-// strength; a pass that creates a priority or milestone asks again about what
-// it left; and the calibration replay asks as live would, when live would.
+// the person's active priorities in every workspace it is on in, with the
+// tasks each links and their plan and project; it never reads a role's seat or
+// a machine's run; it files the session on a priority through linkSession as
+// the classifier's, under the person and known links and at the pass's
+// strength, so the pass may revise it; a fork takes its parent's strength; a
+// pass that creates a priority asks again about what it left; and the
+// calibration replay asks as live would, when live would.
 import { describe, expect, setDefaultTimeout, setSystemTime, afterEach, test } from "bun:test";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -31,8 +30,7 @@ type World = Awaited<ReturnType<typeof world>>;
 
 const isClassifier = (prompt: string) => prompt.includes("# The session");
 const answer = (choice: string) => JSON.stringify({ reason: "fits", choice });
-const step = (key: string, title: string, refs: Array<{ kind: "task"; id: string }> = [], extra: Record<string, unknown> = {}) =>
-  ({ key, title, tier: "critical", tier_set_by: "pass", refs, done: false, ...extra });
+const taskRef = (id: string) => ({ kind: "task" as const, id, by: "pass" as const });
 
 /** The world with the classifier on in Acme, Ana's tasks and plan there, and her priorities: two in Acme, one personal, one set aside; Ben's in Acme. */
 async function classifierWorld(flag = true) {
@@ -42,16 +40,16 @@ async function classifierWorld(flag = true) {
     const project = await ctx.db.insert("projects", { title: "Evals", workspace: w.team, user_id: w.ana, created_at: 1, updated_at: 1 } as any);
     const plan = await ctx.db.insert("plans", { short_id: "pl-7", title: "Grader rollout", status: "active", workspace: w.team, user_id: w.ana, created_at: 1, updated_at: 1 } as any);
     await ctx.db.insert("tasks", { short_id: "ct-11", title: "Retry flaky grader calls", status: "in_progress", workspace: w.team, user_id: w.ana, plan_id: plan, project_id: project, created_at: 1, updated_at: 1 } as any);
-    const prio = async (user: Id<"users">, workspace: string, title: string, steps: unknown[], status = "active", last = w.now) =>
+    const prio = async (user: Id<"users">, workspace: string, title: string, refs: unknown[] = [], status = "active", last = w.now) =>
       ctx.db.insert("priorities", {
-        user_id: user, workspace, short_id: await nextShortId(ctx.db, "pri"), title, summary: `${title}, going`, status, ai_rank: 1, steps,
+        user_id: user, workspace, short_id: await nextShortId(ctx.db, "pri"), title, summary: `${title}, going`, status, ai_rank: 1, refs,
         first_seen_at: 1, last_active_at: last, pass_at: 1, created_at: 1, updated_at: 1, session_count: 0,
       } as any);
-    const grader = await prio(w.ana, w.team, "Trusted evals", [step("s1", "Grader faults under 10%", [{ kind: "task", id: "ct-11" }]), step("s2", "Docs", [], { dropped: true })]);
-    const deploys = await prio(w.ana, w.team, "Simple deploys", [step("s1", "One deploy command")], "active", w.now - H);
-    const personal = await prio(w.ana, `user:${w.ana}`, "Laptop stops crashing", [step("s1", "Find the leak")]);
-    const asideP = await prio(w.ana, w.team, "Old migration", [step("s1", "Backfill")], "set_aside");
-    const bens = await prio(w.ben, w.team, "Ben's launch", [step("s1", "Launch")]);
+    const grader = await prio(w.ana, w.team, "Trusted evals", [taskRef("ct-11")]);
+    const deploys = await prio(w.ana, w.team, "Simple deploys", [], "active", w.now - H);
+    const personal = await prio(w.ana, `user:${w.ana}`, "Laptop stops crashing");
+    const asideP = await prio(w.ana, w.team, "Old migration", [], "set_aside");
+    const bens = await prio(w.ben, w.team, "Ben's launch");
     return { grader, deploys, personal, asideP, bens };
   });
   return { ...w, ...ids };
@@ -80,17 +78,12 @@ const classifierPrompts = () => model.prompts.filter(isClassifier);
 describe("when it asks", () => {
   test("a session's first title asks once; a later pin does not ask again", async () => {
     const w = await classifierWorld();
-    model.reply = () => answer("pri-1/s1");
+    model.reply = () => answer("pri-1");
     await title(w, w.teamConv, "Retry the flaky grader");
     await pin(w, w.teamConv, "Grader retries in");
     expect(classifierPrompts()).toHaveLength(1);
-    // The answer's milestone is ignored: the session is filed on the priority alone.
-    const [row] = await classifications(w, w.teamConv);
-    expect(row).toMatchObject({ status: "placed", priority_id: w.grader });
-    expect(row.step_key).toBeUndefined();
-    const conv = await w.conversation(w.teamConv);
-    expect(conv).toMatchObject({ priority_id: w.grader, priority_set_by: "classifier" });
-    expect(conv?.priority_step_key).toBeUndefined();
+    expect(await classifications(w, w.teamConv)).toMatchObject([{ status: "placed", priority_id: w.grader }]);
+    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: w.grader, priority_set_by: "classifier" });
     expect((await w.t.run((ctx) => ctx.db.get(w.grader)))?.session_count).toBe(1);
   });
 
@@ -98,9 +91,7 @@ describe("when it asks", () => {
     const w = await classifierWorld();
     model.reply = () => answer("pri-2");
     await pin(w, w.oldConv, "Deploy script consolidated");
-    const conv = await w.conversation(w.oldConv);
-    expect(conv).toMatchObject({ priority_id: w.deploys, priority_set_by: "classifier" });
-    expect(conv?.priority_step_key).toBeUndefined();
+    expect(await w.conversation(w.oldConv)).toMatchObject({ priority_id: w.deploys, priority_set_by: "classifier" });
   });
 
   test('the first typed message asks; after a "new", each later message, title or pin asks again until one files the session, and none after', async () => {
@@ -121,7 +112,7 @@ describe("when it asks", () => {
     await title(w, w.teamConv, "Look into something");
     model.reply = (p) => {
       expect(p).toContain("Pinned state (working): Grader retries in");
-      return answer("pri-1/s1");
+      return answer("pri-1");
     };
     await pin(w, w.teamConv, "Grader retries in");
     // Filed: later pins and messages ask nothing.
@@ -186,7 +177,7 @@ describe("when it asks", () => {
 
   test("a worker nobody typed in is never asked about, a picked card answer is not typing, and once the person types there it is", async () => {
     const w = await classifierWorld();
-    model.reply = () => answer("pri-1/s1");
+    model.reply = () => answer("pri-1");
     const { sub, ship } = await w.t.run(async (ctx) => {
       const make = (short_id: string, fields: Record<string, unknown>) =>
         ctx.db.insert("conversations", { user_id: w.ana, agent_type: "claude_code", session_id: short_id, short_id, team_id: w.acme, is_private: false, team_visibility: "full", started_at: 1, updated_at: 1, message_count: 3, status: "active", ...fields } as any);
@@ -241,19 +232,20 @@ describe("when it asks", () => {
 });
 
 describe("what it reads", () => {
-  test("the person's active priorities in every workspace the classifier is on in, each milestone with its tasks, plan and project", async () => {
+  test("the person's active priorities in every workspace the classifier is on in, each with its tasks, plan and project, and no milestones", async () => {
     const w = await classifierWorld();
     let prompt = "";
     model.reply = (p) => ((prompt = p), answer("new"));
     await title(w, w.teamConv, "Retry the flaky grader");
     expect(prompt).toContain('pri-1 "Trusted evals"');
-    expect(prompt).toContain("pri-1/s1 [critical] Grader faults under 10%");
-    expect(prompt).toContain('task ct-11 "Retry flaky grader calls" (in_progress) · plan pl-7 "Grader rollout" · project "Evals"');
+    expect(prompt).toContain('  - task ct-11 "Retry flaky grader calls" (in_progress) · plan pl-7 "Grader rollout" · project "Evals"');
     expect(prompt).toContain('pri-2 "Simple deploys"');
     // The personal workspace's too: people work across their workspaces.
     expect(prompt).toContain("Laptop stops crashing");
-    // Not one set aside, not a teammate's, not a dropped milestone.
-    for (const absent of ["Old migration", "Ben's launch", "Docs"]) expect(prompt).not.toContain(absent);
+    // Not one set aside, not a teammate's.
+    for (const absent of ["Old migration", "Ben's launch"]) expect(prompt).not.toContain(absent);
+    expect(prompt).not.toMatch(/milestone|pri-\d+\/s\d/i);
+    expect(PRIORITY_CLASSIFIER_SYSTEM).not.toMatch(/milestone|pri-N\/sK/i);
     expect(prompt).toContain("Title: Retry the flaky grader");
     // Most recently active first.
     expect(prompt.indexOf("Trusted evals")).toBeLessThan(prompt.indexOf("Simple deploys"));
@@ -261,7 +253,7 @@ describe("what it reads", () => {
 
   test("a session is filed onto the best fit in any of the person's workspaces, marked across only when that is another than its own", async () => {
     const w = await classifierWorld();
-    model.reply = () => answer("pri-3/s1");
+    model.reply = () => answer("pri-3");
     await title(w, w.personalConv, "Find the memory leak");
     expect(await w.conversation(w.personalConv)).toMatchObject({ priority_id: w.personal, priority_set_by: "classifier" });
     expect((await w.conversation(w.personalConv))?.priority_across).toBeUndefined();
@@ -272,7 +264,7 @@ describe("what it reads", () => {
   test("a session in a team without the classifier is never read by it, whichever of the person's other workspaces have it on", async () => {
     const w = await classifierWorld();
     await w.t.run((ctx: any) => ctx.db.patch(w.other, { features: { priorities: true } }));
-    model.reply = () => answer("pri-1/s1");
+    model.reply = () => answer("pri-1");
     await title(w, w.otherConv, "Retry the flaky grader, from the other team");
     expect(await classifications(w, w.otherConv)).toEqual([]);
     expect(classifierPrompts()).toHaveLength(0);
@@ -285,7 +277,7 @@ describe("what it reads", () => {
       await ctx.db.patch(w.other, { features: { priorities: true, priority_classifier: true }, policy: { regulated_data: true } });
       await ctx.db.insert("priorities", {
         user_id: w.ana, workspace: `team:${w.other}`, short_id: "pri-80", title: "Clinic intake", summary: "", status: "active", ai_rank: 1,
-        steps: [step("s1", "Intake form")], first_seen_at: 1, last_active_at: w.now + 1, pass_at: 1, created_at: 1, updated_at: 1, session_count: 0,
+        first_seen_at: 1, last_active_at: w.now + 1, pass_at: 1, created_at: 1, updated_at: 1, session_count: 0,
       });
     });
     let prompt = "";
@@ -299,8 +291,8 @@ describe("what it reads", () => {
     const w = await classifierWorld();
     await w.t.run(async (ctx: any) => {
       await ctx.db.patch(w.other, { policy: { regulated_data: true } });
-      await ctx.db.patch(w.oldConv, { title: "Grader retries in prod", priority_id: w.grader, priority_step_key: "s1", priority_set_by: "person" });
-      await ctx.db.patch(w.otherConv, { title: "Clinic patient export", priority_id: w.grader, priority_step_key: "s1", priority_set_by: "person", priority_across: true });
+      await ctx.db.patch(w.oldConv, { title: "Grader retries in prod", priority_id: w.grader, priority_set_by: "person" });
+      await ctx.db.patch(w.otherConv, { title: "Clinic patient export", priority_id: w.grader, priority_set_by: "person", priority_across: true });
     });
     let prompt = "";
     model.reply = (p) => ((prompt = p), answer("new"));
@@ -315,7 +307,7 @@ describe("what it reads", () => {
       await ctx.db.patch(w.other, { policy: { regulated_data: true } });
       await ctx.db.patch(w.otherConv, { is_private: true, team_visibility: "private" });
     });
-    model.reply = () => answer("pri-3/s1");
+    model.reply = () => answer("pri-3");
     await title(w, w.otherConv, "Patient record export");
     expect(classifierPrompts()).toHaveLength(0);
     expect((await w.conversation(w.otherConv))?.priority_id).toBeUndefined();
@@ -323,7 +315,7 @@ describe("what it reads", () => {
 
   test("a session filed across that then moves into its priority's workspace is that workspace's pass's to read again", async () => {
     const w = await classifierWorld();
-    model.reply = () => answer("pri-3/s1");
+    model.reply = () => answer("pri-3");
     await title(w, w.teamConv, "Laptop memory leak, from the team repo");
     expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: w.personal, priority_across: true });
     // Made private: it now runs in the personal workspace, where its priority is.
@@ -336,7 +328,7 @@ describe("what it reads", () => {
 
   test("a pass reads no session filed onto its priority from another workspace, and neither lets it go nor moves it", async () => {
     const w = await classifierWorld();
-    model.reply = () => answer("pri-3/s1");
+    model.reply = () => answer("pri-3");
     await title(w, w.teamConv, "Laptop memory leak, from the team repo");
     expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: w.personal, priority_across: true });
     await w.send(w.ana, w.personalConv, w.now - H, "personal work");
@@ -351,22 +343,21 @@ describe("what it reads", () => {
     // The team's pass may not move it either: it never saw the personal priority.
     await w.t.mutation(pass.applyPlan, {
       user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m",
-      plan: { creates: [], updates: [], merges: [], sessions: [{ session: "jx7team", priority: "pri-1", step_key: "s1" }], unmap: [], notes: [], rewritten: [] },
+      plan: { creates: [], updates: [], merges: [], sessions: [{ session: "jx7team", priority: "pri-1" }], unmap: [], notes: [], rewritten: [] },
     });
     expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: w.personal, priority_across: true });
   });
 
-  test("a milestone's own task places a session there; the same plan or project is a weak hint, never enough alone", () => {
-    expect(PRIORITY_CLASSIFIER_SYSTEM).toContain("A session that works one of a milestone's own tasks serves that milestone.");
-    expect(PRIORITY_CLASSIFIER_SYSTEM).toContain("A task in the same plan or project as a milestone's task is a weak hint, never enough on its own");
+  test("a priority's own task places a session there; the same plan or project is a weak hint, never enough alone", () => {
+    expect(PRIORITY_CLASSIFIER_SYSTEM).toContain("A session that works one of a priority's own tasks serves that priority.");
+    expect(PRIORITY_CLASSIFIER_SYSTEM).toContain("A task in the same plan or project as a priority's task is a weak hint, never enough on its own");
     expect(PRIORITY_CLASSIFIER_SYSTEM).not.toMatch(/same plan or project, serves/);
   });
 
   test("a reply naming a priority it was not shown places nothing", () => {
-    const input: ClassifierInput = { person: "Ana", session: { title: "", first_prompt: "", pin: null, typed: [], tasks: [] }, priorities: [{ short_id: "pri-1", title: "A", summary: "", examples: [], milestones: [{ key: "s1", title: "m", tier: "critical", done: false, tasks: [], examples: [] }] }] };
-    expect(parseClassifierReply({ choice: "pri-9/s1" }, input)).toBeNull();
-    expect(parseClassifierReply({ choice: "PRI-1/s7" }, input)).toEqual({ priority: "pri-1", step: null });
-    expect(parseClassifierReply({ choice: "pri-1/s1" }, input)).toEqual({ priority: "pri-1", step: "s1" });
+    const input: ClassifierInput = { person: "Ana", session: { title: "", first_prompt: "", pin: null, typed: [], tasks: [] }, priorities: [{ short_id: "pri-1", title: "A", summary: "", examples: [], tasks: [] }] };
+    expect(parseClassifierReply({ choice: "pri-9" }, input)).toBeNull();
+    expect(parseClassifierReply({ choice: " PRI-1 " }, input)).toEqual({ priority: "pri-1" });
     expect(parseClassifierReply({ choice: "new" }, input)).toBe("new");
     expect(parseClassifierReply({}, input)).toBeNull();
   });
@@ -375,7 +366,7 @@ describe("what it reads", () => {
 describe("precedence: the person > a known link > the classifier and the pass", () => {
   test("a person's placement or a known link made while the call ran stands", async () => {
     const w = await classifierWorld();
-    model.reply = () => answer("pri-1/s1");
+    model.reply = () => answer("pri-1");
     for (const [conv, by] of [[w.teamConv, "person"], [w.oldConv, "link"]] as const) {
       await w.t.mutation(fn.titleGeneration.setTitleAndSubtitle, { conversation_id: conv, title: "Retry the flaky grader", subtitle: "sub" });
       // Mapped before the scheduled call runs.
@@ -423,9 +414,9 @@ describe("precedence: the person > a known link > the classifier and the pass", 
     });
     await w.t.mutation(pass.applyPlan, {
       user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m",
-      plan: { creates: [], updates: [], merges: [], sessions: [{ session: "jx7team", priority: "pri-2", step_key: "s1" }, { session: "jx7free", priority: "pri-2", step_key: "s1" }], unmap: ["jx7old"], notes: [], rewritten: [] },
+      plan: { creates: [], updates: [], merges: [], sessions: [{ session: "jx7team", priority: "pri-2" }, { session: "jx7free", priority: "pri-2" }], unmap: ["jx7old"], notes: [], rewritten: [] },
     });
-    // The plan's milestone keys are ignored, and the move clears the key the session held.
+    // The move clears the key the session held from before milestones went.
     const moved = await w.conversation(w.teamConv);
     expect(moved).toMatchObject({ priority_id: w.deploys });
     expect(moved?.priority_set_by).toBeUndefined();
@@ -447,31 +438,6 @@ describe("precedence: the person > a known link > the classifier and the pass", 
     expect(conv).toMatchObject({ priority_id: w.grader, priority_set_by: "classifier" });
     expect(conv?.priority_step_key).toBeUndefined();
   });
-
-  test("a plan that rewrites a priority's milestones but removes none reads no sessions", async () => {
-    const w = await classifierWorld();
-    await w.t.run((ctx) => ctx.db.patch(w.teamConv, { priority_id: w.grader, priority_set_by: "classifier" } as any));
-    // A priority that already has its key mark (pl-1199 wave 2: the pass still numbers milestones; without the mark it reads its sessions once for it).
-    await w.t.run((ctx) => ctx.db.patch(w.grader, { step_key_max: 2 } as any));
-    const grader = await w.t.run((ctx) => ctx.db.get(w.grader));
-    const tables: string[] = [];
-    await w.t.run(async (ctx: any) => {
-      const db = new Proxy(ctx.db, {
-        get(target, prop) {
-          if (prop === "query") return (table: string) => (tables.push(table), target.query(table));
-          const value = target[prop];
-          return typeof value === "function" ? value.bind(target) : value;
-        },
-      });
-      await (applyPlan as any)._handler({ ...ctx, db }, {
-        user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m",
-        plan: { creates: [], updates: [{ short_id: "pri-1", patch: { steps: [...grader!.steps.map((s: any) => ({ ...s, title: `${s.title}, renamed` }))] } }], merges: [], sessions: [], unmap: [], notes: [], rewritten: [] },
-      });
-    });
-    expect(tables).toContain("priorities");
-    expect(tables).not.toContain("conversations");
-    expect((await w.t.run((ctx) => ctx.db.get(w.grader)))!.steps[0].title).toBe("Grader faults under 10%, renamed");
-  });
 });
 
 describe("a fork or handoff takes its parent's strength", () => {
@@ -480,7 +446,7 @@ describe("a fork or handoff takes its parent's strength", () => {
     const cases = [["person", "link"], ["link", "link"], ["classifier", "classifier"], ["pass", undefined], [undefined, undefined]] as const;
     for (const [i, [parentBy, childBy]] of cases.entries()) {
       const child = await w.t.run(async (ctx: any) => {
-        await ctx.db.patch(w.teamConv, { priority_id: w.grader, priority_step_key: "s1", priority_set_by: parentBy });
+        await ctx.db.patch(w.teamConv, { priority_id: w.grader, priority_set_by: parentBy });
         const child = await ctx.db.insert("conversations", {
           user_id: w.ana, agent_type: "claude_code", session_id: `jx7kid${i}`, short_id: `jx7kid${i}`, team_id: w.acme, is_private: false, team_visibility: "full",
           started_at: 1, updated_at: 1, message_count: 1, status: "active", parent_conversation_id: w.teamConv,
@@ -489,7 +455,7 @@ describe("a fork or handoff takes its parent's strength", () => {
         return child;
       });
       const conv = await w.conversation(child);
-      expect([parentBy, conv?.priority_id, conv?.priority_step_key, conv?.priority_set_by]).toEqual([parentBy, w.grader, undefined, childBy]);
+      expect([parentBy, conv?.priority_id, conv?.priority_set_by]).toEqual([parentBy, w.grader, childBy]);
     }
   });
 
@@ -501,9 +467,9 @@ describe("a fork or handoff takes its parent's strength", () => {
       started_at: 1, updated_at: 1, message_count: 1, status: "active", ...fields,
     } as any);
     const kids = await w.t.run(async (ctx: any) => {
-      await ctx.db.patch(w.teamConv, { priority_id: w.grader, priority_step_key: "s1", priority_set_by: "person" });
+      await ctx.db.patch(w.teamConv, { priority_id: w.grader, priority_set_by: "person" });
       const station = await make(ctx, "jx7stn1", { parent_conversation_id: w.teamConv, workflow_run_id: runRow, is_workflow_sub: true });
-      const log = await make(ctx, "jx7log1", { workflow_run_id: runRow, is_workflow_primary: true, priority_id: w.grader, priority_step_key: "s1", priority_set_by: "person" });
+      const log = await make(ctx, "jx7log1", { workflow_run_id: runRow, is_workflow_primary: true, priority_id: w.grader, priority_set_by: "person" });
       const underLog = await make(ctx, "jx7und1", { parent_conversation_id: log });
       const worker = await make(ctx, "jx7wrk1", { parent_conversation_id: w.teamConv, is_subagent: true, spawned_by_conversation_id: w.teamConv });
       const ship = await make(ctx, "jx7shp1", { parent_conversation_id: w.teamConv, is_subagent: true, ship_target_key: "task:ct-11" });
@@ -516,7 +482,7 @@ describe("a fork or handoff takes its parent's strength", () => {
   test("a fork of a session the pass placed is the pass's to move", async () => {
     const w = await classifierWorld();
     const child = await w.t.run(async (ctx: any) => {
-      await ctx.db.patch(w.teamConv, { priority_id: w.grader, priority_step_key: "s1" });
+      await ctx.db.patch(w.teamConv, { priority_id: w.grader });
       const child = await ctx.db.insert("conversations", {
         user_id: w.ana, agent_type: "claude_code", session_id: "jx7kid", short_id: "jx7kid", team_id: w.acme, is_private: false, team_visibility: "full",
         started_at: 1, updated_at: 1, message_count: 1, status: "active", parent_conversation_id: w.teamConv,
@@ -527,7 +493,7 @@ describe("a fork or handoff takes its parent's strength", () => {
     });
     await w.t.mutation(pass.applyPlan, {
       user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m",
-      plan: { creates: [], updates: [], merges: [], sessions: [{ session: "jx7kid", priority: "pri-2", step_key: "s1" }], unmap: [], notes: [], rewritten: [] },
+      plan: { creates: [], updates: [], merges: [], sessions: [{ session: "jx7kid", priority: "pri-2" }], unmap: [], notes: [], rewritten: [] },
     });
     const moved = await w.conversation(child);
     expect(moved).toMatchObject({ priority_id: w.deploys });
@@ -546,13 +512,13 @@ describe("the pass plans around sessions a link placed", () => {
     await w.send(w.ana, w.oldConv, w.now - 2 * H, "deploy notes");
     const { input } = await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team });
     const placed = Object.fromEntries(input.sessions.map((s: any) => [s.id, s.placed]));
-    expect(placed).toMatchObject({ jx7old: { priority: "pri-1", step_key: null, by: "link" } });
+    expect(placed).toMatchObject({ jx7old: { priority: "pri-1", by: "link" } });
     expect(placed.jx7team).toBeUndefined();
     const held = input.priorities.find((p: any) => p.short_id === "pri-1").sessions;
     expect(held.map((s: any) => [s.id, s.linked_by ?? null]).sort()).toEqual([["jx7old", "link"], ["jx7team", null]]);
 
     // A reply that moves one into a new priority and lists the other as unassigned plans neither.
-    const reply = { priorities: [proposal({ title: "Other", steps: [{ key: "n1", title: "Other step", tier: "critical", refs: [] }], sessions: [{ session: "jx7team", step: "n1" }] })], unassigned: [{ session: "jx7old", kind: "one_off" }] };
+    const reply = { priorities: [proposal({ title: "Other", sessions: ["jx7team"] })], unassigned: [{ session: "jx7old", kind: "one_off" }] };
     const { output } = parsePriorityPassOutput(reply, input);
     const plan = mergePriorities(input, output!);
     expect(plan.sessions.map((s) => s.session)).toContain("jx7team");
@@ -574,7 +540,7 @@ describe('"new" and the re-run', () => {
     expect(await classifications(w, w.teamConv)).toMatchObject([{ status: "new" }]);
   });
 
-  test("a pass's new priority or milestone asks again, after RERUN_DELAY_MS, about the sessions still unassigned, once each", async () => {
+  test("a pass's new priority asks again, after RERUN_DELAY_MS, about the sessions still unassigned, once each", async () => {
     const w = await classifierWorld();
     model.reply = () => answer("new");
     await title(w, w.teamConv, "Answer a billing question");
@@ -583,20 +549,16 @@ describe('"new" and the re-run', () => {
     await w.t.run((ctx) => ctx.db.patch(w.oldConv, { priority_id: w.deploys } as any));
     model.prompts = [];
     const t0 = Date.now();
-    const plan = (creates: unknown[], updates: unknown[] = []) => w.t.mutation(pass.applyPlan, {
+    await w.t.mutation(pass.applyPlan, {
       user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m",
-      plan: { creates, updates, merges: [], sessions: [], unmap: [], notes: [], rewritten: [] },
+      plan: { creates: [{ ref: "new-1", title: "Billing works", summary: "", status: "active", ai_rank: 3, serves: null, steps: [], last_active_at: Date.now() + 1, first_seen_at: t0, pass_at: t0 }], updates: [], merges: [], sessions: [], unmap: [], notes: [], rewritten: [] },
     });
-    await plan([{ ref: "new-1", title: "Billing works", summary: "", status: "active", ai_rank: 3, serves: null, steps: [step("s1", "Invoices export")], last_active_at: Date.now() + 1, first_seen_at: t0, pass_at: t0 }]);
-    // A second run of the chain adds a milestone: its re-run finds the session asked already.
-    const grader = await w.t.run((ctx) => ctx.db.get(w.grader));
-    await plan([], [{ short_id: "pri-1", patch: { steps: [...grader!.steps, step("s3", "Grader in CI")] } }]);
     const reruns = await w.t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((j: any) => j.name === "priorityClassifier:rerun" && j.state.kind === "pending"));
-    expect(reruns).toHaveLength(2);
+    expect(reruns).toHaveLength(1);
     expect(reruns[0].scheduledTime).toBeGreaterThanOrEqual(t0 + RERUN_DELAY_MS);
     model.reply = (p) => {
       expect(p).toContain("Billing works");
-      return answer("pri-6/s1");
+      return answer("pri-6");
     };
     setSystemTime(new Date(t0 + RERUN_DELAY_MS + 1_000));
     for (const job of reruns) {
@@ -674,19 +636,19 @@ describe('"new" and the re-run', () => {
     await w.pin(w.ana, idle, w.now - 2.2 * H, "Worker progress");
     const seeded = [{
       short_id: "pri-1", title: "Grader", summary: "Grader", status: "active", person_pos: null, ai_rank: null, serves: null, last_active_at: 1, sessions: [],
-      steps: [step("s1", "Faults under 10%", [{ kind: "task", id: "ct-11" }])],
+      tasks: [{ short_id: "ct-11", title: "Retry flaky grader calls", status: "in_progress", by: "pass" }], plans: [],
     }];
     model.reply = (p) => {
       if (p.includes("retry the flaky grader")) {
         // As of its first typed message: no later message, no pin yet, no serves hint.
         for (const later of ["LATER typed message", "Grader retries landed", "serves"]) expect(p).not.toContain(later);
         expect(p).toContain('task ct-11 "Retry flaky grader calls" (in_progress)');
-        return answer("pri-1/s1");
+        return answer("pri-1");
       }
       expect(p).not.toContain("Worker progress");
-      if (p.includes("spawned subagent") || p.includes("ship it")) return answer("pri-1/s1");
+      if (p.includes("spawned subagent") || p.includes("ship it")) return answer("pri-1");
       if (p.includes("task tool subagent")) return answer("new");
-      // The later session sees the earlier ones as examples under its milestone.
+      // The later session sees the earlier ones as examples under its priority.
       expect(p).toContain('sessions: "Session jx7ship"; "Session jx7sub"; "Session jx7work"');
       return answer("new");
     };
@@ -695,16 +657,16 @@ describe('"new" and the re-run', () => {
     const shortOf = new Map<string, string>(await w.t.run(async (ctx) => (await ctx.db.query("conversations").collect()).map((c: any) => [String(c._id), c.short_id] as [string, string])));
     const short = (id: string | null) => (id ? shortOf.get(id) ?? id : null);
     expect(r.placements.map((p: any) => [short(p.session), p.choice, p.asks.map((a: any) => a.trigger), short(p.inherited_from ?? null)])).toEqual([
-      ["jx7team", { priority: "pri-1", step: "s1" }, ["message"], null],
-      ["jx7work", { priority: "pri-1", step: "s1" }, [], "jx7team"],
-      ["jx7sub", { priority: "pri-1", step: "s1" }, ["message"], null],
-      ["jx7ship", { priority: "pri-1", step: "s1" }, ["message"], null],
+      ["jx7team", { priority: "pri-1" }, ["message"], null],
+      ["jx7work", { priority: "pri-1" }, [], "jx7team"],
+      ["jx7sub", { priority: "pri-1" }, ["message"], null],
+      ["jx7ship", { priority: "pri-1" }, ["message"], null],
       ["jx7task", "new", ["message"], null],
       ["jx7old", "new", ["message", "pin"], null],
     ]);
     expect(classifierPrompts().filter((p) => p.includes("Billing export shipped"))).toHaveLength(1);
     expect(r.sessions_read.map((s: any) => short(s.id)).sort()).toEqual(["jx7old", "jx7role", "jx7ship", "jx7sub", "jx7task", "jx7team", "jx7work"]);
-    expect(r.priorities[0].sessions.map((s: any) => [short(s.id), s.step_key])).toEqual([["jx7ship", "s1"], ["jx7sub", "s1"], ["jx7work", "s1"], ["jx7team", "s1"]]);
+    expect(r.priorities[0].sessions.map((s: any) => short(s.id))).toEqual(["jx7ship", "jx7sub", "jx7work", "jx7team"]);
     expect(r.cost_usd).toBeGreaterThan(0);
     expect((await w.conversation(w.teamConv))?.priority_id).toBeUndefined();
     expect(await classifications(w)).toHaveLength(0);
@@ -745,7 +707,7 @@ describe('"new" and the re-run', () => {
     expect(asks[1].session.typed).toEqual(["retry the flaky grader calls", "now the timeout path"]);
   });
 
-  test("a plan with no new priority or milestone asks for no re-run", async () => {
+  test("a plan with no new priority asks for no re-run", async () => {
     const w = await classifierWorld();
     await w.t.mutation(pass.applyPlan, {
       user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m",
