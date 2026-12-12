@@ -1,11 +1,10 @@
 // The phone Priorities list's controls (web's PrioritiesToolbar): one row,
 // drawn as web draws its own after the inbox rail's header. Filter names what
 // narrows or widens the list on its face ("‘eval’, You, Not Society Library")
-// with one × that clears it all, search text, hidden workspaces and Show
-// included (web lib/priorityFilters filterTerms); with nothing on, it reads
-// "Filter". It opens the Filter sheet: Show (the Done and Polish milestones
-// the list leaves out unless turned on), then every facet with its faceted
-// count, Workspace among them while the page holds more than one. Group and
+// with one × that clears it all, search text and hidden workspaces included
+// (web lib/priorityFilters filterTerms); with nothing on, it reads "Filter".
+// It opens the Filter sheet: every facet with its faceted count, Workspace
+// among them while the page holds more than one. Group and
 // Sort are faces of their own (an icon, the choice's short name, a chevron)
 // opening picker sheets. On the right, Search opens a field across the row,
 // and View options (a sheet) holds one line per priority and Collapse all;
@@ -14,8 +13,8 @@
 // (lib/prioritiesList faceWords). Every press is 44pt. Which controls show is
 // web's lib/prioritySections pageControls; the filters ride
 // clientState.ui.priorities_view through usePriorityFilters
-// (hooks/usePriorityList), and Show rides it as show_done and show_polish
-// beside Group by and Compact, so they follow the person to every device.
+// (hooks/usePriorityList) beside Group by and Compact, so they follow the
+// person to every device.
 // Also the marks the list's headings and rows share: a workspace's icon and
 // a person's face.
 import { memo, useCallback, useState, type ReactNode } from 'react';
@@ -26,16 +25,15 @@ import { Text as RNText, TextInput } from '@/components/Themed';
 import { CHROME_FONT_CAP, mixHex, themedStyles, useTheme } from '@/constants/Theme';
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from '@codecast/web/lib/prioritySections';
-import { GROUP_SHORT, SORT_LABEL, SORT_SHORT, filterTerms, type FacetCounts, type FilterPerson, type MilestoneFacet, type PrioritySort } from '@codecast/web/lib/priorityFilters';
+import { GROUP_SHORT, SORT_LABEL, SORT_SHORT, filterTerms, type FacetCounts, type FilterPerson, type ItemFacet, type PrioritySort } from '@codecast/web/lib/priorityFilters';
 import { workspaceMarkOf } from '@codecast/web/store/priorityOrder';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import type { PrioritiesViewPatch, PrioritiesViewPrefs, PriorityFiltersState } from '@/hooks/usePriorityList';
 import { TEAM_ICON_EMOJI } from '@/lib/teamIconEmoji';
 import { CLEAR_ALL_FILTERS, faceWords, filterSheetSections, groupBySheet, sortSheet, viewOptionsSheet, type FilterSheetRow } from '@/lib/prioritiesList';
-import type { ShowCounts } from '@codecast/web/lib/priorityNav';
 import { showActionSheet, shownPopup, usePopups } from '@/lib/popups';
 import { BottomSheet } from '@/components/BottomSheet';
-import { SessionStatusMark } from '@/components/marks';
+import { SessionStatusMark, TaskStatusMark } from '@/components/marks';
 
 /** A workspace's mark: the person icon for the viewer's own, else its team's emoji, else the team glyph. */
 export function WorkspaceMark({ workspace, size = 13, dim }: { workspace: string; size?: number; dim?: boolean }) {
@@ -94,7 +92,7 @@ function Glyph({ name, color }: { name: keyof typeof GLYPHS; color: string }) {
   );
 }
 
-export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering, off, counts, showCounts, people, folds }: {
+export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering, off, counts, people, folds }: {
   controls: PageControls;
   view: PrioritiesViewPrefs;
   /** The grouping the list draws (lib/prioritySections effectiveGroupBy). */
@@ -106,8 +104,6 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   off: readonly string[];
   /** Each option's faceted count (web lib/priorityFilters facetCounts). */
   counts: FacetCounts;
-  /** What the Filter sheet's Show rows would add to the list (web lib/priorityNav showCounts). */
-  showCounts: ShowCounts;
   /** Everyone with a priority on the page, the viewer first. */
   people: FilterPerson[];
   /** Collapse all / Expand all in View options, while the list draws headings. */
@@ -119,11 +115,8 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   const closeSearch = useCallback(() => setSearching(false), []);
   // The picker sheet up now, so its face reads as open beneath it.
   const sheet = usePopups((s) => shownPopup(s)?.title);
-  const terms = filterTerms({ q: filtering.text, filters, people, off, workspaces: controls.workspaces, showDone: view.showDone, showPolish: view.showPolish });
-  const clear = () => {
-    set(CLEAR_ALL_FILTERS);
-    if (view.showDone || view.showPolish) onChange({ show_done: false, show_polish: false });
-  };
+  const terms = filterTerms({ q: filtering.text, filters, people, off, workspaces: controls.workspaces });
+  const clear = () => set(CLEAR_ALL_FILTERS);
   const words = useFaceWords(terms, groupBy, sort, controls.showGroupBy);
   const pickGroupBy = () => showActionSheet('Group by', groupBySheet(controls.groupByOptions, groupBy, (g) => onChange({ group_by: g })));
   const pickSort = () => showActionSheet('Sort', sortSheet(sort, (s) => set({ sort: s })));
@@ -166,10 +159,7 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
         visible={filterOpen}
         onClose={() => setFilterOpen(false)}
         filtering={filtering}
-        view={view}
-        onChange={onChange}
         counts={counts}
-        showCounts={showCounts}
         people={people}
         workspaces={controls.workspaces}
         showWorkspaces={controls.showChips}
@@ -325,32 +315,25 @@ function ClearAll({ onPress, testID }: { onPress: () => void; testID: string }) 
   );
 }
 
-const MILESTONE_MARK: Record<MilestoneFacet, ReactNode> = {
+/** An item state's mark in the Filter sheet: a session's for the three a session can be in, a task's open disc for Not started. */
+const ITEM_MARK: Record<ItemFacet, ReactNode> = {
   needs_you: <SessionStatusMark status="needs_you" size={13} />,
-  error: <SessionStatusMark status="error" size={13} />,
   working: <SessionStatusMark status="working" size={13} />,
-  shipping: <SessionStatusMark status="shipping" size={13} />,
-  finished: <SessionStatusMark status="done" size={13} />,
-  dormant: <SessionStatusMark status="dormant" size={13} />,
   idle: <SessionStatusMark status="idle" size={13} />,
-  start: null,
+  unstarted: <TaskStatusMark status="open" size={13} />,
 };
 
 /**
- * Filter (web's FilterMenu) as a sheet: Show (Done and Polish milestones,
- * each with what it would add), then Person, Workspace, Status, Milestones
+ * Filter (web's FilterMenu) as a sheet: Person, Workspace, Status, Items
  * and More, checkbox rows with each option's count on the right
  * (lib/prioritiesList filterSheetSections). It stays up while several are
  * picked; Clear all and Done at its head.
  */
-function FilterSheet({ visible, onClose, filtering, view, onChange, counts, showCounts, people, workspaces, showWorkspaces, clearable, onClear }: {
+function FilterSheet({ visible, onClose, filtering, counts, people, workspaces, showWorkspaces, clearable, onClear }: {
   visible: boolean;
   onClose: () => void;
   filtering: PriorityFiltersState;
-  view: PrioritiesViewPrefs;
-  onChange: (patch: PrioritiesViewPatch) => void;
   counts: FacetCounts;
-  showCounts: ShowCounts;
   people: readonly FilterPerson[];
   workspaces: PageControls['workspaces'];
   showWorkspaces: boolean;
@@ -358,8 +341,7 @@ function FilterSheet({ visible, onClose, filtering, view, onChange, counts, show
   onClear: () => void;
 }) {
   const { height } = useWindowDimensions();
-  const show = { done: view.showDone, polish: view.showPolish };
-  const sections = visible ? filterSheetSections({ show, showCounts, counts, filters: filtering.filters, hidden: filtering.hidden, people, workspaces, showWorkspaces }) : [];
+  const sections = visible ? filterSheetSections({ counts, filters: filtering.filters, hidden: filtering.hidden, people, workspaces, showWorkspaces }) : [];
   return (
     <BottomSheet visible={visible} onClose={onClose}>
       <RNView style={styles.sheetHead}>
@@ -373,7 +355,7 @@ function FilterSheet({ visible, onClose, filtering, view, onChange, counts, show
         {sections.map((s) => (
           <RNView key={s.title} style={styles.sheetSection}>
             <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.sheetLabel}>{s.title.toUpperCase()}</RNText>
-            {s.rows.map((r) => <FilterRow key={r.id} row={r} onPress={() => (r.show ? onChange(r.show) : filtering.set(r.patch))} />)}
+            {s.rows.map((r) => <FilterRow key={r.id} row={r} onPress={() => filtering.set(r.patch)} />)}
           </RNView>
         ))}
       </ScrollView>
@@ -387,7 +369,7 @@ function FilterRow({ row, onPress }: { row: FilterSheetRow; onPress: () => void 
   const mark = !m ? null
     : 'person' in m ? <OwnerFace row={{ owner: m.person.name, owner_image: m.person.image, mine: m.person.mine }} size={18} />
     : 'workspace' in m ? <WorkspaceMark workspace={m.workspace} size={14} />
-    : MILESTONE_MARK[m.milestone] ?? <Feather name="edit" size={13} color={Theme.textMuted} />;
+    : ITEM_MARK[m.item];
   return (
     <TouchableOpacity
       onPress={onPress}
