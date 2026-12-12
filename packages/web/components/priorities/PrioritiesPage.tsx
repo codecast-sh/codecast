@@ -419,7 +419,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
             />
           </>
         )}
-        <MessagesByWorkspace days={days} todayIndex={todayIndex} history={history} />
+        <MessagesByWorkspace days={days} todayIndex={todayIndex} history={history} off={off} />
       </div>
     </PriorityFiltersProvider>
   );

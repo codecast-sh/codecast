@@ -257,9 +257,9 @@ export function filterPills(f: PriorityFilters, people: readonly FilterPerson[])
 
 /**
  * What the toolbar's Filter face names, as the rail names its terms: the
- * search text in curly quotes, each filter, "Not <name>" for each hidden
- * workspace (only while the page holds several), then the Show rows that are
- * on. Its × clears every one of them. Web's and the phone's toolbars both read it.
+ * search text in curly quotes, each filter, the workspaces (workspaceTerms),
+ * then the Show rows that are on. Its × clears every one of them. Web's and
+ * the phone's toolbars both read it.
  */
 export function filterTerms({ q, filters, people, off, workspaces, showDone, showPolish }: {
   q: string;
@@ -275,10 +275,24 @@ export function filterTerms({ q, filters, people, off, workspaces, showDone, sho
   return [
     ...(q.trim() ? [`‘${q.trim()}’`] : []),
     ...filterPills(filters, people).map((p) => p.label),
-    ...(workspaces.length > 1 ? workspaces.filter((w) => off.includes(w.key)).map((w) => `Not ${w.name}`) : []),
+    ...workspaceTerms(workspaces, off),
     ...(showDone ? ["Done"] : []),
     ...(showPolish ? ["Polish"] : []),
   ];
+}
+
+/**
+ * The workspaces a narrowed page holds, by the shorter side: the ones shown
+ * while they are no more than the hidden ones ("Personal"), else "Not <name>"
+ * for each hidden one; "No workspace" when every one is hidden. Nothing
+ * while none is hidden or the page holds one.
+ */
+function workspaceTerms(workspaces: readonly { key: string; name: string }[], off: readonly string[]): string[] {
+  const hidden = workspaces.filter((w) => off.includes(w.key));
+  if (workspaces.length < 2 || hidden.length === 0) return [];
+  const shown = workspaces.filter((w) => !off.includes(w.key));
+  if (shown.length === 0) return ["No workspace"];
+  return shown.length <= hidden.length ? shown.map((w) => w.name) : hidden.map((w) => `Not ${w.name}`);
 }
 
 // ── Sorts ────────────────────────────────────────────────────────────────

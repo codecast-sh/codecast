@@ -236,7 +236,7 @@ test("a workspace turned off in the Filter menu stays off when the page is drawn
   }
   const again = await mount(<Live />);
   try {
-    expect(document.querySelector("[data-filter-face-text]")!.textContent).toBe("Not Personal");
+    expect(document.querySelector("[data-filter-face-text]")!.textContent).toBe("Degrade Co");
     await key(document.querySelector("[data-filter-menu]")!, "Enter");
     expect(personal().getAttribute("aria-checked")).toBe("false");
     expect(block("pri-7")).toBeNull();

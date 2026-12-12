@@ -60,7 +60,7 @@ function seed(teams: { _id: string; name: string; features?: Record<string, bool
 
 test("one row per workspace with messages, busiest first, each day stacked 1–3 / 4+ / none, teammates' typing left out", async () => {
   seed([{ _id: QUIET, name: "Quiet Co", features: ON }, { _id: BUSY, name: "Busy Co", features: ON }, { _id: SILENT, name: "Silent Co", features: ON }, { _id: DARK, name: "Dark Co" }]);
-  const page = await mountSurface(<MessagesByWorkspace days={DAYS} todayIndex={2} history={HISTORY} />);
+  const page = await mountSurface(<MessagesByWorkspace days={DAYS} todayIndex={2} history={HISTORY} off={[]} />);
   try {
     const rows = [...page.container.querySelectorAll("[data-workspace]")];
     expect(rows.map((r) => r.getAttribute("data-workspace"))).toEqual([`team:${BUSY}`, `team:${QUIET}`]);
@@ -86,7 +86,7 @@ test("one row per workspace with messages, busiest first, each day stacked 1–3
 
 test("hovering a segment shows its tier, workspace, date and shares", async () => {
   seed([{ _id: QUIET, name: "Quiet Co", features: ON }, { _id: BUSY, name: "Busy Co", features: ON }]);
-  const page = await mountSurface(<MessagesByWorkspace days={DAYS} todayIndex={2} history={HISTORY} />);
+  const page = await mountSurface(<MessagesByWorkspace days={DAYS} todayIndex={2} history={HISTORY} off={[]} />);
   try {
     const top = page.container.querySelector(`[data-workspace="team:${BUSY}"]`)!.querySelectorAll("[data-day]")[2].querySelector('[data-tier="top"]')!;
     await act(async () => { top.parentElement!.dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true })); });
@@ -106,7 +106,7 @@ test("hovering a segment shows its tier, workspace, date and shares", async () =
 
 test("a tap on a segment (focus, as a touch screen gives it) opens the same card; the segment is no Tab stop", async () => {
   seed([{ _id: QUIET, name: "Quiet Co", features: ON }, { _id: BUSY, name: "Busy Co", features: ON }]);
-  const page = await mountSurface(<MessagesByWorkspace days={DAYS} todayIndex={2} history={HISTORY} />);
+  const page = await mountSurface(<MessagesByWorkspace days={DAYS} todayIndex={2} history={HISTORY} off={[]} />);
   try {
     const rest = page.container.querySelector(`[data-workspace="team:${BUSY}"]`)!.querySelectorAll("[data-day]")[2].querySelector('[data-tier="rest"]') as HTMLElement;
     expect(rest.getAttribute("tabindex")).toBe("-1");
@@ -118,9 +118,25 @@ test("a tap on a segment (focus, as a touch screen gives it) opens the same card
   }
 }, 30_000);
 
+test("a workspace the page's filter hides is left out, and with every one hidden it draws nothing", async () => {
+  seed([{ _id: QUIET, name: "Quiet Co", features: ON }, { _id: BUSY, name: "Busy Co", features: ON }]);
+  const page = await mountSurface(<MessagesByWorkspace days={DAYS} todayIndex={2} history={HISTORY} off={[`team:${QUIET}`]} />);
+  try {
+    expect([...page.container.querySelectorAll("[data-workspace]")].map((r) => r.getAttribute("data-workspace"))).toEqual([`team:${BUSY}`]);
+  } finally {
+    await page.unmount();
+  }
+  const hidden = await mountSurface(<MessagesByWorkspace days={DAYS} todayIndex={2} history={HISTORY} off={[`team:${QUIET}`, `team:${BUSY}`]} />);
+  try {
+    expect(hidden.container.innerHTML).toBe("");
+  } finally {
+    await hidden.unmount();
+  }
+}, 30_000);
+
 test("renders nothing until the page's history answers", async () => {
   seed([{ _id: BUSY, name: "Busy Co", features: ON }]);
-  const page = await mountSurface(<MessagesByWorkspace days={DAYS} todayIndex={2} history={undefined} />);
+  const page = await mountSurface(<MessagesByWorkspace days={DAYS} todayIndex={2} history={undefined} off={[]} />);
   try {
     expect(page.container.innerHTML).toBe("");
   } finally {
@@ -130,7 +146,7 @@ test("renders nothing until the page's history answers", async () => {
 
 test("renders nothing when no workspace has messages, or none has Priorities on", async () => {
   seed([{ _id: SILENT, name: "Silent Co", features: ON }, { _id: DARK, name: "Dark Co" }]);
-  const page = await mountSurface(<MessagesByWorkspace days={DAYS} todayIndex={2} history={HISTORY} />);
+  const page = await mountSurface(<MessagesByWorkspace days={DAYS} todayIndex={2} history={HISTORY} off={[]} />);
   try {
     expect(page.container.innerHTML).toBe("");
   } finally {

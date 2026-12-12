@@ -4,7 +4,7 @@
 // the Filter menu narrows by person, status, milestone state (from the live
 // models), open critical milestones, a plan, a workspace and text, each
 // option with its faceted count; the Filter face names every term (the
-// search, each filter, "Not <workspace>", Done and Polish) and its × clears
+// search, each filter, the workspaces shown, Done and Polish) and its × clears
 // them all, Show rows included; the search opens across the row and closes on
 // Enter, keeping its text; the two empty states; the address is the truth (a
 // link opens its slice and writes no pref, a change rewrites the address and
@@ -208,7 +208,7 @@ test("the Filter face's × clears every facet, the text and the hidden workspace
   const c = p.container;
   try {
     expect(order(c)).toEqual(["pri-5"]);
-    expect(face(c)).toBe("‘engine’, Sam Teammate, Open critical, Not Aardvark");
+    expect(face(c)).toBe("‘engine’, Sam Teammate, Open critical, Degrade Co");
     await press(c.querySelector("[data-clear-filters]")!);
     expect(params()).toEqual({ sort: "recent" });
     expect(face(c)).toBe("Filter");
@@ -405,7 +405,7 @@ test("phone: the same one row; a control's 44px comes from a coarse pointer, nev
   }
 }, 60_000);
 
-test("the Filter face names the search, each filter, each hidden workspace and the Show rows that are on; its × clears them all", async () => {
+test("the Filter face names the search, each filter, the workspaces shown and the Show rows that are on; its × clears them all", async () => {
   const p = await page();
   const c = p.container;
   try {
@@ -426,7 +426,7 @@ test("the Filter face names the search, each filter, each hidden workspace and t
     // Enter closes the field; its text stays, named first on the face.
     await act(async () => { box.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
     expect(c.querySelector("[data-priorities-search]")).toBeNull();
-    expect(face(c)).toBe("‘engine’, Sam Teammate, Not Aardvark, Done, Polish");
+    expect(face(c)).toBe("‘engine’, Sam Teammate, Degrade Co, Done, Polish");
     expect(c.querySelector("[data-filter-menu]")!.hasAttribute("data-active")).toBe(true);
     expect(order(c)).toEqual(["pri-5"]);
     await press(c.querySelector("[data-clear-filters]")!);

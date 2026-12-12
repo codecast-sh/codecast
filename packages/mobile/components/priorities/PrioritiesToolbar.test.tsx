@@ -94,8 +94,8 @@ test("the Filter face names every term in web's order, and its × clears them al
   const { root, patches, viewPatches } = render({
     workspaces: [A, B], hidden: [B], off: [B], text: ' eval ', filters: { people: ['u-ashot'], critical: true }, show: { showDone: true, showPolish: true },
   });
-  expect(textOf(one(root, 'priorities-filter-face-text'))).toBe('‘eval’, Ashot, Open critical, Not beta, Done, Polish');
-  expect(one(root, 'priorities-filter').props.accessibilityLabel).toBe('Filter: ‘eval’, Ashot, Open critical, Not beta, Done, Polish');
+  expect(textOf(one(root, 'priorities-filter-face-text'))).toBe('‘eval’, Ashot, Open critical, alpha, Done, Polish');
+  expect(one(root, 'priorities-filter').props.accessibilityLabel).toBe('Filter: ‘eval’, Ashot, Open critical, alpha, Done, Polish');
   press(root, 'priorities-clear-filter');
   expect(patches).toEqual([{ people: [], statuses: [], milestones: [], critical: false, plan: false, q: '', hidden: [] }]);
   expect(viewPatches).toEqual([{ show_done: false, show_polish: false }]);

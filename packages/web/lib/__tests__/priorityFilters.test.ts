@@ -220,9 +220,17 @@ describe("filterTerms (the toolbar's Filter face)", () => {
     expect(filterTerms({ ...base, q: "   " })).toEqual([]);
   });
 
-  test("in order: the search in curly quotes, each filter, Not <workspace>, Done, Polish", () => {
+  test("in order: the search in curly quotes, each filter, the workspaces, Done, Polish", () => {
     expect(filterTerms({ ...base, q: " eval ", filters: f({ people: ["u-ashot"], statuses: ["active"], critical: true }), off: ["team:b"], showDone: true, showPolish: true }))
-      .toEqual(["‘eval’", "Ashot", "Active", "Open critical", "Not Union", "Done", "Polish"]);
+      .toEqual(["‘eval’", "Ashot", "Active", "Open critical", "Codecast", "Done", "Polish"]);
+  });
+
+  test("workspaces by the shorter side: the ones shown, else Not each hidden one", () => {
+    const four = [{ key: "user:me", name: "Personal" }, ...workspaces, { key: "team:c", name: "Society Library" }];
+    expect(filterTerms({ ...base, workspaces: four, off: ["team:a", "team:b", "team:c"] })).toEqual(["Personal"]);
+    expect(filterTerms({ ...base, workspaces: four, off: ["team:b", "team:c"] })).toEqual(["Personal", "Codecast"]);
+    expect(filterTerms({ ...base, workspaces: four, off: ["team:b"] })).toEqual(["Not Union"]);
+    expect(filterTerms({ ...base, workspaces: four, off: four.map((w) => w.key) })).toEqual(["No workspace"]);
   });
 
   test("a one-workspace page never names its workspace as hidden", () => {

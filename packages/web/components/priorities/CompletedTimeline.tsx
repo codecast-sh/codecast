@@ -55,12 +55,12 @@ export function CompletedTimeline({ timeline, models, layout, faces, workspaces,
     <section data-completed-timeline aria-label="Completed" className="mt-8">
       <Header timeline={timeline} layout={layout} />
       <div className={cn("relative pt-3", STRIKE_DONE)}>
-        {/* The spine, centred in the rank column, fading toward older entries. */}
+        {/* The spine, centred in the rank column: it hangs from the header's rule and fades out below the oldest entry, so neither end reads as cut off. */}
         <span
           aria-hidden
           data-timeline-spine
-          className={cn("pointer-events-none absolute bottom-3 top-4 w-0.5 rounded-full", layout === "wide" ? "left-[9px]" : "left-[7px]")}
-          style={{ background: `linear-gradient(${GREEN}, color-mix(in srgb, ${GREEN} 20%, transparent))` }}
+          className={cn("pointer-events-none absolute bottom-0 top-0 w-0.5", layout === "wide" ? "left-[9px]" : "left-[7px]")}
+          style={{ background: `linear-gradient(${GREEN}, color-mix(in srgb, ${GREEN} 35%, transparent) 70%, transparent)` }}
         />
         {timeline.days.map((day) => (
           <div key={day.key} data-timeline-day={day.key}>
