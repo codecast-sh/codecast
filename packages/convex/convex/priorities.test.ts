@@ -222,6 +222,17 @@ describe("reads", () => {
     expect(orderItems([at("done"), at("unstarted"), at("idle"), at("working"), at("needs_you")] as any).map((i: any) => i.state)).toEqual(["needs_you", "working", "idle", "unstarted", "done"]);
   });
 
+  test("within a state, items sort by the age their row shows, newest first: a task by when it was made, a session by when it was last active", () => {
+    const items = [
+      { kind: "task", short_id: "ct-old", state: "unstarted", created_at: 1, last_active_at: 900 },
+      { kind: "task", short_id: "ct-new", state: "unstarted", created_at: 500, last_active_at: 10 },
+      { kind: "session", short_id: "jx7stale", state: "idle", last_active_at: 100 },
+      { kind: "session", short_id: "jx7fresh", state: "idle", last_active_at: 800 },
+      { kind: "plan", short_id: "pl-1", state: "idle", last_active_at: 400 },
+    ];
+    expect(orderItems(items as any).map((i: any) => i.short_id)).toEqual(["jx7fresh", "pl-1", "jx7stale", "ct-new", "ct-old"]);
+  });
+
   test("a session settled done reads closed only while the verdict is current: once it works again it is live", async () => {
     const { t, as, ada, acme, ws, p1 } = await world();
     await t.run(async (ctx) => {
