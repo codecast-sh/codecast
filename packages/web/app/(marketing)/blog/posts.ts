@@ -24,6 +24,15 @@ export type BlogPost = {
 
 export const ALL_POSTS: BlogPost[] = [
   {
+    slug: "start-a-session-from-your-screen",
+    title: "Start a session from a screenshot or a screen recording",
+    dek: "On the Mac desktop app, one shortcut frames part of your screen and opens a new session with the picture attached. And a screen recording can now go into a new session's composer before the session exists, so the agent gets your words with a frame of your screen at each line.",
+    author: "the codecast team",
+    date: "2026-12-08",
+    readingMinutes: 5,
+    cover: { src: "/blog/start-a-session-from-your-screen/shortcut-setting.png", alt: "Codecast desktop Settings, Keyboard shortcuts, with the New Session from Screenshot row not yet set" },
+  },
+  {
     slug: "what-each-person-is-driving-at",
     title: "Priorities: what each person is driving at, read from their own sessions",
     dek: "Once a day Codecast reads what you worked on and keeps a ranked list of the outcomes you are driving at, each with the milestones left and the live state of every session on them. You rank it, correct it and work from it on web and phone. It is still in development and on for our own team; here is what it shows us.",

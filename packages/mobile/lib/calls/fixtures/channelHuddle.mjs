@@ -16,6 +16,7 @@ mock.module("@expo/vector-icons", () => ({ Ionicons: "icon" }));
 mock.module("@codecast/web/store/inboxStore", () => ({
   useInboxStore: (select) => select({
     callConfig: { enabled: true, teams: ["team"] },
+    currentUser: { _id: "me" },
     liveRooms: occupied ? [{ room_key: "channel:design", members: [{}] }] : [],
   }),
 }));
@@ -23,24 +24,35 @@ mock.module("@/components/Themed", () => ({ Text: "span" }));
 mock.module("@/constants/Theme", () => ({ Theme: {}, useTheme: () => ({}), themedStyles: (fn) => fn({}) }));
 mock.module("@/lib/calls/callManager", () => ({ startHuddle: async (opts) => { starts.push(opts); }, joinCall: async (room) => { joins.push(room); } }));
 const { HuddleButton } = await import("../../../components/calls/SessionHuddleButton");
-const button = (count) => HuddleButton({ roomKey: "channel:design", teamId: "team", channelMemberCount: count, anchorTitle: "#design" });
-button(7).props.onPress();
+// A channel's buzz: the viewer plus `others` teammates.
+const buzz = (others, wholeTeam = false) => ({ memberIds: ["me", ...Array.from({ length: others }, (_, i) => `u${i}`)], wholeTeam });
+const button = (channelBuzz) => HuddleButton({ roomKey: "channel:design", teamId: "team", channelBuzz, anchorTitle: "#design" });
+// Six others is under the warning size: start and ring at once.
+button(buzz(6)).props.onPress();
 assert.equal(starts.length, 1);
 assert.equal(starts[0].ringChannel, true);
 assert.deepEqual(routes, ["/call"]);
-button(8).props.onPress();
+// Seven others asks first, names who, and Cancel does nothing.
+button(buzz(7)).props.onPress();
 assert.equal(starts.length, 1);
 assert.equal(routes.length, 1);
-assert.match(alerts[0][1], /8 members.*7 other members/);
+assert.equal(alerts[0][0], "Buzz everyone in #design?");
+assert.match(alerts[0][1], /^Buzzes .* and 1 more$/);
 assert.equal(alerts[0][2][0].style, "cancel");
 assert.equal(alerts[0][2][0].onPress, undefined);
 alerts[0][2][1].onPress();
 assert.equal(starts.length, 2);
 assert.equal(routes.length, 2);
+// A public channel rings the whole team, so even a small one asks.
+button(buzz(2, true)).props.onPress();
+assert.equal(starts.length, 2);
+assert.equal(alerts[1][0], "Buzz the whole team?");
+assert.match(alerts[1][1], /^Buzzes the whole team: /);
+// Until the roster has loaded there is nobody to name, so the press waits.
 assert.equal(button().props.disabled, true);
 occupied = true;
-button(8).props.onPress();
+button(buzz(7)).props.onPress();
 assert.deepEqual(joins, ["channel:design"]);
 assert.equal(starts.length, 2);
-assert.equal(alerts.length, 1);
+assert.equal(alerts.length, 2);
 process.exitCode = 0;
