@@ -488,6 +488,18 @@ describe("review fixes", () => {
     expect(patch("pri-4")?.status).toBeUndefined();
   });
 
+  test("an unfinished critical step the reply leaves out stays, so the priority is never done by omission; a finished or polish one it leaves out goes", () => {
+    const inp = input({
+      priorities: [priority("pri-1", { steps: [step("s1", { done: true, done_at: NOW - 24 * H }), step("s2"), step("s3", { tier: "polish" }), step("s4", { done: true, done_at: NOW - 48 * H })] })],
+    });
+    // The reply keeps only the finished s1: every critical step it returns is done.
+    const plan = mergePriorities(inp, out([proposal({ short_id: "pri-1", status: "active", steps: [{ key: "s1", title: "Step s1", tier: "critical", refs: [] }] })]));
+    const patch = plan.updates.find((u) => u.short_id === "pri-1")?.patch;
+    expect(patch?.steps?.map((s) => [s.key, s.done])).toEqual([["s1", true], ["s2", false]]);
+    expect(patch?.status).toBeUndefined();
+    expect(plan.notes).toContain("pri-1: kept step s2, an unfinished critical step the reply left out");
+  });
+
   test("the priorities block is capped and counted in the prompt budget", () => {
     const many = Array.from({ length: 12 }, (_, i) => held(`old${i}`, null, NOW - i * H));
     const inp = input({
