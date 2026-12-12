@@ -40,6 +40,29 @@ export function DecisionRow({ item, now, onOpen }: { item: QueueItem; now: numbe
   );
 }
 
+/** Many decisions as one line of the Needs you block, so they never push the
+ *  sessions off the screen: how many, and the question to answer first. A tap
+ *  opens the Decisions screen, which answers them one at a time. */
+export function DecisionStackRow({ count, next, withLead, onOpen }: { count: number; next: QueueItem; withLead?: boolean; onOpen: () => void }) {
+  const Theme = useTheme();
+  const verb = withLead ? `${count} with a lead` : `${count} to decide`;
+  return (
+    <TouchableOpacity
+      style={styles.row}
+      activeOpacity={0.6}
+      onPress={() => { void Haptics.selectionAsync(); onOpen(); }}
+      accessibilityRole="button"
+      accessibilityLabel={`${verb}. Next: ${next.question}`}
+    >
+      <View style={[styles.mark, withLead && styles.quiet]}><SessionStatusMark status="needs_you" /></View>
+      <Text style={[styles.question, styles.body, withLead && styles.questionWithLead]} numberOfLines={1}>{next.question}</Text>
+      <View style={[styles.verb, withLead ? { borderColor: Theme.borderLight } : { borderColor: Theme.orange + '66', backgroundColor: Theme.orange + '1a' }]}>
+        <Text style={[styles.verbText, { color: withLead ? Theme.textMuted : Theme.orange }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{verb} ›</Text>
+      </View>
+    </TouchableOpacity>
+  );
+}
+
 const styles = themedStyles((Theme) => StyleSheet.create({
   row: {
     flexDirection: 'row',

@@ -17,6 +17,9 @@ export type InboxListItem =
   | { kind: 'row'; key: string; session: InboxSession; underParent?: boolean }
   // One decision waiting on the person, by its question.
   | { kind: 'decision'; key: string; item: QueueItem }
+  // A run of decisions too long to list, as one line that opens the queue:
+  // its count and the one to answer first (`next`).
+  | { kind: 'decisions'; key: string; count: number; next: QueueItem; withLead?: boolean }
   | { kind: 'node'; key: string; node: ReactNode };
 
 /** A section's heading and, open, its `lead` lines and its rows. `count` is
@@ -75,8 +78,12 @@ export function foldedPeek(titles: readonly string[], shown = 2): string {
   return rest > 0 ? `${head} +${rest}` : head;
 }
 
+/** The most decisions Needs you lists one by one; more stack into one line. */
+export const INLINE_DECISIONS = 2;
+
 /** Everything that waits on the person, in one block that never folds: each
- *  decision in their queue by its question, the sessions that asked something
+ *  decision in their queue by its question (past INLINE_DECISIONS, one line
+ *  for them all), the sessions that asked something
  *  the queue does not hold (`asking`), then Needs You's blocker cards and
  *  rows. The count is the lines under the heading, so the one number says how
  *  many things are theirs to do. A decision a role's lead holds is in the
@@ -91,18 +98,23 @@ export function needsYouItems(opts: { decisions: readonly QueueItem[]; asking: r
   const asking = opts.asking.filter((s) => !covered.has(s._id));
   const count = mine.length + asking.length + (opts.count ?? opts.rows.length + lead.length);
   const line = (item: QueueItem): InboxListItem => ({ kind: 'decision', key: `decision:${item.key}`, item });
+  // A long queue would bury the sessions under it, so past a couple it is one
+  // line that opens the Decisions screen; the queue's order puts first the one
+  // to answer first.
+  const lines = (items: readonly QueueItem[], key: string, withLead?: boolean): InboxListItem[] =>
+    items.length > INLINE_DECISIONS ? [{ kind: 'decisions', key, count: items.length, next: items[0], ...(withLead ? { withLead } : {}) }] : items.map(line);
   const out: InboxListItem[] = [];
   if (mine.length + asking.length + lead.length + opts.rows.length > 0) {
     out.push(
       { kind: 'header', key: 'h:needs_you', section: 'needs_you', label: 'Needs you', color: opts.color, count, collapsed: false, fixed: true },
-      ...mine.map(line),
+      ...lines(mine, 'decisions:mine'),
       ...asking.map((session): InboxListItem => ({ kind: 'row', key: `questions:${session._id}`, session })),
       ...lead,
       ...opts.rows.map((session): InboxListItem => ({ kind: 'row', key: `needs_input:${session._id}`, session })),
     );
   }
   if (withLead.length > 0) {
-    out.push({ kind: 'header', key: 'h:with_lead', section: 'with_lead', label: 'With a lead', count: withLead.length, collapsed: false, fixed: true }, ...withLead.map(line));
+    out.push({ kind: 'header', key: 'h:with_lead', section: 'with_lead', label: 'With a lead', count: withLead.length, collapsed: false, fixed: true }, ...lines(withLead, 'decisions:with_lead', true));
   }
   return out;
 }

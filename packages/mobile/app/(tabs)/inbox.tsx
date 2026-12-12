@@ -34,7 +34,7 @@ import { labelHexColor } from '@/lib/labelColors';
 import { SessionListSkeleton } from '@/components/SkeletonLoader';
 import { useDecisionQueue } from '@codecast/web/hooks/useDecisionQueue';
 import type { QueueItem } from '@codecast/web/lib/decisionQueue';
-import { DecisionRow } from '@/components/inbox/DecisionRow';
+import { DecisionRow, DecisionStackRow } from '@/components/inbox/DecisionRow';
 import { useQuery } from 'convex/react';
 import { mobileCreateErrorMessage, mobileCreateFailureDisposition } from '@/lib/durableCreatePolicy';
 import { bootMark } from '@/lib/bootProfile';
@@ -461,6 +461,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     if (item.source === 'decide' && item.decisionId) router.push(`/decisions/${item.decisionId}`);
     else openSession(item.conversationId);
   }, [router, openSession]);
+  const openDecisions = useCallback(() => router.push('/decisions'), [router]);
 
   // One heading for every lens: sentence case in the interface face, muted
   // ink, the count beside it, and the section's mark. Folded, it is one short
@@ -471,6 +472,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     if (item.kind === 'row') return renderSessionItem(item.session, item.underParent);
     if (item.kind === 'node') return <>{item.node}</>;
     if (item.kind === 'decision') return <DecisionRow item={item.item} now={coarseNow} onOpen={openDecision} />;
+    if (item.kind === 'decisions') return <DecisionStackRow count={item.count} next={item.next} withLead={item.withLead} onOpen={openDecisions} />;
     const { section, label, color, count, collapsed, peek, fixed } = item;
     const yours = section === 'needs_you';
     const status = yours ? 'needs_you' : SECTION_HEADER_STATUS[section];
@@ -502,7 +504,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
       </TouchableOpacity>
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps -- appearance re-reads the palette baked into the heading
-  }, [renderSessionItem, toggleCollapsedSection, appearance, coarseNow, openDecision, yoursColor]);
+  }, [renderSessionItem, toggleCollapsedSection, appearance, coarseNow, openDecision, openDecisions, yoursColor]);
 
   const filteredPinned = useMemo(() => chipFilter(pinned), [chipFilter, pinned]);
   const filteredNew = useMemo(() => chipFilter(newSessions), [chipFilter, newSessions]);
