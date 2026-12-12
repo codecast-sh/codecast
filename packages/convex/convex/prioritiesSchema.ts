@@ -77,6 +77,12 @@ export const priorityTables = {
     first_seen_at: v.number(),
     last_active_at: v.number(),
     done_at: v.optional(v.number()),
+    /** The person closed it without finishing it: done, drawn with an ✕ in the Completed timeline. */
+    abandoned: v.optional(v.boolean()),
+    /** The person snoozed it: an active priority that keeps its rank and sleeps until then (read-time; the pass leaves its status alone meanwhile). */
+    snoozed_until: v.optional(v.number()),
+    /** The person hid it from the Completed timeline. */
+    archived: v.optional(v.boolean()),
     /** The last pass that wrote it; 0 for one a person created that no pass has written yet. */
     pass_at: v.number(),
     /** How many sessions it holds (conversations.priority_id), kept by the pass as it maps them. */

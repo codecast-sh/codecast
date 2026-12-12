@@ -486,7 +486,8 @@ export async function writePlan(
       // A merge survivor's carried place lands only where the person has not placed it since.
       if (row.person_pos != null) delete patch.person_pos;
       if (row.title_set_by === "person") delete patch.title;
-      if (row.status === "set_aside" || row.status_set_by === "person") {
+      // A sleeping priority keeps its status until it wakes: the person snoozed it, not the pass.
+      if (row.status === "set_aside" || row.status_set_by === "person" || (row.snoozed_until ?? 0) > Date.now()) {
         delete patch.status;
         delete patch.done_at;
         if (row.status !== "active") delete patch.ai_rank;

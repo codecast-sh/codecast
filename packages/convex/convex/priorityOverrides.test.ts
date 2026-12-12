@@ -103,6 +103,15 @@ describe("milestone overrides survive the next pass", () => {
 });
 
 describe("priority overrides survive the next pass", () => {
+  test("a sleeping priority keeps its status when the reply says quiet or done, and the pass may move it again once it wakes", async () => {
+    const w = await seeded();
+    await as(w, w.ana).mutation(pri.snooze, { short_id: "pri-1", until: Date.now() + 2 * 24 * H });
+    await w.send(w.ana, w.oldConv, late(), "unrelated work");
+    model.reply = () => JSON.stringify({ priorities: [proposal({ short_id: "pri-1", status: "quiet", steps })], unassigned: [] });
+    await run(w);
+    expect(await byShort(w, "pri-1")).toMatchObject({ status: "active" });
+  });
+
   test("done by the person stays done when the reply says active, and is never merged away", async () => {
     const w = await seeded();
     model.reply = () => JSON.stringify({ priorities: [proposal({ title: "Second", steps: [{ title: "Other", tier: "critical", refs: [] }], sessions: [{ session: "jx7old" }] })], unassigned: [] });

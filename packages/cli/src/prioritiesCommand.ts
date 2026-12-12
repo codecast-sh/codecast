@@ -46,16 +46,36 @@ export function priorityId(raw: string): string {
   return id;
 }
 
-const STATUS_WORD: Record<string, string> = { active: "active", done: "done", quiet: "quiet", set_aside: "set aside", merged: "merged" };
+/** A snooze's end: a span ahead of now (12h, 2d, 1w) or a date (2026-12-20, read as that day's start). */
+export function parseSnoozeUntil(text: string, now: number = Date.now()): number {
+  const t = text.trim();
+  const span = /^(\d+)\s*(h|d|w)$/.exec(t);
+  if (span) return now + Number(span[1]) * { h: 3_600_000, d: 86_400_000, w: 604_800_000 }[span[2] as "h" | "d" | "w"];
+  if (/^\d{4}-\d{2}-\d{2}$/.test(t)) {
+    const [y, m, d] = t.split("-").map(Number);
+    return new Date(y, m - 1, d).getTime();
+  }
+  const at = Date.parse(t);
+  if (/^\d{4}-\d{2}-\d{2}T/.test(t) && Number.isFinite(at)) return at;
+  throw new Error(`"${text}" is neither a span ahead (12h, 2d, 1w) nor a date (2026-12-20)`);
+}
+
+const STATUS_WORD: Record<string, string> = { active: "active", done: "done", quiet: "quiet", set_aside: "stashed", merged: "merged" };
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const day = (at: number) => new Date(at).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+/** What a priority's status says: closed (✕) or done (✓) with its day, sleeping until when, else its status. */
+function statusWord(r: Pick<PriorityRow, "status" | "done_at" | "abandoned" | "snoozed_until">, now: number): string {
+  if (r.status === "done" && r.done_at) return `${r.abandoned ? "✕ closed" : "✓ done"} ${day(r.done_at)}`;
+  if (r.status === "active" && r.snoozed_until && r.snoozed_until > now) return `sleeps to ${day(r.snoozed_until)}`;
+  return STATUS_WORD[r.status] ?? r.status;
+}
 
 /** One line per priority: rank, id, title, critical path, status, last active. */
 export function formatPriorityLines(rows: PriorityRow[], now = Date.now()): string[] {
   const titleWidth = Math.min(48, Math.max(0, ...rows.map((r) => r.title.length)));
   const idWidth = Math.max(0, ...rows.map((r) => r.short_id.length));
   return rows.map((r) => {
-    const status = r.status === "done" && r.done_at ? `✓ done ${day(r.done_at)}` : STATUS_WORD[r.status] ?? r.status;
+    const status = statusWord(r, now);
     return [
       (r.rank != null && r.status === "active" ? `#${r.rank}` : "-").padStart(3),
       r.short_id.padEnd(idWidth),
@@ -71,7 +91,7 @@ export function formatPriorityLines(rows: PriorityRow[], now = Date.now()): stri
 /** One priority: its line of facts, its summary, and its steps under Critical path and Polish. */
 export function formatPriorityDetail(p: PriorityDetail, now = Date.now()): string[] {
   const facts = [
-    p.status === "done" && p.done_at ? `✓ done ${day(p.done_at)}` : STATUS_WORD[p.status] ?? p.status,
+    statusWord(p, Date.now()),
     // A teammate's rank carries no source (rank_source null): the number alone.
     p.rank != null && p.status === "active" ? `#${p.rank}${p.rank_source === "person" ? " (you placed it)" : p.rank_source ? " (ranked by AI)" : ""}` : null,
     `critical ${p.counts.critical_done}/${p.counts.critical_total}`,
@@ -292,7 +312,8 @@ export function registerPrioritiesCommand(program: Command, deps: PublishDeps): 
   for (const [verb, path, said, description] of [
     ["set-aside", "/cli/priorities/set-aside", "set aside", "Set a priority aside; the pass leaves it there until you restore it"],
     ["done", "/cli/priorities/done", "done", "Mark a priority done; the pass keeps it done"],
-    ["restore", "/cli/priorities/restore", "active", "Bring a set-aside or done priority back to active"],
+    ["close", "/cli/priorities/close", "closed", "Close a priority unfinished: it shows with an ✕ in the Completed timeline"],
+    ["restore", "/cli/priorities/restore", "active", "Bring a stashed, quiet, sleeping or closed priority back to active"],
   ] as const) {
     pri
       .command(`${verb} <id>`)
@@ -304,6 +325,16 @@ export function registerPrioritiesCommand(program: Command, deps: PublishDeps): 
         console.log(`ok ${row.short_id} ${said}`);
       });
   }
+
+  pri
+    .command("snooze <id> <until>")
+    .description("Snooze an active priority: it keeps its rank and sleeps until then (2d, 1w, 12h or a date like 2026-12-20); restore wakes it early")
+    .option("--json", "The updated priority as JSON")
+    .action(async (id: string, until: string, options: { json?: boolean }) => {
+      const row: PriorityRow = await apiPost(deps, "/cli/priorities/snooze", { short_id: priorityId(id), until: parseSnoozeUntil(until) });
+      if (options.json) return console.log(JSON.stringify(row, null, 2));
+      console.log(`ok ${row.short_id} sleeps until ${new Date(row.snoozed_until ?? 0).toLocaleString()}`);
+    });
 
   pri
     .command("merge <id>")

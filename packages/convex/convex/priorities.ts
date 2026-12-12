@@ -34,7 +34,7 @@ import { doCreate } from "./priorityCreate";
 import { createWorkContext } from "./data";
 import { fromCallWorkspace } from "./callReads";
 import { passTiming } from "./priorityPassSweep";
-import { type MilestoneChange, doCorrect, doCorrectionDelete, doMerge, doMilestone, doMove, doPriorityDone, doRetitle, doSessionMove, doSessionNotThis, doSetAside, doUndoPriorityDone } from "./priorityWrite";
+import { type MilestoneChange, doCorrect, doCorrectionDelete, doMerge, doMilestone, doMove, doPriorityDone, doRetitle, doSessionMove, doSessionNotThis, doSetAside, doSnooze, doArchive, doUndoPriorityDone } from "./priorityWrite";
 
 function orThrow<T>(res: Result<T>): T {
   if (res && typeof res === "object" && "error" in res) throw new Error(res.error);
@@ -265,6 +265,24 @@ export const restore = mutation({
   handler: async (ctx, args) => orThrow(await doSetAside(ctx, await authed(ctx), args.short_id, false)),
 });
 
+/** Close: done, unfinished (an ✕ in the Completed timeline). */
+export const close = mutation({
+  args: { short_id: v.string() },
+  handler: async (ctx, args) => orThrow(await doPriorityDone(ctx, await authed(ctx), args.short_id, true)),
+});
+
+/** Snooze until a time (ms); null wakes it now. */
+export const snooze = mutation({
+  args: { short_id: v.string(), until: v.union(v.number(), v.null()) },
+  handler: async (ctx, args) => orThrow(await doSnooze(ctx, await authed(ctx), args.short_id, args.until)),
+});
+
+/** Hide a done priority from the Completed timeline (or show it again). */
+export const archive = mutation({
+  args: { short_id: v.string(), archived: v.boolean() },
+  handler: async (ctx, args) => orThrow(await doArchive(ctx, await authed(ctx), args.short_id, args.archived)),
+});
+
 // ── CLI (api token) ──────────────────────────────────────────────────────
 
 export const cliList = query({
@@ -424,6 +442,24 @@ export const cliSetAside = mutation({
     const viewer = await tokenUser(ctx, args.api_token);
     if (!viewer) return { error: "Unauthorized" };
     return doSetAside(ctx, viewer, args.short_id, true);
+  },
+});
+
+export const cliClose = mutation({
+  args: { api_token: v.string(), short_id: v.string() },
+  handler: async (ctx, args) => {
+    const viewer = await tokenUser(ctx, args.api_token);
+    if (!viewer) return { error: "Unauthorized" };
+    return doPriorityDone(ctx, viewer, args.short_id, true);
+  },
+});
+
+export const cliSnooze = mutation({
+  args: { api_token: v.string(), short_id: v.string(), until: v.union(v.number(), v.null()) },
+  handler: async (ctx, args) => {
+    const viewer = await tokenUser(ctx, args.api_token);
+    if (!viewer) return { error: "Unauthorized" };
+    return doSnooze(ctx, viewer, args.short_id, args.until);
   },
 });
 

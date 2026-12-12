@@ -150,6 +150,12 @@ export type PriorityRow = {
   first_seen_at: number;
   last_active_at: number;
   done_at: number | null;
+  /** The person closed it unfinished: done, shown with an ✕. */
+  abandoned?: boolean;
+  /** The person snoozed it until then: while that is ahead it sleeps, out of the ranked list, keeping its rank. */
+  snoozed_until?: number | null;
+  /** The person hid it from the Completed timeline. */
+  archived?: boolean;
   /** Mapped sessions the reader can open, counted among the newest read (50 in a list, 200 in `show`). */
   session_count: number;
   /** More sessions were mapped than were read: show the count as "50+". */
