@@ -617,7 +617,7 @@ function pushedHeads(runDir: string, branch: string): string[] {
  * commit a force-push or a rewind took off origin stays off, and a commit origin already has is not applied twice. A
  * branch here that sits on none of those, while origin moved off its tip at the last freeze, was rebased: the run
  * cannot tell its own commits from origin's, and refuses. With nothing recorded at all, origin held nothing of the
- * branch, and all the branch here adds over their common commit is the run's own. Nothing is pushed: the PR station
+ * branch until someone pushed it, and only what the branch here adds over the branch as the run found it is the run's own. Nothing is pushed: the PR station
  * pushes the branch. A worktree rewritten off the last freeze is the change as it stands. A conflict refuses, and
  * nothing moves.
  */
@@ -649,7 +649,15 @@ async function branchCarry(root: string, runDir: string, before: FrozenChange, h
     const ahead = Number(await git(root, ["rev-list", "--count", `${h}..${head}`]));
     if (ahead < nearest) [from, nearest] = [h, ahead];
   }
-  if (!from && !recorded.length) from = (await gitTry(root, ["merge-base", remote, before.tip])) ?? before.tip;
+  // Origin held nothing the run knows of, yet holds the branch now: someone pushed it, as the change stands for them
+  // (its author rebasing it in another checkout and pushing it for the first time, as a conflict brief asks). The
+  // branch as the run found it (`base`) is the author's, not the run's: only what the run added over it (earlier
+  // rounds' carries, the worktree's edits) is replayed. Replaying the author's change onto its own rewrite conflicted
+  // with itself (jx77swd, jx7a9zn, 2026-12-11).
+  if (!from && !recorded.length) {
+    from = (await gitTry(root, ["merge-base", remote, before.tip])) ?? before.tip;
+    if (before.base && before.base !== from && (await isAncestor(root, from, before.base).catch(() => false)) && (await isAncestor(root, before.base, head).catch(() => false))) from = before.base;
+  }
   if (!from) {
     if (remote === before.remote_tip) return { tip: top, ...seen };
     throw new Error(`Origin's ${before.branch} moved to ${remote.slice(0, 10)} since the last freeze, and the branch here sits on nothing origin is known to have held (${recorded.map((h) => h.slice(0, 10)).join(", ")}): it was rebased, so the run cannot tell its own commits from origin's. Nothing moved: bring the two together (push the branch from here, or rebase it onto origin's), then end the turn again`);
