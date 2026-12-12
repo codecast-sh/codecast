@@ -32,6 +32,7 @@ export function ShareControl({
   access,
   defaultOpen,
   copyId,
+  menuOpen,
 }: {
   /** What the object is, for the popover title and the chat picker ("task"). */
   label: string;
@@ -50,6 +51,8 @@ export function ShareControl({
   defaultOpen?: boolean;
   /** The object's short id (pri-N): the popover shows it with Copy ID. */
   copyId?: string;
+  /** Opened from the page's ⋯ menu rather than an icon of its own (SharePopover menuOpen). */
+  menuOpen?: { open: boolean; onOpenChange: (open: boolean) => void };
 }) {
   const setObjectShareLink = useInboxStore((s) => s.setObjectShareLink);
   const policyRefusal = usePolicyRefusal("public_sharing_disabled", publicShare?.team);
@@ -75,6 +78,7 @@ export function ShareControl({
       access={copyId ? <>{access}<CopyId id={copyId} /></> : access}
       openRefusal={publicShare?.openRefusal ?? policyRefusal}
       defaultOpen={defaultOpen}
+      menuOpen={menuOpen}
     />
   );
   return className ? <span className={`inline-flex ${className}`}>{control}</span> : control;
