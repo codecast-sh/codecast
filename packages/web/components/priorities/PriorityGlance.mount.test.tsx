@@ -24,7 +24,7 @@ const line = (tag: string, title: string, state: string, extra: Record<string, u
 const ashot = { mine: false, owner: "Ashot Petrosian", owner_image: null, user_id: "ashotuser" };
 const ITEMS = [
   { row: row(41, "Faster inbox", 1, [], ashot) as any, session: line("helpa", "Profile boot", "working") },
-  { row: row(42, "Calls that work", 2, [], { ...ashot, owner: "Dana Teammate" }) as any, session: line("helpb", "Try AEC", "dormant", { mark: "needs_you" }) },
+  { row: row(42, "Calls that work", 2, [], { ...ashot, owner: "Dana Teammate" }) as any, session: line("helpb", "Try AEC", "dormant", { mark: "needs_you", state: "needs_you" }) },
 ];
 
 describe("HelpingOnStrip", () => {
