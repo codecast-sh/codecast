@@ -1306,7 +1306,7 @@ for real. Sessions with no log row at all are released too and marked "no
 record", since every filing since the log exists has a row.
 
 **Union.** The two Calling projects, Callers & Call Management
-(`/Users/ashot/src/union-mobile/outreach`) and camerons ideas
+(`/Users/codecast/src/union-mobile/outreach`) and camerons ideas
 (`/Users/ec2-user/src/union-mobile`), lose their folders (sd-338, answered
 "well we should do this"). The Calling lead keeps the two projects, their
 tasks and plans, and every session bound to them.
