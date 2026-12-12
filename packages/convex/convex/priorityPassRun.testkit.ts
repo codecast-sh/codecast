@@ -83,7 +83,7 @@ export function stubModel(): ModelStub {
  */
 export async function typedIn(ctx: any, conversation: Id<"conversations">): Promise<void> {
   const conv = await ctx.db.get(conversation);
-  const message = await ctx.db.insert("messages", { conversation_id: conversation, role: "user", content: "", timestamp: 1 } as any);
+  const message = await ctx.db.insert("messages", { conversation_id: conversation, role: "user", content: "", timestamp: 1, ...navPromptField({ role: "user", content: "" }) } as any);
   await ctx.db.insert("user_sends", { user_id: conv.user_id, conversation_id: conversation, message_id: message, timestamp: 1, words: 0, text: "", clipped: false } as any);
 }
 
