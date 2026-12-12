@@ -1,9 +1,9 @@
 // The priorities list's glyphs as registered marks (lib/marks, components/Mark),
 // mounted in jsdom over the list's fixtures. Proves: every glyph a priority's
 // item list draws is a registered mark; the shared icon legend, led by
-// Priorities, lists the ones drawn without their word (a task's state, the
-// ten-day strip); and the ones drawn beside their word (a session item's
-// state, a plan's glyph) are marked labeled, so the legend leaves them out.
+// Priorities, lists the ones drawn without their word: every item's mark (a
+// session's state, a task's state, the plan glyph; an item line says no state
+// word) and the ten-day strip.
 // Every id the priorities UI can name, for every state it can draw, is
 // registered.
 // Run: cd packages/web && bun test --isolate components/priorities/PriorityMarks.mount.test.tsx
@@ -26,7 +26,8 @@ const r = row(31, "Every mark", 1, [
   sess("markask", "Asking session", "needs_you", 1),
   sess("markwork", "Working session", "working", 0),
   task("ct-8101", "A task in progress", "in_progress", "high"),
-  task("ct-8102", "A task not started", "open", "medium"),
+  // Critical, so it is an open line (a medium one folds as low priority, its mark undrawn until opened).
+  task("ct-8102", "A task not started", "open", "high"),
   PL_1075,
 ]);
 
@@ -55,23 +56,20 @@ test("the Priorities legend lists what the list draws without its word, Prioriti
     const groups = legendGroups(readMarks(b, () => true), "Priorities");
     expect(groups[0].group).toBe("Priorities");
     const ids = groups.flatMap((g) => g.rows.map((row) => row.def.id));
-    expect(ids).toEqual(expect.arrayContaining(["priority.ten_days", "task.in_progress", taskStatusMarkId("open")]));
-    // A session item's state and a plan's glyph sit beside their words, so the legend leaves them out.
-    expect(ids).not.toContain("session.working");
-    expect(ids).not.toContain("entity.plan");
+    // An item line says no state word, so every item's mark is in the legend: a session's state and the plan glyph too.
+    expect(ids).toEqual(expect.arrayContaining(["priority.ten_days", "task.in_progress", taskStatusMarkId("open"), "session.working", "entity.plan"]));
   } finally {
     await done();
   }
 }, 60_000);
 
-test("a glyph beside its word is labeled: a session item's state and a plan's glyph; a task's state is not", async () => {
+test("no item mark is labeled: a line says no state word beside its mark", async () => {
   const { b, done } = await openAll();
   try {
     const items = b.querySelector("[data-items]")!;
     const got = marksIn(items);
-    expect(got).toEqual(expect.arrayContaining(["session.needs_you labeled", "session.working labeled", "entity.plan labeled", "task.in_progress", taskStatusMarkId("open")]));
-    expect(got).not.toContain("session.working");
-    expect(got).not.toContain("task.in_progress labeled");
+    expect(got).toEqual(expect.arrayContaining(["session.needs_you", "session.working", "entity.plan", "task.in_progress", taskStatusMarkId("open")]));
+    expect(got.filter((m) => m.endsWith(" labeled"))).toEqual([]);
   } finally {
     await done();
   }
