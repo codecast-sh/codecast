@@ -3,7 +3,7 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import type { Id } from "./_generated/dataModel";
 import { DAY, H, pass, proposal, stubModel, world } from "./priorityPassRun.testkit";
-import { PRIORITY_PASS_SYSTEM } from "./lib/priorityPass";
+import { PRIORITY_PASS_CAPS, PRIORITY_PASS_SYSTEM } from "./lib/priorityPass";
 
 setDefaultTimeout(60_000);
 
@@ -67,6 +67,49 @@ describe("what the model is told about sessions and calls", () => {
     expect(model.prompts[0]).toContain("# Calls they were in since the last pass\n## Call cl-1 · \"Call cl-1\"");
     expect(model.prompts[0]).toContain("- [cl-1.1] Ana ships the grader (cl-1)");
     expect(model.prompts[0]).not.toContain("cl-2");
+  });
+
+  test("a call carries what the person said on it (their turns as lines, short ones left out, a voice key a person named as them counted) and the tasks made from it for them in this workspace", async () => {
+    const { w, call } = await callWorld();
+    const id = await call("cl-1", w.ana, w.now - 2 * H, { speakers: [{ key: "spk:1", user_id: w.ana, source: "person" }, { key: "spk:2", user_id: w.ana, source: "voice" }] });
+    await w.t.run(async (ctx) => {
+      const seg = (seq: number, who: string, text: string) => ctx.db.insert("transcript_segments", { transcript_id: id, seq, speaker_id: who, speaker_name: "x", text, t0: seq * 1_000, t1: seq * 1_000 + 900 } as any);
+      await seg(1, String(w.ana), "Okay.");
+      await seg(2, String(w.ben), "How is the deploy work going?");
+      await seg(3, String(w.ana), "Deploys and change flows are blocking");
+      await seg(4, String(w.ana), "Yeah.");
+      await seg(5, "spk:1", "my other projects right now.");
+      await seg(6, String(w.ben), "Let's pair after.");
+      await seg(7, "spk:2", "A voice match guessed this was Ana.");
+      await seg(8, String(w.ana), "Sounds good, after lunch then.");
+      const task = (short_id: string, assignee: Id<"users">, workspace: string) => ctx.db.insert("tasks", { short_id, title: `Task ${short_id}`, status: "open", assignee: String(assignee), workspace, from_call: id, created_at: 1, updated_at: 1 } as any);
+      await task("ct-1", w.ana, w.team);
+      await task("ct-2", w.ben, w.team);
+      await task("ct-3", w.ana, `user:${w.ana}`);
+    });
+    await w.send(w.ana, w.teamConv, w.now - H, "work");
+    const { input } = await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team });
+    const started = w.now - 2 * H - 30 * 60_000;
+    expect(input.calls[0].said).toEqual([
+      { at: started + 3_000, lines: ["Deploys and change flows are blocking", "my other projects right now."] },
+      { at: started + 8_000, lines: ["Sounds good, after lunch then."] },
+    ]);
+    expect(input.calls[0].tasks).toEqual([{ short_id: "ct-1", title: "Task ct-1", status: "open" }]);
+    await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team });
+    expect(model.prompts[0]).toContain("Deploys and change flows are blocking my other projects right now.\n- ");
+    expect(model.prompts[0]).toContain('Tasks made from it for them: ct-1 "Task ct-1" (open)');
+  });
+
+  test("words and tasks are read only for the calls a prompt shows, the newest", async () => {
+    const { w, call } = await callWorld();
+    const n = PRIORITY_PASS_CAPS.calls + 1;
+    for (let i = 0; i < n; i++) {
+      const id = await call(`cl-${i}`, w.ana, w.now - (2 * H + (n - i) * 60_000));
+      await w.t.run((ctx) => ctx.db.insert("transcript_segments", { transcript_id: id, seq: 1, speaker_id: String(w.ana), speaker_name: "x", text: `I said this on call ${i}.`, t0: 0, t1: 1 } as any));
+    }
+    await w.send(w.ana, w.teamConv, w.now - H, "work");
+    const { input } = await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team });
+    expect(input.calls.map((c: any) => [c.id, !!c.said])).toEqual(Array.from({ length: n }, (_, i) => [`cl-${i}`, i > 0]));
   });
 
   test("only calls the whole team may read: not a private huddle, not a people room, a recording only once shared", async () => {
