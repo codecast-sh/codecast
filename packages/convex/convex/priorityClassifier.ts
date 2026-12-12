@@ -18,6 +18,7 @@ import { sessionVisibility } from "./lib/prioritySessionVisibility";
 import { classifierOn, classifierReads, classifierWorkspaces, rerunUnassigned } from "./lib/priorityClassifierHook";
 import { notMaterial } from "./lib/priorityFixSessions";
 import { personTyped } from "./lib/priorityPassSchedule";
+import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import {
   CLASSIFIER_CAPS,
   classifierPriorities,
@@ -34,6 +35,8 @@ const self = (internal as any).priorityClassifier;
 
 /** The newest sessions under one priority read for its examples. */
 const EXAMPLES_READ = 20;
+/** The newest task links of one priority read to fill its share of tasks (four times what it shows). */
+const TASKS_READ = 4 * CLASSIFIER_CAPS.tasks;
 /** The newest typed messages of the session read. */
 const TYPED_READ = 8;
 const CALL_TIMEOUT_MS = 60_000;
@@ -55,7 +58,8 @@ export async function classifierTasks(ctx: { db: any }, shortIds: Iterable<strin
     if (!t || t.workspace !== workspace) continue;
     const plan = await titleOf(t.plan_id, true);
     const project = await titleOf(t.project_id, false);
-    out.set(short_id, { short_id, title: t.title, status: t.status, ...(plan ? { plan } : {}), ...(project ? { project } : {}) });
+    const at = isTerminalTaskStatus(t.status) ? t.closed_at ?? t.updated_at : t.created_at;
+    out.set(short_id, { short_id, title: t.title, status: t.status, at, ...(plan ? { plan } : {}), ...(project ? { project } : {}) });
   }
   return out;
 }
@@ -81,7 +85,8 @@ async function candidatesFor(ctx: { db: any }, userId: Id<"users">, workspaces: 
       .filter((q: any) => q.neq(q.field("priority_across"), true)).take(EXAMPLES_READ);
     const examples: Doc<"conversations">[] = [];
     for (const c of held) if ((await vis.workspaceOf(c)) === p.workspace) examples.push(c);
-    const linked = (p.refs ?? []).flatMap((r) => (r.kind === "task" ? [{ short_id: r.id }] : []));
+    // Its newest links, enough to fill its share (classifierTaskShare) from: a priority can link hundreds.
+    const linked = (p.refs ?? []).flatMap((r) => (r.kind === "task" ? [{ short_id: r.id }] : [])).slice(-TASKS_READ);
     withSessions.push({ ...p, tasks: linked, sessions: examples.map((c) => ({ title: c.title ?? "" })) });
     // A priority's tasks are read in its own workspace.
     const unread = linked.flatMap((t) => (tasks.has(t.short_id) ? [] : [t.short_id]));
