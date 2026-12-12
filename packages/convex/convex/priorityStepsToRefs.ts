@@ -2,11 +2,11 @@
 // plans live in its `refs`. Two page types, run in order:
 //
 // priorities: for each priority still holding `steps` or `step_key_max`, the
-// task refs of its live (not dropped) milestones go into `refs`, each once and
-// after any already there, linked by "person" when the person set anything on
+// task refs of its live (not dropped) milestones whose task is in its
+// workspace go into `refs`, each once and after any already there, linked by "person" when the person set anything on
 // the milestone (its tier, title or done state) and by "pass" otherwise. Each
 // plan the old attribution rules gave the priority or one of its milestones
-// (priorityDerive attributePlans) becomes a plan ref by "pass". A milestone's
+// (priorityDerive attributePlans) and in its workspace becomes a plan ref by "pass". A milestone's
 // session ref whose conversation (the owner's own) is on no priority is mapped
 // to this one, as the pass would have, unless the person said it is not part
 // of this priority, it sits in another workspace, or the priority is merged. Then `steps` and `step_key_max` are
@@ -55,7 +55,7 @@ function planFacts(plan: Doc<"plans">): PlanFacts {
 
 const personSet = (s: Step) => s.tier_set_by === "person" || s.title_set_by === "person" || s.done_set_by === "person";
 
-/** The refs a priority's milestones give it, after any it has: their tasks, then the plans the old rules attributed. */
+/** The refs a priority's milestones give it, after any it has: their tasks, then the plans the old rules attributed, each only when its row is in the priority's workspace. */
 async function refsFromSteps(ctx: { db: any }, p: Doc<"priorities">): Promise<PriorityLinkRef[]> {
   const out: PriorityLinkRef[] = [...(p.refs ?? [])];
   const add = (r: PriorityLinkRef) => {
@@ -68,12 +68,13 @@ async function refsFromSteps(ctx: { db: any }, p: Doc<"priorities">): Promise<Pr
     const plans: Array<string | null> = [];
     for (const ref of s.refs) {
       if (ref.kind !== "task") continue;
-      add({ kind: "task", id: ref.id, by: personSet(s) ? "person" : "pass" });
       const task: Doc<"tasks"> | null = await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", ref.id)).first();
-      const id = task?.plan_id ? String(task.plan_id) : null;
+      if (!task || task.workspace !== p.workspace) continue;
+      add({ kind: "task", id: ref.id, by: personSet(s) ? "person" : "pass" });
+      const id = task.plan_id ? String(task.plan_id) : null;
       if (id && !facts.has(id)) {
         const plan: Doc<"plans"> | null = await ctx.db.get(id as Id<"plans">);
-        if (plan) facts.set(id, planFacts(plan));
+        if (plan?.workspace === p.workspace) facts.set(id, planFacts(plan));
       }
       plans.push(id && facts.has(id) ? id : null);
     }

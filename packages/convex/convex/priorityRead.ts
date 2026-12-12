@@ -325,7 +325,9 @@ const isLive = (state: PrioritySessionState) => state !== "done" && state !== "k
  * session is, likewise. Filed here is what says the person typed in it (the
  * classifier and the pass file only those, lib/priorityPassSchedule
  * personTyped), and no cheaper stored signal says so; any other session
- * leaves the task or plan its own row. A session appears once. Without
+ * leaves the task or plan its own row. A session appears once. A task or plan
+ * outside the priority's workspace never shows, its owner's view included: a
+ * ref can outlive the owner's access to it (a team they left). Without
  * `refs` (a list's rows past its link caps) no task or plan is read.
  */
 async function itemsFor(r: Reader, reads: LinkReads, p: Priority, refs: PriorityLinkRef[] | null, mapped: number, now: number): Promise<PriorityItem[]> {
@@ -356,14 +358,14 @@ async function itemsFor(r: Reader, reads: LinkReads, p: Priority, refs: Priority
   for (const ref of refs ?? []) {
     if (ref.kind === "task") {
       const t = await reads.task(ref.id);
-      if (!t) continue;
+      if (t?.workspace !== p.workspace) continue;
       const owner = await listable(reads, await reads.owner(t));
       if (standsIn(owner)) await addSession(owner, { task: t.short_id, task_status: t.status, task_priority: t.priority });
       else others.push({ kind: "task", id: String(t._id), short_id: t.short_id, title: t.title, state: taskState(t), last_active_at: roundActive(t.updated_at), status: t.status, priority: t.priority, critical: isCriticalTask(t), created_at: t.created_at, by: ref.by });
       continue;
     }
     const plan = await reads.plan(ref.id);
-    if (!plan) continue;
+    if (plan?.workspace !== p.workspace) continue;
     const current = await listable(reads, plan.current_session_id ? await reads.conv(String(plan.current_session_id)) : null);
     if (standsIn(current)) await addSession(current, { plan: plan.short_id });
     else others.push({ kind: "plan", id: String(plan._id), short_id: plan.short_id, title: plan.title, state: planState(plan), last_active_at: roundActive(plan.updated_at), status: plan.status, done: plan.progress?.done ?? 0, total: plan.progress?.total ?? plan.task_ids?.length ?? 0, by: ref.by });
@@ -375,20 +377,21 @@ async function itemsFor(r: Reader, reads: LinkReads, p: Priority, refs: Priority
  * The sessions a priority's links reach without holding them, handed to
  * `add`: each linked task's owning session and its newest LINK_TASK_SESSIONS
  * sessions, and each linked plan's current session, as ids, unread, since a
- * count needs only that. historyFor counts their typing.
+ * count needs only that; only for a task or plan in the priority's workspace,
+ * as itemsFor shows them. historyFor counts their typing.
  */
-export async function refReach(reads: LinkReads, refs: PriorityLinkRef[], add: (c: string) => Promise<void>) {
+export async function refReach(reads: LinkReads, p: Pick<Priority, "workspace">, refs: PriorityLinkRef[], add: (c: string) => Promise<void>) {
   for (const ref of refs) {
     if (ref.kind === "task") {
       const task = await reads.task(ref.id);
-      if (!task) continue;
+      if (task?.workspace !== p.workspace) continue;
       const owner = await reads.owner(task);
       if (owner) await add(String(owner._id));
       for (const cid of (task.conversation_ids ?? []).slice(-LINK_TASK_SESSIONS)) await add(String(cid));
       continue;
     }
     const plan = await reads.plan(ref.id);
-    if (plan?.current_session_id) await add(String(plan.current_session_id));
+    if (plan?.workspace === p.workspace && plan.current_session_id) await add(String(plan.current_session_id));
   }
 }
 
