@@ -21,7 +21,7 @@ const INTERNAL = never("internal: engine or sync plumbing, never a user gesture"
 const DRAFT = never("draft: unsent text or a pick on an unsent session, changed back in the same field");
 // The person's own call on a priority (store/prioritiesSlice): the server marks
 // the field as theirs, and no verb hands it back to the pass that set it before.
-const PRIORITY = never("priority control: a rank, tier or set aside becomes the person's own, and the server has no verb to give it back to the pass; the same control sets it again");
+const PRIORITY = never("priority control: a rank, tier, stash, snooze or close becomes the person's own, and the server has no verb to give it back to the pass; the same control sets it again");
 // A check-off's undo is written by hand (lib/priorityWrites): the server's echo
 // stamps its own done_at, so the generic guard would read every undo as changed since.
 const PRIORITY_DONE = never("priority done: a check-off records its own undo (lib/priorityWrites), whose verbs (undoStepDone, undoDone) put back what it replaced; recording the action too would undo it twice");
@@ -292,6 +292,9 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   setPriorityStepTier: PRIORITY,
   setPriorityAside: PRIORITY,
   restorePriority: PRIORITY,
+  closePriority: PRIORITY,
+  snoozePriority: PRIORITY,
+  archivePriority: never("priority control: Hide records its own Undo on its receipt (components/priorities/controls hideFromTimeline)"),
   setPriorityStepDone: PRIORITY_DONE,
   renamePriorityTitle: PRIORITY,
   renamePriorityStep: PRIORITY,
@@ -303,7 +306,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   dropPriorityStep: never("priority control: a dropped milestone stays a tombstone the pass sees, and the server has no verb to bring it back; the drop is confirmed first"),
   mergePriority: never("priority control: a merge moves milestones, sessions and corrections and the server has no unmerge; the merge is confirmed first"),
   correctPriority: never("correction: the page lists it with its own delete"),
-  deletePriorityCorrection: never("correction: a deleted correction is written again from Correct…"),
+  deletePriorityCorrection: never("correction: a deleted correction is written again with `cast priorities correct`"),
   runPriorities: MACHINE,
   snoozeWalkie: SETTINGS,
   updateNotificationSettings: SETTINGS,

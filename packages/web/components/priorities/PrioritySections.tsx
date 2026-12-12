@@ -1,7 +1,7 @@
 // /priorities' sections as lib/prioritySections sectionItems lays them out,
 // one flat keyed list: a heading per workspace or person, a subheading per
-// person or workspace inside it, each group's priorities, and "Set aside and
-// quiet n" as each group's last row (completed ones are the timeline's,
+// person or workspace inside it, each group's priorities, then its
+// "Sleeping n" and "Stashed n" folds (completed ones are the timeline's,
 // CompletedTimeline). Faces, workspace icons and ranks share the rank column;
 // every heading and priority title starts at the text edge after it
 // (lib/priorityList RANK_COLUMN, TEXT_EDGE). A heading is drawn as the inbox
@@ -95,21 +95,22 @@ function Heading({ mark, name, count, top, gap, level, layout, folded, onFold, f
   );
 }
 
-/** A group's set-aside and quiet priorities, folded, starting at the title edge (past the face column in Workspace grouping). */
-function PastFold({ rows, block, layout, face, group, open, onToggle }: { rows: PriorityRow[]; block: BlockOf; layout: ListLayout; face?: boolean; group: string; open: boolean; onToggle: () => void }) {
+/** A group's sleeping priorities, or its stashed and quiet ones, folded under a heading with the sessions' own mark (dormant, stashed). */
+function PastFold({ rows, fold, block, layout, face, group, open, onToggle }: { rows: PriorityRow[]; fold: "sleeping" | "stashed"; block: BlockOf; layout: ListLayout; face?: boolean; group: string; open: boolean; onToggle: () => void }) {
+  const sleeping = fold === "sleeping";
   return (
     // Not a priority: the list counts its rows, the fold's own list counts what it holds.
-    <div role="presentation" data-past-priorities data-priority-group={group}>
+    <div role="presentation" {...(sleeping ? { "data-sleeping-priorities": "" } : { "data-past-priorities": "" })} data-priority-group={group}>
       <button
         type="button"
-        data-past-toggle
+        {...(sleeping ? { "data-sleeping-toggle": "" } : { "data-past-toggle": "" })}
         aria-expanded={open}
         onClick={onToggle}
         className={cn(RANK_COLUMN[layout], "mt-1 min-h-8 w-full items-center rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-sol-text-dim/60 [@media(pointer:coarse)]:min-h-11")}
       >
-        <span className="flex justify-center"><SessionStatusMark status="stashed" /></span>
+        <span className="flex justify-center"><SessionStatusMark status={sleeping ? "dormant" : "stashed"} /></span>
         <span className="flex min-w-0 items-center gap-2">
-          <span className="text-ui font-semibold text-sol-text-muted">Stashed</span>
+          <span className="text-ui font-semibold text-sol-text-muted">{sleeping ? "Sleeping" : "Stashed"}</span>
           <span className="shrink-0 text-meta tabular-nums text-sol-text-dim">{rows.length}</span>
           <span aria-hidden className="h-px min-w-4 flex-1 bg-sol-border/60" />
           <ChevronDown aria-hidden className={cn("size-3.5 shrink-0 text-sol-text-dim transition-transform", !open && "-rotate-90")} />
@@ -148,7 +149,7 @@ export function PrioritySections({ items, face, block, layout, folded, onFold, a
   onFold: (heading: string) => void;
   /** A heading sectionItems gives no count (a group inside a section): its active priorities, by its key. */
   activeCounts: ReadonlyMap<string, number>;
-  /** The "Set aside and quiet" folds open, by their item key. */
+  /** The Sleeping and Stashed folds open, by their item key. */
   openPast: ReadonlySet<string>;
   onTogglePast: (key: string) => void;
   /** The keyboard focus's key (usePriorityFocus). */
@@ -162,7 +163,7 @@ export function PrioritySections({ items, face, block, layout, folded, onFold, a
       {items.map((item) => {
         if (item.kind === "row") return block(item.row, item.face ? { face: true } : undefined);
         if (item.kind === "past") {
-          return <PastFold key={item.key} rows={item.rows} block={block} layout={layout} face={face} group={item.key.slice(0, -"/past".length)} open={openPast.has(item.key)} onToggle={() => onTogglePast(item.key)} />;
+          return <PastFold key={item.key} rows={item.rows} fold={item.fold} block={block} layout={layout} face={face} group={item.key.slice(0, item.key.lastIndexOf("/"))} open={openPast.has(item.key)} onToggle={() => onTogglePast(item.key)} />;
         }
         const top = item.level === "section";
         // Sections space themselves from each other, never from the toolbar before the first.
