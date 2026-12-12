@@ -8,7 +8,7 @@ import { moveCorrections } from "./priorityPassRun";
 import { moveMergedSessionsNow, sessionMover } from "./priorityPassSessions";
 import { activeGroup, positionsOf } from "./lib/priorityGroup";
 import { passActivity, passOn } from "./lib/priorityPassSchedule";
-import { addRefs } from "./lib/priorityLinks";
+import { addRefs, settleStatus } from "./lib/priorityLinks";
 import type { PriorDone, PriorityCorrection, PriorityRow } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
 import { type Ctx, OWN_SCAN_READ, type Priority, type Result, correctionOut, echo, owned } from "./priorityRead";
@@ -101,6 +101,8 @@ export async function doSetAside(ctx: Ctx, viewer: Id<"users">, shortId: string,
     last_active_at: Math.max(p.last_active_at, now),
     person_pos: undefined, ai_rank: lastPriorityKey(await activeGroup(ctx, viewer, p.workspace)), updated_at: now,
   });
+  // Back as the pass's: its tasks may have finished it while it was set aside.
+  await settleStatus(ctx, p._id);
   return echo(ctx, viewer, p._id);
 }
 
@@ -161,6 +163,8 @@ export async function doUndoPriorityDone(ctx: Ctx, viewer: Id<"users">, shortId:
     snoozed_until: prior.snoozed_until,
     updated_at: Date.now(),
   });
+  // The status it goes back to may be the pass's: its tasks then decide it again.
+  await settleStatus(ctx, p._id);
   return echo(ctx, viewer, p._id);
 }
 
