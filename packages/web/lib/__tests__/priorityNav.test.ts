@@ -150,6 +150,22 @@ describe("listedItems", () => {
     const few = buildModels([row("p8", { items: open.slice(0, 2) })], undefined, () => undefined, lastDays(10, NOW))[0];
     expect(listedItems(few)).toBe(few.open);
   });
+
+  test("a session that needs you is never cut: every one is drawn, then the rest fill to LIST_ITEMS, in the model's order", () => {
+    // Seven open items: five tasks and two sessions that need you.
+    const open = [...Array.from({ length: 5 }, (_, i) => task(`ct-${i}`, "open", i + 1)), session("s1", "needs_you", 50), session("s2", "needs_you", 60)];
+    const m = buildModels([row("p9", { items: open })], undefined, () => undefined, lastDays(10, NOW))[0];
+    const order = m.open.map((i) => i.short_id);
+    // Both asking sessions, then the first three of the rest, kept in the model's order.
+    const rest = order.filter((id) => !id.startsWith("s")).slice(0, 3);
+    expect(listedItems(m).map((i) => i.short_id)).toEqual(order.filter((id) => id.startsWith("s") || rest.includes(id)));
+    expect(listedItems(m)).toHaveLength(LIST_ITEMS);
+    expect(listedItems(m).filter((i) => i.state === "needs_you")).toHaveLength(2);
+    // More asking sessions than LIST_ITEMS: all of them, nothing else.
+    const many = Array.from({ length: LIST_ITEMS + 1 }, (_, i) => session(`n${i}`, "needs_you", i + 1));
+    const mm = buildModels([row("p10", { items: [task("ct-x", "open", 0.5), ...many] })], undefined, () => undefined, lastDays(10, NOW))[0];
+    expect(listedItems(mm).map((i) => i.short_id).sort()).toEqual(many.map((i) => i.short_id).sort());
+  });
 });
 
 describe("focusAction", () => {

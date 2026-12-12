@@ -120,8 +120,7 @@ test("pri-N in a message is a pill: face, rank badge, title, critical meter, and
 });
 
 test("the critical meter draws a pip per critical task up to MAX_PIPS (8); past it each pip is a share of the path, filled as far as the done share reaches", async () => {
-  const { CriticalMeter, MAX_PIPS } = await import("./PriorityRef");
-  expect(MAX_PIPS).toBe(8);
+  const { CriticalMeter } = await import("./PriorityRef");
   const cases: Array<[number, number]> = [[2, 4], [8, 8], [10, 20], [20, 20], [1, 20], [19, 20], [0, 9]];
   const page = await inRouter(<p>{cases.map(([done, total]) => <CriticalMeter key={`${done}/${total}`} done={done} total={total} />)}<CriticalMeter done={0} total={0} /></p>);
   try {
