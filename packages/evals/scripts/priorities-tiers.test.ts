@@ -144,10 +144,10 @@ describe('buildCases', () => {
 });
 
 describe('task priorities', () => {
-  test('medium with no priority change is the default; anything else was set', () => {
-    expect(taskFacts({ priority: 'medium', history: "[{'action': 'updated', 'field': 'status'}]" }).preset).toBe(false);
-    expect(taskFacts({ priority: 'medium', history: "[{'action': 'updated', 'field': 'priority', 'new_value': 'medium'}]" }).preset).toBe(true);
-    expect(taskFacts({ priority: 'high', history: [] }).preset).toBe(true);
+  test("a person's choice stands: a human-created task or a priority edit; an agent's create-time value is a default", () => {
+    expect(taskFacts({ priority: 'high', source: 'agent', history: "[{'action': 'updated', 'field': 'status'}]" }).preset).toBe(false);
+    expect(taskFacts({ priority: 'medium', source: 'agent', history: "[{'action': 'updated', 'field': 'priority', 'new_value': 'medium'}]" }).preset).toBe(true);
+    expect(taskFacts({ priority: 'low', source: 'human', history: [] }).preset).toBe(true);
   });
   const withFacts = kase([
     { ...unit('task', 'ct-1', 'critical'), task: { priority: 'high', preset: true, closed_at: null } },
