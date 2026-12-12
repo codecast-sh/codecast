@@ -27,7 +27,7 @@ import { Mark } from "../Mark";
 import { taskVisual } from "../TaskStatusBadge";
 import { taskStatusMarkId } from "../../lib/marks/work";
 import { useSessionLabel } from "../../hooks/useSessionLabel";
-import { RANK_COLUMN, ageLabel, itemAgeAt, sessionRowStatus, shownItems, type ItemLine, type PriorityModel } from "../../lib/priorityList";
+import { RANK_COLUMN, ageLabel, itemAgeAt, localDayKey, sessionRowStatus, shownItems, type ItemLine, type PriorityModel } from "../../lib/priorityList";
 import { itemsTimeline } from "../../lib/priorityTimeline";
 import { rowActivity } from "../../lib/railActivity";
 import type { ShippingActivity } from "@codecast/shared/contracts/sessionActivity";
@@ -101,12 +101,12 @@ export const ItemList = memo(function ItemList({ model, limit, kbFocus, focusSes
   }
   // One fold line: "15 more" to the page, then the counts that open in place: "15 more, 59 done, 13 low priority".
   const parts: Array<[string, ReactNode]> = [];
-  if (more > 0 || cut) parts.push(["more", <Link data-items-more href={priorityHref(row.short_id)} className={SMALL}>{more > 0 ? `${more} more` : "More on its page"}</Link>]);
+  if (more > 0 || cut) parts.push(["more", <Link key="more" data-items-more href={priorityHref(row.short_id)} className={SMALL}>{more > 0 ? `${more} more` : "More on its page"}</Link>]);
   // The chevron marks a count as opening in place; it leads the line only when a count does (after "N more" it reads as a separator).
   const chevron = parts.length === 0;
   if (foldDone && done.length > 0) {
     parts.push(["done", (
-      <button type="button" data-items-done aria-expanded={doneOpen} onClick={() => setDoneOpen((o) => !o)} className={SMALL}>
+      <button key="done" type="button" data-items-done aria-expanded={doneOpen} onClick={() => setDoneOpen((o) => !o)} className={SMALL}>
         {chevron && <ChevronRight aria-hidden className={cn("size-3 transition-transform", doneOpen && "rotate-90")} />}
         {done.length} done
       </button>
@@ -114,7 +114,7 @@ export const ItemList = memo(function ItemList({ model, limit, kbFocus, focusSes
   }
   if (foldDone && low.length > 0) {
     parts.push(["low", (
-      <button type="button" data-items-low-fold aria-expanded={lowOpen} onClick={() => setLowOpen((o) => !o)} className={SMALL}>
+      <button key="low" type="button" data-items-low-fold aria-expanded={lowOpen} onClick={() => setLowOpen((o) => !o)} className={SMALL}>
         {chevron && done.length === 0 && <ChevronRight aria-hidden className={cn("size-3 transition-transform", lowOpen && "rotate-90")} />}
         {low.length} low priority
       </button>
@@ -144,7 +144,9 @@ const closedUnfinished = (item: ItemLine) => (item.kind === "task" ? item.status
 
 /** A page's completed items as the Completed timeline draws them (components/priorities/timelineParts): its header, then each local day's items on the spine, newest first. */
 function DoneTimeline({ done, line }: { done: readonly ItemLine[]; line: (item: ItemLine) => ReactNode }) {
-  const t = useMemo(() => itemsTimeline(done), [done]);
+  // Its own clock, waking only when the local day turns, so Today and Yesterday move at midnight.
+  const now = useNowWhen(localDayKey, 60_000);
+  const t = useMemo(() => itemsTimeline(done, now), [done, now]);
   const newest = t.days[0]?.entries[0]?.item;
   return (
     <section data-items-done-list data-items-timeline aria-label="Completed" className="mt-5">
