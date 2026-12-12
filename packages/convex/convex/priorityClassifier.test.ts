@@ -540,6 +540,14 @@ describe('"new" and the re-run', () => {
     expect(await classifications(w, w.teamConv)).toMatchObject([{ status: "new" }]);
   });
 
+  test("a settle in the shape from before milestones went (a step beside the priority) places the session and ignores the step", async () => {
+    const w = await classifierWorld();
+    const ask = await w.t.run((ctx) => ctx.db.insert("priority_classifications", { user_id: w.ana, workspace: w.team, conversation_id: w.teamConv, at: Date.now(), trigger: "title", status: "pending", model: "m", held_usd: 0 } as any));
+    expect(await w.t.mutation(fn.priorityClassifier.settle, { classification_id: ask, cost_usd: 0, choice: { priority: "pri-1", step: "s2" } })).toBe("placed");
+    const row = await w.t.run((ctx) => ctx.db.get(ask));
+    expect([row?.priority_id, row?.step_key]).toEqual([w.grader, undefined]);
+  });
+
   test("a pass's new priority asks again, after RERUN_DELAY_MS, about the sessions still unassigned, once each", async () => {
     const w = await classifierWorld();
     model.reply = () => answer("new");
