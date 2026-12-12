@@ -159,19 +159,28 @@ export const personHeld = (p: { status: string; status_set_by?: string | null; a
 
 /**
  * The status a priority's critical path gives it: done once it has a critical
- * task and every one is done, active again once one reopens or a new one is
- * linked. A done priority with no critical task at all (one finished before
- * milestones went) stays done: only an open critical task reopens it. A
- * sleeping one is done like any other once its path is (the server ends its
- * snooze). Null when the status stands: set aside, merged, hidden from the
- * timeline, or the person's own (their done or close, or their reopening of
- * one the path marked done). The server writes it (convex lib/priorityLinks
- * settleStatus).
+ * task and every one is done; a done one active again only once its path got
+ * worse than the counts it last settled at (`critical_done`, `critical_total`):
+ * more of its critical tasks open than then, which a critical task linked open,
+ * reopened or tiered up does. Closing, dropping, unlinking or tiering down a
+ * task never reopens it. One whose counts were never stored (finished before
+ * they were kept, by the milestone rules) takes the path it has now as that
+ * baseline, so open work the old rules left on a finished priority never
+ * reopens it. A new priority is done only with every critical task done, so
+ * for it this is the plain rule. A sleeping one is done like any other once its
+ * path is (the server ends its snooze). Null when the status stands: set
+ * aside, merged, hidden from the timeline, or the person's own (their done or
+ * close, or their reopening of one the path marked done). The server writes it
+ * (convex lib/priorityLinks settleStatus).
  */
-export function pathStatus(p: { status: string; status_set_by?: string | null; archived?: boolean | null }, path: Pick<CriticalPath, "done" | "total">): "done" | "active" | null {
+export function pathStatus(
+  p: { status: string; status_set_by?: string | null; archived?: boolean | null; critical_done?: number | null; critical_total?: number | null },
+  path: Pick<CriticalPath, "done" | "total">,
+): "done" | "active" | null {
   if (p.status === "set_aside" || p.status === "merged" || p.status_set_by === "person" || p.archived) return null;
   if (path.total > 0 && path.done === path.total) return p.status === "done" ? null : "done";
-  return p.status === "done" && path.done < path.total ? "active" : null;
+  if (p.status !== "done" || p.critical_total == null) return null;
+  return path.total - path.done > p.critical_total - (p.critical_done ?? 0) ? "active" : null;
 }
 
 // ── What the priorities API returns (convex/priorities.ts) ──

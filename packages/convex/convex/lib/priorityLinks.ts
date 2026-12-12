@@ -132,19 +132,20 @@ export async function criticalPathOf(ctx: Ctx, p: Pick<Priority, "refs" | "works
  * was; only once the pass has since ended that place does it come back after
  * every active one. Never a set-aside, merged, or person-held status. A
  * sleeping one that finishes is done, its snooze ended: nothing is left to wake for.
- * With `keepDone` a done one stays done whatever its path says (its counts and
- * done time still follow). Returns the status its path gives (pathStatus),
- * written or held back.
+ * A done one reopens only when its path got worse than its stored counts
+ * (pathStatus), so the counts are always written, the first settle of one that
+ * never had them included: they are the baseline the next settle compares
+ * against. Returns the status change it made.
  */
-export async function settleStatus(ctx: Ctx, priorityId: Id<"priorities">, { keepDone = false }: { keepDone?: boolean } = {}): Promise<"done" | "active" | null> {
+export async function settleStatus(ctx: Ctx, priorityId: Id<"priorities">): Promise<"done" | "active" | null> {
   const p: Priority | null = await ctx.db.get(priorityId);
   if (!p || p.status === "merged") return null;
   const path = await criticalPathOf(ctx, p);
-  const counts = path.done !== (p.critical_done ?? 0) || path.total !== (p.critical_total ?? 0) ? { critical_done: path.done, critical_total: path.total } : {};
+  const counts = p.critical_total == null || path.done !== (p.critical_done ?? 0) || path.total !== p.critical_total ? { critical_done: path.done, critical_total: path.total } : {};
   const next = pathStatus(p, path);
   const now = Date.now();
   if (next === "done") await ctx.db.patch(p._id, { ...counts, status: "done", done_at: path.done_at ?? now, snoozed_until: undefined, updated_at: now });
-  else if (next === "active" && !keepDone) {
+  else if (next === "active") {
     const placed = p.person_pos != null || p.ai_rank != null;
     const ai_rank = placed ? p.ai_rank : lastPriorityKey(await activeGroup(ctx, p.user_id, p.workspace));
     await ctx.db.patch(p._id, { ...counts, status: "active", done_at: undefined, ai_rank, updated_at: now });

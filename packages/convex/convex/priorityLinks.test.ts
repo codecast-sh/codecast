@@ -139,6 +139,20 @@ describe("a finished critical path finishes its priority at once, without waitin
     }
   });
 
+  test("a done priority whose open critical work it settled at shrinks stays done; one reopening a critical task reopens it", async () => {
+    const { t, p1, ct1, ct3 } = await world();
+    // Done with ct-11 and ct-13 open, as the milestone rules left some: those are its baseline.
+    await t.run((ctx: any) => ctx.db.patch(p1, { status: "done", done_at: NOW - H, critical_done: 0, critical_total: 2 }));
+    // Tiering one down and closing the other only shrink its open work.
+    await update(t, ct1, { priority: "medium", updated_at: NOW });
+    expect(await rowOf(t, p1)).toMatchObject({ status: "done", critical_done: 0, critical_total: 1 });
+    await close(t, ct3, NOW - H);
+    expect(await rowOf(t, p1)).toMatchObject({ status: "done", critical_done: 1, critical_total: 1 });
+    // ct-13 reopened: more open than it settled at.
+    await update(t, ct3, { status: "open", updated_at: NOW });
+    expect(await rowOf(t, p1)).toMatchObject({ status: "active", critical_done: 0, critical_total: 1 });
+  });
+
   test("a priority with no critical task is never finished by it, and one already done stays done", async () => {
     const { t, p1, ct1, ct3 } = await world();
     await update(t, ct1, { priority: "medium" });
