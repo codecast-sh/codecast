@@ -12,7 +12,7 @@ import crons from "./crons";
 import { performSetThreadState } from "./conversations";
 import { patchTask } from "./lib/taskWrite";
 import { priorityPassRequest } from "./lib/priorityPass";
-import { PASS_AFTER_CALL_MS, PASS_DEBOUNCE_MS, PASS_MAX_WAIT_MS, passActivity, passOn } from "./lib/priorityPassSchedule";
+import { PASS_AFTER_CALL_MS, PASS_DEBOUNCE_MS, PASS_MAX_WAIT_MS, isWorker, passActivity, passOn } from "./lib/priorityPassSchedule";
 import { askClassifier, classifierOn } from "./lib/priorityClassifierHook";
 import { inheritLink, linkFromPlan, linkFromTask, linkSession, linkedTaskMoved } from "./lib/priorityLinks";
 import { passAllowedAt } from "./priorityPassSchedule";
@@ -235,6 +235,19 @@ describe("only a correction asks for a pass between daily passes", () => {
     expect((await w.t.run((ctx) => passTiming(ctx, w.ana, w.team, before))).next_pass_at).toBe(before + MIN);
     await askAt(w, before - 2 * H);
     expect((await w.t.run((ctx) => passTiming(ctx, w.ana, w.team, before - 2 * H))).next_pass_at).toBe(before - 2 * H + PASS_DEBOUNCE_MS);
+  });
+});
+
+describe("a worker", () => {
+  test("is a Task-tool subagent, or a session another session started that no person took over; a fork is not", () => {
+    const parent = "conversations_p" as Id<"conversations">;
+    expect([
+      { is_subagent: true },
+      { parent_conversation_id: parent },
+      { parent_conversation_id: parent, parent_released_at: 1 },
+      { parent_conversation_id: parent, parent_message_uuid: "u-1" },
+      {},
+    ].map((c) => isWorker(c as any))).toEqual([true, true, false, false, false]);
   });
 });
 
