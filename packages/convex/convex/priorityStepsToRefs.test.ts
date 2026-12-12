@@ -115,6 +115,31 @@ describe("priorityStepsToRefs", () => {
     expect((await get(t, b)).priority_id).toEqual(p1);
   });
 
+  test("a session in another workspace, or named by a merged priority's milestone, is mapped nowhere", async () => {
+    const t = convexTest(schema, allModules);
+    const { team, other, merged } = await t.run(async (ctx) => {
+      const ada = await ctx.db.insert("users", { name: "Ada" } as any);
+      const acme = await ctx.db.insert("teams", { name: "Acme", created_at: NOW } as any);
+      await ctx.db.insert("team_memberships", { user_id: ada, team_id: acme, role: "member", joined_at: 1 } as any);
+      const conv = (short_id: string, fields: Record<string, unknown> = {}) => ctx.db.insert("conversations", {
+        user_id: ada, agent_type: "claude_code", session_id: `sess-${short_id}`, short_id, title: short_id, started_at: NOW, updated_at: NOW, message_count: 1, is_private: true, status: "active", ...fields,
+      } as any);
+      const team = await conv("jx7t", { team_id: acme, is_private: false, team_visibility: "full" });
+      const other = await conv("jx7m");
+      const pri = (short_id: string, status: string, steps: unknown[]) => ctx.db.insert("priorities", {
+        user_id: ada, workspace: `user:${ada}`, short_id, title: short_id, summary: "", status, steps, step_key_max: 1,
+        first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW, session_count: 0,
+      } as any);
+      await pri("pri-1", "active", [step("s1", [{ kind: "session", id: "jx7t" }])]);
+      const merged = await pri("pri-2", "merged", [step("s1", [{ kind: "session", id: "jx7m" }])]);
+      return { team, other, merged };
+    });
+    expect(await runAll(t, false)).toContainEqual(expect.objectContaining({ kind: "priorities", sessions_mapped: 0 }));
+    expect((await get(t, team)).priority_id).toBeUndefined();
+    expect((await get(t, other)).priority_id).toBeUndefined();
+    expect((await get(t, merged)).session_count).toBe(0);
+  });
+
   test("a second run changes nothing", async () => {
     const { t, p1 } = await world();
     await runAll(t, false);
