@@ -62,17 +62,17 @@ export function ObjectHeader({ type, shortId, refId, link, title, menu, actions,
         headerRight: () => (
           <RNView style={styles.headerButtons}>
             {actions?.map((a) => (
-              <TouchableOpacity key={a.testID} onPress={a.onPress} hitSlop={8} accessibilityRole="button" accessibilityLabel={a.label} testID={a.testID}>
+              <TouchableOpacity key={a.testID} onPress={a.onPress} style={styles.headerButton} accessibilityRole="button" accessibilityLabel={a.label} testID={a.testID}>
                 <FontAwesome name={a.icon} size={18} color={Theme.textMuted} />
               </TouchableOpacity>
             ))}
             {url && !shareInMenu && (
-              <TouchableOpacity onPress={() => shareLink(url)} hitSlop={8} accessibilityLabel={`Share ${title}`} testID="object-share">
+              <TouchableOpacity onPress={() => shareLink(url)} style={styles.headerButton} accessibilityLabel={`Share ${title}`} testID="object-share">
                 <FontAwesome name="share-square-o" size={18} color={Theme.textMuted} />
               </TouchableOpacity>
             )}
             {items.length > 0 && (
-              <TouchableOpacity onPress={() => showActionSheet(title, items)} hitSlop={8} accessibilityLabel="More" testID="object-menu">
+              <TouchableOpacity onPress={() => showActionSheet(title, items)} style={styles.headerButton} accessibilityLabel="More" testID="object-menu">
                 <FontAwesome name="ellipsis-h" size={18} color={Theme.textMuted} />
               </TouchableOpacity>
             )}
@@ -276,7 +276,11 @@ export const objectStyles = themedStyles((Theme) => StyleSheet.create({
 }));
 
 const styles = themedStyles((Theme) => StyleSheet.create({
-  headerButtons: { flexDirection: 'row', alignItems: 'center', gap: 20, paddingHorizontal: 4 },
+  // Each header action is a 44pt target around its 18pt icon, side by side. iOS 26 takes touches only inside
+  // the header's glass capsule, which wraps this row, so the boxes may not overlap or overhang it: the capsule
+  // grows to hold them. The vertical margin centres a box on the 36pt header row.
+  headerButtons: { flexDirection: 'row', alignItems: 'center' },
+  headerButton: { width: 44, height: 44, marginVertical: -4, alignItems: 'center', justifyContent: 'center' },
   chip: { gap: 5, maxWidth: 260 },
   labelRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
   sectionLabel: { fontSize: 12, fontWeight: '600', color: Theme.textMuted0, textTransform: 'uppercase', letterSpacing: 0.5 },
