@@ -191,10 +191,10 @@ describe("reads", () => {
     expect(theirs.items.filter((i: any) => i.kind === "session").every((i: any) => !i.mine && !i.started_by_viewer)).toBe(true);
     expect(theirs.correction_pending).toBe(false);
     expect((await as(bea).query(pri.show, { short_id: "pri-1" })).correction_pending).toBe(false);
-    // A past row lists only the sessions it read, marked partial; its page reads them all.
+    // A recently completed row carries its full items too: the Completed timeline opens it to its critical tasks.
     const past = (await rowsOf(as(ada), { workspace: ws })).find((r: any) => r.short_id === "pri-4");
-    expect(past.items_partial).toBe(true);
-    expect(past.items.every((i: any) => i.kind === "session")).toBe(true);
+    expect(past.status).toBe("done");
+    expect(past.items_partial).toBeUndefined();
     expect(Array.isArray((await as(ada).query(pri.show, { short_id: "pri-4" })).items)).toBe(true);
     // Only a client's live verdict says working: it sorts between needs you and idle.
     const at = (state: string) => ({ state, last_active_at: 0 });
