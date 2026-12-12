@@ -27,6 +27,7 @@ mock.module('@/components/priorities/MilestoneMark', () => ({ MilestoneMark: hos
 mock.module('@/components/priorities/PrioritiesToolbar', () => ({ OwnerFace: host('OwnerFace'), WorkspaceMark: host('WorkspaceMark') }));
 mock.module('./PrioritiesToolbar', () => ({ OwnerFace: host('OwnerFace'), WorkspaceMark: host('WorkspaceMark') }));
 mock.module('@/lib/solColor', () => ({ solColor: () => '#859900', mixColor: (c: string) => c }));
+mock.module('@/components/inbox/ActivityLine', () => ({ ShippingStatus: host('ShippingStatus') }));
 const sheets: Array<{ title?: string; items: SheetItem[] }> = [];
 mock.module('@/lib/popups', () => ({ appAlert: () => {}, appPrompt: () => {}, showActionSheet: (title: string | undefined, items: SheetItem[]) => { sheets.push({ title, items }); } }));
 mock.module('@/lib/clipboard', () => ({ copyToClipboard: async () => {} }));

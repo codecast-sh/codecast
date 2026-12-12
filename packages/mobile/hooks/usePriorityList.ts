@@ -43,7 +43,7 @@ export function usePriorityList(): { feed: ReturnType<typeof useSyncCollection>;
   // Which rows sleep at a time: the clock re-renders only when one wakes, and every reader of the rows reclassifies then (web hooks/usePriorities).
   const now = useNowWhen((t) => stored.filter((r) => isSleeping(r, t)).map((r) => r.short_id).join(','), 30_000);
   // The store's task rows laid over each row's items: a task closed here paints its critical count and done state at once.
-  const tasks = useInboxStore((s) => liveTasksSig(stored, s.tasks));
+  const tasks = useInboxStore((s) => liveTasksSig(s.tasks as Record<string, any>));
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `now` moves only when a row wakes; `tasks` is the digest of what withLiveTasks reads
   const rows = useMemo(() => withLiveRanks(stored.map((r) => withLiveTasks(r, useInboxStore.getState().tasks))), [stored, now, tasks]);
   // When the active workspace's pass runs: its own query, so a workspace switch never re-runs the list.

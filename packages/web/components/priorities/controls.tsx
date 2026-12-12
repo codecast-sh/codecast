@@ -8,7 +8,7 @@
 // their Radix roots only when first used.
 import { cloneElement, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactElement, type ReactNode, type Ref } from "react";
 import { toast } from "sonner";
-import { ArrowUpLeft, Check, ChevronsDown, Clock, EyeOff, Link as LinkIcon, MoreHorizontal, SquarePen, X } from "lucide-react";
+import { ArrowUpLeft, Check, ChevronsDown, Clock, EyeOff, Link as LinkIcon, MoreHorizontal, Share2, SquarePen, X } from "lucide-react";
 import { ShortcutTooltip } from "../ShortcutTooltip";
 import { SessionStatusMark } from "../inbox/SessionStatusMark";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
@@ -235,7 +235,15 @@ export function TimelineEntryActions({ row }: { row: PriorityRow }) {
  * from timeline), Brainstorm, and Copy link for anyone. Rename is a
  * double-click on the title; only a coarse pointer keeps it here (`onRename`).
  */
-export function PriorityMenu({ row, reveal, label, className, onRename }: { row: PriorityRow; reveal?: string; label?: string; className?: string; onRename?: () => void }) {
+export function PriorityMenu({ row, reveal, label, className, onRename, onShare }: {
+  row: PriorityRow;
+  reveal?: string;
+  label?: string;
+  className?: string;
+  onRename?: () => void;
+  /** Its page's Share: opens the page's share popover (the address, Copy ID, send to chat). */
+  onShare?: () => void;
+}) {
   const writes = usePriorityWrites();
   const [merging, setMerging] = useState<PriorityRow | null>(null);
   const why = row.status === "active" && row.rank != null ? rankProvenance(row) : null;
@@ -253,6 +261,7 @@ export function PriorityMenu({ row, reveal, label, className, onRename }: { row:
           {row.mine && onRename && <DropdownMenuItem data-act="rename" onSelect={afterMenu(onRename)} className="[@media(pointer:fine)]:hidden">Rename</DropdownMenuItem>}
           {row.mine && <OwnerPriorityItems row={row} onMerge={setMerging} />}
           <DropdownMenuItem data-act="copy-link" onSelect={() => copyLink(row.short_id)}><LinkIcon className={ITEM_ICON} />Copy link</DropdownMenuItem>
+          {onShare && <DropdownMenuItem data-act="share" onSelect={afterMenu(onShare)}><Share2 className={ITEM_ICON} />Share…</DropdownMenuItem>}
         </DropdownMenuContent>
       </LazyMenu>
       {merging && (

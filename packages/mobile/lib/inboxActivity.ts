@@ -6,7 +6,8 @@
 // No React Native here, so lib/inboxActivity.test.ts reads it directly.
 import type { InboxSession } from '@codecast/web/store/inboxStore';
 import { rowActivity, type RailActivityState } from '@codecast/web/lib/railActivity';
-import type { SessionActivity, ShipStage } from '@codecast/shared/contracts/sessionActivity';
+import type { SessionActivity, ShippingActivity, ShipStage } from '@codecast/shared/contracts/sessionActivity';
+import type { ItemLine } from '@codecast/web/lib/priorityList';
 import { dormantWakeLabel } from '@codecast/web/components/inbox/dormantWake';
 import { fmtDuration, taskStateLabel } from '@codecast/web/components/triggerCadence';
 import type { TriggerRow } from '@codecast/web/components/triggerTasks';
@@ -29,6 +30,19 @@ export function splitDormant(state: RailActivityState, rows: readonly InboxSessi
     split[a.state === 'sleeping' ? 'sleeping' : a.state].push(row);
   }
   return split;
+}
+
+/**
+ * A priority's session line while its change ships: the Shipping section's
+ * activity for that session (web Items useShipping), else null. Only a line
+ * the inbox marks shipping is read.
+ */
+export function shippingOf(state: RailActivityState, item: Pick<ItemLine, 'kind' | 'id' | 'mark'>, now: number): ShippingActivity | null {
+  if (item.kind !== 'session' || item.mark !== 'shipping') return null;
+  const held = state.sessions[item.id];
+  if (!held) return null;
+  const a = rowActivity(state, held, now);
+  return a.state === 'shipping' ? a : null;
 }
 
 /** What a row's under-line says. `waiting` is a reference drawn as a pill
