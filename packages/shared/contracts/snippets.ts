@@ -1607,9 +1607,9 @@ export const SNIPPET_CATALOG: SnippetDescriptor[] = [
     detail:
       "Installs an /orchestrate skill and three agent types (implementer, reviewer, critic). " +
       "It only activates when you say \"orchestrate this plan\". Your agent then acts as a " +
-      "conductor: decomposing the plan into tasks, spawning implementers in isolated git " +
-      "worktrees, spawning reviewers to check each one, and running critics for a final " +
-      "integration sweep. Also installs two lifecycle hooks that fire only during orchestration.",
+      "conductor: decomposing the plan into tasks, handing the sizeable ones to implementers " +
+      "in isolated git worktrees, sending a reviewer where a change warrants a second reader, " +
+      "and checking the whole against the plan at the end. Also installs two lifecycle hooks that fire only during orchestration.",
     writesTo: "~/.claude/skills/, ~/.claude/agents/, and ~/.claude/settings.json (hooks)",
     shipped: "2026-06-18",
     enabledKey: "orch_enabled",

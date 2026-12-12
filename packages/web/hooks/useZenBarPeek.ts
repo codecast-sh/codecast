@@ -4,12 +4,15 @@
 // the bar down, and leaving it (with none of its menus open) slides it away.
 // The edge strip itself is ZenTopEdge (components/ZenBarPeek.tsx).
 
-import { useCallback, useRef, useState, type MouseEvent, type RefObject } from "react";
+import { useCallback, useRef, useState, type RefObject } from "react";
 import { useWatchEffect } from "./useWatchEffect";
 
 // Same dwell as the side peeks (EdgePeek): a pointer passing over the top edge
 // on its way to the menu bar or another window opens nothing.
 const PEEK_DWELL_MS = 280;
+// From the edge into the bar is one pointer move, so the bar's enter lands
+// well inside this; past it the pointer went somewhere else.
+const EDGE_HANDOFF_MS = 120;
 // How often a bar held open by one of its own menus checks whether to go.
 const HOLD_CHECK_MS = 300;
 
@@ -37,14 +40,18 @@ export function useZenBarPeek(enabled: boolean, barRef: RefObject<HTMLElement | 
     }
     setOpen(false);
   }, [barRef]);
-  const onEdgeEnter = useCallback((e: MouseEvent) => {
+  const onEdgeEnter = useCallback((e: { buttons: number }) => {
     clear();
     if (e.buttons !== 0) return;
     timer.current = setTimeout(() => setOpen(true), PEEK_DWELL_MS);
   }, []);
+  // Off the edge: before the dwell, nothing opens. With the bar down, the
+  // pointer normally moves on into it (whose enter cancels this); a flick that
+  // lands straight on the page never enters the bar, so it goes from here.
   const onEdgeLeave = useCallback(() => {
-    if (!open) clear();
-  }, [open]);
+    clear();
+    if (open) timer.current = setTimeout(closeWhenFree, EDGE_HANDOFF_MS);
+  }, [open, closeWhenFree]);
   const onBarEnter = useCallback(() => {
     over.current = true;
     clear();
