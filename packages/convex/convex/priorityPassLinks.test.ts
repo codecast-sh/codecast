@@ -434,6 +434,24 @@ describe("what the pass never re-tiers", () => {
     expect((await taskRow(w, "ct-101")).priority).toBe("high");
   });
 
+  test("a priority in a team its owner left makes no new task and fails nothing: the rest of the plan is written", async () => {
+    const w = await world();
+    await task(w, "ct-101", { priority: "medium" });
+    await w.t.run(async (ctx) => {
+      const base = { user_id: w.ana, workspace: w.team, summary: "", first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 };
+      await ctx.db.insert("priorities", { ...base, short_id: "pri-1", title: "Live", status: "active", ai_rank: 1 } as any);
+      for (const m of await ctx.db.query("team_memberships").collect()) if (String(m.user_id) === String(w.ana)) await ctx.db.delete(m._id);
+    });
+    const plan: MergePlan = {
+      creates: [], updates: [], merges: [], sessions: [], unmap: [], notes: [], rewritten: [],
+      links: [{ priority: "pri-1", tasks: [{ id: "ct-101", critical: true }], plans: [], new_tasks: [{ title: "Write the grader", critical: true }] }],
+    };
+    expect(await w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m", plan })).toEqual({ created: 0, updated: 0, merged: 0, mapped_sessions: 0 });
+    const row = (await w.t.run((ctx) => ctx.db.query("priorities").withIndex("by_short_id", (q) => q.eq("short_id", "pri-1")).first()))!;
+    expect(row.refs).toEqual([{ kind: "task", id: "ct-101", by: "pass" }]);
+    expect(await w.t.run(async (ctx) => (await ctx.db.query("tasks").collect()).map((t) => t.short_id))).toEqual(["ct-101"]);
+  });
+
   test("`cast task create -p high` from a person's terminal is the person's choice; from a session it is the agent's", async () => {
     const w = await world();
     const token = "cc_test_terminal_create";
