@@ -624,8 +624,8 @@ describe('"new" and the re-run', () => {
         sub: await make("jx7sub", { is_subagent: true, parent_conversation_id: w.teamConv, spawned_by_conversation_id: w.teamConv }),
         // A ship session the person typed in: the same.
         ship: await make("jx7ship", { is_subagent: true, parent_conversation_id: w.teamConv, ship_target_key: "task:ct-11" }),
-        // A Task-tool subagent the daemon synced with the message that started it, and a typed send: no fork, so it
-        // takes nothing from its parent, and is asked about like any session the person typed in.
+        // A Task-tool subagent the daemon synced with the message that started it, and a typed send: a worker
+        // (lib/priorityPassSchedule isWorker), so the replay never reads it, as with jx7sub.
         taskTool: await make("jx7task", { is_subagent: true, parent_conversation_id: w.teamConv, parent_message_uuid: "msg-1" }),
         // A worker nobody typed in, only pinning: never read, asked about or placed.
         idle: await make("jx7idle", { is_subagent: true, parent_conversation_id: w.teamConv, spawned_by_conversation_id: w.teamConv }),
@@ -654,7 +654,6 @@ describe('"new" and the re-run', () => {
         return answer("pri-1");
       }
       expect(p).not.toContain("Worker progress");
-      if (p.includes("task tool subagent")) return answer("new");
       // The later session sees the earlier ones as examples under its priority.
       expect(p).toContain('sessions: "Session jx7work"; "Session jx7team"');
       return answer("new");
@@ -663,16 +662,15 @@ describe('"new" and the re-run', () => {
     // The replay names each session by its conversation id (a short id is shared by other conversations); read back as short ids here.
     const shortOf = new Map<string, string>(await w.t.run(async (ctx) => (await ctx.db.query("conversations").collect()).map((c: any) => [String(c._id), c.short_id] as [string, string])));
     const short = (id: string | null) => (id ? shortOf.get(id) ?? id : null);
-    // A known gap: the replay reads through passInputs, which drops workers (jx7sub, jx7ship), while live still classifies typed-in workers.
+    // A known gap: the replay reads through passInputs, which drops workers (jx7sub, jx7ship, jx7task), while live still classifies typed-in workers.
     expect(r.placements.map((p: any) => [short(p.session), p.choice, p.asks.map((a: any) => a.trigger), short(p.inherited_from ?? null)])).toEqual([
       ["jx7team", { priority: "pri-1" }, ["message"], null],
       ["jx7work", { priority: "pri-1" }, [], "jx7team"],
-      ["jx7task", "new", ["message"], null],
       ["jx7old", "new", ["message", "pin"], null],
     ]);
     expect(classifierPrompts().filter((p) => p.includes("Billing export shipped"))).toHaveLength(1);
-    expect(r.sessions_read.map((s: any) => short(s.id)).sort()).toEqual(["jx7old", "jx7role", "jx7task", "jx7team", "jx7work"]);
-    expect(classifierPrompts().some((p) => p.includes("spawned subagent") || p.includes("ship it"))).toBe(false);
+    expect(r.sessions_read.map((s: any) => short(s.id)).sort()).toEqual(["jx7old", "jx7role", "jx7team", "jx7work"]);
+    expect(classifierPrompts().some((p) => p.includes("spawned subagent") || p.includes("ship it") || p.includes("task tool subagent"))).toBe(false);
     expect(r.priorities[0].sessions.map((s: any) => short(s.id))).toEqual(["jx7work", "jx7team"]);
     expect(r.cost_usd).toBeGreaterThan(0);
     expect((await w.conversation(w.teamConv))?.priority_id).toBeUndefined();
