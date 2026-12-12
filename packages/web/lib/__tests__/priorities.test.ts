@@ -29,9 +29,11 @@ describe("buildModels: each item's state", () => {
     // Where the inbox counts it as needing you, whatever its glyph: an error in Needs You asks too.
     expect(stateOf(sess("dormant"), () => ({ mark: "needs_you", asks: true, target: "c-dormant" }))).toBe("needs_you");
     expect(stateOf(sess("dormant"), () => ({ mark: "error", asks: true, target: "c-dormant" }))).toBe("needs_you");
-    // Not counted there, the inbox's own mark stands: an error still sorts with Needs you, a done check is done, a change on its way out works.
+    // Not counted there, the inbox's own mark stands: an error still sorts with Needs you, a Done check (finished, not yet read) is delivered and open, a change on its way out works.
     expect(stateOf(sess("dormant"), () => ({ mark: "error", asks: false, target: "c-dormant" }))).toBe("needs_you");
-    expect(stateOf(sess("dormant"), () => ({ mark: "done", asks: false, target: "c-dormant" }))).toBe("done");
+    expect(stateOf(sess("dormant"), () => ({ mark: "done", asks: false, target: "c-dormant" }))).toBe("delivered");
+    // Only one that left the inbox (dismissed or closed: the Closed mark) is done.
+    expect(stateOf(sess("dormant"), () => ({ mark: "killed", asks: false, target: "c-dormant" }))).toBe("done");
     expect(stateOf(sess("dormant"), () => ({ mark: "shipping", asks: false, target: "c-dormant" }))).toBe("working");
     expect(stateOf(sess("dormant"), () => ({ mark: "stashed", asks: false, target: "c-dormant" }))).toBe("idle");
   });
@@ -46,12 +48,13 @@ describe("buildModels: each item's state", () => {
     expect(stateOf(sess("needs_you"))).toBe("idle");
   });
 
-  test("open items sort needs you, working, idle, unstarted, the done ones apart; a press opens what the inbox draws", () => {
+  test("open items sort needs you, working, idle, delivered, unstarted, the done ones apart; a press opens what the inbox draws", () => {
     const task = (short_id: string, status: string) => ({ kind: "task", id: `t-${short_id}`, short_id, title: short_id, status, priority: "high", critical: true, state: status === "done" ? "done" : "unstarted", last_active_at: NOW, by: "pass" } as PriorityItem);
-    const live = (id: string) => (id === "c-working" ? { mark: "working", asks: false, target: "lead-conv" } : undefined);
-    const m = models([task("ct-1", "open"), task("ct-2", "done"), sess("dormant"), sess("working"), sess("needs_you", false)], live);
-    expect(m.open.map((l) => [l.short_id, l.state])).toEqual([["jx7needs_you", "needs_you"], ["jx7working", "working"], ["jx7dormant", "idle"], ["ct-1", "unstarted"]]);
-    expect(m.done.map((l) => l.short_id)).toEqual(["ct-2"]);
+    // The finished session the inbox still files under Done (newer than the idle one) sorts after idle; the one that left the inbox is done.
+    const live = (id: string) => (id === "c-working" ? { mark: "working", asks: false, target: "lead-conv" } : id === "c-done" ? { mark: "done", asks: false, target: "c-done" } : undefined);
+    const m = models([task("ct-1", "open"), task("ct-2", "done"), sess("done"), sess("killed"), sess("dormant", true, NOW - 3_600_000), sess("working"), sess("needs_you", false)], live);
+    expect(m.open.map((l) => [l.short_id, l.state])).toEqual([["jx7needs_you", "needs_you"], ["jx7working", "working"], ["jx7dormant", "idle"], ["jx7done", "delivered"], ["ct-1", "unstarted"]]);
+    expect(m.done.map((l) => l.short_id).sort()).toEqual(["ct-2", "jx7killed"]);
     expect(m.open.find((l) => l.short_id === "jx7working")!.href).toBe("/conversation/lead-conv");
     expect(m.open.find((l) => l.short_id === "ct-1")!.href).toBe("/tasks/ct-1");
   });
