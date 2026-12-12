@@ -137,7 +137,9 @@ export const proposal = (over: Record<string, unknown> = {}) => ({
   status: "active",
   serves: null,
   rank: 1,
-  steps: [{ key: "s1", title: "Grader faults under 10%", tier: "critical", refs: [{ kind: "session", id: "jx7team" }] }],
-  sessions: [{ session: "jx7team", step: "s1" }],
+  sessions: ["jx7team"],
+  tasks: [],
+  plans: [],
+  new_tasks: [],
   ...over,
 });

@@ -7,11 +7,11 @@ import { parsePriorityPassOutput } from "./priorityPassParse";
 
 const NOW = Date.UTC(2026, 10, 24, 15);
 const H = 3_600_000;
-const priority = (short_id: string): PassPriority => ({ short_id, title: `Priority ${short_id}`, summary: "moving", status: "active", person_pos: null, ai_rank: null, serves: null, steps: [], last_active_at: NOW - 48 * H, sessions: [] });
+const priority = (short_id: string): PassPriority => ({ short_id, title: `Priority ${short_id}`, summary: "moving", status: "active", person_pos: null, ai_rank: null, serves: null, tasks: [], plans: [], last_active_at: NOW - 48 * H, sessions: [] });
 const input = (over: Partial<PriorityPassInput> = {}): PriorityPassInput => ({
-  person: "Jason", workspace: "Union", now: NOW, window_start: NOW - 3 * H, priorities: [], initiatives: [], step_tasks: [], sessions: [], calls: [], ...over,
+  person: "Jason", workspace: "Union", now: NOW, window_start: NOW - 3 * H, priorities: [], initiatives: [], sessions: [], calls: [], ...over,
 });
-const proposal = (over: Partial<PriorityProposal> = {}): PriorityProposal => ({ title: "Trusted evals", summary: "grader at 14%", status: "active", serves: null, rank: 1, steps: [], sessions: [], ...over });
+const proposal = (over: Partial<PriorityProposal> = {}): PriorityProposal => ({ title: "Trusted evals", summary: "grader at 14%", status: "active", serves: null, rank: 1, sessions: [], tasks: [], plans: [], new_tasks: [], ...over });
 const out = (priorities: PriorityProposal[]): PriorityPassOutput => ({ priorities, unassigned: [] });
 
 describe("call items a priority takes up", () => {
@@ -44,7 +44,7 @@ describe("call items a priority takes up", () => {
     expect(plan.notes).toContain("pri-1: left out call item cl-9.1, which the input never showed");
   });
 
-  test("what the person said on a call shows every turn in order, each sentence whole until the call is over its cap, with the tasks made from it for them, which a step may cite", () => {
+  test("what the person said on a call shows every turn in order, each sentence whole until the call is over its cap, with the tasks made from it for them, which a priority may link", () => {
     const said = [
       { at: NOW - 2 * H, lines: ["We talked about it. Deploys and change flows are blocking my other projects."] },
       { at: NOW - 2 * H + 60_000, lines: ["Next thing.", "I'll pair with Ashot after."] },
@@ -56,8 +56,8 @@ describe("call items a priority takes up", () => {
     expect(prompt).toContain("· We talked about it. Deploys and change flows are blocking my other projects.\n- ");
     expect(prompt).toContain("· Next thing. I'll pair with Ashot after.");
     expect(prompt).toContain('Tasks made from it for them: ct-9 "Untangle deploys" (open)');
-    const { output } = parsePriorityPassOutput({ priorities: [{ title: "One ship system", summary: "s", status: "active", serves: null, rank: 1, steps: [{ title: "Pair on it", tier: "critical", refs: [{ kind: "task", id: "ct-9" }] }], sessions: [] }], unassigned: [] }, inp);
-    expect(output!.priorities[0].steps[0].refs).toEqual([{ kind: "task", id: "ct-9" }]);
+    const { output } = parsePriorityPassOutput({ priorities: [{ title: "One ship system", summary: "s", status: "active", serves: null, rank: 1, sessions: [], tasks: [{ id: "ct-9", critical: true }], plans: [], new_tasks: [] }], unassigned: [] }, inp);
+    expect(output!.priorities[0].tasks).toEqual([{ id: "ct-9", critical: true }]);
     expect(buildPriorityPassPrompt(input({ calls: [call("cl-7", [])] })).prompt).not.toContain("What they said");
   });
 

@@ -28,9 +28,8 @@ const model = stubModel();
 type World = Awaited<ReturnType<typeof world>>;
 const TYPED = "get grader faults under five percent, then calibrate the grader";
 
-const create = (now: number, ref: string, title: string, ai_rank: number, steps: MergePlan["creates"][number]["steps"] = []) =>
-  ({ ref, first_seen_at: now, title, summary: "", status: "active" as const, ai_rank, serves: null, steps, last_active_at: now - H, done_at: null, pass_at: now });
-const step = (key: string, title: string) => ({ key, title, tier: "critical" as const, tier_set_by: "pass" as const, refs: [], done: false });
+const create = (now: number, ref: string, title: string, ai_rank: number) =>
+  ({ ref, first_seen_at: now, title, summary: "", status: "active" as const, ai_rank, serves: null, last_active_at: now - H, done_at: null, pass_at: now });
 
 /** Seeds Ana's priorities in Acme with one ok run five hours ago, so the next run reads the last few hours. */
 async function seed(w: World, creates: MergePlan["creates"], sessions: MergePlan["sessions"] = []) {
@@ -46,34 +45,32 @@ const TOKEN = "cli_" + "priority_card_test";
 const tick = () => new Promise((r) => setTimeout(r, 5));
 
 /**
- * Ana's three priorities: Trusted evals (pri-1, her team session on its milestone), Grader calibration (pri-2, her
- * old session on "Calibrate the grader") and Docs (pri-3). She typed TYPED in her team session an hour ago.
+ * Ana's three priorities: Trusted evals (pri-1, her team session on it), Grader calibration (pri-2, her
+ * old session on it) and Docs (pri-3). She typed TYPED in her team session an hour ago.
  */
 async function graderWorld() {
   const w = await world();
   await seed(w, [
-    create(w.now, "new-1", "Trusted evals", 1, [step("s1", "Grader faults under 10%")]),
-    create(w.now, "new-2", "Grader calibration", 2, [step("s1", "Calibrate the grader")]),
+    create(w.now, "new-1", "Trusted evals", 1),
+    create(w.now, "new-2", "Grader calibration", 2),
     create(w.now, "new-3", "Docs", 3),
-  ], [{ session: "jx7team", priority: "new-1", step_key: "s1" }, { session: "jx7old", priority: "new-2", step_key: "s1" }]);
+  ], [{ session: "jx7team", priority: "new-1" }, { session: "jx7old", priority: "new-2" }]);
   await w.send(w.ana, w.teamConv, w.now - H, TYPED);
   return w;
 }
-/** Trusted evals renamed, its milestone renamed, and Grader calibration merged into it (its milestone and session with it). */
+/** Trusted evals renamed, and Grader calibration merged into it (its session with it). */
 const evals = (over: Record<string, unknown> = {}) => ({
   short_id: "pri-1", title: "Evals people trust", summary: "Calibrating the grader", status: "active", serves: null, rank: 1,
   why: ["Then Calibrate the grader", "a line nobody typed", "calibrate the grader"],
   merges: ["pri-2"],
-  steps: [
-    { key: "s1", title: "Grader faults under 5%", tier: "critical", refs: [] },
-    { key: "pri-2/s1", title: "Calibrate the grader", tier: "critical", refs: [] },
-  ],
-  sessions: [{ session: "jx7team", step: "s1" }, { session: "jx7old", step: "pri-2/s1" }],
+  sessions: ["jx7team", "jx7old"], tasks: [], plans: [], new_tasks: [],
   ...over,
 });
 const reply = (...priorities: unknown[]) => JSON.stringify({ priorities, unassigned: [] });
 /** The merge reply, with Docs moved to the top and a new priority, which are written at once. */
-const mergeReply = () => reply(evals(), { short_id: "pri-3", title: "Docs", summary: "", status: "active", serves: null, rank: 1, steps: [], sessions: [] }, { title: "Recipes", summary: "new", status: "active", serves: null, rank: 4, steps: [{ title: "Paste a recipe", tier: "critical", refs: [] }], sessions: [] });
+const docs = (over: Record<string, unknown> = {}) => ({ short_id: "pri-3", title: "Docs", summary: "", status: "active", serves: null, rank: 1, sessions: [], tasks: [], plans: [], new_tasks: [], ...over });
+const recipes = () => ({ title: "Recipes", summary: "new", status: "active", serves: null, rank: 4, sessions: [], tasks: [], plans: [], new_tasks: [] });
+const mergeReply = () => reply(evals(), docs(), recipes());
 
 async function posted() {
   const w = await graderWorld();
@@ -90,7 +87,7 @@ const outcome = async (w: World, id: Id<"session_decisions">) => ((await w.t.run
 
 describe("the request", () => {
   test("off, the system prompt and schema are today's; on, they ask for why", () => {
-    const input = { person: "Ana", workspace: "Acme", now: 1, window_start: 0, priorities: [], initiatives: [], step_tasks: [], sessions: [], calls: [] } as PriorityPassInput;
+    const input = { person: "Ana", workspace: "Acme", now: 1, window_start: 0, priorities: [], initiatives: [], sessions: [], calls: [] } as PriorityPassInput;
     const off = priorityPassRequest(input).req;
     expect(off.system).toBe(PRIORITY_PASS_SYSTEM);
     expect(off.output_schema).toBe(PRIORITY_PASS_SCHEMA as any);
@@ -102,8 +99,6 @@ describe("the request", () => {
     expect(on.system).toContain("verbatim");
     expect(on.output_schema).toBe(PRIORITY_PASS_SCHEMA_WHY as any);
     expect((PRIORITY_PASS_SCHEMA_WHY.properties.priorities.items.properties as any).why).toBeDefined();
-    // Only a priority's why, never a step's: the reply must fit max_tokens, and the card shows only the merge's evidence.
-    expect((PRIORITY_PASS_SCHEMA_WHY.properties.priorities.items.properties.steps.items.properties as any).why).toBeUndefined();
   });
 });
 
@@ -117,9 +112,7 @@ describe("a pass run", () => {
   });
 
   test("on, with no merge: it writes exactly what a run without the experiment writes, and posts no card", async () => {
-    const noMerge = () => reply(evals({ merges: undefined, steps: [{ key: "s1", title: "Grader faults under 5%", tier: "critical", refs: [] }, { title: "Calibrate it", tier: "polish", refs: [] }], sessions: [{ session: "jx7team", step: "s1" }] }),
-      { short_id: "pri-3", title: "Docs", summary: "", status: "active", serves: null, rank: 1, steps: [], sessions: [] },
-      { title: "Recipes", summary: "new", status: "active", serves: null, rank: 4, steps: [{ title: "Paste a recipe", tier: "critical", refs: [] }], sessions: [] });
+    const noMerge = () => reply(evals({ merges: undefined, sessions: ["jx7team"] }), docs(), recipes());
     const run = async (on: boolean) => {
       const w = await graderWorld();
       if (on) await cardsOn(w);
@@ -127,16 +120,15 @@ describe("a pass run", () => {
       await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team });
       // Each world has its own clock and ids; everything else must match.
       const timeless = ({ _id, _creationTime, created_at, updated_at, pass_at, first_seen_at, last_active_at, user_id, workspace, ...p }: any) => p;
-      const placed = await Promise.all([w.teamConv, w.oldConv].map(async (id) => { const c = await w.conversation(id); return [c?.priority_id ? (await w.t.run((ctx) => ctx.db.get(c.priority_id!)))?.short_id : null, c?.priority_step_key]; }));
+      const placed = await Promise.all([w.teamConv, w.oldConv].map(async (id) => { const c = await w.conversation(id); return c?.priority_id ? (await w.t.run((ctx) => ctx.db.get(c.priority_id!)))?.short_id : null; }));
       return { priorities: (await rows(w)).map(timeless).sort((a, b) => a.short_id.localeCompare(b.short_id)), placed, cards: (await cards(w)).length, counts: (await w.latestRun())?.counts };
     };
     const [off, on] = [await run(false), await run(true)];
     expect(on).toEqual(off);
     expect(on.cards).toBe(0);
-    // What it wrote: the rename, the move, the new priority and the new milestone, at once.
-    expect(on.priorities.map((p: any) => [p.short_id, p.title, p.steps.map((s: any) => s.title)])).toEqual([
-      ["pri-1", "Evals people trust", ["Grader faults under 5%", "Calibrate it"]], ["pri-2", "Grader calibration", ["Calibrate the grader"]], ["pri-3", "Docs", []], ["pri-4", "Recipes", ["Paste a recipe"]],
-    ]);
+    // What it wrote: the rename, the move and the new priority, at once.
+    expect(on.priorities.map((p: any) => [p.short_id, p.title])).toEqual([["pri-1", "Evals people trust"], ["pri-2", "Grader calibration"], ["pri-3", "Docs"], ["pri-4", "Recipes"]]);
+    expect(on.placed).toEqual(["pri-1", "pri-2"]);
   });
 
   test("on, with a merge: every other change is written at once; the merge waits on one card, and nothing of it happens", async () => {
@@ -149,14 +141,13 @@ describe("a pass run", () => {
     expect((await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team })).status).toBe("ok");
     expect(bodies.at(-1)).toContain("verbatim");
 
-    // Written at once: the renames, the move (as the pass's rank) and the new priority with its milestone.
+    // Written at once: the renames, the move (as the pass's rank) and the new priority.
     const evalsNow = await row(w, "pri-1");
     expect([evalsNow.title, evalsNow.summary]).toEqual(["Evals people trust", "Calibrating the grader"]);
     expect(effectivePriorityOrder(await rows(w)).map((p) => p.title)).toEqual(["Docs", "Evals people trust", "Grader calibration", "Recipes"]);
-    expect((await row(w, "pri-4")).steps.map((s) => s.title)).toEqual(["Paste a recipe"]);
-    // Nothing of the merge: Grader calibration stands with its milestone, and its session stays on it.
+    // Nothing of the merge: Grader calibration stands, and its session stays on it.
     const grader = await row(w, "pri-2");
-    expect([grader.status, grader.steps.map((s) => s.title)]).toEqual(["active", ["Calibrate the grader"]]);
+    expect(grader.status).toBe("active");
     expect((await w.conversation(w.oldConv))?.priority_id).toBe(grader._id);
 
     const [d] = await cards(w);
@@ -183,7 +174,7 @@ describe("a pass run", () => {
     const evalsNow = await row(w, "pri-1");
     expect([(await row(w, "pri-2")).status, evalsNow.refs]).toEqual(["merged", [{ kind: "task", id: "ct-7", by: "pass" }]]);
     const old = await w.conversation(w.oldConv);
-    expect([old?.priority_id, old?.priority_step_key]).toEqual([evalsNow._id, undefined]);
+    expect(old?.priority_id).toBe(evalsNow._id);
     expect(await outcome(w, d._id)).toMatchObject({ accepted: [(d.priority_card as PriorityCard).changes[0].id], skipped: [] });
   });
 
@@ -214,7 +205,7 @@ describe("a pass run", () => {
   test("a new priority appears at once; only its merges wait, naming it, and two into it both land", async () => {
     const w = await graderWorld();
     await cardsOn(w);
-    model.reply = () => reply({ title: "Grading", summary: "new", status: "active", serves: null, rank: 1, merges: ["pri-2", "pri-3"], steps: [{ key: "pri-2/s1", title: "Calibrate the grader", tier: "critical", refs: [] }, { title: "Grade essays", tier: "critical", refs: [] }], sessions: [{ session: "jx7old", step: "pri-2/s1" }, { session: "jx7team", step: "Grade essays" }] });
+    model.reply = () => reply({ title: "Grading", summary: "new", status: "active", serves: null, rank: 1, merges: ["pri-2", "pri-3"], sessions: ["jx7old", "jx7team"], tasks: [], plans: [], new_tasks: [] });
     await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team });
     // Created now, with the session the run put on it; nothing of either merge.
     const grading = (await rows(w)).find((p) => p.title === "Grading")!;
@@ -238,10 +229,10 @@ describe("a pass run", () => {
     await cardsOn(w);
     await w.t.run(async (ctx) => {
       const grader = (await ctx.db.query("priorities").collect()).find((p) => p.short_id === "pri-2")!;
-      await ctx.db.patch(w.personalConv, { team_id: w.acme, is_private: false, team_visibility: "full", priority_id: grader._id, priority_step_key: "s1", priority_set_by: "pass" } as any);
+      await ctx.db.patch(w.personalConv, { team_id: w.acme, is_private: false, team_visibility: "full", priority_id: grader._id, priority_set_by: "pass" } as any);
     });
     await w.send(w.ana, w.personalConv, w.now - H, "the docs need a pass");
-    model.reply = () => reply(evals(), { short_id: "pri-3", title: "Docs", summary: "", status: "active", serves: null, rank: 3, steps: [], sessions: [{ session: "jx7mine" }] });
+    model.reply = () => reply(evals(), docs({ rank: 3, sessions: ["jx7mine"] }));
     await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team });
     expect((await w.conversation(w.personalConv))?.priority_id).toBe((await row(w, "pri-3"))._id);
     expect((await w.conversation(w.oldConv))?.priority_id).toBe((await row(w, "pri-2"))._id);
@@ -263,7 +254,7 @@ describe("a pass run", () => {
       return {
         evals: [evals.refs, evals.status],
         grader: ((p) => [p.status, p.status_set_by, p.merged_into === evals._id])(await row(w, "pri-2")),
-        old: ((c) => [c?.priority_id === evals._id, c?.priority_step_key])(await w.conversation(w.oldConv)),
+        old: (await w.conversation(w.oldConv))?.priority_id === evals._id,
       };
     };
     const [viaCard, viaPage] = [await state(card.w), await state(page.w)];
@@ -277,7 +268,7 @@ describe("a pass run", () => {
     const started_at = Date.now();
     await tick();
     await w.t.run((ctx) => finalizeAnswer(ctx as any, d, { status: "dismissed" }, ANA(w), { deliver: false }));
-    const plan = { creates: [], updates: [{ short_id: "pri-1", patch: { summary: "stale" }, seen_steps: [] }], merges: [], sessions: [], unmap: [], notes: [], rewritten: [] };
+    const plan = { creates: [], updates: [{ short_id: "pri-1", patch: { summary: "stale" } }], merges: [], sessions: [], unmap: [], notes: [], rewritten: [] };
     expect(await w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at, from_cursor: 7, cursor_at: started_at, model: "m", plan, cards_on: true })).toBeNull();
     expect((await row(w, "pri-1")).summary).not.toBe("stale");
     expect(await w.latestRun()).toMatchObject({ status: "skipped", error: "superseded" });
@@ -349,8 +340,8 @@ describe("a pass run", () => {
     // No phone rings, nothing is sent into the session, and its row is untouched but for the run's own placement of it.
     expect(ringsPhone(d)).toBe(false);
     expect(await w.t.run((ctx) => ctx.db.query("pending_messages").collect())).toEqual([]);
-    const { priority_step_key: _a, updated_at: _b, ...was } = before as any;
-    const { priority_step_key: _c, updated_at: _d, ...now } = (await w.conversation(w.teamConv)) as any;
+    const { updated_at: _b, ...was } = before as any;
+    const { updated_at: _d, ...now } = (await w.conversation(w.teamConv)) as any;
     expect(now).toEqual(was);
     // The session's agent (Ana's token): `cast decide ls` does not show it, a re-ask does not touch it, `cast decide cancel` cannot take it.
     const listed = await w.t.mutation(api.sessionDecisions.listForSession, { api_token: TOKEN, session_id: "jx7team" });
@@ -375,18 +366,17 @@ describe("a pass run", () => {
 
   test("a run that read the priorities before a card was answered writes nothing: the answer stands, the cursor stays", async () => {
     const { w, d } = await posted();
-    const stale = await row(w, "pri-1");
     await tick();
     // A run starts reading here; the card is answered while it reads.
     const started_at = Date.now();
     await tick();
     await answer(w, d, [0]);
     const answered = await row(w, "pri-1");
-    const plan = { creates: [], updates: [{ short_id: "pri-1", patch: { steps: stale.steps, summary: "stale" }, seen_steps: stale.steps.map((s) => s.key) }], merges: [], sessions: [], unmap: [], notes: [], rewritten: [] };
+    const plan = { creates: [], updates: [{ short_id: "pri-1", patch: { summary: "stale" } }], merges: [], sessions: [], unmap: [], notes: [], rewritten: [] };
     const result = await w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at, from_cursor: 7, cursor_at: started_at, model: "m", plan, cards_on: true });
     expect(result).toBeNull();
     const after = await row(w, "pri-1");
-    expect([after.summary, after.steps.map((s) => s.title)]).toEqual([answered.summary, ["Grader faults under 5%", "Calibrate the grader"]]);
+    expect(after.summary).toBe(answered.summary);
     expect(await w.latestRun()).toMatchObject({ status: "skipped", error: "superseded", cursor_at: 7 });
   });
 
@@ -395,7 +385,7 @@ describe("a pass run", () => {
       const w = await graderWorld();
       await cardsOn(w);
       const g = await row(w, "pri-1");
-      const id = await w.t.run((ctx) => ctx.db.insert("priority_corrections", { user_id: w.ana, workspace: w.team, priority_id: g._id, text: "Calibration is part of grading", status: "pending", created_at: w.now - 2 * H, snapshot: { short_id: g.short_id, title: g.title, summary: g.summary, status: g.status, steps: g.steps } }));
+      const id = await w.t.run((ctx) => ctx.db.insert("priority_corrections", { user_id: w.ana, workspace: w.team, priority_id: g._id, text: "Calibration is part of grading", status: "pending", created_at: w.now - 2 * H, snapshot: { short_id: g.short_id, title: g.title, summary: g.summary, status: g.status } }));
       model.reply = () => reply(merging ? evals() : evals({ merges: undefined }));
       await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team });
       expect(await cards(w)).toHaveLength(merging ? 1 : 0);
@@ -480,7 +470,7 @@ describe("the card stays the person's (the rule on isPriorityCard)", () => {
     });
     await tick();
     // Another merge: Docs into Trusted evals.
-    model.reply = () => reply(evals({ merges: ["pri-3"], steps: [{ key: "s1", title: "Grader faults under 5%", tier: "critical", refs: [] }], sessions: [{ session: "jx7team", step: "s1" }] }));
+    model.reply = () => reply(evals({ merges: ["pri-3"], sessions: ["jx7team"] }));
     await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team, force: true });
     const second = (await cards(w)).find((d) => d._id !== first._id)!;
     expect((second.priority_card as PriorityCard).changes.map((c) => c.target)).toEqual(["pri-3"]);
@@ -531,13 +521,13 @@ describe("answering the card", () => {
       await ctx.db.patch(d._id, { status: "answered", answer_json: [] });
       await settleClientResolution(ctx as any, d, { status: "answered", answer_json: [] }, w.ana, Date.now());
     });
-    expect((await rows(w)).map((p) => [p.status, p.steps])).toEqual(before.map((p) => [p.status, p.steps]));
+    expect((await rows(w)).map((p) => [p.status, p.refs])).toEqual(before.map((p) => [p.status, p.refs]));
     expect(await outcome(w, d._id)).toMatchObject({ accepted: [], skipped: [] });
 
     const other = await posted();
     const was = await rows(other.w);
     await other.w.t.run((ctx) => finalizeAnswer(ctx as any, other.d, { status: "dismissed" }, ANA(other.w), { deliver: false }));
-    expect((await rows(other.w)).map((p) => [p.status, p.steps])).toEqual(was.map((p) => [p.status, p.steps]));
+    expect((await rows(other.w)).map((p) => [p.status, p.refs])).toEqual(was.map((p) => [p.status, p.refs]));
     // The web's "Accept none" is a dismissal: the card reads as answered with nothing accepted.
     expect(await outcome(other.w, other.d._id)).toMatchObject({ accepted: [], skipped: [] });
   });

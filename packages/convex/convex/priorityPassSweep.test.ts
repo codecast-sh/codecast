@@ -23,15 +23,14 @@ describe("session counts", () => {
 
     // A second priority from before counts were kept, holding the old session.
     const b = await w.t.run(async (ctx) => {
-      const id = await ctx.db.insert("priorities", { user_id: w.ana, workspace: w.team, short_id: "pri-90", title: "Old", summary: "", status: "active", ai_rank: 2, steps: [], first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 });
-      await ctx.db.patch(w.oldConv, { priority_id: id, priority_step_key: "s1" });
+      const id = await ctx.db.insert("priorities", { user_id: w.ana, workspace: w.team, short_id: "pri-90", title: "Old", summary: "", status: "active", ai_rank: 2, first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 });
+      await ctx.db.patch(w.oldConv, { priority_id: id });
       return id;
     });
     const plan: MergePlan = { creates: [], updates: [], merges: [{ short_id: "pri-90", merged_into: a.short_id }], sessions: [], unmap: [], notes: [], rewritten: [] };
     await w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 1, model: "m", plan });
     const after = await w.t.run(async (ctx) => ({ a: await ctx.db.get(a._id), b: await ctx.db.get(b), old: await ctx.db.get(w.oldConv) }));
     expect(after.old).toMatchObject({ priority_id: a._id });
-    expect(after.old?.priority_step_key).toBeUndefined();
     expect(after.a?.session_count).toBe(2);
     expect(after.b).toMatchObject({ status: "merged", session_count: 0 });
 
@@ -86,7 +85,7 @@ describe("session counts", () => {
     // The team pair has nothing new but a stray; the personal pair has the now-private session's work.
     expect(await w.t.query(pass.sweepCandidates, { team_id: w.acme })).toContainEqual({ user_id: w.ana, workspace: w.team });
     // The model is told the priority needs a rewrite, shown without the session that left or its old words.
-    model.reply = () => JSON.stringify({ priorities: [proposal({ short_id: p.short_id, title: "Evals, still going", summary: "Waiting on the next run", steps: [{ key: "s1", title: "Grader faults under 10%", tier: "critical", refs: [] }], sessions: [] })], unassigned: [] });
+    model.reply = () => JSON.stringify({ priorities: [proposal({ short_id: p.short_id, title: "Evals, still going", summary: "Waiting on the next run", sessions: [] })], unassigned: [] });
     const asked = model.prompts.length;
     expect(await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team })).toMatchObject({ status: "ok" });
     expect(model.prompts.length).toBe(asked + 1);
@@ -166,14 +165,14 @@ describe("session counts", () => {
       for (const [user, workspace] of dormant.slice(0, 7)) {
         for (let i = 0; i < 30; i++) {
           await ctx.db.insert("priorities", {
-            user_id: user, workspace, short_id: `pri-${++n}`, title: "quiet", summary: "", status: "done", steps: [],
+            user_id: user, workspace, short_id: `pri-${++n}`, title: "quiet", summary: "", status: "done",
             first_seen_at: 1, last_active_at: w.now - 2 * DAY, pass_at: 1, created_at: 1, updated_at: 1,
           } as any);
         }
       }
       // Ana's team pair, swept last, holds a session since locked private.
       const p = await ctx.db.insert("priorities", {
-        user_id: w.ana, workspace: w.team, short_id: "pri-999", title: "held", summary: "", status: "active", steps: [],
+        user_id: w.ana, workspace: w.team, short_id: "pri-999", title: "held", summary: "", status: "active",
         first_seen_at: 1, last_active_at: w.now - H, pass_at: 1, created_at: 1, updated_at: 1,
       } as any);
       await ctx.db.patch(w.teamConv, { priority_id: p, is_private: true, team_visibility: "private" });
@@ -187,7 +186,7 @@ describe("session counts", () => {
     const w = await world();
     await w.t.run(async (ctx) => {
       const priority = (short_id: string, last_active_at: number) => ctx.db.insert("priorities", {
-        user_id: w.ana, workspace: w.team, short_id, title: short_id, summary: "", status: "active", steps: [],
+        user_id: w.ana, workspace: w.team, short_id, title: short_id, summary: "", status: "active",
         first_seen_at: 1, last_active_at, pass_at: 1, created_at: 1, updated_at: 1,
       } as any);
       for (let i = 0; i < 31; i++) await priority(`pri-${i + 1}`, w.now - 60 * DAY);
@@ -211,14 +210,14 @@ describe("session counts", () => {
           if (++n > 9) continue;
           for (let i = 0; i < 25; i++) {
             await ctx.db.insert("priorities", {
-              user_id: user, workspace, short_id: `pri-${n}-${i}`, title: "quiet", summary: "", status: "done", steps: [],
+              user_id: user, workspace, short_id: `pri-${n}-${i}`, title: "quiet", summary: "", status: "done",
               first_seen_at: 1, last_active_at: w.now - 2 * DAY, pass_at: 1, created_at: 1, updated_at: 1,
             } as any);
           }
         }
       }
       const p = await ctx.db.insert("priorities", {
-        user_id: w.ana, workspace: w.team, short_id: "pri-999", title: "held", summary: "", status: "active", steps: [],
+        user_id: w.ana, workspace: w.team, short_id: "pri-999", title: "held", summary: "", status: "active",
         first_seen_at: 1, last_active_at: w.now - H, pass_at: 1, created_at: 1, updated_at: 1,
       } as any);
       await ctx.db.patch(w.teamConv, { priority_id: p, is_private: true, team_visibility: "private" });
@@ -238,7 +237,7 @@ describe("session counts", () => {
     const w = await world();
     await w.t.run(async (ctx) => {
       const priority = (short_id: string, last_active_at: number) => ctx.db.insert("priorities", {
-        user_id: w.ana, workspace: w.team, short_id, title: short_id, summary: "", status: "done", steps: [],
+        user_id: w.ana, workspace: w.team, short_id, title: short_id, summary: "", status: "done",
         first_seen_at: 1, last_active_at, pass_at: 1, created_at: 1, updated_at: 1,
       } as any);
       // Thirty-one older ones first, then the one that moved an hour ago, holding a session since locked private.
@@ -294,7 +293,7 @@ describe("a priority that lost a session", () => {
       ((await w.t.withIdentity({ subject: `${who}|session` }).query((api as any).priorities.list, { workspace: w.team }))?.priorities ?? []).map((r: any) => r.title);
     await w.send(w.ana, w.teamConv, w.now - 2 * H, "work");
     await w.send(w.ana, w.oldConv, w.now - 2 * H, "more work");
-    model.reply = () => JSON.stringify({ priorities: [proposal({ sessions: [{ session: "jx7team", step: "s1" }, { session: "jx7old", step: "s1" }] })], unassigned: [] });
+    model.reply = () => JSON.stringify({ priorities: [proposal({ sessions: ["jx7team", "jx7old"] })], unassigned: [] });
     await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team });
     expect(await titles(w.ben)).toEqual(["Trusted evals"]);
 
@@ -306,7 +305,7 @@ describe("a priority that lost a session", () => {
     expect(await titles(w.ana)).toEqual(["Trusted evals"]);
 
     // The next pass writes it again from what is still listed: the teammate reads the new title.
-    model.reply = () => JSON.stringify({ priorities: [proposal({ short_id: "pri-1", title: "Evals on the old run", sessions: [{ session: "jx7old", step: "s1" }], steps: [{ key: "s1", title: "Grader faults under 10%", tier: "critical", refs: [] }] })], unassigned: [] });
+    model.reply = () => JSON.stringify({ priorities: [proposal({ short_id: "pri-1", title: "Evals on the old run", sessions: ["jx7old"] })], unassigned: [] });
     await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team, force: true });
     expect(await titles(w.ben)).toEqual(["Evals on the old run"]);
   });

@@ -3,7 +3,7 @@
 // never reach the pass or the per-session classifier; an ordinary session and
 // a /design session do; and the backfill lets go of the fix work the pass or
 // classifier placed before, keeping what the person placed and the stations
-// that are not fix work. A milestone's task still counts toward done.
+// that are not fix work. A task a priority links still reaches the pass.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -69,19 +69,19 @@ describe("the pass", () => {
     expect(read).toEqual(["jx7design", "jx7feat", "jx7team"]);
   });
 
-  test("a milestone's task a station carried still reaches the pass, with its status, through the milestone's refs", async () => {
+  test("a linked task a station carried still reaches the pass, with its status, through the priority's refs", async () => {
     const w = await fixWorld();
     await w.t.run(async (ctx) => {
       await ctx.db.insert("priorities", {
         user_id: w.ana, workspace: w.team, short_id: "pri-1", title: "Trusted evals", summary: "going", status: "active", ai_rank: 1,
-        steps: [{ key: "s1", title: "Grader under 10%", tier: "critical", tier_set_by: "pass", refs: [{ kind: "task", id: "ct-1" }], done: false }],
+        refs: [{ kind: "task", id: "ct-1", by: "pass" }],
         first_seen_at: 1, last_active_at: w.now, pass_at: 1, created_at: 1, updated_at: 1, session_count: 0,
       } as any);
     });
     await touch(w, [w.changeStation]);
     const { input } = await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team });
     expect(input.sessions).toEqual([]);
-    expect(input.step_tasks).toEqual([{ short_id: "ct-1", title: "Task ct-1", status: "in_progress" }]);
+    expect(input.priorities[0].tasks).toMatchObject([{ short_id: "ct-1", title: "Task ct-1", status: "in_progress" }]);
   });
 
   test("a run's task and pull request reach the pass on the session that started it, though its stations do not", async () => {
@@ -119,7 +119,6 @@ describe("the classifier", () => {
       await ctx.db.patch(w.acme, { features: { priorities: true, priority_classifier: true } } as any);
       await ctx.db.insert("priorities", {
         user_id: w.ana, workspace: w.team, short_id: "pri-1", title: "Trusted evals", summary: "going", status: "active", ai_rank: 1,
-        steps: [{ key: "s1", title: "Grader under 10%", tier: "critical", tier_set_by: "pass", refs: [], done: false }],
         first_seen_at: 1, last_active_at: w.now, pass_at: 1, created_at: 1, updated_at: 1, session_count: 0,
       } as any);
     });
@@ -143,7 +142,7 @@ describe("the backfill", () => {
     const w = await fixWorld();
     const prio = await w.t.run(async (ctx) => {
       const id = await ctx.db.insert("priorities", {
-        user_id: w.ana, workspace: w.team, short_id: "pri-9", title: "Acme polish", summary: "small fixes", status: "active", ai_rank: 1, steps: [],
+        user_id: w.ana, workspace: w.team, short_id: "pri-9", title: "Acme polish", summary: "small fixes", status: "active", ai_rank: 1,
         first_seen_at: 1, last_active_at: w.now, pass_at: 1, created_at: 1, updated_at: 1, session_count: 5,
       } as any);
       await ctx.db.patch(w.fixStation, { priority_id: id });
@@ -171,7 +170,7 @@ describe("the backfill", () => {
     const total = backfill.RELEASE_BUDGET + 7;
     const prio = await w.t.run(async (ctx) => {
       const id = await ctx.db.insert("priorities", {
-        user_id: w.ana, workspace: w.team, short_id: "pri-9", title: "Acme polish", summary: "small fixes", status: "active", ai_rank: 1, steps: [],
+        user_id: w.ana, workspace: w.team, short_id: "pri-9", title: "Acme polish", summary: "small fixes", status: "active", ai_rank: 1,
         first_seen_at: 1, last_active_at: w.now, pass_at: 1, created_at: 1, updated_at: 1, session_count: total,
       } as any);
       const { _id, _creationTime, ...bug } = (await ctx.db.get(w.bugSession))!;

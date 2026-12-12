@@ -28,7 +28,7 @@ export const MILESTONES_GONE = "priorities no longer have milestones: a priority
 export type PriorityStatus = "active" | "done" | "quiet" | "set_aside" | "merged";
 export const PRIORITY_STATUSES: PriorityStatus[] = ["active", "done", "quiet", "set_aside", "merged"];
 
-/** A milestone's tier. pl-1199 wave 2: the pass still proposes milestones until its prompt is rewritten. */
+/** A milestone's tier, from before milestones went (pl-1199): read only by the priorityStepsToRefs backfill. */
 export type PriorityStepTier = "critical" | "polish";
 
 /** Who last decided a field the person can also set. The pass never overwrites "person". */
@@ -48,7 +48,7 @@ export type PriorityLinkKind = "task" | "plan";
 export type PriorityLinkBy = "pass" | "person" | "link";
 export type PriorityLinkRef = { kind: PriorityLinkKind; id: string; by: PriorityLinkBy };
 
-/** pl-1199 wave 2: a milestone's ref, which the pass still proposes. */
+/** A milestone's ref, from before milestones went (pl-1199): read only by the priorityStepsToRefs backfill. */
 export type PriorityRefKind = "task" | "session" | "pr" | "commit";
 /**
  * task: a task short id ("ct-123"); session: a conversation short id or _id;
@@ -56,7 +56,7 @@ export type PriorityRefKind = "task" | "session" | "pr" | "commit";
  */
 export type PriorityRef = { kind: PriorityRefKind; id: string };
 
-/** A milestone (stored as a step). pl-1199 wave 2: milestones are gone from every read; the pass still proposes them until its prompt is rewritten. */
+/** A milestone (stored as a step), from before milestones went (pl-1199): nothing writes one; the priorityStepsToRefs backfill moves its task refs into `refs`. */
 export type PriorityStep = {
   /** Stable within its priority across passes ("s1", "s2", …). */
   key: string;
@@ -94,14 +94,22 @@ export type PriorityProposal = {
   serves: string | null;
   /** Proposed position among the person's active priorities (1 = first); a priority the person placed keeps its place whatever this says. */
   rank: number;
-  steps: Array<{ key?: string; title: string; tier: PriorityStepTier; refs: PriorityRef[]; done_judged?: boolean }>;
-  /** Conversation short ids the pass maps to this priority, each with the step it serves (a step key or title). */
-  sessions: Array<{ session: string; step?: string }>;
-  /** Asked only behind the priority cards experiment: excerpts copied verbatim from what the person typed (or a call's action item) that justify the change; each step carries its own. */
+  /** Session ids the pass maps to this priority. */
+  sessions: string[];
+  /** Tasks that are part of its result, by short id: critical ones are the 80/20 that lands it (the task's own priority, high or medium, unless a person chose it). */
+  tasks: Array<{ id: string; critical: boolean }>;
+  /** Plans whose work is part of its result, by short id. */
+  plans: string[];
+  /** Work toward the result no task holds yet: created as tasks for the person (at most PRIORITY_NEW_TASKS_MAX a pass). */
+  new_tasks: Array<{ title: string; critical: boolean }>;
+  /** Asked only behind the priority cards experiment: excerpts copied verbatim from what the person typed (or a call's action item) that justify the change. */
   why?: string[];
   /** Ids of the call action items it takes up, as the prompt showed them ("cl-12.3"). */
   calls?: string[];
 };
+
+/** The most tasks one pass creates on one priority. */
+export const PRIORITY_NEW_TASKS_MAX = 3;
 
 /** One call action item a priority takes up: the call (a short id in a pass, a transcript id on a list row) and the item as the call's summary wrote it. */
 export type PriorityCallItem = { call: string; item: string };
