@@ -129,8 +129,8 @@ describe("a finished critical path finishes its priority at once, without waitin
     expect((await rowOf(t, p1)).status).toBe("done");
   });
 
-  test("a status the person holds, or a set-aside, never moves", async () => {
-    for (const fields of [{ status: "active", status_set_by: "person" }, { status: "set_aside" }]) {
+  test("a status the person holds (their reopening, its two critical tasks already there), or a set-aside, never moves", async () => {
+    for (const fields of [{ status: "active", status_set_by: "person", reopened_total: 2 }, { status: "set_aside" }]) {
       const { t, p1, ct1, ct3 } = await world();
       await t.run((ctx: any) => ctx.db.patch(p1, fields));
       await close(t, ct1, NOW - 2 * H);
