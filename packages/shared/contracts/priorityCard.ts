@@ -2,7 +2,7 @@
 // experiment, a priorities pass run writes everything it writes without the
 // experiment except its merges (sd-5035), and proposes those on one decision
 // card. Until a merge is accepted nothing of it happens: the absorbed
-// priority keeps its milestones and sessions. A merge the person declines
+// priority keeps its links and sessions. A merge the person declines
 // (leaves unticked, or dismisses) is never proposed again. The card is
 // stored on the decision row (session_decisions.priority_card): it is the
 // proposal's one home. The decision is a silent multi-select whose option i
@@ -22,15 +22,7 @@ export type PriorityChangeKind =
   | "done"
   | "reopen"
   | "serves" // from/to: the goals' titles; null = none
-  | "merge" // from: the absorbed priority's title; target: the absorbed short id
-  // A milestone
-  | "new_milestone" // to: its title
-  | "rename_milestone" // from/to: titles
-  | "milestone_done"
-  | "milestone_reopen"
-  | "to_critical"
-  | "to_polish"
-  | "drop_milestone";
+  | "merge"; // from: the absorbed priority's title; target: the absorbed short id
 
 /** Something said (a line the person typed) or something that happened (a call's action item, a task closed, a pull request merged). */
 export type PriorityEvidence =
@@ -58,20 +50,14 @@ export type PriorityChange = {
   kind: PriorityChangeKind;
   /** The priority it changes: an existing short id ("pri-12"), or the plan's "new-N" for a priority this card creates. */
   priority: string;
-  /** The milestone it changes: an existing key ("s3"), or the plan's key for one this card adds. */
-  step_key?: string;
-  /** A milestone of a new priority: unticking the new priority unticks it (it cannot land alone). */
-  parent?: string;
   /** For merge: the short id of the priority absorbed. */
   target?: string;
   from?: string | number | null;
   to?: string | number | null;
-  /** The existing milestone the row names, drawn as a chip: its title as it is now and its state mark. */
-  milestone?: { title: string; state: "open" | "done" };
   evidence: PriorityEvidence[];
 };
 
-/** One priority on the card as it stands today, with the ids of its changes in order (priority-level first, then milestones). */
+/** One priority on the card as it stands today, with the ids of its changes in order. */
 export type PriorityCardGroup = {
   priority: string;
   /** Its place among the person's active priorities now; null for a new one or one not active. */
@@ -117,19 +103,11 @@ export const CHANGE_PREFIX: Record<PriorityChangeKind, string | null> = {
   reopen: "Reopen",
   serves: "Serves",
   merge: "Merge",
-  new_milestone: "New milestone",
-  rename_milestone: "Rename",
-  milestone_done: "Done",
-  milestone_reopen: "Reopen",
-  to_critical: "Critical",
-  to_polish: "Polish",
-  drop_milestone: "Drop",
 };
 
 /** A row's plain text: the prefix (when its kind has one), then what changed. */
 export function changeLine(c: PriorityChange, titleOf: (priority: string) => string): string {
   const prefix = CHANGE_PREFIX[c.kind];
-  const ms = c.milestone?.title ?? "";
   const body = (() => {
     switch (c.kind) {
       case "move": return `to #${c.to} from #${c.from}`;
@@ -138,9 +116,6 @@ export function changeLine(c: PriorityChange, titleOf: (priority: string) => str
       case "done": case "reopen": return titleOf(c.priority);
       case "serves": return c.to ? `${c.to}` : "no goal";
       case "merge": return `absorbs ${c.from}`;
-      case "new_milestone": return `${c.to}`;
-      case "rename_milestone": return `${c.from} → ${c.to}`;
-      default: return ms;
     }
   })();
   return prefix ? `${prefix}: ${body}` : body;
