@@ -140,9 +140,9 @@ export type FocusAction = { open: string } | { unfold: string };
  * opens its session, task or plan, a folded heading unfolds. `model` is the
  * stop's priority's (none for a heading).
  */
-export function focusAction(stop: FocusStop, model: Pick<PriorityModel, "open" | "done"> | undefined): FocusAction | null {
+export function focusAction(stop: FocusStop, model: Pick<PriorityModel, "open" | "low" | "done"> | undefined): FocusAction | null {
   if (stop.kind === "heading") return stop.heading ? { unfold: stop.heading } : null;
   if (stop.kind === "row") return stop.short_id ? { open: priorityHref(stop.short_id) } : null;
-  const item = model && [...model.open, ...model.done].find((x) => x.short_id === stop.item);
+  const item = model && [...model.open, ...model.low, ...model.done].find((x) => x.short_id === stop.item);
   return item ? { open: item.href } : null;
 }
