@@ -184,7 +184,7 @@ describe("cloud agent lane problems: a provider that changed, a limit", () => {
     expect(CLOUD_AGENT_SETUP_KINDS.filter(isCloudAgentCredentialKind)).toEqual(["key_missing", "key_invalid"]);
     // What pauses the mirror: a change any call meets, a limit only a read's own, a refusal only the list's.
     expect(Object.fromEntries(CLOUD_AGENT_SETUP_KINDS.map((k) => [k, cloudAgentSetupRules(k).pauses]))).toEqual({ key_missing: "any", key_invalid: "any", repo: "list", access: "list", changed: "any", limit: "read" });
-    expect(CLOUD_AGENT_SETUP_KINDS.filter((k) => cloudAgentSetupRules(k).blocksSend)).toEqual(["changed"]);
+    expect(CLOUD_AGENT_SETUP_KINDS.filter((k) => cloudAgentSetupRules(k).blocksSend)).toEqual(["key_invalid", "changed"]);
     // A sign-in check proves the credentials and the account, never a changed answer or a limit.
     expect(CLOUD_AGENT_SETUP_KINDS.filter((k) => cloudAgentSetupRules(k).liftedBySignIn)).toEqual(["key_missing", "key_invalid", "access"]);
     // Every other kind has its card heading, the composer's word and what a held message waits for.
