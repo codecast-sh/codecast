@@ -376,9 +376,10 @@ export const applyPlan = internalMutation({
       await settleRun(ctx, { ...run, cursor_at: from_cursor, status: "skipped", error: "superseded" });
       return null;
     }
-    const { counts, created } = await writePlan(ctx, { user_id: args.user_id, workspace: args.workspace }, plan as MergePlan, { conversations, strays });
+    const current = currentShape(plan);
+    const { counts, created } = await writePlan(ctx, { user_id: args.user_id, workspace: args.workspace }, current, { conversations, strays });
     const now = Date.now();
-    await recordUnfiled(ctx, args.user_id, args.workspace, read_sessions ?? [], (plan as MergePlan).sessions.map((s) => s.session), conversations ?? {}, now);
+    await recordUnfiled(ctx, args.user_id, args.workspace, read_sessions ?? [], current.sessions.map((s) => s.session), conversations ?? {}, now);
 
     const run_id = await settleRun(ctx, { ...run, status: "ok", counts });
     // The run's merges, on a card left without the ones an open card already holds.
@@ -397,10 +398,22 @@ export const applyPlan = internalMutation({
   },
 });
 
-/** A plan's priority fields as a row takes them. A plan made before milestones went (on a priority card posted then) may carry them: never written. */
-function writable<T extends object>(w: T): T {
-  const { steps: _steps, ...rest } = w as T & { steps?: unknown };
-  return rest as T;
+/**
+ * A plan as writePlan takes it. A pass that started before milestones went
+ * (pl-1199) hands applyPlan the old shape: creates' and patches' `steps`,
+ * updates' `seen_steps`, merges' `step_keys`, sessions' `step_key`. They are
+ * dropped here, so no row gets them back. A deploy aid: delete once no pass
+ * started before the deploy can still land.
+ */
+function currentShape(plan: any): MergePlan {
+  const strip = ({ steps: _steps, step_key: _key, step_keys: _keys, seen_steps: _seen, ...rest }: any) => rest;
+  return {
+    ...plan,
+    creates: plan.creates.map(strip),
+    updates: plan.updates.map((u: any) => ({ ...strip(u), patch: strip(u.patch) })),
+    merges: plan.merges.map(strip),
+    sessions: plan.sessions.map(strip),
+  };
 }
 
 /** The workspace a new task goes to, as createTaskAs names it. */
@@ -495,7 +508,7 @@ export async function writePlan(
       const { ref, ...w } = c.status === "done" ? { ...c, status: "active" as const, done_at: null } : c;
       const short_id = await nextShortId(ctx.db, "pri");
       const id = await ctx.db.insert("priorities", {
-        ...(rowFields(writable(w), true) as any),
+        ...(rowFields(w, true) as any),
         user_id: args.user_id,
         workspace: args.workspace,
         short_id,
@@ -511,7 +524,7 @@ export async function writePlan(
     for (const u of plan.updates) {
       const row = await mine(u.short_id);
       if (!row || row.status === "merged") continue;
-      const patch: Partial<PriorityWrite> = writable(u.patch);
+      const patch: Partial<PriorityWrite> = { ...u.patch };
       // A merge survivor's carried place lands only where the person has not placed it since.
       if (row.person_pos != null) delete patch.person_pos;
       if (row.title_set_by === "person") delete patch.title;
