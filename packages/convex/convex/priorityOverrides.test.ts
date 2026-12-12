@@ -89,8 +89,8 @@ describe("priority overrides survive the next pass", () => {
     await run(w);
     expect(await byShort(w, "pri-1")).toMatchObject({ status: "done", status_set_by: "person" });
 
-    // Restoring a done the person set hands the status back to the pass.
-    expect(await as(w, w.ana).mutation(pri.restore, { short_id: "pri-1" })).toMatchObject({ status: "active", status_set_by: "pass" });
+    // Restoring a done the person set is their reopening: the status stays theirs until work linked since finishes it.
+    expect(await as(w, w.ana).mutation(pri.restore, { short_id: "pri-1" })).toMatchObject({ status: "active", status_set_by: "person" });
   });
 
   test("a merge by the person carries its links, sessions and corrections, and the pass does not bring it back", async () => {
