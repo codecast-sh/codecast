@@ -353,7 +353,7 @@ cast task show ct-1 ct-2 --json             # several ids; .sessions = linked se
 cast task context <id>                      # full context (--current for this session's task)
 cast task start|done|comment <id>           # lifecycle
 cast task start <id> --spawn                # claim it AND hand it to a fresh agent session
-cast task create "Title" -t bug -p high     # -t task|feature|bug|chore; also --blocked-by <refs>, --human, --plan, --parent, --project, --from-meeting
+cast task create "Title" -t bug -p low      # -t task|feature|bug|chore; -p urgent|high|medium|low (default medium); also --blocked-by <refs>, --human, --plan, --parent, --project, --from-meeting
 cast task create "Title" --from-call cl-42  # decided on that call: links the task to it, so it shows on the call's page
 cast task create --parent <task_id> - <<'EOF'   # bulk subtasks, one per line
 First step

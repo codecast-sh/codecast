@@ -6,12 +6,12 @@ import { lastPriorityKey, placePriority } from "@codecast/shared/contracts/prior
 import { readerFor } from "./lib/priorityAccess";
 import { moveCorrections } from "./priorityPassRun";
 import { clearDeadStepKeysNow, moveMergedSessionsNow, sessionMover } from "./priorityPassSessions";
-import { activeGroup, stepKeyMark } from "./lib/priorityGroup";
-import { inWorkspace } from "./priorityPassInputs";
-import { passActivity } from "./lib/priorityPassSchedule";
+import { activeGroup, positionsOf, stepKeyMark } from "./lib/priorityGroup";
+import { passActivity, passOn } from "./lib/priorityPassSchedule";
+import { settleStatus } from "./lib/priorityLinks";
 import type { PriorDone, PriorityCorrection, PriorityRow, PriorityStep } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
-import { type Ctx, OWN_SCAN_READ, type Priority, type Result, correctionOut, echo, owned, positionsOf } from "./priorityRead";
+import { type Ctx, OWN_SCAN_READ, type Priority, type Result, correctionOut, echo, owned } from "./priorityRead";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 
 /** Where the person moves a priority: a position (1 = first), or one up or down from where it shows. */
@@ -86,8 +86,24 @@ export async function doMilestone(ctx: Ctx & { scheduler: any }, viewer: Id<"use
     next = { ...rest, done: false, done_set_by: "person" };
   }
   await ctx.db.patch(p._id, { steps: p.steps.map((s) => (s.key === step.key ? next : s)), updated_at: now });
+  // Its last critical milestone done (or re-tiered, or dropped) finishes the priority; one reopened brings it back.
+  await settleStatus(ctx, p._id);
   // A drop takes the milestone off the sessions on it (a page now, the rest by scheduled runs); they keep the priority.
   if ("drop" in change) await clearDeadStepKeysNow(ctx, p._id);
+  return echo(ctx, viewer, p._id);
+}
+
+/**
+ * The person renames a priority: the title is theirs, the pass never writes it
+ * again, and never merges it away. A later rewrite still clears needs_rewrite and
+ * shows teammates this title, which is accepted: the person wrote it.
+ */
+export async function doRetitle(ctx: Ctx, viewer: Id<"users">, shortId: string, raw: string): Promise<Result<PriorityRow>> {
+  const p = await owned(ctx, viewer, shortId);
+  if ("error" in p) return p;
+  const title = raw.trim();
+  if (!title || title.length > MAX_TITLE) return { error: `a priority title is 1 to ${MAX_TITLE} characters` };
+  if (title !== p.title || p.title_set_by !== "person") await ctx.db.patch(p._id, { title, title_set_by: "person", updated_at: Date.now() });
   return echo(ctx, viewer, p._id);
 }
 
@@ -174,6 +190,8 @@ export async function doMerge(ctx: Ctx & { scheduler: any }, viewer: Id<"users">
     return { ...s, key };
   });
   await ctx.db.patch(into._id, { steps: [...into.steps, ...carried], step_key_max: next, updated_at: now });
+  // Open critical milestones carried onto a finished survivor reopen it.
+  await settleStatus(ctx, into._id);
   await ctx.db.patch(p._id, { status: "merged", merged_into: into._id, status_set_by: "person", ...UNRANKED, updated_at: now });
   // Every session of it, however many: a page now, the rest by scheduled runs.
   await moveMergedSessionsNow(ctx, p._id, into._id, Object.fromEntries(remap));
@@ -194,7 +212,8 @@ export async function doSessionMove(ctx: Ctx, viewer: Id<"users">, sessionRef: s
   if ("error" in conv) return conv;
   const p = await owned(ctx, viewer, shortId);
   if ("error" in p) return p;
-  if (!(await inWorkspace((await readerFor(ctx, viewer)).vis, conv, viewer, p.workspace))) return { error: `${sessionRef} is not in ${p.short_id}'s workspace` };
+  // Any of the person's sessions, from whichever workspace, onto their priority in a workspace they still work in (placedAcrossWorkspaces).
+  if (!(await passOn(ctx, viewer, p.workspace))) return { error: `${p.short_id} is in a workspace you no longer work in` };
   let key: string | undefined;
   if (stepKey) {
     const step = milestoneOf(p, stepKey);
@@ -202,27 +221,40 @@ export async function doSessionMove(ctx: Ctx, viewer: Id<"users">, sessionRef: s
     key = step.key;
   }
   const { move, recount } = sessionMover(ctx);
-  await move(conv, p._id, key, "person");
+  await move(conv, p._id, key, "person", (await (await readerFor(ctx, viewer)).vis.workspaceOf(conv)) !== p.workspace);
   const not = (conv.priority_not ?? []).filter((id) => String(id) !== String(p._id));
   if (not.length !== (conv.priority_not ?? []).length) await ctx.db.patch(conv._id, { priority_not: not.length ? not : undefined });
-  await recount(viewer);
+  await recount();
   return echo(ctx, viewer, p._id);
 }
 
-/** The person says a session is not part of the priority it is on: it leaves, and the pass never maps it there again. */
-export async function doSessionNotThis(ctx: Ctx, viewer: Id<"users">, sessionRef: string): Promise<Result<PriorityRow>> {
-  const conv = await ownSession(ctx, viewer, sessionRef);
-  if ("error" in conv) return conv;
+/**
+ * Someone says a session is not part of the priority it is on, and it leaves.
+ * The session's owner may say it of a priority of theirs or of a teammate's
+ * they can read (a Start), and then nothing maps it there again. The
+ * priority's owner may say it of a teammate's session on theirs, which only
+ * unlinks it: what the session may map to stays its owner's to say.
+ */
+export async function doSessionNotThis(ctx: Ctx, viewer: Id<"users">, sessionRef: string): Promise<Result<PriorityRow | { short_id: string }>> {
+  const isViewer = (id: Id<"users"> | undefined) => String(id ?? "") === String(viewer);
+  const conv: Doc<"conversations"> | null = await findConversationByAnyRefWhere(ctx, sessionRef, async (c) =>
+    isViewer(c.user_id) || (!!c.priority_id && isViewer(((await ctx.db.get(c.priority_id)) as Priority | null)?.user_id)));
+  if (!conv) return { error: `no session ${sessionRef} of yours` };
   const held: Priority | null = conv.priority_id ? await ctx.db.get(conv.priority_id) : null;
   if (!held) return { error: `${sessionRef} is not on any priority` };
-  const p = await owned(ctx, viewer, held.short_id);
-  if ("error" in p) return p;
+  if (isViewer(held.user_id)) {
+    const p = await owned(ctx, viewer, held.short_id);
+    if ("error" in p) return p;
+  }
+  // Otherwise the session is the viewer's own (the lookup above): they may always take it off, even a priority they can no
+  // longer read, and then learn nothing of it but the id their session was linked to.
+  const readable = isViewer(held.user_id) || (held.status !== "merged" && (await (await readerFor(ctx, viewer)).canRead(held)));
   const { move, recount } = sessionMover(ctx);
   await move(conv, undefined, undefined);
   const not = conv.priority_not ?? [];
-  if (!not.some((id) => String(id) === String(p._id))) await ctx.db.patch(conv._id, { priority_not: [...not, p._id] });
-  await recount(viewer);
-  return echo(ctx, viewer, p._id);
+  if (isViewer(conv.user_id) && !not.some((id) => String(id) === String(held._id))) await ctx.db.patch(conv._id, { priority_not: [...not, held._id] });
+  await recount();
+  return readable ? echo(ctx, viewer, held._id) : { short_id: held.short_id };
 }
 
 const MAX_CORRECTION = 2_000;
