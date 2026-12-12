@@ -112,6 +112,18 @@ describe("priority overrides survive the next pass", () => {
     expect(await byShort(w, "pri-1")).toMatchObject({ status: "active" });
   });
 
+  test("a sleeping priority is never merged away by the pass", async () => {
+    const w = await seeded();
+    model.reply = () => JSON.stringify({ priorities: [proposal({ title: "Second", steps: [{ title: "Other", tier: "critical", refs: [] }], sessions: [{ session: "jx7old" }] })], unassigned: [] });
+    await w.send(w.ana, w.oldConv, late(), "other work");
+    await run(w);
+    await as(w, w.ana).mutation(pri.snooze, { short_id: "pri-1", until: Date.now() + 2 * 24 * H });
+    await w.send(w.ana, w.oldConv, late(), "more other work");
+    model.reply = () => JSON.stringify({ priorities: [proposal({ short_id: "pri-2", title: "Second", merges: ["pri-1"], steps: [], sessions: [] })], unassigned: [] });
+    await run(w);
+    expect(await byShort(w, "pri-1")).toMatchObject({ status: "active" });
+  });
+
   test("done by the person stays done when the reply says active, and is never merged away", async () => {
     const w = await seeded();
     model.reply = () => JSON.stringify({ priorities: [proposal({ title: "Second", steps: [{ title: "Other", tier: "critical", refs: [] }], sessions: [{ session: "jx7old" }] })], unassigned: [] });

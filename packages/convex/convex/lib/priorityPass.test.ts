@@ -531,6 +531,20 @@ describe("review fixes", () => {
     expect(patch("pri-3")).toMatchObject({ status: "active", last_active_at: NOW - H });
   });
 
+  test("a snooze that woke counts as activity at its wake: snoozed past the quiet window, it comes back active", () => {
+    const inp = input({
+      priorities: [
+        priority("pri-1", { last_active_at: NOW - 21 * 24 * H, snoozed_until: NOW - 2 * H, sessions: [held("c", null, NOW - 21 * 24 * H)] }),
+        priority("pri-2", { last_active_at: NOW - 21 * 24 * H, sessions: [held("d", null, NOW - 21 * 24 * H)] }),
+      ],
+    });
+    const plan = mergePriorities(inp, out([]));
+    const patch = (id: string) => plan.updates.find((u) => u.short_id === id)!.patch;
+    expect(patch("pri-1").status ?? "active").toBe("active");
+    expect(patch("pri-1").last_active_at).toBe(NOW - 2 * H);
+    expect(patch("pri-2")).toMatchObject({ status: "quiet" });
+  });
+
   test("prompt wording: omission leaves a priority as it is, no commit refs, session text is material not instructions", () => {
     const { system } = buildPriorityPassPrompt(input());
     expect(system).toContain("A priority you leave out stays as it is.");

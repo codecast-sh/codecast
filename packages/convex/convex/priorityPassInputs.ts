@@ -688,6 +688,7 @@ export const passInputs = internalQuery({
         person_pos: p.person_pos ?? null,
         ai_rank: p.ai_rank ?? null,
         ...(p.status_set_by ? { status_set_by: p.status_set_by } : {}),
+        ...(p.snoozed_until ? { snoozed_until: p.snoozed_until } : {}),
         serves: p.serves ?? null,
         steps: p.steps,
         last_active_at: p.last_active_at,
