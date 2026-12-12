@@ -307,6 +307,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   snoozeWalkie: SETTINGS,
   updateNotificationSettings: SETTINGS,
   setSessionNotify: SETTINGS,
+  setPriorityFocus: SETTINGS,
   updateIssueSyncSource: SETTINGS,
   setOpsSourceStatus: SETTINGS,
   setAnchorCleanChat: SEND,

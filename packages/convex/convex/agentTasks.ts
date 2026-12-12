@@ -12,6 +12,7 @@ import { callModel } from "./lib/anthropic";
 import { isRefusalProse } from "./idleSummary";
 import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { enqueuePush } from "./pushRouter";
+import { focusHolds } from "./lib/priorityFocus";
 import { isTeamMember } from "./privacy";
 import { nextShortId } from "./counters";
 import { eventFilterValidator, type EventFilter, type PendingEvent } from "./lib/eventFilterValidator";
@@ -348,6 +349,8 @@ async function notifyRunAttention(
     await ctx.db.patch(existing._id, { type, message, conversation_id: conversationId, link, created_at: now });
     return;
   }
+  // "Only my top priorities": a run outside the set lands quiet in the bell.
+  const held = conversationId ? await focusHolds(ctx, user, await ctx.db.get(conversationId)) : false;
   const notificationId = await ctx.db.insert("notifications", {
     recipient_user_id: task.user_id,
     type,
@@ -357,8 +360,9 @@ async function notifyRunAttention(
     link,
     read: false,
     created_at: now,
+    ...(held ? { quiet: true } : {}),
   });
-  if (user.push_token && user.notifications_enabled) {
+  if (!held && user.push_token && user.notifications_enabled) {
     await enqueuePush(ctx as MutationCtx, {
       user,
       notification_id: notificationId,

@@ -97,6 +97,16 @@ describe("a card waiting on you rings your phone", () => {
     await ask(ctx, "Ship the billing fix now?");
     expect(hostOutbox(tables)).toHaveLength(0);
   });
+
+  test("only my top priorities: a card from a session outside the set waits in the bell, quiet, with no push", async () => {
+    const { ctx, tables } = world();
+    tables.entity_subscriptions ??= [];
+    Object.assign(tables.users.find((u: any) => u._id === HOST), { priority_focus: { on: true, top: 3 } });
+    const r = await ask(ctx, "Ship the billing fix now?");
+    expect(r.error).toBeUndefined();
+    expect(hostOutbox(tables)).toEqual([]);
+    expect(tables.notifications.filter((n: any) => n.type === "decision_waiting")).toMatchObject([{ quiet: true, message: "Ship the billing fix now?" }]);
+  });
 });
 
 describe("a session parked on a card does not also ring as waiting", () => {

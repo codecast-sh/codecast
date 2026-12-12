@@ -76,6 +76,9 @@ const CURRENT_USER_METADATA_FIELDS = [
   "muted_members",
   "muted_projects",
   "muted_folders",
+  // "Only my top priorities": Settings › Notifications draws it, and dropped
+  // in projection it reads as off.
+  "priority_focus",
   "agent_permission_modes",
   "agent_default_params",
   "claude_backend",

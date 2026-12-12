@@ -39,6 +39,8 @@ import { isAgentSpawnedConversation } from "./ccAccountsShared";
 import { APNS_BUNDLE_ID, apnsTokenIsDead, sendApns, type ApnsEnvironment } from "./apns";
 import { readPresence } from "./pushRouter";
 import { pushesStrippedFor } from "./lib/pushPrivacy";
+import { focusHolds } from "./lib/priorityFocus";
+import { groupMemo } from "./lib/priorityGroup";
 import {
   LIVE_ACTIVITY_ATTRIBUTES_TYPE,
   LIVE_ACTIVITY_DETAIL_LIMIT,
@@ -298,6 +300,10 @@ export async function collectLiveActivitySessions(
   // The strip's state rides every APNs push: a regulated recipient's names
   // the project and the status, never the session's words (pushPrivacy.ts).
   const strip = managed.length > 0 && (await pushesStrippedFor(ctx, userId));
+  // "Only my top priorities": the strip shows only the sessions that may
+  // interrupt, so a held one can neither start it nor say "An agent needs you".
+  const user = managed.length > 0 ? await ctx.db.get(userId) : null;
+  const readGroup = groupMemo();
   for (const session of managed) {
     if (!session.conversation_id) continue;
     const key = session.conversation_id.toString();
@@ -305,6 +311,7 @@ export async function collectLiveActivitySessions(
     seen.add(key);
     const conv = await ctx.db.get(session.conversation_id);
     if (!isStripCandidate(conv)) continue;
+    if (user && (await focusHolds(ctx, user, conv, readGroup))) continue;
     const verdict = await deriveConversationVerdict(ctx, conv, session, now);
     const row = liveActivitySessionOf(conv, verdict, session.agent_status_updated_at ?? conv.updated_at);
     if (row) out.push(strip ? stripLiveActivitySession(row) : row);
