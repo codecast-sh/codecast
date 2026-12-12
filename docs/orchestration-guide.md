@@ -149,7 +149,7 @@ Tasks can be managed independently of plans:
 
 ```bash
 # Create
-cast task create "Fix auth redirect" -t bug -p high
+cast task create "Fix auth redirect" -t bug
 
 # Work on it
 cast task start ct-xxxx
