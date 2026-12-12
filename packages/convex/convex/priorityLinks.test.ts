@@ -11,6 +11,7 @@ import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { patchTask } from "./lib/taskWrite";
 import { setTaskStatus } from "./orgInit";
+import { createTaskAs } from "./tasks";
 import { addRefs, settleStatus } from "./lib/priorityLinks";
 import { MILESTONES_GONE } from "@codecast/shared/contracts/priorities";
 import type { Id } from "./_generated/dataModel";
@@ -151,6 +152,36 @@ describe("a finished critical path finishes its priority at once, without waitin
 });
 
 describe("linking settles at once", () => {
+  test("a high task created into a linked plan from the web reopens a done priority", async () => {
+    const { t, ada, p1, ct1, ct3 } = await world();
+    await close(t, ct1, NOW - 2 * H);
+    await close(t, ct3, NOW - H);
+    expect((await rowOf(t, p1)).status).toBe("done");
+    await t.run((ctx: any) => createTaskAs(ctx, ada, { title: "Web follow-up", priority: "high", plan_id: "pl-1", workspace: "personal" }));
+    expect(await rowOf(t, p1)).toMatchObject({ status: "active", critical_total: 3 });
+  });
+
+  test("a teammate's task linked under someone else's priority settles it when the teammate closes it", async () => {
+    const t = convexTest(schema, allModules);
+    const { ashotTask, p } = await t.run(async (ctx: any) => {
+      const team = await ctx.db.insert("teams", { name: "Codecast", created_at: NOW, features: { priorities: true } });
+      const jason = await ctx.db.insert("users", { name: "Jason" });
+      const ashot = await ctx.db.insert("users", { name: "Ashot" });
+      for (const u of [jason, ashot]) await ctx.db.insert("team_memberships", { user_id: u, team_id: team, role: "member", joined_at: 1 });
+      const ws = `team:${team}`;
+      const ashotTask = await ctx.db.insert("tasks", {
+        user_id: ashot, team_id: team, workspace: ws, short_id: "ct-77", title: "Ashot's", status: "open", task_type: "task", priority: "urgent", source: "human", created_at: NOW, updated_at: NOW,
+      });
+      const p = await ctx.db.insert("priorities", {
+        user_id: jason, workspace: ws, short_id: "pri-7", title: "Jason's", summary: "", status: "active", ai_rank: 1, refs: [{ kind: "task", id: "ct-77", by: "link" }],
+        first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW, session_count: 0,
+      });
+      return { ashotTask, p };
+    });
+    await close(t, ashotTask, NOW - H);
+    expect(await rowOf(t, p)).toMatchObject({ status: "done", done_at: NOW - H, critical_done: 1, critical_total: 1 });
+  });
+
   test("linking an open critical task to a done priority reopens it; linking a task twice keeps one ref", async () => {
     const { t, p1, ct1, ct3 } = await world();
     await close(t, ct1, NOW - 2 * H);

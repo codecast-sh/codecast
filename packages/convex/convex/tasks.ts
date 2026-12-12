@@ -4421,6 +4421,11 @@ export async function createTaskAs(ctx: MutationCtx, userId: Id<"users">, args: 
       await ctx.db.patch(plan_id, { task_ids: [...taskIds, id], updated_at: now });
     }
   }
+  // A task joining a plan a priority links is on that priority's critical path from now (lib/priorityLinks).
+  if (plan_id) {
+    const created = await ctx.db.get(id as Id<"tasks">);
+    if (created) await linkedTaskMoved(ctx, created);
+  }
 
   await ctx.db.insert("task_history", {
     task_id: id,

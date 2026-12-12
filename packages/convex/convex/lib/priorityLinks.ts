@@ -18,9 +18,9 @@
 // and, as for the pass, never moves a session the person placed, or onto a
 // priority they said it is not part of.
 //
-// Every read is an index lookup: the records' linked sessions, and the
-// newest OWN_READ priorities of the people concerned, read once per person
-// and workspace per mutation.
+// Every read is an index lookup. A task hook reads its workspace's open and
+// recently done priorities once per mutation (workspacePriorities) and keeps
+// those whose refs name the task or its plan.
 
 import type { Doc, Id } from "../_generated/dataModel";
 import { isRunLog } from "@codecast/shared/contracts";
@@ -40,10 +40,6 @@ type Task = Doc<"tasks">;
 /** A session a task or plan may link: never a role's seat, a trigger's run, a workflow's session or any subagent, a spawned worker included. */
 const linksFromWork = (conv: Conv): boolean => !machineSession(conv) && !conv.is_subagent;
 
-/** The most of one person's priorities in one workspace a hook reads, the most recently active first. */
-const OWN_READ = 100;
-/** The most sessions linked to one task a hook follows to their owners. */
-const LINKED_SESSIONS = 20;
 /** The most tasks of one linked plan the critical path reads. */
 export const PLAN_TASKS_READ = 200;
 
@@ -52,14 +48,11 @@ export const refsOf = (p: Pick<Priority, "refs">, kind?: PriorityLinkRef["kind"]
 
 const names = (p: Pick<Priority, "refs">, kind: PriorityLinkRef["kind"], id: string | undefined) => !!id && refsOf(p, kind).some((r) => r.id === id);
 
-/**
- * One read per (person, workspace) for the length of a mutation, so a cascade
- * closing fifty tasks reads each owner's priorities once. Callers use only
- * what a mutation's own writes here never change (ids, owner, workspace,
- * status, refs); settleStatus re-reads the row it writes.
- */
+/** The most of one person's priorities in one workspace a link reads, the most recently active first. */
+const OWN_READ = 100;
 const ownReads = new WeakMap<object, Map<string, Promise<Priority[]>>>();
 
+/** One person's priorities in one workspace, once per mutation: active ones first, each group most recently active first. */
 function ownPriorities(ctx: Ctx, userId: Id<"users">, workspace: string): Promise<Priority[]> {
   let reads = ownReads.get(ctx.db);
   if (!reads) ownReads.set(ctx.db, (reads = new Map()));
@@ -70,48 +63,40 @@ function ownPriorities(ctx: Ctx, userId: Id<"users">, workspace: string): Promis
       .withIndex("by_user_workspace_active", (q: any) => q.eq("user_id", userId).eq("workspace", workspace))
       .order("desc")
       .take(OWN_READ)
-      // Active ones first, each group most recently active first.
       .then((rows: Priority[]) => rows.filter((p) => p.status !== "merged").sort((a, b) => Number(b.status === "active") - Number(a.status === "active"))));
   }
   return reads.get(key)!;
 }
 
-/** The most of one workspace's active priorities, every member's, a task hook reads. */
-const WORKSPACE_ACTIVE_READ = 300;
+/** The most of one workspace's priorities of one open status (active, quiet) a task hook reads, the most recently active first. */
+const WORKSPACE_OPEN_READ = 300;
+/** The most of one workspace's done priorities a task hook reads, the most recently active first: an older one no task reopens. */
+const WORKSPACE_DONE_READ = 100;
 const workspaceReads = new WeakMap<object, Map<string, Promise<Priority[]>>>();
 
 /**
- * Every member's active priorities in one workspace, the most recently active
- * first, once per mutation. Bounded: a workspace holds a handful of active
- * priorities per member (tens in all), and WORKSPACE_ACTIVE_READ caps it. No
- * index reaches a priority's refs, and a task filed for someone else (`cast
- * task create --under pri-N`) is one its owner neither filed nor linked a
- * session to, so only this read finds it. Read only for a task pulled from a
- * call (Scribe's case): the read conflicts with every pass writing a priority
- * in the workspace, and any other task on a teammate's priority is caught by
- * its owner's next pass.
+ * Every member's priorities in one workspace a linked task can settle, once
+ * per mutation, so a cascade closing fifty tasks reads them once: its active
+ * and quiet ones (WORKSPACE_OPEN_READ each) and its newest done ones
+ * (WORKSPACE_DONE_READ). Set-aside and merged ones never settle. No index
+ * reaches a priority's refs, and whoever's task it is, a priority of anyone's
+ * may link it (`cast task create --under`), so membership is read here, from
+ * the priority's own refs, and nowhere else. Callers use only what a
+ * mutation's own writes here never change (ids, workspace, refs);
+ * settleStatus re-reads the row it writes.
  */
-function workspaceActivePriorities(ctx: Ctx, workspace: string): Promise<Priority[]> {
+function workspacePriorities(ctx: Ctx, workspace: string): Promise<Priority[]> {
   let reads = workspaceReads.get(ctx.db);
   if (!reads) workspaceReads.set(ctx.db, (reads = new Map()));
   if (!reads.has(workspace)) {
-    reads.set(workspace, ctx.db
+    const read = (status: string, n: number): Promise<Priority[]> => ctx.db
       .query("priorities")
-      .withIndex("by_workspace_status_active", (q: any) => q.eq("workspace", workspace).eq("status", "active"))
+      .withIndex("by_workspace_status_active", (q: any) => q.eq("workspace", workspace).eq("status", status))
       .order("desc")
-      .take(WORKSPACE_ACTIVE_READ));
+      .take(n);
+    reads.set(workspace, Promise.all([read("active", WORKSPACE_OPEN_READ), read("quiet", WORKSPACE_OPEN_READ), read("done", WORKSPACE_DONE_READ)]).then((groups) => groups.flat()));
   }
   return reads.get(workspace)!;
-}
-
-/** The sessions behind these ids, at most LINKED_SESSIONS of them. */
-async function sessionsOf(ctx: Ctx, ids: Array<Id<"conversations"> | undefined>): Promise<Conv[]> {
-  const out: Conv[] = [];
-  for (const id of [...new Set(ids.filter(Boolean).map(String))].slice(0, LINKED_SESSIONS)) {
-    const conv: Conv | null = await ctx.db.get(id as Id<"conversations">);
-    if (conv) out.push(conv);
-  }
-  return out;
 }
 
 // ── The critical path ──────────────────────────────────────────────────────
@@ -189,12 +174,11 @@ export function movesCriticalPath(task: { status?: string; priority?: string; pl
 
 /**
  * A linked task's status, priority or plan changed (lib/taskWrite patchTask,
- * issueSync, orgInit setTaskStatus): every priority linking it, directly or
- * through its plan (before or after the write), among the priorities of its
- * owner and of the people whose sessions link it, and, for a task pulled from
- * a call, among every active priority there, in the task's workspace, settles.
+ * issueSync, orgInit setTaskStatus, a create into a plan): every priority in
+ * its workspace linking it, directly or through its plan (before or after the
+ * write), whoever's priority it is, settles (workspacePriorities bounds the read).
  */
-export async function linkedTaskMoved(ctx: Ctx, task: Pick<Task, "_id" | "short_id" | "user_id" | "workspace" | "conversation_ids" | "created_from_conversation" | "from_call" | "plan_id">, updates: Record<string, any> = {}): Promise<void> {
+export async function linkedTaskMoved(ctx: Ctx, task: Pick<Task, "short_id" | "workspace" | "plan_id">, updates: Record<string, any> = {}): Promise<void> {
   const workspace = task.workspace;
   if (!workspace || !(await prioritiesOn(ctx, workspace))) return;
   const planIds = [...new Set([task.plan_id, updates.plan_id].filter(Boolean).map(String))];
@@ -204,18 +188,7 @@ export async function linkedTaskMoved(ctx: Ctx, task: Pick<Task, "_id" | "short_
     if (plan?.short_id) plans.add(plan.short_id);
   }
   const links = (p: Priority) => names(p, "task", task.short_id) || refsOf(p, "plan").some((r) => plans.has(r.id));
-  const rail: Array<{ conversation_id: Id<"conversations"> }> = await ctx.db
-    .query("entity_conversations")
-    .withIndex("by_entity", (q: any) => q.eq("entity_type", "task").eq("entity_id", String(task._id)))
-    .take(LINKED_SESSIONS);
-  const sessions = await sessionsOf(ctx, [...(task.conversation_ids ?? []), task.created_from_conversation, ...rail.map((r) => r.conversation_id)]);
-  const linking = new Map<string, Id<"priorities">>();
-  for (const user of new Set([task.user_id, ...sessions.map((c) => c.user_id)].map(String))) {
-    for (const p of await ownPriorities(ctx, user as Id<"users">, workspace)) if (links(p)) linking.set(String(p._id), p._id);
-  }
-  // A task pulled from a call: anyone else's active priority here that links it.
-  for (const p of task.from_call ? await workspaceActivePriorities(ctx, workspace) : []) if (links(p)) linking.set(String(p._id), p._id);
-  for (const id of linking.values()) await settleStatus(ctx, id);
+  for (const p of await workspacePriorities(ctx, workspace)) if (links(p)) await settleStatus(ctx, p._id);
 }
 
 // ── Links ───────────────────────────────────────────────────────────────────
