@@ -67,12 +67,12 @@ export function ObjectHeader({ type, shortId, refId, link, title, menu, actions,
               </TouchableOpacity>
             ))}
             {url && !shareInMenu && (
-              <TouchableOpacity onPress={() => shareLink(url)} style={styles.headerButton} accessibilityLabel={`Share ${title}`} testID="object-share">
+              <TouchableOpacity onPress={() => shareLink(url)} style={styles.headerButton} accessibilityRole="button" accessibilityLabel={`Share ${title}`} testID="object-share">
                 <FontAwesome name="share-square-o" size={18} color={Theme.textMuted} />
               </TouchableOpacity>
             )}
             {items.length > 0 && (
-              <TouchableOpacity onPress={() => showActionSheet(title, items)} style={styles.headerButton} accessibilityLabel="More" testID="object-menu">
+              <TouchableOpacity onPress={() => showActionSheet(title, items)} style={styles.headerButton} accessibilityRole="button" accessibilityLabel="More" testID="object-menu">
                 <FontAwesome name="ellipsis-h" size={18} color={Theme.textMuted} />
               </TouchableOpacity>
             )}
