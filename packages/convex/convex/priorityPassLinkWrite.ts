@@ -54,7 +54,8 @@ export async function heldElsewhere(ctx: MutationCtx, userId: Id<"users">, works
  * Then its linked tasks settle its status. Nothing for a priority the person
  * holds (personHeld), and no new task for one they snoozed or one that is
  * done (the pass's done too). Nothing another of the owner's priorities
- * holds (heldElsewhere) is linked here or re-tiered. Returns how many tasks it
+ * holds (heldElsewhere), nor a task inside a plan one holds, is linked here or
+ * re-tiered. Returns how many tasks it
  * made.
  */
 export async function writeLinks(ctx: MutationCtx, userId: Id<"users">, priorityId: Id<"priorities"> | null, links: PriorityLinks, held: Map<string, Id<"priorities">>): Promise<number> {
@@ -69,6 +70,9 @@ export async function writeLinks(ctx: MutationCtx, userId: Id<"users">, priority
   for (const { id, critical } of links.tasks) {
     const task: Doc<"tasks"> | null = await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", id)).first();
     if (!task || task.workspace !== row.workspace || elsewhere("task", id)) continue;
+    // A task inside a plan another priority holds is held with it.
+    const inPlan: Doc<"plans"> | null = task.plan_id ? await ctx.db.get(task.plan_id) : null;
+    if (inPlan && elsewhere("plan", inPlan.short_id)) continue;
     refs.push({ kind: "task", id, by: "pass" });
     have.add(sameTitle(task.title));
     const priority = tierPriority(task.priority, critical);
