@@ -119,6 +119,25 @@ test("pri-N in a message is a pill: face, rank badge, title, critical meter, and
   }
 });
 
+test("a priority's own page never links to itself: a cut row whose items have not arrived draws nothing there, while the list links to the page", async () => {
+  const { ItemList } = await import("./Items");
+  const { buildModels } = await import("../../lib/priorityList");
+  const { row } = await import("../../test-helpers/prioritiesList");
+  const model = buildModels([row(70, "Still loading", 1, [], { items_cut: true })], undefined, () => undefined, lastDays(10, Date.now()))[0];
+  const onPage = await inRouter(<div data-host><ItemList model={model} page /></div>, "/priorities/pri-70");
+  try {
+    expect(onPage.container.querySelector("[data-host]")!.innerHTML).toBe("");
+  } finally {
+    await onPage.unmount();
+  }
+  const onList = await inRouter(<ItemList model={model} limit={5} />, "/priorities");
+  try {
+    expect(onList.container.querySelector("[data-items-more]")!.getAttribute("href")).toBe("/priorities/pri-70");
+  } finally {
+    await onList.unmount();
+  }
+});
+
 test("a priority line's Shipping status never draws a link of its own, even when the step waits on you: the line itself is the link", async () => {
   const { ShippingStatus } = await import("../inbox/ActivityLine");
   const page = await inRouter(<a href="/conversation/x"><ShippingStatus activity={{ state: "shipping", stage: "review", failed: false, words: "Approve to land", holder: "you" }} /></a>);

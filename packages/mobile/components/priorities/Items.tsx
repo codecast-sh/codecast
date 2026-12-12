@@ -56,7 +56,8 @@ export const ItemList = memo(function ItemList({ model, now, own, limit, foldDon
   const line = (item: ItemLine, quiet?: boolean, dated?: boolean) => <ItemRow key={`${item.kind}:${item.id}`} row={row} item={item} now={now} own={own} quiet={quiet} dated={dated} />;
   const quietLine = (item: ItemLine) => line(item, true);
   if (fold.empty) {
-    // The list read none of a cut row's items: its screen has them.
+    // The list read none of a cut row's items: its screen has them. On that screen they are still loading, so it draws nothing yet.
+    if (fold.empty === 'on_page' && page) return null;
     return fold.empty === 'on_page'
       ? <Small label="Its items are on its screen" onPress={openPriority} testID={`priorities-items-more-${row.short_id}`} />
       : <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.meta, styles.nothing]} testID={`priorities-items-empty-${row.short_id}`}>Nothing linked yet</RNText>;
