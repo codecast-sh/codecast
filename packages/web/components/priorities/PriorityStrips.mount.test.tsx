@@ -1,7 +1,8 @@
 // The ten-day strips on /priorities and the breakdown under them
 // (components/priorities/parts DayStrip, MessagesByWorkspace), mounted in
 // jsdom over the list's fixtures (test-helpers/prioritiesList.tsx). Proves: a
-// tap (focus) opens a day's card and a day is no Tab stop; until the typing
+// tap (focus) opens a day's card and a day is no Tab stop; a phone-width row
+// draws none; until the typing
 // arrives each strip is its baseline with no card; and "Where your messages
 // went" renders last in the list, its bars on the strips' own columns.
 // Run: cd packages/web && bun test --isolate components/priorities/PriorityStrips.mount.test.tsx
@@ -32,8 +33,15 @@ test("a tap on a day (focus, as a touch screen gives it) opens its card; a day i
   }
 }, 60_000);
 
-test("a row's strip gives way to its title as the list narrows, oldest day first, until none shows", async () => {
-  const page = await mount(view({ layout: "phone" }));
+test("a phone-width list draws no strip in a row's head; a desktop row's strip gives way to its title as the list narrows, oldest day first, until none shows", async () => {
+  const phone = await mount(view({ layout: "phone" }));
+  try {
+    // Its title takes the room and keeps to one line.
+    expect(block(phone.container, "pri-1").querySelector("[data-priority-head] [data-day-strip]")).toBeNull();
+  } finally {
+    await phone.unmount();
+  }
+  const page = await mount(view({ layout: "wide" }));
   try {
     const columns = [...block(page.container, "pri-1").querySelectorAll("[data-priority-head] [data-day]")].map((d) => d.parentElement!.className);
     expect(columns).toHaveLength(10);
