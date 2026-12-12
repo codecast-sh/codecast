@@ -841,9 +841,10 @@ describe("classifyWorkState", () => {
     expect(classifyWorkState(wsi({ agentStatus: "idle", isIdle: true, declaredStatus: "blocked", armedTriggerHome: true }))).toBe("needs_input");
     expect(classifyWorkState(wsi({ isIdle: true, declaredStatus: "blocked", armedTriggerHome: true }))).toBe("needs_input");
     expect(classifyWorkState(wsi({ agentStatus: "idle", isIdle: true, declaredStatus: "blocked", armedLoopHome: true }))).toBe("needs_input");
-    // A fresher declaration the daemon carries (dormant / waiting) still parks.
+    // A fresher declaration the daemon carries (dormant) still parks. Waiting
+    // is no declaration, only open background work, so the block holds (jx78b43).
     expect(classifyWorkState(wsi({ agentStatus: "dormant", isIdle: true, declaredStatus: "blocked", armedTriggerHome: true }))).toBe("dormant");
-    expect(classifyWorkState(wsi({ agentStatus: "waiting", isIdle: true, declaredStatus: "blocked" }))).toBe("dormant");
+    expect(classifyWorkState(wsi({ agentStatus: "waiting", isIdle: true, declaredStatus: "blocked" }))).toBe("needs_input");
     // The pin is the agent's claim, so the user's own triage still outranks it.
     expect(classifyWorkState(wsi({ isIdle: true, declaredStatus: "blocked", userRest: "dormant" }))).toBe("dormant");
   });
