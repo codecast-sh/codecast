@@ -18,8 +18,8 @@ import { notMaterial } from "./lib/priorityFixSessions";
 import { personTyped } from "./lib/priorityPassSchedule";
 import { isRunLog, parseRoomKey } from "@codecast/shared/contracts";
 import { vendorRefusalFromDb } from "./lib/vendorGuard";
-import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
-import { PRIORITY_PASS_CAPS, type PassCall, type PassCorrection, type PassPriority, type PassSession, type PassTask, type PassUnfiled, type PriorityPassInput } from "./lib/priorityPass";
+import { PRIORITY_PASS_CAPS, type PassCall, type PassCorrection, type PassLinkedTask, type PassPlan, type PassPlanRef, type PassPriority, type PassSession, type PassTask, type PassUnfiled, type PriorityPassInput } from "./lib/priorityPass";
+import { personChosePriority } from "./lib/priorityTaskTier";
 
 export const DAY = 86_400_000;
 export const MINUTE = 60_000;
@@ -82,22 +82,6 @@ export type PassInputs = {
   superseded: Id<"priority_corrections">[];
 };
 
-/**
- * How a step ref stores a session: its short id, or, when other conversations
- * share that 7-character prefix of the id, the shortest longer prefix of its
- * own id none of them shares (the form `cast read` prints for a collision,
- * jx7137jn), so a later read (findConversationByAnyRefWhere, oldest first)
- * lands on this one. applyPlan writes it, for the few refs a plan holds.
- */
-export async function storedSessionId(ctx: { db: any }, conv: Doc<"conversations">): Promise<string> {
-  const own = String(conv._id);
-  if (!conv.short_id) return own;
-  const others = (await ctx.db.query("conversations").withIndex("by_short_id", (q: any) => q.eq("short_id", conv.short_id)).take(16))
-    .map((c: Doc<"conversations">) => String(c._id))
-    .filter((id: string) => id !== own);
-  return longerThanRivals(conv.short_id, own, others);
-}
-
 /** `base`, or the shortest longer prefix of `own` that no rival id starts with. */
 function longerThanRivals(base: string, own: string, rivals: string[]): string {
   if (!rivals.length) return base;
@@ -109,13 +93,10 @@ function longerThanRivals(base: string, own: string, rivals: string[]): string {
  * Names the conversations one pass input shows: each by its short id, or, when
  * one named before it shares that short id (about a quarter of sessions share
  * theirs with some conversation, often a workflow station agent of the same
- * person), or a stored step ref holds that short id for another conversation
- * (`reservedFor`, read only for a short id some stored ref holds), by the
- * shortest longer prefix of its id. `ids` maps every name back to its
- * conversation. A stored ref is shown as stored: it names its conversation by
- * itself, or is no name here and resolves as readers resolve it.
+ * person), by the shortest longer prefix of its id. `ids` maps every name back
+ * to its conversation.
  */
-export function sessionNames(reservedFor: (shortId: string) => Promise<string | null> = async () => null) {
+export function sessionNames() {
   const ids: Record<string, Id<"conversations">> = {};
   const named = new Map<string, { name: string; short: string }>();
   const name = async (conv: Doc<"conversations">): Promise<string> => {
@@ -128,10 +109,7 @@ export function sessionNames(reservedFor: (shortId: string) => Promise<string | 
       return own;
     }
     const short = conv.short_id;
-    const holder = await reservedFor(short);
-    // The conversation a stored ref holds the short id for bears it; every other one sharing it was kept off it.
-    const rivals = holder === own ? [] : [...named].filter(([, n]) => n.short === short).map(([id]) => id);
-    if (holder && holder !== own) rivals.push(holder);
+    const rivals = [...named].filter(([, n]) => n.short === short).map(([id]) => id);
     const out = longerThanRivals(short, own, rivals);
     named.set(own, { name: out, short });
     ids[out] = conv._id;
@@ -246,7 +224,7 @@ async function startedRuns(ctx: { db: any }, conv: Doc<"conversations">, asOf?: 
  * with its status as it stood then, and leaves out the active task, whose
  * binding time is not kept.
  */
-export async function sessionTasks(ctx: { db: any }, conv: Doc<"conversations">, workspace: string, asOf?: number, runs?: Doc<"workflow_runs">[]): Promise<PassTask[]> {
+export async function sessionTasks(ctx: { db: any }, conv: Doc<"conversations">, workspace: string, asOf?: number, runs?: Doc<"workflow_runs">[], plans?: Set<string>): Promise<PassTask[]> {
   const by = (row: { _creationTime: number }) => asOf === undefined || row._creationTime <= asOf;
   const ids = new Set<string>();
   const rail = await ctx.db.query("entity_conversations").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conv._id)).take(50);
@@ -260,7 +238,25 @@ export async function sessionTasks(ctx: { db: any }, conv: Doc<"conversations">,
     if (out.length >= TASKS_PER_SESSION) break;
     const id = ctx.db.normalizeId("tasks", raw);
     const t: Doc<"tasks"> | null = id ? await ctx.db.get(id) : null;
-    if (t && t.workspace === workspace) out.push({ short_id: t.short_id, title: t.title, status: asOf === undefined ? t.status : await taskStatusAsOf(ctx, t, asOf) });
+    if (!t || t.workspace !== workspace) continue;
+    out.push({ short_id: t.short_id, title: t.title, status: asOf === undefined ? t.status : await taskStatusAsOf(ctx, t, asOf), priority: t.priority });
+    if (t.plan_id) plans?.add(String(t.plan_id));
+  }
+  return out;
+}
+
+/** The most plans one session shows. */
+const PLANS_PER_SESSION = 3;
+
+/** The plans a session shows (its tasks' plans, and the plan it is bound to on a live pass, whose binding time is not kept), in this workspace. */
+async function sessionPlans(ctx: { db: any }, conv: Doc<"conversations">, workspace: string, ids: Set<string>, asOf?: number): Promise<PassPlanRef[]> {
+  if (conv.active_plan_id && asOf === undefined) ids.add(String(conv.active_plan_id));
+  const out: PassPlanRef[] = [];
+  for (const raw of ids) {
+    if (out.length >= PLANS_PER_SESSION) break;
+    const id = ctx.db.normalizeId("plans", raw);
+    const plan: Doc<"plans"> | null = id ? await ctx.db.get(id) : null;
+    if (plan?.short_id && plan.workspace === workspace) out.push({ short_id: plan.short_id, title: plan.title, status: plan.status });
   }
   return out;
 }
@@ -334,7 +330,7 @@ async function personLinks(conv: Doc<"conversations">, shortId: (id: Id<"priorit
   const out: Pick<PassSession, "placed" | "not_for"> = {};
   const by = conv.priority_set_by;
   const placedOn = (by === "person" || by === "link") && conv.priority_id ? await shortId(conv.priority_id) : null;
-  if (placedOn) out.placed = { priority: placedOn, step_key: conv.priority_step_key ?? null, ...(by === "link" ? { by } : {}) };
+  if (placedOn) out.placed = { priority: placedOn, ...(by === "link" ? { by } : {}) };
   const not: string[] = [];
   for (const id of conv.priority_not ?? []) {
     const short = await shortId(id);
@@ -369,7 +365,7 @@ async function correctionsFor(ctx: { db: any }, userId: Id<"users">, workspace: 
   const superseded: Id<"priority_corrections">[] = [];
   for (const c of rows.reverse()) {
     const priority = await shortId(c.priority_id);
-    if (priority) input.push({ priority, step_key: c.step_key ?? null, text: c.text, at: c.created_at });
+    if (priority) input.push({ priority, text: c.text, at: c.created_at });
     if (c.status === "pending") (priority ? pending : superseded).push(c._id);
   }
   if (rows.length === PRIORITY_PASS_CAPS.corrections) {
@@ -384,14 +380,13 @@ async function correctionsFor(ctx: { db: any }, userId: Id<"users">, workspace: 
   return { input, pending, superseded };
 }
 
-/** A standing role's seat, a worker another session started (with its parent's id), or the person's own session. */
-async function sessionKind(ctx: { db: any }, conv: Doc<"conversations">, name: (conv: Doc<"conversations">) => Promise<string>): Promise<Pick<PassSession, "kind" | "parent">> {
-  if (isStandingSession(conv)) return { kind: "role" };
-  // A fork (parent_message_uuid) is the person's own session from that point on, not a worker.
-  if (!conv.parent_conversation_id || conv.parent_message_uuid) return { kind: "session" };
-  const parent: Doc<"conversations"> | null = await ctx.db.get(conv.parent_conversation_id);
-  return { kind: "worker", parent: parent ? await name(parent) : String(conv.parent_conversation_id) };
-}
+/**
+ * A worker: a session another session started to do part of its work (a
+ * subagent, a `cast spawn --subagent` hand), unless a person took it over from
+ * that session. A fork (parent_message_uuid) is the person's own session from
+ * that point on. Workers never reach the pass: their work is their parent's.
+ */
+const isWorker = (conv: Doc<"conversations">) => !!conv.parent_conversation_id && !conv.parent_message_uuid && !conv.parent_released_at;
 
 /**
  * Whether the whole team may read a call's record: not a private huddle, not
@@ -452,7 +447,7 @@ async function callTasksFor(ctx: { db: any }, t: Doc<"transcripts">, me: string,
   const out: PassTask[] = [];
   for (const task of rows) {
     if (task.assignee !== me || task.workspace !== workspace || (asOf !== undefined && task._creationTime > asOf)) continue;
-    out.push({ short_id: task.short_id, title: task.title, status: asOf === undefined ? task.status : await taskStatusAsOf(ctx, task, asOf) });
+    out.push({ short_id: task.short_id, title: task.title, status: asOf === undefined ? task.status : await taskStatusAsOf(ctx, task, asOf), priority: task.priority });
   }
   return out;
 }
@@ -532,6 +527,34 @@ async function pinAsOf(ctx: { db: any }, conv: Doc<"conversations">, asOf: numbe
   return then?.text ? { text: then.text, status: then.status } : null;
 }
 
+/** The most task refs of one priority the pass reads (its newest links), and plan refs. */
+const LINKED_TASKS_READ = 2 * PRIORITY_PASS_CAPS.tasks_per_priority;
+const LINKED_PLANS_READ = PRIORITY_PASS_CAPS.plans_per_priority;
+
+/**
+ * What a priority links, as the pass reads it: its tasks (canceled ones too,
+ * so the pass never proposes them again), each with its own priority and, for
+ * an open one, whether a person chose that priority; and its plans with their
+ * progress. Only rows in the pass's workspace.
+ */
+async function linkedWork(ctx: { db: any }, p: Doc<"priorities">, workspace: string): Promise<{ tasks: PassLinkedTask[]; plans: PassPlan[] }> {
+  const refs = p.refs ?? [];
+  const tasks: PassLinkedTask[] = [];
+  for (const ref of refs.filter((r) => r.kind === "task").slice(-LINKED_TASKS_READ)) {
+    const t: Doc<"tasks"> | null = await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", ref.id)).first();
+    if (!t || t.workspace !== workspace) continue;
+    const open = t.status !== "done" && t.status !== "dropped";
+    tasks.push({ short_id: t.short_id, title: t.title, status: t.status, priority: t.priority, by: ref.by, ...(open && (await personChosePriority(ctx, t)) ? { person_chose: true } : {}) });
+  }
+  const plans: PassPlan[] = [];
+  for (const ref of refs.filter((r) => r.kind === "plan").slice(-LINKED_PLANS_READ)) {
+    const plan: Doc<"plans"> | null = await ctx.db.query("plans").withIndex("by_short_id", (q: any) => q.eq("short_id", ref.id)).first();
+    if (!plan || plan.workspace !== workspace) continue;
+    plans.push({ short_id: ref.id, title: plan.title, status: plan.status, by: ref.by, done: plan.progress?.done ?? 0, total: plan.progress?.total ?? plan.task_ids?.length ?? 0 });
+  }
+  return { tasks, plans };
+}
+
 /**
  * Assembles the pass's input for one person in one workspace: what they
  * touched since the cursor, and their priorities now. A session filed under a
@@ -561,9 +584,9 @@ export const passInputs = internalQuery({
       const key = String(id);
       if (!convs.has(key)) {
         const conv: Doc<"conversations"> | null = await ctx.db.get(id);
-        // A workflow's run log is machine output, not the person's work, and fix work and stations are never a priority's material: none is an input (nor a stray).
+        // A workflow's run log is machine output, not the person's work; a worker's work is its parent's; and fix work and stations are never a priority's material: none is an input (nor a stray).
         // A session filed onto another workspace's priority is that work's: this workspace's pass leaves it be (filedAcrossFrom).
-        convs.set(key, conv && !isRunLog(conv) && !(await filedAcrossFrom(ctx, conv, args.workspace)) && (await inWorkspace(vis, conv, args.user_id, args.workspace)) && !(await excluded(conv)) && (await mayRead(conv)) ? conv : null);
+        convs.set(key, conv && !isRunLog(conv) && !isWorker(conv) && !(await filedAcrossFrom(ctx, conv, args.workspace)) && (await inWorkspace(vis, conv, args.user_id, args.workspace)) && !(await excluded(conv)) && (await mayRead(conv)) ? conv : null);
       }
       return convs.get(key)!;
     };
@@ -616,30 +639,24 @@ export const passInputs = internalQuery({
     const oldestFirst = [...touched.values()].sort((a, b) => firstAfter(a, cursor_at) - firstAfter(b, cursor_at));
     const prBudget = { left: PR_ROWS_READ, seen: new Map<string, { ref: string; merged: boolean } | null>() };
     const shortId = shortIds(ctx);
-    // The person's priorities in this workspace, read first: a short id a stored step ref holds is that ref's conversation's to bear.
     const rows = await livePriorities(ctx, args.user_id, args.workspace, now, PRIORITIES_READ);
-    const storedRefs = new Set(rows.flatMap((p) => (p.steps ?? []).flatMap((st) => st.refs.filter((r) => r.kind === "session").map((r) => r.id))));
-    const holders = new Map<string, Promise<string | null>>();
-    const names = sessionNames((shortId) => {
-      if (!storedRefs.has(shortId)) return Promise.resolve(null);
-      // As readers resolve a stored ref (priorityRead ownedConv): the owner's own, oldest first.
-      if (!holders.has(shortId)) holders.set(shortId, findConversationByAnyRefWhere(ctx, shortId, (c) => String(c.user_id) === String(args.user_id), (c) => c._creationTime).then((c) => (c ? String(c._id) : null)));
-      return holders.get(shortId)!;
-    });
+    const names = sessionNames();
     const sessions: PassSession[] = [];
     for (const t of oldestFirst) {
       const conv = t.conv;
       const runs = await startedRuns(ctx, conv, args.now);
+      const planIds = new Set<string>();
       sessions.push({
         id: await names.name(conv),
-        ...(await sessionKind(ctx, conv, names.name)),
+        kind: isStandingSession(conv) ? "role" : "session",
         // A replay sees the first generated title (the oldest kept) and no idle summary: when a later one was written is not kept.
         title: (args.now === undefined ? conv.title : conv.earlier_titles?.[0] ?? conv.title) ?? "",
         first_prompt: conv.first_prompt ?? "",
         pin: await pinAsOf(ctx, conv, args.now ?? null),
         idle_summary: args.now === undefined ? conv.idle_summary ?? null : null,
         last_active: t.last,
-        tasks: await sessionTasks(ctx, conv, args.workspace, args.now, runs),
+        tasks: await sessionTasks(ctx, conv, args.workspace, args.now, runs, planIds),
+        plans: await sessionPlans(ctx, conv, args.workspace, planIds, args.now),
         prs: await sessionPrs(ctx, conv, prBudget, runs, args.now),
         pin_events: t.pin_events,
         typed: t.typed,
@@ -651,7 +668,6 @@ export const passInputs = internalQuery({
     // The person's priorities in this workspace (read above), with their newest sessions.
     const priorities: PassPriority[] = [];
     const strays: Id<"conversations">[] = [];
-    const stepTaskIds = new Set<string>();
     for (const p of rows) {
       // Twice the slots: teammates' sessions on it (never shown to the pass) leave the slots to the person's own.
       const held: Doc<"conversations">[] = await ctx.db
@@ -675,7 +691,7 @@ export const passInputs = internalQuery({
       const sessionsOf: PassPriority["sessions"] = [];
       for (const c of readable) {
         sessionsOf.push({
-          id: await names.name(c), title: c.title ?? "", step_key: c.priority_step_key ?? null, last_active: c.thread_state_at ?? c.updated_at,
+          id: await names.name(c), title: c.title ?? "", last_active: c.thread_state_at ?? c.updated_at,
           ...(c.priority_set_by === "person" ? { by_person: true } : c.priority_set_by === "link" ? { linked_by: c.priority_set_by } : {}),
         });
       }
@@ -689,21 +705,13 @@ export const passInputs = internalQuery({
         ai_rank: p.ai_rank ?? null,
         ...(p.status_set_by ? { status_set_by: p.status_set_by } : {}),
         serves: p.serves ?? null,
-        steps: p.steps ?? [], // pl-1199 wave 2
+        ...(await linkedWork(ctx, p, args.workspace)),
         last_active_at: p.last_active_at,
         sessions: sessionsOf,
         // Its title and summary may come from a session it no longer holds: the pass writes them again.
         ...(p.needs_rewrite || left ? { needs_rewrite: true } : {}),
-        ...(p.step_key_max ? { step_key_max: p.step_key_max } : {}),
       });
-      for (const s of p.steps ?? []) for (const r of s.refs) if (r.kind === "task") stepTaskIds.add(r.id);
     }
-    const step_tasks: PassTask[] = [];
-    for (const short_id of stepTaskIds) {
-      const t: Doc<"tasks"> | null = await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", short_id)).first();
-      if (t && t.workspace === args.workspace) step_tasks.push({ short_id: t.short_id, title: t.title, status: t.status });
-    }
-
     // The sessions earlier passes read here and left with no priority (priority_unfiled, written by applyPlan), newest
     // first, as the replay measured it (priorities-forward unfiledAfter): across a few of them the pass can see an
     // initiative no single day shows. Not one this pass reads anew, nor one filed since. A replay (`now`) shows none:
@@ -740,7 +748,6 @@ export const passInputs = internalQuery({
         window_start: cursor_at,
         priorities,
         initiatives,
-        step_tasks,
         sessions,
         calls,
         corrections: corrections.input,

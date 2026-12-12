@@ -90,10 +90,11 @@ export function planWithoutMerges(input: PriorityPassInput, output: PriorityPass
     const { merges: _, ...rest } = prop;
     const absorbed = prop.merges.filter((id) => into.get(id) === target).map((id) => byId.get(id)!);
     if (!absorbed.length) return rest;
-    // pl-1199 wave 2: the pass still proposes milestones; nothing matches them to the absorbed priority's any more.
+    // What the absorbed priorities hold waits with the merge: the survivor takes none of it before the card is answered.
     const waiting = new Set(absorbed.flatMap((a) => a.sessions.map((s) => s.id)));
-    const steps = prop.steps.map((s) => ({ ...s, refs: s.refs.filter((r) => !(r.kind === "session" && waiting.has(r.id))) }));
-    return { ...rest, steps, sessions: prop.sessions.filter((s) => !waiting.has(s.session)) };
+    const tasks = new Set(absorbed.flatMap((a) => a.tasks.map((t) => t.short_id)));
+    const plans = new Set(absorbed.flatMap((a) => a.plans.map((p) => p.short_id)));
+    return { ...rest, sessions: prop.sessions.filter((id) => !waiting.has(id)), tasks: prop.tasks.filter((t) => !tasks.has(t.id)), plans: prop.plans.filter((id) => !plans.has(id)) };
   });
   return mergePriorities(input, { ...output, priorities });
 }

@@ -81,10 +81,9 @@ async function candidatesFor(ctx: { db: any }, userId: Id<"users">, workspaces: 
       .filter((q: any) => q.neq(q.field("priority_across"), true)).take(EXAMPLES_READ);
     const examples: Doc<"conversations">[] = [];
     for (const c of held) if ((await vis.workspaceOf(c)) === p.workspace) examples.push(c);
-    // pl-1199 wave 2: the classifier's prompt still reads milestones.
-    withSessions.push({ ...p, steps: p.steps ?? [], sessions: examples.map((c) => ({ title: c.title ?? "", step_key: c.priority_step_key ?? null })) });
-    // A milestone's tasks are read in its own priority's workspace.
-    const refs = (p.steps ?? []).flatMap((s) => s.refs.filter((r) => r.kind === "task" && !tasks.has(r.id)).map((r) => r.id));
+    withSessions.push({ ...p, sessions: examples.map((c) => ({ title: c.title ?? "" })) });
+    // A priority's tasks are read in its own workspace.
+    const refs = (p.refs ?? []).flatMap((r) => (r.kind === "task" && !tasks.has(r.id) ? [r.id] : []));
     for (const [id, t] of await classifierTasks(ctx, refs, p.workspace)) tasks.set(id, t);
   }
   return classifierPriorities(withSessions, tasks);
@@ -159,12 +158,12 @@ export const classifierInput = internalQuery({
   },
 });
 
-const choiceArg = v.union(v.literal("new"), v.object({ priority: v.string(), step: v.union(v.string(), v.null()) }));
+const choiceArg = v.union(v.literal("new"), v.object({ priority: v.string() }));
 
 /**
  * Settles one ask: a placement links the session as the classifier's
- * (linkSession, which refuses a session mapped since, one the person said is
- * not part of that priority, and a milestone they dropped), "new" leaves it
+ * (linkSession, which refuses a session mapped since and one the person said
+ * is not part of that priority), "new" leaves it
  * unassigned for the pass and a later re-run.
  */
 export const settle = internalMutation({
@@ -181,7 +180,6 @@ export const settle = internalMutation({
     // None of the person's priorities holds it: the next daily pass reads it (lib/priorityPassSchedule).
     if (args.choice === "new") return done("new");
     const conv = await ctx.db.get(row.conversation_id);
-    // pl-1199 wave 2: the choice's step is ignored until the classifier stops asking for one.
     const { priority: shortId } = args.choice;
     const p = await ctx.db.query("priorities").withIndex("by_short_id", (q) => q.eq("short_id", shortId)).first();
     if (!p || !conv || p.status !== "active" || String(p.user_id) !== String(row.user_id)) return done("skipped", { error: `${shortId} is not an active priority of theirs` });
@@ -213,7 +211,7 @@ export async function classifyOnce(ctx: any, input: ClassifierInput, workspace: 
   return { choice: parseClassifierReply(reply.json, input), cost_usd: reply.cost_usd };
 }
 
-/** A pass created a priority or milestone RERUN_DELAY_MS ago (lib/priorityClassifierHook askRerun): ask again about what is still unassigned. */
+/** A priority was created RERUN_DELAY_MS ago (lib/priorityClassifierHook askRerun): ask again about what is still unassigned. */
 export const rerun = internalMutation({
   args: { user_id: v.id("users"), workspace: v.string(), since: v.number() },
   handler: async (ctx, args): Promise<number> => rerunUnassigned(ctx, args.user_id, args.workspace, args.since),
