@@ -58,12 +58,11 @@ describe('listShape', () => {
       { id: 'old', title: 'Old launch', status: 'done' },
     ],
   } as Golden;
-  const p = (key: string, status = 'active', done: boolean[] = []): Produced =>
-    ({ key, workspace: 'C', title: key, summary: '', status, sessions: [], steps: done.map((d, i) => ({ title: `s${i}`, tier: 'critical', done: d })) });
+  const p = (key: string, status = 'active'): Produced => ({ key, workspace: 'C', title: key, summary: '', status, sessions: [] });
   const r = (key: string, kind: ShapeRead['kind'], ideal: string | null, relation: ShapeRead['relation'] = ideal ? 'same' : null): ShapeRead => ({ key, reason: '', kind, ideal, relation });
 
   test('counts active priorities, splits many-to-one, leakage, finished-but-active and F1', () => {
-    const produced = [p('a'), p('b'), p('c'), p('d', 'active', [true, true]), p('e', 'done'), p('f')];
+    const produced = [p('a'), p('b'), p('c'), p('d'), p('e', 'done'), p('f')];
     const reads = [r('a', 'initiative', 'ship'), r('b', 'initiative', 'ship', 'part'), r('c', 'fix', null), r('d', 'initiative', 'old'), r('e', 'initiative', 'inbox'), r('f', 'initiative', 'inbox')];
     const s = listShape(ideal, produced, reads, { recall: 0.5, precision: 1 });
     expect(s.produced_count).toBe(5);
@@ -74,13 +73,13 @@ describe('listShape', () => {
     expect(s.split_rate).toBe(0.5);
     expect(s.leaked.map((x) => x.key)).toEqual(['c']);
     expect(s.leakage_rate).toBe(0.2);
-    expect(s.finished).toEqual([{ key: 'd', title: 'd', why: 'ideal done' }]);
+    expect(s.finished).toEqual([{ key: 'd', title: 'd' }]);
     expect(s.f1).toBeCloseTo(2 / 3);
   });
 
-  test('every critical step done is finished even with no ideal match; a part of a done ideal is not', () => {
-    const s = listShape(ideal, [p('x', 'active', [true]), p('y')], [r('x', 'initiative', null), r('y', 'initiative', 'old', 'part')], { recall: null, precision: null });
-    expect(s.finished.map((f) => [f.key, f.why])).toEqual([['x', 'every critical step done']]);
+  test('finished means the same as a done ideal: no ideal match, or a part of a done ideal, is not', () => {
+    const s = listShape(ideal, [p('x'), p('y')], [r('x', 'initiative', null), r('y', 'initiative', 'old', 'part')], { recall: null, precision: null });
+    expect(s.finished).toEqual([]);
     expect(s.split_rate).toBeNull();
     expect(s.f1).toBeNull();
   });

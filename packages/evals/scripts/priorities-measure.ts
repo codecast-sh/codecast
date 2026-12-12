@@ -3,14 +3,13 @@
 // against a person's golden set: runs the pass from empty over the set's
 // window in production, writing nothing (priorityPassEval:evalPass through
 // packages/convex/run.sh), then scores what it produced. A model judge matches
-// produced priorities to golden ones by meaning, one to one, and aligns the
-// critical steps of each matched pair.
+// produced priorities to golden ones by meaning, one to one.
 //
 //   bun packages/evals/scripts/priorities-measure.ts --golden ~/.codecast/emergent-goals/golden/jason.json \
 //     --user <email|user id> [--workspace all|personal|team:<id>] [--from 2026-11-10 --to 2026-11-24] [--chunk N] [--system-file <path>] [--out <dir>]
 //     --system-file replays the pass under a candidate system prompt (its sha goes in the result).
-//     --seed-golden starts every workspace's pass holding the golden priorities (titles and critical
-//     steps with their tasks, no sessions, nothing done), so session mapping measures placement given the person's goals.
+//     --seed-golden starts every workspace's pass holding the golden priorities (titles and the tasks their
+//     critical steps name, no sessions), so session mapping measures placement given the person's goals.
 //   bun packages/evals/scripts/priorities-measure.ts --golden <path> --user <email|user id> --classifier [--holdout 4] [--model <id>]
 //     runs the per-session classifier (priorityClassifierEval:evalClassify, deployed to prod: deploy first) instead of
 //     the pass, over the same window, against the golden priorities seeded as open goals (done ones too: they were open
@@ -29,9 +28,7 @@
 //   bun packages/evals/scripts/priorities-measure.ts --rescore <result.json> [--golden <path>] [--out <dir>]
 //     scores a saved run's produced priorities again, without running the pass.
 //
-// The bar: recall, precision and session mapping at least 0.75, and no step the
-// pass marked done whose golden step is not done (a done step that is only part
-// of a golden step claims nothing about the rest of it). The golden set is real
+// The bar: recall, precision and session mapping at least 0.75. The golden set is real
 // content: results go to --out (default ~/.codecast/emergent-goals/calibration/<timestamp>/),
 // never inside the repo. Judge calls go out on the evals' API key.
 
@@ -41,9 +38,10 @@ import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { STRONG_MODEL, modelCost, parseJsonBlock, postMessages, replyText } from '../../convex/convex/lib/anthropic';
-import { PRIORITY_PASS_MODEL, PRIORITY_PASS_SYSTEM, type PassPriority } from '../../convex/convex/lib/priorityPass';
+import { PRIORITY_PASS_MODEL, PRIORITY_PASS_SYSTEM, type PassLinkedTask, type PassPriority } from '../../convex/convex/lib/priorityPass';
 import { PRIORITY_CLASSIFIER_MODEL, classifierPriorities, classifierRequest, parseClassifierReply, type ClassifierChoice, type ClassifierTask } from '../../convex/convex/lib/priorityClassifier';
 import type { EvalAsk, EvalSession } from '../../convex/convex/priorityClassifierEval';
+import type { EvalState } from '../../convex/convex/priorityPassEval';
 import { evalsApiKey } from '../src/adapters/apiCall';
 import { REPO_ROOT } from '../src/paths';
 
@@ -52,44 +50,24 @@ export const PRIORITY_DEFINITION = `A priority is a strategic initiative: a big 
 
 /** The judge: matching by meaning across differently worded lists is the hard part of the score, so it runs on the strong model. */
 export const JUDGE_MODEL = STRONG_MODEL;
-export const BAR = { recall: 0.75, precision: 0.75, sessions: 0.75, false_done: 0 } as const;
+export const BAR = { recall: 0.75, precision: 0.75, sessions: 0.75 } as const;
 
 export type GoldenStep = { title: string; done: boolean; task: string | null };
 export type GoldenPriority = { id: string; title: string; short?: string; workspace: string | null; status: string; critical?: GoldenStep[]; sessions: string[] };
 /** one_off_sessions: work the person called a task, not a priority: it may sit under a real priority or nowhere, never in one of its own. */
 export type Golden = { person: string; window: [string, string]; priorities: GoldenPriority[]; session_labels: Record<string, string>; standing_sessions: string[]; one_off_sessions?: string[] };
 
-/** A priority the pass produced, keyed across workspaces. */
-export type Produced = { key: string; workspace: string; title: string; summary: string; status: string; steps: Array<{ title: string; tier: string; done: boolean }>; sessions: string[] };
+/** A priority the pass produced, keyed across workspaces, with the tasks it links. */
+export type Produced = { key: string; workspace: string; title: string; summary: string; status: string; tasks?: Array<{ title: string; done: boolean }>; sessions: string[] };
 
 export type Match = { produced: string; golden: string; reason: string };
-/** The inferred step against the reference step: the same work, one part of it, or more than it. */
-export type StepScope = 'same' | 'narrower' | 'wider';
-export type StepPair = { produced: number; golden: number; scope: StepScope; reason: string };
-
-/**
- * Whether a pair's done states agree, given scope: a narrower step may be done
- * while the whole is not (but not the reverse), and a wider one may be open
- * while the reference step is done (but not the reverse).
- */
-export function doneAgrees(scope: StepScope, produced: boolean, golden: boolean): boolean {
-  if (scope === 'narrower') return produced || !golden;
-  if (scope === 'wider') return golden || !produced;
-  return produced === golden;
-}
 
 export interface Judge {
   /** Produced priorities that name the same outcome as a golden one; the scorer keeps the first claim on each side. */
   match(produced: Produced[], golden: GoldenPriority[], titles: Map<string, string>): Promise<Match[]>;
-  /** Pairs of (produced critical step, golden critical step) that are the same piece of work or one holds the other, by index. */
-  alignSteps(produced: Produced, golden: GoldenPriority): Promise<StepPair[]>;
 }
 
 const ratio = (a: number, b: number): number | null => (b ? a / b : null);
-const critical = (p: Produced) => p.steps.filter((s) => s.tier === 'critical');
-
-/** The current status of each task id it can find (`ct-N`); ids it cannot are left out. */
-export type TaskStatus = (ids: string[]) => Promise<Map<string, string>>;
 
 /**
  * Scores produced priorities against the golden set over the sessions the
@@ -101,11 +79,9 @@ export type TaskStatus = (ids: string[]) => Promise<Map<string, string>>;
  * golden set labels (and it holds at least one) is out of its scope (the author never looked at that
  * work): it is listed as unlabeled, not counted for or against precision. One
  * whose sessions are mostly standing-role or one-off sessions is a false positive and is
- * not offered to the judge. A step falsely done is one marked done whose golden
- * step is not, unless it is only a narrower part of that step; it is real unless
- * its golden step's task is done now (the golden set is stale there).
+ * not offered to the judge.
  */
-export async function score(golden: Golden, produced: Produced[], read: Map<string, string>, judge: Judge, taskStatus: TaskStatus) {
+export async function score(golden: Golden, produced: Produced[], read: Map<string, string>, judge: Judge) {
   const standing = new Set(golden.standing_sessions);
   const oneOff = new Set(golden.one_off_sessions ?? []);
   const labeled = new Set([...Object.keys(golden.session_labels), ...standing, ...oneOff]);
@@ -146,43 +122,15 @@ export async function score(golden: Golden, produced: Produced[], read: Map<stri
   });
   const notRead = labels.filter(([s]) => !read.has(s)).map(([s]) => s);
 
-  const stepPairs = await Promise.all(matches.map(async (m) => {
-    const p = producedByKey.get(m.produced)!;
-    const g = goldenById.get(m.golden)!;
-    const ps = critical(p), gs = g.critical ?? [];
-    if (!ps.length || !gs.length) return [];
-    const used = new Set<number>(), usedG = new Set<number>();
-    const out = [];
-    for (const a of await judge.alignSteps(p, g)) {
-      if (!ps[a.produced] || !gs[a.golden] || used.has(a.produced) || usedG.has(a.golden)) continue;
-      used.add(a.produced);
-      usedG.add(a.golden);
-      out.push({ produced: m.produced, golden: m.golden, produced_step: ps[a.produced]!.title, golden_step: gs[a.golden]!.title, golden_task: gs[a.golden]!.task, produced_done: ps[a.produced]!.done, golden_done: gs[a.golden]!.done, scope: a.scope, reason: a.reason });
-    }
-    return out;
-  }));
-  const steps = stepPairs.flat();
-  const flagged = steps.filter((s) => s.produced_done && !s.golden_done && s.scope !== 'narrower');
-  const statusNow = await taskStatus([...new Set(flagged.flatMap((s) => (s.golden_task ? [s.golden_task] : [])))]);
-  const falseDone = flagged.map((s) => {
-    const task_status = s.golden_task ? statusNow.get(s.golden_task) ?? null : null;
-    return { ...s, task_status, verdict: task_status === 'done' ? ('task done now (golden stale)' as const) : ('no task / task open (real)' as const) };
-  });
-  const realFalseDone = falseDone.filter((f) => f.task_status !== 'done');
-  const staleFalseDone = falseDone.filter((f) => f.task_status === 'done');
-
   const metrics = {
     recall: ratio(recall.matched, recall.of),
     precision: ratio(precision.matched, precision.of),
     sessions: ratio(sessionResults.filter((r) => r.correct).length, sessionResults.length),
-    step_done: ratio(steps.filter((s) => doneAgrees(s.scope, s.produced_done, s.golden_done)).length, steps.length),
-    false_done: realFalseDone.length,
   };
-  const pass = (metrics.recall ?? 0) >= BAR.recall && (metrics.precision ?? 0) >= BAR.precision && (metrics.sessions ?? 0) >= BAR.sessions && metrics.false_done <= BAR.false_done;
+  const pass = (metrics.recall ?? 0) >= BAR.recall && (metrics.precision ?? 0) >= BAR.precision && (metrics.sessions ?? 0) >= BAR.sessions;
   return {
     metrics, pass, recall, precision, unlabeled, standing_like: standingLike, matches,
     sessions: { results: sessionResults, not_read: notRead },
-    steps: { pairs: steps, false_done: realFalseDone, stale_done: staleFalseDone, part_done: steps.filter((s) => s.produced_done && !s.golden_done && s.scope === 'narrower') },
   };
 }
 
@@ -194,21 +142,12 @@ const MATCH_SYSTEM = `You compare two lists of one person's priorities over the 
 
 Match an inferred priority to a reference priority when both name the same outcome, even in other words or at a somewhat wider or narrower scope. Sessions both list are evidence, but the outcome decides: two priorities that share a session can still be different outcomes. Inferred priorities are kept per workspace and never span two, so a reference priority whose work spans workspaces may match one inferred priority in each workspace; an inferred priority matches at most one reference priority. Leave a priority unmatched when nothing on the other side is the same outcome. Give one short reason per match.`;
 
-const STEPS_SYSTEM = `You align two critical paths of the same priority: the steps a program inferred and the steps a person checked by hand. Pair an inferred step with the reference step that is the same piece of work, even in other words, or one whose work holds it or is held by it. Give each pair a scope: "same" when both name the same work; "narrower" when the inferred step's work is a piece of the reference step's own work, so that finishing the reference step finishes it too; "wider" when the reference step's work is a piece of the inferred step's. A step that only leads up to or supports the other, such as its design, plan, handoff or a prerequisite, is not a piece of its work: leave that pair out. Use "narrower" sparingly: it excuses an inferred step marked done while the reference step is open, so a wrong "narrower" hides a false claim. When unsure which scope holds, answer "same". In each pair, first give the reason, saying which step's work holds which, then the scope that follows from it. Each step pairs at most once. Leave a step unpaired when nothing on the other side is the same work or holds it.`;
-
 const MATCH_SCHEMA = {
   type: 'object',
   properties: { matches: { type: 'array', items: { type: 'object', properties: { inferred: { type: 'string' }, reference: { type: 'string' }, reason: { type: 'string' } }, required: ['inferred', 'reference', 'reason'], additionalProperties: false } } },
   required: ['matches'],
   additionalProperties: false,
 };
-const STEPS_SCHEMA = {
-  type: 'object',
-  properties: { pairs: { type: 'array', items: { type: 'object', properties: { inferred: { type: 'integer' }, reference: { type: 'integer' }, reason: { type: 'string' }, scope: { type: 'string', enum: ['same', 'narrower', 'wider'] } }, required: ['inferred', 'reference', 'reason', 'scope'], additionalProperties: false } } },
-  required: ['pairs'],
-  additionalProperties: false,
-};
-
 export function modelJudge(apiKey: string) {
   const spent = { usd: 0, calls: 0 };
   async function ask(system: string, prompt: string, schema: Record<string, unknown>): Promise<any> {
@@ -224,15 +163,10 @@ export function modelJudge(apiKey: string) {
   const sessionList = (ids: string[], titles: Map<string, string>) => ids.map((s) => `${s}${titles.has(s) ? ` "${titles.get(s)}"` : ''}`).join('; ') || '(none)';
   const judge: Judge = {
     async match(produced, golden, titles) {
-      const inferred = produced.map((p) => `- ${p.key} · workspace ${p.workspace} · "${p.title}" (${p.status}) · ${p.summary}\n  Critical steps: ${critical(p).map((s) => s.title).join('; ') || '(none)'}\n  Sessions: ${sessionList(p.sessions, titles)}`);
+      const inferred = produced.map((p) => `- ${p.key} · workspace ${p.workspace} · "${p.title}" (${p.status}) · ${p.summary}\n  Tasks: ${(p.tasks ?? []).map((t) => `${t.title}${t.done ? ' (done)' : ''}`).join('; ') || '(none)'}\n  Sessions: ${sessionList(p.sessions, titles)}`);
       const reference = golden.map((g) => `- ${g.id} · "${g.title}" (${g.status})\n  Critical steps: ${(g.critical ?? []).map((s) => s.title).join('; ') || '(none)'}\n  Sessions: ${sessionList(g.sessions, titles)}`);
       const out = await ask(MATCH_SYSTEM, `# Reference priorities\n${reference.join('\n')}\n\n# Inferred priorities\n${inferred.join('\n') || '(none)'}`, MATCH_SCHEMA);
       return (out.matches ?? []).map((m: any) => ({ produced: m.inferred, golden: m.reference, reason: m.reason }));
-    },
-    async alignSteps(produced, golden) {
-      const list = (steps: Array<{ title: string }>) => steps.map((s, i) => `${i}. ${s.title}`).join('\n');
-      const out = await ask(STEPS_SYSTEM, `Priority: "${golden.title}"\n\n# Reference steps\n${list(golden.critical ?? [])}\n\n# Inferred steps\n${list(critical(produced))}`, STEPS_SCHEMA);
-      return (out.pairs ?? []).map((p: any) => ({ produced: p.inferred, golden: p.reference, scope: p.scope, reason: p.reason }));
     },
   };
   return { judge, spent };
@@ -296,7 +230,7 @@ export async function replayReads(
   read: (priorities: PassPriority[], session: EvalAsk['session']) => Promise<{ choice: ClassifierChoice | null; reason: string }>,
 ): Promise<ReplayRead[]> {
   const placementOf = (id: string) => {
-    for (const p of priorities) for (const s of p.sessions) if (s.id === id) return { priority: p.short_id, step: s.step_key };
+    for (const p of priorities) for (const s of p.sessions) if (s.id === id) return { priority: p.short_id };
     return null;
   };
   const events = sessions.flatMap((s) => (s.asks.length ? keptReads(s.asks, wordsPer).map((a) => ({ at: a.at, s, a })) : [{ at: s.last_active, s, a: null as EvalAsk | null }]));
@@ -316,7 +250,7 @@ export async function replayReads(
     rows.set(s.id, row);
     for (const p of priorities) p.sessions = p.sessions.filter((x) => x.id !== s.id);
     const choice = row.choice;
-    if (choice && choice !== 'new') priorities.find((x) => x.short_id === choice.priority)?.sessions.unshift({ id: s.id, title: s.title, step_key: choice.step, last_active: s.last_active });
+    if (choice && choice !== 'new') priorities.find((x) => x.short_id === choice.priority)?.sessions.unshift({ id: s.id, title: s.title, last_active: s.last_active });
   }
   return [...rows.values()];
 }
@@ -393,21 +327,6 @@ export function convexRun<T>(fn: string, args: Record<string, unknown>): T {
 
 const DAY = 86_400_000;
 
-/** Current task statuses through the CLI (`cast task show`), one call for all, one per id when a batch fails. */
-export const castTaskStatus: TaskStatus = async (ids) => {
-  const out = new Map<string, string>();
-  const show = (batch: string[]) => {
-    const r = Bun.spawnSync(['cast', 'task', 'show', ...batch, '--json', '--fields', 'status'], { stdout: 'pipe', stderr: 'pipe' });
-    if (r.exitCode !== 0) return false;
-    const rows = JSON.parse(r.stdout.toString());
-    for (const t of Array.isArray(rows) ? rows : [rows]) if (t?.short_id && t.status) out.set(t.short_id, t.status);
-    return true;
-  };
-  const tasks = ids.filter((id) => id.startsWith('ct-'));
-  if (tasks.length && !show(tasks)) for (const id of tasks) show([id]);
-  return out;
-};
-
 /** What a run read and produced: from a fresh pass in production, or from a saved result.json (--rescore). */
 type PassRun = { produced: Produced[]; read: Map<string, string>; scoredNames: string[]; workspaces: unknown[]; passUsd: number; args: { golden: string; user: string; workspace: string; from: string; to: string; chunk: number | null; system_file?: string | null; system_sha?: string; seed_golden?: boolean; classifier?: boolean; model?: string; holdout?: number; cadence?: string } };
 
@@ -448,26 +367,19 @@ async function main() {
     : { ...golden, priorities: golden.priorities.filter((g) => Object.entries(golden.session_labels).some(([s, id]) => id === g.id && byLabelId(read).has(s))) };
 
   const { judge, spent } = modelJudge(key!);
-  const s = await score(scopedGolden, produced, read, judge, castTaskStatus);
+  const s = await score(scopedGolden, produced, read, judge);
 
   const fmt = (n: number | null) => (n == null ? '  -  ' : n.toFixed(2));
   const titleOf = new Map([...golden.priorities.map((g) => [g.id, g.title] as const), ...produced.map((p) => [p.key, p.title] as const)]);
-  const doneLine = (label: string) => (f: Score['steps']['pairs'][number] & { task_status?: string | null }) =>
-    `  ${label} ${f.produced} "${f.produced_step}" ~ ${f.golden} "${f.golden_step}" · task ${f.golden_task ?? 'none'}${f.golden_task && f.task_status !== undefined ? ` (${f.task_status ?? 'not found'} now)` : ''}`;
   const lines = [
     `window ${args.from}..${args.to} · ${run.scoredNames.join(', ')} · pass ${PRIORITY_PASS_MODEL} · prompt ${args.system_file ? `${args.system_file} ` : ''}${args.system_sha ?? '(not recorded)'} · judge ${JUDGE_MODEL}${rescore ? ' · rescored' : ''}`,
     `recall          ${fmt(s.metrics.recall)}  ${s.recall.matched} of ${s.recall.of} active golden priorities matched   bar ≥ ${BAR.recall}`,
     `precision       ${fmt(s.metrics.precision)}  ${s.precision.matched} of ${s.precision.of} active produced priorities in the golden set's scope matched (${s.unlabeled.length} unlabeled)   bar ≥ ${BAR.precision}`,
     `session mapping ${fmt(s.metrics.sessions)}  ${s.sessions.results.filter((r) => r.correct).length} of ${s.sessions.results.length} labeled sessions in the window (${s.sessions.not_read.length} not read)   bar ≥ ${BAR.sessions}`,
-    `step done       ${fmt(s.metrics.step_done)}  over ${s.steps.pairs.length} aligned critical steps`,
-    `false done      ${s.metrics.false_done} real · ${s.steps.stale_done.length} where the golden set is stale · ${s.steps.part_done.length} a done part of an open golden step   bar = ${BAR.false_done} real`,
     `cost            pass $${run.passUsd.toFixed(2)} · judge $${spent.usd.toFixed(2)} (${spent.calls} calls)`,
     ...s.recall.missed.map((id) => `  missed     ${id} "${titleOf.get(id)}"`),
     ...s.precision.unmatched.map((k) => `  unmatched  ${k} "${titleOf.get(k)}"${s.standing_like.includes(k) ? ' (mostly standing sessions)' : ''}`),
     ...s.unlabeled.map((k) => `  unlabeled, needs a person  ${k} "${titleOf.get(k)}"`),
-    ...s.steps.false_done.map(doneLine('false done')),
-    ...s.steps.stale_done.map(doneLine('stale done')),
-    ...s.steps.part_done.map(doneLine('part done ')),
     `verdict         ${s.pass ? 'PASS' : 'FAIL'}`,
   ];
   console.log(lines.join('\n'));
@@ -520,8 +432,10 @@ function reportClassifier(golden: Golden, run: PassRun, out: string, rescoredFro
   console.error(`wrote ${out}`);
 }
 
-/** The golden priorities as the pass would hold them already: titles and critical steps with their tasks, no sessions, nothing done. */
-export function seedState(golden: Golden, window_start: number) {
+/** The golden priorities as the pass would hold them already: titles and the tasks their critical steps name (critical, as a person tiered them, and open), no sessions. */
+export function seedState(golden: Golden, window_start: number): EvalState {
+  const linked = (g: GoldenPriority): PassLinkedTask[] =>
+    (g.critical ?? []).flatMap((s) => (s.task ? [{ short_id: s.task, title: s.title, status: 'open', priority: 'high', by: 'person' as const, person_chose: true }] : []));
   const priorities: PassPriority[] = golden.priorities.map((g, i) => ({
     short_id: `pri-${SEED_BASE + i + 1}`,
     title: g.title,
@@ -530,11 +444,13 @@ export function seedState(golden: Golden, window_start: number) {
     person_pos: null,
     ai_rank: null,
     serves: null,
-    steps: (g.critical ?? []).map((s, j) => ({ key: `s${j + 1}`, title: s.title, tier: 'critical', tier_set_by: 'person', refs: s.task ? [{ kind: 'task', id: s.task }] : [], done: false })),
+    tasks: linked(g),
+    plans: [],
     last_active_at: window_start,
     sessions: [],
   }));
-  return { cursor_at: window_start, priorities, tasks: [], next_id: SEED_BASE + priorities.length };
+  const tasks = new Map(priorities.flatMap((p) => p.tasks.map(({ by: _b, person_chose: _c, ...t }) => [t.short_id, t] as const)));
+  return { cursor_at: window_start, priorities, tasks: [...tasks.values()], plans: [], next_id: SEED_BASE + priorities.length };
 }
 
 /** The user's workspaces in scope and the window, from the flags. */
@@ -560,7 +476,7 @@ export function producedOf(runs: Array<{ name: string; priorities: PassPriority[
     title: p.title,
     summary: p.summary,
     status: p.status,
-    steps: p.steps.map((s) => ({ title: s.title, tier: s.tier, done: s.done })),
+    tasks: p.tasks.map((t) => ({ title: t.title, done: t.status === 'done' })),
     sessions: p.sessions.map((s) => s.id),
   })));
 }
@@ -699,7 +615,7 @@ async function runClassifierLocal(golden: Golden, goldenPath: string, arg: (name
     const tasks = new Map(w.facts.tasks.map((t) => [t.short_id, t]));
     const placements: Array<{ session: string; title: string; choice: ClassifierChoice | null; asks: Array<{ trigger: string; choice: ClassifierChoice | null; reason: string }>; inherited_from?: string }> = [];
     const placementOf = (id: string) => {
-      for (const p of priorities) for (const s of p.sessions) if (s.id === id) return { priority: p.short_id, step: s.step_key };
+      for (const p of priorities) for (const s of p.sessions) if (s.id === id) return { priority: p.short_id };
       return null;
     };
     if (cadence !== 'first') {
@@ -719,7 +635,7 @@ async function runClassifierLocal(golden: Golden, goldenPath: string, arg: (name
       }
       if (!inherited && !s.asks.length) continue;
       placements.push({ session: s.id, title: s.title, choice, asks, ...(inherited ? { inherited_from: s.parent! } : {}) });
-      if (choice && choice !== 'new') priorities.find((x) => x.short_id === choice.priority)?.sessions.unshift({ id: s.id, title: s.title, step_key: choice.step, last_active: s.last_active });
+      if (choice && choice !== 'new') priorities.find((x) => x.short_id === choice.priority)?.sessions.unshift({ id: s.id, title: s.title, last_active: s.last_active });
     }
     const scored = saved.args.workspace !== 'all' || w.facts.sessions_read.some((s) => labeled.has(labelId(s.id)));
     return { workspace: w.workspace, name: w.name, scored, sessions_read: w.facts.sessions_read, priorities, placements };
