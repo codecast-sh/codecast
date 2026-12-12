@@ -102,6 +102,28 @@ describe("what the pass links", () => {
     expect((await w.priorities())[0]).toMatchObject({ status: "done", critical_total: 1, critical_done: 1 });
   });
 
+  test("the reply's done never finishes a priority with no critical task, new or existing; one done before stays done", async () => {
+    const w = await world();
+    await w.send(w.ana, w.teamConv, w.now - 2 * H, "ship it");
+    model.reply = () => JSON.stringify({ priorities: [proposal({ status: "done" })], unassigned: [] });
+    expect((await run(w)).status).toBe("ok");
+    expect([(await w.priorities())[0].status, (await w.priorities())[0].done_at]).toEqual(["active", undefined]);
+
+    setSystemTime(new Date(w.now + DAY));
+    await w.send(w.ana, w.teamConv, w.now + DAY - H, "shipped");
+    model.reply = () => JSON.stringify({ priorities: [proposal({ short_id: "pri-1", status: "done" })], unassigned: [] });
+    expect((await run(w)).status).toBe("ok");
+    expect([(await w.priorities())[0].status, (await w.priorities())[0].done_at]).toEqual(["active", undefined]);
+
+    // Done before milestones went, with no critical task: it keeps its done and its time.
+    const id = (await w.priorities())[0]._id;
+    await w.t.run((ctx) => ctx.db.patch(id, { status: "done", done_at: 7 }));
+    setSystemTime(new Date(w.now + 2 * DAY));
+    await w.send(w.ana, w.teamConv, w.now + 2 * DAY - H, "still shipped");
+    expect((await run(w)).status).toBe("ok");
+    expect((await w.priorities())[0]).toMatchObject({ status: "done", done_at: 7 });
+  });
+
   test("a pass ref the reply moved comes off where it was; a person's or a link's ref never does", async () => {
     const w = await world();
     await w.t.run(async (ctx) => {
