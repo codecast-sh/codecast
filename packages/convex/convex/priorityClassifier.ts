@@ -13,7 +13,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { runModelCall } from "./modelCalls";
 import { callScope } from "./priorityPassRun";
 import { sessionTasks } from "./priorityPassInputs";
-import { linkSession } from "./lib/priorityLinks";
+import { linkSession, refsOf } from "./lib/priorityLinks";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
 import { classifierOn, classifierReads, classifierWorkspaces, rerunUnassigned } from "./lib/priorityClassifierHook";
 import { notMaterial } from "./lib/priorityFixSessions";
@@ -86,7 +86,7 @@ async function candidatesFor(ctx: { db: any }, userId: Id<"users">, workspaces: 
     const examples: Doc<"conversations">[] = [];
     for (const c of held) if ((await vis.workspaceOf(c)) === p.workspace) examples.push(c);
     // Its newest links, enough to fill its share (classifierTaskShare) from: a priority can link hundreds.
-    const linked = (p.refs ?? []).flatMap((r) => (r.kind === "task" ? [{ short_id: r.id }] : [])).slice(-TASKS_READ);
+    const linked = refsOf(p, "task").map((r) => ({ short_id: r.id })).slice(-TASKS_READ);
     withSessions.push({ ...p, tasks: linked, sessions: examples.map((c) => ({ title: c.title ?? "" })) });
     // A priority's tasks are read in its own workspace.
     const unread = linked.flatMap((t) => (tasks.has(t.short_id) ? [] : [t.short_id]));

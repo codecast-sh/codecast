@@ -560,7 +560,7 @@ export async function writePlan(
       if (!row || !into || !intoRow || personHeld(row) || row.status === "merged" || row.status_set_by === "person" || row.title_set_by === "person" || (row.snoozed_until ?? 0) > now || intoRow.status === "merged" || personHeld(intoRow) || (intoRow.snoozed_until ?? 0) > now) continue;
       await ctx.db.patch(row._id, { status: "merged", merged_into: into, ai_rank: undefined, updated_at: now });
       // Its tasks and plans join the survivor, as a person's merge carries them (priorityWrite doMerge).
-      await addRefs(ctx, into, row.refs ?? []);
+      await addRefs(ctx, into, refsOf(row));
       mergedInto.set(row._id, { into });
       counts.merged++;
       // Every one of its corrections follows it.

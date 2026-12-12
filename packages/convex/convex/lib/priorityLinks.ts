@@ -33,6 +33,7 @@ import { moveSessionCount } from "./prioritySessionCount";
 import { machineSession, passOn, prioritiesOn, prioritiesPossibleFor } from "./priorityPassSchedule";
 import { readerFor } from "./priorityAccess";
 import { rerankQueued } from "./startQueueRank";
+import { refsOf } from "./priorityRefs";
 
 type Ctx = { db: any };
 type Priority = Doc<"priorities">;
@@ -45,10 +46,9 @@ const linksFromWork = (conv: Conv): boolean => !machineSession(conv) && !conv.is
 /** The most tasks of one linked plan the critical path reads. */
 export const PLAN_TASKS_READ = 200;
 
-/** A priority's links, of one kind or all. */
-export const refsOf = (p: Pick<Priority, "refs">, kind?: PriorityLinkRef["kind"]): PriorityLinkRef[] => (p.refs ?? []).filter((r) => !kind || r.kind === kind);
+export { refsOf };
 
-const names = (p: Pick<Priority, "refs">, kind: PriorityLinkRef["kind"], id: string | undefined) => !!id && refsOf(p, kind).some((r) => r.id === id);
+const names = (p: Pick<Priority, "refs" | "steps">, kind: PriorityLinkRef["kind"], id: string | undefined) => !!id && refsOf(p, kind).some((r) => r.id === id);
 
 /** The most of one person's priorities in one workspace a link reads, the most recently active first. */
 const OWN_READ = 100;
@@ -103,7 +103,7 @@ const planByShortId = (ctx: Ctx, shortId: string): Promise<Doc<"plans"> | null> 
  * Every task a priority links, each once: its task refs, then the tasks of its
  * plan refs (at most PLAN_TASKS_READ a plan), only those in its own workspace.
  */
-export async function linkedTasks(ctx: Ctx, p: Pick<Priority, "refs" | "workspace">): Promise<Task[]> {
+export async function linkedTasks(ctx: Ctx, p: Pick<Priority, "refs" | "steps" | "workspace">): Promise<Task[]> {
   const out = new Map<string, Task>();
   for (const ref of refsOf(p)) {
     if (ref.kind === "task") {
@@ -120,7 +120,7 @@ export async function linkedTasks(ctx: Ctx, p: Pick<Priority, "refs" | "workspac
 }
 
 /** A priority's critical path, read from its linked tasks. */
-export async function criticalPathOf(ctx: Ctx, p: Pick<Priority, "refs" | "workspace">): Promise<CriticalPath> {
+export async function criticalPathOf(ctx: Ctx, p: Pick<Priority, "refs" | "steps" | "workspace">): Promise<CriticalPath> {
   return criticalPath(await linkedTasks(ctx, p));
 }
 
