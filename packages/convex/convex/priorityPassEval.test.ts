@@ -4,7 +4,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import type { Id } from "./_generated/dataModel";
 import { DAY, H, pass, proposal, stubModel, world } from "./priorityPassRun.testkit";
 import { PRIORITY_PASS_CAPS, PRIORITY_PASS_SYSTEM, type MergePlan, type PriorityPassInput } from "./lib/priorityPass";
-import { applyPlanInMemory } from "./priorityPassEval";
+import { applyPlanInMemory, readTask } from "./priorityPassEval";
 
 setDefaultTimeout(60_000);
 
@@ -356,5 +356,35 @@ describe("the replay's tiers", () => {
     const input = { person: "Ana", workspace: "Acme", now: 1, window_start: 0, priorities: [pri], initiatives: [], sessions: [], calls: [] } as PriorityPassInput;
     const after = applyPlanInMemory({ cursor_at: 0, priorities: [pri], tasks, next_id: 1 }, plan, input);
     expect(Object.fromEntries(after.tasks.map((t) => [t.short_id, t.priority]))).toEqual({ "ct-1": "high", "ct-2": "medium", "ct-3": "high", "ct-4": "medium" });
+  });
+
+  test("a task the replay lowered stays lowered when a later chunk's input shows it again with the priority it has now", async () => {
+    const w = await world();
+    await w.t.run(async (ctx) => {
+      const id = await ctx.db.insert("tasks", { user_id: w.ana, team_id: w.acme, workspace: w.team, short_id: "ct-101", title: "Leftover", task_type: "task", priority: "high", source: "agent", status: "open", created_from_conversation: w.oldConv, created_at: 1, updated_at: 1 } as any);
+      await ctx.db.insert("entity_conversations", { user_id: w.ana, team_id: w.acme, entity_type: "task", entity_id: String(id), conversation_id: w.teamConv, relationship: "work", created_at: 1 } as any);
+    });
+    await w.send(w.ana, w.oldConv, w.now - 2 * DAY, "start the grader work");
+    await w.send(w.ana, w.teamConv, w.now - H, "get grader faults under ten percent");
+    model.reply = () => model.prompts.length === 1
+      ? JSON.stringify({ priorities: [proposal({ sessions: ["jx7old"], tasks: [{ id: "ct-101", critical: false }] })], unassigned: [] })
+      : JSON.stringify({ priorities: [proposal({ short_id: "pri-1", sessions: ["jx7team"] })], unassigned: [] });
+    // The replay reads rows made by its now, the action's start: let the clock pass the inserts (several land in one millisecond).
+    await Bun.sleep(5);
+    const r = await w.t.action(pass.evalPass, { user_id: w.ana, workspace: w.team, window_start: w.now - 3 * DAY, window_end: w.now, chunk: 1 });
+    expect(model.prompts).toHaveLength(2);
+    // Under its priority and under the session that shows it.
+    expect(model.prompts[1].match(/ct-101 "Leftover" \(open, medium\)/g)).toHaveLength(2);
+    expect(r.priorities[0].tasks).toMatchObject([{ short_id: "ct-101", priority: "medium" }]);
+  });
+
+  test("once the replay holds a task, a later read refreshes its status but never its priority", () => {
+    const tasks = new Map([["ct-1", { short_id: "ct-1", title: "Grade", status: "open", priority: "medium" }]]);
+    readTask(tasks, { short_id: "ct-1", title: "Grade it", status: "done", priority: "high" });
+    readTask(tasks, { short_id: "ct-2", title: "New", status: "open", priority: "high" });
+    expect([...tasks.values()]).toEqual([
+      { short_id: "ct-1", title: "Grade it", status: "done", priority: "medium" },
+      { short_id: "ct-2", title: "New", status: "open", priority: "high" },
+    ]);
   });
 });

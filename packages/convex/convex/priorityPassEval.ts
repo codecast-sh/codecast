@@ -38,7 +38,7 @@ type EvalOutput = NonNullable<ReturnType<typeof parsePriorityPassOutput>["output
 export type EvalState = {
   cursor_at: number;
   priorities: PassPriority[];
-  /** Every task a read session or call showed and every task the replay made, newest status and priority: what a priority's linked tasks read. */
+  /** Every task a read session or call showed and every task the replay made, newest status, and the replay's priority once it holds the task (readTask): what a priority's linked tasks read. */
   tasks: PassTask[];
   /** Every plan a read session showed, for the plans a priority links. */
   plans?: PassPlanRef[];
@@ -49,6 +49,16 @@ export type EvalState = {
   /** Sessions read and left unassigned, newest first (a local replay's recent-unfiled block). */
   unfiled?: PassUnfiled[];
 };
+
+/**
+ * A task the replay reads again: everything as the read shows it but its
+ * priority, which stays the replay's once it holds the task. A later read
+ * would otherwise bring back the tier a live pass wrote since.
+ */
+export function readTask(tasks: Map<string, PassTask>, t: PassTask): void {
+  const held = tasks.get(t.short_id);
+  tasks.set(t.short_id, held ? { ...t, priority: held.priority } : t);
+}
 
 export type EvalChunk = { cursor_at: number; read_to: number; sessions: string[]; output: EvalOutput; dropped: string[]; plan: MergePlan; cost_usd: number };
 
@@ -209,8 +219,8 @@ export const evalPass = internalAction({
       }
       const names = chunkNames(read);
       const tasks = new Map(state.tasks.map((t) => [t.short_id, t]));
-      for (const s of read.input.sessions) for (const t of s.tasks) tasks.set(t.short_id, t);
-      for (const c of read.input.calls) for (const t of c.tasks ?? []) tasks.set(t.short_id, t);
+      for (const s of read.input.sessions) for (const t of s.tasks) readTask(tasks, t);
+      for (const c of read.input.calls) for (const t of c.tasks ?? []) readTask(tasks, t);
       const plans = new Map((state.plans ?? []).map((pl) => [pl.short_id, pl]));
       for (const s of read.input.sessions) for (const pl of s.plans ?? []) plans.set(pl.short_id, pl);
       // Each linked task as the newest read shows it.
@@ -219,7 +229,9 @@ export const evalPass = internalAction({
       const full: PriorityPassInput = {
         ...read.input,
         priorities: names.shown(priorities),
-        sessions: read.input.sessions.map(({ placed: _p, not_for: _n, ...session }) => session),
+        // Its tasks as the replay holds them, wherever the input shows them.
+        sessions: read.input.sessions.map(({ placed: _p, not_for: _n, ...session }) => ({ ...session, tasks: session.tasks.map((t) => tasks.get(t.short_id) ?? t) })),
+        calls: read.input.calls.map((c) => (c.tasks ? { ...c, tasks: c.tasks.map((t) => tasks.get(t.short_id) ?? t) } : c)),
         corrections: [],
       };
       const { input, readTo, left } = runShare(read, full, Math.min(fittingPrefix(full), args.chunk ?? Infinity));
