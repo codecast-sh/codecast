@@ -12,7 +12,8 @@ import { usePriorities } from "../hooks/usePriorities";
 import { lastDays } from "../lib/priorityList";
 import { expect } from "bun:test";
 import { fixtureId, mountSurface, TEAM_ID, VIEWER_ID } from "./missingBackend";
-export { fixtureId, TEAM_ID, VIEWER_ID };
+import { counts, sess, task } from "./prioritiesList";
+export { counts, fixtureId, sess, task, TEAM_ID, VIEWER_ID };
 
 const { act } = React as any;
 
@@ -22,30 +23,25 @@ export const NOW = Date.now();
 export const days = lastDays(10, NOW);
 export const MATE = fixtureId("teammate");
 
-export const step = (key: string, title: string, tier: "critical" | "polish", done = false) => ({ key, title, tier, tier_set_by: "pass", refs: [], done });
-export const sess = (tag: string, title: string, state: string, extra: Record<string, unknown> = {}) => ({
-  short_id: `jx7${tag}`.slice(0, 7), conversation_id: fixtureId(tag), title, state, mine: true, workflow: false, why: ["mapped"], last_active_at: NOW - HOUR, ...extra,
-});
-export const links = (key: string, sessions: unknown[], extra: Record<string, unknown> = {}) => ({ key, sessions, sessions_more: 0, plan: null, part_of: [], looks_done: false, correction_pending: false, ...extra });
-export const counts = (steps: any[]) => ({ critical_done: steps.filter((s) => s.tier === "critical" && s.done).length, critical_total: steps.filter((s) => s.tier === "critical").length });
-export const base = { summary: "", person_pos: null, rank_source: "ai", serves: null, workspace: `team:${TEAM_ID}`, user_id: VIEWER_ID, owner: "Dana Viewer", owner_image: null, mine: true, first_seen_at: NOW - 3 * DAY, last_active_at: NOW, done_at: null, session_count: 1, session_count_more: false, status: "active", status_set_by: "pass", correction_pending: false, plan: null };
-export const row = (id: number, title: string, rank: number, steps: any[], extra: Record<string, unknown> = {}) => ({
-  ...base, _id: fixtureId(`pri${id}`), short_id: `pri-${id}`, title, rank, ai_rank: rank, steps, counts: counts(steps), sessions: [], links: steps.map((s) => links(s.key, [])), ...extra,
-});
+export const FEED = sess("feed01", "Eval feed redesign", "dormant", 1);
+export const base = { summary: "", person_pos: null, rank_source: "ai", serves: null, workspace: `team:${TEAM_ID}`, user_id: VIEWER_ID, owner: "Dana Viewer", owner_image: null, mine: true, first_seen_at: NOW - 3 * DAY, last_active_at: NOW, done_at: null, session_count_more: false, status: "active", status_set_by: "pass", correction_pending: false };
+/** A priority row over its items (the flat model): its sessions and their count follow its session items. */
+export const row = (id: number, title: string, rank: number | null, items: any[], extra: Record<string, unknown> = {}) => {
+  const sessions = items.filter((i) => i.kind === "session");
+  return {
+    ...base, _id: fixtureId(`pri${id}`), short_id: `pri-${id}`, title, rank, ai_rank: rank, items, counts: counts(items),
+    sessions: sessions.map((s) => ({ short_id: s.short_id, title: s.title })), session_count: sessions.length, ...extra,
+  };
+};
 
-export const FEED = sess("feed01", "Eval feed redesign", "dormant");
 export const rows = () => [
-  row(1, "Cam's eval requests flow", 1, [step("s1", "Work the open eval requests", "critical"), step("s2", "Change request flow design", "critical")], {
-    sessions: [{ short_id: FEED.short_id, title: FEED.title, step_key: "s1" }],
-    links: [links("s1", [FEED]), links("s2", [])],
+  row(1, "Cam's eval requests flow", 1, [FEED, task("ct-101", "Work the open eval requests", "open", "high"), task("ct-102", "Change request flow design", "open", "high")]),
+  row(2, "One simple ship flow", 2, [task("ct-201", "Auto-deploy from main", "open", "high"), task("ct-202", "Deploy notes", "open", "low")]),
+  row(3, "Cut eval spend", 3, [task("ct-301", "Deploy drops the eval job", "open", "high")]),
+  row(4, "Sam's own priority", 1, [sess("samses", "Sam's session", "dormant", 1, { mine: false, started_by_viewer: false })], {
+    user_id: MATE, owner: "Sam Teammate", mine: false,
   }),
-  row(2, "One simple ship flow", 2, [step("s1", "Auto-deploy from main", "critical"), step("p1", "Deploy notes", "polish")]),
-  row(3, "Cut eval spend", 3, [step("s1", "Deploy drops the eval job", "critical")]),
-  row(4, "Sam's own priority", 1, [step("s1", "Sam's milestone", "critical")], {
-    user_id: MATE, owner: "Sam Teammate", mine: false, session_count: 1,
-    links: [links("s1", [sess("samses", "Sam's session", "dormant", { mine: false })])],
-  }),
-  row(5, "An old set-aside one", 0, [step("s1", "Old", "critical")], { status: "set_aside", rank: null, ai_rank: null }),
+  row(5, "An old set-aside one", null, [task("ct-501", "Old", "open", "high")], { status: "set_aside" }),
 ];
 
 /** What the store dispatched since the last reset, in order. */
@@ -69,7 +65,7 @@ export const mount = (node: React.ReactNode) => mountSurface(<MemoryRouter initi
 
 export const stored = (id: string) => (Object.values(useInboxStore.getState().priorities) as any[]).find((r) => r.short_id === id);
 export const block = (id: string) => document.querySelector(`li[data-priority="${id}"]`) as HTMLElement;
-export const line = (id: string, key: string) => block(id).querySelector(`li[data-milestone="${key}"]`) as HTMLElement;
+export const itemLine = (id: string, item: string) => block(id).querySelector(`li[data-item="${item}"]`) as HTMLElement;
 export const key = (el: Element, k: string) => act(async () => { el.dispatchEvent(new window.KeyboardEvent("keydown", { key: k, bubbles: true })); });
 export const press = (el: Element) => act(async () => { (el as HTMLElement).click(); });
 export const tick = () => act(async () => { await new Promise((r) => setTimeout(r, 20)); });

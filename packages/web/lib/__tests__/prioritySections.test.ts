@@ -27,6 +27,7 @@ function row(over: Partial<PriorityRow> & { user_id?: string }): PriorityRow {
     status_set_by: "pass",
     serves: null,
     steps: [],
+    items: [],
     counts: { critical_done: 0, critical_total: 0 },
     workspace: "team:codecast",
     owner: user_id === ME ? "Jason" : user_id,
@@ -444,15 +445,14 @@ describe("filters and sorts (lib/priorityFilters)", () => {
   });
 });
 
-describe("a priority whose critical path is complete", () => {
-  const done = (key: string) => ({ key, title: key, tier: "critical" as const, tier_set_by: "pass" as const, refs: [], done: true });
+describe("a done priority", () => {
   const rows = [
     row({ short_id: "o1", person_pos: 1 }),
-    row({ short_id: "c2", person_pos: 2, steps: [done("s1"), { ...done("s2"), tier: "polish" as const, done: false }] }),
+    row({ short_id: "c2", person_pos: 2, status: "done", done_at: 5, counts: { critical_done: 2, critical_total: 2 } }),
     row({ short_id: "o3", person_pos: 3 }),
   ];
 
-  test("leaves its owner's ranked list and the counts, whatever its open polish", () => {
+  test("leaves its owner's ranked list and the counts for the Completed timeline, whatever place it held", () => {
     const s = buildSections(rows, opts());
     if (s.groupBy !== "workspace_person") throw new Error(s.groupBy);
     expect(ids(s.sections[0].people[0].active)).toEqual(["o1", "o3"]);

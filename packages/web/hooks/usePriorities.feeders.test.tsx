@@ -12,7 +12,7 @@ import { installDom, installMissingBackend, seedViewer, TEAM_ID } from "../test-
 installDom("https://app.test/priorities");
 /** What the server answers priorities.list with; each one-shot read (the poll) counts. */
 let listReads = 0;
-const ROW = { _id: "p-polled", short_id: "pri-77", title: "Polled", workspace: `team:${TEAM_ID}`, status: "active", rank: 1, steps: [], sessions: [] };
+const ROW = { _id: "p-polled", short_id: "pri-77", title: "Polled", workspace: `team:${TEAM_ID}`, status: "active", rank: 1, items: [], sessions: [] };
 const answers: Record<string, unknown> = {};
 Object.defineProperty(answers, "priorities:list", { enumerable: true, get: () => { listReads++; return { priorities: [ROW], own_truncated: false, teammates_truncated: false, behind_by_ms: null, next_pass_at: null }; } });
 await installMissingBackend({ answers });

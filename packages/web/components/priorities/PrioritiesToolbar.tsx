@@ -1,27 +1,25 @@
 // /priorities' controls: one row, drawn as the inbox rail's header draws its
 // own (components/RailFilterMenu, InboxArrangeMenus, InboxViewOptions).
 // Filter names what narrows or widens the list on its face ("‘eval’, You,
-// Not Society Library") with one × that clears it all; its menu opens with
-// Show (Done and Polish milestones, off by default), then each facet with its
-// faceted count (lib/priorityFilters). Group and Sort are menus of their own;
+// Not Society Library") with one × that clears it all; its menu lists each
+// facet with its faceted count (lib/priorityFilters). Group and Sort are menus of their own;
 // on the right, Search opens a field across the row, and View options holds
 // one line per priority and Collapse all. Every control is the rail's size at
 // any width, 44px only under a coarse pointer.
 // The filters ride the address (hooks/usePriorities usePriorityFiltersState);
-// Group, Compact and Show ride clientState.ui.priorities_view.
+// Group and Compact ride clientState.ui.priorities_view.
 import { memo, useState, type ReactNode } from "react";
-import { ArrowUpDown, Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, Layers, ListFilter, Rows3, Search, SlidersHorizontal, SquarePen, User, X } from "lucide-react";
+import { ArrowUpDown, Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, CircleDashed, Layers, ListFilter, Rows3, Search, SlidersHorizontal, User, X } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
 import { workspaceMarkOf } from "../../store/priorityOrder";
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from "../../lib/prioritySections";
 import {
-  GROUP_SHORT, MILESTONE_FACETS, MILESTONE_LABEL, SORTS, SORT_LABEL, SORT_SHORT, STATUS_FACETS, STATUS_LABEL, filterTerms,
-  type FacetCounts, type FilterPerson, type MilestoneFacet, type PrioritySort,
+  GROUP_SHORT, ITEM_FACETS, ITEM_LABEL, SORTS, SORT_LABEL, SORT_SHORT, STATUS_FACETS, STATUS_LABEL, filterTerms,
+  type FacetCounts, type FilterPerson, type ItemFacet, type PrioritySort,
 } from "../../lib/priorityFilters";
 import { CLEAR_ALL_FILTERS, type PrioritiesViewPatch, type PrioritiesViewPrefs, type PriorityFiltersState } from "../../hooks/usePriorities";
 import { COARSE_TALL, TOUCH_AREA } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
-import type { ShowCounts } from "../../lib/priorityNav";
 import { TeamIcon } from "../TeamIcon";
 import { SessionStatusMark } from "../inbox/SessionStatusMark";
 import { Face } from "./PrioritySections";
@@ -42,7 +40,7 @@ export function WorkspaceMark({ workspace, className }: { workspace: string; cla
   return <TeamIcon icon={mark.icon} color={mark.color} className={className} />;
 }
 
-export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering, off, counts, showCounts, people, folds }: {
+export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering, off, counts, people, folds }: {
   controls: PageControls;
   view: PrioritiesViewPrefs;
   /** The grouping the page draws (lib/prioritySections effectiveGroupBy). */
@@ -54,7 +52,6 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   off: readonly string[];
   /** Each option's faceted count (lib/priorityFilters facetCounts). */
   counts: FacetCounts;
-  showCounts: ShowCounts;
   /** Everyone with a priority on the page, the viewer first. */
   people: FilterPerson[];
   /** Collapse all / Expand all, when the page draws headings. */
@@ -63,11 +60,8 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   const { filters, hidden, set } = filtering;
   const toggleHidden = (key: string) => set({ hidden: hidden.includes(key) ? hidden.filter((k) => k !== key) : [...hidden, key] });
   const [searching, setSearching] = useState(false);
-  const terms = filterTerms({ q: filtering.text, filters, people, off, workspaces: controls.workspaces, showDone: view.showDone, showPolish: view.showPolish });
-  const clear = () => {
-    set(CLEAR_ALL_FILTERS);
-    if (view.showDone || view.showPolish) onChange({ show_done: false, show_polish: false });
-  };
+  const terms = filterTerms({ q: filtering.text, filters, people, off, workspaces: controls.workspaces });
+  const clear = () => set(CLEAR_ALL_FILTERS);
   return (
     <div data-priorities-toolbar className="flex min-w-0 items-center gap-1 py-2">
       {searching ? (
@@ -83,9 +77,6 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
             workspaces={controls.workspaces}
             showWorkspaces={controls.showChips}
             onToggleWorkspace={toggleHidden}
-            view={view}
-            showCounts={showCounts}
-            onChange={onChange}
           />
           {controls.showGroupBy && <GroupMenu value={groupBy} options={controls.groupByOptions} onChange={(g) => onChange({ group_by: g })} />}
           <SortMenu value={filtering.sort} onChange={(sort) => set({ sort })} />
@@ -198,25 +189,20 @@ function Option({ id, checked, count, onToggle, mark, children }: { id: string; 
   );
 }
 
-const MILESTONE_MARK: Record<MilestoneFacet, ReactNode> = {
+const ITEM_MARK: Record<ItemFacet, ReactNode> = {
   needs_you: <SessionStatusMark status="needs_you" size={12} />,
-  error: <SessionStatusMark status="error" size={12} />,
   working: <SessionStatusMark status="working" size={12} />,
-  shipping: <SessionStatusMark status="shipping" size={12} />,
-  finished: <SessionStatusMark status="done" size={12} />,
-  dormant: <SessionStatusMark status="dormant" size={12} />,
   idle: <SessionStatusMark status="idle" size={12} />,
-  start: <SquarePen className="size-3 text-sol-text-muted" aria-hidden />,
+  unstarted: <CircleDashed className="size-3 text-sol-text-dim" aria-hidden />,
 };
 
 const toggled = <T,>(list: readonly T[], v: T): T[] => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
 /**
- * Filter: Show (Done and Polish milestones, which widen the list), then every
- * facet with each option's faceted count. A person whose count is 0 is left
+ * Filter: every facet with each option's faceted count. A person whose count is 0 is left
  * out unless picked; every workspace is listed. Not modal, like Group.
  */
-function FilterMenu({ filtering, terms, onClear, counts, people, workspaces, showWorkspaces, onToggleWorkspace, view, showCounts, onChange }: {
+function FilterMenu({ filtering, terms, onClear, counts, people, workspaces, showWorkspaces, onToggleWorkspace }: {
   filtering: PriorityFiltersState;
   /** What narrows or widens the list, by name: the face says them, and × clears them. */
   terms: readonly string[];
@@ -226,9 +212,6 @@ function FilterMenu({ filtering, terms, onClear, counts, people, workspaces, sho
   workspaces: PageControls["workspaces"];
   showWorkspaces: boolean;
   onToggleWorkspace: (key: string) => void;
-  view: PrioritiesViewPrefs;
-  showCounts: ShowCounts;
-  onChange: (patch: PrioritiesViewPatch) => void;
 }) {
   const { filters, hidden, set } = filtering;
   const filtered = terms.length > 0;
@@ -269,12 +252,8 @@ function FilterMenu({ filtering, terms, onClear, counts, people, workspaces, sho
         )}
       </span>
       <DropdownMenuContent align="start" className="w-64 max-h-[min(70vh,var(--radix-dropdown-menu-content-available-height))] overflow-y-auto">
-        <DropdownMenuLabel className={SECTION_LABEL}>Show</DropdownMenuLabel>
-        <Option id="show:done" checked={view.showDone} count={showCounts.done} onToggle={() => onChange({ show_done: !view.showDone })}>Done milestones</Option>
-        <Option id="show:polish" checked={view.showPolish} count={showCounts.polish} onToggle={() => onChange({ show_polish: !view.showPolish })}>Polish milestones</Option>
         {listedPeople.length > 0 && (
           <>
-            <DropdownMenuSeparator />
             <DropdownMenuLabel className={SECTION_LABEL}>Person</DropdownMenuLabel>
             {listedPeople.map((p) => (
               <Option key={p.user_id} id={`person:${p.user_id}`} checked={filters.people.includes(p.user_id)} count={counts.people[p.user_id] ?? 0} onToggle={() => set({ people: toggled(filters.people, p.user_id) })} mark={<Face name={p.name} image={p.image} />}>
@@ -294,7 +273,7 @@ function FilterMenu({ filtering, terms, onClear, counts, people, workspaces, sho
             ))}
           </>
         )}
-        <DropdownMenuSeparator />
+        {(listedPeople.length > 0 || showWorkspaces) && <DropdownMenuSeparator />}
         <DropdownMenuLabel className={SECTION_LABEL}>Status</DropdownMenuLabel>
         {STATUS_FACETS.map((s) => (
           <Option key={s} id={`status:${s}`} checked={filters.statuses.includes(s)} count={counts.statuses[s]} onToggle={() => set({ statuses: toggled(filters.statuses, s) })}>
@@ -302,15 +281,15 @@ function FilterMenu({ filtering, terms, onClear, counts, people, workspaces, sho
           </Option>
         ))}
         <DropdownMenuSeparator />
-        <DropdownMenuLabel className={SECTION_LABEL}>Milestones</DropdownMenuLabel>
-        {MILESTONE_FACETS.map((m) => (
-          <Option key={m} id={`ms:${m}`} checked={filters.milestones.includes(m)} count={counts.milestones[m]} onToggle={() => set({ milestones: toggled(filters.milestones, m) })} mark={<span className="flex size-4 shrink-0 items-center justify-center">{MILESTONE_MARK[m]}</span>}>
-            {MILESTONE_LABEL[m]}
+        <DropdownMenuLabel className={SECTION_LABEL}>Items</DropdownMenuLabel>
+        {ITEM_FACETS.map((m) => (
+          <Option key={m} id={`item:${m}`} checked={filters.items.includes(m)} count={counts.items[m]} onToggle={() => set({ items: toggled(filters.items, m) })} mark={<span className="flex size-4 shrink-0 items-center justify-center">{ITEM_MARK[m]}</span>}>
+            {ITEM_LABEL[m]}
           </Option>
         ))}
         <DropdownMenuSeparator />
         <DropdownMenuLabel className={SECTION_LABEL}>More</DropdownMenuLabel>
-        <Option id="critical" checked={filters.critical} count={counts.critical} onToggle={() => set({ critical: !filters.critical })}>Open critical milestones</Option>
+        <Option id="critical" checked={filters.critical} count={counts.critical} onToggle={() => set({ critical: !filters.critical })}>Open critical tasks</Option>
         <Option id="plan" checked={filters.plan} count={counts.plan} onToggle={() => set({ plan: !filters.plan })}>Has a plan</Option>
       </DropdownMenuContent>
     </DropdownMenu>
