@@ -76,6 +76,14 @@ describe("a priority's items", () => {
     expect([screen.shown.length, screen.more, screen.low.length, screen.done.length]).toEqual([6, 0, 2, 2]);
   });
 
+  it('the list never cuts a session that needs you: every one shows, then the rest fill to five', () => {
+    const asking = Array.from({ length: 6 }, (_, i) => `conv-n${i}`);
+    const items = [...asking.map((_, i) => sess(`n${i}`, 'needs_you')), sess('x', 'working'), task('ct-8', 'open')];
+    const listed = itemFold(model(row({ items }), asking), 5);
+    expect(listed.shown.map((i) => i.short_id).sort()).toEqual(asking.map((c) => c.slice(5)).sort());
+    expect(listed.more).toBe(2);
+  });
+
   it('the fold line reads "N done, M low priority", each count its own press; a zero one is left out', () => {
     const m = model(row({ items: [...ITEMS, task('ct-8', 'open', { priority: 'low', critical: false })] }));
     expect(foldCounts(itemFold(m, 5))).toEqual([{ key: 'done', label: '2 done' }, { key: 'low', label: '2 low priority' }]);
