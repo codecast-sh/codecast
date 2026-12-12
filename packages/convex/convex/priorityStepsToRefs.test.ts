@@ -20,7 +20,9 @@ const step = (key: string, refs: Array<{ kind: "task" | "pr" | "session"; id: st
  * pri-1: s1 (pass) names ct-1 and session jx7a, s2 (the person re-tiered it)
  * names ct-2 and ct-1 again, s3 is dropped and names ct-9, s4 names ct-3 and
  * ct-4 of plan pl-1 (so the plan is attributed to it), and ct-1 is already a
- * ref. jx7a is on no priority; jx7b sits on pri-1 at step s1.
+ * ref. jx7a is on no priority; jx7b sits on pri-1 at step s1; jx7c, on no
+ * priority, names pri-1 among those it is not part of. pri-2's only milestone
+ * names jx7a and jx7c too.
  */
 async function world() {
   const t = convexTest(schema, allModules);
@@ -43,7 +45,7 @@ async function world() {
         step("s1", [{ kind: "task", id: "ct-1" }, { kind: "session", id: "jx7a" }]),
         step("s2", [{ kind: "task", id: "ct-2" }, { kind: "task", id: "ct-1" }], { tier_set_by: "person" }),
         step("s3", [{ kind: "task", id: "ct-9" }], { dropped: true }),
-        step("s4", [{ kind: "task", id: "ct-3" }, { kind: "task", id: "ct-4" }]),
+        step("s4", [{ kind: "task", id: "ct-3" }, { kind: "task", id: "ct-4" }, { kind: "session", id: "jx7c" }]),
       ],
       step_key_max: 4, first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW, session_count: 1,
     } as any);
@@ -52,7 +54,13 @@ async function world() {
     } as any);
     const a = await conv("jx7a");
     const b = await conv("jx7b", { priority_id: p1, priority_step_key: "s1" });
-    return { p1, a, b };
+    const c = await conv("jx7c", { priority_not: [p1] });
+    const p2 = await ctx.db.insert("priorities", {
+      user_id: ada, workspace: ws, short_id: "pri-2", title: "Other", summary: "", status: "active", ai_rank: 2,
+      steps: [step("s1", [{ kind: "session", id: "jx7a" }, { kind: "session", id: "jx7c" }])],
+      step_key_max: 1, first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW, session_count: 0,
+    } as any);
+    return { p1, p2, a, b, c };
   });
   return { t, ...ids };
 }
@@ -78,7 +86,8 @@ describe("priorityStepsToRefs", () => {
     const { t, p1, a, b } = await world();
     const before = await get(t, p1);
     const [pri, convs] = await runAll(t, true);
-    expect(pri).toMatchObject({ dryRun: true, priorities_written: 1, task_refs: 3, plan_refs: 1, sessions_mapped: 1, finishes: 1 });
+    // jx7a counts once though two priorities name it; jx7c maps to pri-2 only, never the pri-1 it rejected.
+    expect(pri).toMatchObject({ dryRun: true, priorities_written: 2, task_refs: 3, plan_refs: 1, sessions_mapped: 2, finishes: 1 });
     expect(convs).toMatchObject({ dryRun: true, keys_cleared: 1 });
     expect(await get(t, p1)).toEqual(before);
     expect((await get(t, a)).priority_id).toBeUndefined();
@@ -86,7 +95,7 @@ describe("priorityStepsToRefs", () => {
   });
 
   test("a real run moves the live milestones' tasks and attributed plans into refs, maps the unmapped session, settles, and clears step keys", async () => {
-    const { t, p1, a, b } = await world();
+    const { t, p1, p2, a, b, c } = await world();
     await runAll(t, false);
     const row = await get(t, p1);
     expect(row.refs).toEqual([
@@ -101,6 +110,7 @@ describe("priorityStepsToRefs", () => {
     // ct-1 (high) and ct-3 (urgent) are its critical tasks, both done: done at the later close.
     expect(row).toMatchObject({ status: "done", done_at: NOW - H, critical_done: 2, critical_total: 2, session_count: 2 });
     expect((await get(t, a)).priority_id).toEqual(p1);
+    expect((await get(t, c)).priority_id).toEqual(p2);
     expect((await get(t, b)).priority_step_key).toBeUndefined();
     expect((await get(t, b)).priority_id).toEqual(p1);
   });
