@@ -6,9 +6,11 @@
 // folded (components/priorities/Items), and the owner's corrections to the
 // pass when there are any. The
 // row is the store's (priorityDetails, fed from priorities.show); typing per
-// day is an enrichment read beside it, as on the list. The owner's controls
-// are the list's (components/priorities/controls): Brainstorm and ⋯ beside
-// Share, each session's ⋯, and a delete on each correction.
+// day is an enrichment read beside it, as on the list. The top line holds
+// "← Priorities" and, on its right, Brainstorm and ⋯ (whose Share opens the
+// share popover from under it); the title has the line below to itself. The
+// owner's controls are the list's (components/priorities/controls): ⋯, each
+// session's ⋯, and a delete on each correction.
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, ArrowLeft, SquarePen, Target, X } from "lucide-react";
@@ -55,11 +57,19 @@ export default function PriorityPage({ id }: { id: string }) {
   else body = <SkeletonRows rows={8} className="pt-6" rowClassName="h-8" />;
   return (
     <PageFrame header={null} legacyColumn="mx-auto w-full max-w-[820px] px-4 pb-16 pt-4" column="mx-auto w-full max-w-[820px] px-4 pb-16 pt-4">
-      <Link href="/priorities" className="mb-2 inline-flex items-center gap-1 rounded px-1 py-0.5 text-meta [@media(pointer:coarse)]:h-11 text-sol-text-dim no-underline hover:bg-sol-bg-alt hover:text-sol-text">
-        <ArrowLeft className="size-3.5" aria-hidden /> Priorities
-      </Link>
+      {/* A loaded priority draws its own top line, its actions beside this link. */}
+      {!(row && !feed.refused) && <div className="mb-2 flex items-center"><BackLink /></div>}
       {body}
     </PageFrame>
+  );
+}
+
+/** "← Priorities": as tall as the actions beside it (32px, 44px under a coarse pointer), so their centres line up. */
+function BackLink() {
+  return (
+    <Link href="/priorities" data-priority-back className="-ml-1 inline-flex h-8 items-center gap-1 rounded px-1 text-meta text-sol-text-dim no-underline hover:bg-sol-bg-alt hover:text-sol-text [@media(pointer:coarse)]:h-11">
+      <ArrowLeft className="size-3.5" aria-hidden /> Priorities
+    </Link>
   );
 }
 
@@ -84,39 +94,46 @@ function PriorityBody({ row }: { row: PriorityView }) {
   const corrections = row.corrections;
   const writes = usePriorityWrites();
   const [renaming, setRenaming] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const past = row.status !== "active";
 
   return (
     <article data-priority-page={row.short_id} className="[container-type:inline-size]">
-      {/* In a narrow column (a phone, a side pane) the actions take a row of their own above the title, so the title has the whole width. */}
-      <header className="flex items-start gap-3 [@container(max-width:40rem)]:flex-col [@container(max-width:40rem)]:gap-1">
-        <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-sol-text/[0.06] text-sol-text-muted [@container(max-width:40rem)]:hidden"><Mark id="entity.priority" labeled><Target className="size-[18px]" aria-hidden /></Mark></span>
-        <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 [@container(max-width:40rem)]:self-stretch">
-          {renaming ? (
-            <PriorityTitleInput row={row} onDone={() => setRenaming(false)} className="text-[22px] font-semibold leading-tight sm:text-[22px]" />
-          ) : (
-            // The priority's own page shows its title whole; its owner double-clicks it to rename.
-            <h1
-              data-priority-title
-              // The owner's title takes focus back when a rename ends by key.
-              data-rename-return={row.mine || undefined}
-              tabIndex={row.mine ? -1 : undefined}
-              onDoubleClick={row.mine ? () => setRenaming(true) : undefined}
-              className="min-w-0 break-words text-[22px] font-semibold leading-tight text-sol-text"
-            >
-              {row.title}
-            </h1>
-          )}
-          {/* A teammate's priority says whose it is; the viewer's own needs no name. */}
-          {!row.mine && row.owner && <span data-priority-owner className="inline-flex items-center gap-1 whitespace-nowrap text-meta text-sol-text-dim"><OwnerFace row={row} size={16} />{row.owner}</span>}
-          {past && <span data-past className="whitespace-nowrap text-meta text-sol-text-dim">{pastBadge(row)}</span>}
-          {isSleeping(row) && row.snoozed_until != null && <span data-wakes className="whitespace-nowrap text-meta text-sol-text-dim">{wakesLabel(row.snoozed_until, Date.now())}</span>}
+      <header data-priority-header>
+        <div data-priority-topline className="mb-2 flex items-center gap-1">
+          <BackLink />
+          <div data-priority-actions className="ml-auto flex shrink-0 items-center gap-1">
+            {row.mine && <BrainstormButton row={row} />}
+            <span className="relative inline-flex">
+              <PriorityMenu row={row} onRename={() => setRenaming(true)} onShare={() => setSharing(true)} className="[&_[data-priority-menu]]:size-8 [@media(pointer:coarse)]:[&_[data-priority-menu]]:size-11" />
+              {/* Share keeps its popover (the address, Copy ID, send to chat); ⋯'s Share opens it here, under ⋯. */}
+              <span className="absolute bottom-0 right-0"><ShareControl label="priority" path={priorityHref(row.short_id)} copyId={row.short_id} menuOpen={{ open: sharing, onOpenChange: setSharing }} /></span>
+            </span>
+          </div>
         </div>
-        <div data-priority-actions className="flex shrink-0 items-center gap-1 [@container(max-width:40rem)]:order-first [@container(max-width:40rem)]:self-end">
-          {row.mine && <BrainstormButton row={row} />}
-          {/* Under a coarse pointer the shared Share trigger takes a 44px press area here. */}
-          <ShareControl label="priority" path={priorityHref(row.short_id)} copyId={row.short_id} className="[@media(pointer:coarse)]:[&_[data-share-trigger]]:size-11" />
-          <PriorityMenu row={row} onRename={() => setRenaming(true)} />
+        <div className="flex items-start gap-3">
+          <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-sol-text/[0.06] text-sol-text-muted [@container(max-width:40rem)]:hidden"><Mark id="entity.priority" labeled><Target className="size-[18px]" aria-hidden /></Mark></span>
+          <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
+            {renaming ? (
+              <PriorityTitleInput row={row} onDone={() => setRenaming(false)} className="text-[22px] font-semibold leading-tight sm:text-[22px]" />
+            ) : (
+              // The priority's own page shows its title whole; its owner double-clicks it to rename.
+              <h1
+                data-priority-title
+                // The owner's title takes focus back when a rename ends by key.
+                data-rename-return={row.mine || undefined}
+                tabIndex={row.mine ? -1 : undefined}
+                onDoubleClick={row.mine ? () => setRenaming(true) : undefined}
+                className="min-w-0 break-words text-[22px] font-semibold leading-tight text-sol-text"
+              >
+                {row.title}
+              </h1>
+            )}
+            {/* A teammate's priority says whose it is; the viewer's own needs no name. */}
+            {!row.mine && row.owner && <span data-priority-owner className="inline-flex items-center gap-1 whitespace-nowrap text-meta text-sol-text-dim"><OwnerFace row={row} size={16} />{row.owner}</span>}
+            {past && <span data-past className="whitespace-nowrap text-meta text-sol-text-dim">{pastBadge(row)}</span>}
+            {isSleeping(row) && row.snoozed_until != null && <span data-wakes className="whitespace-nowrap text-meta text-sol-text-dim">{wakesLabel(row.snoozed_until, Date.now())}</span>}
+          </div>
         </div>
       </header>
 
@@ -125,7 +142,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
       </section>
 
       <section data-items-section className="mt-4">
-        <ItemList model={model} focusSession={focusSession} />
+        <ItemList model={model} focusSession={focusSession} page />
       </section>
 
       {corrections.length > 0 && (
@@ -162,7 +179,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
   );
 }
 
-/** Brainstorm beside Share: a new session, prefilled to read the whole priority and think it through. */
+/** Brainstorm beside ⋯: a new session, prefilled to read the whole priority and think it through. */
 function BrainstormButton({ row }: { row: PriorityView }) {
   return (
     <button type="button" data-brainstorm-priority onClick={() => openBrainstorm(row)} className="inline-flex h-8 items-center justify-center gap-1.5 rounded-control px-2.5 text-meta text-sol-text-muted hover:bg-sol-bg-alt hover:text-sol-text [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-w-11">
