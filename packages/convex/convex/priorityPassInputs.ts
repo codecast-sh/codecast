@@ -16,6 +16,7 @@ import { isRestricted } from "./chatAccess";
 import { isStandingSession } from "./lib/orgOwnership";
 import { notMaterial } from "./lib/priorityFixSessions";
 import { isWorker, personTyped } from "./lib/priorityPassSchedule";
+import { refsOf } from "./lib/priorityRefs";
 import { isRunLog, parseRoomKey } from "@codecast/shared/contracts";
 import { vendorRefusalFromDb } from "./lib/vendorGuard";
 import { PRIORITY_PASS_CAPS, type PassCall, type PassCorrection, type PassLinkedTask, type PassPlan, type PassPlanRef, type PassPriority, type PassSession, type PassTask, type PassUnfiled, type PriorityPassInput } from "./lib/priorityPass";
@@ -535,7 +536,7 @@ const LINKED_PLANS_READ = PRIORITY_PASS_CAPS.plans_per_priority;
  * progress. Only rows in the pass's workspace.
  */
 async function linkedWork(ctx: { db: any }, p: Doc<"priorities">, workspace: string): Promise<{ tasks: PassLinkedTask[]; plans: PassPlan[] }> {
-  const refs = p.refs ?? [];
+  const refs = refsOf(p);
   const tasks: PassLinkedTask[] = [];
   for (const ref of refs.filter((r) => r.kind === "task").slice(-LINKED_TASKS_READ)) {
     const t: Doc<"tasks"> | null = await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", ref.id)).first();

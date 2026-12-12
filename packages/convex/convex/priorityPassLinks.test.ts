@@ -377,6 +377,22 @@ describe("what the pass never re-tiers", () => {
     expect(((await w.t.run((ctx) => ctx.db.get(w.teamConv))) as any).priority_id).toBeUndefined();
   });
 
+  test("before the backfill, a row that still holds milestones dedups the pass's new tasks against its milestones' tasks", async () => {
+    const w = await world();
+    await task(w, "ct-101", { title: "Write the migration", priority: "high" });
+    await w.t.run(async (ctx) => ctx.db.insert("priorities", {
+      user_id: w.ana, workspace: w.team, short_id: "pri-1", title: "Migrate", summary: "", status: "active", ai_rank: 1,
+      steps: [{ key: "s1", title: "Migrate", tier: "critical", tier_set_by: "pass", refs: [{ kind: "task", id: "ct-101" }], done: false }], step_key_max: 1,
+      first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1,
+    } as any));
+    const plan: MergePlan = {
+      creates: [], updates: [], merges: [], sessions: [], unmap: [], notes: [], rewritten: [],
+      links: [{ priority: "pri-1", tasks: [], plans: [], new_tasks: [{ title: "Write the migration", critical: true }] }],
+    };
+    await w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m", plan });
+    expect(await w.t.run((ctx) => ctx.db.query("tasks").filter((q) => q.eq(q.field("source"), "priority_pass")).collect())).toEqual([]);
+  });
+
   test("`cast task create -p high` from a person's terminal is the person's choice; from a session it is the agent's", async () => {
     const w = await world();
     const token = "cc_test_terminal_create";
