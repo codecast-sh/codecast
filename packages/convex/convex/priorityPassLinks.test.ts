@@ -334,6 +334,28 @@ describe("what the pass never re-tiers", () => {
     expect([row.status, row.refs?.map((r: any) => r.id)]).toEqual(["done", ["ct-101"]]);
   });
 
+  test("a plan of the old shape, from a pass that started before the deploy, lands without its milestones", async () => {
+    const w = await world();
+    await w.t.run(async (ctx) => {
+      const base = { user_id: w.ana, workspace: w.team, summary: "", first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 };
+      await ctx.db.insert("priorities", { ...base, short_id: "pri-1", title: "Grader", status: "active", ai_rank: 1 } as any);
+      await ctx.db.insert("priorities", { ...base, short_id: "pri-2", title: "Absorbed", status: "active", ai_rank: 2 } as any);
+    });
+    const oldStep = { key: "s1", title: "Get faults under 10%", tier: "critical", tier_set_by: "pass", refs: [{ kind: "session", id: "jx7team" }], done: false };
+    const plan = {
+      creates: [{ ref: "new-1", first_seen_at: 1, title: "Fresh", summary: "", status: "active", serves: null, ai_rank: 3, steps: [oldStep] }],
+      updates: [{ short_id: "pri-1", patch: { title: "Grader faults", steps: [oldStep] }, seen_steps: ["s1"] }],
+      merges: [{ short_id: "pri-2", merged_into: "pri-1", step_keys: { s1: "s2" } }],
+      sessions: [{ session: "jx7team", priority: "pri-1", step_key: "s1" }],
+      unmap: [], notes: [], rewritten: [],
+    };
+    await w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m", plan });
+    const rows = await w.t.run((ctx) => ctx.db.query("priorities").collect());
+    expect(rows.map((r: any) => [r.title, r.steps, r.step_key_max])).toEqual([["Grader faults", undefined, undefined], ["Absorbed", undefined, undefined], ["Fresh", undefined, undefined]]);
+    const conv: any = await w.t.run((ctx) => ctx.db.get(w.teamConv));
+    expect([conv.priority_id, conv.priority_step_key]).toEqual([rows[0]._id, undefined]);
+  });
+
   test("`cast task create -p high` from a person's terminal is the person's choice; from a session it is the agent's", async () => {
     const w = await world();
     const token = "cc_test_terminal_create";
