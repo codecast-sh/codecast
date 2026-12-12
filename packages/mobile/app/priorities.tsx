@@ -303,7 +303,7 @@ const PriorityBlock = memo(function PriorityBlock({ model, now, own, compact, fa
         {face && <RNView style={styles.face}><OwnerFace row={row} /></RNView>}
         <RNView style={styles.headTitle}>
           <TouchableOpacity style={styles.titlePress} onPress={openPriority} accessibilityRole="link" testID={`priorities-open-${row.short_id}`}>
-            <RNText style={[styles.title, past && styles.pastTitle]} numberOfLines={1}>{row.title}</RNText>
+            <RNText style={[styles.title, past && styles.pastTitle]} numberOfLines={compact ? 1 : undefined}>{row.title}</RNText>
           </TouchableOpacity>
           <More label={`More for ${row.title}`} onPress={menu} testID={`priorities-menu-${row.short_id}`} />
         </RNView>
@@ -333,12 +333,13 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   label: { fontSize: 11, fontWeight: '600', color: Theme.textDim, letterSpacing: 0.5, fontVariant: ['tabular-nums'] },
 
   block: { paddingTop: 6, paddingBottom: 6, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Theme.borderLight },
-  head: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44 },
-  rank: { width: 18, textAlign: 'center', fontSize: 13.5, fontWeight: '600', color: Theme.textDim, fontVariant: ['tabular-nums'] },
-  face: { width: 28, alignItems: 'center' },
+  // The title is whole, wrapping when it does not fit (Compact keeps it to one line); the rank, face and ⋯ sit on its first line.
+  head: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, minHeight: 44 },
+  rank: { width: 18, marginTop: 12, lineHeight: 20, textAlign: 'center', fontSize: 13.5, fontWeight: '600', color: Theme.textDim, fontVariant: ['tabular-nums'] },
+  face: { width: 28, height: 44, alignItems: 'center', justifyContent: 'center' },
   // The ⋯ sits right after the title, however long it runs.
-  headTitle: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center' },
-  titlePress: { flexShrink: 1, minHeight: 44, justifyContent: 'center', paddingVertical: 4 },
+  headTitle: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'flex-start' },
+  titlePress: { flexShrink: 1, minHeight: 44, justifyContent: 'center', paddingVertical: 12 },
   title: { fontSize: 15, fontWeight: '700', color: Theme.text, lineHeight: 20 },
   pastTitle: { color: Theme.textMuted },
   badges: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingLeft: 26, marginTop: -6 },

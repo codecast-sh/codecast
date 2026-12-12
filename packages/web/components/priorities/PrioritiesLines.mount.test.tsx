@@ -345,7 +345,7 @@ test("a dropped task is struck through; a done one is quiet", async () => {
   }
 }, 60_000);
 
-test("under a coarse pointer every control on the list is a 44px target, at every layout; each item line is one whole target whose title keeps to one truncated line", async () => {
+test("under a coarse pointer every control on the list is a 44px target, at every layout; each item line is one whole target whose title is whole, wrapping rather than cut", async () => {
   // A size of 44px or more (h-11, size-11, min-h-11) at every pointer, or one a coarse pointer gets: its own, 12px above and below a
   // 20px line, or a 44px ::after press area.
   const sized = /(?:^|\s)(?:size-11|h-11|min-h-11)(?:\s|$)|\[@media\(pointer:coarse\)\]:(?:h-11|min-h-11|size-11|py-3|after:)/;
@@ -363,15 +363,17 @@ test("under a coarse pointer every control on the list is a 44px target, at ever
       expect(controls.length).toBeGreaterThan(30);
       const small = controls.filter((el) => !sized.test(el.className) && !inTallRow(el) && !mouseOnly(el)).map((el) => el.outerHTML.slice(0, 120));
       expect(small.join("\n")).toBe("");
-      // Each line's link fills its row; its title is one truncated line at every pointer.
+      // Each line's link fills its row; its title is never cut (no truncate, no clamp): a long one wraps, its age on the first line.
       const lines = [...page.container.querySelectorAll("li[data-item]")];
       expect(lines.length).toBeGreaterThan(10);
       for (const li of lines) {
         expect(li.className.split(" ")).toContain("[@media(pointer:coarse)]:min-h-11");
         expect(li.querySelector("[data-item-link]")!.className.split(" ")).toContain("self-stretch");
         const title = li.querySelector("[data-item-title]")!.className;
-        expect(title.split(" ")).toContain("truncate");
+        expect(title.split(" ")).not.toContain("truncate");
         expect(title).not.toContain("line-clamp");
+        expect(title.split(" ")).toContain("break-words");
+        expect(li.className.split(" ")).toContain("items-start");
       }
     } finally {
       await page.unmount();
