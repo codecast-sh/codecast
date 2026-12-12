@@ -45,13 +45,6 @@ const ICON: Record<PriorityChangeKind, { icon: LucideIcon; tone: string }> = {
   reopen: { icon: RotateCcw, tone: "down" },
   serves: { icon: Target, tone: "blue" },
   merge: { icon: GitMerge, tone: "edit" },
-  new_milestone: { icon: Plus, tone: "new" },
-  rename_milestone: { icon: PenLine, tone: "edit" },
-  milestone_done: { icon: CircleCheck, tone: "up" },
-  milestone_reopen: { icon: RotateCcw, tone: "down" },
-  to_critical: { icon: Flag, tone: "edit" },
-  to_polish: { icon: Sparkles, tone: "mute" },
-  drop_milestone: { icon: CircleX, tone: "red" },
 };
 
 const movesDown = (c: PriorityChange) => c.kind === "move" && Number(c.to) > Number(c.from);
@@ -83,7 +76,6 @@ function Chip({ title, state }: { title: string; state?: "open" | "done" }) {
 
 /** What the row says after its prefix: plain words describe the change, chips name what already exists. */
 function rowBody(c: PriorityChange, card: PriorityCard): ReactNode {
-  const ms = c.milestone ? <Chip title={c.milestone.title} state={c.milestone.state} /> : null;
   switch (c.kind) {
     case "move": return `to #${c.to} from #${c.from}`;
     case "rename": return `${c.to}`;
@@ -91,9 +83,6 @@ function rowBody(c: PriorityChange, card: PriorityCard): ReactNode {
     case "done": case "reopen": return card.groups.find((g) => g.priority === c.priority)?.title ?? c.priority;
     case "serves": return c.to ? <><Chip title={String(c.to)} />{c.from ? <> instead of <Chip title={String(c.from)} /></> : null}</> : "no goal";
     case "merge": return <>absorbs <Chip title={String(c.from ?? c.target ?? "")} /></>;
-    case "new_milestone": return `${c.to}`;
-    case "rename_milestone": return <>{ms ?? <Chip title={String(c.from)} />} → {`${c.to}`}</>;
-    default: return ms ?? "";
   }
 }
 

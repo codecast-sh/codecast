@@ -1,6 +1,6 @@
 // A list of every workspace stays under Convex's per-query read cap (4,096
 // db calls, and 4,096 documents on this backend) at its worst: two team workspaces at the teammate cap, each
-// priority's milestones naming tasks with sessions, and the viewer's own
+// priority linking tasks with sessions, and the viewer's own
 // with links (priorityRead.ts listFor, TEAMMATE_LINKED); and with `all`,
 // whose bigger cap holds across every workspace together; and many team
 // workspaces, which share one teammate budget.
@@ -17,38 +17,54 @@ import type { Id } from "./_generated/dataModel";
 
 setDefaultTimeout(180_000);
 
+/** Links per priority in the link-heavy list: a #1 costs 72 of REF_JUDGE_BUDGET. */
+const LINKS = 72;
+
+/**
+ * The shared world's priorities name their tasks through milestones; links
+ * live in `refs` now: each one without refs links its milestones' tasks, as
+ * the backfill (priorityStepsToRefs) does.
+ */
+async function linked<W extends Awaited<ReturnType<typeof world>>>(made: Promise<W>): Promise<W> {
+  const w = await made;
+  await w.t.run(async (ctx: any) => {
+    for (const p of await ctx.db.query("priorities").collect()) {
+      if (p.refs) continue;
+      const tasks = (p.steps ?? []).flatMap((s: any) => s.refs.filter((r: any) => r.kind === "task").map((r: any) => ({ kind: "task", id: r.id, by: "pass" })));
+      await ctx.db.patch(p._id, { refs: tasks });
+    }
+  });
+  return w;
+}
+
 test("a list of every workspace at the teammate cap stays well under the read cap, and a teammate's priority past the link budget still reports its mapped sessions", async () => {
-  const { late, listed, shown } = await world(TEAMMATE_PRIORITIES_CAP);
+  const { late, listed, shown } = await linked(world(TEAMMATE_PRIORITIES_CAP));
   const { list, calls, docs } = await listed();
   console.log(`priority list worst case: ${calls} db calls, ${docs} documents for ${list.priorities.length} rows`);
   expect(list.priorities.filter((r: any) => r.mine)).toHaveLength(OWN);
   expect(calls).toBeLessThan(3_000);
   expect(docs).toBeLessThan(DOCS_BUDGET);
-  // Full `links` on the viewer's own and TEAMMATE_LINKED teammates'; the rest only `mapped_links`, never taken for full ones.
+  // Full items (links read) on the viewer's own and TEAMMATE_LINKED teammates'; the rest only their mapped sessions, marked partial.
   const teammates = list.priorities.filter((r: any) => !r.mine);
-  expect(teammates.filter((r: any) => r.links)).toHaveLength(TEAMMATE_LINKED);
-  expect(teammates.filter((r: any) => r.mapped_links)).toHaveLength(2 * TEAMMATE_PRIORITIES_CAP - TEAMMATE_LINKED);
-  expect(teammates.every((r: any) => !r.links !== !r.mapped_links)).toBe(true);
-
-  // Full links reach a task's sessions; only TEAMMATE_LINKED teammates' priorities, every #1 first.
-  const viaTask = (r: any) => (r.links ?? []).some((l: any) => l.sessions.some((s: any) => s.why.some((w: string) => w.startsWith("via "))));
+  expect(teammates.filter((r: any) => !r.items_partial)).toHaveLength(TEAMMATE_LINKED);
+  const viaTask = (r: any) => r.items.some((i: any) => i.kind === "task");
   expect(teammates.filter(viaTask)).toHaveLength(TEAMMATE_LINKED);
   expect(teammates.filter((r: any) => r.rank === 1).every(viaTask)).toBe(true);
   expect(list.priorities.filter((r: any) => r.mine).every(viaTask)).toBe(true);
 
-  // Past the budget: linked from its mapped sessions alone, the asking one on its milestone.
+  // Past the budget: its mapped sessions alone, the one asking first.
   // The list numbers Ada over the rows it judged: the cap left out her oldest (#60), so her last reads #60 here and #61 on its page.
   const row = list.priorities.find((r: any) => String(r._id) === String(late));
   expect(row.rank).toBe(TEAMMATE_PRIORITIES_CAP);
   expect(((await shown(late)) as any).rank).toBe(TEAMMATE_PRIORITIES_CAP + 1);
-  expect([row.links, row.plan]).toEqual([undefined, undefined]);
-  const s3 = row.mapped_links.find((l: any) => l.key === "s3");
-  expect(s3.sessions[0]).toMatchObject({ state: "needs_you", mine: false, why: ["mapped"] });
+  expect(row.items_partial).toBe(true);
+  expect(row.items.every((i: any) => i.kind === "session")).toBe(true);
+  expect(row.items[0]).toMatchObject({ kind: "session", state: "needs_you", mine: false });
 });
 
 test("with all, teammates' priorities are capped across every workspace together, so the bigger cap stays under the read cap", async () => {
   // Each of three workspaces holds the cap: a cap per workspace would list three times as many, past 3,000 reads.
-  const { listed } = await world(TEAMMATE_ALL_CAP, ["Acme", "Beta", "Gamma"]);
+  const { listed } = await linked(world(TEAMMATE_ALL_CAP, ["Acme", "Beta", "Gamma"]));
   const { list, calls, docs } = await listed({ all: true });
   console.log(`priority list with all: ${calls} db calls, ${docs} documents for ${list.priorities.length} rows`);
   expect(docs).toBeLessThan(DOCS_BUDGET);
@@ -59,7 +75,7 @@ test("with all, teammates' priorities are capped across every workspace together
 });
 
 test("many teammates, each with a big active group, stay under the read cap: numbering reads nothing past the rows it lists", async () => {
-  const { listed } = await world(TEAMMATE_PRIORITIES_CAP, ["Acme", "Beta"], 15);
+  const { listed } = await linked(world(TEAMMATE_PRIORITIES_CAP, ["Acme", "Beta"], 15));
   for (const args of [{}, { all: true }]) {
     const { list, calls, docs } = await listed(args);
     console.log(`priority list with 16 teammates ${JSON.stringify(args)}: ${calls} db calls, ${docs} documents for ${list.priorities.length} rows`);
@@ -72,7 +88,7 @@ test("many teammates, each with a big active group, stay under the read cap: num
 
 test("many team workspaces share one teammate budget, each keeping its share, so the read cap holds as workspaces grow", async () => {
   const teams = ["Acme", "Beta", "Gamma", "Delta", "Epsilon"];
-  const { listed } = await world(TEAMMATE_PRIORITIES_CAP, teams);
+  const { listed } = await linked(world(TEAMMATE_PRIORITIES_CAP, teams));
   const { list, calls, docs } = await listed();
   console.log(`priority list of ${teams.length} team workspaces: ${calls} db calls, ${docs} documents for ${list.priorities.length} rows`);
   expect(calls).toBeLessThan(3_000);
@@ -113,7 +129,7 @@ async function dense(mates: number, per: number, sessions: number, teamNames = [
         await ctx.db.insert("team_memberships", { user_id: mate, team_id: team, role: "member", joined_at: 1 });
         for (let rank = 1; rank <= per; rank++) {
           const p = await ctx.db.insert("priorities", {
-            user_id: mate, workspace: `team:${team}`, short_id: `pri-${n++}`, title: "p", summary: "", status: "active", ai_rank: rank, steps: [],
+            user_id: mate, workspace: `team:${team}`, short_id: `pri-${n++}`, title: "p", summary: "", status: "active", ai_rank: rank, refs: [],
             first_seen_at: NOW, last_active_at: NOW - Math.floor(rnd() * 1e6), pass_at: NOW, created_at: NOW, updated_at: NOW,
           });
           for (let s = 0; s < sessions; s++) {
@@ -210,15 +226,14 @@ async function crowded(mates: number, per: number, own: number, starts: number) 
       for (let rank = 1; rank <= per; rank++) {
         const p = await ctx.db.insert("priorities", {
           user_id: users[m], workspace: `team:${team}`, short_id: `pri-${n++}`, title: "p", summary: "", status: "active", ai_rank: rank,
-          steps: [{ key: "s1", title: "M", tier: "critical", tier_set_by: "pass", refs: [], done: false }],
           first_seen_at: NOW, last_active_at: NOW - rank * 10 - m, pass_at: NOW, created_at: NOW, updated_at: NOW,
         });
         let first: Id<"conversations"> | null = null;
         for (let s = 0; s < own; s++) {
-          const c = await conv(users[m], { priority_id: p, priority_step_key: "s1" });
+          const c = await conv(users[m], { priority_id: p });
           first ??= c;
         }
-        for (let s = 0; s < starts; s++) await conv(users[(m + 1 + (s % (mates - 1))) % mates], { priority_id: p, priority_step_key: "s1", priority_set_by: "link" });
+        for (let s = 0; s < starts; s++) await conv(users[(m + 1 + (s % (mates - 1))) % mates], { priority_id: p, priority_set_by: "link" });
         if (rank === per) deepest.push(first!);
       }
     }
@@ -270,11 +285,10 @@ async function crowdedList(mates: number, per: number, own: number, hot: number,
         for (let rank = 1; rank <= per; rank++) {
           const p = await ctx.db.insert("priorities", {
             user_id: users[m], workspace: `team:${team}`, short_id: `pri-${n++}`, title: `${m}:${rank}`, summary: "", status: "active", ai_rank: rank,
-            steps: [{ key: "s1", title: "M", tier: "critical", tier_set_by: "pass", refs: [], done: false }],
             first_seen_at: NOW, last_active_at: NOW - rank * 10 - m, pass_at: NOW, created_at: NOW, updated_at: NOW,
           });
-          for (let s = 0; s < own; s++) await conv(users[m], { priority_id: p, priority_step_key: "s1" });
-          if (rank <= hot) for (let s = 0; s < starts; s++) await conv(users[(m + 1 + (s % (mates - 1))) % mates], { priority_id: p, priority_step_key: "s1", priority_set_by: "link" });
+          for (let s = 0; s < own; s++) await conv(users[m], { priority_id: p });
+          if (rank <= hot) for (let s = 0; s < starts; s++) await conv(users[(m + 1 + (s % (mates - 1))) % mates], { priority_id: p, priority_set_by: "link" });
         }
       }
     }
@@ -343,18 +357,17 @@ async function flood(owners: number, per: number, starts: number) {
       };
       const priority = (owner: Id<"users">, rank: number, at: number) => ctx.db.insert("priorities", {
         user_id: owner, workspace: `team:${team}`, short_id: `pri-${n++}`, title: `${name}:${rank}`, summary: "", status: "active", ai_rank: rank,
-        steps: [{ key: "s1", title: "M", tier: "critical", tier_set_by: "pass", refs: [], done: false }],
         first_seen_at: NOW, last_active_at: at, pass_at: NOW, created_at: NOW, updated_at: NOW,
       });
       for (let m = 0; m < owners; m++) {
         for (let rank = 1; rank <= per; rank++) {
           const p = await priority(users[m], rank, NOW - rank * 10 - m);
-          const own = await conv(users[m], { priority_id: p, priority_step_key: "s1" });
+          const own = await conv(users[m], { priority_id: p });
           if (name === "Beta") flooded.push(own);
-          for (let s = 0; s < starts; s++) await conv(eve, { priority_id: p, priority_step_key: "s1", priority_set_by: "link" });
+          for (let s = 0; s < starts; s++) await conv(eve, { priority_id: p, priority_set_by: "link" });
         }
       }
-      for (let rank = 1; rank <= 5; rank++) await conv(clean, { priority_id: await priority(clean, rank, NOW - 105 - rank / 10), priority_step_key: "s1" });
+      for (let rank = 1; rank <= 5; rank++) await conv(clean, { priority_id: await priority(clean, rank, NOW - 105 - rank / 10) });
     }
     return { bea, clean, team: team!, flooded };
   });
@@ -389,9 +402,8 @@ test("Starts stacked on every teammate's priority spend one widening budget: the
 
 /**
  * Bea has `own` active priorities in each of `teams` team workspaces, and
- * three teammates twenty each, all heavy (four milestones naming a task with
- * two sessions, five mapped sessions): full links read each one's tasks and
- * their sessions.
+ * three teammates twenty each, all heavy (four linked tasks with two sessions
+ * each, five mapped sessions): full items read each one's tasks.
  */
 async function ownHeavy(teams: number, own: number) {
   const t = convexTest(schema, allModules);
@@ -407,17 +419,17 @@ async function ownHeavy(teams: number, own: number) {
     };
     const heavy = async (owner: Id<"users">, team: Id<"teams">, rank: number) => {
       const ws = `team:${team}`;
-      const steps = [];
+      const refs = [];
       for (let s = 1; s <= 4; s++) {
         const short_id = `ct-${n++}`;
-        await ctx.db.insert("tasks", { user_id: owner, team_id: team, workspace: ws, short_id, title: short_id, status: "open", conversation_ids: [await conv(owner, team), await conv(owner, team)], created_at: NOW, updated_at: NOW });
-        steps.push({ key: `s${s}`, title: `M${s}`, tier: "critical", tier_set_by: "pass", refs: [{ kind: "task", id: short_id }], done: false });
+        await ctx.db.insert("tasks", { user_id: owner, team_id: team, workspace: ws, short_id, title: short_id, status: "open", priority: "high", conversation_ids: [await conv(owner, team), await conv(owner, team)], created_at: NOW, updated_at: NOW });
+        refs.push({ kind: "task", id: short_id, by: "pass" });
       }
       const p = await ctx.db.insert("priorities", {
-        user_id: owner, workspace: ws, short_id: `pri-${n++}`, title: "p", summary: "", status: "active", ai_rank: rank, steps,
+        user_id: owner, workspace: ws, short_id: `pri-${n++}`, title: "p", summary: "", status: "active", ai_rank: rank, refs,
         first_seen_at: NOW, last_active_at: NOW - rank, pass_at: NOW, created_at: NOW, updated_at: NOW,
       });
-      for (let m = 0; m < 5; m++) await conv(owner, team, { priority_id: p, priority_step_key: `s${(m % 4) + 1}` });
+      for (let m = 0; m < 5; m++) await conv(owner, team, { priority_id: p });
     };
     const mates: Id<"users">[] = [];
     for (let m = 0; m < 3; m++) mates.push(await ctx.db.insert("users", { name: `Mate ${m}` }));
@@ -443,8 +455,11 @@ for (const [teams, own] of [[3, 40], [2, 50]] as const) {
     expect(docs).toBeLessThan(DENSE_BUDGET);
     const mine = list.priorities.filter((r: any) => r.mine);
     expect(mine).toHaveLength(teams * own);
-    expect(mine.filter((r: any) => r.links)).toHaveLength(OWN_LINKED);
-    expect(mine.every((r: any) => !r.links !== !r.mapped_links)).toBe(true);
+    const full = mine.filter((r: any) => !r.items_partial);
+    expect(full).toHaveLength(OWN_LINKED);
+    // A full row lists its four tasks; the rest list only sessions, never a part of their links.
+    expect(full.every((r: any) => r.items.filter((i: any) => i.kind === "task").length === 4)).toBe(true);
+    expect(mine.filter((r: any) => r.items_partial).every((r: any) => r.items.every((i: any) => i.kind === "session"))).toBe(true);
   });
 }
 
@@ -481,18 +496,18 @@ test("whether a closed session shipped is asked only by show, one indexed read e
     };
     let first = "";
     for (let rank = 1; rank <= OWN_LINKED + 10; rank++) {
-      const steps = [];
+      const refs = [];
       for (let s = 1; s <= 4; s++) {
         const short_id = `ct-${n++}`;
-        await ctx.db.insert("tasks", { user_id: bea, team_id: team, workspace: ws, short_id, title: short_id, status: "open", conversation_ids: [await conv(), await conv()], created_at: NOW, updated_at: NOW });
-        steps.push({ key: `s${s}`, title: `M${s}`, tier: "critical", tier_set_by: "pass", refs: [{ kind: "task", id: short_id }], done: false });
+        await ctx.db.insert("tasks", { user_id: bea, team_id: team, workspace: ws, short_id, title: short_id, status: "open", priority: "high", conversation_ids: [await conv(), await conv()], created_at: NOW, updated_at: NOW });
+        refs.push({ kind: "task", id: short_id, by: "pass" });
       }
       const short_id = `pri-${n++}`;
       const p = await ctx.db.insert("priorities", {
-        user_id: bea, workspace: ws, short_id, title: "p", summary: "", status: "active", ai_rank: rank, steps,
+        user_id: bea, workspace: ws, short_id, title: "p", summary: "", status: "active", ai_rank: rank, refs,
         first_seen_at: NOW, last_active_at: NOW - rank, pass_at: NOW, created_at: NOW, updated_at: NOW,
       });
-      for (let m = 0; m < 5; m++) await conv({ priority_id: p, priority_step_key: `s${(m % 4) + 1}` });
+      for (let m = 0; m < 5; m++) await conv({ priority_id: p });
       if (rank === 1) first = short_id;
     }
     return { bea, first };
@@ -504,7 +519,7 @@ test("whether a closed session shipped is asked only by show, one indexed read e
     return { list, calls: counted.calls(), seen: tables.seen };
   });
   console.log(`priority list of ${OWN_LINKED + 10} heavy priorities, every session closed and landed: ${listed.calls} db calls`);
-  expect(listed.list.priorities.filter((r: any) => r.links)).toHaveLength(OWN_LINKED);
+  expect(listed.list.priorities.filter((r: any) => !r.items_partial)).toHaveLength(OWN_LINKED);
   expect(listed.seen.commits ?? 0).toBe(0);
   expect(listed.calls).toBeLessThan(DOCS_CAP);
   const shown = await t.run(async (ctx: any) => {
@@ -512,7 +527,8 @@ test("whether a closed session shipped is asked only by show, one indexed read e
     const show: any = await showFor(tables.ctx, bea, first);
     return { show, seen: tables.seen };
   });
-  const closed = new Set(shown.show.links.flatMap((l: any) => l.sessions.map((s: any) => s.conversation_id)));
+  const closed = new Set(shown.show.items.filter((i: any) => i.kind === "session" && i.state === "done").map((i: any) => i.id));
+  expect(closed.size).toBe(5);
   // One read per closed session it sends, and every one of them landed.
   expect(shown.seen.commits).toBe(closed.size);
   expect(new Set(shown.show.shipped_sessions)).toEqual(closed);
@@ -521,7 +537,7 @@ test("whether a closed session shipped is asked only by show, one indexed read e
 test("the viewer's own full links go round the workspaces by rank: every workspace's #1, then each #2, and so on", async () => {
   const { list } = await ownHeavy(3, 40);
   const mine = list.priorities.filter((r: any) => r.mine);
-  const full = mine.filter((r: any) => r.links);
+  const full = mine.filter((r: any) => !r.items_partial);
   // 40 over 3 workspaces: #1..#13 in each, and one #14.
   const deepest = Math.ceil(OWN_LINKED / 3);
   for (const ws of new Set(mine.map((r: any) => r.workspace))) {
@@ -575,44 +591,38 @@ test("team-owned teammate sessions cost one read each to judge as the viewer's, 
   expect(calls).toBeLessThanOrEqual(5 + 40);
 });
 
-test("a teammate's step session refs resolve once a call: links read nothing stepsFor already resolved", async () => {
+test("a teammate's links are judged once a call: a second read of the same priority's links reads nothing", async () => {
   const t = convexTest(schema, allModules);
   const { ada, bea, acme, refs } = await t.run(async (ctx: any) => {
     const ada = await ctx.db.insert("users", { name: "Ada" });
     const bea = await ctx.db.insert("users", { name: "Bea" });
     const acme = await ctx.db.insert("teams", { name: "Acme", created_at: NOW });
     for (const u of [ada, bea]) await ctx.db.insert("team_memberships", { user_id: u, team_id: acme, role: "member", joined_at: 1 });
-    const refs: string[] = [];
+    const refs: Array<{ kind: "task"; id: string; by: "pass" }> = [];
     for (let i = 0; i < 30; i++) {
-      const sid = `jx7r${String(i).padStart(3, "0")}`;
-      await ctx.db.insert("conversations", {
-        user_id: bea, team_id: acme, agent_type: "claude_code", session_id: sid, short_id: sid, title: sid,
-        started_at: NOW, updated_at: NOW, message_count: 1, is_private: false, team_visibility: "full", status: "active",
-      });
-      refs.push(sid);
+      const short_id = `ct-${i}`;
+      await ctx.db.insert("tasks", { user_id: bea, team_id: acme, workspace: `team:${acme}`, short_id, title: short_id, status: "open", priority: "high", created_at: NOW, updated_at: NOW });
+      refs.push({ kind: "task", id: short_id, by: "pass" });
     }
-    // Refs that name nothing of Bea's cost the most: every ref shape is probed.
-    for (let i = 0; i < 10; i++) refs.push(`jx7z${String(i).padStart(3, "0")}`);
+    // Links that name nothing cost a read too, and are never shown.
+    for (let i = 0; i < 10; i++) refs.push({ kind: "task", id: `ct-${100 + i}`, by: "pass" });
     return { ada, bea, acme, refs };
   });
   const { found, again } = await t.run(async (ctx: any) => {
     const counted = counting(ctx);
     const r = await readerFor(counted.ctx, ada);
-    const p: any = {
-      _id: "pri-bea", user_id: bea, workspace: `team:${acme}`,
-      steps: refs.map((id, i) => ({ key: `s${i}`, title: `Step ${i}`, tier: "critical", tier_set_by: "pass", done: false, refs: [{ kind: "session", id }] })),
-    };
-    const steps = await r.stepsFor(p);
+    const p: any = { _id: "pri-bea", user_id: bea, workspace: `team:${acme}`, refs };
+    const shown = await r.refsFor(p);
     const before = counted.calls();
-    for (const id of refs) await r.ownedConv(id, String(bea));
-    return { found: steps.length, again: counted.calls() - before };
+    await r.refsFor({ ...p, _id: "pri-bea-2" });
+    return { found: shown.length, again: counted.calls() - before };
   });
   expect(found).toBe(30);
   expect(again).toBe(0);
 });
 
-test("teammates whose milestones each name many sessions spend one ref budget: the list stays under the read cap, top-ranked priorities first", async () => {
-  // Union on 2026-11-29: teammates' priorities with a dozen milestones of six sessions each took the list past 4,096 reads.
+test("teammates whose priorities each link many tasks spend one link budget: the list stays under the read cap, top-ranked priorities first", async () => {
+  // Union on 2026-11-29: teammates' priorities naming seventy-odd records each took the list past 4,096 reads.
   const t = convexTest(schema, allModules);
   const bea = await t.run(async (ctx: any) => {
     const bea = await ctx.db.insert("users", { name: "Bea" });
@@ -620,25 +630,19 @@ test("teammates whose milestones each name many sessions spend one ref budget: t
     for (const name of ["Acme", "Beta"]) {
       const team = await ctx.db.insert("teams", { name, created_at: NOW, features: { priorities: true } });
       await ctx.db.insert("team_memberships", { user_id: bea, team_id: team, role: "member", joined_at: 1 });
+      const ws = `team:${team}`;
       for (let m = 0; m < 3; m++) {
         const mate = await ctx.db.insert("users", { name: `Mate ${name} ${m}` });
         await ctx.db.insert("team_memberships", { user_id: mate, team_id: team, role: "member", joined_at: 1 });
         for (let rank = 1; rank <= 25; rank++) {
-          const steps = [];
-          for (let s = 1; s <= 12; s++) {
-            const refs = [];
-            for (let k = 0; k < 6; k++) {
-              const sid = `jx7r${n++}`;
-              await ctx.db.insert("conversations", {
-                user_id: mate, team_id: team, agent_type: "claude_code", session_id: sid, short_id: sid, title: sid,
-                started_at: NOW, updated_at: NOW, message_count: 1, is_private: false, team_visibility: "full", status: "active",
-              });
-              refs.push({ kind: "session", id: sid });
-            }
-            steps.push({ key: `s${s}`, title: `Milestone ${s}`, tier: s <= 3 ? "critical" : "polish", tier_set_by: "pass", refs, done: false });
+          const refs = [];
+          for (let k = 0; k < LINKS; k++) {
+            const short_id = `ct-${n++}`;
+            await ctx.db.insert("tasks", { user_id: mate, team_id: team, workspace: ws, short_id, title: short_id, status: "open", priority: k < 18 ? "high" : "medium", created_at: NOW, updated_at: NOW });
+            refs.push({ kind: "task", id: short_id, by: "pass" });
           }
           const p = await ctx.db.insert("priorities", {
-            user_id: mate, workspace: `team:${team}`, short_id: `pri-${n++}`, title: "p", summary: "", status: "active", ai_rank: rank, steps,
+            user_id: mate, workspace: ws, short_id: `pri-${n++}`, title: "p", summary: "", status: "active", ai_rank: rank, refs,
             first_seen_at: NOW, last_active_at: NOW - rank, pass_at: NOW, created_at: NOW, updated_at: NOW,
           });
           const sid = `jx7m${n++}`;
@@ -656,21 +660,24 @@ test("teammates whose milestones each name many sessions spend one ref budget: t
     const list = await listFor(counted.ctx, bea, {});
     return { list, calls: counted.calls(), docs: counted.docs() };
   });
-  console.log(`priority list over ref-heavy teammates: ${calls} db calls, ${docs} documents for ${list.priorities.length} rows`);
+  console.log(`priority list over link-heavy teammates: ${calls} db calls, ${docs} documents for ${list.priorities.length} rows`);
   expect(calls).toBeLessThan(DOCS_CAP);
   expect(docs).toBeLessThan(DOCS_CAP);
   expect(list.priorities).toHaveLength(2 * TEAMMATE_PRIORITIES_CAP);
-  // The budget goes to every teammate's #1 first: 400 refs judge five whole #1s (72 refs each) and part of the sixth, and no #2.
+  const tasks = (r: any) => r.items.filter((i: any) => i.kind === "task").length;
+  // The budget goes to every teammate's #1 first: 400 links judge five whole #1s (72 each) and part of the sixth, and no #2.
   const firsts = list.priorities.filter((r: any) => r.rank === 1);
   expect(firsts.length).toBe(6);
-  expect(firsts.filter((r: any) => r.steps.length === 12 && r.steps.every((s: any) => s.refs.length === 6))).toHaveLength(Math.floor(REF_JUDGE_BUDGET / 72));
-  expect(list.priorities.filter((r: any) => r.rank > 1 && r.steps.length > 0)).toHaveLength(0);
-  // Past the budget a milestone known only from sessions is hidden, never shown unjudged, and its row says it was cut.
-  for (const r of list.priorities) for (const s of r.steps) expect(s.refs.length).toBeGreaterThan(0);
-  const whole = (r: any) => r.steps.length === 12 && r.steps.every((s: any) => s.refs.length === 6);
-  for (const r of list.priorities) expect(!!r.milestones_cut).toBe(!whole(r));
-  // One priority's page judges every ref: a #2 the list cut shows all its milestones there.
+  expect(firsts.filter((r: any) => tasks(r) === LINKS)).toHaveLength(Math.floor(REF_JUDGE_BUDGET / LINKS));
+  expect(list.priorities.filter((r: any) => r.rank > 1 && tasks(r) > 0)).toHaveLength(0);
+  // Past the budget a link is hidden, never shown unjudged: the list shows exactly the links it judged.
+  expect(list.priorities.reduce((n: number, r: any) => n + tasks(r), 0)).toBe(REF_JUDGE_BUDGET);
+  // A row whose links were read says when the budget cut them; one past TEAMMATE_LINKED says its links were not read.
+  for (const r of list.priorities) expect(!!r.items_partial || !!r.items_cut).toBe(tasks(r) !== LINKS);
+  expect(list.priorities.filter((r: any) => !r.items_partial)).toHaveLength(TEAMMATE_LINKED);
+  expect(list.priorities.filter((r: any) => r.items_cut)).toHaveLength(TEAMMATE_LINKED - Math.floor(REF_JUDGE_BUDGET / LINKS));
+  // One priority's page judges every link: a #2 the list cut shows all of them there.
   const second = list.priorities.find((r: any) => r.rank === 2);
   const page: any = await t.run((ctx: any) => showFor(ctx, bea, second.short_id));
-  expect(page.steps.map((s: any) => s.refs.length)).toEqual(Array(12).fill(6));
+  expect(tasks(page)).toBe(LINKS);
 });

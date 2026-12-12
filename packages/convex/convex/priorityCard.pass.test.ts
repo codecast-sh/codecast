@@ -151,7 +151,7 @@ describe("a pass run", () => {
 
     // Written at once: the renames, the move (as the pass's rank) and the new priority with its milestone.
     const evalsNow = await row(w, "pri-1");
-    expect([evalsNow.title, evalsNow.summary, evalsNow.steps.map((s) => s.title)]).toEqual(["Evals people trust", "Calibrating the grader", ["Grader faults under 5%"]]);
+    expect([evalsNow.title, evalsNow.summary]).toEqual(["Evals people trust", "Calibrating the grader"]);
     expect(effectivePriorityOrder(await rows(w)).map((p) => p.title)).toEqual(["Docs", "Evals people trust", "Grader calibration", "Recipes"]);
     expect((await row(w, "pri-4")).steps.map((s) => s.title)).toEqual(["Paste a recipe"]);
     // Nothing of the merge: Grader calibration stands with its milestone, and its session stays on it.
@@ -175,12 +175,14 @@ describe("a pass run", () => {
     expect(card.run.cost_usd).toBeGreaterThan(0);
   });
 
-  test("accepting the merge carries the absorbed priority's milestone and session onto the survivor", async () => {
+  test("accepting the merge carries the absorbed priority's links and session onto the survivor", async () => {
     const { w, d } = await posted();
+    await w.t.run(async (ctx) => ctx.db.patch((await row(w, "pri-2"))._id, { refs: [{ kind: "task", id: "ct-7", by: "pass" }] }));
     await answer(w, d, [0]);
     const evalsNow = await row(w, "pri-1");
-    expect([(await row(w, "pri-2")).status, evalsNow.steps.map((s) => [s.key, s.title])]).toEqual(["merged", [["s1", "Grader faults under 5%"], ["s2", "Calibrate the grader"]]]);
-    expect(await w.conversation(w.oldConv)).toMatchObject({ priority_id: evalsNow._id, priority_step_key: "s2" });
+    expect([(await row(w, "pri-2")).status, evalsNow.refs]).toEqual(["merged", [{ kind: "task", id: "ct-7", by: "pass" }]]);
+    const old = await w.conversation(w.oldConv);
+    expect([old?.priority_id, old?.priority_step_key]).toEqual([evalsNow._id, undefined]);
     expect(await outcome(w, d._id)).toMatchObject({ accepted: [(d.priority_card as PriorityCard).changes[0].id], skipped: [] });
   });
 
@@ -213,9 +215,8 @@ describe("a pass run", () => {
     await cardsOn(w);
     model.reply = () => reply({ title: "Grading", summary: "new", status: "active", serves: null, rank: 1, merges: ["pri-2", "pri-3"], steps: [{ key: "pri-2/s1", title: "Calibrate the grader", tier: "critical", refs: [] }, { title: "Grade essays", tier: "critical", refs: [] }], sessions: [{ session: "jx7old", step: "pri-2/s1" }, { session: "jx7team", step: "Grade essays" }] });
     await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team });
-    // Created now, with its own milestone and the session the run put on it; nothing of either merge.
+    // Created now, with the session the run put on it; nothing of either merge.
     const grading = (await rows(w)).find((p) => p.title === "Grading")!;
-    expect(grading.steps.map((s) => s.title)).toEqual(["Grade essays"]);
     expect((await w.conversation(w.teamConv))?.priority_id).toBe(grading._id);
     expect([(await row(w, "pri-2")).status, (await row(w, "pri-3")).status]).toEqual(["active", "active"]);
     expect((await w.conversation(w.oldConv))?.priority_id).toBe((await row(w, "pri-2"))._id);
@@ -226,25 +227,9 @@ describe("a pass run", () => {
     expect((d.priority_card as PriorityCard).words.find((r) => r.priority === grading.short_id)?.title).toBe("Grading");
     await answer(w, d, [0, 1]);
     const after = await row(w, grading.short_id);
-    expect([(await row(w, "pri-2")).status, (await row(w, "pri-3")).status, after.steps.map((s) => s.title)]).toEqual(["merged", "merged", ["Grade essays", "Calibrate the grader"]]);
+    expect([(await row(w, "pri-2")).status, (await row(w, "pri-3")).status]).toEqual(["merged", "merged"]);
     expect((await w.conversation(w.oldConv))?.priority_id).toBe(after._id);
     expect(await outcome(w, d._id)).toMatchObject({ skipped: [] });
-  });
-
-  test("a milestone the survivor would carry is held back by the same match the merge makes, by its task as much as its words", async () => {
-    const w = await world();
-    await seed(w, [
-      create(w.now, "new-1", "Trusted evals", 1, [step("s1", "Grader faults under 10%")]),
-      create(w.now, "new-2", "Grader calibration", 2, [{ ...step("s1", "Calibrate grader"), refs: [{ kind: "task", id: "ct-7" }] }, { ...step("s2", "Benchmark nightly"), dropped: true }]),
-      create(w.now, "new-3", "Docs", 3),
-    ], [{ session: "jx7team", priority: "new-1", step_key: "s1" }, { session: "jx7old", priority: "new-2", step_key: "s1" }]);
-    await w.send(w.ana, w.teamConv, w.now - H, TYPED);
-    await cardsOn(w);
-    // No key: the step matches pri-2/s1 by its task; another repeats a milestone the person dropped on Grader calibration.
-    model.reply = () => reply(evals({ steps: [{ key: "s1", title: "Grader faults under 5%", tier: "critical", refs: [] }, { title: "Grader calibration", tier: "critical", refs: [{ kind: "task", id: "ct-7" }] }, { title: "Benchmark nightly", tier: "polish", refs: [] }], sessions: [{ session: "jx7team", step: "s1" }] }));
-    await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team });
-    expect((await row(w, "pri-1")).steps.map((s) => s.title)).toEqual(["Grader faults under 5%"]);
-    expect(await cards(w)).toHaveLength(1);
   });
 
   test("a session the reply moves off the absorbed priority to an unrelated one moves at once; one it puts on the survivor waits", async () => {
@@ -261,10 +246,10 @@ describe("a pass run", () => {
     expect((await w.conversation(w.oldConv))?.priority_id).toBe((await row(w, "pri-2"))._id);
   });
 
-  test("accepting is exactly the person's own merge on the priorities page, of the absorbed priority as it stands then (refs and their settings kept)", async () => {
+  test("accepting is exactly the person's own merge on the priorities page, of the absorbed priority as it stands then (refs kept)", async () => {
     const changed = async (w: World) => {
       const grader = await row(w, "pri-2");
-      await w.t.run((ctx) => ctx.db.patch(grader._id, { steps: [...grader.steps, { ...step("s2", "Publish the rubric"), refs: [{ kind: "task", id: "ct-9" }], tier: "polish", tier_set_by: "person" }], step_key_max: 2 }));
+      await w.t.run((ctx) => ctx.db.patch(grader._id, { refs: [...(grader.refs ?? []), { kind: "task", id: "ct-9", by: "person" }] }));
     };
     const card = await posted();
     await changed(card.w);
@@ -272,14 +257,17 @@ describe("a pass run", () => {
     const page = await posted();
     await changed(page.w);
     await page.w.t.run((ctx) => doMerge(ctx as any, page.w.ana, "pri-2", "pri-1"));
-    const state = async (w: World) => ({
-      evals: (await row(w, "pri-1")).steps,
-      grader: ((p) => [p.status, p.status_set_by, p.merged_into === undefined])(await row(w, "pri-2")),
-      old: ((c) => [c?.priority_step_key])(await w.conversation(w.oldConv)),
-    });
+    const state = async (w: World) => {
+      const evals = await row(w, "pri-1");
+      return {
+        evals: [evals.refs, evals.status],
+        grader: ((p) => [p.status, p.status_set_by, p.merged_into === evals._id])(await row(w, "pri-2")),
+        old: ((c) => [c?.priority_id === evals._id, c?.priority_step_key])(await w.conversation(w.oldConv)),
+      };
+    };
     const [viaCard, viaPage] = [await state(card.w), await state(page.w)];
     expect(viaCard).toEqual(viaPage);
-    expect(viaCard.evals.find((s) => s.title === "Publish the rubric")).toMatchObject({ refs: [{ kind: "task", id: "ct-9" }], tier: "polish", tier_set_by: "person" });
+    expect(viaCard.evals[0]).toContainEqual({ kind: "task", id: "ct-9", by: "person" });
   });
 
   test("a card dismissed while a run reads supersedes that run: its plan proposes nothing the person just declined", async () => {
@@ -298,9 +286,14 @@ describe("a pass run", () => {
     for (const change of ["absorbed set aside", "survivor set aside", "absorbed merged by hand"] as const) {
       const { w, d } = await posted();
       const target = change.startsWith("survivor") ? await row(w, "pri-1") : await row(w, "pri-2");
-      await w.t.run((ctx) => ctx.db.patch(target._id, change.endsWith("merged by hand") ? { status: "merged", status_set_by: "person" } : { status: "set_aside" }));
+      await w.t.run(async (ctx) => {
+        await ctx.db.patch((await row(w, "pri-2"))._id, { refs: [{ kind: "task", id: "ct-7", by: "pass" }] });
+        await ctx.db.patch(target._id, change.endsWith("merged by hand") ? { status: "merged", status_set_by: "person" } : { status: "set_aside" });
+      });
+      const survivor = await row(w, "pri-1");
       await answer(w, d, [0]);
-      expect((await row(w, "pri-1")).steps.map((s) => s.title)).toEqual(["Grader faults under 5%"]);
+      expect((await row(w, "pri-1")).refs).toEqual(survivor.refs);
+      expect((await w.conversation(w.oldConv))?.priority_id).toBe((await row(w, "pri-2"))._id);
       expect(await outcome(w, d._id)).toMatchObject({ accepted: [], skipped: [(d.priority_card as PriorityCard).changes[0].id] });
     }
   });
