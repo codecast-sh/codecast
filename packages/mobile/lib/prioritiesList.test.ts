@@ -3,53 +3,52 @@
 // are tested here, over the same models the screens build (web
 // lib/priorityList buildModels).
 import { describe, expect, it } from 'bun:test';
-import { buildModels, lastDays, milestonesByState, sessionRowMark, sessionRowStatus } from '@codecast/web/lib/priorityList';
-import { milestoneStartHref, type PriorityWrites } from '@codecast/web/lib/priorities';
-import { parseComposeLink } from '@codecast/web/lib/composeLink';
+import type { PriorityItem } from '@codecast/shared/contracts/priorities';
+import { buildModels, criticalModel, lastDays } from '@codecast/web/lib/priorityList';
+import { withLiveTasks } from '@codecast/web/lib/priorityLive';
+import type { PriorityWrites } from '@codecast/web/lib/priorities';
 import { buildSections, itemRows, pageControls, sectionItems } from '@codecast/web/lib/prioritySections';
 import { DEFAULT_FILTERS, facetCounts, kindsOfModels, pageRows, peopleOf } from '@codecast/web/lib/priorityFilters';
-import { completedTimeline } from '@codecast/web/lib/priorityTimeline';
-import { listedMilestones } from '@codecast/web/lib/priorityNav';
+import { completedTimeline, criticalLabel } from '@codecast/web/lib/priorityTimeline';
 import {
-  CLEAR_ALL_FILTERS, completedBar, filterSheetSections, timelineMilestones, faceWords, hiddenByFiltersText, prefAfter, sortSheet, viewOfPref,
-  age, connectedOf, dayBar, dayLabel, groupBySheet, milestoneMark, toggleHidden, viewOptionsSheet, workflowRef, milestoneMenu, moveToItems, priorityMenu, rowBadge, snoozeItems, standingOf, sessionLabel, sessionMenu, sessionTargets, startCompose,
+  CLEAR_ALL_FILTERS, completedBar, filterSheetSections, faceWords, hiddenByFiltersText, prefAfter, sortSheet, viewOfPref,
+  age, dayBar, dayLabel, groupBySheet, itemFold, itemLabel, itemMeta, itemRoute, itemTitle, toggleHidden, viewOptionsSheet, workflowRef,
+  moveToItems, priorityMenu, rowBadge, sessionMenu, sessionTargets, snoozeItems, standingOf,
 } from './prioritiesList';
-import { showCounts } from '@codecast/web/lib/priorityNav';
-import { linkedCreateArgs, openCompose, useCompose } from './compose';
 
 const NOW = Date.now();
 const HOUR = 3_600_000;
-const PLAN = { short_id: 'pl-60', title: 'The plan', done: 1, total: 4, size: 4 };
-const BIG = { short_id: 'pl-9', title: 'The program', done: 61, total: 149, size: 149 };
-const step = (key: string, title: string, over: Record<string, unknown> = {}) => ({ key, title, tier: 'critical' as const, tier_set_by: 'pass' as const, refs: [], done: false, ...over });
-const session = (id: string, state: string, over: Record<string, unknown> = {}) => ({ short_id: id, conversation_id: `conv-${id}`, title: `Session ${id}`, state, mine: true, workflow: false, why: ['mapped' as const], last_active_at: NOW - HOUR, ...over });
-const link = (key: string, sessions: unknown[] = [], over: Record<string, unknown> = {}) => ({ key, sessions, sessions_more: 0, plan: null, part_of: [], looks_done: false, correction_pending: false, ...over });
-const row = (over: Record<string, unknown> = {}) => ({
+type Over = Record<string, unknown>;
+const sess = (id: string, state: string, over: Over = {}) => ({
+  kind: 'session', id: `conv-${id}`, short_id: id, title: `Session ${id}`, state, session_state: state,
+  mine: true, started_by_viewer: true, last_active_at: NOW - HOUR, ...over,
+}) as PriorityItem;
+const task = (id: string, status: string, over: Over = {}) => ({
+  kind: 'task', id: `task-${id}`, short_id: id, title: `Task ${id}`, status, priority: 'high', critical: status !== 'dropped', by: 'pass',
+  state: status === 'done' || status === 'dropped' ? 'done' : status === 'in_progress' || status === 'in_review' ? 'idle' : 'unstarted', last_active_at: NOW - 2 * HOUR, ...over,
+}) as PriorityItem;
+const plan = (id: string, over: Over = {}) => ({
+  kind: 'plan', id: `plan-${id}`, short_id: id, title: `Plan ${id}`, status: 'active', done: 1, total: 4, by: 'pass', state: 'idle', last_active_at: NOW - 3 * HOUR, ...over,
+}) as PriorityItem;
+const ITEMS = [
+  sess('a', 'needs_you'),
+  sess('w', 'working', { last_active_at: NOW }),
+  sess('b', 'idle', { session_state: 'dormant' }),
+  task('ct-1', 'open'),
+  task('ct-2', 'open', { priority: 'medium', critical: false }),
+  plan('pl-60'),
+  task('ct-3', 'done'),
+  sess('d', 'done'),
+];
+const row = (over: Over = {}) => ({
   _id: 'p7', short_id: 'pri-7', title: 'Priorities for Union', summary: '', status: 'active', rank: 2, person_pos: 2, ai_rank: 2, rank_source: 'person', serves: null,
-  steps: [
-    step('s1', 'Live behind a flag', { done: true, done_at: NOW - HOUR }),
-    step('s2', 'Calibrate goal finding'),
-    step('s3', 'Session mapping reaches 0.75'),
-    step('s4', 'Priorities page redesign'),
-    step('p1', 'Pill hover card', { tier: 'polish' }),
-    step('p2', 'Notes are tidy', { tier: 'polish', done: true }),
-  ],
-  counts: { critical_done: 1, critical_total: 4 },
+  items: ITEMS, counts: { critical_done: 1, critical_total: 2 },
   workspace: 'team:t1', user_id: 'me', owner: 'Jason', mine: true, first_seen_at: NOW - 30 * HOUR, last_active_at: NOW, done_at: null,
-  session_count: 3, session_count_more: false, sessions: [], correction_pending: false, plan: null,
-  links: [
-    link('s1'),
-    link('s2', [session('a', 'needs_you'), session('w', 'working', { last_active_at: NOW })]),
-    link('s3', [session('b', 'dormant')]),
-    link('s4'),
-    link('p1'),
-    link('p2'),
-  ],
+  session_count: 4, session_count_more: false, sessions: [], correction_pending: false,
   ...over,
 }) as any;
 /** `asking`: the conversations the sidebar files under Needs You (the inbox's live verdict); the rest keep the server's state. */
 const model = (r: any, asking: string[] = []) => buildModels([r], undefined, (id) => (asking.includes(id) ? { mark: 'needs_you', asks: true, target: id } : undefined), lastDays(10, NOW))[0];
-const ms = (r: any, key: string, asking: string[] = []) => model(r, asking).milestones.find((x) => x.key === key)!;
 
 /** Every write a press makes, by name and arguments. */
 function recorder() {
@@ -59,154 +58,79 @@ function recorder() {
 }
 const noUi = { open: () => {}, rename: () => {}, moveTo: () => {}, snooze: () => {}, mergeInto: () => {}, hide: () => {}, brainstorm: () => {}, copyLink: () => {} };
 
-describe("a milestone's mark", () => {
-  it('needs you wins over working, and is the session to answer', () => {
-    const mark = milestoneMark(ms(row(), 's2', ['conv-a']));
-    expect(mark).toMatchObject({ kind: 'needs_you', session: { short_id: 'a' }, label: 'Needs you: Session a' });
-  });
-
-  it("an ask the sidebar does not file under Needs You is not one: the line shows what else is on it", () => {
-    expect(milestoneMark(ms(row(), 's2'))).toEqual({ kind: 'quiet', status: 'working', label: 'Working' });
-  });
-
-  it('a sleeping session is a quiet moon; done is a check', () => {
-    expect(milestoneMark(ms(row(), 's3'))).toEqual({ kind: 'quiet', status: 'dormant', label: 'Sleeping' });
-    expect(milestoneMark(ms(row(), 's1'))).toEqual({ kind: 'quiet', status: 'done', label: 'Done' });
-  });
-
-  it('an open milestone nobody is on is New session, on a teammate\'s active priority as on the owner\'s', () => {
-    expect(milestoneMark(ms(row(), 's4')).kind).toBe('start');
-    expect(milestoneMark(ms(row({ mine: false, rank: 1 }), 's4')).kind).toBe('start');
-  });
-
-  it("someone else's ask reads Needs you, as the viewer's own would", () => {
-    const theirs = row({ links: [link('s1'), link('s2', [session('a', 'needs_you', { mine: false })]), link('s3'), link('s4'), link('p1'), link('p2')] });
-    expect(milestoneMark(ms(theirs, 's2')).kind).toBe('needs_you');
-  });
-});
-
-describe("a list row's milestones (web lib/priorityNav listedMilestones, the Filter sheet's Show rows)", () => {
-  const keys = (m: ReturnType<typeof model>, show = { done: false, polish: false }) => listedMilestones(m, show).map((x) => x.key);
-
-  it('Show off: the open critical ones alone; done and polish are not drawn', () => {
-    expect(keys(model(row()))).toEqual(['s2', 's3', 's4']);
-  });
-
-  it('Show on: polish (open, then done) after the open ones, then the done critical ones', () => {
-    expect(keys(model(row()), { done: false, polish: true })).toEqual(['s2', 's3', 's4', 'p1', 'p2']);
-    expect(keys(model(row()), { done: true, polish: false })).toEqual(['s2', 's3', 's4', 's1']);
-    expect(keys(model(row()), { done: true, polish: true })).toEqual(['s2', 's3', 's4', 'p1', 'p2', 's1']);
-  });
-
-  it('needs you outranks done and polish: one that asks is drawn with the open ones whatever Show says', () => {
-    const asking = row({ links: [link('s1', [session('q', 'working')]), link('s2'), link('s3'), link('s4'), link('p1', [session('pq', 'working')]), link('p2')] });
-    expect(keys(model(asking, ['conv-q', 'conv-pq']))).toEqual(['s1', 's2', 's3', 's4', 'p1']);
-    expect(keys(model(asking))).toEqual(['s2', 's3', 's4']);
-  });
-
-  it("each Show row's count is what turning it on alone would add across the listed priorities", () => {
-    expect(showCounts([model(row())])).toEqual({ done: 1, polish: 2 });
-    expect(showCounts([model(row()), model(row({ _id: 'p8', short_id: 'pri-8', steps: [step('s9', 'Done too', { done: true })], links: [link('s9')] }))])).toEqual({ done: 2, polish: 2 });
-    // One that asks is listed already, so turning Show on adds nothing for it.
-    const asking = row({ links: [link('s1', [session('q', 'working')]), link('s2'), link('s3'), link('s4'), link('p1'), link('p2')] });
-    expect(showCounts([model(asking, ['conv-q'])])).toEqual({ done: 0, polish: 2 });
-    expect(showCounts([])).toEqual({ done: 0, polish: 0 });
-  });
-});
-
-describe('an open milestone', () => {
-  it('sorts sessions the way the sidebar files them and folds the closed ones', () => {
-    const r = row({ links: [link('s1'), link('s2', [
-      session('i', 'idle', { last_active_at: NOW }),
-      session('k', 'killed'),
-      session('w', 'working', { last_active_at: NOW - 3 * HOUR }),
-      session('a', 'needs_you', { last_active_at: NOW - 5 * HOUR }),
-      session('d', 'dormant'),
-      session('f', 'done'),
-    ], { sessions_more: 2 }), link('s3'), link('s4'), link('p1'), link('p2')] });
-    const c = connectedOf(ms(r, 's2', ['conv-a']));
-    expect(c.live.map((s) => s.short_id)).toEqual(['a', 'w', 'd', 'i']);
-    expect(c.closed.map((s) => s.short_id).sort()).toEqual(['f', 'k']);
-    expect(c.more).toBe(2);
-  });
-
-  it('closed sessions put the shipped first, each keeping the sidebar order; a shipped one draws done, its live state wins when it is live', () => {
-    const r = row({ links: [link('s1'), link('s2', [
-      session('k', 'killed', { last_active_at: NOW }),
-      session('x', 'killed', { last_active_at: NOW - 2 * HOUR }),
-      session('f', 'done', { last_active_at: NOW - 3 * HOUR }),
-      session('w', 'working'),
-    ]), link('s3'), link('s4'), link('p1'), link('p2')], shipped_sessions: ['conv-x', 'conv-w'] });
-    const c = connectedOf(ms(r, 's2'));
-    expect(c.closed.map((s) => s.short_id)).toEqual(['x', 'f', 'k']);
-    expect(c.closed.map((s) => sessionRowStatus(s))).toEqual([{ mark: 'done', shipped: true }, { mark: 'done', shipped: false }, { mark: 'killed', shipped: false }]);
-    expect(sessionRowStatus(c.live[0])).toEqual({ mark: 'working', shipped: false });
-  });
-
-  it("the priority's screen orders every milestone by state, critical before polish within one, done last", () => {
+describe("a priority's items", () => {
+  it('lists the open ones best first (needs you, working, idle, not started) and the done ones apart', () => {
     const m = model(row(), ['conv-a']);
-    expect(milestonesByState(m.milestones).map((x) => `${x.key}:${x.state.kind}`)).toEqual(['s2:needs_you', 's3:dormant', 's4:start', 'p1:start', 's1:done', 'p2:done']);
+    expect(m.open.map((i) => i.short_id)).toEqual(['a', 'w', 'b', 'pl-60', 'ct-1', 'ct-2']);
+    expect(m.done.map((i) => i.short_id)).toEqual(['d', 'ct-3']);
   });
 
-  it("a session's row draws the mark its inbox draws (Done's check, the stash tray, an error), and the milestone its best in the rail's order", () => {
-    const r = row({ links: [link('s1'), link('s2', [session('f', 'idle'), session('t', 'idle'), session('e', 'idle')]), link('s3'), link('s4'), link('p1'), link('p2')] });
-    const drawn: Record<string, any> = { 'conv-f': 'done', 'conv-t': 'stashed', 'conv-e': 'error' };
-    const m = buildModels([r], undefined, (id) => (drawn[id] ? { mark: drawn[id], asks: false, target: id } : undefined), lastDays(10, NOW))[0].milestones.find((x) => x.key === 's2')!;
-    expect(milestoneMark(m)).toEqual({ kind: 'quiet', status: 'error', label: 'Error' });
-    // Its change on its way out: the rocket, as the inbox draws it.
-    const ship = buildModels([r], undefined, (id) => (id === 'conv-f' ? { mark: 'shipping' as const, asks: false, target: id } : undefined), lastDays(10, NOW))[0].milestones.find((x) => x.key === 's2')!;
-    expect(milestoneMark(ship)).toEqual({ kind: 'quiet', status: 'shipping', label: 'Shipping' });
-    const rows = Object.fromEntries(connectedOf(m).live.map((x) => [x.short_id, [x.state, sessionRowMark(x)]]));
-    expect(rows).toEqual({ f: ['idle', 'done'], t: ['idle', 'stashed'], e: ['idle', 'error'] });
-    // Not drawn: the row draws its own state.
-    expect(sessionRowMark(ms(row(), 's3').sessions[0])).toBe('dormant');
+  it('the list draws the first five open ones and "N more"; the screen draws them all; done ones fold under "N done" either way', () => {
+    const m = model(row(), ['conv-a']);
+    const listed = itemFold(m, 5);
+    expect(listed.shown.map((i) => i.short_id)).toEqual(['a', 'w', 'b', 'pl-60', 'ct-1']);
+    expect([listed.more, listed.done.length, listed.cut, listed.empty]).toEqual([1, 2, false, null]);
+    const screen = itemFold(m);
+    expect([screen.shown.length, screen.more, screen.done.length]).toEqual([6, 0, 2]);
   });
 
-  it("an error the phone files under Needs You still needs you on the milestone, its row drawing the error", () => {
-    const r = row({ links: [link('s1'), link('s2', [session('e', 'idle')]), link('s3'), link('s4'), link('p1'), link('p2')] });
-    const m = buildModels([r], undefined, (id) => (id === 'conv-e' ? { mark: 'error' as const, asks: true, target: id } : undefined), lastDays(10, NOW))[0].milestones.find((x) => x.key === 's2')!;
-    expect(milestoneMark(m)).toMatchObject({ kind: 'needs_you', session: { short_id: 'e' } });
-    expect(sessionRowMark(m.sessions[0])).toBe('error');
+  it('a row the list read only in part says its screen has the rest; with nothing read, that its items are there', () => {
+    expect(itemFold(model(row({ items_cut: true })), 5).cut).toBe(true);
+    expect(itemFold(model(row({ items: [], items_partial: true })), 5).empty).toBe('on_page');
+    expect(itemFold(model(row({ items: [] })), 5).empty).toBe('nothing');
   });
 
-  it("a session riding its role's lead opens the lead: the Needs you mark and its row both carry the lead as their target", () => {
-    const r = row({ links: [link('s1'), link('s2', [session('r', 'working')]), link('s3'), link('s4'), link('p1'), link('p2')] });
-    const m = buildModels([r], undefined, (id) => (id === 'conv-r' ? { mark: 'needs_you' as const, asks: true, target: 'conv-lead' } : undefined), lastDays(10, NOW))[0].milestones.find((x) => x.key === 's2')!;
-    const mark = milestoneMark(m);
-    expect(mark).toMatchObject({ kind: 'needs_you', session: { short_id: 'r', target: 'conv-lead' } });
-    expect(m.sessions[0].target).toBe('conv-lead');
-    // Not drawn: its own conversation.
-    expect(ms(row(), 's3').sessions[0].target).toBe('conv-b');
+  it('a task a session stands for is that session\'s line, naming the task; it has no line of its own', () => {
+    const standIn = sess('s9', 'working', { task: 'ct-9', task_status: 'in_progress', task_priority: 'urgent' });
+    const m = model(row({ items: [standIn, task('ct-1', 'open')] }));
+    expect(m.open.map((i) => `${i.kind}:${i.short_id}`)).toEqual(['session:s9', 'task:ct-1']);
+    const meta = itemMeta(m.open[0], NOW);
+    expect(meta).toEqual({ kind: 'session', standsFor: 'ct-9', word: 'Working', needsYou: false, age: '1h ago' });
+    expect(itemLabel(m.open[0], 'Session s9', NOW)).toBe('Session s9 · ct-9 · Working · 1h ago');
   });
 
-  it("a session the phone does not draw whose own state asks reads idle, never sleeping", () => {
-    const m = ms(row(), 's2');
-    expect(m.sessions.find((x) => x.short_id === 'a')!.state).toBe('idle');
-    expect(milestoneMark(m).kind).not.toBe('dormant');
+  it('a session line says Needs you only when its line sorts as needs you', () => {
+    const asked = model(row(), ['conv-a']).open[0];
+    expect(itemMeta(asked, NOW)).toMatchObject({ word: 'Needs you', needsYou: true });
+    // The viewer's own needs_you the inbox does not draw reads idle (nothing asks them through it).
+    const quiet = model(row()).open.find((i) => i.short_id === 'a')!;
+    expect(itemMeta(quiet, NOW)).toMatchObject({ word: 'Idle', needsYou: false });
   });
 
-  it("names only its own plan and the big plans it is part of, never the priority's, on the list as on the screen (web parity)", () => {
-    const r = row({ plan: PLAN, links: [link('s1'), link('s2', [], { part_of: [BIG] }), link('s3', [], { plan: { ...PLAN, short_id: 'pl-61' } }), link('s4'), link('p1'), link('p2')] });
-    const m = model(r);
-    const s2 = m.milestones.find((x) => x.key === 's2')!;
-    expect(connectedOf(s2).plans).toEqual([{ plan: BIG, partOf: true }]);
-    expect(connectedOf(m.milestones.find((x) => x.key === 's3')!).plans.map((p) => p.plan.short_id)).toEqual(['pl-61']);
-    expect(connectedOf(m.milestones.find((x) => x.key === 's4')!).plans).toEqual([]);
+  it('a task line says Critical while open and critical, then its status; a plan its progress', () => {
+    const m = model(row());
+    const line = (id: string) => [...m.open, ...m.done].find((i) => i.short_id === id)!;
+    expect(itemMeta(line('ct-1'), NOW)).toEqual({ kind: 'task', critical: true, word: 'Open' });
+    expect(itemMeta(line('ct-2'), NOW)).toEqual({ kind: 'task', critical: false, word: 'Open' });
+    expect(itemMeta(line('ct-3'), NOW)).toEqual({ kind: 'task', critical: false, word: 'Done' });
+    expect(itemMeta(line('pl-60'), NOW)).toEqual({ kind: 'plan', word: '1/4' });
+    expect(itemLabel(line('ct-1'), 'Task ct-1', NOW)).toBe('Task ct-1 · Critical · Open');
   });
 
-  it('carries its tasks and pull requests; an "Eval request:" task is an ordinary task', () => {
-    const r = row({ steps: [step('s2', 'Work the open eval requests', { refs: [{ kind: 'task', id: 'ct-1' }, { kind: 'pr', id: 'acme/app#12' }] })], links: [link('s2')] });
-    const c = connectedOf(model(r).milestones[0]);
-    expect(c.tasks).toEqual(['ct-1']);
-    expect(c.prs).toEqual(['acme/app#12']);
-    expect(Object.keys(c).sort()).toEqual(['closed', 'live', 'more', 'plans', 'prs', 'tasks']);
+  it('every line opens its native screen, never a web page: a session at its target, a task, a plan', () => {
+    const m = model(row());
+    const line = (id: string) => [...m.open, ...m.done].find((i) => i.short_id === id)!;
+    expect(itemRoute(line('w'))).toBe('/session/conv-w');
+    expect(itemRoute(line('ct-1'))).toBe('/task/ct-1');
+    expect(itemRoute(line('pl-60'))).toBe('/plan/pl-60');
+    // A session riding its role's lead opens the lead, where the answer is.
+    const rides = buildModels([row()], undefined, (id) => (id === 'conv-a' ? { mark: 'needs_you', asks: true, target: 'conv-lead' } : undefined), [])[0].open[0];
+    expect(itemRoute(rides)).toBe('/session/conv-lead');
+  });
+
+  it('a closed critical task in the store repaints the line and the count at once', () => {
+    const live = withLiveTasks(row(), { t1: { _id: 't1', short_id: 'ct-1', title: 'Task ct-1', status: 'done', priority: 'high', updated_at: NOW } });
+    expect(live.counts).toEqual({ critical_done: 2, critical_total: 2 });
+    expect(model(live).done.map((i) => i.short_id)).toContain('ct-1');
   });
 
   it("a workflow step's session reads as what it works on, never its id", () => {
-    expect(sessionLabel({ title: 'Review · ct-98544 tidy the list' }, (id) => (id === 'ct-98544' ? 'Tidy the priorities list' : undefined))).toBe('Review: Tidy the priorities list');
-    expect(sessionLabel({ title: 'Review · ct-98544 tidy the list' })).toBe('Review: tidy the list');
-    expect(sessionLabel({ title: 'Eval case scoping' })).toBe('Eval case scoping');
-    expect(sessionLabel({ title: '' })).toBe('Untitled session');
+    const s = (title: string) => ({ kind: 'session' as const, title, short_id: 'x' });
+    expect(itemTitle(s('Review · ct-98544 tidy the list'), (id) => (id === 'ct-98544' ? 'Tidy the priorities list' : undefined))).toBe('Review: Tidy the priorities list');
+    expect(itemTitle(s('Review · ct-98544 tidy the list'))).toBe('Review: tidy the list');
+    expect(itemTitle(s('Eval case scoping'))).toBe('Eval case scoping');
+    expect(itemTitle(s(''))).toBe('Untitled session');
+    expect(itemTitle({ kind: 'task', title: '', short_id: 'ct-4' })).toBe('ct-4');
   });
 
   it("names the task or plan a workflow step's session works on, and nothing for another title", () => {
@@ -270,8 +194,6 @@ describe('the menus press web\'s writes', () => {
       for (const l of labels(r)) expect(['Move up', 'Move down', 'Move to #…', 'Set aside', 'Correct…']).not.toContain(l);
     }
     for (const l of labels(row())) expect(['Set aside', 'Correct…']).not.toContain(l);
-    const s = row().steps[1];
-    expect(milestoneMenu(row(), s, recorder().writes, { rename: () => {}, drop: () => {}, brainstorm: () => {} }).map((i) => i.label)).not.toContain('Correct…');
   });
 
   it('a sleeping priority wakes now or closes; a stashed or quiet one restores or closes', () => {
@@ -342,76 +264,39 @@ describe('the menus press web\'s writes', () => {
     expect(rowBadge(row({ status: 'done', done_at: at }), at)).toBe('✓ Done Dec 12');
   });
 
-  it("a milestone's ⋯: Done or Undone, Rename, tier, Drop, Brainstorm", () => {
-    const { calls, writes } = recorder();
-    const s = row().steps[1];
-    let brainstormed = false;
-    const items = milestoneMenu(row(), s, writes, { rename: () => {}, drop: () => {}, brainstorm: () => { brainstormed = true; } });
-    expect(items.map((i) => i.label)).toEqual(['Done', 'Rename', 'Move to polish', 'Drop…', 'Brainstorm']);
-    items[0].onPress();
-    items[2].onPress();
-    items[4].onPress();
-    expect(brainstormed).toBe(true);
-    expect(calls).toEqual([['setStepDone', 'pri-7', 's2', true], ['setStepTier', 'pri-7', 's2', 'polish']]);
-    expect(milestoneMenu(row(), row().steps[0], writes, { rename: () => {}, drop: () => {}, brainstorm: () => {} })[0].label).toBe('Undone');
+  it('the moves count only open priorities: a completed one has no place to move past', () => {
+    const { writes } = recorder();
+    // pri-9 is done: it is the Completed timeline's, so pri-7 (#2) is last of two.
+    const completed = row({ short_id: 'pri-9', rank: null, status: 'done', done_at: NOW, counts: { critical_done: 2, critical_total: 2 } });
+    const mixed = [row({ short_id: 'pri-1', rank: 1 }), row(), completed];
+    expect(moveToItems(row(), mixed, writes).map((i) => i.label)).toEqual(['#1', '#2']);
+    expect(priorityMenu(row(), mixed, writes, noUi).items.map((i) => i.label)).not.toContain('Move down');
   });
 
-  it("a session's ⋯ takes it off the milestone or the priority, or moves it", () => {
+  it("a session's ⋯ takes it off the priority, or moves it to another", () => {
     const { calls, writes } = recorder();
-    const items = sessionMenu(row(), { short_id: 'b', mine: true }, 's3', writes, { moveTo: () => {} })!;
-    expect(items.map((i) => i.label)).toEqual(['Not this milestone', 'Not this priority', 'Move to…']);
+    let moving = false;
+    const items = sessionMenu(row(), { short_id: 'b', mine: true }, writes, { moveTo: () => { moving = true; } })!;
+    expect(items.map((i) => i.label)).toEqual(['Not this priority', 'Move to…']);
     items[0].onPress();
     items[1].onPress();
-    expect(calls).toEqual([['moveSession', 'b', 'pri-7', 'pri-7', null], ['sessionNotThis', 'b', 'pri-7']]);
+    expect(calls).toEqual([['sessionNotThis', 'b', 'pri-7']]);
+    expect(moving).toBe(true);
   });
 
   it("either owner may unlink a session from a priority; only the owner of both moves it; nobody else gets a menu", () => {
     const { writes } = recorder();
     const noMove = { moveTo: () => {} };
-    expect(sessionMenu(row({ mine: false }), { short_id: 'b', mine: true }, 's3', writes, noMove)!.map((i) => i.label)).toEqual(['Not this priority']);
-    expect(sessionMenu(row(), { short_id: 'b', mine: false }, 's3', writes, noMove)!.map((i) => i.label)).toEqual(['Not this priority']);
-    expect(sessionMenu(row({ mine: false }), { short_id: 'b', mine: false }, 's3', writes, noMove)).toBeNull();
+    expect(sessionMenu(row({ mine: false }), { short_id: 'b', mine: true }, writes, noMove)!.map((i) => i.label)).toEqual(['Not this priority']);
+    expect(sessionMenu(row(), { short_id: 'b', mine: false }, writes, noMove)!.map((i) => i.label)).toEqual(['Not this priority']);
+    expect(sessionMenu(row({ mine: false }), { short_id: 'b', mine: false }, writes, noMove)).toBeNull();
     // A co-owned session (mine, started by someone else): the server refuses its unlink on a teammate's priority, so no menu.
-    expect(sessionMenu(row({ mine: false }), { short_id: 'b', mine: true, started_by_viewer: false }, 's3', writes, noMove)).toBeNull();
-    expect(sessionMenu(row(), { short_id: 'b', mine: true, started_by_viewer: false }, 's3', writes, noMove)!.map((i) => i.label)).toEqual(['Not this priority']);
+    expect(sessionMenu(row({ mine: false }), { short_id: 'b', mine: true, started_by_viewer: false }, writes, noMove)).toBeNull();
+    expect(sessionMenu(row(), { short_id: 'b', mine: true, started_by_viewer: false }, writes, noMove)!.map((i) => i.label)).toEqual(['Not this priority']);
   });
 
-  it("a session moves to this priority's other open milestones (critical first), then the owner's others", () => {
-    const targets = sessionTargets(row(), own, 's3').map((t) => `${t.priority.short_id}/${t.step.key}`);
-    expect(targets.slice(0, 3)).toEqual(['pri-7/s2', 'pri-7/s4', 'pri-7/p1']);
-    expect(targets).not.toContain('pri-7/s1');
-    expect(targets).toContain('pri-1/s2');
-    expect(targets).toContain('pri-9/s3');
-  });
-});
-
-describe('New session', () => {
-  it("seeds web's brief and links the session to the priority, milestone and plan at creation", () => {
-    const r = row({
-      steps: [step('s1', 'Priorities live behind a flag', { done: true }), step('s2', 'Calibrate goal finding', { refs: [{ kind: 'task', id: 'ct-9001' }, { kind: 'task', id: 'ct-9002' }] })],
-      links: [link('s1'), link('s2', [], { plan: PLAN })],
-    });
-    const m = model(r).milestones[1];
-    expect(milestoneMark(m).kind).toBe('start');
-    const tasks: Record<string, { _id: string; title: string; status: string }> = { 'ct-9001': { _id: 'task-old', title: 'Old scorer', status: 'done' }, 'ct-9002': { _id: 'task-new', title: 'Write the scorer', status: 'open' } };
-    const { seed, start, task } = startCompose(r, m, (id) => tasks[id]);
-    expect(start).toEqual({ priority: 'pri-7', priority_step: 's2', plan: 'pl-60' });
-    // The milestone's first open task is bound too, as web's binds it; never a finished one.
-    expect(task).toEqual({ _id: 'task-new', short_id: 'ct-9002', title: 'Write the scorer', status: 'open' });
-    // The sheet's create carries all of it: createSession's priority, priority_step, plan and the task as its linked object.
-    expect(linkedCreateArgs(start, task)).toEqual({ priority: 'pri-7', priority_step: 's2', plan: 'pl-60', linked_object: { type: 'task', id: 'task-new' } });
-    expect(linkedCreateArgs(null, null)).toEqual({});
-    expect(seed).toBe('pri-7, milestone: Calibrate goal finding\nOpen tasks:\n- ct-9002 Write the scorer\nPlan: pl-60\nRun `cast priorities show pri-7` for current detail.');
-    // Exactly what web's New session link carries.
-    const web = parseComposeLink(new URL(milestoneStartHref(r, m, (id) => tasks[id]), 'https://app.test').searchParams)!;
-    expect(web.draft).toBe(seed);
-    expect([web.priority, web.step, web.plan]).toEqual([start.priority, start.priority_step, start.plan]);
-    // The sheet opens with the brief and holds the link for its create.
-    openCompose(seed, [], start, task);
-    expect(useCompose.getState()).toMatchObject({ open: true, seed, start, task });
-    openCompose('plain');
-    expect(useCompose.getState().start).toBeNull();
-    expect(useCompose.getState().task).toBeNull();
+  it("a session moves to the owner's other active priorities, in their order, as a flat list", () => {
+    expect(sessionTargets(row(), own).map((r) => r.short_id)).toEqual(['pri-1', 'pri-9']);
   });
 });
 
@@ -493,31 +378,22 @@ describe('the list across workspaces', () => {
     items[1].onPress();
     expect(chosen).toEqual(['person_workspace']);
   });
-
-  it("a teammate's milestone reads from mapped_links: its real state, and Start on an open one", () => {
-    const theirs = p('c-ash-9', 'team:codecast', 'ashot', 1, {
-      links: undefined,
-      mapped_links: [link('s1'), link('s2', [session('z', 'dormant', { mine: false })]), link('s3'), link('s4'), link('p1'), link('p2')],
-    });
-    expect(milestoneMark(ms(theirs, 's2'))).toEqual({ kind: 'quiet', status: 'dormant', label: 'Sleeping' });
-    expect(milestoneMark(ms(theirs, 's4')).kind).toBe('start');
-  });
 });
 
 describe('filters and sort (the pref is the truth on the phone)', () => {
   const p = (short_id: string, workspace: string, user: 'me' | 'ashot', over: Record<string, unknown> = {}) =>
     row({ _id: short_id, short_id, title: short_id, workspace, user_id: user, owner: user === 'me' ? 'Jason' : 'Ashot', mine: user === 'me', ...over });
   const rows = [
-    p('c-me-1', 'team:codecast', 'me', { plan: PLAN }),
-    p('c-me-2', 'team:codecast', 'me', { steps: [step('s1', 'All done', { done: true })], links: [link('s1')] }),
+    p('c-me-1', 'team:codecast', 'me'),
+    p('c-me-2', 'team:codecast', 'me', { items: [task('ct-8', 'done')], counts: { critical_done: 1, critical_total: 1 } }),
     p('c-me-done', 'team:codecast', 'me', { status: 'done', done_at: NOW }),
-    p('c-ash-1', 'team:codecast', 'ashot'),
-    p('u-ash-1', 'team:union', 'ashot', { steps: [step('s1', 'Quiet one')], links: [link('s1')] }),
+    p('c-ash-1', 'team:codecast', 'ashot', { items: [sess('q', 'working', { mine: false })], counts: { critical_done: 0, critical_total: 0 } }),
+    p('u-ash-1', 'team:union', 'ashot', { items: [task('ct-7', 'open')], counts: { critical_done: 0, critical_total: 1 } }),
   ];
   const workspaces = [{ key: 'team:codecast', name: 'Codecast', count: 3 }, { key: 'team:union', name: 'Union', count: 1 }];
   const kindsOf = kindsOfModels(buildModels(rows, undefined, () => undefined, lastDays(10, NOW)));
-  const sheet = (filters = DEFAULT_FILTERS, hidden: string[] = [], show = { done: false, polish: false }) =>
-    filterSheetSections({ show, showCounts: { done: 4, polish: 1 }, counts: facetCounts(rows, filters, hidden, kindsOf), filters, hidden, people: peopleOf(rows), workspaces, showWorkspaces: true });
+  const sheet = (filters = DEFAULT_FILTERS, hidden: string[] = []) =>
+    filterSheetSections({ counts: facetCounts(rows, filters, hidden, kindsOf), filters, hidden, people: peopleOf(rows), workspaces, showWorkspaces: true });
   const said = (sections: ReturnType<typeof sheet>) => Object.fromEntries(sections.map((s) => [s.title, s.rows.map((r) => `${r.label}${r.checked ? ' ✓' : ''} ${r.count}`)]));
 
   it('reads the pref with defaults: unknown values dropped, never a search text', () => {
@@ -529,29 +405,28 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
   });
 
   it('a change replaces only the facets it names and keeps the rest of the bag; the search text is never written', () => {
-    const current = { group_by: 'workspace', compact: true, collapsed: ['ws:team:x'], filters: { people: ['me'], statuses: [], milestones: [], critical: false, plan: false }, sort: 'newest', hidden: ['team:union'] };
+    const current = { group_by: 'workspace', compact: true, collapsed: ['ws:team:x'], filters: { people: ['me'], statuses: [], items: [], critical: false, plan: false }, sort: 'newest', hidden: ['team:union'] };
     const opened = viewOfPref(current);
-    expect(prefAfter(current, opened, { milestones: ['needs_you'] })).toEqual({
+    expect(prefAfter(current, opened, { items: ['needs_you'] })).toEqual({
       ...current,
-      filters: { people: ['me'], statuses: [], milestones: ['needs_you'], critical: false, plan: false },
+      filters: { people: ['me'], statuses: [], items: ['needs_you'], critical: false, plan: false },
     });
     expect(prefAfter(current, opened, { q: 'flag' })).toBeNull();
     const written = prefAfter(current, opened, { q: 'flag', sort: 'rank' })!;
     expect(written.sort).toBe('rank');
     expect(written.filters).not.toHaveProperty('q');
-    expect(prefAfter(current, opened, CLEAR_ALL_FILTERS)).toEqual({ ...current, filters: { people: [], statuses: [], milestones: [], critical: false, plan: false }, hidden: [] });
+    expect(prefAfter(current, opened, CLEAR_ALL_FILTERS)).toEqual({ ...current, filters: { people: [], statuses: [], items: [], critical: false, plan: false }, hidden: [] });
   });
 
-  it('the sheet lists Show first, then every facet with faceted counts', () => {
-    expect(Object.keys(said(sheet()))[0]).toBe('Show');
+  it('the sheet lists every facet with faceted counts, no Show', () => {
     expect(said(sheet())).toEqual({
-      Show: ['Done milestones 4', 'Polish milestones 1'],
-      // c-me-2 (its one critical milestone done) and c-me-done are Completed, never Active.
-      Person: ['You 1', 'Ashot 2'],
-      Workspace: ['Codecast ✓ 2', 'Union ✓ 1'],
-      Status: ['Active 3', 'Completed 2', 'Stashed 0', 'Idle 0'],
-      Milestones: ['Needs you 0', 'Error 0', 'Working 2', 'Shipping 0', 'Finished 0', 'Sleeping 2', 'Idle 0', 'Nobody on it 3'],
-      More: ['Open critical milestones 3', 'Has a plan 1'],
+      // c-me-done is Completed, never Active; c-me-2 has nothing open, so no item state counts it.
+      Person: ['You 2', 'Ashot 2'],
+      Workspace: ['Codecast ✓ 3', 'Union ✓ 1'],
+      Status: ['Active 4', 'Completed 1', 'Stashed 0', 'Idle 0'],
+      // The viewer's own needs_you their inbox does not draw reads idle (lib/priorityList lineOf).
+      Items: ['Needs you 0', 'Working 2', 'Idle 1', 'Not started 2'],
+      More: ['Open critical tasks 2', 'Has a plan 1'],
     });
   });
 
@@ -571,13 +446,9 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
     expect(press('More', 'Has a plan')).toEqual({ plan: true });
   });
 
-  it("a Show row writes the view pref, not the filters: it turns its milestones on, and off again", () => {
-    const show = (on: { done: boolean; polish: boolean }, label: string) => sheet(DEFAULT_FILTERS, [], on).find((x) => x.title === 'Show')!.rows.find((r) => r.label === label)!;
-    expect(show({ done: false, polish: false }, 'Done milestones')).toMatchObject({ checked: false, show: { show_done: true } });
-    expect(show({ done: false, polish: false }, 'Done milestones').patch).toBeUndefined();
-    expect(show({ done: false, polish: false }, 'Polish milestones')).toMatchObject({ checked: false, show: { show_polish: true } });
-    expect(show({ done: true, polish: true }, 'Done milestones')).toMatchObject({ checked: true, show: { show_done: false } });
-    expect(show({ done: true, polish: true }, 'Polish milestones')).toMatchObject({ checked: true, show: { show_polish: false } });
+  it('an Items row filters on an open item in that state', () => {
+    const s = sheet();
+    expect(s.find((x) => x.title === 'Items')!.rows.find((r) => r.label === 'Working')!.patch).toEqual({ items: ['working'] });
   });
 
   it("the toolbar's faces lose Group's words first, then Sort's; Filter truncates last", () => {
@@ -621,20 +492,21 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
 
 describe('the Completed timeline (web lib/priorityTimeline, drawn by components/priorities/CompletedTimeline)', () => {
   const DAY = 24 * HOUR;
-  const done = (key: string, at: number, over: Record<string, unknown> = {}) => step(key, key, { done: true, done_at: at, ...over });
-  // Two completed (one by its critical path, one marked done), one open, one set aside with its critical path done.
+  // Two completed (by the critical path, and by hand), one open, one set aside with its critical tasks done.
   const rows = [
-    row({ _id: 'a', short_id: 'pri-a', title: 'Critical path done', rank: null, first_seen_at: NOW - 3 * DAY, steps: [done('c1', NOW - 2 * DAY), done('c2', NOW - HOUR), step('p1', 'Open polish', { tier: 'polish' }), done('p0', NOW - DAY, { tier: 'polish' })] }),
-    row({ _id: 'b', short_id: 'pri-b', title: 'Marked done', status: 'done', rank: null, done_at: NOW - DAY - HOUR, steps: [done('c1', NOW - 5 * DAY)] }),
+    row({ _id: 'a', short_id: 'pri-a', title: 'Critical path done', status: 'done', rank: null, first_seen_at: NOW - 3 * DAY, done_at: NOW - HOUR,
+      items: [task('ct-1', 'done'), task('ct-2', 'done'), task('ct-5', 'open', { priority: 'low', critical: false }), sess('s', 'done', { task: 'ct-6', task_status: 'done', task_priority: 'urgent' }), sess('o', 'done')],
+      counts: { critical_done: 3, critical_total: 3 } }),
+    row({ _id: 'b', short_id: 'pri-b', title: 'Marked done', status: 'done', rank: null, done_at: NOW - DAY - HOUR, items: [sess('n', 'done')], counts: { critical_done: 0, critical_total: 0 } }),
     row({ _id: 'c', short_id: 'pri-c', title: 'Still open', rank: 1 }),
-    row({ _id: 'd', short_id: 'pri-d', title: 'Set aside', status: 'set_aside', rank: null, steps: [done('c1', NOW)] }),
+    row({ _id: 'd', short_id: 'pri-d', title: 'Set aside', status: 'set_aside', rank: null, counts: { critical_done: 2, critical_total: 2 } }),
   ];
 
   it('holds the completed priorities newest first, and every entry has a model the phone draws it from', () => {
     const t = completedTimeline(rows, DEFAULT_FILTERS, [], undefined, NOW);
     const entries = t.days.flatMap((d) => d.entries);
     expect(entries.map((e) => e.row.short_id)).toEqual(['pri-a', 'pri-b']);
-    expect(entries[0].critical).toBe(2);
+    expect(entries.map((e) => e.critical)).toEqual([3, 0]);
     const models = new Map(buildModels(pageRows(rows), undefined, () => undefined, lastDays(10, NOW)).map((m) => [m.row.short_id, m]));
     expect(entries.every((e) => models.has(e.row.short_id))).toBe(true);
   });
@@ -644,13 +516,14 @@ describe('the Completed timeline (web lib/priorityTimeline, drawn by components/
     expect(completedTimeline(rows, { ...DEFAULT_FILTERS, statuses: ['active', 'completed'] }, [], undefined, NOW).count).toBe(2);
   });
 
-  it("an entry's polish is open ones first, then done, under POLISH x/y; its critical ones fold apart", () => {
-    const m = model(rows[0]);
-    const { critical, polish, polishCount } = timelineMilestones(m);
-    expect(critical.map((x) => x.key)).toEqual(['c1', 'c2']);
-    expect(polish.map((x) => x.key)).toEqual(['p1', 'p0']);
-    expect(polishCount).toBe('1/2');
-    expect(timelineMilestones(model(rows[1])).polish).toEqual([]);
+  it('"N critical tasks" opens to its critical tasks alone, a session standing for one included; none: no toggle', () => {
+    const t = completedTimeline(rows, DEFAULT_FILTERS, [], undefined, NOW);
+    const [a, b] = t.days.flatMap((d) => d.entries);
+    expect(criticalLabel(a.critical)).toBe('3 critical tasks');
+    const critical = criticalModel(model(a.row));
+    expect([...critical.open, ...critical.done].map((i) => i.short_id).sort()).toEqual(['ct-1', 'ct-2', 's']);
+    // Its other items (a low task, a plain session) are not on the critical path.
+    expect(b.critical).toBe(0);
   });
 
   it("a day's bar: a 2pt line when empty, else height and green by its share of the busiest day", () => {
