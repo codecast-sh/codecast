@@ -56,8 +56,9 @@ export async function heldElsewhere(ctx: MutationCtx, userId: Id<"users">, works
  * holds (personHeld), and no new task for one they snoozed or one that is
  * done (the pass's done too). Nothing another of the owner's priorities
  * holds (heldElsewhere), nor a task inside a plan one holds, is linked here or
- * re-tiered. No task is made for one in a team its owner has left. Returns how many tasks it
- * made.
+ * re-tiered. A task of a plan this priority links (or links now) is tiered
+ * without a ref of its own: the plan puts it on the path. No task is made
+ * for one in a team its owner has left. Returns how many tasks it made.
  */
 export async function writeLinks(ctx: MutationCtx, userId: Id<"users">, priorityId: Id<"priorities"> | null, links: PriorityLinks, held: Map<string, Id<"priorities">>): Promise<number> {
   const row: Doc<"priorities"> | null = priorityId ? await ctx.db.get(priorityId) : null;
@@ -68,13 +69,21 @@ export async function writeLinks(ctx: MutationCtx, userId: Id<"users">, priority
   };
   const refs: PriorityLinkRef[] = [];
   const have = new Set((await linkedTasks(ctx, row)).map((t) => sameTitle(t.title)));
+  // The plans it links, those it had and those this pass gives it.
+  const planRefs: PriorityLinkRef[] = [];
+  for (const id of links.plans) {
+    const plan: Doc<"plans"> | null = await ctx.db.query("plans").withIndex("by_short_id", (q: any) => q.eq("short_id", id)).first();
+    if (plan && plan.workspace === row.workspace && !elsewhere("plan", id)) planRefs.push({ kind: "plan", id, by: "pass" });
+  }
+  const viaPlans = new Set([...refsOf(row), ...planRefs].filter((r) => r.kind === "plan").map((r) => r.id));
   for (const { id, critical } of links.tasks) {
     const task: Doc<"tasks"> | null = await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", id)).first();
     if (!task || task.workspace !== row.workspace || elsewhere("task", id)) continue;
     // A task inside a plan another priority holds is held with it.
     const inPlan: Doc<"plans"> | null = task.plan_id ? await ctx.db.get(task.plan_id) : null;
     if (inPlan && elsewhere("plan", inPlan.short_id)) continue;
-    refs.push({ kind: "task", id, by: "pass" });
+    // A task of a plan it links is on its path through the plan: tiered, never linked again by itself.
+    if (!(inPlan && viaPlans.has(inPlan.short_id))) refs.push({ kind: "task", id, by: "pass" });
     have.add(sameTitle(task.title));
     const priority = tierPriority(task.priority, critical);
     // Only an open task: re-tiering a closed one rewrites its record and can move its priority's finish time.
@@ -82,10 +91,7 @@ export async function writeLinks(ctx: MutationCtx, userId: Id<"users">, priority
     await patchTask(ctx, task, { priority, updated_at: Date.now() });
     await recordTaskChange(ctx, task._id, bySystem, [["priority", task.priority, priority]]);
   }
-  for (const id of links.plans) {
-    const plan: Doc<"plans"> | null = await ctx.db.query("plans").withIndex("by_short_id", (q: any) => q.eq("short_id", id)).first();
-    if (plan && plan.workspace === row.workspace && !elsewhere("plan", id)) refs.push({ kind: "plan", id, by: "pass" });
-  }
+  refs.push(...planRefs);
   let made = 0;
   // No new task for one asleep, nor one done: work past done is a new priority.
   const closed = (row.snoozed_until ?? 0) > Date.now() || row.status === "done";

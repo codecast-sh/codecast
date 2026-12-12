@@ -434,6 +434,54 @@ describe("what the pass never re-tiers", () => {
     expect((await taskRow(w, "ct-101")).priority).toBe("high");
   });
 
+  test("a linked plan's open critical tasks are shown; the pass lowers an agent-set one with no ref of its own, never a held or person-chosen one", async () => {
+    const w = await world();
+    const pl = await w.t.run(async (ctx) => {
+      const plan = await ctx.db.insert("plans", { user_id: w.ana, team_id: w.acme, workspace: w.team, short_id: "pl-1", title: "Grader rollout", status: "active", source: "human", created_at: 1, updated_at: 1 } as any);
+      const base = { user_id: w.ana, workspace: w.team, summary: "", first_seen_at: 1, last_active_at: w.now, pass_at: 1, created_at: 1, updated_at: 1 };
+      await ctx.db.insert("priorities", { ...base, short_id: "pri-1", title: "Trusted evals", status: "active", ai_rank: 1, refs: [{ kind: "plan", id: "pl-1", by: "pass" }] } as any);
+      // A person put ct-104 on another priority: it is held there.
+      await ctx.db.insert("priorities", { ...base, short_id: "pri-2", title: "Other", status: "active", ai_rank: 2, refs: [{ kind: "task", id: "ct-104", by: "person" }] } as any);
+      return plan;
+    });
+    await task(w, "ct-101", { priority: "high", plan_id: pl, title: "Leftover polish" });
+    await task(w, "ct-102", { priority: "high", plan_id: pl, source: "human" });
+    await task(w, "ct-103", { priority: "medium", plan_id: pl });
+    await task(w, "ct-104", { priority: "high", plan_id: pl });
+    await w.send(w.ana, w.teamConv, w.now - 2 * H, "grader is in place");
+    model.reply = (prompt) => {
+      expect(prompt).toContain('Open critical tasks of pl-1: ct-104 "Task ct-104" (open, high); ct-102 "Task ct-102" (open, high set by a person); ct-101 "Leftover polish" (open, high)');
+      return JSON.stringify({ priorities: [proposal({ short_id: "pri-1", plans: ["pl-1"], tasks: ["ct-101", "ct-102", "ct-104"].map((id) => ({ id, critical: false })) })], unassigned: [] });
+    };
+    expect((await run(w)).status).toBe("ok");
+    const [p] = (await w.priorities()).filter((x) => x.short_id === "pri-1");
+    expect(p.refs).toEqual([{ kind: "plan", id: "pl-1", by: "pass" }]);
+    expect(await Promise.all(["ct-101", "ct-102", "ct-104"].map(async (id) => (await taskRow(w, id)).priority))).toEqual(["medium", "high", "high"]);
+    expect(p).toMatchObject({ critical_done: 0, critical_total: 2 });
+  });
+
+  test("a task of a plan the priority links is tiered with no ref of its own; one held elsewhere is not tiered", async () => {
+    const w = await world();
+    const pl = await w.t.run(async (ctx) => {
+      const plan = await ctx.db.insert("plans", { user_id: w.ana, workspace: w.team, short_id: "pl-1", title: "Plan", status: "active", source: "human", created_at: 1, updated_at: 1 } as any);
+      const base = { user_id: w.ana, workspace: w.team, summary: "", first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 };
+      await ctx.db.insert("priorities", { ...base, short_id: "pri-1", title: "Live", status: "active", ai_rank: 1 } as any);
+      await ctx.db.insert("priorities", { ...base, short_id: "pri-2", title: "Other", status: "active", ai_rank: 2, refs: [{ kind: "task", id: "ct-102", by: "person" }] } as any);
+      return plan;
+    });
+    await task(w, "ct-101", { priority: "high", plan_id: pl });
+    await task(w, "ct-102", { priority: "high", plan_id: pl });
+    // The plan is linked in the same pass that lowers its tasks.
+    const plan: MergePlan = {
+      creates: [], updates: [], merges: [], sessions: [], unmap: [], notes: [], rewritten: [],
+      links: [{ priority: "pri-1", tasks: [{ id: "ct-101", critical: false }, { id: "ct-102", critical: false }], plans: ["pl-1"], new_tasks: [] }],
+    };
+    await w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m", plan });
+    const live = (await w.t.run((ctx) => ctx.db.query("priorities").withIndex("by_short_id", (q) => q.eq("short_id", "pri-1")).first()))!;
+    expect(live.refs).toEqual([{ kind: "plan", id: "pl-1", by: "pass" }]);
+    expect([(await taskRow(w, "ct-101")).priority, (await taskRow(w, "ct-102")).priority]).toEqual(["medium", "high"]);
+  });
+
   test("a priority in a team its owner left makes no new task and fails nothing: the rest of the plan is written", async () => {
     const w = await world();
     await task(w, "ct-101", { priority: "medium" });
