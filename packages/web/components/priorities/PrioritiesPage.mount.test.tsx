@@ -37,16 +37,18 @@ test("each open item shows one state in the session language; a session's line o
     expect(describeFailures(page)).toBe("");
     const b = (id: string) => block(page.container, id);
     expect(states(b("pri-1"))).toEqual({ jx7crfl: "needs_you", jx7eval: "idle", "ct-101": "unstarted" });
-    expect(states(b("pri-3"))).toEqual({ jx7eval: "working", "ct-301": "unstarted", "ct-302": "unstarted" });
+    // Its low-priority task folds under the row's "1 low priority", not among the open lines.
+    expect(states(b("pri-3"))).toEqual({ jx7eval: "working", "ct-301": "unstarted" });
+    expect(b("pri-3").querySelector("[data-items-low-fold]")!.textContent).toBe("1 low priority");
     // The server says "Session mapping" asks too, but the sidebar does not hold it: it is idle.
     expect(states(b("pri-4"))).toEqual({ jx7cali: "needs_you", jx7mapp: "idle" });
     expect(states(b("pri-5"))).toEqual({ "ct-501": "unstarted" });
     // Needs you opens the session to answer.
     const ask = b("pri-1").querySelector('li[data-item="jx7crfl"] [data-item-link]')!;
     expect(ask.getAttribute("href")).toBe(`/conversation/${fixtureId("crflow")}`);
-    // Each session draws its inbox mark, labelled with its word.
+    // Each session draws its inbox mark, which carries its state; the line's words are only its age.
     expect(b("pri-3").querySelector('li[data-item="jx7eval"] [data-status-mark="working"]')).not.toBeNull();
-    expect(b("pri-1").querySelector('li[data-item="jx7crfl"] [data-item-meta]')!.textContent).toMatch(/^Needs you · /);
+    expect(b("pri-1").querySelector('li[data-item="jx7crfl"] [data-item-meta]')!.textContent).toBe("1h ago");
     // No Start, Open, Resume or Answer buttons.
     expect(page.container.querySelector("[data-action], [data-state-action], [data-in-session], [data-line-chips]")).toBeNull();
     expect(page.text()).not.toMatch(/\b(Resume|Answer)\b/);
@@ -296,13 +298,19 @@ test("phone, Daylight and desktop: the list's own width picks the layout", async
   const phone = await mount(view({ layout: "phone" }));
   try {
     expect(describeFailures(phone)).toBe("");
-    // Titles wrap to two lines; item lines keep 28px on a mouse and are 44px under a coarse pointer; the owner's rank drags here too.
-    expect(block(phone.container, "pri-1").querySelector("[data-priority-title]")!.className).toContain("line-clamp-2");
+    // Titles keep to one truncated line and the head draws no day strip (the title takes its room); item lines keep 28px
+    // on a mouse and are 44px under a coarse pointer; the owner's rank drags here too.
+    const title = block(phone.container, "pri-1").querySelector("[data-priority-title]")!.className;
+    expect(title.split(" ")).toContain("truncate");
+    expect(title).not.toContain("line-clamp");
+    const head = block(phone.container, "pri-1").querySelector("[data-priority-head]")!;
+    expect(head.className.split(" ")).toContain("grid-cols-[16px_minmax(0,1fr)]");
+    expect(head.querySelector("[data-day-strip]")).toBeNull();
     const lines = phone.container.querySelectorAll("li[data-item]");
     expect(lines.length).toBeGreaterThan(0);
     for (const li of lines) {
       for (const c of ["min-h-7", "[@media(pointer:coarse)]:min-h-11"]) expect(li.className.split(" ")).toContain(c);
-      expect(li.querySelector("[data-item-title]")!.className).toContain("line-clamp-2");
+      expect(li.querySelector("[data-item-title]")!.className).not.toContain("line-clamp");
     }
     expect(block(phone.container, "pri-1").querySelector("[data-rank-handle]")).not.toBeNull();
   } finally {
@@ -311,6 +319,8 @@ test("phone, Daylight and desktop: the list's own width picks the layout", async
   const wide = await mount(view({ layout: "wide" }));
   try {
     expect(wide.container.querySelector('[data-rank-handle="pri-1"]')).not.toBeNull();
+    // The desktop row keeps its strip.
+    expect(block(wide.container, "pri-1").querySelector("[data-priority-head] [data-day-strip]")).not.toBeNull();
   } finally {
     await wide.unmount();
   }

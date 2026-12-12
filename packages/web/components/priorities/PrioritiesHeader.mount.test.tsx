@@ -83,9 +83,9 @@ test("the glyph's box is as wide as the list's rank column on each layout: 20px 
   const phone = host.querySelector("[data-priorities-glyph]")!.className.split(" ");
   expect(phone).toContain("w-4");
   expect(phone).not.toContain("w-5");
-  // The list's own columns, so the two stay one edge (components/priorities/PriorityBlock).
+  // The list's own columns, so the two stay one edge (components/priorities/PriorityBlock). The phone row has no day strip, so no third column.
   const { readFileSync } = await import("node:fs");
   const block = readFileSync(new URL("./PriorityBlock.tsx", import.meta.url), "utf8");
-  expect(block).toContain("grid-cols-[16px_minmax(0,1fr)_auto]");
+  expect(block).toContain("grid-cols-[16px_minmax(0,1fr)]");
   expect(block).toContain("grid-cols-[20px_minmax(0,1fr)_auto]");
 });
