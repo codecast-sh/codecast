@@ -1,14 +1,14 @@
 // `cast priorities`: what each person is driving at (shared/contracts/priorities.ts),
 // inferred by a pass over their own sessions, and the person's own controls:
-// rank; a title; a milestone's tier, done state, title and drop; set aside, done,
-// restore and merge; moving a session or saying it is not part of one; and
-// corrections the pass reads. Their call always wins over the pass.
+// rank; a title; set aside, done, restore and merge; moving a session or saying
+// it is not part of one; and corrections the pass reads. Their call always wins
+// over the pass.
 
 import type { Command } from "commander";
 import { apiPost, type PublishDeps } from "./castApi.js";
 import { commandGroup } from "./commandGroupLookup.js";
 import { ago, sparkline } from "./externalDataCli.js";
-import type { PriorityCorrection, PriorityDetail, PriorityHistory, PriorityList, PriorityRow } from "@codecast/shared/contracts/priorities";
+import { MILESTONES_GONE, isCriticalTask, type PriorityCorrection, type PriorityDetail, type PriorityHistory, type PriorityItem, type PriorityList, type PriorityRow } from "@codecast/shared/contracts/priorities";
 
 function fail(message: string): never {
   console.error(`Error: ${message}`);
@@ -31,11 +31,11 @@ export function whenLabel(at: number | null | undefined, now = Date.now()): stri
   return ms < 3_600_000 ? `in ${Math.ceil(ms / 60_000)}m` : `in ${Math.round(ms / 3_600_000)}h`;
 }
 
-/** "pri-3/s2" as its priority and milestone key; a bare "pri-3" names no milestone. */
-export function milestoneRef(raw: string): { short_id: string; step_key?: string } {
+/** A move's or correction's priority: "pri-3", or "pri-3/s2", which named a milestone before milestones went and now names its priority. */
+export function priorityTarget(raw: string): string {
   const [id, key, ...rest] = raw.split("/");
-  if (rest.length || key === "") fail(`"${raw}" is not a priority or milestone (pri-N or pri-N/sK, like pri-3/s2)`);
-  return { short_id: priorityId(id), ...(key ? { step_key: key.trim().toLowerCase() } : {}) };
+  if (rest.length || (key !== undefined && !/^s\d+$/i.test(key.trim()))) fail(`"${raw}" is not a priority id (pri-N, like pri-3)`);
+  return priorityId(id);
 }
 
 /** "pri-3", "PRI-3" or "3". */
@@ -68,7 +68,25 @@ export function formatPriorityLines(rows: PriorityRow[], now = Date.now()): stri
   });
 }
 
-/** One priority: its line of facts, its summary, and its steps under Critical path and Polish. */
+const STATE_WORD: Record<PriorityItem["state"], string> = { needs_you: "needs you", working: "working", idle: "idle", unstarted: "unstarted", done: "done" };
+
+/** An item on the critical path: a critical task, or a session standing for one. */
+export function itemCritical(item: PriorityItem): boolean {
+  if (item.kind === "task") return item.critical;
+  return item.kind === "session" && !!item.task && isCriticalTask({ priority: item.task_priority ?? "", status: item.task_status ?? "" });
+}
+
+/** What follows an item's title: the task or plan a session stands for, a plan's progress, and the critical mark. */
+function itemNotes(item: PriorityItem): string[] {
+  const notes: string[] = [];
+  if (item.kind === "session" && item.task) notes.push(`for ${item.task}`);
+  if (item.kind === "session" && item.plan) notes.push(`for ${item.plan}`);
+  if (item.kind === "plan") notes.push(`${item.done}/${item.total} tasks`);
+  if (itemCritical(item)) notes.push("critical");
+  return notes;
+}
+
+/** One priority: its line of facts, its summary, its open items best first, and its done ones counted by id. */
 export function formatPriorityDetail(p: PriorityDetail, now = Date.now()): string[] {
   const facts = [
     p.status === "done" && p.done_at ? `✓ done ${day(p.done_at)}` : STATUS_WORD[p.status] ?? p.status,
@@ -82,21 +100,23 @@ export function formatPriorityDetail(p: PriorityDetail, now = Date.now()): strin
   ].filter(Boolean);
   const out = [`${p.short_id}  ${p.title}`, facts.join(" · ")];
   if (p.summary) out.push(p.summary);
-  const keyWidth = Math.max(0, ...p.steps.map((s) => s.key.length));
-  for (const [tier, heading] of [["critical", "Critical path"], ["polish", "Polish"]] as const) {
-    const steps = p.steps.filter((s) => s.tier === tier);
-    if (!steps.length) continue;
-    out.push("", heading);
-    for (const s of steps) {
-      const refs = [...s.refs.map((r) => r.id)];
-      const yours = s.tier_set_by === "person" || s.title_set_by === "person" || s.done_set_by === "person";
-      out.push(`  ${s.done ? "✓" : " "} ${s.key.padEnd(keyWidth)}  ${s.title}${yours ? "  (yours)" : ""}${refs.length ? `  ${refs.join(" · ")}` : ""}`);
-    }
+  // The server sends items best first (needs you, working, idle, unstarted, done).
+  const open = p.items.filter((i) => i.state !== "done");
+  const done = p.items.filter((i) => i.state === "done");
+  out.push("");
+  if (!p.items.length) out.push("Nothing on it yet.");
+  const stateWidth = Math.max(0, ...open.map((i) => STATE_WORD[i.state].length));
+  const kindWidth = Math.max(0, ...open.map((i) => i.kind.length));
+  const idWidth = Math.max(0, ...open.map((i) => i.short_id.length));
+  for (const i of open) {
+    const notes = itemNotes(i);
+    out.push(`  ${STATE_WORD[i.state].padEnd(stateWidth)}  ${i.kind.padEnd(kindWidth)}  ${i.short_id.padEnd(idWidth)}  ${i.title}${notes.length ? `  ${notes.join(" · ")}` : ""}`);
   }
-  if (p.other_sessions.length) out.push("", `Other sessions  ${p.other_sessions.map((c) => c.short_id).join(" · ")}`);
+  if (done.length) out.push(`  ${done.length} done  ${done.map((i) => i.short_id).join(" · ")}`);
+  if (p.items_partial || p.items_cut) out.push("  Some of its tasks and plans are not listed.");
   if (p.corrections?.length) {
     out.push("", "Corrections");
-    for (const c of p.corrections) out.push(`  ${c.status === "pending" ? "pending" : "applied"}  ${c.step_key ? `${c.step_key}  ` : ""}${c.text}  ${c._id}`);
+    for (const c of p.corrections) out.push(`  ${c.status === "pending" ? "pending" : "applied"}  ${c.text}  ${c._id}`);
   }
   return out;
 }
@@ -160,7 +180,10 @@ export function registerPrioritiesCommand(program: Command, deps: PublishDeps): 
     .option("--all", "Include done, quiet and set-aside ones")
     .option("--team <name|id|personal>", TEAM_HELP)
     .option("--json", "As JSON")
-    .action(async (options: { all?: boolean; team?: string; json?: boolean }) => {
+    // The default command: an unknown verb lands here as words, and must not silently list.
+    .argument("[words...]")
+    .action(async (words: string[], options: { all?: boolean; team?: string; json?: boolean }) => {
+      if (words.length) fail(`"${words[0]}" is not a priorities command${words[0] === "milestone" ? `: ${MILESTONES_GONE}` : ""} (cast priorities --help lists them)`);
       const res = await apiPost(deps, "/cli/priorities/list", { ...(options.all ? { all: true } : { status: "active" }), ...(await scope(deps, options.team)) }, { read: true });
       const list = res as PriorityList;
       const rows: PriorityRow[] = list.priorities ?? [];
@@ -202,7 +225,7 @@ export function registerPrioritiesCommand(program: Command, deps: PublishDeps): 
 
   pri
     .command("show <id>")
-    .description("One priority: its steps on the critical path and polish, with their tasks, sessions and PRs")
+    .description("One priority: its sessions, tasks and plans, best first, with its critical tasks (high and urgent) marked")
     .option("--json", "As JSON")
     .action(async (id: string, options: { json?: boolean }) => {
       const res = await apiPost(deps, "/cli/priorities/show", { short_id: priorityId(id) }, { read: true });
@@ -234,59 +257,6 @@ export function registerPrioritiesCommand(program: Command, deps: PublishDeps): 
       console.log(`ok ${row.short_id} renamed`);
     });
 
-  /** A milestone verb's target: "pri-3/s2". */
-  const milestone = (ref: string) => {
-    const m = milestoneRef(ref);
-    if (!m.step_key) fail(`name a milestone as pri-N/sK, like pri-3/s2 (got "${ref}")`);
-    return m as { short_id: string; step_key: string };
-  };
-  const ms = pri.command("milestone").description("Change one milestone of a priority (pri-N/sK); the pass keeps what you set");
-
-  ms
-    .command("tier <milestone>")
-    .description("Move a milestone onto the critical path or into polish")
-    .option("--critical", "On the critical path")
-    .option("--polish", "Polish")
-    .option("--json", "The updated priority as JSON")
-    .action(async (ref: string, options: { critical?: boolean; polish?: boolean; json?: boolean }) => {
-      if (!!options.critical === !!options.polish) fail("pass exactly one of --critical or --polish");
-      const tier = options.critical ? "critical" : "polish";
-      const m = milestone(ref);
-      const row: PriorityRow = await apiPost(deps, "/cli/priorities/step", { ...m, tier });
-      if (options.json) return console.log(JSON.stringify(row, null, 2));
-      console.log(`ok ${row.short_id}/${m.step_key} -> ${tier === "critical" ? "critical path" : "polish"}`);
-    });
-
-  for (const [verb, change, said, description] of [
-    ["done", { done: true }, "done", "Mark a milestone done, whatever its tasks say"],
-    ["undone", { done: false }, "not done", "Mark a milestone not done, whatever its tasks say"],
-    ["drop", { drop: true }, "dropped", "Drop a milestone: it is hidden, and the pass never proposes it again"],
-  ] as const) {
-    ms
-      .command(`${verb} <milestone>`)
-      .description(description)
-      .option("--json", "The updated priority as JSON")
-      .action(async (ref: string, options: { json?: boolean }) => {
-        const m = milestone(ref);
-        const row: PriorityRow = await apiPost(deps, "/cli/priorities/milestone", { ...m, ...change });
-        if (options.json) return console.log(JSON.stringify(row, null, 2));
-        console.log(`ok ${row.short_id}/${m.step_key} ${said}`);
-      });
-  }
-
-  ms
-    .command("rename <milestone> <title...>")
-    .description("Rename a milestone; the pass keeps your title")
-    .option("--json", "The updated priority as JSON")
-    .action(async (ref: string, words: string[], options: { json?: boolean }) => {
-      const m = milestone(ref);
-      const title = words.join(" ").trim();
-      if (!title) fail("a milestone needs a title");
-      const row: PriorityRow = await apiPost(deps, "/cli/priorities/milestone", { ...m, title });
-      if (options.json) return console.log(JSON.stringify(row, null, 2));
-      console.log(`ok ${row.short_id}/${m.step_key} renamed`);
-    });
-
   for (const [verb, path, said, description] of [
     ["set-aside", "/cli/priorities/set-aside", "set aside", "Set a priority aside; the pass leaves it there until you restore it"],
     ["done", "/cli/priorities/done", "done", "Mark a priority done; the pass keeps it done"],
@@ -305,7 +275,7 @@ export function registerPrioritiesCommand(program: Command, deps: PublishDeps): 
 
   pri
     .command("merge <id>")
-    .description("Merge a priority into another of yours: its milestones, sessions and corrections move there")
+    .description("Merge a priority into another of yours: its sessions, tasks, plans and corrections move there")
     .requiredOption("--into <id>", "The priority that stays")
     .option("--json", "The surviving priority as JSON")
     .action(async (id: string, options: { into: string; json?: boolean }) => {
@@ -318,12 +288,13 @@ export function registerPrioritiesCommand(program: Command, deps: PublishDeps): 
 
   session
     .command("move <session> <to>")
-    .description("Put a session on a priority or one of its milestones (pri-N or pri-N/sK)")
+    .description("Put a session on a priority (pri-N)")
     .option("--json", "The priority as JSON")
     .action(async (sessionId: string, to: string, options: { json?: boolean }) => {
-      const row: PriorityRow = await apiPost(deps, "/cli/priorities/session-move", { session: sessionId, ...milestoneRef(to) });
+      const short_id = priorityTarget(to);
+      const row: PriorityRow = await apiPost(deps, "/cli/priorities/session-move", { session: sessionId, short_id });
       if (options.json) return console.log(JSON.stringify(row, null, 2));
-      console.log(`ok ${sessionId} -> ${to.toLowerCase()}`);
+      console.log(`ok ${sessionId} -> ${short_id}`);
     });
 
   session
@@ -338,14 +309,15 @@ export function registerPrioritiesCommand(program: Command, deps: PublishDeps): 
 
   pri
     .command("correct <target> <text...>")
-    .description("Tell the pass what it got wrong about a priority or a milestone (pri-N or pri-N/sK); every later pass reads it")
+    .description("Tell the pass what it got wrong about a priority (pri-N); every later pass reads it")
     .option("--json", "The correction as JSON")
     .action(async (target: string, words: string[], options: { json?: boolean }) => {
+      const short_id = priorityTarget(target);
       const text = words.join(" ").trim();
       if (!text) fail("a correction needs words");
-      const c: PriorityCorrection = await apiPost(deps, "/cli/priorities/correct", { ...milestoneRef(target), text });
+      const c: PriorityCorrection = await apiPost(deps, "/cli/priorities/correct", { short_id, text });
       if (options.json) return console.log(JSON.stringify(c, null, 2));
-      console.log(`ok correction ${c._id} on ${target.toLowerCase()}: the next pass reads it`);
+      console.log(`ok correction ${c._id} on ${short_id}: the next pass reads it`);
     });
 
   pri

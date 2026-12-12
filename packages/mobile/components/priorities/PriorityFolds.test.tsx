@@ -24,7 +24,7 @@ mock.module('@/components/Themed', () => ({ Text: host('Text') }));
 const THEME = { text: '#111', textMuted: '#555', textDim: '#999', bgAlt: '#eee', yellow: '#b58900', border: '#ccc' };
 mock.module('@/constants/Theme', () => ({ CHROME_FONT_CAP: 1.2, useTheme: () => THEME, themedStyles: (build: (t: typeof THEME) => unknown) => build(THEME) }));
 mock.module('@/components/marks', () => ({ SessionStatusMark: host('SessionStatusMark') }));
-mock.module('@/components/priorities/MilestoneMark', () => ({ usePriorityActs: () => ({ openSession: () => {}, start: () => {} }) }));
+mock.module('expo-router', () => ({ useRouter: () => ({ push: () => {} }) }));
 mock.module('@/components/priorities/PrioritiesToolbar', () => ({ OwnerFace: host('OwnerFace'), WorkspaceMark: host('WorkspaceMark') }));
 
 type Glance = typeof import('@codecast/web/lib/priorityGlance');
@@ -45,15 +45,13 @@ beforeAll(async () => {
   glance = await import('@codecast/web/lib/priorityGlance');
 });
 
-const step = (key: string) => ({ key, title: `Step ${key}`, tier: 'critical' as const, tier_set_by: 'pass' as const, refs: [], done: false });
 const session = (id: string, state: string, over: Record<string, unknown> = {}) => ({
-  short_id: id, conversation_id: `conv-${id}`, title: `Session ${id}`, state, mine: true, workflow: false, why: ['mapped' as const], last_active_at: 0, ...over,
+  kind: 'session', id: `conv-${id}`, short_id: id, title: `Session ${id}`, state, session_state: state, mine: true, started_by_viewer: false, last_active_at: 0, ...over,
 });
-const link = (key: string, sessions: unknown[]) => ({ key, sessions, sessions_more: 0, plan: null, part_of: [], looks_done: false, correction_pending: false });
 function row(short_id: string, over: Record<string, unknown> = {}): PriorityRow {
   return {
     _id: `id-${short_id}`, short_id, title: `Title ${short_id}`, summary: '', status: 'active', rank: 1, person_pos: null, ai_rank: null, rank_source: 'ai',
-    status_set_by: 'pass', serves: null, steps: [], counts: { critical_done: 0, critical_total: 0 }, workspace: 'team:a', user_id: 'me', owner: 'Jason Benn',
+    status_set_by: 'pass', serves: null, items: [], counts: { critical_done: 0, critical_total: 0 }, workspace: 'team:a', user_id: 'me', owner: 'Jason Benn',
     owner_image: null, mine: true, first_seen_at: 0, last_active_at: 0, done_at: null, session_count: 0, session_count_more: false, sessions: [],
     correction_pending: false, ...over,
   } as PriorityRow;
@@ -69,9 +67,7 @@ const ITEMS: SectionItem[] = [
   item(row('m1', { rank: 1, title: 'Ship it' }), ['ws:team:a', 'ws:team:a/person:me']),
   item(row('m2', { rank: 2, title: 'Fix it' }), ['ws:team:a', 'ws:team:a/person:me']),
   head('ws:team:a/person:u-ashot', 'Ashot Petrosian'),
-  item(row('a1', { ...ASHOT, steps: [step('s1'), step('s2'), step('s3')], links: [
-    link('s1', [session('x', 'needs_you', { mine: false })]), link('s2', [session('y', 'working', { mine: false })]), link('s3', [session('z', 'working', { mine: false })]),
-  ] }), ['ws:team:a', 'ws:team:a/person:u-ashot']),
+  item(row('a1', { ...ASHOT, items: [session('x', 'needs_you', { mine: false }), session('y', 'working', { mine: false }), session('z', 'working', { mine: false })] }), ['ws:team:a', 'ws:team:a/person:u-ashot']),
   head('ws:team:b', 'Union', 1),
   item(row('u1', { workspace: 'team:b', title: 'Union one' }), ['ws:team:b']),
 ];
@@ -122,7 +118,7 @@ describe('folds on the phone', () => {
     expect(parts.map((p) => p.props.testID ?? p.type)).toEqual(['View', 'Text', 'priorities-heading-count', 'priorities-heading-rule', 'Feather']);
     expect(textOf(parts[1])).toBe('ASHOT PETROSIAN');
     expect(parts[3].props.style).toMatchObject({ flex: 1, height: 1 });
-    // Ashot has milestones needing him and working, and the heading counts none of them.
+    // Ashot has items needing him and working, and the heading counts none of them.
     expect(root.findAll((n) => String(n.props.testID ?? '').startsWith('priorities-state-count'))).toHaveLength(0);
     expect(root.findAllByProps({ testID: 'priorities-fold-summary' })).toHaveLength(0);
     // One button for a screen reader: its name and count, with no actions.
@@ -181,13 +177,13 @@ describe('folds on the phone', () => {
 
 describe('helping on on the phone', () => {
   const teammate = (id: string, n: number) => row(id, {
-    ...ASHOT, rank: n, title: `Theirs ${id}`, steps: [step('s1')],
-    links: [link('s1', [session(`h${id}`, 'working', { mine: false, started_by_viewer: true })])],
+    ...ASHOT, rank: n, title: `Theirs ${id}`,
+    items: [session(`h${id}`, 'working', { mine: false, started_by_viewer: true })],
   });
   const draw = (rows: PriorityRow[]) => render(<HelpingOn items={glance.helpingOn(rows, [], () => undefined)} />).root;
 
   test('absent when the viewer started nothing on a teammate\'s priority', () => {
-    const root = draw([row('m1'), row('a1', { ...ASHOT, steps: [step('s1')], links: [link('s1', [session('q', 'working', { mine: false })])] })]);
+    const root = draw([row('m1'), row('a1', { ...ASHOT, items: [session('q', 'working', { mine: false })] })]);
     expect(root.findAllByProps({ testID: 'priorities-helping-on' })).toHaveLength(0);
   });
 

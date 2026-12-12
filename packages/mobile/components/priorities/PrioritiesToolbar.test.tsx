@@ -1,15 +1,14 @@
 // The phone Priorities toolbar: one row, as web's. With nothing narrowing
 // the list the Filter face reads "Filter"; with anything on it names the
 // terms in web's order (lib/priorityFilters filterTerms) and its one × clears
-// them all, Show included. No chip row, pill or edge fade is drawn; hiding a
+// them all. No chip row, pill or edge fade is drawn; hiding a
 // workspace lives in the Filter sheet. Search opens a field across the row
 // and closes on submit or blur, its text staying on the Filter face. View
 // options is a sheet holding one line per priority (its dot while on) and
 // Collapse all while the list has headings. Group's words go before Sort's
-// when the row runs short. The Filter sheet opens on Show: Done and Polish
-// milestones, each with what it would add, whose presses write the view pref
-// (show_done, show_polish); its Clear all clears the filters and turns Show
-// off, and is offered while Show alone is on.
+// when the row runs short. The Filter sheet lists each facet, Items (an
+// open item's state) among them, each press writing the filters; its Clear
+// all clears them, and is offered only while something narrows the list.
 import { beforeAll, beforeEach, expect, mock, test } from 'bun:test';
 import React from 'react';
 
@@ -34,7 +33,7 @@ mock.module('@/lib/popups', () => ({
   shownPopup: (s: { queue: unknown[] }) => s.queue[0],
 }));
 mock.module('@/components/BottomSheet', () => ({ BottomSheet: host('BottomSheet') }));
-mock.module('@/components/marks', () => ({ SessionStatusMark: host('SessionStatusMark') }));
+mock.module('@/components/marks', () => ({ SessionStatusMark: host('SessionStatusMark'), TaskStatusMark: host('TaskStatusMark') }));
 
 type Instance = import('react-test-renderer').ReactTestInstance;
 let TestRenderer: typeof import('react-test-renderer');
@@ -53,14 +52,14 @@ beforeEach(() => { sheets.length = 0; });
 
 const A = 'team:alpha';
 const B = 'team:beta';
-const COUNTS = { listed: 0, total: 0, people: {}, workspaces: {}, statuses: {}, milestones: {}, critical: 0, plan: 0 } as any;
+const COUNTS = { listed: 0, total: 0, people: {}, workspaces: {}, statuses: {}, items: { needs_you: 2, working: 3, idle: 1, unstarted: 4 }, critical: 0, plan: 0 } as any;
 const ASHOT = { user_id: 'u-ashot', name: 'Ashot', image: null, mine: false };
 
 type Opts = {
   workspaces?: string[]; hidden?: string[]; off?: string[]; text?: string; filters?: Record<string, unknown>;
-  show?: { showDone: boolean; showPolish: boolean }; compact?: boolean; folds?: { allFolded: boolean; onToggle: () => void }; groupBy?: boolean;
+  compact?: boolean; folds?: { allFolded: boolean; onToggle: () => void }; groupBy?: boolean;
 };
-function render({ workspaces = [A], hidden = [], off = [], text = '', filters = {}, show = { showDone: false, showPolish: false }, compact = false, folds, groupBy = false }: Opts = {}) {
+function render({ workspaces = [A], hidden = [], off = [], text = '', filters = {}, compact = false, folds, groupBy = false }: Opts = {}) {
   const patches: unknown[] = [];
   const viewPatches: unknown[] = [];
   const controls = { workspaces: workspaces.map((key) => ({ key, name: key.slice(5), count: 1 })), showChips: workspaces.length > 1, showGroupBy: groupBy, groupByOptions: ['workspace_person', 'workspace', 'none'], showSectionHeadings: workspaces.length > 1 } as any;
@@ -68,7 +67,7 @@ function render({ workspaces = [A], hidden = [], off = [], text = '', filters = 
   let r!: import('react-test-renderer').ReactTestRenderer;
   TestRenderer.act(() => {
     r = TestRenderer.create(
-      <toolbar.PrioritiesToolbar controls={controls} view={{ groupBy: 'workspace_person', compact, collapsed: [], ...show }} groupBy="workspace_person" onChange={(p) => viewPatches.push(p)} filtering={filtering} off={off} counts={COUNTS} showCounts={{ done: 5, polish: 2 }} people={[ASHOT]} folds={folds} />,
+      <toolbar.PrioritiesToolbar controls={controls} view={{ groupBy: 'workspace_person', compact, collapsed: [] }} groupBy="workspace_person" onChange={(p) => viewPatches.push(p)} filtering={filtering} off={off} counts={COUNTS} people={[ASHOT]} folds={folds} />,
     );
   });
   return { root: r.root, patches, viewPatches };
@@ -90,15 +89,15 @@ test('one row with nothing narrowing it: Filter, Group, Sort, Search and View op
   expect(byTestID(root, 'priorities-collapse-all')).toHaveLength(0);
 });
 
-test("the Filter face names every term in web's order, and its × clears them all, Show included", () => {
+test("the Filter face names every term in web's order, and its × clears them all", () => {
   const { root, patches, viewPatches } = render({
-    workspaces: [A, B], hidden: [B], off: [B], text: ' eval ', filters: { people: ['u-ashot'], critical: true }, show: { showDone: true, showPolish: true },
+    workspaces: [A, B], hidden: [B], off: [B], text: ' eval ', filters: { people: ['u-ashot'], items: ['needs_you'], critical: true },
   });
-  expect(textOf(one(root, 'priorities-filter-face-text'))).toBe('‘eval’, Ashot, Open critical, alpha, Done, Polish');
-  expect(one(root, 'priorities-filter').props.accessibilityLabel).toBe('Filter: ‘eval’, Ashot, Open critical, alpha, Done, Polish');
+  expect(textOf(one(root, 'priorities-filter-face-text'))).toBe('‘eval’, Ashot, Needs you, Open critical, alpha');
+  expect(one(root, 'priorities-filter').props.accessibilityLabel).toBe('Filter: ‘eval’, Ashot, Needs you, Open critical, alpha');
   press(root, 'priorities-clear-filter');
-  expect(patches).toEqual([{ people: [], statuses: [], milestones: [], critical: false, plan: false, q: '', hidden: [] }]);
-  expect(viewPatches).toEqual([{ show_done: false, show_polish: false }]);
+  expect(patches).toEqual([{ people: [], statuses: [], items: [], critical: false, plan: false, q: '', hidden: [] }]);
+  expect(viewPatches).toEqual([]);
 });
 
 test('a one-workspace page whose workspace is remembered as hidden is not narrowed', () => {
@@ -187,19 +186,22 @@ function openSheet(root: Instance) {
   return one(root, 'priorities-filter-sheet');
 }
 
-test("the Filter sheet opens on Show: Done and Polish milestones, off, each with what it would add; a press writes the view pref", () => {
+test("the Filter sheet lists Status, Items and More, each option with its count; a press writes the filters", () => {
   const { root, patches, viewPatches } = render();
   const sheet = openSheet(root);
-  const options = sheet.findAll((n) => typeof n.type === 'string' && String(n.props.testID ?? '').startsWith('priorities-filter-option-'));
-  expect(options.slice(0, 2).map((o) => [o.props.testID, o.props.accessibilityLabel, o.props.accessibilityState.checked])).toEqual([
-    ['priorities-filter-option-show:done', 'Done milestones, 5', false],
-    ['priorities-filter-option-show:polish', 'Polish milestones, 2', false],
+  expect(textOf(sheet).includes('SHOW')).toBe(false);
+  const items = sheet.findAll((n) => typeof n.type === 'string' && String(n.props.testID ?? '').startsWith('priorities-filter-option-item:'));
+  expect(items.map((o) => [o.props.testID, o.props.accessibilityLabel, o.props.accessibilityState.checked])).toEqual([
+    ['priorities-filter-option-item:needs_you', 'Needs you, 2', false],
+    ['priorities-filter-option-item:working', 'Working, 3', false],
+    ['priorities-filter-option-item:idle', 'Idle, 1', false],
+    ['priorities-filter-option-item:unstarted', 'Not started, 4', false],
   ]);
-  expect(textOf(sheet).startsWith('SHOW')).toBe(true);
-  TestRenderer.act(() => { options[0]!.props.onPress(); options[1]!.props.onPress(); });
-  expect(viewPatches).toEqual([{ show_done: true }, { show_polish: true }]);
-  expect(patches).toEqual([]);
-  // Nothing narrows and nothing shows: no Clear all.
+  expect(one(root, 'priorities-filter-option-critical').props.accessibilityLabel).toBe('Open critical tasks, 0');
+  TestRenderer.act(() => { items[1]!.props.onPress(); });
+  expect(patches).toEqual([{ items: ['working'] }]);
+  expect(viewPatches).toEqual([]);
+  // Nothing narrows: no Clear all.
   expect(byTestID(root, 'priorities-filter-clear-all')).toHaveLength(0);
 });
 
@@ -208,14 +210,11 @@ test('the Filter sheet lists Workspace only while the page holds several', () =>
   expect(byTestID(openSheet(render({ workspaces: [A] }).root), `priorities-filter-option-ws:${A}`)).toHaveLength(0);
 });
 
-test('with Show on, the rows are checked, the face names them, and Clear all clears the filters and turns Show off', () => {
-  const { root, patches, viewPatches } = render({ show: { showDone: true, showPolish: true } });
-  expect(textOf(one(root, 'priorities-filter-face-text'))).toBe('Done, Polish');
+test('with an item filter on, its row is checked, the face names it, and Clear all clears the filters', () => {
+  const { root, patches } = render({ filters: { items: ['idle'] } });
+  expect(textOf(one(root, 'priorities-filter-face-text'))).toBe('Idle');
   openSheet(root);
-  expect(one(root, 'priorities-filter-option-show:done').props.accessibilityState.checked).toBe(true);
-  press(root, 'priorities-filter-option-show:done');
-  expect(viewPatches).toEqual([{ show_done: false }]);
+  expect(one(root, 'priorities-filter-option-item:idle').props.accessibilityState.checked).toBe(true);
   press(root, 'priorities-filter-clear-all');
-  expect(patches).toEqual([{ people: [], statuses: [], milestones: [], critical: false, plan: false, q: '', hidden: [] }]);
-  expect(viewPatches).toEqual([{ show_done: false }, { show_done: false, show_polish: false }]);
+  expect(patches).toEqual([{ people: [], statuses: [], items: [], critical: false, plan: false, q: '', hidden: [] }]);
 });

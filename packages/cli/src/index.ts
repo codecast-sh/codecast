@@ -17743,7 +17743,7 @@ work
   .option("--status <status>", "Initial status: a category (backlog, open, in_progress, in_review, done, dropped) or one of your team's statuses by name, e.g. today", "open")
   .option("--plan <plan_id>", "Plan short ID to associate this task with")
   .option("--parent <task_id>", "Nest this task under a parent task (e.g. ct-4102)")
-  .option("--under <id>", "File it under a task (its subtask), a plan (one of its tasks) or a priority (a new critical milestone): ct-N, pl-N or pri-N")
+  .option("--under <id>", "File it under a task (its subtask), a plan (one of its tasks) or a priority (one of its tasks, on its critical path when high or urgent): ct-N, pl-N or pri-N")
   .option("--human", "Put the task on the human's board — for work the human must see and manage (rare)")
   .option("--from-meeting", "This task came out of a meeting with people in it, not from your own work")
   .option("--from-call <call>", "The call this task was pulled from (cl-42, from `cast calls`); implies --from-meeting, and the task shows on the call's page")
