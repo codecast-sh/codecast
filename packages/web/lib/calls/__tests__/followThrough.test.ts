@@ -67,13 +67,13 @@ describe("followThrough", () => {
       action_items: ["Jason: ship the calls board", "Cam: pass the securities exam", "Samvit: take on paid ads"],
     };
     const task = { _id: "t1", short_id: "ct-5", from_call: "c1", title: "Samvit: take on paid ads", status: "open", created_at: 1 };
-    const pri = (over: Partial<CallPriorityRow>): CallPriorityRow => ({ _id: over.short_id!, title: "T", status: "active", rank: 1, user_id: "u-jason", owner: "Jason Benn", steps: [], ...over } as CallPriorityRow);
+    const pri = (over: Partial<CallPriorityRow>): CallPriorityRow => ({ _id: over.short_id!, title: "T", status: "active", rank: 1, user_id: "u-jason", owner: "Jason Benn", items: [], ...over } as CallPriorityRow);
     const board = pri({ short_id: "pri-1", title: "Calls board", rank: 2, call_items: [{ call: "c1", item: "jason: Ship the calls board" }] });
     const inbox = pri({ short_id: "pri-2", title: "Inbox", rank: 1, call_items: [{ call: "c1", item: "Jason: ship the calls board" }] });
-    const ads = pri({ short_id: "pri-3", title: "Ads", rank: 3, user_id: "u-sam", owner: "Samvit", steps: [{ key: "s1", title: "x", tier: "critical", tier_set_by: "pass", refs: [{ kind: "task", id: "ct-5" }], done: false }] });
+    const ads = pri({ short_id: "pri-3", title: "Ads", rank: 3, user_id: "u-sam", owner: "Samvit", items: [{ kind: "task", id: "t5", short_id: "ct-5", title: "Take on paid ads", status: "open", priority: "high", critical: true, state: "unstarted", last_active_at: 0, by: "pass" }] } as Partial<CallPriorityRow>);
     const elsewhere = pri({ short_id: "pri-4", title: "Other call", call_items: [{ call: "c2", item: "Jason: ship the calls board" }] });
 
-    test("each ask carries the priorities that took it up (its words cited, or its task on a milestone), best ranked first; the call lists those asks first by rank and names who is still allocating", () => {
+    test("each ask carries the priorities that took it up (its words cited, or its task among its items), best ranked first; the call lists those asks first by rank and names who is still allocating", () => {
       const samBoard = pri({ short_id: "pri-5", title: "Sam's board", rank: 4, user_id: "u-sam", owner: "Samvit", call_items: [{ call: "c1", item: "Jason: ship the calls board" }] });
       const [fc] = buildFollowThrough([call], [task], [], [], [board, inbox, ads, elsewhere, samBoard], { "u-jason": 2_000, "u-sam": 2_000, "u-cam": 500 });
       const byTitle = (t: string) => fc.items.find((i) => i.title.includes(t))!;
@@ -91,7 +91,7 @@ describe("followThrough", () => {
     test("ranks on two people's lists tie by the call's order; a done priority sorts with the asks on no list", () => {
       const first = pri({ short_id: "pri-6", rank: 2, user_id: "u-sam", owner: "Samvit", call_items: [{ call: "c1", item: "Cam: pass the securities exam" }] });
       const second = pri({ short_id: "pri-7", rank: 2, call_items: [{ call: "c1", item: "Jason: ship the calls board" }] });
-      const done = pri({ short_id: "pri-8", rank: null, status: "done", steps: [{ key: "s1", title: "x", tier: "critical", tier_set_by: "pass", refs: [{ kind: "task", id: "ct-5" }], done: true }] } as any);
+      const done = pri({ short_id: "pri-8", rank: null, status: "done", items: [{ kind: "task", id: "t5", short_id: "ct-5", title: "Take on paid ads", status: "done", priority: "high", critical: true, state: "done", last_active_at: 0, created_at: 0, by: "pass" }] } as any);
       const [fc] = buildFollowThrough([call], [task], [], [], [first, second, done], {});
       expect(fc.items.map((i) => i.title)).toEqual(["ship the calls board", "pass the securities exam", "Samvit: take on paid ads"]);
     });
@@ -107,7 +107,7 @@ describe("followThrough", () => {
       expect(standingOf({ priorities: [] })).toEqual({ owner: undefined, priority: null, others: [] });
     });
 
-    test("the chip's words: the rank, else why the priority holds none (done, idle, stashed, snoozed, finished by its work), and the line its label and +N tooltip spell out", () => {
+    test("the chip's words: the rank, else why the priority holds none (done, idle, stashed, snoozed; the server marks one done when its critical path finishes), and the line its label and +N tooltip spell out", () => {
       const counts = { critical_total: 0, critical_done: 0 } as CallPriorityRow["counts"];
       const at = (over: Partial<CallPriorityRow>) => pri({ short_id: "pri-9", title: "Ads", owner: "Ashot Petrosian", mine: false, counts, ...over });
       const cases: Array<[Partial<CallPriorityRow>, string, string]> = [
@@ -116,7 +116,6 @@ describe("followThrough", () => {
         [{ rank: null, status: "quiet" }, "· idle", "Ashot's idle priority: Ads"],
         [{ rank: null, status: "set_aside" }, "· stashed", "Ashot's stashed priority: Ads"],
         [{ rank: null, snoozed_until: Date.now() + 3_600_000 }, "· sleeping", "Ashot's sleeping priority: Ads"],
-        [{ rank: null, counts: { ...counts, critical_total: 2, critical_done: 2 } }, "· done", "Ashot's done priority: Ads"],
       ];
       for (const [over, place, line] of cases) expect([placeOf(at(over)), placeLine(at(over))]).toEqual([place, line]);
     });

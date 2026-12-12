@@ -1,14 +1,14 @@
 // /priorities with its keyboard focus, folds and helping-on strip wired in
 // (components/priorities/PrioritiesPage PrioritiesView), mounted in jsdom
 // under the real shortcut provider over list fixtures in two workspaces with
-// a teammate. Proves: j/k walk priorities and their drawn milestones in page
+// a teammate. Proves: j/k walk priorities and their drawn items in page
 // order, a folded heading is one stop that Enter unfolds, Enter on a priority
 // opens its page, Escape clears; a fold drops its rows, keeps its count, is
 // written to priorities_view.collapsed and survives a re-mount; a heading's
 // whole line is one fold button, name then count then its chevron last, the
 // name the only part that shrinks, 44px tall under a coarse pointer;
 // Collapse all / Expand all from View options; the helping-on strip lists a
-// session the viewer started on a teammate's milestone and is gone when none;
+// session the viewer started on a teammate's priority and is gone when none;
 // the focus survives a push that removes its row and a fold of its group;
 // the strip stays when the filters match no priority; a heading inside a
 // section counts its active priorities.
@@ -29,7 +29,7 @@ const { useLocation } = await import("react-router");
 const { ShortcutProvider } = await import("../../shortcuts");
 const { useInboxStore } = await import("../../store/inboxStore");
 const { PrioritiesView } = await import("./PrioritiesPage");
-const { HISTORY, links, mount, order, row, sess, step } = await import("../../test-helpers/prioritiesList");
+const { HISTORY, mount, order, row, sess, task } = await import("../../test-helpers/prioritiesList");
 
 const OTHER_TEAM = "team-aardvark";
 useInboxStore.getState().syncTable("teams", [
@@ -40,15 +40,12 @@ const TEAM = `team:${TEAM_ID}`;
 const AARD = `team:${OTHER_TEAM}`;
 const sam = { mine: false, user_id: "user-sam", owner: "Sam Teammate", owner_image: null, person_pos: null, ai_rank: null, rank_source: null };
 
-// The viewer: two in Degrade Co (the first draws two milestones, one working), one in Aardvark (sleeping). Sam: one in Degrade
-// Co whose first milestone has a session the viewer started, working.
-const MINE_1 = row(1, "Ship the redesign", 1, [step("s1", "Land it", "critical"), step("s2", "Write the notes", "critical")], { links: [links("s1", [sess("work1", "Redesign work", "working", 0)]), links("s2", [])] });
-const MINE_2 = row(2, "Cut eval spend", 2, [step("s1", "Drop the broker job", "critical")], { links: [links("s1", [])] });
-const MINE_3 = row(3, "Union launch", 1, [step("s1", "Pick a date", "critical")], { workspace: AARD, links: [links("s1", [sess("nap1", "Launch prep", "dormant", 3)])] });
-const SAM_5 = row(5, "Sharded engine", 1, [step("s1", "Shadow mode", "critical"), step("s2", "Soak", "critical")], {
-  ...sam,
-  mapped_links: [links("s1", [sess("help1", "Shadow mode help", "working", 0, { started_by_viewer: true, mine: true })]), links("s2", [])],
-});
+// The viewer: two in Degrade Co (the first draws two items, a working session first), one in Aardvark (sleeping). Sam: one in
+// Degrade Co with a session the viewer started, working.
+const MINE_1 = row(1, "Ship the redesign", 1, [sess("work1", "Redesign work", "working", 0), task("ct-12", "Write the notes", "open", "high")]);
+const MINE_2 = row(2, "Cut eval spend", 2, [task("ct-21", "Drop the broker job", "open", "high")]);
+const MINE_3 = row(3, "Union launch", 1, [sess("nap1", "Launch prep", "dormant", 3)], { workspace: AARD });
+const SAM_5 = row(5, "Sharded engine", 1, [sess("help1", "Shadow mode help", "working", 0, { started_by_viewer: true, mine: true }), task("ct-52", "Soak", "open", "high")], sam);
 const ROWS = [MINE_1, MINE_2, MINE_3, SAM_5];
 
 let location = "";
@@ -77,7 +74,7 @@ const focusedKeys = (c: Element) => [...c.querySelectorAll("[data-kb-focus]")].m
 const heading = (c: Element, key: string) => c.querySelector(`[role=heading][data-section="${key}"], [role=heading][data-workspace-label="${key}"], [role=heading][data-person-label="${key}"]`) as HTMLElement;
 const chevron = (h: Element) => h.querySelector("[data-fold-toggle]") as HTMLElement;
 
-test("j/k walk priorities and their drawn milestones in page order; Enter opens a priority; Escape clears", async () => {
+test("j/k walk priorities and their drawn items in page order; Enter opens a priority; Escape clears", async () => {
   const p = await page();
   const c = p.container;
   try {
@@ -85,17 +82,17 @@ test("j/k walk priorities and their drawn milestones in page order; Enter opens 
     const walk: string[] = [];
     for (let i = 0; i < 8; i++) { await press("j"); walk.push(focusedKeys(c)[0]!); }
     // Degrade Co (the active workspace): the viewer's two, then Sam's; then Aardvark.
-    expect(walk).toEqual(["row:pri-1", "ms:pri-1/s1", "ms:pri-1/s2", "row:pri-2", "ms:pri-2/s1", "row:pri-5", "ms:pri-5/s1", "ms:pri-5/s2"]);
+    expect(walk).toEqual(["row:pri-1", "it:pri-1/jx7work", "it:pri-1/ct-12", "row:pri-2", "it:pri-2/ct-21", "row:pri-5", "it:pri-5/jx7help", "it:pri-5/ct-52"]);
     // Exactly one element carries the focus, and it reads as an outline.
     expect(c.querySelectorAll("[data-kb-focus]")).toHaveLength(1);
     expect(c.querySelector("[data-kb-focus]")!.className).toContain("outline");
     await press("j"); await press("j");
-    expect(focusedKeys(c)).toEqual(["ms:pri-3/s1"]);
+    expect(focusedKeys(c)).toEqual(["it:pri-3/jx7nap1"]);
     await press("j"); // the end: it stays
-    expect(focusedKeys(c)).toEqual(["ms:pri-3/s1"]);
+    expect(focusedKeys(c)).toEqual(["it:pri-3/jx7nap1"]);
     for (let i = 0; i < 6; i++) await press("k");
     expect(focusedKeys(c)).toEqual(["row:pri-2"]);
-    // A milestone line carries it on its toggle; a row on its head.
+    // A row carries it on its head (an item on its line).
     expect(c.querySelector('[data-kb-focus="row:pri-2"]')!.hasAttribute("data-priority-head")).toBe(true);
     await press("Enter");
     expect(location).toBe("/priorities/pri-2");
@@ -106,36 +103,40 @@ test("j/k walk priorities and their drawn milestones in page order; Enter opens 
   }
 }, 60_000);
 
-test("after the sections, j walks the Completed timeline: each entry, then the polish it draws open, and a critical list once opened", async () => {
-  // Completed: every critical milestone done; one polish open, one done (drawn after the open one).
-  const done = row(4, "Fix laptop load", null, [step("s1", "Crash fix", "critical", true, { done_at: Date.now() - 3_600_000 }), step("p2", "Old polish", "polish", true), step("p1", "Faster boot", "polish")], {
-    links: [links("s1", []), links("p1", []), links("p2", [])],
-  });
+test("after the sections, j walks the Completed timeline: each entry, then its items once its list is opened; Enter opens what it is on", async () => {
+  // Completed: its one critical task done; a done one from days ago and an open low one beside it.
+  const done = row(4, "Fix laptop load", null, [
+    task("ct-41", "Crash fix", "done", "high", { last_active_at: Date.now() - 3_600_000 }),
+    task("ct-42", "Old polish", "done", "low", { last_active_at: Date.now() - 2 * 86_400_000 }),
+    task("ct-43", "Faster boot", "open", "low"),
+  ], { status: "done", done_at: Date.now() - 3_600_000 });
   const p = await page([...ROWS, done]);
   const c = p.container;
   try {
     expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5", "pri-3"]);
     expect(c.querySelector('[data-timeline-entry="pri-4"]')).not.toBeNull();
     for (let i = 0; i < 10; i++) await press("j");
-    expect(focusedKeys(c)).toEqual(["ms:pri-3/s1"]);
+    expect(focusedKeys(c)).toEqual(["it:pri-3/jx7nap1"]);
+    // Closed, the entry is one stop.
+    await press("j"); await press("j");
+    expect(focusedKeys(c)).toEqual(["row:pri-4"]);
+    // The entry's head carries the focus, inside the timeline.
+    expect(c.querySelector('[data-kb-focus="row:pri-4"]')!.closest("[data-timeline-entry]")).not.toBeNull();
+    // Opening its list makes its items stops: the open one, then the done ones, newest first.
+    await click(c.querySelector('[data-timeline-entry="pri-4"] [data-timeline-critical]'));
     const walk: string[] = [];
     for (let i = 0; i < 4; i++) { await press("j"); walk.push(focusedKeys(c)[0]!); }
-    expect(walk).toEqual(["row:pri-4", "ms:pri-4/p1", "ms:pri-4/p2", "ms:pri-4/p2"]);
-    // The entry's head carries the focus, inside the timeline.
-    await press("k"); await press("k");
-    expect(c.querySelector('[data-kb-focus="row:pri-4"]')!.closest("[data-timeline-entry]")).not.toBeNull();
-    // Opening its critical list makes those milestones stops too, before the polish.
+    expect(walk).toEqual(["it:pri-4/ct-43", "it:pri-4/ct-41", "it:pri-4/ct-42", "it:pri-4/ct-42"]);
+    await press("Enter");
+    expect(location).toBe("/tasks/ct-42");
+    for (let i = 0; i < 3; i++) await press("k");
+    expect(focusedKeys(c)).toEqual(["row:pri-4"]);
+    await press("Enter");
+    expect(location).toBe("/priorities/pri-4");
+    // Closing it takes its items out of the walk.
     await click(c.querySelector('[data-timeline-entry="pri-4"] [data-timeline-critical]'));
     await press("j");
-    expect(focusedKeys(c)).toEqual(["ms:pri-4/s1"]);
-    // Folding the polish takes its milestones out of the walk.
-    await click(c.querySelector('[data-timeline-entry="pri-4"] [data-section="polish"]'));
-    await press("j");
-    expect(focusedKeys(c)).toEqual(["ms:pri-4/s1"]);
-    await press("Escape"); await press("k");
-    expect(focusedKeys(c)).toEqual(["ms:pri-4/s1"]);
-    await press("k"); await press("Enter");
-    expect(location).toBe("/priorities/pri-4");
+    expect(focusedKeys(c)).toEqual(["row:pri-4"]);
   } finally {
     await p.unmount();
   }
@@ -295,21 +296,21 @@ test("no heading drawn: no Collapse all", async () => {
   }
 }, 60_000);
 
-test("helping on lists a session the viewer started on a teammate's milestone, and is gone when there is none", async () => {
+test("helping on lists a session the viewer started on a teammate's priority, and is gone when there is none", async () => {
   const p = await page();
   try {
     const strip = p.container.querySelector("[data-helping-on]")!;
     expect(strip).not.toBeNull();
     const items = [...strip.querySelectorAll("[data-helping-item]")];
     expect(items).toHaveLength(1);
-    expect(items[0].getAttribute("aria-label")).toBe("Sharded engine — Shadow mode — Shadow mode help — Working");
+    expect(items[0].getAttribute("aria-label")).toBe("Sharded engine — Shadow mode help — Working");
     // Above the sections, below the toolbar.
     const list = p.container.querySelector("[data-priority-list]")!;
     expect(strip.compareDocumentPosition(list) & window.Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   } finally {
     await p.unmount();
   }
-  const none = await page([MINE_1, MINE_2, MINE_3, { ...SAM_5, mapped_links: [links("s1", [sess("help1", "Sam's own", "working", 0, { mine: false })]), links("s2", [])] }]);
+  const none = await page([MINE_1, MINE_2, MINE_3, row(5, "Sharded engine", 1, [sess("help1", "Sam's own", "working", 0, { mine: false, started_by_viewer: false }), task("ct-52", "Soak", "open", "high")], sam)]);
   try {
     expect(none.container.querySelector("[data-helping-on]")).toBeNull();
   } finally {
@@ -327,19 +328,20 @@ test("the focus survives a push that removes its row, and a fold of its group mo
     await act(async () => { setRows([MINE_1, MINE_3, SAM_5]); });
     expect(focusedKeys(c)).toEqual(["row:pri-5"]);
     await press("j");
-    expect(focusedKeys(c)).toEqual(["ms:pri-5/s1"]);
+    expect(focusedKeys(c)).toEqual(["it:pri-5/jx7help"]);
+    expect(c.querySelector('[data-kb-focus="it:pri-5/jx7help"]')!.getAttribute("data-item")).toBe("jx7help");
     // Sam's group folds: the focus lands on its heading.
     await click(chevron(c.querySelector('[role=heading][data-person-label="user-sam"]')!));
     expect(focusedKeys(c)).toEqual([`head:ws:${TEAM}/person:user-sam`]);
     await press("k");
-    expect(focusedKeys(c)).toEqual(["ms:pri-1/s2"]);
+    expect(focusedKeys(c)).toEqual(["it:pri-1/ct-12"]);
   } finally {
     await p.unmount();
   }
 }, 60_000);
 
 test("helping on stays when the filters match no priority: it reads only the hidden workspaces", async () => {
-  setPref({ filters: { people: ["user-nobody"], statuses: [], milestones: [], critical: false, plan: false } });
+  setPref({ filters: { people: ["user-nobody"], statuses: [], items: [], critical: false, plan: false } });
   const p = await page();
   try {
     expect(order(p.container)).toEqual([]);
