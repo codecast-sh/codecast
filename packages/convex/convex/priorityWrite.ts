@@ -112,33 +112,73 @@ export async function doRetitle(ctx: Ctx, viewer: Id<"users">, shortId: string, 
 const UNRANKED = { person_pos: undefined, ai_rank: undefined };
 
 /**
- * Set aside leaves the ranking. Restore brings a set-aside or done priority
- * back active, last, as the pass's (lastPriorityKey): undoing the person's own done hands
- * the status back to the pass; reopening one the pass marked done is the
- * person's call, which the pass then keeps.
+ * Stash (set aside) leaves the ranking. Restore brings a stashed, quiet,
+ * sleeping or closed priority back: a sleeping or quiet one in the place it
+ * holds; any other active, last, as the pass's (lastPriorityKey). Undoing the
+ * person's own done hands the status back to the pass; reopening one the pass
+ * marked done or quiet is the person's call, which the pass then keeps.
  */
 export async function doSetAside(ctx: Ctx, viewer: Id<"users">, shortId: string, aside: boolean): Promise<Result<PriorityRow>> {
   const p = await owned(ctx, viewer, shortId);
   if ("error" in p) return p;
   const now = Date.now();
   if (aside) {
-    if (p.status !== "set_aside") await ctx.db.patch(p._id, { status: "set_aside", status_set_by: undefined, ...UNRANKED, updated_at: now });
+    if (p.status !== "set_aside" || p.snoozed_until != null) await ctx.db.patch(p._id, { status: "set_aside", status_set_by: undefined, snoozed_until: undefined, ...UNRANKED, updated_at: now });
     return echo(ctx, viewer, p._id);
   }
-  if (p.status !== "set_aside" && p.status !== "done") return { error: `${p.short_id} is ${p.status.replace("_", " ")}; only a set-aside or done priority is restored` };
+  if (p.status === "active") {
+    if (p.snoozed_until == null) return { error: `${p.short_id} is already active` };
+    await ctx.db.patch(p._id, { snoozed_until: undefined, updated_at: now });
+    return echo(ctx, viewer, p._id);
+  }
+  if (p.status === "merged") return { error: `${p.short_id} is merged; only a stashed, quiet, sleeping or done priority is restored` };
+  // A quiet one never left the ranking: it comes back to the place it holds.
+  if (p.status === "quiet") {
+    await ctx.db.patch(p._id, { status: "active", status_set_by: "person", updated_at: now });
+    return echo(ctx, viewer, p._id);
+  }
   const status_set_by = p.status === "done" && p.status_set_by !== "person" ? ("person" as const) : undefined;
-  await ctx.db.patch(p._id, { status: "active", status_set_by, done_at: undefined, person_pos: undefined, ai_rank: lastPriorityKey(await activeGroup(ctx, viewer, p.workspace)), updated_at: now });
+  await ctx.db.patch(p._id, {
+    status: "active", status_set_by, done_at: undefined, abandoned: undefined, archived: undefined, snoozed_until: undefined,
+    person_pos: undefined, ai_rank: lastPriorityKey(await activeGroup(ctx, viewer, p.workspace)), updated_at: now,
+  });
   return echo(ctx, viewer, p._id);
 }
 
-/** The person marks a priority done: it leaves the ranking, and the pass keeps it done. */
-export async function doPriorityDone(ctx: Ctx, viewer: Id<"users">, shortId: string): Promise<Result<PriorityRow>> {
+/**
+ * The person marks a priority done, or closes it unfinished (`abandon`): it
+ * leaves the ranking and the pass keeps it done; a closed one shows an ✕ in
+ * the Completed timeline.
+ */
+export async function doPriorityDone(ctx: Ctx, viewer: Id<"users">, shortId: string, abandon = false): Promise<Result<PriorityRow>> {
   const p = await owned(ctx, viewer, shortId);
   if ("error" in p) return p;
-  if (p.status !== "done" || p.status_set_by !== "person") {
+  if (p.status !== "done" || p.status_set_by !== "person" || !!p.abandoned !== abandon) {
     const now = Date.now();
-    await ctx.db.patch(p._id, { status: "done", status_set_by: "person", done_at: p.status === "done" ? p.done_at ?? now : now, ...UNRANKED, updated_at: now });
+    await ctx.db.patch(p._id, {
+      status: "done", status_set_by: "person", done_at: p.status === "done" ? p.done_at ?? now : now,
+      abandoned: abandon || undefined, snoozed_until: undefined, ...UNRANKED, updated_at: now,
+    });
   }
+  return echo(ctx, viewer, p._id);
+}
+
+/** Snooze an active priority until `until` (it keeps its rank and sleeps until then); null wakes it now. */
+export async function doSnooze(ctx: Ctx, viewer: Id<"users">, shortId: string, until: number | null): Promise<Result<PriorityRow>> {
+  const p = await owned(ctx, viewer, shortId);
+  if ("error" in p) return p;
+  if (p.status !== "active") return { error: `${p.short_id} is ${p.status.replace("_", " ")}; only an active priority sleeps` };
+  if (until != null && until <= Date.now()) return { error: "a snooze ends in the future" };
+  await ctx.db.patch(p._id, { snoozed_until: until ?? undefined, updated_at: Date.now() });
+  return echo(ctx, viewer, p._id);
+}
+
+/** Hide a done or closed priority from the Completed timeline, or show it again. */
+export async function doArchive(ctx: Ctx, viewer: Id<"users">, shortId: string, archived: boolean): Promise<Result<PriorityRow>> {
+  const p = await owned(ctx, viewer, shortId);
+  if ("error" in p) return p;
+  if (p.status !== "done") return { error: `${p.short_id} is ${p.status.replace("_", " ")}; only a done priority is hidden from the timeline` };
+  await ctx.db.patch(p._id, { archived: archived || undefined, status_set_by: "person", updated_at: Date.now() });
   return echo(ctx, viewer, p._id);
 }
 
@@ -156,6 +196,7 @@ export async function doUndoPriorityDone(ctx: Ctx, viewer: Id<"users">, shortId:
     status: prior.status,
     status_set_by: prior.status_set_by === "person" ? "person" : undefined,
     done_at: undefined,
+    abandoned: undefined,
     person_pos: prior.person_pos,
     ai_rank: prior.ai_rank,
     updated_at: Date.now(),
