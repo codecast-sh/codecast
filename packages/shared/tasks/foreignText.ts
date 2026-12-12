@@ -162,11 +162,6 @@ export function buildTaskSpawnPrompt(
   return typed ? `${typed}\n\n${lines.join("\n")}` : lines.join("\n");
 }
 
-/**
- * The lead above a task spawn prompt (buildTaskSpawnPrompt): "" when it has
- * none, null when the text is not one. The lead is the launcher's; the brief
- * under it is ours.
- */
 /** The lead the palette's Start fills in. Sent unedited, it is a press, not typing. */
 export const DEFAULT_TASK_LEAD = "lets do this task";
 
@@ -176,6 +171,11 @@ export function isTypedTaskLead(lead: string | null | undefined): boolean {
   return !!typed && typed !== DEFAULT_TASK_LEAD;
 }
 
+/**
+ * The lead above a task spawn prompt (buildTaskSpawnPrompt): "" when it has
+ * none, null when the text is not one. The lead is the launcher's; the brief
+ * under it is ours.
+ */
 export function taskSpawnLead(prompt: string): string | null {
   const text = prompt.trim();
   if (!/\nTask ID: \S+ · Priority: \S+$/.test(text)) return null;
