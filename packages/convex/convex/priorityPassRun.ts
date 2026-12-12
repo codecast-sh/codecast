@@ -525,6 +525,11 @@ export async function writePlan(
       const row = await mine(u.short_id);
       if (!row || row.status === "merged") continue;
       const patch: Partial<PriorityWrite> = { ...u.patch };
+      // A priority the person holds takes nothing new from the pass: only the rewrite of its words it needed (its title still guarded below).
+      if (personHeld(row)) {
+        if (!plan.rewritten.includes(row.short_id)) continue;
+        for (const k of Object.keys(patch) as Array<keyof PriorityWrite>) if (k !== "title" && k !== "summary") delete patch[k];
+      }
       // A merge survivor's carried place lands only where the person has not placed it since.
       if (row.person_pos != null) delete patch.person_pos;
       if (row.title_set_by === "person") delete patch.title;
@@ -577,7 +582,8 @@ export async function writePlan(
       // A filing across workspaces stands: no pass reads the other workspace's side of it (filedAcrossFrom).
       if (await filedAcrossFrom(ctx, conv, args.workspace)) continue;
       const target: Doc<"priorities"> | null = await ctx.db.get(priority);
-      if (!target || target.status === "merged") continue;
+      // Never onto one the person holds: a session filed there leaves the active list.
+      if (!target || target.status === "merged" || personHeld(target)) continue;
       await move(conv, priority);
       counts.mapped_sessions++;
     }
