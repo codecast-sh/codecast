@@ -4,10 +4,11 @@
 // web lib/prioritySections sectionItems), under the one-row toolbar of
 // Filter, Group and Sort faces, Search and View options
 // (components/priorities/PrioritiesToolbar). Each priority has its
-// title, its ⋯ and ten days of typing, then its first few open items (its
-// sessions, tasks and plans, best first: components/priorities/Items), "N
-// more" to its screen, and its done items folded under "N done". Each item
-// line opens its native screen.
+// title on one line (no day strip: a phone's width goes to the title) and
+// its ⋯, then its first few open items (its sessions, plans and critical
+// tasks, best first: components/priorities/Items), "N more" to its screen,
+// and one fold line, "4 done, 6 low priority". Each item line opens its
+// native screen.
 // Each group ends in its "Sleeping n" fold (snoozed, each saying when it
 // wakes; it wakes on time, hooks/usePriorityList) and its "Stashed n" fold
 // (stashed, and quiet ones idle since a date), and under every section
@@ -39,7 +40,7 @@ import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { useActiveWorkspaceKey } from '@codecast/web/hooks/useWorkspaceCollection';
 import { linkedSessionIds, usePriorityLiveStates } from '@codecast/web/hooks/usePriorityModels';
-import { LIST_DAYS, LIST_ITEMS, buildModels, lastDays, localDayKey, type PriorityModel } from '@codecast/web/lib/priorityList';
+import { LIST_DAYS, LIST_ITEMS, buildModels, lastDays, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { nextPassLabel } from '@codecast/web/lib/priorities';
 import { buildSections, pageControls, sectionItems, visibleCount, type SectionItem } from '@codecast/web/lib/prioritySections';
 import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, kindsOfModels, pageRows, peopleOf } from '@codecast/web/lib/priorityFilters';
@@ -51,7 +52,7 @@ import { PriorityFiltersProvider, usePriorityFiltersState, usePriorityList, useP
 import { CLEAR_ALL_FILTERS, hiddenByFiltersText, rowBadge } from '@/lib/prioritiesList';
 import { SessionStatusMark } from '@/components/marks';
 import { ObjectMissing, objectStyles } from '@/components/objects/ObjectParts';
-import { DayStrip, More, PendingMark, priorityMenuSheet, type OwnOf } from '@/components/priorities/PriorityParts';
+import { More, PendingMark, priorityMenuSheet, type OwnOf } from '@/components/priorities/PriorityParts';
 import { ItemList } from '@/components/priorities/Items';
 import { OwnerFace, PrioritiesToolbar } from '@/components/priorities/PrioritiesToolbar';
 import { Legend } from '@/components/priorities/Legend';
@@ -127,12 +128,10 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
   const workspaceNames = useMemo(() => Object.fromEntries((teams ?? []).map((t: any) => [`team:${t._id}`, String(t.name ?? 'Team')])), [teams]);
   const opts = useMemo(() => ({ activeWorkspace, hidden, workspaceNames }), [activeWorkspace, hidden, workspaceNames]);
   const days = useMemo(() => lastDays(LIST_DAYS, now), [now]);
-  const todayIndex = days.indexOf(localDayKey(now));
   const ids = useMemo(() => linkedSessionIds(all), [all]);
   // Needs you exactly when the phone's own inbox files a session under Needs You.
   const live = usePriorityLiveStates(ids, now, 'phone');
   const models = useMemo(() => buildModels(all, history, live, days), [all, history, live, days]);
-  const peak = useMemo(() => Math.max(1, ...models.flatMap((m) => m.counts)), [models]);
   // Each row's open items by live state (the inbox's verdict laid over the server's): the item facet and Needs you first.
   const kindsOf = useMemo(() => kindsOfModels(models), [models]);
   // Sections read the kinds only when an item filter or Needs you first asks, so a live mark moving re-lays nothing else.
@@ -160,7 +159,7 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
   const ownOf = useCallback<OwnOf>((row) => effectivePriorityOrder(rows.filter((r) => r.mine && r.workspace === row.workspace && r.status === 'active')), [rows]);
   const block = (r: PriorityRow, face: boolean) => {
     const m = byId.get(r.short_id);
-    return m ? <PriorityBlock key={r.short_id} model={m} days={days} todayIndex={todayIndex} peak={peak} now={now} own={ownOf} compact={view.compact} face={face} /> : null;
+    return m ? <PriorityBlock key={r.short_id} model={m} now={now} own={ownOf} compact={view.compact} face={face} /> : null;
   };
   const toggleFold = (key: string) => setOpenFolds((s) => {
     const next = new Set(s);
@@ -276,11 +275,8 @@ function EmptyList({ icon, title, action, onAction, testID, children }: { icon: 
 }
 
 /** Memoized: typing in the search field re-renders the list with every block's props unchanged. */
-const PriorityBlock = memo(function PriorityBlock({ model, days, todayIndex, peak, now, own, compact, face }: {
+const PriorityBlock = memo(function PriorityBlock({ model, now, own, compact, face }: {
   model: PriorityModel;
-  days: string[];
-  todayIndex: number;
-  peak: number;
   now: number;
   own: OwnOf;
   /** One line: the head alone. */
@@ -307,11 +303,10 @@ const PriorityBlock = memo(function PriorityBlock({ model, days, todayIndex, pea
         {face && <RNView style={styles.face}><OwnerFace row={row} /></RNView>}
         <RNView style={styles.headTitle}>
           <TouchableOpacity style={styles.titlePress} onPress={openPriority} accessibilityRole="link" testID={`priorities-open-${row.short_id}`}>
-            <RNText style={[styles.title, past && styles.pastTitle]} numberOfLines={compact ? 1 : 2}>{row.title}</RNText>
+            <RNText style={[styles.title, past && styles.pastTitle]} numberOfLines={1}>{row.title}</RNText>
           </TouchableOpacity>
           <More label={`More for ${row.title}`} onPress={menu} testID={`priorities-menu-${row.short_id}`} />
         </RNView>
-        <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={peak} />
       </RNView>
       {!compact && (past || pending) && (
         <RNView style={styles.badges}>
