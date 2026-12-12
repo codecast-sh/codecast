@@ -197,21 +197,24 @@ jobs:
     if: needs.code_paths.outputs.run_typecheck == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # The programs in .codecast/check.toml. A push to main checks them all in
-    # one job: its build info is never more than a push old, so the job takes
-    # about a minute. A pull request may start further from main, so it spreads
-    # them over three jobs of about equal cold time (web alone, ~200s). The
-    # free plan runs 20 jobs at once for the whole repository, and a wide
-    # matrix on every push to main left whole runs queued behind each other.
-    # A runner with no such cap sets the repository variable CI_WIDE to true
-    # (codecast's own pool, in .codecast/ci.toml [vars]) and runs the wide set
-    # on a push as well; every matrix below follows the same rule.
-    # mobile is left out: `cast check mobile` is its only check (see the
-    # contract test).
+    # The programs in .codecast/check.toml, in three jobs of about equal cold
+    # time (web alone, ~230s), on a push as on a pull request. Build info keeps
+    # a push that touches no Convex module near a minute, but a change to any
+    # Convex function changes the generated `api` type every other program
+    # imports, so web, cli, evals and sim are all checked again from scratch:
+    # in one job that was 575-782s, the longest job of 4 in 6 main runs on
+    # 2026-12-08. The other job matrices below narrow on a push to main (the
+    # free plan runs 20 jobs at once for the whole repository) and widen where
+    # the repository variable CI_WIDE is true (codecast's own pool, in
+    # .codecast/ci.toml [vars]). mobile is left out: `cast check mobile` is its
+    # only check (see the contract test).
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(github.event_name == 'push' && vars.CI_WIDE != 'true' && '[{"key":"all","programs":"web cli evals convex sim playground"}]' || '[{"key":"web","programs":"web"},{"key":"cli-evals","programs":"cli evals"},{"key":"convex-sim-playground","programs":"convex sim playground"}]') }}
+        include:
+          - { key: web, programs: web }
+          - { key: cli-evals, programs: cli evals }
+          - { key: convex-sim-playground, programs: convex sim playground }
     name: typecheck (${{ matrix.programs }})
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -228,10 +231,11 @@ jobs:
         with:
           path: ${{ runner.temp }}/tsbuildinfo
           key: tsbuildinfo-${{ matrix.key }}-${{ github.sha }}
-          # main saves the whole set under "all"; a pull request's group starts from it.
+          # The group's newest build info from main; until main has saved one,
+          # the whole set it saved under "all" when it ran a single job.
           restore-keys: |
-            tsbuildinfo-all-
             tsbuildinfo-${{ matrix.key }}-
+            tsbuildinfo-all-
 
       - name: Typecheck
         # web's program outgrew V8's default ~4 GB heap: on 2026-11-08 its tsc
