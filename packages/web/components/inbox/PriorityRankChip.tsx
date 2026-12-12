@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { Target, User } from "lucide-react";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
@@ -30,32 +30,6 @@ export function PriorityRankChip({ rank, sessionId, neutral = false, workspaceMa
   const teams = useInboxStore((s) => (rank.workspace ? s.teams : null));
   const viewerId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
   const mark = rank.workspace ? workspaceMarkOf(rank.workspace, teams, viewerId) : null;
-  const touch = useCoarsePointer();
-  const [sheet, setSheet] = useState(false);
-  const chip = (
-    <Link
-      href={priorityHref(rank.shortId, sessionId)}
-      data-priority-chip={rank.shortId}
-      aria-label={rankTitle(rank, mark)}
-      onClick={(e) => {
-        if (!touch || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-        e.preventDefault();
-        setSheet(true);
-      }}
-      className={`${badgeVariants({ variant: neutral ? "neutral" : "cyan" })} min-w-0 max-w-[14rem] gap-1 overflow-hidden no-underline hover:underline`}
-    >
-      <Mark id="inbox.priority_rank" quiet><Target className="size-3 shrink-0" aria-hidden /></Mark>
-      <span className="shrink-0 tabular-nums">#{rank.rank}</span>
-      {rank.title && <span className="min-w-0 truncate">{rank.title}</span>}
-      {mark && workspaceMark && (
-        <Mark id="inbox.priority_workspace" tinted quiet>
-          {mark.personal
-            ? <User className="size-3 shrink-0 text-sol-text-muted" aria-hidden />
-            : <TeamIcon icon={mark.icon} color={neutral ? null : mark.color} className="size-3 shrink-0" />}
-        </Mark>
-      )}
-    </Link>
-  );
   // The card it sits on selects its session on a click; nothing in the chip,
   // its hover card or its sheet (portals, which bubble through React) does.
   // The data attributes sit on the outermost element: the compact card's
@@ -69,11 +43,52 @@ export function PriorityRankChip({ rank, sessionId, neutral = false, workspaceMa
       className="inline-flex min-w-[4.5rem] shrink-[5]"
       onClick={(e) => e.stopPropagation()}
     >
-      <HoverCard card={<ChipCard shortId={rank.shortId} session={sessionId} />} className="w-80 overflow-hidden" triggerClassName="inline-flex min-w-0 max-w-full" disabled={touch}>
-        {chip}
-      </HoverCard>
-      {touch && sheet && <ChipSheet shortId={rank.shortId} session={sessionId} onClose={() => setSheet(false)} />}
+      <PriorityChipLink shortId={rank.shortId} sessionId={sessionId} neutral={neutral} label={rankTitle(rank, mark)} className="max-w-[14rem]">
+        <Mark id="inbox.priority_rank" quiet><Target className="size-3 shrink-0" aria-hidden /></Mark>
+        <span className="shrink-0 tabular-nums">#{rank.rank}</span>
+        {rank.title && <span className="min-w-0 truncate">{rank.title}</span>}
+        {mark && workspaceMark && (
+          <Mark id="inbox.priority_workspace" tinted quiet>
+            {mark.personal
+              ? <User className="size-3 shrink-0 text-sol-text-muted" aria-hidden />
+              : <TeamIcon icon={mark.icon} color={neutral ? null : mark.color} className="size-3 shrink-0" />}
+          </Mark>
+        )}
+      </PriorityChipLink>
     </span>
+  );
+}
+
+/**
+ * A priority chip's badge and what pressing it does, for any chip that names a priority (this rank chip, the calls
+ * board's owner and rank): a cyan badge (grey when `neutral`) linking to the priority's page, where a mouse hovers
+ * for the priority's card and a finger taps for the same card as a sheet. `children` is what the badge says; `label`
+ * spells it out for a screen reader.
+ */
+export function PriorityChipLink({ shortId, sessionId, neutral = false, label, className = "", children }: {
+  shortId: string; sessionId?: string; neutral?: boolean; label: string; className?: string; children: ReactNode;
+}) {
+  const touch = useCoarsePointer();
+  const [sheet, setSheet] = useState(false);
+  return (
+    <>
+      <HoverCard card={<ChipCard shortId={shortId} session={sessionId} />} className="w-80 overflow-hidden" triggerClassName="inline-flex min-w-0 max-w-full" disabled={touch}>
+        <Link
+          href={priorityHref(shortId, sessionId)}
+          data-priority-chip={shortId}
+          aria-label={label}
+          onClick={(e) => {
+            if (!touch || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+            e.preventDefault();
+            setSheet(true);
+          }}
+          className={`${badgeVariants({ variant: neutral ? "neutral" : "cyan" })} min-w-0 gap-1 overflow-hidden no-underline hover:underline ${className}`}
+        >
+          {children}
+        </Link>
+      </HoverCard>
+      {touch && sheet && <ChipSheet shortId={shortId} session={sessionId} onClose={() => setSheet(false)} />}
+    </>
   );
 }
 

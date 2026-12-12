@@ -1,22 +1,21 @@
 // What came of each call: its asks (the summary's action items and the tasks
 // pulled from it), and for each one who picked it up and where it stands.
 // Pure, over store rows, so the calls page derives it at render and a task
-// moving anywhere moves its row here at once. A call's asks are grouped under
-// the priority each one serves (a priority holds the tasks that carry it out),
-// and a call names the people whose priorities pass is still reading it.
+// moving anywhere moves its row here at once. Each ask carries the priorities
+// that took it up, and a call lists first the asks on someone's list; a call
+// names the people whose priorities pass is still reading it.
 
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
+import { firstName } from "../../components/calls/speakers";
+import { statusOf } from "../priorityFilters";
 
 export type FollowStage = "unfiled" | "guessed" | "filed" | "working" | "deciding" | "review" | "done" | "dropped";
 
 /** Left to right, the way an ask travels. */
 export const FOLLOW_STAGES: FollowStage[] = ["unfiled", "guessed", "filed", "working", "deciding", "review", "done"];
 
-/** What the board reads off a priority (shared/contracts PriorityRow). */
-export type CallPriorityRow = Pick<PriorityRow, "_id" | "short_id" | "title" | "status" | "rank" | "user_id" | "owner" | "steps" | "call_items">;
-
-/** A call's asks that serve one priority, or (priority null) the ones no priority took up. */
-export type FollowGroup = { priority: CallPriorityRow | null; items: FollowItem[] };
+/** What the board reads off a priority (shared/contracts PriorityRow); mine, counts and snoozed_until say why one holds no rank (statusOf). */
+export type CallPriorityRow = Pick<PriorityRow, "_id" | "short_id" | "title" | "status" | "rank" | "user_id" | "owner" | "steps" | "call_items" | "mine" | "counts" | "snoozed_until">;
 
 export type FollowItem = {
   key: string;
@@ -42,11 +41,14 @@ export type FollowCall = {
   items: FollowItem[];
   sweepDocs: any[];
   counts: Record<FollowStage, number>;
-  /** The asks under each person's priority that took them up, owner by owner and by rank, then the ones no priority took up. */
-  groups: FollowGroup[];
   /** The people on the call whose priorities pass has not read it yet. */
   allocating: string[];
 };
+
+/** Whose an ask is and where it stands on their list: `priority` is the best-ranked priority that took it up (its
+ *  owner is the owner shown, since it is on their list), `others` each other person's best one, and with no
+ *  priority the owner is its task's assignee, else whom the summary asked it of. */
+export type FollowStanding = { owner?: string; priority: CallPriorityRow | null; others: CallPriorityRow[] };
 
 const STOP = new Set(
   "the and for with that this from into about what when then them they their have will should would could make take each look check start keep after before also just like more some than over onto your ours".split(" "),
@@ -151,27 +153,35 @@ export function stillAllocating(call: any, userId: string, readTo: Record<string
   return landed !== null && landed > cursor && !!(call.summary?.trim() || call.action_items?.length);
 }
 
-/** Owner by owner, each one's priorities by rank: ranks on two people's lists don't compare. */
-const byOwnerThenRank = (a: CallPriorityRow, b: CallPriorityRow) => a.owner.localeCompare(b.owner) || byRank(a, b);
+/** One ask's standing (FollowStanding). */
+export function standingOf(item: Pick<FollowItem, "priorities" | "task" | "askedOf">): FollowStanding {
+  // item.priorities is best ranked first, so each owner's first is their best.
+  const best = new Map<string, CallPriorityRow>();
+  for (const p of item.priorities) if (!best.has(String(p.user_id))) best.set(String(p.user_id), p);
+  const [priority = null, ...others] = best.values();
+  return { owner: priority?.owner ?? item.task?.assignee_info?.name ?? item.askedOf, priority, others };
+}
 
-/** A call's asks under each person's best-ranked priority that took it up (an ask two people's lists took up shows under
- *  both), grouped owner by owner, then the asks no priority took up. */
-function groupItems(items: FollowItem[]): FollowGroup[] {
-  const groups = new Map<string, FollowGroup>();
-  const loose: FollowItem[] = [];
-  for (const it of items) {
-    const owners = new Set<string>();
-    // it.priorities is best ranked first, so each owner's first is their best.
-    for (const p of it.priorities) {
-      if (owners.has(String(p.user_id))) continue;
-      owners.add(String(p.user_id));
-      if (groups.has(p._id)) groups.get(p._id)!.items.push(it);
-      else groups.set(p._id, { priority: p, items: [it] });
-    }
-    if (owners.size === 0) loose.push(it);
-  }
-  const ranked = [...groups.values()].sort((a, b) => byOwnerThenRank(a.priority!, b.priority!));
-  return loose.length ? [...ranked, { priority: null, items: loose }] : ranked;
+/** Why a priority holds no rank, by statusOf: an active one with no rank is snoozed (sleeping), or completed by its work. */
+const STATUS_WORDS: Record<string, string> = { completed: "done", quiet: "idle", set_aside: "stashed", active: "sleeping" };
+const statusWord = (p: CallPriorityRow) => {
+  const s = statusOf(p) ?? p.status;
+  return STATUS_WORDS[s] ?? s;
+};
+
+/** Where a priority stands on its owner's list, as its chip says it: "#2", or why it holds no rank ("· done"). */
+export const placeOf = (p: CallPriorityRow) => (p.rank != null ? `#${p.rank}` : `· ${statusWord(p)}`);
+
+/** The chip spelled out, for its label and the "+N" tooltip: "Samvit's priority #2: Evals", "Ashot's done priority: Ads". */
+export const placeLine = (p: CallPriorityRow) =>
+  p.rank != null ? `${firstName(p.owner)}'s priority #${p.rank}: ${p.title}` : `${firstName(p.owner)}'s ${statusWord(p)} priority: ${p.title}`;
+
+/** A call's asks with the ones on someone's active list first, best rank first (ranks on two people's lists tie by
+ *  the call's order); every other ask keeps the call's order. A call folds after a few asks, so this keeps what
+ *  someone ranked in sight. */
+export function rankedFirst(items: FollowItem[]): FollowItem[] {
+  const rank = (it: FollowItem) => it.priorities[0]?.rank ?? RANKED_LAST;
+  return items.map((it, n) => ({ it, n })).sort((a, b) => rank(a.it) - rank(b.it) || a.n - b.n).map((x) => x.it);
 }
 
 /** The sweep docs' titles name the calls they read: "cl-176 to cl-180",
@@ -243,6 +253,6 @@ export function buildFollowThrough(
     for (const it of items) counts[it.stage]++;
     const num = Number(/^cl-(\d+)$/.exec(call.short_id ?? "")?.[1]);
     const allocating = (call.participants ?? []).filter((p: any) => p?.id && stillAllocating(call, String(p.id), readTo)).map((p: any) => String(p.name ?? ""));
-    return { call, items, sweepDocs: Number.isFinite(num) ? docsByCall.get(num) ?? [] : [], counts, groups: groupItems(items), allocating };
+    return { call, items: rankedFirst(items), sweepDocs: Number.isFinite(num) ? docsByCall.get(num) ?? [] : [], counts, allocating };
   });
 }
