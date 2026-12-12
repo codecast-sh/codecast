@@ -26,7 +26,7 @@ import { HoverCardClose } from "../../lib/hoverCardsOff";
 import { Mark } from "../Mark";
 import { taskVisual } from "../TaskStatusBadge";
 import { taskStatusMarkId } from "../../lib/marks/work";
-import { useEntityResolution } from "../../lib/entityDisplay";
+import { useSessionLabel } from "../../hooks/useSessionLabel";
 import { RANK_COLUMN, ageLabel, itemAgeAt, sessionRowStatus, type ItemLine, type PriorityModel } from "../../lib/priorityList";
 import { itemsTimeline } from "../../lib/priorityTimeline";
 import { rowActivity } from "../../lib/railActivity";
@@ -257,16 +257,6 @@ function ItemTitle({ item, quiet }: { item: ItemLine; quiet?: boolean }) {
       {label}
     </span>
   );
-}
-
-/** A workflow step's title as what it works on: "Review · ct-9 tidy" reads "Review: <task title>", never its id. Other items keep their titles. */
-export function useSessionLabel(item: ItemLine): string {
-  const m = item.kind === "session" ? /^([A-Z][A-Za-z]+) · ((?:ct|pl)-\d+)\s*(.*)$/.exec(item.title) : null;
-  const ref = useEntityResolution(m?.[2] ?? "", m ? (m[2].startsWith("pl-") ? "plan" : "task") : undefined);
-  if (item.kind !== "session") return item.title || item.short_id;
-  if (!m) return item.title || "Untitled session";
-  const named = (ref.entity as { title?: string } | null)?.title;
-  return `${m[1]}: ${named || m[3] || "work"}`;
 }
 
 /** What a line says after its title: a plan its progress, a session or a task its age (a session's last activity, a task's making). Its state is its icon's. */

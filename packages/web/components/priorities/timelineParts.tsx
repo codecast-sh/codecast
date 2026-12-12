@@ -12,7 +12,7 @@ import type { TimelineCounts } from "../../lib/priorityTimeline";
 import { cn } from "../../lib/utils";
 
 const LABEL = "text-mark font-semibold uppercase tracking-wide tabular-nums text-sol-text-dim";
-export const GREEN = "var(--sol-green)";
+const GREEN = "var(--sol-green)";
 
 /** "Completed", this week's and this month's counts, and a bar per day for the last seven (today last). */
 export function TimelineHeader({ timeline, layout }: { timeline: TimelineCounts; layout: ListLayout }) {
