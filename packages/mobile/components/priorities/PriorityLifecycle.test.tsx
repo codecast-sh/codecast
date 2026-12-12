@@ -23,7 +23,6 @@ const palette = new Proxy({}, { get: (_t, k) => (k === 'green' ? '#859900' : `co
 mock.module('@/constants/Theme', () => ({ CHROME_FONT_CAP: 1.2, useTheme: () => palette, themedStyles: (build: (t: unknown) => unknown) => build(palette) }));
 mock.module('@/constants/fonts', () => ({ codeFont: 'mono' }));
 mock.module('@/components/marks', () => ({ SessionStatusMark: host('SessionStatusMark'), TaskStatusMark: host('TaskStatusMark') }));
-mock.module('@/components/priorities/MilestoneMark', () => ({ MilestoneMark: host('MilestoneMark'), usePriorityActs: () => ({ openSession: () => {}, start: () => {} }) }));
 mock.module('@/components/priorities/PrioritiesToolbar', () => ({ OwnerFace: host('OwnerFace'), WorkspaceMark: host('WorkspaceMark') }));
 mock.module('./PrioritiesToolbar', () => ({ OwnerFace: host('OwnerFace'), WorkspaceMark: host('WorkspaceMark') }));
 mock.module('@/lib/solColor', () => ({ solColor: () => '#859900', mixColor: (c: string) => c }));
