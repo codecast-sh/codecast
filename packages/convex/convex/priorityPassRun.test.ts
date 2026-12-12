@@ -2,7 +2,7 @@
 // priorityPassInputs.ts): what it reads stays inside one person's workspace
 // and after its cursor, it skips where the feature is off, a failed reply
 // leaves the cursor where it was, what it writes is that person's alone, and
-// the person's own places and tiers survive the next pass.
+// the person's own places survive the next pass.
 import { afterEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import type { MergePlan } from "./lib/priorityPass";
 import { LATE_MARGIN_MS, sessionNames } from "./priorityPassInputs";
@@ -153,7 +153,7 @@ describe("runPass", () => {
     expect(last.cursor_at).toBeGreaterThan(w.now - LATE_MARGIN_MS - 60_000);
   });
 
-  test("creates pri-N rows and maps the session; the person's tier survives the next pass", async () => {
+  test("creates pri-N rows and maps the session, with no step key; the next pass updates the row it made", async () => {
     const w = await world();
     await w.send(w.ana, w.teamConv, w.now - 2 * H, "get grader faults under ten percent");
     model.reply = () => JSON.stringify({ priorities: [proposal()], unassigned: [] });
@@ -163,10 +163,9 @@ describe("runPass", () => {
     expect(created).toMatchObject({ short_id: "pri-1", user_id: w.ana, workspace: w.team, title: "Trusted evals", status: "active", ai_rank: 1 });
     expect(created.person_pos).toBeUndefined();
     expect(created.steps).toEqual([{ key: "s1", title: "Grader faults under 10%", tier: "critical", tier_set_by: "pass", refs: [{ kind: "session", id: "jx7team" }], done: false }]);
-    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: created._id, priority_step_key: "s1" });
+    const mapped = await w.conversation(w.teamConv);
+    expect([mapped?.priority_id, mapped?.priority_step_key]).toEqual([created._id, undefined]);
 
-    // The person moves its step to polish.
-    await w.t.run((ctx) => ctx.db.patch(created._id, { steps: [{ ...created.steps[0], tier: "polish", tier_set_by: "person" }] }));
     // Stamped below the cursor but landing after the first pass: the overlap reads it.
     await w.send(w.ana, w.teamConv, w.now - 8 * 60_000, "grader faults at nine percent");
     model.reply = (prompt) => {
@@ -175,8 +174,8 @@ describe("runPass", () => {
     };
     expect((await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team })).status).toBe("ok");
     const [after] = await w.priorities();
-    expect(after).toMatchObject({ short_id: "pri-1", summary: "Under ten percent" });
-    expect(after.steps[0]).toMatchObject({ key: "s1", tier: "polish", tier_set_by: "person" });
+    expect(after).toMatchObject({ _id: created._id, short_id: "pri-1", summary: "Under ten percent" });
+    expect(await w.priorities()).toHaveLength(1);
   });
 });
 
@@ -204,7 +203,8 @@ describe("a short id other conversations share", () => {
     model.reply = mapTo(shortId);
     expect((await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team })).status).toBe("ok");
     const [created] = await w.priorities();
-    expect(await w.conversation(mine!)).toMatchObject({ priority_id: created._id, priority_step_key: "s1" });
+    const mapped = await w.conversation(mine!);
+    expect([mapped?.priority_id, mapped?.priority_step_key]).toEqual([created._id, undefined]);
     expect((await w.conversation(theirs!)).priority_id).toBeUndefined();
     // Stored as a prefix of Ana's id that Carl's does not share, so a later read lands on hers.
     const stored = created.steps[0].refs[0].id;
@@ -746,19 +746,20 @@ describe("applyPlan", () => {
     expect((await w.runs()).at(-1)).toMatchObject({ status: "ok", cursor_at: 5 });
   });
 
-  test("a teammate's session started on a milestone stays there through the owner's pass, which never reads it", async () => {
+  test("a teammate's session started on a priority stays there through the owner's pass, which never reads it", async () => {
     const w = await world();
     await w.send(w.ana, w.teamConv, w.now - 2 * H, "get grader faults under ten percent");
     model.reply = () => JSON.stringify({ priorities: [proposal()], unassigned: [] });
     expect((await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team })).status).toBe("ok");
     const [p] = await w.priorities();
-    // Ben starts a session from Ana's milestone.
-    expect(await w.t.run((ctx) => linkFromStart(ctx, w.ben, w.benConv, p.short_id, "s1"))).toBe(true);
+    // Ben starts a session from Ana's priority.
+    expect(await w.t.run((ctx) => linkFromStart(ctx, w.ben, w.benConv, p.short_id))).toBe(true);
     await w.send(w.ana, w.teamConv, w.now - 8 * 60_000, "grader faults at nine percent");
     model.reply = () => JSON.stringify({ priorities: [proposal({ short_id: "pri-1" })], unassigned: [] });
     expect((await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team })).status).toBe("ok");
     expect(model.prompts.at(-1)).not.toContain("jx7ben");
-    expect(await w.conversation(w.benConv)).toMatchObject({ priority_id: p._id, priority_step_key: "s1", priority_set_by: "link" });
+    const bens = await w.conversation(w.benConv);
+    expect([bens?.priority_id, bens?.priority_set_by, bens?.priority_step_key]).toEqual([p._id, "link", undefined]);
     expect((await w.priorities())[0].needs_rewrite).toBeUndefined();
     // Once Ben makes it private it leaves the workspace, and the next pass lets it go.
     await w.t.run((ctx) => ctx.db.patch(w.benConv, { is_private: true, team_visibility: "private" }));

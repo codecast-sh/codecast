@@ -10,9 +10,8 @@ import { accessStampFor, accessStampFromDoc, authorizedFor, heldKeysFor, parseWo
 import { teamHasFeature, workspaceHasFeature } from "./teamFeatureGuard";
 import { sessionVisibility, type SessionVisibility } from "./prioritySessionVisibility";
 import { teamOwnershipJudge } from "../sessionOwners";
-import type { PriorityRef, PriorityStep } from "@codecast/shared/contracts/priorities";
+import type { PriorityLinkRef } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "../_generated/dataModel";
-import { findConversationByAnyRefWhere } from "../conversationSessionLookup";
 import { canReadCall } from "../callReads";
 
 export const FEATURE = "priorities" as const;
@@ -44,15 +43,13 @@ export const ACCESS_SESSIONS_WIDE = 50;
  */
 export const ACCESS_WIDEN_BUDGET = 800;
 /**
- * The most milestone refs (sessions, tasks, pull requests) a list judges for
- * teammates' priorities (Reader.stepsFor), each costing a read or two.
- * Teammates' milestones each naming many sessions took a list past Convex's
- * read cap (19k calls on a Union-shaped list); once it is spent a ref counts
- * as not shown (failing closed), so a milestone known only from sessions is
- * hidden, and its row says so (milestones_cut). listFor judges
- * in rank order (every #1, then each #2), so the budget runs out on the
- * lowest-ranked. Only a list sets it: one priority's page, its header and a
- * Start judge every ref.
+ * The most links (tasks and plans) a list judges for teammates' priorities
+ * (Reader.refsFor), each costing a read or two, so many teammates' links
+ * cannot take a list past Convex's read cap; once it is spent a link counts
+ * as not shown (failing closed), and its row says so (items_cut). listFor
+ * judges in rank order (every #1, then each #2), so the budget runs out on
+ * the lowest-ranked. Only a list sets it: one priority's page and a Start
+ * judge every link.
  */
 export const REF_JUDGE_BUDGET = 400;
 /** The windows a judgment reads in turn, `first` before them (each goes on from the last: Reader.sessionsOf). */
@@ -103,7 +100,7 @@ export type Reader = {
    * else someone holding its workspace key, while it needs no rewrite, who
    * can read the call it was pulled from (`from_call`: the people in the
    * meeting saw it made) while it is still as created there (`pass_at` 0: no
-   * pass has written it, so its title, summary and milestones hold nothing
+   * pass has written it, so its title and summary hold nothing
    * from the owner's sessions), or, in a team, sees at least one of the
    * owner's own newest TEAMMATE_SESSIONS sessions on it listed to that team
    * (a teammate's session on it never counts). Judged once a call per priority, looking further back within the call's ACCESS_WIDEN_BUDGET.
@@ -112,12 +109,10 @@ export type Reader = {
    * positionOf) whose sessions nothing else reads; the verdict is the same.
    */
   canRead: (p: Priority, narrow?: boolean) => Promise<boolean>;
-  /** The priority's steps as the viewer may see them (stepsFor). */
-  stepsFor: (p: Priority) => Promise<PriorityStep[]>;
-  /** A step's session ref as the priority owner's own conversation, resolved once a call for stepsFor and links alike. */
-  ownedConv: (ref: string, owner: string) => Promise<Doc<"conversations"> | null>;
-  /** A ref budget (readerFor `refBudget`) ran out on this priority's steps, so some of its milestones went unjudged. */
-  stepsCut: (p: Priority) => boolean;
+  /** The priority's links as the viewer may see them (refsFor). */
+  refsFor: (p: Priority) => Promise<PriorityLinkRef[]>;
+  /** A ref budget (readerFor `refBudget`) ran out on this priority's links, so some went unjudged. */
+  refsCut: (p: Priority) => boolean;
 };
 
 export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget?: number } = {}): Promise<Reader> {
@@ -204,79 +199,36 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget
     return judged.get(key)!;
   };
 
-  // A step ref shown to a teammate: a session listed to them, a task they can read, a pull request or commit in a repository of the team's.
-  // The ref was stored unshared then (storedSessionId), so oldest first.
-  const ownedConvs = new Map<string, Promise<Doc<"conversations"> | null>>();
-  const ownedConv = (ref: string, owner: string) => {
-    const key = `${owner} ${ref}`;
-    if (!ownedConvs.has(key)) ownedConvs.set(key, findConversationByAnyRefWhere(ctx, ref, (c) => String(c.user_id) === owner, (c) => c._creationTime));
-    return ownedConvs.get(key)!;
-  };
+  // A link shown to a teammate: a task or a plan they can read.
   const shown = new Map<string, Promise<boolean>>();
-  const repositories = new Map<string, Promise<boolean>>();
   let refsLeft = opts.refBudget ?? Infinity;
   let refused = 0;
   const cutIds = new Set<string>();
-  const repoOf = (ref: PriorityRef) => ref.id.split(ref.kind === "pr" ? "#" : "@")[0];
-  const refShown = (ref: PriorityRef, teamId: string | null, owner: string) => {
-    const key = `${ref.kind}:${ref.id}:${owner}`;
+  const refShown = (ref: PriorityLinkRef) => {
+    const key = `${ref.kind}:${ref.id}`;
     if (!shown.has(key)) {
-      // A pull request or commit in a repository already answered reads nothing, so it spends nothing.
-      const free = (ref.kind === "pr" || ref.kind === "commit") && repositories.has(`${teamId}|${repoOf(ref)}`);
-      if (!free) {
-        if (refsLeft <= 0) {
-          refused++;
-          return Promise.resolve(false);
-        }
-        refsLeft--;
+      if (refsLeft <= 0) {
+        refused++;
+        return Promise.resolve(false);
       }
+      refsLeft--;
       shown.set(key, (async () => {
-        if (ref.kind === "session") {
-          const conv = await ownedConv(ref.id, owner);
-          return !!conv && (await listed(conv));
-        }
-        if (ref.kind === "task") {
-          const task = await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", ref.id)).first();
-          return !!task && authorizedFor(await accessStampFor(ctx, "tasks", task), String(viewer), held);
-        }
-        const repository = repoOf(ref);
-        if (!teamId || !repository) return false;
-        // One answer per repository: a milestone's pull requests and commits mostly share one.
-        const repoKey = `${teamId}|${repository}`;
-        if (!repositories.has(repoKey)) {
-          repositories.set(repoKey, (async () => {
-            for (const table of ["pull_requests", "commits"]) {
-              if (await ctx.db.query(table).withIndex("by_team_repository", (q: any) => q.eq("team_id", teamId).eq("repository", repository)).first()) return true;
-            }
-            return false;
-          })());
-        }
-        return await repositories.get(repoKey)!;
+        const table = ref.kind === "task" ? "tasks" : "plans";
+        const row = await ctx.db.query(table).withIndex("by_short_id", (q: any) => q.eq("short_id", ref.id)).first();
+        return !!row && authorizedFor(await accessStampFor(ctx, table, row), String(viewer), held);
       })());
     }
     return shown.get(key)!;
   };
-  /**
-   * No one sees a step the person dropped (a tombstone only the pass reads).
-   * The owner sees every other step whole. A teammate sees each step's refs
-   * they may read, and not at all a step whose refs were all sessions none of
-   * which is listed to them (its title came from work they cannot see).
-   */
-  const stepsFor = async (p: Priority): Promise<PriorityStep[]> => {
-    if (String(p.user_id) === String(viewer)) return p.steps.filter((s) => !s.dropped);
-    const ws = parseWorkspaceKey(p.workspace);
-    const teamId = ws?.type === "team" ? String(ws.teamId) : null;
-    const out: PriorityStep[] = [];
+  /** The owner sees every link. A teammate sees each task and plan they may read. */
+  const refsFor = async (p: Priority): Promise<PriorityLinkRef[]> => {
+    const refs = p.refs ?? [];
+    if (String(p.user_id) === String(viewer)) return refs;
+    const out: PriorityLinkRef[] = [];
     const refusedBefore = refused;
-    for (const step of p.steps) {
-      if (step.dropped) continue;
-      const refs: PriorityRef[] = [];
-      for (const ref of step.refs) if (await refShown(ref, teamId, String(p.user_id))) refs.push(ref);
-      if (!refs.length && step.refs.length && step.refs.every((ref) => ref.kind === "session")) continue;
-      out.push({ ...step, refs });
-    }
+    for (const ref of refs) if (await refShown(ref)) out.push(ref);
     if (refused > refusedBefore) cutIds.add(String(p._id));
     return out;
   };
-  return { viewer, held, vis, sessionsOf, listed, owns, canRead, stepsFor, ownedConv, stepsCut: (p) => cutIds.has(String(p._id)) };
+  return { viewer, held, vis, sessionsOf, listed, owns, canRead, refsFor, refsCut: (p) => cutIds.has(String(p._id)) };
 }

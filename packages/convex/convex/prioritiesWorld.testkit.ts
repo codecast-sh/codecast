@@ -19,11 +19,11 @@ export const NOW = Date.now();
 /** A list answer's rows. */
 export const rowsOf = async (asUser: any, args: Record<string, unknown>) => (await asUser.query(pri.list, args)).priorities;
 
-export const step = (key: string, tier: "critical" | "polish", done = false) => ({ key, title: `Step ${key}`, tier, tier_set_by: "pass" as const, refs: [], done });
-
 /**
  * Ada and Bea share team Acme (priorities on); Cy is in team Other. Ada is
- * also in team Off, where the feature is off. Ada owns every priority.
+ * also in team Off, where the feature is off. Ada owns every priority. pri-1
+ * links three of Ada's tasks: ct-1 (high, done) and ct-2 (urgent, open) on
+ * its critical path, ct-3 (low, open) off it; its stored counts say 1 of 2.
  */
 export async function world() {
   const t = convexTest(schema, allModules);
@@ -44,9 +44,18 @@ export async function world() {
     const ws = `team:${acme}`;
     const insertPriority = (short_id: string, fields: Record<string, unknown>) => ctx.db.insert("priorities", {
       user_id: ada, workspace: ws, short_id, title: `Priority ${short_id}`, summary: "", status: "active",
-      steps: [], first_seen_at: NOW - 10 * DAY, last_active_at: NOW - DAY, pass_at: NOW, created_at: NOW, updated_at: NOW, ...fields,
+      refs: [], first_seen_at: NOW - 10 * DAY, last_active_at: NOW - DAY, pass_at: NOW, created_at: NOW, updated_at: NOW, ...fields,
     } as any);
-    const p1 = await insertPriority("pri-1", { ai_rank: 1, steps: [step("s1", "critical", true), step("s2", "critical"), step("s3", "polish")] });
+    for (const [short_id, priority, status] of [["ct-1", "high", "done"], ["ct-2", "urgent", "open"], ["ct-3", "low", "open"]] as const) {
+      await ctx.db.insert("tasks", {
+        short_id, title: `Task ${short_id}`, status, priority, task_type: "task", source: "human", user_id: ada, team_id: acme, workspace: ws,
+        created_at: NOW - 5 * DAY, updated_at: NOW - 5 * DAY, ...(status === "done" ? { closed_at: NOW - 5 * DAY } : {}),
+      } as any);
+    }
+    const p1 = await insertPriority("pri-1", {
+      ai_rank: 1, critical_done: 1, critical_total: 2,
+      refs: ["ct-1", "ct-2", "ct-3"].map((id) => ({ kind: "task", id, by: "pass" })),
+    });
     const p2 = await insertPriority("pri-2", { ai_rank: 2 });
     const p3 = await insertPriority("pri-3", { last_active_at: NOW - 2 * DAY });
     const p4 = await insertPriority("pri-4", { status: "done", done_at: NOW - DAY });
@@ -57,9 +66,9 @@ export async function world() {
       user_id: ada, team_id: acme, agent_type: "claude_code", session_id: short_id, short_id, title: `Session ${short_id}`,
       started_at: NOW, updated_at: NOW, message_count: 3, is_private: false, team_visibility: "full", status: "active", ...fields,
     } as any);
-    const c1 = await conv("jx7one1", { priority_id: p1, priority_step_key: "s2" });
+    const c1 = await conv("jx7one1", { priority_id: p1 });
     const c2 = await conv("jx7two2", {});
-    const c3 = await conv("jx7pvt3", { priority_id: p1, priority_step_key: "s1", is_private: true, team_visibility: "private" });
+    const c3 = await conv("jx7pvt3", { priority_id: p1, is_private: true, team_visibility: "private" });
     const c4 = await conv("jx7per4", { priority_id: personal });
     // A teammate reads a priority only through a session of it listed to the team: one each for pri-2..4.
     for (const [short_id, priority_id] of [["jx7two5", p2], ["jx7thr6", p3], ["jx7fou7", p4]] as const) await conv(short_id, { priority_id, updated_at: NOW - 2 * DAY });
