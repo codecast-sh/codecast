@@ -185,6 +185,23 @@ describe("writes", () => {
     expect((await rowsOf(as(ada), { workspace: ws })).map((r: any) => r.short_id)).not.toContain("pri-2");
   });
 
+  test("before the backfill, a row that still holds milestones: its page lists their tasks, and a merge carries them", async () => {
+    const { t, as, ada, acme, ws, p1, p2 } = await world();
+    await t.run(async (ctx) => {
+      for (const short_id of ["ct-2", "ct-3"]) await ctx.db.insert("tasks", { user_id: ada, team_id: acme, workspace: ws, short_id, title: short_id, task_type: "task", priority: "high", source: "human", status: "open", created_at: 1, updated_at: 1 } as any);
+      await ctx.db.patch(p1, { refs: [] });
+      await ctx.db.patch(p2, {
+        refs: undefined,
+        steps: [{ key: "s1", title: "Ship", tier: "critical", tier_set_by: "person", refs: [{ kind: "task", id: "ct-2" }, { kind: "task", id: "ct-3" }], done: false }],
+        step_key_max: 1,
+      } as any);
+    });
+    const page = await as(ada).query(pri.show, { short_id: "pri-2" });
+    expect(page.items.filter((i: any) => i.kind === "task").map((i: any) => i.short_id).sort()).toEqual(["ct-2", "ct-3"]);
+    await as(ada).mutation(pri.merge, { short_id: "pri-2", into: "pri-1" });
+    expect((await t.run((ctx) => ctx.db.get(p1)))!.refs).toEqual([{ kind: "task", id: "ct-2", by: "person" }, { kind: "task", id: "ct-3", by: "person" }]);
+  });
+
   test("a CLI released before milestones went is told they are gone, and nothing changes", async () => {
     const { t, p1 } = await world();
     const before = await t.run(async (ctx) => ctx.db.get(p1));
