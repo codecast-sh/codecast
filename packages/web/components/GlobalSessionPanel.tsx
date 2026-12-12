@@ -1761,7 +1761,7 @@ function SessionListPanelImpl({
     s => orgLensWakeSig(s),
     // Every plan a "By plan" group may name, from any workspace: only while the lens is up.
     s => (resolveInboxViewMode(s) === "plan" ? allPlansSig(s.plans) : ""),
-    // Each session's priority link and each priority's owner, rank, title and milestones: every card's
+    // Each session's priority link and each priority's owner, rank and title: every card's
     // priority chip, the Priorities view's sort and the filter's Top N read them.
     s => priorityOrderSig(s),
     // The Group and Sort on screen: a Priority sort reads as Recent while the workspace has the feature off.
