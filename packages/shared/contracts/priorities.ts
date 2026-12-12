@@ -232,6 +232,8 @@ export type PriorityTaskItem = PriorityItemBase & {
   priority: string;
   /** On the critical path (isCriticalTask). */
   critical: boolean;
+  /** When it was made: its row says how long ago. */
+  created_at: number;
   by: PriorityLinkBy;
 };
 

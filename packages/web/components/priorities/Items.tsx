@@ -1,14 +1,19 @@
 // A priority's items as one flat list (lib/priorityList PriorityModel): its
-// sessions, tasks and plans, best first (needs you, working, idle, not
-// started), each one line in the app's own icon language (a session's inbox
-// mark, a task's status icon, the plan glyph), the whole line a link to it and
-// its hover card the one every reference shows. A task a session stands for
-// is that session's line, naming the task. Done items fold under one "N done"
-// line that opens in place. On /priorities a row draws its first few open
-// items (`limit`) and "N more" to its page; the page draws them all. A
-// session's ⋯ holds "Not this priority" and "Move to…" for whoever may move
-// it.
-import { memo, useRef, useState, type ReactNode, type RefObject } from "react";
+// sessions, plans and critical tasks, best first (needs you, working, idle,
+// not started), each one line in the app's own icon language (a session's
+// inbox mark, a task's status icon, the plan glyph), the whole line a link to
+// it and its hover card the one every reference shows. A line says only its
+// title and an age (a session's last activity, a task's making), a plan its
+// progress; the icon carries the state. A session whose change is shipping
+// shows the Shipping folder's line instead (inbox/ActivityLine
+// ShippingStatus). On /priorities a row draws its first few open items
+// (`limit`), "N more" to its page, and one fold line, "4 done, 6 low
+// priority", whose counts open those items in place; a session is never
+// folded. A priority's page (`page`) folds nothing: every open item, then its
+// low-priority tasks as quiet lines, then its completed items drawn as the
+// Completed timeline. A session's ⋯ holds "Not this priority" and "Move to…"
+// for whoever may move it.
+import { memo, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import Link from "next/link";
 import { ChevronRight, Map as MapIcon } from "lucide-react";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
@@ -22,84 +27,154 @@ import { Mark } from "../Mark";
 import { taskVisual } from "../TaskStatusBadge";
 import { taskStatusMarkId } from "../../lib/marks/work";
 import { useEntityResolution } from "../../lib/entityDisplay";
-import { ago, sessionRowStatus, type ItemLine, type PriorityModel } from "../../lib/priorityList";
+import { RANK_COLUMN, ageLabel, itemAgeAt, sessionRowStatus, type ItemLine, type PriorityModel } from "../../lib/priorityList";
+import { itemsTimeline } from "../../lib/priorityTimeline";
+import { rowActivity } from "../../lib/railActivity";
+import type { ShippingActivity } from "@codecast/shared/contracts/sessionActivity";
+import { ShippingStatus } from "../inbox/ActivityLine";
+import { TimelineDayLabel, TimelineHeader, TimelineNode, TimelineSpine } from "./timelineParts";
 import { itemFocusKey } from "../../lib/priorityNav";
 import { priorityHref } from "../../lib/priorities";
-import { SESSION_STATUS } from "../../lib/sessionStatus";
 import { cn } from "../../lib/utils";
 import { useNowWhen } from "../../hooks/useCoarseNow";
-import { useInboxStore } from "../../store/inboxStore";
+import { useInboxStore, type InboxSession } from "../../store/inboxStore";
 import { SessionMenu } from "./controls";
 import { KB_FOCUS } from "./glance";
 
 const stop = (e: React.MouseEvent) => e.stopPropagation();
-const age = (t: number, now: number) => { const a = ago(t, now); return a === "just now" ? a : `${a} ago`; };
-const agesSig = (open: readonly ItemLine[], done: readonly ItemLine[], now: number) => {
+const agesSig = (lists: ReadonlyArray<readonly ItemLine[]>, now: number) => {
   let sig = "";
-  for (const it of open) if (it.kind === "session") sig += ago(it.last_active_at, now) + "|";
-  for (const it of done) if (it.kind === "session") sig += ago(it.last_active_at, now) + "|";
+  for (const list of lists) for (const it of list) { const at = itemAgeAt(it); if (at != null) sig += ageLabel(at, now) + "|"; }
   return sig;
 };
 /** A line: 28px, 44px under a coarse pointer. */
 const ROW = "group/item relative -mx-1.5 flex min-h-7 min-w-0 items-center gap-1 rounded-control px-1.5 hover:bg-sol-bg-alt/60 [@media(pointer:coarse)]:min-h-11";
-/** A title on one line on a mouse; on a narrow list or a touch screen it wraps onto a second. */
-const TITLE_WRAP = "[@container(max-width:40rem)]:line-clamp-2 [@container(max-width:40rem)]:whitespace-normal [@media(pointer:coarse)]:line-clamp-2 [@media(pointer:coarse)]:whitespace-normal";
 const SMALL = "inline-flex min-h-6 items-center gap-1 rounded px-1 -ml-1 text-meta text-sol-text-dim hover:bg-sol-bg-alt hover:text-sol-text [@media(pointer:coarse)]:min-h-11";
 
 /**
  * Memoized: its model is the same object while the row has nothing new to
  * draw (hooks/usePriorityModels useRowModels).
  */
-export const ItemList = memo(function ItemList({ model, limit, kbFocus, focusSession, foldDone = true }: {
+export const ItemList = memo(function ItemList({ model, limit, kbFocus, focusSession, foldDone = true, page = false }: {
   model: PriorityModel;
-  /** Draw at most this many open items, then "N more" to the priority's page (the list); none: all of them (the page). */
+  /** Draw at most this many open items, then "N more" to the priority's page (the list); none: all of them. */
   limit?: number;
   /** The keyboard focus's key when it is on one of these items. */
   kbFocus?: string;
-  /** The session a link opened the page at (`?session=`): its line is highlighted, and the done fold opens for it. */
+  /** The session a link opened the page at (`?session=`): its line is highlighted, and a fold holding it opens. */
   focusSession?: string | null;
-  /** Done items fold under "N done" (the list and the page); off, they follow the open ones (a timeline entry, finished whole). */
+  /** Done and low-priority items fold under one line (the list); off, the done ones follow the open ones (a timeline entry, finished whole). */
   foldDone?: boolean;
+  /** A priority's own page: nothing folds; low-priority tasks follow the open items quiet, and the completed ones draw as a timeline. */
+  page?: boolean;
 }) {
-  const { row, open, done } = model;
-  // Its own clock for the session lines' "ago", re-rendering only when one of them would read differently.
-  const now = useNowWhen((t) => agesSig(open, done, t), 30_000);
-  const [doneOpen, setDoneOpen] = useState(() => !!focusSession && done.some((d) => d.id === focusSession || d.short_id === focusSession));
+  const { row, open, low, done } = model;
+  // Its own clock for the lines' ages, re-rendering only when one of them would read differently.
+  const now = useNowWhen((t) => agesSig([open, low, done], t), 30_000);
+  const holds = (list: readonly ItemLine[]) => !!focusSession && list.some((d) => d.id === focusSession || d.short_id === focusSession);
+  const [doneOpen, setDoneOpen] = useState(() => holds(done));
+  const [lowOpen, setLowOpen] = useState(() => holds(low));
   const shown = limit != null && open.length > limit ? open.slice(0, limit) : open;
   const more = open.length - shown.length;
-  const line = (item: ItemLine) => (
-    <ItemRow key={`${item.kind}:${item.id}`} row={row} item={item} now={now} kbFocus={kbFocus === itemFocusKey(row.short_id, item.short_id) ? kbFocus : undefined} focused={!!focusSession && (item.id === focusSession || item.short_id === focusSession)} />
+  const line = (item: ItemLine, quiet?: boolean, dated?: boolean) => (
+    <ItemRow key={`${item.kind}:${item.id}`} row={row} item={item} now={now} quiet={quiet} dated={dated} kbFocus={kbFocus === itemFocusKey(row.short_id, item.short_id) ? kbFocus : undefined} focused={!!focusSession && (item.id === focusSession || item.short_id === focusSession)} />
   );
+  const quietLine = (item: ItemLine) => line(item, true);
   const cut = !!(row.items_cut || row.items_partial);
-  if (!open.length && !done.length) {
+  if (!open.length && !low.length && !done.length) {
+    // A row cached by a build from before items (the store's copy until the feed's first answer) says nothing rather than "Nothing linked yet".
+    if (!row.items) return null;
     // The list read none of a cut row's items: its page has them.
     return cut
       ? <Link data-items-more href={priorityHref(row.short_id)} className={SMALL}>Its items are on its page</Link>
       : <p data-items-empty className="py-1 text-meta text-sol-text-dim">Nothing linked yet</p>;
   }
+  if (page) {
+    return (
+      <div data-items>
+        <ul data-items-open>{open.map((i) => line(i))}</ul>
+        {low.length > 0 && <ul data-items-low className={open.length ? "mt-1" : undefined}>{low.map(quietLine)}</ul>}
+        {done.length > 0 && <DoneTimeline done={done} line={(i) => line(i, false, true)} />}
+      </div>
+    );
+  }
+  const folds = foldDone && (done.length > 0 || low.length > 0);
   return (
     <div data-items>
-      <ul data-items-open>{shown.map(line)}{!foldDone && done.map(line)}</ul>
+      <ul data-items-open>{shown.map((i) => line(i))}{!foldDone && done.map((i) => line(i))}</ul>
       {(more > 0 || cut) && (
         <Link data-items-more href={priorityHref(row.short_id)} className={SMALL}>
           {more > 0 ? `${more} more` : "More on its page"}
         </Link>
       )}
-      {foldDone && done.length > 0 && (
-        <>
-          <button type="button" data-items-done aria-expanded={doneOpen} onClick={() => setDoneOpen((o) => !o)} className={SMALL}>
-            <ChevronRight aria-hidden className={cn("size-3 transition-transform", doneOpen && "rotate-90")} />
-            {done.length} done
-          </button>
-          {doneOpen && <ul data-items-done-list>{done.map(line)}</ul>}
-        </>
+      {folds && (
+        <div data-items-fold className="flex flex-wrap items-center text-meta text-sol-text-dim">
+          {done.length > 0 && (
+            <button type="button" data-items-done aria-expanded={doneOpen} onClick={() => setDoneOpen((o) => !o)} className={SMALL}>
+              <ChevronRight aria-hidden className={cn("size-3 transition-transform", doneOpen && "rotate-90")} />
+              {done.length} done
+            </button>
+          )}
+          {done.length > 0 && low.length > 0 && <span aria-hidden className="-ml-1 mr-1">,</span>}
+          {low.length > 0 && (
+            <button type="button" data-items-low-fold aria-expanded={lowOpen} onClick={() => setLowOpen((o) => !o)} className={SMALL}>
+              {done.length === 0 && <ChevronRight aria-hidden className={cn("size-3 transition-transform", lowOpen && "rotate-90")} />}
+              {low.length} low priority
+            </button>
+          )}
+        </div>
       )}
+      {foldDone && lowOpen && low.length > 0 && <ul data-items-low>{low.map(quietLine)}</ul>}
+      {foldDone && doneOpen && done.length > 0 && <ul data-items-done-list>{done.map((i) => line(i))}</ul>}
     </div>
   );
 });
 
+/** A finished item that ended without its work done (a dropped task, a session closed before it shipped): its node is the ✕. */
+const closedUnfinished = (item: ItemLine) => (item.kind === "task" ? item.status === "dropped" : item.kind === "session" && sessionRowStatus(item).mark === "killed");
+
+/** A page's completed items as the Completed timeline draws them (components/priorities/timelineParts): its header, then each local day's items on the spine, newest first. */
+function DoneTimeline({ done, line }: { done: readonly ItemLine[]; line: (item: ItemLine) => ReactNode }) {
+  const t = useMemo(() => itemsTimeline(done), [done]);
+  const newest = t.days[0]?.entries[0]?.item;
+  return (
+    <section data-items-done-list data-items-timeline aria-label="Completed" className="mt-5">
+      <TimelineHeader timeline={t} layout="wide" />
+      <div className="relative pt-3">
+        <TimelineSpine layout="wide" />
+        {t.days.map((day) => (
+          <div key={day.key} data-timeline-day={day.key}>
+            <TimelineDayLabel label={day.label} layout="wide" />
+            <ol className="pb-2">
+              {day.entries.map(({ item }) => (
+                <li key={`${item.kind}:${item.id}`} className={cn(RANK_COLUMN.wide, "items-center")}>
+                  <span className="flex justify-center">
+                    <TimelineNode closed={closedUnfinished(item)} newest={item === newest} layout="wide" />
+                  </span>
+                  <ul className="min-w-0">{line(item)}</ul>
+                </li>
+              ))}
+            </ol>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 /** One item: its mark, its title and what it says of itself, the whole line opening it, its hover card the reference's; a session's ⋯ after it. */
-const ItemRow = memo(function ItemRow({ row, item, now, kbFocus, focused }: { row: PriorityRow; item: ItemLine; now: number; kbFocus?: string; focused?: boolean }) {
+const ItemRow = memo(function ItemRow({ row, item, now, kbFocus, focused, quiet, dated }: {
+  row: PriorityRow;
+  item: ItemLine;
+  now: number;
+  kbFocus?: string;
+  focused?: boolean;
+  /** A low-priority line: its title dim, its icon at full strength. */
+  quiet?: boolean;
+  /** Under a timeline's day heading, which says when: no age of its own (a plan keeps its progress). */
+  dated?: boolean;
+}) {
+  const shipping = useShipping(item);
   const menu = item.kind === "session" && (row.mine || (item.started_by_viewer ?? item.mine))
     // As the server takes it (doSessionNotThis, doSessionMove): its starter or the priority's owner may unlink it; moving it needs both to be the viewer's.
     ? <SessionMenu row={row} s={item} unlinkOnly={!(row.mine && (item.started_by_viewer ?? item.mine))} />
@@ -109,6 +184,7 @@ const ItemRow = memo(function ItemRow({ row, item, now, kbFocus, focused }: { ro
       data-item={item.short_id}
       data-kind={item.kind}
       data-state={item.state}
+      data-quiet={quiet || undefined}
       data-kb-focus={kbFocus}
       data-focus={focused ? "" : undefined}
       className={cn(ROW, kbFocus && KB_FOCUS, focused && "scroll-mt-16 bg-sol-yellow/15 ring-1 ring-inset ring-sol-yellow/60")}
@@ -116,13 +192,15 @@ const ItemRow = memo(function ItemRow({ row, item, now, kbFocus, focused }: { ro
       <ItemHover item={item}>
         <Link href={item.href} data-item-link className="flex min-w-0 flex-1 items-center gap-2 self-stretch outline-none focus-visible:underline">
           <span className="flex size-4 shrink-0 items-center justify-center"><ItemMark item={item} /></span>
-          <span className="flex min-w-0 flex-1 items-center gap-x-2 [@container(max-width:40rem)]:flex-wrap">
-            <ItemTitle item={item} />
-            <span data-item-meta className="shrink-0 whitespace-nowrap text-meta text-sol-text-dim">{itemMeta(item, now)}</span>
+          <span className="flex min-w-0 flex-1 items-center gap-x-2">
+            <ItemTitle item={item} quiet={quiet} />
+            {shipping && item.kind === "session" && <span data-item-shipping className="flex min-w-0 shrink items-center"><ShippingStatus sessionId={item.id} activity={shipping} /></span>}
+            <span data-item-meta className="ml-auto shrink-0 whitespace-nowrap text-meta tabular-nums text-sol-text-dim">{dated && item.kind !== "plan" ? null : itemMeta(item, now)}</span>
           </span>
         </Link>
       </ItemHover>
-      {menu && <span className="flex shrink-0" onClick={stop}>{menu}</span>}
+      {/* A line without a ⋯ keeps its width empty, so every line's age ends at one edge. */}
+      {menu ? <span className="flex shrink-0" onClick={stop}>{menu}</span> : <span aria-hidden className="w-6 shrink-0" />}
     </li>
   );
 });
@@ -161,27 +239,28 @@ function ItemHover({ item, children }: { item: ItemLine; children: ReactNode }) 
   );
 }
 
-/** An item's mark: a session's inbox mark, a task's status icon, the plan glyph. */
+/** An item's mark: a session's inbox mark, a task's status icon, the plan glyph. No word sits beside any of them, so the legend lists each (Mark labeled). */
 export function ItemMark({ item }: { item: ItemLine }) {
-  if (item.kind === "session") return <SessionStatusMark status={sessionRowStatus(item).mark} size={12} labeled />;
-  if (item.kind === "plan") return <Mark id="entity.plan" labeled><MapIcon className={cn("size-3.5", item.state === "done" ? "text-sol-text-dim" : "text-sol-violet")} aria-hidden /></Mark>;
+  if (item.kind === "session") return <SessionStatusMark status={sessionRowStatus(item).mark} size={12} />;
+  if (item.kind === "plan") return <Mark id="entity.plan"><MapIcon className={cn("size-3.5", item.state === "done" ? "text-sol-text-dim" : "text-sol-violet")} aria-hidden /></Mark>;
   const v = taskVisual(item.status);
   const Icon = v.icon;
   return <Mark id={taskStatusMarkId(item.status)}><span className={v.color} data-task-status={item.status}><Icon className="size-3.5" /></span></Mark>;
 }
 
-function ItemTitle({ item }: { item: ItemLine }) {
+/** One line, truncated: the meta beside it is short, so most titles fit. A quiet line (low priority) and a done one dim it; the icon keeps its strength. */
+function ItemTitle({ item, quiet }: { item: ItemLine; quiet?: boolean }) {
   const label = useSessionLabel(item);
   const dropped = item.kind === "task" && item.status === "dropped";
   return (
-    <span data-item-title className={cn("min-w-0 truncate text-ui", TITLE_WRAP, item.state === "done" ? "text-sol-text-dim" : "text-sol-text", dropped && "line-through decoration-sol-text-dim/60")}>
+    <span data-item-title title={label} className={cn("min-w-0 truncate text-ui", item.state === "done" || quiet ? "text-sol-text-dim" : "text-sol-text", dropped && "line-through decoration-sol-text-dim/60")}>
       {label}
     </span>
   );
 }
 
 /** A workflow step's title as what it works on: "Review · ct-9 tidy" reads "Review: <task title>", never its id. Other items keep their titles. */
-function useSessionLabel(item: ItemLine): string {
+export function useSessionLabel(item: ItemLine): string {
   const m = item.kind === "session" ? /^([A-Z][A-Za-z]+) · ((?:ct|pl)-\d+)\s*(.*)$/.exec(item.title) : null;
   const ref = useEntityResolution(m?.[2] ?? "", m ? (m[2].startsWith("pl-") ? "plan" : "task") : undefined);
   if (item.kind !== "session") return item.title || item.short_id;
@@ -190,17 +269,23 @@ function useSessionLabel(item: ItemLine): string {
   return `${m[1]}: ${named || m[3] || "work"}`;
 }
 
-/** What a line says after its title: a session its state and age (and the task it stands for), a task its status, a plan its progress. */
+/** What a line says after its title: a plan its progress, a session or a task its age (a session's last activity, a task's making). Its state is its icon's. */
 function itemMeta(item: ItemLine, now: number): ReactNode {
   if (item.kind === "plan") return `${item.done}/${item.total}`;
-  if (item.kind === "task") return <>{item.critical && item.state !== "done" && <span data-critical className="mr-1.5 font-medium text-sol-text-muted">Critical</span>}{taskVisual(item.status).label}</>;
-  const { mark, shipped } = sessionRowStatus(item);
-  return (
-    <>
-      {item.task && <span data-stands-for={item.task} className="mr-1.5 font-mono">{item.task}</span>}
-      <span className={item.state === "needs_you" ? "font-medium text-sol-yellow" : undefined}>{shipped ? "Shipped" : SESSION_STATUS[mark].word}</span> · {age(item.last_active_at, now)}
-    </>
-  );
+  const at = itemAgeAt(item);
+  return at == null ? null : ageLabel(at, now);
+}
+
+/** A session's change while it ships, as the rail's Shipping folder reads it (lib/railActivity rowActivity); null for every other line, which reads nothing. */
+function useShipping(item: ItemLine): ShippingActivity | null {
+  const sig = useInboxStore((st) => {
+    if (item.kind !== "session" || item.mark !== "shipping") return null;
+    const held = (st.sessions as Record<string, InboxSession | undefined>)[item.id];
+    if (!held) return null;
+    const a = rowActivity(st, held, Date.now());
+    return a.state === "shipping" ? JSON.stringify(a) : null;
+  });
+  return useMemo(() => (sig ? (JSON.parse(sig) as ShippingActivity) : null), [sig]);
 }
 
 /** A line's hover card, mounted only while it is open: a session's from its inbox row (a teammate's session the inbox lacks: what the item says), a task's or a plan's resolved by id. */
