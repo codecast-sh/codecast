@@ -1,13 +1,13 @@
-// A milestone's session marks are the marks its inbox draws (store/inboxMark
+// A priority's session items read the marks their inbox draws (store/inboxMark
 // inboxMarkOf; lib/priorityList buildModels states the rule). Each case fixes
 // the store, then asserts both the inbox's mark for the session and the state
-// the milestone it is linked to reads: Needs You, the old-session fold, a
-// pinned wait, a hosted stop on the sidebar and the phone, Team scope, a
-// dismissed session behind its header, a parent lifted into Questions by its
-// child's ask, a role's session riding its lead, a Done row's check, the
-// focused session held in place, a session the store does not hold, and a
-// workflow run asking through its parent's question, an error filed in Needs
-// You, a role's lead asking, and a heartbeat that places nothing.
+// of the priority's item for it: Needs You, the old-session fold, a pinned
+// wait, a hosted stop on the sidebar and the phone, Team scope, a dismissed
+// session behind its header, a parent lifted into Questions by its child's
+// ask, a role's session riding its lead, a Done row's check, the focused
+// session held in place, a session the store does not hold, and a workflow
+// run asking through its parent's question, an error filed in Needs You, a
+// role's lead asking, and a heartbeat that places nothing.
 // Run: cd packages/web && bun test --isolate hooks/__tests__/priorityLiveStates.test.ts
 import { afterEach, expect, test } from "bun:test";
 import { fixtureId, installDom, installMissingBackend, seedViewer, TEAM_ID, VIEWER_ID } from "../../test-helpers/missingBackend";
@@ -20,8 +20,8 @@ const React = await import("react");
 const { useInboxStore, placedInboxVersion } = await import("../../store/inboxStore");
 const { inboxMarkOf } = await import("../../store/inboxMark");
 const { liveMarkOf, usePriorityLiveStates } = await import("../usePriorityModels");
-const { buildModels, lastDays } = await import("../../lib/priorityList");
-const { NOW, links, row, sess, step } = await import("../../test-helpers/prioritiesList");
+const { buildModels, lastDays, sessionRowStatus } = await import("../../lib/priorityList");
+const { NOW, row, sess } = await import("../../test-helpers/prioritiesList");
 
 const ID = fixtureId("linked1");
 const MIN = 60_000;
@@ -39,17 +39,18 @@ afterEach(() => useInboxStore.setState((s: any) => ({
 const st = () => useInboxStore.getState() as any;
 const drawn = (id = ID, inbox: "sidebar" | "phone" = "sidebar") => inboxMarkOf(st(), id, { inbox, now: NOW, focusedId: st().currentSessionId ?? null });
 const mark = (id = ID, inbox: "sidebar" | "phone" = "sidebar") => drawn(id, inbox)?.mark ?? null;
-/** The milestone whose one link is `id` (the server saying `server`, the link `mine` or not), as `inbox` draws it. */
-const model = (id = ID, { inbox = "sidebar", server = "needs_you", mine = true }: { inbox?: "sidebar" | "phone"; server?: string; mine?: boolean } = {}) => {
-  const r = row(70, "Linked", 1, [step("s1", "The milestone", "critical")], { links: [links("s1", [{ ...sess("linked1", "Linked", server, 1, { mine }), conversation_id: id }])] });
-  return buildModels([r as any], undefined, (cid) => liveMarkOf(st(), cid, NOW, inbox), lastDays(10, NOW))[0].milestones[0];
+/** The item of a priority whose one session is `id` (the server saying `server`, the session `mine` or not), as `inbox` draws it. */
+const line = (id = ID, { inbox = "sidebar", server = "needs_you", mine = true }: { inbox?: "sidebar" | "phone"; server?: string; mine?: boolean } = {}) => {
+  const r = row(70, "Linked", 1, [sess("linked1", "Linked", server as any, 1, { mine, id })]);
+  const m = buildModels([r as any], undefined, (cid) => liveMarkOf(st(), cid, NOW, inbox), lastDays(10, NOW))[0];
+  return [...m.open, ...m.done][0];
 };
-const milestone = (id = ID, opts: Parameters<typeof model>[1] = {}) => model(id, opts).state.kind;
+const item = (id = ID, opts: Parameters<typeof line>[1] = {}) => line(id, opts).state;
 
 test("asking in Needs You: Needs you", () => {
   put({ [ID]: asking() });
   expect(mark()).toBe("needs_you");
-  expect(milestone()).toBe("needs_you");
+  expect(item()).toBe("needs_you");
 });
 
 test("asking but folded below the old-session fold: not drawn, so it reads idle; shown again with old sessions on: Needs you", () => {
@@ -57,24 +58,24 @@ test("asking but folded below the old-session fold: not drawn, so it reads idle;
   put({ [ID]: asking(old), [fixtureId("fresh1")]: { ...asking(NOW - MIN), thread_state_status: "dormant" } });
   ui({ inbox_show_old: false });
   expect(mark()).toBeNull();
-  expect(milestone()).toBe("idle");
+  expect(item()).toBe("idle");
   ui({ inbox_show_old: true });
   expect(mark()).toBe("needs_you");
-  expect(milestone()).toBe("needs_you");
+  expect(item()).toBe("needs_you");
 });
 
-test("pinned and waiting on you: the pinned card draws Needs you, and so does the milestone", () => {
+test("pinned and waiting on you: the pinned card draws Needs you, and so does the item", () => {
   put({ [ID]: { ...asking(), inbox_pinned_at: NOW - 60 * MIN } });
   expect(mark()).toBe("needs_you");
-  expect(milestone()).toBe("needs_you");
+  expect(item()).toBe("needs_you");
 });
 
-test("a hosted conversation that ended on a stop: the sidebar draws its error under Couldn't finish (the milestone draws the error too); the phone keeps it under Needs You", () => {
+test("a hosted conversation that ended on a stop: the sidebar draws its error under Couldn't finish (the item draws the error and sorts with Needs you); the phone keeps it under Needs You", () => {
   put({ [ID]: { ...asking(), agent_type: "codecast", hosted_stop: "error" } });
   expect(mark(ID, "sidebar")).toBe("error");
-  expect(milestone(ID, { inbox: "sidebar" })).toBe("error");
+  expect([line(ID, { inbox: "sidebar" }).state, line(ID, { inbox: "sidebar" }).mark]).toEqual(["needs_you", "error"]);
   expect(mark(ID, "phone")).toBe("needs_you");
-  expect(milestone(ID, { inbox: "phone" })).toBe("needs_you");
+  expect(item(ID, { inbox: "phone" })).toBe("needs_you");
 });
 
 test("Team scope, the session not in the team inbox: not drawn, not Needs you", () => {
@@ -82,20 +83,20 @@ test("Team scope, the session not in the team inbox: not drawn, not Needs you", 
   ui({ inbox_scope: "team" });
   useInboxStore.setState({ teamInboxIds: new Set([fixtureId("someoneelse")]), teamInboxIdSnapshot: { team_id: TEAM_ID } } as any);
   expect(mark()).toBeNull();
-  expect(milestone()).toBe("idle");
+  expect(item()).toBe("idle");
 });
 
 test("the focused session is held in place: its card keeps drawing Needs you while it is open", () => {
   put({ [ID]: asking() });
   useInboxStore.setState({ currentSessionId: ID } as any);
   expect(mark()).toBe("needs_you");
-  expect(milestone()).toBe("needs_you");
+  expect(item()).toBe("needs_you");
 });
 
-test("dismissed: drawn behind the Dismissed header as closed, so the milestone has nobody on it", () => {
+test("dismissed: drawn behind the Dismissed header as closed, so the item is done", () => {
   put({ [ID]: { ...asking(), inbox_dismissed_at: NOW - MIN } });
   expect(mark()).toBe("killed");
-  expect(milestone()).toBe("start");
+  expect(item()).toBe("done");
 });
 
 test("a parent the inbox lifts into Questions because its child asks: Needs you, as the Questions card draws it", () => {
@@ -107,7 +108,7 @@ test("a parent the inbox lifts into Questions because its child asks: Needs you,
   });
   useInboxStore.setState({ sessionDecisions: { d1: { _id: "d1", conversation_id: child, status: "pending", blocking: true, in_queue: true, created_at: NOW - MIN, updated_at: NOW - MIN, question: "Ship it?", options: [] } } } as any);
   expect(mark(parent)).toBe("needs_you");
-  expect(milestone(parent, { server: "working" })).toBe("needs_you");
+  expect(item(parent, { server: "working" })).toBe("needs_you");
 });
 
 test("a role's session riding its lead wears the lead's mark, never Needs you of its own", () => {
@@ -121,15 +122,15 @@ test("a role's session riding its lead wears the lead's mark, never Needs you of
   expect(mark(lead)).toBe("working");
   expect(mark(ridden)).toBe(mark(lead));
   expect(mark(ridden)).not.toBe("needs_you");
-  expect(milestone(ridden)).not.toBe("needs_you");
+  expect(item(ridden)).not.toBe("needs_you");
 });
 
 test("an API error the inbox files in Needs You draws the error mark and still needs you, on the sidebar and the phone", () => {
   put({ [ID]: { ...asking(), pending_api_error: "rate limited", pending_api_error_kind: "usage_limit" } });
   for (const inbox of ["sidebar", "phone"] as const) {
     expect(drawn(ID, inbox)).toEqual({ mark: "error", asks: true, target: ID });
-    const m = model(ID, { inbox });
-    expect([m.state.kind, m.sessions[0].mark]).toEqual(["needs_you", "error"]);
+    const l = line(ID, { inbox });
+    expect([l.state, l.mark]).toEqual(["needs_you", "error"]);
   }
 });
 
@@ -142,27 +143,23 @@ test("a role's lead asking: the session riding it needs you through the lead, an
     [ridden]: { ...base, org_role_id: "role2", thread_state_status: "working", agent_status: "working", agent_status_updated_at: NOW - 5000, last_heartbeat: NOW - 1000, daemon_alive_until: NOW + 60_000 },
   });
   expect(drawn(ridden)).toEqual({ mark: "needs_you", asks: true, target: lead });
-  const m = model(ridden, { server: "working" });
-  expect(m.state.kind).toBe("needs_you");
-  expect(m.state.session!.href).toBe(`/conversation/${lead}`);
-  expect(m.sessions[0].href).toBe(`/conversation/${lead}`);
-  expect([m.state.session!.target, m.sessions[0].target]).toEqual([lead, lead]);
+  const l = line(ridden, { server: "working" });
+  expect(l.state).toBe("needs_you");
+  expect(l.href).toBe(`/conversation/${lead}`);
 });
 
-test("a session the sidebar draws under Done keeps its Done check on its row, and the milestone draws it too (finished)", () => {
+test("a session the sidebar draws under Done keeps its Done check on its row, and its item is done", () => {
   put({ [ID]: { ...asking(), thread_state_status: "done" } });
   expect(mark()).toBe("done");
-  const m = model(ID, { server: "done" });
-  expect(m.state.kind).toBe("finished");
-  expect([m.sessions[0].state, m.sessions[0].mark]).toEqual(["idle", "done"]);
+  const l = line(ID, { server: "done" });
+  expect([l.state, l.mark]).toEqual(["done", "done"]);
 });
 
-test("stashed: its row draws the stash tray, and the milestone has nobody on it (New session for its owner)", () => {
+test("stashed: its row draws the stash tray, and its item reads idle", () => {
   put({ [ID]: { ...asking(), inbox_stashed_at: NOW - MIN } });
   expect(drawn()).toEqual({ mark: "stashed", asks: false, target: ID });
-  const m = model(ID, { server: "idle" });
-  expect(m.state.kind).toBe("start");
-  expect(m.sessions[0].mark).toBe("stashed");
+  const l = line(ID, { server: "idle" });
+  expect([l.state, l.mark]).toEqual(["idle", "stashed"]);
 });
 
 test("an ask queued for the viewer in Decisions needs you wherever its session sits: stashed, snoozed, dismissed, or not in the store, on both inboxes", () => {
@@ -174,21 +171,21 @@ test("an ask queued for the viewer in Decisions needs you wherever its session s
     decide(id);
     // A snoozed row is drawn in Sleeping, its card's own mark; the ask still needs you.
     expect([name, drawn(id)]).toEqual([name, { mark: name === "snoozed" ? "dormant" : "needs_you", asks: true, target: id }]);
-    expect([name, milestone(id, { server: "idle" })]).toEqual([name, "needs_you"]);
+    expect([name, item(id, { server: "idle" })]).toEqual([name, "needs_you"]);
     // Without the ask, the same row does not need you.
     useInboxStore.setState({ sessionDecisions: {} } as any);
-    expect([name, milestone(id, { server: "idle" })]).not.toEqual([name, "needs_you"]);
+    expect([name, item(id, { server: "idle" })]).not.toEqual([name, "needs_you"]);
   }
   const absent = fixtureId("dqabsent");
   decide(absent);
   // The phone's Decisions badge and screen read the same queue.
   for (const inbox of ["sidebar", "phone"] as const) {
     expect([inbox, drawn(absent, inbox)]).toEqual([inbox, { mark: "needs_you", asks: true, target: absent }]);
-    expect([inbox, milestone(absent, { inbox, server: "idle" })]).toEqual([inbox, "needs_you"]);
+    expect([inbox, item(absent, { inbox, server: "idle" })]).toEqual([inbox, "needs_you"]);
   }
 });
 
-test("a priority card sitting in a session is its person's, not the session's question: it never makes the milestone need you", () => {
+test("a priority card sitting in a session is its person's, not the session's question: it never makes the item need you", () => {
   const card = fixtureId("dqcard");
   useInboxStore.setState({ sessionDecisions: { pc: { _id: "pc", conversation_id: card, status: "pending", blocking: true, in_queue: true, priority_card: { kind: "merges" }, created_at: NOW - MIN, updated_at: NOW - MIN, question: "Merge these?", options: [] } } } as any);
   for (const inbox of ["sidebar", "phone"] as const) expect([inbox, drawn(card, inbox)]).toEqual([inbox, null]);
@@ -205,7 +202,7 @@ test("a stashed session the inbox lifts into Decisions (its own question, or a d
   useInboxStore.setState({ sessionDecisions: { ds: { _id: "ds", conversation_id: dq, status: "pending", blocking: true, in_queue: true, created_at: NOW - MIN, updated_at: NOW - MIN, question: "?", options: [] } } } as any);
   for (const id of [auq, dq]) for (const inbox of ["phone", "sidebar"] as const) {
     expect([inbox, drawn(id, inbox)]).toEqual([inbox, { mark: "needs_you", asks: true, target: id }]);
-    expect([inbox, milestone(id, { inbox, server: "idle" })]).toEqual([inbox, "needs_you"]);
+    expect([inbox, item(id, { inbox, server: "idle" })]).toEqual([inbox, "needs_you"]);
   }
 });
 
@@ -220,8 +217,8 @@ test("a role's session with an ask of its own in Decisions asks, answered in its
     useInboxStore.setState({ sessionDecisions: "awaiting_input" in own ? {} : { dq: { _id: "dq", conversation_id: ridden, status: "pending", blocking: true, in_queue: true, created_at: NOW - MIN, updated_at: NOW - MIN, question: "Ship it?", options: [] } } } as any);
     for (const inbox of ["sidebar", "phone"] as const) {
       expect([inbox, drawn(ridden, inbox)]).toEqual([inbox, { mark: "needs_you", asks: true, target: ridden }]);
-      const m = model(ridden, { inbox, server: "idle" });
-      expect([inbox, m.state.kind, m.sessions[0].target]).toEqual([inbox, "needs_you", ridden]);
+      const l = line(ridden, { inbox, server: "idle" });
+      expect([inbox, l.state, l.href]).toEqual([inbox, "needs_you", `/conversation/${ridden}`]);
     }
   }
   // Without an ask of its own, it shows its lead on both.
@@ -233,10 +230,15 @@ test("a role's session with an ask of its own in Decisions asks, answered in its
 test("not in the store: no mark; the viewer's own needs_you reads idle, never sleeping, and a teammate's stays their ask", () => {
   const absent = fixtureId("absent1");
   expect(mark(absent)).toBeNull();
-  expect(milestone(absent)).toBe("idle");
-  expect(milestone(absent, { mine: false })).toBe("needs_you");
-  // Its row says Idle, never the Sleeping moon.
-  expect(model(absent).sessions[0].state).toBe("idle");
+  expect(item(absent)).toBe("idle");
+  expect(item(absent, { mine: false })).toBe("needs_you");
+});
+
+// Suspected source bug: lineOf (lib/priorityList.ts) rewrites the item's state
+// to idle but leaves session_state "needs_you", and sessionRowStatus reads
+// session_state, so the row draws "Needs you" while it sorts idle.
+test("not in the store: the viewer's own needs_you session's row says Idle, never Needs you or the Sleeping moon", () => {
+  expect(sessionRowStatus(line(fixtureId("absent1"))).mark).toBe("idle");
 });
 
 test("a workflow run asking through its parent's question: Needs you", () => {
@@ -247,7 +249,7 @@ test("a workflow run asking through its parent's question: Needs you", () => {
   });
   useInboxStore.setState({ sessionDecisions: { d1: { _id: "d1", conversation_id: ID, status: "pending", blocking: true, in_queue: true, created_at: NOW - MIN, updated_at: NOW - MIN, question: "Ship it?", options: [] } } } as any);
   expect(mark()).toBe("needs_you");
-  expect(milestone()).toBe("needs_you");
+  expect(item()).toBe("needs_you");
 });
 
 test("a heartbeat that moves nothing placement reads places nothing: no new answer, no render, no placed-inbox bump", async () => {
@@ -374,7 +376,7 @@ test("an armed loop going overdue repaints on the next inbox tick with no store 
   }
 }, 60_000);
 
-test("a decision reassigned to or away from the viewer repaints the milestone at once", async () => {
+test("a decision reassigned to or away from the viewer repaints the item at once", async () => {
   // Not in the store: only the Decisions queue says whether it asks.
   const id = fixtureId("reassigned");
   const decide = (asked: string[]) => (React as any).act(async () => {
@@ -399,7 +401,7 @@ test("a decision reassigned to or away from the viewer repaints the milestone at
 }, 60_000);
 
 // Last: placeInboxRows' memo can hand a later test this row's placement (a pre-existing key gap, filed separately).
-test("asleep with its own subagent running: drawn Working, as the rail's split draws it, and the milestone reads it so", () => {
+test("asleep with its own subagent running: drawn Working, as the rail's split draws it, and the item reads it so", () => {
   const at = NOW - 10 * MIN;
   const parked = { message_count: 4, status: "completed", agent_status: "dormant", updated_at: at, last_turn_at: at - MIN, user_id: VIEWER_ID, thread_state_status: "dormant", thread_state_at: at, last_heartbeat: NOW - 5_000, open_tasks_at: at };
   put({ [ID]: { ...parked, open_tasks: [{ id: "t1", kind: "agent", description: "Round 7 verifier: UI" }] } });
