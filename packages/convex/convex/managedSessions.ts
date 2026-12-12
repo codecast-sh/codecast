@@ -1253,8 +1253,31 @@ export const getConversationBySessionId = query({
 // window in one mutation timed out on every run (6 an hour, none committed, on
 // 2026-11-07): ~330 dead rows plus the superseded heartbeat entries between them,
 // and a timed-out pass deletes nothing, so the backlog only grew.
+//
+// Even the window's lower bound is not enough on its own: every live session's
+// superseded beats from the last six hours sit inside it, and seeking past them
+// timed the first page out on 11 of 17 passes on 2026-12-10 (15s, 0 rows read).
+// So a pass that reaches the end of its range records its cutoff as a watermark,
+// and the next pass starts there (less REAP_OVERLAP_MS), scanning ten minutes of
+// beats instead of six hours. A pass that fails leaves the watermark alone, so
+// the next one covers its range too; REAP_WINDOW_MS stays the floor.
 const REAP_WINDOW_MS = 6 * 60 * 60 * 1000;
+const REAP_OVERLAP_MS = 5 * 60 * 1000;
 export const REAP_PAGE_SIZE = 50;
+export const REAP_WATERMARK_KEY = "reap_managed_sessions_watermark";
+
+// system_config is read by key equality, so patching this row every pass
+// invalidates no other subscription.
+async function reapWatermark(ctx: MutationCtx) {
+  return ctx.db.query("system_config").withIndex("by_key", (q) => q.eq("key", REAP_WATERMARK_KEY)).first();
+}
+
+async function advanceReapWatermark(ctx: MutationCtx, cutoff: number) {
+  const row = await reapWatermark(ctx);
+  if (row && Number(row.value) >= cutoff) return;
+  if (row) await ctx.db.patch(row._id, { value: String(cutoff), updated_at: Date.now() });
+  else await ctx.db.insert("system_config", { key: REAP_WATERMARK_KEY, value: String(cutoff), updated_at: Date.now() });
+}
 export const reapStaleManagedSessions = internalMutation({
   args: {
     cutoffMs: v.optional(v.number()),
@@ -1265,12 +1288,17 @@ export const reapStaleManagedSessions = internalMutation({
   handler: async (ctx, args) => {
     noteWriteCause(ctx, "cron:reapStaleManagedSessions");
     const cutoff = args.cutoff ?? Date.now() - (args.cutoffMs ?? 60 * 60 * 1000); // dead = no beat in 1h
+    let from = cutoff - REAP_WINDOW_MS;
+    if (args.after === undefined) {
+      const watermark = Number((await reapWatermark(ctx))?.value);
+      if (Number.isFinite(watermark)) from = Math.max(from, watermark - REAP_OVERLAP_MS);
+    }
     const readStart = Date.now();
     const dead = await ctx.db
       .query("managed_sessions")
       .withIndex("by_heartbeat", (q: any) => {
         const lower = args.after === undefined
-          ? q.gte("last_heartbeat", cutoff - REAP_WINDOW_MS)
+          ? q.gte("last_heartbeat", from)
           : q.gt("last_heartbeat", args.after);
         return lower.lt("last_heartbeat", cutoff);
       })
@@ -1289,6 +1317,8 @@ export const reapStaleManagedSessions = internalMutation({
         cutoff,
         after: dead[dead.length - 1].last_heartbeat,
       });
+    } else {
+      await advanceReapWatermark(ctx, cutoff);
     }
     if (reapable.length > 0) {
       console.log(
