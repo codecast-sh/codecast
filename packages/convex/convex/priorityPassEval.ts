@@ -71,7 +71,7 @@ export type EvalResult = {
 /**
  * A plan applied to in-memory priorities as applyPlan applies it to the rows
  * (a calibration run has no person settings to keep): its merges carry their
- * links to the survivor, its links tier the tasks they name (an open task a
+ * links to the survivor, its links tier the open tasks they name (one a
  * person chose keeps its priority) and make its new tasks ("pt-N"), and every
  * priority's linked tasks then settle its status (shared pathStatus, as
  * settleStatus does).
@@ -133,8 +133,8 @@ export function applyPlanInMemory(state: EvalState, plan: MergePlan, input: Prio
       if (!task) continue;
       const had = p.tasks.find((t) => t.short_id === id);
       const tier = tierPriority(task.priority, critical);
-      // As writeLinks: never a task whose priority stands (passMayTier, as the input marks it), never a canceled one.
-      if (tier && !had?.person_chose && !task.person_chose && task.status !== "dropped") task.priority = tier;
+      // As writeLinks: never a task whose priority stands (passMayTier, as the input marks it), only an open one.
+      if (tier && !had?.person_chose && !task.person_chose && task.status !== "done" && task.status !== "dropped") task.priority = tier;
       if (!had) p.tasks.push({ ...task, by: "pass" });
     }
     for (const id of l.plans) {
