@@ -344,6 +344,7 @@ import {
   removeLeaf as removeStageLeaf,
   setBranchSizes as setStageBranchSizes,
   setLeafPath as setStageLeafPath,
+  setLeafPinned as setStageLeafPinned,
   MAX_STAGE_LEAVES,
   type SplitEdge,
   type SplitTarget,
@@ -7249,6 +7250,8 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   stageInsertLeaf: (target: SplitTarget, edge: SplitEdge, path: string, opts?: StageInsertOpts) => string | null;
   /** Point an existing pane at a different route (pane-local navigation). */
   stageSetLeafPath: (leafId: string, path: string) => void;
+  /** Pin or unpin a pane of the active tab (lib/stage: what is opened goes beside a pinned pane). */
+  stageSetLeafPinned: (leafId: string, pinned: boolean) => void;
   stageFocusLeaf: (leafId: string) => void;
   /** Close a pane; the last survivor collapses the tab back to a plain path. */
   stageCloseLeaf: (leafId: string) => void;
@@ -16446,6 +16449,12 @@ const inboxStoreConfig = (set: any, get: any) => ({
     return res.leafId;
   }),
 
+  stageSetLeafPinned: action(function (this: Draft, leafId: string, pinned: boolean) {
+    const tab = this.tabs.find((t: AppTab) => t.id === this.activeTabId);
+    if (!tab?.layout || !findStageLeaf(tab.layout, leafId)) return;
+    const layout = setStageLeafPinned(tab.layout, leafId, pinned);
+    this.tabs = this.tabs.map((t: AppTab) => (t.id === tab.id ? { ...t, layout } : t));
+  }),
   stageSetLeafPath: action(function (this: Draft, leafId: string, path: string) {
     const tab = this.tabs.find((t: AppTab) => t.id === this.activeTabId);
     if (!tab?.layout || isNonTabRoute(path) || !findStageLeaf(tab.layout, leafId)) return;

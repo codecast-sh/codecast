@@ -18,7 +18,8 @@ import { tabSafePath } from "../lib/tabSafePath";
 export type SplitDir = "row" | "col";
 export type SplitEdge = "left" | "right" | "top" | "bottom";
 
-export type StageLeaf = { type: "leaf"; id: string; path: string };
+/** `pinned`: the pane stays put; what is opened goes beside it (lib/stage). */
+export type StageLeaf = { type: "leaf"; id: string; path: string; pinned?: boolean };
 export type StageBranch = {
   type: "split";
   id: string;
@@ -45,13 +46,6 @@ export function newLeafId(): string {
  *  it — instead of remounting it into a new one. */
 export function seedLeafId(tabId: string): string {
   return `sl_seed_${tabId}`;
-}
-
-/** The one pane a "beside" gesture (Option-click, the link menu's open beside)
- *  keeps re-pointing: one stable target per tab rather than a new pane per
- *  click. Named, not generated, so a persisted layout still knows it. */
-export function besideLeafId(tabId: string): string {
-  return `sl_beside_${tabId}`;
 }
 
 export function leafNode(path: string, id?: string): StageLeaf {
@@ -272,10 +266,37 @@ export function removeLeaf(root: StageNode, leafId: string): StageNode | null {
 }
 
 export function setLeafPath(root: StageNode, leafId: string, path: string): StageNode {
-  if (root.type === "leaf") return root.id === leafId ? { ...root, path: tabSafePath(path) } : root;
+  if (root.type === "leaf") {
+    if (root.id !== leafId) return root;
+    const moved: StageLeaf = { ...root, path: tabSafePath(path) };
+    // A pane that becomes one no pin can hold drops its pin, so it never
+    // comes back unasked when the pane moves on.
+    return canPin(moved) ? moved : { type: "leaf", id: moved.id, path: moved.path };
+  }
   let changed = false;
   const children = root.children.map((c) => {
     const next = setLeafPath(c, leafId, path);
+    if (next !== c) changed = true;
+    return next;
+  });
+  return changed ? { ...root, children } : root;
+}
+
+/** Whether a pin holds this pane. An inbox pane shows the app's current
+ *  session, which every open moves, so a pin there could not hold it: an inbox
+ *  pane takes no pin. */
+export function canPin(leaf: StageLeaf): boolean {
+  return leaf.path.split(/[?#]/)[0] !== "/inbox";
+}
+export function holdsPin(leaf: StageLeaf): boolean {
+  return !!leaf.pinned && canPin(leaf);
+}
+
+export function setLeafPinned(root: StageNode, leafId: string, pinned: boolean): StageNode {
+  if (root.type === "leaf") return root.id === leafId ? { ...root, pinned: pinned || undefined } : root;
+  let changed = false;
+  const children = root.children.map((c) => {
+    const next = setLeafPinned(c, leafId, pinned);
     if (next !== c) changed = true;
     return next;
   });
@@ -508,7 +529,9 @@ export function sanitizeLayout(raw: unknown, isValidPath?: (p: string) => boolea
       if (seen.has(n.id)) return null;
       if (isValidPath && !isValidPath(n.path)) return null;
       seen.add(n.id);
-      return { type: "leaf", id: n.id, path: tabSafePath(n.path) };
+      return n.pinned === true
+        ? { type: "leaf", id: n.id, path: tabSafePath(n.path), pinned: true }
+        : { type: "leaf", id: n.id, path: tabSafePath(n.path) };
     }
     if (n.type === "split") {
       if (typeof n.id !== "string" || !n.id || (n.dir !== "row" && n.dir !== "col") || !Array.isArray(n.children)) return null;
