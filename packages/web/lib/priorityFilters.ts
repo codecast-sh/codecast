@@ -110,8 +110,10 @@ export const pageRows = (rows: readonly PriorityRow[]) => rows.filter((r) => r.s
 
 /** The workspaces turned off, except that a page holding one workspace never hides it into an empty page. */
 export function effectiveHidden(rows: readonly PriorityRow[], hidden: readonly string[]): readonly string[] {
-  return new Set(pageRows(rows).map((r) => r.workspace)).size > 1 ? hidden : [];
+  return new Set(pageRows(rows).map((r) => r.workspace)).size > 1 ? hidden : NO_HIDDEN;
 }
+/** One empty list, so a memo that takes effectiveHidden holds on a one-workspace page. */
+const NO_HIDDEN: readonly string[] = [];
 
 type Facet = "person" | "workspace" | "status" | "milestone" | "critical" | "plan" | "q";
 type Test = (row: PriorityRow) => boolean;
