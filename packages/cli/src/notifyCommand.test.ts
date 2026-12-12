@@ -44,7 +44,7 @@ describe("cast notify focus", () => {
       "",
       "Codecast",
       "  ●  1  pri-1    Launch",
-      "  ●  2  pri-2    Release  (always rings)",
+      "  ●  2  pri-2    Release  (pinned: always rings)",
       "  ○  3  pri-3    Cleanup",
     ]);
   });

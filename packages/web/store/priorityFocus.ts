@@ -10,6 +10,7 @@ type FocusSession = { _id: string; user_id?: string | null; owner_user_id?: stri
 export type FocusState = {
   currentUser?: { _id?: unknown; priority_focus?: PriorityFocus | null } | null;
   priorityRanks?: Record<string, { rank: number } | undefined>;
+  priorities?: Record<string, { user_id?: unknown } | undefined>;
   sessionNotify?: Record<string, { level?: string } | undefined>;
   sessions?: Record<string, FocusSession | undefined>;
 };
@@ -30,9 +31,13 @@ export function focusHoldsSession(state: FocusState, session: FocusSession): boo
     priorityId = at.priority_id ?? null;
     at = at.parent_conversation_id ? state.sessions?.[at.parent_conversation_id] : undefined;
   }
-  // priorityRanks holds only the viewer's own active priorities: a priority
-  // missing there is someone else's or no longer active, as on the server.
+  // Mine when priorityRanks ranks it (the viewer's active ones) or the loaded
+  // priorities row says it is theirs: one of theirs that is not active has no
+  // rank and rings only when switched on, as on the server. Unlike the
+  // server, a merged priority is not followed to the one it went into: the
+  // store does not hold where it went.
   const rank = priorityId ? state.priorityRanks?.[priorityId]?.rank ?? null : null;
-  const mine = priorityId && rank != null ? { ids: [priorityId], rank } : null;
+  const row = priorityId ? state.priorities?.[priorityId] : undefined;
+  const mine = priorityId && (rank != null || (row && String(row.user_id) === me)) ? { ids: [priorityId], rank } : null;
   return focusVerdict(focus, mine) === "hold";
 }

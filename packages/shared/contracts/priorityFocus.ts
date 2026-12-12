@@ -62,6 +62,19 @@ export function setPriorityRings(f: PriorityFocus, priorityId: string, rank: num
   return { ...f, always, never };
 }
 
+/**
+ * Pin one priority whatever its rank, now or later: `true` always rings,
+ * `false` never rings, `null` drops the pin so its rank decides again. What
+ * `cast notify focus --ring/--hold/--auto` writes.
+ */
+export function pinPriority(f: PriorityFocus, priorityId: string, rings: boolean | null): PriorityFocus {
+  const always = (f.always ?? []).filter((id) => id !== priorityId);
+  const never = (f.never ?? []).filter((id) => id !== priorityId);
+  if (rings === true) always.push(priorityId);
+  if (rings === false) never.push(priorityId);
+  return { ...f, always, never };
+}
+
 /** Clamp a typed N into what the setting holds. */
 export function clampFocusTop(n: number): number {
   if (!Number.isFinite(n)) return PRIORITY_FOCUS_TOP_DEFAULT;

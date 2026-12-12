@@ -63,7 +63,7 @@ export function formatFocus(state: FocusState): string[] {
     lines.push("", rows[0]?.workspace_name ?? ws);
     for (const p of rows) {
       const mark = p.rings ? "●" : "○";
-      const why = p.override === "always" ? "  (always rings)" : p.override === "never" ? "  (held by you)" : "";
+      const why = p.override === "always" ? "  (pinned: always rings)" : p.override === "never" ? "  (pinned: never rings)" : "";
       lines.push(`  ${mark} ${String(p.rank).padStart(2)}  ${p.short_id.padEnd(8)} ${p.title}${why}`);
     }
   }
@@ -146,19 +146,21 @@ export function registerNotifyCommand(program: Command, deps: GroupDeps): void {
       "Examples:\n" +
       "  cast notify focus                     # the setting and which priorities ring\n" +
       "  cast notify focus on --top 3\n" +
-      "  cast notify focus --ring pri-12       # rings whatever its rank\n" +
+      "  cast notify focus --ring pri-12       # always rings, whatever its rank\n" +
       "  cast notify focus --hold pri-4        # never rings, whatever its rank\n" +
+      "  cast notify focus --auto pri-12       # drop the pin: its rank decides again\n" +
       "  cast notify focus --unfiled ring      # sessions with no priority ring (or: hold)\n" +
       "  cast notify focus --why jx7c6zk       # why a session rings or is held\n" +
       "  cast notify focus off",
     )
     .argument("[state]", "on | off")
     .option("--top <n>", "How many of each priority list ring (1-10)")
-    .option("--ring <priorities...>", "These priorities ring whatever their rank")
-    .option("--hold <priorities...>", "These priorities never ring")
+    .option("--ring <priorities...>", "These priorities always ring, whatever their rank")
+    .option("--hold <priorities...>", "These priorities never ring, whatever their rank")
+    .option("--auto <priorities...>", "Drop these priorities' pins: their rank decides again")
     .option("--unfiled <ring|hold>", "Whether sessions with no priority of yours ring")
     .option("--why <session>", "Why a session rings or is held")
-    .action(async (state: string | undefined, opts: { top?: string; ring?: string[]; hold?: string[]; unfiled?: string; why?: string }) => {
+    .action(async (state: string | undefined, opts: { top?: string; ring?: string[]; hold?: string[]; auto?: string[]; unfiled?: string; why?: string }) => {
       const { client, api_token } = await notifyClient(deps);
       try {
         if (opts.why) {
@@ -175,8 +177,9 @@ export function registerNotifyCommand(program: Command, deps: GroupDeps): void {
         if (state || top !== undefined || opts.unfiled) {
           await set({ ...(state ? { on: state === "on" } : {}), ...(top !== undefined ? { top } : {}), ...(opts.unfiled ? { unfiled: opts.unfiled === "ring" } : {}) });
         }
-        for (const priority of opts.ring ?? []) await set({ priority, rings: true });
-        for (const priority of opts.hold ?? []) await set({ priority, rings: false });
+        for (const priority of opts.ring ?? []) await set({ priority, pin: "ring" });
+        for (const priority of opts.hold ?? []) await set({ priority, pin: "hold" });
+        for (const priority of opts.auto ?? []) await set({ priority, pin: "auto" });
         for (const line of formatFocus(await client.query("priorityFocus:get", { api_token }))) console.log(line);
       } catch (err: any) {
         console.error(String(err?.message ?? err).replace(/^.*Uncaught Error: /s, "").split("\n")[0]);

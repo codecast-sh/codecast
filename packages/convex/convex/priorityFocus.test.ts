@@ -87,6 +87,18 @@ describe("only my top priorities", () => {
     expect(back.always).toEqual([w.second]);
   });
 
+  test("a pin holds whatever the rank becomes, and auto drops it", async () => {
+    const w = await setup();
+    await w.as(w.ana).mutation(api.priorityFocus.set, { on: true, top: 3 });
+    // pri-2 already rings at #2: a pin is kept anyway, so moving the cut keeps it ringing.
+    expect((await w.as(w.ana).mutation(api.priorityFocus.set, { priority: "pri-2", pin: "ring" })).always).toEqual([w.second]);
+    await w.as(w.ana).mutation(api.priorityFocus.set, { top: 1 });
+    await w.ask(w.ana, w.onSecond);
+    expect(await w.pushes(w.ana)).toEqual([String(w.onSecond)]);
+    expect((await w.as(w.ana).mutation(api.priorityFocus.set, { priority: "pri-2", pin: "hold" }))).toMatchObject({ always: [], never: [w.second] });
+    expect((await w.as(w.ana).mutation(api.priorityFocus.set, { priority: "pri-2", pin: "auto" }))).toMatchObject({ always: [], never: [] });
+  });
+
   test("a priority that is not yours cannot be switched", async () => {
     const w = await setup();
     await expect(w.as(w.ana).mutation(api.priorityFocus.set, { priority: "pri-5", rings: true })).rejects.toThrow(/No priority pri-5 of yours/);
