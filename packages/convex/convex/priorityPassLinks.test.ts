@@ -268,6 +268,15 @@ describe("what the pass never re-tiers", () => {
     expect((await taskRow(w, "ct-101")).priority).toBe("medium");
   });
 
+  test("a plan never unlinks a pass ref from a priority the person holds", async () => {
+    const w = await world();
+    await task(w, "ct-101");
+    await w.t.run((ctx) => ctx.db.insert("priorities", { user_id: w.ana, workspace: w.team, short_id: "pri-1", title: "Parked", summary: "", status: "set_aside", refs: [{ kind: "task", id: "ct-101", by: "pass" }], first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 } as any));
+    const plan: MergePlan = { creates: [], updates: [], merges: [], sessions: [], unmap: [], notes: [], rewritten: [], unlinks: [{ priority: "pri-1", kind: "task", id: "ct-101" }] };
+    await w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m", plan });
+    expect((await w.priorities())[0].refs).toEqual([{ kind: "task", id: "ct-101", by: "pass" }]);
+  });
+
   test("a plan never reopens or merges away a done priority the person hid", async () => {
     const w = await world();
     await w.t.run(async (ctx) => {

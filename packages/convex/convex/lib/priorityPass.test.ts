@@ -640,6 +640,15 @@ describe("what a priority links", () => {
     expect(buildPriorityPassPrompt(inp).prompt).toContain("· done, hidden by the person ·");
   });
 
+  test("a priority the person holds keeps the pass's refs: the reply cannot move them off it", () => {
+    const inp = input({ priorities: [priority("pri-1", { status: "set_aside", tasks: [{ short_id: "ct-1", title: "T", status: "open", by: "pass" } as any], plans: [{ short_id: "pl-1", title: "P", status: "active", by: "pass" } as any] }), priority("pri-2")] });
+    const plan = mergePriorities(inp, out([proposal({ short_id: "pri-2", tasks: [{ id: "ct-1", critical: true }], plans: ["pl-1"] })]));
+    expect(plan.unlinks).toBeUndefined();
+    expect(plan.links ?? []).toEqual([]);
+    expect(plan.notes).toContain("pri-2: left task ct-1 on pri-1, which the person holds");
+    expect(plan.notes).toContain("pri-2: left plan pl-1 on pri-1, which the person holds");
+  });
+
   test("a sleeping priority still gets links, but no new task, and nothing merges into it", () => {
     const inp = input({ priorities: [priority("pri-1", { snoozed_until: NOW + 24 * H }), priority("pri-2")] });
     const plan = mergePriorities(inp, out([
