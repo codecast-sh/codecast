@@ -86,7 +86,7 @@ describe("inputs", () => {
     expect((await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team, now: w.now + DAY })).input.unfiled).toEqual([]);
 
     // The pass files jx7old under a new priority: it leaves the list.
-    model.reply = () => JSON.stringify({ priorities: [proposal({ sessions: [{ session: "jx7team", step: "s1" }, { session: "jx7old", step: "s1" }] })], unassigned: [] });
+    model.reply = () => JSON.stringify({ priorities: [proposal({ sessions: ["jx7team", "jx7old"] })], unassigned: [] });
     expect((await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team })).status).toBe("ok");
     expect((await w.conversation(w.oldConv))?.priority_id).toBeDefined();
     expect(await w.t.run((ctx) => ctx.db.query("priority_unfiled").collect())).toEqual([]);
@@ -153,7 +153,7 @@ describe("runPass", () => {
     expect(last.cursor_at).toBeGreaterThan(w.now - LATE_MARGIN_MS - 60_000);
   });
 
-  test("creates pri-N rows and maps the session, with no step key; the next pass updates the row it made", async () => {
+  test("creates pri-N rows with no milestones and maps the session, with no step key; the next pass updates the row it made", async () => {
     const w = await world();
     await w.send(w.ana, w.teamConv, w.now - 2 * H, "get grader faults under ten percent");
     model.reply = () => JSON.stringify({ priorities: [proposal()], unassigned: [] });
@@ -162,7 +162,8 @@ describe("runPass", () => {
     const [created] = await w.priorities();
     expect(created).toMatchObject({ short_id: "pri-1", user_id: w.ana, workspace: w.team, title: "Trusted evals", status: "active", ai_rank: 1 });
     expect(created.person_pos).toBeUndefined();
-    expect(created.steps).toEqual([{ key: "s1", title: "Grader faults under 10%", tier: "critical", tier_set_by: "pass", refs: [{ kind: "session", id: "jx7team" }], done: false }]);
+    expect(created.steps).toBeUndefined();
+    expect(created.step_key_max).toBeUndefined();
     const mapped = await w.conversation(w.teamConv);
     expect([mapped?.priority_id, mapped?.priority_step_key]).toEqual([created._id, undefined]);
 
@@ -191,9 +192,9 @@ describe("a short id other conversations share", () => {
       return { ids, shortId };
     });
   const mapTo = (session: string) => () =>
-    JSON.stringify({ priorities: [proposal({ steps: [{ key: "s1", title: "Grader faults under 10%", tier: "critical", refs: [{ kind: "session", id: session }] }], sessions: [{ session, step: "s1" }] })], unassigned: [] });
+    JSON.stringify({ priorities: [proposal({ sessions: [session] })], unassigned: [] });
 
-  test("the pass maps the conversation it showed, not an older one of someone else's, and stores the step ref unshared", async () => {
+  test("the pass maps the conversation it showed, not an older one of someone else's", async () => {
     const w = await world();
     const { ids: [theirs, mine], shortId } = await dupes(w, [{ user_id: w.carl, team_id: w.other }, { user_id: w.ana, team_id: w.acme, is_private: false, team_visibility: "full" }]);
     await w.send(w.ana, mine!, w.now - 2 * H, "get grader faults under ten percent");
@@ -206,47 +207,15 @@ describe("a short id other conversations share", () => {
     const mapped = await w.conversation(mine!);
     expect([mapped?.priority_id, mapped?.priority_step_key]).toEqual([created._id, undefined]);
     expect((await w.conversation(theirs!)).priority_id).toBeUndefined();
-    // Stored as a prefix of Ana's id that Carl's does not share, so a later read lands on hers.
-    const stored = created.steps[0].refs[0].id;
-    expect(String(mine).startsWith(stored) && !String(theirs).startsWith(stored)).toBe(true);
   });
 
-  test("names: a short id goes to the first conversation named, or to the one a stored ref holds it for; the rest get longer prefixes", async () => {
+  test("names: a short id goes to the first conversation named; the rest get longer prefixes", async () => {
     const conv = (id: string, short_id: string) => ({ _id: id, short_id }) as any;
     const names = sessionNames();
     expect(await names.name(conv("jx7abcd1x", "jx7abcd"))).toBe("jx7abcd");
     expect(await names.name(conv("jx7abcd2y", "jx7abcd"))).toBe("jx7abcd2");
     expect(await names.name(conv("jx7abcd1x", "jx7abcd"))).toBe("jx7abcd");
-    expect(names.ids).toEqual({ jx7abcd: "jx7abcd1x", jx7abcd2: "jx7abcd2y" });
-    // A stored ref holds jx7abcd for jx7abcd9z, which this input does not show: neither shown one may take it.
-    const held = sessionNames(async (short) => (short === "jx7abcd" ? "jx7abcd9z" : null));
-    expect(await held.name(conv("jx7abcd1x", "jx7abcd"))).toBe("jx7abcd1");
-    expect(await held.name(conv("jx7abcd9z", "jx7abcd"))).toBe("jx7abcd");
-  });
-
-  test("a step ref stored before as a bare short id keeps meaning its older conversation when a newer one sharing the short id is touched", async () => {
-    const w = await world();
-    const shared = { user_id: w.ana, team_id: w.acme, is_private: false, team_visibility: "full" };
-    const { ids: [older, newer], shortId } = await dupes(w, [shared, shared]);
-    await w.typed(older!);
-    await w.t.run((ctx) => ctx.db.insert("priorities", {
-      user_id: w.ana, workspace: w.team, short_id: "pri-1", title: "Trusted evals", summary: "Grader faults falling", status: "active", ai_rank: 1,
-      steps: [{ key: "s1", title: "Grader faults under 10%", tier: "critical", tier_set_by: "pass", refs: [{ kind: "session", id: shortId }], done: false }],
-      first_seen_at: w.now - DAY, last_active_at: w.now - DAY, pass_at: w.now - DAY, created_at: w.now - DAY, updated_at: w.now - DAY,
-    } as any));
-    await w.send(w.ana, newer!, w.now - 2 * H, "something else");
-    const read = await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team });
-    const newerName = read.input.sessions.find((s: any) => read.conversations[s.id] === newer).id;
-    expect(newerName).not.toBe(shortId);
-    expect(read.conversations[shortId]).toBeUndefined();
-    expect(read.input.priorities[0].steps[0].refs).toEqual([{ kind: "session", id: shortId }]);
-    // The model echoes the step as shown and puts the newer session under it: the stored ref still means the older one.
-    model.reply = () => JSON.stringify({ priorities: [proposal({ short_id: "pri-1", steps: [{ key: "s1", title: "Grader faults under 10%", tier: "critical", refs: [{ kind: "session", id: shortId }] }], sessions: [{ session: newerName, step: "s1" }] })], unassigned: [] });
-    expect((await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team })).status).toBe("ok");
-    const [row] = await w.priorities();
-    expect(row.steps[0].refs).toEqual([{ kind: "session", id: shortId }]);
-    expect((await w.conversation(newer!)).priority_id).toBe(row._id);
-    expect((await w.conversation(older!)).priority_id).toBe(row._id);
+    expect(names.ids as Record<string, string>).toEqual({ jx7abcd: "jx7abcd1x", jx7abcd2: "jx7abcd2y" });
   });
 
   test("two of the person's own sessions sharing a short id get two names, and each maps to its own conversation", async () => {
@@ -275,7 +244,7 @@ describe("relative rank across pass runs", () => {
       for (const n of [1, 2, 3, 4]) {
         await ctx.db.insert("priorities", {
           user_id: w.ana, workspace: w.team, short_id: `pri-7${n}`, title: `Priority 7${n}`, summary: "", status: "active", ai_rank: n,
-          steps: [], first_seen_at: 1, last_active_at: w.now - DAY, pass_at: 1, created_at: 1, updated_at: 1,
+          first_seen_at: 1, last_active_at: w.now - DAY, pass_at: 1, created_at: 1, updated_at: 1,
         });
       }
     });
@@ -291,7 +260,7 @@ describe("relative rank across pass runs", () => {
     // The reply ranks everything backwards, the placed ones included.
     await w.send(w.ana, w.teamConv, w.now - 2 * H, "grader work");
     model.reply = () => JSON.stringify({
-      priorities: ["pri-73", "pri-72", "pri-71", "pri-74"].map((short_id, i) => proposal({ short_id, title: `Priority ${short_id.slice(4)}`, rank: i + 1, steps: [], sessions: [] })),
+      priorities: ["pri-73", "pri-72", "pri-71", "pri-74"].map((short_id, i) => proposal({ short_id, title: `Priority ${short_id.slice(4)}`, rank: i + 1, sessions: [] })),
       unassigned: [],
     });
     expect((await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team })).status).toBe("ok");
@@ -311,7 +280,7 @@ describe("relative rank across pass runs", () => {
 describe("runPass, harder cases", () => {
   test("one call reads at most sessions_per_call sessions, however many fit its prompt, so its reply stays under max_tokens", () => {
     const session = (i: number): PassSession => ({ id: `jx7s${i}`, kind: "session", title: `S${i}`, first_prompt: "p", pin: null, idle_summary: null, last_active: i, tasks: [], prs: [], pin_events: [], typed: [] } as unknown as PassSession);
-    const input = (n: number) => ({ person: "Ana", workspace: "Acme", now: 1, window_start: 0, priorities: [], initiatives: [], step_tasks: [], calls: [], sessions: Array.from({ length: n }, (_, i) => session(i)) }) as unknown as PriorityPassInput;
+    const input = (n: number) => ({ person: "Ana", workspace: "Acme", now: 1, window_start: 0, priorities: [], initiatives: [], calls: [], sessions: Array.from({ length: n }, (_, i) => session(i)) }) as unknown as PriorityPassInput;
     expect(fittingPrefix(input(PRIORITY_PASS_CAPS.sessions_per_call * 2))).toBe(PRIORITY_PASS_CAPS.sessions_per_call);
     expect(fittingPrefix(input(5))).toBe(5);
   });
@@ -386,8 +355,8 @@ describe("runPass, harder cases", () => {
   test("of two interleaved runs, the one that applies after the other finished writes nothing and keeps the newer cursor", async () => {
     const w = await world();
     const plan = (title: string): MergePlan => ({
-      creates: [{ ref: "new-1", first_seen_at: 1, title, summary: "", status: "active", ai_rank: 1, serves: null, steps: [], last_active_at: 1, done_at: null, pass_at: 1 }],
-      updates: [], merges: [], sessions: [{ session: "jx7team", priority: "new-1", step_key: null }], unmap: [], notes: [], rewritten: [],
+      creates: [{ ref: "new-1", first_seen_at: 1, title, summary: "", status: "active", ai_rank: 1, serves: null, last_active_at: 1, done_at: null, pass_at: 1 }],
+      updates: [], merges: [], sessions: [{ session: "jx7team", priority: "new-1" }], unmap: [], notes: [], rewritten: [],
     });
     const apply = (title: string, started_at: number, from_cursor: number, cursor_at: number) =>
       w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at, from_cursor, cursor_at, model: "m", plan: plan(title) });
@@ -415,7 +384,7 @@ describe("call items a priority takes up", () => {
   test("a plan's cited items land on the row by transcript, once each; a merge carries the absorbed one's to its survivor", async () => {
     const w = await world();
     const call = await w.t.run((ctx) => ctx.db.insert("transcripts", { room_key: "channel:x", team_id: w.acme, started_by: w.ana, status: "ended", started_at: 1, routes: [], last_seq: 0, short_id: "cl-5" } as any));
-    const create = (title: string): MergePlan["creates"][number] => ({ ref: "new-1", first_seen_at: 1, title, summary: "", status: "active", ai_rank: 1, serves: null, steps: [], last_active_at: 1, done_at: null, pass_at: 1 });
+    const create = (title: string): MergePlan["creates"][number] => ({ ref: "new-1", first_seen_at: 1, title, summary: "", status: "active", ai_rank: 1, serves: null, last_active_at: 1, done_at: null, pass_at: 1 });
     const empty = { creates: [], updates: [], merges: [], sessions: [], unmap: [], notes: [], rewritten: [] };
     let at = Date.now();
     const apply = (plan: MergePlan) => w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: (at += 60_000), from_cursor: 0, cursor_at: at, model: "m", plan });
@@ -426,7 +395,7 @@ describe("call items a priority takes up", () => {
     expect(board.call_items).toEqual([{ call, item: "Ana: ship the board", at: expect.any(Number) }]);
 
     // The same item again (its case changed) adds nothing; the merged priority's item moves to the survivor.
-    await apply({ ...empty, merges: [{ short_id: exam.short_id, merged_into: board.short_id, step_keys: {} }], call_items: [{ priority: board.short_id, items: [{ call: "cl-5", item: "ana: SHIP the board" }] }] });
+    await apply({ ...empty, merges: [{ short_id: exam.short_id, merged_into: board.short_id }], call_items: [{ priority: board.short_id, items: [{ call: "cl-5", item: "ana: SHIP the board" }] }] });
     const after = (await w.priorities()).find((p: any) => p._id === board._id);
     expect(after.call_items.map((c: any) => c.item)).toEqual(["Ana: ship the board", "Ana: pass the exam"]);
 
@@ -714,12 +683,12 @@ describe("what a pass may read, and how far", () => {
 
 
 describe("applyPlan", () => {
-  const write = { title: "Mine", summary: "s", status: "active" as const, ai_rank: 1, serves: null, steps: [], last_active_at: 1, done_at: null, pass_at: 1 };
+  const write = { title: "Mine", summary: "s", status: "active" as const, ai_rank: 1, serves: null, last_active_at: 1, done_at: null, pass_at: 1 };
 
   test("never maps a conversation of another person or another workspace, never touches another person's priority, and lets a place the person set meanwhile stand", async () => {
     const w = await world();
-    const bens = await w.t.run((ctx) => ctx.db.insert("priorities", { user_id: w.ben, workspace: w.team, short_id: "pri-50", title: "Ben's", summary: "", status: "active", ai_rank: 1, steps: [], first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 }));
-    const ranked = await w.t.run((ctx) => ctx.db.insert("priorities", { user_id: w.ana, workspace: w.team, short_id: "pri-51", title: "Ranked", summary: "", status: "active", person_pos: 2, steps: [], first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 }));
+    const bens = await w.t.run((ctx) => ctx.db.insert("priorities", { user_id: w.ben, workspace: w.team, short_id: "pri-50", title: "Ben's", summary: "", status: "active", ai_rank: 1, first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 }));
+    const ranked = await w.t.run((ctx) => ctx.db.insert("priorities", { user_id: w.ana, workspace: w.team, short_id: "pri-51", title: "Ranked", summary: "", status: "active", person_pos: 2, first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 }));
     const plan: MergePlan = {
       creates: [{ ref: "new-1", first_seen_at: 1, ...write }],
       updates: [
@@ -727,7 +696,7 @@ describe("applyPlan", () => {
         { short_id: "pri-51", patch: { ai_rank: 1, title: "Ranked still" } },
       ],
       merges: [{ short_id: "pri-50", merged_into: "new-1" }],
-      sessions: ["jx7team", "jx7ben", "jx7mine", "jx7othr"].map((session) => ({ session, priority: "new-1", step_key: null })),
+      sessions: ["jx7team", "jx7ben", "jx7mine", "jx7othr"].map((session) => ({ session, priority: "new-1" })),
       unmap: [],
       notes: [],
       rewritten: [],
@@ -774,13 +743,13 @@ describe("applyPlan", () => {
   test("a merge survivor's carried place lands only on a row the person has not placed since", async () => {
     const w = await world();
     const insert = (short_id: string, extra: Record<string, unknown>) => w.t.run((ctx) => ctx.db.insert("priorities", {
-      user_id: w.ana, workspace: w.team, short_id, title: short_id, summary: "", status: "active", steps: [], first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1, ...extra,
+      user_id: w.ana, workspace: w.team, short_id, title: short_id, summary: "", status: "active", first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1, ...extra,
     }));
     const open = await insert("pri-60", { ai_rank: 3 });
     const placed = await insert("pri-61", { person_pos: 4 });
     const plan: MergePlan = {
       creates: [],
-      updates: [{ short_id: "pri-60", patch: { person_pos: 1 }, seen_steps: [] }, { short_id: "pri-61", patch: { person_pos: 1 }, seen_steps: [] }],
+      updates: [{ short_id: "pri-60", patch: { person_pos: 1 } }, { short_id: "pri-61", patch: { person_pos: 1 } }],
       merges: [], sessions: [], unmap: [], notes: [], rewritten: [],
     };
     await w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: 1, from_cursor: 1, cursor_at: 5, model: "m", plan });
