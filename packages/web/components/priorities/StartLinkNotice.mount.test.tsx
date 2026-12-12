@@ -39,7 +39,7 @@ beforeEach(() => {
   asked.length = 0;
   useInboxStore.setState({
     priorities: { p9: { _id: "p9", short_id: "pri-9", workspace: "team:cc" } },
-    sessions: { ...useInboxStore.getState().sessions, [STUB]: { _id: STUB, session_id: STUB, updated_at: 1, project_path: "/tmp/scratch", message_count: 0, _start: { priority: "pri-9", priority_step: "s1" } } as any },
+    sessions: { ...useInboxStore.getState().sessions, [STUB]: { _id: STUB, session_id: STUB, updated_at: 1, project_path: "/tmp/scratch", message_count: 0, _start: { priority: "pri-9" } } as any },
   } as any);
 });
 afterEach(async () => {

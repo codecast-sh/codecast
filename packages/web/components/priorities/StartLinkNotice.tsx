@@ -1,4 +1,4 @@
-// The new-session composer opened from a milestone's Start, before Send: when
+// The new-session composer opened from a compose link's priority, before Send: when
 // the session would not land where its priority is (lib/priorityStartLink
 // startLinkForecast), one line saying so, and where sharing would fix it, one
 // press that shares a summary with the priority's team. The person presses it;

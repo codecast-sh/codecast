@@ -1,22 +1,27 @@
 // The /priorities keyboard focus as pure functions: the stops j/k walk, where
-// focus lands after a push or a fold, the milestones a row draws, and what
-// Enter, o and s do on a stop.
+// focus lands after a push or a fold, the items a row draws, and what Enter
+// does on a stop.
 // Run: bun test lib/__tests__/priorityNav.test.ts
 import { describe, expect, test } from "bun:test";
-import { milestoneStartHref, type PriorityRow } from "../priorities";
-import { buildModels, lastDays, type PriorityModel } from "../priorityList";
-import { focusAction, focusStops, headingAncestors, listedMilestones, moveFocus, resolveFocus, timelineMilestones, timelineStops, type FocusStop, type NavItem } from "../priorityNav";
+import type { PriorityItem } from "@codecast/shared/contracts/priorities";
+import type { PriorityRow } from "../priorities";
+import { buildModels, lastDays, LIST_ITEMS, listedItems, type PriorityModel } from "../priorityList";
+import { focusAction, focusStops, headingAncestors, itemFocusKey, moveFocus, resolveFocus, timelineItems, timelineStops, type FocusStop, type NavItem } from "../priorityNav";
 
 const NOW = Date.now();
 const HOUR = 3_600_000;
-const step = (key: string, over: Record<string, unknown> = {}) => ({ key, title: `Step ${key}`, tier: "critical" as const, tier_set_by: "pass" as const, refs: [], done: false, ...over });
-const session = (id: string, state: string, over: Record<string, unknown> = {}) => ({ short_id: id, conversation_id: `conv-${id}`, title: `Session ${id}`, state, mine: true, workflow: false, why: ["mapped" as const], last_active_at: NOW - HOUR, ...over });
-const link = (key: string, sessions: unknown[] = []) => ({ key, sessions, sessions_more: 0, plan: null, part_of: [], looks_done: false, correction_pending: false });
+const session = (id: string, state: "dormant" | "killed" | "needs_you", ageHours = 1): PriorityItem => ({
+  kind: "session", id: `conv-${id}`, short_id: id, title: `Session ${id}`, state: state === "dormant" ? "idle" : state === "killed" ? "done" : "needs_you", session_state: state,
+  mine: false, started_by_viewer: false, last_active_at: NOW - ageHours * HOUR,
+});
+const task = (id: string, status = "open", ageHours = 2): PriorityItem => ({
+  kind: "task", id: `t-${id}`, short_id: id, title: `Task ${id}`, status, priority: "high", critical: true, state: status === "done" ? "done" : "unstarted", last_active_at: NOW - ageHours * HOUR, by: "pass",
+});
 
 function row(short_id: string, over: Record<string, unknown> = {}): PriorityRow {
   return {
     _id: `id-${short_id}`, short_id, title: `Title ${short_id}`, summary: "", status: "active", rank: 1, person_pos: null, ai_rank: null, rank_source: "ai",
-    status_set_by: "pass", serves: null, steps: [], counts: { critical_done: 0, critical_total: 0 }, workspace: "team:a", user_id: "me", owner: "Jason",
+    status_set_by: "pass", serves: null, steps: [], items: [], counts: { critical_done: 0, critical_total: 0 }, workspace: "team:a", user_id: "me", owner: "Jason",
     owner_image: null, mine: true, first_seen_at: 0, last_active_at: 0, done_at: null, session_count: 0, session_count_more: false, sessions: [],
     correction_pending: false, ...over,
   } as PriorityRow;
@@ -41,16 +46,17 @@ const ITEMS: NavItem[] = [
   heading("ws:b/person:me"),
   item(P4, ["ws:b", "ws:b/person:me"]),
 ];
-const MILESTONES: Record<string, string[]> = { p1: ["s1", "s2"], p3: ["s1"], p9: ["s1"] };
+const ITEMS_OF: Record<string, string[]> = { p1: ["ct-1", "jx7a"], p3: ["ct-3"], p9: ["ct-9"] };
 const stops = (folded: string[] = [], compact = false, openPast: string[] = []) =>
-  focusStops(ITEMS, { folded: new Set(folded), compact, milestonesOf: (r) => MILESTONES[r.short_id] ?? [], openPast: new Set(openPast) });
+  focusStops(ITEMS, { folded: new Set(folded), compact, itemsOf: (r) => ITEMS_OF[r.short_id] ?? [], openPast: new Set(openPast) });
 const keys = (list: FocusStop[]) => list.map((s) => s.key);
 
 describe("focusStops", () => {
-  test("rows in page order, each followed by its milestones; headings and past folds are not stops while open", () => {
-    expect(keys(stops())).toEqual(["row:p1", "ms:p1/s1", "ms:p1/s2", "row:p2", "row:p3", "ms:p3/s1", "row:p4"]);
-    const ms = stops()[1];
-    expect(ms).toEqual({ key: "ms:p1/s1", kind: "milestone", short_id: "p1", step_key: "s1", under: ["ws:a", "ws:a/person:me"] });
+  test("rows in page order, each followed by its items; headings and past folds are not stops while open", () => {
+    expect(keys(stops())).toEqual(["row:p1", "it:p1/ct-1", "it:p1/jx7a", "row:p2", "row:p3", "it:p3/ct-3", "row:p4"]);
+    const it = stops()[1];
+    expect(it).toEqual({ key: "it:p1/ct-1", kind: "item", short_id: "p1", item: "ct-1", under: ["ws:a", "ws:a/person:me"] });
+    expect(itemFocusKey("p1", "ct-1")).toBe(it.key);
   });
 
   test("Compact: rows only", () => {
@@ -64,13 +70,13 @@ describe("focusStops", () => {
   });
 
   test("a folded group is a stop in its place", () => {
-    expect(keys(stops(["ws:a/person:me"]))).toEqual(["head:ws:a/person:me", "row:p3", "ms:p3/s1", "row:p4"]);
+    expect(keys(stops(["ws:a/person:me"]))).toEqual(["head:ws:a/person:me", "row:p3", "it:p3/ct-3", "row:p4"]);
     expect(stops(["ws:a/person:me"])[0].under).toEqual(["ws:a"]);
   });
 
-  test("an open past fold's rows are stops in its place, with their milestones unless Compact", () => {
+  test("an open past fold's rows are stops in its place, with their items unless Compact", () => {
     const past = "past:ws:a/person:me";
-    expect(keys(stops([], false, [past]))).toEqual(["row:p1", "ms:p1/s1", "ms:p1/s2", "row:p2", "row:p9", "ms:p9/s1", "row:p10", "row:p3", "ms:p3/s1", "row:p4"]);
+    expect(keys(stops([], false, [past]))).toEqual(["row:p1", "it:p1/ct-1", "it:p1/jx7a", "row:p2", "row:p9", "it:p9/ct-9", "row:p10", "row:p3", "it:p3/ct-3", "row:p4"]);
     expect(stops([], false, [past]).find((s) => s.key === "row:p9")?.under).toEqual(["ws:a", "ws:a/person:me"]);
     expect(keys(stops([], true, [past]))).toEqual(["row:p1", "row:p2", "row:p9", "row:p10", "row:p3", "row:p4"]);
     // Under a folded group: hidden with it.
@@ -90,8 +96,8 @@ describe("moveFocus", () => {
     expect(moveFocus(s, null, -1)).toBe("row:p4");
   });
   test("steps, and stops at either end", () => {
-    expect(moveFocus(s, "row:p1", 1)).toBe("ms:p1/s1");
-    expect(moveFocus(s, "ms:p1/s1", -1)).toBe("row:p1");
+    expect(moveFocus(s, "row:p1", 1)).toBe("it:p1/ct-1");
+    expect(moveFocus(s, "it:p1/ct-1", -1)).toBe("row:p1");
     expect(moveFocus(s, "row:p1", -1)).toBe("row:p1");
     expect(moveFocus(s, "row:p4", 1)).toBe("row:p4");
   });
@@ -110,14 +116,14 @@ describe("resolveFocus", () => {
     const next = prev.filter((s) => s.key !== "row:p2");
     expect(resolveFocus("row:p2", prev, next)).toBe("row:p3");
     // The last one goes: the one before it.
-    expect(resolveFocus("row:p4", prev, prev.filter((s) => s.key !== "row:p4"))).toBe("ms:p3/s1");
+    expect(resolveFocus("row:p4", prev, prev.filter((s) => s.key !== "row:p4"))).toBe("it:p3/ct-3");
   });
-  test("a push removes the focused milestone: its row", () => {
-    const next = prev.filter((s) => s.key !== "ms:p1/s2");
-    expect(resolveFocus("ms:p1/s2", prev, next)).toBe("row:p1");
+  test("a push removes the focused item: its row", () => {
+    const next = prev.filter((s) => s.key !== "it:p1/jx7a");
+    expect(resolveFocus("it:p1/jx7a", prev, next)).toBe("row:p1");
   });
   test("a fold of its group: the folded heading, the outermost one folded", () => {
-    expect(resolveFocus("ms:p1/s2", prev, stops(["ws:a/person:me"]))).toBe("head:ws:a/person:me");
+    expect(resolveFocus("it:p1/jx7a", prev, stops(["ws:a/person:me"]))).toBe("head:ws:a/person:me");
     expect(resolveFocus("row:p3", prev, stops(["ws:a"]))).toBe("head:ws:a");
     // A folded group whose section then folds: the section.
     const groupFolded = stops(["ws:a/person:me"]);
@@ -135,93 +141,56 @@ describe("resolveFocus", () => {
   });
 });
 
-describe("listedMilestones", () => {
-  const r = row("p7", {
-    steps: [
-      step("s1", { done: true }),
-      step("s2"),
-      step("s3", { done: true }),
-      step("p1", { tier: "polish" }),
-      step("p2", { tier: "polish", done: true }),
-      step("s4"),
-      step("p3", { tier: "polish" }),
-    ],
-    links: [link("s1"), link("s2"), link("s3", [session("a", "needs_you", { mine: false })]), link("p1", [session("b", "needs_you", { mine: false })]), link("p2"), link("s4"), link("p3")],
-  });
-  const keys = (show?: { done: boolean; polish: boolean }, focus?: string) => listedMilestones(model(r), show, focus).map((m) => m.key);
-  test("open critical ones and any that read Needs you, in the row's order", () => {
-    expect(keys()).toEqual(["s2", "s3", "p1", "s4"]);
-  });
-  test("Polish shown adds the polish ones after, open then done; Done shown adds the done critical ones last", () => {
-    expect(keys({ done: false, polish: true })).toEqual(["s2", "s3", "p1", "s4", "p3", "p2"]);
-    expect(keys({ done: true, polish: false })).toEqual(["s2", "s3", "p1", "s4", "s1"]);
-    expect(keys({ done: true, polish: true })).toEqual(["s2", "s3", "p1", "s4", "p3", "p2", "s1"]);
-  });
-  test("a milestone a link focuses shows with nothing else turned on", () => {
-    expect(keys(undefined, "s1")).toEqual(["s2", "s3", "p1", "s4", "s1"]);
-    expect(keys(undefined, "p2")).toEqual(["s2", "s3", "p1", "s4", "p2"]);
+describe("listedItems", () => {
+  test("a list row draws its first open items, best first; its page draws them all", () => {
+    const open = Array.from({ length: LIST_ITEMS + 2 }, (_, i) => task(`ct-${i}`, "open", i + 1));
+    const m = buildModels([row("p7", { items: [...open, task("ct-done", "done")] })], undefined, () => undefined, lastDays(10, NOW))[0];
+    expect(m.open).toHaveLength(LIST_ITEMS + 2);
+    expect(listedItems(m).map((i) => i.short_id)).toEqual(open.slice(0, LIST_ITEMS).map((i) => i.short_id));
+    const few = buildModels([row("p8", { items: open.slice(0, 2) })], undefined, () => undefined, lastDays(10, NOW))[0];
+    expect(listedItems(few)).toBe(few.open);
   });
 });
 
 describe("focusAction", () => {
-  const task = () => undefined;
-  const r = row("p5", {
-    steps: [step("s1"), step("s2"), step("s3", { done: true }), step("s4")],
-    links: [link("s1", [session("w", "dormant")]), link("s2"), link("s3"), link("s4", [session("k", "killed")])],
-  });
+  const r = row("p5", { items: [session("w", "dormant"), task("ct-5"), session("k", "killed")] });
   const m = model(r);
-  const ms = (step_key: string): FocusStop => ({ key: `ms:p5/${step_key}`, kind: "milestone", short_id: "p5", step_key, under: [] });
+  const it = (item: string): FocusStop => ({ key: `it:p5/${item}`, kind: "item", short_id: "p5", item, under: [] });
   const rowStop: FocusStop = { key: "row:p5", kind: "row", short_id: "p5", under: [] };
   const head: FocusStop = { key: "head:ws:a", kind: "heading", heading: "ws:a", under: [] };
 
   test("Enter: a priority opens its page; a folded heading unfolds", () => {
-    expect(focusAction("open", rowStop, m, task)).toEqual({ open: "/priorities/p5" });
-    expect(focusAction("open", head, undefined, task)).toEqual({ unfold: "ws:a" });
+    expect(focusAction(rowStop, m)).toEqual({ open: "/priorities/p5" });
+    expect(focusAction(head, undefined)).toEqual({ unfold: "ws:a" });
   });
-  test("Enter on a milestone: its live session resumes, else it opens in place", () => {
-    expect(focusAction("open", ms("s1"), m, task)).toEqual({ resume: "/conversation/conv-w" });
-    expect(focusAction("open", ms("s2"), m, task)).toEqual({ expand: "ms:p5/s2" });
-    // Only a closed session: nothing to resume.
-    expect(focusAction("open", ms("s4"), m, task)).toEqual({ expand: "ms:p5/s4" });
+  test("Enter on an item opens it: a session's conversation, a task's page, a done one too", () => {
+    expect(focusAction(it("w"), m)).toEqual({ open: "/conversation/conv-w" });
+    expect(focusAction(it("ct-5"), m)).toEqual({ open: "/tasks/ct-5" });
+    expect(focusAction(it("k"), m)).toEqual({ open: "/conversation/conv-k" });
   });
-  test("o: a milestone's live session, else nothing", () => {
-    expect(focusAction("resume", ms("s1"), m, task)).toEqual({ resume: "/conversation/conv-w" });
-    expect(focusAction("resume", ms("s2"), m, task)).toBeNull();
-    expect(focusAction("resume", rowStop, m, task)).toBeNull();
-    expect(focusAction("resume", head, undefined, task)).toBeNull();
-  });
-  test("s: Start on an open milestone of an active priority", () => {
-    expect(focusAction("start", ms("s2"), m, task)).toEqual({ start: milestoneStartHref(r, m.milestones[1], task) });
-    // Someone already on it: still a Start.
-    expect(focusAction("start", ms("s1"), m, task)).toHaveProperty("start");
-    expect(focusAction("start", ms("s3"), m, task)).toBeNull();
-    expect(focusAction("start", rowStop, m, task)).toBeNull();
-    expect(focusAction("start", head, undefined, task)).toBeNull();
-    const past = model({ ...r, status: "set_aside" });
-    expect(focusAction("start", ms("s2"), past, task)).toBeNull();
-  });
-  test("a milestone the model no longer has: nothing", () => {
-    expect(focusAction("open", ms("gone"), m, task)).toBeNull();
+  test("an item the model no longer has, or no model: nothing", () => {
+    expect(focusAction(it("gone"), m)).toBeNull();
+    expect(focusAction(it("w"), undefined)).toBeNull();
   });
 });
 
 describe("the Completed timeline's stops", () => {
-  const done = row("pri-9", { steps: [step("s1", { done: true }), step("p1", { tier: "polish", done: true }), step("p2", { tier: "polish" })] });
+  const done = row("pri-9", { status: "done", items: [task("ct-1", "done"), task("ct-2"), session("a", "dormant")] });
   const [m] = buildModels([done], undefined, () => undefined, lastDays(10, NOW));
   const NONE = new Set<string>();
 
-  test("an entry draws its polish (open ones first) unless folded, and its critical ones only once opened", () => {
-    expect(timelineMilestones(m, { criticalOpen: NONE, polishClosed: NONE })).toEqual(["p2", "p1"]);
-    expect(timelineMilestones(m, { criticalOpen: new Set(["pri-9"]), polishClosed: NONE })).toEqual(["s1", "p2", "p1"]);
-    expect(timelineMilestones(m, { criticalOpen: NONE, polishClosed: new Set(["pri-9"]) })).toEqual([]);
+  test("an entry draws nothing until its list is opened, then its open items before its done ones", () => {
+    expect(timelineItems(m, NONE)).toEqual([]);
+    expect(timelineItems(m, new Set(["pri-9"]))).toEqual(["a", "ct-2", "ct-1"]);
+    expect(timelineItems(m, new Set(["pri-other"]))).toEqual([]);
   });
 
   test("each entry, then what it draws; Compact keeps the entries alone; they follow the sections' stops", () => {
-    const of = () => ["p2"];
-    expect(timelineStops([done], { compact: false, milestonesOf: of }).map((s) => s.key)).toEqual(["row:pri-9", "ms:pri-9/p2"]);
-    expect(timelineStops([done], { compact: true, milestonesOf: of }).map((s) => s.key)).toEqual(["row:pri-9"]);
-    const stops = [...focusStops([{ kind: "row", key: "pri-1", row: row("pri-1"), under: [] }], { folded: NONE, compact: true, milestonesOf: () => [] }), ...timelineStops([done], { compact: true, milestonesOf: of })];
+    const of = () => ["ct-2"];
+    expect(timelineStops([done], { compact: false, itemsOf: of }).map((s) => s.key)).toEqual(["row:pri-9", "it:pri-9/ct-2"]);
+    expect(timelineStops([done], { compact: true, itemsOf: of }).map((s) => s.key)).toEqual(["row:pri-9"]);
+    const stops = [...focusStops([{ kind: "row", key: "pri-1", row: row("pri-1"), under: [] }], { folded: NONE, compact: true, itemsOf: () => [] }), ...timelineStops([done], { compact: true, itemsOf: of })];
     expect(moveFocus(stops, "row:pri-1", 1)).toBe("row:pri-9");
-    expect(focusAction("open", stops[1], m, () => undefined)).toEqual({ open: "/priorities/pri-9" });
+    expect(focusAction(stops[1], m)).toEqual({ open: "/priorities/pri-9" });
   });
 });

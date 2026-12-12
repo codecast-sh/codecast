@@ -221,7 +221,7 @@ await test("diff", "opening a long diff draws its first 150 rows in 2 commits an
 // them in the change that moves them, and say why.
 const renders = (r: Report, names: string[]) => Object.fromEntries(names.map((n) => [n, Number(r.detail.rendered.find((x) => x.startsWith(`${n} x`))?.split(" x")[1] ?? 0)]));
 const mounts = (r: Report, names: string[]) => Object.fromEntries(names.map((n) => [n, Number(r.detail.mounted?.find((x) => x.startsWith(`${n} x`))?.split(" x")[1] ?? 0)]));
-const ROWS = ["PrioritiesView", "PriorityBlock", "MilestoneRow", "DayStrip"];
+const ROWS = ["PrioritiesView", "PriorityBlock", "ItemRow", "DayStrip"];
 
 // domNodes count one spacer per priority (PriorityBlock data-row-spacer): a full row's extra top space, so Compact
 // never restyles the row itself. They also count one title span per priority (data-head-title) and one tail per
@@ -236,7 +236,7 @@ await test("priorities-load", "/priorities mounts 112 active priorities with one
       // anything new (each strip's typing): the memoized list renders once
       // (was 3), every row once.
       commits: 6,
-      rendered: { PrioritiesView: 1, PriorityBlock: 112, MilestoneRow: 299, DayStrip: 112 },
+      rendered: { PrioritiesView: 1, PriorityBlock: 112, ItemRow: 299, DayStrip: 112 },
       storeWrites: 0,
       // priorities.list, priorities.timing and priorities.history: one
       // history answer over every workspace serves the strips and "Where
@@ -280,7 +280,7 @@ await test("priorities-chip", "turning one workspace chip off re-renders none of
       // renders for the pref write and again for the address (the hidden
       // workspaces ride /priorities?hide=…; react-router lands its replace in a
       // transition of its own; in the app's tabs both are store writes).
-      rendered: { PrioritiesView: 2, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+      rendered: { PrioritiesView: 2, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
     });
   }
 });
@@ -297,8 +297,8 @@ await test("priorities-groupby", "switching Group by to person moves every prior
       // The sections are one flat keyed list (PrioritySections), so each
       // block keeps its identity and only moves; only headings mount (was
       // 112 PriorityBlock, 299 MilestoneRow and 112 DayStrip mounts).
-      rendered: { PrioritiesView: 1, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
-      mounted: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+      rendered: { PrioritiesView: 1, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
+      mounted: { PrioritiesView: 0, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
     });
   }
 });
@@ -320,8 +320,8 @@ for (const [workload, what] of [["priorities-compact", "Compact hides every prio
         // ct-108871: Done and Polish hidden by default; Compact on draws View options' dot (was 13,078 both).
         priorities: 112, domNodes: workload === "priorities-compact" ? 12159 : 12158,
         // Every block's shape changes; its milestones and strip are memoized and keep (was 112 DayStrip).
-        rendered: { PrioritiesView: 1, PriorityBlock: 112, MilestoneRow: 0, DayStrip: 0 },
-        mounted: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+        rendered: { PrioritiesView: 1, PriorityBlock: 112, ItemRow: 0, DayStrip: 0 },
+        mounted: { PrioritiesView: 0, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
       });
     }
   });
@@ -347,7 +347,7 @@ for (const [workload, what] of [["priorities-clock", "the 30 s page clock"], ["p
       // The list reads the clock only for the local day (useNowWhen), and
       // the live marks place again on each inbox tick and re-render only
       // when a mark would change (was 1 commit: the page, ~11 ms of React).
-      rendered: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+      rendered: { PrioritiesView: 0, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
     });
   }
 });
@@ -365,7 +365,7 @@ await test("priorities-push", "a priorities.list push that renames one priority 
       // Once, for the store write; only pri-41's block has anything new (was
       // the page twice, the feeder's query state lived in it, and 224 rows:
       // withLiveRanks made the viewer's re-ranked rows new objects on each call).
-      rendered: { PrioritiesView: 1, PriorityBlock: 1, MilestoneRow: 3, DayStrip: 1 },
+      rendered: { PrioritiesView: 1, PriorityBlock: 1, ItemRow: 3, DayStrip: 1 },
     });
   }
 });
@@ -381,7 +381,7 @@ await test("priorities-push-unseen", "a priorities.list push that changes nothin
       // nothing (was PrioritiesPage and every block). On Jason's account such
       // pushes land ~15 times a minute.
       commits: 1,
-      rendered: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0, PrioritiesPage: 0, PrioritiesFeed: 1 },
+      rendered: { PrioritiesView: 0, PriorityBlock: 0, ItemRow: 0, DayStrip: 0, PrioritiesPage: 0, PrioritiesFeed: 1 },
     });
   }
 });
@@ -401,8 +401,8 @@ await test("priorities-filter", "picking a person in the Filter menu renders and
       priorities: 8, domNodes: 1176, // ct-108871: Done and Polish milestones hidden until Show turns them on, one toolbar row, quieter headings (was 1,281).
       // The list renders for the pref and again for the address (as for a
       // chip); the eight rows that stay keep every prop.
-      rendered: { PrioritiesView: 2, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
-      mounted: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+      rendered: { PrioritiesView: 2, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
+      mounted: { PrioritiesView: 0, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
     });
   }
 });
@@ -419,8 +419,8 @@ await test("priorities-sort", "a sort change moves every priority without mounti
       // Only the viewer's 48 active rows render: their rank stops being a
       // drag handle (drag needs rank order). Their milestones are memoized
       // and keep (was 128 MilestoneRow renders, 14.6 ms of React).
-      rendered: { PrioritiesView: 2, PriorityBlock: 48, MilestoneRow: 0, DayStrip: 0 },
-      mounted: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+      rendered: { PrioritiesView: 2, PriorityBlock: 48, ItemRow: 0, DayStrip: 0 },
+      mounted: { PrioritiesView: 0, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
     });
   }
 });
@@ -438,8 +438,8 @@ await test("priorities-type", "typing a search writes nothing to the store and r
       priorities: 28, domNodes: 3192, // ct-108871: Done and Polish milestones hidden until Show turns them on, one toolbar row, quieter headings (was 3,612).
       // Each key renders the list twice (the box's text, then the deferred
       // filter); no row that stays renders or mounts.
-      rendered: { PrioritiesView: 20, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
-      mounted: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+      rendered: { PrioritiesView: 20, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
+      mounted: { PrioritiesView: 0, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
     });
   }
 });
@@ -456,8 +456,8 @@ await test("priorities-focus", "j twice re-renders only the two priorities the f
       // last milestone), the second twice (its head, then its first
       // milestone); the lines of the two Milestones lists the focus touched
       // (2 + 3). No other row, and not the helping-on strip.
-      rendered: { PrioritiesView: 2, PriorityBlock: 3, MilestoneRow: 5, DayStrip: 0, HelpingOnStrip: 0 },
-      mounted: { PrioritiesView: 0, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
+      rendered: { PrioritiesView: 2, PriorityBlock: 3, ItemRow: 5, DayStrip: 0, HelpingOnStrip: 0 },
+      mounted: { PrioritiesView: 0, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
     });
   }
 });
