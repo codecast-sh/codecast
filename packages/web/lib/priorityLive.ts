@@ -81,7 +81,7 @@ export function withLiveTasks(row: PriorityRow, tasks: Tasks): PriorityRow {
     total += Number(isCriticalTask(now)) - Number(isCriticalTask(was));
     done += Number(isCriticalTask(now) && now.status === "done") - Number(isCriticalTask(was) && was.status === "done");
     if (isCriticalTask(now) && now.status === "done") closedAt = Math.max(closedAt, t.closed_at ?? t.updated_at ?? Date.now());
-    if (i.kind === "task") return { ...i, status: t.status, priority: t.priority, title: t.title || i.title, critical: isCriticalTask(now), state: taskItemState(t.status) };
+    if (i.kind === "task") return { ...i, status: t.status, priority: t.priority, title: t.title || i.title, critical: isCriticalTask(now), state: taskItemState(t.status), closed_at: t.closed_at ?? i.closed_at };
     return { ...i, task_status: t.status, task_priority: t.priority } as PriorityItem;
   });
   const counts = { ...row.counts, critical_done: Math.max(0, done), critical_total: Math.max(0, total) };

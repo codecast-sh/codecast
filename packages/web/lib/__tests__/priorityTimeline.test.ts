@@ -174,6 +174,19 @@ describe("itemsTimeline (a priority page's done items)", () => {
     expect(t.last7).toEqual([0, 0, 0, 1, 0, 1, 2]);
   });
 
+  test("a done task sits on the day it closed, falling back to its last update; a session on its last activity", () => {
+    const closed = itemsTimeline([
+      { id: "closed-yesterday", kind: "task", last_active_at: NOW - HOUR, closed_at: NOW - DAY },
+      { id: "no-closed-at", kind: "task", last_active_at: NOW - 3 * DAY - 2 * HOUR },
+      { id: "session", kind: "session", last_active_at: NOW - 2 * HOUR },
+    ], NOW, TZ);
+    expect(closed.days.map((d) => [d.key, d.entries.map((e) => e.item.id)])).toEqual([
+      ["2026-11-28", ["session"]],
+      ["2026-11-27", ["closed-yesterday"]],
+      ["2026-11-25", ["no-closed-at"]],
+    ]);
+  });
+
   test("nothing done: empty", () => {
     const none = itemsTimeline([], NOW, TZ);
     expect([none.days, none.count, none.last7]).toEqual([[], 0, [0, 0, 0, 0, 0, 0, 0]]);
