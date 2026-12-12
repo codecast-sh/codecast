@@ -6,7 +6,7 @@ import { describe, expect, test } from 'bun:test';
 import type { EvalChunk } from '../../convex/convex/priorityPassEval';
 import type { PassPriority } from '../../convex/convex/lib/priorityPass';
 import type { Golden, Produced } from './priorities-measure';
-import { convergence, firstMatched, listShape, passTimes, stepCounts, type ShapeRead } from './priorities-forward';
+import { convergence, firstMatched, listShape, passTimes, stepCounts, withTaskFacts, type ShapeRead } from './priorities-forward';
 
 const H = 3_600_000;
 
@@ -102,5 +102,17 @@ describe('convergence', () => {
 
   test('fewer held-out snapshots than the run needs cannot be checked', () => {
     expect(convergence([row('T1', false, 1, 0), row('T2', true, 1, 0)]).verdict).toStartWith('NOT CHECKABLE');
+  });
+});
+
+describe('withTaskFacts', () => {
+  const read = { input: { sessions: [{ id: 's', tasks: [{ short_id: 'ct-1', title: '', status: 'done' }, { short_id: 'ct-2', title: '', status: 'open' }] }], calls: [] } } as any;
+  const facts = new Map([['ct-1', { priority: 'medium', person_chose: false }], ['ct-2', { priority: 'high', person_chose: true }]]);
+  test("a task the replay holds shows the priority the replay left it, not today's", () => {
+    const out = withTaskFacts(read, facts, [{ short_id: 'ct-1', title: '', status: 'open', priority: 'high' }]);
+    expect(out.input.sessions[0].tasks).toEqual([
+      { short_id: 'ct-1', title: '', status: 'done', priority: 'high', person_chose: false },
+      { short_id: 'ct-2', title: '', status: 'open', priority: 'high', person_chose: true },
+    ]);
   });
 });

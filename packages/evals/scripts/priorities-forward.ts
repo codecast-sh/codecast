@@ -20,7 +20,8 @@
 //     --reuse takes another local replay's recorded replies in order instead of calling the model, so the same run is
 //     taken again at no cost (with other snapshot times, say): run it with that replay's flags and prompt.
 //     --task-facts <dir> lays each task's own priority, and whether a person chose it, over the cached inputs, from
-//     `cast task show --json` files named <short id>.json: the deployed passInputs may not carry them yet.
+//     `cast task show --json` files named <short id>.json: the deployed passInputs may not carry them yet. A task the
+//     replay already holds always shows the priority the replay left it, as the pass reads back its own writes.
 //   bun packages/evals/scripts/priorities-forward.ts compare --run <dir> --snapshots <dir> [--golden <path>] [--held-out 4] [--out <dir>]
 //     Scores each snapshot time's replayed set against that time's authoritative set (score() and the model judge
 //     of priorities-measure.ts) and, with --golden, the last one against the hand-made set too; then has a model
@@ -40,7 +41,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { modelCost, parseJsonBlock, postMessages, replyText } from '../../convex/convex/lib/anthropic';
-import { PRIORITY_PASS_SYSTEM, mergePriorities, priorityPassRequest, unfiledGist, type PassPriority, type PassSession, type PassUnfiled, type PriorityPassInput } from '../../convex/convex/lib/priorityPass';
+import { PRIORITY_PASS_SYSTEM, mergePriorities, priorityPassRequest, unfiledGist, type PassPriority, type PassSession, type PassTask, type PassUnfiled, type PriorityPassInput } from '../../convex/convex/lib/priorityPass';
 import { parsePriorityPassOutput } from '../../convex/convex/lib/priorityPassParse';
 import { applyPlanInMemory, chunkNames, type EvalChunk, type EvalResult, type EvalState } from '../../convex/convex/priorityPassEval';
 import { LATE_MARGIN_MS, type PassInputs } from '../../convex/convex/priorityPassInputs';
@@ -226,11 +227,18 @@ export function loadTaskFacts(dir: string): Map<string, TaskFact> {
   return out;
 }
 
-/** The inputs with each session's tasks carrying their priority facts. */
-export function withTaskFacts(read: PassInputs, facts: Map<string, TaskFact> | undefined): PassInputs {
-  if (!facts) return read;
-  const lay = <T extends { short_id: string }>(t: T): T => ({ ...t, ...facts.get(t.short_id) });
-  return { ...read, input: { ...read.input, sessions: read.input.sessions.map((s) => ({ ...s, tasks: s.tasks.map(lay) })) } };
+/**
+ * The inputs with each session's tasks carrying their priority facts, and a task the replay already holds showing
+ * the priority the replay left it (in prod the pass reads back what it wrote; the cached input shows only today's).
+ */
+export function withTaskFacts(read: PassInputs, facts: Map<string, TaskFact> | undefined, held: PassTask[] = []): PassInputs {
+  const kept = new Map(held.filter((t) => t.priority).map((t) => [t.short_id, t.priority]));
+  const lay = <T extends { short_id: string }>(t: T): T => {
+    const own = kept.get(t.short_id);
+    return { ...t, ...facts?.get(t.short_id), ...(own ? { priority: own } : {}) };
+  };
+  const tasks = <T extends { tasks?: Array<{ short_id: string }> }>(x: T): T => (x.tasks ? { ...x, tasks: x.tasks.map(lay) } : x);
+  return { ...read, input: { ...read.input, sessions: read.input.sessions.map(tasks), calls: read.input.calls.map(tasks) } };
 }
 
 /** evalPass (priorityPassEval.ts), run in this process over cached inputs, with each session cut down by the variant. */
@@ -241,7 +249,7 @@ async function localPass(a: { user_id: string; workspace: string; window_start: 
   const readIds = new Map<string, string>();
   let cost_usd = 0, in_tokens = 0, out_tokens = 0;
   for (;;) {
-    const read = withTaskFacts(cachedInputs(o.cache, { user_id: a.user_id, workspace: a.workspace, now, window_start: state.cursor_at }), o.taskFacts);
+    const read = withTaskFacts(cachedInputs(o.cache, { user_id: a.user_id, workspace: a.workspace, now, window_start: state.cursor_at }), o.taskFacts, state.tasks);
     if (!read.input.sessions.length && !read.input.calls.length) {
       if (!read.more || read.read_to <= state.cursor_at) break;
       state = { ...state, cursor_at: read.read_to };
