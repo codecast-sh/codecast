@@ -13,7 +13,7 @@ import Svg, { Circle, Path } from 'react-native-svg';
 import { Text as RNText } from '@/components/Themed';
 import { EntityPill } from '@/components/EntityPill';
 import { Spacing, useTheme } from '@/constants/Theme';
-import type { ShipStage } from '@codecast/shared/contracts/sessionActivity';
+import type { ShippingActivity, ShipStage } from '@codecast/shared/contracts/sessionActivity';
 import { activityLineParts, type ActivityLineParts, type RowActivity } from '@/lib/inboxActivity';
 
 const SHIP_STAGES: ShipStage[] = ['ci', 'review', 'merge', 'deploy', 'live'];
@@ -50,6 +50,32 @@ function WaitPill({ waiting, repository }: { waiting: NonNullable<ActivityLinePa
   return <EntityPill type={kind} id={ref} fallback={label} neutral />;
 }
 
+/** The words and the change's bar, in the line's tone: the Shipping under-line's own, and a priority line's while its session ships. */
+function WordsAndBar({ p, tone }: { p: ActivityLineParts; tone: string }) {
+  return (
+    <>
+      {p.words ? <RNText maxFontSizeMultiplier={1.2} numberOfLines={1} style={[styles.text, styles.shrink, { color: tone }]}>{p.words}</RNText> : null}
+      {p.bar ? <ShipBar stage={p.bar.stage} failed={p.bar.failed} /> : null}
+    </>
+  );
+}
+
+/**
+ * The Shipping section's line without its ↳ (web ActivityLine
+ * ShippingStatus): where the change is, in the attention colour when the step
+ * waits on the viewer. What a priority's session line says under its title
+ * while that session's change ships (components/priorities/Items).
+ */
+export function ShippingStatus({ activity }: { activity: ShippingActivity }) {
+  const Theme = useTheme();
+  const p = activityLineParts(activity, 0);
+  return (
+    <RNView style={styles.body} accessibilityLabel={p.label} testID="shipping-status">
+      <WordsAndBar p={p} tone={p.warn ? Theme.yellow : Theme.textMuted0} />
+    </RNView>
+  );
+}
+
 export function ActivityLine({ activity, now, repository }: { activity: RowActivity; now: number; repository?: string | null }) {
   const Theme = useTheme();
   const p = activityLineParts(activity, now);
@@ -71,8 +97,7 @@ export function ActivityLine({ activity, now, repository }: { activity: RowActiv
             {p.waiting.tail ? <RNText maxFontSizeMultiplier={1.2} style={[styles.text, { color: tone }]}>{p.waiting.tail}</RNText> : null}
           </>
         ) : null}
-        {p.words ? <RNText maxFontSizeMultiplier={1.2} numberOfLines={1} style={[styles.text, styles.shrink, { color: tone }]}>{p.words}</RNText> : null}
-        {p.bar ? <ShipBar stage={p.bar.stage} failed={p.bar.failed} /> : null}
+        <WordsAndBar p={p} tone={tone} />
       </RNView>
       {p.right ? <RNText maxFontSizeMultiplier={1.2} numberOfLines={1} style={[styles.text, styles.right, { color: tone }]}>{p.right}</RNText> : null}
     </RNView>
