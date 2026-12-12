@@ -5,7 +5,7 @@
 // ct-102386: the first message and the title decide most sessions, and
 // reading on after a filing breaks as many answers as it fixes; the pass, not
 // the classifier, revises a filing). Again over the pair's sessions it left
-// unassigned once a pass creates a priority or milestone. Only behind the
+// unassigned once a new priority appears. Only behind the
 // priority_classifier feature, which needs priorities on as well.
 //
 // Every ask writes a pending priority_classifications row holding the call's
@@ -32,7 +32,7 @@ const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 /** What one (person, workspace) may spend on classifications in a day: about 150 calls at the worst case, many more at the usual cost. */
 export const CLASSIFIER_DAILY_USD = 0.25;
-/** A re-run waits this long after a new priority or milestone, so a chain of passes settles first. */
+/** A re-run waits this long after a new priority, so a chain of passes settles first. */
 export const RERUN_DELAY_MS = 10 * MINUTE;
 /** A re-run looks back this far for sessions the classifier left unassigned. */
 export const RERUN_WINDOW_MS = 14 * DAY;
@@ -91,7 +91,7 @@ export async function spentToday(ctx: { db: any }, userId: Id<"users">, workspac
 /** What the pair may still hold today, read once per mutation. */
 const roomToday = async (ctx: { db: any }, userId: Id<"users">, workspace: string) => ({ left: CLASSIFIER_DAILY_USD - (await spentToday(ctx, userId, workspace, Date.now())) });
 
-/** What asked: the session's title, its pin, or a re-run after a new priority or milestone. */
+/** What asked: the session's title, its pin, or a re-run after a new priority. */
 export type ClassifyTrigger = "message" | "title" | "pin" | "rerun";
 
 /** Asks about one session `delayMs` from now, when the pair's day has room for its hold. Returns whether it asked. */
@@ -141,7 +141,7 @@ export async function askClassifier(ctx: { db: any; scheduler?: any }, conv: Doc
   return enqueue({ db: ctx.db, scheduler: ctx.scheduler }, conv, workspace, trigger, 0, await roomToday(ctx, conv.user_id, workspace));
 }
 
-/** A pass created a priority or milestone in the pair: after RERUN_DELAY_MS, the classifier asks again about what it left unassigned. */
+/** A priority was created in the pair: after RERUN_DELAY_MS, the classifier asks again about what it left unassigned. */
 export async function askRerun(ctx: { db: any; scheduler?: any }, userId: Id<"users">, workspace: string): Promise<void> {
   if (!ctx.scheduler || !(await classifierOn(ctx, userId, workspace))) return;
   await ctx.scheduler.runAfter(RERUN_DELAY_MS, fns().rerun, { user_id: userId, workspace, since: Date.now() });
@@ -150,7 +150,7 @@ export async function askRerun(ctx: { db: any; scheduler?: any }, userId: Id<"us
 /**
  * The re-run: each of the pair's sessions the classifier asked about in the
  * last RERUN_WINDOW_MS, still unassigned and last asked before `since` (when
- * the new priority or milestone appeared), newest first, up to RERUN_MAX. A
+ * the new priority appeared), newest first, up to RERUN_MAX. A
  * session asked since, a pending ask included, already saw it, so a burst of
  * re-runs asks about each session once.
  */
