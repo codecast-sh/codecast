@@ -9,7 +9,8 @@
 // (priorityDerive attributePlans) and in its workspace becomes a plan ref by "pass". A milestone's
 // session ref whose conversation (the owner's own) is on no priority is mapped
 // to this one, as the pass would have, unless the person said it is not part
-// of this priority, it sits in another workspace, or the priority is merged. Then `steps` and `step_key_max` are
+// of this priority, it sits in another workspace, the priority is merged, or it
+// is one the lists hide or nobody typed in (a worker's, a subagent's, a machine's). Then `steps` and `step_key_max` are
 // unset and its critical path settles (lib/priorityLinks settleStatus): an
 // active priority whose linked high and urgent tasks are all done becomes
 // done, and its counts are written. One already done stays done: it never had
@@ -42,6 +43,7 @@ import { stepTaskRefs } from "./lib/priorityRefs";
 import { moveSessionCount } from "./lib/prioritySessionCount";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
+import { personDriven, personTyped } from "./lib/priorityPassSchedule";
 
 
 /** Priorities a page reads unless `pageSize` says otherwise. */
@@ -131,6 +133,8 @@ export const run = internalMutation({
         // Never onto a priority the person said the session is not part of.
         if (!conv || conv.priority_id || mapped.has(String(conv._id)) || (conv.priority_not ?? []).some((id) => String(id) === String(p._id))) continue;
         if ((await visibility.workspaceOf(conv)) !== p.workspace) continue;
+        // Only a session the lists show and the person typed in, as the pass maps: never a worker's, a subagent's or a machine's.
+        if (!personDriven(conv) || !(await personTyped(ctx, conv))) continue;
         mapped.add(String(conv._id));
         counts.sessions_mapped++;
         if (!dryRun) {
