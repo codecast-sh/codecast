@@ -64,16 +64,23 @@ export const CLAUDE_MODEL_OPTIONS: ModelOption[] = [
 // settings.json write).
 export const CLAUDE_EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
 
+// Every model here ran a `codex exec -m <id>` turn on a ChatGPT account
+// (Codex 0.177.3, 2026-12-11), and OpenAI's /v1/models lists each one, so the
+// Agents API lane offers the same set. Codex now refuses gpt-5.5, gpt-5.4,
+// gpt-5.4-mini and gpt-5.3-codex-spark on a ChatGPT account.
 export const CODEX_MODEL_OPTIONS: ModelOption[] = [
   { key: "default", label: "Default", hint: "Your config.toml model" },
-  { key: "gpt-6-astra", label: "GPT-6 Astra", hint: "Most capable for complex, demanding work", cliAlias: "gpt-6-astra" },
-  { key: "gpt-5.6-sol", label: "GPT-5.6 Sol", hint: "Reliable agentic workhorse for everyday tasks", cliAlias: "gpt-5.6-sol" },
-  { key: "gpt-5.6-terra", label: "GPT-5.6 Terra", hint: "Balanced agentic coding for everyday work", cliAlias: "gpt-5.6-terra" },
-  { key: "gpt-5.6-luna", label: "GPT-5.6 Luna", hint: "Fast and affordable agentic coding", cliAlias: "gpt-5.6-luna" },
-  { key: "gpt-5.5", label: "GPT-5.5", hint: "Proven previous-generation coding and general work", cliAlias: "gpt-5.5" },
-  { key: "gpt-5.4", label: "GPT-5.4", hint: "Strong model for everyday coding", cliAlias: "gpt-5.4" },
-  { key: "gpt-5.4-mini", label: "GPT-5.4 Mini", hint: "Small, fast, cost-efficient", cliAlias: "gpt-5.4-mini" },
-  { key: "gpt-5.3-codex-spark", label: "Codex Spark", hint: "Ultra-fast coding model", cliAlias: "gpt-5.3-codex-spark" },
+  { key: "gpt-6.3-astra", label: "GPT-6.3 Astra", hint: "Most capable for complex, demanding work", cliAlias: "gpt-6.3-astra" },
+  { key: "gpt-6.2-sol", label: "GPT-6.2 Sol", hint: "Fast, go-to model for coding and everyday work", cliAlias: "gpt-6.2-sol" },
+  { key: "gpt-6.2-astra", label: "GPT-6.2 Astra", hint: "Previous generation for complex work", cliAlias: "gpt-6.2-astra" },
+  { key: "gpt-6.1-terra", label: "GPT-6.1 Terra", hint: "Efficient, strong at visual understanding and computer use", cliAlias: "gpt-6.1-terra" },
+  { key: "gpt-6.1-sol", label: "GPT-6.1 Sol", hint: "Previous generation for coding and everyday work", cliAlias: "gpt-6.1-sol" },
+  { key: "gpt-6-astra", label: "GPT-6 Astra", hint: "Older model for complex work", cliAlias: "gpt-6-astra" },
+  { key: "gpt-6-sol", label: "GPT-6 Sol", hint: "Legacy model for coding and everyday work", cliAlias: "gpt-6-sol" },
+  { key: "gpt-6-luna", label: "GPT-6 Luna", hint: "Fast and affordable for easier tasks", cliAlias: "gpt-6-luna" },
+  { key: "gpt-5.6-sol", label: "GPT-5.6 Sol", hint: "Legacy agentic workhorse", cliAlias: "gpt-5.6-sol" },
+  { key: "gpt-5.6-terra", label: "GPT-5.6 Terra", hint: "Legacy balanced agentic coding", cliAlias: "gpt-5.6-terra" },
+  { key: "gpt-5.6-luna", label: "GPT-5.6 Luna", hint: "Legacy fast model for simpler tasks", cliAlias: "gpt-5.6-luna" },
 ];
 
 export const CODEX_EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max", "ultra"] as const;

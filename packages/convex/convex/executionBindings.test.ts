@@ -937,7 +937,7 @@ describe("browser successor intent boundary", () => {
       expectedCurrentEpoch: 1,
       kind: "reconfigure",
       policy: "drain-current",
-      model: "gpt-5.4",
+      model: "gpt-6.2-sol",
       effort: "xhigh",
       now: 20,
     });
@@ -948,7 +948,7 @@ describe("browser successor intent boundary", () => {
       transport: "app-server",
       project_path: "/work/project",
       owner_device_id: "device-1",
-      model: "gpt-5.4",
+      model: "gpt-6.2-sol",
       effort: "xhigh",
       configuration_revision: 2,
     });
