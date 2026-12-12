@@ -114,8 +114,7 @@ import { pinCapExceeded, PIN_CAP_ERROR } from "./inboxProjection";
 import { dismissGuestSuggestionFor, sendGuestSuggestionFor, writeGuestSuggestions } from "./guestSuggestions";
 import { proposeAnswerFor, proposePermissionFor, sendMineNowFor, withdrawTeamSuggestionFor } from "./teamSuggestions";
 import { acknowledgeIfReadable, markUnreadIfReadable } from "./sessionReads";
-import { MILESTONES_GONE } from "@codecast/shared/contracts/priorities";
-import { answerPresence, charterWire, deepMergeField, isServerId, linkConversationToObject, linkStartedSession, liveSecretWrite, opsRowId, startWorkspace, type HandlerCtx } from "./dispatchHelpers";
+import { MILESTONE_VERBS, answerPresence, charterWire, deepMergeField, isServerId, linkConversationToObject, linkStartedSession, liveSecretWrite, opsRowId, startWorkspace, type HandlerCtx } from "./dispatchHelpers";
 import { assertMayBind, handIsPrivate, handThreadToSession, handableThread } from "./chatHandoff";
 import { DISPATCHABLE_CONVERSATION_FIELDS, CLOUD_SESSION_SOURCES, type CloudSessionSource } from "@codecast/shared/contracts";
 import { claimProjectDefaultSession, readableProject } from "./sessionProjects";
@@ -134,11 +133,6 @@ type TableConfig =
       lookupIndex: string;
       editable: Set<string>;
     };
-
-/** A milestone verb from a tab opened before milestones went: refused, so the rail reads it as refused and says why. */
-const refuseMilestone = (): never => {
-  throw new Error(MILESTONES_GONE);
-};
 
 const TABLE_CONFIG: Record<string, TableConfig> = {
   conversations: {
@@ -1840,13 +1834,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     to === "up" ? ctx.runMutation!((api as any).priorities.moveUp, { short_id: shortId })
       : to === "down" ? ctx.runMutation!((api as any).priorities.moveDown, { short_id: shortId })
         : ctx.runMutation!((api as any).priorities.moveTo, { short_id: shortId, to }),
-  // Deploy aliases (pl-1199): an open tab from before milestones went may still queue these. Each is refused with the
-  // reason; delete them once no web build sends them.
-  setPriorityStepTier: async () => refuseMilestone(),
-  setPriorityStepDone: async () => refuseMilestone(),
-  renamePriorityStep: async () => refuseMilestone(),
-  dropPriorityStep: async () => refuseMilestone(),
-  undoPriorityStepDone: async () => refuseMilestone(),
+  ...MILESTONE_VERBS,
   setPriorityAside: async (ctx, _userId, [shortId]: [string]) => ctx.runMutation!((api as any).priorities.setAside, { short_id: shortId }),
   restorePriority: async (ctx, _userId, [shortId]: [string]) => ctx.runMutation!((api as any).priorities.restore, { short_id: shortId }),
   closePriority: async (ctx, _userId, [shortId]: [string]) => ctx.runMutation!((api as any).priorities.close, { short_id: shortId }),
