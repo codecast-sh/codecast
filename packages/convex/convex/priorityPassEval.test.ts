@@ -341,7 +341,7 @@ describe("evalPass", () => {
 });
 
 describe("the replay's tiers", () => {
-  test("follow writeLinks: never a task whose priority stands, never a canceled one; done ones tier too", () => {
+  test("follow writeLinks: never a task whose priority stands, only an open one: never a done or canceled one", () => {
     const pri = { short_id: "pri-1", title: "Evals", summary: "", status: "active" as const, person_pos: null, ai_rank: 1, serves: null, tasks: [], plans: [], last_active_at: 1, sessions: [] };
     const tasks = [
       { short_id: "ct-1", title: "Mine", status: "open", priority: "medium" },
@@ -355,6 +355,6 @@ describe("the replay's tiers", () => {
     };
     const input = { person: "Ana", workspace: "Acme", now: 1, window_start: 0, priorities: [pri], initiatives: [], sessions: [], calls: [] } as PriorityPassInput;
     const after = applyPlanInMemory({ cursor_at: 0, priorities: [pri], tasks, next_id: 1 }, plan, input);
-    expect(Object.fromEntries(after.tasks.map((t) => [t.short_id, t.priority]))).toEqual({ "ct-1": "high", "ct-2": "medium", "ct-3": "medium", "ct-4": "medium" });
+    expect(Object.fromEntries(after.tasks.map((t) => [t.short_id, t.priority]))).toEqual({ "ct-1": "high", "ct-2": "medium", "ct-3": "high", "ct-4": "medium" });
   });
 });
