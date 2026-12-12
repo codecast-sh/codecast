@@ -210,6 +210,9 @@ const EMIT_ARGS = {
   message: v.string(),
   link: v.optional(v.string()),
   conversation_id: v.optional(v.id("conversations")),
+  // A decision notice's conversation names its session, not its card. Push
+  // coalescing needs the card's stable id to keep distinct questions apart.
+  decision_id: v.optional(v.string()),
   comment_id: v.optional(commentIdValidator),
   // Chat deep link: entity_id already carries the channel, this names the exact
   // message. Both ride into the push payload so a tap lands on the message
@@ -357,6 +360,7 @@ export async function emitNotification(ctx: MutationCtx, args: ObjectType<typeof
           entity_type: args.entity_type,
           entity_id: args.entity_id,
           conversationId: args.conversation_id,
+          decision_id: args.decision_id,
           type: args.event_type,
           link: args.link,
           // Chat taps route on these ids: mobile opens /chat/<channelId>,

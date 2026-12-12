@@ -92,6 +92,7 @@ async function noticeHandoff(ctx: Ctx, row: DecisionRow, type: "decision_passed"
     entity_type: "conversation",
     entity_id: String(row.conversation_id),
     conversation_id: row.conversation_id,
+    decision_id: String(row._id),
     message: note ? `${verb} "${question}": ${note}` : `${verb} "${question}"`,
     ...(row.short_id ? { link: `/decisions/${row.short_id}` } : {}),
     recipient_ids: to,

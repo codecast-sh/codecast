@@ -20,7 +20,7 @@ describe("planPushBatches", () => {
       { type: "decision_passed", created_at: 4, data: { entity_id: "d9" }, body: "Passed to you" },
       { type: "doc_commented", created_at: 5, body: "comment" },
     ];
-    expect(planPushBatches(rows).map((b) => b.map((r) => r.body))).toEqual([
+    expect(planPushBatches(rows).map((b) => b.rows.map((r) => r.body))).toEqual([
       ["Ship it?"],
       ["Run rm?"],
       ["Passed to you"],
@@ -42,7 +42,18 @@ describe("planPushBatches", () => {
       { type: "permission_request", created_at: 2, data: { conversationId: "c1" }, body: "second" },
       { type: "permission_request", created_at: 3, data: { conversationId: "c2" }, body: "other session" },
     ];
-    expect(planPushBatches(rows).map((b) => b[0].body)).toEqual(["second", "other session"]);
+    expect(planPushBatches(rows).map((b) => b.rows[0].body)).toEqual(["second", "other session"]);
+  });
+
+  test("decision notices key on the card, not its session", () => {
+    for (const type of ["decision_passed", "decision_escalated", "decision_assigned"]) {
+      const rows: Row[] = [
+        { type, created_at: 1, data: { conversationId: "c1", entity_id: "c1", decision_id: "d1" }, body: "first, stale" },
+        { type, created_at: 2, data: { conversationId: "c1", entity_id: "c1", decision_id: "d2" }, body: "second" },
+        { type, created_at: 3, data: { conversationId: "c1", entity_id: "c1", decision_id: "d1" }, body: "first, updated" },
+      ];
+      expect(planPushBatches(rows).map((b) => b.rows[0].body)).toEqual(["second", "first, updated"]);
+    }
   });
 
   test("only the newest three unique questions go alone; older ones join ordinary news", () => {
@@ -55,7 +66,7 @@ describe("planPushBatches", () => {
       { type: "permission_request", created_at: 10, data: { conversationId: "c1" }, body: "first, stale" },
       { type: "permission_request", created_at: 30, data: { conversationId: "c3" }, body: "third" },
     ];
-    expect(planPushBatches(rows).map((b) => b.map((r) => r.body))).toEqual([
+    expect(planPushBatches(rows).map((b) => b.rows.map((r) => r.body))).toEqual([
       ["fourth"],
       ["fifth"],
       ["first, updated"],
@@ -98,5 +109,39 @@ describe("a flush with several questions waiting", () => {
     ]);
     expect(pushes[0].interruption_level).toBe("time-sensitive");
     expect(pushes[1].interruption_level).toBe("time-sensitive");
+  });
+
+  test("one question over the cap is still an aggregate, not a fourth individual push", async () => {
+    const t = convexTest(schema, allModules);
+    const pushes = await t.run(async (ctx: any) => {
+      const userId = await ctx.db.insert("users", {
+        name: "Ada", push_token: "ExponentPushToken[x]", notifications_enabled: true, machine_wide_presence: false,
+      } as any);
+      const user = await ctx.db.get(userId);
+      for (const conversationId of ["c1", "c2", "c3", "c4"]) {
+        await enqueuePush(ctx, {
+          user,
+          type: "permission_request",
+          title: "Session",
+          body: `Allow ${conversationId}?`,
+          data: { type: "permission_request", conversationId },
+        });
+      }
+      for (const row of await ctx.db.query("push_outbox").collect()) {
+        await ctx.db.patch(row._id, {
+          created_at: 9 + Number(row.data.conversationId.slice(1)),
+          due_at: Date.now() - 1,
+        });
+      }
+      await performPushFlush(ctx, userId);
+      return (await ctx.db.query("push_ring").collect()).sort((a: any, b: any) => a.seq - b.seq);
+    });
+    expect(pushes.map((p: any) => [p.type, p.body])).toEqual([
+      ["permission_request", "Allow c2?"],
+      ["permission_request", "Allow c3?"],
+      ["permission_request", "Allow c4?"],
+      ["aggregate", "1 permission request"],
+    ]);
+    expect(pushes[3].data).toMatchObject({ type: "aggregate", count: 1 });
   });
 });

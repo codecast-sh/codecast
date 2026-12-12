@@ -79,6 +79,7 @@ export async function escalateIfWaitedOn(ctx: Ctx, cardId: Id<"session_decisions
     entity_type: "conversation",
     entity_id: String(card.conversation_id),
     conversation_id: card.conversation_id,
+    decision_id: String(card._id),
     message: `${note}: "${question}"`,
     ...(card.short_id ? { link: `/decisions/${card.short_id}` } : {}),
     recipient_ids: to,

@@ -111,8 +111,9 @@ export async function readPresence(
 // Aggregate body for a multi-row flush, grouped by notification type.
 export function summarizePushBatch(
   rows: Array<{ type?: string; title: string; body: string; data?: any }>,
+  forceAggregate = false,
 ): { title: string; body: string; data: any } {
-  if (rows.length === 1) {
+  if (rows.length === 1 && !forceAggregate) {
     const r = rows[0];
     return { title: r.title, body: r.body, data: r.data ?? {} };
   }
@@ -524,36 +525,57 @@ export const INDIVIDUAL_PUSH_TYPES: ReadonlySet<string> = new Set([
  * into one. Two questions of one type about the same thing (one session asking
  * for permission twice inside the window) are one push, the newer.
  */
-export function planPushBatches<T extends { type?: string; created_at?: number; data?: any }>(rows: T[]): T[][] {
+const DECISION_EVENT_PUSH_TYPES: ReadonlySet<string> = new Set([
+  "decision_passed",
+  "decision_escalated",
+  "decision_assigned",
+]);
+
+export type PlannedPushBatch<T> = { rows: T[]; aggregate: boolean };
+
+export function planPushBatches<T extends { type?: string; created_at?: number; data?: any }>(rows: T[]): PlannedPushBatch<T>[] {
   const questions = new Map<string, T>();
   const rest: T[] = [];
   rows.forEach((row, i) => {
     if (!row.type || !INDIVIDUAL_PUSH_TYPES.has(row.type)) { rest.push(row); return; }
-    const about = row.data?.conversationId ?? row.data?.entity_id;
-    const key = about ? `${row.type}:${about}:${row.data?.entity_id ?? ""}` : `row:${i}`;
+    const decisionEvent = DECISION_EVENT_PUSH_TYPES.has(row.type);
+    // A handoff's conversation and entity both name the session; the decision id
+    // distinguishes its cards. Waiting cards stay grouped by their session.
+    const about = decisionEvent
+      ? row.data?.decision_id ?? row.data?.link ?? row.data?.conversationId ?? row.data?.entity_id
+      : row.data?.conversationId ?? row.data?.entity_id;
+    const key = about
+      ? `${row.type}:${about}:${decisionEvent ? "" : row.data?.entity_id ?? ""}`
+      : `row:${i}`;
     const held = questions.get(key);
     if (!held || (row.created_at ?? 0) >= (held.created_at ?? 0)) questions.set(key, row);
   });
   const ordered = [...questions.values()].sort((a, b) => (a.created_at ?? 0) - (b.created_at ?? 0));
-  const batches = ordered.slice(-3).map((row) => [row]);
+  const batches: PlannedPushBatch<T>[] = ordered.slice(-3).map((row) => ({ rows: [row], aggregate: false }));
   const overflow = ordered.slice(0, -3);
-  if (overflow.length > 0 || rest.length > 0) batches.push([...overflow, ...rest]);
+  if (overflow.length > 0) {
+    // Overflow is an aggregate even when exactly one question falls off the cap.
+    batches.push({ rows: [...overflow, ...rest], aggregate: true });
+  } else if (rest.length > 0) {
+    batches.push({ rows: rest, aggregate: rest.length > 1 });
+  }
   return batches;
 }
 
 // One push to the phone for one batch of outbox rows: recorded in the ring,
 // then handed to Expo.
-async function sendPushBatch(ctx: any, user: any, batch: any[], badge: number): Promise<void> {
-  const { title, body, data } = summarizePushBatch(batch);
-  // A single row keeps its subtitle ("#team"); a batch has no one "where".
-  const subtitle = batch.length === 1 ? batch[0].subtitle : undefined;
-  const channelId = batch.some((r: any) => CHAT_TYPES.has(r.type)) ? "chat" : undefined;
-  const interruptionLevel = batch.some((r: any) => ADDRESSED.has(r.type)) ? "time-sensitive" : undefined;
+async function sendPushBatch(ctx: any, user: any, batch: PlannedPushBatch<any>, badge: number): Promise<void> {
+  const rows = batch.rows;
+  const { title, body, data } = summarizePushBatch(rows, batch.aggregate);
+  // A single row keeps its subtitle ("#team"); an aggregate has no one "where".
+  const subtitle = !batch.aggregate && rows.length === 1 ? rows[0].subtitle : undefined;
+  const channelId = rows.some((r: any) => CHAT_TYPES.has(r.type)) ? "chat" : undefined;
+  const interruptionLevel = rows.some((r: any) => ADDRESSED.has(r.type)) ? "time-sensitive" : undefined;
   // Stamp and retain BEFORE the send: the ring is what a phone that misses this
   // push reads back, and the same {seq, epoch, key} rides the payload so a live
   // arrival and its replayed copy are recognisably one notification.
   const stamp = await recordRoutedPush(ctx, user, {
-    type: batch.length === 1 ? batch[0].type : "aggregate",
+    type: batch.aggregate ? "aggregate" : rows[0].type,
     title,
     subtitle,
     body,

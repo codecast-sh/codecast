@@ -151,6 +151,29 @@ describe("a card push is never folded into a batch", () => {
       ["task_completed", "Task done"],
     ]);
   });
+
+  test("two cards passed from one session both ring their new owner", async () => {
+    const { ctx, tables } = world();
+    Object.assign(tables.users.find((u: any) => u._id === BOSS), {
+      push_token: "ExponentPushToken[y]", notifications_enabled: true, machine_wide_presence: false,
+    });
+    const first = await askApproach(ctx, "sess-ask", "Ship the billing fix now?");
+    const second = await askApproach(ctx, "sess-ask", "Refund the two affected customers?");
+    // The role chain already queued Boss's waiting card; isolate the handoffs.
+    tables.push_outbox.splice(0, tables.push_outbox.length, ...tables.push_outbox.filter((r: any) => r.user_id !== BOSS));
+    expect(await passCore(ctx, HOST, first.short_id, { kind: "user", id: BOSS })).toEqual({ passed: true });
+    expect(await passCore(ctx, HOST, second.short_id, { kind: "user", id: BOSS })).toEqual({ passed: true });
+    const outbox = tables.push_outbox.filter((r: any) => r.user_id === BOSS);
+    expect(outbox).toHaveLength(2);
+    for (const row of outbox) row.due_at = Date.now();
+    await performPushFlush(ctx, BOSS);
+    const ring = tables.push_ring.filter((r: any) => r.user_id === BOSS).sort((a: any, b: any) => a.seq - b.seq);
+    const decisionIds = [first, second].map((r) => String(r.id));
+    expect(ring.map((p: any) => p.type)).toEqual(["decision_passed", "decision_passed"]);
+    expect(ring.map((p: any) => p.data.decision_id)).toEqual(decisionIds);
+    expect(ring[0].body).toContain("Ship the billing fix now?");
+    expect(ring[1].body).toContain("Refund the two affected customers?");
+  });
 });
 
 describe("a session parked on a card does not also ring as waiting", () => {
