@@ -197,5 +197,5 @@ export function cardQuestion(changes: ReadonlyArray<PriorityChange>, titleOf: (p
 export function cardContext(run: { sessions: number; calls: number; window: { from: number; to: number } }): string {
   const plural = (k: number, w: string) => `${k} ${w}${k === 1 ? "" : "s"}`;
   const read = [plural(run.sessions, "session"), ...(run.calls ? [plural(run.calls, "call")] : [])].join(" and ");
-  return `The priorities pass read ${read} from your last ${spanWords(run.window.to - run.window.from)} and wrote its other changes. Nothing of a merge happens until you tick it: the priority it absorbs keeps its milestones and sessions until then.`;
+  return `The priorities pass read ${read} from your last ${spanWords(run.window.to - run.window.from)} and wrote its other changes. Nothing of a merge happens until you tick it: the priority it absorbs keeps its sessions, tasks and plans until then.`;
 }
