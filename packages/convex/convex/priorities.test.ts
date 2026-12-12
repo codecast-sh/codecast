@@ -119,6 +119,27 @@ describe("reads", () => {
     expect(p.items.filter((i: any) => i.kind === "session").map((i: any) => i.short_id).sort()).toEqual(["jx7one1", "jx7pvt3"]);
   });
 
+  test("a ref whose task or plan is outside the priority's workspace never shows to its owner, nor reaches a session for history: a task in a team they left, a plan of their personal workspace", async () => {
+    const { t, as, ada, ws, p1, c2 } = await world();
+    await t.run(async (ctx) => {
+      const gone = await ctx.db.insert("teams", { name: "Gone", created_at: NOW, features: { priorities: true } } as any);
+      await ctx.db.insert("tasks", { user_id: ada, team_id: gone, workspace: `team:${gone}`, short_id: "ct-gone", title: "Secret task", status: "open", priority: "high", task_type: "task", source: "human", conversation_ids: [c2], created_at: NOW, updated_at: NOW } as any);
+      await ctx.db.insert("plans", { user_id: ada, workspace: `user:${ada}`, short_id: "pl-mine", title: "Private plan", status: "active", source: "human", task_ids: [], created_at: NOW, updated_at: NOW } as any);
+      const row = await ctx.db.get(p1);
+      await ctx.db.patch(p1, { refs: [...(row!.refs ?? []), { kind: "task", id: "ct-gone", by: "pass" }, { kind: "plan", id: "pl-mine", by: "pass" }] });
+    });
+    const shown = (items: any[]) => items.map((i: any) => i.short_id);
+    const page = await as(ada).query(pri.show, { short_id: "pri-1" });
+    expect(shown(page.items)).not.toContain("ct-gone");
+    expect(shown(page.items)).not.toContain("pl-mine");
+    const [row] = await rowsOf(as(ada), { workspace: ws });
+    expect(shown(row.items)).not.toContain("ct-gone");
+    expect(shown(row.items)).not.toContain("pl-mine");
+    // jx7two2 worked ct-gone: pri-1's links do not reach it, so its typing stays unassigned.
+    const lanes = Object.fromEntries((await as(ada).query(pri.history, { days: 15, workspace: ws })).lanes.map((l: any) => [l.key, l.total]));
+    expect(lanes).toEqual({ "pri-1": 2, unassigned: 1 });
+  });
+
   test("a priority's items: a live owning session filed here stands for its task or plan, once; one filed elsewhere or nowhere, or a worker, never stands; done tasks stay, marked done; needs you, idle, unstarted, done", async () => {
     const { t, as, ada, bea, acme, ws, p1, c1, c3 } = await world();
     await t.run(async (ctx) => {
@@ -334,8 +355,12 @@ describe("reads", () => {
 
   test("history: a priority in another workspace reaching the session counts in a workspace's read as in the all-workspace one", async () => {
     const { t, as, ada, acme, ws, p2, personal, c2 } = await world();
-    await t.run((ctx) => ctx.db.insert("tasks", { user_id: ada, team_id: acme, workspace: ws, short_id: "ct-11", title: "ct-11", status: "open", conversation_ids: [c2], created_at: NOW, updated_at: NOW } as any));
-    for (const p of [p2, personal]) await t.run((ctx) => ctx.db.patch(p, { refs: [{ kind: "task", id: "ct-11", by: "pass" }] }));
+    // Each reaches it through a task of its own workspace: a priority reaches nothing through one outside it.
+    await t.run(async (ctx) => {
+      await ctx.db.insert("tasks", { user_id: ada, team_id: acme, workspace: ws, short_id: "ct-11", title: "ct-11", status: "open", conversation_ids: [c2], created_at: NOW, updated_at: NOW } as any);
+      await ctx.db.insert("tasks", { user_id: ada, workspace: `user:${ada}`, short_id: "ct-12", title: "ct-12", status: "open", conversation_ids: [c2], created_at: NOW, updated_at: NOW } as any);
+    });
+    for (const [p, id] of [[p2, "ct-11"], [personal, "ct-12"]] as const) await t.run((ctx) => ctx.db.patch(p, { refs: [{ kind: "task", id, by: "pass" }] }));
     const totals = async (args: Record<string, unknown>) => Object.fromEntries((await as(ada).query(pri.history, { days: 15, ...args })).lanes.map((l: any) => [l.key, l.total]));
     // pri-2 (Acme) and pri-5 (personal) both reach jx7two2: it stays unassigned, read from Acme or from everywhere.
     expect(await totals({})).toEqual({ "pri-1": 2, unassigned: 1 });

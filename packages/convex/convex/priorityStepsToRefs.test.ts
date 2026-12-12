@@ -167,4 +167,24 @@ describe("priorityStepsToRefs", () => {
     await runAll(t, false);
     expect(await get(t, p)).toMatchObject({ status: "done", done_at: NOW - H, critical_done: 0, critical_total: 1, refs: [{ kind: "task", id: "ct-7", by: "pass" }] });
   });
+
+  test("a milestone's task, or the plan it holds, outside the priority's workspace is never linked: a task in a team the owner left", async () => {
+    const t = convexTest(schema, allModules);
+    const p = await t.run(async (ctx) => {
+      const ada = await ctx.db.insert("users", { name: "Ada" } as any);
+      const gone = await ctx.db.insert("teams", { name: "Gone", created_at: NOW } as any);
+      const away = `team:${gone}`;
+      const plan = await ctx.db.insert("plans", { user_id: ada, workspace: away, short_id: "pl-9", title: "Theirs", status: "active", source: "human", task_ids: [], progress: { total: 2, done: 0, in_progress: 0, open: 2 }, created_at: NOW, updated_at: NOW } as any);
+      for (const short_id of ["ct-8", "ct-9"]) await ctx.db.insert("tasks", { user_id: ada, team_id: gone, workspace: away, short_id, title: short_id, status: "open", task_type: "task", priority: "high", source: "human", plan_id: plan, created_at: NOW, updated_at: NOW } as any);
+      return ctx.db.insert("priorities", {
+        user_id: ada, workspace: `user:${ada}`, short_id: "pri-1", title: "Mine", summary: "", status: "active", ai_rank: 1,
+        steps: [step("s1", [{ kind: "task", id: "ct-8" }, { kind: "task", id: "ct-9" }])], step_key_max: 1,
+        first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW, session_count: 0,
+      } as any);
+    });
+    const [dry] = await runAll(t, true);
+    expect(dry).toMatchObject({ priorities_written: 1, task_refs: 0, plan_refs: 0 });
+    await runAll(t, false);
+    expect((await get(t, p)).refs).toEqual([]);
+  });
 });
