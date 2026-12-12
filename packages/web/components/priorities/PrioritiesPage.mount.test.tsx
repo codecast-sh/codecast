@@ -298,11 +298,12 @@ test("phone, Daylight and desktop: the list's own width picks the layout", async
   const phone = await mount(view({ layout: "phone" }));
   try {
     expect(describeFailures(phone)).toBe("");
-    // Titles keep to one truncated line and the head draws no day strip (the title takes its room); item lines keep 28px
+    // Titles are whole, wrapping when they do not fit (never cut), and the head draws no day strip (the title takes its room); item lines keep 28px
     // on a mouse and are 44px under a coarse pointer; the owner's rank drags here too.
     const title = block(phone.container, "pri-1").querySelector("[data-priority-title]")!.className;
-    expect(title.split(" ")).toContain("truncate");
+    expect(title.split(" ")).not.toContain("truncate");
     expect(title).not.toContain("line-clamp");
+    expect(title.split(" ")).toContain("whitespace-normal");
     const head = block(phone.container, "pri-1").querySelector("[data-priority-head]")!;
     expect(head.className.split(" ")).toContain("grid-cols-[16px_minmax(0,1fr)]");
     expect(head.querySelector("[data-day-strip]")).toBeNull();

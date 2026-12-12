@@ -47,8 +47,8 @@ const agesSig = (lists: ReadonlyArray<readonly ItemLine[]>, now: number) => {
   for (const list of lists) for (const it of list) { const at = itemAgeAt(it); if (at != null) sig += ageLabel(at, now) + "|"; }
   return sig;
 };
-/** A line: 28px, 44px under a coarse pointer. */
-const ROW = "group/item relative -mx-1.5 flex min-h-7 min-w-0 items-center gap-1 rounded-control px-1.5 hover:bg-sol-bg-alt/60 [@media(pointer:coarse)]:min-h-11";
+/** A line: 28px, 44px under a coarse pointer, taller when its title wraps; its mark, age and ⋯ sit on the first line. */
+const ROW = "group/item relative -mx-1.5 flex min-h-7 min-w-0 items-start gap-1 rounded-control px-1.5 hover:bg-sol-bg-alt/60 [@media(pointer:coarse)]:min-h-11";
 const SMALL = "inline-flex min-h-6 items-center gap-1 rounded px-1 -ml-1 text-meta text-sol-text-dim hover:bg-sol-bg-alt hover:text-sol-text [@media(pointer:coarse)]:min-h-11";
 
 /**
@@ -147,8 +147,8 @@ function DoneTimeline({ done, line }: { done: readonly ItemLine[]; line: (item: 
             <TimelineDayLabel label={day.label} layout="wide" />
             <ol className="pb-2">
               {day.entries.map(({ item }) => (
-                <li key={`${item.kind}:${item.id}`} className={cn(RANK_COLUMN.wide, "items-center")}>
-                  <span className="flex justify-center">
+                <li key={`${item.kind}:${item.id}`} className={cn(RANK_COLUMN.wide, "items-start")}>
+                  <span className="flex h-7 items-center justify-center [@media(pointer:coarse)]:h-11">
                     <TimelineNode closed={closedUnfinished(item)} newest={item === newest} layout="wide" />
                   </span>
                   <ul className="min-w-0">{line(item)}</ul>
@@ -190,9 +190,9 @@ const ItemRow = memo(function ItemRow({ row, item, now, kbFocus, focused, quiet,
       className={cn(ROW, kbFocus && KB_FOCUS, focused && "scroll-mt-16 bg-sol-yellow/15 ring-1 ring-inset ring-sol-yellow/60")}
     >
       <ItemHover item={item}>
-        <Link href={item.href} data-item-link className="flex min-w-0 flex-1 items-center gap-2 self-stretch outline-none focus-visible:underline">
-          <span className="flex size-4 shrink-0 items-center justify-center"><ItemMark item={item} /></span>
-          <span className="flex min-w-0 flex-1 items-center gap-x-2">
+        <Link href={item.href} data-item-link className="flex min-w-0 flex-1 items-start gap-2 self-stretch py-1 outline-none focus-visible:underline [@media(pointer:coarse)]:py-3">
+          <span className="flex h-5 w-4 shrink-0 items-center justify-center"><ItemMark item={item} /></span>
+          <span className="flex min-w-0 flex-1 items-baseline gap-x-2">
             <ItemTitle item={item} quiet={quiet} />
             {shipping && item.kind === "session" && <span data-item-shipping className="flex min-w-0 shrink items-center"><ShippingStatus sessionId={item.id} activity={shipping} /></span>}
             <span data-item-meta className="ml-auto shrink-0 whitespace-nowrap text-meta tabular-nums text-sol-text-dim">{dated && item.kind !== "plan" ? null : itemMeta(item, now)}</span>
@@ -200,7 +200,7 @@ const ItemRow = memo(function ItemRow({ row, item, now, kbFocus, focused, quiet,
         </Link>
       </ItemHover>
       {/* A line without a ⋯ keeps its width empty, so every line's age ends at one edge. */}
-      {menu ? <span className="flex shrink-0" onClick={stop}>{menu}</span> : <span aria-hidden className="w-6 shrink-0" />}
+      {menu ? <span className="flex h-7 shrink-0 items-center [@media(pointer:coarse)]:h-11" onClick={stop}>{menu}</span> : <span aria-hidden className="w-6 shrink-0" />}
     </li>
   );
 });
@@ -248,12 +248,12 @@ export function ItemMark({ item }: { item: ItemLine }) {
   return <Mark id={taskStatusMarkId(item.status)}><span className={v.color} data-task-status={item.status}><Icon className="size-3.5" /></span></Mark>;
 }
 
-/** One line, truncated: the meta beside it is short, so most titles fit. A quiet line (low priority) and a done one dim it; the icon keeps its strength. */
+/** Whole, never cut: the meta beside it is short, so most titles fit one line, and a long one wraps under itself. A quiet line (low priority) and a done one dim it; the icon keeps its strength. */
 function ItemTitle({ item, quiet }: { item: ItemLine; quiet?: boolean }) {
   const label = useSessionLabel(item);
   const dropped = item.kind === "task" && item.status === "dropped";
   return (
-    <span data-item-title title={label} className={cn("min-w-0 truncate text-ui", item.state === "done" || quiet ? "text-sol-text-dim" : "text-sol-text", dropped && "line-through decoration-sol-text-dim/60")}>
+    <span data-item-title className={cn("min-w-0 break-words text-ui leading-5", item.state === "done" || quiet ? "text-sol-text-dim" : "text-sol-text", dropped && "line-through decoration-sol-text-dim/60")}>
       {label}
     </span>
   );
