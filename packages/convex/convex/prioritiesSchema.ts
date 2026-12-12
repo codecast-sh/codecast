@@ -31,10 +31,9 @@ export const priorityLinkRef = v.object({
   by: v.union(v.literal("pass"), v.literal("person"), v.literal("link")),
 });
 
-// A milestone, from before milestones went (pl-1199): read only by the pass
-// until its prompt is rewritten (wave 2) and by the priorityStepsToRefs
-// backfill, which moves its task refs into `refs` and unsets `steps`. Delete
-// with the field once the backfill has run.
+// A milestone, from before milestones went (pl-1199): nothing writes one, and
+// only the priorityStepsToRefs backfill reads it, moving its task refs into
+// `refs` and unsetting `steps`. Delete with the field once the backfill has run.
 export const priorityStep = v.object({
   key: v.string(),
   title: v.string(),
@@ -142,7 +141,7 @@ export const priorityTables = {
     cursor_at: v.number(),
     model: v.string(),
     cost_usd: v.optional(v.number()),
-    counts: v.object({ created: v.number(), updated: v.number(), merged: v.number(), mapped_sessions: v.number() }),
+    counts: v.object({ created: v.number(), updated: v.number(), merged: v.number(), mapped_sessions: v.number(), new_tasks: v.optional(v.number()) }),
     error: v.optional(v.string()),
     /** An error that will happen again on the same input (an unreadable reply, a prompt the call refuses): enough of them step the cursor past it. */
     repeats: v.optional(v.boolean()),
