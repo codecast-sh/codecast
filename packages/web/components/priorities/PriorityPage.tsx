@@ -102,10 +102,10 @@ function PriorityBody({ row }: { row: PriorityView }) {
 
   return (
     <article data-priority-page={row.short_id} className="[container-type:inline-size]">
-      {/* On a phone the actions take a row of their own above the title, so the title has the whole width. */}
-      <header className="flex items-start gap-3 max-sm:flex-col max-sm:gap-1">
-        <span className="mt-0.5 hidden size-8 shrink-0 items-center justify-center rounded-lg bg-sol-text/[0.06] text-sol-text-muted sm:flex"><Mark id="entity.priority" labeled><Target className="size-[18px]" aria-hidden /></Mark></span>
-        <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 max-sm:self-stretch">
+      {/* In a narrow column (a phone, a side pane) the actions take a row of their own above the title, so the title has the whole width. */}
+      <header className="flex items-start gap-3 [@container(max-width:40rem)]:flex-col [@container(max-width:40rem)]:gap-1">
+        <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-sol-text/[0.06] text-sol-text-muted [@container(max-width:40rem)]:hidden"><Mark id="entity.priority" labeled><Target className="size-[18px]" aria-hidden /></Mark></span>
+        <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 [@container(max-width:40rem)]:self-stretch">
           {renaming ? (
             <PriorityTitleInput row={row} onDone={() => setRenaming(false)} className="text-[22px] font-semibold leading-tight sm:text-[22px]" />
           ) : (
@@ -125,7 +125,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
           {!row.mine && row.owner && <span data-priority-owner className="inline-flex items-center gap-1 whitespace-nowrap text-meta text-sol-text-dim"><OwnerFace row={row} size={16} />{row.owner}</span>}
           {past && <span data-past className="whitespace-nowrap text-meta text-sol-text-dim">{pastBadge(row)}</span>}
         </div>
-        <div data-priority-actions className="flex shrink-0 items-center gap-1 max-sm:order-first max-sm:self-end">
+        <div data-priority-actions className="flex shrink-0 items-center gap-1 [@container(max-width:40rem)]:order-first [@container(max-width:40rem)]:self-end">
           {row.mine && <CorrectButton row={row} />}
           {/* Under a coarse pointer the shared Share trigger takes a 44px press area here. */}
           <ShareControl label="priority" path={priorityHref(row.short_id)} copyId={row.short_id} className="[@media(pointer:coarse)]:[&_[data-share-trigger]]:size-11" />
@@ -163,9 +163,9 @@ function PriorityBody({ row }: { row: PriorityView }) {
               return (
                 // A phone stacks it: the date, the text across the whole width, then its status and delete.
                 <li key={c._id} data-correction={c._id} className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-1.5 text-ui">
-                  <span className="w-14 shrink-0 text-meta tabular-nums text-sol-text-dim max-sm:w-full">{shortDate(c.created_at)}</span>
-                  <span data-correction-text className="min-w-0 flex-1 break-words max-sm:basis-full">{about && <span className="text-sol-text-muted">{about}: </span>}<span className="text-sol-text">{c.text}</span></span>
-                  <span className="shrink-0 text-meta text-sol-text-dim max-sm:mr-auto">{c.status === "applied" ? "kept by the pass" : "waits for the next pass"}</span>
+                  <span className="w-14 shrink-0 text-meta tabular-nums text-sol-text-dim [@container(max-width:40rem)]:w-full">{shortDate(c.created_at)}</span>
+                  <span data-correction-text className="min-w-0 flex-1 break-words [@container(max-width:40rem)]:basis-full">{about && <span className="text-sol-text-muted">{about}: </span>}<span className="text-sol-text">{c.text}</span></span>
+                  <span className="shrink-0 text-meta text-sol-text-dim [@container(max-width:40rem)]:mr-auto">{c.status === "applied" ? "kept by the pass" : "waits for the next pass"}</span>
                   {/* One still on its way deletes by its local id: the server finds it by the client key it was written with. */}
                   {row.mine && (
                     <button
@@ -174,7 +174,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
                       aria-label="Delete this correction"
                       title="Delete: later passes stop reading it"
                       onClick={() => writes.deleteCorrection(c._id)}
-                      className="-my-1 flex size-8 shrink-0 items-center justify-center rounded text-sol-text-dim hover:bg-sol-bg-alt hover:text-sol-text max-sm:size-11 [@media(pointer:coarse)]:size-11"
+                      className="-my-1 flex size-8 shrink-0 items-center justify-center rounded text-sol-text-dim hover:bg-sol-bg-alt hover:text-sol-text [@media(pointer:coarse)]:size-11"
                     >
                       <X className="size-3.5" aria-hidden />
                     </button>
@@ -195,8 +195,8 @@ function CorrectButton({ row }: { row: PriorityView }) {
   const [open, setOpen] = useState(false);
   return (
     <CorrectPopover open={open} onOpenChange={setOpen} subject={row.title} onSave={(text) => writes.correct(row.short_id, text, null)}>
-      <button type="button" data-correct-priority onClick={() => setOpen(true)} className="inline-flex h-8 items-center justify-center gap-1.5 rounded-control px-2.5 text-meta text-sol-text-muted hover:bg-sol-bg-alt hover:text-sol-text max-sm:h-11 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-w-11">
-        <PencilLine className="size-3.5" aria-hidden /> <span className="max-sm:sr-only">Correct…</span>
+      <button type="button" data-correct-priority onClick={() => setOpen(true)} className="inline-flex h-8 items-center justify-center gap-1.5 rounded-control px-2.5 text-meta text-sol-text-muted hover:bg-sol-bg-alt hover:text-sol-text [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-w-11">
+        <PencilLine className="size-3.5" aria-hidden /> <span className="[@container(max-width:40rem)]:sr-only">Correct…</span>
       </button>
     </CorrectPopover>
   );
