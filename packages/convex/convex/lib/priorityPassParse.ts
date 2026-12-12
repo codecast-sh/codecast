@@ -1,38 +1,30 @@
 // Reading the priority pass's reply (lib/priorityPass.ts): what of it names
 // records the input shows, and what is left out and why. Pure.
 
-import type { PriorityPassOutput, PriorityProposal, PriorityRef, PriorityRefKind, PriorityStepTier } from "@codecast/shared/contracts/priorities";
+import type { PriorityPassOutput, PriorityProposal } from "@codecast/shared/contracts/priorities";
+import { PRIORITY_NEW_TASKS_MAX } from "@codecast/shared/contracts/priorities";
 import { parseJsonBlock } from "./anthropic";
 import type { PriorityPassInput } from "./priorityPass";
 
-export function taskStatusMap(input: PriorityPassInput): Map<string, string> {
-  const out = new Map<string, string>();
-  for (const t of input.step_tasks) out.set(t.short_id, t.status);
-  for (const s of input.sessions) for (const t of s.tasks) out.set(t.short_id, t.status);
-  for (const c of input.calls) for (const t of c.tasks ?? []) out.set(t.short_id, t.status);
-  return out;
-}
-
-/** Every ref the input shows, as "kind:id": a reply may point only at these. */
-function knownRefs(input: PriorityPassInput): Set<string> {
-  const known = new Set<string>();
-  for (const t of input.step_tasks) known.add(`task:${t.short_id}`);
+/** Every task and plan the input shows, by short id: a reply may link only these. */
+function knownWork(input: PriorityPassInput): { tasks: Set<string>; plans: Set<string> } {
+  const tasks = new Set<string>();
+  const plans = new Set<string>();
   for (const p of input.priorities) {
-    for (const st of p.steps) for (const r of st.refs) known.add(`${r.kind}:${r.id}`);
-    for (const s of p.sessions) known.add(`session:${s.id}`);
+    for (const t of p.tasks) tasks.add(t.short_id);
+    for (const pl of p.plans) plans.add(pl.short_id);
   }
   for (const s of input.sessions) {
-    known.add(`session:${s.id}`);
-    for (const t of s.tasks) known.add(`task:${t.short_id}`);
-    for (const pr of s.prs) known.add(`pr:${pr.ref}`);
+    for (const t of s.tasks) tasks.add(t.short_id);
+    for (const pl of s.plans ?? []) plans.add(pl.short_id);
   }
-  for (const s of input.unfiled ?? []) known.add(`session:${s.id}`);
-  for (const c of input.calls) for (const t of c.tasks ?? []) known.add(`task:${t.short_id}`);
-  return known;
+  for (const c of input.calls) for (const t of c.tasks ?? []) tasks.add(t.short_id);
+  return { tasks, plans };
 }
 
-const REF_KINDS: PriorityRefKind[] = ["task", "session", "pr", "commit"];
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+/** The longest title a new task may have. */
+const NEW_TASK_TITLE_CHARS = 200;
 /** The most `why` excerpts kept per priority, and the most characters of each. */
 const WHY_MAX = 5;
 const WHY_CHARS = 500;
@@ -51,8 +43,9 @@ const whyOf = (v: unknown): { why?: string[] } => {
  * proposal would lose its sessions for good: the next pass reads only newer
  * work). An existing short id is claimed once, by the first proposal that
  * keeps it or merges it away; a later claim becomes a new priority for the
- * same reason. A session is listed under one priority only, and a session a
- * priority lists or a step points at is never also unassigned.
+ * same reason. A session, a task and a plan each go under one priority only,
+ * and a session a priority lists is never also unassigned. At most
+ * PRIORITY_NEW_TASKS_MAX new tasks are kept per priority.
  */
 export function parsePriorityPassOutput(raw: unknown, input: PriorityPassInput): { output: PriorityPassOutput | null; dropped: string[] } {
   const obj = typeof raw === "string" ? parseJsonBlock(raw) : raw;
@@ -63,12 +56,13 @@ export function parsePriorityPassOutput(raw: unknown, input: PriorityPassInput):
   const personDone = new Set(input.priorities.filter((p) => p.status_set_by === "person").map((p) => p.short_id));
   const initiatives = new Set(input.initiatives.map((i) => i.short_id));
   const sessions = new Set([...input.sessions.map((s) => s.id), ...input.priorities.flatMap((p) => p.sessions.map((s) => s.id)), ...(input.unfiled ?? []).map((s) => s.id)]);
-  const refs = knownRefs(input);
+  const work = knownWork(input);
 
   const proposals: PriorityProposal[] = [];
   const claimed = new Set<string>(); // existing short ids proposed or merged away
   const mapped = new Set<string>();
-  const refMapped = new Set<string>(); // sessions a step points at: the merge maps them too
+  const linkedTasks = new Set<string>();
+  const linkedPlans = new Set<string>();
   for (const [i, p] of ((obj as any).priorities as unknown[]).entries()) {
     const at = `priority ${i + 1}`;
     if (!p || typeof p !== "object") { dropped.push(`${at}: not an object`); continue; }
@@ -93,36 +87,37 @@ export function parsePriorityPassOutput(raw: unknown, input: PriorityPassInput):
     let serves = str(r.serves);
     if (serves && !initiatives.has(serves)) { dropped.push(`${at}: serves unknown goal ${serves}`); serves = null; }
 
-    const steps: PriorityProposal["steps"] = [];
-    for (const [k, s] of (Array.isArray(r.steps) ? r.steps : []).entries()) {
-      const sr = (s ?? {}) as Record<string, unknown>;
-      const stepTitle = str(sr.title);
-      if (!stepTitle || (sr.tier !== "critical" && sr.tier !== "polish")) { dropped.push(`${at} step ${k + 1}: no title or tier`); continue; }
-      const stepRefs: PriorityRef[] = [];
-      for (const ref of Array.isArray(sr.refs) ? sr.refs : []) {
-        const kind = (ref as any)?.kind;
-        const id = str((ref as any)?.id);
-        if (!id || !REF_KINDS.includes(kind) || !refs.has(`${kind}:${id}`)) { dropped.push(`${at} step ${k + 1}: unknown ref ${String(kind)} ${String(id)}`); continue; }
-        stepRefs.push({ kind, id });
-        if (kind === "session") refMapped.add(id);
-      }
-      steps.push({
-        key: str(sr.key) ?? undefined,
-        title: stepTitle,
-        tier: sr.tier,
-        refs: stepRefs,
-        ...(typeof sr.done_judged === "boolean" ? { done_judged: sr.done_judged } : {}),
-      });
-    }
-
-    const mappedHere: PriorityProposal["sessions"] = [];
-    for (const s of Array.isArray(r.sessions) ? r.sessions : []) {
-      const id = str((s as any)?.session);
-      if (!id || !sessions.has(id)) { dropped.push(`${at}: unknown session ${String(id)}`); continue; }
+    const mappedHere: string[] = [];
+    for (const raw of Array.isArray(r.sessions) ? r.sessions : []) {
+      const id = str(raw);
+      if (!id || !sessions.has(id)) { dropped.push(`${at}: unknown session ${String(raw)}`); continue; }
       if (mapped.has(id)) { dropped.push(`${at}: session ${id} already mapped`); continue; }
       mapped.add(id);
-      const step = str((s as any)?.step);
-      mappedHere.push(step ? { session: id, step } : { session: id });
+      mappedHere.push(id);
+    }
+
+    const tasks: PriorityProposal["tasks"] = [];
+    for (const raw of Array.isArray(r.tasks) ? r.tasks : []) {
+      const id = str((raw as any)?.id);
+      if (!id || !work.tasks.has(id)) { dropped.push(`${at}: unknown task ${String(id)}`); continue; }
+      if (linkedTasks.has(id)) { dropped.push(`${at}: task ${id} already under another priority`); continue; }
+      linkedTasks.add(id);
+      tasks.push({ id, critical: (raw as any).critical === true });
+    }
+    const plans: string[] = [];
+    for (const raw of Array.isArray(r.plans) ? r.plans : []) {
+      const id = str(raw);
+      if (!id || !work.plans.has(id)) { dropped.push(`${at}: unknown plan ${String(raw)}`); continue; }
+      if (linkedPlans.has(id)) { dropped.push(`${at}: plan ${id} already under another priority`); continue; }
+      linkedPlans.add(id);
+      plans.push(id);
+    }
+    const new_tasks: PriorityProposal["new_tasks"] = [];
+    for (const raw of Array.isArray(r.new_tasks) ? r.new_tasks : []) {
+      const title = str((raw as any)?.title);
+      if (!title || title.length > NEW_TASK_TITLE_CHARS) { dropped.push(`${at}: a new task with no title or one too long`); continue; }
+      if (new_tasks.length >= PRIORITY_NEW_TASKS_MAX) { dropped.push(`${at}: new task "${title}" past ${PRIORITY_NEW_TASKS_MAX}`); continue; }
+      new_tasks.push({ title, critical: (raw as any).critical === true });
     }
 
     // Call action item ids: kept as written, resolved against the calls the prompt showed when the plan is made (mergePriorities).
@@ -137,8 +132,10 @@ export function parsePriorityPassOutput(raw: unknown, input: PriorityPassInput):
       ...(merges.length ? { merges } : {}),
       serves,
       rank,
-      steps,
       sessions: mappedHere,
+      tasks,
+      plans,
+      new_tasks,
       ...whyOf(r.why),
       ...(calls.length ? { calls } : {}),
     });
@@ -148,7 +145,7 @@ export function parsePriorityPassOutput(raw: unknown, input: PriorityPassInput):
   for (const u of Array.isArray((obj as any).unassigned) ? (obj as any).unassigned : []) {
     const id = str(u?.session);
     if (!id || !sessions.has(id) || (u.kind !== "standing" && u.kind !== "one_off")) { dropped.push(`unassigned: unknown session or kind ${String(id)}`); continue; }
-    if (mapped.has(id) || refMapped.has(id)) { dropped.push(`unassigned: ${id} is mapped to a priority`); continue; }
+    if (mapped.has(id)) { dropped.push(`unassigned: ${id} is mapped to a priority`); continue; }
     unassigned.push({ session: id, kind: u.kind });
   }
   return { output: { priorities: proposals, unassigned }, dropped };

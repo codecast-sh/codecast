@@ -223,11 +223,14 @@ async function localPass(a: { user_id: string; workspace: string; window_start: 
     const names = chunkNames(read);
     const tasks = new Map(state.tasks.map((t) => [t.short_id, t]));
     for (const s of read.input.sessions) for (const t of s.tasks) tasks.set(t.short_id, t);
-    const stepTaskIds = new Set(state.priorities.flatMap((p) => p.steps.flatMap((s) => s.refs.filter((r) => r.kind === 'task').map((r) => r.id))));
+    for (const c of read.input.calls) for (const t of c.tasks ?? []) tasks.set(t.short_id, t);
+    const plans = new Map((state.plans ?? []).map((pl) => [pl.short_id, pl]));
+    for (const s of read.input.sessions) for (const pl of s.plans ?? []) plans.set(pl.short_id, pl);
+    // Each linked task as the newest read shows it.
+    const priorities = state.priorities.map((p) => ({ ...p, tasks: p.tasks.map((t) => ({ ...t, ...tasks.get(t.short_id) })) }));
     const full: PriorityPassInput = {
       ...read.input,
-      priorities: names.shown(state.priorities),
-      step_tasks: [...stepTaskIds].flatMap((id) => tasks.get(id) ?? []),
+      priorities: names.shown(priorities),
       sessions: read.input.sessions.map(({ placed: _p, not_for: _n, ...session }) => ({ ...session, compactions: o.compactions(names.toConv(session.id), a.window_end) })),
       corrections: [],
       ...(o.unfiled ? { unfiled: (state.unfiled ?? []).map((u) => ({ ...u, id: names.toName(u.id) })) } : {}),
@@ -268,8 +271,8 @@ async function localPass(a: { user_id: string; workspace: string; window_start: 
     outputs.push({ cursor_at: state.cursor_at, read_to: share.readTo, sessions: input.sessions.map((s) => names.toConv(s.id)), output, dropped, plan, cost_usd: cost });
     const storedInput = { ...input, sessions: input.sessions.map((x) => ({ ...x, id: names.toConv(x.id) })) };
     const storedUnfiled = { ...storedInput, unfiled: (input.unfiled ?? []).map((u) => ({ ...u, id: names.toConv(u.id) })) };
-    const applied = applyPlanInMemory(state, names.stored(plan), storedUnfiled);
-    state = { ...applied, tasks: [...tasks.values()], cursor_at: share.readTo, ...(o.unfiled ? { unfiled: unfiledAfter(state.unfiled ?? [], storedInput.sessions, applied.priorities, a.window_end) } : {}) };
+    const applied = applyPlanInMemory({ ...state, tasks: [...tasks.values()], plans: [...plans.values()] }, names.stored(plan), storedUnfiled);
+    state = { ...state, ...applied, plans: [...plans.values()], cursor_at: share.readTo, ...(o.unfiled ? { unfiled: unfiledAfter(state.unfiled ?? [], storedInput.sessions, applied.priorities, a.window_end) } : {}) };
     if (!share.left) break;
   }
   return { outputs, priorities: state.priorities, cost_usd, sessions_read: [...readIds].map(([id, title]) => ({ id, title })), omitted: [], end: state, in_tokens, out_tokens };
@@ -372,23 +375,23 @@ async function replay(arg: Args) {
 export function asProduced(golden: Golden): Produced[] {
   return golden.priorities.map((p) => ({
     key: `${p.workspace ?? 'none'}:${p.id}`, workspace: p.workspace ?? 'none', title: p.title, summary: '', status: p.status,
-    steps: (p.critical ?? []).map((s) => ({ title: s.title, tier: 'critical', done: s.done })), sessions: p.sessions,
+    tasks: (p.critical ?? []).map((s) => ({ title: s.title, done: s.done })), sessions: p.sessions,
   }));
 }
 
-const DIFF_SYSTEM = `You study how an incrementally evolved list of one person's priorities differs from an authoritative list made at the same moment by reading their whole history up to it. A priority is an outcome that holds a real share of the person's attention for days to weeks, with a few critical milestones and the work sessions that serve it.
+const DIFF_SYSTEM = `You study how an incrementally evolved list of one person's priorities differs from an authoritative list made at the same moment by reading their whole history up to it. A priority is an outcome that holds a real share of the person's attention for days to weeks, with the tasks that land it and the work sessions that serve it.
 
 The incremental list comes from a program that runs every hour or two and sees only what changed since its last run, plus its own list so far. The authoritative list is a careful reader's view with everything up to the moment in front of it. It is a strong reference, not the truth: when the incremental list holds something the reader left out, or names it better, say so.
 
 You are given both lists, the matches a judge made between them with its reasons, and how sessions are filed on each side. Describe every material difference, one entry each, and say what kind it is:
-- "lag": the incremental list has not yet picked up a priority or milestone the reader states (it may appear later)
+- "lag": the incremental list has not yet picked up a priority the reader states (it may appear later)
 - "missed": the incremental list holds no version of it at all
 - "split": one authoritative priority is spread over several incremental ones
 - "merged": several authoritative priorities share one incremental priority
-- "narrower" / "wider": an incremental priority is a milestone or part of an authoritative one, or holds more than it
+- "narrower" / "wider": an incremental priority is a part of an authoritative one, or holds more than it
 - "extra": the incremental list holds a priority the reader does not; say whether it looks like noise (a one-off task, a standing duty) or a real goal the reader missed
 - "stale": the incremental list still holds as active something the reader shows done, set aside, or absorbed
-- "milestones": the same priority with a materially different critical path or done states
+- "tasks": the same priority with materially different tasks or done states
 - "filing": sessions filed under a different priority than the reader files them
 - "wording": the same thing named so differently a person would not recognise it
 For each, quote the titles involved, explain the difference in one or two sentences, judge whether the incremental list is worse, better or just different there, and, when worse, name the likely cause in the program's behaviour (what it would have needed to do differently) without naming specific goals: the lesson must hold for anyone's priorities.`;
@@ -401,7 +404,7 @@ const DIFF_SCHEMA = {
       items: {
         type: 'object',
         properties: {
-          kind: { type: 'string', enum: ['lag', 'missed', 'split', 'merged', 'narrower', 'wider', 'extra', 'stale', 'milestones', 'filing', 'wording'] },
+          kind: { type: 'string', enum: ['lag', 'missed', 'split', 'merged', 'narrower', 'wider', 'extra', 'stale', 'tasks', 'filing', 'wording'] },
           authoritative: { type: 'array', items: { type: 'string' } },
           incremental: { type: 'array', items: { type: 'string' } },
           explanation: { type: 'string' },
@@ -420,10 +423,10 @@ const DIFF_SCHEMA = {
 
 export type Difference = { kind: string; authoritative: string[]; incremental: string[]; explanation: string; verdict: 'worse' | 'better' | 'different'; cause: string };
 
-function renderSet(label: string, rows: Array<{ title: string; status: string; steps: Array<{ title: string; done: boolean }>; sessions: string[] }>, titles: Map<string, string>) {
+function renderSet(label: string, rows: Produced[], titles: Map<string, string>) {
   return `${label}\n` + rows.map((p, i) => [
     `${i + 1}. "${p.title}" (${p.status})`,
-    ...p.steps.map((s) => `   - [${s.done ? 'x' : ' '}] ${s.title}`),
+    ...(p.tasks ?? []).map((t) => `   - [${t.done ? 'x' : ' '}] ${t.title}`),
     ...p.sessions.slice(0, 12).map((s) => `   · ${titles.get(s) ?? s}`),
     ...(p.sessions.length > 12 ? [`   · … ${p.sessions.length - 12} more sessions`] : []),
   ].join('\n')).join('\n');
@@ -527,14 +530,12 @@ async function readShape(apiKey: string, ideal: Golden, list: Produced[], titles
   return { reads, cost_usd: modelCost(JUDGE_MODEL, body.usage) };
 }
 
-const critical = <S extends { tier: string }>(p: { steps: S[] }) => p.steps.filter((s) => s.tier === 'critical');
-
 /**
  * The list's shape at one moment, over active priorities on both sides:
  * - count: produced against ideal
  * - split rate: of the ideal priorities some produced priority is or is part of, the share more than one is
  * - leakage: produced priorities that are not strategic initiatives (fix, polish, support, one-off, standing)
- * - finished but active: produced priorities still active whose ideal priority is done, or whose every critical step is done
+ * - finished but active: produced priorities still active whose ideal priority is done
  * - f1: the one-to-one judge's recall and precision together
  */
 export function listShape(ideal: Golden, produced: Produced[], reads: ShapeRead[], metrics: { recall: number | null; precision: number | null }) {
@@ -551,9 +552,7 @@ export function listShape(ideal: Golden, produced: Produced[], reads: ShapeRead[
   const leaked = active.filter((p) => read.has(p.key) && read.get(p.key)!.kind !== 'initiative').map((p) => ({ key: p.key, title: p.title, kind: read.get(p.key)!.kind }));
   const finished = active.flatMap((p) => {
     const r = read.get(p.key);
-    const crit = critical(p);
-    const why = r?.ideal && r.relation === 'same' && status.get(r.ideal) === 'done' ? 'ideal done' : crit.length && crit.every((s) => s.done) ? 'every critical step done' : null;
-    return why ? [{ key: p.key, title: p.title, why }] : [];
+    return r?.ideal && r.relation === 'same' && status.get(r.ideal) === 'done' ? [{ key: p.key, title: p.title }] : [];
   });
   const { recall, precision } = metrics;
   return {
@@ -608,7 +607,6 @@ async function compare(arg: Args) {
   const apiKey = evalsApiKey();
   if (!apiKey) throw new Error('no evals API key: run under cast vault run (CODECAST_EVALS_ANTHROPIC_KEY)');
   const { judge, spent } = modelJudge(apiKey);
-  const noTasks = async () => new Map<string, string>();
   const snapshots = readSnapshots(home(arg('snapshots')), run.snapshot_at);
   const read = new Map(run.workspaces.flatMap((w) => Object.entries(w.read)));
   let analysisUsd = 0, shapeUsd = 0;
@@ -618,7 +616,7 @@ async function compare(arg: Args) {
   const results = [];
   for (const [i, snap] of snapshots.entries()) {
     const incremental = producedOf(run.workspaces.map((w) => ({ name: w.name, priorities: w.snapshots[snap.at] ?? [] })));
-    const s = await score(snap.golden, incremental, read, judge, noTasks);
+    const s = await score(snap.golden, incremental, read, judge);
     const authoritative = asProduced(snap.golden);
     const reads = await readShape(apiKey, snap.golden, incremental, read);
     // The ideal read against itself: its own leakage says whether the snapshot follows the definition.
@@ -648,8 +646,8 @@ async function compare(arg: Args) {
     // A hand set of titles alone labels no session: match on meaning only, or score() sets every produced priority aside as out of its scope.
     const titlesOnly = !Object.keys(golden.session_labels ?? {}).length;
     const asSet = (ps: Produced[]) => (titlesOnly ? ps.map((p) => ({ ...p, sessions: [] })) : ps);
-    const replayScore = await score(golden, asSet(producedOf(run.workspaces.map((w) => ({ name: w.name, priorities: w.snapshots[last.at] ?? [] })))), read, judge, noTasks);
-    const authScore = await score(golden, asSet(asProduced(last.golden)), read, judge, noTasks);
+    const replayScore = await score(golden, asSet(producedOf(run.workspaces.map((w) => ({ name: w.name, priorities: w.snapshots[last.at] ?? [] })))), read, judge);
+    const authScore = await score(golden, asSet(asProduced(last.golden)), read, judge);
     hand = { at: last.at, titles_only: titlesOnly, replay: replayScore.metrics, authoritative: authScore.metrics, authoritative_matches: authScore.matches };
   }
   const verdict = convergence(results.map((r) => ({ at: r.at, held_out: r.held_out, f1: r.shape.f1, count_gap: r.shape.count_gap })));
@@ -678,9 +676,9 @@ async function compare(arg: Args) {
     '|---|---|---|---|---|---|---|---|---|',
     ...results.map((r, i) => `| ${r.at} | ${r.held_out ? 'held out' : 'tuning'} | ${r.shape.produced_count} / ${r.shape.ideal_count} | ${fmt(r.shape.f1)} | ${fmt(r.shape.split_rate)} | ${fmt(r.shape.leakage_rate)} | ${r.shape.finished_active} | ${fmt(r.ideal_leakage.rate)} | ${verdict.rows[i]!.held_out ? (verdict.rows[i]!.meets ? 'yes' : 'no') : '-'} |`),
     '',
-    '| at | recall | precision | sessions | step done |',
-    '|---|---|---|---|---|',
-    ...results.map((r) => `| ${r.at} | ${r.metrics.recall?.toFixed(2)} | ${r.metrics.precision?.toFixed(2)} | ${r.metrics.sessions?.toFixed(2)} | ${r.metrics.step_done?.toFixed(2)} |`),
+    '| at | recall | precision | sessions |',
+    '|---|---|---|---|',
+    ...results.map((r) => `| ${r.at} | ${r.metrics.recall?.toFixed(2)} | ${r.metrics.precision?.toFixed(2)} | ${r.metrics.sessions?.toFixed(2)} |`),
     '',
     hand ? `Against the hand-made set at the end: replay ${JSON.stringify(hand.replay)}; authoritative ${JSON.stringify(hand.authoritative)}` : '',
     '',
