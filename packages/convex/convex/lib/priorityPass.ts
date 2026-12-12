@@ -129,8 +129,10 @@ export type PassPriority = {
   ai_rank: number | null;
   /** "person": they marked it done; its status stands. */
   status_set_by?: PrioritySetBy;
-  /** The person snoozed it until then: while that is ahead its status and existence are theirs (never merged away), and the wake counts as activity for the quiet clock. */
+  /** The person snoozed it until then: while that is ahead its status and existence are theirs (never merged away, nothing merged into it, no task made for it), and the wake counts as activity for the quiet clock. */
   snoozed_until?: number;
+  /** The person hid it, done, from the timeline: held (personHeld). */
+  archived?: true;
   serves: string | null;
   /** The tasks it links by task ref, canceled ones included (the pass never proposes them again). */
   tasks: PassLinkedTask[];
@@ -509,6 +511,7 @@ export function mergePriorities(input: PriorityPassInput, output: PriorityPassOu
       const gone = byId.get(m);
       if (!gone) continue;
       if (prior && personHeld(prior)) { plan.notes.push(`${m}: not merged into ${target}, the person set it aside or marked it done`); continue; }
+      if (prior && (prior.snoozed_until ?? 0) > now) { plan.notes.push(`${m}: not merged into ${target}, the person snoozed it`); continue; }
       if (gone.status === "set_aside") { plan.notes.push(`${m}: not merged into ${target}, the person set it aside`); continue; }
       if (gone.status_set_by === "person") { plan.notes.push(`${m}: not merged into ${target}, the person marked it done`); continue; }
       if (gone.title_set_by === "person") { plan.notes.push(`${m}: not merged into ${target}, the person named it`); continue; }
@@ -689,7 +692,9 @@ function linkWork(input: PriorityPassInput, rows: Array<{ target: PriorityTarget
     });
     const have = new Set([r.prior, ...r.absorbed].flatMap((p) => p?.tasks ?? []).map((t) => sameTitle(t.title)));
     const new_tasks: PriorityLinks["new_tasks"] = [];
-    for (const t of prop.new_tasks) {
+    const asleep = !!r.prior && (r.prior.snoozed_until ?? 0) > input.now;
+    if (asleep && prop.new_tasks.length) plan.notes.push(`${r.target}: made no task for it, the person snoozed it`);
+    for (const t of asleep ? [] : prop.new_tasks) {
       if (have.has(sameTitle(t.title))) { plan.notes.push(`${r.target}: did not make "${t.title}" again, it holds a task with that title`); continue; }
       if (new_tasks.length >= PRIORITY_NEW_TASKS_MAX) { plan.notes.push(`${r.target}: did not make "${t.title}", past ${PRIORITY_NEW_TASKS_MAX} new tasks a pass`); continue; }
       have.add(sameTitle(t.title));

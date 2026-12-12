@@ -3,6 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import type { PriorityItem, PriorityRow } from "@codecast/shared/contracts/priorities";
 import { liveTasksSig, withLiveTasks } from "../priorityLive";
+import { isSleeping } from "../priorityFilters";
 
 const task = (n: number, status: string, priority: string): PriorityItem => ({
   kind: "task", id: `t${n}`, short_id: `ct-${n}`, title: `Task ${n}`, status, priority, critical: priority === "high" || priority === "urgent",
@@ -52,6 +53,14 @@ describe("withLiveTasks", () => {
     expect([reopened.status, reopened.done_at, reopened.counts.critical_done]).toEqual(["active", null, 0]);
     const held = withLiveTasks(row(items, { ...done, status_set_by: "person" }), tasks(["ct-1", "open", "high"]));
     expect(held.status).toBe("done");
+  });
+
+  test("a sleeping priority whose last critical task closes is done, no longer asleep; one hidden from the timeline stays done when a task reopens", () => {
+    const sleeping = row([task(1, "open", "high")], { snoozed_until: Date.now() + 86_400_000, counts: { critical_done: 0, critical_total: 1 } });
+    const done = withLiveTasks(sleeping, tasks(["ct-1", "done", "high"]));
+    expect([done.status, done.snoozed_until, isSleeping(done)]).toEqual(["done", null, false]);
+    const hidden = row([task(1, "done", "high")], { status: "done", done_at: 10, archived: true, counts: { critical_done: 1, critical_total: 1 } });
+    expect(withLiveTasks(hidden, tasks(["ct-1", "open", "high"])).status).toBe("done");
   });
 
   test("counts move by the difference, so tasks a partial row leaves out still count", () => {

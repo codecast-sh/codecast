@@ -153,20 +153,23 @@ export function criticalPath(tasks: readonly PathTask[]): CriticalPath {
   return { done: done.length, total: critical.length, done_at: finished ? Math.max(...done.map((t) => t.closed_at ?? t.updated_at)) : null };
 }
 
-/** A priority the person set aside or marked done themselves: the pass links nothing new to it, merges nothing into it, makes no task for it and re-tiers none of its tasks. One they reopened is theirs to have worked on: not held. */
-export const personHeld = (p: { status: string; status_set_by?: string | null }): boolean => p.status === "set_aside" || (p.status === "done" && p.status_set_by === "person");
+/** A priority the person set aside, marked done or closed themselves, or hid from the timeline once done: the pass links nothing new to it, merges nothing into it, makes no task for it and re-tiers none of its tasks. One they reopened is theirs to have worked on: not held. */
+export const personHeld = (p: { status: string; status_set_by?: string | null; archived?: boolean | null }): boolean =>
+  p.status === "set_aside" || (p.status === "done" && (p.status_set_by === "person" || !!p.archived));
 
 /**
  * The status a priority's critical path gives it: done once it has a critical
  * task and every one is done, active again once one reopens or a new one is
  * linked. A done priority with no critical task at all (one finished before
- * milestones went) stays done: only an open critical task reopens it. Null
- * when the status stands: set aside, merged, or the person's own (their done,
- * or their reopening of one the path marked done). The server writes it
- * (convex lib/priorityLinks settleStatus).
+ * milestones went) stays done: only an open critical task reopens it. A
+ * sleeping one is done like any other once its path is (the server ends its
+ * snooze). Null when the status stands: set aside, merged, hidden from the
+ * timeline, or the person's own (their done or close, or their reopening of
+ * one the path marked done). The server writes it (convex lib/priorityLinks
+ * settleStatus).
  */
-export function pathStatus(p: { status: string; status_set_by?: string | null }, path: Pick<CriticalPath, "done" | "total">): "done" | "active" | null {
-  if (p.status === "set_aside" || p.status === "merged" || p.status_set_by === "person") return null;
+export function pathStatus(p: { status: string; status_set_by?: string | null; archived?: boolean | null }, path: Pick<CriticalPath, "done" | "total">): "done" | "active" | null {
+  if (p.status === "set_aside" || p.status === "merged" || p.status_set_by === "person" || p.archived) return null;
   if (path.total > 0 && path.done === path.total) return p.status === "done" ? null : "done";
   return p.status === "done" && path.done < path.total ? "active" : null;
 }

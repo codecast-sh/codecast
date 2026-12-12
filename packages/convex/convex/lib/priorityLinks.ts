@@ -130,7 +130,8 @@ export async function criticalPathOf(ctx: Ctx, p: Pick<Priority, "refs" | "works
  * time; active again when one reopened or a new one joined. Done keeps its
  * place, so a task closed and reopened moments later puts it back where it
  * was; only once the pass has since ended that place does it come back after
- * every active one. Never a set-aside, merged, or person-held status.
+ * every active one. Never a set-aside, merged, or person-held status. A
+ * sleeping one that finishes is done, its snooze ended: nothing is left to wake for.
  */
 export async function settleStatus(ctx: Ctx, priorityId: Id<"priorities">): Promise<void> {
   const p: Priority | null = await ctx.db.get(priorityId);
@@ -139,7 +140,7 @@ export async function settleStatus(ctx: Ctx, priorityId: Id<"priorities">): Prom
   const counts = path.done !== (p.critical_done ?? 0) || path.total !== (p.critical_total ?? 0) ? { critical_done: path.done, critical_total: path.total } : {};
   const next = pathStatus(p, path);
   const now = Date.now();
-  if (next === "done") await ctx.db.patch(p._id, { ...counts, status: "done", done_at: path.done_at ?? now, updated_at: now });
+  if (next === "done") await ctx.db.patch(p._id, { ...counts, status: "done", done_at: path.done_at ?? now, snoozed_until: undefined, updated_at: now });
   else if (next === "active") {
     const placed = p.person_pos != null || p.ai_rank != null;
     const ai_rank = placed ? p.ai_rank : lastPriorityKey(await activeGroup(ctx, p.user_id, p.workspace));
