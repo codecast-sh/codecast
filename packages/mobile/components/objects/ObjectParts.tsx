@@ -23,7 +23,10 @@ type IconName = React.ComponentProps<typeof FontAwesome>['name'];
 /** The nav header every object screen wears: its short id as the title, and
  *  Share (the system sheet with the object's codecast.sh address) beside a
  *  menu of the screen's other verbs. */
-export function ObjectHeader({ type, shortId, refId, link, title, menu }: {
+/** A button on the header's line, before ⋯: drawn like ⋯ (the same glyph size and centre), so the two line up. */
+export type HeaderAction = { icon: IconName; label: string; onPress: () => void; testID: string };
+
+export function ObjectHeader({ type, shortId, refId, link, title, menu, actions, shareInMenu }: {
   /** Null for a page with no entity type (an Ops issue); give it `link`. */
   type: EntityType | null;
   /** What the header shows (a commit's 7-char sha). */
@@ -34,6 +37,10 @@ export function ObjectHeader({ type, shortId, refId, link, title, menu }: {
   link?: string;
   title: string;
   menu?: SheetItem[];
+  /** Buttons before ⋯ (a priority's Brainstorm). */
+  actions?: HeaderAction[];
+  /** Share is ⋯'s last row ("Share…", the same share sheet) rather than its own button. */
+  shareInMenu?: boolean;
 }) {
   const Theme = useTheme();
   const textSize = useTextSize();
@@ -43,6 +50,7 @@ export function ObjectHeader({ type, shortId, refId, link, title, menu }: {
     ...(menu ?? []),
     ...(shortId ? [{ label: `Copy ${shortId}`, onPress: () => { void copyToClipboard(shortId); } }] : []),
     ...(url ? [{ label: 'Copy link', onPress: () => { void copyToClipboard(url); } }] : []),
+    ...(url && shareInMenu ? [{ label: 'Share…', onPress: () => shareLink(url) }] : []),
   ];
   return (
     <Stack.Screen
@@ -53,7 +61,12 @@ export function ObjectHeader({ type, shortId, refId, link, title, menu }: {
         headerTitleStyle: sizeStyle({ fontSize: 14, fontFamily: uiFace(Mono.semiBold), color: Theme.textMuted }, textSize),
         headerRight: () => (
           <RNView style={styles.headerButtons}>
-            {url && (
+            {actions?.map((a) => (
+              <TouchableOpacity key={a.testID} onPress={a.onPress} hitSlop={8} accessibilityRole="button" accessibilityLabel={a.label} testID={a.testID}>
+                <FontAwesome name={a.icon} size={18} color={Theme.textMuted} />
+              </TouchableOpacity>
+            ))}
+            {url && !shareInMenu && (
               <TouchableOpacity onPress={() => shareLink(url)} hitSlop={8} accessibilityLabel={`Share ${title}`} testID="object-share">
                 <FontAwesome name="share-square-o" size={18} color={Theme.textMuted} />
               </TouchableOpacity>
