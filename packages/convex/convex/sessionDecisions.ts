@@ -29,6 +29,7 @@ import { nextShortId } from "./counters";
 import { internal } from "./_generated/api";
 import { enqueuePendingMessage, reachableRole, tellRole, wakeHostedConversation } from "./pendingMessages";
 import { sayIntoSession } from "./lib/sessionTell";
+import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, projectLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
@@ -1185,10 +1186,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   const shapeError = validateShape(kind, args) ?? invalidImpact(args.impact) ?? (await missingOptionPage(ctx, args.options));
   if (shapeError) return { error: shapeError };
 
-  const conversation = await ctx.db
-    .query("conversations")
-    .withIndex("by_session_id", (q: any) => q.eq("session_id", args.session_id))
-    .first();
+  const conversation = await conversationOfSessionRef(ctx, args.session_id, auth.userId);
   if (!conversation) return { error: "Session not found" };
   if (conversation.user_id.toString() !== auth.userId.toString()) {
     // A run on another account's machine (a role's run on the team's line pool) asks its own decisions through the
@@ -1626,7 +1624,7 @@ export const withdraw = mutation({
       return withdrawCore(ctx, row, now, row.conversation_id, reason, { presentAgain: true });
     }
     // Another session takes it back: no card is asked in its place, and the asker hears why.
-    const caller = await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", args.session_id)).first();
+    const caller = await conversationOfSessionRef(ctx, args.session_id, auth.userId);
     const result = await withdrawCore(ctx, row, now, caller?._id ?? row.conversation_id, reason);
     // An asker that finished or died is the case this serves: it reads the line on its next turn rather than being woken (sayIntoSession).
     const asker = await ctx.db.get(row.conversation_id);
@@ -1760,6 +1758,18 @@ function cliRowShape(r: DecisionRow, conversation?: any) {
 // task instead (any status). Those two and `mine` need no session: `cast task
 // show` reads the decisions on a task from a plain shell (the-line.md L10),
 // and the session only feeds messages_since for the asks it made itself.
+/** The session a decide verb names. The CLI passes the agent's own session id when it detects one, and a person's
+ *  `--session` names what codecast shows: a short id (jx7eahf) or a conversation id. The exact agent session id wins;
+ *  any other reference resolves like every other session lookup, the caller's own sessions first on a shared short id.
+ *  Ownership stays each caller's check. */
+async function conversationOfSessionRef(ctx: Ctx, ref: string, userId: Id<"users">): Promise<any> {
+  const exact = await ctx.db
+    .query("conversations")
+    .withIndex("by_session_id", (q: any) => q.eq("session_id", ref))
+    .first();
+  return exact ?? (await findConversationByAnyRefWhere(ctx, ref, () => true, callerFirst(userId)));
+}
+
 export async function listForSessionCore(
   ctx: Ctx,
   auth: { userId: Id<"users"> },
@@ -1767,10 +1777,7 @@ export async function listForSessionCore(
 ): Promise<any> {
   let conversation: any = undefined;
   if (args.session_id) {
-    conversation = await ctx.db
-      .query("conversations")
-      .withIndex("by_session_id", (q: any) => q.eq("session_id", args.session_id))
-      .first();
+    conversation = await conversationOfSessionRef(ctx, args.session_id, auth.userId);
     if (!conversation) return { error: "Session not found" };
     if (conversation.user_id.toString() !== auth.userId.toString()) {
       return { error: "Unauthorized: not your session" };
@@ -1953,10 +1960,7 @@ async function callerHop(
   sessionId: string | undefined,
 ): Promise<{ role: Doc<"org_roles">; hopIndex: number } | { error: string }> {
   if (!sessionId) return { error: "A role acts from its session: pass --session or run inside one" };
-  const conversation = await ctx.db
-    .query("conversations")
-    .withIndex("by_session_id", (q: any) => q.eq("session_id", sessionId))
-    .first();
+  const conversation = await conversationOfSessionRef(ctx, sessionId, auth.userId);
   if (!conversation) return { error: "Session not found" };
   if (conversation.user_id.toString() !== auth.userId.toString()) return { error: "Unauthorized: not your session" };
   const role = await roleOfConversation(ctx, conversation);
@@ -2043,10 +2047,7 @@ async function answererFor(
   forHuman = false,
 ): Promise<AnsweredBy | { error: string }> {
   if (sessionId) {
-    const conversation = await ctx.db
-      .query("conversations")
-      .withIndex("by_session_id", (q: any) => q.eq("session_id", sessionId))
-      .first();
+    const conversation = await conversationOfSessionRef(ctx, sessionId, auth.userId);
     if (!conversation) return { error: "Session not found" };
     if (conversation.user_id.toString() !== auth.userId.toString()) return { error: "Unauthorized: not your session" };
     if (forHuman) {
@@ -2436,7 +2437,11 @@ async function userSummary(ctx: Ctx, userId: Id<"users">) {
 // Everything the document page renders around the row: the doc body, the
 // task, the stack, the ladder with role names, the people, the holder role,
 // and (on an answered row) whether the card may offer a grant.
-async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">) {
+/** Each category's agreement history, read once per call. A prefetch of many answered decisions in one category read
+ *  the category's whole 90-day history once per decision (17k rows, 40 MB, past the time limit). */
+type AgreementMemo = Map<string, Promise<AgreementMap>>;
+
+async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, agreementMemo: AgreementMemo = new Map()) {
   const doc = row.doc_id ? await ctx.db.get(row.doc_id) : null;
   const task = row.task_id ? await ctx.db.get(row.task_id) : null;
   const stack = row.stack_id ? await ctx.db.get(row.stack_id) : null;
@@ -2460,7 +2465,9 @@ async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">
     const scopeKeys: string[] = (row as any).scope_keys ?? [];
     const now = Date.now();
     // One category read for the whole card, whatever the hop and scope count.
-    const history = await agreementHistoryForCategory(ctx, row.category, now);
+    const category = row.category;
+    if (!agreementMemo.has(category)) agreementMemo.set(category, agreementHistoryForCategory(ctx, category, now));
+    const history = await agreementMemo.get(category)!;
     for (const hop of row.hops ?? []) {
       if (hop.recommendation === undefined || hop.recommendation !== row.answer_index) continue;
       for (const scopeKey of scopeKeys) {
@@ -2496,9 +2503,9 @@ async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">
 // One decision's page payload: the row with its live session, its context,
 // and what replaced it. Unfiltered: a superseded decision's own page opens,
 // and says what replaced it (line-versions.md LV3).
-async function decisionDetail(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, memo?: LineMemo) {
+async function decisionDetail(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, memo?: LineMemo, agreementMemo?: AgreementMemo) {
   const [live] = await withLiveSession(ctx, [row]);
-  return { decision: live, ...(await decisionContext(ctx, row, viewerId)), superseded: await decisionSuperseded(ctx, row, memo) };
+  return { decision: live, ...(await decisionContext(ctx, row, viewerId, agreementMemo)), superseded: await decisionSuperseded(ctx, row, memo) };
 }
 
 // The document page (D4): the decision, its doc body, task title, stack,
@@ -2526,12 +2533,13 @@ export const getWithDocMany = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
     const memo = newLineMemo();
+    const agreementMemo: AgreementMemo = new Map();
     const out = [];
     for (const id of [...new Set(args.decision_ids)].slice(0, DETAIL_PREFETCH_CAP)) {
       const docId = ctx.db.normalizeId("session_decisions", id);
       const row: DecisionRow | null = docId ? await ctx.db.get(docId) : null;
       if (!row || !(await userMayRead(ctx, userId, row))) continue;
-      out.push(await decisionDetail(ctx, row, userId, memo));
+      out.push(await decisionDetail(ctx, row, userId, memo, agreementMemo));
     }
     return out;
   },

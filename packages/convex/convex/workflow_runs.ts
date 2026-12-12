@@ -1494,7 +1494,7 @@ export const ingestSnapshot = mutation({
       workflow_name: args.workflow_name,
       status: runStatus,
       node_statuses,
-      phases: args.phases,
+      phases: args.phases.map(({ title, detail }) => (detail === undefined ? { title } : { title, detail })),
       total_tokens: args.total_tokens,
       agent_count: args.agent_count ?? args.agents.length,
       project_path: args.project_path,
