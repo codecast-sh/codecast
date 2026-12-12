@@ -34,6 +34,7 @@ import { createWorkContext } from "./data";
 import { fromCallWorkspace } from "./callReads";
 import { passTiming } from "./priorityPassSweep";
 import { doArchive, doCorrect, doCorrectionDelete, doMerge, doMove, doPriorityDone, doRetitle, doSessionMove, doSessionNotThis, doSetAside, doSnooze, doUndoPriorityDone } from "./priorityWrite";
+import { refsOf } from "./lib/priorityRefs";
 
 function orThrow<T>(res: Result<T>): T {
   if (res && typeof res === "object" && "error" in res) throw new Error(res.error);
@@ -505,7 +506,7 @@ export const exportCases = internalQuery({
       out.push({
         id: c._id, user_id: c.user_id, workspace: c.workspace, created_at: c.created_at, applied_at: c.applied_at!, window: c.applied_window ?? null,
         step_key: c.step_key ?? null, text: c.text, before: c.snapshot,
-        after: now ? { short_id: now.short_id, title: now.title, summary: now.summary, status: now.status, refs: now.refs ?? [], steps: now.steps } : null,
+        after: now ? { short_id: now.short_id, title: now.title, summary: now.summary, status: now.status, refs: refsOf(now), steps: now.steps } : null,
       });
     }
     return { cases: out, more: rows.length === EXPORT_CASES };

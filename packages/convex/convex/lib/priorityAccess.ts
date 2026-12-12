@@ -11,6 +11,7 @@ import { teamHasFeature, workspaceHasFeature } from "./teamFeatureGuard";
 import { sessionVisibility, type SessionVisibility } from "./prioritySessionVisibility";
 import { teamOwnershipJudge } from "../sessionOwners";
 import type { PriorityLinkRef } from "@codecast/shared/contracts/priorities";
+import { refsOf } from "./priorityRefs";
 import type { Doc, Id } from "../_generated/dataModel";
 import { canReadCall } from "../callReads";
 
@@ -222,7 +223,7 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget
   };
   /** The owner sees every link. A teammate sees each task and plan they may read. */
   const refsFor = async (p: Priority): Promise<PriorityLinkRef[]> => {
-    const refs = p.refs ?? [];
+    const refs = refsOf(p);
     if (String(p.user_id) === String(viewer)) return refs;
     const out: PriorityLinkRef[] = [];
     const refusedBefore = refused;
