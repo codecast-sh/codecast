@@ -176,17 +176,18 @@ describe("what the pass never re-tiers", () => {
     expect(pushes).toEqual([]);
   });
 
-  test("a teammate's task is linked but keeps its priority; one a teammate made for the person is the person's to tier", async () => {
+  test("a task is its assignee's, else its maker's: the pass tiers the person's own and links a teammate's untouched", async () => {
     const w = await world();
     await task(w, "ct-101", { user_id: w.ben, assignee: String(w.ben) });
     await task(w, "ct-102", { user_id: w.ben, assignee: String(w.ana) });
     await task(w, "ct-103", { user_id: w.ana, assignee: String(w.ben) });
+    await task(w, "ct-104", { user_id: w.ana });
     await w.send(w.ana, w.teamConv, w.now - 2 * H, "work");
-    model.reply = linkAll(["ct-101", "ct-102", "ct-103"], true);
+    model.reply = linkAll(["ct-101", "ct-102", "ct-103", "ct-104"], true);
     expect((await run(w)).status).toBe("ok");
-    expect((await w.priorities())[0].refs?.map((r: any) => r.id)).toEqual(["ct-101", "ct-102", "ct-103"]);
-    expect((await taskRow(w, "ct-101")).priority).toBe("medium");
-    expect((await taskRow(w, "ct-102")).priority).toBe("high");
+    expect((await w.priorities())[0].refs?.map((r: any) => r.id)).toEqual(["ct-101", "ct-102", "ct-103", "ct-104"]);
+    // Ana made ct-103 but handed it to Ben: it is his now.
+    expect(await Promise.all(["ct-101", "ct-102", "ct-103", "ct-104"].map(async (id) => (await taskRow(w, id)).priority))).toEqual(["medium", "high", "medium", "high"]);
     // The next pass shows the teammate's task as a priority it may not change.
     setSystemTime(new Date(w.now + DAY));
     await w.send(w.ana, w.teamConv, w.now + DAY - H, "more work");
@@ -196,7 +197,7 @@ describe("what the pass never re-tiers", () => {
       return JSON.stringify({ priorities: [proposal({ short_id: "pri-1" })], unassigned: [] });
     };
     expect((await run(w)).status).toBe("ok");
-    expect((await taskRow(w, "ct-103")).priority).toBe("high");
+    expect((await taskRow(w, "ct-103")).priority).toBe("medium");
   });
 
   test("a priority the person set aside or set done gets no links, no new tasks and no re-tiers", async () => {
