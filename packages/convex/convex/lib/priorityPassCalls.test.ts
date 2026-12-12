@@ -1,7 +1,7 @@
 // The call action items a priority takes up (lib/priorityPass): the ids the prompt shows, and the plan's items from a reply's.
 import { describe, expect, test } from "bun:test";
 import type { PriorityPassOutput, PriorityProposal } from "@codecast/shared/contracts/priorities";
-import { PRIORITY_PASS_SCHEMA, buildPriorityPassPrompt, mergePriorities, type PassPriority, type PriorityPassInput } from "./priorityPass";
+import { PRIORITY_PASS_CAPS, PRIORITY_PASS_SCHEMA, buildPriorityPassPrompt, fitLines, mergePriorities, type PassPriority, type PriorityPassInput } from "./priorityPass";
 import { parsePriorityPassOutput } from "./priorityPassParse";
 
 const NOW = Date.UTC(2026, 10, 24, 15);
@@ -41,6 +41,37 @@ describe("call items a priority takes up", () => {
       { priority: "new-1", items: [{ call: "cl-8", item: "Ashot: cut deploy time" }] },
     ]);
     expect(plan.notes).toContain("pri-1: left out call item cl-9.1, which the input never showed");
+  });
+
+  test("what the person said on a call shows every turn in order, each sentence whole until the call is over its cap, with the tasks made from it for them, which a step may cite", () => {
+    const said = [
+      { at: NOW - 2 * H, lines: ["We talked about it. Deploys and change flows are blocking my other projects."] },
+      { at: NOW - 2 * H + 60_000, lines: ["Next thing.", "I'll pair with Ashot after."] },
+    ];
+    const tasks = [{ short_id: "ct-9", title: "Untangle deploys", status: "open" }];
+    const inp = input({ calls: [{ ...call("cl-7", []), said, tasks }] });
+    const { prompt } = buildPriorityPassPrompt(inp);
+    expect(prompt).toContain("What they said on it:\n- ");
+    expect(prompt).toContain("· We talked about it. Deploys and change flows are blocking my other projects.\n- ");
+    expect(prompt).toContain("· Next thing. I'll pair with Ashot after.");
+    expect(prompt).toContain('Tasks made from it for them: ct-9 "Untangle deploys" (open)');
+    const { output } = parsePriorityPassOutput({ priorities: [{ title: "One ship system", summary: "s", status: "active", serves: null, rank: 1, steps: [{ title: "Pair on it", tier: "critical", refs: [{ kind: "task", id: "ct-9" }] }], sessions: [] }], unassigned: [] }, inp);
+    expect(output!.priorities[0].steps[0].refs).toEqual([{ kind: "task", id: "ct-9" }]);
+    expect(buildPriorityPassPrompt(input({ calls: [call("cl-7", [])] })).prompt).not.toContain("What they said");
+  });
+
+  test("over the cap, only the longest sentences are clipped: a short one between long ones, said late in a long call, still shows whole", () => {
+    const c = PRIORITY_PASS_CAPS;
+    const ramble = (i: number) => `ramble${i} ${"x".repeat(2_000)}.`;
+    const said = Array.from({ length: 20 }, (_, i) => ({ at: NOW - 2 * H + i * 60_000, lines: [ramble(i)] }));
+    said.splice(15, 0, { at: NOW - H, lines: ["Main and maybe only focus this week is the change request desk."] });
+    const { prompt } = buildPriorityPassPrompt(input({ calls: [{ ...call("cl-7", []), said }] }));
+    expect(prompt).toContain("Main and maybe only focus this week is the change request desk.");
+    for (let i = 0; i < 20; i++) expect(prompt).toContain(`ramble${i} `);
+    const shown = prompt.slice(prompt.indexOf("What they said on it:"));
+    expect(shown.length).toBeLessThan(c.call_said_chars + 21 * 40);
+    expect(prompt).not.toContain("x".repeat(1_500));
+    expect(fitLines(["a".repeat(10), "b".repeat(100)], 60)).toEqual(["a".repeat(10), `${"b".repeat(49)}…`]);
   });
 
   test("a plan with no cited items carries none", () => {
