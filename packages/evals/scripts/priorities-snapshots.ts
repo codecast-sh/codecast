@@ -24,7 +24,7 @@ import { join } from 'node:path';
 
 import { modelCost, parseJsonBlock, postMessages, replyText } from '../../convex/convex/lib/anthropic';
 import { evalsApiKey } from '../src/adapters/apiCall';
-import { PRIORITY_DEFINITION, castTaskStatus, convexRun, modelJudge, replayScope, score, type Golden, type GoldenPriority, type Produced } from './priorities-measure';
+import { PRIORITY_DEFINITION, convexRun, modelJudge, replayScope, score, type Golden, type GoldenPriority, type Produced } from './priorities-measure';
 
 const MODEL = 'claude-opus-5-5';
 const argv = process.argv;
@@ -493,11 +493,11 @@ async function validate(snapshot: Snapshot, sessions: UniSession[], goldenPath: 
   if (!apiKey) throw new Error('no evals key');
   const produced: Produced[] = snapshot.priorities.map((p) => ({
     key: `${p.workspace}:${p.id}`, workspace: p.workspace, title: p.title, summary: p.evidence ?? p.title, status: p.status === 'set_aside_or_quiet' ? 'quiet' : p.status,
-    steps: (p.critical ?? []).map((s) => ({ title: s.title, tier: 'critical', done: s.done })), sessions: p.sessions,
+    tasks: (p.critical ?? []).map((s) => ({ title: s.title, done: s.done })), sessions: p.sessions,
   }));
   const read = new Map(sessions.map((s) => [s.id, s.title]));
   const judge = modelJudge(apiKey);
-  const result = await score(golden, produced, read, judge.judge, castTaskStatus);
+  const result = await score(golden, produced, read, judge.judge);
   spent.usd += judge.spent.usd;
   console.error(`  judge $${judge.spent.usd.toFixed(2)} over ${judge.spent.calls} calls`);
   return { ...result, judge_usd: judge.spent.usd };

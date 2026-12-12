@@ -7528,6 +7528,8 @@ export default defineSchema({
       v.literal("fork"),
       // A cause the signal door opened (the-line-end-to-end.md LE4).
       v.literal("signal"),
+      // Work toward a priority's result the priority pass found no task for (priorityPassRun writeLinks).
+      v.literal("priority_pass"),
     ),
     confidence: v.optional(v.number()),
     promoted: v.optional(v.boolean()),

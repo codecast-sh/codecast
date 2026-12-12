@@ -17,9 +17,10 @@ import { internalAction, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { runModelCall } from "./modelCalls";
-import { mergePriorities, priorityPassRequest, type MergePlan, type PassPriority, type PassTask, type PassUnfiled, type PriorityPassInput } from "./lib/priorityPass";
+import { mergePriorities, priorityPassRequest, sameTitle, type MergePlan, type PassPlanRef, type PassPriority, type PassTask, type PassUnfiled, type PriorityPassInput } from "./lib/priorityPass";
 import { parsePriorityPassOutput } from "./lib/priorityPassParse";
-import type { PriorityStep } from "@codecast/shared/contracts/priorities";
+import { tierPriority } from "./lib/priorityTaskTier";
+import { criticalPath, pathStatus } from "@codecast/shared/contracts/priorities";
 import { LATE_MARGIN_MS, MINUTE, type PassInputs } from "./priorityPassInputs";
 import { PASS_TIMEOUT_MS, callScope, fittingPrefix, runShare } from "./priorityPassRun";
 
@@ -37,10 +38,14 @@ type EvalOutput = NonNullable<ReturnType<typeof parsePriorityPassOutput>["output
 export type EvalState = {
   cursor_at: number;
   priorities: PassPriority[];
-  /** Every task a read session linked, newest status, for later chunks' step_tasks. */
+  /** Every task a read session or call showed and every task the replay made, newest status and priority: what a priority's linked tasks read. */
   tasks: PassTask[];
+  /** Every plan a read session showed, for the plans a priority links. */
+  plans?: PassPlanRef[];
   /** The last pri-N given out in memory. */
   next_id: number;
+  /** The last task the replay made (a new task "pt-N"). */
+  next_task?: number;
   /** Sessions read and left unassigned, newest first (a local replay's recent-unfiled block). */
   unfiled?: PassUnfiled[];
 };
@@ -50,7 +55,7 @@ export type EvalChunk = { cursor_at: number; read_to: number; sessions: string[]
 export type EvalResult = {
   /** One per model call, oldest first, with the reply as parsed and the plan it made. */
   outputs: EvalChunk[];
-  /** The end state: every priority the passes would have left, with its steps and sessions. */
+  /** The end state: every priority the passes would have left, with its tasks, plans and sessions. */
   priorities: PassPriority[];
   cost_usd: number;
   /** Every session the window held for this workspace, whether or not its prompt fit it. */
@@ -63,19 +68,31 @@ export type EvalResult = {
   end: EvalState;
 };
 
-/** A plan applied to in-memory priorities as applyPlan applies it to the rows (a calibration run has no person settings to keep). */
-export function applyPlanInMemory(state: EvalState, plan: MergePlan, input: PriorityPassInput): Pick<EvalState, "priorities" | "next_id"> {
+/**
+ * A plan applied to in-memory priorities as applyPlan applies it to the rows
+ * (a calibration run has no person settings to keep): its merges carry their
+ * links to the survivor, its links tier the tasks they name (an open task a
+ * person chose keeps its priority) and make its new tasks ("pt-N"), and every
+ * priority's linked tasks then settle its status (shared pathStatus, as
+ * settleStatus does).
+ */
+export function applyPlanInMemory(state: EvalState, plan: MergePlan, input: PriorityPassInput): Pick<EvalState, "priorities" | "next_id" | "tasks" | "next_task"> {
   const known = new Map<string, { title: string; last_active: number }>();
   for (const p of state.priorities) for (const s of p.sessions) known.set(s.id, s);
   for (const s of input.sessions) known.set(s.id, s);
   for (const s of input.unfiled ?? []) if (!known.has(s.id)) known.set(s.id, s);
-  const byId = new Map(state.priorities.map((p) => [p.short_id, { ...p, sessions: [...p.sessions] }]));
+  const tasks = new Map(state.tasks.map((t) => [t.short_id, { ...t }]));
+  const plans = new Map((state.plans ?? []).map((pl) => [pl.short_id, pl]));
+  for (const s of input.sessions) for (const pl of s.plans ?? []) plans.set(pl.short_id, pl);
+  const byId = new Map(state.priorities.map((p) => [p.short_id, { ...p, sessions: [...p.sessions], tasks: [...p.tasks], plans: [...p.plans] }]));
   const ids = new Map<string, string>();
+  const target = (ref: string) => byId.get(ids.get(ref) ?? ref);
   let next_id = state.next_id;
+  let next_task = state.next_task ?? 0;
   for (const c of plan.creates) {
     const short_id = `pri-${++next_id}`;
     ids.set(c.ref, short_id);
-    byId.set(short_id, { short_id, title: c.title, summary: c.summary, status: c.status, person_pos: null, ai_rank: c.ai_rank, serves: c.serves, steps: c.steps, last_active_at: c.last_active_at, sessions: [] });
+    byId.set(short_id, { short_id, title: c.title, summary: c.summary, status: c.status, person_pos: null, ai_rank: c.ai_rank, serves: c.serves, tasks: [], plans: [], last_active_at: c.last_active_at, sessions: [] });
   }
   for (const u of plan.updates) {
     const p = byId.get(u.short_id);
@@ -83,19 +100,62 @@ export function applyPlanInMemory(state: EvalState, plan: MergePlan, input: Prio
     const { done_at: _d, pass_at: _p, ...patch } = u.patch;
     Object.assign(p, patch);
   }
-  for (const m of plan.merges) byId.delete(m.short_id);
+  for (const m of plan.merges) {
+    const gone = byId.get(m.short_id);
+    const into = target(m.merged_into);
+    byId.delete(m.short_id);
+    if (!gone || !into) continue;
+    for (const t of gone.tasks) if (!into.tasks.some((x) => x.short_id === t.short_id)) into.tasks.push(t);
+    for (const pl of gone.plans) if (!into.plans.some((x) => x.short_id === pl.short_id)) into.plans.push(pl);
+  }
   const detach = (session: string) => {
     for (const p of byId.values()) p.sessions = p.sessions.filter((s) => s.id !== session);
   };
   for (const s of plan.sessions) {
-    const p = byId.get(ids.get(s.priority) ?? s.priority);
+    const p = target(s.priority);
     if (!p) continue;
     detach(s.session);
     const info = known.get(s.session);
-    p.sessions.push({ id: s.session, title: info?.title ?? "", step_key: s.step_key, last_active: info?.last_active ?? 0 });
+    p.sessions.push({ id: s.session, title: info?.title ?? "", last_active: info?.last_active ?? 0 });
   }
   for (const id of plan.unmap) detach(id);
-  return { priorities: [...byId.values()], next_id };
+  for (const u of plan.unlinks ?? []) {
+    const p = byId.get(u.priority);
+    if (!p) continue;
+    if (u.kind === "task") p.tasks = p.tasks.filter((t) => !(t.short_id === u.id && t.by === "pass"));
+    else p.plans = p.plans.filter((pl) => !(pl.short_id === u.id && pl.by === "pass"));
+  }
+  for (const l of plan.links ?? []) {
+    const p = target(l.priority);
+    if (!p) continue;
+    for (const { id, critical } of l.tasks) {
+      const task = tasks.get(id);
+      if (!task) continue;
+      const had = p.tasks.find((t) => t.short_id === id);
+      const tier = tierPriority(task.priority, critical);
+      if (tier && !had?.person_chose && task.status !== "done" && task.status !== "dropped") task.priority = tier;
+      if (!had) p.tasks.push({ ...task, by: "pass" });
+    }
+    for (const id of l.plans) {
+      const pl = plans.get(id);
+      if (pl && !p.plans.some((x) => x.short_id === id)) p.plans.push({ ...pl, by: "pass", done: 0, total: 0 });
+    }
+    const have = new Set(p.tasks.map((t) => sameTitle(t.title)));
+    for (const t of l.new_tasks) {
+      if (have.has(sameTitle(t.title))) continue;
+      have.add(sameTitle(t.title));
+      const made: PassTask = { short_id: `pt-${++next_task}`, title: t.title, status: "open", priority: t.critical ? "high" : "medium" };
+      tasks.set(made.short_id, made);
+      p.tasks.push({ ...made, by: "pass" });
+    }
+  }
+  // Each linked task as it stands now, then the status its critical path gives the priority.
+  for (const p of byId.values()) {
+    p.tasks = p.tasks.map((t) => ({ ...t, ...tasks.get(t.short_id) }));
+    const next = pathStatus(p, criticalPath(p.tasks.map((t) => ({ priority: t.priority ?? "medium", status: t.status, updated_at: 0 }))));
+    if (next) p.status = next;
+  }
+  return { priorities: [...byId.values()], next_id, tasks: [...tasks.values()], next_task };
 }
 
 /**
@@ -109,15 +169,12 @@ export function chunkNames(read: PassInputs) {
   const byConv = new Map(Object.entries(read.conversations).map(([name, id]) => [String(id), name]));
   const toConv = (name: string) => String(read.conversations[name] ?? name);
   const toName = (conv: string) => byConv.get(conv) ?? conv;
-  const refs = (steps: PriorityStep[], f: (id: string) => string) => steps.map((st) => ({ ...st, refs: st.refs.map((r) => (r.kind === "session" ? { ...r, id: f(r.id) } : r)) }));
   return {
     toConv,
     toName,
-    shown: (priorities: PassPriority[]): PassPriority[] => priorities.map((p) => ({ ...p, steps: refs(p.steps, toName), sessions: p.sessions.map((x) => ({ ...x, id: toName(x.id) })) })),
+    shown: (priorities: PassPriority[]): PassPriority[] => priorities.map((p) => ({ ...p, sessions: p.sessions.map((x) => ({ ...x, id: toName(x.id) })) })),
     stored: (plan: MergePlan): MergePlan => ({
       ...plan,
-      creates: plan.creates.map((c) => ({ ...c, steps: refs(c.steps, toConv) })),
-      updates: plan.updates.map((u) => (u.patch.steps ? { ...u, patch: { ...u.patch, steps: refs(u.patch.steps, toConv) } } : u)),
       sessions: plan.sessions.map((x) => ({ ...x, session: toConv(x.session) })),
       unmap: plan.unmap.map(toConv),
     }),
@@ -149,12 +206,15 @@ export const evalPass = internalAction({
       const names = chunkNames(read);
       const tasks = new Map(state.tasks.map((t) => [t.short_id, t]));
       for (const s of read.input.sessions) for (const t of s.tasks) tasks.set(t.short_id, t);
-      const stepTaskIds = new Set(state.priorities.flatMap((p) => p.steps.flatMap((s) => s.refs.filter((r) => r.kind === "task").map((r) => r.id))));
+      for (const c of read.input.calls) for (const t of c.tasks ?? []) tasks.set(t.short_id, t);
+      const plans = new Map((state.plans ?? []).map((pl) => [pl.short_id, pl]));
+      for (const s of read.input.sessions) for (const pl of s.plans ?? []) plans.set(pl.short_id, pl);
+      // Each linked task as the newest read shows it.
+      const priorities = state.priorities.map((p) => ({ ...p, tasks: p.tasks.map((t) => ({ ...t, ...tasks.get(t.short_id) })) }));
       // A calibration run starts from empty: the person's real corrections and session placements name priorities it never made.
       const full: PriorityPassInput = {
         ...read.input,
-        priorities: names.shown(state.priorities),
-        step_tasks: [...stepTaskIds].flatMap((id) => tasks.get(id) ?? []),
+        priorities: names.shown(priorities),
         sessions: read.input.sessions.map(({ placed: _p, not_for: _n, ...session }) => session),
         corrections: [],
       };
@@ -179,7 +239,7 @@ export const evalPass = internalAction({
       const plan = mergePriorities(input, output);
       outputs.push({ cursor_at: state.cursor_at, read_to: readTo, sessions: input.sessions.map((s) => names.toConv(s.id)), output, dropped, plan, cost_usd: reply.cost_usd });
       const storedInput = { ...input, sessions: input.sessions.map((x) => ({ ...x, id: names.toConv(x.id) })) };
-      state = { ...applyPlanInMemory(state, names.stored(plan), storedInput), tasks: [...tasks.values()], cursor_at: readTo };
+      state = { ...applyPlanInMemory({ ...state, tasks: [...tasks.values()], plans: [...plans.values()] }, names.stored(plan), storedInput), plans: [...plans.values()], cursor_at: readTo };
       if (!left) return done();
     }
   },

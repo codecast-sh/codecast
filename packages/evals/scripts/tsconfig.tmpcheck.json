@@ -1,0 +1,11 @@
+{
+  "extends": "../tsconfig.json",
+  "include": [
+    "priorities-measure.ts",
+    "priorities-measure.test.ts",
+    "priorities-forward.ts",
+    "priorities-forward.test.ts",
+    "priorities-snapshots.ts",
+    "priority-corrections-export.ts"
+  ]
+}
