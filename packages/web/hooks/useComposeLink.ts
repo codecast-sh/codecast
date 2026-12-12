@@ -103,7 +103,7 @@ export function useComposeLink(active: boolean): void {
       ? linked.project_path || (linked.project_id ? st.projects[linked.project_id]?.project_path : undefined)
       : undefined;
     const taskPath = pinned && pathOnMyMachines(st.machineRoster, pinned) ? pinned : undefined;
-    // A Start on a team priority opens in a folder whose rule keeps the session in that team, so its link holds (lib/priorityStartFolder).
+    // A compose link to a team priority opens in a folder whose rule keeps the session in that team, so its link holds (lib/priorityStartFolder).
     const startFolder = !taskPath && !link.project && link.priority ? startFolderInStore(st, link.priority) : null;
     const projectPath = taskPath || resolveLinkProject(link.project, known) || startFolder?.path;
     const draft = linked ? draftForTask(link.draft, linked.short_id) : link.draft;
@@ -111,7 +111,6 @@ export function useComposeLink(active: boolean): void {
     // them only when they are the starter's (linkFromStart, bindStartPlan).
     const start = {
       ...(link.priority ? { priority: link.priority } : {}),
-      ...(link.step ? { priority_step: link.step } : {}),
       ...(link.plan ? { plan: link.plan } : {}),
     };
     st.openCompose(draft || undefined, {

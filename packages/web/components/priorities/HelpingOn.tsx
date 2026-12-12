@@ -1,7 +1,7 @@
 // "Helping on", above /priorities' sections: the live sessions the viewer
 // started on teammates' priorities (lib/priorityGlance helpingOn), one line
 // each: the session's mark in the rank column, then at the text edge its
-// priority's owner's face, the priority and the milestone. A line opens the
+// priority's owner's face, the priority and the session. A line opens the
 // session (its target: its own conversation, or the lead it rides). Its name
 // ends with the word its mark says. The first HELPING_SHOWN lines show (the
 // order puts the ones that need the viewer first); "+n more" opens the rest,
@@ -34,7 +34,7 @@ export const HelpingOnStrip = memo(function HelpingOnStrip({ items, layout }: { 
       </div>
       <ul>
         {shown.map((item) => (
-          <li key={item.session.conversation_id}>
+          <li key={item.session.id}>
             <HelpingLine item={item} layout={layout} />
           </li>
         ))}
@@ -81,7 +81,7 @@ function HelpingLine({ item, layout }: { item: HelpingItem; layout: ListLayout }
         <span className="min-w-0 truncate">
           <span className="text-sol-text">{item.row.title}</span>
           <span className="px-1.5 text-sol-text-dim" aria-hidden>·</span>
-          <span className="text-sol-text-muted">{item.step.title}</span>
+          <span className="text-sol-text-muted">{item.session.title}</span>
         </span>
       </span>
     </Link>

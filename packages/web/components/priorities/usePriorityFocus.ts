@@ -7,9 +7,9 @@
 // takes DOM focus off a control in the page (a button clicked a moment ago),
 // so Enter then acts on the stop the walk reached, not on that control.
 import { useLayoutEffect, useMemo, useState, type RefObject } from "react";
-import type { PriorityRow, StartTask } from "../../lib/priorities";
-import type { PriorityModel } from "../../lib/priorityList";
-import { SHOW_NONE, focusAction, focusStops, listedMilestones, moveFocus, resolveFocus, timelineMilestones, timelineStops, type FocusAction, type FocusStop, type MilestoneShow, type TimelineFolds } from "../../lib/priorityNav";
+import type { PriorityRow } from "../../lib/priorities";
+import { listedItems, type PriorityModel } from "../../lib/priorityList";
+import { focusAction, focusStops, moveFocus, resolveFocus, timelineItems, timelineStops, type FocusAction, type FocusStop, type TimelineFolds } from "../../lib/priorityNav";
 import type { SectionItem } from "../../lib/prioritySections";
 import { usePriorityKeys } from "./usePriorityKeys";
 
@@ -18,23 +18,18 @@ export type PriorityFocusOptions = {
   items: readonly SectionItem[];
   folded: ReadonlySet<string>;
   compact: boolean;
-  /** The rows' models by short id: which milestones each row draws, and what a key does on one. */
+  /** The rows' models by short id: which items each row draws, and what Enter does on one. */
   models: ReadonlyMap<string, PriorityModel>;
   /** The past folds open, by their item key: their rows are stops. */
   openPast: ReadonlySet<string>;
-  /** The Completed timeline's entries in page order and which of their milestone lists are open: stops after the sections'. */
+  /** The Completed timeline's entries in page order and which of their item lists are open: stops after the sections'. */
   timeline: readonly PriorityRow[];
   timelineFolds: TimelineFolds;
-  /** Which finished milestones the rows draw (the Filter menu's Show rows). */
-  show?: MilestoneShow;
   /** The page is the active pane (useTabActive): the keys answer only then. */
   active: boolean;
   /** The page's root element: the focused element and the search box are looked up inside it. */
   root: RefObject<HTMLElement | null>;
   onUnfold: (heading: string) => void;
-  /** Open a milestone in place, by its focus key (`ms:<short_id>/<step>`). */
-  onExpandMilestone: (focusKey: string) => void;
-  task: (id: string) => StartTask | undefined;
   navigate: (href: string) => void;
 };
 
@@ -53,13 +48,13 @@ function releaseControl(root: HTMLElement | null) {
 const stopsSig = (stops: readonly FocusStop[]) => stops.map((s) => `${s.key} ${s.under.join(" ")}`).join("\n");
 
 export function usePriorityFocus(opts: PriorityFocusOptions): { focused: string | null } {
-  const { items, folded, compact, models, openPast, timeline, timelineFolds, show = SHOW_NONE } = opts;
+  const { items, folded, compact, models, openPast, timeline, timelineFolds } = opts;
   const stops = useMemo(
     () => [
-      ...focusStops(items, { folded, compact, milestonesOf: (row) => { const m = models.get(row.short_id); return m ? listedMilestones(m, show).map((x) => x.key) : []; }, openPast }),
-      ...timelineStops(timeline, { compact, milestonesOf: (row) => { const m = models.get(row.short_id); return m ? timelineMilestones(m, timelineFolds) : []; } }),
+      ...focusStops(items, { folded, compact, itemsOf: (row) => { const m = models.get(row.short_id); return m ? listedItems(m).map((x) => x.short_id) : []; }, openPast }),
+      ...timelineStops(timeline, { compact, itemsOf: (row) => { const m = models.get(row.short_id); return m ? timelineItems(m, timelineFolds) : []; } }),
     ],
-    [items, folded, compact, models, openPast, timeline, timelineFolds, show],
+    [items, folded, compact, models, openPast, timeline, timelineFolds],
   );
 
   // The focus and the stops it was resolved against, by content (`sig`). When
@@ -79,12 +74,11 @@ export function usePriorityFocus(opts: PriorityFocusOptions): { focused: string 
 
   const act = (a: FocusAction) => {
     if ("unfold" in a) opts.onUnfold(a.unfold);
-    else if ("expand" in a) opts.onExpandMilestone(a.expand);
-    else opts.navigate("open" in a ? a.open : "resume" in a ? a.resume : a.start);
+    else opts.navigate(a.open);
   };
-  const verb = (key: "open" | "resume" | "start") => () => {
+  const open = () => {
     const stop = focused == null ? undefined : stops.find((s) => s.key === focused);
-    const action = stop ? focusAction(key, stop, stop.short_id ? models.get(stop.short_id) : undefined, opts.task) : null;
+    const action = stop ? focusAction(stop, stop.short_id ? models.get(stop.short_id) : undefined) : null;
     if (!action) return false;
     act(action);
     return true;
@@ -100,9 +94,7 @@ export function usePriorityFocus(opts: PriorityFocusOptions): { focused: string 
   usePriorityKeys(opts.active, {
     next: walk(1),
     prev: walk(-1),
-    open: verb("open"),
-    resume: verb("resume"),
-    start: verb("start"),
+    open,
     search: () => {
       const box = opts.root.current?.querySelector<HTMLElement>("[data-priorities-search]") ?? opts.root.current?.querySelector<HTMLElement>("[data-priorities-search-open]");
       if (!box) return false;
