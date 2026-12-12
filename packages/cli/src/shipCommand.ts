@@ -22,7 +22,7 @@ import { commandGroup } from "./commandGroupLookup.js";
 import { gitTry } from "./gitPlane.js";
 import { locate, readLocalGitContext } from "./prCommand.js";
 import type { ShipPlan } from "@codecast/shared/contracts/shipPlan";
-import { loadWorkspaceRoster, matchTeam, unknownTeamMessage } from "./resolveWorkspace.js";
+import { teamIdForFlag } from "./resolveWorkspace.js";
 import { c } from "./colors.js";
 
 export type MarkOptions = {
@@ -257,12 +257,7 @@ A push that upstream rejected because it moved is replayed and retried on its ow
         return;
       }
       let team_id: string | undefined;
-      if (options.team) {
-        const roster = await loadWorkspaceRoster(() => apiPost(deps, "/cli/teams", {}, { read: true }));
-        const hit = matchTeam(roster, options.team);
-        if (!hit) throw new Error(unknownTeamMessage(roster, options.team));
-        team_id = hit._id;
-      }
+      if (options.team) team_id = await teamIdForFlag(() => apiPost(deps, "/cli/teams", {}, { read: true }), options.team);
       const result = await apiPost(deps, "/cli/changes/mark-deploy", { ...body, ...(team_id ? { team_id } : {}) });
       console.log(options.json ? JSON.stringify(result, null, 2) : `${c.green}✓${c.reset} Marked ${label}`);
     });

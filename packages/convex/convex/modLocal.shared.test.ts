@@ -89,3 +89,17 @@ test("the author's own call reaches the half as the author", async () => {
   const { calls } = await t.mutation(api.modLocal.cliClaimCalls, { api_token: TOKEN, names: ["union"], device_name: "host" });
   expect(calls[0].caller).toEqual({ id: String(ana), name: "Ana", is_author: true });
 });
+
+test("an enqueue prunes only calls past their TTL, never the recent ones still in play", async () => {
+  const { t, mod, ana, as } = await seed(false);
+  const now = Date.now();
+  const [stale, recent] = await t.run(async (ctx: any) => {
+    const row = (created_at: number, status: string) => ({ mod_id: mod, user_id: ana, caller_id: ana, method: "m", args: null, status, created_at, updated_at: created_at });
+    return [await ctx.db.insert("mod_calls", row(now - 11 * 60_000, "done")), await ctx.db.insert("mod_calls", row(now - 60_000, "running"))];
+  });
+  const fresh = await as(ana).mutation(api.modCalls.webCall, { mod_id: mod, method: "refs" });
+  const left = await t.run(async (ctx: any) => [await ctx.db.get(stale), await ctx.db.get(recent), await ctx.db.get(fresh)]);
+  expect(left[0]).toBeNull();
+  expect(left[1]?.status).toBe("running");
+  expect(left[2]?.status).toBe("pending");
+});
