@@ -14,6 +14,7 @@ import { RANK_COLUMN, sessionRowStatus, type ListLayout } from "../../lib/priori
 import { cn } from "../../lib/utils";
 import { HELPING_SHOWN } from "./glance";
 import { OwnerFace } from "./PrioritySections";
+import { useSessionLabel } from "./Items";
 
 /** A group heading's small caps (PrioritySections LABEL). */
 const LABEL = "text-mark font-semibold uppercase tracking-wide text-sol-text-dim";
@@ -61,6 +62,7 @@ export const HelpingOnStrip = memo(function HelpingOnStrip({ items, layout }: { 
 
 function HelpingLine({ item, layout }: { item: HelpingItem; layout: ListLayout }) {
   const { mark } = sessionRowStatus(item.session);
+  const label = useSessionLabel(item.session);
   const title = helpingTitle(item);
   return (
     <Link
@@ -81,7 +83,7 @@ function HelpingLine({ item, layout }: { item: HelpingItem; layout: ListLayout }
         <span className="min-w-0 truncate">
           <span className="text-sol-text">{item.row.title}</span>
           <span className="px-1.5 text-sol-text-dim" aria-hidden>·</span>
-          <span className="text-sol-text-muted">{item.session.title}</span>
+          <span className="text-sol-text-muted">{label}</span>
         </span>
       </span>
     </Link>

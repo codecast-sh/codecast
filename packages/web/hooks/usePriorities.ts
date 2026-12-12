@@ -87,7 +87,7 @@ const sleepingSig = (rows: readonly PriorityRow[]) => (now: number) => rows.filt
 export function usePriorities(): PriorityRow[] {
   const rows = useWorkspacesCollection<PriorityRow>("priorities", prioritySig, useHeldWorkspaceKeys());
   const now = useNowWhen(sleepingSig(rows), 30_000);
-  const tasks = useInboxStore((s) => liveTasksSig(rows, s.tasks));
+  const tasks = useInboxStore((s) => liveTasksSig(s.tasks as Record<string, any>));
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the signature stands in for the churny tasks collection read through getState; `now` moves only when a row wakes
   return useMemo(() => withLiveRanks(rows.map((r) => withLiveTasks(r, useInboxStore.getState().tasks))), [rows, tasks, now]);
 }
