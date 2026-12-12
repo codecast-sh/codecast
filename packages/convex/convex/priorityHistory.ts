@@ -37,7 +37,7 @@ async function reachedSessions(r: Reader, reads: LinkReads, priorities: Priority
     const owner = String(p.user_id);
     if (!byOwner.has(owner)) byOwner.set(owner, new Map());
     const reached = byOwner.get(owner)!;
-    await refReach(counted, await r.refsFor(p), async (cid) => {
+    await refReach(counted, p, await r.refsFor(p), async (cid) => {
       reached.set(cid, reached.has(cid) && String(reached.get(cid)?._id) !== String(p._id) ? null : p);
     });
   }

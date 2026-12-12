@@ -327,7 +327,7 @@ describe("a teammate's reads", () => {
     await expect(as(bea).mutation(pri.sessionNotThis, { session: "jx7one1" })).rejects.toThrow();
   });
 
-  test("a teammate sees the linked tasks and plans they may read; the owner sees every one", async () => {
+  test("a teammate sees the linked tasks and plans they may read; the owner sees every one in the priority's workspace, none outside it", async () => {
     const { t, as, ada, bea, acme, ws, p1 } = await world();
     await t.run(async (ctx) => {
       for (const [short_id, workspace] of [["ct-11", ws], ["ct-12", `user:${ada}`]] as const) {
@@ -345,7 +345,7 @@ describe("a teammate's reads", () => {
     const shownTo = async (who: Id<"users">) => linked((await as(who).query(pri.show, { short_id: "pri-1" })).items);
     expect(await shownTo(bea)).toEqual(["ct-11", "pl-11"]);
     expect(linked((await rowsOf(as(bea), {})).find((r: any) => r.short_id === "pri-1").items)).toEqual(["ct-11", "pl-11"]);
-    expect(await shownTo(ada)).toEqual(["ct-11", "ct-12", "pl-11", "pl-12"]);
+    expect(await shownTo(ada)).toEqual(["ct-11", "pl-11"]);
   });
 
 });
