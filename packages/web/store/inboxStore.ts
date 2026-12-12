@@ -1,5 +1,5 @@
 import { resourceOffloadStubs, cancelResourceBatch, requeueMigrationBatch } from "./resourceOffloadActions";
-import { DEFAULT_PRIORITY_FOCUS, clampFocusTop, setPriorityRings, type PriorityFocus } from "@codecast/shared/contracts/priorityFocus";
+import { setFocusTop, type PriorityFocus } from "@codecast/shared/contracts/priorityFocus";
 import { movedQueueOrder, queueOrder, renumberQueue } from "../lib/workQueue";
 import { planSyncChange } from "@codecast/shared/team/syncPlan";
 import { approvesCommandRun } from "@codecast/shared/contracts/commandRun";
@@ -7854,8 +7854,8 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   restoreDeviceEnrollment: (teamId: string, enrollmentId: string) => void;
   setDefaultModel: (agentClient: string, model: string | null) => void;
   updateNotificationSettings: (patch: { notifications_enabled?: boolean; notification_preferences?: Record<string, any>; muted_members?: string[]; muted_projects?: string[]; muted_folders?: string[]; machine_wide_presence?: boolean; sessions_read_dms?: boolean }) => void;
-  /** "Only my top priorities" (convex priorityFocus.set): one part at a time, merged on the server. */
-  setPriorityFocus: (patch: { on?: boolean; top?: number; unfiled?: boolean; priority?: string; rings?: boolean }) => void;
+  /** "Only my top priorities" (convex priorityFocus.set): one workspace's line, a top N or null for All. */
+  setPriorityFocus: (workspace: string, top: number | null) => void;
   setAgentPermissionModes: (modes: { claude?: string; codex?: string; gemini?: string; muse?: string }) => void;
   setClaudeBackend: (backend: "sdk" | "tmux") => void;
   setAgentDefaultParams: (agent: string, params: Record<string, string>) => void;
@@ -16647,16 +16647,9 @@ const inboxStoreConfig = (set: any, get: any) => ({
     if (!this.currentUser) return;
     Object.assign(this.currentUser as any, patch);
   }),
-  setPriorityFocus: action(function (this: Draft, patch: { on?: boolean; top?: number; unfiled?: boolean; priority?: string; rings?: boolean }) {
+  setPriorityFocus: action(function (this: Draft, workspace: string, top: number | null) {
     if (!this.currentUser) return;
-    let focus: PriorityFocus = { ...DEFAULT_PRIORITY_FOCUS, ...((this.currentUser as any).priority_focus ?? {}) };
-    if (patch.on !== undefined) focus.on = patch.on;
-    if (patch.top !== undefined) focus.top = clampFocusTop(patch.top);
-    if (patch.unfiled !== undefined) focus.unfiled = patch.unfiled;
-    if (patch.priority && patch.rings !== undefined) {
-      focus = setPriorityRings(focus, patch.priority, this.priorityRanks?.[patch.priority]?.rank ?? null, patch.rings);
-    }
-    (this.currentUser as any).priority_focus = focus;
+    (this.currentUser as any).priority_focus = setFocusTop((this.currentUser as any).priority_focus as PriorityFocus | undefined, workspace, top);
   }),
   setAgentPermissionModes: action(function (this: Draft, modes: Record<string, any>) {
     if (!this.currentUser) return;

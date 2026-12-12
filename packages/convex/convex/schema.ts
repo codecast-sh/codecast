@@ -393,10 +393,11 @@ export default defineSchema({
     // (lib/sessionWatch.ts).
     muted_projects: v.optional(v.array(v.id("projects"))),
     muted_folders: v.optional(v.array(v.string())),
-    // "Only my top priorities" (shared/contracts/priorityFocus): while on, a
-    // session waiting on this person, asking permission, failing or asking a
-    // decision interrupts them only when it serves one of their priorities in
-    // the focus set; the rest land quiet in the bell (lib/priorityFocus.ts).
+    // "Only my top priorities" (shared/contracts/priorityFocus): each listed
+    // workspace's top N. A session there waiting on this person, asking
+    // permission, failing or asking a decision interrupts them only when it
+    // serves one of their top N priorities; the rest land quiet in the bell
+    // (lib/priorityFocus.ts). A workspace not listed is All.
     // Its own field, not a notification_preferences key: the phone rebuilds
     // that object by hand on every toggle.
     priority_focus: v.optional(priorityFocusValidator),

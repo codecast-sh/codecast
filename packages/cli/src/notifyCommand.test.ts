@@ -29,28 +29,16 @@ describe("cast notify", () => {
 });
 
 describe("cast notify focus", () => {
-  test("off says how to turn it on; on lists each workspace's priorities, ringing or held, with the overrides", () => {
-    expect(formatFocus({ focus: { on: false, top: 3 }, priorities: [] })[0]).toContain("off");
-    const lines = formatFocus({
-      focus: { on: true, top: 1, unfiled: false },
-      priorities: [
-        { _id: "a", short_id: "pri-1", title: "Launch", workspace: "team:x", workspace_name: "Codecast", rank: 1, rings: true, override: null },
-        { _id: "b", short_id: "pri-2", title: "Release", workspace: "team:x", workspace_name: "Codecast", rank: 2, rings: true, override: "always" },
-        { _id: "c", short_id: "pri-3", title: "Cleanup", workspace: "team:x", workspace_name: "Codecast", rank: 3, rings: false, override: null },
-      ],
-    });
-    expect(lines).toEqual([
-      "Only my top priorities: on, top 1 of each list. Sessions with no priority of yours: held.",
-      "",
-      "Codecast",
-      "  ●  1  pri-1    Launch",
-      "  ●  2  pri-2    Release  (pinned: always rings)",
-      "  ○  3  pri-3    Cleanup",
-    ]);
+  test("one line per workspace, All or Top N", () => {
+    expect(formatFocus([
+      { workspace: "team:x", name: "Codecast", top: 10 },
+      { workspace: "user:me", name: "Personal", top: null },
+    ])).toEqual(["Codecast  Top 10", "Personal  All"]);
   });
 
-  test("why names the verdict and the priority", () => {
-    expect(formatFocusWhy({ reason: "out_of_set", title: "Fix billing", priority: { short_id: "pri-3", rank: 3, title: "Cleanup" } }))
-      .toBe("Fix billing: held: it serves a priority outside your focus (pri-3, #3: Cleanup)");
+  test("why names the verdict, the line and the priority", () => {
+    expect(formatFocusWhy({ reason: "out_of_top", title: "Fix billing", top: 2, priority: { short_id: "pri-3", rank: 3, title: "Cleanup" } }))
+      .toBe("Fix billing: held: it serves a priority outside your top 2 (pri-3, #3: Cleanup)");
+    expect(formatFocusWhy({ reason: "all", title: "Fix billing", top: null, priority: null })).toBe("Fix billing: rings: its workspace is set to All");
   });
 });
