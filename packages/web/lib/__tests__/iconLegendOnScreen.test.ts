@@ -10,7 +10,7 @@ import { closeDomWindow } from "../../test-helpers/domGlobals";
 
 const dom = new JSDOM(`<!doctype html><body>
   <main id="main">
-    <a href="/compose" id="start"><span data-mark="priority.new_session" id="pen"><svg></svg></span></a>
+    <a href="/priorities/pri-1" id="start"><span data-mark="priority.ten_days" id="pen"><svg></svg></span></a>
     <div role="button" id="row"><span data-mark="session.working" id="dot"><svg></svg></span></div>
     <span data-mark="session.idle" id="covered"><svg></svg></span>
     <div id="cover"></div>

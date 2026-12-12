@@ -1,4 +1,4 @@
-// The folder a milestone's Start opens the composer in (lib/priorityStartFolder).
+// The folder a priority's Start opens the composer in (lib/priorityStartFolder).
 import { expect, test } from "bun:test";
 import { startFolderFor, type FolderRule } from "../priorityStartFolder";
 

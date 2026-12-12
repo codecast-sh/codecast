@@ -1,0 +1,86 @@
+// usePriorities and priorityInStore lay the store's task rows over a priority
+// row (lib/priorityLive withLiveTasks): a task closed in the store moves its
+// item's state and the row's critical count at once, closing the last
+// critical task completes the priority and reopening one makes it active
+// again, a session standing for a task counts that task, and a task row no
+// item names wakes nothing.
+// Run: cd packages/web && bun test --isolate hooks/__tests__/usePrioritiesLiveTasks.test.tsx
+import { expect, test } from "bun:test";
+import { installDom, installMissingBackend, seedViewer } from "../../test-helpers/missingBackend";
+
+const { mountSurface } = installDom("https://app.test/priorities");
+await installMissingBackend({ answers: {} });
+await seedViewer();
+
+const React = await import("react");
+const { act } = React as any;
+const { useInboxStore } = await import("../../store/inboxStore");
+const { usePriorities } = await import("../usePriorities");
+const { priorityInStore } = await import("../../lib/priorityDetail");
+const { NOW, row, sess, task } = await import("../../test-helpers/prioritiesList");
+
+const ROW = row(90, "Close the loop", 1, [
+  task("ct-901", "Critical one", "open", "high"),
+  task("ct-902", "Polish", "open", "low"),
+  sess("stand1", "Working ct-903", "working", 1, { task: "ct-903", task_status: "in_progress", task_priority: "urgent" }),
+]);
+const taskRow = (n: number, status: string, priority: string) =>
+  ({ _id: `tk${n}`, short_id: `ct-${n}`, title: `Task ${n}`, status, priority, updated_at: NOW, closed_at: status === "done" ? NOW : null });
+const putTasks = (...rows: ReturnType<typeof taskRow>[]) => act(async () => {
+  useInboxStore.setState((s: any) => ({ tasks: { ...s.tasks, ...Object.fromEntries(rows.map((t) => [t._id, t])) } }));
+});
+
+let renders = 0;
+let seen: any;
+function Probe() {
+  renders++;
+  seen = usePriorities().find((r) => r.short_id === "pri-90");
+  return null;
+}
+const stateOf = (r: any, shortId: string) => r.items.find((i: any) => i.short_id === shortId || i.task === shortId)?.state;
+const fromStore = () => priorityInStore(useInboxStore.getState() as any, "pri-90")!;
+
+test("a task closed in the store moves its item and the critical count; the last critical one completes the priority, a reopen makes it active", async () => {
+  useInboxStore.getState().syncTable("priorities", [ROW] as any);
+  const page = await mountSurface(React.createElement(Probe));
+  try {
+    expect(seen.counts).toEqual({ critical_done: 0, critical_total: 2 });
+    expect(seen.status).toBe("active");
+
+    // The store holds the server's own read of a task: nothing new.
+    await putTasks(taskRow(901, "open", "high"));
+    expect(seen.counts).toEqual({ critical_done: 0, critical_total: 2 });
+
+    // ct-901 closed here: its item is done and the count moves, before any server push.
+    await putTasks(taskRow(901, "done", "high"));
+    expect(stateOf(seen, "ct-901")).toBe("done");
+    expect(seen.counts).toEqual({ critical_done: 1, critical_total: 2 });
+    expect(seen.status).toBe("active");
+    expect(fromStore().counts).toEqual({ critical_done: 1, critical_total: 2 });
+
+    // The task the session stands for closes: the critical path is done, and so is the priority.
+    await putTasks(taskRow(903, "done", "urgent"));
+    expect(seen.items.find((i: any) => i.task === "ct-903").task_status).toBe("done");
+    expect(seen.counts).toEqual({ critical_done: 2, critical_total: 2 });
+    expect(seen.status).toBe("done");
+    expect(fromStore().status).toBe("done");
+
+    // A task no item names wakes nothing.
+    const before = renders;
+    await putTasks(taskRow(999, "done", "urgent"));
+    expect(renders).toBe(before);
+
+    // Reopening a critical task makes the priority active again.
+    await putTasks(taskRow(901, "open", "high"));
+    expect(stateOf(seen, "ct-901")).toBe("unstarted");
+    expect(seen.counts).toEqual({ critical_done: 1, critical_total: 2 });
+    expect(seen.status).toBe("active");
+    expect(fromStore().status).toBe("active");
+
+    // Raising a non-critical task to high puts it on the critical path.
+    await putTasks(taskRow(902, "open", "high"));
+    expect(seen.counts).toEqual({ critical_done: 1, critical_total: 3 });
+  } finally {
+    await page.unmount();
+  }
+}, 60_000);

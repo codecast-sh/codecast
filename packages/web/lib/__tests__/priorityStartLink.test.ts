@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { startLinkVerdict } from "../priorityStartLink";
 
-const start = { priority: "pri-7", priority_step: "s1" };
+const start = { priority: "pri-7" };
 
 test("only the server's row decides: the local stub (no priority_id yet) waits", () => {
   expect(startLinkVerdict(undefined, start, "team:t1")).toBeNull();
@@ -26,7 +26,7 @@ test("the toast reads the priority's workspace off its detail when the list does
   const { useInboxStore } = await import("../../store/inboxStore");
   useInboxStore.setState({
     priorities: {},
-    priorityDetails: { p7: { _id: "p7", short_id: "pri-7", corrections: [], other_sessions: [], base: { _id: "p7", short_id: "pri-7", workspace: "team:union" } } },
+    priorityDetails: { p7: { _id: "p7", short_id: "pri-7", corrections: [], shipped_sessions: [], base: { _id: "p7", short_id: "pri-7", workspace: "team:union" } } },
     teams: [{ _id: "union", name: "Union" }],
     sessions: { ...useInboxStore.getState().sessions, linkverdict1: { _id: "linkverdict1", priority_id: null, team_id: "union", is_private: false } },
   } as any);
@@ -34,7 +34,7 @@ test("the toast reads the priority's workspace off its detail when the list does
   await sayIfStartUnlinked(Promise.resolve("linkverdict1"), start, (m) => said.push(m));
   await new Promise((r) => setTimeout(r, 0));
   // The session is in the priority's own team, so the folder is not the reason.
-  expect(said).toEqual(["This session isn't on pri-7: that milestone can't take it"]);
+  expect(said).toEqual(["This session isn't on pri-7"]);
 });
 
 test("a refused link says why: a private session cannot sit on a team priority; anything else names the priority", () => {
