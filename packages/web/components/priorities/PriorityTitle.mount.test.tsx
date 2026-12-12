@@ -204,7 +204,7 @@ test("Rename sits in the priority's ⋯ for a touch screen only, and opens the t
   }
 }, 60_000);
 
-test("a rename ended by Escape or Enter gives focus back to the title (a milestone's: its row), never to the page", async () => {
+test("a rename ended by Escape or Enter gives focus back to the title, never to the page", async () => {
   const { act } = React as any;
   useInboxStore.getState().syncTable("priorities", ROWS as any);
   (useInboxStore.getState() as any)._setDispatch(async () => null);
@@ -222,11 +222,6 @@ test("a rename ended by Escape or Enter gives focus back to the title (a milesto
       expect(titleInput(page.container, "pri-3")).toBeNull();
       expect(document.activeElement).toBe(titleOf(page.container, "pri-3"));
     }
-    const milestone = () => block(page.container, "pri-3").querySelector('[data-milestone="s1"]')!;
-    await dbl(milestone().querySelector("[data-milestone-title]")!);
-    const input = milestone().querySelector("[data-rename-input]")!;
-    await key(input, "Escape");
-    expect(document.activeElement).toBe(milestone().querySelector("[role=button]"));
   } finally {
     await page.unmount();
     (useInboxStore.getState() as any)._clearRuntimeBindings?.();

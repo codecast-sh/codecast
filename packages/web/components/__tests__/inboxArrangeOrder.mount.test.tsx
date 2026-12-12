@@ -106,14 +106,14 @@ function row(tag: string, created: number, active: number, priority: string | nu
     agent_status: "idle",
     project_path: "/src/project",
     session_error: null,
-    ...(priority ? { priority_id: priority, priority_step_key: "s1" } : {}),
+    ...(priority ? { priority_id: priority } : {}),
     ...(state === "asks" ? { awaiting_input: true } : {}),
     ...(state === "pinned" ? { is_pinned: true } : {}),
   };
 }
 
 const priority = (_id: string, ai_rank: number) => ({
-  _id, short_id: _id, title: _id, ai_rank, person_pos: null, workspace: "team:t1", last_active_at: 0, user_id: "me", status: "active", mine: true, counts: { critical_done: 0, critical_total: 1 }, steps: [{ key: "s1", title: "One", tier: "critical", tier_set_by: "pass", refs: [], done: false }],
+  _id, short_id: _id, title: _id, ai_rank, person_pos: null, workspace: "team:t1", last_active_at: 0, user_id: "me", status: "active", mine: true, counts: { critical_done: 0, critical_total: 1 }, items: [], steps: [],
 });
 
 function seed(group: InboxGroup, sort: InboxSort, oldestFirst: boolean) {

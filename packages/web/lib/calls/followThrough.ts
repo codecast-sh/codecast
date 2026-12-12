@@ -15,7 +15,7 @@ export type FollowStage = "unfiled" | "guessed" | "filed" | "working" | "decidin
 export const FOLLOW_STAGES: FollowStage[] = ["unfiled", "guessed", "filed", "working", "deciding", "review", "done"];
 
 /** What the board reads off a priority (shared/contracts PriorityRow); mine, counts and snoozed_until say why one holds no rank (statusOf). */
-export type CallPriorityRow = Pick<PriorityRow, "_id" | "short_id" | "title" | "status" | "rank" | "user_id" | "owner" | "steps" | "call_items" | "mine" | "counts" | "snoozed_until">;
+export type CallPriorityRow = Pick<PriorityRow, "_id" | "short_id" | "title" | "status" | "rank" | "user_id" | "owner" | "items" | "call_items" | "mine" | "counts" | "snoozed_until">;
 
 export type FollowItem = {
   key: string;
@@ -32,7 +32,7 @@ export type FollowItem = {
   sessions: string[];
   decisions: any[];
   stage: FollowStage;
-  /** The priorities that took it up (best ranked first): ones that cite it, or whose milestones name its task. */
+  /** The priorities that took it up (best ranked first): ones that cite it, or that link its task. */
   priorities: CallPriorityRow[];
 };
 
@@ -124,13 +124,14 @@ const RANKED_LAST = Number.MAX_SAFE_INTEGER;
 /** Active ones by their owner's rank, then the rest (done, quiet, set aside) by title. */
 const byRank = (a: CallPriorityRow, b: CallPriorityRow) => (a.rank ?? RANKED_LAST) - (b.rank ?? RANKED_LAST) || a.title.localeCompare(b.title);
 
+/** It links the task, or a session that stands for it. */
 const namesTask = (p: CallPriorityRow, shortId: string | undefined) =>
-  !!shortId && p.steps.some((st) => st.refs.some((r) => r.kind === "task" && r.id === shortId));
+  !!shortId && (p.items ?? []).some((it) => (it.kind === "task" && it.short_id === shortId) || (it.kind === "session" && it.task === shortId));
 
 /** The call items a priority cites from this call. */
 const citedFrom = (p: CallPriorityRow, callId: string) => (p.call_items ?? []).filter((c) => c.call === callId).map((c) => c.item);
 
-/** Whether a priority took up one ask of a call: it cites the ask's words (or the words its task was filed from), or a milestone names its task. */
+/** Whether a priority took up one ask of a call: it cites the ask's words (or the words its task was filed from), or it links its task. */
 export function tookUp(p: CallPriorityRow, callId: string, item: Pick<FollowItem, "raw" | "task">): boolean {
   if (namesTask(p, item.task?.short_id)) return true;
   return citedFrom(p, callId).some((cited) => (item.raw ? itemKey(cited) === itemKey(item.raw) : !!item.task && !!taskForItem(cited, [item.task])));
@@ -162,7 +163,7 @@ export function standingOf(item: Pick<FollowItem, "priorities" | "task" | "asked
   return { owner: priority?.owner ?? item.task?.assignee_info?.name ?? item.askedOf, priority, others };
 }
 
-/** Why a priority holds no rank, by statusOf: an active one with no rank is snoozed (sleeping), or completed by its work. */
+/** Why a priority holds no rank, by statusOf: an active one with no rank is snoozed (sleeping); one whose critical path finished is done (the server marks it). */
 const STATUS_WORDS: Record<string, string> = { completed: "done", quiet: "idle", set_aside: "stashed", active: "sleeping" };
 const statusWord = (p: CallPriorityRow) => {
   const s = statusOf(p) ?? p.status;

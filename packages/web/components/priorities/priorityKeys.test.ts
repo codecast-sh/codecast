@@ -12,7 +12,7 @@ const page = new JSDOM(`<body>
   <li data-priority="pri-1">
     <button id="rank" data-rank-handle="pri-1">1</button>
     <a id="title" href="/priorities/pri-1"><span id="title-text">Title</span></a>
-    <div id="line" role="button" tabindex="0"><span id="line-text">Milestone</span></div>
+    <div id="line" role="button" tabindex="0"><span id="line-text">Item</span></div>
     <button id="done-head">Done 2</button>
     <div id="item" role="menuitem">Done</div>
     <input id="search" /><textarea id="note"></textarea><select id="pick"></select>

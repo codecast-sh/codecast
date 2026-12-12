@@ -5,5 +5,5 @@ import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 import { useInboxStore } from "../store/inboxStore";
 import { brainstormPrompt } from "./priorityBrainstorm";
 
-export const openBrainstorm = (row: Pick<PriorityRow, "short_id">, stepKey?: string) =>
-  useInboxStore.getState().openCompose(brainstormPrompt(row, stepKey), undefined, { dock: true });
+export const openBrainstorm = (row: Pick<PriorityRow, "short_id">) =>
+  useInboxStore.getState().openCompose(brainstormPrompt(row), undefined, { dock: true });
