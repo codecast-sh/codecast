@@ -119,6 +119,19 @@ test("pri-N in a message is a pill: face, rank badge, title, critical meter, and
   }
 });
 
+test("a priority line's Shipping status never draws a link of its own, even when the step waits on you: the line itself is the link", async () => {
+  const { ShippingStatus } = await import("../inbox/ActivityLine");
+  const page = await inRouter(<a href="/conversation/x"><ShippingStatus activity={{ state: "shipping", stage: "review", failed: false, words: "Approve to land", holder: "you" }} /></a>);
+  try {
+    const status = page.container.querySelector('[data-activity-line="shipping"]')!;
+    expect(status.textContent).toContain("Approve to land");
+    expect(status.className).toContain("text-sol-yellow/90");
+    expect(status.querySelector("a, [data-ship-action]")).toBeNull();
+  } finally {
+    await page.unmount();
+  }
+});
+
 test("the critical meter draws a pip per critical task up to MAX_PIPS (8); past it each pip is a share of the path, filled as far as the done share reaches", async () => {
   const { CriticalMeter } = await import("./PriorityRef");
   const cases: Array<[number, number]> = [[2, 4], [8, 8], [10, 20], [20, 20], [1, 20], [19, 20], [0, 9]];

@@ -194,7 +194,7 @@ const ItemRow = memo(function ItemRow({ row, item, now, kbFocus, focused, quiet,
           <span className="flex h-5 w-4 shrink-0 items-center justify-center"><ItemMark item={item} /></span>
           <span className="flex min-w-0 flex-1 items-baseline gap-x-2">
             <ItemTitle item={item} quiet={quiet} />
-            {shipping && item.kind === "session" && <span data-item-shipping className="flex min-w-0 shrink items-center"><ShippingStatus sessionId={item.id} activity={shipping} /></span>}
+            {shipping && item.kind === "session" && <span data-item-shipping className="flex min-w-0 shrink items-center"><ShippingStatus activity={shipping} /></span>}
             <span data-item-meta className="ml-auto shrink-0 whitespace-nowrap text-meta tabular-nums text-sol-text-dim">{dated && item.kind !== "plan" ? null : itemMeta(item, now)}</span>
           </span>
         </Link>
