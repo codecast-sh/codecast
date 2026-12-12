@@ -71,7 +71,8 @@ export const ROWS = [
     DRIVER,
     sess("review1", "Review · ct-9001 red main", "killed", 21),
     sess("review3", "Review · ct-9003 web deploys", "idle", 2),
-    task("ct-201", "Auto-deploy from main", "in_progress", "high"),
+    // Made four days ago: older than the plan's last activity (3h), so the plan lists before it.
+    task("ct-201", "Auto-deploy from main", "in_progress", "high", { created_at: NOW - 4 * DAY }),
     task("ct-202", "Red main reaches the Release Captain", "open", "high"),
     task("ct-203", "Direct pushes move onto change flow", "open", "urgent"),
     PL_1075,
