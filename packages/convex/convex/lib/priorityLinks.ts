@@ -511,12 +511,14 @@ export async function linkFromPlan(ctx: Ctx, conv: Conv, plan: Pick<Doc<"plans">
 }
 
 /**
- * A fork, a `cast spawn` worker or a handoff of `parentId` starts under the
- * parent's priority and milestone, as strongly as the parent holds it: the
- * person's placement or a known link becomes a known link, the classifier's
- * stays the classifier's, and the pass's stays the pass's to move; a
- * workflow's station or run only ever the pass's. A Task-tool subagent the daemon syncs does not: it rolls up under its parent
- * and is never counted on its own.
+ * A fork or a handoff of `parentId`, the person's own thread going on, starts
+ * under the parent's priority and milestone, as strongly as the parent holds
+ * it: the person's placement or a known link becomes a known link, the
+ * classifier's stays the classifier's, and the pass's stays the pass's to
+ * move. A worker (`cast spawn --subagent`, a ship session, a Task-tool
+ * subagent) and a workflow's station or run take nothing: priorities read
+ * only the places the person types (personTyped), and the classifier asks
+ * about one once they type there.
  */
 export async function inheritLink(ctx: Ctx, childId: Id<"conversations">, parentId: Id<"conversations"> | undefined, ownerId: Id<"users">): Promise<boolean> {
   // The flag first: with priorities on in none of the owner's workspaces, the parent is never read.
@@ -525,8 +527,7 @@ export async function inheritLink(ctx: Ctx, childId: Id<"conversations">, parent
   if (!parent?.priority_id) return false;
   const child: Conv | null = await ctx.db.get(childId);
   if (!child) return false;
-  // A workflow's own session (a station, or the run under a run log) follows at the pass's strength: it never anchors a milestone.
-  const workflow = !!child.workflow_run_id || !!child.is_workflow_sub || !!child.is_workflow_primary || isRunLog(parent) || !!parent.is_workflow_sub;
-  const by: LinkedBy = workflow ? "pass" : parent.priority_set_by === "person" || parent.priority_set_by === "link" ? "link" : parent.priority_set_by === "classifier" ? "classifier" : "pass";
+  if (child.is_subagent || child.workflow_run_id || child.is_workflow_sub || child.is_workflow_primary || isRunLog(parent) || parent.is_workflow_sub) return false;
+  const by: LinkedBy = parent.priority_set_by === "person" || parent.priority_set_by === "link" ? "link" : parent.priority_set_by === "classifier" ? "classifier" : "pass";
   return linkSession(ctx, child, parent.priority_id, parent.priority_step_key, by, { follows: !!parent.priority_across });
 }

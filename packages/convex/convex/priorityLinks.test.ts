@@ -13,6 +13,7 @@ import { patchPullRequest } from "./prShepherd";
 import { setTaskStatus } from "./orgInit";
 import { linkSession, recomputeStepDone } from "./lib/priorityLinks";
 import type { Id } from "./_generated/dataModel";
+import { typedIn } from "./priorityPassRun.testkit";
 
 setDefaultTimeout(60_000);
 
@@ -55,10 +56,15 @@ async function world() {
       user_id: bea, workspace: `user:${bea}`, short_id: "pri-9", title: "Bea's", summary: "", status: "active", ai_rank: 1,
       steps: [step("s1")], first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW, session_count: 0,
     } as any);
-    const conv = (short_id: string, fields: Record<string, unknown> = {}) => ctx.db.insert("conversations", {
-      user_id: ada, agent_type: "claude_code", session_id: `sess-${short_id}`, short_id, title: short_id,
-      started_at: NOW, updated_at: NOW, message_count: 1, is_private: true, status: "active", ...fields,
-    } as any);
+    // Each one Ada typed in: priorities read only those (lib/priorityPassSchedule personTyped).
+    const conv = async (short_id: string, fields: Record<string, unknown> = {}) => {
+      const id = await ctx.db.insert("conversations", {
+        user_id: ada, agent_type: "claude_code", session_id: `sess-${short_id}`, short_id, title: short_id,
+        started_at: NOW, updated_at: NOW, message_count: 1, is_private: true, status: "active", ...fields,
+      } as any);
+      await typedIn(ctx, id);
+      return id;
+    };
     const cTask = await conv("jx7task");
     const cPr = await conv("jx7pr01");
     const cPin = await conv("jx7pin1", { priority_id: p1, priority_step_key: "s3" });
