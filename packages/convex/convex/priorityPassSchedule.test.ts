@@ -14,7 +14,7 @@ import { patchTask } from "./lib/taskWrite";
 import { priorityPassRequest } from "./lib/priorityPass";
 import { PASS_AFTER_CALL_MS, PASS_DEBOUNCE_MS, PASS_MAX_WAIT_MS, passActivity, passOn } from "./lib/priorityPassSchedule";
 import { askClassifier, classifierOn } from "./lib/priorityClassifierHook";
-import { inheritLink, linkFromPlan, linkFromTask, linkSession, pullRequestMoved, taskStatusChanged } from "./lib/priorityLinks";
+import { inheritLink, linkFromPlan, linkFromTask, linkSession, taskStatusChanged } from "./lib/priorityLinks";
 import { passAllowedAt } from "./priorityPassSchedule";
 import { DAILY_PASS_UTC, nextDailyPass, passTiming } from "./priorityPassSweep";
 import { H, pass, stubModel, world } from "./priorityPassRun.testkit";
@@ -263,7 +263,7 @@ describe("who never gets a pass", () => {
   });
 });
 
-describe("with priorities off, an ask, title, PR close or link costs about a read", () => {
+describe("with priorities off, an ask, title or link costs about a read", () => {
   /** Runs `fn` against a db that records each read: a get, or a query's table. */
   async function reads(w: World, fn: (ctx: any) => Promise<unknown>): Promise<string[]> {
     const seen: string[] = [];
@@ -291,12 +291,6 @@ describe("with priorities off, an ask, title, PR close or link costs about a rea
     const titleCost = await reads(w, (ctx) => askClassifier(ctx, conv!, "title"));
     expect(titleCost.filter((r) => r !== "get" && r !== "query team_memberships")).toEqual([]);
     expect(titleCost.length).toBeLessThanOrEqual(3);
-    // A team's pull request: its flag, one read.
-    const pr = await w.t.run((ctx) => ctx.db.insert("pull_requests", {
-      repository: "o/r", number: 1, github_pr_id: 1, title: "PR", body: "", state: "merged", author_github_username: "c", linked_session_ids: [carlConv], team_id: other, created_at: 1, updated_at: 1,
-    } as any));
-    const prRow = (await w.t.run((c) => c.db.get(pr)))!;
-    expect(await reads(w, (ctx) => pullRequestMoved(ctx, prRow))).toEqual(["get"]);
     // The link writers: no priority, task or plan read.
     const plan = await w.t.run((ctx) => ctx.db.insert("plans", { user_id: carl, workspace: `team:${other}`, short_id: "pl-9", title: "P", status: "active", source: "human", created_at: 1, updated_at: 1 } as any));
     const planRow = (await w.t.run((c) => c.db.get(plan)))!;
@@ -343,28 +337,6 @@ describe("with priorities off, an ask, title, PR close or link costs about a rea
     const child = await w.t.run((ctx) => ctx.db.insert("conversations", { user_id: carl, agent_type: "claude_code", session_id: "jx7kid9", short_id: "jx7kid9", started_at: 1, updated_at: 1, message_count: 1, status: "active", parent_conversation_id: carlConv } as any));
     await recorded((ctx) => inheritLink(ctx, child, carlConv, carl));
     expect(gets).not.toContain(String(carlConv));
-    expect(queries.filter((q) => q !== "team_memberships")).toEqual([]);
-  });
-
-  test("a PR with no team reads no milestone where priorities is off", async () => {
-    const w = await world();
-    const { carlConv } = w;
-    const queries: string[] = [];
-    const pr = await w.t.run(async (ctx) => {
-      const id = await ctx.db.insert("pull_requests", { repository: "o/r", number: 2, github_pr_id: 2, title: "PR", body: "", state: "merged", author_github_username: "c", linked_session_ids: [carlConv], created_at: 1, updated_at: 1 } as any);
-      return (await ctx.db.get(id))!;
-    });
-    await w.t.run(async (ctx: any) => {
-      const db = new Proxy(ctx.db, {
-        get(target: any, prop: string) {
-          if (prop === "query") return (table: string) => (queries.push(table), target.query(table));
-          const value = target[prop];
-          return typeof value === "function" ? value.bind(target) : value;
-        },
-      });
-      await pullRequestMoved({ ...ctx, db }, pr);
-    });
-    // Its linking sessions' owners are read, then each owner's flag; no milestone read.
     expect(queries.filter((q) => q !== "team_memberships")).toEqual([]);
   });
 });

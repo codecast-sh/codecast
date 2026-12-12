@@ -97,7 +97,7 @@ export const MARK_SESSIONS_READ = 200;
  */
 export async function stepKeyMark(ctx: { db: any }, p: Doc<"priorities">): Promise<number> {
   if (p.step_key_max != null) return p.step_key_max;
-  let mark = stepKeyMax(p.steps);
+  let mark = stepKeyMax(p.steps ?? []); // pl-1199 wave 2: the pass still numbers milestones
   const newest: Doc<"conversations">[] = await ctx.db.query("conversations").withIndex("by_priority", (q: any) => q.eq("priority_id", p._id)).order("desc").take(MARK_SESSIONS_READ);
   for (const c of newest) if (c.priority_step_key) mark = stepKeyMax([{ key: c.priority_step_key }], mark);
   return mark;
