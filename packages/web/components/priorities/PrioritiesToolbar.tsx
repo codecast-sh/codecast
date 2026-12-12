@@ -101,11 +101,11 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   );
 }
 
-/** "121 more hidden by filters · 3 need you": what the filters keep off the page, the ones that need the viewer first among it. */
-export function HiddenByFiltersText({ count, needsYou, more = true }: { count: number; needsYou: number; more?: boolean }) {
+/** "121 hidden by filters · 3 need you": what the filters keep off an empty page, the ones that need the viewer first among it. */
+export function HiddenByFiltersText({ count, needsYou }: { count: number; needsYou: number }) {
   return (
     <span data-hidden-by-filters className="inline-flex flex-wrap items-center gap-x-1.5">
-      <span>{count} {more ? "more " : ""}hidden by filters</span>
+      <span>{count} hidden by filters</span>
       {needsYou > 0 && (
         <span data-hidden-need-you className="inline-flex items-center gap-1 font-semibold text-sol-text">
           <span aria-hidden className="text-sol-text-dim">·</span>
@@ -114,18 +114,6 @@ export function HiddenByFiltersText({ count, needsYou, more = true }: { count: n
         </span>
       )}
     </span>
-  );
-}
-
-/** The list's foot while filters hide some priorities: what they hide, and one press that shows them. */
-export function HiddenByFilters({ count, needsYou, onShow }: { count: number; needsYou: number; onShow: () => void }) {
-  return (
-    <div data-hidden-foot className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-sol-border/60 pt-3 text-meta text-sol-text-muted">
-      <HiddenByFiltersText count={count} needsYou={needsYou} />
-      <button type="button" data-show-hidden onClick={onShow} className={cn("rounded px-1 font-semibold text-sol-text underline underline-offset-2 hover:bg-sol-text/[0.06]", TOUCH_AREA)}>
-        Show them
-      </button>
-    </div>
   );
 }
 
