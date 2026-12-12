@@ -9,6 +9,7 @@
 // them yet: its fetch is native and needs the next binary to send them.
 
 import * as SecureStore from 'expo-secure-store';
+import { Platform } from 'react-native';
 import { BOOT_SERVER } from './serverConfig';
 import { sameServer } from './serverUrl';
 import { setServerSourceHeaders } from './serverSources';
@@ -23,6 +24,9 @@ import {
 
 const HEADERS_KEY = 'codecast.server_access_headers';
 const WRITE = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
+// Android's OkHttp keeps custom headers on cross-host redirects and strips
+// only Authorization, so injecting access headers there could disclose them.
+const INJECT_ACCESS_HEADERS = Platform.OS === 'ios';
 
 function readHeaders(serverUrl: string): AccessHeader[] {
   try {
@@ -32,9 +36,9 @@ function readHeaders(serverUrl: string): AccessHeader[] {
   }
 }
 
-/** The headers this JS run sends. Changing them reloads the app. */
+/** The headers stored for this JS run's boot server. Changing them reloads the app. */
 export const BOOT_ACCESS_HEADERS: readonly AccessHeader[] = BOOT_SERVER.custom ? readHeaders(BOOT_SERVER.convexUrl) : [];
-setServerSourceHeaders(BOOT_SERVER.convexUrl, BOOT_ACCESS_HEADERS);
+setServerSourceHeaders(BOOT_SERVER.convexUrl, INJECT_ACCESS_HEADERS ? BOOT_ACCESS_HEADERS : []);
 
 /** The headers stored for `serverUrl` now (for the sign-in form). */
 export function storedAccessHeaders(serverUrl: string): AccessHeader[] {
@@ -74,7 +78,7 @@ export const baseFetch: typeof fetch = globalThis.fetch;
 /** `fetch` for a request to `serverUrl` with `headers`, unwrapped by the boot
  *  server's: the sign-in form checks a server with the headers typed there. */
 export function fetchWithHeaders(serverUrl: string, headers: readonly AccessHeader[], onDenied: (status: number) => void): typeof fetch {
-  return withAccessHeaders(baseFetch, { serverUrl, headers, onDenied });
+  return withAccessHeaders(baseFetch, { serverUrl, headers: INJECT_ACCESS_HEADERS ? headers : [], onDenied });
 }
 
 /**
@@ -84,7 +88,7 @@ export function fetchWithHeaders(serverUrl: string, headers: readonly AccessHead
  * Requests to anywhere else pass through untouched.
  */
 export function installServerFetch(): void {
-  if (!BOOT_SERVER.custom || !baseFetch) return;
+  if (!INJECT_ACCESS_HEADERS || !BOOT_SERVER.custom || !baseFetch) return;
   globalThis.fetch = withAccessHeaders(baseFetch, {
     serverUrl: BOOT_SERVER.convexUrl,
     headers: BOOT_ACCESS_HEADERS,
@@ -95,7 +99,7 @@ export function installServerFetch(): void {
 /** The socket class lib/convex hands the Convex client: the access headers on
  *  the server's socket, a refused handshake reported. */
 export function serverWebSocket(Native: typeof WebSocket | undefined = globalThis.WebSocket): typeof WebSocket | undefined {
-  if (!Native || !BOOT_SERVER.custom) return Native;
+  if (!INJECT_ACCESS_HEADERS || !Native || !BOOT_SERVER.custom) return Native;
   return headerWebSocket(Native, { serverUrl: BOOT_SERVER.convexUrl, headers: BOOT_ACCESS_HEADERS, onDenied: reportDenied });
 }
 

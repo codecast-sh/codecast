@@ -1,9 +1,12 @@
 import { afterAll, describe, expect, mock, test } from 'bun:test';
 import { serializeAccessHeaders } from './accessHeaders';
+import { setServerSourceHeaders } from './serverSources';
 
 const SERVER = 'https://convex.example.com';
 const HEADERS = [{ name: 'P-Access-Token-Id', value: 'token-id-1' }, { name: 'P-Access-Token', value: 'token-secret-abcdef' }];
 const writes: { key: string; value: string; options: unknown }[] = [];
+
+mock.module('react-native', () => ({ Platform: { OS: 'ios' } }));
 
 mock.module('expo-secure-store', () => ({
   AFTER_FIRST_UNLOCK: 'AFTER_FIRST_UNLOCK',
@@ -24,6 +27,7 @@ const config = await import('./accessHeadersConfig');
 
 afterAll(() => {
   globalThis.fetch = realFetch;
+  setServerSourceHeaders('', []);
 });
 
 describe('accessHeadersConfig on a self-hosted server', () => {
@@ -49,6 +53,12 @@ describe('accessHeadersConfig on a self-hosted server', () => {
     expect(denials).toBe(1);
   });
 
+  test('the sign-in check fetch sends the headers typed for its server', async () => {
+    const checked = config.fetchWithHeaders(SERVER, HEADERS, () => {});
+    await checked(`${SERVER}/api/query`);
+    expect(seen.at(-1)?.headers).toEqual({ 'P-Access-Token-Id': 'token-id-1', 'P-Access-Token': 'token-secret-abcdef' });
+  });
+
   test('the socket class passes them for the server socket', () => {
     class FakeSocket {
       args: unknown[];
@@ -62,9 +72,10 @@ describe('accessHeadersConfig on a self-hosted server', () => {
     expect(ws.args[2]).toEqual({ headers: { 'P-Access-Token-Id': 'token-id-1', 'P-Access-Token': 'token-secret-abcdef' } });
   });
 
-  test('image sources carry them once the config loaded', async () => {
-    const { serverImageSource } = await import('./serverSources');
+  test('image and WebView sources carry them once the config loaded', async () => {
+    const { serverImageSource, serverWebSource } = await import('./serverSources');
     expect(serverImageSource(`${SERVER}/api/storage/x`).headers?.['P-Access-Token']).toBe('token-secret-abcdef');
+    expect(serverWebSource(`${SERVER}/cli/a/slug`).headers?.['P-Access-Token']).toBe('token-secret-abcdef');
   });
 
   test('Sentry events and breadcrumbs lose the values', () => {
