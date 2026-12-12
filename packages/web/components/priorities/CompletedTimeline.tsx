@@ -129,7 +129,7 @@ const Entry = memo(function Entry({ model, critical, days, layout, newest, face,
             href={priorityHref(row.short_id)}
             data-priority-title
             title={row.title}
-            className={cn("min-w-0 font-semibold text-sol-text decoration-sol-text-dim/50 hover:underline [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:py-[13px]", wide ? "truncate text-body" : "line-clamp-2 text-ui")}
+            className={cn("min-w-0 font-semibold text-sol-text decoration-sol-text-dim/50 hover:underline [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:py-[13px]", "break-words", wide ? "text-body" : "text-ui")}
           >
             {row.title}
           </Link>
