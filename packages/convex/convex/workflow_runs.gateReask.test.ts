@@ -2,9 +2,10 @@
 // since, so the card does not read as the line forgetting it (Jason, cl-280: "do you want to approve this merge
 // again? And I'm like, yes, I already approved it").
 import { describe, expect, test } from "bun:test";
-import { answerCore } from "./sessionDecisions";
+import { answerCore, askCore } from "./sessionDecisions";
+import { pauseAtGateCore } from "./workflow_runs";
 import { reaskNote } from "./lib/gateReask";
-import { HOST, MATE, RUN, TASK, NOW, seed, pause } from "./workflow_runs.gate.testkit";
+import { HOST, MATE, RUN, TASK, TEAM, NOW, seed, pause } from "./workflow_runs.gate.testkit";
 
 describe("a re-asked gate card names the answer it follows (ct-109650)", () => {
   test("the first ask of a gate carries no note", async () => {
@@ -64,6 +65,31 @@ describe("a re-asked gate card names the answer it follows (ct-109650)", () => {
     tables.workflow_runs[0].status = "running";
     await pause(ctx);
     expect(tables.session_decisions[1].context_md).toBe("The reviewer approved with two notes.");
+  });
+
+  test("a card a presenting station posted (the fix flow's Decide) gets the note once when its gate adopts it", async () => {
+    const { ctx, tables } = await seed();
+    tables.conversations.push({ _id: "conversations_card", session_id: "sess-card", user_id: HOST, team_id: TEAM, message_count: 40 });
+    const gateChoices = [{ key: "S", label: "[S] Ship", target: "ship" }, { key: "R", label: "[R] Revise", target: "build" }];
+    const present = async (question: string) => {
+      await askCore(ctx, { userId: HOST }, { session_id: "sess-card", question, context_md: "The change and its proof.", options: [{ label: "Ship" }, { label: "Revise" }], blocking: true });
+      return pauseAtGateCore(ctx, { userId: HOST }, { run_id: RUN as any, node_id: "decide", prompt: "Ship it?", choices: gateChoices, asker_session_id: "sess-card", reask_since: ["The prompt review asked for a revision"] });
+    };
+    await present("Phone a contact whose call is on Teams?");
+    const first = tables.session_decisions[0];
+    expect(first.context_md).toBe("The change and its proof.");
+    await answerCore(ctx, { userId: HOST }, { decision_id: String(first._id), answer_index: 0 });
+
+    tables.workflow_runs[0].status = "running";
+    tables.workflow_runs[0].node_statuses = [];
+    await present("Contacts whose call is on Teams: do we phone them?");
+    const again = tables.session_decisions[1];
+    const note = '**Asked again.** Host answered "Ship" on ' + first.short_id + ", and the run came back to this question. Since then:\n- The prompt review asked for a revision";
+    expect(again.context_md).toBe(`${note}\n\nThe change and its proof.`);
+    // The gate asked once more of the same open card (a resumed runner) adds nothing.
+    tables.workflow_runs[0].status = "running";
+    await pauseAtGateCore(ctx, { userId: HOST }, { run_id: RUN as any, node_id: "decide", prompt: "Ship it?", choices: gateChoices, asker_session_id: "sess-card", reask_since: ["The prompt review asked for a revision"] });
+    expect(tables.session_decisions[1].context_md).toBe(`${note}\n\nThe change and its proof.`);
   });
 
   test("the note keeps the last three distinct stops, each on one line and cut to fit", () => {

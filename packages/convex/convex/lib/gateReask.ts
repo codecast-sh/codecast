@@ -84,3 +84,19 @@ export async function gateReaskNote(
   const who = (user?.name as string | undefined)?.trim() || null;
   return reaskNote(previous, { runId: run._id, who, since });
 }
+
+/**
+ * A presenting station's card (a gate with `asker=`): the station wrote it, so the note goes on top of its own context
+ * when the gate adopts it, once. The card itself is never its own earlier answer.
+ */
+export async function adoptedReask(
+  ctx: Ctx,
+  run: Pick<Doc<"workflow_runs">, "_id" | "task_id" | "workflow_id">,
+  nodeId: string,
+  card: Pick<Doc<"session_decisions">, "_id" | "status" | "context_md" | "conversation_id">,
+  since: ReadonlyArray<string> | undefined,
+): Promise<{ context_md?: string }> {
+  if (card.status !== "pending" || card.context_md?.startsWith("**Asked again.**")) return {};
+  const note = await gateReaskNote(ctx, run, nodeId, card.conversation_id, since);
+  return note ? { context_md: [note, card.context_md?.trim()].filter(Boolean).join("\n\n") } : {};
+}
