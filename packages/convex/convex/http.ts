@@ -23,6 +23,7 @@ import { registerCliPreflight, registerCliRoute, type CliRouteOptions } from "./
 import { registerPriorityRoutes } from "./lib/priorityRoutes";
 import { registerDeployPauseRoutes } from "./lib/deployPauseRoutes";
 import { registerCiRoutes } from "./lib/ciRoutes";
+import { registerPushRelayRoutes } from "./lib/pushRelayRoutes";
 import { registerSessionOwnerRoutes } from "./lib/sessionOwnerRoutes";
 import { registerPersonalRoutes } from "./lib/personalRoutes";
 import { INGEST_PREFIXES, ingestPreflight, ingestServe } from "./ingestHttp";
@@ -3496,7 +3497,7 @@ cliRoute("/cli/pipelines", async (ctx, body) => ctx.runQuery(api.pipelines.forTe
 cliRoute("/cli/checkouts/report", async (ctx, body) => ctx.runMutation(api.checkouts.report, body), { forwardDeviceId: true });
 cliRoute("/cli/checkouts", async (ctx, body) => ctx.runQuery(api.checkouts.forTeam, body));
 cliRoute("/cli/deploys/target/request", async (ctx, body) => ctx.runMutation(api.deployTargets.request, body));
-registerDeployPauseRoutes(http); registerCiRoutes(http);
+registerDeployPauseRoutes(http); registerCiRoutes(http); registerPushRelayRoutes(http); // self-hosted pushes through codecast.sh (lib/pushRelayRoutes.ts)
 cliRoute("/cli/deploys/target/for-deploy", async (ctx, body) => ctx.runQuery(api.deployTargets.forDeploy, body));
 cliRoute("/cli/deploys/main-commits", async (ctx, body) => ctx.runMutation(api.deployTargets.reportMainCommits, body));
 cliRoute("/cli/deploys/ship-pass", async (ctx, body) => ctx.runMutation(api.deployTargets.recordShipPass, body), { forwardDeviceId: true });
