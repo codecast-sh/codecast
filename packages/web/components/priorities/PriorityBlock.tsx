@@ -45,8 +45,6 @@ const lowerHalf = (e: DragEvent<HTMLElement>) => {
 
 const C_RANK = "text-center text-ui tabular-nums text-sol-text-dim";
 
-/** A title on one line on a mouse; under a coarse pointer it wraps onto a second, since nothing there hovers for the rest. */
-const COARSE_WRAP = "[@media(pointer:coarse)]:line-clamp-2 [@media(pointer:coarse)]:whitespace-normal";
 
 /*
  * On a mouse the head's actions show on hover, right-justified over the day strip's end (the session card's
@@ -145,8 +143,8 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
               <PriorityTitleLink
                 row={row}
                 onRename={() => setRenaming(true)}
-                // Under a coarse pointer 13px above and below an 18px line make it a 44px target, and never less. Compact keeps every title to one line.
-                className={cn("min-w-0 font-semibold text-sol-text decoration-sol-text-dim/50 hover:underline [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:py-[13px]", wide ? cn("truncate text-body", !compact && COARSE_WRAP) : "truncate text-ui", past && "text-sol-text-muted")}
+                // Under a coarse pointer 13px above and below an 18px line make it a 44px target, and never less. A title is whole, wrapping when it does not fit; Compact keeps every title to one line.
+                className={cn("min-w-0 font-semibold text-sol-text decoration-sol-text-dim/50 hover:underline [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:py-[13px]", compact ? "truncate" : "whitespace-normal break-words", wide ? "text-body" : "text-ui", past && "text-sol-text-muted")}
               />
             )}
             {past && <span data-past className="shrink-0 whitespace-nowrap text-meta text-sol-text-dim">{pastBadge(row)}</span>}

@@ -124,7 +124,7 @@ function DoneTimeline({ row, done, now, line }: { row: PriorityRow; done: readon
           <TimelineDayLabel label={day.label} />
           {day.entries.map(({ item }) => (
             <RNView key={`${item.kind}:${item.id}`} style={styles.entry}>
-              <TimelineNode closed={closedUnfinished(item)} newest={item === newest} green={green} nodeID={`priorities-items-node-${item.short_id}`} />
+              <RNView style={styles.entryNode}><TimelineNode closed={closedUnfinished(item)} newest={item === newest} green={green} nodeID={`priorities-items-node-${item.short_id}`} /></RNView>
               <RNView style={styles.entryLine}>{line(item)}</RNView>
             </RNView>
           ))}
@@ -181,20 +181,21 @@ const ItemRow = memo(function ItemRow({ row, item, now, own, quiet, dated }: { r
         testID={`priorities-item-open-${item.short_id}`}
       >
         <RNView style={styles.mark}><ItemMark item={item} /></RNView>
-        {/* A phone gives the title the row's width: what it says of itself goes under it. */}
+        {/* The title is whole, wrapping when it does not fit; its age sits at the right of its first line, and a shipping change's line under it. */}
         <RNView style={styles.text}>
-          <RNText style={[styles.title, dim && { color: Theme.textDim }, dropped && styles.struck]} numberOfLines={1} testID={`priorities-item-title-${item.short_id}`}>{title}</RNText>
+          <RNView style={styles.firstLine}>
+            <RNText style={[styles.title, dim && { color: Theme.textDim }, dropped && styles.struck]} testID={`priorities-item-title-${item.short_id}`}>{title}</RNText>
+            {meta ? <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.meta, styles.age]} numberOfLines={1} testID={`priorities-item-meta-${item.short_id}`}>{meta}</RNText> : null}
+          </RNView>
           {shipping ? (
             <RNView style={styles.shippingLine} testID={`priorities-item-shipping-${item.short_id}`}>
               <ShippingStatus activity={shipping} />
-              {meta && <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.meta, styles.shippingAge]} numberOfLines={1}>{meta}</RNText>}
             </RNView>
-          ) : meta ? (
-            <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.meta} numberOfLines={1} testID={`priorities-item-meta-${item.short_id}`}>{meta}</RNText>
           ) : null}
         </RNView>
       </TouchableOpacity>
-      {actions && <More label={`More for ${title}`} onPress={() => showActionSheet(title, actions)} testID={`priorities-item-menu-${item.short_id}`} />}
+      {/* A line without a ⋯ keeps its width empty, so every line's age ends at one edge. */}
+      {actions ? <More label={`More for ${title}`} onPress={() => showActionSheet(title, actions)} testID={`priorities-item-menu-${item.short_id}`} /> : <RNView style={styles.menuSpace} testID={`priorities-item-menu-space-${item.short_id}`} />}
     </RNView>
   );
 });
@@ -217,20 +218,26 @@ export function ItemMark({ item }: { item: ItemLine }) {
 }
 
 const styles = themedStyles((Theme) => StyleSheet.create({
-  row: { flexDirection: 'row', alignItems: 'center' },
-  press: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44, paddingVertical: 3 },
-  mark: { width: 16, alignItems: 'center' },
-  text: { flex: 1, minWidth: 0, gap: 1 },
-  title: { fontSize: 13.5, color: Theme.text, lineHeight: 18 },
+  row: { flexDirection: 'row', alignItems: 'flex-start' },
+  // 13pt above and below an 18pt first line make a one-line row 44pt, its mark, age and ⋯ centred on that line; a wrapped title grows the row downward.
+  press: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: 8, minHeight: 44, paddingVertical: 13 },
+  mark: { width: 16, height: 18, alignItems: 'center', justifyContent: 'center' },
+  text: { flex: 1, minWidth: 0, gap: 2 },
+  firstLine: { flexDirection: 'row', alignItems: 'baseline' },
+  title: { flex: 1, minWidth: 0, fontSize: 13.5, color: Theme.text, lineHeight: 18 },
   struck: { textDecorationLine: 'line-through' },
   meta: { fontSize: 12, color: Theme.textMuted, fontVariant: ['tabular-nums'] },
   small: { flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start', minHeight: 44 },
   fold: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' },
   foldPart: { flexDirection: 'row', alignItems: 'center' },
   shippingLine: { flexDirection: 'row', alignItems: 'center', minWidth: 0 },
-  shippingAge: { marginLeft: 8, flexShrink: 0 },
+  age: { marginLeft: 8, flexShrink: 0 },
+  /** The ⋯'s 44pt (PriorityParts More), held empty on a line without one. */
+  menuSpace: { width: 44 },
   timeline: { marginTop: 20 },
-  entry: { flexDirection: 'row', alignItems: 'center', gap: GAP },
+  entry: { flexDirection: 'row', alignItems: 'flex-start', gap: GAP },
+  /** The node centred on its line's first line (the row's 44pt band). */
+  entryNode: { height: 44, justifyContent: 'center' },
   entryLine: { flex: 1, minWidth: 0 },
   nothing: { paddingVertical: 10 },
 }));
