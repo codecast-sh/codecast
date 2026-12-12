@@ -99,9 +99,8 @@ export const CONVERSATION_FIELDS = {
   agent_type: { send: true, patch: true },
   // A staged "Rewind to here" in the session's checkout, reported by its daemon (treeSnapshots.reportRewindStaged).
   rewind_staged: { send: true },
-  // The priority this session serves and its milestone, as the pass mapped them (convex/priorityPassRun). The inbox's Priorities order reads them.
+  // The priority this session serves, as the pass or the person mapped it (convex/priorityPassRun). The inbox's Priorities order reads it.
   priority_id: { send: true },
-  priority_step_key: { send: true },
   // What a dormant pin waits on (`cast state --on`, contracts/waitingOn): server-written, read by the rows' under-lines.
   waiting_on: { send: true },
 } as const satisfies Record<string, ConversationFieldSpec>;

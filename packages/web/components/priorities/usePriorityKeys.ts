@@ -15,8 +15,6 @@ export type PriorityKeyHandlers = {
   next: Handler;
   prev: Handler;
   open: Handler;
-  resume: Handler;
-  start: Handler;
   search: Handler;
   escape: Handler;
 };
@@ -36,7 +34,7 @@ export function inRankHandle(active: Element | null): boolean {
   return !!active?.closest("[data-rank-handle]");
 }
 
-/** A focused control acts on Enter itself: a button, a link, a field, a role=button line (a milestone), a menu item, editable text. */
+/** A focused control acts on Enter itself: a button, a link, a field, a role=button line, a menu item, editable text. */
 export function keepsOwnEnter(active: Element | null): boolean {
   return !!active?.closest('button, a, input, textarea, select, [role="button"], [role="menuitem"], [contenteditable]:not([contenteditable="false"])');
 }
@@ -49,8 +47,6 @@ export function usePriorityKeys(active: boolean, h: PriorityKeyHandlers): void {
   useShortcutAction("priorities.next", here(walk(h.next)));
   useShortcutAction("priorities.prev", here(walk(h.prev)));
   useShortcutAction("priorities.open", here(enter(h.open)));
-  useShortcutAction("priorities.resume", here(h.resume));
-  useShortcutAction("priorities.start", here(h.start));
   useShortcutAction("priorities.search", here(h.search));
   useShortcutAction("priorities.escape", here(h.escape));
 }

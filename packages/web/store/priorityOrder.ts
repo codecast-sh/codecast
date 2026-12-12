@@ -2,8 +2,8 @@
 // of the viewer's priorities names its rank and title (priorityPlaceReader,
 // rankLabelOf); the Priorities view also sorts: each status section by the viewer's
 // priority a session serves, by its rank in whichever workspace holds it (the
-// active workspace's first on a tie, then the milestone's place in that
-// priority), every other session after, in the order it already had. A leaf (no store imports)
+// active workspace's first on a tie), every other session after, in the
+// order it already had. A leaf (no store imports)
 // so the store and the panel share it without a cycle.
 import { priorityPositions, type PriorityRow } from "@codecast/shared/contracts/priorities";
 import { workspaceFeatureEnabled } from "@codecast/shared/contracts";
@@ -11,20 +11,19 @@ import { isOpen } from "../lib/priorityFilters";
 import { activeWorkspaceKey, workspaceDisplayName, workspaceRefOf } from "../lib/workspaceScope";
 import { makeCollectionSig } from "./wakeSig";
 
-type PriorityLinked = { priority_id?: string | null; priority_step_key?: string | null };
-type RankedRow = Pick<PriorityRow, "_id" | "short_id" | "title" | "status" | "person_pos" | "ai_rank" | "last_active_at" | "user_id" | "workspace" | "steps" | "mine" | "counts">;
+type PriorityLinked = { priority_id?: string | null };
+type RankedRow = Pick<PriorityRow, "_id" | "short_id" | "title" | "status" | "person_pos" | "ai_rank" | "last_active_at" | "user_id" | "workspace" | "mine">;
 type Ranks = Map<string, number>;
 
 /** One of the viewer's active priorities with its rank, id and title, in any workspace they hold (convex priorityRanks.mine). */
 export type PriorityRankEntry = { _id: string; workspace: string; rank: number; short_id: string; title: string };
 
 /**
- * Where a session sits in the viewer's order: the priority's rank, its
- * milestone's index, and the priority's workspace when that is not the
- * active one (null when it is); with the priority's `pri-N` and title, which
- * its chip names.
+ * Where a session sits in the viewer's order: the priority's rank, and the
+ * priority's workspace when that is not the active one (null when it is);
+ * with the priority's `pri-N` and title, which its chip names.
  */
-export type PriorityPlace = { rank: number; step: number; workspace: string | null; shortId: string; title: string };
+export type PriorityPlace = { rank: number; workspace: string | null; shortId: string; title: string };
 
 /** A session's place, or null: no link, or no rank of the viewer's (a teammate's priority, one not active). */
 export type PriorityStanding = PriorityPlace | null;
@@ -46,20 +45,15 @@ export function prioritiesAnywhere(s: { teams?: readonly unknown[] | null }): bo
   return workspaceFeatureEnabled((s.teams ?? []) as never, null, "priorities");
 }
 
-/** The one reader of a session's priority link (the conversation's priority_id and priority_step_key). */
-export function sessionPriorityOf(s: PriorityLinked): { priorityId: string; stepKey: string | null } | null {
-  return s.priority_id ? { priorityId: s.priority_id, stepKey: s.priority_step_key ?? null } : null;
+/** The one reader of a session's priority link (the conversation's priority_id). */
+export function sessionPriorityOf(s: PriorityLinked): { priorityId: string } | null {
+  return s.priority_id ? { priorityId: s.priority_id } : null;
 }
 
 /** Every loaded open priority's position among its owner's open ones (1 = first), by _id, as /priorities numbers them (lib/priorities withLiveRanks): a completed one holds no rank. */
 export function priorityRanks(priorities: Record<string, RankedRow> | undefined): Ranks {
   return priorityPositions(Object.values(priorities ?? {}).filter(isOpen), (r) => String(r._id));
 }
-
-const stepOf = (row: RankedRow | undefined, stepKey: string | null) => {
-  const at = row && stepKey ? row.steps.findIndex((st) => st.key === stepKey) : -1;
-  return at < 0 ? Infinity : at;
-};
 
 /**
  * The standing reader the Priorities view sorts and labels by. The active
@@ -82,14 +76,14 @@ export function priorityPlaceReader(state: PriorityOrderState, { activeRowsLive 
     const row = state.priorities?.[link.priorityId];
     if (row && row.workspace === active && activeRowsLive) {
       const rank = String(row.user_id) === viewer ? ranks.get(String(row._id)) : undefined;
-      return rank == null ? null : { rank, step: stepOf(row, link.stepKey), workspace: null, shortId: row.short_id, title: row.title };
+      return rank == null ? null : { rank, workspace: null, shortId: row.short_id, title: row.title };
     }
     const entry = state.priorityRanks?.[link.priorityId];
     if (!entry) return null;
     // The server's rank still counts completed priorities, so a live loaded row's rank wins (none once completed); an unloaded one keeps the server's number.
     const rank = row && activeRowsLive && String(row.user_id) === viewer ? ranks.get(String(row._id)) : entry.rank;
     if (rank == null) return null;
-    return { rank, step: stepOf(row, link.stepKey), workspace: entry.workspace === active ? null : entry.workspace, shortId: entry.short_id, title: entry.title };
+    return { rank, workspace: entry.workspace === active ? null : entry.workspace, shortId: entry.short_id, title: entry.title };
   };
 }
 
@@ -125,14 +119,13 @@ export function rankTitle(label: NonNullable<PriorityRankLabel>, mark: Workspace
   return `Your priority #${label.rank}${label.title ? `: ${label.title}` : ""}${mark ? ` in ${mark.name}` : ""}`;
 }
 
-/** Stable: ranked rows by rank in any workspace, the active workspace's first on a tie, then by milestone; every other row after in its given order. */
+/** Stable: ranked rows by rank in any workspace, the active workspace's first on a tie; every other row after in its given order. */
 export function sortByPriority<T>(items: readonly T[], placeOf: (s: T) => PriorityStanding): T[] {
   const tier = (p: PriorityStanding) => (!p ? 2 : p.workspace ? 1 : 0);
   const keyed = items.map((s, i) => ({ s, i, p: placeOf(s) }));
   keyed.sort((a, b) =>
     (a.p && b.p ? a.p.rank - b.p.rank : 0)
     || tier(a.p) - tier(b.p)
-    || (a.p && b.p ? a.p.step - b.p.step : 0)
     || a.i - b.i);
   return keyed.map((k) => k.s);
 }
@@ -167,13 +160,13 @@ export function walkPick<T extends { _id: string }>(order: readonly T[], current
 }
 
 // What the order reads, as digests for a list's wake deps: each session's
-// link; each loaded priority's owner, what its rank is read from, its
-// milestone keys and what its chip names; each ranked entry; the viewer and
+// link; each loaded priority's owner, what its rank is read from and what
+// its chip names; each ranked entry; the viewer and
 // active workspace.
 const EMPTY = {};
-const sessionPriorityLinkSig = makeCollectionSig((s: PriorityLinked) => (s.priority_id ? `${s.priority_id}:${s.priority_step_key ?? ""}` : null));
+const sessionPriorityLinkSig = makeCollectionSig((s: PriorityLinked) => (s.priority_id ? s.priority_id : null));
 const priorityRowsSig = makeCollectionSig((p: RankedRow) =>
-  `${p.user_id}:${p.workspace}:${p.status}:${isOpen(p) ? 1 : 0}:${p.person_pos ?? ""}:${p.ai_rank ?? ""}:${p.last_active_at}:${p.steps.map((st) => st.key).join(",")}:${p.short_id}:${p.title}`);
+  `${p.user_id}:${p.workspace}:${p.status}:${isOpen(p) ? 1 : 0}:${p.person_pos ?? ""}:${p.ai_rank ?? ""}:${p.last_active_at}:${p.short_id}:${p.title}`);
 const priorityRankEntriesSig = makeCollectionSig((e: PriorityRankEntry) => `${e.workspace}:${e.rank}:${e.short_id}:${e.title}`);
 
 export function priorityOrderSig(s: PriorityOrderState): string {
