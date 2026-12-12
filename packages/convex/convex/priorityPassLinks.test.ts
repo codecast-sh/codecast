@@ -7,6 +7,8 @@ import type { Id } from "./_generated/dataModel";
 import type { MergePlan } from "./lib/priorityPass";
 import { DAY, H, pass, proposal, stubModel, world } from "./priorityPassRun.testkit";
 import { personChosePriority } from "./lib/priorityTaskTier";
+import { hashToken } from "./apiTokens";
+import { api } from "./_generated/api";
 
 setDefaultTimeout(60_000);
 
@@ -313,6 +315,17 @@ describe("what the pass never re-tiers", () => {
     expect(live.status).toBe("active");
     // Its one critical task is done: so is it, and nothing is left to wake for.
     expect([later.status, later.done_at, later.snoozed_until]).toEqual(["done", 5, undefined]);
+  });
+
+  test("`cast task create -p high` from a person's terminal is the person's choice; from a session it is the agent's", async () => {
+    const w = await world();
+    const token = "cc_test_terminal_create";
+    await w.t.run(async (ctx) => ctx.db.insert("api_tokens", { user_id: w.ana, token_hash: await hashToken(token), name: "cli", created_at: 1, last_used_at: 1 } as any));
+    // The bodies the CLI sends (cli/src/sessionIdentity workOriginStamp): a terminal with no session, then an agent's session.
+    const terminal = await w.t.mutation(api.tasks.create, { api_token: token, title: "From the terminal", priority: "high", source: "human" } as any);
+    const agent = await w.t.mutation(api.tasks.create, { api_token: token, title: "From a session", priority: "high", source: "agent", conversation_id: w.teamConv } as any);
+    const chose = (short: string) => w.t.run(async (ctx) => personChosePriority(ctx, (await ctx.db.query("tasks").withIndex("by_short_id", (q) => q.eq("short_id", short)).first())!));
+    expect([await chose(terminal.short_id), await chose(agent.short_id)]).toEqual([true, false]);
   });
 
   test("a person's priority edit counts however much history came after it", async () => {
