@@ -2,7 +2,7 @@
 // store's priority rows (their items come from convex priorities.list), the
 // history answer (typing per day) and the inbox's live session states.
 // Nothing here is stored: each item's live state, the ten days of typing.
-import type { PriorityHistory, PriorityItem, PriorityItemState, PriorityRow } from "@codecast/shared/contracts/priorities";
+import { isCriticalTask, type PriorityHistory, type PriorityItem, type PriorityItemState, type PriorityRow } from "@codecast/shared/contracts/priorities";
 import { orderItems } from "@codecast/shared/contracts/priorityDerive";
 import type { SessionStatus } from "./sessionStatus";
 import type { DrawnMark } from "../store/inboxMark";
@@ -72,10 +72,12 @@ export type ItemLine = PriorityItem & {
  * A session's row mark: its inbox's mark (Done's check, the stash tray, an
  * error), else its own state's, except that a settled one (Done or Closed)
  * whose work reached main draws done, so shipped work never reads as merely
- * closed.
+ * closed, and Needs you shows only on a line that sorts as needs you (one
+ * that asks no one the viewer answers for sorts, and reads, idle).
  */
-export function sessionRowStatus(s: { mark?: SessionStatus; session_state: SessionStatus; shipped?: boolean }): { mark: SessionStatus; shipped: boolean } {
-  const mark = s.mark ?? s.session_state;
+export function sessionRowStatus(s: { mark?: SessionStatus; session_state: SessionStatus; shipped?: boolean; state?: PriorityItemState }): { mark: SessionStatus; shipped: boolean } {
+  const own = s.mark ?? s.session_state;
+  const mark = own === "needs_you" && s.state != null && s.state !== "needs_you" ? "idle" : own;
   const shipped = !!s.shipped && (mark === "done" || mark === "killed");
   return { mark: shipped ? "done" : mark, shipped };
 }
@@ -198,3 +200,20 @@ export const LIST_ITEMS = 5;
 
 /** The open items a list row draws: the first LIST_ITEMS, best first. */
 export const listedItems = (m: Pick<PriorityModel, "open">): ItemLine[] => (m.open.length > LIST_ITEMS ? m.open.slice(0, LIST_ITEMS) : m.open);
+
+/** An item on the critical path: a critical task, or a session standing for one. */
+export function onCriticalPath(item: PriorityItem): boolean {
+  if (item.kind === "task") return item.critical;
+  return item.kind === "session" && !!item.task_priority && isCriticalTask({ priority: item.task_priority, status: item.task_status ?? "" });
+}
+
+const criticalMemo = new WeakMap<PriorityModel, PriorityModel>();
+/** The model with only its critical-path items: what a Completed timeline entry opens to ("N critical tasks"). Both apps. */
+export function criticalModel(m: PriorityModel): PriorityModel {
+  let out = criticalMemo.get(m);
+  if (!out) {
+    out = { ...m, open: m.open.filter(onCriticalPath), done: m.done.filter(onCriticalPath) };
+    criticalMemo.set(m, out);
+  }
+  return out;
+}
