@@ -142,6 +142,18 @@ describe('the Needs you block', () => {
     expect(header).toMatchObject({ kind: 'header', count: 1 + cards + rows });
   });
 
+  test('past a couple, the decisions stack into one line that leads with the first in queue order, and still count each', () => {
+    const queue = ['d1', 'd2', 'd3', 'd4'].map((k, i) => decision(k, `s${i}`));
+    const items = needsYouItems({ decisions: queue, asking: [], rows: [session('c')] });
+    expect(kinds(items)).toEqual(['header:5', 'decisions:mine', 'row:c']);
+    expect(items[1]).toMatchObject({ kind: 'decisions', count: 4, next: { key: 'd1' } });
+  });
+
+  test('a long run held by leads stacks the same way under its heading', () => {
+    const held = ['d1', 'd2', 'd3'].map((k) => ({ ...decision(k, 'b'), heldByRole: true }) as QueueItem);
+    expect(kinds(needsYouItems({ decisions: held, asking: [], rows: [] }))).toEqual(['header:3', 'decisions:with_lead']);
+  });
+
   test('with nothing waiting there is no block', () => {
     expect(needsYouItems({ decisions: [], asking: [], rows: [] })).toEqual([]);
   });
