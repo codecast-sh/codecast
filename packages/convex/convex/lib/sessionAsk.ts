@@ -221,21 +221,43 @@ export interface AskRead {
  * numbers for its head and counts its tail back from the end (-1 is the
  * last), the same numbering `cast read -n` uses on a long session.
  */
+/**
+ * Heap the scan may hold in lines. An action runs in 64 MB, and a held line
+ * costs about 650 bytes of object and arrays plus its text (measured: 934
+ * bytes for a 283-character line), so a 72k-message session's lines alone
+ * came to about 67 MB and the action died out of memory. Past this the read
+ * loses a stretch of its middle, the same as when it runs out of steps.
+ */
+export const ASK_HELD_BYTES = 24_000_000;
+
+/** A held line's heap, over-estimated: object and arrays, and two bytes a character. */
+export function heldLineBytes(l: AskScanLine): number {
+  let chars = l.id.length + l.text.length;
+  for (const s of l.tools) chars += s.length;
+  for (const s of l.results) chars += s.length;
+  for (const s of l.files) chars += s.length;
+  return 700 + 2 * chars;
+}
+
 export async function readSession(
   step: AskScanStepFn,
-  budget: { maxSteps: number; maxMs: number; now?: () => number },
+  budget: { maxSteps: number; maxMs: number; maxBytes?: number; now?: () => number },
 ): Promise<AskRead> {
   const now = budget.now ?? Date.now;
+  const maxBytes = budget.maxBytes ?? ASK_HELD_BYTES;
   const started = now();
   let steps = 0;
+  let held = 0;
+  const hold = (ls: AskScanLine[]) => { for (const l of ls) held += heldLineBytes(l); };
   const tail: AskScanLine[] = [];
   let cursor: AskCursor | undefined;
   let tailDone = false;
   // The tail stops at half the budget so the start is always read too.
-  while (!tailDone && steps < Math.max(1, Math.floor(budget.maxSteps / 2)) && now() - started < budget.maxMs / 2) {
+  while (!tailDone && steps < Math.max(1, Math.floor(budget.maxSteps / 2)) && now() - started < budget.maxMs / 2 && held < maxBytes / 2) {
     const page = await step({ order: "desc", after: cursor });
     steps++;
     tail.push(...page.lines);
+    hold(page.lines);
     cursor = page.cursor;
     tailDone = !page.cursor;
   }
@@ -252,9 +274,10 @@ export async function readSession(
     const page = await step({ order: "asc", after, stop_after: boundary });
     steps++;
     for (const l of page.lines) if (!tailIdsAtBoundary.has(l.id)) head.push(l);
+    hold(page.lines);
     after = page.cursor;
     met = !page.cursor || !!page.reached;
-  } while (!met && steps < budget.maxSteps && now() - started < budget.maxMs);
+  } while (!met && steps < budget.maxSteps && now() - started < budget.maxMs && held < maxBytes);
 
   tail.reverse();
   if (met) return { lines: number([...head, ...tail]), complete: true, headLines: 0, tailLines: 0 };

@@ -5,6 +5,8 @@ import {
   citedLines,
   citationTargets,
   readSession,
+  heldLineBytes,
+  ASK_HELD_BYTES,
   type AskCursor,
   type AskScanLine,
   type AskScanStepFn,
@@ -291,6 +293,42 @@ describe("readSession", () => {
     expect(read.tailLines).toBe(20);
     expect(read.headLines).toBeGreaterThan(0);
     expect(clock).toBeLessThanOrEqual(5000);
+  });
+});
+
+describe("readSession's held-bytes budget", () => {
+  test("a session whose lines outweigh the budget keeps its end and start and marks the middle unread", async () => {
+    const { step } = fakeSession(1000, 10);
+    const perLine = heldLineBytes({ ...line(0, { text: "r500" }), id: "r500", creation_time: 0 });
+    // Room for about 60 lines: the tail stops after 30, the start after 30 more.
+    const read = await readSession(step, { maxSteps: 300, maxMs: 1e9, maxBytes: perLine * 60 });
+    expect(read.complete).toBe(false);
+    expect(read.tailLines).toBeLessThanOrEqual(40);
+    expect(read.headLines).toBeGreaterThan(0);
+    expect(read.lines.length).toBeLessThanOrEqual(80);
+    expect(read.lines[read.lines.length - 1].text).toBe("r1000");
+    expect(read.lines[0].text).toBe("r1");
+  });
+
+  test("by default a whale is bounded: 72k average lines are not all held", async () => {
+    // The line jx7d8av's scan averaged (283 characters), which ran the action out of 64 MB.
+    const avg = { ...line(0, { text: "x".repeat(283) }), id: "j".repeat(32), creation_time: 0 };
+    expect(heldLineBytes(avg) * 72_000).toBeGreaterThan(ASK_HELD_BYTES);
+    const rows = Array.from({ length: 72_000 }, (_, i) => ({ ...avg, id: `m${i}`, creation_time: i }));
+    let served = 0;
+    const step: AskScanStepFn = async ({ order, after }) => {
+      const ordered = order === "asc" ? rows : [...rows].reverse();
+      const start = after ? ordered.findIndex((r) => r.creation_time === after.creation_time) + after.skip : 0;
+      const lines = ordered.slice(start, start + 3000);
+      served += lines.length;
+      const last = lines[lines.length - 1];
+      return { lines, cursor: start + 3000 < ordered.length ? { creation_time: last.creation_time, skip: 1 } : undefined };
+    };
+    const read = await readSession(step, { maxSteps: 300, maxMs: 1e9 });
+    expect(read.complete).toBe(false);
+    const heldBytes = read.lines.reduce((n, l) => n + heldLineBytes({ ...l, creation_time: 0 }), 0);
+    expect(heldBytes).toBeLessThan(ASK_HELD_BYTES + 3000 * heldLineBytes(avg));
+    expect(served).toBeLessThan(72_000);
   });
 });
 
