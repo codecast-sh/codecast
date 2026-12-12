@@ -317,6 +317,23 @@ describe("what the pass never re-tiers", () => {
     expect([later.status, later.done_at, later.snoozed_until]).toEqual(["done", 5, undefined]);
   });
 
+  test("applying links to a done priority makes none of its new tasks", async () => {
+    const w = await world();
+    await task(w, "ct-101", { priority: "high", status: "done", closed_at: 5 });
+    await w.t.run(async (ctx) => ctx.db.insert("priorities", {
+      user_id: w.ana, workspace: w.team, short_id: "pri-1", title: "Shipped", summary: "", status: "done", done_at: 5,
+      refs: [{ kind: "task", id: "ct-101", by: "pass" }], first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1,
+    } as any));
+    const plan: MergePlan = {
+      creates: [], updates: [], merges: [], sessions: [], unmap: [], notes: [], rewritten: [],
+      links: [{ priority: "pri-1", tasks: [], plans: [], new_tasks: [{ title: "Polish the docs", critical: true }] }],
+    };
+    await w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m", plan });
+    expect(await w.t.run((ctx) => ctx.db.query("tasks").filter((q) => q.eq(q.field("source"), "priority_pass")).collect())).toEqual([]);
+    const [row] = await w.priorities();
+    expect([row.status, row.refs?.map((r: any) => r.id)]).toEqual(["done", ["ct-101"]]);
+  });
+
   test("`cast task create -p high` from a person's terminal is the person's choice; from a session it is the agent's", async () => {
     const w = await world();
     const token = "cc_test_terminal_create";
