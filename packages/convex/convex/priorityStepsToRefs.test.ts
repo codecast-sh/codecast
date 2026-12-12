@@ -294,4 +294,27 @@ describe("priorityStepsToRefs", () => {
     expect(real).toMatchObject({ done_at_moved: 1 });
     expect([(await get(t, later)).done_at, (await get(t, held)).done_at]).toEqual([NOW - H, NOW - 5 * H]);
   });
+
+  test("a milestone's unfiled session is mapped onto no priority the person holds, and the skip is counted", async () => {
+    const t = convexTest(schema, allModules);
+    const ids = await t.run(async (ctx) => {
+      const ada = await ctx.db.insert("users", { name: "Ada" } as any);
+      const row = (short_id: string, fields: Record<string, unknown>, session: string) => ctx.db.insert("priorities", {
+        user_id: ada, workspace: `user:${ada}`, short_id, title: short_id, summary: "", status: "active",
+        steps: [step("s1", [{ kind: "session", id: session }])], step_key_max: 1,
+        first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW, session_count: 0, ...fields,
+      } as any);
+      await row("pri-1", { status: "set_aside" }, "jx7one");
+      await row("pri-2", { status: "done", status_set_by: "person", done_at: NOW }, "jx7two");
+      await row("pri-3", { status: "done", archived: true, done_at: NOW }, "jx7thr");
+      const open = await row("pri-4", { ai_rank: 1 }, "jx7four");
+      return { open, one: await insertConv(ctx, ada, "jx7one"), two: await insertConv(ctx, ada, "jx7two"), three: await insertConv(ctx, ada, "jx7thr"), four: await insertConv(ctx, ada, "jx7four") };
+    });
+    const [dry] = await runAll(t, true);
+    expect(dry).toMatchObject({ sessions_mapped: 1, sessions_held_skipped: 3 });
+    const [real] = await runAll(t, false);
+    expect(real).toMatchObject({ sessions_mapped: 1, sessions_held_skipped: 3 });
+    for (const id of [ids.one, ids.two, ids.three]) expect((await get(t, id)).priority_id).toBeUndefined();
+    expect((await get(t, ids.four)).priority_id).toEqual(ids.open);
+  });
 });

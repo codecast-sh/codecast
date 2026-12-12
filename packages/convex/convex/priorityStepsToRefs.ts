@@ -9,8 +9,10 @@
 // (priorityDerive attributePlans) and in its workspace becomes a plan ref by "pass". A milestone's
 // session ref whose conversation (the owner's own) is on no priority is mapped
 // to this one, as the pass would have, unless the person said it is not part
-// of this priority, it sits in another workspace, the priority is merged, or it
-// is one the lists hide or nobody typed in (a worker's, a subagent's, a machine's). Then `steps` and `step_key_max` are
+// of this priority, it sits in another workspace, the priority is merged or
+// the person holds it (set aside, or done by them or hidden: counted as
+// `sessions_held_skipped`), or it is one the lists hide or nobody typed in (a
+// worker's, a subagent's, a machine's). Then `steps` and `step_key_max` are
 // unset and its critical path settles (lib/priorityLinks settleStatus): an
 // active priority whose linked high and urgent tasks are all done becomes
 // done, and its counts are written. One already done stays done: it never had
@@ -41,7 +43,7 @@ import { internalMutation } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { attributePlans, type PlanFacts } from "@codecast/shared/contracts/priorityDerive";
-import { pathStatus, type PriorityLinkRef } from "@codecast/shared/contracts/priorities";
+import { pathStatus, personHeld, type PriorityLinkRef } from "@codecast/shared/contracts/priorities";
 import { criticalPathOf, movedDoneAt, settleStatus } from "./lib/priorityLinks";
 import { stepTaskRefs } from "./lib/priorityRefs";
 import { moveSessionCount } from "./lib/prioritySessionCount";
@@ -118,7 +120,7 @@ export const run = internalMutation({
     }
 
     const page = await ctx.db.query("priorities").paginate({ cursor, numItems: pageSize });
-    const counts = { priorities_read: page.page.length, priorities_written: 0, task_refs: 0, plan_refs: 0, sessions_mapped: 0, finishes: 0, would_reopen: 0, done_at_moved: 0, legacy_person_active: 0 };
+    const counts = { priorities_read: page.page.length, priorities_written: 0, task_refs: 0, plan_refs: 0, sessions_mapped: 0, finishes: 0, would_reopen: 0, done_at_moved: 0, legacy_person_active: 0, sessions_held_skipped: 0 };
     // A dry run writes no priority_id, so a session two priorities' milestones name counts once (the first, as a real run maps it).
     const mapped = new Set<string>();
     const visibility = sessionVisibility(ctx);
@@ -141,6 +143,11 @@ export const run = internalMutation({
         if ((await visibility.workspaceOf(conv)) !== p.workspace) continue;
         // Only a session the lists show and the person typed in, as the pass maps: never a worker's, a subagent's or a machine's.
         if (!personDriven(conv) || !(await personTyped(ctx, conv))) continue;
+        // Never onto one the person holds, as the pass files: a session filed there leaves the active list.
+        if (personHeld(p)) {
+          counts.sessions_held_skipped++;
+          continue;
+        }
         mapped.add(String(conv._id));
         counts.sessions_mapped++;
         if (!dryRun) {
