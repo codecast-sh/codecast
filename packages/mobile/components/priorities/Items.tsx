@@ -192,7 +192,8 @@ const ItemRow = memo(function ItemRow({ row, item, now, own, quiet, dated }: { r
         accessibilityLabel={itemLabel(item, title, now)}
         testID={`priorities-item-open-${item.short_id}`}
       >
-        <RNView style={styles.mark}><ItemMark item={item} /></RNView>
+        {/* A timeline row's mark is its spine node (done or closed), as on the Completed timeline: one mark a row. */}
+        {!dated && <RNView style={styles.mark}><ItemMark item={item} /></RNView>}
         {/* The title is whole, wrapping when it does not fit; its age sits at the right of its first line, and a shipping change's line under it. */}
         <RNView style={styles.text}>
           <RNView style={styles.firstLine}>
