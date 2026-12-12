@@ -98,7 +98,7 @@ export const run = internalMutation({
             return finish({ done: false, cursor, resume: at });
           }
           counts.released++;
-          if (!dryRun) await move(conv, undefined, undefined);
+          if (!dryRun) await move(conv, undefined);
         }
         if (sessions.length < SESSION_PAGE) break;
         after = sessions[sessions.length - 1]._creationTime;
@@ -107,16 +107,17 @@ export const run = internalMutation({
       // or the milestone keeps showing it as linked (priorityRead stepReach).
       const p: Doc<"priorities"> | null = await ctx.db.get(listed._id);
       if (p) {
+        const steps = p.steps ?? [];
         const named = new Map<string, boolean>();
-        for (const s of p.steps) for (const r of s.refs) {
+        for (const s of steps) for (const r of s.refs) {
           if (r.kind !== "session" || named.has(r.id)) continue;
           const conv: Doc<"conversations"> | null = await findConversationByAnyRefWhere(ctx, r.id, (c: Doc<"conversations">) => String(c.user_id) === String(p.user_id), (c: Doc<"conversations">) => c._creationTime);
           named.set(r.id, !!conv && !(await keeps(ctx, conv)));
         }
-        const dropped = p.steps.reduce((n, s) => n + s.refs.filter((r) => r.kind === "session" && named.get(r.id)).length, 0);
+        const dropped = steps.reduce((n, s) => n + s.refs.filter((r) => r.kind === "session" && named.get(r.id)).length, 0);
         if (dropped) {
           counts.refs_dropped += dropped;
-          if (!dryRun) await ctx.db.patch(p._id, { steps: p.steps.map((s) => ({ ...s, refs: s.refs.filter((r) => !(r.kind === "session" && named.get(r.id))) })), updated_at: Date.now() });
+          if (!dryRun) await ctx.db.patch(p._id, { steps: steps.map((s) => ({ ...s, refs: s.refs.filter((r) => !(r.kind === "session" && named.get(r.id))) })), updated_at: Date.now() });
         }
       }
       counts.priorities++;

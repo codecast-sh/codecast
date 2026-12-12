@@ -173,9 +173,7 @@ import {
   toggleFavoriteWithRevision,
 } from "./favoriteViewWrites";
 import { formatSlugAsTitle, generateShareToken, isNonEmptyMessage } from "./lib/conversationBasics";
-import { inheritLink, mappedMilestone, sessionEvidence, unnamedMilestone, type ServesOutcome } from "./lib/priorityLinks";
-import { askRecheck } from "./lib/priorityRecheck";
-import { personDriven, prioritiesOn, prioritiesPossibleFor } from "./lib/priorityPassSchedule";
+import { inheritLink } from "./lib/priorityLinks";
 import { askClassifier } from "./lib/priorityClassifierHook";
 import { parseServesHint } from "@codecast/shared/contracts/priorities";
 import { stageTextAlert } from "./lib/textRail";
@@ -12476,7 +12474,7 @@ export async function performSetThreadState(
   serves?: string,
   // What a dormant pin waits on (`--on`); every other pin clears the wait, since the words that declared it are gone.
   waitingOn: WaitingOnTarget | null = null,
-): Promise<{ at: number; resurfaced: boolean; serves_outcome?: ServesOutcome | null }> {
+): Promise<{ at: number; resurfaced: boolean }> {
   const at = Date.now();
   await writeWaitingOn(ctx, conv, waitingOn);
   await ctx.db.patch(conv._id, {
@@ -12496,14 +12494,9 @@ export async function performSetThreadState(
   const newServes = !changed && !!serves && (serves !== (await ctx.db.query("thread_state_events").withIndex("by_conversation_at", (q) => q.eq("conversation_id", conv._id)).order("desc").first())?.serves);
   if (changed || newServes) {
     await ctx.db.insert("thread_state_events", { conversation_id: conv._id, user_id: conv.user_id, at, text, status, ...(serves ? { serves } : {}) });
-    // A first pin places the session under a milestone, or asks again after a "new" (lib/priorityClassifierHook).
+    // A first pin places the session on a priority, or asks again after a "new" (lib/priorityClassifierHook).
     await askClassifier(ctx, conv, "pin");
   }
-  // A pin declaring done is evidence for the milestone the session is mapped to (lib/priorityLinks).
-  const serves_outcome = status === "done" ? await sessionEvidence(ctx, conv, at, serves) : null;
-  // A new done pin on a milestone the pass judges asks for it to be judged again (lib/priorityRecheck), once per burst,
-  // never for a re-pin of the same words, nor a worker's, station's, role's or trigger's pin.
-  if (status === "done" && (changed || newServes) && personDriven(conv)) await askRecheck(ctx, conv, { kind: "done_pin", at });
   // A `blocked` declaration from a HIDDEN session is a claim on the user's
   // eyes — the same claim `cast trigger complete --needs-attention` makes,
   // cleared the same way (agentTasks.completeTaskRun). If the session is
@@ -12553,7 +12546,7 @@ export async function performSetThreadState(
   // worktree (subagentFleet.ts).
   const outcome = outcomeOfDeclaration(status);
   if (outcome && conv.parent_conversation_id) await subagentEnded(ctx, conv, outcome);
-  return { at, resurfaced, serves_outcome };
+  return { at, resurfaced };
 }
 
 export const setThreadState = mutation({
@@ -12565,7 +12558,7 @@ export const setThreadState = mutation({
     // common truth for a state written mid-session.
     status: v.optional(v.string()),
     result: v.optional(v.string()),
-    // `cast state --serves pri-N/sK`: a hint the priorities pass reads, never a link.
+    // `cast state --serves pri-N`: a hint the priorities pass reads, never a link. An older CLI's "pri-N/sK" is taken as pri-N.
     serves: v.optional(v.string()),
     // `cast state --status dormant --on <ref>`: what the session waits on
     // (lib/waitingOn.ts). A pin without it clears the wait.
@@ -12583,7 +12576,7 @@ export const setThreadState = mutation({
       : await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
     const serves = args.serves === undefined ? undefined : parseServesHint(args.serves);
-    if (serves === null) throw new Error(`"${args.serves}" is not a priority or milestone (pri-N or pri-N/sK, like pri-3/s2)`);
+    if (serves === null) throw new Error(`"${args.serves}" is not a priority (pri-N, like pri-3)`);
 
     const conv = await findConversationByAnyRefWhere(ctx, args.session, (c) =>
       c.user_id?.toString() === userId.toString() ||
@@ -12613,19 +12606,9 @@ export const setThreadState = mutation({
     if (args.ask !== undefined && args.on === undefined) throw new Error("--ask goes with a wait on a person: --on @handle --ask \"<question>\"");
     const ask = args.ask !== undefined ? { question: args.ask, options: args.options ?? [] } : undefined;
     const waitingOn = args.on !== undefined ? await resolveWaitingOn(ctx, userId, conv, args.on, ask) : null;
-    // Only the session's runner speaks for its milestone: a co-owner's pin names none, closes none and is told of none.
+    // Only the session's runner speaks for what it serves: a co-owner's pin names nothing.
     const runner = String(conv.user_id) === String(userId);
-    const { at, resurfaced, serves_outcome } = await performSetThreadState(ctx, conv, text, status, threadStateResultOf(args.result), runner ? serves : undefined, waitingOn);
-    // A done pin that names no milestone closes none: the CLI says which one this session works, and how to name it.
-    // Milestone replies only where priorities is on: where the session's priority is, or, on none yet, where the session could count.
-    const held = conv.priority_id ? ((await ctx.db.get(conv.priority_id as Id<"priorities">)) as Doc<"priorities"> | null) : null;
-    const priorities = runner && status === "done" && (held ? await prioritiesOn(ctx, held.workspace) : await prioritiesPossibleFor(ctx, conv));
-    const milestone = priorities && !serves ? await unnamedMilestone(ctx, conv) : null;
-    // One that names another milestone than the session's closes none either: the CLI says so.
-    const mapped = priorities && serves ? await mappedMilestone(ctx, conv) : null;
-    const serves_mismatch = mapped && mapped !== serves ? { serves, milestone: mapped } : null;
-    // One from a session on no milestone yet is kept: it counts once a link or the pass puts the session there (lib/priorityLinks replayDonePin).
-    const serves_unlinked = priorities && serves && !mapped ? { serves } : null;
+    const { at, resurfaced } = await performSetThreadState(ctx, conv, text, status, threadStateResultOf(args.result), runner ? serves : undefined, waitingOn);
     return {
       ok: true as const, short_id: shortId, cleared: false as const, state: text, status, previous_state: previous, at, resurfaced,
       // Still stashed after this pin: the agent is told it runs out of sight (cast state).
@@ -12633,10 +12616,6 @@ export const setThreadState = mutation({
       ...(waitingOn ? { waiting_on: waitingOn } : {}),
       // A person's wait: the card that went to them (`cast decide` short id).
       ...(waitingOn?.decision_id ? { asked: { short_id: ((await ctx.db.get(waitingOn.decision_id)) as Doc<"session_decisions"> | null)?.short_id ?? null, person: waitingOn.ref } } : {}),
-      ...(milestone ? { milestone } : {}), ...(serves_mismatch ? { serves_mismatch } : {}), ...(serves_unlinked ? { serves_unlinked } : {}),
-      // A pin naming its milestone that closed nothing says why.
-      ...(serves_outcome && "refused" in serves_outcome ? { serves_refused: { serves, reason: serves_outcome.refused } } : {}),
-      ...(serves_outcome && "decided_by" in serves_outcome ? { serves_decided_by: serves_outcome.decided_by } : {}),
     };
   },
 });

@@ -69,7 +69,7 @@ export const run = internalMutation({
             return finish({ done: false, cursor, resume: at });
           }
           counts.released++;
-          if (!dryRun) await move(conv, undefined, undefined);
+          if (!dryRun) await move(conv, undefined);
         }
         if (sessions.length < SESSION_PAGE) break;
         after = sessions[sessions.length - 1]._creationTime;

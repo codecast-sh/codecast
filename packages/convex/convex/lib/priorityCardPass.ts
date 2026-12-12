@@ -6,10 +6,9 @@
 // card.
 
 import type { PriorityCard, PriorityCardGroup, PriorityChange, PriorityEvidence } from "@codecast/shared/contracts/priorityCard";
-import type { PriorityPassOutput, PriorityStep } from "@codecast/shared/contracts/priorities";
+import type { PriorityPassOutput } from "@codecast/shared/contracts/priorities";
 import { findQuote, mergeRows } from "./priorityCard";
 import { mergePriorities, type MergePlan, type PriorityPassInput } from "./priorityPass";
-import { matchSteps, repeatsDropped } from "./priorityPassSteps";
 
 /**
  * Each merge row with its evidence: the survivor's `why` in the reply, each
@@ -76,10 +75,6 @@ function targetsOf(input: PriorityPassInput, output: PriorityPassOutput): string
  * its merges, written exactly as a run without the experiment writes a reply.
  * Nothing of a merge happens before it is accepted:
  * - the absorbed priority is left as it is;
- * - a survivor proposes none of the milestones it would carry from it: each
- *   proposed milestone the full plan matched to one of the absorbed one's
- *   (the same matcher, matchSteps, over the same pool), and each new one
- *   repeating a milestone the person dropped there;
  * - a session the reply puts on the survivor while it sits on the absorbed
  *   priority stays there (one it moves anywhere else moves).
  * A new priority that would absorb one is created now, as it is without the
@@ -95,15 +90,9 @@ export function planWithoutMerges(input: PriorityPassInput, output: PriorityPass
     const { merges: _, ...rest } = prop;
     const absorbed = prop.merges.filter((id) => into.get(id) === target).map((id) => byId.get(id)!);
     if (!absorbed.length) return rest;
-    const ownerOf = new Map<PriorityStep, string>();
-    for (const a of absorbed) for (const s of a.steps) ownerOf.set(s, a.short_id);
-    const pool = [...(byId.get(target)?.steps ?? []), ...ownerOf.keys()];
-    const matched = matchSteps(pool, prop.steps, pool.map((s) => ownerOf.get(s) ?? target), target);
-    const droppedThere = [...ownerOf.keys()].filter((s) => s.dropped);
+    // pl-1199 wave 2: the pass still proposes milestones; nothing matches them to the absorbed priority's any more.
     const waiting = new Set(absorbed.flatMap((a) => a.sessions.map((s) => s.id)));
-    const steps = prop.steps
-      .filter((s, k) => !(matched[k] && ownerOf.has(matched[k]!)) && !(!matched[k] && droppedThere.some((d) => repeatsDropped(d.title, s.title))))
-      .map((s) => ({ ...s, refs: s.refs.filter((r) => !(r.kind === "session" && waiting.has(r.id))) }));
+    const steps = prop.steps.map((s) => ({ ...s, refs: s.refs.filter((r) => !(r.kind === "session" && waiting.has(r.id))) }));
     return { ...rest, steps, sessions: prop.sessions.filter((s) => !waiting.has(s.session)) };
   });
   return mergePriorities(input, { ...output, priorities });
