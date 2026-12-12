@@ -301,24 +301,26 @@ export function paintPriorityDone(row: PriorityRow, now: number, abandon = false
   row.ai_rank = null;
 }
 
-/** The undo of the person's Mark done: the status and place it had (convex priorityWrite doUndoPriorityDone). */
+/** The undo of the person's Mark done or Close: the status, place and snooze it had (convex priorityWrite doUndoPriorityDone). */
 export function paintUndoPriorityDone(row: PriorityRow, prior: PriorDone): void {
   row.status = prior.status;
   row.status_set_by = prior.status_set_by ?? "pass";
   row.person_pos = prior.person_pos ?? null;
   row.ai_rank = prior.ai_rank ?? null;
+  row.snoozed_until = prior.snoozed_until;
   row.done_at = null;
   row.abandoned = undefined;
 }
 
 /** What Mark done replaces on `row`, for its undo; null for a row it cannot take back (already done). */
-export function priorDoneOf(row: Pick<PriorityRow, "status" | "status_set_by" | "person_pos" | "ai_rank">): PriorDone | null {
+export function priorDoneOf(row: Pick<PriorityRow, "status" | "status_set_by" | "person_pos" | "ai_rank" | "snoozed_until">): PriorDone | null {
   if (row.status !== "active" && row.status !== "quiet" && row.status !== "set_aside") return null;
   return {
     status: row.status,
     ...(row.status_set_by === "person" ? { status_set_by: "person" as const } : {}),
     ...(row.person_pos != null ? { person_pos: row.person_pos } : {}),
     ...(row.ai_rank != null ? { ai_rank: row.ai_rank } : {}),
+    ...(row.snoozed_until != null ? { snoozed_until: row.snoozed_until } : {}),
   };
 }
 
