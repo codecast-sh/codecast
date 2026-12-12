@@ -257,7 +257,7 @@ cast migrate start --to <host> --label rollout   # Move sessions between machine
 ### Tasks and plans
 
 ```bash
-cast task create "Fix auth bug" -p high
+cast task create "Fix auth bug"
 cast task start <id>              # Claim it (add --spawn to hand it to a fresh agent)
 cast task done <id> -m "Fixed by adding guard"
 cast plan create "Auth Overhaul" -g "Replace old auth middleware"
