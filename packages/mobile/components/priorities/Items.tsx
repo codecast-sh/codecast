@@ -75,7 +75,8 @@ export const ItemList = memo(function ItemList({ model, now, own, limit, foldDon
   const toggles = { done: [doneOpen, setDoneOpen], low: [lowOpen, setLowOpen] } as const;
   // One fold line: "15 more" to the screen, then the counts that open in place: "15 more, 59 done, 13 low priority".
   // The chevron marks the counts as opening in place, so it leads the line only when a count does: after
-  // "N more" it would read as a separator.
+  // "N more" it would read as a separator. A count's button names itself, so VoiceOver reads its words, never the
+  // chevron's icon-font glyph.
   const parts: Array<[string, ReactNode]> = [];
   if (fold.more > 0 || (fold.cut && limit != null)) {
     parts.push(['more', <Small label={fold.more > 0 ? `${fold.more} more` : 'More on its screen'} onPress={openPriority} testID={`priorities-items-more-${row.short_id}`} />]);
@@ -87,10 +88,11 @@ export const ItemList = memo(function ItemList({ model, now, own, limit, foldDon
         onPress={() => setOpen((o) => !o)}
         style={styles.small}
         accessibilityRole="button"
+        accessibilityLabel={label}
         accessibilityState={{ expanded: open }}
         testID={`priorities-items-${key}-${row.short_id}`}
       >
-        {i === 0 && parts.length === 0 && <Feather name={open ? 'chevron-down' : 'chevron-right'} size={12} color={Theme.textDim} accessibilityElementsHidden importantForAccessibility="no" />}
+        {i === 0 && parts.length === 0 && <Feather name={open ? 'chevron-down' : 'chevron-right'} size={12} color={Theme.textDim} />}
         <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.meta}>{label}</RNText>
       </TouchableOpacity>
     )]);
