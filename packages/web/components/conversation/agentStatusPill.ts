@@ -1,4 +1,4 @@
-import { isHostedAgentType } from "@codecast/shared/contracts";
+import { isHostedAgentType, type WorkState } from "@codecast/shared/contracts";
 
 /** `quiet`: a resting state the runner pill already shows, so the header
  *  draws only the dot and keeps the word in its hover. */
@@ -30,13 +30,18 @@ const DISCONNECTED: StatusPillSpec = { tone: "text-sol-text-dim/60", dot: "bg-so
  * says so, and the daemon lifts the park on send). A disconnected session
  * shows its pending delivery or "Disconnected"; a connected one shows its live
  * status, or "Working" when there is no status but the transcript is moving.
+ * A waiting or dormant status reads Sleeping, which says who acts next: where
+ * the inbox places the row in another state (`placed`: a pinned block over
+ * open background work is Needs you, jx78b43), it shows nothing rather than
+ * contradict the rail and the pin.
  */
 export function agentStatusPillSpec(
   agentStatus: string | undefined,
-  { disconnected, live }: { disconnected: boolean; live: boolean },
+  { disconnected, live, placed = null }: { disconnected: boolean; live: boolean; placed?: WorkState | null },
 ): StatusPillSpec | null {
   if (agentStatus === "hibernated") return null;
   if (disconnected) return (agentStatus && DELIVERING[agentStatus]) || DISCONNECTED;
+  if ((agentStatus === "waiting" || agentStatus === "dormant") && placed && placed !== "dormant") return null;
   if (agentStatus) return LIVE_TONES[agentStatus as keyof typeof LIVE_TONES] ?? null;
   return live ? LIVE_TONES.working : null;
 }

@@ -69,6 +69,21 @@ describe("AgentStatusPill", () => {
     expect(label(undefined, false, true)).toBe("Working");
   });
 
+  // jx78b43: a blocked pin over open background work (daemon "waiting") files
+  // Needs you; the header's raw "Sleeping" would contradict the rail and the pin.
+  test("a waiting or dormant status reads Sleeping only where the inbox places the row dormant, or does not hold it", () => {
+    const placedLabel = (s: string, placed: "needs_input" | "dormant" | "done" | null, disconnected = false) =>
+      agentStatusPillSpec(s, { disconnected, live: false, placed })?.label ?? null;
+    expect(placedLabel("waiting", "needs_input")).toBeNull();
+    expect(placedLabel("dormant", "needs_input")).toBeNull();
+    expect(placedLabel("waiting", "done")).toBeNull();
+    expect(placedLabel("waiting", "dormant")).toBe("Sleeping");
+    expect(placedLabel("dormant", null)).toBe("Sleeping");
+    expect(placedLabel("waiting", "needs_input", true)).toBe("Disconnected");
+    expect(placedLabel("permission_blocked", "needs_input")).toBe("Needs You");
+    expect(renderToStaticMarkup(<AgentStatusPill agentStatus="waiting" placed="needs_input" />)).toBe("");
+  });
+
   test("quiet statuses show nothing", () => {
     for (const s of ["idle", "done", "stopped", undefined]) expect(label(s)).toBeNull();
     expect(label("hibernated", true)).toBeNull();

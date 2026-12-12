@@ -1,7 +1,7 @@
 import { useInboxStore } from "../../store/inboxStore";
 import { useInterruptVerdict } from "../../hooks/useSessionCommands";
 import { AgentStatusPill } from "./ConversationHeaderBar";
-import { useDrawnInSplit } from "../../hooks/useDrawnInSplit";
+import { useHeaderPlacement } from "../../hooks/useDrawnInSplit";
 
 /**
  * The header's status slot. Normally the agent's status; when this window's
@@ -27,9 +27,10 @@ export function SessionStatusSlot({
   // A row the rail draws under Working by its own work, Shipping or Sleeping
   // has the activity chip beside this slot saying its state (DormantWakeChip),
   // so the agent's raw status ("Sleeping" while its workers run) would
-  // contradict it: the header says the state once.
-  const chipSays = useDrawnInSplit(conversationId);
-  if (!verdict || !row || !conversationId) return chipSays ? null : <AgentStatusPill agentStatus={agentStatus} disconnected={disconnected} live={live} />;
+  // contradict it: the header says the state once. Elsewhere the pill reads
+  // the row's placement, so a "Sleeping" status filed as Needs you says nothing.
+  const { drawnInSplit: chipSays, workState } = useHeaderPlacement(conversationId);
+  if (!verdict || !row || !conversationId) return chipSays ? null : <AgentStatusPill agentStatus={agentStatus} disconnected={disconnected} live={live} placed={workState} />;
   const failed = verdict === "failed";
   const act = () => {
     const store = useInboxStore.getState();
