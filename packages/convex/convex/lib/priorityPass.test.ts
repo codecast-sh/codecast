@@ -660,6 +660,13 @@ describe("what a priority links", () => {
     expect(plan.notes).toContain("pri-2: not merged into pri-1, the person snoozed it");
   });
 
+  test("a done priority, the pass's done too, still gets links but no new task: work past done is a new priority", () => {
+    const inp = input({ priorities: [priority("pri-1", { status: "done", done_at: NOW - H }), priority("pri-2")] });
+    const plan = mergePriorities(inp, out([proposal({ short_id: "pri-1", status: "done", tasks: [{ id: "ct-1", critical: false }], new_tasks: [{ title: "More", critical: true }] })]));
+    expect(plan.links).toEqual([{ priority: "pri-1", tasks: [{ id: "ct-1", critical: false }], plans: [], new_tasks: [] }]);
+    expect(plan.notes).toContain("pri-1: made no task for it, it is done");
+  });
+
   test("the prompt and the merge know nothing of milestones", () => {
     const { system } = buildPriorityPassPrompt(input());
     for (const word of ["step", "milestone", "done_judged", "worker"]) expect(system.toLowerCase()).not.toContain(word);
