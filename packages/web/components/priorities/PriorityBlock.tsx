@@ -1,16 +1,18 @@
-// One priority on /priorities: its rank, its title with the ⋯ right after it
-// (on hover; always on touch), and its ten days of typing; then its open
+// One priority on /priorities: its rank, its title, and its ten days of
+// typing, with its actions (Snooze, Defer, Stash, Close, ⋯) over the strip's
+// end on hover (the ⋯ alone after the title on touch); then its open
 // critical milestones, each with its state mark in the box column
 // (components/priorities/parts), then its polish and done ones when the
 // Filter menu's Show turns them on (lib/priorityNav listedMilestones). A milestone
 // opens in place to everything it is connected to (Connected); its ⋯ holds
 // Done/Undone and the rest of the owner's controls (controls), and a
-// double-click on its title renames it. On a desktop list the owner's rank is
-// a drag handle (arrow keys step it).
+// double-click on its title renames it. The owner's rank is a drag handle
+// (arrow keys step it). A sleeping one says when it wakes.
 import { memo, useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import Link from "next/link";
 import { ChevronRight } from "lucide-react";
-import { pastBadge, priorityHref, rankProvenance, type PriorityRow } from "../../lib/priorities";
+import { pastBadge, priorityHref, rankProvenance, wakesLabel, type PriorityRow } from "../../lib/priorities";
+import { isSleeping } from "../../lib/priorityFilters";
 import type { ListLayout, MilestoneModel, PriorityModel } from "../../lib/priorityList";
 import type { MilestoneFacet } from "../../lib/priorityFilters";
 import { TOUCH_AREA, milestonesByState } from "../../lib/priorityList";
@@ -53,12 +55,17 @@ const C_RANK = "text-center text-ui tabular-nums text-sol-text-dim";
 const COARSE_WRAP = "[@media(pointer:coarse)]:line-clamp-2 [@media(pointer:coarse)]:whitespace-normal";
 
 /*
- * A title runs to its row's edge. On a mouse the controls that show only on hover (a ⋯, a milestone's chevron) float
- * over the title's end rather than holding room beside it, and while they show the end fades out under them: a mask,
- * so it reads on any background. A touch screen shows its ⋯ always, so there they keep their own room.
+ * On a mouse the head's actions show on hover, right-justified over the day strip's end (the session card's
+ * CardHoverToolbar): a ground that fades in from transparent hides the strip and any title under them, so nothing
+ * readable sits beneath a button. A touch screen shows the ⋯ alone, always, in its own room after the title.
  */
-const HEAD_MENU_FLOAT = "[@media(hover:hover)_and_(pointer:fine)]:absolute [@media(hover:hover)_and_(pointer:fine)]:right-0 [@media(hover:hover)_and_(pointer:fine)]:top-1/2 [@media(hover:hover)_and_(pointer:fine)]:-translate-y-1/2";
-const HEAD_FADE = "[@media(hover:hover)_and_(pointer:fine)]:group-hover/head:[mask-image:linear-gradient(to_left,transparent_7.5rem,black_9rem)] [@media(hover:hover)_and_(pointer:fine)]:group-has-[[data-priority-menu][data-state=open]]/head:[mask-image:linear-gradient(to_left,transparent_7.5rem,black_9rem)] [@media(hover:hover)_and_(pointer:fine)]:group-has-[[data-priority-menu]:focus-visible]/head:[mask-image:linear-gradient(to_left,transparent_7.5rem,black_9rem)]";
+const MOUSE = "[@media(hover:hover)_and_(pointer:fine)]";
+const HEAD_ACTIONS = cn(
+  "flex shrink-0 items-center gap-0.5",
+  `${MOUSE}:absolute ${MOUSE}:inset-y-0 ${MOUSE}:right-0 ${MOUSE}:pl-10 ${MOUSE}:pointer-events-none ${MOUSE}:[&_button]:pointer-events-auto`,
+  `${MOUSE}:bg-[linear-gradient(to_right,transparent,var(--sol-bg)_2.5rem)]`,
+  `${MOUSE}:opacity-0 ${MOUSE}:group-hover/head:opacity-100 ${MOUSE}:focus-within:opacity-100 ${MOUSE}:has-[[data-state=open]]:opacity-100`,
+);
 const LINE_TAIL_FLOAT = "[@media(hover:hover)_and_(pointer:fine)]:absolute [@media(hover:hover)_and_(pointer:fine)]:inset-y-0 [@media(hover:hover)_and_(pointer:fine)]:right-1.5";
 /** Fades the title under the line's tail: the ⋯ and chevron (42px) on the owner's line, the chevron alone on a teammate's. */
 const LINE_FADE = "[@media(hover:hover)_and_(pointer:fine)]:group-hover/line:[mask-image:linear-gradient(to_left,transparent_2.75rem,black_4.5rem)] [@media(hover:hover)_and_(pointer:fine)]:group-has-[[data-milestone-menu][data-state=open]]/line:[mask-image:linear-gradient(to_left,transparent_2.75rem,black_4.5rem)] [@media(hover:hover)_and_(pointer:fine)]:group-has-[[data-milestone-menu]:focus-visible]/line:[mask-image:linear-gradient(to_left,transparent_2.75rem,black_4.5rem)]";
@@ -96,10 +103,10 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
   const headFocus = focus === rowFocusKey(row.short_id) ? focus : undefined;
   const wide = layout === "wide";
   const past = row.status !== "active";
+  const sleeping = isSleeping(row);
   // The row's own correction, when no milestone line carries it.
   const pending = row.correction_pending && !model.milestones.some((m) => m.correctionPending);
   const [renaming, setRenaming] = useState(false);
-  const headFloats = !renaming && !past && !pending;
   // Milestones stay mounted once drawn and are hidden while compact: Compact off then shows them without building every
   // row again (Milestones is memoized, so the press re-renders none of them). A display:none subtree adds nothing to the
   // row's height, so the size content-visibility remembers for a compact row is its head's.
@@ -131,15 +138,13 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
       {/* A full row's 12px top (4 of the row's own, 8 here); its 8px bottom is the row's 4 and the wrap's 4. */}
       <div aria-hidden data-row-spacer hidden={compact || undefined} className="h-2" />
       {/* Where the list is too narrow for any day (rowDayHide), the strip's column and its gap go too, and the title takes the room. */}
-      <div data-priority-head data-kb-focus={headFocus} className={cn("grid items-center gap-x-2", headFocus && KB_FOCUS, face
+      <div data-priority-head data-kb-focus={headFocus} className={cn("group/head relative grid items-center gap-x-2", headFocus && KB_FOCUS, face
         ? (wide ? "grid-cols-[20px_24px_minmax(0,1fr)_auto]" : "grid-cols-[16px_24px_minmax(0,1fr)_auto] [@container(max-width:16rem)]:grid-cols-[16px_24px_minmax(0,1fr)]")
         : (wide ? "grid-cols-[20px_minmax(0,1fr)_auto]" : "grid-cols-[16px_minmax(0,1fr)_auto] [@container(max-width:16rem)]:grid-cols-[16px_minmax(0,1fr)]"))}>
         <Rank row={row} drag={drag} />
         {face && <span data-priority-face className="flex justify-center"><OwnerFace row={row} /></span>}
-        <span className="group/head relative flex min-w-0 items-center gap-1">
-          {/* The title runs to the cell's edge: on a mouse the ⋯ floats over its end on hover, and the end fades under it.
-              A badge after the title (past, a pending correction) is never covered: then the ⋯ keeps its own room. */}
-          <span data-head-title className={cn("flex min-w-0 flex-1 items-center gap-1", headFloats && HEAD_FADE)}>
+        <span className="flex min-w-0 items-center gap-1">
+          <span data-head-title className="flex min-w-0 flex-1 items-center gap-1">
             {renaming ? (
               <PriorityTitleInput row={row} onDone={() => setRenaming(false)} className={wide ? "font-semibold sm:text-body" : "font-semibold"} />
             ) : (
@@ -151,12 +156,13 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
               />
             )}
             {past && <span data-past className="shrink-0 whitespace-nowrap text-meta text-sol-text-dim">{pastBadge(row)}</span>}
+            {sleeping && row.snoozed_until != null && <span data-wakes className="shrink-0 whitespace-nowrap text-meta text-sol-text-dim">{wakesLabel(row.snoozed_until, Date.now())}</span>}
             {pending && <PendingMark />}
           </span>
           {!renaming && (
-            <span data-head-actions className={cn("flex items-center gap-0.5", headFloats && HEAD_MENU_FLOAT)}>
-              <PriorityRowActions row={row} reveal="group-hover/head:opacity-100" />
-              <PriorityMenu row={row} reveal="group-hover/head:opacity-100" onRename={() => setRenaming(true)} />
+            <span data-head-actions className={HEAD_ACTIONS}>
+              <PriorityRowActions row={row} />
+              <PriorityMenu row={row} onRename={() => setRenaming(true)} />
             </span>
           )}
         </span>

@@ -30,12 +30,12 @@ export const MILESTONE_LABEL: Record<MilestoneFacet, string> = {
 /** Active is open (its critical path not finished); Completed is done or every critical milestone done (isCompleted). */
 export type StatusFacet = "active" | "completed" | "set_aside" | "quiet";
 export const STATUS_FACETS: readonly StatusFacet[] = ["active", "completed", "set_aside", "quiet"];
-export const STATUS_LABEL: Record<StatusFacet, string> = { active: "Active", completed: "Completed", set_aside: "Set aside", quiet: "Quiet" };
+export const STATUS_LABEL: Record<StatusFacet, string> = { active: "Active", completed: "Completed", set_aside: "Stashed", quiet: "Idle" };
 
 export type PriorityFilters = {
   /** User ids; [] = everyone. */
   people: string[];
-  /** [] = the whole page: open ones listed, set aside and quiet folded, completed ones in the timeline below. */
+  /** [] = the whole page: open ones listed, sleeping, stashed and quiet folded, completed ones in the timeline below. */
   statuses: StatusFacet[];
   milestones: MilestoneFacet[];
   /** Has an open critical milestone. */
@@ -65,7 +65,7 @@ export const hasFilters = (f: PriorityFilters): boolean =>
 export const openCritical = (row: Pick<PriorityRow, "steps">): number =>
   row.steps.reduce((n, s) => n + (s.tier === "critical" && !s.done && !s.dropped ? 1 : 0), 0);
 
-type CompletionRow = Pick<PriorityRow, "status" | "steps" | "mine" | "counts">;
+type CompletionRow = Pick<PriorityRow, "status" | "steps" | "mine" | "counts" | "snoozed_until">;
 
 /**
  * Finished: done, or active with a critical path and every critical milestone
@@ -82,8 +82,18 @@ export function isCompleted(row: CompletionRow): boolean {
   return row.steps.some((s) => s.tier === "critical" && !s.dropped) && openCritical(row) === 0;
 }
 
-/** Active and not completed: what holds a rank and lists in the sections. */
-export const isOpen = (row: CompletionRow): boolean => row.status === "active" && !isCompleted(row);
+/**
+ * Snoozed until a time still ahead: an active priority that keeps its place
+ * but holds no rank and draws in its group's Sleeping fold until then. Read
+ * against the clock when called; a list that must wake on time re-reads on
+ * the clock (hooks/usePriorities).
+ */
+export function isSleeping(row: Pick<PriorityRow, "status" | "snoozed_until">, now: number = Date.now()): boolean {
+  return row.status === "active" && row.snoozed_until != null && row.snoozed_until > now;
+}
+
+/** Active, not sleeping and not completed: what holds a rank and lists in the sections. One argument, so `rows.filter(isOpen)` reads the clock, never an index. */
+export const isOpen = (row: CompletionRow): boolean => row.status === "active" && !isSleeping(row) && !isCompleted(row);
 
 /** The status option a row answers to; merged rows to none. */
 export function statusOf(row: CompletionRow): StatusFacet | null {
