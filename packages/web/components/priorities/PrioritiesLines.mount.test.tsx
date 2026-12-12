@@ -263,6 +263,11 @@ test("the list draws a row's first LIST_ITEMS open items, then \"N more\" to the
     expect(itemIds(ship)).toEqual(["jx7driv", "jx7revi", "pl-1075", "ct-201", "ct-202"]);
     expect(ship.querySelector("[data-items-more]")!.textContent).toBe("1 more");
     expect(doneToggle(ship)!.textContent).toBe("1 done");
+    // "N more" leads the one fold line, the counts after it: "1 more, 1 done".
+    const fold = ship.querySelector("[data-items-fold]")!;
+    expect(fold.contains(ship.querySelector("[data-items-more]"))).toBe(true);
+    expect(fold.textContent).toBe("1 more,1 done");
+    expect(block(page.container, "pri-52").querySelector("[data-items-fold]")!.textContent).toBe("3 more");
   } finally {
     await page.unmount();
   }
