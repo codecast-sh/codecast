@@ -101,12 +101,12 @@ export const ItemList = memo(function ItemList({ model, limit, kbFocus, focusSes
   }
   // One fold line: "15 more" to the page, then the counts that open in place: "15 more, 59 done, 13 low priority".
   const parts: Array<[string, ReactNode]> = [];
-  if (more > 0 || cut) parts.push(["more", <Link data-items-more href={priorityHref(row.short_id)} className={SMALL}>{more > 0 ? `${more} more` : "More on its page"}</Link>]);
+  if (more > 0 || cut) parts.push(["more", <Link key="more" data-items-more href={priorityHref(row.short_id)} className={SMALL}>{more > 0 ? `${more} more` : "More on its page"}</Link>]);
   // The chevron marks a count as opening in place; it leads the line only when a count does (after "N more" it reads as a separator).
   const chevron = parts.length === 0;
   if (foldDone && done.length > 0) {
     parts.push(["done", (
-      <button type="button" data-items-done aria-expanded={doneOpen} onClick={() => setDoneOpen((o) => !o)} className={SMALL}>
+      <button key="done" type="button" data-items-done aria-expanded={doneOpen} onClick={() => setDoneOpen((o) => !o)} className={SMALL}>
         {chevron && <ChevronRight aria-hidden className={cn("size-3 transition-transform", doneOpen && "rotate-90")} />}
         {done.length} done
       </button>
@@ -114,7 +114,7 @@ export const ItemList = memo(function ItemList({ model, limit, kbFocus, focusSes
   }
   if (foldDone && low.length > 0) {
     parts.push(["low", (
-      <button type="button" data-items-low-fold aria-expanded={lowOpen} onClick={() => setLowOpen((o) => !o)} className={SMALL}>
+      <button key="low" type="button" data-items-low-fold aria-expanded={lowOpen} onClick={() => setLowOpen((o) => !o)} className={SMALL}>
         {chevron && done.length === 0 && <ChevronRight aria-hidden className={cn("size-3 transition-transform", lowOpen && "rotate-90")} />}
         {low.length} low priority
       </button>
