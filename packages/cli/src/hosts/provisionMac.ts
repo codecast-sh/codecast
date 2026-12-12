@@ -95,6 +95,8 @@ case "$CAST_BIN" in *[!a-zA-Z0-9/_.-]*) echo 'Invalid cast path' >&2; exit 1;; e
 if [ -f /Library/LaunchDaemons/${label}.plist ] || sudo launchctl print system/${label} >/dev/null 2>&1; then
   sudo launchctl bootout system/${label} 2>/dev/null || true
   sudo rm -f /Library/LaunchDaemons/${label}.plist
+  # From here a failure leaves the Mac with no daemon at all, so it says so.
+  trap 'status=$?; [ "$status" = 0 ] || echo "NO DAEMON RUNS ON THIS MAC: the boot-time job ${label} was removed and the login-session job did not start; rerun host setup" >&2' EXIT
 fi
 # The marker makes the box a remote device for any daemon started here (remote/device.ts).
 mkdir -p "$HOME/.codecast"

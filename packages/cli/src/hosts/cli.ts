@@ -542,7 +542,8 @@ async function settleMacDesktop(up: CloudHost, remote: RemoteHost, report: { des
   if (report.desktop === "live") {
     live();
   } else if (report.desktop === "password-unknown") {
-    console.log(fmt.muted(`  ${remote.user} has a password Codecast does not hold, so it cannot sign in at boot; until it is signed in on the console, cast computer refuses and the browser runs headless${daemonWaits ? ", and the daemon does not run" : ""}`));
+    console.log(fmt.muted(`  ${remote.user} has a password Codecast does not hold, so it cannot sign in at boot; until it is signed in on the console, cast computer refuses and the browser runs headless`));
+    if (daemonWaits) console.log(fmt.warning(`  No daemon runs on this Mac until ${remote.user} signs in on its console: no session can start there before then`));
   } else if (macRunsSessions(remote)) {
     console.log(fmt.muted(`  ${remote.user} signs into the desktop at the next boot${handover}${daemonWaits ? ", and its daemon starts then" : ""}; restarting now would end the sessions running there (sudo shutdown -r now on the Mac when that is fine)`));
   } else {

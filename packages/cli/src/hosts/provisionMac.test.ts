@@ -109,6 +109,20 @@ describe("macDaemonScript", () => {
     expect(r.stderr).toContain("did not start");
   });
 
+  test("says the Mac has no daemon when the old boot-time job is gone and the new job fails", () => {
+    const home = fakeHost(["gui", "sysjob"]);
+    const r = runOn(home, macDaemonScript({ user: "codecast" }));
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("NO DAEMON RUNS ON THIS MAC");
+    expect(r.stderr).toContain("sh.codecast.remote.codecast was removed");
+  });
+
+  test("a failure with no old boot-time job does not claim one was removed", () => {
+    const r = runOn(fakeHost(["gui"]), macDaemonScript({ user: "codecast" }));
+    expect(r.status).toBe(1);
+    expect(r.stderr).not.toContain("NO DAEMON");
+  });
+
   test("refuses a username it would have to quote", () => {
     expect(() => macDaemonScript({ user: "bad'user" })).toThrow("unsupported");
   });
