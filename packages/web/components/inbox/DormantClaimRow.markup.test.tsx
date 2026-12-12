@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { PARKED_WAKE_TTL_MS } from "@codecast/shared/contracts/inboxPlacement";
+import { THREAD_STATE_STALE_MSGS } from "@codecast/shared/contracts";
 import type { InboxSession } from "../../store/inboxStore";
 import { DormantClaimRow } from "./DormantWakeRows";
 
@@ -27,16 +28,20 @@ describe("DormantClaimRow", () => {
     expect(out).toContain("unverified");
   });
 
-  // The pin is hidden as stale past 48h; a wait's stamp lives 72h, and
-  // past it the wake is named as unconfirmed, never dropped.
-  test("a wait past its trust is named although the pin is too old to show", () => {
+  // A wait's stamp lives 72h; past it the wake is named as unconfirmed,
+  // never dropped.
+  test("a wait past its trust is named as unconfirmed", () => {
     const now = Date.now();
     const quiet = PARKED_WAKE_TTL_MS + HOUR;
     const out = html(session({ updated_at: now - quiet, thread_state_at: now - quiet, parked_wake_kind: "wait" }));
     expect(out).toContain("a pending wait · unconfirmed 3d 1h");
     expect(out).toContain("unverified");
-    // With no park to name, a stale pin earns no row.
-    expect(html(session({ updated_at: now - quiet, thread_state_at: now - quiet }))).toBe("");
+    // An old pin in a quiet thread still claims the wake, so the card says why it asks.
+    expect(html(session({ updated_at: now - quiet, thread_state_at: now - quiet }))).toContain("state claims a machine wake");
+  });
+
+  test("a pin the thread ran past, with no park to name, earns no row", () => {
+    expect(html(session({ message_count: 40 + THREAD_STATE_STALE_MSGS }))).toBe("");
   });
 
   // A live wake under a current pin is not why the card asks (it asks for a

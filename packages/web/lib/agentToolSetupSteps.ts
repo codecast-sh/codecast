@@ -25,20 +25,20 @@ function browserSteps(s: BrowserStatus | undefined): AgentSetupStep[] {
   const installed = s?.installed ?? !!s?.paired;
   return [
     {
-      label: "Add Codecast to Chrome",
-      next: "install the Chrome extension",
-      hint: "Use the Chrome profile you want agents to work in.",
+      label: "Add Codecast to your browser",
+      next: "install the browser extension",
+      hint: "Chrome, Brave or Edge: use the profile you want agents to work in.",
       done: installed || !!s?.connected,
-      action: { label: "Add to Chrome", href: BROWSER_EXTENSION_STORE_URL },
+      action: { label: "Chrome Web Store", href: BROWSER_EXTENSION_STORE_URL },
     },
     {
       label: "Pair it with this machine",
       next: "pair it",
       hint: s?.paired && !s.connected
         ? s.chrome_running
-          ? "Paired before but not answering: pair again, or reload it at chrome://extensions."
-          : "Chrome is not running. Pairing starts it."
-        : "Opens the extension in Chrome; click Pair there.",
+          ? "Paired before but not answering: pair again, or reload it on the browser's extensions page."
+          : "The browser is not running. Pairing starts it."
+        : "Opens the extension in your browser; click Pair there.",
       done: !!s?.connected,
       // Pairing an extension that is not there only opens an error page.
       action: s?.installed === false ? undefined : { label: s?.paired ? "Pair again" : "Pair", start: true },
