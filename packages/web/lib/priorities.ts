@@ -210,7 +210,6 @@ export function paintSnooze(row: PriorityRow, until: number | null): void {
 export function paintArchive(row: PriorityRow, archived: boolean): void {
   if (row.status !== "done") return;
   row.archived = archived || undefined;
-  row.status_set_by = "person";
 }
 
 /** The rows a write paints: the list's, and the detail rows (lib/priorityDetail) a page or a reference opened. */

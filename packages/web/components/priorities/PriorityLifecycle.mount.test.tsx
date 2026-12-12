@@ -58,6 +58,12 @@ test("Mark done, Stash, Close and Restore paint the row's status and ride their 
     expect(entry.querySelector("[data-closed-pill]")!.textContent).toBe("Closed");
     expect(entry.querySelector("[data-done-pill]")).toBeNull();
     expect(await dispatched("closePriority")).toEqual([["pri-1"]]);
+    // A misclick has an Undo on its receipt, as a check-off does: back at #1, open, through undoPriorityDone.
+    await act(async () => undoButtons.get("Closed “Cam's eval requests flow”")!());
+    expect(stored("pri-1")).toMatchObject({ status: "active", status_set_by: "pass" });
+    expect(stored("pri-1").abandoned).toBeUndefined();
+    expect(ranks()[0]).toStartWith("pri-1#");
+    expect((await dispatched("undoPriorityDone"))[0][0]).toBe("pri-1");
   } finally {
     await page.unmount();
   }
