@@ -28,7 +28,7 @@ function isTooltipAnchored(el: HTMLElement): boolean {
 // A tooltip closes the moment the pointer leaves its trigger, so it holds
 // words only. A panel with something to read, select or press goes in
 // ui/HoverCard, which stays open while the pointer crosses onto it.
-export function ShortcutTooltip({ label, action, accel, hint, side = "bottom", align, eager = false, held = false, children }: {
+export function ShortcutTooltip({ label, action, accel, hint, side = "bottom", align, eager = false, held = false, hovered = false, children }: {
   label: ReactNode;
   action?: ShortcutAction;
   /** A chord with no registry action (the composer's SEND_CHORDS), in accelerator syntax. */
@@ -41,6 +41,8 @@ export function ShortcutTooltip({ label, action, accel, hint, side = "bottom", a
   eager?: boolean;
   /** Held shut: a menu its trigger opened is showing, and the label would sit over it. */
   held?: boolean;
+  /** Mounted (eager) with the pointer already on its trigger, as a lazy parent mounts it on hover: the first show is ours, as an armed one's is. */
+  hovered?: boolean;
   children: ReactNode;
 }) {
   // Lazy: hundreds of these mount at once (every card action, every header
@@ -55,7 +57,15 @@ export function ShortcutTooltip({ label, action, accel, hint, side = "bottom", a
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
 
-  useMountEffect(() => () => { if (timerRef.current) clearTimeout(timerRef.current); });
+  useMountEffect(() => {
+    if (hovered) {
+      timerRef.current = setTimeout(() => {
+        const el = triggerRef.current;
+        if (el && el.isConnected && isTooltipAnchored(el)) setOpen(true);
+      }, 300);
+    }
+    return () => { if (timerRef.current) clearTimeout(timerRef.current); };
+  });
 
   // Stuck-open guard. Arming swaps the tree (bare child → Radix trigger), which
   // remounts the DOM node, so the pointerleave that should cancel/close can land

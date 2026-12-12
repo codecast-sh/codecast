@@ -66,9 +66,12 @@ function menuButtonClass(reveal?: string) {
  * opened). Until then the button is drawn alone, the same look. A press that
  * comes first (a tap: touch sends no hover before it) mounts it open, as
  * Radix's own trigger opens on pointerdown, Enter, Space and ArrowDown.
+ * With a `label`, the button's tooltip mounts with the menu, around the same
+ * trigger, so arming the one never remounts the other; it shows at once when
+ * the pointer armed it, and stays shut while the menu is open.
  */
-function LazyMenu({ button, children, onOpenChange }: { button: ReactElement<ButtonHTMLAttributes<HTMLButtonElement> & { ref?: Ref<HTMLButtonElement> }>; children: ReactNode; onOpenChange?: (open: boolean) => void }) {
-  const [armed, setArmed] = useState(false);
+function LazyMenu({ button, label, children, onOpenChange }: { button: ReactElement<ButtonHTMLAttributes<HTMLButtonElement> & { ref?: Ref<HTMLButtonElement> }>; label?: string; children: ReactNode; onOpenChange?: (open: boolean) => void }) {
+  const [armed, setArmed] = useState<false | "pointer" | "other">(false);
   const [open, setOpenState] = useState(false);
   const setOpen = (next: boolean) => { setOpenState(next); onOpenChange?.(next); };
   const el = useRef<HTMLButtonElement>(null);
@@ -82,16 +85,20 @@ function LazyMenu({ button, children, onOpenChange }: { button: ReactElement<But
   if (armed) {
     return (
       <DropdownMenu open={open} onOpenChange={setOpen}>
-        <DropdownMenuTrigger asChild>{cloneElement(button, { ref: el })}</DropdownMenuTrigger>
+        {label ? (
+          <ShortcutTooltip label={label} side="bottom" eager held={open} hovered={armed === "pointer"}>
+            <DropdownMenuTrigger asChild>{cloneElement(button, { ref: el })}</DropdownMenuTrigger>
+          </ShortcutTooltip>
+        ) : <DropdownMenuTrigger asChild>{cloneElement(button, { ref: el })}</DropdownMenuTrigger>}
         {children}
       </DropdownMenu>
     );
   }
-  const openNow = (e: { preventDefault: () => void }) => { e.preventDefault(); setOpen(true); setArmed(true); };
+  const openNow = (e: { preventDefault: () => void }) => { e.preventDefault(); setOpen(true); setArmed("other"); };
   return cloneElement(button, {
     ref: el,
-    onPointerEnter: (e) => { if (e.pointerType !== "touch") setArmed(true); },
-    onFocus: () => { refocus.current = true; setArmed(true); },
+    onPointerEnter: (e) => { if (e.pointerType !== "touch") setArmed("pointer"); },
+    onFocus: () => { refocus.current = true; setArmed("other"); },
     onPointerDown: (e) => { if (e.button === 0 && !e.ctrlKey) openNow(e); },
     onKeyDown: (e) => { if (e.key === "Enter" || e.key === " " || e.key === "ArrowDown") openNow(e); },
   });
@@ -198,25 +205,17 @@ function SnoozeItems({ row }: { row: PriorityRow }) {
   );
 }
 
-/**
- * The hover Snooze: a small menu of presets. Its tooltip is mounted from the
- * start (`eager`): a lazy one swaps its tree when it arms, and the focus the
- * open menu takes bubbles to it through the portal and would remount the
- * menu shut. It stays shut while the menu is open.
- */
+/** The hover Snooze: a small menu of presets, its label mounted with the menu on first hover (LazyMenu `label`). */
 function SnoozeButton({ row }: { row: PriorityRow }) {
-  const [open, setOpen] = useState(false);
   return (
-    <ShortcutTooltip label="Snooze…" side="bottom" eager held={open}>
-      <span className="inline-flex" onClick={stop} onKeyDown={stop}>
-        <LazyMenu onOpenChange={setOpen} button={<button type="button" data-row-act="snooze" aria-label="Snooze…" onClick={stop} className={cn(ROW_ACT, "data-[state=open]:bg-sol-bg-highlight data-[state=open]:text-sol-text")}><Clock className={ICON} /></button>}>
-          <DropdownMenuContent align="end" data-snooze-menu className={cn("min-w-[10rem]", TOUCH_ITEMS)} onClick={stop} onCloseAutoFocus={(e) => e.preventDefault()}>
-            <DropdownMenuLabel className="text-meta font-normal text-sol-text-dim">Snooze until</DropdownMenuLabel>
-            <SnoozeItems row={row} />
-          </DropdownMenuContent>
-        </LazyMenu>
-      </span>
-    </ShortcutTooltip>
+    <span className="inline-flex" onClick={stop} onKeyDown={stop}>
+      <LazyMenu label="Snooze…" button={<button type="button" data-row-act="snooze" aria-label="Snooze…" onClick={stop} className={cn(ROW_ACT, "data-[state=open]:bg-sol-bg-highlight data-[state=open]:text-sol-text")}><Clock className={ICON} /></button>}>
+        <DropdownMenuContent align="end" data-snooze-menu className={cn("min-w-[10rem]", TOUCH_ITEMS)} onClick={stop} onCloseAutoFocus={(e) => e.preventDefault()}>
+          <DropdownMenuLabel className="text-meta font-normal text-sol-text-dim">Snooze until</DropdownMenuLabel>
+          <SnoozeItems row={row} />
+        </DropdownMenuContent>
+      </LazyMenu>
+    </span>
   );
 }
 
