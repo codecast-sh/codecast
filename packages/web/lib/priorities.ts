@@ -10,7 +10,7 @@ import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { composeLinkHref } from "./composeLink";
 import { lookup } from "./liveEntities";
 import { serverErrorText } from "./errorCause";
-import { isOpen } from "./priorityFilters";
+import { isOpen, isSleeping } from "./priorityFilters";
 
 export type { PriorityRow };
 
@@ -171,20 +171,46 @@ function paintMilestones(row: PriorityRow): void {
 }
 
 /**
- * Set aside leaves the ranking; restore brings it back active as the pass's,
- * after its owner's ranked ones (lastPriorityKey, as the server does).
- * Reopening a priority the pass marked done becomes the person's call.
+ * Stash leaves the ranking. Restore brings a priority back to the ranked list
+ * as the server's restore does (convex priorityWrite doSetAside): a sleeping
+ * one wakes in its place, a quiet one comes back to the place it holds, any
+ * other (stashed, done, closed) last, as the pass's, its close and its hide
+ * cleared. Reopening a priority the pass marked done or quiet becomes the
+ * person's call.
  */
 export function paintStatus(rows: PriorityRow[], shortId: string, status: "active" | "set_aside"): void {
   const row = rows.find((r) => r.short_id === shortId);
   if (!row) return;
+  const snoozed = row.snoozed_until != null;
+  // Cleared fields are undefined, as the server's rows leave them out (convex priorityRead rowFor).
+  row.snoozed_until = undefined;
+  if (status === "active" && row.status === "active" && snoozed) return;
+  if (status === "active" && row.status === "quiet") {
+    row.status = "active";
+    row.status_set_by = "person";
+    return;
+  }
   row.person_pos = null;
   row.ai_rank = status === "active" ? lastPriorityKey(rows.filter((r) => sameOwner(r, row))) : null;
   if (status === "active") {
     row.status_set_by = row.status === "done" && row.status_set_by !== "person" ? "person" : "pass";
     row.done_at = null;
+    row.abandoned = undefined;
+    row.archived = undefined;
   }
   row.status = status;
+}
+
+/** Snooze until a time (it keeps its place and sleeps until then), or wake it now (null). */
+export function paintSnooze(row: PriorityRow, until: number | null): void {
+  if (row.status === "active") row.snoozed_until = until ?? undefined;
+}
+
+/** Hide a done or closed priority from the Completed timeline, or show it again. */
+export function paintArchive(row: PriorityRow, archived: boolean): void {
+  if (row.status !== "done") return;
+  row.archived = archived || undefined;
+  row.status_set_by = "person";
 }
 
 /** The rows a write paints: the list's, and the detail rows (lib/priorityDetail) a page or a reference opened. */
@@ -265,11 +291,13 @@ export function paintDrop(s: PaintState, row: PriorityRow, stepKey: string): voi
   paintMilestones(row);
 }
 
-/** The person marks a priority done: it leaves the ranking and the pass keeps it done. */
-export function paintPriorityDone(row: PriorityRow, now: number): void {
+/** The person marks a priority done, or closes it unfinished (`abandon`, an ✕ in the timeline): it leaves the ranking and the pass keeps it done. */
+export function paintPriorityDone(row: PriorityRow, now: number, abandon = false): void {
   row.done_at = row.status === "done" ? row.done_at ?? now : now;
   row.status = "done";
   row.status_set_by = "person";
+  row.abandoned = abandon || undefined;
+  row.snoozed_until = undefined;
   row.person_pos = null;
   row.ai_rank = null;
 }
@@ -281,6 +309,7 @@ export function paintUndoPriorityDone(row: PriorityRow, prior: PriorDone): void 
   row.person_pos = prior.person_pos ?? null;
   row.ai_rank = prior.ai_rank ?? null;
   row.done_at = null;
+  row.abandoned = undefined;
 }
 
 /** What Mark done replaces on `row`, for its undo; null for a row it cannot take back (already done). */
@@ -385,23 +414,25 @@ function byServerRank(rows: PriorityRow[]): PriorityRow[] {
   return rows.filter((r) => r.status === "active").sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity) || b.last_active_at - a.last_active_at);
 }
 
-export type OwnerGroup = { user_id: string; owner: string; mine: boolean; active: PriorityRow[]; past: PriorityRow[] };
+/** `sleeping` is the group's Sleeping fold (soonest to wake first), `past` its Stashed fold (quiet and stashed). */
+export type OwnerGroup = { user_id: string; owner: string; mine: boolean; active: PriorityRow[]; sleeping: PriorityRow[]; past: PriorityRow[] };
 
 const PAST_ORDER: Partial<Record<PriorityStatus, number>> = { done: 0, quiet: 1, set_aside: 2 };
 
 
-/** One group per owner, the viewer's first, then by name: active in rank order, then done, quiet and set aside. */
+/** One group per owner, the viewer's first, then by name: active in rank order, sleeping by when it wakes, then done, quiet and stashed. */
 export function ownerGroups(rows: readonly PriorityRow[]): OwnerGroup[] {
   const groups: OwnerGroup[] = [];
   for (const r of rows) {
     if (r.status === "merged") continue;
     let g = groups.find((x) => x.user_id === String(r.user_id));
-    if (!g) groups.push((g = { user_id: String(r.user_id), owner: r.owner, mine: r.mine, active: [], past: [] }));
-    (r.status === "active" ? g.active : g.past).push(r);
+    if (!g) groups.push((g = { user_id: String(r.user_id), owner: r.owner, mine: r.mine, active: [], sleeping: [], past: [] }));
+    (isSleeping(r) ? g.sleeping : r.status === "active" ? g.active : g.past).push(r);
   }
   groups.sort((a, b) => Number(b.mine) - Number(a.mine) || a.owner.localeCompare(b.owner) || a.user_id.localeCompare(b.user_id));
   for (const g of groups) {
     g.active = g.mine ? effectivePriorityOrder(g.active) : byServerRank(g.active);
+    g.sleeping.sort((a, b) => (a.snoozed_until ?? 0) - (b.snoozed_until ?? 0));
     g.past.sort((a, b) => (PAST_ORDER[a.status] ?? 9) - (PAST_ORDER[b.status] ?? 9) || (b.done_at ?? b.last_active_at) - (a.done_at ?? a.last_active_at));
   }
   return groups;
@@ -457,10 +488,40 @@ export function milestoneStart(
 const shortDate = (at: number) => new Date(at).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 
 /** What a finished or past priority's row says where its count would be. */
-export function pastBadge(row: Pick<PriorityRow, "status" | "done_at" | "last_active_at">): string {
-  if (row.status === "done") return `✓ Done ${row.done_at ? shortDate(row.done_at) : ""}`.trim();
+export function pastBadge(row: Pick<PriorityRow, "status" | "done_at" | "last_active_at" | "abandoned">): string {
+  if (row.status === "done") return `${row.abandoned ? "✕ Closed" : "✓ Done"} ${row.done_at ? shortDate(row.done_at) : ""}`.trim();
   if (row.status === "quiet") return `Idle since ${shortDate(row.last_active_at)}`;
   return "Stashed";
+}
+
+/** A sleeping priority's one-liner: "Wakes Mon Dec 15", with the time when it wakes today or tomorrow ("Wakes tomorrow 9 AM"). */
+export function wakesLabel(at: number, now: number): string {
+  const d = new Date(at);
+  const day = (t: number) => new Date(t).toDateString();
+  const time = d.toLocaleTimeString("en-US", { hour: "numeric", ...(d.getMinutes() ? { minute: "2-digit" } : {}) });
+  if (day(at) === day(now)) return `Wakes today ${time}`;
+  if (day(at) === day(now + 86_400_000)) return `Wakes tomorrow ${time}`;
+  const date = d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", ...(d.getFullYear() !== new Date(now).getFullYear() ? { year: "numeric" } : {}) });
+  return `Wakes ${date.replace(/,/g, "")}`;
+}
+
+/** Snooze's choices, each a wake time from `now` in local time: tomorrow and next Monday at 9am, two weeks and a month on. */
+export function snoozePresets(now: number): Array<{ key: string; label: string; until: number }> {
+  const at9 = (days: number) => {
+    const d = new Date(now);
+    d.setDate(d.getDate() + days);
+    d.setHours(9, 0, 0, 0);
+    return d.getTime();
+  };
+  const toMonday = ((8 - new Date(now).getDay()) % 7) || 7;
+  const month = new Date(now);
+  month.setMonth(month.getMonth() + 1);
+  return [
+    { key: "tomorrow", label: "Tomorrow", until: at9(1) },
+    { key: "monday", label: "Next Monday", until: at9(toMonday) },
+    { key: "2w", label: "In 2 weeks", until: now + 14 * 86_400_000 },
+    { key: "month", label: "Next month", until: month.getTime() },
+  ];
 }
 
 /** Its milestones' links as a list row carries them: full `links`, else `mapped_links` (a row past the list's link budget, the viewer's own too). */
@@ -479,7 +540,7 @@ export function prioritySig(r: PriorityRow): string {
   ].join(":")).join(",");
   const plan = planSig(r.plan);
   const calls = (r.call_items ?? []).map((c) => `${c.call}.${c.item}`).join(",");
-  return [r.rank, r.person_pos, r.ai_rank, r.status, r.title, r.summary, r.serves, r.done_at, r.last_active_at, r.owner, r.owner_image, r.correction_pending, steps, sessions, r.links ? "full" : "mapped", links, plan, calls].join("|");
+  return [r.rank, r.person_pos, r.ai_rank, r.status, r.snoozed_until, r.abandoned, r.archived, r.title, r.summary, r.serves, r.done_at, r.last_active_at, r.owner, r.owner_image, r.correction_pending, steps, sessions, r.links ? "full" : "mapped", links, plan, calls].join("|");
 }
 
 /** The person's controls, as the page hands them to its rows. */
@@ -487,7 +548,16 @@ export type PriorityWrites = {
   move: (shortId: string, to: PriorityMove) => void;
   setStepTier: (shortId: string, stepKey: string, tier: PriorityStepTier) => void;
   setAside: (shortId: string) => void;
+  /** Back into the ranked list: wakes a sleeping one, and brings back a stashed, quiet, done or closed one. */
   restore: (shortId: string) => void;
+  /** Close it unfinished: done, with an ✕ in the Completed timeline. */
+  close: (shortId: string) => void;
+  /** Sleep until a time (ms), keeping its place; null wakes it now. */
+  snooze: (shortId: string, until: number | null) => void;
+  /** Hide a done or closed priority from the Completed timeline, or show it again. */
+  archive: (shortId: string, archived: boolean) => void;
+  /** To the bottom of its owner's open priorities. */
+  defer: (shortId: string) => void;
   setStepDone: (shortId: string, stepKey: string, done: boolean) => void;
   /** The person's title for one of their priorities: the pass keeps it. */
   renamePriority: (shortId: string, title: string) => void;

@@ -284,11 +284,45 @@ describe("rankDraggable", () => {
     expect(rankDraggable("workspace_person", mine)).toBe(true);
     expect(rankDraggable("person_workspace", mine)).toBe(true);
   });
-  test("never in Workspace or None grouping, never a teammate's, never a past row", () => {
-    expect(rankDraggable("workspace", mine)).toBe(false);
-    expect(rankDraggable("none", mine)).toBe(false);
+  test("in every grouping, Workspace and None included; never a teammate's, a past or a sleeping row", () => {
+    expect(rankDraggable("workspace", mine)).toBe(true);
+    expect(rankDraggable("none", mine)).toBe(true);
     expect(rankDraggable("workspace_person", row({ user_id: "ashot" }))).toBe(false);
     expect(rankDraggable("workspace_person", row({ status: "done" }))).toBe(false);
+    expect(rankDraggable("none", row({ snoozed_until: Date.now() + 60_000 }))).toBe(false);
+    expect(rankDraggable("none", row({ snoozed_until: Date.now() - 60_000 }))).toBe(true);
+  });
+});
+
+describe("the Sleeping fold", () => {
+  const soon = Date.now() + 3_600_000;
+  const later = Date.now() + 7_200_000;
+  const rows = [
+    row({ short_id: "a", person_pos: 1 }),
+    row({ short_id: "b", person_pos: 2, snoozed_until: later }),
+    row({ short_id: "c", person_pos: 3, snoozed_until: soon }),
+    row({ short_id: "d", person_pos: 4 }),
+    row({ short_id: "e", status: "set_aside" }),
+    row({ short_id: "f", person_pos: 5, snoozed_until: Date.now() - 1 }),
+  ];
+  test("a sleeping row leaves the ranked list for its group's Sleeping fold, soonest to wake first, keyed above Stashed", () => {
+    const o = opts();
+    const items = sectionItems(buildSections(rows, o), { headings: false, people: false });
+    expect(items.map((i) => (i.kind === "past" ? `${i.key}:${i.fold}:${ids(i.rows).join(",")}` : i.key))).toEqual([
+      "a", "d", "f", "ws:team:codecast/person:u-me/sleeping:sleeping:c,b", "ws:team:codecast/person:u-me/past:stashed:e",
+    ]);
+    // Every grouping folds it the same way.
+    for (const groupBy of ["workspace", "none"]) {
+      const flat = sectionItems(buildSections([...rows, row({ short_id: "t1", user_id: "ashot", rank: 1 })], opts({ groupBy })), { headings: false, people: true });
+      expect(flat.filter((i) => i.kind === "past").map((i) => (i.kind === "past" ? i.fold : ""))).toEqual(["sleeping", "stashed"]);
+    }
+    // It counts as no open priority.
+    expect(visibleCount(rows, [])).toBe(3);
+  });
+  test("a status filter lists it with the rest, unfolded", () => {
+    const items = sectionItems(buildSections(rows, { ...opts(), filters: { ...DEFAULT_FILTERS, statuses: ["active"] } }), { headings: false, people: false });
+    expect(items.every((i) => i.kind === "row")).toBe(true);
+    expect(items.map((i) => i.key).sort()).toEqual(["a", "b", "c", "d", "f"]);
   });
 });
 

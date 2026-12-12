@@ -127,7 +127,7 @@ test("the header count counts the active priorities, and what a hidden workspace
   }
 }, 60_000);
 
-test("Group by: Workspace interleaves by rank with each owner's face; Person then workspace nests; drag only where ranks are one person's", async () => {
+test("Group by: Workspace interleaves by rank with each owner's face; Person then workspace nests; the viewer's own ranks drag in both", async () => {
   const page = await mount(view({ rows: ROWS }));
   const c = page.container;
   try {
@@ -145,9 +145,10 @@ test("Group by: Workspace interleaves by rank with each owner's face; Person the
     expect(order(c)).toEqual(["pri-1", "pri-5", "pri-2", "pri-6", "pri-3", "pri-7", "pri-4"]);
     expect(block(c, "pri-5").querySelector("[data-priority-face] [data-face]")!.getAttribute("data-face")).toBe("Sam Teammate");
     expect(block(c, "pri-1").querySelector("[data-priority-face] [data-face]")!.getAttribute("data-face")).toBe("You");
-    expect(c.querySelector("[data-rank-handle]")).toBeNull();
-    // Its fold starts at the title edge, past the face column.
-    expect(c.querySelector("[data-past-toggle]")!.parentElement!.className).toContain("pl-[60px]");
+    expect(block(c, "pri-1").querySelector("[data-rank-handle]")).not.toBeNull();
+    expect(block(c, "pri-5").querySelector("[data-rank-handle]")).toBeNull();
+    // Its fold heading puts its mark in the rank column, as a section heading does.
+    expect(c.querySelector("[data-past-toggle]")!.className).toContain("grid-cols-[20px_minmax(0,1fr)]");
     expect(kept()).toEqual([true, true, true]);
 
     setView({ group_by: "person_workspace" });
@@ -157,7 +158,7 @@ test("Group by: Workspace interleaves by rank with each owner's face; Person the
     expect(block(c, "pri-1").querySelector("[data-rank-handle]")).not.toBeNull();
     // Sam's set-aside priority is the last row of his group in the active workspace, folded.
     const fold = c.querySelector(`[data-priority-group="person:user-sam/ws:${TEAM}"] [data-past-toggle]`)!;
-    expect(fold.textContent).toBe("Set aside and quiet 1");
+    expect(fold.textContent).toBe("Stashed1");
     expect(kept()).toEqual([true, true, true]);
     // The list's items are its priorities: headings are headings (a person's, then a workspace's under it), the fold is neither.
     const list = c.querySelector("[data-priority-list]")!;
@@ -172,7 +173,7 @@ test("Group by: Workspace interleaves by rank with each owner's face; Person the
   }
 }, 60_000);
 
-test("Group by None: one list with no headings, every row its owner's face, interleaved by rank; no drag to rank", async () => {
+test("Group by None: one list with no headings, every row its owner's face, interleaved by rank; the viewer's own ranks drag", async () => {
   const page = await mount(view({ rows: ROWS }));
   const c = page.container;
   try {
@@ -186,7 +187,8 @@ test("Group by None: one list with no headings, every row its owner's face, inte
     expect(order(c)).toEqual(["pri-1", "pri-3", "pri-4", "pri-5", "pri-7", "pri-2", "pri-6"]);
     expect(block(c, "pri-5").querySelector("[data-priority-face] [data-face]")!.getAttribute("data-face")).toBe("Sam Teammate");
     expect(block(c, "pri-1").querySelector("[data-priority-face] [data-face]")!.getAttribute("data-face")).toBe("You");
-    expect(c.querySelector("[data-rank-handle]")).toBeNull();
+    expect(block(c, "pri-1").querySelector("[data-rank-handle]")).not.toBeNull();
+    expect(block(c, "pri-5").querySelector("[data-rank-handle]")).toBeNull();
     // No heading to fold: View options has no Collapse all.
     await openMenu(c, "[data-priorities-view-options]");
     expect(document.querySelector("[data-collapse-all]")).toBeNull();

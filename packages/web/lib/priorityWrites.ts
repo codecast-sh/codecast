@@ -20,7 +20,8 @@ import { getUndoHistory, pushUndo, showUndoToast, type UndoOutcome } from "@plat
 import { useInboxStore } from "../store/inboxStore";
 import { isRefusedDispatchError } from "../store/mutativeMiddleware";
 import { quoted } from "../store/undo/labels";
-import { paintedRow, priorDoneOf, storedMove, writeOrRestore, type PriorityWrites } from "./priorities";
+import { paintedRow, priorDoneOf, storedMove, writeOrRestore, type PriorityRow, type PriorityWrites } from "./priorities";
+import { isOpen } from "./priorityFilters";
 
 const KEYS = ["priorities", "priorityDetails"] as const;
 type Rows = Record<string, unknown>;
@@ -98,6 +99,17 @@ export function priorityWrites(onError: (message: string) => void): PriorityWrit
     setStepTier: (id, key, tier) => run(() => st().setPriorityStepTier(id, key, tier)),
     setAside: (id) => run(() => st().setPriorityAside(id)),
     restore: (id) => run(() => st().restorePriority(id)),
+    close: (id) => run(() => st().closePriority(id)),
+    snooze: (id, until) => run(() => st().snoozePriority(id, until)),
+    archive: (id, archived) => run(() => st().archivePriority(id, archived)),
+    // The last place among its owner's open priorities (storedMove maps it onto the stored order).
+    defer: (id) => {
+      const rows = Object.values(st().priorities ?? {}) as PriorityRow[];
+      const me = rows.find((r) => r.short_id === id);
+      if (!me) return;
+      const open = rows.filter((r) => isOpen(r) && String(r.user_id) === String(me.user_id) && r.workspace === me.workspace).length;
+      if (open > 0) run(() => st().movePriority(id, storedMove(rows, id, open)));
+    },
     setStepDone: (id, key, done) => {
       const step = done ? row(id)?.steps.find((s) => s.key === key) : undefined;
       if (!step || step.done) return stepDone(id, key, done);

@@ -263,7 +263,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const items = useMemo(() => sectionItems(sections, { headings: controls.showSectionHeadings, people: controls.showGroupBy }), [sections, controls.showSectionHeadings, controls.showGroupBy]);
   const folds = usePriorityFolds(view.collapsed, useCallback((collapsed: string[]) => setView({ collapsed }), [setView]), items);
   const shown = useMemo(() => visibleItems(items, folds.folded), [items, folds.folded]);
-  // The "Set aside and quiet" folds open, by their item key: their rows are focus stops.
+  // The Sleeping and Stashed folds open, by their item key: their rows are focus stops.
   const [openPast, setOpenPast] = useState<ReadonlySet<string>>(NO_KEYS);
   const togglePast = useCallback((key: string) => setOpenPast((o) => toggled(o, key)), []);
   // The Completed timeline under the sections: every facet but status applies, and a status filter shows it only with Completed.
@@ -277,7 +277,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const togglePolish = useCallback((id: string) => setPolishClosed((o) => toggled(o, id)), []);
   const byId = useMemo(() => new Map(models.map((m) => [m.row.short_id, m])), [models]);
   const show = useMemo(() => ({ done: view.showDone, polish: view.showPolish }), [view.showDone, view.showPolish]);
-  // What each Show row would add across the listed priorities, the set-aside folds included (lib/priorityNav).
+  // What each Show row would add across the listed priorities, the folds included (lib/priorityNav).
   const added = useMemo(() => showCounts(itemRows(items).flatMap((r) => { const m = byId.get(r.short_id); return m ? [m] : []; })), [items, byId]);
   const activeCounts = useMemo(() => activeUnder(items), [items]);
   // Helping on reads the hidden workspaces the sections apply, and no other filter.
@@ -426,9 +426,9 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
 
 /** Whether the sections hold any priority, listed or folded. */
 function drawsAny(sections: Sections): boolean {
-  if (sections.groupBy === "workspace" || sections.groupBy === "none") return sections.sections.some((s) => s.active.length || s.past.length);
-  if (sections.groupBy === "person_workspace") return sections.sections.some((p) => p.workspaces.some((w) => w.active.length || w.past.length));
-  return sections.sections.some((s) => s.people.some((p) => p.active.length || p.past.length));
+  if (sections.groupBy === "workspace" || sections.groupBy === "none") return sections.sections.some((s) => s.active.length || s.sleeping.length || s.past.length);
+  if (sections.groupBy === "person_workspace") return sections.sections.some((p) => p.workspaces.some((w) => w.active.length || w.sleeping.length || w.past.length));
+  return sections.sections.some((s) => s.people.some((p) => p.active.length || p.sleeping.length || p.past.length));
 }
 
 const NO_KEYS: ReadonlySet<string> = new Set();
