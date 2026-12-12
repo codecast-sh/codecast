@@ -175,6 +175,23 @@ function teamList(roster: WorkspaceRoster): string {
   return roster.teams.map((t) => `  ${t.name}  ${t._id}`).join("\n");
 }
 
+/**
+ * A command's `--team <name|id>` as a team id, for a route that takes only an
+ * id: a name sent as is reaches the server as a malformed id and comes back
+ * as "Value does not match validator". An id the roster lacks passes through,
+ * since the roster can lag a new membership and the server checks it anyway.
+ */
+export async function teamIdForFlag(
+  fetchRoster: Parameters<typeof loadWorkspaceRoster>[0],
+  wanted: string,
+): Promise<string> {
+  const roster = await loadWorkspaceRoster(fetchRoster);
+  const hit = matchTeam(roster, wanted);
+  if (hit) return hit._id;
+  if (isConvexId(wanted.trim())) return wanted.trim();
+  throw new WorkspaceUnresolved(`No team matching "${wanted}". Your teams:\n${teamList(roster)}`);
+}
+
 export function unknownTeamMessage(roster: WorkspaceRoster, wanted: string): string {
   return `No team matching "${wanted}". Your teams:\n${teamList(roster)}\n  personal  your own workspace`;
 }
