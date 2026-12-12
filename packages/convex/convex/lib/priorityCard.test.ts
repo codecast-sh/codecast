@@ -12,12 +12,12 @@ const session = (id: string, over: Partial<PassSession> = {}): PassSession => ({
   id, kind: "session", title: `Session ${id}`, first_prompt: "", pin: null, idle_summary: null, last_active: NOW - H, tasks: [], prs: [], pin_events: [], typed: [], ...over,
 });
 const priority = (short_id: string, over: Partial<PassPriority> = {}): PassPriority => ({
-  short_id, title: `Priority ${short_id}`, summary: "moving", status: "active", person_pos: null, ai_rank: null, serves: null, steps: [], last_active_at: NOW - 2 * H, sessions: [], ...over,
+  short_id, title: `Priority ${short_id}`, summary: "moving", status: "active", person_pos: null, ai_rank: null, serves: null, tasks: [], plans: [], last_active_at: NOW - 2 * H, sessions: [], ...over,
 });
 const input = (over: Partial<PriorityPassInput> = {}): PriorityPassInput => ({
-  person: "Sam", workspace: "user:x", now: NOW, window_start: NOW - 3 * H, priorities: [], initiatives: [], step_tasks: [], sessions: [session("a"), session("b")], calls: [], ...over,
+  person: "Sam", workspace: "user:x", now: NOW, window_start: NOW - 3 * H, priorities: [], initiatives: [], sessions: [session("a"), session("b")], calls: [], ...over,
 });
-const proposal = (over: Partial<PriorityProposal> = {}): PriorityProposal => ({ title: "New thing", summary: "now", status: "active", serves: null, rank: 1, steps: [], sessions: [], ...over });
+const proposal = (over: Partial<PriorityProposal> = {}): PriorityProposal => ({ title: "New thing", summary: "now", status: "active", serves: null, rank: 1, sessions: [], tasks: [], plans: [], new_tasks: [], ...over });
 const out = (priorities: PriorityProposal[]): PriorityPassOutput => ({ priorities, unassigned: [] });
 
 describe("merge rows", () => {
