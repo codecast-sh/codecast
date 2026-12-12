@@ -84,9 +84,8 @@ let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 // the newer call. Without this, join A → join B while A awaits connects TWO
 // SFU rooms and leaks A's live mic.
 let callGen = 0;
-// The room a PERSON joined on purpose (JoinOpts.intent), or took over from
-// another of their windows (JoinOpts.handoff), if any. Auto-scribe reads it:
-// a walkie's background seat never transcribes.
+// The room a PERSON joined on purpose (JoinOpts.intent or .handoff), if any.
+// Auto-scribe reads it: a walkie's background seat never transcribes.
 let deliberateRoomKey: string | null = null;
 
 // React binds the live Convex client here (useCallSync); everything below
@@ -308,12 +307,9 @@ function teardownMedia() {
 export type JoinOpts = {
   micTrack?: MediaStreamTrack;
   intent?: "deliberate" | "listen";
-  /** The person's own call moving between their windows (takeOverCall): the
-   *  call panel popping out, closing back, or Open on the voice host. The
-   *  media rules stay BACKGROUND's (mute carried, no ring answered), but the
-   *  seat is still the one the person chose, so the window taking it counts
-   *  it as deliberate. Without this the call panel, where every desktop
-   *  huddle lives, never auto-transcribed (ct-106985). */
+  /** The person's own call moving between their windows (takeOverCall).
+   *  BACKGROUND's media rules, but the seat counts as deliberate, so the call
+   *  panel where desktop huddles live auto-transcribes (ct-106985). */
   handoff?: boolean;
   /** Stamp the seat as "stepped into a burst on purpose" (schema:
    *  call_members.walkie_joined_at). It is what upgrades both sides' surfaces
@@ -457,12 +453,8 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     // seat is taken and the room is connected — and everything the gesture
     // means is still ahead of it: open the mic, restore the camera, and tell
     // the room that a person walked in on purpose.
-    if (opts?.intent === "deliberate") {
-      deliberateRoomKey = roomKey;
-      await applyDeliberateJoin(roomKey, opts);
-    } else if (opts?.handoff) {
-      deliberateRoomKey = roomKey;
-    }
+    if (opts?.intent === "deliberate" || opts?.handoff) deliberateRoomKey = roomKey;
+    if (opts?.intent === "deliberate") await applyDeliberateJoin(roomKey, opts);
     return;
   }
   const rejoin = !!opts?.rejoin;
