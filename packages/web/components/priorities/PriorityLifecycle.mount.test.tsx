@@ -64,6 +64,14 @@ test("Mark done, Stash, Close and Restore paint the row's status and ride their 
     expect(stored("pri-1").abandoned).toBeUndefined();
     expect(ranks()[0]).toStartWith("pri-1#");
     expect((await dispatched("undoPriorityDone"))[0][0]).toBe("pri-1");
+    // A sleeping one's Close undoes back to sleep: its snooze rides the undo, and it is in the Sleeping fold again.
+    const until = NOW + DAY;
+    await act(async () => { useInboxStore.getState().syncTable("priorities", [{ ...stored("pri-2"), snoozed_until: until }] as any, { isDelta: true }); });
+    await press(rowAct("pri-2", "close"));
+    expect(stored("pri-2").snoozed_until).toBeUndefined();
+    await act(async () => undoButtons.get("Closed “One simple ship flow”")!());
+    expect(stored("pri-2")).toMatchObject({ status: "active", snoozed_until: until });
+    expect((await dispatched("undoPriorityDone")).at(-1)).toEqual(["pri-2", expect.objectContaining({ snoozed_until: until })]);
   } finally {
     await page.unmount();
   }

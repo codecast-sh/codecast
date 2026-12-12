@@ -187,7 +187,7 @@ export async function doArchive(ctx: Ctx, viewer: Id<"users">, shortId: string, 
 /**
  * The undo of the person's own done, moments after it: the priority goes back
  * to the status and place it had (`prior`, read when it was pressed), so it
- * keeps its rank, and a status the pass held is the pass's again. Refused once
+ * keeps its rank and a sleeping one its snooze, and a status the pass held is the pass's again. Refused once
  * it is no longer the person's done.
  */
 export async function doUndoPriorityDone(ctx: Ctx, viewer: Id<"users">, shortId: string, prior: PriorDone): Promise<Result<PriorityRow>> {
@@ -201,6 +201,7 @@ export async function doUndoPriorityDone(ctx: Ctx, viewer: Id<"users">, shortId:
     abandoned: undefined,
     person_pos: prior.person_pos,
     ai_rank: prior.ai_rank,
+    snoozed_until: prior.snoozed_until,
     updated_at: Date.now(),
   });
   return echo(ctx, viewer, p._id);

@@ -248,6 +248,16 @@ describe("writes", () => {
     expect((await t.run(async (ctx) => ctx.db.get(p1)))!.last_active_at).toBeGreaterThan(Date.now() - 60_000);
   });
 
+  test("undo of a Close on a sleeping priority puts it back asleep, in its place", async () => {
+    const { as, ada } = await world();
+    const until = Date.now() + 2 * DAY;
+    await as(ada).mutation(pri.snooze, { short_id: "pri-2", until });
+    expect((await as(ada).mutation(pri.close, { short_id: "pri-2" })).snoozed_until).toBeUndefined();
+    const back = await as(ada).mutation(pri.undoDone, { short_id: "pri-2", prior: { status: "active", ai_rank: 2, snoozed_until: until } });
+    expect(back).toMatchObject({ status: "active", ai_rank: 2, snoozed_until: until });
+    expect(back.abandoned).toBeUndefined();
+  });
+
   test("a quiet priority restores in its own place, and the pass keeps it active", async () => {
     const { t, as, ada, p2 } = await world();
     await t.run(async (ctx) => ctx.db.patch(p2, { status: "quiet" }));
