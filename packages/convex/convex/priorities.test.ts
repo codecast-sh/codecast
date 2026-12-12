@@ -119,7 +119,7 @@ describe("reads", () => {
     expect(p.items.filter((i: any) => i.kind === "session").map((i: any) => i.short_id).sort()).toEqual(["jx7one1", "jx7pvt3"]);
   });
 
-  test("a priority's items: a live owning session stands for its task or plan, once; workers never stand; done tasks stay, marked done; needs you, idle, unstarted, done", async () => {
+  test("a priority's items: a live owning session filed here stands for its task or plan, once; one filed elsewhere or nowhere, or a worker, never stands; done tasks stay, marked done; needs you, idle, unstarted, done", async () => {
     const { t, as, ada, bea, acme, ws, p1, c1, c3 } = await world();
     await t.run(async (ctx) => {
       const taskId = async (short_id: string) => (await ctx.db.query("tasks").withIndex("by_short_id", (q) => q.eq("short_id", short_id)).first())!._id;
@@ -137,8 +137,8 @@ describe("reads", () => {
       await task("ct-4", "high", "in_progress", NOW);
       await task("ct-5", "medium", "open", NOW - 6 * DAY);
       await ctx.db.patch(c3, { updated_at: NOW - 30 * 60_000 });
-      // ct-2's owner (the session `cast task start` bound) asks Ada something: it stands for ct-2.
-      await conv("jx7ask1", { thread_state_status: "blocked", thread_state_at: NOW, last_turn_at: NOW - 1000, active_task_id: await taskId("ct-2") });
+      // ct-2's owner (the session `cast task start` bound), filed here, asks Ada something: it stands for ct-2.
+      await conv("jx7ask1", { thread_state_status: "blocked", thread_state_at: NOW, last_turn_at: NOW - 1000, active_task_id: await taskId("ct-2"), priority_id: p1 });
       // ct-3's owner is a worker: it never stands, so ct-3 shows as itself.
       await conv("jx7wrk1", { is_subagent: true, parent_conversation_id: c1, active_task_id: await taskId("ct-3") });
       // ct-4's owner is jx7one1, already mapped here: it appears once, carrying ct-4.
@@ -148,7 +148,7 @@ describe("reads", () => {
       // A worker mapped straight onto the priority is left off; a closed mapped session is kept, done.
       await conv("jx7run1", { is_subagent: true, parent_conversation_id: c1, priority_id: p1 });
       await conv("jx7cls1", { inbox_killed_at: NOW, priority_id: p1 });
-      // pl-2's current session is live (dormant): it stands for pl-2. pl-1 has none.
+      // pl-2's current session is live (dormant) but filed on no priority (nothing says Ada typed in it): pl-2 shows as itself. pl-1 has none.
       await plan("pl-1", {});
       await plan("pl-2", { current_session_id: await conv("jx7pln1", { thread_state_status: "dormant", thread_state_at: NOW, last_turn_at: NOW - 1000 }) });
       await ctx.db.patch(p1, { refs: [...["ct-1", "ct-2", "ct-3", "ct-4", "ct-5"].map((id) => ({ kind: "task", id, by: "pass" })), { kind: "plan", id: "pl-1", by: "person" }, { kind: "plan", id: "pl-2", by: "pass" }] } as any);
@@ -163,8 +163,8 @@ describe("reads", () => {
       ["session", "jx7ask1", "needs_you", "ct-2"],
       ["session", "jx7one1", "idle", "ct-4"],
       ["session", "jx7pvt3", "idle", null],
-      ["session", "jx7pln1", "idle", "pl-2"],
       ["plan", "pl-1", "idle", null],
+      ["plan", "pl-2", "idle", null],
       ["task", "ct-3", "unstarted", null],
       ["task", "ct-5", "unstarted", null],
       ["session", "jx7cls1", "done", null],
@@ -172,7 +172,7 @@ describe("reads", () => {
     ]);
     const item = (short_id: string) => row.items.find((i: any) => i.short_id === short_id);
     expect(item("jx7ask1")).toMatchObject({ session_state: "needs_you", mine: true, started_by_viewer: true });
-    expect(item("jx7pln1")).toMatchObject({ session_state: "dormant" });
+    expect(item("jx7pln1")).toBeUndefined();
     expect(item("jx7cls1")).toMatchObject({ session_state: "killed" });
     expect(item("ct-1")).toMatchObject({ status: "done", priority: "high", critical: true, by: "pass" });
     expect(item("ct-3")).toMatchObject({ status: "open", priority: "low", critical: false });
