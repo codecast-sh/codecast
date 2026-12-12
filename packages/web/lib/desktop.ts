@@ -462,6 +462,10 @@ export type VoiceMirror = {
     /** The room another device of mine took from the host (the call slice's
      *  `onOtherDevice`). Absent from an older host. */
     onOtherDevice?: { roomKey: string; at: number } | null;
+    /** The room the host last hung up on (the call slice's `left`): an End
+     *  pressed in the host's own window reaches the other windows' rows only
+     *  through this. Absent from an older host. */
+    left?: { roomKey: string; at: number } | null;
   };
 };
 

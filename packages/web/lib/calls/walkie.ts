@@ -289,6 +289,7 @@ export function publishVoiceMirror(): void {
       cameras: cameraIdentities(),
       guests: guestMedia(),
       onOtherDevice: call?.onOtherDevice ?? null,
+      left: call?.left ?? null,
     },
   });
 }
@@ -409,9 +410,17 @@ export function walkieCallState(): CallState & {
   guests: GuestMedia[] | null;
   /** The room another device of mine holds, taken from this machine. */
   onOtherDevice: { roomKey: string; at: number } | null;
+  /** The room last hung up on, here or in the host: whichever press came
+   *  last. An End in a remote notes it here before the command goes; an End
+   *  in the host's own window arrives only on the mirror. */
+  left: { roomKey: string; at: number } | null;
 } {
+  const call = useInboxStore.getState().call as any;
+  const leftHere: { roomKey: string; at: number } | null = call?.left ?? null;
   if (voiceHostElsewhere() && mirroredCall) {
+    const leftThere = mirroredCall.left ?? null;
     return {
+      left: leftThere && (!leftHere || leftThere.at > leftHere.at) ? leftThere : leftHere,
       roomKey: mirroredCall.roomKey,
       phase: mirroredCall.phase,
       muted: mirroredCall.muted,
@@ -423,8 +432,8 @@ export function walkieCallState(): CallState & {
       onOtherDevice: mirroredCall.onOtherDevice ?? null,
     };
   }
-  const call = useInboxStore.getState().call as any;
   return {
+    left: leftHere,
     roomKey: call?.roomKey ?? null,
     phase: call?.phase ?? "idle",
     muted: call?.muted !== false,
