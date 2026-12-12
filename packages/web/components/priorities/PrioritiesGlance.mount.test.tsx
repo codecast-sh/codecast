@@ -8,7 +8,7 @@
 // whole line is one fold button, name then count then its chevron last, the
 // name the only part that shrinks, 44px tall under a coarse pointer;
 // Collapse all / Expand all from View options; the helping-on strip lists a
-// session the viewer started on a teammate's milestone and is gone when none;
+// session the viewer started on a teammate's priority and is gone when none;
 // the focus survives a push that removes its row and a fold of its group;
 // the strip stays when the filters match no priority; a heading inside a
 // section counts its active priorities.
