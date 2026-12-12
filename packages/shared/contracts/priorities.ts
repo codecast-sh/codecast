@@ -128,8 +128,6 @@ export type PriorityPinLine = {
   rank: number | null;
   critical_done: number;
   critical_total: number;
-  /** pl-1199: never sent; goes with waves 3 and 4. */
-  step_title?: string | null;
 };
 
 // ── The critical path: linked tasks of priority urgent or high ──
@@ -181,8 +179,6 @@ export type PrioritySession = {
   title: string;
   /** The person moved it here: the pass never moves it. */
   set_by_person?: boolean;
-  /** pl-1199: never sent; goes with waves 3 and 4. */
-  step_key?: string | null;
 };
 
 /**
@@ -306,37 +302,6 @@ export type PriorityRow = {
   call_items?: PriorityCallItem[];
   /** pl-1199 deploy window: always []. Phone and CLI binaries built while priorities had milestones read it unguarded; it goes once they have updated. */
   steps: PriorityStep[];
-} & LegacyMilestoneFields;
-
-// ── pl-1199: never sent. Web (wave 3) and the phone and CLI (wave 4) still read these as optional; they go with those waves. ──
-
-type LegacyMilestoneFields = {
-  milestones_cut?: boolean;
-  links?: PriorityMilestoneLinks[];
-  mapped_links?: PriorityMilestoneLinks[];
-  plan?: PriorityPlanRef | null;
-};
-export type PriorityLinkWhy = "mapped" | "linked" | `via ${string}`;
-export type PriorityLinkedSession = {
-  short_id: string;
-  conversation_id: string;
-  title: string;
-  state: PrioritySessionState;
-  mine: boolean;
-  started_by_viewer?: boolean;
-  workflow: boolean;
-  why: PriorityLinkWhy[];
-  last_active_at: number;
-};
-export type PriorityPlanRef = { short_id: string; title: string; done: number; total: number; size: number };
-export type PriorityMilestoneLinks = {
-  key: string;
-  sessions: PriorityLinkedSession[];
-  sessions_more: number;
-  plan: PriorityPlanRef | null;
-  part_of: PriorityPlanRef[];
-  looks_done: boolean;
-  correction_pending: boolean;
 };
 
 /** A correction the person wrote on a priority: every later pass reads it until it is deleted. */
@@ -346,8 +311,6 @@ export type PriorityCorrection = {
   /** "applied" once a pass that read it succeeded. */
   status: "pending" | "applied";
   created_at: number;
-  /** pl-1199: never sent; goes with waves 3 and 4. */
-  step_key?: string | null;
 };
 
 /**
