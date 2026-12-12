@@ -58,7 +58,13 @@ async function world({ features = { priorities: true } as Record<string, boolean
 }
 
 const rowOf = (t: any, p: Id<"priorities">) => t.run((ctx: any) => ctx.db.get(p));
-const update = (t: any, id: Id<"tasks">, patch: Record<string, unknown>) => t.run(async (ctx: any) => patchTask(ctx, await ctx.db.get(id), patch));
+// A task write schedules the settle of the priorities linking it (priorityTaskSettle): run it, as the backend would.
+const settled = async (t: any, write: Promise<unknown>) => {
+  await write;
+  await new Promise((started) => setTimeout(started, 0));
+  await t.finishInProgressScheduledFunctions();
+};
+const update = (t: any, id: Id<"tasks">, patch: Record<string, unknown>) => settled(t, t.run(async (ctx: any) => patchTask(ctx, await ctx.db.get(id), patch)));
 const close = (t: any, id: Id<"tasks">, at: number) => update(t, id, { status: "done", closed_at: at, updated_at: NOW });
 
 describe("a finished critical path finishes its priority at once, without waiting for a pass", () => {
@@ -119,7 +125,7 @@ describe("a finished critical path finishes its priority at once, without waitin
   test("an org proposal's close (orgInit setTaskStatus) settles it the same way", async () => {
     const { t, p1, ct1, ct3 } = await world();
     await close(t, ct3, NOW - H);
-    await t.run(async (ctx: any) => setTaskStatus(ctx, { team_id: null } as any, await ctx.db.get(ct1), "done", NOW));
+    await settled(t, t.run(async (ctx: any) => setTaskStatus(ctx, { team_id: null } as any, await ctx.db.get(ct1), "done", NOW)));
     expect((await rowOf(t, p1)).status).toBe("done");
   });
 
@@ -157,7 +163,7 @@ describe("linking settles at once", () => {
     await close(t, ct1, NOW - 2 * H);
     await close(t, ct3, NOW - H);
     expect((await rowOf(t, p1)).status).toBe("done");
-    await t.run((ctx: any) => createTaskAs(ctx, ada, { title: "Web follow-up", priority: "high", plan_id: "pl-1", workspace: "personal" }));
+    await settled(t, t.run((ctx: any) => createTaskAs(ctx, ada, { title: "Web follow-up", priority: "high", plan_id: "pl-1", workspace: "personal" })));
     expect(await rowOf(t, p1)).toMatchObject({ status: "active", critical_total: 3 });
   });
 
@@ -178,7 +184,10 @@ describe("linking settles at once", () => {
       });
       return { ashotTask, p };
     });
-    await close(t, ashotTask, NOW - H);
+    // The close itself reads no priority: it schedules their settle (priorityTaskSettle).
+    await t.run(async (ctx: any) => patchTask(ctx, await ctx.db.get(ashotTask), { status: "done", closed_at: NOW - H, updated_at: NOW }));
+    expect((await rowOf(t, p)).status).toBe("active");
+    await settled(t, Promise.resolve());
     expect(await rowOf(t, p)).toMatchObject({ status: "done", done_at: NOW - H, critical_done: 1, critical_total: 1 });
   });
 
@@ -197,7 +206,7 @@ describe("linking settles at once", () => {
     const { t, p1, ct1, ct3 } = await world();
     await close(t, ct1, NOW - 2 * H);
     await close(t, ct3, NOW - H);
-    await t.mutation(api.tasks.create, { api_token: TOKEN, title: "Follow-up", priority: "high", under_priority: "pri-1" } as any);
+    await settled(t, t.mutation(api.tasks.create, { api_token: TOKEN, title: "Follow-up", priority: "high", under_priority: "pri-1" } as any));
     const row = await rowOf(t, p1);
     const shortId = (await t.run((ctx: any) => ctx.db.query("tasks").filter((q: any) => q.eq(q.field("title"), "Follow-up")).first())).short_id;
     expect(row.refs).toContainEqual({ kind: "task", id: shortId, by: "link" });

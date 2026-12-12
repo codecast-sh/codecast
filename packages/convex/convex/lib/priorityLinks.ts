@@ -18,11 +18,13 @@
 // and, as for the pass, never moves a session the person placed, or onto a
 // priority they said it is not part of.
 //
-// Every read is an index lookup. A task hook reads its workspace's open and
-// recently done priorities once per mutation (workspacePriorities) and keeps
-// those whose refs name the task or its plan.
+// Every read is an index lookup. A task's change schedules the settle of the
+// priorities linking it (priorityTaskSettle), which reads its workspace's open
+// and recently done priorities (workspacePriorities) and keeps those whose
+// refs name the task or its plan: the task write itself reads none of them.
 
 import type { Doc, Id } from "../_generated/dataModel";
+import { internal } from "../_generated/api";
 import { isRunLog } from "@codecast/shared/contracts";
 import { criticalPath, lastPriorityKey, pathStatus, type CriticalPath, type PriorityLinkRef } from "@codecast/shared/contracts/priorities";
 import { activeGroup } from "./priorityGroup";
@@ -72,31 +74,24 @@ function ownPriorities(ctx: Ctx, userId: Id<"users">, workspace: string): Promis
 const WORKSPACE_OPEN_READ = 300;
 /** The most of one workspace's done priorities a task hook reads, the most recently active first: an older one no task reopens. */
 const WORKSPACE_DONE_READ = 100;
-const workspaceReads = new WeakMap<object, Map<string, Promise<Priority[]>>>();
 
 /**
- * Every member's priorities in one workspace a linked task can settle, once
- * per mutation, so a cascade closing fifty tasks reads them once: its active
- * and quiet ones (WORKSPACE_OPEN_READ each) and its newest done ones
+ * Every member's priorities in one workspace a linked task can settle: its
+ * active and quiet ones (WORKSPACE_OPEN_READ each) and its newest done ones
  * (WORKSPACE_DONE_READ). Set-aside and merged ones never settle. No index
  * reaches a priority's refs, and whoever's task it is, a priority of anyone's
  * may link it (`cast task create --under`), so membership is read here, from
- * the priority's own refs, and nowhere else. Callers use only what a
- * mutation's own writes here never change (ids, workspace, refs);
- * settleStatus re-reads the row it writes.
+ * the priority's own refs, and nowhere else. Read only by the scheduled settle
+ * (settleLinkedTask), never inside a task write, so a task write's read set
+ * never holds a priority a pass writes.
  */
-function workspacePriorities(ctx: Ctx, workspace: string): Promise<Priority[]> {
-  let reads = workspaceReads.get(ctx.db);
-  if (!reads) workspaceReads.set(ctx.db, (reads = new Map()));
-  if (!reads.has(workspace)) {
-    const read = (status: string, n: number): Promise<Priority[]> => ctx.db
-      .query("priorities")
-      .withIndex("by_workspace_status_active", (q: any) => q.eq("workspace", workspace).eq("status", status))
-      .order("desc")
-      .take(n);
-    reads.set(workspace, Promise.all([read("active", WORKSPACE_OPEN_READ), read("quiet", WORKSPACE_OPEN_READ), read("done", WORKSPACE_DONE_READ)]).then((groups) => groups.flat()));
-  }
-  return reads.get(workspace)!;
+async function workspacePriorities(ctx: Ctx, workspace: string): Promise<Priority[]> {
+  const read = (status: string, n: number): Promise<Priority[]> => ctx.db
+    .query("priorities")
+    .withIndex("by_workspace_status_active", (q: any) => q.eq("workspace", workspace).eq("status", status))
+    .order("desc")
+    .take(n);
+  return (await Promise.all([read("active", WORKSPACE_OPEN_READ), read("quiet", WORKSPACE_OPEN_READ), read("done", WORKSPACE_DONE_READ)])).flat();
 }
 
 // ── The critical path ──────────────────────────────────────────────────────
@@ -174,21 +169,32 @@ export function movesCriticalPath(task: { status?: string; priority?: string; pl
 
 /**
  * A linked task's status, priority or plan changed (lib/taskWrite patchTask,
- * issueSync, orgInit setTaskStatus, a create into a plan): every priority in
- * its workspace linking it, directly or through its plan (before or after the
- * write), whoever's priority it is, settles (workspacePriorities bounds the read).
+ * issueSync, orgInit setTaskStatus, a create into a plan; callers gate on
+ * movesCriticalPath): schedule the settle of every priority linking it
+ * (settleLinkedTask), with its plan before and after the write. Where
+ * priorities are off nothing is scheduled.
  */
-export async function linkedTaskMoved(ctx: Ctx, task: Pick<Task, "short_id" | "workspace" | "plan_id">, updates: Record<string, any> = {}): Promise<void> {
-  const workspace = task.workspace;
-  if (!workspace || !(await prioritiesOn(ctx, workspace))) return;
+export async function linkedTaskMoved(ctx: Ctx & { scheduler: any }, task: Pick<Task, "_id" | "workspace" | "plan_id">, updates: Record<string, any> = {}): Promise<void> {
+  if (!task.workspace || !(await prioritiesOn(ctx, task.workspace))) return;
   const planIds = [...new Set([task.plan_id, updates.plan_id].filter(Boolean).map(String))];
+  await ctx.scheduler.runAfter(0, internal.priorityTaskSettle.settleLinkedTask, { taskId: task._id, planIds: planIds as Id<"plans">[] });
+}
+
+/**
+ * Settle every priority in a task's workspace that links it, directly or
+ * through one of `planIds` (its plan before and after the change), whoever's
+ * priority it is (workspacePriorities bounds the read).
+ */
+export async function settleLinkedTask(ctx: Ctx, taskId: Id<"tasks">, planIds: Id<"plans">[]): Promise<void> {
+  const task: Task | null = await ctx.db.get(taskId);
+  if (!task?.workspace) return;
   const plans = new Set<string>();
   for (const id of planIds) {
-    const plan: Doc<"plans"> | null = await ctx.db.get(id as Id<"plans">);
+    const plan: Doc<"plans"> | null = await ctx.db.get(id);
     if (plan?.short_id) plans.add(plan.short_id);
   }
   const links = (p: Priority) => names(p, "task", task.short_id) || refsOf(p, "plan").some((r) => plans.has(r.id));
-  for (const p of await workspacePriorities(ctx, workspace)) if (links(p)) await settleStatus(ctx, p._id);
+  for (const p of await workspacePriorities(ctx, task.workspace)) if (links(p)) await settleStatus(ctx, p._id);
 }
 
 // ── Links ───────────────────────────────────────────────────────────────────
