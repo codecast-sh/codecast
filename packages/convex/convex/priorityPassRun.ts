@@ -27,7 +27,6 @@ import { parseWorkspaceKey } from "./lib/accessKeys";
 import { sessionVisibility, type SessionVisibility } from "./lib/prioritySessionVisibility";
 import { passOn, personTyped } from "./lib/priorityPassSchedule";
 import { askRerun } from "./lib/priorityClassifierHook";
-import { recheckSpentToday } from "./lib/priorityRecheck";
 import { recomputeStepDone, settleStatus } from "./lib/priorityLinks";
 import { stepKeyMark } from "./lib/priorityGroup";
 import { appendCallItems, callIdOf, type StoredCallItem } from "./lib/priorityCallItems";
@@ -138,8 +137,7 @@ export async function runBlocker(ctx: { db: any }, userId: Id<"users">, workspac
     return { kind: "throttled", reason: `A pass ran here ${plural(minutes(now - last), "minute")} ago; run it again in ${plural(minutes(last + RUN_NOW_EVERY_MS - now), "minute")}.` };
   }
   if (catchUp && (await catchUpSpent(ctx, userId, workspace)) < PRIORITY_PASS_FIRST_USD) return { catch_up: true };
-  // Milestone rechecks (lib/priorityRecheck) spend from the same ceiling.
-  if (day.filter((r) => !r.catch_up).reduce((sum, r) => sum + (r.cost_usd ?? 0), 0) + (await recheckSpentToday(ctx, userId, workspace, now)) >= PRIORITY_PASS_DAILY_USD) {
+  if (day.filter((r) => !r.catch_up).reduce((sum, r) => sum + (r.cost_usd ?? 0), 0) >= PRIORITY_PASS_DAILY_USD) {
     return { kind: "daily_ceiling", reason: `Passes here spent today's $${PRIORITY_PASS_DAILY_USD.toFixed(2)}; the next one can run tomorrow.` };
   }
   return null;
@@ -262,10 +260,10 @@ function rowFields(w: Record<string, unknown>, insert = false): Record<string, u
 }
 
 /** Moves every correction on `from` to `into`, a page at a time, each onto the step `stepFor` maps its step to. */
-export async function moveCorrections(ctx: { db: any }, from: Id<"priorities">, into: Id<"priorities">, stepFor: (key: string | undefined) => string | undefined): Promise<void> {
+export async function moveCorrections(ctx: { db: any }, from: Id<"priorities">, into: Id<"priorities">): Promise<void> {
   for (;;) {
     const page: Doc<"priority_corrections">[] = await ctx.db.query("priority_corrections").withIndex("by_priority_created", (q: any) => q.eq("priority_id", from)).take(CORRECTIONS_PAGE);
-    for (const c of page) await ctx.db.patch(c._id, { priority_id: into, step_key: stepFor(c.step_key) });
+    for (const c of page) await ctx.db.patch(c._id, { priority_id: into, step_key: undefined });
     if (page.length < CORRECTIONS_PAGE) return;
   }
 }
