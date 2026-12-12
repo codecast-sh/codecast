@@ -271,6 +271,21 @@ describe("writes", () => {
     expect(back.abandoned).toBeUndefined();
   });
 
+  test("a restore from set aside and the undo of the person's done settle the priority on its tasks", async () => {
+    const { t, as, ada, acme, ws, p1, p2 } = await world();
+    // Each priority's one critical task finished while the person held its status.
+    await t.run(async (ctx) => {
+      for (const [short_id, p] of [["ct-1", p1], ["ct-2", p2]] as const) {
+        await ctx.db.insert("tasks", { user_id: ada, team_id: acme, workspace: ws, short_id, title: short_id, task_type: "task", priority: "high", source: "human", status: "done", closed_at: 42, created_at: 1, updated_at: 1 } as any);
+        await ctx.db.patch(p, { refs: [{ kind: "task", id: short_id, by: "pass" }] });
+      }
+      await ctx.db.patch(p1, { status: "set_aside" });
+    });
+    expect(await as(ada).mutation(pri.restore, { short_id: "pri-1" })).toMatchObject({ status: "done", done_at: 42 });
+    await as(ada).mutation(pri.markDone, { short_id: "pri-2" });
+    expect(await as(ada).mutation(pri.undoDone, { short_id: "pri-2", prior: { status: "active", ai_rank: 2 } })).toMatchObject({ status: "done", done_at: 42 });
+  });
+
   test("a quiet priority restores in its own place, and the pass keeps it active", async () => {
     const { t, as, ada, p2 } = await world();
     await t.run(async (ctx) => ctx.db.patch(p2, { status: "quiet" }));
