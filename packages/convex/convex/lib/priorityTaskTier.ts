@@ -31,13 +31,13 @@ export async function personChosePriority(ctx: { db: any }, task: Pick<Doc<"task
 /**
  * Whether the pass may set this task's priority for `owner`'s priority. Never
  * a task synced from Linear or GitHub (its priority is the provider's, and a
- * write here pushes back over a teammate's), never a teammate's task (made by
- * and assigned to someone else: two people's passes would flip it), and never
- * one whose priority a person chose.
+ * write here pushes back over a teammate's), never a teammate's task (its
+ * assignee's when it has one, else its maker's: two people's passes would
+ * flip it), and never one whose priority a person chose.
  */
 export async function passMayTier(ctx: { db: any }, task: Pick<Doc<"tasks">, "_id" | "source" | "external" | "user_id" | "assignee">, owner: Id<"users"> | string): Promise<boolean> {
   if (task.external || task.source === "import") return false;
-  if (String(task.user_id) !== String(owner) && task.assignee !== String(owner)) return false;
+  if ((task.assignee || String(task.user_id)) !== String(owner)) return false;
   return !(await personChosePriority(ctx, task));
 }
 /** The priority the pass's tier gives a task, or null when it keeps its own: critical lifts it to high unless it is urgent or high; not critical brings urgent or high down to medium. */
