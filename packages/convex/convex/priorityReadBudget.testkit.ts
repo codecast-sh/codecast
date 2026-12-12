@@ -61,12 +61,12 @@ export const DENSE_BUDGET = 3_500;
 /**
  * Ada and Bea share `teamNames` (Acme first). Ada has `perTeam` active
  * priorities in each, ranked 1..perTeam, and one more in Acme ranked last but
- * the most recently active (`late`), with a session asking on s3; Bea has OWN
+ * the most recently active (`late`), with a session asking on it; Bea has OWN
  * in Acme. `mates` more teammates share both teams too, each with
  * TEAMMATE_PRIORITIES_CAP light priorities in each (one listed session, no
- * milestones), as recently active as Ada's of the same rank.
+ * links), as recently active as Ada's of the same rank.
  */
-export async function world(perTeam: number, teamNames = ["Acme", "Beta"], mates = 0, plans = false, milestones = 4) {
+export async function world(perTeam: number, teamNames = ["Acme", "Beta"], mates = 0, plans = false, links = 4) {
   const t = convexTest(schema, allModules);
   const ids = await t.run(async (ctx: any) => {
     const ada = await ctx.db.insert("users", { name: "Ada" });
@@ -85,12 +85,12 @@ export async function world(perTeam: number, teamNames = ["Acme", "Beta"], mates
         started_at: NOW, updated_at: NOW, message_count: 1, is_private: false, team_visibility: "full", status: "active", ...fields,
       });
     };
-    // `milestones` milestones (four by default), each naming a task with two sessions, and five mapped sessions. With `plans`, each task is
-    // its milestone's plan's, whose current session is a third, and a fifth milestone names a session directly.
+    // `links` linked tasks (four by default), each with two sessions, and five mapped sessions. With `plans`, each task is its own
+    // linked plan's, whose current session is a third.
     const priority = async (owner: Id<"users">, team: Id<"teams">, rank: number) => {
       const ws = `team:${team}`;
-      const steps = [];
-      for (let s = 1; s <= milestones; s++) {
+      const refs: Array<{ kind: "task" | "plan"; id: string; by: "pass" }> = [];
+      for (let s = 1; s <= links; s++) {
         const short_id = `ct-${n++}`;
         const plan = plans ? await ctx.db.insert("plans", {
           user_id: owner, team_id: team, workspace: ws, short_id: `pl-${n++}`, title: "plan", goal: "g", status: "active",
@@ -100,17 +100,14 @@ export async function world(perTeam: number, teamNames = ["Acme", "Beta"], mates
           user_id: owner, team_id: team, workspace: ws, short_id, title: short_id, status: "open", ...(plan ? { plan_id: plan } : {}),
           conversation_ids: [await conv(owner, team), await conv(owner, team)], created_at: NOW, updated_at: NOW,
         });
-        steps.push({ key: `s${s}`, title: `Milestone ${s}`, tier: "critical", tier_set_by: "pass", refs: [{ kind: "task", id: short_id }], done: false });
-      }
-      if (plans) {
-        const named = await ctx.db.get(await conv(owner, team));
-        steps.push({ key: "s5", title: "Milestone 5", tier: "critical", tier_set_by: "pass", refs: [{ kind: "session", id: named.short_id }], done: false });
+        refs.push({ kind: "task", id: short_id, by: "pass" });
+        if (plan) refs.push({ kind: "plan", id: (await ctx.db.get(plan)).short_id, by: "pass" });
       }
       const p = await ctx.db.insert("priorities", {
-        user_id: owner, workspace: ws, short_id: `pri-${n++}`, title: "p", summary: "", status: "active", ai_rank: rank, steps,
+        user_id: owner, workspace: ws, short_id: `pri-${n++}`, title: "p", summary: "", status: "active", ai_rank: rank, refs,
         first_seen_at: NOW, last_active_at: NOW - rank, pass_at: NOW, created_at: NOW, updated_at: NOW,
       });
-      for (let m = 0; m < 5; m++) await conv(owner, team, { priority_id: p, priority_step_key: `s${(m % 4) + 1}` });
+      for (let m = 0; m < 5; m++) await conv(owner, team, { priority_id: p });
       return p;
     };
     for (const team of teams) for (let rank = 1; rank <= perTeam; rank++) await priority(ada, team, rank);
@@ -120,7 +117,7 @@ export async function world(perTeam: number, teamNames = ["Acme", "Beta"], mates
         await ctx.db.insert("team_memberships", { user_id: mate, team_id: team, role: "member", joined_at: 1 });
         for (let rank = 1; rank <= TEAMMATE_PRIORITIES_CAP; rank++) {
           const p = await ctx.db.insert("priorities", {
-            user_id: mate, workspace: `team:${team}`, short_id: `pri-${n++}`, title: "p", summary: "", status: "active", ai_rank: rank, steps: [],
+            user_id: mate, workspace: `team:${team}`, short_id: `pri-${n++}`, title: "p", summary: "", status: "active", ai_rank: rank, refs: [],
             first_seen_at: NOW, last_active_at: NOW - rank - (m + 1) / 100, pass_at: NOW, created_at: NOW, updated_at: NOW,
           });
           await conv(mate, team, { priority_id: p });
@@ -130,7 +127,7 @@ export async function world(perTeam: number, teamNames = ["Acme", "Beta"], mates
     for (let rank = 1; rank <= OWN; rank++) await priority(bea, teams[0], rank);
     const late = await priority(ada, teams[0], perTeam + 1);
     await ctx.db.patch(late, { last_active_at: NOW + 10 });
-    await conv(ada, teams[0], { priority_id: late, priority_step_key: "s3", thread_state_status: "blocked", thread_state_at: NOW, last_turn_at: NOW - 1000, updated_at: NOW + 1 });
+    await conv(ada, teams[0], { priority_id: late, thread_state_status: "blocked", thread_state_at: NOW, last_turn_at: NOW - 1000, updated_at: NOW + 1 });
     return { ada, bea, late };
   });
   /** Bea's list of every workspace, and the db calls it made and documents they returned. */
