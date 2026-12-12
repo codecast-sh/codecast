@@ -127,6 +127,7 @@ describe('ItemList', () => {
     expect(one(withDone, 'priorities-items-fold-pri-1').findAll((n) => n.type === 'Feather')).toHaveLength(0);
     const countLed = render(<ItemList model={modelOf(row([items[0], task('ct-9', 'done')]))} now={NOW} own={own} limit={5} />);
     expect(one(countLed, 'priorities-items-fold-pri-1').findAll((n) => n.type === 'Feather')).toHaveLength(1);
+    expect(one(countLed, 'priorities-items-done-pri-1').props.accessibilityLabel).toBe('1 done');
   });
 
   test('a row the list read none of says its items are on its screen; an empty one says nothing is linked', () => {
