@@ -29,7 +29,7 @@ import { nextShortId } from "./counters";
 import { internal } from "./_generated/api";
 import { enqueuePendingMessage, reachableRole, tellRole, wakeHostedConversation } from "./pendingMessages";
 import { sayIntoSession } from "./lib/sessionTell";
-import { callerFirst, findConversationByAnyRefWhere } from "./conversationSessionLookup";
+import { conversationOfSessionRef } from "./conversationSessionLookup";
 import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, projectLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
@@ -1336,7 +1336,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   const short_id = await nextShortId(ctx.db as any, "sd");
   const id: Id<"session_decisions"> = await ctx.db.insert("session_decisions", {
     conversation_id: conversation._id,
-    session_id: args.session_id,
+    session_id: conversation.session_id ?? args.session_id,
     user_id: conversation.user_id,
     short_id,
     question: args.question,
@@ -1452,6 +1452,13 @@ export const ask = mutation({
 // The row an agent may act on: it must exist and belong to the token's user.
 // A decision id is the handle `cast decide` printed; the session id is only a
 // sanity check (an agent must not edit another session's question by id).
+/** Did the session `ref` names ask `row`? `ref` is the agent's session id or any reference a person has for the session. */
+async function isAskingSession(ctx: any, auth: { userId: any }, row: DecisionRow, ref: string): Promise<boolean> {
+  if (row.session_id === ref) return true;
+  const conversation = await conversationOfSessionRef(ctx, ref, auth.userId);
+  return !!conversation && String(conversation._id) === String(row.conversation_id);
+}
+
 async function ownedDecision(
   ctx: any,
   auth: { userId: any },
@@ -1461,7 +1468,7 @@ async function ownedDecision(
   const row = await findDecision(ctx, decisionRef);
   if (!row) return { error: "Decision not found" };
   if (row.user_id.toString() !== auth.userId.toString()) return { error: "Unauthorized: not your decision" };
-  if (sessionId && row.session_id !== sessionId) {
+  if (sessionId && !(await isAskingSession(ctx, auth, row, sessionId))) {
     return { error: `Decision belongs to another session. To withdraw it from here, say why it no longer applies: cast decide cancel ${row.short_id ?? decisionRef} --note "<why>"; that session is told.` };
   }
   // A priority card is posted by codecast for its person to answer; no session's agent edits or takes it back.
@@ -1620,7 +1627,7 @@ export const withdraw = mutation({
       return { error: `Decision is already ${row.status}`, ...resolvedSummary(row) };
     }
     const now = Date.now();
-    if (!reason || !args.session_id || row.session_id === args.session_id) {
+    if (!reason || !args.session_id || (await isAskingSession(ctx, auth, row, args.session_id))) {
       return withdrawCore(ctx, row, now, row.conversation_id, reason, { presentAgain: true });
     }
     // Another session takes it back: no card is asked in its place, and the asker hears why.
@@ -1758,18 +1765,6 @@ function cliRowShape(r: DecisionRow, conversation?: any) {
 // task instead (any status). Those two and `mine` need no session: `cast task
 // show` reads the decisions on a task from a plain shell (the-line.md L10),
 // and the session only feeds messages_since for the asks it made itself.
-/** The session a decide verb names. The CLI passes the agent's own session id when it detects one, and a person's
- *  `--session` names what codecast shows: a short id (jx7eahf) or a conversation id. The exact agent session id wins;
- *  any other reference resolves like every other session lookup, the caller's own sessions first on a shared short id.
- *  Ownership stays each caller's check. */
-async function conversationOfSessionRef(ctx: Ctx, ref: string, userId: Id<"users">): Promise<any> {
-  const exact = await ctx.db
-    .query("conversations")
-    .withIndex("by_session_id", (q: any) => q.eq("session_id", ref))
-    .first();
-  return exact ?? (await findConversationByAnyRefWhere(ctx, ref, () => true, callerFirst(userId)));
-}
-
 export async function listForSessionCore(
   ctx: Ctx,
   auth: { userId: Id<"users"> },

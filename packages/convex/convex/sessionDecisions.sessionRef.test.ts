@@ -60,3 +60,31 @@ test("a teammate's session named by short id is still refused", async () => {
   const listed = await t.mutation(api.sessionDecisions.listForSession, { api_token: TOKEN, session_id: short });
   expect(listed.error).toBe("Unauthorized: not your session");
 });
+
+test("a card asked by short id records the agent's session, and edit and cancel accept the short id", async () => {
+  const t = convexTest(schema, allModules);
+  backends.push(t);
+  const now = Date.now();
+  const short = await t.run(async (ctx) => {
+    const ana = await ctx.db.insert("users", { name: "Ana" } as any);
+    await ctx.db.insert("api_tokens", { user_id: ana, token_hash: await hashToken(TOKEN), name: "cli", created_at: now, last_used_at: now } as any);
+    const id = await ctx.db.insert("conversations", {
+      user_id: ana, agent_type: "claude_code", session_id: "sess-ref-2", title: "Ads",
+      started_at: now, updated_at: now, message_count: 3, is_private: true, status: "active", project_path: "/repo",
+    } as any);
+    await ctx.db.patch(id, { short_id: String(id).slice(0, 7) } as any);
+    return String(id).slice(0, 7);
+  });
+  const options = [{ label: "Search", description: "x" }, { label: "Social", description: "y" }];
+  const asked = await t.mutation(api.sessionDecisions.ask, { api_token: TOKEN, session_id: short, question: "Which first?", options });
+  expect(asked.error).toBeUndefined();
+  const stored = await t.run(async (ctx) => (await ctx.db.query("session_decisions").collect()).find((r: any) => String(r._id) === asked.id));
+  expect(stored?.session_id).toBe("sess-ref-2");
+  // The agent's own session id still edits the card it asked by short id.
+  const byAgent = await t.mutation(api.sessionDecisions.edit, { api_token: TOKEN, decision_id: asked.id, session_id: "sess-ref-2", question: "Which first, this week?" });
+  expect(byAgent.error).toBeUndefined();
+  const byShort = await t.mutation(api.sessionDecisions.edit, { api_token: TOKEN, decision_id: asked.id, session_id: short, question: "Which first, today?" });
+  expect(byShort.error).toBeUndefined();
+  const cancelled = await t.mutation(api.sessionDecisions.withdraw, { api_token: TOKEN, decision_id: asked.id, session_id: short });
+  expect(cancelled.error).toBeUndefined();
+});
