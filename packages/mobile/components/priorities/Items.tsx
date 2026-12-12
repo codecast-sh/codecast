@@ -1,77 +1,138 @@
 // A priority's items as one flat list on the phone (web
 // components/priorities/Items, the same model: lib/priorityList
-// PriorityModel): its sessions, tasks and plans, best first (needs you,
-// working, idle, not started), each one 44pt line in the app's own marks (a
-// session's inbox mark, a task's status disc, the plan glyph), the whole line
-// opening the native session, task or plan screen. A task a session stands
-// for is that session's line, naming the task. Done items fold under one
-// "N done" line that opens in place. On the list a row draws its first few
-// open items (`limit`) and "N more" to its screen; the screen draws them all.
-// A session's ⋯ holds Not this priority and Move to… for whoever may move it.
+// PriorityModel): its sessions, plans and critical tasks, best first (needs
+// you, working, idle, not started), each one 44pt line in the app's own marks
+// (a session's inbox mark, a task's status disc, the plan glyph), the whole
+// line opening the native session, task or plan screen. A line says its title
+// on one line and under it only an age (a session's last activity, a task's
+// making), a plan its progress: the mark carries the state. A session whose
+// change is shipping says where the change is instead, as the inbox's
+// Shipping section does (inbox/ActivityLine ShippingStatus). On the list a
+// row draws its first few open items (`limit`), "N more" to its screen, and
+// one fold line, "4 done, 6 low priority", whose counts open those items in
+// place; a session is never folded. A priority's screen (`page`) folds
+// nothing: every open item, then its low-priority tasks as quiet lines, then
+// its completed items drawn as the Completed timeline (timelineParts). A
+// session's ⋯ holds Not this priority and Move to… for whoever may move it.
 // The words are lib/prioritiesList's (itemMeta, itemFold, itemRoute).
-import { memo, useState } from 'react';
+import { memo, useMemo, useState, type ReactNode } from 'react';
 import { StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { useRouter } from 'expo-router';
 import Feather from '@expo/vector-icons/Feather';
 import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
-import { codeFont } from '@/constants/fonts';
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
+import type { ShippingActivity } from '@codecast/shared/contracts/sessionActivity';
 import { sessionRowStatus, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
+import { itemsTimeline } from '@codecast/web/lib/priorityTimeline';
 import { lookup } from '@codecast/web/lib/liveEntities';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { SessionStatusMark, TaskStatusMark } from '@/components/marks';
+import { ShippingStatus } from '@/components/inbox/ActivityLine';
 import { appAlert, showActionSheet } from '@/lib/popups';
-import { itemFold, itemLabel, itemMeta, itemRoute, itemTitle, sessionMenu, sessionTargets, workflowRef } from '@/lib/prioritiesList';
+import { shippingOf } from '@/lib/inboxActivity';
+import { foldCounts, itemFold, itemLabel, itemMeta, itemRoute, itemTitle, sessionMenu, sessionTargets, workflowRef } from '@/lib/prioritiesList';
 import { More, writes, type OwnOf } from './PriorityParts';
+import { GAP, TimelineDayLabel, TimelineHeader, TimelineNode, TimelineSpine, useTimelineGreen } from './timelineParts';
 
-export const ItemList = memo(function ItemList({ model, now, own, limit, foldDone = true }: {
+export const ItemList = memo(function ItemList({ model, now, own, limit, foldDone = true, page = false }: {
   model: PriorityModel;
   now: number;
   own: OwnOf;
-  /** Draw at most this many open items, then "N more" to the priority's screen (the list); none: all of them (the screen). */
+  /** Draw at most this many open items, then "N more" to the priority's screen (the list); none: all of them. */
   limit?: number;
-  /** Done items fold under "N done" (the list and the screen); off, they follow the open ones (a timeline entry, finished whole). */
+  /** Done and low-priority items fold under one line (the list); off, the done ones follow the open ones (a timeline entry, finished whole). */
   foldDone?: boolean;
+  /** A priority's own screen: nothing folds; low-priority tasks follow the open items quiet, and the completed ones draw as a timeline. */
+  page?: boolean;
 }) {
   const Theme = useTheme();
   const router = useRouter();
   const [doneOpen, setDoneOpen] = useState(false);
+  const [lowOpen, setLowOpen] = useState(false);
   const { row } = model;
-  const fold = itemFold(model, limit);
+  const fold = itemFold(model, page ? undefined : limit);
   const openPriority = () => router.push(`/priority/${row.short_id}` as never);
-  const line = (item: ItemLine) => <ItemRow key={`${item.kind}:${item.id}`} row={row} item={item} now={now} own={own} />;
+  const line = (item: ItemLine, quiet?: boolean, dated?: boolean) => <ItemRow key={`${item.kind}:${item.id}`} row={row} item={item} now={now} own={own} quiet={quiet} dated={dated} />;
+  const quietLine = (item: ItemLine) => line(item, true);
   if (fold.empty) {
     // The list read none of a cut row's items: its screen has them.
     return fold.empty === 'on_page'
       ? <Small label="Its items are on its screen" onPress={openPriority} testID={`priorities-items-more-${row.short_id}`} />
       : <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.meta, styles.nothing]} testID={`priorities-items-empty-${row.short_id}`}>Nothing linked yet</RNText>;
   }
+  if (page) {
+    return (
+      <RNView testID={`priorities-items-${row.short_id}`}>
+        {fold.shown.map((i) => line(i))}
+        {fold.low.length > 0 && <RNView testID={`priorities-items-low-list-${row.short_id}`}>{fold.low.map(quietLine)}</RNView>}
+        {fold.done.length > 0 && <DoneTimeline row={row} done={fold.done} now={now} line={(i) => line(i, false, true)} />}
+      </RNView>
+    );
+  }
+  const counts = foldDone ? foldCounts(fold) : [];
+  const toggles = { done: [doneOpen, setDoneOpen], low: [lowOpen, setLowOpen] } as const;
   return (
     <RNView testID={`priorities-items-${row.short_id}`}>
-      {fold.shown.map(line)}
-      {!foldDone && fold.done.map(line)}
+      {fold.shown.map((i) => line(i))}
+      {!foldDone && fold.done.map((i) => line(i))}
       {(fold.more > 0 || (fold.cut && limit != null)) && (
         <Small label={fold.more > 0 ? `${fold.more} more` : 'More on its screen'} onPress={openPriority} testID={`priorities-items-more-${row.short_id}`} />
       )}
-      {foldDone && fold.done.length > 0 && (
-        <>
-          <TouchableOpacity
-            onPress={() => setDoneOpen((o) => !o)}
-            style={styles.small}
-            accessibilityRole="button"
-            accessibilityState={{ expanded: doneOpen }}
-            testID={`priorities-items-done-${row.short_id}`}
-          >
-            <Feather name={doneOpen ? 'chevron-down' : 'chevron-right'} size={12} color={Theme.textDim} />
-            <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.meta}>{fold.done.length} done</RNText>
-          </TouchableOpacity>
-          {doneOpen && <RNView testID={`priorities-items-done-list-${row.short_id}`}>{fold.done.map(line)}</RNView>}
-        </>
+      {counts.length > 0 && (
+        <RNView style={styles.fold} testID={`priorities-items-fold-${row.short_id}`}>
+          {counts.map(({ key, label }, i) => {
+            const [open, setOpen] = toggles[key];
+            return (
+              <RNView key={key} style={styles.foldPart}>
+                {i > 0 && <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.meta}>, </RNText>}
+                <TouchableOpacity
+                  onPress={() => setOpen((o) => !o)}
+                  style={styles.small}
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: open }}
+                  testID={`priorities-items-${key}-${row.short_id}`}
+                >
+                  {i === 0 && <Feather name={open ? 'chevron-down' : 'chevron-right'} size={12} color={Theme.textDim} />}
+                  <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.meta}>{label}</RNText>
+                </TouchableOpacity>
+              </RNView>
+            );
+          })}
+        </RNView>
       )}
+      {foldDone && lowOpen && fold.low.length > 0 && <RNView testID={`priorities-items-low-list-${row.short_id}`}>{fold.low.map(quietLine)}</RNView>}
+      {foldDone && doneOpen && fold.done.length > 0 && <RNView testID={`priorities-items-done-list-${row.short_id}`}>{fold.done.map((i) => line(i))}</RNView>}
     </RNView>
   );
 });
+
+/** A finished item that ended without its work done (a dropped task, a session closed before it shipped): its node is the ✕, as on web. */
+const closedUnfinished = (item: ItemLine) => (item.kind === 'task' ? item.status === 'dropped' : item.kind === 'session' && sessionRowStatus(item).mark === 'killed');
+
+/** A screen's completed items as the Completed timeline draws them (timelineParts): its header, then each local day's items on the spine, newest first. */
+function DoneTimeline({ row, done, now, line }: { row: PriorityRow; done: readonly ItemLine[]; now: number; line: (item: ItemLine) => ReactNode }) {
+  const green = useTimelineGreen();
+  const t = useMemo(() => itemsTimeline(done, now), [done, now]);
+  const newest = t.days[0]?.entries[0]?.item;
+  return (
+    <RNView style={styles.timeline} testID={`priorities-items-done-list-${row.short_id}`}>
+      <TimelineHeader timeline={t} green={green} testID={`priorities-items-timeline-${row.short_id}`} />
+      {t.days.map((day, i) => (
+        <RNView key={day.key} testID={`priorities-items-day-${day.key}`}>
+          <TimelineSpine index={i} days={t.days.length} green={green} />
+          <TimelineDayLabel label={day.label} />
+          {day.entries.map(({ item }) => (
+            <RNView key={`${item.kind}:${item.id}`} style={styles.entry}>
+              <TimelineNode closed={closedUnfinished(item)} newest={item === newest} green={green} nodeID={`priorities-items-node-${item.short_id}`} />
+              <RNView style={styles.entryLine}>{line(item)}</RNView>
+            </RNView>
+          ))}
+        </RNView>
+      ))}
+    </RNView>
+  );
+}
 
 /** A quiet 44pt press at the items' edge: "N more", "N done"'s twin. */
 function Small({ label, onPress, testID }: { label: string; onPress: () => void; testID: string }) {
@@ -82,16 +143,18 @@ function Small({ label, onPress, testID }: { label: string; onPress: () => void;
   );
 }
 
-/** One item: its mark, its title and what it says of itself, the whole line opening it; a session's ⋯ after it. */
-const ItemRow = memo(function ItemRow({ row, item, now, own }: { row: PriorityRow; item: ItemLine; now: number; own: OwnOf }) {
+/** One item: its mark, its title on one line and under it what it says of itself, the whole line opening it; a session's ⋯ after it. A quiet line (low priority) dims its title, its mark at full strength. */
+/** `dated`: under a timeline's day heading, which says when, so no age of its own (a plan keeps its progress), as on web. */
+const ItemRow = memo(function ItemRow({ row, item, now, own, quiet, dated }: { row: PriorityRow; item: ItemLine; now: number; own: OwnOf; quiet?: boolean; dated?: boolean }) {
   const Theme = useTheme();
   const router = useRouter();
   // A workflow step's title names its task or plan by id: read the store's title for it.
   const ref = item.kind === 'session' ? workflowRef(item.title) : null;
   const refTitle = useInboxStore((st) => (ref ? (lookup(ref.startsWith('pl-') ? (st as any).plans : st.tasks, ref)?.title as string | undefined) ?? '' : ''));
+  const shipping = useShipping(item);
   const title = itemTitle(item, () => refTitle || undefined);
-  const meta = itemMeta(item, now);
-  const done = item.state === 'done';
+  const meta = dated && item.kind !== 'plan' ? null : itemMeta(item, now);
+  const dim = item.state === 'done' || quiet;
   const dropped = item.kind === 'task' && item.status === 'dropped';
   const route = itemRoute(item);
   const actions = item.kind === 'session'
@@ -120,26 +183,30 @@ const ItemRow = memo(function ItemRow({ row, item, now, own }: { row: PriorityRo
         <RNView style={styles.mark}><ItemMark item={item} /></RNView>
         {/* A phone gives the title the row's width: what it says of itself goes under it. */}
         <RNView style={styles.text}>
-          <RNText style={[styles.title, done && { color: Theme.textDim }, dropped && styles.struck]} numberOfLines={2}>{title}</RNText>
-          <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.meta} numberOfLines={1} testID={`priorities-item-meta-${item.short_id}`}>
-            {meta.kind === 'session' ? (
-              <>
-                {meta.standsFor && <RNText style={codeFont}>{meta.standsFor}  </RNText>}
-                <RNText style={meta.needsYou ? { color: Theme.yellow, fontWeight: '600' } : undefined}>{meta.word}</RNText> · {meta.age}
-              </>
-            ) : meta.kind === 'task' ? (
-              <>
-                {meta.critical && <RNText style={styles.critical}>Critical  </RNText>}
-                {meta.word}
-              </>
-            ) : meta.word}
-          </RNText>
+          <RNText style={[styles.title, dim && { color: Theme.textDim }, dropped && styles.struck]} numberOfLines={1} testID={`priorities-item-title-${item.short_id}`}>{title}</RNText>
+          {shipping ? (
+            <RNView style={styles.shippingLine} testID={`priorities-item-shipping-${item.short_id}`}>
+              <ShippingStatus activity={shipping} />
+              {meta && <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.meta, styles.shippingAge]} numberOfLines={1}>{meta}</RNText>}
+            </RNView>
+          ) : meta ? (
+            <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.meta} numberOfLines={1} testID={`priorities-item-meta-${item.short_id}`}>{meta}</RNText>
+          ) : null}
         </RNView>
       </TouchableOpacity>
       {actions && <More label={`More for ${title}`} onPress={() => showActionSheet(title, actions)} testID={`priorities-item-menu-${item.short_id}`} />}
     </RNView>
   );
 });
+
+/** A session's change while it ships, as the inbox's Shipping section reads it (lib/inboxActivity shippingOf); null for every other line, which reads nothing. */
+function useShipping(item: ItemLine): ShippingActivity | null {
+  const sig = useInboxStore((st) => {
+    const a = shippingOf(st as any, item, Date.now());
+    return a ? JSON.stringify(a) : null;
+  });
+  return useMemo(() => (sig ? (JSON.parse(sig) as ShippingActivity) : null), [sig]);
+}
 
 /** An item's mark: a session's inbox mark, a task's status disc, the plan glyph. */
 export function ItemMark({ item }: { item: ItemLine }) {
@@ -157,7 +224,13 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   title: { fontSize: 13.5, color: Theme.text, lineHeight: 18 },
   struck: { textDecorationLine: 'line-through' },
   meta: { fontSize: 12, color: Theme.textMuted, fontVariant: ['tabular-nums'] },
-  critical: { fontWeight: '600', color: Theme.textMuted },
   small: { flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start', minHeight: 44 },
+  fold: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' },
+  foldPart: { flexDirection: 'row', alignItems: 'center' },
+  shippingLine: { flexDirection: 'row', alignItems: 'center', minWidth: 0 },
+  shippingAge: { marginLeft: 8, flexShrink: 0 },
+  timeline: { marginTop: 20 },
+  entry: { flexDirection: 'row', alignItems: 'center', gap: GAP },
+  entryLine: { flex: 1, minWidth: 0 },
   nothing: { paddingVertical: 10 },
 }));

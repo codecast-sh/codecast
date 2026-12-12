@@ -109,12 +109,19 @@ test("Move to… lists the person's other active priorities flat, never this one
 test("a session that stands for a task moves alone: the task stays behind on its priority as a task item", async () => {
   const page = await mount(<Live />);
   try {
-    expect(itemLine("pri-1", STANDS.short_id).querySelector("[data-stands-for]")?.getAttribute("data-stands-for")).toBe("ct-101");
+    // It stands for ct-101 (its line no longer names the task; the item carries it).
+    expect(stored("pri-1").items.find((i: any) => i.short_id === STANDS.short_id).task).toBe("ct-101");
+    expect(itemLine("pri-1", STANDS.short_id).querySelector("[data-stands-for]")).toBeNull();
+    expect(itemLine("pri-1", "ct-101")).toBeNull();
     await openSub(sessionMenu("pri-1", STANDS.short_id)!, '[data-act="move-session"]');
     await press(item('[data-move-session-to="pri-2"]'));
     await tick();
     expect(await dispatched("movePrioritySession")).toEqual([[STANDS.short_id, "pri-1", "pri-2"]]);
     expect(itemsOf("pri-1")).toEqual(expect.arrayContaining(["task:ct-101"]));
+    // The task left behind has an age to show: when it was made (else the session's last activity).
+    expect(typeof stored("pri-1").items.find((i: any) => i.short_id === "ct-101").created_at).toBe("number");
+    await page.waitFor(() => !!itemLine("pri-1", "ct-101"));
+    expect(itemLine("pri-1", "ct-101").querySelector("[data-item-meta]")!.textContent).toMatch(/ago$|^just now$/);
     expect(itemsOf("pri-1")).not.toContain(`session:${STANDS.short_id}`);
     const moved = stored("pri-2").items.find((i: any) => i.short_id === STANDS.short_id);
     expect(moved.task).toBeUndefined();

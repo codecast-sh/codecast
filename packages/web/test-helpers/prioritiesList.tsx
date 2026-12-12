@@ -23,10 +23,10 @@ export const sess = (tag: string, title: string, state: PrioritySessionState, ag
   kind: "session" as const, id: fixtureId(tag), short_id: `jx7${tag}`.slice(0, 7), title, state: itemStateOfSession(state), session_state: state,
   mine: true, started_by_viewer: true, last_active_at: NOW - ageHours * HOUR, ...extra,
 });
-/** A task item (PriorityTaskItem); critical follows its priority (high or urgent). */
+/** A task item (PriorityTaskItem); critical follows its priority (high or urgent). Made a day ago: its line reads "1d ago". */
 export const task = (shortId: string, title: string, status = "open", priority = "medium", extra: Record<string, unknown> = {}) => ({
   kind: "task" as const, id: `tk${shortId.replace(/\D/g, "")}`, short_id: shortId, title, status, priority, critical: isCriticalTask({ priority, status }),
-  state: taskItemState(status), last_active_at: NOW - 2 * HOUR, by: "pass", ...extra,
+  state: taskItemState(status), last_active_at: NOW - 2 * HOUR, created_at: NOW - DAY, by: "pass", ...extra,
 });
 /** A plan item (PriorityPlanItem). */
 export const plan = (shortId: string, title: string, done: number, total: number, extra: Record<string, unknown> = {}) => ({

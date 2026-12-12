@@ -8,6 +8,7 @@
 // (shared/contracts/priorities isCriticalTask, pathStatus). Nothing is
 // stored. Both apps read it, so it imports by relative path only.
 import { isCriticalTask, pathStatus, type PriorityItem, type PriorityItemState, type PriorityRow } from "@codecast/shared/contracts/priorities";
+import { makeCollectionSig } from "@platform/engine";
 import { lookup } from "./liveEntities";
 
 /** What the overlay reads of a store task row. */
@@ -34,19 +35,15 @@ function differs(t: TaskFacts | undefined, was: { status: string; priority: stri
   return !!t?.status && !!t.priority && (t.status !== was.status || t.priority !== was.priority || (title !== undefined && !!t.title && t.title !== title));
 }
 
-/** A digest of the store task rows these rows' items name: what a reader subscribes to, so only a move in one of them wakes it. */
-export function liveTasksSig(rows: ReadonlyArray<Pick<PriorityRow, "items">>, tasks: Tasks): string {
-  let out = "";
-  for (const r of rows) {
-    for (const i of r.items ?? NO_ITEMS) {
-      const n = namedTask(i);
-      if (!n) continue;
-      const t = lookup(tasks as Record<string, any>, n.id) as TaskFacts | undefined;
-      if (t) out += `${n.id}:${t.status}:${t.priority}:${i.kind === "task" ? t.title : ""};`;
-    }
-  }
-  return out;
-}
+/**
+ * A digest of what the overlay reads of every store task row (makeCollectionSig,
+ * memoized by the collection ref): what a reader subscribes to, so a heartbeat
+ * or an unrelated field wakes nothing, and the subscription compares a short
+ * string (the typing budget).
+ */
+export const liveTasksSig: (tasks: Record<string, TaskFacts>) => string = makeCollectionSig<TaskFacts>(
+  (t) => `${t.status ?? ""}:${t.priority ?? ""}:${t.title ?? ""}:${t.closed_at ?? ""}`,
+);
 
 const laid = new WeakMap<PriorityRow, { sig: string; row: PriorityRow }>();
 

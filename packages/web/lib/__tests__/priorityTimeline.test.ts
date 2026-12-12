@@ -7,7 +7,7 @@ import { describe, expect, test } from "bun:test";
 import { effectivePriorityOrder, type PriorityItem, type PriorityItemState } from "@codecast/shared/contracts/priorities";
 import { ownerGroups, paintMove, storedMove, withLiveRanks, type PriorityRow } from "../priorities";
 import { DEFAULT_FILTERS, completedRows, facetCounts, isCompleted, isOpen, parseFilterParams, statusOf, storedFilters, type KindsOf, type PriorityFilters } from "../priorityFilters";
-import { completedAt, completedTimeline, criticalLabel, dayKeyIn, dayLabel, durationLabel } from "../priorityTimeline";
+import { completedAt, completedTimeline, criticalLabel, dayKeyIn, dayLabel, durationLabel, itemsTimeline } from "../priorityTimeline";
 import { withLiveTasks } from "../priorityLive";
 import { buildSections } from "../prioritySections";
 
@@ -153,6 +153,30 @@ describe("completedTimeline", () => {
   test("nothing completed: empty", () => {
     const none = completedTimeline([row({})], f(), [], undefined, NOW, TZ);
     expect([none.days, none.count, none.thisWeek, none.last7]).toEqual([[], 0, 0, [0, 0, 0, 0, 0, 0, 0]]);
+  });
+});
+
+describe("itemsTimeline (a priority page's done items)", () => {
+  const at = (id: string, last_active_at: number) => ({ id, last_active_at });
+  const t = itemsTimeline([at("wed", NOW - 3 * DAY - 2 * HOUR), at("today-early", NOW - 10 * HOUR), at("yesterday", NOW - DAY), at("today-late", NOW - HOUR)], NOW, TZ);
+
+  test("newest first under their local days, each labelled; each entry carries its item", () => {
+    expect(t.days.map((d) => [d.key, d.label, d.entries.map((e) => e.item.id)])).toEqual([
+      ["2026-11-28", "Today · Sat Nov 28", ["today-late", "today-early"]],
+      ["2026-11-27", "Yesterday", ["yesterday"]],
+      ["2026-11-25", "Wed Nov 25", ["wed"]],
+    ]);
+    expect(t.count).toBe(4);
+  });
+
+  test("the header's counts, as the Completed timeline reads them", () => {
+    expect([t.thisWeek, t.thisMonth, t.month]).toEqual([4, 4, "November"]);
+    expect(t.last7).toEqual([0, 0, 0, 1, 0, 1, 2]);
+  });
+
+  test("nothing done: empty", () => {
+    const none = itemsTimeline([], NOW, TZ);
+    expect([none.days, none.count, none.last7]).toEqual([[], 0, [0, 0, 0, 0, 0, 0, 0]]);
   });
 });
 

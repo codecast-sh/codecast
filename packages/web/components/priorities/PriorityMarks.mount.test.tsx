@@ -26,7 +26,8 @@ const r = row(31, "Every mark", 1, [
   sess("markask", "Asking session", "needs_you", 1),
   sess("markwork", "Working session", "working", 0),
   task("ct-8101", "A task in progress", "in_progress", "high"),
-  task("ct-8102", "A task not started", "open", "medium"),
+  // Critical, so it is an open line (a medium one folds as low priority, its mark undrawn until opened).
+  task("ct-8102", "A task not started", "open", "high"),
   PL_1075,
 ]);
 

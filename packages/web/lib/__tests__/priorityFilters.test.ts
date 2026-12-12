@@ -87,6 +87,15 @@ describe("matching", () => {
     expect(ids(filterRows(ROWS, f({ plan: true }), []))).toEqual(["a1"]);
   });
 
+  test("plan: a session standing for a plan counts as carrying one; a session with none does not", () => {
+    const session = (short_id: string, plan?: string): PriorityItem => ({
+      kind: "session", id: `s-${short_id}`, short_id, title: short_id, state: "idle", session_state: "idle", mine: true, last_active_at: 0, by: "pass", ...(plan ? { plan } : {}),
+    } as PriorityItem);
+    const rows = [row({ short_id: "s1", items: [session("jx7aaaa", "pl-9")] }), row({ short_id: "s2", items: [session("jx7bbbb")] })];
+    expect(ids(filterRows(rows, f({ plan: true }), []))).toEqual(["s1"]);
+    expect(facetCounts(rows, f(), []).plan).toBe(1);
+  });
+
   test("text: every term in the title or an item's title, ignoring case", () => {
     expect(ids(filterRows(ROWS, f({ q: "BROKER" }), []))).toEqual(["a1", "a3", "u1"]);
     expect(ids(filterRows(ROWS, f({ q: "broker fix" }), []))).toEqual(["a1", "u1"]);
