@@ -116,7 +116,8 @@ describe("a typed ask inside a command or a task brief", () => {
     expect(typedWords("<command-message>design</command-message>\n<command-name>/design</command-name>\n<command-args>let's redesign the workouts</command-args>")).toBe(4);
     expect(sendText("<command-name>/design</command-name>\n<command-args>let's redesign\nthe workouts</command-args>").text).toBe("/design let's redesign\nthe workouts");
     for (const bare of ["/clear", "/compact", "/cast-deploy", "<command-name>/review</command-name><command-args></command-args>"]) expect(typedWords(bare)).toBeNull();
-    for (const client of ["/model opus", "/compact keep the auth notes", "/resume jx7abcd"]) expect(typedWords(client)).toBeNull();
+    // The model picker sends "/effort <level>" for a press; no client command's arguments are typing.
+    for (const client of ["/model opus", "/compact keep the auth notes", "/resume jx7abcd", "/effort high", "/rename fix auth", "/add-dir ~/code/x", "/fast on", "<command-name>/effort</command-name>\n<command-args>xhigh</command-args>"]) expect(typedWords(client)).toBeNull();
   });
 
   // The palette's Start puts the lead its person typed above the task's brief.

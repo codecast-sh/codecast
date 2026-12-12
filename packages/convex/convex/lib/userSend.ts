@@ -20,6 +20,7 @@ import { PIN_TURN_SLACK_MS } from "@codecast/shared/contracts/inboxPlacement";
 import { isStickyEligible, stickyPromptContent } from "../../../web/lib/stickyPrompt";
 import { commandExpansionName } from "../../../web/lib/conversationProcessor";
 import { isFlowPressMessage } from "../../../web/lib/line/flowMessages";
+import { isClientCommand } from "../../../web/lib/builtinCommands";
 import { countSessionSend } from "./sessionSendDaily";
 
 // Human-send detection + the per-day counters behind the "Typed" and "Words"
@@ -89,15 +90,16 @@ export function isPressedMessage(content: string): boolean {
   return isHuddleFeedNotice(content) || isFlowPressMessage(content) || SETUP_CONTINUE_LINES.has(content.trim());
 }
 
-// A slash command the person typed with an ask after it ("/design <ask>"),
-// in the composer's shape or Claude Code's tagged one: its arguments are
-// their typing. Null for anything else, a bare command ("/clear") and one the
-// client runs without a turn ("/model opus", "/compact <focus>") included.
+// A skill or prompt command the person typed with an ask after it
+// ("/design <ask>"), in the composer's shape or Claude Code's tagged one: its
+// arguments are their typing. Null for anything else: a bare command
+// ("/clear"), and any command the agent client runs itself, whose arguments
+// are a setting and often a press ("/effort high" from the model picker).
 function slashCommandAsk(content: string): { name: string; args: string } | null {
   const t = content.trim();
   if (!(t.startsWith("/") || /^<command-(?:name|message)>/.test(t))) return null;
   const command = parseSlashCommand(t);
-  return command?.args && !TURNLESS_COMMANDS.has(command.name.toLowerCase()) ? command : null;
+  return command?.args && !isClientCommand(command.name) ? command : null;
 }
 
 // The part of a send its person wrote: the text of a decision answer, the
