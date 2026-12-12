@@ -122,14 +122,15 @@ test("after the sections, j walks the Completed timeline: each entry, then its i
     expect(focusedKeys(c)).toEqual(["row:pri-4"]);
     // The entry's head carries the focus, inside the timeline.
     expect(c.querySelector('[data-kb-focus="row:pri-4"]')!.closest("[data-timeline-entry]")).not.toBeNull();
-    // Opening its list makes its items stops: the open one, then the done ones, newest first.
+    // Opening its list ("1 critical task") makes its critical tasks stops; the low ones are not drawn.
     await click(c.querySelector('[data-timeline-entry="pri-4"] [data-timeline-critical]'));
+    expect([...c.querySelectorAll('[data-timeline-entry="pri-4"] [data-item]')].map((e) => e.getAttribute("data-item"))).toEqual(["ct-41"]);
     const walk: string[] = [];
-    for (let i = 0; i < 4; i++) { await press("j"); walk.push(focusedKeys(c)[0]!); }
-    expect(walk).toEqual(["it:pri-4/ct-43", "it:pri-4/ct-41", "it:pri-4/ct-42", "it:pri-4/ct-42"]);
+    for (let i = 0; i < 2; i++) { await press("j"); walk.push(focusedKeys(c)[0]!); }
+    expect(walk).toEqual(["it:pri-4/ct-41", "it:pri-4/ct-41"]);
     await press("Enter");
-    expect(location).toBe("/tasks/ct-42");
-    for (let i = 0; i < 3; i++) await press("k");
+    expect(location).toBe("/tasks/ct-41");
+    await press("k");
     expect(focusedKeys(c)).toEqual(["row:pri-4"]);
     await press("Enter");
     expect(location).toBe("/priorities/pri-4");
