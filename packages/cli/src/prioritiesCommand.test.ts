@@ -46,7 +46,7 @@ describe("output", () => {
   test("show: the flat items best first, critical ones marked, a session naming what it stands for, done ones counted", () => {
     const at = NOW - HOUR;
     const session = (over: Partial<PrioritySessionItem>): PrioritySessionItem => ({ kind: "session", id: "c", short_id: "jx7", title: "", state: "idle", last_active_at: at, session_state: "idle", mine: true, started_by_viewer: true, ...over });
-    const task = (over: Partial<PriorityTaskItem>): PriorityTaskItem => ({ kind: "task", id: "t", short_id: "ct-1", title: "", state: "unstarted", last_active_at: at, status: "open", priority: "medium", critical: false, by: "pass", ...over });
+    const task = (over: Partial<PriorityTaskItem>): PriorityTaskItem => ({ kind: "task", id: "t", short_id: "ct-1", title: "", state: "unstarted", last_active_at: at, status: "open", priority: "medium", critical: false, created_at: at, by: "pass", ...over });
     const items: PriorityItem[] = [
       session({ short_id: "jx7abc1", title: "Fix the grader", state: "needs_you", session_state: "needs_you", task: "ct-12", task_status: "in_progress", task_priority: "high" }),
       session({ short_id: "jx7abc2", title: "Roll out evals", state: "working", session_state: "working", plan: "pl-3" }),
@@ -200,7 +200,7 @@ describe("cast priorities on the wire", () => {
   });
 
   test("show prints the flat list, and --json the row as the server sends it", async () => {
-    const sent = { ...row({ items: [{ kind: "task", id: "t", short_id: "ct-14", title: "Grader", state: "working", last_active_at: NOW, status: "in_progress", priority: "high", critical: true, by: "pass" }] }), other_sessions: [], corrections: [], shipped_sessions: [] };
+    const sent = { ...row({ items: [{ kind: "task", id: "t", short_id: "ct-14", title: "Grader", state: "working", last_active_at: NOW, status: "in_progress", priority: "high", critical: true, created_at: NOW, by: "pass" }] }), other_sessions: [], corrections: [], shipped_sessions: [] };
     h.answer = () => sent;
     await h.run("show", "pri-1");
     expect(h.calls).toEqual([{ path: "/cli/priorities/show", body: { short_id: "pri-1" } }]);
