@@ -12,14 +12,17 @@
 // of this priority, it sits in another workspace, or the priority is merged. Then `steps` and `step_key_max` are
 // unset and its critical path settles (lib/priorityLinks settleStatus): an
 // active priority whose linked high and urgent tasks are all done becomes
-// done, and its counts are written.
+// done, and its counts are written. One already done stays done, its counts
+// and done time following its path: the old rules finished it, and reopening
+// it now would refill a finished list with polish tasks the pass tiered high.
 //
 // conversations: every session on a priority loses its `priority_step_key`.
 //
 // Idempotent: a priority with neither field and a session with no key are
 // skipped, so a second run changes nothing. Dry run by default: the counts
-// say what a real run would write (`finishes` and `reopens`: the status
-// changes the settle would make). Run it after deploy.sh:
+// say what a real run would write (`finishes`: the priorities it would mark
+// done; `would_reopen`: the done ones whose path has an open critical task,
+// which it leaves done). Run it after deploy.sh:
 //   packages/convex/run.sh priorityStepsToRefs:run '{}'                                  (dry run, one page)
 //   packages/convex/run.sh priorityStepsToRefs:run '{"auto":true}'                       (dry run, every page, both types)
 //   packages/convex/run.sh priorityStepsToRefs:run '{"dryRun":false,"auto":true}'
@@ -110,7 +113,7 @@ export const run = internalMutation({
     }
 
     const page = await ctx.db.query("priorities").paginate({ cursor, numItems: PRIORITY_PAGE });
-    const counts = { priorities_read: page.page.length, priorities_written: 0, task_refs: 0, plan_refs: 0, sessions_mapped: 0, finishes: 0, reopens: 0 };
+    const counts = { priorities_read: page.page.length, priorities_written: 0, task_refs: 0, plan_refs: 0, sessions_mapped: 0, finishes: 0, would_reopen: 0 };
     // A dry run writes no priority_id, so a session two priorities' milestones name counts once (the first, as a real run maps it).
     const mapped = new Set<string>();
     const visibility = sessionVisibility(ctx);
@@ -138,10 +141,10 @@ export const run = internalMutation({
       }
       const next = p.status === "merged" ? null : pathStatus(p, await criticalPathOf(ctx, { refs, workspace: p.workspace }));
       if (next === "done") counts.finishes++;
-      if (next === "active") counts.reopens++;
+      if (next === "active") counts.would_reopen++;
       if (dryRun) continue;
       await ctx.db.patch(p._id, { refs, steps: undefined, step_key_max: undefined });
-      await settleStatus(ctx, p._id);
+      await settleStatus(ctx, p._id, { keepDone: true });
     }
     if (args.auto) await again(page.isDone ? { kind: "conversations", cursor: null } : { kind, cursor: page.continueCursor });
     const out = { dryRun, kind, ...counts, done: page.isDone, cursor: page.continueCursor };

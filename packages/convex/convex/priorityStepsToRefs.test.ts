@@ -149,4 +149,22 @@ describe("priorityStepsToRefs", () => {
     expect(convs).toMatchObject({ keys_cleared: 0 });
     expect(await get(t, p1)).toEqual(after);
   });
+
+  test("a priority the old rules marked done stays done though a linked critical task is open; the dry run counts it", async () => {
+    const t = convexTest(schema, allModules);
+    const p = await t.run(async (ctx) => {
+      const ada = await ctx.db.insert("users", { name: "Ada" } as any);
+      const ws = `user:${ada}`;
+      await ctx.db.insert("tasks", { user_id: ada, workspace: ws, short_id: "ct-7", title: "Polish", status: "open", task_type: "task", priority: "high", source: "agent", created_at: NOW, updated_at: NOW } as any);
+      return ctx.db.insert("priorities", {
+        user_id: ada, workspace: ws, short_id: "pri-1", title: "Shipped", summary: "", status: "done", done_at: NOW - H,
+        steps: [step("s1", [{ kind: "task", id: "ct-7" }])], step_key_max: 1,
+        first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW, session_count: 0,
+      } as any);
+    });
+    const [dry] = await runAll(t, true);
+    expect(dry).toMatchObject({ priorities_written: 1, finishes: 0, would_reopen: 1 });
+    await runAll(t, false);
+    expect(await get(t, p)).toMatchObject({ status: "done", done_at: NOW - H, critical_done: 0, critical_total: 1, refs: [{ kind: "task", id: "ct-7", by: "pass" }] });
+  });
 });
