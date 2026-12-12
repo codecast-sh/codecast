@@ -26,6 +26,7 @@
 //   packages/convex/run.sh priorityStepsToRefs:run '{}'                                  (dry run, one page)
 //   packages/convex/run.sh priorityStepsToRefs:run '{"auto":true}'                       (dry run, every page, both types)
 //   packages/convex/run.sh priorityStepsToRefs:run '{"dryRun":false,"auto":true}'
+// `pageSize` (default 25) sets how many priorities a page reads; lower it if a page nears Convex's read limit.
 // With auto, each page schedules the next and the priorities pages hand on to
 // the conversations pages; each page logs its counts.
 
@@ -42,6 +43,7 @@ import { sessionVisibility } from "./lib/prioritySessionVisibility";
 
 type Step = NonNullable<Doc<"priorities">["steps"]>[number];
 
+/** Priorities a page reads unless `pageSize` says otherwise. */
 const PRIORITY_PAGE = 25;
 const CONVERSATION_PAGE = 200;
 
@@ -91,12 +93,14 @@ export const run = internalMutation({
     auto: v.optional(v.boolean()),
     kind: v.optional(v.union(v.literal("priorities"), v.literal("conversations"))),
     cursor: v.optional(v.union(v.string(), v.null())),
+    pageSize: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const dryRun = args.dryRun ?? true;
     const kind = args.kind ?? "priorities";
     const cursor = args.cursor ?? null;
-    const again = (rest: { kind: "priorities" | "conversations"; cursor: string | null }) => ctx.scheduler.runAfter(0, self(), { dryRun, auto: true, ...rest });
+    const pageSize = args.pageSize ?? PRIORITY_PAGE;
+    const again = (rest: { kind: "priorities" | "conversations"; cursor: string | null }) => ctx.scheduler.runAfter(0, self(), { dryRun, auto: true, pageSize: args.pageSize, ...rest });
 
     if (kind === "conversations") {
       // Every session on a priority, by the index; one on none holds no key (every move clears both).
@@ -113,7 +117,7 @@ export const run = internalMutation({
       return out;
     }
 
-    const page = await ctx.db.query("priorities").paginate({ cursor, numItems: PRIORITY_PAGE });
+    const page = await ctx.db.query("priorities").paginate({ cursor, numItems: pageSize });
     const counts = { priorities_read: page.page.length, priorities_written: 0, task_refs: 0, plan_refs: 0, sessions_mapped: 0, finishes: 0, would_reopen: 0 };
     // A dry run writes no priority_id, so a session two priorities' milestones name counts once (the first, as a real run maps it).
     const mapped = new Set<string>();
@@ -140,12 +144,17 @@ export const run = internalMutation({
           await moveSessionCount(ctx, undefined, p._id);
         }
       }
-      const next = p.status === "merged" ? null : pathStatus(p, await criticalPathOf(ctx, { refs, workspace: p.workspace }));
-      if (next === "done") counts.finishes++;
-      if (next === "active") counts.would_reopen++;
-      if (dryRun) continue;
+      const tally = (next: "done" | "active" | null) => {
+        if (next === "done") counts.finishes++;
+        if (next === "active") counts.would_reopen++;
+      };
+      // A real run's settle reads the path itself and says what it gives.
+      if (dryRun) {
+        tally(p.status === "merged" ? null : pathStatus(p, await criticalPathOf(ctx, { refs, workspace: p.workspace })));
+        continue;
+      }
       await ctx.db.patch(p._id, { refs, steps: undefined, step_key_max: undefined });
-      await settleStatus(ctx, p._id, { keepDone: true });
+      tally(await settleStatus(ctx, p._id, { keepDone: true }));
     }
     if (args.auto) await again(page.isDone ? { kind: "conversations", cursor: null } : { kind, cursor: page.continueCursor });
     const out = { dryRun, kind, ...counts, done: page.isDone, cursor: page.continueCursor };
