@@ -27,13 +27,12 @@ import { parseWorkspaceKey } from "./lib/accessKeys";
 import { sessionVisibility, type SessionVisibility } from "./lib/prioritySessionVisibility";
 import { passOn, personTyped } from "./lib/priorityPassSchedule";
 import { askRerun } from "./lib/priorityClassifierHook";
-import { recheckSpentToday } from "./lib/priorityRecheck";
-import { recomputeStepDone, settleStatus } from "./lib/priorityLinks";
+import { addRefs, settleStatus } from "./lib/priorityLinks";
 import { stepKeyMark } from "./lib/priorityGroup";
 import { appendCallItems, callIdOf, type StoredCallItem } from "./lib/priorityCallItems";
 import { PRIORITY_PASS_CAPS, PRIORITY_PASS_MODEL, mergePriorities, priorityPassRequest, unfiledGist, type MergePlan, type PriorityPassInput, type PriorityWrite } from "./lib/priorityPass";
 import { stepKeyMax, holdPersonSteps, isPersonHeld, withPersonFields } from "./lib/priorityPassSteps";
-import { SESSION_PAGE, clearDeadStepKeysNow, moveMergedSessionsNow, sessionMover } from "./priorityPassSessions";
+import { SESSION_PAGE, moveMergedSessionsNow, sessionMover } from "./priorityPassSessions";
 import { parsePriorityPassOutput } from "./lib/priorityPassParse";
 import type { PriorityStep } from "@codecast/shared/contracts/priorities";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
@@ -138,8 +137,7 @@ export async function runBlocker(ctx: { db: any }, userId: Id<"users">, workspac
     return { kind: "throttled", reason: `A pass ran here ${plural(minutes(now - last), "minute")} ago; run it again in ${plural(minutes(last + RUN_NOW_EVERY_MS - now), "minute")}.` };
   }
   if (catchUp && (await catchUpSpent(ctx, userId, workspace)) < PRIORITY_PASS_FIRST_USD) return { catch_up: true };
-  // Milestone rechecks (lib/priorityRecheck) spend from the same ceiling.
-  if (day.filter((r) => !r.catch_up).reduce((sum, r) => sum + (r.cost_usd ?? 0), 0) + (await recheckSpentToday(ctx, userId, workspace, now)) >= PRIORITY_PASS_DAILY_USD) {
+  if (day.filter((r) => !r.catch_up).reduce((sum, r) => sum + (r.cost_usd ?? 0), 0) >= PRIORITY_PASS_DAILY_USD) {
     return { kind: "daily_ceiling", reason: `Passes here spent today's $${PRIORITY_PASS_DAILY_USD.toFixed(2)}; the next one can run tomorrow.` };
   }
   return null;
@@ -248,8 +246,6 @@ export const recordRun = internalMutation({
   },
 });
 
-/** A milestone whose done state its tasks or pull requests decide (lib/priorityLinks evidenceFor). */
-const hasRecords = (st: { refs: Array<{ kind: string }> }) => st.refs.some((r) => r.kind === "task" || r.kind === "pr");
 
 /** Plan fields as row fields: null clears a field on a patch and is left out of an insert. */
 function rowFields(w: Record<string, unknown>, insert = false): Record<string, unknown> {
@@ -262,10 +258,10 @@ function rowFields(w: Record<string, unknown>, insert = false): Record<string, u
 }
 
 /** Moves every correction on `from` to `into`, a page at a time, each onto the step `stepFor` maps its step to. */
-export async function moveCorrections(ctx: { db: any }, from: Id<"priorities">, into: Id<"priorities">, stepFor: (key: string | undefined) => string | undefined): Promise<void> {
+export async function moveCorrections(ctx: { db: any }, from: Id<"priorities">, into: Id<"priorities">): Promise<void> {
   for (;;) {
     const page: Doc<"priority_corrections">[] = await ctx.db.query("priority_corrections").withIndex("by_priority_created", (q: any) => q.eq("priority_id", from)).take(CORRECTIONS_PAGE);
-    for (const c of page) await ctx.db.patch(c._id, { priority_id: into, step_key: stepFor(c.step_key) });
+    for (const c of page) await ctx.db.patch(c._id, { priority_id: into, step_key: undefined });
     if (page.length < CORRECTIONS_PAGE) return;
   }
 }
@@ -282,7 +278,7 @@ export async function moveCorrections(ctx: { db: any }, from: Id<"priorities">, 
 async function letGoStrays(
   ctx: { db: any },
   vis: SessionVisibility,
-  move: (conv: Doc<"conversations">, to: undefined, step_key: undefined) => Promise<void>,
+  move: (conv: Doc<"conversations">, to: undefined) => Promise<void>,
   pair: { user_id: Id<"users">; workspace: string },
   strays: Id<"conversations">[],
   rewritten: Set<string> = new Set(),
@@ -292,7 +288,7 @@ async function letGoStrays(
     const held: Doc<"priorities"> | null = conv?.priority_id ? await ctx.db.get(conv.priority_id) : null;
     // Still counting in the workspace, the person's own or a teammate's they started there (lib/priorityLinks linkFromStart): it stays.
     if (!conv || !held || !(await strayFrom(vis, conv, pair.workspace, pair.user_id)) || String(held.user_id) !== String(pair.user_id) || held.workspace !== pair.workspace) continue;
-    await move(conv, undefined, undefined);
+    await move(conv, undefined);
     if (String(conv.user_id) === String(pair.user_id) && !rewritten.has(held.short_id)) await ctx.db.patch(held._id, { needs_rewrite: true });
   }
 }
@@ -418,9 +414,10 @@ export async function writePlan(
     const counts: Counts = { ...NO_COUNTS };
     const created: Record<string, string> = {};
     const ids = new Map<string, Id<"priorities">>();
-    const mine = async (shortId: string): Promise<Doc<"priorities"> | null> => {
+    // pl-1199 wave 2: the pass still writes milestones; a row the backfill emptied reads as having none.
+    const mine = async (shortId: string): Promise<(Doc<"priorities"> & { steps: PriorityStep[] }) | null> => {
       const row: Doc<"priorities"> | null = await ctx.db.query("priorities").withIndex("by_short_id", (q: any) => q.eq("short_id", shortId)).first();
-      return row && String(row.user_id) === String(args.user_id) && row.workspace === args.workspace ? row : null;
+      return row && String(row.user_id) === String(args.user_id) && row.workspace === args.workspace ? { ...row, steps: row.steps ?? [] } : null;
     };
     const resolve = async (target: string): Promise<Id<"priorities"> | null> => ids.get(target) ?? (await mine(target))?._id ?? null;
 
@@ -468,8 +465,6 @@ export async function writePlan(
       ids.set(ref, id);
       created[ref] = short_id;
       counts.created++;
-      // A milestone born done takes its done time from its tasks and pull requests, not this pass (a catch-up builds from last week's).
-      for (const st of w.steps) if (st.done && hasRecords(st)) await recomputeStepDone(ctx, id, st.key);
     }
 
     // Per priority this plan rewrote: its live step keys after the write, and the plan's new keys that moved.
@@ -540,13 +535,7 @@ export async function writePlan(
       const mark = stepMarks.has(row._id) ? { step_key_max: stepMarks.get(row._id)! } : {};
       await ctx.db.patch(row._id, { ...(rowFields(patch) as any), ...rewrote, ...mark, updated_at: now });
       counts.updated++;
-      // A milestone this write leaves done, or whose done state it changed, follows its tasks and pull requests as they are now
-      // (lib/priorityLinks): done_at is theirs, and a plan made before a task closed, or one that flips a merged milestone, never undoes them.
-      for (const st of patch.steps ?? []) {
-        const before = row.steps.find((x) => x.key === st.key);
-        if (hasRecords(st) && (st.done || (before && (before.done !== st.done || before.done_at !== st.done_at)))) await recomputeStepDone(ctx, row._id, st.key);
-      }
-      // The milestones as written (the person's held ones kept, the records' recomputed) decide the status, not the plan's guess at them.
+      // Its linked tasks decide the status, not the plan's guess at them (lib/priorityLinks).
       await settleStatus(ctx, row._id);
     }
 
@@ -554,9 +543,12 @@ export async function writePlan(
     for (const m of plan.merges) {
       const row = await mine(m.short_id);
       const into = await resolve(m.merged_into);
-      const intoRow: Doc<"priorities"> | null = into ? await ctx.db.get(into) : null;
+      const read: Doc<"priorities"> | null = into ? await ctx.db.get(into) : null;
+      const intoRow = read && { ...read, steps: read.steps ?? [] }; // pl-1199 wave 2
       if (!row || !into || !intoRow || row.status === "set_aside" || row.status === "merged" || row.status_set_by === "person" || row.title_set_by === "person" || intoRow.status === "merged") continue;
       await ctx.db.patch(row._id, { status: "merged", merged_into: into, ai_rank: undefined, updated_at: now });
+      // Its tasks and plans join the survivor, as a person's merge carries them (priorityWrite doMerge).
+      await addRefs(ctx, into, row.refs ?? []);
       // A milestone of the absorbed priority a session the person placed (or a known link) sits on goes to the survivor too, as a person's merge carries every one
       // (priorities.ts doMerge): the plan saw only its newest sessions. One the plan mapped live already has its key.
       const step_keys: Record<string, string> = { ...(m.step_keys ?? {}) };
@@ -589,11 +581,8 @@ export async function writePlan(
       }
       mergedInto.set(row._id, { into, intoRow: survivor, step_keys });
       counts.merged++;
-      // Every one of its corrections follows it, onto the step their step became (step-less when that is unknown).
-      await moveCorrections(ctx, row._id, into, (key) => {
-        const to = key ? step_keys[key] : undefined;
-        return to && survivorLive.has(to) ? to : undefined;
-      });
+      // Every one of its corrections follows it.
+      await moveCorrections(ctx, row._id, into);
     }
 
     const { move, recount } = sessionMover(ctx);
@@ -612,27 +601,21 @@ export async function writePlan(
       if (await filedAcrossFrom(ctx, conv, args.workspace)) continue;
       const target: Doc<"priorities"> | null = await ctx.db.get(priority);
       if (!target || target.status === "merged") continue;
-      // A step key this write moved: the moved key. One the priority does not hold live as written (left out, or dropped, whether or not this plan touched its steps): no step.
-      let step_key = s.step_key ?? undefined;
-      if (step_key) step_key = rekeyed.get(s.priority)?.get(step_key) ?? step_key;
-      if (step_key && !target.steps.some((st) => st.key === step_key && !st.dropped)) step_key = undefined;
-      await move(conv, priority, step_key);
+      // pl-1199 wave 2: the plan's step for the session is ignored.
+      await move(conv, priority);
       counts.mapped_sessions++;
     }
     for (const ref of plan.unmap) {
       const conv = await conversationOf(ref);
       const held: Doc<"priorities"> | null = conv?.priority_id ? await ctx.db.get(conv.priority_id) : null;
       if (!conv || refused(conv) || (held && (String(held.user_id) !== String(args.user_id) || held.workspace !== args.workspace))) continue;
-      await move(conv, undefined, undefined);
+      await move(conv, undefined);
     }
     await letGoStrays(ctx, vis, move, args, strays ?? [], new Set(plan.rewritten));
     // A merged priority's sessions the plan did not list (the input shows only its newest) go to the survivor, step unknown;
     // one the person placed or a link mapped keeps its milestone there, a classifier's keeps its mark, and one they said is not part of the survivor lets go.
     // Every one of them, however many, a page now and the rest by scheduled runs: a merge leaves none behind on a merged priority.
-    for (const [from, { into, step_keys }] of mergedInto) await moveMergedSessionsNow(ctx, from, into, step_keys, { user_id: args.user_id, workspace: args.workspace });
-
-    // A session on a milestone this plan removed, or on a key no milestone holds (left from before), keeps the priority, step unknown, whoever put it there.
-    for (const [id, removed] of gone) await clearDeadStepKeysNow(ctx, id, removed);
+    for (const [from, { into }] of mergedInto) await moveMergedSessionsNow(ctx, from, into, { user_id: args.user_id, workspace: args.workspace });
 
     // The call action items each priority takes up; an absorbed priority's go to its survivor.
     for (const [from, { into }] of mergedInto) await appendCallItems(ctx, into, ((await ctx.db.get(from)) as Doc<"priorities"> | null)?.call_items ?? []);
