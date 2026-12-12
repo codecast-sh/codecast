@@ -60,8 +60,9 @@ describe("cast priorities create", () => {
     const first = await create({ title: "  Ship the board  ", summary: "Scribe titles frames", from_call: "cl-7" });
     expect(first).toEqual({ short_id: "pri-1", title: "Ship the board", owner_id: ben });
     const row = await priority("pri-1");
-    expect(row).toMatchObject({ user_id: ben, workspace: ws, status: "active", summary: "Scribe titles frames", steps: [], session_count: 0, step_key_max: 0, from_call: call, ai_rank: 1, pass_at: 0 });
+    expect(row).toMatchObject({ user_id: ben, workspace: ws, status: "active", summary: "Scribe titles frames", refs: [], session_count: 0, from_call: call, ai_rank: 1, pass_at: 0 });
     expect(row.person_pos).toBeUndefined();
+    expect(row.steps).toBeUndefined();
     await create({ title: "Second" });
     expect((await priority("pri-2")).ai_rank).toBe(2);
   });
@@ -102,7 +103,7 @@ describe("cast priorities create", () => {
     expect((await priority(made.short_id)).workspace).toBe(ws);
     const filed = await t.mutation(api.tasks.create, { api_token: TOKEN, title: "Draw frames", under_priority: made.short_id, ...from } as any);
     expect((await task(filed.short_id)).workspace).toBe(ws);
-    expect((await priority(made.short_id)).steps.map((st: any) => st.refs[0].id)).toEqual([filed.short_id]);
+    expect((await priority(made.short_id)).refs).toEqual([{ kind: "task", id: filed.short_id, by: "link" }]);
   });
 
   test("a call the caller cannot read is refused", async () => {
@@ -149,18 +150,17 @@ describe("cast task create --under", () => {
     expect((await t.run(async (ctx: any) => ctx.db.get(planId))).task_ids).toEqual([inPlan.id]);
   });
 
-  test("pri-N appends a critical milestone naming the task, its key after every key spent", async () => {
+  test("pri-N links the task by link, after the links already there", async () => {
     const { t, create, createTask, priority } = await world();
     await create({ title: "Ship the board", owner: "@ana", from_call: "cl-7" });
     await t.run(async (ctx: any) => {
       const p = await ctx.db.query("priorities").withIndex("by_short_id", (q: any) => q.eq("short_id", "pri-1")).first();
-      await ctx.db.patch(p._id, { steps: [{ key: "s2", title: "Old", tier: "polish", tier_set_by: "pass", refs: [], done: false }], step_key_max: 4 });
+      await ctx.db.patch(p._id, { refs: [{ kind: "plan", id: "pl-9", by: "pass" }] });
     });
     const made = await createTask({ title: "Draw frames", under_priority: "PRI-1" });
     const p = await priority("pri-1");
-    expect(p.steps.at(-1)).toEqual({ key: "s5", title: "Draw frames", tier: "critical", tier_set_by: "person", refs: [{ kind: "task", id: made.short_id }], done: false });
-    expect(p.steps).toHaveLength(2);
-    expect(p.step_key_max).toBe(5);
+    expect(p.refs).toEqual([{ kind: "plan", id: "pl-9", by: "pass" }, { kind: "task", id: made.short_id, by: "link" }]);
+    expect(p.steps).toBeUndefined();
   });
 
   test("a priority in another workspace, an unknown one, or a merged one files no task, with one answer for unknown and unreadable", async () => {
@@ -168,7 +168,7 @@ describe("cast task create --under", () => {
     await create({ title: "Team priority" });
     await t.run(async (ctx: any) => {
       await ctx.db.insert("priorities", {
-        user_id: cat, workspace: `team:${other}`, short_id: "pri-40", title: "Theirs", summary: "", status: "active", steps: [],
+        user_id: cat, workspace: `team:${other}`, short_id: "pri-40", title: "Theirs", summary: "", status: "active", refs: [],
         first_seen_at: NOW, last_active_at: NOW, pass_at: 0, created_at: NOW, updated_at: NOW,
       });
       const p = await ctx.db.query("priorities").withIndex("by_short_id", (q: any) => q.eq("short_id", "pri-1")).first();
@@ -191,7 +191,7 @@ describe("a priority made for a teammate from a call", () => {
     expect(await as(String(carol)).query(pri.show, { short_id: "pri-1" })).toBeNull();
 
     const made = await createTask({ title: "Book the venue", under_priority: "pri-1" });
-    expect((await priority("pri-1")).steps.map((st: any) => st.refs[0].id)).toEqual([made.short_id]);
+    expect((await priority("pri-1")).refs).toEqual([{ kind: "task", id: made.short_id, by: "link" }]);
 
     const asCarol = (under: string) => t.mutation(api.tasks.create, { api_token: CAROL_TOKEN, workspace: "team", team_id: team, title: "x", under_priority: under } as any);
     const unreadable = await asCarol("pri-1").catch((e: Error) => e.message);
@@ -221,16 +221,16 @@ describe("a priority made for a teammate from a call", () => {
     expect((await show())?.summary).toBe("Written from Ana's private sessions");
   });
 
-  test("a milestone filed from a call under a teammate's priority closes with its task", async () => {
+  test("a critical task filed from a call under a teammate's priority finishes it when it closes", async () => {
     const { t, create, createTask, priority, ana } = await world();
     await create({ title: "Ana's launch", owner: "@ana", from_call: "cl-7" });
-    const made = await createTask({ title: "Book the venue", under_priority: "pri-1", from_call: "cl-7", source: "meeting" });
-    expect((await priority("pri-1")).steps[0].done).toBe(false);
+    const made = await createTask({ title: "Book the venue", under_priority: "pri-1", from_call: "cl-7", source: "meeting", priority: "high" });
+    expect(await priority("pri-1")).toMatchObject({ status: "active", critical_done: 0, critical_total: 1 });
     await t.mutation(api.tasks.update, { api_token: TOKEN, short_id: made.short_id, status: "done" } as any);
     const p = await priority("pri-1");
     expect(p.user_id).toBe(ana);
-    expect(p.steps[0]).toMatchObject({ done: true, refs: [{ kind: "task", id: made.short_id }] });
-    expect(p.steps[0].done_at).toBeGreaterThan(0);
+    expect(p).toMatchObject({ status: "done", critical_done: 1, critical_total: 1, refs: [{ kind: "task", id: made.short_id, by: "link" }] });
+    expect(p.done_at).toBeGreaterThan(0);
   });
 });
 

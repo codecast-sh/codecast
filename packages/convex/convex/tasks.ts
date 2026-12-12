@@ -15,7 +15,8 @@ import { enqueueStartSession } from "./devices";
 import { resolveSpawnDefinition, resolveTaskSpawnDevice } from "./spawn";
 import { resolveDefinitionFor } from "./agentDefinitions";
 import { fromCallWorkspace, resolveFromCall } from "./callReads";
-import { appendTaskStep, priorityForTaskStep } from "./priorityCreate";
+import { linkTaskUnder, priorityForTask } from "./priorityCreate";
+import { linkedTaskMoved } from "./lib/priorityLinks";
 import { outcomeOfDeclaration, subagentEnded } from "./subagentFleet";
 import { formatTaskCommentMessage, fromConvexAgentType, inlineForeignText, toConvexAgentType } from "@codecast/shared/contracts";
 import { blockersHoldingBack, docRelatesToTask, isStaleTask, readinessOf, topologicalOrder } from "@codecast/shared/tasks";
@@ -1145,7 +1146,7 @@ export const create = mutation({
     title: v.string(),
     // `cast task create --from-call cl-42`: the call this task came out of.
     from_call: v.optional(v.string()),
-    // `cast task create --under pri-N`: the task becomes a critical milestone of that priority.
+    // `cast task create --under pri-N`: the priority links the task (its own priority decides whether it is critical).
     under_priority: v.optional(v.string()),
     client_key: v.optional(v.string()),
     // `cast task create --team <name>|personal`: an explicit workspace wins
@@ -1274,7 +1275,7 @@ export const create = mutation({
     if (!project_id) project_id = await projectFromPlan(ctx, plan_id);
 
     const from_call = (await resolveFromCall(ctx, auth.userId, args.from_call)) ?? undefined;
-    const underPriority = args.under_priority ? await priorityForTaskStep(ctx, auth.userId, args.under_priority, db.workspaceKey) : null;
+    const underPriority = args.under_priority ? await priorityForTask(ctx, auth.userId, args.under_priority, db.workspaceKey) : null;
     const found_during = await foundDuringForCreate(ctx, auth.userId, { explicit: args.found_during, conversation: originConv, workspace: db.workspace, parent_id, plan_id });
 
     // Creator enrollment is human only when a person decided the task: human
@@ -1360,7 +1361,7 @@ export const create = mutation({
     }
     if (found_during) await recordTaskChange(ctx, id, { user_id: auth.userId, actor_type: originConv ? "agent" : "user", conversation_id: created_from_conversation }, [["found_during", "", found_during]], now);
     const waits = await addWaitsAtCreate(ctx, auth.userId, short_id, args);
-    if (underPriority) await appendTaskStep(ctx, underPriority, { short_id, title: args.title });
+    if (underPriority) await linkTaskUnder(ctx, underPriority, { short_id });
 
     // Subtasks carry plan_id for context but never join plan.task_ids — the
     // parent is the plan's unit of progress, so a decomposition can't inflate
@@ -1382,6 +1383,11 @@ export const create = mutation({
       if (conv && !conv.active_plan_id) {
         await ctx.db.patch(created_from_conversation, { active_plan_id: plan_id });
       }
+    }
+    // A task joining a plan a priority links is on that priority's critical path from now (lib/priorityLinks).
+    if (plan_id) {
+      const created = await ctx.db.get(id as Id<"tasks">);
+      if (created) await linkedTaskMoved(ctx, created);
     }
 
     await subscribeUser(ctx, auth.userId, id, "creator", createdHuman ? "human" : "agent");
