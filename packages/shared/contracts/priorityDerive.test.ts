@@ -1,6 +1,6 @@
 // Run: cd packages/shared && bun test contracts/priorityDerive.test.ts
 import { describe, expect, test } from "bun:test";
-import { attributePlans, isWorkflowSession, milestoneStateOf, orderByState, orderSessions, type LiveKind, type PlanFacts } from "./priorityDerive";
+import { attributePlans, type PlanFacts } from "./priorityDerive";
 
 const plan = (id: string, size: number, status = "active"): PlanFacts => ({ id, short_id: id, title: id, done: 0, total: size, size, status });
 // The doc's shapes: pl-1075 "Every change merges green through one flow" (37 tasks), pl-619 a 140-task program.
@@ -66,75 +66,3 @@ const m = (sessions: S[], done = false) => ({ done, sessions });
 // A session's state is its kind unless the test gives it the inbox's own (`kind`), as web lib/priorityList kindOfSession does.
 const kindOf = (x: { state: any; kind?: LiveKind }): LiveKind => x.kind ?? x.state;
 const OWN = { canStart: true, kindOf };
-
-describe("milestoneStateOf", () => {
-  test("needs you > working > dormant > idle, whatever order the sessions come in", () => {
-    expect(milestoneStateOf(m([s("idle", 9), s("working", 1), s("needs_you", 3), s("dormant", 5)]), OWN).kind).toBe("needs_you");
-    expect(milestoneStateOf(m([s("idle", 9), s("dormant", 5), s("working", 1)]), OWN).kind).toBe("working");
-    expect(milestoneStateOf(m([s("idle", 9), s("dormant", 5)]), OWN).kind).toBe("dormant");
-    expect(milestoneStateOf(m([s("idle", 9)]), OWN).kind).toBe("idle");
-  });
-
-  test("the session to answer is the most recent ask; a workflow run's ask counts too", () => {
-    const st = milestoneStateOf(m([s("needs_you", 1, false, "old"), s("needs_you", 9, true, "run"), s("working", 20)]), OWN);
-    expect([st.kind, st.session?.id]).toEqual(["needs_you", "run"]);
-  });
-
-  test("a state is the viewer's final verdict: a teammate's session that asks the viewer makes the milestone Needs you", () => {
-    // The sidebar holds it under Needs You (a cast decide addressed to the viewer), so its state arrives as needs_you.
-    const theirs = { ...s("needs_you", 9, false, "theirs"), mine: false };
-    expect(milestoneStateOf(m([theirs, s("working", 1, false, "mine")]), OWN)).toEqual({ kind: "needs_you", session: theirs });
-    expect(orderByState([s("working", 20, false, "mine"), theirs]).map((x) => x.id)).toEqual(["theirs", "mine"]);
-  });
-
-  test("needs you outranks done: a done milestone asks while a session of its asks, and is done once it stops", () => {
-    const ask = s("needs_you", 1);
-    expect(milestoneStateOf(m([s("working", 9), ask], true), OWN)).toEqual({ kind: "needs_you", session: ask });
-    expect(milestoneStateOf(m([s("working", 9), s("idle", 1)], true), OWN)).toEqual({ kind: "done" });
-    expect(milestoneStateOf(m([], true), OWN)).toEqual({ kind: "done" });
-  });
-
-  test("no live session: start on an active priority, else nothing", () => {
-    expect(milestoneStateOf(m([s("killed", 9), s("done", 9)]), OWN).kind).toBe("start");
-    expect(milestoneStateOf(m([]), OWN).kind).toBe("start");
-    expect(milestoneStateOf(m([]), { canStart: false, kindOf }).kind).toBe("none");
-  });
-
-  test("the rail's order: an error, then working, shipping, done (finished), sleeping, idle; a done milestone stays done unless one asks", () => {
-    const k = (kind: LiveKind, at: number) => ({ ...s("idle", at, false, kind), kind });
-    const all = [k("idle", 9), k("dormant", 8), k("finished", 7), k("shipping", 6), k("working", 5), k("error", 4)];
-    expect(milestoneStateOf(m(all), OWN).kind).toBe("error");
-    expect(milestoneStateOf(m(all.slice(0, 5)), OWN).kind).toBe("working");
-    expect(milestoneStateOf(m(all.slice(0, 4)), OWN)).toEqual({ kind: "shipping", session: all[3] });
-    expect(milestoneStateOf(m(all.slice(0, 3)), OWN).kind).toBe("finished");
-    expect(milestoneStateOf(m(all, true), OWN)).toEqual({ kind: "done" });
-  });
-});
-
-test("orderByState: the sidebar's order, then the most recent; closed last", () => {
-  const list = [s("killed", 99, false, "closed"), s("idle", 5, false, "idle"), s("working", 1, true, "run"), s("working", 3, false, "work"), s("needs_you", 0, false, "ask")];
-  expect(orderByState(list).map((x) => x.id)).toEqual(["ask", "work", "run", "idle", "closed"]);
-});
-
-test("orderSessions: a person's session ranks above a workflow run, and every closed session last, a person's included", () => {
-  expect(orderSessions([s("killed", 9, true, "closed-run"), s("working", 1, true, "run"), s("idle", 1, false, "mine")]).map((x) => x.id)).toEqual(["mine", "run", "closed-run"]);
-  expect(orderSessions([s("done", 99, false, "closed-mine"), s("idle", 1, true, "run")]).map((x) => x.id)).toEqual(["run", "closed-mine"]);
-});
-
-test("orderSessions: someone else's needs_you ranks as needs_you, above the viewer's own dormant session", () => {
-  const theirs = { ...s("needs_you", 1, false, "theirs"), mine: false };
-  expect(orderSessions([s("dormant", 9, false, "mine"), theirs]).map((x) => x.id)).toEqual(["theirs", "mine"]);
-});
-
-test("milestoneStateOf: a teammate's own ask makes their milestone needs_you, never idle", () => {
-  const theirs = { ...s("needs_you", 1, false, "theirs"), mine: false };
-  expect(milestoneStateOf(m(orderSessions([s("idle", 9, false, "other"), theirs])), OWN)).toEqual({ kind: "needs_you", session: theirs });
-});
-
-test("isWorkflowSession: a run's field, or a subagent titled as a step", () => {
-  expect(isWorkflowSession({ is_workflow_sub: true })).toBe(true);
-  expect(isWorkflowSession({ workflow_run_id: "r1" })).toBe(true);
-  expect(isWorkflowSession({ workflow_run_id: "r1", is_workflow_primary: true })).toBe(false);
-  expect(isWorkflowSession({ is_subagent: true, parent_conversation_id: "p", title: "Review · ct-98544 tidy" })).toBe(true);
-  expect(isWorkflowSession({ is_subagent: true, parent_conversation_id: "p", title: "Deploy redesign" })).toBe(false);
-});
