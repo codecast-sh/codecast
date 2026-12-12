@@ -69,6 +69,32 @@ describe("what the model is told about sessions and calls", () => {
     expect(model.prompts[0]).not.toContain("cl-2");
   });
 
+  test("a call carries what the person said on it (their own turns, joined, short ones left out) and the tasks made from it for them in this workspace", async () => {
+    const { w, call } = await callWorld();
+    const id = await call("cl-1", w.ana, w.now - 2 * H);
+    await w.t.run(async (ctx) => {
+      const seg = (seq: number, who: Id<"users">, text: string) => ctx.db.insert("transcript_segments", { transcript_id: id, seq, speaker_id: String(who), speaker_name: "x", text, t0: seq * 1_000, t1: seq * 1_000 + 900 } as any);
+      await seg(1, w.ana, "Okay.");
+      await seg(2, w.ben, "How is the deploy work going?");
+      await seg(3, w.ana, "Deploys and change flows are blocking");
+      await seg(4, w.ana, "my other projects right now.");
+      await seg(5, w.ben, "Let's pair after.");
+      await seg(6, w.ana, "Yeah, sure.");
+      const task = (short_id: string, assignee: Id<"users">, workspace: string) => ctx.db.insert("tasks", { short_id, title: `Task ${short_id}`, status: "open", assignee: String(assignee), workspace, from_call: id, created_at: 1, updated_at: 1 } as any);
+      await task("ct-1", w.ana, w.team);
+      await task("ct-2", w.ben, w.team);
+      await task("ct-3", w.ana, `user:${w.ana}`);
+    });
+    await w.send(w.ana, w.teamConv, w.now - H, "work");
+    const { input } = await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team });
+    const started = w.now - 2 * H - 30 * 60_000;
+    expect(input.calls[0].said).toEqual([{ at: started + 3_000, text: "Deploys and change flows are blocking my other projects right now." }]);
+    expect(input.calls[0].tasks).toEqual([{ short_id: "ct-1", title: "Task ct-1", status: "open" }]);
+    await w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team });
+    expect(model.prompts[0]).toContain("What they said on it:\n- ");
+    expect(model.prompts[0]).toContain('Tasks made from it for them: ct-1 "Task ct-1" (open)');
+  });
+
   test("only calls the whole team may read: not a private huddle, not a people room, a recording only once shared", async () => {
     const { w, call } = await callWorld();
     const people = `dm:${[String(w.ana), String(w.ben)].sort().join(":")}`;

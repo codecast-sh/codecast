@@ -1,7 +1,7 @@
 // The call action items a priority takes up (lib/priorityPass): the ids the prompt shows, and the plan's items from a reply's.
 import { describe, expect, test } from "bun:test";
 import type { PriorityPassOutput, PriorityProposal } from "@codecast/shared/contracts/priorities";
-import { PRIORITY_PASS_SCHEMA, buildPriorityPassPrompt, mergePriorities, type PassPriority, type PriorityPassInput } from "./priorityPass";
+import { PRIORITY_PASS_CAPS, PRIORITY_PASS_SCHEMA, buildPriorityPassPrompt, mergePriorities, type PassPriority, type PriorityPassInput } from "./priorityPass";
 import { parsePriorityPassOutput } from "./priorityPassParse";
 
 const NOW = Date.UTC(2026, 10, 24, 15);
@@ -41,6 +41,36 @@ describe("call items a priority takes up", () => {
       { priority: "new-1", items: [{ call: "cl-8", item: "Ashot: cut deploy time" }] },
     ]);
     expect(plan.notes).toContain("pri-1: left out call item cl-9.1, which the input never showed");
+  });
+
+  test("what the person said on a call shows as their longest turns within the cap, in order, with the tasks made from it for them, which a step may cite", () => {
+    const c = PRIORITY_PASS_CAPS;
+    const long = (tag: string) => `${tag} ${"x".repeat(c.call_said_turn_chars)}`;
+    const said = [
+      { at: NOW - 2 * H, text: "Deploys and change flows are blocking my other projects" },
+      ...Array.from({ length: 20 }, (_, i) => ({ at: NOW - 2 * H + (i + 1) * 60_000, text: long(`turn${i}`) })),
+      { at: NOW - H, text: "short but kept? no" },
+    ];
+    const tasks = [{ short_id: "ct-9", title: "Untangle deploys", status: "open" }];
+    const inp = input({ calls: [{ ...call("cl-7", []), said, tasks }] });
+    const { prompt } = buildPriorityPassPrompt(inp);
+    expect(prompt).toContain("What they said on it:");
+    expect(prompt).toContain('Tasks made from it for them: ct-9 "Untangle deploys" (open)');
+    // The longest turns fill the cap; the short ones that no longer fit are left out.
+    const kept = Math.floor(c.call_said_chars / c.call_said_turn_chars);
+    expect(prompt).toContain("turn0 ");
+    expect(prompt).toContain(`turn${kept - 1} `);
+    expect(prompt).not.toContain(`turn${kept} `);
+    expect(prompt).not.toContain("Deploys and change flows are blocking");
+    expect(prompt.indexOf("turn0 ")).toBeLessThan(prompt.indexOf("turn1 "));
+    const { output } = parsePriorityPassOutput({ priorities: [{ title: "One ship system", summary: "s", status: "active", serves: null, rank: 1, steps: [{ title: "Pair on it", tier: "critical", refs: [{ kind: "task", id: "ct-9" }] }], sessions: [] }], unassigned: [] }, inp);
+    expect(output!.priorities[0].steps[0].refs).toEqual([{ kind: "task", id: "ct-9" }]);
+    expect(buildPriorityPassPrompt(input({ calls: [call("cl-7", [])] })).prompt).not.toContain("What they said");
+  });
+
+  test("a short call's turns all show", () => {
+    const said = [{ at: NOW - H, text: "This is blocking me, it's my top priority now" }];
+    expect(buildPriorityPassPrompt(input({ calls: [{ ...call("cl-7", []), said }] })).prompt).toContain("This is blocking me, it's my top priority now");
   });
 
   test("a plan with no cited items carries none", () => {
