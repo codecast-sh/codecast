@@ -500,6 +500,15 @@
       "anchor_id": "an-1"
     },
     {
+      "_id": "waiting_blocked",
+      "status": "active",
+      "updated_at": "E-6m",
+      "message_count": 5,
+      "agent_status": "waiting",
+      "is_idle": true,
+      "thread_state_status": "blocked"
+    },
+    {
       "_id": "machine_wait_once_trigger",
       "status": "active",
       "updated_at": "E-2h",
@@ -631,7 +640,7 @@
         "questions": 1,
         "pinned": 3,
         "new": 2,
-        "needs_input": 30,
+        "needs_input": 31,
         "done": 6,
         "dormant": 9,
         "working": 4,
@@ -656,7 +665,7 @@
         "hidden": 0
       }
     },
-    "set_digest": "110e693e84294610",
+    "set_digest": "6c7f5659096446e9",
     "placements": {
       "anchorblockedz130000000000000000": [
         "needs_input",
@@ -958,6 +967,11 @@
         "dormant",
         false
       ],
+      "waitingblockedz14000000000000000": [
+        "needs_input",
+        "needs_input",
+        false
+      ],
       "waitingz700000000000000000000000": [
         "dormant",
         "dormant",
@@ -1030,6 +1044,7 @@
       "unresponsivez1200000000000000000": -1380000,
       "userdormantstalez160000000000000": -840000,
       "userdormantz11000000000000000000": -780000,
+      "waitingblockedz14000000000000000": -360000,
       "waitingz700000000000000000000000": -360000,
       "workingz700000000000000000000000": -60000
     },
@@ -1056,6 +1071,7 @@
       ],
       "needs_input": [
         "needsinputz100000000000000000000",
+        "waitingblockedz14000000000000000",
         "standinghomehumanlastz2100000000",
         "boundarybarez1200000000000000000",
         "oncehomeneedsz130000000000000000",

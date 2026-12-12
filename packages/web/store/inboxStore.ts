@@ -4096,10 +4096,11 @@ const STATUS_OF_SECTION: Partial<Record<InboxSectionKey, ThreadStateStatus>> = {
  *  not hold) reads its own placement, and so does every row once the last
  *  placement is past the minute before `now`: a mounted sidebar places at
  *  least every minute, so an older one is a rail nobody draws (the phone
- *  layout's closed drawer). A pin's chip shows its declared status only where
- *  it agrees with this. */
+ *  layout's closed drawer). A Dormant row the rail split into Working (its
+ *  own work runs, dormantSplitNav) is drawn there, so it reads working. A
+ *  pin's chip shows its declared status only where it agrees with this. */
 export function sidebarStatusOf(
-  state: Pick<PlaceInboxState, "clientState" | "livenessHeldAt"> & { currentSessionId?: string | null },
+  state: Pick<PlaceInboxState, "clientState" | "livenessHeldAt"> & { currentSessionId?: string | null; dormantSplitNav?: DormantSplitNav | null },
   s: InboxSession,
   now: number,
 ): ThreadStateStatus | null {
@@ -4109,6 +4110,7 @@ export function sidebarStatusOf(
   const last = lastPlacedInbox(state, { focusedId: state.currentSessionId ?? null });
   const placed = last && last.epoch >= inboxEpoch(now) - 60_000 ? last : null;
   const section = placed ? drawnSectionOf(placed, s._id) : null;
+  if (section === "dormant" && state.dormantSplitNav?.working.has(s._id)) return "working";
   if (section && section in STATUS_OF_SECTION) return STATUS_OF_SECTION[section]!;
   return declaredOfPlacement((placed && placedRailPlacement(placed, s._id)) ?? railRowPlacement(s, now));
 }

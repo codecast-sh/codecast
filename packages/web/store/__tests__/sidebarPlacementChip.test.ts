@@ -145,6 +145,19 @@ describe("sidebarStatusOf: the chip follows the section the sidebar drew", () =>
     const asker = session(ASKER, { user_id: ME, agent_status: "dormant", thread_state_status: "dormant" });
     expect(sidebarStatusOf(state({ [ASKER]: asker }, "mine"), asker, NOW)).toBe("dormant");
   });
+
+  // jx78b43: the rail moved a Dormant row running its own background command
+  // into Working, while the pin's chip read the bucket under it and said Sleeping.
+  it("a Dormant row the rail split into Working reads working; one left in Sleeping reads dormant", () => {
+    const parked = session(RUNNER, { user_id: ME, agent_status: "dormant", thread_state_status: "dormant" });
+    const s = state({ [RUNNER]: parked }, "mine");
+    expect(placeInboxRows(s, { now: NOW }).dormant.map((r) => r._id)).toEqual([RUNNER]);
+    expect(sidebarStatusOf(s, parked, NOW)).toBe("dormant");
+    const split = { ...s, dormantSplitNav: { working: new Set([RUNNER]), shipping: new Set<string>() } };
+    expect(sidebarStatusOf(split, parked, NOW)).toBe("working");
+    // The dormant pin disagrees with where the row is drawn, so the chip names Working.
+    expect(threadStateView(parked, 8, NOW, sidebarStatusOf(split, parked, NOW))!.status).toBeNull();
+  });
 });
 
 describe("a placement made inside an action outlives its draft", () => {

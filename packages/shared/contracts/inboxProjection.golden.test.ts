@@ -131,6 +131,9 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   // waiting rows in owners.json); a refuted done claim and a handed settle
   // have no fixture rows.
   33: "2f53ba1538d3d1d3",
+  // v34: a pinned block holds over the daemon's waiting (the waiting_blocked
+  // row in buckets.json). No older fixture moved.
+  34: "aa69ec715659feeb",
 };
 
 type Expected = {

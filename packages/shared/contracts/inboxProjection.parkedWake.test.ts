@@ -358,3 +358,32 @@ describe("placeProjectableRow — a session waiting in the work queue", () => {
     expect(placeProjectableRow(blank as any, false, EPOCH).bucket).toBe("new");
   });
 });
+
+describe("placeProjectableRow — a blocked pin over open background work", () => {
+  // jx78b43: the agent pinned blocked with a vite dev server running in the
+  // background, so the daemon settled every turn "waiting" (it declares only
+  // dormant or done), and a worker's report later opened a machine turn the
+  // agent answered without re-pinning. The ask stood, yet the row filed under
+  // Sleeping and the rail split it into Working on the dev server.
+  const devServer = { id: "bipjm174s", kind: "background", description: "Start vite dev server on port 3200", command: "bun run dev --port 3200 --strictPort", started_at: EPOCH - 12 * HOUR };
+  const waitingOnDevServer = (pin: Record<string, any>) => {
+    const facts = row("b", {
+      is_idle: true, agent_status: "waiting", agent_status_updated_at: EPOCH - 90 * 60_000, updated_at: EPOCH - 2 * HOUR,
+      last_heartbeat: EPOCH - 5_000, daemon_alive_until: EPOCH + 60_000, message_count: 169,
+      open_tasks: [devServer], open_tasks_at: EPOCH - 90 * 60_000,
+      last_turn_at: EPOCH - 3 * HOUR, last_turn_origin: "machine", last_turn_allows_park: true,
+      ...pin,
+    });
+    return placeProjectableRow({ ...facts, ...deriveLiveAt(facts, EPOCH) }, false, EPOCH).bucket;
+  };
+
+  test("a standing blocked pin files needs_input, whether its turn or an earlier one wrote it", () => {
+    expect(waitingOnDevServer({ thread_state_status: "blocked", thread_state_at: EPOCH - 11 * HOUR })).toBe("needs_input");
+    expect(waitingOnDevServer({ thread_state_status: "blocked", thread_state_at: EPOCH - 3 * HOUR + 30_000 })).toBe("needs_input");
+  });
+
+  test("open background work still parks a row with no pin or a dormant one", () => {
+    expect(waitingOnDevServer({ thread_state_status: null, thread_state_at: null })).toBe("dormant");
+    expect(waitingOnDevServer({ thread_state_status: "dormant", thread_state_at: EPOCH - 3 * HOUR + 30_000 })).toBe("dormant");
+  });
+});

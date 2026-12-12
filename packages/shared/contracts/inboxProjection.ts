@@ -151,7 +151,8 @@ export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
 // v31: a pinned block holds through hibernation (declaredBlockHolds).
 // v32: a classifier machine_wait files dormant behind a verified wake, else needs_input.
 // v33: a refuted done claim needs input (doneClaimRefuted); an agent-held wait files dormant, a handed one done.
-export const INBOX_PROJECTION_VERSION = 33 as const;
+// v34: a pinned block holds over the daemon's waiting (open background work), as over every structural park.
+export const INBOX_PROJECTION_VERSION = 34 as const;
 
 export type InboxProjection = {
   v: typeof INBOX_PROJECTION_VERSION;
@@ -435,13 +436,12 @@ export interface InboxPlacementInput extends WorkStateInput {
 
 export type InboxPlacement = { bucket: InboxBucket; work_state: WorkState };
 
-// A pinned `blocked` holds the row in needs_input over every wake unless a
-// newer word speaks (working, dormant, done, waiting): idle, hibernated (says
-// nothing of who acts), absent or dead hold it. Read raw. Close advice calls it.
+// A pinned `blocked` holds the row in needs_input over every wake until a newer word speaks (working, dormant, done):
+// idle, waiting (open background work, a park and never a word: jx78b43), hibernated, absent or dead hold it. Read raw.
 export function declaredBlockHolds(input: Pick<WorkStateInput, "agentStatus" | "declaredStatus">): boolean {
   if (input.declaredStatus !== "blocked") return false;
   const s = input.agentStatus;
-  return !s || s === "idle" || s === "hibernated" || DEAD_AGENT_STATUSES.has(s);
+  return !s || s === "idle" || s === "waiting" || s === "hibernated" || DEAD_AGENT_STATUSES.has(s);
 }
 
 // The process exited AFTER the agent declared the work delivered, with nothing
