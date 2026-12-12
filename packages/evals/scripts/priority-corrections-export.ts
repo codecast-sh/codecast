@@ -26,7 +26,8 @@ export type CorrectionCase = {
   applied_at: number;
   /** The cursor window of the pass that applied it. */
   window: { from: number; to: number } | null;
-  step_key: string | null;
+  /** The milestone it was written on: only cases frozen before priorities lost their milestones carry it. */
+  step_key?: string | null;
   text: string;
   before: unknown;
   after: unknown;
