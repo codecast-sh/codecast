@@ -70,6 +70,7 @@ import { useConversationCommits, useConversationPullRequests, useSyncConversatio
 import { useForkTree, type FlatForkNode } from '@codecast/web/hooks/useForkTree';
 import { useConversationCommentsSync, useConversationCommentRows } from '@codecast/web/hooks/useConversationCommentsSync';
 import { useManagedSessionFields } from '@codecast/web/hooks/useManagedSessionFields';
+import { useHeaderPlacement } from '@codecast/web/hooks/useDrawnInSplit';
 import { beginLocalFork } from '@codecast/web/store/beginLocalFork';
 import { useMissingSessionLookup } from '@codecast/web/hooks/useMissingSessionRow';
 import { useAckActiveSession } from '@/hooks/useAckActiveSession';
@@ -157,7 +158,7 @@ import { Theme, Spacing, chipShell, chipText, chipQuiet, CHROME_FONT_CAP, themed
 import { codeFont } from '@/constants/fonts';
 import { CodeRuns } from '@/components/CodeRuns';
 import { isTaskNotification, TaskNotificationLine } from '@/components/session/TaskNotificationLine';
-import { MOBILE_AGENT_TINT, MOBILE_COMPOSER_PLACEHOLDER, MOBILE_COMPOSER_STATUS, MOBILE_SESSION_HEADER_HEIGHT, MOBILE_SESSION_STYLE as S, mobileRelativeTime } from '@codecast/shared/render/mobileSessionStyle';
+import { MOBILE_AGENT_TINT, MOBILE_COMPOSER_PLACEHOLDER, MOBILE_COMPOSER_STATUS, MOBILE_SESSION_HEADER_HEIGHT, MOBILE_SESSION_STYLE as S, mobileComposerStatus, mobileRelativeTime } from '@codecast/shared/render/mobileSessionStyle';
 import {
   extractNestedActions,
   toolSummary,
@@ -2411,6 +2412,8 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
   const managedSession = sessionFields
     ? { managed: !!sessionFields.is_connected, agent_status: sessionFields.agent_status as string | undefined }
     : undefined;
+  // Where the inbox places the row, so the status agrees with it (mobileComposerStatus).
+  const { workState: placedState } = useHeaderPlacement(conversationId as string);
 
   const draftRef = useRef(seed);
   // Same store path as web MessageInput: debounce setDraft / clearDraftFinal.
@@ -2534,7 +2537,7 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
     : hostedWorking
     ? { color: AGENT_STATUS_META.working.color, dot: AGENT_STATUS_META.working.color, label: answeredBefore ? 'Thinking…' : 'Getting started…' }
     : managedSession?.managed && !hosted
-      ? AGENT_STATUS_META[managedSession.agent_status ?? '']
+      ? mobileComposerStatus(managedSession.agent_status, placedState)
       : undefined;
 
   // The web composer's resting words for the same exchange (lib/hostedComposer).
