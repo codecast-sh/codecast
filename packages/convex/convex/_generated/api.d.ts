@@ -833,6 +833,7 @@ import type * as priorityPassSweep from "../priorityPassSweep.js";
 import type * as priorityRanks from "../priorityRanks.js";
 import type * as priorityRead from "../priorityRead.js";
 import type * as priorityStepsToRefs from "../priorityStepsToRefs.js";
+import type * as priorityTaskSettle from "../priorityTaskSettle.js";
 import type * as priorityWrite from "../priorityWrite.js";
 import type * as privacy from "../privacy.js";
 import type * as problemMerge from "../problemMerge.js";
@@ -1852,6 +1853,7 @@ declare const fullApi: ApiFromModules<{
   priorityRanks: typeof priorityRanks;
   priorityRead: typeof priorityRead;
   priorityStepsToRefs: typeof priorityStepsToRefs;
+  priorityTaskSettle: typeof priorityTaskSettle;
   priorityWrite: typeof priorityWrite;
   privacy: typeof privacy;
   problemMerge: typeof problemMerge;
