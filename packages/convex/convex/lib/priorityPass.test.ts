@@ -621,6 +621,25 @@ describe("what a priority links", () => {
     expect(plan.notes).toContain("pri-3: not merged into pri-1, the person set it aside or marked it done");
   });
 
+  test("a done priority the person hid is never merged away or reopened, and the prompt says they hid it", () => {
+    const inp = input({ priorities: [priority("pri-1"), priority("pri-2", { status: "done", archived: true, last_active_at: NOW })] });
+    const reply = {
+      priorities: [
+        { short_id: "pri-1", title: "A", summary: "x", status: "active", merges: ["pri-2"], serves: null, rank: 1, sessions: [], tasks: [], plans: [], new_tasks: [] },
+      ],
+      unassigned: [],
+    };
+    const { output, dropped } = parsePriorityPassOutput(reply, inp);
+    expect(output!.priorities[0].merges).toBeUndefined();
+    expect(dropped).toEqual(["priority 1: merge of pri-2, whose status the person set (done, closed, hidden or reopened)"]);
+    // A plan made from an unparsed reply refuses it too, and keeps its done.
+    const plan = mergePriorities(inp, out([proposal({ short_id: "pri-1", merges: ["pri-2"] }), proposal({ short_id: "pri-2", status: "active", rank: 2 })]));
+    expect(plan.merges).toEqual([]);
+    expect(plan.notes).toContain("pri-2: not merged into pri-1, the person hid it");
+    expect(plan.updates.find((u) => u.short_id === "pri-2")?.patch.status).toBeUndefined();
+    expect(buildPriorityPassPrompt(inp).prompt).toContain("· done, hidden by the person ·");
+  });
+
   test("a sleeping priority still gets links, but no new task, and nothing merges into it", () => {
     const inp = input({ priorities: [priority("pri-1", { snoozed_until: NOW + 24 * H }), priority("pri-2")] });
     const plan = mergePriorities(inp, out([
