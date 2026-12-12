@@ -11,12 +11,14 @@
 //       "pri-182/done_at": "2026-11-22T18:00Z"}). Every third priority of each workspace, in id order, is held out.
 //   bun packages/evals/scripts/priorities-tiers.ts replay --label <name> [--reps 5] [--system-file <path>]
 //       Plays the pass forward over the fixed window (2026-11-01 to 2026-12-11, once a day as live runs it) in
-//       both workspaces the cases come from, --reps times in parallel, into runs/<name>/<rep>/<workspace>.
+//       both workspaces the cases come from, --reps times in parallel, into runs/<name>/<rep>/<workspace>, with each
+//       task's own priority laid over the cached inputs (raw/tasks: the deployed passInputs may not carry it).
 //       Needs the evals key: run it under `cast vault run` (see priorities-forward.ts --local). A killed run resumes.
 //   bun packages/evals/scripts/priorities-tiers.ts score --runs <name> [--vs <name>] [--split tune|held|all]
 //       [--min-confidence low|medium|high] [--units task|all] [--detail]
 //       Scores every rep of a run (each subdirectory holding replays) against the cases, tasks only by default
-//       (--units all adds loose sessions; see UnitScope): precision and recall of
+//       (--units all adds loose sessions; see UnitScope). A linked task is critical when the pass left its own
+//       priority urgent or high (pl-1199): precision and recall of
 //       the critical path over the units the pass filed under the matching priority, how far it inflates the
 //       critical path, and whether each priority's done date lands where its labeled critical path finished.
 //       With --vs, the claim: critical F1 separated better than the other run at p <= 0.05 (5+ reps a side,
@@ -31,7 +33,6 @@ import { join } from 'node:path';
 import { separate, type Separation } from '@platform/evals/analysis';
 
 import type { PassPriority } from '../../convex/convex/lib/priorityPass';
-import { criticalDoneAt, type PriorityStep } from '../../shared/contracts/priorities';
 import { REPO_ROOT, evalsHome } from '../src/paths';
 import type { Replay } from './priorities-forward';
 
@@ -152,68 +153,42 @@ function build() {
 
 // ---------------------------------------------------------------- what the pass held
 
-type StepLine = { outputs: Array<{ plan: { creates: Array<{ steps: PriorityStep[] }>; updates: Array<{ short_id: string; patch: { steps?: PriorityStep[] } }> } }> };
-
-/**
- * The tier and refs every step of a priority last had. The pass drops a finished or polish step it stops
- * returning while its sessions keep the key, so the end state alone loses them: this walks the replay's step log
- * (every plan in order, a create taking the next pri-N as applyPlanInMemory gives it), else its snapshots, then
- * the end state.
- */
-export function stepHistory(w: Replay['workspaces'][number], log: StepLine[] | null): Map<string, { tier: Tier; refs: string[] }> {
-  const out = new Map<string, { tier: Tier; refs: string[] }>();
-  const put = (id: string, steps: PriorityStep[]) => { for (const s of steps) out.set(`${id}/${s.key}`, { tier: s.tier, refs: s.refs.map((r) => r.id) }); };
-  if (log) {
-    let next = 0;
-    for (const line of log) for (const o of line.outputs) {
-      for (const c of o.plan.creates) put(`pri-${++next}`, c.steps);
-      for (const u of o.plan.updates) if (u.patch.steps) put(u.short_id, u.patch.steps);
-    }
-  } else {
-    for (const k of Object.keys(w.snapshots).sort()) for (const p of w.snapshots[k]!) put(p.short_id, p.steps);
-  }
-  for (const p of w.state?.priorities ?? []) put(p.short_id, p.steps);
-  return out;
-}
-
 /** Whether a session id the pass holds (a full conversation id) is the labeled one (its short id). */
 const sameSession = (held: string, labeled: string) => held === labeled || held.startsWith(labeled);
 
-/** The tier a priority gives one unit, or null when it does not hold the unit. */
-export function unitTier(p: PassPriority, unit: Pick<CaseUnit, 'kind' | 'id' | 'sessions'>, history: Map<string, { tier: Tier; refs: string[] }>): Tier | null {
-  const tierOfKey = (key: string | null | undefined): Tier | null => {
-    if (!key) return null;
-    return (p.steps.find((s) => s.key === key)?.tier as Tier | undefined) ?? history.get(`${p.short_id}/${key}`)?.tier ?? null;
-  };
-  // A step that names it in refs, now or before.
-  const byRef = (id: string, session: boolean): Tier | null => {
-    const match = (r: string) => (session ? sameSession(r, id) : r === id);
-    const now = p.steps.find((s) => s.refs.some((r) => match(r.id)));
-    if (now) return now.tier as Tier;
-    for (const [key, h] of history) if (key.startsWith(`${p.short_id}/`) && h.refs.some(match)) return h.tier;
-    return null;
-  };
-  const bySession = (id: string): Tier | null => {
-    const filed = p.sessions.find((s) => sameSession(s.id, id));
-    return filed ? (tierOfKey(filed.step_key) ?? byRef(id, true)) : null;
-  };
-  if (unit.kind === 'session') return bySession(unit.id) ?? byRef(unit.id, true);
-  const own = byRef(unit.id, false);
-  if (own) return own;
-  // A task the pass never named is held through the sessions that worked it: critical if any of them is.
-  const tiers = unit.sessions.map((id) => bySession(id) ?? byRef(id, true)).filter((t): t is Tier => t !== null);
-  return tiers.length ? (tiers.includes('critical') ? 'critical' : 'polish') : null;
+/**
+ * The tier a priority gives one unit, or null when it does not hold the unit (pl-1199: no milestones). A task the
+ * priority links is critical when its own priority is urgent or high. A task the priority holds only through a
+ * session that worked it, and a loose session, are polish: only linked tasks make the critical path.
+ */
+export function unitTier(p: PassPriority, unit: Pick<CaseUnit, 'kind' | 'id' | 'sessions'>): Tier | null {
+  const filed = (id: string) => p.sessions.some((s) => sameSession(s.id, id));
+  if (unit.kind === 'session') return filed(unit.id) ? 'polish' : null;
+  const linked = p.tasks.find((t) => t.short_id === unit.id);
+  if (linked) return isCritical(linked.priority as TaskPriority | undefined) ? 'critical' : 'polish';
+  return unit.sessions.some(filed) ? 'polish' : null;
 }
 
 /** The replay priority that holds the most of a case's units, with the tier it gives each. */
-export function matchCase(c: Case, priorities: PassPriority[], history: Map<string, { tier: Tier; refs: string[] }>) {
+export function matchCase(c: Case, priorities: PassPriority[]) {
   let best: { p: PassPriority; tiers: Array<Tier | null>; held: number } | null = null;
   for (const p of priorities) {
-    const tiers = c.units.map((u) => unitTier(p, u, history));
+    const tiers = c.units.map((u) => unitTier(p, u));
     const held = tiers.filter(Boolean).length;
     if (held && (!best || held > best.held)) best = { p, tiers, held };
   }
   return best;
+}
+
+/**
+ * When a done priority finished: when the last of its critical tasks closed (the replay holds no done time, and
+ * the pass cannot finish a priority itself: its critical tasks do). Null when it is not done, or no critical task's
+ * close time is known.
+ */
+export function producedDoneAt(p: PassPriority, closedAt: Map<string, number>): number | null {
+  if (p.status !== 'done') return null;
+  const times = p.tasks.filter((t) => isCritical(t.priority as TaskPriority | undefined)).map((t) => closedAt.get(t.short_id)).filter((t): t is number => t !== undefined);
+  return times.length ? Math.max(...times) : null;
 }
 
 export type DoneVerdict = 'on_time' | 'early' | 'late' | 'still_open' | 'false_done' | 'open_ok';
@@ -255,9 +230,9 @@ export function doneGroups(per: CaseScore[]): DoneGroup[] {
   });
 }
 
-export function scoreCase(c: Case, priorities: PassPriority[], history: Map<string, { tier: Tier; refs: string[] }>, minConfidence: Confidence, units: UnitScope = 'task'): CaseScore {
+export function scoreCase(c: Case, priorities: PassPriority[], closedAt: Map<string, number>, minConfidence: Confidence, units: UnitScope = 'task'): CaseScore {
   const graded = c.units.map((u, i) => ({ u, i })).filter(({ u }) => u.label !== 'unsure' && CONFIDENCE_RANK[u.confidence] >= CONFIDENCE_RANK[minConfidence] && (units === 'all' || u.kind === 'task'));
-  const m = matchCase(c, priorities, history);
+  const m = matchCase(c, priorities);
   const s: CaseScore = { id: c.id, workspace: c.workspace, split: c.split, matched: m?.p.short_id ?? null, tp: 0, fp: 0, fn: 0, tn: 0, unplaced: 0, labeled: graded.length, gold_done_at: c.gold_done_at, produced_done_at: null, done: null, lag_days: null };
   for (const { u, i } of graded) {
     const t = m?.tiers[i] ?? null;
@@ -265,11 +240,11 @@ export function scoreCase(c: Case, priorities: PassPriority[], history: Map<stri
     else if (u.label === 'critical') t === 'critical' ? s.tp++ : s.fn++;
     else t === 'critical' ? s.fp++ : s.tn++;
   }
-  s.produced_done_at = m && m.p.status === 'done' ? criticalDoneAt(m.p.steps as PriorityStep[]) : null;
+  s.produced_done_at = m ? producedDoneAt(m.p, closedAt) : null;
   return s;
 }
 
-export type RepScore = { rep: string; cases: number; matched: number; groups: DoneGroup[]; precision: number | null; recall: number | null; f1: number | null; inflation: number | null; coverage: number | null; on_time_rate: number | null; done: Record<DoneVerdict, number>; mean_abs_lag_days: number | null; per_case: CaseScore[] };
+export type RepScore = { rep: string; cases: number; matched: number; groups: DoneGroup[]; /** Critical tasks the pass made (pt-N), which no label grades. */ made_critical?: number; precision: number | null; recall: number | null; f1: number | null; inflation: number | null; coverage: number | null; on_time_rate: number | null; done: Record<DoneVerdict, number>; mean_abs_lag_days: number | null; per_case: CaseScore[] };
 
 const ratio = (a: number, b: number) => (b ? a / b : null);
 
@@ -297,27 +272,39 @@ function repReplays(dir: string): Array<{ dir: string; replay: Replay }> {
   return dirs.map((d) => ({ dir: d, replay: JSON.parse(readFileSync(join(d, 'replay.json'), 'utf8')) as Replay }));
 }
 
-function stepLog(dir: string, name: string): StepLine[] | null {
-  const file = join(dir, `${name}.steps.jsonl`);
-  return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as StepLine) : null;
+/** When each task closed, from the task records the cases were built with (raw/tasks). */
+function closedAtOf(): Map<string, number> {
+  const dir = join(home(), 'raw', 'tasks');
+  const out = new Map<string, number>();
+  if (!existsSync(dir)) return out;
+  for (const name of readdirSync(dir)) {
+    const text = readFileSync(join(dir, name), 'utf8');
+    if (!text.trim()) continue;
+    const raw = JSON.parse(text);
+    const t = raw.task ?? raw;
+    if (t.closed_at) out.set(name.slice(0, -5), t.closed_at);
+  }
+  return out;
 }
 
 const workspaceOf = (scope: string) => (scope.startsWith('user:') || scope === 'personal' ? 'personal' : 'codecast');
 
-export function scoreRep(rep: string, replays: Array<{ dir: string; replay: Replay }>, cases: Case[], minConfidence: Confidence, units: UnitScope = 'task'): RepScore {
+export function scoreRep(rep: string, replays: Array<{ dir: string; replay: Replay }>, cases: Case[], closedAt: Map<string, number>, minConfidence: Confidence, units: UnitScope = 'task'): RepScore {
   const per: CaseScore[] = [];
   const groups: DoneGroup[] = [];
-  for (const { dir, replay } of replays) {
+  let made = 0;
+  for (const { replay } of replays) {
     for (const w of replay.workspaces) {
       const ws = workspaceOf(w.workspace);
-      const history = stepHistory(w, stepLog(dir, w.name));
       const priorities = w.state?.priorities ?? [];
-      const here = cases.filter((x) => x.workspace === ws).map((c) => scoreCase(c, priorities, history, minConfidence, units));
+      // Critical tasks the pass made itself: no label grades them, so they are counted on their own.
+      made += priorities.reduce((n, p) => n + p.tasks.filter((t) => t.short_id.startsWith('pt-') && isCritical(t.priority as TaskPriority | undefined)).length, 0);
+      const here = cases.filter((x) => x.workspace === ws).map((c) => scoreCase(c, priorities, closedAt, minConfidence, units));
       groups.push(...doneGroups(here));
       per.push(...here);
     }
   }
-  return aggregate(rep, per, groups);
+  return { ...aggregate(rep, per, groups), made_critical: made };
 }
 
 // ---------------------------------------------------------------- the report
@@ -325,19 +312,20 @@ export function scoreRep(rep: string, replays: Array<{ dir: string; replay: Repl
 const f2 = (n: number | null | undefined) => (n === null || n === undefined ? '  -  ' : n.toFixed(2));
 const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
 const sd = (xs: number[]) => (xs.length > 1 ? Math.sqrt(xs.reduce((a, b) => a + (b - mean(xs)) ** 2, 0) / (xs.length - 1)) : 0);
-const METRICS = ['f1', 'precision', 'recall', 'inflation', 'coverage', 'on_time_rate', 'mean_abs_lag_days'] as const;
+const METRICS = ['f1', 'precision', 'recall', 'inflation', 'coverage', 'made_critical', 'on_time_rate', 'mean_abs_lag_days'] as const;
 
 function scoreRun(name: string, cases: Case[], minConfidence: Confidence, units: UnitScope): RepScore[] {
   const root = join(home(), 'runs', name);
   if (!existsSync(root)) throw new Error(`no run ${root}`);
   const reps = existsSync(join(root, 'replay.json')) ? [root] : readdirSync(root).map((d) => join(root, d)).filter((d) => statSync(d).isDirectory() && repReplays(d).length);
-  return reps.map((d) => scoreRep(d.slice(root.length + 1) || name, repReplays(d), cases, minConfidence, units));
+  const closedAt = closedAtOf();
+  return reps.map((d) => scoreRep(d.slice(root.length + 1) || name, repReplays(d), cases, closedAt, minConfidence, units));
 }
 
 function printRun(name: string, reps: RepScore[], detail: boolean) {
   console.log(`\n${name}: ${reps.length} rep${reps.length === 1 ? '' : 's'}`);
-  console.log(`  rep      F1    prec  recall  infl  cover  filed  on-time  |lag|d  done per pass priority: on_time/early/late/still_open/false_done/open_ok`);
-  for (const r of reps) console.log(`  ${r.rep.padEnd(7)} ${f2(r.f1)}  ${f2(r.precision)}  ${f2(r.recall)}   ${f2(r.inflation)}  ${f2(r.coverage)}  ${r.matched}/${r.cases}   ${f2(r.on_time_rate)}   ${f2(r.mean_abs_lag_days)}   ${Object.values(r.done).join('/')} of ${r.groups.length}`);
+  console.log(`  rep      F1    prec  recall  infl  cover  filed  made  on-time  |lag|d  done per pass priority: on_time/early/late/still_open/false_done/open_ok`);
+  for (const r of reps) console.log(`  ${r.rep.padEnd(7)} ${f2(r.f1)}  ${f2(r.precision)}  ${f2(r.recall)}   ${f2(r.inflation)}  ${f2(r.coverage)}  ${r.matched}/${r.cases}  ${String(r.made_critical ?? '-').padStart(4)}   ${f2(r.on_time_rate)}   ${f2(r.mean_abs_lag_days)}   ${Object.values(r.done).join('/')} of ${r.groups.length}`);
   const line = METRICS.map((k) => {
     const xs = reps.map((r) => r[k]).filter((x): x is number => x !== null);
     return xs.length ? `${k} ${mean(xs).toFixed(3)} ± ${sd(xs).toFixed(3)}` : `${k} -`;
@@ -392,7 +380,7 @@ async function replays(arg: (name: string, fallback?: string) => string) {
     for (const w of WORKSPACES) {
       const out = join(home(), 'runs', label, String.fromCharCode(97 + i), w.name);
       mkdirSync(out, { recursive: true });
-      const cmd = ['bun', join(REPO_ROOT, 'packages/evals/scripts/priorities-forward.ts'), 'replay', '--user', USER, '--workspace', w.scope, '--from', WINDOW.from, '--to', WINDOW.to, '--every', '1440', '--snapshots', SNAPSHOTS, '--local', '--out', out, ...(systemFile ? ['--system-file', systemFile] : [])];
+      const cmd = ['bun', join(REPO_ROOT, 'packages/evals/scripts/priorities-forward.ts'), 'replay', '--user', USER, '--workspace', w.scope, '--from', WINDOW.from, '--to', WINDOW.to, '--every', '1440', '--snapshots', SNAPSHOTS, '--local', '--task-facts', join(home(), 'raw', 'tasks'), '--out', out, ...(systemFile ? ['--system-file', systemFile] : [])];
       const log = Bun.file(join(out, 'replay.log'));
       jobs.push(Bun.spawn(cmd, { stdout: log, stderr: log, env: process.env }).exited);
     }

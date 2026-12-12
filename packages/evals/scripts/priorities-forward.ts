@@ -19,6 +19,8 @@
 //     (priorities-snapshots.ts's transcripts dir); --unfiled shows each pass the recent sessions it left unassigned;
 //     --reuse takes another local replay's recorded replies in order instead of calling the model, so the same run is
 //     taken again at no cost (with other snapshot times, say): run it with that replay's flags and prompt.
+//     --task-facts <dir> lays each task's own priority, and whether a person chose it, over the cached inputs, from
+//     `cast task show --json` files named <short id>.json: the deployed passInputs may not carry them yet.
 //   bun packages/evals/scripts/priorities-forward.ts compare --run <dir> --snapshots <dir> [--golden <path>] [--held-out 4] [--out <dir>]
 //     Scores each snapshot time's replayed set against that time's authoritative set (score() and the model judge
 //     of priorities-measure.ts) and, with --golden, the last one against the hand-made set too; then has a model
@@ -33,7 +35,7 @@
 // Results hold the person's real content: they go under --out, never in the repo.
 
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -204,7 +206,32 @@ export function unfiledAfter(before: PassUnfiled[], read: PassSession[], priorit
   return [...byId.values()].filter((u) => !filed.has(u.id) && u.last_active >= now - 14 * DAY).sort((x, y) => y.last_active - x.last_active).slice(0, 200);
 }
 
-type LocalOpts = { apiKey: string; system: string; cache: string; variant: (s: PassSession) => PassSession; /** Show the pass the recent sessions it left unassigned. */ unfiled: boolean; compactions: (conv: string, until: number) => Array<{ at: number; text: string }>; /** Replies an earlier replay recorded, taken in order instead of calling the model. */ recorded?: EvalChunk[] };
+type LocalOpts = { apiKey: string; system: string; cache: string; variant: (s: PassSession) => PassSession; /** Show the pass the recent sessions it left unassigned. */ unfiled: boolean; compactions: (conv: string, until: number) => Array<{ at: number; text: string }>; /** Replies an earlier replay recorded, taken in order instead of calling the model. */ recorded?: EvalChunk[]; /** Each task's priority and whether a person chose it, by short id (--task-facts). */ taskFacts?: Map<string, TaskFact> };
+
+type TaskFact = { priority?: string; person_chose: boolean };
+
+/** Task records (`cast task show --json`, one <short id>.json each) as the priority facts the pass reads. */
+export function loadTaskFacts(dir: string): Map<string, TaskFact> {
+  const out = new Map<string, TaskFact>();
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith('.json')) continue;
+    const text = readFileSync(join(dir, name), 'utf8');
+    if (!text.trim()) continue;
+    const raw = JSON.parse(text);
+    const t = raw.task ?? raw;
+    // A person chose it: they made it (source "human"), or its priority was edited after creation.
+    const edited = /'field': 'priority'|"field":\s*"priority"/.test(typeof t.history === 'string' ? t.history : JSON.stringify(t.history ?? ''));
+    out.set(name.slice(0, -5), { priority: t.priority ?? undefined, person_chose: t.source === 'human' || edited });
+  }
+  return out;
+}
+
+/** The inputs with each session's tasks carrying their priority facts. */
+export function withTaskFacts(read: PassInputs, facts: Map<string, TaskFact> | undefined): PassInputs {
+  if (!facts) return read;
+  const lay = <T extends { short_id: string }>(t: T): T => ({ ...t, ...facts.get(t.short_id) });
+  return { ...read, input: { ...read.input, sessions: read.input.sessions.map((s) => ({ ...s, tasks: s.tasks.map(lay) })) } };
+}
 
 /** evalPass (priorityPassEval.ts), run in this process over cached inputs, with each session cut down by the variant. */
 async function localPass(a: { user_id: string; workspace: string; window_start: number; window_end: number; resume?: EvalState }, o: LocalOpts): Promise<EvalResult & { in_tokens: number; out_tokens: number }> {
@@ -214,7 +241,7 @@ async function localPass(a: { user_id: string; workspace: string; window_start: 
   const readIds = new Map<string, string>();
   let cost_usd = 0, in_tokens = 0, out_tokens = 0;
   for (;;) {
-    const read = cachedInputs(o.cache, { user_id: a.user_id, workspace: a.workspace, now, window_start: state.cursor_at });
+    const read = withTaskFacts(cachedInputs(o.cache, { user_id: a.user_id, workspace: a.workspace, now, window_start: state.cursor_at }), o.taskFacts);
     if (!read.input.sessions.length && !read.input.calls.length) {
       if (!read.more || read.read_to <= state.cursor_at) break;
       state = { ...state, cursor_at: read.read_to };
@@ -295,7 +322,7 @@ async function replay(arg: Args) {
   if (!variant) throw new Error(`--inputs must be one of ${Object.keys(INPUT_VARIANTS).join(', ')}`);
   if (!local && inputs !== 'full') throw new Error('--inputs needs --local');
   // A variant changes what the model reads as surely as the prompt does: it is part of the replay's identity.
-  const system_sha = createHash('sha256').update(system + (inputs === 'full' ? '' : `\0${inputs}`) + (process.argv.includes('--unfiled') ? '\0unfiled' : '')).digest('hex').slice(0, 12);
+  const system_sha = createHash('sha256').update(system + (inputs === 'full' ? '' : `\0${inputs}`) + (process.argv.includes('--unfiled') ? '\0unfiled' : '') + (process.argv.includes('--task-facts') ? '\0task-facts' : '')).digest('hex').slice(0, 12);
   const apiKey = local ? evalsApiKey() : null;
   if (local && !apiKey) throw new Error('no evals API key: run under cast vault run (CODECAST_EVALS_ANTHROPIC_KEY)');
   const localOpts: LocalOpts | null = local ? {
@@ -303,6 +330,7 @@ async function replay(arg: Args) {
     cache: home(arg('cache', '~/.codecast/priorities-inputs')),
     compactions: compactionsFrom(['compact', 'full_compact'].includes(inputs) ? home(arg('transcripts')) : null),
     // Another replay's recorded replies: the same run again at no cost, with other snapshot times.
+    ...(process.argv.includes('--task-facts') ? { taskFacts: loadTaskFacts(home(arg('task-facts'))) } : {}),
     ...(process.argv.includes('--reuse') ? { recorded: readFileSync(home(arg('reuse')), 'utf8').trim().split('\n').flatMap((l) => (JSON.parse(l) as { outputs: EvalChunk[] }).outputs) } : {}),
   } : null;
 
