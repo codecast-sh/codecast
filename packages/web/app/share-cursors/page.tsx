@@ -8,7 +8,7 @@
 // All it does is draw what the shell sends: each cursor is a point normalized
 // to the share's frame, and the window IS that frame, so the point is a plain
 // fraction of the viewport. Same arrow as over a share tile (TeammateCursor).
-// While the share is live it also draws a thin border at the window's edge,
+// While the share is live it also draws a solid green border at the window's edge,
 // so the sharer sees exactly what is going out.
 //
 // No auth and no sync: everything it shows arrives from the shell.
@@ -35,7 +35,8 @@ export default function ShareCursorsPage() {
           style={{
             // A shared window keeps macOS's rounded corners; a display is square.
             borderRadius: frame === "window" ? 12 : 0,
-            boxShadow: "inset 0 0 0 2px rgba(52, 199, 89, 0.75), inset 0 0 12px rgba(52, 199, 89, 0.25)",
+            // A solid green bar, as Zoom and Meet draw it: unmistakable at a glance.
+            boxShadow: "inset 0 0 0 4px rgb(52, 199, 89)",
           }}
         />
       )}
