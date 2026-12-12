@@ -3,6 +3,7 @@ import { formatTaskCommentMessage } from "@codecast/shared/contracts";
 import { isUserMessageNoise, pinTurnKind, sendText, stripMessageTags, turnOpener, turnOpenerPatch, actingPersonOf, typedWords } from "./userSend";
 import { AGENT_SETUP_CONTINUE_MESSAGE, HUDDLE_FEED_DISREGARD, formatDecisionAnswer, formatScheduledTask, formatSessionMessage, formatUserMessage, huddleFeedBriefing, transcriptChunkHeader } from "@codecast/shared/contracts";
 import { addToFlowsMessage, runThroughMessage } from "../../../web/lib/line/flowMessages";
+import { buildTaskSpawnPrompt } from "@codecast/shared/tasks";
 
 // The profile feed's Typed view and the Sends counter both run on this
 // classifier — anything machinery injects as a user-role turn must read as
@@ -104,6 +105,27 @@ describe("pressed, not typed", () => {
   test("a tagged decision answer counts its own words; the untagged legacy line does not", () => {
     expect(typedWords('Decision: no, wait for Sam\n<cast-decision id="k97x" question="Ship it?"/>')).toBe(4);
     expect(typedWords("Decision: Ship now")).toBeNull();
+  });
+});
+
+describe("a typed ask inside a command or a task brief", () => {
+  // A session opened with "/design <ask>" was never logged, so priorities
+  // (which read only sessions their person typed in) dropped it.
+  test("a slash command with an ask counts the ask; a bare or client command is not a send", () => {
+    expect(typedWords("/design let's redesign the workouts")).toBe(4);
+    expect(typedWords("<command-message>design</command-message>\n<command-name>/design</command-name>\n<command-args>let's redesign the workouts</command-args>")).toBe(4);
+    expect(sendText("<command-name>/design</command-name>\n<command-args>let's redesign\nthe workouts</command-args>").text).toBe("/design let's redesign\nthe workouts");
+    for (const bare of ["/clear", "/compact", "/cast-deploy", "<command-name>/review</command-name><command-args></command-args>"]) expect(typedWords(bare)).toBeNull();
+    for (const client of ["/model opus", "/compact keep the auth notes", "/resume jx7abcd"]) expect(typedWords(client)).toBeNull();
+  });
+
+  // The palette's Start puts the lead its person typed above the task's brief.
+  test("a task brief counts only the lead typed above it", () => {
+    const task = { short_id: "ct-9", title: "Ship it", description: "A long description of the work to do." };
+    const led = buildTaskSpawnPrompt(task, "lets do this task. Fix it and ship.");
+    expect(typedWords(led)).toBe(8);
+    expect(sendText(led).text).toBe("lets do this task. Fix it and ship.");
+    expect(typedWords(buildTaskSpawnPrompt(task))).toBeNull();
   });
 });
 

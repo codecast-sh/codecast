@@ -101,6 +101,28 @@ test("a slash command's body is not typed, a long message after it is", async ()
   expect(await maybeRecordUserSend({ db }, conversation, { _id: "messages_later" as any, role: "user", content: body }, 60_000)).toBe(true);
 });
 
+// A session opened with "/design <ask>" is the person's: its ask is logged and
+// counted, the skill body Claude Code writes after it is not.
+test("a slash command's ask is logged as the person's send, its body is not", async () => {
+  const conversation = { _id: "conversations_a", user_id: "users_owner", team_id: "teams_team" } as any;
+  const ask = "/design let's redesign the whole experience of the workouts";
+  const body = "Base directory for this skill: /Users/me/.claude/skills/design\n\n# Design\n" + "Align with the user first. ".repeat(20);
+  const db = makeFakeDb({
+    conversations: [conversation],
+    messages: [
+      { _id: "messages_cmd", conversation_id: "conversations_a", role: "user", timestamp: 1000, content: ask },
+      { _id: "messages_body", conversation_id: "conversations_a", role: "user", timestamp: 1000, content: body },
+    ],
+    user_send_daily: [],
+    user_sends: [],
+  });
+  expect(await maybeRecordUserSend({ db }, conversation, { _id: "messages_cmd" as any, role: "user", content: ask, queued: "person" }, 1000)).toBe(true);
+  expect(await maybeRecordUserSend({ db }, conversation, { _id: "messages_body" as any, role: "user", content: body }, 1000)).toBe(false);
+  expect(db._tables.user_sends).toHaveLength(1);
+  expect(db._tables.user_sends[0]).toMatchObject({ message_id: "messages_cmd", words: 8, text: ask });
+  expect(db._tables.user_send_daily[0]).toMatchObject({ total: 1, words: 8 });
+});
+
 // The Prompts page reads the per-send log, one row per counted message.
 test("a counted send is logged once with its prompt text; an uncounted one is not", async () => {
   const conversation = { _id: "conversations_a", user_id: "users_owner", team_id: "teams_team" } as any;

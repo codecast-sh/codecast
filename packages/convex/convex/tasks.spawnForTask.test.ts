@@ -249,3 +249,33 @@ describe("cliUpdateSource spawn defaults", () => {
     });
   });
 });
+
+// The palette's Start sends the lead its person typed above the task's brief.
+// The echo of that queue row is their send, counted by the lead alone; a lead
+// a program passes (`cast task start --spawn`) is not.
+describe("a task Start's lead in the per-send log", () => {
+  const LEAD = "lets do this task. Fix it and ship.";
+  const echoAndSettle = async (t: any, owner: any) => {
+    const [pending] = await t.run((ctx: any) => ctx.db.query("pending_messages").collect());
+    await t.withIdentity({ subject: `${owner}|s` }).mutation(api.messages.addMessage, {
+      conversation_id: pending.conversation_id, role: "user", content: pending.content, timestamp: T0 + 10,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await t.finishInProgressScheduledFunctions();
+    return t.run((ctx: any) => ctx.db.query("user_sends").collect());
+  };
+
+  test("the palette's lead is the person's send: its words and text, not the brief's", async () => {
+    const { t, owner } = await setup();
+    await t.withIdentity({ subject: `${owner}|s` }).mutation(api.tasks.assignToAgent, { short_id: "ct-1", agent_type: "claude_code", initial_message: LEAD });
+    const sends = await echoAndSettle(t, owner);
+    expect(sends).toHaveLength(1);
+    expect(sends[0]).toMatchObject({ user_id: owner, words: 8, text: LEAD });
+  });
+
+  test("a lead the CLI passes is a program's, and logs nothing", async () => {
+    const { t, owner } = await setup();
+    await t.mutation(api.tasks.spawnForTask, { api_token: TOKEN, short_id: "ct-1", initial_message: LEAD });
+    expect(await echoAndSettle(t, owner)).toEqual([]);
+  });
+});

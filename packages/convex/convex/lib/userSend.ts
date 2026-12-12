@@ -11,9 +11,11 @@ import {
   isTestArtifactPath,
   parseTaskCommentMessage,
   parseDecisionAnswer,
+  parseSlashCommand,
   parseUserMessage,
   stripMentionContext,
 } from "@codecast/shared/contracts";
+import { taskSpawnLead } from "@codecast/shared/tasks";
 import { PIN_TURN_SLACK_MS } from "@codecast/shared/contracts/inboxPlacement";
 import { isStickyEligible, stickyPromptContent } from "../../../web/lib/stickyPrompt";
 import { commandExpansionName } from "../../../web/lib/conversationProcessor";
@@ -87,14 +89,31 @@ export function isPressedMessage(content: string): boolean {
   return isHuddleFeedNotice(content) || isFlowPressMessage(content) || SETUP_CONTINUE_LINES.has(content.trim());
 }
 
+// A slash command the person typed with an ask after it ("/design <ask>"),
+// in the composer's shape or Claude Code's tagged one: its arguments are
+// their typing. Null for anything else, a bare command ("/clear") and one the
+// client runs without a turn ("/model opus", "/compact <focus>") included.
+function slashCommandAsk(content: string): { name: string; args: string } | null {
+  const t = content.trim();
+  if (!(t.startsWith("/") || /^<command-(?:name|message)>/.test(t))) return null;
+  const command = parseSlashCommand(t);
+  return command?.args && !TURNLESS_COMMANDS.has(command.name.toLowerCase()) ? command : null;
+}
+
 // The part of a send its person wrote: the text of a decision answer, the
-// note above a huddle excerpt, the body of a message typed into someone
-// else's session (<user-message from=…>), otherwise the whole message.
+// note above a huddle excerpt, the lead typed above a task's brief at the
+// palette's Start, a slash command with its ask, the body of a message typed
+// into someone else's session (<user-message from=…>), otherwise the whole
+// message.
 export function ownText(content: string): string {
   const decision = parseDecisionAnswer(content);
   if (decision?.id) return decision.answer;
   const note = huddleExcerptNote(content);
   if (note !== null) return note;
+  const lead = taskSpawnLead(content);
+  if (lead !== null) return lead;
+  const command = slashCommandAsk(content);
+  if (command) return `/${command.name} ${command.args}`;
   return parseUserMessage(content)?.body.trim() ?? content;
 }
 
@@ -103,9 +122,16 @@ const wordCount = (s: string) => s.split(/\s+/).filter(Boolean).length;
 // The words a person typed in a user-role message, or null when the message
 // is not a send. A message that is only a paste is a send of zero words.
 // A tagged decision answer counts here by its text; whether the person typed
-// it or picked an option is on the decision row (decisionOf).
+// it or picked an option is on the decision row (decisionOf). A task's brief
+// counts by the lead its launcher typed above it, and a slash command by its
+// ask; the brief and the command's name are not typing.
 export function typedWords(content: string | undefined): number | null {
-  if (!content || isUserMessageNoise(content) || isPressedMessage(content)) return null;
+  if (!content) return null;
+  const lead = taskSpawnLead(content);
+  if (lead !== null) return lead ? wordCount(lead.replace(PASTED_BLOCK_RE, "")) : null;
+  const command = slashCommandAsk(content);
+  if (command) return wordCount(command.args.replace(PASTED_BLOCK_RE, ""));
+  if (isUserMessageNoise(content) || isPressedMessage(content)) return null;
   if (parseDecisionAnswer(content)?.id) return wordCount(ownText(content).replace(PASTED_BLOCK_RE, ""));
   const note = huddleExcerptNote(content);
   if (note !== null) return note ? wordCount(note.replace(PASTED_BLOCK_RE, "")) : null;

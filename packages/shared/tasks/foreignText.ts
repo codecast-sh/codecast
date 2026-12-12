@@ -141,6 +141,8 @@ export function renderFencedTaskRecord(
   });
 }
 
+const TASK_SPAWN_HEAD = "You have been assigned the following task.";
+
 /**
  * The whole prompt a spawned task run receives (tasks.spawnSessionForTask).
  *
@@ -152,10 +154,23 @@ export function buildTaskSpawnPrompt(
   task: ForeignTaskRecord & { priority?: string | null },
   lead?: string | null,
 ): string {
-  const lines = ["You have been assigned the following task."];
+  const lines = [TASK_SPAWN_HEAD];
   const record = renderFencedTaskRecord(task, "assignment");
   if (record) lines.push(`\n${record}`);
   lines.push(`\nTask ID: ${task.short_id} · Priority: ${task.priority || "medium"}`);
   const typed = lead?.trim();
   return typed ? `${typed}\n\n${lines.join("\n")}` : lines.join("\n");
+}
+
+/**
+ * The lead above a task spawn prompt (buildTaskSpawnPrompt): "" when it has
+ * none, null when the text is not one. The lead is the launcher's; the brief
+ * under it is ours.
+ */
+export function taskSpawnLead(prompt: string): string | null {
+  const text = prompt.trim();
+  if (!/\nTask ID: \S+ · Priority: \S+$/.test(text)) return null;
+  if (text.startsWith(TASK_SPAWN_HEAD)) return "";
+  const at = text.indexOf(`\n\n${TASK_SPAWN_HEAD}`);
+  return at > 0 ? text.slice(0, at).trim() : null;
 }

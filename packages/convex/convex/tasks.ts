@@ -3996,6 +3996,9 @@ export async function spawnSessionForTask(
     target_device_id?: string;
     definition?: string;
     caller_user_id?: Id<"users">;
+    // The launcher typed initial_message themselves (the palette's Start), so
+    // its echo is their send (lib/userSend counts the lead, not the brief).
+    lead_typed?: boolean;
   } = {},
 ): Promise<{ conversationId: Id<"conversations">; sessionId: string }> {
   const initial_message = opts.initial_message;
@@ -4099,7 +4102,7 @@ export async function spawnSessionForTask(
   // Single canonical writer: stamps owner_user_id for the daemon's delivery poll and flips
   // has_pending_messages. The task session is the launcher's own, so owner == sender.
   const taskConversation = await ctx.db.get(conversationId);
-  await enqueuePendingMessage(ctx, taskConversation, userId, { content });
+  await enqueuePendingMessage(ctx, taskConversation, userId, { content, human: (opts.lead_typed && !!initial_message?.trim()) || undefined });
 
   await enqueueStartSession(ctx, userId, {
     conversationId,
@@ -4156,7 +4159,7 @@ export const assignToAgent = mutation({
     if (!task) throw new Error("Task not found");
     if (!(await canLaunchTaskSession(ctx, userId, task))) throw new Error("Unauthorized");
 
-    return await spawnSessionForTask(ctx, userId, task, { agent_type, initial_message });
+    return await spawnSessionForTask(ctx, userId, task, { agent_type, initial_message, lead_typed: true });
   },
 });
 
