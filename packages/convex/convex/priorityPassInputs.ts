@@ -224,7 +224,7 @@ async function startedRuns(ctx: { db: any }, conv: Doc<"conversations">, asOf?: 
  * with its status as it stood then, and leaves out the active task, whose
  * binding time is not kept.
  */
-export async function sessionTasks(ctx: { db: any }, conv: Doc<"conversations">, workspace: string, asOf?: number, runs?: Doc<"workflow_runs">[], plans?: Set<string>): Promise<PassTask[]> {
+export async function sessionTasks(ctx: { db: any }, conv: Doc<"conversations">, workspace: string, asOf?: number, runs?: Doc<"workflow_runs">[], plans?: Set<string>, owner?: Id<"users">): Promise<PassTask[]> {
   const by = (row: { _creationTime: number }) => asOf === undefined || row._creationTime <= asOf;
   const ids = new Set<string>();
   const rail = await ctx.db.query("entity_conversations").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conv._id)).take(50);
@@ -239,10 +239,15 @@ export async function sessionTasks(ctx: { db: any }, conv: Doc<"conversations">,
     const id = ctx.db.normalizeId("tasks", raw);
     const t: Doc<"tasks"> | null = id ? await ctx.db.get(id) : null;
     if (!t || t.workspace !== workspace) continue;
-    out.push({ short_id: t.short_id, title: t.title, status: asOf === undefined ? t.status : await taskStatusAsOf(ctx, t, asOf), priority: t.priority });
+    out.push({ short_id: t.short_id, title: t.title, status: asOf === undefined ? t.status : await taskStatusAsOf(ctx, t, asOf), priority: t.priority, ...(await fixedFor(ctx, t, owner)) });
     if (t.plan_id) plans?.add(String(t.plan_id));
   }
   return out;
+}
+
+/** A task's priority shown as standing wherever the pass may not change it for `owner` (passMayTier); a canceled one is never tiered. */
+async function fixedFor(ctx: { db: any }, t: Doc<"tasks">, owner: Id<"users"> | string | undefined): Promise<{ person_chose?: true }> {
+  return owner !== undefined && t.status !== "dropped" && !(await passMayTier(ctx, t, owner)) ? { person_chose: true } : {};
 }
 
 /** The most plans one session shows. */
@@ -447,7 +452,7 @@ async function callTasksFor(ctx: { db: any }, t: Doc<"transcripts">, me: string,
   const out: PassTask[] = [];
   for (const task of rows) {
     if (task.assignee !== me || task.workspace !== workspace || (asOf !== undefined && task._creationTime > asOf)) continue;
-    out.push({ short_id: task.short_id, title: task.title, status: asOf === undefined ? task.status : await taskStatusAsOf(ctx, task, asOf), priority: task.priority });
+    out.push({ short_id: task.short_id, title: task.title, status: asOf === undefined ? task.status : await taskStatusAsOf(ctx, task, asOf), priority: task.priority, ...(await fixedFor(ctx, task, me)) });
   }
   return out;
 }
@@ -543,9 +548,7 @@ async function linkedWork(ctx: { db: any }, p: Doc<"priorities">, workspace: str
   for (const ref of refs.filter((r) => r.kind === "task").slice(-LINKED_TASKS_READ)) {
     const t: Doc<"tasks"> | null = await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", ref.id)).first();
     if (!t || t.workspace !== workspace) continue;
-    // Shown as a person's choice wherever the pass may not change it: chosen by a person here, in Linear or GitHub, or a teammate's.
-    const held = t.status !== "dropped" && !(await passMayTier(ctx, t, p.user_id));
-    tasks.push({ short_id: t.short_id, title: t.title, status: t.status, priority: t.priority, by: ref.by, ...(held ? { person_chose: true } : {}) });
+    tasks.push({ short_id: t.short_id, title: t.title, status: t.status, priority: t.priority, by: ref.by, ...(await fixedFor(ctx, t, p.user_id)) });
   }
   const plans: PassPlan[] = [];
   for (const ref of refs.filter((r) => r.kind === "plan").slice(-LINKED_PLANS_READ)) {
@@ -656,7 +659,7 @@ export const passInputs = internalQuery({
         pin: await pinAsOf(ctx, conv, args.now ?? null),
         idle_summary: args.now === undefined ? conv.idle_summary ?? null : null,
         last_active: t.last,
-        tasks: await sessionTasks(ctx, conv, args.workspace, args.now, runs, planIds),
+        tasks: await sessionTasks(ctx, conv, args.workspace, args.now, runs, planIds, args.user_id),
         plans: await sessionPlans(ctx, conv, args.workspace, planIds, args.now),
         prs: await sessionPrs(ctx, conv, prBudget, runs, args.now),
         pin_events: t.pin_events,

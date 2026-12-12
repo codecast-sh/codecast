@@ -75,10 +75,11 @@ export const QUIET_DAYS = 7;
 const DAY = 86_400_000;
 
 /** A task as the pass reads it: its status and its own priority (urgent, high, medium, low). */
-export type PassTask = { short_id: string; title: string; status: string; priority?: string };
+/** `person_chose`: its priority stands (lib/priorityTaskTier passMayTier: a person chose it, here or in Linear or GitHub, or it is a teammate's). */
+export type PassTask = { short_id: string; title: string; status: string; priority?: string; person_chose?: boolean };
 
-/** A task a priority links: who linked it, and whether its priority stands (lib/priorityTaskTier passMayTier: a person chose it, here or in Linear or GitHub, or it is a teammate's). */
-export type PassLinkedTask = PassTask & { by: PriorityLinkBy; person_chose?: boolean };
+/** A task a priority links, and who linked it. */
+export type PassLinkedTask = PassTask & { by: PriorityLinkBy };
 
 /** A plan as a session shows it. */
 export type PassPlanRef = { short_id: string; title: string; status: string };
@@ -293,7 +294,7 @@ const placedBy = (by: "link" | undefined) => (by === "link" ? "Linked by what st
 /** A task's status as the prompt says it: a dropped task is canceled. */
 const statusWord = (status: string) => (status === "dropped" ? "canceled" : status);
 
-function taskLine(t: PassTask & { person_chose?: boolean }): string {
+function taskLine(t: PassTask): string {
   const priority = t.priority ? `, ${t.priority}${t.person_chose ? " set by a person" : ""}` : "";
   return `${t.short_id} "${clip(t.title, 160)}" (${statusWord(t.status)}${priority})`;
 }
@@ -505,6 +506,7 @@ export function mergePriorities(input: PriorityPassInput, output: PriorityPassOu
     for (const m of prop.merges ?? []) {
       const gone = byId.get(m);
       if (!gone) continue;
+      if (prior && personHeld(prior)) { plan.notes.push(`${m}: not merged into ${target}, the person set it aside or marked it done`); continue; }
       if (gone.status === "set_aside") { plan.notes.push(`${m}: not merged into ${target}, the person set it aside`); continue; }
       if (gone.status_set_by === "person") { plan.notes.push(`${m}: not merged into ${target}, the person marked it done`); continue; }
       if (gone.title_set_by === "person") { plan.notes.push(`${m}: not merged into ${target}, the person named it`); continue; }
@@ -666,7 +668,7 @@ function linkWork(input: PriorityPassInput, rows: Array<{ target: PriorityTarget
     const prop = r.proposal;
     if (!prop) continue;
     if (r.prior && personHeld(r.prior)) {
-      if (prop.tasks.length || prop.plans.length || prop.new_tasks.length) plan.notes.push(`${r.target}: linked nothing to it, the person set its status`);
+      if (prop.tasks.length || prop.plans.length || prop.new_tasks.length) plan.notes.push(`${r.target}: linked nothing to it, the person set it aside or marked it done`);
       continue;
     }
     const tasks = prop.tasks.filter((t) => {

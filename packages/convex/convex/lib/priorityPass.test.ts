@@ -632,8 +632,25 @@ describe("what a priority links", () => {
       proposal({ short_id: "pri-3", rank: 3, tasks: [{ id: "ct-3", critical: true }] }),
     ]));
     expect(plan.links).toEqual([{ priority: "pri-3", tasks: [{ id: "ct-3", critical: true }], plans: [], new_tasks: [] }]);
-    expect(plan.notes).toContain("pri-1: linked nothing to it, the person set its status");
-    expect(plan.notes).toContain("pri-2: linked nothing to it, the person set its status");
+    expect(plan.notes).toContain("pri-1: linked nothing to it, the person set it aside or marked it done");
+    expect(plan.notes).toContain("pri-2: linked nothing to it, the person set it aside or marked it done");
+  });
+
+  test("a priority the person reopened is theirs to have worked on: it still gets links and new tasks", () => {
+    const inp = input({ priorities: [priority("pri-1", { status: "active", status_set_by: "person" })] });
+    const plan = mergePriorities(inp, out([proposal({ short_id: "pri-1", tasks: [{ id: "ct-1", critical: true }], new_tasks: [{ title: "More", critical: true }] })]));
+    expect(plan.links).toEqual([{ priority: "pri-1", tasks: [{ id: "ct-1", critical: true }], plans: [], new_tasks: [{ title: "More", critical: true }] }]);
+  });
+
+  test("nothing merges into a priority the person set aside or marked done", () => {
+    const inp = input({ priorities: [priority("pri-1", { status: "set_aside" }), priority("pri-2", { status: "done", status_set_by: "person" }), priority("pri-3"), priority("pri-4")] });
+    const plan = mergePriorities(inp, out([
+      proposal({ short_id: "pri-1", status: "set_aside", merges: ["pri-3"] }),
+      proposal({ short_id: "pri-2", status: "done", rank: 2, merges: ["pri-4"] }),
+    ]));
+    expect(plan.merges).toEqual([]);
+    expect(plan.notes).toContain("pri-3: not merged into pri-1, the person set it aside or marked it done");
+    expect(plan.notes).toContain("pri-4: not merged into pri-2, the person set it aside or marked it done");
   });
 
   test("the prompt and the merge know nothing of milestones", () => {

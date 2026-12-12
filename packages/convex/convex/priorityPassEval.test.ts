@@ -3,7 +3,8 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import type { Id } from "./_generated/dataModel";
 import { DAY, H, pass, proposal, stubModel, world } from "./priorityPassRun.testkit";
-import { PRIORITY_PASS_CAPS, PRIORITY_PASS_SYSTEM } from "./lib/priorityPass";
+import { PRIORITY_PASS_CAPS, PRIORITY_PASS_SYSTEM, type MergePlan, type PriorityPassInput } from "./lib/priorityPass";
+import { applyPlanInMemory } from "./priorityPassEval";
 
 setDefaultTimeout(60_000);
 
@@ -336,5 +337,24 @@ describe("evalPass", () => {
       jx7old: { text: "Deploys live", status: "done" },
     });
     expect((await pins(`user:${w.ana}`)).jx7mine).toBeNull();
+  });
+});
+
+describe("the replay's tiers", () => {
+  test("follow writeLinks: never a task whose priority stands, never a canceled one; done ones tier too", () => {
+    const pri = { short_id: "pri-1", title: "Evals", summary: "", status: "active" as const, person_pos: null, ai_rank: 1, serves: null, tasks: [], plans: [], last_active_at: 1, sessions: [] };
+    const tasks = [
+      { short_id: "ct-1", title: "Mine", status: "open", priority: "medium" },
+      { short_id: "ct-2", title: "Synced or a teammate's", status: "open", priority: "medium", person_chose: true },
+      { short_id: "ct-3", title: "Done", status: "done", priority: "high" },
+      { short_id: "ct-4", title: "Canceled", status: "dropped", priority: "medium" },
+    ];
+    const plan: MergePlan = {
+      creates: [], updates: [], merges: [], sessions: [], unmap: [], notes: [], rewritten: [],
+      links: [{ priority: "pri-1", tasks: [{ id: "ct-1", critical: true }, { id: "ct-2", critical: true }, { id: "ct-3", critical: false }, { id: "ct-4", critical: true }], plans: [], new_tasks: [] }],
+    };
+    const input = { person: "Ana", workspace: "Acme", now: 1, window_start: 0, priorities: [pri], initiatives: [], sessions: [], calls: [] } as PriorityPassInput;
+    const after = applyPlanInMemory({ cursor_at: 0, priorities: [pri], tasks, next_id: 1 }, plan, input);
+    expect(Object.fromEntries(after.tasks.map((t) => [t.short_id, t.priority]))).toEqual({ "ct-1": "high", "ct-2": "medium", "ct-3": "medium", "ct-4": "medium" });
   });
 });

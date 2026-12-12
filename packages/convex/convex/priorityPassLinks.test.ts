@@ -141,7 +141,11 @@ describe("what the pass never re-tiers", () => {
     await task(w, "ct-101", { source: "import", priority: "urgent", external });
     await task(w, "ct-102", { priority: "high", external: { ...external, id: "lin-2", identifier: "ENG-2" } });
     await w.send(w.ana, w.teamConv, w.now - 2 * H, "work the issues");
-    model.reply = linkAll(["ct-101", "ct-102"], false);
+    model.reply = (prompt) => {
+      // A session's task shows whether its priority stands, before any priority links it.
+      expect(prompt).toContain('ct-101 "Task ct-101" (open, urgent set by a person)');
+      return linkAll(["ct-101", "ct-102"], false)();
+    };
     expect((await run(w)).status).toBe("ok");
     expect((await taskRow(w, "ct-101")).priority).toBe("urgent");
     expect((await taskRow(w, "ct-102")).priority).toBe("high");
@@ -195,6 +199,37 @@ describe("what the pass never re-tiers", () => {
     expect((await taskRow(w, "ct-101")).priority).toBe("medium");
     expect((await taskRow(w, "ct-102")).priority).toBe("medium");
     expect((await w.priorities()).map((p: any) => p.status)).toEqual(["set_aside", "done"]);
+  });
+
+  test("a priority the person reopened still gets links, new tasks and re-tiers", async () => {
+    const w = await world();
+    await task(w, "ct-101");
+    await w.t.run((ctx) => ctx.db.insert("priorities", { user_id: w.ana, workspace: w.team, short_id: "pri-1", title: "Back on", summary: "", status: "active", status_set_by: "person", ai_rank: 1, first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 } as any));
+    const plan: MergePlan = {
+      creates: [], updates: [], merges: [], sessions: [], unmap: [], notes: [], rewritten: [],
+      links: [{ priority: "pri-1", tasks: [{ id: "ct-101", critical: true }], plans: [], new_tasks: [{ title: "Finish it", critical: true }] }],
+    };
+    await w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m", plan });
+    const [p] = await w.priorities();
+    expect(p.refs?.map((r: any) => r.id)).toEqual(["ct-101", expect.stringMatching(/^ct-/)]);
+    expect((await taskRow(w, "ct-101")).priority).toBe("high");
+    expect(p.status).toBe("active");
+  });
+
+  test("a plan never merges a priority into one the person set aside", async () => {
+    const w = await world();
+    await w.t.run(async (ctx) => {
+      const base = { user_id: w.ana, workspace: w.team, summary: "", ai_rank: 1, first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 };
+      await ctx.db.insert("priorities", { ...base, short_id: "pri-1", title: "Parked", status: "set_aside" } as any);
+      const live = await ctx.db.insert("priorities", { ...base, short_id: "pri-2", title: "Live", status: "active", refs: [{ kind: "task", id: "ct-101", by: "pass" }] } as any);
+      await ctx.db.patch(w.teamConv, { priority_id: live });
+    });
+    const plan: MergePlan = { creates: [], updates: [], merges: [{ short_id: "pri-2", merged_into: "pri-1" }], sessions: [], unmap: [], notes: [], rewritten: [] };
+    await w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m", plan });
+    const [parked, live] = await w.priorities();
+    expect([parked.status, parked.refs ?? []]).toEqual(["set_aside", []]);
+    expect(live.status).toBe("active");
+    expect((await w.conversation(w.teamConv))?.priority_id).toBe(live._id);
   });
 
   test("a person's priority edit counts however much history came after it", async () => {

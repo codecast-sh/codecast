@@ -8028,7 +8028,9 @@ export default defineSchema({
     conversation_id: v.optional(v.id("conversations")),
     created_at: v.number(),
   })
-    .index("by_task_id", ["task_id"]),
+    .index("by_task_id", ["task_id"])
+    // A task's edits to one field, newest last: the priority pass reads its priority edits (lib/priorityTaskTier).
+    .index("by_task_field", ["task_id", "field"]),
 
   docs: defineTable({
     user_id: v.id("users"),

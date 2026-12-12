@@ -154,6 +154,9 @@ export function criticalPath(tasks: readonly PathTask[]): CriticalPath {
   return { done: done.length, total: critical.length, done_at: finished ? Math.max(...done.map((t) => t.closed_at ?? t.updated_at)) : null };
 }
 
+/** A priority the person set aside or marked done themselves: the pass links nothing new to it, merges nothing into it, makes no task for it and re-tiers none of its tasks. One they reopened is theirs to have worked on: not held. */
+export const personHeld = (p: { status: string; status_set_by?: string | null }): boolean => p.status === "set_aside" || (p.status === "done" && p.status_set_by === "person");
+
 /**
  * The status a priority's critical path gives it: done once it has a critical
  * task and every one is done, active again once one reopens or a new one is
@@ -163,11 +166,8 @@ export function criticalPath(tasks: readonly PathTask[]): CriticalPath {
  * or their reopening of one the path marked done). The server writes it
  * (convex lib/priorityLinks settleStatus).
  */
-/** A priority the person set aside or set the status of themselves: the pass links nothing new to it, makes no task for it and re-tiers none of its tasks, and its tasks never move its status. */
-export const personHeld = (p: { status: string; status_set_by?: string | null }): boolean => p.status === "set_aside" || p.status_set_by === "person";
-
 export function pathStatus(p: { status: string; status_set_by?: string | null }, path: Pick<CriticalPath, "done" | "total">): "done" | "active" | null {
-  if (p.status === "merged" || personHeld(p)) return null;
+  if (p.status === "set_aside" || p.status === "merged" || p.status_set_by === "person") return null;
   if (path.total > 0 && path.done === path.total) return p.status === "done" ? null : "done";
   return p.status === "done" && path.done < path.total ? "active" : null;
 }
