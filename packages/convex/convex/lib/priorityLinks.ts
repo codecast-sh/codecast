@@ -127,7 +127,7 @@ export async function criticalPathOf(ctx: Ctx, p: Pick<Priority, "refs" | "works
 /**
  * Bring a priority in line with its critical path: its counts, and its status
  * (pathStatus): done when its last critical task finished, at that task's
- * time; active again when one reopened or a new one joined. Done keeps its
+ * time (and a done one's time moves when a later-closed critical task joins); active again when one reopened or a new one joined. Done keeps its
  * place, so a task closed and reopened moments later puts it back where it
  * was; only once the pass has since ended that place does it come back after
  * every active one. Never a set-aside, merged, or person-held status. A
@@ -145,6 +145,9 @@ export async function settleStatus(ctx: Ctx, priorityId: Id<"priorities">): Prom
     const placed = p.person_pos != null || p.ai_rank != null;
     const ai_rank = placed ? p.ai_rank : lastPriorityKey(await activeGroup(ctx, p.user_id, p.workspace));
     await ctx.db.patch(p._id, { ...counts, status: "active", done_at: undefined, ai_rank, updated_at: now });
+  } else if (p.status === "done" && p.status_set_by !== "person" && !p.archived && path.done_at != null && path.done_at !== p.done_at) {
+    // Done by its path, and a critical task that closed later joined it: it finished then.
+    await ctx.db.patch(p._id, { ...counts, done_at: path.done_at, updated_at: now });
   } else if (Object.keys(counts).length) await ctx.db.patch(p._id, { ...counts, updated_at: now });
 }
 

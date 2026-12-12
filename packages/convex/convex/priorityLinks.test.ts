@@ -202,6 +202,19 @@ describe("linking settles at once", () => {
     expect(row.refs.filter((r: any) => r.id === "ct-11")).toEqual([{ kind: "task", id: "ct-11", by: "pass" }]);
   });
 
+  test("linking a critical task closed later to a done priority moves its done to that close; a person's done keeps their time", async () => {
+    const { t, p1, ct1, ct3, ct5 } = await world();
+    await close(t, ct1, NOW - 3 * H);
+    await close(t, ct3, NOW - 2 * H);
+    expect(await rowOf(t, p1)).toMatchObject({ status: "done", done_at: NOW - 2 * H });
+    await t.run((ctx: any) => ctx.db.patch(ct5, { status: "done", closed_at: NOW - H }));
+    await t.run((ctx: any) => addRefs(ctx, p1, [{ kind: "task", id: "ct-15", by: "pass" }]));
+    expect(await rowOf(t, p1)).toMatchObject({ status: "done", done_at: NOW - H, critical_done: 3, critical_total: 3 });
+    await t.run((ctx: any) => ctx.db.patch(p1, { status_set_by: "person", done_at: 7 }));
+    await t.run((ctx: any) => settleStatus(ctx, p1));
+    expect((await rowOf(t, p1)).done_at).toBe(7);
+  });
+
   test("`cast task create --under pri-N` links the new task by link, and a new high task reopens a done priority", async () => {
     const { t, p1, ct1, ct3 } = await world();
     await close(t, ct1, NOW - 2 * H);
