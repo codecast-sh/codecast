@@ -2,6 +2,7 @@
 // wire shapes, refusal handling and linking a conversation to a work item.
 
 import type { Id } from "./_generated/dataModel";
+import { MILESTONES_GONE } from "@codecast/shared/contracts/priorities";
 import { claimTaskOwnership } from "./lib/taskOwner";
 import { linkFromStart } from "./lib/priorityLinks";
 import { readerFor } from "./lib/priorityAccess";
@@ -124,6 +125,23 @@ export async function startWorkspace(ctx: HandlerCtx, userId: Id<"users">, prior
 export async function linkStartedSession(ctx: HandlerCtx, userId: Id<"users">, conversationId: Id<"conversations">, opts: { priority?: string }): Promise<boolean> {
   return !!opts.priority && linkFromStart(ctx, userId, conversationId, opts.priority);
 }
+
+/** A milestone verb from a tab opened before milestones went: refused, so the rail reads it as refused and says why. */
+const refuseMilestone = async (): Promise<never> => {
+  throw new Error(MILESTONES_GONE);
+};
+/**
+ * Deploy aliases (pl-1199): an open tab from before milestones went may still
+ * queue these. Each is refused with the reason; delete them once no web build
+ * sends them.
+ */
+export const MILESTONE_VERBS = {
+  setPriorityStepTier: refuseMilestone,
+  setPriorityStepDone: refuseMilestone,
+  renamePriorityStep: refuseMilestone,
+  dropPriorityStep: refuseMilestone,
+  undoPriorityStepDone: refuseMilestone,
+};
 
 /** A side effect whose function answers a refusal as { error }: throw it, so the rail reads it as refused. */
 export function refuseOnError<T>(res: T): T {
