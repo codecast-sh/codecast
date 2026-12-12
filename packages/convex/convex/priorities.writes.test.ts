@@ -236,12 +236,16 @@ describe("writes", () => {
     expect((await as(ada).mutation(pri.markDone, { short_id: "pri-1" })).abandoned).toBeUndefined();
     await t.mutation(pri.cliClose, { api_token: TOKEN, short_id: "pri-1" });
     expect(await as(ada).mutation(pri.archive, { short_id: "pri-1", archived: true })).toMatchObject({ archived: true, abandoned: true });
+    // Hide leaves who holds the status alone: a done the pass set stays the pass's.
+    expect(await as(ada).mutation(pri.archive, { short_id: "pri-4", archived: true })).toMatchObject({ archived: true, status_set_by: "pass" });
     await expect(as(ada).mutation(pri.archive, { short_id: "pri-2", archived: true })).rejects.toThrow("pri-2 is active; only a done priority is hidden from the timeline");
     const back = await as(ada).mutation(pri.restore, { short_id: "pri-1" });
     expect(back).toMatchObject({ status: "active" });
     expect(back.abandoned).toBeUndefined();
     expect(back.archived).toBeUndefined();
     expect((await t.run(async (ctx) => ctx.db.get(p1)))!.abandoned).toBeUndefined();
+    // A restore restarts the quiet clock.
+    expect((await t.run(async (ctx) => ctx.db.get(p1)))!.last_active_at).toBeGreaterThan(Date.now() - 60_000);
   });
 
   test("a quiet priority restores in its own place, and the pass keeps it active", async () => {

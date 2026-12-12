@@ -556,7 +556,7 @@ export async function writePlan(
       const row = await mine(m.short_id);
       const into = await resolve(m.merged_into);
       const intoRow: Doc<"priorities"> | null = into ? await ctx.db.get(into) : null;
-      if (!row || !into || !intoRow || row.status === "set_aside" || row.status === "merged" || row.status_set_by === "person" || row.title_set_by === "person" || intoRow.status === "merged") continue;
+      if (!row || !into || !intoRow || row.status === "set_aside" || row.status === "merged" || row.status_set_by === "person" || row.title_set_by === "person" || (row.snoozed_until ?? 0) > now || intoRow.status === "merged") continue;
       await ctx.db.patch(row._id, { status: "merged", merged_into: into, ai_rank: undefined, updated_at: now });
       // A milestone of the absorbed priority a session the person placed (or a known link) sits on goes to the survivor too, as a person's merge carries every one
       // (priorities.ts doMerge): the plan saw only its newest sessions. One the plan mapped live already has its key.

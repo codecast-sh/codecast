@@ -140,6 +140,8 @@ export async function doSetAside(ctx: Ctx, viewer: Id<"users">, shortId: string,
   const status_set_by = p.status === "done" && p.status_set_by !== "person" ? ("person" as const) : undefined;
   await ctx.db.patch(p._id, {
     status: "active", status_set_by, done_at: undefined, abandoned: undefined, archived: undefined, snoozed_until: undefined,
+    // A restore is the person's touch: the quiet clock starts again, so the next pass does not quiet it at once.
+    last_active_at: Math.max(p.last_active_at, now),
     person_pos: undefined, ai_rank: lastPriorityKey(await activeGroup(ctx, viewer, p.workspace)), updated_at: now,
   });
   return echo(ctx, viewer, p._id);
@@ -178,7 +180,7 @@ export async function doArchive(ctx: Ctx, viewer: Id<"users">, shortId: string, 
   const p = await owned(ctx, viewer, shortId);
   if ("error" in p) return p;
   if (p.status !== "done") return { error: `${p.short_id} is ${p.status.replace("_", " ")}; only a done priority is hidden from the timeline` };
-  await ctx.db.patch(p._id, { archived: archived || undefined, status_set_by: "person", updated_at: Date.now() });
+  await ctx.db.patch(p._id, { archived: archived || undefined, updated_at: Date.now() });
   return echo(ctx, viewer, p._id);
 }
 
