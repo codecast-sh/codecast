@@ -95,16 +95,19 @@ export async function doSetAside(ctx: Ctx, viewer: Id<"users">, shortId: string,
     await settleStatus(ctx, p._id);
     return echo(ctx, viewer, p._id);
   }
-  // A done or set-aside one back is the person's reopening: its path as it stands now is the baseline, and only work
-  // linked after it, once finished (shared pathStatus), makes it done again.
-  const path = await criticalPathOf(ctx, p);
+  // A done one back is the person's reopening: its path as it stands now is the baseline, and only work linked after
+  // it, once finished (shared pathStatus), makes it done again. A set-aside one back is resumed: the path's again,
+  // so its tasks finish it, settled at once (they may have while it was set aside).
+  const reopen = p.status === "done";
+  const path = reopen ? await criticalPathOf(ctx, p) : null;
   await ctx.db.patch(p._id, {
-    status: "active", status_set_by: "person", done_at: undefined, abandoned: undefined, archived: undefined, snoozed_until: undefined,
-    critical_done: path.done, critical_total: path.total, reopened_total: path.total,
+    status: "active", done_at: undefined, abandoned: undefined, archived: undefined, snoozed_until: undefined,
+    ...(path ? { status_set_by: "person" as const, critical_done: path.done, critical_total: path.total, reopened_total: path.total } : { status_set_by: undefined, reopened_total: undefined }),
     // A restore is the person's touch: the quiet clock starts again, so the next pass does not quiet it at once.
     last_active_at: Math.max(p.last_active_at, now),
     person_pos: undefined, ai_rank: lastPriorityKey(await activeGroup(ctx, viewer, p.workspace)), updated_at: now,
   });
+  if (!reopen) await settleStatus(ctx, p._id);
   return echo(ctx, viewer, p._id);
 }
 
