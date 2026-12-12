@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildFollowThrough, likelyTaskForItem, splitAsk, stillAllocating, sweepCallNumbers, taskForItem, type CallPriorityRow } from "../followThrough";
+import { buildFollowThrough, likelyTaskForItem, splitAsk, standingOf, stillAllocating, sweepCallNumbers, taskForItem, type CallPriorityRow } from "../followThrough";
 
 describe("followThrough", () => {
   test("only the same words count an ask as filed; a reworded title is a guess", () => {
@@ -73,23 +73,38 @@ describe("followThrough", () => {
     const ads = pri({ short_id: "pri-3", title: "Ads", rank: 3, user_id: "u-sam", owner: "Samvit", steps: [{ key: "s1", title: "x", tier: "critical", tier_set_by: "pass", refs: [{ kind: "task", id: "ct-5" }], done: false }] });
     const elsewhere = pri({ short_id: "pri-4", title: "Other call", call_items: [{ call: "c2", item: "Jason: ship the calls board" }] });
 
-    test("each ask sits under each person's best-ranked priority that took it up (its words cited, or its task on a milestone), owner by owner; the rest go last, and the call names who is still allocating", () => {
+    test("each ask carries the priorities that took it up (its words cited, or its task on a milestone), best ranked first; the call lists those asks first by rank and names who is still allocating", () => {
       const samBoard = pri({ short_id: "pri-5", title: "Sam's board", rank: 4, user_id: "u-sam", owner: "Samvit", call_items: [{ call: "c1", item: "Jason: ship the calls board" }] });
       const [fc] = buildFollowThrough([call], [task], [], [], [board, inbox, ads, elsewhere, samBoard], { "u-jason": 2_000, "u-sam": 2_000, "u-cam": 500 });
       const byTitle = (t: string) => fc.items.find((i) => i.title.includes(t))!;
       expect(byTitle("calls board").priorities.map((p) => p.short_id)).toEqual(["pri-2", "pri-1", "pri-5"]);
-      expect(fc.groups.map((g) => [g.priority?.short_id ?? null, g.items.map((i) => i.title)])).toEqual([
-        ["pri-2", ["ship the calls board"]],
-        ["pri-3", ["Samvit: take on paid ads"]],
-        ["pri-5", ["ship the calls board"]],
-        [null, ["pass the securities exam"]],
-      ]);
+      // Jason's #1 before Samvit's #3; the ask no list took keeps its place after them.
+      expect(fc.items.map((i) => i.title)).toEqual(["ship the calls board", "Samvit: take on paid ads", "pass the securities exam"]);
       expect(fc.allocating).toEqual(["Cam"]);
     });
 
-    test("a call no priority took anything from has one ungrouped group", () => {
-      const [fc] = buildFollowThrough([call], [], [], [], [elsewhere], {});
-      expect(fc.groups.map((g) => [g.priority, g.items.length])).toEqual([[null, 3]]);
+    test("a call no priority took anything from keeps the call's order", () => {
+      const [fc] = buildFollowThrough([call], [task], [], [], [elsewhere], {});
+      expect(fc.items.map((i) => i.title)).toEqual(["Samvit: take on paid ads", "ship the calls board", "pass the securities exam"]);
+    });
+
+    test("ranks on two people's lists tie by the call's order; a done priority sorts with the asks on no list", () => {
+      const first = pri({ short_id: "pri-6", rank: 2, user_id: "u-sam", owner: "Samvit", call_items: [{ call: "c1", item: "Cam: pass the securities exam" }] });
+      const second = pri({ short_id: "pri-7", rank: 2, call_items: [{ call: "c1", item: "Jason: ship the calls board" }] });
+      const done = pri({ short_id: "pri-8", rank: null, status: "done", steps: [{ key: "s1", title: "x", tier: "critical", tier_set_by: "pass", refs: [{ kind: "task", id: "ct-5" }], done: true }] } as any);
+      const [fc] = buildFollowThrough([call], [task], [], [], [first, second, done], {});
+      expect(fc.items.map((i) => i.title)).toEqual(["ship the calls board", "pass the securities exam", "Samvit: take on paid ads"]);
+    });
+
+    test("an ask's standing: the best-ranked list it is on and its owner, each other person's best one, else its assignee or whom it was asked of", () => {
+      const samBoard = pri({ short_id: "pri-5", rank: 4, user_id: "u-sam", owner: "Samvit", call_items: [{ call: "c1", item: "Jason: ship the calls board" }] });
+      const [fc] = buildFollowThrough([call], [{ ...task, assignee_info: { name: "Ana Diaz" } }], [], [], [board, inbox, samBoard], {});
+      const byTitle = (t: string) => standingOf(fc.items.find((i) => i.title.includes(t))!);
+      const shipped = byTitle("calls board");
+      expect([shipped.owner, shipped.priority?.short_id, shipped.others.map((p) => p.short_id)]).toEqual(["Jason Benn", "pri-2", ["pri-5"]]);
+      expect(byTitle("paid ads")).toEqual({ owner: "Ana Diaz", priority: null, others: [] });
+      expect(byTitle("securities")).toEqual({ owner: "Cam", priority: null, others: [] });
+      expect(standingOf({ priorities: [] })).toEqual({ owner: undefined, priority: null, others: [] });
     });
 
     test("still allocating: while the summary is written, or once it landed past how far the person's pass has read; never for someone with no pass or an empty summary", () => {
