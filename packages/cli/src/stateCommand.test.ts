@@ -9,39 +9,12 @@ import {
   describeProvenance,
   staleStateNotice,
   statusTag,
-  servesHint,
   buriedAskLabel,
   waitingOnArg,
   personAskArg,
   registerStateCommand,
 } from "./stateCommand.js";
 import { threadStateStampPath } from "./threadStateStamp.js";
-
-describe("servesHint", () => {
-  test("a done pin in a session linked to a milestone, without --serves, says how to close it", () => {
-    expect(servesHint({ milestone: { serves: "pri-3/s2", title: "Grader in CI" } })).toBe("Linked to pri-3/s2 Grader in CI: if this finished it, re-pin with --serves pri-3/s2");
-  });
-
-  test("a done pin whose --serves names another milestone than the session's says it closed nothing", () => {
-    expect(servesHint({ serves_mismatch: { serves: "pri-3/s2", milestone: "pri-4/s1" } })).toBe("--serves pri-3/s2 doesn't match this session's milestone pri-4/s1; nothing closed");
-  });
-
-  test("a done pin naming its milestone that closed nothing says why", () => {
-    expect(servesHint({ serves_refused: { serves: "pri-3/s2", reason: "worker" } })).toBe("--serves pri-3/s2: a worker's pin doesn't close a milestone; the session that started it closes it");
-    expect(servesHint({ serves_refused: { serves: "pri-3/s2", reason: "done" } })).toBe("--serves pri-3/s2 is already done; nothing changed");
-    expect(servesHint({ serves_decided_by: "tasks" }, "pri-3/s2")).toBe("pri-3/s2 closes when its tasks close; the pin closed nothing");
-    expect(servesHint({ serves_decided_by: "pull_requests" }, "pri-3/s2")).toBe("pri-3/s2 closes when its pull requests merge; the pin closed nothing");
-  });
-
-  test("a done pin naming a milestone from a session on none yet is kept, and says so", () => {
-    expect(servesHint({ serves_unlinked: { serves: "pri-3/s2" } })).toBe("this session isn't on pri-3 yet; the pin is kept and counts once it's linked");
-  });
-
-  test("nothing to say when the server names no milestone (not done, --serves given, or linked to none)", () => {
-    expect(servesHint({})).toBeNull();
-    expect(servesHint({ milestone: null })).toBeNull();
-  });
-});
 
 describe("a Done pin that hands the person something", () => {
   test("buriedAskLabel: a Done pin with an ask line the card would show", () => {
@@ -183,6 +156,15 @@ describe("a Done pin that hands the person something", () => {
     expect(errors[3]).toContain("pr_checks_green");
     expect(errors[4]).toContain("no --on needed");
     expect(posts).toEqual([]);
+  });
+
+  test("--serves sends its priority; an old pri-N/sK names its priority, anything else is refused before any write", async () => {
+    expect(await runState("--serves", "PRI-3", "Building")).toBeNull();
+    expect(await runState("--serves", "pri-3/s2", "Building")).toBeNull();
+    expect(bodies.map((b) => b.serves)).toEqual(["pri-3", "pri-3"]);
+    expect(await runState("--serves", "ct-3", "Building")).toBe("exit 1");
+    expect(errors).toEqual(['"ct-3" is not a priority: --serves pri-N, like pri-3']);
+    expect(posts).toHaveLength(2);
   });
 
   test("done without a You: line is pinned, even with You: mid-line", async () => {
