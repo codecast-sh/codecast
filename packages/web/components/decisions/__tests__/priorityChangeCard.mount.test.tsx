@@ -63,25 +63,12 @@ test("every change renders as a row under its priority: icon, bold prefix, then 
   expect(row("c1").querySelector("[data-pcc-line]")!.textContent).toBe("Moved: to #3 from #9");
   expect(row("c12").querySelector("[data-pcc-line]")!.textContent).toBe("New priority at #12");
   // The icon's name is on hover, never written in the row.
-  expect(row("c6").querySelector("[data-pcc-icon]")!.getAttribute("aria-label")).toBe("Rename");
+  expect(row("c5").querySelector("[data-pcc-icon]")!.getAttribute("aria-label")).toBe("Rename");
   // A new priority's header says NEW; an inactive one a dash.
   expect(container.querySelector('[data-pcc-group="new-1"] .pcc-rank')!.textContent).toBe("NEW");
   expect(container.querySelector('[data-pcc-group="pri-3"] .pcc-rank')!.textContent).toBe("–");
   unmount();
 }, 30_000); // the first mount pays for loading the store under a loaded machine
-
-test("an existing milestone the row names is a chip with its state mark; a new one is plain text", async () => {
-  const { row, unmount } = await mount();
-  const chip = row("c2").querySelector("[data-pcc-chip]")!;
-  expect(chip.textContent).toBe("Retries back off instead of hammering the gateway");
-  expect(chip.querySelector("[data-milestone-mark]")!.getAttribute("data-milestone-mark")).toBe("open");
-  expect(row("c7").querySelector("[data-milestone-mark]")!.getAttribute("data-milestone-mark")).toBe("done");
-  // A rename names the milestone as it is now in a chip, then the new title in words.
-  expect(row("c6").querySelector("[data-pcc-chip]")!.textContent).toBe("Email verification flow");
-  expect(row("c6").querySelector("[data-pcc-line]")!.textContent).toContain("→ Verification waits until after the first order");
-  expect(row("c13").querySelector("[data-pcc-chip]")).toBeNull();
-  unmount();
-});
 
 test("a row is one click: it flips its tick and the first answer counts the ticks", async () => {
   const { row, checked, first, unmount } = await mount();
@@ -98,7 +85,7 @@ test("a row is one click: it flips its tick and the first answer counts the tick
 });
 
 test("Suggested marks only the pass's own pick: the ticks the card opened with", async () => {
-  const some = card.suggested.filter((id) => id !== "c12" && id !== "c13" && id !== "c14");
+  const some = card.suggested.filter((id) => id !== "c12");
   const custom = await mount(some);
   // Opened with fewer than the pass suggested: the count, but not the pass's pick.
   expect(custom.first().textContent).toContain(`Accept ${some.length} of ${card.changes.length} changes`);
@@ -113,28 +100,16 @@ test("Suggested marks only the pass's own pick: the ticks the card opened with",
   unmount();
 });
 
-test("unticking a new priority unticks its milestones; ticking one of them ticks the priority back", async () => {
-  const { row, checked, first, unmount } = await mount();
-  const n = card.changes.length;
-  await act(() => { row("c12").click(); });
-  expect(checked()).not.toContain("c12");
-  expect(checked()).not.toContain("c13");
-  expect(checked()).not.toContain("c14");
-  expect(first().textContent).toContain(`Accept ${n - 3} of ${n} changes`);
-  await act(() => { row("c14").click(); });
-  expect(checked()).toContain("c12");
-  expect(checked()).toContain("c14");
-  expect(checked()).not.toContain("c13");
-  // Pure helper, card order.
-  expect(toggleTicked(card, ["c13", "c1"], "c12")).toEqual(["c1", "c12", "c13"]);
-  unmount();
+test("each row ticks alone, and the ticks keep card order", () => {
+  expect(toggleTicked(card, ["c12", "c1"], "c5")).toEqual(["c1", "c5", "c12"]);
+  expect(toggleTicked(card, ["c1", "c5", "c12"], "c12")).toEqual(["c1", "c5"]);
 });
 
 test("the answers say accept, none, or the person's words", async () => {
   const { container, row, first, answers, unmount } = await mount();
-  await act(() => { row("c9").click(); });
+  await act(() => { row("c10").click(); });
   await act(() => { first().click(); });
-  expect(answers[0]).toEqual({ kind: "accept", ids: card.changes.map((c) => c.id).filter((id) => id !== "c9") });
+  expect(answers[0]).toEqual({ kind: "accept", ids: card.changes.map((c) => c.id).filter((id) => id !== "c10") });
   await act(() => { (container.querySelector('[data-option="1"]') as HTMLElement).click(); });
   expect(answers[1]).toEqual({ kind: "none" });
   await act(() => { (container.querySelector('[data-option="2"]') as HTMLElement).click(); });
@@ -159,9 +134,9 @@ test("the Quotes switch hides quotes and events alike", async () => {
   const { container, row, unmount } = await mount();
   expect(row("c1").querySelector('[data-pcc-evidence="quote"]')!.textContent).toContain("Checkout is the thing customers actually feel");
   expect(row("c1").querySelector('[data-pcc-evidence="quote"]')!.textContent).toContain("You · Retry storm on the payment step ·");
-  expect(row("c2").querySelector('[data-pcc-evidence="event"]')!.textContent).toContain("acme/bakery#212");
+  expect(row("c11").querySelector('[data-pcc-evidence="event"]')!.textContent).toContain("ct-4380");
   const before = container.querySelectorAll("[data-pcc-evidence]").length;
-  expect(before).toBeGreaterThan(10);
+  expect(before).toBeGreaterThan(5);
   const toggle = container.querySelector("[data-pcc-quotes]") as HTMLElement;
   expect(toggle.getAttribute("aria-pressed")).toBe("true");
   await act(() => { toggle.click(); });
@@ -193,18 +168,18 @@ const HOUR = 3_600_000;
 const answeredAt = card.run.at + HOUR; // 7:01 PM UTC, the run's day
 
 test("answered: the headline counts, rows lose their boxes, declined rows are struck, the correction sits under its change", async () => {
-  const ids = card.changes.map((c) => c.id).filter((id) => !["c9", "c12", "c13", "c14"].includes(id));
-  const { container, row, unmount } = await mount(card.suggested, { kind: "accept", ids, text: "Text sign-in is how the kiosk works; keep it.", about: "c9", at: answeredAt }, answeredAt + HOUR);
+  const ids = card.changes.map((c) => c.id).filter((id) => !["c10", "c12"].includes(id));
+  const { container, row, unmount } = await mount(card.suggested, { kind: "accept", ids, text: "Welcome emails are their own work; keep them apart.", about: "c10", at: answeredAt }, answeredAt + HOUR);
   expect(container.querySelector("[data-card-headline]")!.textContent).toBe(`Accepted ${ids.length} of ${card.changes.length}`);
   // Answered today: the clock alone.
   expect(container.querySelector("[data-pcc-when]")!.textContent).toBe("· answered 7:01 PM");
   expect(container.querySelector("[data-pcc-box]")).toBeNull();
   expect(container.querySelector("[data-option]")).toBeNull();
   expect(container.querySelector("[data-pcc-words]")).toBeNull();
-  expect(row("c9").getAttribute("role")).toBeNull();
-  expect(row("c9").className).toContain("is-off");
+  expect(row("c10").getAttribute("role")).toBeNull();
+  expect(row("c10").className).toContain("is-off");
   expect(row("c1").className).not.toContain("is-off");
-  expect(row("c9").querySelector("[data-pcc-correction]")!.textContent).toContain("Text sign-in is how the kiosk works");
+  expect(row("c10").querySelector("[data-pcc-correction]")!.textContent).toContain("Welcome emails are their own work");
   expect(container.querySelectorAll("[data-pcc-correction]").length).toBe(1);
   expect(container.querySelector("[data-pcc-unapplied]")).toBeNull();
   unmount();
