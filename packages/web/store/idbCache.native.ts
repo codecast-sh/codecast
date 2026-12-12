@@ -32,6 +32,8 @@ import { batchStatements, createWriteBehind } from "./idbCacheWriteBehind.native
 export { readPlan, readPlanSql };
 import { diffCollection, durableDeletes } from "./idbCollectionDiff";
 import { partitionSessionRetention, COLLECTION_RETENTION, expireExcludeTombstones, persistedMessageTail } from "./cacheRetention";
+// A loaded row shows the value of the field lock held on it (engine F31).
+import { overlayHeldLocks } from "@platform/engine";
 
 let Storage: any = null;
 // Send writes the pending-input journal with setItemSync. That used to hit the
@@ -480,6 +482,7 @@ function materializeLoadedCache(
     result.pending = expireExcludeTombstones(result.pending, Date.now());
   }
 
+  if (result.pending) overlayHeldLocks(result);
   return hasData ? result : null;
 }
 
@@ -620,7 +623,8 @@ export async function loadCache(keys?: readonly string[], context: Record<string
       }
     }
 
-    return hasData ? result : null;
+    if (result.pending) overlayHeldLocks(result);
+  return hasData ? result : null;
   } catch {
     return null;
   }
@@ -740,6 +744,14 @@ function mutateOutbox(transform: (entries: OutboxEntry[]) => OutboxEntry[]) {
 
 export function enqueueDispatch(entry: OutboxEntry) {
   mutateOutbox((entries) => [...entries.filter((e) => e.id !== entry.id), entry]);
+}
+
+// The phone has one window on its outbox, so nothing removes a row between the
+// engine's read and its rewrite; the serialized queue keeps the same contract
+// as web's (a removed row stays removed).
+export async function updateDispatch(id: string, edit: (entry: OutboxEntry) => OutboxEntry | undefined): Promise<void> {
+  mutateOutbox((entries) => entries.map((e) => (e.id === id ? edit(e) ?? e : e)));
+  await _outboxQueue;
 }
 
 export function removeDispatch(id: string) {
