@@ -236,7 +236,7 @@ describe("the engine as a remote", () => {
     // This window's own call slice is idle — the host holds the room — and a
     // key reading it would call the burst "dropped".
     expect(useInboxStore.getState().call.phase).toBe("idle");
-    expect(walkieCallState()).toEqual({ roomKey: "dm:a:b", phase: "connected", muted: false, micDenied: false, camera: false, speaking: [], cameras: [], guests: null, onOtherDevice: null });
+    expect(walkieCallState()).toEqual({ roomKey: "dm:a:b", phase: "connected", muted: false, micDenied: false, camera: false, speaking: [], cameras: [], guests: null, onOtherDevice: null, left: null });
     // The room another device of mine took from the host reaches this window
     // too, so its face row stops drawing that seat as a call held here.
     applyVoiceMirror({
@@ -244,6 +244,39 @@ describe("the engine as a remote", () => {
       call: { roomKey: null, phase: "idle", muted: true, micDenied: false, camera: false, speaking: [], onOtherDevice: { roomKey: "dm:a:b", at: 5 } },
     });
     expect(walkieCallState().onOtherDevice).toEqual({ roomKey: "dm:a:b", at: 5 });
+  });
+
+  it("takes an End pressed in the host's own window as a hang up here, not my seat on another device", () => {
+    // End on the float or the stage is the host's leave: the host notes the
+    // room left in its own call slice. The server lists my seat for the
+    // leave's round trip after the press, and with no call in any window of
+    // this machine that seat reads as another device's, so the main window's
+    // header drew "on your other device / Move here" for a few seconds.
+    const s = shell();
+    s.role({ ...ROLE, voiceWindow: true });
+    const at = Date.now();
+    applyVoiceMirror({
+      walkie: { ...getWalkieStatus(), sending: null, incoming: null, liveRoom: null },
+      call: { roomKey: null, phase: "idle", muted: true, micDenied: false, camera: false, speaking: [], left: { roomKey: "team:t1", at } },
+    });
+    expect(useInboxStore.getState().call.left ?? null).toBe(null);
+    // MUTATION CHECK: read `left` from this window's own slice and this is null.
+    expect(walkieCallState().left).toEqual({ roomKey: "team:t1", at });
+    const input = faceRowInputFrom(useInboxStore.getState(), getWalkieStatus(), null, at);
+    const row = deriveFaceRow({
+      ...input,
+      viewer: { id: "me", name: "Me" },
+      roster: [{ _id: "me", name: "Me", presence_state: "active" }, { _id: "ann", name: "Ann", presence_state: "active" }] as any,
+      liveRooms: [{ room_key: "team:t1", members: [{ user_id: "me" }, { user_id: "ann" }] }] as any,
+      occupancy: { "team:t1": [{ user_id: "me" }, { user_id: "ann" }] } as any,
+      seatHeldHere: false,
+      now: at + 1_000,
+    });
+    expect(row.card.kind).toBe("none");
+    // A press in this window afterwards is newer, and wins over the host's.
+    useInboxStore.getState().setCallState({ left: { roomKey: "dm:a:b", at: at + 5 } });
+    expect(walkieCallState().left).toEqual({ roomKey: "dm:a:b", at: at + 5 });
+    useInboxStore.getState().setCallState({ left: null });
   });
 
   it("draws the host's cameras and speakers on its face row, and re-derives when they move", () => {

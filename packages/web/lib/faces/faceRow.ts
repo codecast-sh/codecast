@@ -247,7 +247,8 @@ export type FaceRowInput = {
     /** The room's guests in the media, with their microphones; null when the
      *  window holding the media is too old to say. */
     guests?: { identity: string; muted: boolean }[] | null;
-    /** The room this window last hung up on (the call slice's `left`). */
+    /** The room last hung up on, in this window or the voice host (the call
+     *  slice's `left`, the newer of the two). */
     left?: { roomKey: string; at: number } | null;
     /** The room another device of mine took from this machine (the call
      *  slice's `onOtherDevice`, the host's when it is elsewhere). */
@@ -777,7 +778,7 @@ export function faceRowInputSig(
     liveRoomsSig(st.liveRooms),
     lockedRoomsSig(st.callRooms),
     walkieRowSig(walkie),
-    `${call.phase}|${call.roomKey ?? ""}|${call.muted ? 1 : 0}|${call.micDenied ? 1 : 0}|${call.camera ? 1 : 0}|${call.speaking.join(",")}|${call.cameras.join(",")}|${(call.guests ?? []).map((g) => `${g.identity}:${g.muted ? 1 : 0}`).join(",")}|${st.call?.left ? `${st.call.left.roomKey}@${st.call.left.at}` : ""}|${call.onOtherDevice ? `${call.onOtherDevice.roomKey}@${call.onOtherDevice.at}` : ""}|${machineMayHoldSeat() ? 1 : 0}`,
+    `${call.phase}|${call.roomKey ?? ""}|${call.muted ? 1 : 0}|${call.micDenied ? 1 : 0}|${call.camera ? 1 : 0}|${call.speaking.join(",")}|${call.cameras.join(",")}|${(call.guests ?? []).map((g) => `${g.identity}:${g.muted ? 1 : 0}`).join(",")}|${call.left ? `${call.left.roomKey}@${call.left.at}` : ""}|${call.onOtherDevice ? `${call.onOtherDevice.roomKey}@${call.onOtherDevice.at}` : ""}|${machineMayHoldSeat() ? 1 : 0}`,
     st.followLeaderId ?? "",
     ringsSig(st.myCalls),
     announcement ? `${announcement.roomKey}|${announcement.at}` : "",
@@ -827,7 +828,7 @@ export function faceRowInputFrom(
       speaking: call.speaking,
       cameras: call.cameras,
       guests: call.guests,
-      left: st.call?.left ?? null,
+      left: call.left,
       onOtherDevice: call.onOtherDevice,
     },
     followLeaderId: st.followLeaderId ?? null,
