@@ -194,7 +194,7 @@ export const ALL_GUIDES: Guide[] = [
     slug: "orchestration",
     published: "2026-08-07",
     title: "Orchestration",
-    dek: "Hand an agent a whole plan and it runs a team: implementers working in parallel, a reviewer on every task and critics on the result.",
+    dek: "Hand an agent a whole plan and it runs a team: implementers working in parallel, each task checked before it lands and the whole result checked against the plan.",
     category: "Tracking and automation",
     feature: "orchestration",
   },
