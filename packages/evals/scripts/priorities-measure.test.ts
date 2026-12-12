@@ -250,7 +250,7 @@ describe('the classifier replay', () => {
       { id: 'b', title: 'B', last_active: 2, parent: null, asks: [read(2)] },
       { id: 'kid', title: 'Kid', last_active: 3, parent: 'a', asks: [] },
     ];
-    const answers: Record<string, ClassifierChoice> = { 'at 1': { priority: `pri-${SEED_BASE + 1}`, step: null }, 'at 2': 'new', 'at 4': { priority: `pri-${SEED_BASE + 2}`, step: null } };
+    const answers: Record<string, ClassifierChoice> = { 'at 1': { priority: `pri-${SEED_BASE + 1}` }, 'at 2': 'new', 'at 4': { priority: `pri-${SEED_BASE + 2}` } };
     const seen: string[] = [];
     const rows = await replayReads(sessions, seed, null, async (held, session) => {
       // What each read sees: where the other sessions sit at that moment.
@@ -259,9 +259,9 @@ describe('the classifier replay', () => {
     });
     expect(seen).toEqual([`at 1: `, `at 2: a@pri-${SEED_BASE + 1}`, `at 4: kid@pri-${SEED_BASE + 1},a@pri-${SEED_BASE + 1}`]);
     expect(rows.map((r) => [r.session, r.choice, r.asks.length, r.inherited_from ?? null])).toEqual([
-      ['a', { priority: `pri-${SEED_BASE + 2}`, step: null }, 2, null],
+      ['a', { priority: `pri-${SEED_BASE + 2}` }, 2, null],
       ['b', 'new', 1, null],
-      ['kid', { priority: `pri-${SEED_BASE + 1}`, step: null }, 0, 'a'],
+      ['kid', { priority: `pri-${SEED_BASE + 1}` }, 0, 'a'],
     ]);
     // A moved session leaves its old priority; one read as "new" sits nowhere.
     expect(seed.map((p) => p.sessions.map((x) => x.id))).toEqual([['kid'], ['a'], [], []]);

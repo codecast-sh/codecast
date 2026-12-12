@@ -27,16 +27,18 @@ import { parseWorkspaceKey } from "./lib/accessKeys";
 import { sessionVisibility, type SessionVisibility } from "./lib/prioritySessionVisibility";
 import { passOn, personTyped } from "./lib/priorityPassSchedule";
 import { askRerun } from "./lib/priorityClassifierHook";
-import { addRefs, settleStatus } from "./lib/priorityLinks";
-import { stepKeyMark } from "./lib/priorityGroup";
+import { addRefs, linkedTasks, refsOf, settleStatus } from "./lib/priorityLinks";
+import { personChosePriority, tierPriority } from "./lib/priorityTaskTier";
+import { patchTask } from "./lib/taskWrite";
+import { bySystem, recordTaskChange } from "./lib/taskHistory";
+import { createTaskAs } from "./tasks";
 import { appendCallItems, callIdOf, type StoredCallItem } from "./lib/priorityCallItems";
-import { PRIORITY_PASS_CAPS, PRIORITY_PASS_MODEL, mergePriorities, priorityPassRequest, unfiledGist, type MergePlan, type PriorityPassInput, type PriorityWrite } from "./lib/priorityPass";
-import { stepKeyMax, holdPersonSteps, isPersonHeld, withPersonFields } from "./lib/priorityPassSteps";
-import { SESSION_PAGE, moveMergedSessionsNow, sessionMover } from "./priorityPassSessions";
+import { PRIORITY_PASS_CAPS, PRIORITY_PASS_MODEL, mergePriorities, priorityPassRequest, sameTitle, unfiledGist, type MergePlan, type PriorityLinks, type PriorityPassInput, type PriorityWrite } from "./lib/priorityPass";
+import { moveMergedSessionsNow, sessionMover } from "./priorityPassSessions";
 import { parsePriorityPassOutput } from "./lib/priorityPassParse";
-import type { PriorityStep } from "@codecast/shared/contracts/priorities";
+import { PRIORITY_NEW_TASKS_MAX, type PriorityLinkRef } from "@codecast/shared/contracts/priorities";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
-import { DAY, LATE_MARGIN_MS, MINUTE, RESERVATION_TTL_MS, cursorFor, filedAcrossFrom, firstAfter, inWorkspace, strayFrom, recentRuns, storedSessionId, type PassInputs } from "./priorityPassInputs";
+import { DAY, LATE_MARGIN_MS, MINUTE, RESERVATION_TTL_MS, cursorFor, filedAcrossFrom, firstAfter, inWorkspace, strayFrom, recentRuns, type PassInputs } from "./priorityPassInputs";
 
 /** Runs one pass chains for work that did not fit, the first included: the rest waits for the next pass. */
 export const MAX_CHAINED_RUNS = 6;
@@ -65,7 +67,8 @@ const RUNS_OF_DAY_READ = 500;
 const self = (internal as any).priorityPassRun;
 const inputs = (internal as any).priorityPassInputs;
 
-type Counts = { created: number; updated: number; merged: number; mapped_sessions: number };
+/** `new_tasks`: tasks the pass made for the person (absent when none). */
+type Counts = { created: number; updated: number; merged: number; mapped_sessions: number; new_tasks?: number };
 const NO_COUNTS: Counts = { created: 0, updated: 0, merged: 0, mapped_sessions: 0 };
 
 export type PassResult = {
@@ -257,7 +260,7 @@ function rowFields(w: Record<string, unknown>, insert = false): Record<string, u
   return out;
 }
 
-/** Moves every correction on `from` to `into`, a page at a time, each onto the step `stepFor` maps its step to. */
+/** Moves every correction on `from` to `into`, a page at a time. */
 export async function moveCorrections(ctx: { db: any }, from: Id<"priorities">, into: Id<"priorities">): Promise<void> {
   for (;;) {
     const page: Doc<"priority_corrections">[] = await ctx.db.query("priority_corrections").withIndex("by_priority_created", (q: any) => q.eq("priority_id", from)).take(CORRECTIONS_PAGE);
@@ -311,16 +314,14 @@ export const releaseStrays = internalMutation({
  * holds too). The pass's output is rejected wherever it would change one: a
  * placed rank (the plan writes ai_rank, and person_pos only to carry a
  * merged priority's place to a survivor without one); a renamed title, or a
- * merge of that priority away; a step's
- * tier, title, done state or drop (holdPersonSteps); a set-aside, done or merged status; a session the person placed,
- * a known link or the classifier mapped, or one
- * mapped to a priority they said it is not part of. A step added to a
- * priority since the input was read (a person's merge) is kept, and a new
- * step of the plan's that took its key gets the next one. A merge moves the
- * absorbed priority's corrections to the survivor. The pending corrections
- * the run read turn applied, with the window it read. A run that another ok run finished under since
- * it started writes nothing (null) and records the cursor it started from:
- * its plan was made from what that run has since changed.
+ * merge of that priority away; a set-aside, done or merged status; a session
+ * the person placed or a known link mapped, or one mapped to a priority they
+ * said it is not part of; a ref the person or a link made; a task priority a
+ * person chose. A merge moves the absorbed priority's refs and corrections to
+ * the survivor. The pending corrections the run read turn applied, with the
+ * window it read. A run that another ok run finished under since it started
+ * writes nothing (null) and records the cursor it started from: its plan was
+ * made from what that run has since changed.
  */
 /** Unfiled rows of a pair one write prunes once they pass PRIORITY_PASS_CAPS.unfiled_days. */
 const UNFILED_PRUNE = 100;
@@ -396,6 +397,58 @@ export const applyPlan = internalMutation({
   },
 });
 
+/** A plan's priority fields as a row takes them. A plan made before milestones went (on a priority card posted then) may carry them: never written. */
+function writable<T extends object>(w: T): T {
+  const { steps: _steps, ...rest } = w as T & { steps?: unknown };
+  return rest as T;
+}
+
+/** The workspace a new task goes to, as createTaskAs names it. */
+function taskWorkspace(workspace: string): { workspace: "team"; team_id: Id<"teams"> } | { workspace: "personal" } {
+  const ws = parseWorkspaceKey(workspace);
+  return ws?.type === "team" ? { workspace: "team", team_id: ws.teamId } : { workspace: "personal" };
+}
+
+/**
+ * One priority's links from a pass (lib/priorityPass linkWork): its tasks and
+ * plans in its workspace as refs by "pass" (one already there keeps who linked
+ * it), each open task's own priority set by the tier the reply gave it unless
+ * a person chose it (lib/priorityTaskTier), and the new tasks, made for the
+ * person, high when critical and medium otherwise, unless the priority holds a
+ * task with that title already. Never a task's title, description or status.
+ * Then its linked tasks settle its status. Returns how many tasks it made.
+ */
+async function writeLinks(ctx: MutationCtx, userId: Id<"users">, priorityId: Id<"priorities"> | null, links: PriorityLinks): Promise<number> {
+  const row: Doc<"priorities"> | null = priorityId ? await ctx.db.get(priorityId) : null;
+  if (!row || row.status === "merged") return 0;
+  const refs: PriorityLinkRef[] = [];
+  const have = new Set((await linkedTasks(ctx, row)).map((t) => sameTitle(t.title)));
+  for (const { id, critical } of links.tasks) {
+    const task: Doc<"tasks"> | null = await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", id)).first();
+    if (!task || task.workspace !== row.workspace) continue;
+    refs.push({ kind: "task", id, by: "pass" });
+    have.add(sameTitle(task.title));
+    const priority = tierPriority(task.priority, critical);
+    if (!priority || task.status === "done" || task.status === "dropped" || (await personChosePriority(ctx, task))) continue;
+    await patchTask(ctx, task, { priority, updated_at: Date.now() });
+    await recordTaskChange(ctx, task._id, bySystem, [["priority", task.priority, priority]]);
+  }
+  for (const id of links.plans) {
+    const plan: Doc<"plans"> | null = await ctx.db.query("plans").withIndex("by_short_id", (q: any) => q.eq("short_id", id)).first();
+    if (plan && plan.workspace === row.workspace) refs.push({ kind: "plan", id, by: "pass" });
+  }
+  let made = 0;
+  for (const t of links.new_tasks.slice(0, PRIORITY_NEW_TASKS_MAX)) {
+    if (have.has(sameTitle(t.title))) continue;
+    have.add(sameTitle(t.title));
+    const { short_id } = await createTaskAs(ctx, userId, { title: t.title, priority: t.critical ? "high" : "medium", assignee: "me", ...taskWorkspace(row.workspace) }, { source: "priority_pass" });
+    refs.push({ kind: "task", id: short_id, by: "pass" });
+    made++;
+  }
+  if (!(await addRefs(ctx, row._id, refs))) await settleStatus(ctx, row._id);
+  return made;
+}
+
 /**
  * A plan's writes (applyPlan's, and an answered priority card's through
  * lib/priorityCardApply), with no run bookkeeping: the checks against the rows
@@ -414,10 +467,9 @@ export async function writePlan(
     const counts: Counts = { ...NO_COUNTS };
     const created: Record<string, string> = {};
     const ids = new Map<string, Id<"priorities">>();
-    // pl-1199 wave 2: the pass still writes milestones; a row the backfill emptied reads as having none.
-    const mine = async (shortId: string): Promise<(Doc<"priorities"> & { steps: PriorityStep[] }) | null> => {
+    const mine = async (shortId: string): Promise<Doc<"priorities"> | null> => {
       const row: Doc<"priorities"> | null = await ctx.db.query("priorities").withIndex("by_short_id", (q: any) => q.eq("short_id", shortId)).first();
-      return row && String(row.user_id) === String(args.user_id) && row.workspace === args.workspace ? { ...row, steps: row.steps ?? [] } : null;
+      return row && String(row.user_id) === String(args.user_id) && row.workspace === args.workspace ? row : null;
     };
     const resolve = async (target: string): Promise<Id<"priorities"> | null> => ids.get(target) ?? (await mine(target))?._id ?? null;
 
@@ -432,33 +484,15 @@ export async function writePlan(
       }
       return findConversationByAnyRefWhere(ctx, ref, (c) => inWorkspace(vis, c, args.user_id, args.workspace), (c) => c._creationTime);
     };
-    // A step's new session ref is stored as storedSessionId of the conversation it names, so later reads land on it; one
-    // the row already holds stays as it is, with no read (the input showed stored refs as stored). A new one naming a
-    // session nobody typed in is left out (personTyped), as that session is never filed.
-    const storedRefs = new Map<string, Promise<string | null>>();
-    const storedRef = (ref: string) => {
-      if (!storedRefs.has(ref)) storedRefs.set(ref, conversationOf(ref).then(async (c) => (!c ? ref : (await personTyped(ctx, c)) ? storedSessionId(ctx, c) : null)));
-      return storedRefs.get(ref)!;
-    };
-    const sessionRefs = (steps: PriorityStep[]) => new Set(steps.flatMap((st) => st.refs.filter((r) => r.kind === "session").map((r) => r.id)));
-    const storeRefs = (steps: PriorityStep[], held: Set<string>) =>
-      Promise.all(steps.map(async (st) => {
-        const refs = await Promise.all(st.refs.map(async (r) => (r.kind === "session" && !held.has(r.id) ? { ...r, id: await storedRef(r.id) } : r)));
-        return { ...st, refs: refs.filter((r): r is PriorityStep["refs"][number] => r.id !== null) };
-      }));
-    for (const c of plan.creates) c.steps = await storeRefs(c.steps, new Set());
-    for (const u of plan.updates) if (u.patch.steps) u.patch.steps = await storeRefs(u.patch.steps, sessionRefs((await mine(u.short_id))?.steps ?? []));
-
     for (const c of plan.creates) {
       const { ref, ...w } = c;
       const short_id = await nextShortId(ctx.db, "pri");
       const id = await ctx.db.insert("priorities", {
-        ...(rowFields(w, true) as any),
+        ...(rowFields(writable(w), true) as any),
         user_id: args.user_id,
         workspace: args.workspace,
         short_id,
         session_count: 0,
-        step_key_max: stepKeyMax(w.steps),
         created_at: now,
         updated_at: now,
       });
@@ -467,17 +501,10 @@ export async function writePlan(
       counts.created++;
     }
 
-    // Per priority this plan rewrote: its live step keys after the write, and the plan's new keys that moved.
-    const liveSteps = new Map<string, Set<string>>();
-    const rekeyed = new Map<string, Map<string, string>>();
-    // Per priority whose milestones this plan removed, those milestones as they were: a session on a key no live milestone holds loses the step, unless it anchors a removed one.
-    const gone = new Map<Id<"priorities">, Doc<"priorities">["steps"]>();
-    const stepMarks = new Map<Id<"priorities">, number>();
-    let newMilestone = false;
     for (const u of plan.updates) {
       const row = await mine(u.short_id);
       if (!row || row.status === "merged") continue;
-      const patch: Partial<PriorityWrite> = { ...u.patch };
+      const patch: Partial<PriorityWrite> = writable(u.patch);
       // A merge survivor's carried place lands only where the person has not placed it since.
       if (row.person_pos != null) delete patch.person_pos;
       if (row.title_set_by === "person") delete patch.title;
@@ -486,100 +513,24 @@ export async function writePlan(
         delete patch.done_at;
         if (row.status !== "active") delete patch.ai_rank;
       }
-      if (patch.steps) {
-        const seen = new Set(u.seen_steps ?? row.steps.map((st) => st.key));
-        const unseen = row.steps.filter((st) => !seen.has(st.key));
-        // Keys this priority has spent (its mark, worked out once for one written before it), and the plan's new ones that would reuse one.
-        const spentUpTo = await stepKeyMark(ctx, row);
-        const known = new Set(row.steps.map((st) => st.key));
-        const reuses = (key: string) => !known.has(key) && stepKeyMax([{ key }]) <= spentUpTo;
-        let next = stepKeyMax([...row.steps, ...patch.steps], spentUpTo);
-        const moved = new Map<string, string>();
-        const steps = patch.steps.map((st) => {
-          if (!unseen.some((x) => x.key === st.key) && !reuses(st.key)) return st;
-          moved.set(st.key, `s${++next}`);
-          return { ...st, key: moved.get(st.key)! };
-        });
-        // A milestone carried in from a priority this plan merges stands as the person left it there since the input was read: dropped, renamed, re-tiered or done.
-        for (const m of plan.merges) {
-          const absorbed = m.merged_into === row.short_id ? await mine(m.short_id) : null;
-          for (const [from, to] of absorbed ? Object.entries(m.step_keys ?? {}) : []) {
-            const was = absorbed!.steps.find((st) => st.key === from);
-            const key = moved.get(to) ?? to;
-            const i = steps.findIndex((st) => st.key === key);
-            if (was && i >= 0 && isPersonHeld(was)) steps[i] = withPersonFields(steps[i], { ...was, key });
-          }
-        }
-        // A milestone a session the person placed, or a known link, sits on stays: read its sessions only when the plan would remove one.
-        const proposedKeys = new Set([...steps, ...unseen].filter((st) => !st.dropped).map((st) => st.key));
-        const removing = new Set(row.steps.filter((st) => !st.dropped && !proposedKeys.has(st.key)).map((st) => st.key));
-        const anchored = new Set<string>();
-        if (removing.size) {
-          // The newest first: past SESSION_COUNT_CAP, the ones a person placed most recently are the ones seen.
-          for (const conv of await ctx.db.query("conversations").withIndex("by_priority", (q: any) => q.eq("priority_id", row._id)).order("desc").take(SESSION_PAGE)) {
-            if ((conv.priority_set_by === "person" || conv.priority_set_by === "link") && conv.priority_step_key && removing.has(conv.priority_step_key)) anchored.add(conv.priority_step_key);
-          }
-        }
-        patch.steps = holdPersonSteps(row.steps, [...steps, ...unseen], [], "", anchored);
-        const live = new Set(patch.steps.filter((st) => !st.dropped).map((st) => st.key));
-        liveSteps.set(row.short_id, live);
-        const removed = row.steps.filter((st) => !st.dropped && !live.has(st.key));
-        if (removed.length) gone.set(row._id, removed);
-        stepMarks.set(row._id, Math.max(next, stepKeyMax(patch.steps)));
-        newMilestone ||= patch.steps.some((st) => !st.dropped && !row.steps.some((x) => x.key === st.key));
-        if (moved.size) rekeyed.set(row.short_id, moved);
-      }
       // A rewrite the priority needed is done: its title and summary are this pass's.
       const rewrote = plan.rewritten.includes(row.short_id) ? { needs_rewrite: undefined } : {};
-      // Every key it has held stays spent: the mark only rises.
-      const mark = stepMarks.has(row._id) ? { step_key_max: stepMarks.get(row._id)! } : {};
-      await ctx.db.patch(row._id, { ...(rowFields(patch) as any), ...rewrote, ...mark, updated_at: now });
+      await ctx.db.patch(row._id, { ...(rowFields(patch) as any), ...rewrote, updated_at: now });
       counts.updated++;
       // Its linked tasks decide the status, not the plan's guess at them (lib/priorityLinks).
       await settleStatus(ctx, row._id);
     }
 
-    const mergedInto = new Map<Id<"priorities">, { into: Id<"priorities">; intoRow: Doc<"priorities">; step_keys: Record<string, string> }>();
+    const mergedInto = new Map<Id<"priorities">, { into: Id<"priorities"> }>();
     for (const m of plan.merges) {
       const row = await mine(m.short_id);
       const into = await resolve(m.merged_into);
-      const read: Doc<"priorities"> | null = into ? await ctx.db.get(into) : null;
-      const intoRow = read && { ...read, steps: read.steps ?? [] }; // pl-1199 wave 2
+      const intoRow: Doc<"priorities"> | null = into ? await ctx.db.get(into) : null;
       if (!row || !into || !intoRow || row.status === "set_aside" || row.status === "merged" || row.status_set_by === "person" || row.title_set_by === "person" || intoRow.status === "merged") continue;
       await ctx.db.patch(row._id, { status: "merged", merged_into: into, ai_rank: undefined, updated_at: now });
       // Its tasks and plans join the survivor, as a person's merge carries them (priorityWrite doMerge).
       await addRefs(ctx, into, row.refs ?? []);
-      // A milestone of the absorbed priority a session the person placed (or a known link) sits on goes to the survivor too, as a person's merge carries every one
-      // (priorities.ts doMerge): the plan saw only its newest sessions. One the plan mapped live already has its key.
-      const step_keys: Record<string, string> = { ...(m.step_keys ?? {}) };
-      // A key the plan gave the survivor that this write moved (a person took it since the input was read): the moved key.
-      for (const k of Object.keys(step_keys)) step_keys[k] = rekeyed.get(intoRow.short_id)?.get(step_keys[k]) ?? step_keys[k];
-      const survivorLive = liveSteps.get(intoRow.short_id) ?? new Set(intoRow.steps.filter((st) => !st.dropped).map((st) => st.key));
-      const held = new Set<string>();
-      // Its newest page of sessions, as the anchors of a plain rewrite are read.
-      for (const conv of await ctx.db.query("conversations").withIndex("by_priority", (q: any) => q.eq("priority_id", row._id)).order("desc").take(SESSION_PAGE)) {
-        if ((conv.priority_set_by === "person" || conv.priority_set_by === "link") && conv.priority_step_key) held.add(conv.priority_step_key);
-      }
-      const carried = row.steps.filter((st) => !st.dropped && held.has(st.key) && !(step_keys[st.key] && survivorLive.has(step_keys[st.key])));
-      // Its tombstones as the row has them now (one the person dropped after the plan's input was read included), unless the survivor holds that drop already.
-      const tombstones = row.steps.filter((st) => st.dropped && !intoRow.steps.some((x) => x.dropped && x.title === st.title));
-      let survivor = intoRow;
-      if (carried.length || tombstones.length) {
-        let next = stepKeyMax(intoRow.steps, await stepKeyMark(ctx, intoRow));
-        const added = [...carried, ...tombstones].map((st) => {
-          const key = `s${++next}`;
-          if (!st.dropped) {
-            step_keys[st.key] = key;
-            survivorLive.add(key);
-          }
-          return { ...st, key };
-        });
-        survivor = { ...intoRow, steps: [...intoRow.steps, ...added], step_key_max: next };
-        await ctx.db.patch(into, { steps: survivor.steps, step_key_max: next, updated_at: now });
-        await settleStatus(ctx, into);
-        liveSteps.set(intoRow.short_id, survivorLive);
-      }
-      mergedInto.set(row._id, { into, intoRow: survivor, step_keys });
+      mergedInto.set(row._id, { into });
       counts.merged++;
       // Every one of its corrections follows it.
       await moveCorrections(ctx, row._id, into);
@@ -601,7 +552,6 @@ export async function writePlan(
       if (await filedAcrossFrom(ctx, conv, args.workspace)) continue;
       const target: Doc<"priorities"> | null = await ctx.db.get(priority);
       if (!target || target.status === "merged") continue;
-      // pl-1199 wave 2: the plan's step for the session is ignored.
       await move(conv, priority);
       counts.mapped_sessions++;
     }
@@ -612,8 +562,7 @@ export async function writePlan(
       await move(conv, undefined);
     }
     await letGoStrays(ctx, vis, move, args, strays ?? [], new Set(plan.rewritten));
-    // A merged priority's sessions the plan did not list (the input shows only its newest) go to the survivor, step unknown;
-    // one the person placed or a link mapped keeps its milestone there, a classifier's keeps its mark, and one they said is not part of the survivor lets go.
+    // A merged priority's sessions the plan did not list (the input shows only its newest) go to the survivor; one they said is not part of the survivor lets go.
     // Every one of them, however many, a page now and the rest by scheduled runs: a merge leaves none behind on a merged priority.
     for (const [from, { into }] of mergedInto) await moveMergedSessionsNow(ctx, from, into, { user_id: args.user_id, workspace: args.workspace });
 
@@ -633,9 +582,24 @@ export async function writePlan(
       await appendCallItems(ctx, target._id, add);
     }
 
+    // Its tasks and plans: a pass ref the reply moved comes off where it was, then each priority links what the reply gave it.
+    for (const u of plan.unlinks ?? []) {
+      const row = await mine(u.priority);
+      if (!row || row.status === "merged") continue;
+      const refs = refsOf(row);
+      const kept = refs.filter((r) => !(r.kind === u.kind && r.id === u.id && r.by === "pass"));
+      if (kept.length === refs.length) continue;
+      await ctx.db.patch(row._id, { refs: kept, updated_at: now });
+      await settleStatus(ctx, row._id);
+    }
+    for (const l of plan.links ?? []) {
+      const made = await writeLinks(ctx, args.user_id, await resolve(l.priority), l);
+      if (made) counts.new_tasks = (counts.new_tasks ?? 0) + made;
+    }
+
     await recount();
-    // A new priority or milestone: the classifier asks again about the sessions it left unassigned.
-    if (counts.created || newMilestone) await askRerun(ctx, args.user_id, args.workspace);
+    // A new priority: the classifier asks again about the sessions it left unassigned.
+    if (counts.created) await askRerun(ctx, args.user_id, args.workspace);
     return { counts, created };
 }
 
