@@ -15,7 +15,7 @@ import { canReadCall } from "./transcripts";
 import { isRestricted } from "./chatAccess";
 import { isStandingSession } from "./lib/orgOwnership";
 import { notMaterial } from "./lib/priorityFixSessions";
-import { personTyped } from "./lib/priorityPassSchedule";
+import { isWorker, personTyped } from "./lib/priorityPassSchedule";
 import { isRunLog, parseRoomKey } from "@codecast/shared/contracts";
 import { vendorRefusalFromDb } from "./lib/vendorGuard";
 import { PRIORITY_PASS_CAPS, type PassCall, type PassCorrection, type PassLinkedTask, type PassPlan, type PassPlanRef, type PassPriority, type PassSession, type PassTask, type PassUnfiled, type PriorityPassInput } from "./lib/priorityPass";
@@ -384,14 +384,6 @@ async function correctionsFor(ctx: { db: any }, userId: Id<"users">, workspace: 
   }
   return { input, pending, superseded };
 }
-
-/**
- * A worker: a session another session started to do part of its work (a
- * subagent, a `cast spawn --subagent` hand), unless a person took it over from
- * that session. A fork (parent_message_uuid) is the person's own session from
- * that point on. Workers never reach the pass: their work is their parent's.
- */
-const isWorker = (conv: Doc<"conversations">) => !!conv.parent_conversation_id && !conv.parent_message_uuid && !conv.parent_released_at;
 
 /**
  * Whether the whole team may read a call's record: not a private huddle, not
