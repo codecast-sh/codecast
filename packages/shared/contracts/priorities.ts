@@ -170,10 +170,12 @@ export const personHeld = (p: { status: string; status_set_by?: string | null; a
  * for it this is the plain rule. A sleeping one is done like any other once its
  * path is (the server ends its snooze). Null when the status stands: set
  * aside, merged, hidden from the timeline, or the person's own: their done or
- * close always; their reopening (a restore) until work linked since finishes
- * it, its path complete with more critical tasks than it had when they
- * restored it (`reopened_total`). The reopening alone never finishes it. The
- * server writes it (convex lib/priorityLinks settleStatus).
+ * close always; their reopening (a restore from done) until work linked since
+ * finishes it, its path complete with more critical tasks than it had when
+ * they restored it (`reopened_total`). The reopening alone never finishes it.
+ * A person's active one with no `reopened_total` (a restore of a quiet or
+ * pass-done priority before restores kept one) is the path's. The server
+ * writes it (convex lib/priorityLinks settleStatus).
  */
 export function pathStatus(
   p: { status: string; status_set_by?: string | null; archived?: boolean | null; critical_done?: number | null; critical_total?: number | null; reopened_total?: number | null },
@@ -183,7 +185,8 @@ export function pathStatus(
   const complete = path.total > 0 && path.done === path.total;
   // Critical tasks open when it last settled; null when it never stored its counts.
   const wasOpen = p.critical_total == null ? null : p.critical_total - (p.critical_done ?? 0);
-  if (p.status_set_by === "person") return p.status !== "done" && complete && p.reopened_total != null && path.total > p.reopened_total ? "done" : null;
+  const legacyRestore = p.status === "active" && p.reopened_total == null;
+  if (p.status_set_by === "person" && !legacyRestore) return p.status === "active" && complete && path.total > (p.reopened_total ?? Infinity) ? "done" : null;
   if (complete) return p.status === "done" ? null : "done";
   if (p.status !== "done" || wasOpen == null) return null;
   return path.total - path.done > wasOpen ? "active" : null;
@@ -291,8 +294,8 @@ export type PriorityRow = {
   items_partial?: boolean;
   /** A list ran out of its ref budget (convex REF_JUDGE_BUDGET) on this teammate priority: some tasks and plans are left out here; its page shows them all. */
   items_cut?: boolean;
-  /** Its critical path (criticalPath), as last settled. */
-  counts: { critical_done: number; critical_total: number };
+  /** Its critical path (criticalPath), as last settled, and its critical total when the person last reopened it (pathStatus). */
+  counts: { critical_done: number; critical_total: number; reopened_total?: number };
   workspace: string;
   user_id: string;
   owner: string;

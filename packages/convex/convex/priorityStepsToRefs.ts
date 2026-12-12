@@ -24,7 +24,9 @@
 // skipped, so a second run changes nothing. Dry run by default: the counts
 // say what a real run would write (`finishes`: the priorities it would mark
 // done; `would_reopen`: the done ones it would reopen, which only one whose
-// path got worse than counts a settle since the deploy stored can be). Run it after deploy.sh:
+// path got worse than counts a settle since the deploy stored can be;
+// `legacy_person_active`: active rows a restore marked the person's before
+// restores kept a baseline, which shared pathStatus reads as the path's). Run it after deploy.sh:
 //   packages/convex/run.sh priorityStepsToRefs:run '{}'                                  (dry run, one page)
 //   packages/convex/run.sh priorityStepsToRefs:run '{"auto":true}'                       (dry run, every page, both types)
 //   packages/convex/run.sh priorityStepsToRefs:run '{"dryRun":false,"auto":true}'
@@ -114,11 +116,13 @@ export const run = internalMutation({
     }
 
     const page = await ctx.db.query("priorities").paginate({ cursor, numItems: pageSize });
-    const counts = { priorities_read: page.page.length, priorities_written: 0, task_refs: 0, plan_refs: 0, sessions_mapped: 0, finishes: 0, would_reopen: 0 };
+    const counts = { priorities_read: page.page.length, priorities_written: 0, task_refs: 0, plan_refs: 0, sessions_mapped: 0, finishes: 0, would_reopen: 0, legacy_person_active: 0 };
     // A dry run writes no priority_id, so a session two priorities' milestones name counts once (the first, as a real run maps it).
     const mapped = new Set<string>();
     const visibility = sessionVisibility(ctx);
     for (const p of page.page) {
+      // Restored before restores kept a baseline: shared pathStatus reads these as the path's.
+      if (p.status === "active" && p.status_set_by === "person" && p.reopened_total == null) counts.legacy_person_active++;
       if (p.steps === undefined && p.step_key_max === undefined) continue;
       counts.priorities_written++;
       const refs = await refsFromSteps(ctx, p);

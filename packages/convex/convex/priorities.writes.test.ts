@@ -289,7 +289,7 @@ describe("writes", () => {
     expect(back.abandoned).toBeUndefined();
   });
 
-  test("a restore from set aside is the person's reopening, though its tasks are done; the undo of the person's done settles it on its tasks", async () => {
+  test("a restore from set aside resumes it on its tasks, done when they are; the undo of the person's done settles it on its tasks", async () => {
     const { t, as, ada, acme, ws, p1, p2 } = await world();
     // Each priority's one critical task finished while the person held its status.
     await t.run(async (ctx) => {
@@ -299,7 +299,7 @@ describe("writes", () => {
       }
       await ctx.db.patch(p1, { status: "set_aside" });
     });
-    expect(await as(ada).mutation(pri.restore, { short_id: "pri-1" })).toMatchObject({ status: "active", status_set_by: "person", done_at: null });
+    expect(await as(ada).mutation(pri.restore, { short_id: "pri-1" })).toMatchObject({ status: "done", status_set_by: "pass", done_at: 42 });
     await as(ada).mutation(pri.markDone, { short_id: "pri-2" });
     expect(await as(ada).mutation(pri.undoDone, { short_id: "pri-2", prior: { status: "active", ai_rank: 2 } })).toMatchObject({ status: "done", done_at: 42 });
   });
@@ -343,6 +343,26 @@ describe("writes", () => {
       await settleStatus(ctx, p2);
     });
     expect(await t.run((ctx) => ctx.db.get(p2))).toMatchObject({ status: "done", done_at: 60 });
+  });
+
+  test("a set-aside priority restored with its critical work open finishes when that work closes; so does a person's active one restored before restores kept a baseline", async () => {
+    const { t, as, ada, acme, ws, p1, p2 } = await world();
+    const ids = await t.run(async (ctx) => {
+      const ids: Id<"tasks">[] = [];
+      for (const short_id of ["ct-1", "ct-2", "ct-3", "ct-4"]) ids.push(await ctx.db.insert("tasks", { user_id: ada, team_id: acme, workspace: ws, short_id, title: short_id, task_type: "task", priority: "high", source: "human", status: "open", created_at: 1, updated_at: 1 } as any));
+      await ctx.db.patch(p1, { status: "set_aside", refs: ["ct-1", "ct-2", "ct-3"].map((id) => ({ kind: "task" as const, id, by: "pass" as const })), critical_done: 0, critical_total: 3 });
+      // As main's restore of a quiet or pass-done priority left it: the person's, with no baseline.
+      await ctx.db.patch(p2, { status_set_by: "person", refs: [{ kind: "task", id: "ct-4", by: "pass" }], critical_done: 0, critical_total: 1 });
+      return ids;
+    });
+    expect(await as(ada).mutation(pri.restore, { short_id: "pri-1" })).toMatchObject({ status: "active", status_set_by: "pass" });
+    await t.run(async (ctx) => {
+      for (const [i, id] of ids.entries()) await ctx.db.patch(id, { status: "done", closed_at: 50 + i });
+      await settleStatus(ctx, p1);
+      await settleStatus(ctx, p2);
+    });
+    const [one, two] = await t.run(async (ctx) => [await ctx.db.get(p1), await ctx.db.get(p2)]);
+    expect([one!.status, one!.done_at, two!.status, two!.done_at, two!.status_set_by]).toEqual(["done", 52, "done", 53, undefined]);
   });
 
   test("only the owner changes a priority", async () => {
