@@ -307,7 +307,23 @@ describe("session overrides survive the next pass", () => {
     expect(after.ai_rank).toBeUndefined();
     expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: after._id, priority_set_by: "person" });
   });
+  test("the pass moves no session off a priority the person holds, nor unmaps one from it: set aside, done by them, hidden", async () => {
+    for (const held of [{ status: "set_aside" }, { status: "done", status_set_by: "person", done_at: 1 }, { status: "done", archived: true, done_at: 1 }]) {
+      const w = await seeded();
+      const pri1 = await byShort(w, "pri-1");
+      const filed = await w.conversation(w.teamConv);
+      expect([filed.priority_id, filed.priority_set_by]).toEqual([pri1._id, undefined]);
+      await w.t.run(async (ctx) => {
+        await ctx.db.patch(pri1._id, held as any);
+        await ctx.db.insert("priorities", { user_id: w.ana, workspace: w.team, short_id: "pri-2", title: "Other", summary: "", status: "active", ai_rank: 1, first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 } as any);
+      });
+      await apply(w, { sessions: [{ session: "jx7team", priority: "pri-2" }] });
+      await apply(w, { unmap: ["jx7team"] });
+      expect((await w.conversation(w.teamConv)).priority_id).toEqual(pri1._id);
+    }
+  });
 });
+
 
 describe("corrections", () => {
   test("a correction shows pending, reaches the next pass's prompt, turns applied when it succeeds, and stays in every later prompt until deleted", async () => {

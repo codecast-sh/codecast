@@ -527,15 +527,17 @@ export async function writePlan(
       // A filing across workspaces stands: no pass reads the other workspace's side of it (filedAcrossFrom).
       if (await filedAcrossFrom(ctx, conv, args.workspace)) continue;
       const target: Doc<"priorities"> | null = await ctx.db.get(priority);
-      // Never onto one the person holds: a session filed there leaves the active list.
+      // Never onto one the person holds: a session filed there leaves the active list. Nor off one: what it holds stays.
       if (!target || target.status === "merged" || personHeld(target)) continue;
+      const from: Doc<"priorities"> | null = conv.priority_id && String(conv.priority_id) !== String(priority) ? await ctx.db.get(conv.priority_id) : null;
+      if (from && personHeld(from)) continue;
       await move(conv, priority);
       counts.mapped_sessions++;
     }
     for (const ref of plan.unmap) {
       const conv = await conversationOf(ref);
       const held: Doc<"priorities"> | null = conv?.priority_id ? await ctx.db.get(conv.priority_id) : null;
-      if (!conv || refused(conv) || (held && (String(held.user_id) !== String(args.user_id) || held.workspace !== args.workspace))) continue;
+      if (!conv || refused(conv) || (held && (String(held.user_id) !== String(args.user_id) || held.workspace !== args.workspace || personHeld(held)))) continue;
       await move(conv, undefined);
     }
     await letGoStrays(ctx, vis, move, args, strays ?? [], new Set(plan.rewritten));
