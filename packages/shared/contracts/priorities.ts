@@ -218,6 +218,9 @@ export type PrioritySessionItem = PriorityItemBase & {
   set_by_person?: boolean;
   /** The linked task it owns, which it stands for ("ct-12"). */
   task?: string;
+  /** That task's status and priority, as the critical path read them: a client lays its own task row over them (web lib/priorityLive). */
+  task_status?: string;
+  task_priority?: string;
   /** The linked plan it is bound to, which it stands for ("pl-3"). */
   plan?: string;
 };

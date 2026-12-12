@@ -319,7 +319,7 @@ const isLive = (state: PrioritySessionState) => state !== "done" && state !== "k
  */
 async function itemsFor(r: Reader, reads: LinkReads, p: Priority, refs: PriorityLinkRef[] | null, mapped: number, now: number): Promise<PriorityItem[]> {
   const sessions = new Map<string, PrioritySessionItem>();
-  const addSession = async (c: Doc<"conversations">, through?: { task?: string; plan?: string }) => {
+  const addSession = async (c: Doc<"conversations">, through?: Pick<PrioritySessionItem, "task" | "task_status" | "task_priority" | "plan">) => {
     const id = String(c._id);
     const had = sessions.get(id);
     if (had) return void Object.assign(had, through ?? {});
@@ -346,7 +346,7 @@ async function itemsFor(r: Reader, reads: LinkReads, p: Priority, refs: Priority
       const t = await reads.task(ref.id);
       if (!t) continue;
       const owner = await listable(reads, await reads.owner(t));
-      if (standsIn(owner)) await addSession(owner, { task: t.short_id });
+      if (standsIn(owner)) await addSession(owner, { task: t.short_id, task_status: t.status, task_priority: t.priority });
       else others.push({ kind: "task", id: String(t._id), short_id: t.short_id, title: t.title, state: taskState(t), last_active_at: roundActive(t.updated_at), status: t.status, priority: t.priority, critical: isCriticalTask(t), by: ref.by });
       continue;
     }

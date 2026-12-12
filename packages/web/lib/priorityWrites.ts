@@ -5,12 +5,10 @@
 // replaced, and each field it changed goes back to its value before the press
 // unless something newer (a server push, another window) has replaced it since.
 //
-// Checking off a milestone or a priority takes it out of the open
-// milestones (or the active list), so each check-off records an undo: its receipt's Undo (sonner
-// on web, the phone's undo bar, each the engine's notifier), and ⌘Z on web,
-// put back exactly what the press replaced (priorities.undoStepDone and
-// undoDone), so a milestone the pass held is the pass's again and a priority
-// keeps its rank. A redo presses it again. The entry is hand-written because
+// Marking a priority done takes it out of the active list, so the press
+// records an undo: its receipt's Undo (sonner on web, the phone's undo bar,
+// each the engine's notifier), and ⌘Z on web, put back exactly what the press
+// replaced (priorities.undoDone), so the priority keeps its rank. A redo presses it again. The entry is hand-written because
 // the server's echo stamps its own done_at, which the generic undo would read
 // as a change made since.
 //
@@ -88,42 +86,25 @@ export function priorityWrites(onError: (message: string) => void): PriorityWrit
     );
   };
   const row = (id: string) => paintedRow(st(), id);
-  const stepDone = (id: string, key: string, done: boolean) => run(() => st().setPriorityStepDone(id, key, done));
-  const undoStepDone = (id: string, key: string, setBy: "pass" | "person" | null) => run(() => st().undoPriorityStepDone(id, key, setBy));
   const markDone = (id: string) => run(() => st().markPriorityDone(id));
   const undoDone: PriorityWrites["undoDone"] = (id, prior) => run(() => st().undoPriorityDone(id, prior));
   return {
     // `to` is a displayed rank (open priorities only): the server places by the stored order, completed ones in it.
     move: (id, to) => run(() => st().movePriority(id, storedMove(Object.values(st().priorities ?? {}), id, to))),
-    setStepTier: (id, key, tier) => run(() => st().setPriorityStepTier(id, key, tier)),
     setAside: (id) => run(() => st().setPriorityAside(id)),
     restore: (id) => run(() => st().restorePriority(id)),
-    setStepDone: (id, key, done) => {
-      const step = done ? row(id)?.steps.find((s) => s.key === key) : undefined;
-      if (!step || step.done) return stepDone(id, key, done);
-      const setBy = step.done_set_by === "pass" || step.done_set_by === "person" ? step.done_set_by : null;
-      doneUndoable(
-        `Marked ${quoted(step.title, "milestone")} done`,
-        () => !!row(id)?.steps.find((s) => s.key === key)?.done,
-        () => stepDone(id, key, true),
-        () => undoStepDone(id, key, setBy),
-      );
-    },
     renamePriority: (id, title) => run(() => st().renamePriorityTitle(id, title)),
-    renameStep: (id, key, title) => run(() => st().renamePriorityStep(id, key, title)),
-    dropStep: (id, key) => run(() => st().dropPriorityStep(id, key)),
     markDone: (id) => {
       const before = row(id);
       const prior = before ? priorDoneOf(before) : null;
       if (!before || !prior) return markDone(id);
       doneUndoable(`Marked ${quoted(before.title, "priority")} done`, () => row(id)?.status === "done", () => markDone(id), () => undoDone(id, prior));
     },
-    undoStepDone,
     undoDone,
     merge: (id, into) => run(() => st().mergePriority(id, into)),
-    moveSession: (session, from, to, key) => run(() => st().movePrioritySession(session, from, to, key)),
+    moveSession: (session, from, to) => run(() => st().movePrioritySession(session, from, to)),
     sessionNotThis: (session, from) => run(() => st().prioritySessionNotThis(session, from)),
-    correct: (id, text, key) => run(() => st().correctPriority(id, text, key, crypto.randomUUID())),
+    correct: (id, text) => run(() => st().correctPriority(id, text, crypto.randomUUID())),
     deleteCorrection: (cid) => run(() => st().deletePriorityCorrection(cid)),
   };
 }
