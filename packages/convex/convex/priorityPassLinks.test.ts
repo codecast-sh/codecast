@@ -415,6 +415,25 @@ describe("what the pass never re-tiers", () => {
     expect([(await taskRow(w, "ct-101")).priority, (await taskRow(w, "ct-102")).priority]).toEqual(["medium", "medium"]);
   });
 
+  test("a task inside a plan another priority holds is neither linked nor tiered: pl-9 on a person-done priority holds ct-101", async () => {
+    const w = await world();
+    await w.t.run(async (ctx) => {
+      const plan = await ctx.db.insert("plans", { user_id: w.ana, workspace: w.team, short_id: "pl-9", title: "Plan", status: "active", source: "human", created_at: 1, updated_at: 1 } as any);
+      const base = { user_id: w.ana, workspace: w.team, summary: "", first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 };
+      await ctx.db.insert("priorities", { ...base, short_id: "pri-1", title: "Finished", status: "done", status_set_by: "person", done_at: 1, refs: [{ kind: "plan", id: "pl-9", by: "pass" }] } as any);
+      await ctx.db.insert("priorities", { ...base, short_id: "pri-2", title: "Live", status: "active", ai_rank: 1 } as any);
+      return plan;
+    }).then((plan) => task(w, "ct-101", { priority: "high", plan_id: plan, source: "agent" }));
+    const plan: MergePlan = {
+      creates: [], updates: [], merges: [], sessions: [], unmap: [], notes: [], rewritten: [],
+      links: [{ priority: "pri-2", tasks: [{ id: "ct-101", critical: false }], plans: [], new_tasks: [] }],
+    };
+    await w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m", plan });
+    const live = (await w.t.run((ctx) => ctx.db.query("priorities").withIndex("by_short_id", (q) => q.eq("short_id", "pri-2")).first()))!;
+    expect(live.refs ?? []).toEqual([]);
+    expect((await taskRow(w, "ct-101")).priority).toBe("high");
+  });
+
   test("`cast task create -p high` from a person's terminal is the person's choice; from a session it is the agent's", async () => {
     const w = await world();
     const token = "cc_test_terminal_create";
