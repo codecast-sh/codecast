@@ -439,23 +439,17 @@ test("the Filter face names the search, each filter, the workspaces shown and th
   }
 }, 60_000);
 
-test("the foot says what the filters hide and how many of those need you; one press shows them, in the empty state too", async () => {
+test("the filters' hidden count shows only in the empty state, with how many of those need you", async () => {
   const unseed = seedNeedsYou("ask1");
   const p = await page("/priorities?person=user-sam");
-  const c = p.container;
   try {
-    // pri-1 (asking the viewer), pri-2 and pri-3 are hidden by the person filter.
-    expect(c.querySelector("[data-hidden-foot] [data-hidden-by-filters]")!.textContent).toBe("3 more hidden by filters·1 needs you");
-    await press(c.querySelector("[data-show-hidden]")!);
-    expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5", "pri-3"]);
-    expect(c.querySelector("[data-hidden-foot]")).toBeNull();
+    expect(p.container.querySelector("[data-hidden-by-filters]")).toBeNull();
   } finally {
     await p.unmount();
   }
   const empty = await page("/priorities?q=kubernetes");
   try {
     expect(empty.container.querySelector("[data-hidden-by-filters]")!.textContent).toBe("4 hidden by filters·1 needs you");
-    expect(empty.container.querySelector("[data-hidden-foot]")).toBeNull();
   } finally {
     await empty.unmount();
     unseed();
@@ -471,7 +465,7 @@ test("a one-workspace page whose workspace is remembered as hidden shows it and 
     expect(counted).toBeNull();
     expect(face(c)).toBe("Filter");
     expect(c.querySelector("[data-clear-filters]")).toBeNull();
-    expect(c.querySelector("[data-hidden-foot]")).toBeNull();
+    expect(c.querySelector("[data-hidden-by-filters]")).toBeNull();
   } finally {
     await p.unmount();
   }

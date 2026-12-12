@@ -46,7 +46,7 @@ import { useTabActive } from "../../hooks/usePagePresence";
 import { useRouter } from "next/navigation";
 import { usePriorityFocus } from "./usePriorityFocus";
 import { HelpingOnStrip } from "./HelpingOn";
-import { HiddenByFilters, HiddenByFiltersText, PrioritiesToolbar } from "./PrioritiesToolbar";
+import { HiddenByFiltersText, PrioritiesToolbar } from "./PrioritiesToolbar";
 import { PrioritySections, type BlockOf } from "./PrioritySections";
 import { COARSE_TALL, LIST_DAYS, lastDays, layoutForWidth, TABLET_QUERY, localDayKey, type ListLayout, type PriorityModel } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
@@ -378,11 +378,11 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
         <HelpingOnStrip items={helping} layout={layout} />
         {controls.showChips && controls.workspaces.every((w) => hidden.includes(w.key)) ? (
           <EmptyState icon={EyeOff} title="Every workspace is hidden" action={{ label: "Show all", onClick: () => filtering.set({ hidden: [] }) }}>
-            {hiddenNow && hiddenNow.count > 0 && <p className="text-meta text-sol-text-muted"><HiddenByFiltersText count={hiddenNow.count} needsYou={hiddenNow.needsYou} more={false} /></p>}
+            {hiddenNow && hiddenNow.count > 0 && <p className="text-meta text-sol-text-muted"><HiddenByFiltersText count={hiddenNow.count} needsYou={hiddenNow.needsYou} /></p>}
           </EmptyState>
         ) : !drawsAny(sections) && timeline.count === 0 ? (
           <EmptyState icon={SearchX} title="No priorities match" action={{ label: "Clear filters", onClick: clearAll }}>
-            {hiddenNow && hiddenNow.count > 0 && <p className="text-meta text-sol-text-muted"><HiddenByFiltersText count={hiddenNow.count} needsYou={hiddenNow.needsYou} more={false} /></p>}
+            {hiddenNow && hiddenNow.count > 0 && <p className="text-meta text-sol-text-muted"><HiddenByFiltersText count={hiddenNow.count} needsYou={hiddenNow.needsYou} /></p>}
           </EmptyState>
         ) : (
           <>
@@ -403,7 +403,6 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
                 />
               </DayCardHost>
             )}
-            {hiddenNow && hiddenNow.count > 0 && <HiddenByFilters count={hiddenNow.count} needsYou={hiddenNow.needsYou} onShow={clearAll} />}
             <CompletedTimeline
               timeline={timeline}
               models={byId}
