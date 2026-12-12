@@ -16213,6 +16213,13 @@ const inboxStoreConfig = (set: any, get: any) => ({
       this.clientState.ui.nav_sections = { ...sections };
       writeCriticalUiPrefs({ nav_sections: this.clientState.ui.nav_sections });
     }
+    // The priorities view rides along, replaced whole. It is a stamped
+    // cross-device pref, so the write carries a fresh stamp the way
+    // updateClientUI's does. A save from before the field leaves it alone.
+    if (snap.priorities && JSON.stringify(this.clientState.ui.priorities_view ?? {}) !== JSON.stringify(snap.priorities)) {
+      this.clientState.ui.priorities_view = { ...snap.priorities };
+      (this.clientState.ui as Record<string, unknown>)["priorities_view:ts"] = Date.now();
+    }
     // The filter rides along with the panes, replaced whole — including with
     // nothing, which is what a layout saved with no filter (or an older save,
     // from before this field) means.
@@ -16239,6 +16246,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       path,
       filter: chipFilterOf(st),
       navSections: st.clientState.ui?.nav_sections,
+      priorities: st.clientState.ui?.priorities_view ?? {},
     });
     return st.createSavedView({ name, page: "workspace", prefs: snap });
   },
@@ -16253,6 +16261,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       path: path ?? prev?.path,
       filter: chipFilterOf(st),
       navSections: st.clientState.ui?.nav_sections,
+      priorities: st.clientState.ui?.priorities_view ?? {},
     });
     st.updateSavedView(id, { prefs: snap });
   },
