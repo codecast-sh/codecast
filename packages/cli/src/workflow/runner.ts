@@ -35,7 +35,8 @@ import { buildNodePrompt, expandAgentPrompt, expandPromptVars, presentsDecision,
 import { writeSubagentFiles } from "./subagents";
 import * as fs from "fs";
 import * as path from "path";
-import * as readline from "readline";
+import { extractKey, promptUser, waitForEnter } from "./localGate";
+import { noteSinceAnswer, reaskSince, withoutReask } from "./reaskSince";
 import { c } from "../colors.js";
 import { cliFetch } from "../cliHttp.js";
 import { serverErrorLine } from "../serverError.js";
@@ -1542,6 +1543,7 @@ export function gatePayload(node: WorkflowNode, graph: WorkflowGraph, context: R
     ...(node.asker && context[`${node.asker}.session_id`] ? { asker_session_id: context[`${node.asker}.session_id`] } : {}),
     // The session the change came from (flows.md FL4): a run nobody's session started asks from it, not its own log.
     ...(context["change_conversation"] ? { subject_conversation_id: context["change_conversation"] } : {}),
+    ...reaskSince(context), // what stopped the run since a gate was last answered, for a card asked again (ct-109650)
   };
 }
 
@@ -1681,26 +1683,6 @@ async function executeRemoteHumanGate(
     response = await reportGate(options, node.id, { ...payload, doc_md: doc }, choices);
     if (!response) return "failure";
   }
-}
-
-// Extract key from label like "[A] Approve" → "A"
-function extractKey(label: string): string {
-  const m = label.match(/^\[(.)\]/);
-  return m ? m[1] : label[0];
-}
-
-async function promptUser(question: string): Promise<string> {
-  return new Promise(resolve => {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    rl.question(question, answer => {
-      rl.close();
-      resolve(answer);
-    });
-  });
-}
-
-async function waitForEnter(label: string): Promise<void> {
-  await promptUser(`  ${label} — press Enter to continue`);
 }
 
 // ─── Prompt building ──────────────────────────────────────
@@ -2200,6 +2182,7 @@ async function reportGate(
       }),
     });
     const asked = await resp.json().catch(() => null) as { error?: string; present_again?: boolean } | null;
+    if (asked?.error && payload.reask_since && /reask_since/.test(asked.error)) return reportGate(options, nodeId, withoutReask(payload), choices); // a backend from before it
     if (asked?.present_again) return PRESENT_AGAIN;
     // Nobody was asked: stop here so the failure path says why, rather than
     // wait on an answer that cannot come.
@@ -2822,6 +2805,7 @@ async function runNodeLoop(
     state.context[`${current.id}.outcome`] = outcome;
     nodeOutcomes[current.id] = outcome;
     state.completed.push(current.id);
+    noteSinceAnswer(current, graph, state.context, outcome);
 
     // A hand killed for outliving its node is a stall, not a routable outcome
     // (the-line.md L4): the run ends here and the bound task returns to open.
