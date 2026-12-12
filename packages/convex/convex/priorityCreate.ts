@@ -1,18 +1,18 @@
-// A priority, or a milestone of one, that a person names rather than the pass
-// infers: `cast priorities create` and `cast task create --under pri-N`. A
-// member of a workspace may create one there for themselves or a teammate
-// (Scribe files a call's themes for whoever owns them); one pulled from a call
-// is readable by whoever can read the call (lib/priorityAccess canRead), and
-// a milestone goes only on a priority the writer can read. No Convex
-// functions here.
+// A priority that a person names rather than the pass infers, and a task they
+// file under one: `cast priorities create` and `cast task create --under
+// pri-N`. A member of a workspace may create one there for themselves or a
+// teammate (Scribe files a call's themes for whoever owns them); one pulled
+// from a call is readable by whoever can read the call (lib/priorityAccess
+// canRead), and a task goes only under a priority the writer can read. No
+// Convex functions here.
 
 import { lastPriorityKey } from "@codecast/shared/contracts/priorities";
 import { matchHandle } from "@codecast/shared/chat";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { FEATURE, featureCheck, readerFor } from "./lib/priorityAccess";
-import { activeGroup, stepKeyMark } from "./lib/priorityGroup";
+import { activeGroup } from "./lib/priorityGroup";
 import { askRerun } from "./lib/priorityClassifierHook";
-import { settleStatus } from "./lib/priorityLinks";
+import { addRefs } from "./lib/priorityLinks";
 import { insertPriority } from "./lib/priorityInsert";
 import { teamRoster } from "./lib/mentionResolve";
 import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
@@ -60,7 +60,7 @@ export async function doCreate(
     summary: args.summary?.trim() ?? "",
     status: "active",
     ai_rank: lastPriorityKey(await activeGroup(ctx, owner, args.workspace)),
-    steps: [],
+    refs: [],
     first_seen_at: now,
     last_active_at: now,
     pass_at: 0,
@@ -71,26 +71,20 @@ export async function doCreate(
 }
 
 /**
- * The priority `cast task create --under pri-N` files a milestone on, judged
+ * The priority `cast task create --under pri-N` files a task under, judged
  * before the task exists so a refusal files nothing: one the caller can read
  * (priorityRead readable, so a missing and an unreadable one answer alike),
  * in the task's own workspace.
  */
-export async function priorityForTaskStep(ctx: Ctx, viewer: Id<"users">, shortId: string, taskWorkspace: string): Promise<Doc<"priorities">> {
+export async function priorityForTask(ctx: Ctx, viewer: Id<"users">, shortId: string, taskWorkspace: string): Promise<Doc<"priorities">> {
   const p = await readable(ctx, await readerFor(ctx, viewer), shortId);
   if ("error" in p) throw new Error(p.error);
   if (p.workspace !== taskWorkspace) throw new Error(`${p.short_id} is in another workspace than this task; pass --team to file the task where the priority is`);
   return p;
 }
 
-/** A new critical milestone on `p` naming the task, its key after every key the priority has spent; the person's tier, so the pass keeps it. */
-export async function appendTaskStep(ctx: Ctx, p: Doc<"priorities">, task: { short_id: string; title: string }): Promise<string> {
-  const mark = (await stepKeyMark(ctx, p)) + 1;
-  const key = `s${mark}`;
-  const step = { key, title: task.title, tier: "critical" as const, tier_set_by: "person" as const, refs: [{ kind: "task" as const, id: task.short_id }], done: false };
-  await ctx.db.patch(p._id, { steps: [...p.steps, step], step_key_max: mark, updated_at: Date.now() });
-  // An open critical milestone filed on a finished priority reopens it.
-  await settleStatus(ctx, p._id);
+/** Link the task to `p` (a known link, so the pass keeps it); a critical one filed on a finished priority reopens it. */
+export async function linkTaskUnder(ctx: Ctx, p: Doc<"priorities">, task: { short_id: string }): Promise<void> {
+  await addRefs(ctx, p._id, [{ kind: "task", id: task.short_id, by: "link" }]);
   await askRerun(ctx, p.user_id, p.workspace);
-  return key;
 }

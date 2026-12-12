@@ -2,12 +2,13 @@
 // a session's first typed message, title or pin asks it, behind its flag, and
 // later ones ask again only while its last answer was "new"; it reads only
 // the person's active priorities in the session's own workspace, with each
-// milestone's tasks, plan and project; it never reads a role's seat or a
-// machine's run; it writes through linkSession as the classifier's, under the
-// person and known links and at the pass's strength, so the pass may revise
-// it; a fork takes its parent's strength; a pass that creates a priority or
-// milestone asks again about what it left; and the calibration replay asks as
-// live would, when live would.
+// milestone's tasks, plan and project (pl-1199 wave 2: its prompt still reads
+// milestones, and the step of its answer is ignored); it never reads a role's
+// seat or a machine's run; it files the session on the priority alone through
+// linkSession as the classifier's, under the person and known links and at the
+// pass's strength, so the pass may revise it; a fork takes its parent's
+// strength; a pass that creates a priority or milestone asks again about what
+// it left; and the calibration replay asks as live would, when live would.
 import { describe, expect, setDefaultTimeout, setSystemTime, afterEach, test } from "bun:test";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -83,8 +84,13 @@ describe("when it asks", () => {
     await title(w, w.teamConv, "Retry the flaky grader");
     await pin(w, w.teamConv, "Grader retries in");
     expect(classifierPrompts()).toHaveLength(1);
-    expect(await classifications(w, w.teamConv)).toMatchObject([{ status: "placed", priority_id: w.grader, step_key: "s1" }]);
-    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: w.grader, priority_step_key: "s1", priority_set_by: "classifier" });
+    // The answer's milestone is ignored: the session is filed on the priority alone.
+    const [row] = await classifications(w, w.teamConv);
+    expect(row).toMatchObject({ status: "placed", priority_id: w.grader });
+    expect(row.step_key).toBeUndefined();
+    const conv = await w.conversation(w.teamConv);
+    expect(conv).toMatchObject({ priority_id: w.grader, priority_set_by: "classifier" });
+    expect(conv?.priority_step_key).toBeUndefined();
     expect((await w.t.run((ctx) => ctx.db.get(w.grader)))?.session_count).toBe(1);
   });
 
@@ -123,7 +129,7 @@ describe("when it asks", () => {
     await typed("now the timeout path");
     expect(classifierPrompts()).toHaveLength(3);
     expect((await classifications(w, w.teamConv)).map((r) => [r.trigger, r.status])).toEqual([["message", "new"], ["title", "new"], ["pin", "placed"]]);
-    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: w.grader, priority_step_key: "s1", priority_set_by: "classifier" });
+    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: w.grader, priority_set_by: "classifier" });
   });
 
   test("asksNow: a live pending ask holds the next; one that died (older than PENDING_STALE_MS) does not; a filing or the cap stops asks", () => {
@@ -214,7 +220,7 @@ describe("when it asks", () => {
 
     await send(sub, "also cover the timeout path");
     expect(classifierPrompts()).toHaveLength(1);
-    expect(await w.conversation(sub)).toMatchObject({ priority_id: w.grader, priority_step_key: "s1", priority_set_by: "classifier" });
+    expect(await w.conversation(sub)).toMatchObject({ priority_id: w.grader, priority_set_by: "classifier" });
     expect((await w.conversation(ship)).priority_id).toBeUndefined();
   });
 
@@ -257,10 +263,10 @@ describe("what it reads", () => {
     const w = await classifierWorld();
     model.reply = () => answer("pri-3/s1");
     await title(w, w.personalConv, "Find the memory leak");
-    expect(await w.conversation(w.personalConv)).toMatchObject({ priority_id: w.personal, priority_step_key: "s1" });
+    expect(await w.conversation(w.personalConv)).toMatchObject({ priority_id: w.personal, priority_set_by: "classifier" });
     expect((await w.conversation(w.personalConv))?.priority_across).toBeUndefined();
     await title(w, w.teamConv, "Laptop memory leak, from the team repo");
-    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: w.personal, priority_step_key: "s1", priority_set_by: "classifier", priority_across: true });
+    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: w.personal, priority_set_by: "classifier", priority_across: true });
   });
 
   test("a session in a team without the classifier is never read by it, whichever of the person's other workspaces have it on", async () => {
@@ -384,12 +390,23 @@ describe("precedence: the person > a known link > the classifier and the pass", 
     const w = await classifierWorld();
     await w.t.run(async (ctx: any) => {
       await ctx.db.patch(w.teamConv, { priority_id: w.deploys, priority_set_by: "link" });
-      expect(await linkSession(ctx, (await ctx.db.get(w.teamConv))!, w.grader, "s1", "classifier")).toBe(false);
+      expect(await linkSession(ctx, (await ctx.db.get(w.teamConv))!, w.grader, "classifier")).toBe(false);
       await ctx.db.patch(w.oldConv, { priority_id: w.deploys, priority_set_by: "classifier" });
-      expect(await linkSession(ctx, (await ctx.db.get(w.oldConv))!, w.grader, "s1")).toBe(true);
+      expect(await linkSession(ctx, (await ctx.db.get(w.oldConv))!, w.grader)).toBe(true);
     });
     expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: w.deploys, priority_set_by: "link" });
     expect(await w.conversation(w.oldConv)).toMatchObject({ priority_id: w.grader, priority_set_by: "link" });
+  });
+
+  test("a link that moves a session clears the milestone key it held from before milestones went", async () => {
+    const w = await classifierWorld();
+    await w.t.run(async (ctx: any) => {
+      await ctx.db.patch(w.oldConv, { priority_id: w.deploys, priority_step_key: "s1", priority_set_by: "classifier" });
+      expect(await linkSession(ctx, (await ctx.db.get(w.oldConv))!, w.grader)).toBe(true);
+    });
+    const conv = await w.conversation(w.oldConv);
+    expect(conv).toMatchObject({ priority_id: w.grader, priority_set_by: "link" });
+    expect(conv?.priority_step_key).toBeUndefined();
   });
 
   test("the pass revises a classifier's filing (a first guess) and its own, but neither moves nor unmaps a known link's", async () => {
@@ -408,11 +425,15 @@ describe("precedence: the person > a known link > the classifier and the pass", 
       user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m",
       plan: { creates: [], updates: [], merges: [], sessions: [{ session: "jx7team", priority: "pri-2", step_key: "s1" }, { session: "jx7free", priority: "pri-2", step_key: "s1" }], unmap: ["jx7old"], notes: [], rewritten: [] },
     });
+    // The plan's milestone keys are ignored, and the move clears the key the session held.
     const moved = await w.conversation(w.teamConv);
-    expect(moved).toMatchObject({ priority_id: w.deploys, priority_step_key: "s1" });
+    expect(moved).toMatchObject({ priority_id: w.deploys });
     expect(moved?.priority_set_by).toBeUndefined();
+    expect(moved?.priority_step_key).toBeUndefined();
     expect(await w.conversation(w.oldConv)).toMatchObject({ priority_id: w.grader, priority_set_by: "link" });
-    expect(await w.conversation(own)).toMatchObject({ priority_id: w.deploys, priority_step_key: "s1" });
+    const ownRow = await w.conversation(own);
+    expect(ownRow).toMatchObject({ priority_id: w.deploys });
+    expect(ownRow?.priority_step_key).toBeUndefined();
   });
 
   test("a pass's merge carries the classifier's mark to the survivor", async () => {
@@ -427,10 +448,10 @@ describe("precedence: the person > a known link > the classifier and the pass", 
     expect(conv?.priority_step_key).toBeUndefined();
   });
 
-  test("a plan that rewrites milestones but removes none reads no sessions to clear their steps", async () => {
+  test("a plan that rewrites a priority's milestones but removes none reads no sessions", async () => {
     const w = await classifierWorld();
-    await w.t.run((ctx) => ctx.db.patch(w.teamConv, { priority_id: w.grader, priority_step_key: "s1", priority_set_by: "classifier" } as any));
-    // A priority that already has its key mark (one written before it reads its sessions once for it).
+    await w.t.run((ctx) => ctx.db.patch(w.teamConv, { priority_id: w.grader, priority_set_by: "classifier" } as any));
+    // A priority that already has its key mark (pl-1199 wave 2: the pass still numbers milestones; without the mark it reads its sessions once for it).
     await w.t.run((ctx) => ctx.db.patch(w.grader, { step_key_max: 2 } as any));
     const grader = await w.t.run((ctx) => ctx.db.get(w.grader));
     const tables: string[] = [];
@@ -451,30 +472,6 @@ describe("precedence: the person > a known link > the classifier and the pass", 
     expect(tables).not.toContain("conversations");
     expect((await w.t.run((ctx) => ctx.db.get(w.grader)))!.steps[0].title).toBe("Grader faults under 10%, renamed");
   });
-
-  test("a milestone a session the person placed or a link put there sits on survives a plan that removes or drops it; one only the classifier's sits on goes, its session keeping the priority", async () => {
-    const w = await classifierWorld();
-    const make = (short_id: string, step: string, by: string) => w.t.run((ctx) => ctx.db.insert("conversations", {
-      user_id: w.ana, agent_type: "claude_code", session_id: short_id, short_id, team_id: w.acme, is_private: false, team_visibility: "full",
-      started_at: 1, updated_at: 1, message_count: 3, status: "active", priority_id: w.grader, priority_step_key: step, priority_set_by: by,
-    } as any));
-    await w.t.run((ctx) => ctx.db.patch(w.grader, { steps: [step("s1", "Classified only"), step("s3", "Linked"), step("s4", "Kept"), step("s6", "Placed")] } as any));
-    const classified = await make("jx7cls1", "s1", "classifier");
-    const linked = await make("jx7lnk1", "s3", "link");
-    const kept = await make("jx7kpt1", "s4", "classifier");
-    const placed = await make("jx7plc1", "s6", "person");
-    // The plan leaves s1 and s6 out and drops s3.
-    await w.t.mutation(pass.applyPlan, {
-      user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m",
-      plan: { creates: [], updates: [{ short_id: "pri-1", patch: { steps: [step("s3", "Linked", [], { dropped: true }), step("s4", "Kept")] } }], merges: [], sessions: [], unmap: [], notes: [], rewritten: [] },
-    });
-    const live = (await w.t.run((ctx) => ctx.db.get(w.grader)))!.steps.filter((s: any) => !s.dropped).map((s: any) => s.key).sort();
-    expect(live).toEqual(["s3", "s4", "s6"]);
-    for (const [id, key] of [[linked, "s3"], [kept, "s4"], [placed, "s6"]] as const) expect((await w.conversation(id))?.priority_step_key).toBe(key);
-    const gone = await w.conversation(classified);
-    expect(gone).toMatchObject({ priority_id: w.grader, priority_set_by: "classifier" });
-    expect(gone?.priority_step_key).toBeUndefined();
-  });
 });
 
 describe("a fork or handoff takes its parent's strength", () => {
@@ -492,7 +489,7 @@ describe("a fork or handoff takes its parent's strength", () => {
         return child;
       });
       const conv = await w.conversation(child);
-      expect([parentBy, conv?.priority_id, conv?.priority_step_key, conv?.priority_set_by]).toEqual([parentBy, w.grader, "s1", childBy]);
+      expect([parentBy, conv?.priority_id, conv?.priority_step_key, conv?.priority_set_by]).toEqual([parentBy, w.grader, undefined, childBy]);
     }
   });
 
@@ -532,7 +529,9 @@ describe("a fork or handoff takes its parent's strength", () => {
       user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m",
       plan: { creates: [], updates: [], merges: [], sessions: [{ session: "jx7kid", priority: "pri-2", step_key: "s1" }], unmap: [], notes: [], rewritten: [] },
     });
-    expect(await w.conversation(child)).toMatchObject({ priority_id: w.deploys, priority_step_key: "s1" });
+    const moved = await w.conversation(child);
+    expect(moved).toMatchObject({ priority_id: w.deploys });
+    expect(moved?.priority_set_by).toBeUndefined();
   });
 });
 
@@ -607,7 +606,7 @@ describe('"new" and the re-run', () => {
     }
     expect(classifierPrompts()).toHaveLength(1);
     const billing = (await w.priorities()).find((p) => p.title === "Billing works")!;
-    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: billing._id, priority_step_key: "s1", priority_set_by: "classifier" });
+    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: billing._id, priority_set_by: "classifier" });
     expect((await w.conversation(w.oldConv))?.priority_id).toBe(w.deploys);
   });
 

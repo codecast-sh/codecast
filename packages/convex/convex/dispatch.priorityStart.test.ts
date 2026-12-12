@@ -1,4 +1,4 @@
-// A session started from a milestone's Start (dispatch createSession,
+// A session started from a priority's Start (dispatch createSession,
 // dispatchHelpers startWorkspace): a folder or project the person mapped to a
 // team wins; only where nothing names a team does the priority's workspace
 // route the session; and a Start never widens who reads a session. Where the
@@ -13,7 +13,6 @@ import type { Id } from "./_generated/dataModel";
 setDefaultTimeout(60_000);
 
 const NOW = Date.now();
-const step = (key: string) => ({ key, title: `Milestone ${key}`, tier: "critical" as const, tier_set_by: "pass" as const, refs: [], done: false });
 
 /**
  * Ada is in Codecast and Union; her Union folder auto-shares to Union, her
@@ -36,7 +35,7 @@ async function world() {
     await ctx.db.insert("directory_team_mappings", { user_id: ada, path_prefix: "/work/codecast", team_id: codecast, auto_share: true, created_at: 1 } as any);
     await ctx.db.insert("directory_team_mappings", { user_id: ada, path_prefix: "/work/secret", auto_share: false, private: true, created_at: 1 } as any);
     const priority = (user_id: Id<"users">, workspace: string, short_id: string) => ctx.db.insert("priorities", {
-      user_id, workspace, short_id, title: short_id, summary: "", status: "active", ai_rank: 1, steps: [step("s1")],
+      user_id, workspace, short_id, title: short_id, summary: "", status: "active", ai_rank: 1, refs: [],
       first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW,
     } as any);
     const p1 = await priority(ada, `team:${codecast}`, "pri-1");
@@ -54,7 +53,7 @@ async function world() {
 const start = async (t: any, ada: Id<"users">, session_id: string, opts: Record<string, unknown>) => {
   await t.withIdentity({ subject: `${ada}|session` }).mutation(api.dispatch.dispatch, {
     action: "createSession",
-    args: [{ agent_type: "claude_code", session_id, project_path: "/work/union/app", git_root: "/work/union/app", priority_step: "s1", ...opts }],
+    args: [{ agent_type: "claude_code", session_id, project_path: "/work/union/app", git_root: "/work/union/app", ...opts }],
   });
   return t.run((ctx: any) => ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", session_id)).first());
 };
@@ -62,7 +61,7 @@ const start = async (t: any, ada: Id<"users">, session_id: string, opts: Record<
 const UNMAPPED = { project_path: "/tmp/scratch", git_root: "/tmp/scratch" };
 const CODECAST_FOLDER = { project_path: "/work/codecast/app", git_root: "/work/codecast/app" };
 
-describe("Start from a milestone outside the active workspace", () => {
+describe("Start from a priority outside the active workspace", () => {
   test("a folder mapped to another team wins: Union active, a Union folder's Start on a Codecast priority stays in Union, unlinked", async () => {
     const { t, ada, union } = await world();
     const conv = await start(t, ada, "stub-1", { priority: "pri-1" });
@@ -73,7 +72,7 @@ describe("Start from a milestone outside the active workspace", () => {
   test("a folder mapped to the priority's team links, the viewer's priority or a teammate's", async () => {
     const { t, ada, codecast, p1, p2 } = await world();
     const own = await start(t, ada, "stub-2", { priority: "pri-1", ...CODECAST_FOLDER });
-    expect([String(own.team_id), String(own.priority_id), own.priority_step_key]).toEqual([String(codecast), String(p1), "s1"]);
+    expect([String(own.team_id), String(own.priority_id)]).toEqual([String(codecast), String(p1)]);
     const theirs = await start(t, ada, "stub-3", { priority: "pri-2", ...CODECAST_FOLDER });
     expect([String(theirs.team_id), String(theirs.priority_id)]).toEqual([String(codecast), String(p2)]);
   });

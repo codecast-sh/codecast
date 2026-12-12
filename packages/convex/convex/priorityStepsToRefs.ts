@@ -1,0 +1,142 @@
+// One-time backfill (pl-1199): milestones are gone, and a priority's tasks and
+// plans live in its `refs`. Two page types, run in order:
+//
+// priorities: for each priority still holding `steps` or `step_key_max`, the
+// task refs of its live (not dropped) milestones go into `refs`, each once and
+// after any already there, linked by "person" when the person set anything on
+// the milestone (its tier, title or done state) and by "pass" otherwise. Each
+// plan the old attribution rules gave the priority or one of its milestones
+// (priorityDerive attributePlans) becomes a plan ref by "pass". A milestone's
+// session ref whose conversation (the owner's own) is on no priority is mapped
+// to this one, as the pass would have. Then `steps` and `step_key_max` are
+// unset and its critical path settles (lib/priorityLinks settleStatus): an
+// active priority whose linked high and urgent tasks are all done becomes
+// done, and its counts are written.
+//
+// conversations: every session on a priority loses its `priority_step_key`.
+//
+// Idempotent: a priority with neither field and a session with no key are
+// skipped, so a second run changes nothing. Dry run by default: the counts
+// say what a real run would write (`finishes` and `reopens`: the status
+// changes the settle would make). Run it after deploy.sh:
+//   packages/convex/run.sh priorityStepsToRefs:run '{}'                                  (dry run, one page)
+//   packages/convex/run.sh priorityStepsToRefs:run '{"auto":true}'                       (dry run, every page, both types)
+//   packages/convex/run.sh priorityStepsToRefs:run '{"dryRun":false,"auto":true}'
+// With auto, each page schedules the next and the priorities pages hand on to
+// the conversations pages; each page logs its counts.
+
+import { v } from "convex/values";
+import { internalMutation } from "./functions";
+import { internal } from "./_generated/api";
+import type { Doc, Id } from "./_generated/dataModel";
+import { attributePlans, type PlanFacts } from "@codecast/shared/contracts/priorityDerive";
+import { pathStatus, type PriorityLinkRef } from "@codecast/shared/contracts/priorities";
+import { criticalPathOf, settleStatus } from "./lib/priorityLinks";
+import { moveSessionCount } from "./lib/prioritySessionCount";
+import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
+
+type Step = NonNullable<Doc<"priorities">["steps"]>[number];
+
+const PRIORITY_PAGE = 25;
+const CONVERSATION_PAGE = 200;
+
+const self = () => (internal as any).priorityStepsToRefs.run;
+
+/** What the old attribution rules read of a plan. */
+function planFacts(plan: Doc<"plans">): PlanFacts {
+  const size = Math.max(plan.task_ids?.length ?? 0, plan.progress?.total ?? 0);
+  return { id: String(plan._id), short_id: plan.short_id, title: plan.title, status: plan.status, done: plan.progress?.done ?? 0, total: plan.progress?.total ?? size, size };
+}
+
+const personSet = (s: Step) => s.tier_set_by === "person" || s.title_set_by === "person" || s.done_set_by === "person";
+
+/** The refs a priority's milestones give it, after any it has: their tasks, then the plans the old rules attributed. */
+async function refsFromSteps(ctx: { db: any }, p: Doc<"priorities">): Promise<PriorityLinkRef[]> {
+  const out: PriorityLinkRef[] = [...(p.refs ?? [])];
+  const add = (r: PriorityLinkRef) => {
+    if (!out.some((x) => x.kind === r.kind && x.id === r.id)) out.push(r);
+  };
+  const live = (p.steps ?? []).filter((s) => !s.dropped);
+  const facts = new Map<string, PlanFacts>();
+  const taskPlans = new Map<string, Array<string | null>>();
+  for (const s of live) {
+    const plans: Array<string | null> = [];
+    for (const ref of s.refs) {
+      if (ref.kind !== "task") continue;
+      add({ kind: "task", id: ref.id, by: personSet(s) ? "person" : "pass" });
+      const task: Doc<"tasks"> | null = await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", ref.id)).first();
+      const id = task?.plan_id ? String(task.plan_id) : null;
+      if (id && !facts.has(id)) {
+        const plan: Doc<"plans"> | null = await ctx.db.get(id as Id<"plans">);
+        if (plan) facts.set(id, planFacts(plan));
+      }
+      plans.push(id && facts.has(id) ? id : null);
+    }
+    taskPlans.set(s.key, plans);
+  }
+  const attribution = attributePlans(live.map((s) => ({ key: s.key, taskPlans: taskPlans.get(s.key) ?? [] })), (id) => facts.get(id));
+  for (const plan of [attribution.priority, ...[...attribution.steps.values()].map((x) => x.plan)]) if (plan) add({ kind: "plan", id: plan.short_id, by: "pass" });
+  return out;
+}
+
+export const run = internalMutation({
+  args: {
+    dryRun: v.optional(v.boolean()),
+    auto: v.optional(v.boolean()),
+    kind: v.optional(v.union(v.literal("priorities"), v.literal("conversations"))),
+    cursor: v.optional(v.union(v.string(), v.null())),
+  },
+  handler: async (ctx, args) => {
+    const dryRun = args.dryRun ?? true;
+    const kind = args.kind ?? "priorities";
+    const cursor = args.cursor ?? null;
+    const again = (rest: { kind: "priorities" | "conversations"; cursor: string | null }) => ctx.scheduler.runAfter(0, self(), { dryRun, auto: true, ...rest });
+
+    if (kind === "conversations") {
+      // Every session on a priority, by the index; one on none holds no key (every move clears both).
+      const page = await ctx.db.query("conversations").withIndex("by_priority", (q: any) => q.gt("priority_id", "")).paginate({ cursor, numItems: CONVERSATION_PAGE });
+      const counts = { sessions_read: page.page.length, keys_cleared: 0 };
+      for (const c of page.page) {
+        if (c.priority_step_key === undefined) continue;
+        counts.keys_cleared++;
+        if (!dryRun) await ctx.db.patch(c._id, { priority_step_key: undefined });
+      }
+      if (args.auto && !page.isDone) await again({ kind, cursor: page.continueCursor });
+      const out = { dryRun, kind, ...counts, done: page.isDone, cursor: page.continueCursor };
+      console.log("priorityStepsToRefs", JSON.stringify(out));
+      return out;
+    }
+
+    const page = await ctx.db.query("priorities").paginate({ cursor, numItems: PRIORITY_PAGE });
+    const counts = { priorities_read: page.page.length, priorities_written: 0, task_refs: 0, plan_refs: 0, sessions_mapped: 0, finishes: 0, reopens: 0 };
+    for (const p of page.page) {
+      if (p.steps === undefined && p.step_key_max === undefined) continue;
+      counts.priorities_written++;
+      const refs = await refsFromSteps(ctx, p);
+      const added = refs.slice((p.refs ?? []).length);
+      counts.task_refs += added.filter((r) => r.kind === "task").length;
+      counts.plan_refs += added.filter((r) => r.kind === "plan").length;
+      // A milestone's session on no priority yet joins this one.
+      const sessionRefs = new Set((p.steps ?? []).filter((s) => !s.dropped).flatMap((s) => s.refs.filter((r) => r.kind === "session").map((r) => r.id)));
+      for (const ref of sessionRefs) {
+        const conv: Doc<"conversations"> | null = await findConversationByAnyRefWhere(ctx, ref, (c: Doc<"conversations">) => String(c.user_id) === String(p.user_id), (c: Doc<"conversations">) => c._creationTime);
+        if (!conv || conv.priority_id) continue;
+        counts.sessions_mapped++;
+        if (!dryRun) {
+          await ctx.db.patch(conv._id, { priority_id: p._id });
+          await moveSessionCount(ctx, undefined, p._id);
+        }
+      }
+      const next = p.status === "merged" ? null : pathStatus(p, await criticalPathOf(ctx, { refs, workspace: p.workspace }));
+      if (next === "done") counts.finishes++;
+      if (next === "active") counts.reopens++;
+      if (dryRun) continue;
+      await ctx.db.patch(p._id, { refs, steps: undefined, step_key_max: undefined });
+      await settleStatus(ctx, p._id);
+    }
+    if (args.auto) await again(page.isDone ? { kind: "conversations", cursor: null } : { kind, cursor: page.continueCursor });
+    const out = { dryRun, kind, ...counts, done: page.isDone, cursor: page.continueCursor };
+    console.log("priorityStepsToRefs", JSON.stringify(out));
+    return out;
+  },
+});
