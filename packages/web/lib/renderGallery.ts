@@ -59,20 +59,15 @@ export const GALLERY_PRIORITY = { id: "gallerypriority000000001", short: "pri-90
 
 function priorityRecord(now: number, viewerId: string, workspace: string) {
   const hour = 3_600_000;
-  const task = (n: number, title: string, status: string, priority: string) =>
-    ({ kind: "task" as const, id: `gallerytask00000000000000${n}`, short_id: `ct-9000${n}`, title, status, priority, critical: priority === "urgent" || priority === "high", state: status === "done" ? "done" as const : status === "in_progress" ? "idle" as const : "unstarted" as const, last_active_at: now - n * hour, by: "pass" as const });
+  const task = (n: number, title: string, status: string, priority: string) => ({ kind: "task" as const, id: `gallerytask00000000000000${n}`, short_id: `ct-9000${n}`, title, status, priority, critical: priority === "urgent" || priority === "high", state: status === "done" ? "done" as const : status === "in_progress" ? "idle" as const : "unstarted" as const, last_active_at: now - n * hour, by: "pass" as const });
   const show: PriorityDetail = {
     _id: GALLERY_PRIORITY.id, short_id: GALLERY_PRIORITY.short, title: "Priorities for Union",
     summary: "Priorities is live on Union; session mapping sits around 0.65, short of the 0.75 bar, and calibration waits on one answer.",
     status: "active", rank: 7, person_pos: null, ai_rank: 7, rank_source: "ai", status_set_by: "pass", serves: null,
-    steps: [],
-    items: [
+    steps: [], items: [
       { kind: "session", id: GALLERY_PRIORITY.asking, short_id: "jx7pri9", title: "Priorities feature build", state: "needs_you", session_state: "needs_you", last_active_at: now - 3 * hour, mine: true, started_by_viewer: true, task: "ct-90002", task_status: "in_progress", task_priority: "high" },
-      task(4, "Session mapping reaches 0.75", "open", "urgent"),
-      { kind: "plan", id: "galleryplan0000000000001", short_id: "pl-90001", title: "Priorities v2", status: "active", done: 3, total: 8, state: "idle", last_active_at: now - 5 * hour, by: "pass" },
-      task(5, "Priorities page redesign", "open", "medium"),
-      task(1, "Priorities live behind a flag", "done", "high"),
-      task(3, "Turn on for the Union team", "done", "urgent"),
+      task(4, "Session mapping reaches 0.75", "open", "urgent"), { kind: "plan", id: "galleryplan0000000000001", short_id: "pl-90001", title: "Priorities v2", status: "active", done: 3, total: 8, state: "idle", last_active_at: now - 5 * hour, by: "pass" },
+      task(5, "Priorities page redesign", "open", "medium"), task(1, "Priorities live behind a flag", "done", "high"), task(3, "Turn on for the Union team", "done", "urgent"),
     ],
     counts: { critical_done: 2, critical_total: 4 }, workspace, user_id: viewerId, owner: "Dana Viewer", owner_image: null, mine: true,
     first_seen_at: now - 30 * hour, last_active_at: now - hour, done_at: null, session_count: 1, session_count_more: false, sessions: [], correction_pending: false,
