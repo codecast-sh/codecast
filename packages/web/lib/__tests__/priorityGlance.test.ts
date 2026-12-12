@@ -145,8 +145,8 @@ describe("helpingOn", () => {
     teammate("past", { status: "done", items: [session("past", "working", mine)] }),
     teammate("hid", { workspace: "team:hidden", items: [session("hid", "working", mine)] }),
   ];
-  // conv-sleep's inbox draws a needs-you glyph it does not count for the viewer (it waits on someone else): its state reads
-  // idle, but its line draws the needs-you mark, so it sorts with the asks.
+  // conv-sleep's inbox draws a needs-you glyph it does not count for the viewer (it waits on someone else): its line sorts
+  // idle, and so reads idle too (sessionRowStatus), after the working one.
   const live = (id: string): DrawnMark | undefined =>
     id === "conv-ask" ? { mark: "needs_you", asks: true, target: "conv-lead" }
     : id === "conv-sleep" ? { mark: "needs_you", asks: false, target: id }
@@ -156,12 +156,12 @@ describe("helpingOn", () => {
     const list = helpingOn(rows, ["team:hidden"], live);
     expect(list.map((x) => [x.session.short_id, x.row.short_id])).toEqual([
       ["ask", "t1"],
-      ["sleep", "t3"],
       ["both", "t2"],
+      ["sleep", "t3"],
       ["idle", "t2"],
     ]);
     expect(list[0].session.state).toBe("needs_you");
-    expect(list[1].session.state).toBe("idle");
+    expect(list[2].session.state).toBe("idle");
     // The live overlay rides along: it opens where the answer is.
     expect(list[0].session.href).toBe("/conversation/conv-lead");
   });
@@ -194,7 +194,9 @@ describe("words", () => {
     const s = { ...session("x", "working"), title: "Fix the bug", href: "/conversation/conv-x" };
     const title = (over: Record<string, unknown>) => helpingTitle({ row: r, session: { ...s, ...over } as any });
     expect(title({})).toBe("Ship it — Fix the bug — Working");
-    expect(title({ session_state: "dormant", mark: "needs_you" })).toBe("Ship it — Fix the bug — Needs you");
+    expect(title({ session_state: "dormant", mark: "needs_you", state: "needs_you" })).toBe("Ship it — Fix the bug — Needs you");
+    // A needs-you mark on a line that sorts idle (it asks no one the viewer answers for) reads idle.
+    expect(title({ session_state: "dormant", mark: "needs_you", state: "idle" })).toBe("Ship it — Fix the bug — Idle");
     expect(title({ session_state: "dormant" })).toBe("Ship it — Fix the bug — Sleeping");
     expect(title({ session_state: "done", shipped: true })).toBe("Ship it — Fix the bug — Shipped");
   });

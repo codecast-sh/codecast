@@ -224,7 +224,7 @@ describe("Enter", () => {
 });
 
 describe("the Completed timeline", () => {
-  test("its entries follow the sections; an open entry's items are stops, and Enter opens one", async () => {
+  test("its entries follow the sections; an open entry's critical tasks are stops (its plan is not one), and Enter opens one", async () => {
     const closed = await page({ timeline: [P6] });
     try {
       for (let i = 0; i < ALL_STOPS.length + 2; i++) await press("j");
@@ -234,7 +234,7 @@ describe("the Completed timeline", () => {
     try {
       const seen: Array<string | null> = [];
       for (let i = 0; i < ALL_STOPS.length + 3; i++) { await press("j"); seen.push(focused); }
-      expect(seen.slice(ALL_STOPS.length)).toEqual(["row:p6", "it:p6/pl-6", "it:p6/ct-61"]);
+      expect(seen.slice(ALL_STOPS.length)).toEqual(["row:p6", "it:p6/ct-61", "it:p6/ct-61"]);
       await press("Enter");
       expect(calls).toEqual([["navigate", "/tasks/ct-61"]]);
     } finally { await open.unmount(); }
