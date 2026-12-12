@@ -79,12 +79,13 @@ export const ItemList = memo(function ItemList({ model, now, own, limit, foldDon
   // chevron's icon-font glyph.
   const parts: Array<[string, ReactNode]> = [];
   if (fold.more > 0 || (fold.cut && limit != null)) {
-    parts.push(['more', <Small label={fold.more > 0 ? `${fold.more} more` : 'More on its screen'} onPress={openPriority} testID={`priorities-items-more-${row.short_id}`} />]);
+    parts.push(['more', <Small key="more" label={fold.more > 0 ? `${fold.more} more` : 'More on its screen'} onPress={openPriority} testID={`priorities-items-more-${row.short_id}`} />]);
   }
   counts.forEach(({ key, label }, i) => {
     const [open, setOpen] = toggles[key];
     parts.push([key, (
       <TouchableOpacity
+        key={key}
         onPress={() => setOpen((o) => !o)}
         style={styles.small}
         accessibilityRole="button"
