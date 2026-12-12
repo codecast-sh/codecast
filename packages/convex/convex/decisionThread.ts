@@ -30,6 +30,7 @@ import type { MutationCtx } from "./_generated/server";
 import { findDecision, userMayRead } from "./lib/decisionAccess";
 import { canAccessConversation, computeWorkspaceKey } from "./lib/access";
 import { verifyApiToken } from "./apiTokens";
+import { conversationOfSessionRef } from "./conversationSessionLookup";
 import { decisionOwner, ownerName, DISCUSSION_MAX_CHARS } from "./decisionDiscussion";
 import { canSendProductMessage, enqueuePendingMessage, reachableRole } from "./pendingMessages";
 import { emitNotification } from "./notificationRouter";
@@ -586,10 +587,8 @@ export const commentForCli = mutation({
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) return { error: "Unauthorized" };
-    // The CLI names its session by the agent's session id.
-    const session = args.session_id
-      ? ctx.db.normalizeId("conversations", args.session_id) ?? (await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", args.session_id)).first())?._id
-      : undefined;
+    // The CLI names its session by the agent's session id; a person may pass its short id or conversation id.
+    const session = args.session_id ? (await conversationOfSessionRef(ctx, args.session_id, auth.userId))?._id : undefined;
     return commentCore(ctx, auth.userId, {
       decision: args.decision_id,
       text: args.text,

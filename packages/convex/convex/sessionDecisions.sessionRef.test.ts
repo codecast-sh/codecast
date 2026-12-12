@@ -88,3 +88,28 @@ test("a card asked by short id records the agent's session, and edit and cancel 
   const cancelled = await t.mutation(api.sessionDecisions.withdraw, { api_token: TOKEN, decision_id: asked.id, session_id: short });
   expect(cancelled.error).toBeUndefined();
 });
+
+test("a comment from a session named by short id is that session's, not a loose comment", async () => {
+  const t = convexTest(schema, allModules);
+  backends.push(t);
+  const now = Date.now();
+  const convId = await t.run(async (ctx) => {
+    const ana = await ctx.db.insert("users", { name: "Ana" } as any);
+    await ctx.db.insert("api_tokens", { user_id: ana, token_hash: await hashToken(TOKEN), name: "cli", created_at: now, last_used_at: now } as any);
+    const id = await ctx.db.insert("conversations", {
+      user_id: ana, agent_type: "claude_code", session_id: "sess-ref-3", title: "Ads",
+      started_at: now, updated_at: now, message_count: 3, is_private: true, status: "active", project_path: "/repo",
+    } as any);
+    await ctx.db.patch(id, { short_id: String(id).slice(0, 7) } as any);
+    return String(id);
+  });
+  const asked = await t.mutation(api.sessionDecisions.ask, {
+    api_token: TOKEN, session_id: "sess-ref-3", question: "Which first?",
+    options: [{ label: "Search", description: "x" }, { label: "Social", description: "y" }],
+  });
+  expect(asked.error).toBeUndefined();
+  const said = await t.mutation(api.decisionThread.commentForCli, { api_token: TOKEN, decision_id: asked.id, text: "Search converts better.", session_id: convId.slice(0, 7) });
+  expect(said.error).toBeUndefined();
+  const comment = await t.run(async (ctx) => ctx.db.get(said.comment_id));
+  expect(String((comment as any)?.decision_session_id)).toBe(convId);
+});
