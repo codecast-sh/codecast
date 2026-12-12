@@ -356,6 +356,27 @@ describe("what the pass never re-tiers", () => {
     expect([conv.priority_id, conv.priority_step_key]).toEqual([rows[0]._id, undefined]);
   });
 
+  test("a priority the person holds takes nothing new from a plan: no summary, serves or activity, no session filed onto it; only a rewrite it needed", async () => {
+    const w = await world();
+    await w.t.run(async (ctx) => {
+      const base = { user_id: w.ana, workspace: w.team, summary: "Theirs", first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 };
+      await ctx.db.insert("priorities", { ...base, short_id: "pri-1", title: "Shelved", status: "set_aside" } as any);
+      await ctx.db.insert("priorities", { ...base, short_id: "pri-2", title: "Finished", status: "done", status_set_by: "person", done_at: 1 } as any);
+      await ctx.db.insert("priorities", { ...base, short_id: "pri-3", title: "Hidden words", status: "set_aside", needs_rewrite: true } as any);
+    });
+    const patch = { summary: "The pass's words", serves: "pri-9", last_active_at: 99 };
+    const plan: MergePlan = {
+      creates: [], merges: [], unmap: [], notes: [], rewritten: ["pri-3"],
+      updates: ["pri-1", "pri-2", "pri-3"].map((short_id) => ({ short_id, patch: patch as any })),
+      sessions: [{ session: "jx7team", priority: "pri-1" }],
+    };
+    await w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m", plan });
+    const rows = Object.fromEntries((await w.t.run((ctx) => ctx.db.query("priorities").collect())).map((r: any) => [r.short_id, r]));
+    for (const id of ["pri-1", "pri-2"]) expect([rows[id].summary, rows[id].serves, rows[id].last_active_at]).toEqual(["Theirs", undefined, 1]);
+    expect([rows["pri-3"].summary, rows["pri-3"].serves, rows["pri-3"].last_active_at, rows["pri-3"].needs_rewrite]).toEqual(["The pass's words", undefined, 1, undefined]);
+    expect(((await w.t.run((ctx) => ctx.db.get(w.teamConv))) as any).priority_id).toBeUndefined();
+  });
+
   test("`cast task create -p high` from a person's terminal is the person's choice; from a session it is the agent's", async () => {
     const w = await world();
     const token = "cc_test_terminal_create";

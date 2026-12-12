@@ -62,17 +62,17 @@ export function ObjectHeader({ type, shortId, refId, link, title, menu, actions,
         headerRight: () => (
           <RNView style={styles.headerButtons}>
             {actions?.map((a) => (
-              <TouchableOpacity key={a.testID} onPress={a.onPress} hitSlop={8} accessibilityRole="button" accessibilityLabel={a.label} testID={a.testID}>
+              <TouchableOpacity key={a.testID} onPress={a.onPress} style={styles.headerButton} accessibilityRole="button" accessibilityLabel={a.label} testID={a.testID}>
                 <FontAwesome name={a.icon} size={18} color={Theme.textMuted} />
               </TouchableOpacity>
             ))}
             {url && !shareInMenu && (
-              <TouchableOpacity onPress={() => shareLink(url)} hitSlop={8} accessibilityLabel={`Share ${title}`} testID="object-share">
+              <TouchableOpacity onPress={() => shareLink(url)} style={styles.headerButton} accessibilityLabel={`Share ${title}`} testID="object-share">
                 <FontAwesome name="share-square-o" size={18} color={Theme.textMuted} />
               </TouchableOpacity>
             )}
             {items.length > 0 && (
-              <TouchableOpacity onPress={() => showActionSheet(title, items)} hitSlop={8} accessibilityLabel="More" testID="object-menu">
+              <TouchableOpacity onPress={() => showActionSheet(title, items)} style={styles.headerButton} accessibilityLabel="More" testID="object-menu">
                 <FontAwesome name="ellipsis-h" size={18} color={Theme.textMuted} />
               </TouchableOpacity>
             )}
@@ -276,7 +276,10 @@ export const objectStyles = themedStyles((Theme) => StyleSheet.create({
 }));
 
 const styles = themedStyles((Theme) => StyleSheet.create({
-  headerButtons: { flexDirection: 'row', alignItems: 'center', gap: 20, paddingHorizontal: 4 },
+  // Each header action is a 44pt target around its 18pt icon. The margins keep the look: icons 38pt apart
+  // (18 + the 20 they had between them) and the last one 4pt in from the edge.
+  headerButtons: { flexDirection: 'row', alignItems: 'center', marginHorizontal: -6 },
+  headerButton: { width: 44, height: 44, marginHorizontal: -3, alignItems: 'center', justifyContent: 'center' },
   chip: { gap: 5, maxWidth: 260 },
   labelRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
   sectionLabel: { fontSize: 12, fontWeight: '600', color: Theme.textMuted0, textTransform: 'uppercase', letterSpacing: 0.5 },
