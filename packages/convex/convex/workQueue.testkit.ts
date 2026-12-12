@@ -12,7 +12,7 @@ import type { Id } from "./_generated/dataModel";
 export const GB = 1024 ** 3;
 export const TOKEN = "work-queue-token";
 
-export type MachineSpec = { id: string; roots?: string[]; total?: number; free?: number; pressure?: "normal" | "elevated"; estimate?: boolean; online?: boolean; reported?: boolean; reserved?: string };
+export type MachineSpec = { id: string; roots?: string[]; total?: number; free?: number; pressure?: "normal" | "elevated" | "critical"; estimate?: boolean; online?: boolean; reported?: boolean; reserved?: string };
 
 export const snapshot = (device: string, at: number, m: MachineSpec) => ({
   version: 1 as const, deviceId: device, platform: "darwin", collectionDurationMs: 4, limitations: [], processes: [], groups: [], omittedProcessCount: 0,

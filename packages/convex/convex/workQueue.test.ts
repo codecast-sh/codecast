@@ -80,6 +80,15 @@ describe("joining the queue", () => {
     expect((await w.starts())[1]).toEqual({ conversation: named, device: "server" });
   });
 
+  test("work sent by name to a reserved 16 GB Mac at elevated pressure starts; critical pressure holds it", async () => {
+    const w = await world({ machines: [{ id: "server", total: 16 * GB, free: 3 * GB, estimate: true, pressure: "critical", reserved: "home server" }] });
+    const a = await w.conv("a");
+    expect(await w.start(a, { targetDeviceId: "server" })).toBeNull();
+    await w.setMachine("server", { total: 16 * GB, free: 3 * GB, estimate: true, pressure: "elevated" });
+    await w.drain();
+    expect(await w.starts()).toEqual([{ conversation: a, device: "server" }]);
+  });
+
   test("a 24 GB Mac with an estimated 10 GB free and normal pressure starts it, where a fixed 16 GB floor held it forever", async () => {
     const w = await world({ machines: [{ id: "mac", total: 24 * GB, free: 10.4 * GB, estimate: true }] });
     const a = await w.conv("a");

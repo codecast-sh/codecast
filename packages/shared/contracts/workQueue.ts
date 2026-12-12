@@ -51,16 +51,19 @@ export type Room =
  * "normal" pressure, and no queued start there in the last
  * QUEUE_START_SPACING_MS. When the free figure is an estimate (macOS), OS
  * pressure alone decides, as systemResources does: the estimate leaves out
- * reclaimable memory. Room is about memory only: which starts may go to a
- * reserved machine is canRun's question.
+ * reclaimable memory. A reserved machine has room at "elevated" pressure too,
+ * since a small home server lives there; only "critical" holds back the work
+ * sent to it by name. Which starts may go to a reserved machine is canRun's
+ * question.
  */
 export function roomOf(device: QueueDevice, sample: QueueSample | null | undefined, now: number): Room {
   const fresh = !!sample && now - sample.at <= RESOURCE_STALE_MS;
   const free = fresh ? sample!.memoryAvailable : null;
+  const calm = (p: ResourcePressure) => p === "normal" || (isReservedDevice(device) && p === "elevated");
   const room = device.online
     && fresh
     && (sample!.memoryAvailableIsEstimate || sample!.memoryAvailable >= queueFreeFloor(sample!.memoryTotal))
-    && sample!.pressure === "normal"
+    && calm(sample!.pressure)
     && !(device.queue_started_at !== undefined && now - device.queue_started_at < QUEUE_START_SPACING_MS);
   return room ? { state: "room", free: sample!.memoryAvailable } : { state: "full", free };
 }
@@ -103,7 +106,7 @@ export type QueueStart = { paths: string[]; pinned: string | null };
  * Whether a machine can run this start at all: the machine it was pinned to,
  * else an unreserved one whose checkouts cover its path, else (no path) any
  * unreserved local machine. A reserved machine takes only work sent to it by
- * name, and that work waits for its room like any other.
+ * name, and that work waits for its room (roomOf).
  */
 export function canRun(start: QueueStart, d: QueueDevice): boolean {
   if (start.pinned) return d.device_id === start.pinned;

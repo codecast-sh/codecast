@@ -24,6 +24,16 @@ describe("roomOf", () => {
     expect(roomOf(dev("a"), sample({ memoryTotal: 16 * GB, memoryAvailable: 4 * GB }), NOW).state).toBe("room");
     expect(roomOf(dev("a"), sample({ memoryTotal: 16 * GB, memoryAvailable: 4 * GB - 1 }), NOW).state).toBe("full");
   });
+  test("a reserved machine has room at elevated pressure; only critical holds it back", () => {
+    // jb-m2-pro reads elevated in nine samples of ten; a named start there waited 2h20m.
+    const server = dev("server", { reserved_for: "home server" });
+    const busy = sample({ memoryTotal: 16 * GB, memoryAvailable: 3 * GB, memoryAvailableIsEstimate: true, pressure: "elevated" });
+    expect(roomOf(server, busy, NOW)).toEqual({ state: "room", free: 3 * GB });
+    expect(roomOf(server, { ...busy, pressure: "critical" }, NOW).state).toBe("full");
+    expect(roomOf(server, { ...busy, pressure: "unknown" }, NOW).state).toBe("full");
+    expect(roomOf(server, { ...busy, pressure: "normal", memoryAvailableIsEstimate: false, memoryAvailable: GB }, NOW).state).toBe("full");
+    expect(roomOf(server, busy, NOW + RESOURCE_STALE_MS).state).toBe("full");
+  });
   test("a 24 GB laptop needs a quarter free, and an estimated figure leaves it to OS pressure", () => {
     // Armen's MacBook Air: 24 GB, 10.4 GB estimated free, normal pressure, agents running.
     const laptop = sample({ memoryTotal: 24 * GB, memoryAvailable: 10.4 * GB, memoryAvailableIsEstimate: true });
