@@ -1,13 +1,13 @@
 // /priorities mounted in jsdom over a convex transport that answers by name
 // (test-helpers/missingBackend.tsx), with rows shaped like priorities.list's
-// contract (each step's linked sessions and plans). Proves: each open
-// milestone shows one state in the session language, and only Needs you and
-// New session are actions; a milestone needs you exactly when the sidebar's
-// Needs You holds one of its sessions (the inbox's live verdict wins over the
-// server's); Done and Polish milestones hidden until shown, then inline; only
-// the viewer's own priorities, the past ones folded; the ten-day strip and its
-// hover card; the legend; a double-click renames a milestone; phone and
-// desktop layouts; and the page's empty, error, behind and feature-off states. The priority's title is in
+// contract (each priority's items: sessions, tasks and plans). Proves: each
+// open item shows one state in the session language; a session item needs
+// you exactly when the sidebar's Needs You holds it (the inbox's live verdict
+// wins over the server's); a task closed in the store paints at once; only
+// the viewer's own priorities, the past ones folded; the ten-day strip and
+// its hover card; the legend; phone and desktop layouts; and the page's
+// empty, error, behind and feature-off states. The item list itself is in
+// PrioritiesLines.mount.test.tsx, the priority's title in
 // PriorityTitle.mount.test.tsx, the strips' loading and tap and the breakdown
 // in PriorityStrips.mount.test.tsx.
 // Run: cd packages/web && bun test --isolate components/priorities/PrioritiesPage.mount.test.tsx
@@ -26,28 +26,29 @@ const { useInboxStore } = await import("../../store/inboxStore");
 const { default: PrioritiesPage, NoPrioritiesYet } = await import("./PrioritiesPage");
 const { layoutForWidth } = await import("../../lib/priorityList");
 const { withLiveRanks } = await import("../../lib/priorities");
-const { DAY, HISTORY, HOUR, NOW, PL_1075, ROWS, block, days, links, listOf, mount, order, row, seedNeedsYou, sess, step, states, view } = await import("../../test-helpers/prioritiesList");
+const { HISTORY, HOUR, NOW, ROWS, block, days, listOf, mount, order, row, seedNeedsYou, sess, states, task, view } = await import("../../test-helpers/prioritiesList");
 
-test("each open milestone shows one state in the session language; only Needs you and New session are actions", async () => {
+const doneCount = (b: Element) => b.querySelector("[data-items-done]")?.textContent;
+
+test("each open item shows one state in the session language; a session's line opens it", async () => {
   const unseed = seedNeedsYou("crflow", "calib1");
   const page = await mount(view());
   try {
     expect(describeFailures(page)).toBe("");
     const b = (id: string) => block(page.container, id);
-    expect(states(b("pri-1"))).toEqual({ s1: "dormant", s2: "needs_you" });
-    expect(states(b("pri-2"))).toEqual({ s1: "dormant", s2: "dormant", s3: "start", s4: "dormant" });
-    expect(states(b("pri-3"))).toEqual({ s1: "working" });
-    // The server says "Session mapping" asks too, but the sidebar does not hold it: it sleeps.
-    expect(states(b("pri-4"))).toEqual({ s1: "needs_you", s2: "idle" });
-    expect(states(b("pri-5"))).toEqual({ s1: "start" });
-    // Needs you opens the session to answer; New session the composer. Nothing else in the box column is a link.
-    const ask = b("pri-1").querySelector('[data-milestone="s2"] [data-state-action="needs_you"]')!;
+    expect(states(b("pri-1"))).toEqual({ jx7crfl: "needs_you", jx7eval: "idle", "ct-101": "unstarted" });
+    expect(states(b("pri-3"))).toEqual({ jx7eval: "working", "ct-301": "unstarted", "ct-302": "unstarted" });
+    // The server says "Session mapping" asks too, but the sidebar does not hold it: it is idle.
+    expect(states(b("pri-4"))).toEqual({ jx7cali: "needs_you", jx7mapp: "idle" });
+    expect(states(b("pri-5"))).toEqual({ "ct-501": "unstarted" });
+    // Needs you opens the session to answer.
+    const ask = b("pri-1").querySelector('li[data-item="jx7crfl"] [data-item-link]')!;
     expect(ask.getAttribute("href")).toBe(`/conversation/${fixtureId("crflow")}`);
-    expect(b("pri-2").querySelector('[data-milestone="s3"] [data-state-action="start"]')!.getAttribute("href")).toMatch(/^\/inbox\?|compose|draft/);
-    expect(page.container.querySelectorAll("[data-state-action]")).toHaveLength(4);
-    for (const k of ["working", "dormant"]) expect(page.container.querySelector(`li[data-state="${k}"] [data-state="${k}"] [data-status-mark="${k}"]`)).not.toBeNull();
-    // No Start, Open, Resume or Answer buttons, no "in ‹session›", no session column.
-    expect(page.container.querySelector("[data-action], [data-in-session], [data-line-chips]")).toBeNull();
+    // Each session draws its inbox mark, labelled with its word.
+    expect(b("pri-3").querySelector('li[data-item="jx7eval"] [data-status-mark="working"]')).not.toBeNull();
+    expect(b("pri-1").querySelector('li[data-item="jx7crfl"] [data-item-meta]')!.textContent).toMatch(/^Needs you · /);
+    // No Start, Open, Resume or Answer buttons.
+    expect(page.container.querySelector("[data-action], [data-state-action], [data-in-session], [data-line-chips]")).toBeNull();
     expect(page.text()).not.toMatch(/\b(Resume|Answer)\b/);
   } finally {
     await page.unmount();
@@ -55,79 +56,71 @@ test("each open milestone shows one state in the session language; only Needs yo
   }
 }, 60_000);
 
-test("a session the server says asks, but the sidebar does not hold, reads idle, never Needs you and never Sleeping", async () => {
+test("a session the server says asks, but the sidebar does not hold, reads idle, never Needs you", async () => {
   // No store rows: the sidebar's Needs You is empty, whatever the server reads off the conversations.
   const page = await mount(view());
   try {
-    expect(states(block(page.container, "pri-1")).s2).toBe("idle");
-    expect(states(block(page.container, "pri-4"))).toEqual({ s1: "idle", s2: "idle" });
-    expect(page.container.querySelector('[data-state-action="needs_you"]')).toBeNull();
-    expect(block(page.container, "pri-4").querySelector('[data-milestone="s1"] [data-status-mark="idle"]')).not.toBeNull();
+    expect(states(block(page.container, "pri-1")).jx7crfl).toBe("idle");
+    expect(states(block(page.container, "pri-4"))).toEqual({ jx7cali: "idle", jx7mapp: "idle" });
+    expect(page.container.querySelector('li[data-item][data-state="needs_you"]')).toBeNull();
   } finally {
     await page.unmount();
   }
-  // Once the sidebar files it under Needs You, the milestone says so.
+  // Once the sidebar files it under Needs You, its line says so, and it sorts first.
   const unseed = seedNeedsYou("mapping");
   const again = await mount(view());
   try {
-    expect(states(block(again.container, "pri-4"))).toEqual({ s1: "idle", s2: "needs_you" });
+    expect(states(block(again.container, "pri-4"))).toEqual({ jx7mapp: "needs_you", jx7cali: "idle" });
   } finally {
     await again.unmount();
     unseed();
   }
 }, 60_000);
 
-test("Start's brief names the milestone's open tasks from the store, never a finished one, and its plan", async () => {
-  const { parseComposeLink } = await import("../../lib/composeLink");
-  const task = (k: string, short_id: string, title: string, status: string) => ({ _id: k, short_id, title, status });
-  const setTasks = (rows: ReturnType<typeof task>[]) => useInboxStore.setState({ tasks: Object.fromEntries(rows.map((t) => [t._id, t])) } as any);
-  setTasks([task("tk1", "ct-7001", "Old grader", "done"), task("tk2", "ct-7002", "Write the grader", "open")]);
-  const start = row(7, "Graders", 1, [step("s1", "Grader v2", "critical", false, { refs: [{ kind: "task", id: "ct-7001" }, { kind: "task", id: "ct-7002" }] })], {
-    plan: null,
-    links: [links("s1", [], { plan: PL_1075 })],
-  });
-  const page = await mount(view({ rows: [start] }));
-  const link = () => parseComposeLink(new URLSearchParams(block(page.container, "pri-7").querySelector('[data-state-action="start"]')!.getAttribute("href")!.split("?")[1]));
+test("a task closed in the store paints at once: its line folds into done, and closing the last critical one completes the priority", async () => {
+  answers["priorities:history"] = HISTORY;
+  answers["priorities:list"] = listOf(ROWS);
+  const { act } = React as any;
+  const setTasks = (rows: Array<{ _id: string; short_id: string; title: string; status: string; priority: string }>) => useInboxStore.setState({ tasks: Object.fromEntries(rows.map((t) => [t._id, t])) } as any);
+  const page = await mount(<PrioritiesPage />);
   try {
-    expect(link()).toEqual({
-      draft: "pri-7, milestone: Grader v2\nOpen tasks:\n- ct-7002 Write the grader\nPlan: pl-1075\nRun `cast priorities show pri-7` for current detail.",
-      task: "ct-7002", priority: "pri-7", step: "s1", plan: "pl-1075",
-    });
-    // The task closing in the store takes it out of the next Start.
-    await (React as any).act(async () => setTasks([task("tk1", "ct-7001", "Old grader", "done"), task("tk2", "ct-7002", "Write the grader", "done")]));
-    expect(link()).toEqual({
-      draft: "pri-7, milestone: Grader v2\nPlan: pl-1075\nRun `cast priorities show pri-7` for current detail.",
-      priority: "pri-7", step: "s1", plan: "pl-1075",
-    });
+    await page.waitFor(() => !!page.container.querySelector('li[data-priority="pri-3"]'));
+    const b = () => block(page.container, "pri-3");
+    expect(doneCount(b())).toBeUndefined();
+    // The low one closes: it leaves the open lines for "1 done"; the priority stays.
+    await act(async () => setTasks([{ _id: "tk302", short_id: "ct-302", title: "Grader budget", status: "done", priority: "low" }]));
+    expect(Object.keys(states(b()))).toEqual(["jx7eval", "ct-301"]);
+    expect(doneCount(b())).toBe("1 done");
+    // Its one critical task closes: the priority is done, in the Completed timeline.
+    await act(async () => setTasks([
+      { _id: "tk302", short_id: "ct-302", title: "Grader budget", status: "done", priority: "low" },
+      { _id: "tk301", short_id: "ct-301", title: "Deploy drops the eval job", status: "done", priority: "high" },
+    ]));
+    expect(order(page.container)).not.toContain("pri-3");
+    expect(page.container.querySelector('[data-timeline-entry="pri-3"]')).not.toBeNull();
   } finally {
     await page.unmount();
     useInboxStore.setState({ tasks: {} } as any);
   }
 }, 60_000);
 
-test("the sidebar's verdict is final: a teammate's session it holds under Needs You makes the milestone Needs you, and its row agrees", async () => {
-  // A teammate's session on the viewer's milestone, asking the viewer (a decision addressed to them): the sidebar holds it.
-  const r = row(30, "Shared work", 1, [step("s1", "Pair on the grader", "critical")], { links: [links("s1", [sess("mate1", "Sam's grader session", "needs_you", 1, { mine: false }), sess("own1", "My grader work", "working", 0)])] });
+test("the sidebar's verdict is final: a teammate's session it holds under Needs You reads Needs you on the viewer's priority", async () => {
+  // A teammate's session on the viewer's priority, asking the viewer (a decision addressed to them): the sidebar holds it.
+  const r = row(30, "Shared work", 1, [sess("mate1", "Sam's grader session", "needs_you", 1, { mine: false, started_by_viewer: false }), sess("own1", "My grader work", "working", 0)]);
   const unseed = seedNeedsYou("mate1");
-  const { act } = React as any;
   try {
     const page = await mount(view({ rows: [r] }));
     const b = block(page.container, "pri-30");
-    expect(states(b)).toEqual({ s1: "needs_you" });
-    expect(b.querySelector('[data-state-action="needs_you"]')!.getAttribute("href")).toBe(`/conversation/${fixtureId("mate1")}`);
-    await act(async () => { (b.querySelector('[data-milestone="s1"] [role=button]') as HTMLElement).click(); });
-    expect(b.querySelector(`[data-session-row="${fixtureId("mate1")}"]`)!.getAttribute("data-state")).toBe("needs_you");
+    expect(states(b)).toEqual({ jx7mate: "needs_you", jx7own1: "working" });
+    expect(b.querySelector('li[data-item="jx7mate"] [data-item-link]')!.getAttribute("href")).toBe(`/conversation/${fixtureId("mate1")}`);
     await page.unmount();
   } finally {
     unseed();
   }
-  // Not in the store: the server's needs_you is the teammate's own ask, and their milestone reads it as it would the viewer's.
+  // Not in the store: the server's needs_you is the teammate's own ask, and it reads as the viewer's would.
   const page = await mount(view({ rows: [r] }));
   try {
-    const b = block(page.container, "pri-30");
-    expect(states(b)).toEqual({ s1: "needs_you" });
-    await act(async () => { (b.querySelector('[data-milestone="s1"] [role=button]') as HTMLElement).click(); });
-    expect(b.querySelector(`[data-session-row="${fixtureId("mate1")}"]`)!.getAttribute("data-state")).toBe("needs_you");
+    expect(states(block(page.container, "pri-30"))).toEqual({ jx7mate: "needs_you", jx7own1: "working" });
   } finally {
     await page.unmount();
   }
@@ -139,36 +132,17 @@ test("Needs you follows the sidebar's inbox scope: under Team scope a session ou
   try {
     setScope("mine");
     let page = await mount(view());
-    expect(states(block(page.container, "pri-1")).s2).toBe("needs_you");
+    expect(states(block(page.container, "pri-1")).jx7crfl).toBe("needs_you");
     await page.unmount();
-    // Team scope, whose inbox (the server's team set) holds another session: the sidebar's Needs You lacks this one, and the milestone says so.
+    // Team scope, whose inbox (the server's team set) holds another session: the sidebar's Needs You lacks this one, and the line says so.
     setScope("team");
     useInboxStore.setState({ teamInboxIds: new Set([fixtureId("someoneelse")]), teamInboxIdSnapshot: { team_id: TEAM_ID } } as any);
     page = await mount(view());
-    expect(states(block(page.container, "pri-1")).s2).toBe("idle");
+    expect(states(block(page.container, "pri-1")).jx7crfl).toBe("idle");
     await page.unmount();
   } finally {
     setScope("mine");
     useInboxStore.setState({ teamInboxIds: new Set(), teamInboxIdSnapshot: null } as any);
-    unseed();
-  }
-}, 60_000);
-
-test("a hosted conversation that ended on a stop is the sidebar's Couldn't finish, not Needs you", async () => {
-  const unseed = seedNeedsYou("crflow");
-  const hosted = (stop: string | null) => useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [fixtureId("crflow")]: { ...s.sessions[fixtureId("crflow")], agent_type: "codecast", hosted_stop: stop } } }));
-  try {
-    // Waiting on the person after an ordinary turn: Needs you.
-    hosted(null);
-    let page = await mount(view());
-    expect(states(block(page.container, "pri-1")).s2).toBe("needs_you");
-    await page.unmount();
-    // The assistant's turn stopped on an error: the person owes no reply, and the milestone does not say they do.
-    hosted("error");
-    page = await mount(view());
-    expect(states(block(page.container, "pri-1")).s2).not.toBe("needs_you");
-    await page.unmount();
-  } finally {
     unseed();
   }
 }, 60_000);
@@ -178,8 +152,10 @@ test("the inbox's live verdict for a session the store holds wins over the serve
   useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [fixtureId("crflow")]: { _id: fixtureId("crflow"), title: "Change requests flow design", message_count: 4, updated_at: NOW, inbox_dismissed_at: NOW } } }));
   const page = await mount(view());
   try {
-    // Its only session dismissed (done), the milestone has nobody on it: New session.
-    expect(states(block(page.container, "pri-1"))).toEqual({ s1: "dormant", s2: "start" });
+    // Dismissed (Closed), it folds with the done items.
+    const b = block(page.container, "pri-1");
+    expect(states(b)).toEqual({ jx7eval: "idle", "ct-101": "unstarted" });
+    expect(doneCount(b)).toBe("2 done");
   } finally {
     await page.unmount();
     useInboxStore.setState((s: any) => {
@@ -189,12 +165,12 @@ test("the inbox's live verdict for a session the store holds wins over the serve
   }
 }, 60_000);
 
-test("a blocked session in someone else's inbox never needs you: a milestone's Needs you is your sidebar's Needs You", async () => {
+test("a blocked session in someone else's inbox never needs you: a line's Needs you is your sidebar's Needs You", async () => {
   // The server reads pri-1's ask off its blocked pin; under the owners model the session is a teammate's (its card goes to them), so your inbox does not hold it.
   useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [fixtureId("crflow")]: { _id: fixtureId("crflow"), title: "Change requests flow design", message_count: 4, status: "completed", updated_at: NOW - 10 * 60_000, last_turn_at: NOW - 11 * 60_000, owners_model: true, owned_by_me: false, implicit_owner: "someone-else", thread_state_status: "blocked", thread_state_at: NOW - 10 * 60_000 } } }));
   const page = await mount(view());
   try {
-    expect(states(block(page.container, "pri-1")).s2).not.toBe("needs_you");
+    expect(states(block(page.container, "pri-1")).jx7crfl).not.toBe("needs_you");
   } finally {
     await page.unmount();
     useInboxStore.setState((s: any) => {
@@ -220,7 +196,7 @@ test("a session nested under a Needs You lead still waits on you, as the sidebar
     expect(placed.needsInput.map((r) => r._id)).toContain(lead);
     expect(placed.needsInput.map((r) => r._id)).not.toContain(fixtureId("crflow"));
     expect(placed.subsByParent.get(lead)?.map((r) => r._id)).toContain(fixtureId("crflow"));
-    expect(states(block(page.container, "pri-1")).s2).toBe("needs_you");
+    expect(states(block(page.container, "pri-1")).jx7crfl).toBe("needs_you");
   } finally {
     await page.unmount();
     useInboxStore.setState((s: any) => {
@@ -230,96 +206,9 @@ test("a session nested under a Needs You lead still waits on you, as the sidebar
   }
 }, 60_000);
 
-const setShow = (show: { show_done?: boolean; show_polish?: boolean } | undefined) => (React as any).act(async () => {
-  useInboxStore.setState((s: any) => ({ clientState: { ...s.clientState, ui: { ...s.clientState.ui, priorities_view: show } } }));
-});
-const drawn = (b: Element) => [...b.querySelectorAll("li[data-milestone]")].map((li) => li.getAttribute("data-milestone"));
-
-test("Done and Polish milestones are not drawn until the Filter menu shows them; then inline, after the open ones: polish open then done, then done critical", async () => {
-  const r = row(11, "Sections", 1, [
-    step("s1", "Open one", "critical"),
-    step("s2", "Landed one", "critical", true, { done_at: NOW - DAY }),
-    step("s3", "Landed two", "critical", true, { done_at: NOW - 2 * DAY }),
-    step("p1", "Polish done", "polish", true),
-    step("p2", "Polish open", "polish"),
-  ], { links: [] });
-  const page = await mount(view({ rows: [r] }));
-  try {
-    const b = block(page.container, "pri-11");
-    expect(states(b)).toEqual({ s1: "start" });
-    // No section heads at all: what is hidden is named on the Filter menu's Show rows.
-    expect(b.querySelector("[data-section], [data-section-open], [data-sections]")).toBeNull();
-    await setShow({ show_polish: true });
-    expect(drawn(b)).toEqual(["s1", "p2", "p1"]);
-    expect(states(b)).toEqual({ s1: "start", p1: "done", p2: "start" });
-    await setShow({ show_polish: true, show_done: true });
-    expect(drawn(b)).toEqual(["s1", "p2", "p1", "s2", "s3"]);
-    expect(b.querySelector('[data-milestone="s2"] [data-status-mark="done"]')).not.toBeNull();
-    await setShow({ show_done: true });
-    expect(drawn(b)).toEqual(["s1", "s2", "s3"]);
-  } finally {
-    await setShow(undefined);
-    await page.unmount();
-  }
-}, 60_000);
-
-test("needs you outranks done: a done milestone whose session asks is drawn with the open ones until the ask is answered, then hidden with Done", async () => {
-  const r = row(12, "Landed but asking", 1, [
-    step("s1", "Open one", "critical"),
-    step("s2", "Landed, still asking", "critical", true, { done_at: NOW - DAY }),
-    step("s3", "Landed two", "critical", true, { done_at: NOW - 2 * DAY }),
-  ], { links: [links("s2", [sess("relpipe", "Codecast release pipeline", "needs_you", 1)])] });
-  const unseed = seedNeedsYou("relpipe");
-  const page = await mount(view({ rows: [r] }));
-  try {
-    const b = block(page.container, "pri-12");
-    expect(drawn(b)).toEqual(["s1", "s2"]);
-    expect(states(b)).toEqual({ s1: "start", s2: "needs_you" });
-    expect(b.querySelector('[data-milestone="s2"] [data-state-action="needs_you"]')!.getAttribute("href")).toBe(`/conversation/${fixtureId("relpipe")}`);
-    // Answered: the inbox no longer holds it as asking, and it is a done milestone like the rest.
-    await (React as any).act(async () => { unseed(); });
-    await page.waitFor(() => drawn(b).length === 1, 2000);
-    expect(drawn(b)).toEqual(["s1"]);
-    await setShow({ show_done: true });
-    expect(drawn(b)).toEqual(["s1", "s2", "s3"]);
-  } finally {
-    unseed();
-    await setShow(undefined);
-    await page.unmount();
-  }
-}, 60_000);
-
-test("a polish milestone that needs you is drawn with the open ones, Polish hidden or not; answered, it goes with the polish", async () => {
-  const r = row(13, "Polish asking", 1, [
-    step("s1", "Open one", "critical"),
-    step("p1", "Polish asking", "polish"),
-    step("p2", "Polish done", "polish", true),
-    step("p3", "Polish open", "polish"),
-  ], { links: [links("p1", [sess("polq", "Polish question", "needs_you", 1)])] });
-  const unseed = seedNeedsYou("polq");
-  const page = await mount(view({ rows: [r] }));
-  try {
-    const b = block(page.container, "pri-13");
-    expect(drawn(b)).toEqual(["s1", "p1"]);
-    expect(states(b)).toEqual({ s1: "start", p1: "needs_you" });
-    await setShow({ show_polish: true });
-    expect(drawn(b)).toEqual(["s1", "p1", "p3", "p2"]);
-    // Answered: it takes its place among the open polish.
-    await (React as any).act(async () => { unseed(); });
-    await page.waitFor(() => states(b).p1 !== "needs_you", 2000);
-    expect(drawn(b)).toEqual(["s1", "p1", "p3", "p2"]);
-    await setShow(undefined);
-    expect(drawn(b)).toEqual(["s1"]);
-  } finally {
-    unseed();
-    await setShow(undefined);
-    await page.unmount();
-  }
-}, 60_000);
-
-test("a teammate's priorities follow the viewer's own under their name; each person's past ones fold into one line, offering no New session; finished ones are the timeline's", async () => {
-  const theirs = row(20, "A teammate's priority", 1, [step("s1", "Their milestone", "critical")], { mine: false, user_id: "someone-else", owner: "Sam Teammate", person_pos: null, ai_rank: null, rank_source: null, links: [] });
-  const parked = row(7, "A parked idea", null, [step("s1", "Think it over", "critical")], { status: "set_aside", links: [] });
+test("a teammate's priorities follow the viewer's own under their name; each person's past ones fold into one line; finished ones are the timeline's", async () => {
+  const theirs = row(20, "A teammate's priority", 1, [task("ct-2001", "Their task", "open", "high")], { mine: false, user_id: "someone-else", owner: "Sam Teammate", person_pos: null, ai_rank: null, rank_source: null });
+  const parked = row(7, "A parked idea", null, [task("ct-701", "Think it over", "open", "high")], { status: "set_aside" });
   const page = await mount(view({ rows: [...ROWS, parked, theirs] }));
   const { act } = React as any;
   try {
@@ -332,28 +221,17 @@ test("a teammate's priorities follow the viewer's own under their name; each per
     await act(async () => { past.click(); });
     expect(order(page.container)).toEqual(["pri-1", "pri-2", "pri-3", "pri-4", "pri-5", "pri-7", "pri-20"]);
     expect(block(page.container, "pri-7").querySelector("[data-past]")!.textContent).toBe("Set aside");
+    // A past priority still lists its items.
+    expect(states(block(page.container, "pri-7"))).toEqual({ "ct-701": "unstarted" });
     // The done one is in the Completed timeline, with its Done pill and its owner's face (a teammate is on the page).
     const done = page.container.querySelector('[data-timeline-entry="pri-6"]')!;
     expect(done.querySelector("[data-done-pill]")!.textContent).toBe("Done");
     expect(done.querySelector("[data-face]")!.getAttribute("data-face")).toBe("You");
     // No filter bar, Waiting on you, stats line or column heads.
     expect(page.container.querySelector("[data-filters], [data-waiting], [data-stats], h2")).toBeNull();
-    expect(page.text()).not.toMatch(/Critical|landed|Today/);
+    expect(page.text()).not.toMatch(/landed|Today/);
   } finally {
     await page.unmount();
-  }
-  // A past priority's open milestone with nobody on it is a quiet mark, not New session.
-  const old = row(21, "Set aside", null, [step("s1", "Never started", "critical")], { status: "set_aside", links: [] });
-  const page2 = await mount(view({ rows: [old] }));
-  try {
-    await act(async () => { (page2.container.querySelector("[data-past-toggle]") as HTMLElement).click(); });
-    expect(states(block(page2.container, "pri-21"))).toEqual({ s1: "none" });
-    // No mark at all: the box column stays, empty.
-    const box = block(page2.container, "pri-21").querySelector('[data-milestone="s1"] [data-state="none"]')!;
-    expect(box.childElementCount).toBe(0);
-    expect(box.className).toContain("size-6");
-  } finally {
-    await page2.unmount();
   }
 }, 60_000);
 
@@ -410,80 +288,6 @@ test("the ? in the page header opens the shared icon legend with Priorities firs
   }
 }, 60_000);
 
-test("a double-click on a milestone's title never changes whether its row is open; a single click, Space and Enter toggle it", async () => {
-  useInboxStore.getState().syncTable("priorities", ROWS as any);
-  const page = await mount(view());
-  const { act } = React as any;
-  const line = () => block(page.container, "pri-3").querySelector('[data-milestone="s1"]')!;
-  const title = () => line().querySelector("[data-milestone-title]") as HTMLElement;
-  const button = () => line().querySelector("[role=button]") as HTMLElement;
-  const expanded = () => button().getAttribute("aria-expanded");
-  const fire = async (type: string, detail: number) => act(async () => { title().dispatchEvent(new (window as any).MouseEvent(type, { bubbles: true, detail })); });
-  /** The browser's sequence for a double-click: click (detail 1), click (detail 2), dblclick. */
-  const doubleClick = async () => { await fire("click", 1); await fire("click", 2); await fire("dblclick", 2); };
-  const escape = async () => act(async () => { line().querySelector("[data-rename-input]")!.dispatchEvent(new (window as any).KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
-  try {
-    // Starting closed: still closed, the rename showing.
-    expect(expanded()).toBe("false");
-    await doubleClick();
-    expect(expanded()).toBe("false");
-    expect(line().querySelector("[data-rename-input]")).not.toBeNull();
-    await escape();
-    // A plain single click toggles at once.
-    await fire("click", 1);
-    expect(expanded()).toBe("true");
-    // Starting open: still open, the rename showing.
-    await doubleClick();
-    expect(expanded()).toBe("true");
-    expect(line().querySelector("[data-rename-input]")).not.toBeNull();
-    await escape();
-    // From the keyboard the row is a button: Space toggles it as Enter does, and does not scroll the page.
-    const press = async (key: string) => {
-      const e = new (window as any).KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
-      await act(async () => { button().dispatchEvent(e); });
-      return e.defaultPrevented;
-    };
-    expect(await press(" ")).toBe(true);
-    expect(expanded()).toBe("false");
-    expect(await press("Enter")).toBe(true);
-    expect(expanded()).toBe("true");
-  } finally {
-    await page.unmount();
-    useInboxStore.getState().syncTable("priorities", ROWS as any);
-  }
-}, 60_000);
-
-test("a double-click on a milestone's title renames it in place: Enter saves, Escape takes it back", async () => {
-  useInboxStore.getState().syncTable("priorities", ROWS as any);
-  const page = await mount(view());
-  const { act } = React as any;
-  const title = () => block(page.container, "pri-3").querySelector('[data-milestone="s1"] [data-milestone-title]') as HTMLElement;
-  const input = () => block(page.container, "pri-3").querySelector("[data-rename-input]") as HTMLInputElement;
-  // Ending a rename by key puts focus back on the row on the next task (controls.tsx returnFocus); let it land before the next double-click, as any person's would.
-  const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
-  try {
-    await act(async () => { title().dispatchEvent(new (window as any).MouseEvent("dblclick", { bubbles: true })); });
-    await act(async () => {
-      input().value = "Deploy drops the eval job for good";
-      input().dispatchEvent(new (window as any).KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    });
-    expect(input()).toBeNull();
-    await settle();
-    const renamed = (Object.values(useInboxStore.getState().priorities) as any[]).find((r) => r.short_id === "pri-3");
-    expect(renamed.steps[0].title).toBe("Deploy drops the eval job for good");
-    await act(async () => { title().dispatchEvent(new (window as any).MouseEvent("dblclick", { bubbles: true })); });
-    await act(async () => {
-      input().value = "Something else";
-      input().dispatchEvent(new (window as any).KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    });
-    expect(input()).toBeNull();
-    await settle();
-  } finally {
-    await page.unmount();
-    useInboxStore.getState().syncTable("priorities", ROWS as any);
-  }
-}, 60_000);
-
 test("phone, Daylight and desktop: the list's own width picks the layout", async () => {
   // A 402px phone's list is ~370px; Daylight's 947px window beside the inbox leaves ~550px; a 1280px desktop ~840px.
   expect([layoutForWidth(370), layoutForWidth(550), layoutForWidth(840)]).toEqual(["phone", "wide", "wide"]);
@@ -492,11 +296,13 @@ test("phone, Daylight and desktop: the list's own width picks the layout", async
   const phone = await mount(view({ layout: "phone" }));
   try {
     expect(describeFailures(phone)).toBe("");
-    // Titles wrap to two lines; rows keep the desktop's 32px on a mouse and are 44px under a coarse pointer; the rank is no drag handle.
+    // Titles wrap to two lines; item lines keep 28px on a mouse and are 44px under a coarse pointer; the rank is no drag handle.
     expect(block(phone.container, "pri-1").querySelector("[data-priority-title]")!.className).toContain("line-clamp-2");
-    for (const li of phone.container.querySelectorAll("li[data-milestone]")) {
-      for (const c of ["min-h-8", "[@media(pointer:coarse)]:min-h-11"]) expect(li.querySelector("[role=button]")!.className.split(" ")).toContain(c);
-      expect(li.querySelector("[data-milestone-title]")!.className).toContain("line-clamp-2");
+    const lines = phone.container.querySelectorAll("li[data-item]");
+    expect(lines.length).toBeGreaterThan(0);
+    for (const li of lines) {
+      for (const c of ["min-h-7", "[@media(pointer:coarse)]:min-h-11"]) expect(li.className.split(" ")).toContain(c);
+      expect(li.querySelector("[data-item-title]")!.className).toContain("line-clamp-2");
     }
     expect(phone.container.querySelector("[data-rank-handle]")).toBeNull();
   } finally {
@@ -562,7 +368,7 @@ test("the pin line paints at once for a conversation seen before, and never show
   const { PriorityPinLineView } = await import("./PriorityPinLine");
   const A = fixtureId("pinconva");
   const B = fixtureId("pinconvb");
-  const line = (title: string) => ({ short_id: "pri-1", title, rank: 1, critical_done: 1, critical_total: 2, step_title: null });
+  const line = (title: string) => ({ short_id: "pri-1", title, rank: 1, critical_done: 1, critical_total: 2 });
   let show: (id: string) => void = () => {};
   function Probe() {
     const [id, setId] = React.useState(A);
@@ -651,8 +457,3 @@ test("a missing backend paints the cached rows, or reads as an error on a cold c
     await due.unmount();
   }
 }, 60_000);
-
-// A priority with one of every kind of link: its milestone names a task and a
-// pull request, its sessions sit on a branch, a deploy shipped its task, and
-// its line carries a plan.
-

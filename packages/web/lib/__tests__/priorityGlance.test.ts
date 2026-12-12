@@ -2,6 +2,8 @@
 // priorities under each, and the helping-on list.
 // Run: bun test lib/__tests__/priorityGlance.test.ts
 import { describe, expect, test } from "bun:test";
+import type { PriorityItem, PrioritySessionState } from "@codecast/shared/contracts/priorities";
+import { itemStateOfSession } from "@codecast/shared/contracts/priorityDerive";
 import type { PriorityRow } from "../priorities";
 import type { DrawnMark } from "../../store/inboxMark";
 import { activeUnder, foldAll, headingKeys, helpingOn, helpingTitle, isAllFolded, toggleFold, visibleItems } from "../priorityGlance";
@@ -10,14 +12,14 @@ import { focusStops, type NavItem } from "../priorityNav";
 
 const NOW = Date.now();
 const HOUR = 3_600_000;
-const step = (key: string, over: Record<string, unknown> = {}) => ({ key, title: `Step ${key}`, tier: "critical" as const, tier_set_by: "pass" as const, refs: [], done: false, ...over });
-const session = (id: string, state: string, over: Record<string, unknown> = {}) => ({ short_id: id, conversation_id: `conv-${id}`, title: `Session ${id}`, state, mine: true, workflow: false, why: ["mapped" as const], last_active_at: NOW - HOUR, ...over });
-const link = (key: string, sessions: unknown[] = []) => ({ key, sessions, sessions_more: 0, plan: null, part_of: [], looks_done: false, correction_pending: false });
+const session = (id: string, state: PrioritySessionState, over: Record<string, unknown> = {}): PriorityItem => ({
+  kind: "session", id: `conv-${id}`, short_id: id, title: `Session ${id}`, state: itemStateOfSession(state), session_state: state, mine: true, started_by_viewer: false, last_active_at: NOW - HOUR, ...over,
+} as PriorityItem);
 
 function row(short_id: string, over: Record<string, unknown> = {}): PriorityRow {
   return {
     _id: `id-${short_id}`, short_id, title: `Title ${short_id}`, summary: "", status: "active", rank: 1, person_pos: null, ai_rank: null, rank_source: "ai",
-    status_set_by: "pass", serves: null, steps: [], counts: { critical_done: 0, critical_total: 0 }, workspace: "team:a", user_id: "me", owner: "Jason Benn",
+    status_set_by: "pass", serves: null, steps: [], items: [], counts: { critical_done: 0, critical_total: 0 }, workspace: "team:a", user_id: "me", owner: "Jason Benn",
     owner_image: null, mine: true, first_seen_at: 0, last_active_at: 0, done_at: null, session_count: 0, session_count_more: false, sessions: [],
     correction_pending: false, ...over,
   } as PriorityRow;
@@ -91,7 +93,7 @@ describe("folds of headings not drawn", () => {
     expect(collapsed).toContain("ws:team:a");
     expect(after.some((i) => i.key === "ws:team:a")).toBe(false);
     expect(visibleItems(after, new Set(collapsed)).map((i) => i.key)).toEqual(["ws:team:a/person:me", "ws:team:a/person:u2"]);
-    expect(focusStops(after, { folded: new Set(collapsed), compact: true, milestonesOf: () => [] }).map((s) => s.key))
+    expect(focusStops(after, { folded: new Set(collapsed), compact: true, itemsOf: () => [] }).map((s) => s.key))
       .toEqual(["head:ws:team:a/person:me", "head:ws:team:a/person:u2"]);
   });
   test("all folded counts only the headings drawn; Expand all then shows the rows", () => {
@@ -104,7 +106,7 @@ describe("folds of headings not drawn", () => {
   test("a row whose under names an undrawn folded key stays visible", () => {
     const items: NavItem[] = [item(row("x1"), ["ws:gone"])];
     expect(visibleItems(items, new Set(["ws:gone"])).map((i) => i.key)).toEqual(["x1"]);
-    expect(focusStops(items, { folded: new Set(["ws:gone"]), compact: true, milestonesOf: () => [] }).map((s) => s.key)).toEqual(["row:x1"]);
+    expect(focusStops(items, { folded: new Set(["ws:gone"]), compact: true, itemsOf: () => [] }).map((s) => s.key)).toEqual(["row:x1"]);
   });
 });
 
@@ -115,10 +117,10 @@ describe("activeUnder", () => {
   const items: SectionItem[] = [
     sec("ws:a", 3),
     sec("ws:a/person:me"),
-    r("m1", ["ws:a", "ws:a/person:me"], { steps: [step("s1")], links: [link("s1", [session("a", "needs_you", { mine: false })])] }),
+    r("m1", ["ws:a", "ws:a/person:me"], { items: [session("a", "needs_you", { mine: false })] }),
     r("m2", ["ws:a", "ws:a/person:me"], { status: "done" }),
     sec("ws:a/person:u-ashot"),
-    r("a1", ["ws:a", "ws:a/person:u-ashot"], { ...ashot, steps: [step("s1"), step("s2")], links: [link("s1", [session("b", "working")]), link("s2", [session("c", "dormant")])] }),
+    r("a1", ["ws:a", "ws:a/person:u-ashot"], { ...ashot, items: [session("b", "working"), session("c", "dormant")] }),
     r("a2", ["ws:a", "ws:a/person:u-ashot"], ashot),
   ];
   test("a heading with no count gets its active rows'; one with a count is left alone", () => {
@@ -131,49 +133,47 @@ describe("helpingOn", () => {
   const mine = { started_by_viewer: true };
   const teammate = (short_id: string, over: Record<string, unknown> = {}) => row(short_id, { user_id: "u-ashot", owner: "Ashot", mine: false, ...over });
   const rows: PriorityRow[] = [
-    // Rank 2: an idle one and a working one, the working one also on a second milestone.
-    teammate("t2", {
-      rank: 2, title: "Beta",
-      steps: [step("s1"), step("s2"), step("s3", { dropped: true })],
-      links: [link("s1", [session("idle", "idle", mine), session("both", "working", mine)]), link("s2", [session("both", "working", mine)]), link("s3", [session("dropped", "working", mine)])],
-    }),
-    // Rank 1, via mapped_links (past the list's budget): one asking (by the inbox's verdict), one closed, one not started by the viewer.
-    teammate("t1", {
-      rank: 1, title: "Alpha",
-      steps: [step("s1")],
-      mapped_links: [link("s1", [session("ask", "idle", mine), session("closed", "killed", mine), session("theirs", "working", { mine: false })])],
-    }),
+    // Rank 2: an idle one and a working one.
+    teammate("t2", { rank: 2, title: "Beta", items: [session("idle", "idle", mine), session("both", "working", mine)] }),
+    // Rank 1: one asking (by the inbox's verdict), one closed, one not started by the viewer.
+    teammate("t1", { rank: 1, title: "Alpha", items: [session("ask", "idle", mine), session("closed", "killed", mine), session("theirs", "working", { mine: false })] }),
     // Rank 1 too, a later title: sleeping.
-    teammate("t3", { rank: 1, title: "Gamma", steps: [step("s1")], links: [link("s1", [session("sleep", "dormant", mine)])] }),
+    teammate("t3", { rank: 1, title: "Gamma", items: [session("sleep", "dormant", mine)] }),
     // Left out: a stashed one, the viewer's own, a past one, a hidden workspace's.
-    teammate("st", { rank: 1, title: "Stash", steps: [step("s1")], links: [link("s1", [session("stashed", "working", mine)])] }),
-    row("own", { steps: [step("s1")], links: [link("s1", [session("own", "working", mine)])] }),
-    teammate("past", { status: "done", steps: [step("s1")], links: [link("s1", [session("past", "working", mine)])] }),
-    teammate("hid", { workspace: "team:hidden", steps: [step("s1")], links: [link("s1", [session("hid", "working", mine)])] }),
+    teammate("st", { rank: 1, title: "Stash", items: [session("stashed", "working", mine)] }),
+    row("own", { items: [session("own", "working", mine)] }),
+    teammate("past", { status: "done", items: [session("past", "working", mine)] }),
+    teammate("hid", { workspace: "team:hidden", items: [session("hid", "working", mine)] }),
   ];
   // conv-sleep's inbox draws a needs-you glyph it does not count for the viewer (it waits on someone else): its state reads
-  // sleeping, but its line draws the needs-you mark, so it sorts with the asks.
+  // idle, but its line draws the needs-you mark, so it sorts with the asks.
   const live = (id: string): DrawnMark | undefined =>
     id === "conv-ask" ? { mark: "needs_you", asks: true, target: "conv-lead" }
     : id === "conv-sleep" ? { mark: "needs_you", asks: false, target: id }
     : id === "conv-stashed" ? { mark: "stashed", asks: false, target: id } : undefined;
 
-  test("the viewer's live sessions on teammates' active priorities, by the mark drawn then rank then title, each once", () => {
+  test("the viewer's live sessions on teammates' active priorities, by the mark drawn then rank then title", () => {
     const list = helpingOn(rows, ["team:hidden"], live);
-    expect(list.map((x) => [x.session.short_id, x.row.short_id, x.step.key])).toEqual([
-      ["ask", "t1", "s1"],
-      ["sleep", "t3", "s1"],
-      ["both", "t2", "s1"],
-      ["idle", "t2", "s1"],
+    expect(list.map((x) => [x.session.short_id, x.row.short_id])).toEqual([
+      ["ask", "t1"],
+      ["sleep", "t3"],
+      ["both", "t2"],
+      ["idle", "t2"],
     ]);
-    expect(list[1].session.state).toBe("dormant");
+    expect(list[0].session.state).toBe("needs_you");
+    expect(list[1].session.state).toBe("idle");
     // The live overlay rides along: it opens where the answer is.
     expect(list[0].session.href).toBe("/conversation/conv-lead");
   });
 
+  test("a session on two of the rows is listed once", () => {
+    const twice = [teammate("a", { rank: 1, items: [session("dup", "working", mine)] }), teammate("b", { rank: 2, items: [session("dup", "working", mine)] })];
+    expect(helpingOn(twice, [], () => undefined).map((x) => [x.session.short_id, x.row.short_id])).toEqual([["dup", "a"]]);
+  });
+
   test("a finished session is not listed: one the inbox draws Done, or one whose own state is done", () => {
-    const helped = (state: string, drawn?: DrawnMark) =>
-      helpingOn([teammate("f", { steps: [step("s1")], links: [link("s1", [session("fin", state, mine)])] })], [], () => drawn).map((x) => x.session.short_id);
+    const helped = (state: PrioritySessionState, drawn?: DrawnMark) =>
+      helpingOn([teammate("f", { items: [session("fin", state, mine)] })], [], () => drawn).map((x) => x.session.short_id);
     expect(helped("working")).toEqual(["fin"]);
     expect(helped("working", { mark: "done", asks: false, target: "conv-fin" })).toEqual([]);
     expect(helped("working", { mark: "killed", asks: false, target: "conv-fin" })).toEqual([]);
@@ -189,12 +189,13 @@ describe("helpingOn", () => {
 });
 
 describe("words", () => {
-  test("a helping item's title names its priority, milestone and session, ending with the word its mark says", () => {
+  test("a helping item's title names its priority and session, ending with the word its mark says", () => {
     const r = row("p9", { title: "Ship it" });
-    const s = { ...session("x", "working"), title: "Fix the bug", target: "conv-x", href: "/conversation/conv-x" };
-    const title = (over: Record<string, unknown>) => helpingTitle({ row: r, step: step("s1", { title: "Land" }) as any, session: { ...s, ...over } as any });
-    expect(title({})).toBe("Ship it — Land — Fix the bug — Working");
-    expect(title({ state: "dormant", mark: "needs_you" })).toBe("Ship it — Land — Fix the bug — Needs you");
-    expect(title({ state: "dormant" })).toBe("Ship it — Land — Fix the bug — Sleeping");
+    const s = { ...session("x", "working"), title: "Fix the bug", href: "/conversation/conv-x" };
+    const title = (over: Record<string, unknown>) => helpingTitle({ row: r, session: { ...s, ...over } as any });
+    expect(title({})).toBe("Ship it — Fix the bug — Working");
+    expect(title({ session_state: "dormant", mark: "needs_you" })).toBe("Ship it — Fix the bug — Needs you");
+    expect(title({ session_state: "dormant" })).toBe("Ship it — Fix the bug — Sleeping");
+    expect(title({ session_state: "done", shipped: true })).toBe("Ship it — Fix the bug — Shipped");
   });
 });
