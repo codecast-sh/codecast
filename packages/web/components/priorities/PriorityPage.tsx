@@ -2,18 +2,16 @@
 // /priorities/pri-N: one priority's own page, the thing a reference opens and
 // Share sends. It is the list's row made bigger: the title (the owner
 // double-clicks it to rename), ten days of typing across the page with a date
-// under each, the priority's plan once, then its milestones in one list by
-// state with no Done or Polish sections, every one expanded and its sessions
-// unfolded (components/priorities/PriorityBlock Milestones `expand`), and the
-// owner's corrections to the pass when there are any. The
+// under each, then every item in one flat list, best first, its done ones
+// folded (components/priorities/Items), and the owner's corrections to the
+// pass when there are any. The
 // row is the store's (priorityDetails, fed from priorities.show); typing per
 // day is an enrichment read beside it, as on the list. The owner's controls
 // are the list's (components/priorities/controls): Correct… and ⋯ beside
-// Share, each milestone's ⋯, each session's ⋯ in an open milestone, and a
-// delete on each correction.
+// Share, each session's ⋯, and a delete on each correction.
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, ArrowLeft, Map as MapIcon, PencilLine, Target, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, PencilLine, Target, X } from "lucide-react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import type { PriorityHistory } from "@codecast/shared/contracts/priorities";
 import type { PriorityView } from "../../lib/priorityDetail";
@@ -22,8 +20,6 @@ import { usePriorityDetail, useSyncPriorityDetail } from "../../hooks/usePriorit
 import { usePriorityModel } from "../../hooks/usePriorityModels";
 import { useSidebarFocusId } from "../../hooks/useSidebarFocusId";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
-import { useInboxStore } from "../../store/inboxStore";
-import { sessionPriorityOf } from "../../store/priorityOrder";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { useSearchParams } from "next/navigation";
 import { Mark } from "../Mark";
@@ -34,7 +30,8 @@ import { PageFrame } from "../ui/page-header";
 import { pastBadge, priorityHref } from "../../lib/priorities";
 import { LIST_DAYS, lastDays, localDayKey } from "../../lib/priorityList";
 import { DayStrip } from "./parts";
-import { Milestones, PriorityTitleInput } from "./PriorityBlock";
+import { PriorityTitleInput } from "./PriorityBlock";
+import { ItemList } from "./Items";
 import { OwnerFace } from "./PriorityRef";
 import { CorrectPopover, PriorityMenu } from "./controls";
 import { usePriorityWrites } from "../../hooks/usePriorities";
@@ -66,15 +63,11 @@ export default function PriorityPage({ id }: { id: string }) {
 
 function PriorityBody({ row }: { row: PriorityView }) {
   const now = useCoarseNow(30_000);
-  // Opened at a milestone (`?milestone=`): that milestone in view. Opened at a session (`?session=`, a card's
-  // priority chip): its row highlighted and in view, in whichever milestone holds it now.
+  // Opened at a session (`?session=`, a card's priority chip): its line highlighted and in view.
   const params = useSearchParams();
-  const focus = params?.get("milestone") ?? null;
   const focusSession = params?.get("session") ?? null;
   useMountEffect(() => {
-    const session = focusSession && document.querySelector("[data-priority-page] [data-session-row][data-focus]");
-    if (session) session.scrollIntoView?.({ block: "center" });
-    else if (focus) document.querySelector(`[data-priority-page] [data-milestone="${focus.replace(/["\\]/g, "\\$&")}"]`)?.scrollIntoView?.({ block: "start" });
+    if (focusSession) document.querySelector("[data-priority-page] [data-item][data-focus]")?.scrollIntoView?.({ block: "center" });
   });
   const days = useMemo(() => lastDays(LIST_DAYS, now), [now]);
   const todayIndex = days.indexOf(localDayKey(now));
@@ -86,15 +79,6 @@ function PriorityBody({ row }: { row: PriorityView }) {
     { remember: true },
   ).data as PriorityHistory | undefined;
   const model = usePriorityModel(row, history, days, "sidebar", useSidebarFocusId());
-  // A session can be listed under several milestones (its own, and those whose tasks it touched): the link lights it
-  // in its own milestone (the conversation's priority_step_key) when that one lists it, else wherever it is listed.
-  const ownStep = useInboxStore((s) => {
-    const conv = focusSession ? s.sessions?.[focusSession] : undefined;
-    return (conv && sessionPriorityOf(conv)?.stepKey) ?? null;
-  });
-  const focusStep = ownStep && model.milestones.some((m) => m.key === ownStep && m.sessions.some((x) => x.conversation_id === focusSession)) ? ownStep : null;
-  // The priority's plan shows once, above the milestones; a milestone lists only a plan of its own (Connected).
-  const plan = model.plan;
   const corrections = row.corrections;
   const writes = usePriorityWrites();
   const [renaming, setRenaming] = useState(false);
@@ -137,21 +121,8 @@ function PriorityBody({ row }: { row: PriorityView }) {
         <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={Math.max(1, ...model.counts)} pending={!history} page />
       </section>
 
-      {plan && (
-        <Link
-          href={`/plans/${plan.short_id}`}
-          data-priority-plan={plan.short_id}
-          className="mt-4 flex min-h-7 min-w-0 items-center gap-2 text-ui text-sol-text decoration-sol-text-dim/50 hover:underline [@media(pointer:coarse)]:min-h-11"
-        >
-          <Mark id="entity.plan"><MapIcon className="size-3.5 shrink-0 text-sol-text-dim" aria-hidden /></Mark>
-          {/* One line on a wide page under a mouse; two on a phone or a touch screen, as other titles wrap. */}
-          <span data-priority-plan-title className="min-w-0 truncate [@container(max-width:40rem)]:line-clamp-2 [@container(max-width:40rem)]:whitespace-normal [@media(pointer:coarse)]:line-clamp-2 [@media(pointer:coarse)]:whitespace-normal">{plan.title}</span>
-          <span className="shrink-0 whitespace-nowrap text-meta tabular-nums text-sol-text-dim">{plan.done}/{plan.total}</span>
-        </Link>
-      )}
-
-      <section data-milestones className="mt-4">
-        <Milestones model={model} layout="wide" expand focus={focus} focusSession={focusSession} focusSessionStep={focusStep} />
+      <section data-items-section className="mt-4">
+        <ItemList model={model} focusSession={focusSession} />
       </section>
 
       {corrections.length > 0 && (
@@ -159,12 +130,11 @@ function PriorityBody({ row }: { row: PriorityView }) {
           <h2 className={HEAD}>Corrections <span className="font-normal normal-case tracking-normal tabular-nums">{corrections.length}</span></h2>
           <ul className="divide-y divide-sol-border/40 rounded-lg border border-sol-border/60">
             {corrections.map((c) => {
-              const about = c.step_key ? row.steps.find((s) => s.key === c.step_key)?.title : null;
               return (
                 // A phone stacks it: the date, the text across the whole width, then its status and delete.
                 <li key={c._id} data-correction={c._id} className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-1.5 text-ui">
                   <span className="w-14 shrink-0 text-meta tabular-nums text-sol-text-dim [@container(max-width:40rem)]:w-full">{shortDate(c.created_at)}</span>
-                  <span data-correction-text className="min-w-0 flex-1 break-words [@container(max-width:40rem)]:basis-full">{about && <span className="text-sol-text-muted">{about}: </span>}<span className="text-sol-text">{c.text}</span></span>
+                  <span data-correction-text className="min-w-0 flex-1 break-words text-sol-text [@container(max-width:40rem)]:basis-full">{c.text}</span>
                   <span className="shrink-0 text-meta text-sol-text-dim [@container(max-width:40rem)]:mr-auto">{c.status === "applied" ? "kept by the pass" : "waits for the next pass"}</span>
                   {/* One still on its way deletes by its local id: the server finds it by the client key it was written with. */}
                   {row.mine && (
@@ -194,7 +164,7 @@ function CorrectButton({ row }: { row: PriorityView }) {
   const writes = usePriorityWrites();
   const [open, setOpen] = useState(false);
   return (
-    <CorrectPopover open={open} onOpenChange={setOpen} subject={row.title} onSave={(text) => writes.correct(row.short_id, text, null)}>
+    <CorrectPopover open={open} onOpenChange={setOpen} subject={row.title} onSave={(text) => writes.correct(row.short_id, text)}>
       <button type="button" data-correct-priority onClick={() => setOpen(true)} className="inline-flex h-8 items-center justify-center gap-1.5 rounded-control px-2.5 text-meta text-sol-text-muted hover:bg-sol-bg-alt hover:text-sol-text [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-w-11">
         <PencilLine className="size-3.5" aria-hidden /> <span className="[@container(max-width:40rem)]:sr-only">Correct…</span>
       </button>

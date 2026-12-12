@@ -11,6 +11,7 @@ import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { serverErrorText } from "../lib/errorCause";
 import { listMeta, prioritySig, withLiveRanks, type PriorityListMeta, type PriorityRow, type PriorityWrites } from "../lib/priorities";
 import { priorityWrites } from "../lib/priorityWrites";
+import { liveTasksSig, withLiveTasks } from "../lib/priorityLive";
 import { DEFAULT_GROUP_BY, type GroupBy } from "../lib/prioritySections";
 import {
   DEFAULT_FILTERS, DEFAULT_SORT, FILTER_PARAMS, filterParams, namesFilters, parseFilterParams, rememberedFilters, storedFilters, storedSort,
@@ -71,15 +72,22 @@ export function useHeldWorkspaceKeys(): string[] {
   return useMemo(() => [...(teams ? teams.split("\n") : []), ...(personal ? [personal] : [])], [teams, personal]);
 }
 
-/** Reader: the priorities in every workspace the viewer holds, waking on what a row paints, the viewer's ranks read live from their places. */
+/**
+ * Reader: the priorities in every workspace the viewer holds, waking on what a
+ * row paints and on the store's rows of the tasks they link (lib/priorityLive,
+ * so a task closed here moves its priority at once), the viewer's ranks read
+ * live from their places.
+ */
 export function usePriorities(): PriorityRow[] {
   const rows = useWorkspacesCollection<PriorityRow>("priorities", prioritySig, useHeldWorkspaceKeys());
-  return useMemo(() => withLiveRanks(rows), [rows]);
+  const tasks = useInboxStore((s) => liveTasksSig(rows, s.tasks));
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the signature stands in for the churny tasks collection read through getState
+  return useMemo(() => withLiveRanks(rows.map((r) => withLiveTasks(r, useInboxStore.getState().tasks))), [rows, tasks]);
 }
 
-/** The viewer's view of /priorities (components/priorities/PrioritiesToolbar): the grouping as stored, Compact, folded headings (lib/priorityGlance), and whether Done and Polish milestones show (both off unless turned on). The workspaces turned off, the filters and the sort are the address's (usePriorityFiltersState). */
-export type PrioritiesViewPrefs = { groupBy: unknown; compact: boolean; collapsed: string[]; showDone: boolean; showPolish: boolean };
-export type PrioritiesViewPatch = Partial<{ hidden: string[]; group_by: GroupBy; compact: boolean; collapsed: string[]; filters: Omit<PriorityFilters, "q">; sort: PrioritySort; show_done: boolean; show_polish: boolean }>;
+/** The viewer's view of /priorities (components/priorities/PrioritiesToolbar): the grouping as stored, Compact, and folded headings (lib/priorityGlance). The workspaces turned off, the filters and the sort are the address's (usePriorityFiltersState). */
+export type PrioritiesViewPrefs = { groupBy: unknown; compact: boolean; collapsed: string[] };
+export type PrioritiesViewPatch = Partial<{ hidden: string[]; group_by: GroupBy; compact: boolean; collapsed: string[]; filters: Omit<PriorityFilters, "q">; sort: PrioritySort }>;
 
 const NO_HIDDEN: string[] = [];
 const NO_COLLAPSED: string[] = [];
@@ -91,9 +99,7 @@ export function usePrioritiesView(): [PrioritiesViewPrefs, (patch: PrioritiesVie
   const groupBy = stored?.group_by ?? DEFAULT_GROUP_BY;
   const compact = !!stored?.compact;
   const collapsed = stored?.collapsed ?? NO_COLLAPSED;
-  const showDone = stored?.show_done === true;
-  const showPolish = stored?.show_polish === true;
-  const view = useMemo(() => ({ groupBy, compact, collapsed, showDone, showPolish }), [groupBy, compact, collapsed, showDone, showPolish]);
+  const view = useMemo(() => ({ groupBy, compact, collapsed }), [groupBy, compact, collapsed]);
   const set = useCallback((patch: PrioritiesViewPatch) => {
     const current = useInboxStore.getState().clientState.ui?.priorities_view;
     updateClientUI({ priorities_view: { ...current, ...patch } });
