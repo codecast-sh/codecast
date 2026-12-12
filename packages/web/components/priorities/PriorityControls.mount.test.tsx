@@ -2,12 +2,13 @@
 // store (the list reads the `priorities` collection, the page its detail) with
 // the store's dispatch captured. Proves, per control, that the press paints at
 // once and rides dispatch to the override of the same name
-// (convex/dispatch.ts): the row's ⋯ (Move up and down, Move to #, Mark done,
-// Set aside, Restore, Merge into… behind its review, Correct…), each
+// (convex/dispatch.ts): the row's hover actions and ⋯ (Snooze, Defer, Stash,
+// Mark done, Close, Restore, Merge into… behind its review, Brainstorm), each
 // milestone's ⋯ (Done, Rename in place, Move to polish, Drop… behind its
-// review, Correct…), a drag of the rank, and the page's Correct… and
-// correction delete (a session's ⋯ is PrioritySessionMenu.mount.test.tsx). Rank provenance reads once per surface. A teammate's
-// priority is not on the list, and shows no write control anywhere.
+// review, Brainstorm), the Sleeping fold and its wake, the timeline's ✕ and
+// Hide, a drag of the rank, and the page's Brainstorm and correction delete
+// (a session's ⋯ is PrioritySessionMenu.mount.test.tsx). Rank provenance
+// reads once per surface. A teammate's priority shows no write control anywhere.
 // Run: cd packages/web && bun test --isolate components/priorities/PriorityControls.mount.test.tsx
 import { afterAll, beforeEach, expect, mock, test } from "bun:test";
 import { fixtureId, installDom, installMissingBackend, seedViewer, TEAM_ID, VIEWER_ID } from "../../test-helpers/missingBackend";
@@ -39,6 +40,7 @@ const { default: PriorityPage } = await import("./PriorityPage");
 const { PriorityCard } = await import("./PriorityRef");
 const { usePriorities } = await import("../../hooks/usePriorities");
 const { lastDays } = await import("../../lib/priorityList");
+const { tickCoarseClocks } = await import("../../hooks/useCoarseNow");
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -114,6 +116,11 @@ const dispatched = async (name: string) => {
   return calls.filter(([a]) => a === name).map(([, args]) => args);
 };
 const openPast = () => press(document.querySelector("[data-past-toggle]")!);
+const openSleeping = () => press(document.querySelector("[data-sleeping-toggle]")!);
+const acts = (el: Element) => [...el.querySelectorAll("[data-row-act]")].map((b) => b.getAttribute("data-row-act"));
+const rowAct = (id: string, act: string) => block(id).querySelector(`[data-row-act="${act}"]`) as HTMLElement;
+/** The last composer opened: its mode and the text it was prefilled with. */
+const lastCompose = () => { const c = (useInboxStore.getState() as any).composes.at(-1); return c && { mode: c.mode, text: c.initialQuery as string }; };
 const priorityMenu = (id: string) => block(id).querySelector(`[data-priority-menu="${id}"]`)!;
 const ranks = () => [...document.querySelectorAll("li[data-priority]")].filter((li) => li.getAttribute("data-status") === "active").map((li) => `${li.getAttribute("data-priority")}#${li.querySelector("[data-rank-source]")?.textContent}`);
 
@@ -121,27 +128,24 @@ async function typeInto(el: HTMLTextAreaElement | HTMLInputElement, text: string
   await act(async () => { el.value = text; el.dispatchEvent(new window.Event("input", { bubbles: true })); });
 }
 
-test("the row's ⋯ says who placed it, and Move down, Move up and Move to # paint the order and ride movePriority", async () => {
+test("the row's ⋯ says who placed it and offers no Move up, down or to; Defer, from the ⋯ or on hover, sends it to the bottom through movePriority", async () => {
   const page = await mount(<Live />);
   try {
     expect(ranks().slice(0, 3)).toEqual(["pri-1#1", "pri-2#2", "pri-3#3"]);
     await key(priorityMenu("pri-1"), "Enter");
     expect(document.querySelector("[data-menu-rank-by]")?.textContent).toBe("#1 · ranked by AI");
     expect(block("pri-1").querySelector("[data-rank-source]")!.getAttribute("title")).toBe("#1 · ranked by AI. Drag to move, or use the arrow keys.");
-    await press(item('[data-act="move-down"]'));
-    await tick();
-    expect(ranks().slice(0, 3)).toEqual(["pri-2#1", "pri-1#2", "pri-3#3"]);
-    expect(await dispatched("movePriority")).toEqual([["pri-1", "down"]]);
-    // Placed by the person now: the row says so.
-    expect(block("pri-1").querySelector("[data-rank-source]")!.getAttribute("data-rank-source")).toBe("person");
-    await choose(priorityMenu("pri-1"), '[data-act="move-up"]');
-    expect(ranks().slice(0, 3)).toEqual(["pri-1#1", "pri-2#2", "pri-3#3"]);
-    await openSub(priorityMenu("pri-1"), '[data-act="move-to"]');
-    expect([...document.querySelectorAll("[data-move-to]")].map((n) => n.textContent)).toEqual(["#1(now)", "#2", "#3"]);
-    await press(item('[data-move-to="3"]'));
+    for (const gone of ["move-up", "move-down", "move-to", "correct", "set-aside"]) expect(item(`[data-act="${gone}"]`)).toBeNull();
+    await press(item('[data-act="defer"]'));
     await tick();
     expect(ranks().slice(0, 3)).toEqual(["pri-2#1", "pri-3#2", "pri-1#3"]);
-    expect(await dispatched("movePriority")).toEqual([["pri-1", "down"], ["pri-1", "up"], ["pri-1", 3]]);
+    expect(await dispatched("movePriority")).toEqual([["pri-1", 3]]);
+    // Placed by the person now: the row says so.
+    expect(block("pri-1").querySelector("[data-rank-source]")!.getAttribute("data-rank-source")).toBe("person");
+    await press(rowAct("pri-2", "defer"));
+    await tick();
+    expect(ranks().slice(0, 3)).toEqual(["pri-3#1", "pri-1#2", "pri-2#3"]);
+    expect(await dispatched("movePriority")).toEqual([["pri-1", 3], ["pri-2", 3]]);
   } finally {
     await page.unmount();
   }
@@ -247,24 +251,168 @@ test("a workspace turned off in the Filter menu stays off when the page is drawn
   }
 }, 60_000);
 
-test("Mark done, Set aside and Restore paint the row's status and ride their overrides", async () => {
+test("Mark done, Stash, Close and Restore paint the row's status and ride their overrides", async () => {
   const page = await mount(<Live />);
   try {
     await openPast();
     await choose(priorityMenu("pri-3"), '[data-act="mark-done"]');
-    // Done, it leaves the list for the Completed timeline at once.
+    // Done, it leaves the list for the Completed timeline at once, with the green check.
     expect(block("pri-3")).toBeNull();
     expect(document.querySelector('[data-timeline-entry="pri-3"]')!.getAttribute("data-status")).toBe("done");
+    expect(document.querySelector('[data-timeline-entry="pri-3"] [data-timeline-node]')!.getAttribute("data-timeline-node")).toBe("done");
     expect([stored("pri-3").status_set_by, stored("pri-3").ai_rank]).toEqual(["person", null]);
     expect(await dispatched("markPriorityDone")).toEqual([["pri-3"]]);
-    await choose(priorityMenu("pri-2"), '[data-act="set-aside"]');
+    await choose(priorityMenu("pri-2"), '[data-act="stash"]');
     expect(block("pri-2").getAttribute("data-status")).toBe("set_aside");
+    expect(block("pri-2").querySelector("[data-past]")!.textContent).toBe("Stashed");
     expect(await dispatched("setPriorityAside")).toEqual([["pri-2"]]);
     await choose(priorityMenu("pri-5"), '[data-act="restore"]');
     expect(block("pri-5").getAttribute("data-status")).toBe("active");
     expect(await dispatched("restorePriority")).toEqual([["pri-5"]]);
+    // Close: done unfinished, an ✕ where the check would be.
+    await press(rowAct("pri-1", "close"));
+    expect(block("pri-1")).toBeNull();
+    expect(stored("pri-1")).toMatchObject({ status: "done", abandoned: true, status_set_by: "person" });
+    const entry = document.querySelector('[data-timeline-entry="pri-1"]')!;
+    expect(entry.querySelector("[data-timeline-node]")!.getAttribute("data-timeline-node")).toBe("closed");
+    expect(entry.querySelector("[data-closed-pill]")!.textContent).toBe("Closed");
+    expect(entry.querySelector("[data-done-pill]")).toBeNull();
+    expect(await dispatched("closePriority")).toEqual([["pri-1"]]);
   } finally {
     await page.unmount();
+  }
+}, 60_000);
+
+test("the hover actions follow where a priority stands: open, stashed, sleeping, done; none for a teammate's", async () => {
+  useInboxStore.getState().syncTable("priorities", [...rows(), row(6, "Snoozed for a while", 0, [step("s1", "Later", "critical")], { snoozed_until: NOW + DAY })] as any);
+  const page = await mount(<Live />);
+  try {
+    expect(acts(block("pri-2"))).toEqual(["snooze", "defer", "stash", "close"]);
+    expect(acts(block("pri-4"))).toEqual([]);
+    // Mouse only: a touch screen keeps the ⋯ alone.
+    expect(block("pri-2").querySelector("[data-row-actions]")!.className).toContain("[@media(hover:none)]:hidden");
+    await openPast();
+    expect(acts(block("pri-5"))).toEqual(["restore", "close"]);
+    await openSleeping();
+    expect(acts(block("pri-6"))).toEqual(["restore", "close"]);
+    expect(rowAct("pri-6", "restore").getAttribute("aria-label")).toBe("Wake now");
+    await press(rowAct("pri-5", "close"));
+    expect(await dispatched("closePriority")).toEqual([["pri-5"]]);
+    const entry = document.querySelector('[data-timeline-entry="pri-5"]')!;
+    expect(acts(entry)).toEqual(["restore", "hide"]);
+    // A sleeping one's ⋯: Wake now and Close, then Brainstorm and Copy link.
+    await key(priorityMenu("pri-6"), "Enter");
+    expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["rename", "restore", "close", "brainstorm", "copy-link"]);
+    expect(item('[data-act="restore"]').textContent).toBe("Wake now");
+  } finally {
+    await page.unmount();
+  }
+}, 60_000);
+
+test("Snooze offers its presets; one puts the priority to sleep in the Sleeping fold at once, the ranks closing over it, and rides snoozePriority", async () => {
+  const page = await mount(<Live />);
+  try {
+    await key(rowAct("pri-2", "snooze"), "Enter");
+    expect([...document.querySelectorAll("[data-snooze]")].map((n) => `${n.getAttribute("data-snooze")}:${n.textContent}`)).toEqual(["tomorrow:Tomorrow", "monday:Next Monday", "2w:In 2 weeks", "month:Next month"]);
+    const before = Date.now();
+    await press(item('[data-snooze="tomorrow"]'));
+    await tick();
+    const [[id, until]] = await dispatched("snoozePriority") as [[string, number]];
+    expect(id).toBe("pri-2");
+    const wake = new Date(until);
+    expect([wake.getHours(), wake.getMinutes()]).toEqual([9, 0]);
+    expect(until - before).toBeGreaterThan(0);
+    expect(until - before).toBeLessThan(DAY + 10 * HOUR);
+    // Out of the ranked list: the rest renumbered with no gap, the fold holding it.
+    expect(block("pri-2")).toBeNull();
+    expect(ranks().slice(0, 2)).toEqual(["pri-1#1", "pri-3#2"]);
+    const fold = document.querySelector("[data-sleeping-priorities]")!;
+    expect(fold.textContent).toContain("Sleeping1");
+    await openSleeping();
+    expect(block("pri-2").querySelector("[data-wakes]")!.textContent).toMatch(/^Wakes tomorrow 9 AM$/);
+    // From the ⋯ too: Snooze… is a submenu of the same presets.
+    await openSub(priorityMenu("pri-3"), '[data-act="snooze"]');
+    await press(item('[data-snooze="2w"]'));
+    await tick();
+    expect((await dispatched("snoozePriority")).map(([r]) => r)).toEqual(["pri-2", "pri-3"]);
+  } finally {
+    await page.unmount();
+  }
+}, 60_000);
+
+test("the Sleeping fold sits above Stashed; when the time passes the priority is back at its rank with no reload", async () => {
+  const realNow = Date.now;
+  useInboxStore.getState().syncTable("priorities", rows().map((r) => (r.short_id === "pri-2" ? { ...r, snoozed_until: NOW + HOUR } : r)) as any);
+  const page = await mount(<Live />);
+  try {
+    const sleeping = document.querySelector("[data-sleeping-priorities]")!;
+    const stashed = document.querySelector("[data-past-priorities]")!;
+    expect(sleeping.compareDocumentPosition(stashed) & window.Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Its heading is the sessions' dormant mark, its name, its count.
+    expect(sleeping.querySelector('[data-mark="session.dormant"]')).not.toBeNull();
+    expect(stashed.querySelector('[data-mark="session.stashed"]')).not.toBeNull();
+    expect(block("pri-2")).toBeNull();
+    expect(ranks().slice(0, 2)).toEqual(["pri-1#1", "pri-3#2"]);
+    // An hour on, the clock's next tick reclassifies it.
+    Date.now = () => realNow() + 2 * HOUR;
+    await act(async () => { tickCoarseClocks(); });
+    await page.waitFor(() => !!block("pri-2"));
+    expect(document.querySelector("[data-sleeping-priorities]")).toBeNull();
+    expect(ranks().slice(0, 3)).toEqual(["pri-1#1", "pri-2#2", "pri-3#3"]);
+    expect(block("pri-2").querySelector("[data-wakes]")).toBeNull();
+  } finally {
+    Date.now = realNow;
+    await page.unmount();
+  }
+}, 60_000);
+
+test("a closed priority's ✕ entry hides from the timeline through archivePriority, and the receipt's Undo shows it again", async () => {
+  useInboxStore.getState().syncTable("priorities", [...rows(), row(6, "Abandoned idea", 0, [step("s1", "Try it", "critical")], { status: "done", abandoned: true, status_set_by: "person", done_at: NOW - HOUR, rank: null, ai_rank: null })] as any);
+  toasts.length = 0;
+  undoButtons.clear();
+  const page = await mount(<Live />);
+  const entry = () => document.querySelector('[data-timeline-entry="pri-6"]');
+  try {
+    expect(entry()!.querySelector("[data-timeline-node]")!.getAttribute("data-timeline-node")).toBe("closed");
+    const hide = entry()!.querySelector('[data-row-act="hide"]') as HTMLElement;
+    // Right-aligned on hover, mouse only, as the row's actions are.
+    expect(hide.closest("[data-timeline-actions]")!.className).toContain("ml-auto");
+    await press(hide);
+    expect(entry()).toBeNull();
+    expect(stored("pri-6").archived).toBe(true);
+    expect(await dispatched("archivePriority")).toEqual([["pri-6", true]]);
+    expect(toasts).toContain("Hidden from the timeline");
+    await act(async () => undoButtons.get("Hidden from the timeline")!());
+    expect(entry()).not.toBeNull();
+    expect(await dispatched("archivePriority")).toEqual([["pri-6", true], ["pri-6", false]]);
+    // Restore from the timeline: back in the ranked list, last.
+    await press(entry()!.querySelector('[data-row-act="restore"]')!);
+    expect(entry()).toBeNull();
+    expect(block("pri-6").getAttribute("data-status")).toBe("active");
+    expect(stored("pri-6").abandoned).toBeUndefined();
+    expect(await dispatched("restorePriority")).toEqual([["pri-6"]]);
+  } finally {
+    await page.unmount();
+  }
+}, 60_000);
+
+test("drag to rank works on a phone-width list and under Group by None", async () => {
+  try {
+    for (const [layout, groupBy] of [["phone", undefined], ["wide", "none"], ["phone", "none"]] as const) {
+      setView(groupBy ? { group_by: groupBy } : undefined);
+      const page = await mount(<Live layout={layout} />);
+      try {
+        if (groupBy) expect(document.querySelector("[data-priorities]")!.getAttribute("data-group-by")).toBe(groupBy);
+        for (const id of ["pri-1", "pri-2", "pri-3"]) expect(block(id).querySelector("[data-rank-handle]")).not.toBeNull();
+        expect(block("pri-4").querySelector("[data-rank-handle]")).toBeNull();
+        // No list bullet beside a row.
+        expect(block("pri-1").className).toContain("list-none");
+      } finally {
+        await page.unmount();
+      }
+    }
+  } finally {
+    setView(undefined);
   }
 }, 60_000);
 
@@ -347,26 +495,24 @@ test("Merge into… picks one of the person's other active priorities, asks firs
   }
 }, 60_000);
 
-test("Correct… on a row saves the text, marks it correction pending, and rides correctPriority", async () => {
+test("Brainstorm, on a row's ⋯ and a milestone's, opens the docked composer prefilled with the priority (or pri-N/sK)", async () => {
   const page = await mount(<Live />);
   try {
-    expect(block("pri-2").querySelector("[data-correction-pending]")).toBeNull();
-    await choose(priorityMenu("pri-2"), '[data-act="correct"]');
-    await page.waitFor(() => !!document.querySelector("[data-correct-popover]"));
-    const box = document.querySelector("[data-correct-text]") as HTMLTextAreaElement;
-    expect(box.getAttribute("placeholder")).toBe("What did it get wrong?");
-    expect(document.querySelector("[data-correct-popover]")!.textContent).toContain("The next pass keeps this.");
-    await typeInto(box, "  The ship flow is two priorities, not one  ");
-    await press(document.querySelector("[data-correct-save]")!);
-    await tick();
-    expect(block("pri-2").querySelector("[data-correction-pending]")).not.toBeNull();
-    expect(await dispatched("correctPriority")).toEqual([["pri-2", "The ship flow is two priorities, not one", null, expect.any(String)]]);
+    await choose(priorityMenu("pri-2"), '[data-act="brainstorm"]');
+    expect(lastCompose()?.mode).toBe("dock");
+    expect(lastCompose()?.text).toContain("Let's think through pri-2 together.");
+    expect(lastCompose()?.text).toContain("cast priorities show pri-2");
+    await choose(line("pri-1", "s2").querySelector('[data-milestone-menu="s2"]')!, '[data-act="brainstorm"]');
+    expect(lastCompose()).toMatchObject({ mode: "dock" });
+    expect(lastCompose()?.text).toContain("Let's think through pri-1/s2 together.");
+    expect(document.querySelector("[data-correct-popover]")).toBeNull();
   } finally {
     await page.unmount();
+    useInboxStore.setState({ composes: [] } as any);
   }
 }, 60_000);
 
-test("a milestone's ⋯: Done, Rename in place, Move to polish and Correct… paint at once and ride their overrides", async () => {
+test("a milestone's ⋯: Done, Rename in place and Move to polish paint at once and ride their overrides; Brainstorm ends it", async () => {
   const page = await mount(<Live />);
   try {
     const menu = () => line("pri-1", "s1").querySelector('[data-milestone-menu="s1"]')!;
@@ -394,13 +540,8 @@ test("a milestone's ⋯: Done, Rename in place, Move to polish and Correct… pa
     expect(stored("pri-2").steps[0].tier).toBe("polish");
     expect(await dispatched("setPriorityStepTier")).toEqual([["pri-2", "s1", "polish"]]);
 
-    await choose(line("pri-1", "s2").querySelector('[data-milestone-menu="s2"]')!, '[data-act="correct"]');
-    await page.waitFor(() => !!document.querySelector("[data-correct-text]"));
-    await typeInto(document.querySelector("[data-correct-text]") as HTMLTextAreaElement, "This is the flow design, not the requests");
-    await press(document.querySelector("[data-correct-save]")!);
-    await tick();
-    expect(line("pri-1", "s2").querySelector("[data-correction-pending]")).not.toBeNull();
-    expect(await dispatched("correctPriority")).toEqual([["pri-1", "This is the flow design, not the requests", "s2", expect.any(String)]]);
+    await key(line("pri-1", "s2").querySelector('[data-milestone-menu="s2"]')!, "Enter");
+    expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["step-done", "rename", "tier", "drop", "brainstorm"]);
   } finally {
     await page.unmount();
   }
@@ -423,25 +564,30 @@ test("Drop… asks first, then the milestone leaves the row and rides dropPriori
   }
 }, 60_000);
 
-test("each ⋯ ends its title's row, shown on hover, and always on a phone or a touch screen; on a mouse it floats over the title's end", async () => {
+test("the row's actions sit right-justified over the day strip on a mouse, on a ground that fades in over what is under them; on touch the ⋯ follows the title", async () => {
   const MOUSE = "[@media(hover:hover)_and_(pointer:fine)]:";
   for (const layout of ["wide", "phone"] as const) {
     const page = await mount(<Live layout={layout} />);
     try {
-      // The title's own span takes the cell; the ⋯ follows it, floated on a mouse, with the title's end fading under it on hover.
-      const headTitle = block("pri-2").querySelector("[data-priority-head] [data-head-title]")!;
+      const head = block("pri-2").querySelector("[data-priority-head]")!;
+      // The whole head is the hover group and the actions' anchor.
+      expect(head.className).toContain("group/head");
+      expect(head.className.split(/\s+/)).toContain("relative");
+      const headTitle = head.querySelector("[data-head-title]")!;
       expect(headTitle.firstElementChild!.hasAttribute("data-priority-title")).toBe(true);
-      expect(headTitle.nextElementSibling!.querySelector('[data-priority-menu="pri-2"]')).not.toBeNull();
-      expect(headTitle.className).toContain(`${MOUSE}group-hover/head:[mask-image:`);
-      expect(headTitle.nextElementSibling!.className).toContain(`${MOUSE}absolute`);
+      const actions = head.querySelector("[data-head-actions]")!;
+      expect(actions.querySelector('[data-priority-menu="pri-2"]')).not.toBeNull();
+      expect(acts(actions)).toEqual(["snooze", "defer", "stash", "close"]);
+      for (const c of ["absolute", "inset-y-0", "right-0", "pl-10", "opacity-0", "group-hover/head:opacity-100", "bg-[linear-gradient(to_right,transparent,var(--sol-bg)_2.5rem)]"]) expect(actions.className).toContain(`${MOUSE}${c}`);
+      // Off a mouse it is in the title's row, shown: none of its classes apply there bare.
+      expect(actions.className.split(/\s+/).filter((c) => !c.startsWith(MOUSE))).toEqual(["flex", "shrink-0", "items-center", "gap-0.5"]);
       // A milestone's ⋯ sits with its chevron at the line's end: floated on a mouse while the line is closed, and the title fades under them.
       const tail = line("pri-2", "s1").querySelector("[data-line-tail]")!;
       expect(tail.querySelector('[data-milestone-menu="s1"]') && tail.querySelector("[data-line-chevron]")).not.toBeNull();
       expect(tail.className).toContain(`${MOUSE}absolute`);
       expect(line("pri-2", "s1").querySelector("[data-milestone-title]")!.parentElement!.parentElement!.className).toContain(`${MOUSE}group-hover/line:[mask-image:`);
-      for (const b of [priorityMenu("pri-2"), line("pri-2", "s1").querySelector('[data-milestone-menu="s1"]')!]) {
-        for (const c of ["opacity-0", "[@media(hover:none)]:opacity-100", "[@media(pointer:coarse)]:opacity-100"]) expect(b.className).toContain(c);
-      }
+      const ms = line("pri-2", "s1").querySelector('[data-milestone-menu="s1"]')!;
+      for (const c of ["opacity-0", "[@media(hover:none)]:opacity-100", "[@media(pointer:coarse)]:opacity-100"]) expect(ms.className).toContain(c);
     } finally {
       await page.unmount();
     }
@@ -471,32 +617,24 @@ const DETAIL = (over: Record<string, unknown> = {}) => {
 };
 const inRouter = (node: React.ReactNode) => mountSurface(<MemoryRouter initialEntries={["/priorities/pri-2"]}>{node}</MemoryRouter>);
 
-test("the page: Correct… beside Share writes a correction that lists at once; a correction's delete takes it off and the pending mark with it", async () => {
+test("the page: Brainstorm beside Share opens the docked composer; a correction's delete takes it off", async () => {
   answers["priorities:show"] = DETAIL();
   answers["priorities:history"] = { days, lanes: [] };
   const page = await inRouter(<PriorityPage id="pri-2" />);
   try {
     await page.waitFor(() => !!page.container.querySelector("[data-corrections]"));
-    await press(page.container.querySelector("[data-correct-priority]")!);
-    await page.waitFor(() => !!document.querySelector("[data-correct-text]"));
-    await typeInto(document.querySelector("[data-correct-text]") as HTMLTextAreaElement, "Notes belong to the deploy milestone");
-    await press(document.querySelector("[data-correct-save]")!);
-    await tick();
+    expect(page.container.querySelector("[data-correct-priority]")).toBeNull();
+    await press(page.container.querySelector("[data-brainstorm-priority]")!);
+    expect(lastCompose()).toMatchObject({ mode: "dock" });
+    expect(lastCompose()?.text).toContain("Let's think through pri-2 together.");
     const listed = () => [...page.container.querySelectorAll("[data-correction]")].map((n) => n.textContent);
-    expect(listed()[0]).toContain("Notes belong to the deploy milestone");
-    expect(await dispatched("correctPriority")).toEqual([["pri-2", "Notes belong to the deploy milestone", null, expect.any(String)]]);
-    // The one still on its way deletes by its local id (the server finds it by its client key), as the stored one does by its own.
-    const pending = [...page.container.querySelectorAll("[data-delete-correction]")].map((n) => n.getAttribute("data-delete-correction")!);
-    expect(pending).toHaveLength(2);
-    const local = pending.find((id) => id.startsWith("local-correction-"))!;
-    expect(local).toBeDefined();
+    expect(listed()[0]).toContain("Deploy notes are polish");
     await press(page.container.querySelector(`[data-delete-correction="${fixtureId("corr1")}"]`)!);
     expect(listed().some((t) => t?.includes("Deploy notes are polish"))).toBe(false);
-    await press(page.container.querySelector(`[data-delete-correction="${local}"]`)!);
-    expect(listed().some((t) => t?.includes("Notes belong to the deploy milestone"))).toBe(false);
-    expect(await dispatched("deletePriorityCorrection")).toEqual([[fixtureId("corr1")], [local]]);
+    expect(await dispatched("deletePriorityCorrection")).toEqual([[fixtureId("corr1")]]);
   } finally {
     await page.unmount();
+    useInboxStore.setState({ composes: [] } as any);
   }
 }, 60_000);
 
@@ -518,7 +656,7 @@ test("the page: a milestone's ⋯ writes as on the list, and the header's ⋯ ho
     expect(page.container.querySelector('[data-milestones] [data-milestone="p1"] [data-polish]')).toBeNull();
     expect(await dispatched("setPriorityStepTier")).toEqual([["pri-2", "p1", "critical"]]);
     await key(page.container.querySelector('[data-priority-menu="pri-2"]')!, "Enter");
-    expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["rename", "move-up", "move-down", "move-to", "mark-done", "set-aside", "merge", "correct", "copy-link"]);
+    expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["rename", "snooze", "defer", "stash", "mark-done", "close", "merge", "brainstorm", "copy-link"]);
   } finally {
     await page.unmount();
   }
@@ -529,7 +667,7 @@ test("the page and the card of a teammate's priority show no write control", asy
   const page = await inRouter(<PriorityPage id="pri-4" />);
   try {
     await page.waitFor(() => !!page.container.querySelector("[data-milestones]"));
-    for (const sel of ["[data-correct-priority]", "[data-milestone-menu]", "[data-session-menu]", "[data-state-action]", "[data-delete-correction]"]) expect(page.container.querySelector(sel)).toBeNull();
+    for (const sel of ["[data-brainstorm-priority]", "[data-row-act]", "[data-milestone-menu]", "[data-session-menu]", "[data-state-action]", "[data-delete-correction]"]) expect(page.container.querySelector(sel)).toBeNull();
     // Its title is no rename.
     await act(async () => { page.container.querySelector("h1")!.dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true })); });
     expect(page.container.querySelector("[data-rename-input]")).toBeNull();
@@ -564,8 +702,8 @@ test("the row's correction pending sits by its title, on both layouts", async ()
     const page = await mount(<Live layout={layout} />);
     try {
       expect(block("pri-2").querySelector("[data-priority-head] [data-correction-pending]")).not.toBeNull();
-      // A badge after the title is never covered: the ⋯ keeps its own room and the title does not fade.
-      for (const el of [block("pri-2").querySelector("[data-head-title]")!, priorityMenu("pri-2").closest("[data-head-title] ~ *")!]) expect(el.className).not.toMatch(/mask-image|absolute/);
+      // The title itself never fades: on hover the actions' own ground covers what is under them.
+      expect(block("pri-2").querySelector("[data-head-title]")!.className).not.toMatch(/mask-image/);
     } finally {
       await page.unmount();
     }
@@ -705,18 +843,8 @@ test("a push that changes only a milestone's looks done repaints its line", asyn
   }
 }, 60_000);
 
-test("Correct…'s Cancel and Save are 44px under a coarse pointer", async () => {
-  const page = await mount(<Live />);
-  try {
-    await choose(priorityMenu("pri-2"), '[data-act="correct"]');
-    await page.waitFor(() => !!document.querySelector("[data-correct-popover]"));
-    for (const sel of ["[data-correct-cancel]", "[data-correct-save]"]) expect(document.querySelector(sel)!.className).toContain("[@media(pointer:coarse)]:h-11");
-  } finally {
-    await page.unmount();
-  }
-}, 60_000);
 
-test("the row's ⋯ draws no separator over an empty group: a sole priority has no moves, so none follows who placed it", async () => {
+test("the row's ⋯ for a sole priority: who placed it, the session verbs, no Merge (nothing to merge into), then Brainstorm and Copy link", async () => {
   useInboxStore.getState().syncTable("priorities", [{ ...rows()[2], rank: 1, ai_rank: 1 }] as any);
   const page = await mount(<Live />);
   try {
@@ -725,7 +853,7 @@ test("the row's ⋯ draws no separator over an empty group: a sole priority has 
     // What a mouse sees: the touch-only Rename is hidden on a fine pointer.
     const seen = [...menu.children].filter((n) => !n.className.includes("[@media(pointer:fine)]:hidden"))
       .map((n) => (n.getAttribute("role") === "separator" ? "|" : n.getAttribute("data-act") ?? (n.hasAttribute("data-menu-rank-by") ? "rank-by" : "?")));
-    expect(seen).toEqual(["rank-by", "mark-done", "set-aside", "correct", "|", "copy-link"]);
+    expect(seen).toEqual(["rank-by", "snooze", "defer", "stash", "mark-done", "close", "|", "brainstorm", "copy-link"]);
   } finally {
     await page.unmount();
   }

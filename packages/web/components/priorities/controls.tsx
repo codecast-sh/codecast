@@ -3,13 +3,12 @@
 // (lib/priorityWrites), which paints at once and rides dispatch to the
 // override the pass then keeps. Only the owner sees a write; a teammate's
 // menu holds Copy link alone. A drop and a merge cannot be taken back, so
-// each opens the confirm flow (components/consequential) first. Correct…
-// opens a popover on the menu's own button; its box is uncontrolled, so a
-// keystroke commits nothing. Menus and that popover mount their Radix roots
-// only when first used.
-import { cloneElement, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactElement, type ReactNode, type Ref, type RefObject } from "react";
+// each opens the confirm flow (components/consequential) first. Brainstorm
+// opens the docked new-session composer, prefilled to think the priority
+// through. Menus mount their Radix roots only when first used.
+import { cloneElement, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactElement, type ReactNode, type Ref } from "react";
 import { toast } from "sonner";
-import { ChevronsDown, ArrowUpLeft, Clock, Link as LinkIcon, MoreHorizontal, SquarePen, X } from "lucide-react";
+import { ArrowUpLeft, Check, ChevronsDown, Clock, EyeOff, Link as LinkIcon, MoreHorizontal, SquarePen, X } from "lucide-react";
 import { ShortcutTooltip } from "../ShortcutTooltip";
 import { SessionStatusMark } from "../inbox/SessionStatusMark";
 import type { PriorityRow, PriorityStep } from "@codecast/shared/contracts/priorities";
@@ -17,13 +16,11 @@ import { effectivePriorityOrder } from "@codecast/shared/contracts/priorities";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
 } from "../ui/dropdown-menu";
-import { Popover, PopoverAnchor, PopoverContent } from "../ui/popover";
-import { Button } from "../ui/button";
 import { SwitchReview, type SwitchLedger } from "../consequential/ConsequentialSwitch";
 import { usePriorities, usePriorityWrites } from "../../hooks/usePriorities";
-import { milestoneLinksOf, priorityHref, rankProvenance } from "../../lib/priorities";
-import { COARSE_TALL, type SessionLine } from "../../lib/priorityList";
-import { isOpen } from "../../lib/priorityFilters";
+import { milestoneLinksOf, priorityHref, rankProvenance, snoozePresets, type PriorityWrites } from "../../lib/priorities";
+import type { SessionLine } from "../../lib/priorityList";
+import { isSleeping } from "../../lib/priorityFilters";
 import { cn } from "../../lib/utils";
 import { workspaceDisplayName, workspaceRefOf } from "../../lib/workspaceScope";
 import { useInboxStore } from "../../store/inboxStore";
@@ -33,7 +30,7 @@ const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
 /** Opens a popover after the menu that asked for it has closed, so the menu's own close does not take its focus. */
 const afterMenu = (open: () => void) => () => { setTimeout(open, 0); };
 /**
- * A submenu of names (Merge into…, Move to…): never wider than the screen
+ * A submenu of names (Merge into…, a session's Move to…): never wider than the screen
  * leaves beside its parent menu, 8px clear of the edge, its names wrapping.
  */
 const SUB_LIST = "max-h-[60vh] max-w-[min(20rem,var(--radix-dropdown-menu-content-available-width))] overflow-y-auto";
@@ -42,7 +39,7 @@ const WRAP = "min-w-0 whitespace-normal break-words";
 /** On a touch screen every menu row is a 44px target. */
 const TOUCH_ITEMS = "[@media(pointer:coarse)]:[&_[role=menuitem]]:min-h-11";
 
-/** The owner's active priorities in the row's workspace, in order: the places a move or a merge can go. */
+/** The owner's active priorities in the row's workspace, in order: the places a merge can go. */
 function useOwnActive(row: PriorityRow): PriorityRow[] {
   const rows = usePriorities();
   return effectivePriorityOrder(rows.filter((r) => r.mine && r.workspace === row.workspace && r.status === "active"));
@@ -69,9 +66,10 @@ function menuButtonClass(reveal?: string) {
  * comes first (a tap: touch sends no hover before it) mounts it open, as
  * Radix's own trigger opens on pointerdown, Enter, Space and ArrowDown.
  */
-function LazyMenu({ button, children }: { button: ReactElement<ButtonHTMLAttributes<HTMLButtonElement> & { ref?: Ref<HTMLButtonElement> }>; children: ReactNode }) {
+function LazyMenu({ button, children, onOpenChange }: { button: ReactElement<ButtonHTMLAttributes<HTMLButtonElement> & { ref?: Ref<HTMLButtonElement> }>; children: ReactNode; onOpenChange?: (open: boolean) => void }) {
   const [armed, setArmed] = useState(false);
-  const [open, setOpen] = useState(false);
+  const [open, setOpenState] = useState(false);
+  const setOpen = (next: boolean) => { setOpenState(next); onOpenChange?.(next); };
   const el = useRef<HTMLButtonElement>(null);
   // Arming by focus swaps the button for Radix's: give the new one the focus.
   const refocus = useRef(false);
@@ -96,55 +94,6 @@ function LazyMenu({ button, children }: { button: ReactElement<ButtonHTMLAttribu
     onPointerDown: (e) => { if (e.button === 0 && !e.ctrlKey) openNow(e); },
     onKeyDown: (e) => { if (e.key === "Enter" || e.key === " " || e.key === "ArrowDown") openNow(e); },
   });
-}
-
-/**
- * "Correct…": what the pass got wrong about a priority or one of its
- * milestones. Saved, the row reads "correction pending" until a pass reads
- * it. `children` is the one element it opens on; the popover's Radix root
- * mounts the first time it opens (a list draws one per row and milestone).
- */
-export function CorrectPopover({ open, onOpenChange, subject, onSave, children }: { open: boolean; onOpenChange: (open: boolean) => void; subject: string; onSave: (text: string) => void; children: ReactElement<{ ref?: Ref<HTMLElement> }> }) {
-  const anchor = useRef<HTMLElement>(null);
-  const [used, setUsed] = useState(false);
-  if (open && !used) setUsed(true);
-  return (
-    <>
-      {cloneElement(children, { ref: anchor })}
-      {used && <CorrectBox open={open} onOpenChange={onOpenChange} subject={subject} onSave={onSave} anchor={anchor} />}
-    </>
-  );
-}
-
-function CorrectBox({ open, onOpenChange, subject, onSave, anchor }: { open: boolean; onOpenChange: (open: boolean) => void; subject: string; onSave: (text: string) => void; anchor: RefObject<HTMLElement | null> }) {
-  const box = useRef<HTMLTextAreaElement>(null);
-  const save = () => {
-    const text = box.current?.value.trim() ?? "";
-    if (!text) return box.current?.focus();
-    onSave(text);
-    onOpenChange(false);
-  };
-  return (
-    <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverAnchor virtualRef={anchor as RefObject<HTMLElement>} />
-      <PopoverContent align="end" sideOffset={6} className="w-80 max-w-[calc(100vw-2rem)] p-3" onClick={stop} onKeyDown={stop} data-correct-popover>
-        <div className="truncate text-meta text-sol-text-dim">Correct <span className="font-medium text-sol-text">{subject}</span></div>
-        <textarea
-          ref={box}
-          autoFocus
-          data-correct-text
-          placeholder="What did it get wrong?"
-          onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); } }}
-          className="mt-2 h-24 w-full resize-none rounded-control border border-sol-border bg-sol-bg px-2.5 py-2 text-[16px] text-sol-text placeholder:text-sol-text-dim focus:border-sol-text-dim focus:outline-none sm:text-ui"
-        />
-        <div className="mt-1.5 text-meta text-sol-text-dim">The next pass keeps this.</div>
-        <div className="mt-2 flex justify-end gap-1.5">
-          <Button size="sm" variant="ghost" data-correct-cancel onClick={() => onOpenChange(false)} className={COARSE_TALL}>Cancel</Button>
-          <Button size="sm" variant="primary" data-correct-save onClick={save} className={COARSE_TALL}>Save</Button>
-        </div>
-      </PopoverContent>
-    </Popover>
-  );
 }
 
 const copyLink = (shortId: string) => {
@@ -204,76 +153,136 @@ function dropLedger(row: PriorityRow, step: Pick<PriorityStep, "key" | "title">)
   };
 }
 
-/** The prompt Brainstorm prefills: the priority's id, which the agent opens itself. */
+/** The prompt Brainstorm prefills: the priority's id (or a milestone's, `pri-N/sK`), which the agent opens itself. */
 export function brainstormPrompt(row: Pick<PriorityRow, "short_id">, stepKey?: string): string {
   const ref = stepKey ? `${row.short_id}/${stepKey}` : row.short_id;
   return `Let's think through ${ref} together. Run \`cast priorities show ${row.short_id}\` and read everything it links (tasks, plans, sessions, PRs and call transcripts) before we start. When we agree on a change, make it with \`cast priorities\` so the next pass keeps it.`;
 }
-export const openBrainstorm = (row: Pick<PriorityRow, "short_id">, stepKey?: string) => useInboxStore.getState().openCompose(brainstormPrompt(row, stepKey));
+/** Brainstorm: the docked new-session composer, prefilled, so the page stays usable beside it. */
+export const openBrainstorm = (row: Pick<PriorityRow, "short_id">, stepKey?: string) =>
+  useInboxStore.getState().openCompose(brainstormPrompt(row, stepKey), undefined, { dock: true });
 
 const ICON = "size-3.5 shrink-0";
 const ITEM_ICON = "mr-2 size-3.5 shrink-0 text-sol-text-dim";
-const ACT = "rounded p-1 text-sol-text-dim transition-colors hover:bg-sol-bg-highlight hover:text-sol-text";
+/** A row action: the session card's toolbar buttons. */
+export const ROW_ACT = "rounded p-1 text-sol-text-dim transition-colors hover:bg-sol-bg-highlight hover:text-sol-text";
+const StashGlyph = () => <span className="flex size-3.5 shrink-0 items-center justify-center"><SessionStatusMark status="stashed" size={12} /></span>;
+const ItemStashGlyph = () => <span className="mr-2 flex size-3.5 shrink-0 items-center justify-center text-sol-text-dim"><SessionStatusMark status="stashed" size={12} /></span>;
+
+/** Where a priority stands for its controls: open (ranked), sleeping, stashed or quiet, done (or closed). */
+type Standing = "open" | "sleeping" | "stashed" | "done" | null;
+function standingOf(row: PriorityRow): Standing {
+  if (row.status === "active") return isSleeping(row) ? "sleeping" : "open";
+  if (row.status === "set_aside" || row.status === "quiet") return "stashed";
+  return row.status === "done" ? "done" : null;
+}
+
+/** Hide a done or closed priority from the Completed timeline; the receipt's Undo shows it again (only its page reaches it otherwise). */
+export function hideFromTimeline(writes: PriorityWrites, row: Pick<PriorityRow, "short_id" | "title">): void {
+  writes.archive(row.short_id, true);
+  toast("Hidden from the timeline", { action: { label: "Undo", onClick: () => writes.archive(row.short_id, false) } });
+}
+
+/** One hover action, with its name as a tooltip. */
+export function RowAct({ label, act, icon, onClick }: { label: string; act: string; icon: ReactNode; onClick: () => void }) {
+  return (
+    <ShortcutTooltip label={label} side="bottom">
+      <button type="button" data-row-act={act} aria-label={label} onClick={(e) => { e.stopPropagation(); onClick(); }} className={ROW_ACT}>{icon}</button>
+    </ShortcutTooltip>
+  );
+}
+
+/** Snooze's presets, each a wake time from the moment the menu opens. */
+function SnoozeItems({ row }: { row: PriorityRow }) {
+  const writes = usePriorityWrites();
+  // The menu's content mounts when it opens: the presets count from then.
+  const [now] = useState(() => Date.now());
+  return (
+    <>
+      {snoozePresets(now).map((p) => (
+        <DropdownMenuItem key={p.key} data-snooze={p.key} onSelect={() => writes.snooze(row.short_id, p.until)}>{p.label}</DropdownMenuItem>
+      ))}
+    </>
+  );
+}
+
+/**
+ * The hover Snooze: a small menu of presets. Its tooltip is mounted from the
+ * start (`eager`): a lazy one swaps its tree when it arms, and the focus the
+ * open menu takes bubbles to it through the portal and would remount the
+ * menu shut. It stays shut while the menu is open.
+ */
+function SnoozeButton({ row }: { row: PriorityRow }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <ShortcutTooltip label="Snooze…" side="bottom" eager held={open}>
+      <span className="inline-flex" onClick={stop} onKeyDown={stop}>
+        <LazyMenu onOpenChange={setOpen} button={<button type="button" data-row-act="snooze" aria-label="Snooze…" onClick={stop} className={cn(ROW_ACT, "data-[state=open]:bg-sol-bg-highlight data-[state=open]:text-sol-text")}><Clock className={ICON} /></button>}>
+          <DropdownMenuContent align="end" data-snooze-menu className={cn("min-w-[10rem]", TOUCH_ITEMS)} onClick={stop} onCloseAutoFocus={(e) => e.preventDefault()}>
+            <DropdownMenuLabel className="text-meta font-normal text-sol-text-dim">Snooze until</DropdownMenuLabel>
+            <SnoozeItems row={row} />
+          </DropdownMenuContent>
+        </LazyMenu>
+      </span>
+    </ShortcutTooltip>
+  );
+}
 
 /**
  * The row's hover actions, the session card's set in the session card's
  * glyphs: an open priority snoozes, defers to the bottom, stashes or closes;
- * a stashed or closed one restores. The rest stays in the ⋯.
+ * a sleeping one wakes now or closes; a stashed or quiet one restores or
+ * closes; a done one restores. The rest stays in the ⋯. Mouse only: a touch
+ * screen keeps the ⋯ alone.
  */
-export function PriorityRowActions({ row, reveal, className }: { row: PriorityRow; reveal?: string; className?: string }) {
+export function PriorityRowActions({ row }: { row: PriorityRow }) {
   const writes = usePriorityWrites();
-  if (!row.mine) return null;
-  const open = row.status === "active";
-  const btn = (label: string, act: string, icon: ReactNode, onClick: () => void) => (
-    <ShortcutTooltip key={act} label={label} side="bottom">
-      <button type="button" data-row-act={act} aria-label={label} onClick={(e) => { e.stopPropagation(); onClick(); }} className={ACT}>{icon}</button>
-    </ShortcutTooltip>
-  );
+  const standing = standingOf(row);
+  if (!row.mine || !standing) return null;
+  const id = row.short_id;
+  const close = <RowAct key="close" label="Close" act="close" icon={<X className={ICON} />} onClick={() => writes.close(id)} />;
   return (
-    <span data-row-actions className={cn("flex shrink-0 items-center", reveal && cn("opacity-0 focus-within:opacity-100 [@media(hover:none)]:hidden", reveal), className)}>
-      {open ? [
-        btn("Snooze…", "snooze", <Clock className={ICON} />, () => {}),
-        btn("Defer to the bottom", "defer", <ChevronsDown className={ICON} />, () => {}),
-        btn("Stash", "stash", <SessionStatusMark status="stashed" size={12} />, () => {}),
-        btn("Close (done)", "close", <X className={ICON} />, () => {}),
+    <span data-row-actions className="flex shrink-0 items-center [@media(hover:none)]:hidden">
+      {standing === "open" ? [
+        <SnoozeButton key="snooze" row={row} />,
+        <RowAct key="defer" label="Defer to the bottom" act="defer" icon={<ChevronsDown className={ICON} />} onClick={() => writes.defer(id)} />,
+        <RowAct key="stash" label="Stash" act="stash" icon={<StashGlyph />} onClick={() => writes.setAside(id)} />,
+        close,
       ] : [
-        btn("Restore", "restore", <ArrowUpLeft className={ICON} />, () => {}),
-        row.status !== "done" ? btn("Close (done)", "close", <X className={ICON} />, () => {}) : null,
+        <RowAct key="restore" label={standing === "sleeping" ? "Wake now" : "Restore"} act="restore" icon={<ArrowUpLeft className={ICON} />} onClick={() => writes.restore(id)} />,
+        standing !== "done" ? close : null,
       ]}
     </span>
   );
 }
 
 /**
- * The priority's ⋯: who placed it, then the owner's moves, done, set aside or
- * restore, merge, Correct…, and Copy link for anyone. Rename is a double-click
- * on the title; only a coarse pointer keeps it here (`onRename`).
+ * The priority's ⋯: who placed it, then the owner's verbs for where it
+ * stands (open: Snooze…, Defer, Stash, Mark done, Close, Merge into…;
+ * sleeping, stashed or quiet: Restore, Close; done or closed: Restore, Hide
+ * from timeline), Brainstorm, and Copy link for anyone. Rename is a
+ * double-click on the title; only a coarse pointer keeps it here (`onRename`).
  */
 export function PriorityMenu({ row, reveal, label, className, onRename }: { row: PriorityRow; reveal?: string; label?: string; className?: string; onRename?: () => void }) {
   const writes = usePriorityWrites();
-  const [correcting, setCorrecting] = useState(false);
   const [merging, setMerging] = useState<PriorityRow | null>(null);
   const why = row.status === "active" && row.rank != null ? rankProvenance(row) : null;
   return (
     <span className={cn("inline-flex", className)} onClick={stop} onKeyDown={stop}>
-      <CorrectPopover open={correcting} onOpenChange={setCorrecting} subject={row.title} onSave={(text) => writes.correct(row.short_id, text, null)}>
-        <span className="inline-flex">
-          <LazyMenu
-            button={
-              <button type="button" data-priority-menu={row.short_id} aria-label={label ?? `More for ${row.title}`} onClick={stop} className={menuButtonClass(reveal)}>
-                <MoreHorizontal className="size-3.5" />
-              </button>
-            }
-          >
-            <DropdownMenuContent align="end" className={cn("min-w-[12rem]", TOUCH_ITEMS)} onClick={stop} onCloseAutoFocus={(e) => e.preventDefault()}>
-              {why && <DropdownMenuLabel data-menu-rank-by className="text-meta font-normal text-sol-text-dim">#{row.rank} · {why}</DropdownMenuLabel>}
-              {row.mine && onRename && <DropdownMenuItem data-act="rename" onSelect={afterMenu(onRename)} className="[@media(pointer:fine)]:hidden">Rename</DropdownMenuItem>}
-              {row.mine && <OwnerPriorityItems row={row} onMerge={setMerging} />}
-              <DropdownMenuItem data-act="copy-link" onSelect={() => copyLink(row.short_id)}><LinkIcon className={ITEM_ICON} />Copy link</DropdownMenuItem>
-            </DropdownMenuContent>
-          </LazyMenu>
-        </span>
-      </CorrectPopover>
+      <LazyMenu
+        button={
+          <button type="button" data-priority-menu={row.short_id} aria-label={label ?? `More for ${row.title}`} onClick={stop} className={menuButtonClass(reveal)}>
+            <MoreHorizontal className="size-3.5" />
+          </button>
+        }
+      >
+        <DropdownMenuContent align="end" className={cn("min-w-[12rem]", TOUCH_ITEMS)} onClick={stop} onCloseAutoFocus={(e) => e.preventDefault()}>
+          {why && <DropdownMenuLabel data-menu-rank-by className="text-meta font-normal text-sol-text-dim">#{row.rank} · {why}</DropdownMenuLabel>}
+          {row.mine && onRename && <DropdownMenuItem data-act="rename" onSelect={afterMenu(onRename)} className="[@media(pointer:fine)]:hidden">Rename</DropdownMenuItem>}
+          {row.mine && <OwnerPriorityItems row={row} onMerge={setMerging} />}
+          <DropdownMenuItem data-act="copy-link" onSelect={() => copyLink(row.short_id)}><LinkIcon className={ITEM_ICON} />Copy link</DropdownMenuItem>
+        </DropdownMenuContent>
+      </LazyMenu>
       {merging && (
         <SwitchReview
           ledger={mergeLedger(row, merging)}
@@ -287,52 +296,53 @@ export function PriorityMenu({ row, reveal, label, className, onRename }: { row:
 
 function OwnerPriorityItems({ row, onMerge }: { row: PriorityRow; onMerge: (into: PriorityRow) => void }) {
   const writes = usePriorityWrites();
-  const own = useOwnActive(row);
-  const rank = row.status === "active" ? row.rank : null;
-  // Ranks number the open ones (lib/priorities withLiveRanks): a completed priority holds no place to move to.
-  const count = Math.max(own.filter(isOpen).length, rank ?? 0);
-  const others = own.filter((r) => r.short_id !== row.short_id);
-  const open = row.status === "active";
+  const others = useOwnActive(row).filter((r) => r.short_id !== row.short_id);
+  const standing = standingOf(row);
+  const id = row.short_id;
+  const close = <DropdownMenuItem data-act="close" onSelect={() => writes.close(id)}><X className={ITEM_ICON} />Close</DropdownMenuItem>;
   return (
     <>
-      {open ? (
+      {standing === "open" && (
         <>
-          <DropdownMenuItem data-act="snooze"><Clock className={ITEM_ICON} />Snooze…</DropdownMenuItem>
-          <DropdownMenuItem data-act="defer"><ChevronsDown className={ITEM_ICON} />Defer</DropdownMenuItem>
-          <DropdownMenuItem data-act="stash"><span className="mr-2 flex size-3.5 shrink-0 items-center justify-center text-sol-text-dim"><SessionStatusMark status="stashed" size={12} /></span>Stash</DropdownMenuItem>
-          <DropdownMenuItem data-act="close"><X className={ITEM_ICON} />Close</DropdownMenuItem>
-        </>
-      ) : (
-        <>
-          <DropdownMenuItem data-act="restore"><ArrowUpLeft className={ITEM_ICON} />Restore</DropdownMenuItem>
-          {row.status !== "done" && <DropdownMenuItem data-act="close"><X className={ITEM_ICON} />Close</DropdownMenuItem>}
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger data-act="snooze"><Clock className={ITEM_ICON} />Snooze…</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent {...SUB_PROPS} data-sub-list="snooze" className={cn("min-w-[10rem]", TOUCH_ITEMS)} onClick={stop}>
+              <SnoozeItems row={row} />
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+          <DropdownMenuItem data-act="defer" onSelect={() => writes.defer(id)}><ChevronsDown className={ITEM_ICON} />Defer</DropdownMenuItem>
+          <DropdownMenuItem data-act="stash" onSelect={() => writes.setAside(id)}><ItemStashGlyph />Stash</DropdownMenuItem>
+          <DropdownMenuItem data-act="mark-done" onSelect={() => writes.markDone(id)}><Check className={ITEM_ICON} />Mark done</DropdownMenuItem>
+          {close}
+          {others.length > 0 && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger data-act="merge"><span className="mr-2 w-3.5" />Merge into…</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent {...SUB_PROPS} data-sub-list="merge" className={cn(SUB_LIST, TOUCH_ITEMS)} onClick={stop}>
+                  {others.map((r) => (
+                    <DropdownMenuItem key={r.short_id} data-merge-into={r.short_id} onSelect={() => onMerge(r)} className="items-start">
+                      <span className="w-6 shrink-0 text-right tabular-nums text-sol-text-dim">{r.rank}</span>
+                      <span className={WRAP}>{r.title}</span>
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            </>
+          )}
         </>
       )}
-      {open && (count > 1 || others.length > 0) && <DropdownMenuSeparator />}
-      {rank != null && count > 1 && (
-        <DropdownMenuSub>
-          <DropdownMenuSubTrigger data-act="move-to"><span className="mr-2 w-3.5 text-center text-meta text-sol-text-dim">#</span>Move to…</DropdownMenuSubTrigger>
-          <DropdownMenuSubContent className={cn("max-h-[60vh] min-w-[8rem] overflow-y-auto", TOUCH_ITEMS)} onClick={stop}>
-            {Array.from({ length: count }, (_, i) => i + 1).map((n) => (
-              <DropdownMenuItem key={n} data-move-to={n} disabled={n === rank} onSelect={() => writes.move(row.short_id, n)} className="tabular-nums">
-                #{n}{n === rank && <span className="text-sol-text-dim">(now)</span>}
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuSubContent>
-        </DropdownMenuSub>
+      {(standing === "sleeping" || standing === "stashed") && (
+        <>
+          <DropdownMenuItem data-act="restore" onSelect={() => writes.restore(id)}><ArrowUpLeft className={ITEM_ICON} />{standing === "sleeping" ? "Wake now" : "Restore"}</DropdownMenuItem>
+          {close}
+        </>
       )}
-      {open && others.length > 0 && (
-        <DropdownMenuSub>
-          <DropdownMenuSubTrigger data-act="merge"><span className="mr-2 w-3.5" />Merge into…</DropdownMenuSubTrigger>
-          <DropdownMenuSubContent {...SUB_PROPS} data-sub-list="merge" className={cn(SUB_LIST, TOUCH_ITEMS)} onClick={stop}>
-            {others.map((r) => (
-              <DropdownMenuItem key={r.short_id} data-merge-into={r.short_id} onSelect={() => onMerge(r)} className="items-start">
-                <span className="w-6 shrink-0 text-right tabular-nums text-sol-text-dim">{r.rank}</span>
-                <span className={WRAP}>{r.title}</span>
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuSubContent>
-        </DropdownMenuSub>
+      {standing === "done" && (
+        <>
+          <DropdownMenuItem data-act="restore" onSelect={() => writes.restore(id)}><ArrowUpLeft className={ITEM_ICON} />Restore</DropdownMenuItem>
+          <DropdownMenuItem data-act="hide" onSelect={() => (row.archived ? writes.archive(id, false) : hideFromTimeline(writes, row))}><EyeOff className={ITEM_ICON} />{row.archived ? "Show in timeline" : "Hide from timeline"}</DropdownMenuItem>
+        </>
       )}
       <DropdownMenuSeparator />
       <DropdownMenuItem data-act="brainstorm" onSelect={() => openBrainstorm(row)}><SquarePen className={ITEM_ICON} />Brainstorm</DropdownMenuItem>
@@ -341,7 +351,7 @@ function OwnerPriorityItems({ row, onMerge }: { row: PriorityRow; onMerge: (into
 }
 
 /**
- * A milestone's ⋯, for the owner: Done or Undone, its tier, Drop, Correct….
+ * A milestone's ⋯, for the owner: Done or Undone, its tier, Drop, Brainstorm.
  * Rename is a double-click on the title; only a coarse pointer, which has no
  * double-click to speak of, keeps it here.
  */
@@ -353,31 +363,26 @@ export function MilestoneMenu({ row, step, onRename, reveal, className }: {
   className?: string;
 }) {
   const writes = usePriorityWrites();
-  const [correcting, setCorrecting] = useState(false);
   const [dropping, setDropping] = useState(false);
   const polish = step.tier === "polish";
   return (
     <span className={cn("inline-flex", className)} onClick={stop} onKeyDown={stop}>
-      <CorrectPopover open={correcting} onOpenChange={setCorrecting} subject={step.title} onSave={(text) => writes.correct(row.short_id, text, step.key)}>
-        <span className="inline-flex">
-          <LazyMenu
-            button={
-              <button type="button" data-milestone-menu={step.key} aria-label={`More for ${step.title}`} onClick={stop} className={menuButtonClass(reveal)}>
-                <MoreHorizontal className="size-3.5" />
-              </button>
-            }
-          >
-            <DropdownMenuContent align="end" className={cn("min-w-[11rem]", TOUCH_ITEMS)} onClick={stop} onCloseAutoFocus={(e) => e.preventDefault()}>
-              <DropdownMenuItem data-act="step-done" onSelect={() => writes.setStepDone(row.short_id, step.key, !step.done)}>{step.done ? "Undone" : "Done"}</DropdownMenuItem>
-              <DropdownMenuItem data-act="rename" onSelect={afterMenu(onRename)} className="[@media(pointer:fine)]:hidden">Rename</DropdownMenuItem>
-              <DropdownMenuItem data-act="tier" onSelect={() => writes.setStepTier(row.short_id, step.key, polish ? "critical" : "polish")}>{polish ? "Move to critical" : "Move to polish"}</DropdownMenuItem>
-              <DropdownMenuItem data-act="drop" onSelect={() => setDropping(true)}>Drop…</DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem data-act="correct" onSelect={afterMenu(() => setCorrecting(true))}>Correct…</DropdownMenuItem>
-            </DropdownMenuContent>
-          </LazyMenu>
-        </span>
-      </CorrectPopover>
+      <LazyMenu
+        button={
+          <button type="button" data-milestone-menu={step.key} aria-label={`More for ${step.title}`} onClick={stop} className={menuButtonClass(reveal)}>
+            <MoreHorizontal className="size-3.5" />
+          </button>
+        }
+      >
+        <DropdownMenuContent align="end" className={cn("min-w-[11rem]", TOUCH_ITEMS)} onClick={stop} onCloseAutoFocus={(e) => e.preventDefault()}>
+          <DropdownMenuItem data-act="step-done" onSelect={() => writes.setStepDone(row.short_id, step.key, !step.done)}>{step.done ? "Undone" : "Done"}</DropdownMenuItem>
+          <DropdownMenuItem data-act="rename" onSelect={afterMenu(onRename)} className="[@media(pointer:fine)]:hidden">Rename</DropdownMenuItem>
+          <DropdownMenuItem data-act="tier" onSelect={() => writes.setStepTier(row.short_id, step.key, polish ? "critical" : "polish")}>{polish ? "Move to critical" : "Move to polish"}</DropdownMenuItem>
+          <DropdownMenuItem data-act="drop" onSelect={() => setDropping(true)}>Drop…</DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem data-act="brainstorm" onSelect={() => openBrainstorm(row, step.key)}><SquarePen className={ITEM_ICON} />Brainstorm</DropdownMenuItem>
+        </DropdownMenuContent>
+      </LazyMenu>
       {dropping && (
         <SwitchReview
           ledger={dropLedger(row, step)}

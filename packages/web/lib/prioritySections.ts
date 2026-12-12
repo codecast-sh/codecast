@@ -5,7 +5,7 @@
 // lib/priorityFilters narrows the rows and gives the other sorts. Completed
 // priorities never list here: lib/priorityTimeline draws them below.
 import { ownerGroups, type OwnerGroup, type PriorityRow } from "./priorities";
-import { DEFAULT_FILTERS, DEFAULT_SORT, effectiveHidden, filterRows, isCompleted, isOpen, noKinds, pageRows, sortRows, type KindsOf, type PriorityFilters, type PrioritySort } from "./priorityFilters";
+import { DEFAULT_FILTERS, DEFAULT_SORT, effectiveHidden, filterRows, isCompleted, isOpen, isSleeping, noKinds, pageRows, sortRows, type KindsOf, type PriorityFilters, type PrioritySort } from "./priorityFilters";
 
 export type GroupBy = "workspace_person" | "person_workspace" | "workspace" | "none";
 
@@ -31,15 +31,15 @@ export type SectionOptions = {
 /** A row in Workspace grouping, with its place in its owner's list (null for a done or set-aside one a status filter lists); its owner is `row.owner`. */
 export type RankedRow = { row: PriorityRow; rank: number | null };
 
-/** Each person's `active` is in rank order; `past` is the "Set aside and quiet" fold. */
+/** Each person's `active` is in rank order; `sleeping` is the Sleeping fold, `past` the Stashed fold (stashed and quiet). */
 export type WorkspacePersonSection = { key: string; name: string; people: OwnerGroup[] };
 export type PersonWorkspaceSection = {
   user_id: string;
   owner: string;
   mine: boolean;
-  workspaces: Array<{ key: string; name: string; active: PriorityRow[]; past: PriorityRow[] }>;
+  workspaces: Array<{ key: string; name: string; active: PriorityRow[]; sleeping: PriorityRow[]; past: PriorityRow[] }>;
 };
-export type WorkspaceSection = { key: string; name: string; active: RankedRow[]; past: PriorityRow[] };
+export type WorkspaceSection = { key: string; name: string; active: RankedRow[]; sleeping: PriorityRow[]; past: PriorityRow[] };
 
 export type Sections =
   | { groupBy: "workspace_person"; sections: WorkspacePersonSection[] }
@@ -115,9 +115,9 @@ export function buildSections(rows: readonly PriorityRow[], opts: SectionOptions
   const groupBy = effectiveGroupBy(opts.groupBy, { workspaces: new Set(shown.map((r) => r.workspace)).size, teammates: shown.some((r) => !r.mine) });
   const workspaces = byWorkspace(filterRows(rows, filters, opts.hidden, kindsOf).filter((r) => !isCompleted(r)), opts);
   const flat = filters.statuses.length > 0;
-  // A group's listed rows and its fold under the filters and sort.
+  // A group's listed rows and its folds under the filters and sort.
   const ordered = (g: OwnerGroup): OwnerGroup => (flat || sort !== "rank"
-    ? { ...g, active: sortRows(flat ? [...g.active, ...g.past] : g.active, sort, kindsOf), past: flat ? [] : g.past }
+    ? { ...g, active: sortRows(flat ? [...g.active, ...g.sleeping, ...g.past] : g.active, sort, kindsOf), sleeping: flat ? [] : g.sleeping, past: flat ? [] : g.past }
     : g);
 
   if (groupBy === "workspace" || groupBy === "none") {
@@ -126,11 +126,12 @@ export function buildSections(rows: readonly PriorityRow[], opts: SectionOptions
       groupBy,
       sections: groups.filter((g) => g.rows.length > 0).map(({ key, name, rows }) => {
         const people = ownerGroups(rows);
+        const sleeping = people.flatMap((p) => p.sleeping);
         const past = people.flatMap((p) => p.past);
         const active: RankedRow[] = sort === "rank"
-          ? [...interleave(people), ...(flat ? past.map((row) => ({ row, rank: row.rank })) : [])]
-          : sortRows(people.flatMap((p) => (flat ? [...p.active, ...p.past] : p.active)), sort, kindsOf).map((row) => ({ row, rank: row.rank }));
-        return { key, name, active, past: flat ? [] : past };
+          ? [...interleave(people), ...(flat ? [...sleeping, ...past].map((row) => ({ row, rank: row.rank })) : [])]
+          : sortRows(people.flatMap((p) => (flat ? [...p.active, ...p.sleeping, ...p.past] : p.active)), sort, kindsOf).map((row) => ({ row, rank: row.rank }));
+        return { key, name, active, sleeping: flat ? [] : sleeping, past: flat ? [] : past };
       }),
     };
   }
@@ -147,7 +148,7 @@ export function buildSections(rows: readonly PriorityRow[], opts: SectionOptions
       mine,
       workspaces: perWorkspace.flatMap(({ key, name, people }) => {
         const g = people.find((p) => p.user_id === user_id);
-        return g ? [{ key, name, active: g.active, past: g.past }] : [];
+        return g ? [{ key, name, active: g.active, sleeping: g.sleeping, past: g.past }] : [];
       }),
     })),
   };
@@ -186,12 +187,13 @@ export function visibleCount(rows: readonly PriorityRow[], hidden: readonly stri
 }
 
 /**
- * Drag to rank: the viewer's own active priorities, in the two nested
- * groupings only (not Workspace or None), while the list is in rank order with no status filter.
- * `groupBy` is the one buildSections used.
+ * Drag to rank: the viewer's own open priorities, in every grouping, while
+ * the list is in rank order with no status filter (a drop lands only among
+ * the dragged one's owner and workspace, PrioritiesView). `groupBy` is the one
+ * buildSections used.
  */
-export function rankDraggable(groupBy: GroupBy, row: Pick<PriorityRow, "mine" | "status">, view: { sort?: PrioritySort; filters?: Pick<PriorityFilters, "statuses"> } = {}): boolean {
-  return row.mine && row.status === "active" && (view.sort ?? DEFAULT_SORT) === "rank" && !view.filters?.statuses.length;
+export function rankDraggable(_groupBy: GroupBy, row: Pick<PriorityRow, "mine" | "status" | "snoozed_until">, view: { sort?: PrioritySort; filters?: Pick<PriorityFilters, "statuses"> } = {}): boolean {
+  return row.mine && row.status === "active" && !isSleeping(row) && (view.sort ?? DEFAULT_SORT) === "rank" && !view.filters?.statuses.length;
 }
 
 /** A heading's mark: a workspace's icon, or a person's face (their first row carries it). */
@@ -202,14 +204,15 @@ export type HeadingMark = { workspace: string } | { face: Pick<PriorityRow, "own
  * its identity (web: its mounted block) when Group by moves it under another
  * heading. Heading keys: `ws:<workspace key>`, `person:<user id>`, a group
  * inside a section `<outer>/<inner>` (`ws:team:abc/person:u1`). A row is
- * keyed by its short id, a fold by `<its group's key>/past`. `under` names
+ * keyed by its short id, a fold by `<its group's key>/sleeping` or `/past`. `under` names
  * the drawn headings a row or fold sits under, outermost first. `face` puts
  * the owner's face after the rank (Workspace grouping; its folds too).
  */
 export type SectionItem =
   | { kind: "heading"; key: string; level: "section" | "group"; mark: HeadingMark; name: string; count?: number }
   | { kind: "row"; key: string; row: PriorityRow; under: string[]; face?: boolean }
-  | { kind: "past"; key: string; under: string[]; rows: PriorityRow[] };
+  /** A group's folded rows: its Sleeping fold (`<group>/sleeping`, above) or its Stashed fold (`<group>/past`). */
+  | { kind: "past"; key: string; under: string[]; rows: PriorityRow[]; fold: "sleeping" | "stashed" };
 
 const wsKey = (workspace: string) => `ws:${workspace}`;
 const personKey = (userId: string) => `person:${userId}`;
@@ -224,27 +227,28 @@ export function sectionItems(sections: Sections, { headings, people }: { heading
   const out: SectionItem[] = [];
   const heading = (key: string, level: "section" | "group", mark: HeadingMark, name: string, count?: number) =>
     out.push({ kind: "heading", key, level, mark, name, ...(count != null ? { count } : {}) });
-  const group = (key: string, under: string[], active: readonly PriorityRow[], past: PriorityRow[], face?: boolean) => {
+  const group = (key: string, under: string[], active: readonly PriorityRow[], sleeping: PriorityRow[], past: PriorityRow[], face?: boolean) => {
     for (const row of active) out.push({ kind: "row", key: row.short_id, row, under, ...(face ? { face } : {}) });
-    if (past.length) out.push({ kind: "past", key: `${key}/past`, under, rows: past });
+    if (sleeping.length) out.push({ kind: "past", key: `${key}/sleeping`, under, rows: sleeping, fold: "sleeping" });
+    if (past.length) out.push({ kind: "past", key: `${key}/past`, under, rows: past, fold: "stashed" });
   };
   const faceOf = (rows: readonly PriorityRow[]): HeadingMark => (rows[0] ? { face: rows[0] } : null);
   if (sections.groupBy === "none") {
-    for (const s of sections.sections) group("all", [], s.active.map((x) => x.row), s.past, true);
+    for (const s of sections.sections) group("all", [], s.active.map((x) => x.row), s.sleeping, s.past, true);
   } else if (sections.groupBy === "workspace") {
     for (const s of sections.sections) {
       const key = wsKey(s.key);
       if (headings) heading(key, "section", { workspace: s.key }, s.name, s.active.length);
-      group(key, headings ? [key] : [], s.active.map((x) => x.row), s.past, true);
+      group(key, headings ? [key] : [], s.active.map((x) => x.row), s.sleeping, s.past, true);
     }
   } else if (sections.groupBy === "person_workspace") {
     for (const p of sections.sections) {
       const key = personKey(p.user_id);
-      heading(key, "section", faceOf(p.workspaces.flatMap((w) => [...w.active, ...w.past])), p.mine ? "You" : p.owner, p.workspaces.reduce((n, w) => n + w.active.length, 0));
+      heading(key, "section", faceOf(p.workspaces.flatMap((w) => [...w.active, ...w.sleeping, ...w.past])), p.mine ? "You" : p.owner, p.workspaces.reduce((n, w) => n + w.active.length, 0));
       for (const w of p.workspaces) {
         const inner = `${key}/${wsKey(w.key)}`;
         heading(inner, "group", { workspace: w.key }, w.name);
-        group(inner, [key, inner], w.active, w.past);
+        group(inner, [key, inner], w.active, w.sleeping, w.past);
       }
     }
   } else {
@@ -253,8 +257,8 @@ export function sectionItems(sections: Sections, { headings, people }: { heading
       if (headings) heading(key, "section", { workspace: s.key }, s.name, s.people.reduce((n, p) => n + p.active.length, 0));
       for (const p of s.people) {
         const inner = `${key}/${personKey(p.user_id)}`;
-        if (people) heading(inner, "group", faceOf([...p.active, ...p.past]), p.mine ? "You" : p.owner);
-        group(inner, [...(headings ? [key] : []), ...(people ? [inner] : [])], p.active, p.past);
+        if (people) heading(inner, "group", faceOf([...p.active, ...p.sleeping, ...p.past]), p.mine ? "You" : p.owner);
+        group(inner, [...(headings ? [key] : []), ...(people ? [inner] : [])], p.active, p.sleeping, p.past);
       }
     }
   }
