@@ -27,7 +27,7 @@ import { Mark } from "../Mark";
 import { taskVisual } from "../TaskStatusBadge";
 import { taskStatusMarkId } from "../../lib/marks/work";
 import { useSessionLabel } from "../../hooks/useSessionLabel";
-import { RANK_COLUMN, ageLabel, itemAgeAt, sessionRowStatus, shownItems, type ItemLine, type PriorityModel } from "../../lib/priorityList";
+import { RANK_COLUMN, ageLabel, itemAgeAt, localDayKey, sessionRowStatus, shownItems, type ItemLine, type PriorityModel } from "../../lib/priorityList";
 import { itemsTimeline } from "../../lib/priorityTimeline";
 import { rowActivity } from "../../lib/railActivity";
 import type { ShippingActivity } from "@codecast/shared/contracts/sessionActivity";
@@ -144,7 +144,9 @@ const closedUnfinished = (item: ItemLine) => (item.kind === "task" ? item.status
 
 /** A page's completed items as the Completed timeline draws them (components/priorities/timelineParts): its header, then each local day's items on the spine, newest first. */
 function DoneTimeline({ done, line }: { done: readonly ItemLine[]; line: (item: ItemLine) => ReactNode }) {
-  const t = useMemo(() => itemsTimeline(done), [done]);
+  // Its own clock, waking only when the local day turns, so Today and Yesterday move at midnight.
+  const now = useNowWhen(localDayKey, 60_000);
+  const t = useMemo(() => itemsTimeline(done, now), [done, now]);
   const newest = t.days[0]?.entries[0]?.item;
   return (
     <section data-items-done-list data-items-timeline aria-label="Completed" className="mt-5">
