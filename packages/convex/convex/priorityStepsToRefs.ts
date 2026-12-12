@@ -12,17 +12,18 @@
 // of this priority, it sits in another workspace, or the priority is merged. Then `steps` and `step_key_max` are
 // unset and its critical path settles (lib/priorityLinks settleStatus): an
 // active priority whose linked high and urgent tasks are all done becomes
-// done, and its counts are written. One already done stays done, its counts
-// and done time following its path: the old rules finished it, and reopening
-// it now would refill a finished list with polish tasks the pass tiered high.
+// done, and its counts are written. One already done stays done: it never had
+// stored counts, so the path it has now becomes its baseline (shared
+// pathStatus), and only work that makes that path worse later reopens it, not
+// the open polish tasks the old rules left on a finished priority.
 //
 // conversations: every session on a priority loses its `priority_step_key`.
 //
 // Idempotent: a priority with neither field and a session with no key are
 // skipped, so a second run changes nothing. Dry run by default: the counts
 // say what a real run would write (`finishes`: the priorities it would mark
-// done; `would_reopen`: the done ones whose path has an open critical task,
-// which it leaves done). Run it after deploy.sh:
+// done; `would_reopen`: the done ones it would reopen, which only one whose
+// path got worse than counts a settle since the deploy stored can be). Run it after deploy.sh:
 //   packages/convex/run.sh priorityStepsToRefs:run '{}'                                  (dry run, one page)
 //   packages/convex/run.sh priorityStepsToRefs:run '{"auto":true}'                       (dry run, every page, both types)
 //   packages/convex/run.sh priorityStepsToRefs:run '{"dryRun":false,"auto":true}'
@@ -148,13 +149,13 @@ export const run = internalMutation({
         if (next === "done") counts.finishes++;
         if (next === "active") counts.would_reopen++;
       };
-      // A real run's settle reads the path itself and says what it gives.
+      // A real run's settle reads the path itself and says what it did.
       if (dryRun) {
         tally(p.status === "merged" ? null : pathStatus(p, await criticalPathOf(ctx, { refs, workspace: p.workspace })));
         continue;
       }
       await ctx.db.patch(p._id, { refs, steps: undefined, step_key_max: undefined });
-      tally(await settleStatus(ctx, p._id, { keepDone: true }));
+      tally(await settleStatus(ctx, p._id));
     }
     if (args.auto) await again(page.isDone ? { kind: "conversations", cursor: null } : { kind, cursor: page.continueCursor });
     const out = { dryRun, kind, ...counts, done: page.isDone, cursor: page.continueCursor };

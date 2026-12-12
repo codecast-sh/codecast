@@ -150,10 +150,13 @@ export function applyPlanInMemory(state: EvalState, plan: MergePlan, input: Prio
       p.tasks.push({ ...made, by: "pass" });
     }
   }
-  // Each linked task as it stands now, then the status its critical path gives the priority.
+  // Each linked task as it stands now, then the status its critical path gives the priority, against the path it settled at last chunk (its stored counts).
+  const pathOf = (ts: PassPriority["tasks"]) => criticalPath(ts.map((t) => ({ priority: t.priority ?? "medium", status: t.status, updated_at: 0 })));
+  const settled = new Map(state.priorities.map((p) => [p.short_id, pathOf(p.tasks)]));
   for (const p of byId.values()) {
     p.tasks = p.tasks.map((t) => ({ ...t, ...tasks.get(t.short_id) }));
-    const next = pathStatus(p, criticalPath(p.tasks.map((t) => ({ priority: t.priority ?? "medium", status: t.status, updated_at: 0 }))));
+    const was = settled.get(p.short_id);
+    const next = pathStatus({ ...p, critical_done: was?.done, critical_total: was?.total }, pathOf(p.tasks));
     if (next) p.status = next;
   }
   return { priorities: [...byId.values()], next_id, tasks: [...tasks.values()], next_task };
