@@ -1,7 +1,8 @@
 /**
  * The human's own Chrome as a process: is it running, start it when it is
  * not, and hand it a URL. Everything here addresses the instance on the
- * default profile, the one the cast extension lives in.
+ * default profile, the one the cast extension lives in, in whichever browser
+ * holds that profile (Chrome, Brave or Edge: chromeProfiles.ts).
  *
  * A launch opens Chrome's normal window. A windowless launch
  * (`--no-startup-window`) was tried first and looked right on a throwaway
@@ -23,30 +24,60 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { acquireFileLock } from "../../lockFile.js";
 import { spawn } from "../../proc.js";
 import { findChromeBinary, keychainArgs } from "../../workspace/chrome.js";
+import { browserBinary, CHROMIUM_BROWSERS, HUMAN_BROWSERS, type HumanBrowser } from "../chromiumBrowsers.js";
 import { realChromePid } from "../localChrome.js";
 import { browserHome } from "../profile.js";
 import { isWSL } from "../../windowsSupport.js";
 import { bridgePairingPage, bridgeSettledPage, bridgeWakeUrl } from "./protocol.js";
-import { extensionProfiles, pickBridgeProfile } from "./chromeProfiles.js";
+import { browserOfRef, extensionProfiles, pickBridgeProfile, type BrowserProfile } from "./chromeProfiles.js";
 import { readBridgeState } from "./host.js";
 
 /**
- * The `--profile-directory` switch for the profile that holds the extension
- * (chromeProfiles.ts pickBridgeProfile). Without it Chrome uses its
- * last-used profile, where the extension may not be: an extension page
- * there is `chrome-extension://invalid`, and a Chrome started on it never
- * loads the extension at all. `null` when the profiles were read and none
- * has the extension; empty when they could not be read (Chrome decides).
+ * The browser and `--profile-directory` switch for the profile that holds
+ * the extension (chromeProfiles.ts pickBridgeProfile). Without the switch the
+ * browser uses its last-used profile, where the extension may not be: an
+ * extension page there is `chrome-extension://invalid`, and a browser
+ * started on it never loads the extension at all. `null` when the profiles
+ * were read and none has the extension; no switch when they could not be
+ * read (the browser decides, and the browser is the pinned one's, else the
+ * first installed).
  */
-export function bridgeProfileArgs(): string[] | null {
+export function bridgeLaunchTarget(): BrowserTarget | null {
   const found = extensionProfiles();
-  if (!found.known) return [];
-  const chosen = pickBridgeProfile(found, readBridgeState()?.profile);
-  return chosen ? [`--profile-directory=${chosen.dir}`] : null;
+  const pinned = readBridgeState()?.profile;
+  if (!found.known) return { browser: pinned ? browserOfRef(pinned) : HUMAN_BROWSERS.find((b) => browserBinary(b)) ?? "chrome", dir: null };
+  const chosen = pickBridgeProfile(found, pinned);
+  return chosen ? { browser: chosen.browser, dir: chosen.dir } : null;
 }
 
-export function realChromeRunning(): boolean {
-  return realChromePid() !== null;
+/** The profile agents work in (chromeProfiles.ts pickBridgeProfile), or null when no browser profile has the extension. */
+export function bridgeProfile(): BrowserProfile | null {
+  return pickBridgeProfile(extensionProfiles(), readBridgeState()?.profile);
+}
+
+/** A browser, and the profile directory to open in it (null: the browser's own choice). */
+export interface BrowserTarget {
+  browser: HumanBrowser;
+  dir: string | null;
+}
+
+function profileArgs(target: BrowserTarget | null): string[] {
+  return target?.dir ? [`--profile-directory=${target.dir}`] : [];
+}
+
+/** The browser the bridge drives: the pinned default profile's, read from bridge.json; the profile scan only when nothing is pinned. */
+export function bridgeBrowser(): HumanBrowser {
+  const pinned = readBridgeState()?.profile;
+  return pinned ? browserOfRef(pinned) : bridgeLaunchTarget()?.browser ?? "chrome";
+}
+
+export function realChromeRunning(browser: HumanBrowser = bridgeBrowser()): boolean {
+  return realChromePid(undefined, browser) !== null;
+}
+
+/** A human browser's executable; Chrome's honours CODECAST_CHROMIUM / CHROME_PATH and the Linux names on PATH. */
+function humanBrowserBinary(browser: HumanBrowser): string | null {
+  return browser === "chrome" ? findChromeBinary() : browserBinary(browser);
 }
 
 /**
@@ -69,9 +100,9 @@ export function chromeLaunchCommand(
   return { command: bin, args };
 }
 
-/** Start Chrome detached with `args`; true when a process was spawned. */
-function spawnChrome(args: string[]): boolean {
-  const launch = chromeLaunchCommand(isWSL() ? null : findChromeBinary(), [...keychainArgs(), ...args]);
+/** Start `browser` detached with `args`; true when a process was spawned. */
+function spawnChrome(browser: HumanBrowser, args: string[]): boolean {
+  const launch = chromeLaunchCommand(isWSL() ? null : humanBrowserBinary(browser), [...keychainArgs(), ...args]);
   if (!launch) return false;
   try {
     const child = spawn(launch.command, launch.args, { stdio: "ignore", detached: true, cwd: launch.cwd });
@@ -179,7 +210,8 @@ export const REAL_CHROME_LAUNCH_ARGS = ["--disable-renderer-backgrounding", "--s
  */
 export async function launchRealChrome(): Promise<boolean> {
   if (!(await takeStamp("launchedAt", LAUNCH_ONCE_MS))) return true;
-  return spawnChrome([...REAL_CHROME_LAUNCH_ARGS, ...(bridgeProfileArgs() ?? [])]);
+  const target = bridgeLaunchTarget();
+  return spawnChrome(target?.browser ?? "chrome", [...REAL_CHROME_LAUNCH_ARGS, ...profileArgs(target)]);
 }
 
 /** The forwarding page `setup` leaves for Chrome to open; stripped of its token once pairing settles. */
@@ -188,12 +220,13 @@ export function pairingPagePath(): string {
 }
 
 /**
- * Hand a URL to the human's own Chrome without waiting for it, in the
- * profile `profileArgs` names (bridgeProfileArgs). Nothing here
- * can see whether Chrome showed the page or an error, which is why callers
- * ask the host afterwards and print the fallback themselves.
+ * Hand a URL to the human's own Chrome without waiting for it, in `profile`
+ * and the browser that holds it (Chrome, and its own choice of profile, when
+ * none is named). Nothing here can see whether the browser showed the page
+ * or an error, which is why callers ask the host afterwards and print the
+ * fallback themselves.
  */
-export function openInRealChrome(url: string, profileArgs: string[] = []): boolean {
+export function openInRealChrome(url: string, profile: BrowserTarget | null = null): boolean {
   const page = pairingPagePath();
   try {
     fs.mkdirSync(path.dirname(page), { recursive: true, mode: 0o700 });
@@ -202,7 +235,7 @@ export function openInRealChrome(url: string, profileArgs: string[] = []): boole
   } catch {
     return false;
   }
-  return spawnChrome([...profileArgs, isWSL() ? windowsPathOf(page) : pathToFileURL(page).href]);
+  return spawnChrome(profile?.browser ?? "chrome", [...profileArgs(profile), isWSL() ? windowsPathOf(page) : pathToFileURL(page).href]);
 }
 
 /** The path Windows programs use for a file inside WSL (\\wsl.localhost\<distro>\...). */
@@ -240,10 +273,10 @@ export function settlePairingPage(connected: boolean): void {
 export async function wakeExtension(outage: string): Promise<boolean> {
   // No profile has the extension any more (uninstalled, turned off): a wake
   // could only show `chrome-extension://invalid`, so none is sent.
-  const profile = bridgeProfileArgs();
-  if (!profile) return false;
+  const target = bridgeLaunchTarget();
+  if (!target) return false;
   if (!(await takeWake(outage))) return false;
-  return openInRealChrome(bridgeWakeUrl(), profile);
+  return openInRealChrome(bridgeWakeUrl(), target);
 }
 
 // ---------------------------------------------------------------------------
@@ -255,7 +288,10 @@ export async function wakeExtension(outage: string): Promise<boolean> {
 import * as os from "node:os";
 import { spawnSync } from "../../proc.js";
 
-export const CHROME_LAUNCHER_NAME = "Google Chrome for Codecast";
+/** The Dock launcher's name for `browser`: "Google Chrome for Codecast", "Brave Browser for Codecast". */
+export function launcherName(browser: HumanBrowser): string {
+  return `${CHROMIUM_BROWSERS[browser].macApp} for Codecast`;
+}
 
 /**
  * Quit Chrome the way its own menu does (tabs are saved for restore), wait
@@ -265,24 +301,27 @@ export const CHROME_LAUNCHER_NAME = "Google Chrome for Codecast";
  * lose what the human had open. The human runs this; nothing here runs on
  * its own.
  */
-export async function restartRealChrome(opts: { quitWaitMs?: number; note?: (line: string) => void } = {}): Promise<{ restarted: boolean; pid: number | null; reason?: string }> {
+export async function restartRealChrome(opts: { quitWaitMs?: number; note?: (line: string) => void; browser?: HumanBrowser } = {}): Promise<{ restarted: boolean; pid: number | null; reason?: string }> {
   const note = opts.note ?? (() => {});
-  const was = realChromePid();
+  const browser = opts.browser ?? bridgeBrowser();
+  const { name, macApp } = CHROMIUM_BROWSERS[browser];
+  const running = () => realChromePid(undefined, browser);
+  const was = running();
   if (was) {
-    note(`asking Chrome (pid ${was}) to quit…`);
-    spawnSync("osascript", ["-e", 'tell application "Google Chrome" to quit'], { timeout: 15_000 });
+    note(`asking ${name} (pid ${was}) to quit…`);
+    spawnSync("osascript", ["-e", `tell application "${macApp}" to quit`], { timeout: 15_000 });
     const deadline = Date.now() + (opts.quitWaitMs ?? 60_000);
-    while (Date.now() < deadline && realChromePid() !== null) await sleep(500);
-    if (realChromePid() !== null) return { restarted: false, pid: was, reason: `Chrome did not quit within ${Math.round((opts.quitWaitMs ?? 60_000) / 1000)}s; quit it by hand and run this again` };
+    while (Date.now() < deadline && running() !== null) await sleep(500);
+    if (running() !== null) return { restarted: false, pid: was, reason: `${name} did not quit within ${Math.round((opts.quitWaitMs ?? 60_000) / 1000)}s; quit it by hand and run this again` };
     // Chrome's singleton lock and the DevToolsActivePort file linger a beat.
     await sleep(1_500);
   }
-  note(`starting Chrome with ${REAL_CHROME_LAUNCH_ARGS.join(" ")}…`);
-  if (!spawnChrome([...REAL_CHROME_LAUNCH_ARGS, "--restore-last-session"])) return { restarted: false, pid: null, reason: "no Chrome binary found" };
+  note(`starting ${name} with ${REAL_CHROME_LAUNCH_ARGS.join(" ")}…`);
+  if (!spawnChrome(browser, [...REAL_CHROME_LAUNCH_ARGS, "--restore-last-session"])) return { restarted: false, pid: null, reason: `no ${name} binary found` };
   const deadline = Date.now() + 30_000;
   let pid: number | null = null;
-  while (Date.now() < deadline && !(pid = realChromePid())) await sleep(500);
-  return { restarted: pid !== null, pid, reason: pid ? undefined : "Chrome did not appear within 30s" };
+  while (Date.now() < deadline && !(pid = running())) await sleep(500);
+  return { restarted: pid !== null, pid, reason: pid ? undefined : `${name} did not appear within 30s` };
 }
 
 /**
@@ -294,24 +333,26 @@ export async function restartRealChrome(opts: { quitWaitMs?: number; note?: (lin
  * would only bring forward. While the human's Chrome runs, the script brings
  * that process forward instead, so a hotkey or Dock press never opens a window.
  */
-export function installChromeLauncher(dir = path.join(os.homedir(), "Applications")): { app: string; iconCopied: boolean } {
-  const app = path.join(dir, `${CHROME_LAUNCHER_NAME}.app`);
+export function installChromeLauncher(browser: HumanBrowser = bridgeBrowser(), dir = path.join(os.homedir(), "Applications")): { app: string; iconCopied: boolean } {
+  const { macApp } = CHROMIUM_BROWSERS[browser];
+  const name = launcherName(browser);
+  const app = path.join(dir, `${name}.app`);
   const contents = path.join(app, "Contents");
   fs.mkdirSync(path.join(contents, "MacOS"), { recursive: true });
   fs.mkdirSync(path.join(contents, "Resources"), { recursive: true });
   const script = `#!/bin/bash
-# Opens Google Chrome with the switches that keep background tabs and the
+# Opens ${macApp} with the switches that keep background tabs and the
 # Codecast extension's worker at normal priority and drop the debugging
 # bar (see codecast: packages/browser-extension/README.md). Made by
 # \`cast browser chrome launcher\`.
 # The human's Chrome, when it runs, is brought forward rather than given a new
 # window; a managed Chrome (it passes --user-data-dir) is never it.
-for pid in $(pgrep -x "Google Chrome"); do
+for pid in $(pgrep -x "${macApp}"); do
   if ! ps -o args= -p "$pid" | grep -q -- --user-data-dir; then
     exec /usr/bin/osascript -e "tell application \\"System Events\\" to set frontmost of (first process whose unix id is $pid) to true"
   fi
 done
-exec /usr/bin/open -n -a "Google Chrome" --args ${REAL_CHROME_LAUNCH_ARGS.join(" ")} "$@"
+exec /usr/bin/open -n -a "${macApp}" --args ${REAL_CHROME_LAUNCH_ARGS.join(" ")} "$@"
 `;
   fs.writeFileSync(path.join(contents, "MacOS", "launch"), script, { mode: 0o755 });
   fs.writeFileSync(
@@ -319,9 +360,9 @@ exec /usr/bin/open -n -a "Google Chrome" --args ${REAL_CHROME_LAUNCH_ARGS.join("
     `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleName</key><string>${CHROME_LAUNCHER_NAME}</string>
-  <key>CFBundleDisplayName</key><string>${CHROME_LAUNCHER_NAME}</string>
-  <key>CFBundleIdentifier</key><string>sh.codecast.chrome-launcher</string>
+  <key>CFBundleName</key><string>${name}</string>
+  <key>CFBundleDisplayName</key><string>${name}</string>
+  <key>CFBundleIdentifier</key><string>sh.codecast.${browser}-launcher</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -332,7 +373,7 @@ exec /usr/bin/open -n -a "Google Chrome" --args ${REAL_CHROME_LAUNCH_ARGS.join("
 `,
   );
   let iconCopied = false;
-  const chromeIcon = "/Applications/Google Chrome.app/Contents/Resources/app.icns";
+  const chromeIcon = `/Applications/${macApp}.app/Contents/Resources/app.icns`;
   if (fs.existsSync(chromeIcon)) {
     fs.copyFileSync(chromeIcon, path.join(contents, "Resources", "app.icns"));
     iconCopied = true;

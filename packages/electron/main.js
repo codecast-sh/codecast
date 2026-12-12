@@ -2332,11 +2332,18 @@ function createPaletteWindow() {
   const winWidth = 1000;
   const winHeight = 680;
 
+  // A panel that never goes fullscreen and joins every space, fullscreen ones
+  // included. As a plain window, summoned while a fullscreen window was in
+  // front it took a fullscreen space of its own (black, since it is see-
+  // through, with the card shrunk into it), and over another app's fullscreen
+  // window it dragged the screen back to the desktop without the keyboard.
   paletteWindow = createShellWindow({
     width: winWidth,
     height: winHeight,
     x: Math.round((screenWidth - winWidth) / 2),
     y: Math.round(screenHeight * 0.18),
+    type: process.platform === "darwin" ? "panel" : undefined,
+    fullscreenable: false,
     frame: false,
     transparent: true,
     backgroundColor: "#00000000",
@@ -2356,6 +2363,7 @@ function createPaletteWindow() {
   const win = paletteWindow;
 
   pinWindowTitle(win, "Codecast Palette");
+  win.setVisibleOnAllWorkspaces(true, { ...WORKSPACES_OPTS, visibleOnFullScreen: true });
   win.loadURL(`${currentBaseUrl}/palette`);
 
   // Same rule as the main window: new-window links open in the default browser.
@@ -3728,6 +3736,15 @@ shellIpc.on("compose-submit", (_e, data) => {
       app.hide();
     }
   }
+});
+
+// The OS emoji picker (macOS Character Viewer, Windows emoji panel). It types
+// into whatever field has focus, so the page focuses its own field first;
+// false tells the page to show the keyboard shortcut instead.
+shellIpc.handle("app:showEmojiPanel", () => {
+  if (!app.isEmojiPanelSupported()) return false;
+  app.showEmojiPanel();
+  return true;
 });
 
 // Settings IPC
