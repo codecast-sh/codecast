@@ -114,9 +114,16 @@ export async function passesAfterCall(ctx: { db: any; scheduler?: any }, t: Pick
   }
 }
 
-/** A worker another session started (`cast spawn`, a role's hand included), or a Task-tool subagent: a plan handoff or a fork (parent_message_uuid) is the person's own session from there. */
-export const isWorker = (c: Pick<Doc<"conversations">, "is_subagent" | "parent_conversation_id" | "parent_message_uuid">): boolean =>
-  !!c.is_subagent || (!!c.parent_conversation_id && !c.parent_message_uuid);
+/**
+ * A worker: a Task-tool subagent, or a session another session started to do
+ * part of its work (`cast spawn`, a role's hand included) unless a person took
+ * it over from that session. A plan handoff or a fork (parent_message_uuid) is
+ * the person's own session from there. A worker's work is its parent's: it
+ * never reaches the pass nor stands on a priority's list.
+ */
+export const isWorker = (c: Pick<Doc<"conversations">, WorkerFields>): boolean =>
+  !!c.is_subagent || (!!c.parent_conversation_id && !c.parent_message_uuid && !c.parent_released_at);
+type WorkerFields = "is_subagent" | "parent_conversation_id" | "parent_message_uuid" | "parent_released_at";
 
 /**
  * Whether a person drives the session: not a role's standing session, a
@@ -126,7 +133,7 @@ export const isWorker = (c: Pick<Doc<"conversations">, "is_subagent" | "parent_c
  * person's own session that ran a workflow carries its run id too, and still
  * counts.
  */
-export const personDriven = (conv: Pick<Doc<"conversations">, MachineFields | "is_subagent" | "parent_conversation_id" | "parent_message_uuid">): boolean => !machineSession(conv) && !isWorker(conv);
+export const personDriven = (conv: Pick<Doc<"conversations">, MachineFields | WorkerFields>): boolean => !machineSession(conv) && !isWorker(conv);
 
 type MachineFields = "standing_role_id" | "anchor_id" | "agent_task_id" | "workflow_run_id" | "is_workflow_primary" | "is_workflow_sub";
 
