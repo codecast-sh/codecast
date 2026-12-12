@@ -2,14 +2,13 @@
 // as a pill: the owner's face, the rank badge, the title, a small critical
 // meter and n/m. On a mouse the pill's card opens on hover; on a touch screen
 // a tap opens the same card as a bottom sheet, since nothing there can hover.
-// The card says whose it is and where it ranks (face, badge, title), its plan,
-// its open critical milestones with their state marks (the list's,
-// shared/contracts/priorityDerive milestoneStateOf), then pri-N, Share and
-// Open. The row comes from the store (lib/entityDisplay feeds priorities.show
+// The card says whose it is and where it ranks (face, badge, title), its
+// first open items with their marks (the list's, components/priorities/Items),
+// then pri-N, Share and Open. The row comes from the store (lib/entityDisplay feeds priorities.show
 // into priorityDetails).
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
-import { Map as MapIcon, Share2, Target } from "lucide-react";
+import { Share2, Target } from "lucide-react";
 import { toast } from "sonner";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 import { HoverCard } from "../ui/HoverCard";
@@ -21,15 +20,14 @@ import { publicUrl } from "@codecast/shared/entities";
 import { priorityHref } from "../../lib/priorities";
 import { cn } from "../../lib/utils";
 import { AuthorAvatar } from "../entityDisplay";
-import { Mark } from "../Mark";
-import { MilestoneStateMark } from "./parts";
+import { ItemMark } from "./Items";
 
 /** The critical path as pips and n/m. `size="inline"` scales with the prose it sits in. */
 export function CriticalMeter({ done, total, size = "card", className }: { done: number; total: number; size?: "inline" | "card"; className?: string }) {
   if (!total) return null;
   const inline = size === "inline";
   return (
-    <span data-critical-meter className={cn("inline-flex shrink-0 items-center gap-[0.3em]", className)} aria-label={`${done} of ${total} critical milestones done`}>
+    <span data-critical-meter className={cn("inline-flex shrink-0 items-center gap-[0.3em]", className)} aria-label={`${done} of ${total} critical tasks done`}>
       <span aria-hidden className={cn("inline-flex", inline ? "gap-px" : "gap-[2px]")}>
         {Array.from({ length: total }, (_, i) => (
           <i key={i} className={cn("block rounded-[1px]", inline ? "h-[0.5em] w-[0.32em]" : "h-[7px] w-[7px] rounded-[1.5px]", i < done ? "bg-sol-green" : "bg-sol-text/20")} />
@@ -63,40 +61,32 @@ export function OwnerFace({ row, size = "1.1em", className }: { row: PriorityRow
   );
 }
 
-/** The open critical milestones a card lists, at most. */
-const CARD_MILESTONES = 3;
+/** The open items a card lists, at most. */
+const CARD_ITEMS = 3;
 
 /**
- * The card a reference opens: whose it is and its rank (face, badge, title), its plan, its open milestones and their
- * states, then pri-N, Share and Open. `tall`: 44px rows and buttons, for a finger. `session`: Open lands on that
+ * The card a reference opens: whose it is and its rank (face, badge, title), its first open items, then pri-N, Share and Open. `tall`: 44px rows and buttons, for a finger. `session`: Open lands on that
  * session's row, highlighted (a card's priority chip); Share still sends the priority's own page.
  */
 export function PriorityCard({ row, onOpen, tall, session }: { row: PriorityRow; onOpen?: () => void; tall?: boolean; session?: string }) {
   const model = usePriorityModel(row, undefined, undefined, "sidebar", useSidebarFocusId());
-  // The open critical milestones, and any milestone that needs you whatever its tier (lib/priorityList's rule).
-  const open = model.milestones.filter((m) => m.state.kind === "needs_you" || (m.tier === "critical" && !m.done));
   return (
     <div data-priority-card={row.short_id} className="bg-sol-bg p-3">
       <div className="flex items-start gap-2">
         <span className="mt-[2px] flex shrink-0 items-center gap-1 text-[14px]"><OwnerFace row={row} size={18} /><RankMark rank={row.rank} /></span>
         <div className="min-w-0 flex-1 text-ui font-semibold leading-snug text-sol-text">{row.title}</div>
       </div>
-      {model.plan && (
-        <Link href={`/plans/${model.plan.short_id}`} data-chip="plan" className="mt-1.5 flex min-w-0 items-center gap-2 pl-[42px] text-meta text-sol-text-muted no-underline hover:underline">
-          <Mark id="entity.plan"><MapIcon className="size-3.5 shrink-0 text-sol-text-dim" aria-hidden /></Mark>
-          <span className="min-w-0 truncate">{model.plan.title}</span>
-          <span className="shrink-0 tabular-nums text-sol-text-dim">{model.plan.done}/{model.plan.total}</span>
-        </Link>
-      )}
-      {open.length > 0 && (
-        <ul data-priority-milestones className="mt-2 pl-[22px]">
-          {open.slice(0, CARD_MILESTONES).map((m) => (
-            <li key={m.key} data-milestone={m.key} data-state={m.state.kind} className={cn("flex min-w-0 items-center gap-2", tall ? "min-h-11" : "min-h-7")}>
-              <MilestoneStateMark row={row} m={m} />
-              <span className="min-w-0 truncate text-ui text-sol-text" title={m.step.title}>{m.step.title}</span>
+      {model.open.length > 0 && (
+        <ul data-priority-items className="mt-2 pl-[22px]">
+          {model.open.slice(0, CARD_ITEMS).map((item) => (
+            <li key={`${item.kind}:${item.id}`} data-item={item.short_id} data-state={item.state} className={cn("flex min-w-0", tall ? "min-h-11" : "min-h-7")}>
+              <Link href={item.href} onClick={onOpen} className="flex min-w-0 flex-1 items-center gap-2 text-ui text-sol-text no-underline hover:underline">
+                <span className="flex size-4 shrink-0 items-center justify-center"><ItemMark item={item} /></span>
+                <span className="min-w-0 truncate" title={item.title}>{item.title}</span>
+              </Link>
             </li>
           ))}
-          {open.length > CARD_MILESTONES && <li className="pl-8 text-meta tabular-nums text-sol-text-dim">+{open.length - CARD_MILESTONES} more</li>}
+          {model.open.length > CARD_ITEMS && <li className="pl-6 text-meta tabular-nums text-sol-text-dim">+{model.open.length - CARD_ITEMS} more</li>}
         </ul>
       )}
       <div className="mt-3 flex items-center justify-end gap-1.5">
