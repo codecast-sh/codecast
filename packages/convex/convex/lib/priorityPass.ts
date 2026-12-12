@@ -334,7 +334,7 @@ function priorityBlock(p: PassPriority, position: number | undefined): string {
   const c = PRIORITY_PASS_CAPS;
   const rank = position == null ? "unranked" : `rank ${position}${p.person_pos != null ? " (placed by the person)" : ""}`;
   const hide = !!p.needs_rewrite; // its words may tell of sessions gone from view: withheld, so a rewrite cannot copy them back
-  const status = p.status === "set_aside" ? "set aside by the person" : p.status_set_by === "person" ? `${p.status} (set by the person)` : p.snoozed_until ? `${p.status}, snoozed by the person until ${day(p.snoozed_until)}` : p.status;
+  const status = p.status === "set_aside" ? "set aside by the person" : p.status_set_by === "person" ? `${p.status} (set by the person)` : p.archived ? `${p.status}, hidden by the person` : p.snoozed_until ? `${p.status}, snoozed by the person until ${day(p.snoozed_until)}` : p.status;
   const head = `${p.short_id} · ${hide ? "(title withheld: write it again)" : `"${p.title}"`} · ${status} · ${rank}${p.serves ? ` · serves ${p.serves}` : ""} · last active ${day(p.last_active_at)}`;
   const lines = [`${head}${hide ? " · rewrite" : ""}`, `  Where it stands: ${hide ? "(withheld: write it again from what is shown)" : p.summary}`];
   const tasks = [...p.tasks].sort((a, b) => taskOrder(a) - taskOrder(b)).slice(0, c.tasks_per_priority);
@@ -514,6 +514,7 @@ export function mergePriorities(input: PriorityPassInput, output: PriorityPassOu
       if (prior && (prior.snoozed_until ?? 0) > now) { plan.notes.push(`${m}: not merged into ${target}, the person snoozed it`); continue; }
       if (gone.status === "set_aside") { plan.notes.push(`${m}: not merged into ${target}, the person set it aside`); continue; }
       if (gone.status_set_by === "person") { plan.notes.push(`${m}: not merged into ${target}, the person marked it done`); continue; }
+      if (personHeld(gone)) { plan.notes.push(`${m}: not merged into ${target}, the person hid it`); continue; }
       if (gone.title_set_by === "person") { plan.notes.push(`${m}: not merged into ${target}, the person named it`); continue; }
       if ((gone.snoozed_until ?? 0) > now) { plan.notes.push(`${m}: not merged into ${target}, the person snoozed it`); continue; }
       absorbed.push(gone);
@@ -525,7 +526,7 @@ export function mergePriorities(input: PriorityPassInput, output: PriorityPassOu
     // The reply never finishes a priority: its critical tasks do, at their own time (pathStatus). One already done stays done.
     let status: PriorityWrite["status"] = prop.status;
     if (prior?.status === "set_aside") status = "set_aside";
-    else if (prior?.status_set_by === "person") status = prior.status;
+    else if (prior && (prior.status_set_by === "person" || personHeld(prior))) status = prior.status;
     else if (status === "done" && prior?.status !== "done") status = prior?.status ?? "active";
 
     // Absorbing a priority the person placed carries their place over, unless the survivor has its own.
