@@ -7,7 +7,7 @@
 // items it draws (timelineStops).
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 import { priorityHref } from "./priorities";
-import type { PriorityModel } from "./priorityList";
+import { criticalModel, type PriorityModel } from "./priorityList";
 
 /** The list's flat items as this module reads them (extra fields allowed). `under`: heading keys, outermost first. */
 export type NavItem =
@@ -85,9 +85,11 @@ export function focusStops(
 /** The Completed timeline entries whose item list is open (folded by default), by short id. */
 export type TimelineFolds = ReadonlySet<string>;
 
-/** The items a Completed timeline entry draws, in its order (open, then done), while its list is open. */
-export function timelineItems(model: Pick<PriorityModel, "row" | "open" | "done">, open: TimelineFolds): string[] {
-  return open.has(model.row.short_id) ? [...model.open, ...model.done].map((i) => i.short_id) : [];
+/** The critical-path items a Completed timeline entry draws (criticalModel), in its order (open, then done), while its list is open. */
+export function timelineItems(model: PriorityModel, open: TimelineFolds): string[] {
+  if (!open.has(model.row.short_id)) return [];
+  const m = criticalModel(model);
+  return [...m.open, ...m.done].map((i) => i.short_id);
 }
 
 /** The Completed timeline's stops, which follow the sections': each entry (newest first), then the items it draws unless Compact. */
