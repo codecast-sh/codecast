@@ -1862,9 +1862,13 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     ctx.runMutation!((api as any).priorities.moveSession, { session, short_id: shortId }),
   prioritySessionNotThis: async (ctx, _userId, [session]: [string, string]) => ctx.runMutation!((api as any).priorities.sessionNotThis, { session }),
   // Must-deliver on the web (its outbox re-drives it until acknowledged): the client key stores it once.
-  // The third argument, a milestone key, is ignored, as for movePrioritySession.
-  correctPriority: async (ctx, _userId, [shortId, text, _stepKey, clientKey]: [string, string, string | null, string | undefined]) =>
-    ctx.runMutation!((api as any).priorities.correct, { short_id: shortId, text, ...(clientKey ? { client_key: clientKey } : {}) }),
+  // Web sends [shortId, text, clientKey]; a tab from before pl-1199 sends a milestone key third and the client key fourth
+  // (pl-1199 follow-up: drop the four-argument form once none does).
+  correctPriority: async (ctx, _userId, args: [string, string, string | null | undefined, string?]) => {
+    const [shortId, text] = args;
+    const clientKey = args.length >= 4 ? args[3] : args[2];
+    return ctx.runMutation!((api as any).priorities.correct, { short_id: shortId, text, ...(clientKey ? { client_key: clientKey } : {}) });
+  },
   deletePriorityCorrection: async (ctx, _userId, [correctionId]: [string]) => ctx.runMutation!((api as any).priorities.deleteCorrection, { correction_id: correctionId }),
   runPriorities: async (ctx, _userId, [workspace]: [string]) => ctx.runMutation!((api as any).priorities.run, { workspace }),
 

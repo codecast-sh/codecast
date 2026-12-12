@@ -1,13 +1,11 @@
 // What /priorities draws (components/priorities), derived on read from the
-// store's priority rows (their links and plans come from convex
-// priorities.list), the history answer (typing per day) and the inbox's live
-// session states. Nothing here is stored: each milestone's state, the ten
-// days of typing.
-import type { PriorityHistory, PriorityLinkedSession, PriorityPlanRef, PriorityRow, PrioritySessionState, PriorityStep } from "@codecast/shared/contracts/priorities";
-import { isClosedSession, milestoneStateOf, orderByState, orderSessions, type LiveKind, type MilestoneState, type MilestoneStateKind } from "@codecast/shared/contracts/priorityDerive";
-import { SESSION_STATUS, type SessionStatus } from "./sessionStatus";
+// store's priority rows (their items come from convex priorities.list), the
+// history answer (typing per day) and the inbox's live session states.
+// Nothing here is stored: each item's live state, the ten days of typing.
+import type { PriorityHistory, PriorityItem, PriorityItemState, PriorityRow } from "@codecast/shared/contracts/priorities";
+import { orderItems } from "@codecast/shared/contracts/priorityDerive";
+import type { SessionStatus } from "./sessionStatus";
 import type { DrawnMark } from "../store/inboxMark";
-import { milestoneLinksOf } from "./priorities";
 
 export const LIST_DAYS = 10;
 const DAY = 86_400_000;
@@ -44,161 +42,81 @@ export function ago(ts: number, now: number): string {
 }
 
 /**
- * Each mark the inbox draws, for a session that does not ask: its state among
- * a milestone's sessions (`state`: their order, whether closed) and the
- * milestone mark it makes (`kind`). Total over SessionStatus, so a new inbox
- * state is a compile error here, never a silent Idle. A needs-you glyph where
- * the inbox does not count it as needing the viewer waits on someone else:
- * sleeping. A stashed one counts toward no milestone (buildModels); a
- * dismissed row is closed.
+ * Where a session item sorts once the inbox's verdict is laid over it: an ask
+ * is handled before this (lineOf), so a needs-you glyph here waits on someone
+ * else and reads idle; an error is a failure the person must clear, so it
+ * sorts with Needs you; Done is the inbox's finished-and-waiting, the server's
+ * done too. Total over SessionStatus, so a new inbox state is a compile error
+ * here, never a silent Idle.
  */
-const OF_MARK: Record<SessionStatus, { state: PrioritySessionState; kind: LiveKind }> = {
-  needs_you: { state: "dormant", kind: "dormant" },
-  error: { state: "idle", kind: "error" },
-  working: { state: "working", kind: "working" },
-  starting: { state: "working", kind: "working" },
-  shipping: { state: "idle", kind: "shipping" },
-  done: { state: "idle", kind: "finished" },
-  dormant: { state: "dormant", kind: "dormant" },
-  idle: { state: "idle", kind: "idle" },
-  stashed: { state: "idle", kind: "idle" },
-  killed: { state: "killed", kind: "idle" },
-};
-
-/** A live session as its milestone reads it: an ask, else the inbox's mark, else (undrawn) the server's state. */
-const kindOfSession = (s: SessionLine): LiveKind =>
-  s.state === "needs_you" ? "needs_you" : s.mark ? OF_MARK[s.mark].kind : s.state === "working" || s.state === "dormant" ? s.state : "idle";
-
-/** The session mark each quiet milestone state draws (both apps): a live session's is its inbox's own, so Shipping is its rocket. */
-export const MILESTONE_MARK: Record<Exclude<MilestoneStateKind, "needs_you" | "start" | "none">, SessionStatus> = {
-  error: "error", working: "working", shipping: "shipping", finished: "done", dormant: "dormant", idle: "idle", done: "done",
+const STATE_OF_MARK: Record<SessionStatus, PriorityItemState> = {
+  needs_you: "idle", error: "needs_you", working: "working", starting: "working", shipping: "working",
+  done: "done", dormant: "idle", idle: "idle", stashed: "idle", killed: "done",
 };
 
 /**
- * A milestone's state mark in words (its tooltip, the legend): a session
- * state's is the inbox's word, except that an open milestone whose session
- * finished reads Finished, never Done, which is a milestone checked off.
+ * One row of a priority's list as both apps draw it: the server's item
+ * (PriorityItem), its state with the inbox's verdict laid over a session,
+ * where a press opens it, and for a session the mark its row draws.
  */
-export const MILESTONE_STATE_WORD: Record<Exclude<MilestoneStateKind, "none">, string> = {
-  needs_you: SESSION_STATUS.needs_you.word, start: "New session", done: "Done",
-  error: SESSION_STATUS.error.word, working: SESSION_STATUS.working.word, shipping: SESSION_STATUS.shipping.word,
-  finished: "Finished", dormant: SESSION_STATUS.dormant.word, idle: SESSION_STATUS.idle.word,
-};
-
-/**
- * A milestone reads Needs you exactly when one of its sessions sits where its
- * inbox counts it as needing you: Questions, Needs You, the viewer's
- * Decisions queue (on both inboxes), or a pinned card waiting on the viewer.
- * Otherwise it takes the most urgent of its live
- * sessions' drawn marks in the rail's order (error › working › shipping ›
- * done › sleeping › idle; OF_MARK): a done session's results wait to be
- * read, so it still counts as someone on it. A stashed session counts as
- * nobody on it: a milestone whose only live sessions are stashed offers a New
- * session to its owner. Rows always draw the inbox's own mark.
- *
- * Needs you outranks done. A done milestone with a session the inbox counts
- * as needing you reads Needs you until the ask is answered. Any milestone that
- * reads Needs you, whatever its tier and whether done, sits with the open
- * milestones and is never hidden: the list draws it whether or not Show turns
- * on done or polish milestones (lib/priorityNav listedMilestones).
- *
- * `live` answers what the inbox draws (hooks/usePriorityModels liveMarkOf
- * over store/inboxMark inboxMarkOf), or undefined when it draws nothing: then
- * the server's state stands. The viewer's own needs_you there reads idle
- * (nothing asks them through a session their inbox does not draw, and it is
- * not asleep either); a teammate's stays needs_you, their own ask, so their
- * milestone reads as the viewer's would. A session riding its role's lead opens at the
- * lead (`target`), where the answer is.
- */
-const lineOf = (s: PriorityLinkedSession, live: (conversationId: string) => DrawnMark | undefined): SessionLine => {
-  const drawn = live(s.conversation_id);
-  // A teammate's session the inbox draws asking is their own ask (it does not ask the viewer): their milestone still reads Needs you.
-  const asks = drawn && (drawn.asks || (s.mine === false && drawn.mark === "needs_you"));
-  if (drawn) return { ...s, state: asks ? "needs_you" : OF_MARK[drawn.mark].state, mark: drawn.mark, target: drawn.target, href: `/conversation/${drawn.target}` };
-  // Undrawn: the viewer's own needs_you is idle; a teammate's is their own ask, and their milestone reads it as yours would.
-  return { ...s, state: s.state === "needs_you" && s.mine !== false ? "idle" : s.state, target: s.conversation_id, href: `/conversation/${s.conversation_id}` };
-};
-
-/**
- * A linked session as the list draws it: its state in the milestone
- * vocabulary, the mark its inbox draws when it draws one (its row shows that
- * mark), and the conversation it opens (`target`: its own, or the lead it
- * rides, where the answer is; `href` is web's route to it).
- */
-export type SessionLine = PriorityLinkedSession & {
-  target: string;
+export type ItemLine = PriorityItem & {
+  /** web's route to it: a session's conversation (or the lead it rides, where the answer is), a task's or a plan's page. */
   href: string;
+  /** A session's mark (sessionRowStatus): the inbox's own when it draws the row, else its server state's. */
   mark?: SessionStatus;
-  /** Closed, and its work reached main: the priority's own page knows it (show's shipped_sessions); the list never asks. */
-  shipped?: true;
+  /** A settled session whose work reached main (show's shipped_sessions): its row says Shipped. */
+  shipped?: boolean;
 };
 
-/** The mark a session's row draws (both apps): its inbox's mark (Done's check, the stash tray, an error), else its own state's. */
-export const sessionRowMark = (s: Pick<SessionLine, "mark" | "state">): SessionStatus => s.mark ?? s.state;
-
 /**
- * The mark a session's row draws on a milestone: its own (sessionRowMark),
- * except that a settled one (Done or Closed) whose work reached main (its
- * `shipped`) draws done, so shipped work never reads as merely closed.
+ * A session's row mark: its inbox's mark (Done's check, the stash tray, an
+ * error), else its own state's, except that a settled one (Done or Closed)
+ * whose work reached main draws done, so shipped work never reads as merely
+ * closed.
  */
-export function sessionRowStatus(s: Pick<SessionLine, "mark" | "state" | "shipped">): { mark: SessionStatus; shipped: boolean } {
-  const mark = sessionRowMark(s);
+export function sessionRowStatus(s: { mark?: SessionStatus; session_state: SessionStatus; shipped?: boolean }): { mark: SessionStatus; shipped: boolean } {
+  const mark = s.mark ?? s.session_state;
   const shipped = !!s.shipped && (mark === "done" || mark === "killed");
   return { mark: shipped ? "done" : mark, shipped };
 }
 
-/** A session as its row draws it on a milestone (both apps). */
-export type SessionRow = { s: SessionLine; mark: SessionStatus; shipped: boolean };
-
 /**
- * A milestone's sessions as rows (both apps): the live ones in the sidebar's
- * order (needs you, working, sleeping, idle, then the most recent), then the
- * closed ones, the shipped before the rest, each keeping that order. The list
- * folds the closed ones; the priority's own page lists them after the live.
+ * An item as the list draws it. A session the inbox draws takes the inbox's
+ * verdict: Needs you exactly when it asks the viewer (Questions, Needs You,
+ * the Decisions queue, a pinned card waiting on them), or, a teammate's, when
+ * it asks its own person; else its mark's state (STATE_OF_MARK). A session the
+ * inbox does not draw keeps the server's state, except that the viewer's own
+ * needs_you reads idle (nothing asks them through a session their inbox does
+ * not draw). A task or a plan stands as the server sent it (with the store's
+ * task row laid on first, lib/priorityLive).
  */
-export function sessionRows(sessions: readonly SessionLine[]): { live: SessionRow[]; closed: SessionRow[] } {
-  const rows = orderByState(sessions).map((s) => ({ s, ...sessionRowStatus(s) }));
-  return {
-    live: rows.filter((r) => !isClosedSession(r.s)),
-    closed: rows.filter((r) => isClosedSession(r.s)).sort((a, b) => Number(!a.shipped) - Number(!b.shipped)),
-  };
+function lineOf(item: PriorityItem, live: (conversationId: string) => DrawnMark | undefined, shipped: ReadonlySet<string>): ItemLine {
+  if (item.kind === "task") return { ...item, href: `/tasks/${item.short_id}` };
+  if (item.kind === "plan") return { ...item, href: `/plans/${item.short_id}` };
+  const drawn = live(item.id);
+  const was = shipped.has(item.id) ? { shipped: true } : {};
+  if (drawn) {
+    const asks = drawn.asks || (!item.mine && drawn.mark === "needs_you");
+    return { ...item, ...was, state: asks ? "needs_you" : STATE_OF_MARK[drawn.mark], mark: drawn.mark, href: `/conversation/${drawn.target}` };
+  }
+  return { ...item, ...was, state: item.state === "needs_you" && item.mine ? "idle" : item.state, href: `/conversation/${item.id}` };
 }
-
-const PAGE_ORDER: Record<MilestoneStateKind, number> = { needs_you: 0, error: 1, working: 2, shipping: 3, finished: 4, dormant: 5, idle: 6, start: 7, none: 8, done: 9 };
-
-/** The priority's own page (both apps): every milestone in one list by state, needs you first and done last, critical before polish within one, then the pass's order. */
-export const milestonesByState = (list: readonly MilestoneModel[]): MilestoneModel[] =>
-  [...list].sort((a, b) => PAGE_ORDER[a.state.kind] - PAGE_ORDER[b.state.kind] || Number(a.tier === "polish") - Number(b.tier === "polish"));
-
-export type MilestoneModel = {
-  key: string;
-  tier: PriorityStep["tier"];
-  done: boolean;
-  step: PriorityStep;
-  /** Its state mark (shared/contracts/priorityDerive milestoneStateOf). */
-  state: MilestoneState<SessionLine>;
-  /** Best first (orderSessions). */
-  sessions: SessionLine[];
-  /** Linked sessions the row did not carry. */
-  more: number;
-  /** Still open, every task it names done (the server's looks_done). */
-  looksDone: boolean;
-  /** A correction on it waits for the next pass. */
-  correctionPending: boolean;
-  plan: PriorityPlanRef | null;
-  partOf: PriorityPlanRef[];
-  tasks: string[];
-  /** "owner/repo#N" refs. */
-  prs: string[];
-};
 
 export type PriorityModel = {
   row: PriorityRow;
-  milestones: MilestoneModel[];
-  plan: PriorityPlanRef | null;
+  /** Its open items, best first (orderItems: needs you, working, idle, unstarted). */
+  open: ItemLine[];
+  /** Its done items, most recent first: folded under "N done". */
+  done: ItemLine[];
   /** Messages typed into it per shown day. */
   counts: number[];
 };
+
+const NO_ITEMS: PriorityItem[] = [];
+const NO_IDS: string[] = [];
+
+/** A row's items: a row cached before items existed has none. */
+export const itemsOf = (row: Pick<PriorityRow, "items">): PriorityItem[] => row.items ?? NO_ITEMS;
 
 /**
  * Every priority's model. `live` answers what its inbox draws for a session
@@ -212,37 +130,21 @@ export function buildModels(
 ): PriorityModel[] {
   const lanes = new Map((history?.lanes ?? []).map((l) => [l.short_id ?? l.key, l]));
   return rows.map((row) => {
-    const links = new Map(milestoneLinksOf(row).map((l) => [l.key, l]));
     // A priority's own page lays show's answer on (lib/priorityDetail PriorityView); a list row has none.
-    const shipped = new Set((row as { shipped_sessions?: readonly string[] }).shipped_sessions ?? []);
-    // Anyone who reads a priority still in play may start on it (the server links the session to its milestone).
-    const canStart = row.status === "active";
-    // Reads never return a dropped milestone; a row cached before that rule is held to it here.
-    const milestones = row.steps.filter((step) => !step.dropped).map((step): MilestoneModel => {
-      const l = links.get(step.key);
-      const sessions = orderSessions((l?.sessions ?? []).map((s) => {
-        const line = lineOf(s, live);
-        return shipped.has(s.conversation_id) ? { ...line, shipped: true as const } : line;
-      }));
-      return {
-        key: step.key,
-        tier: step.tier,
-        done: step.done,
-        step,
-        // A stashed session is set aside: nobody is on the milestone through it.
-        state: milestoneStateOf({ done: step.done, sessions: sessions.filter((x) => x.mark !== "stashed") }, { canStart, kindOf: kindOfSession }),
-        sessions,
-        more: l?.sessions_more ?? 0,
-        looksDone: !!l?.looks_done && !step.done,
-        correctionPending: !!l?.correction_pending,
-        plan: l?.plan ?? null,
-        partOf: l?.part_of ?? [],
-        tasks: step.refs.filter((r) => r.kind === "task").map((r) => r.id),
-        prs: step.refs.filter((r) => r.kind === "pr").map((r) => r.id),
-      };
-    });
-    return { row, milestones, plan: row.plan ?? null, counts: alignCounts(history, days, lanes.get(row.short_id)?.counts) };
+    const shipped = new Set((row as { shipped_sessions?: readonly string[] }).shipped_sessions ?? NO_IDS);
+    const lines = orderItems(itemsOf(row).map((i) => lineOf(i, live, shipped)));
+    return {
+      row,
+      open: lines.filter((l) => l.state !== "done"),
+      done: lines.filter((l) => l.state === "done"),
+      counts: alignCounts(history, days, lanes.get(row.short_id)?.counts),
+    };
   });
+}
+
+/** The conversation ids a row's items name: its sessions'. */
+export function itemSessionIds(row: Pick<PriorityRow, "items">): string[] {
+  return itemsOf(row).flatMap((i) => (i.kind === "session" ? [i.id] : []));
 }
 
 // ── Layout ───────────────────────────────────────────────────────────────
@@ -282,14 +184,10 @@ export const rowDayHide = (age: number) => ROW_DAY_HIDE[Math.min(Math.max(age, 0
 /**
  * The list's columns, shared by every row and heading so they line up: the
  * rank column (ranks, faces and workspace icons, centred in it), then the
- * text edge every heading and priority title starts at. A milestone's state
- * mark sits in the box column just after the text edge.
+ * text edge every heading and priority title starts at.
  */
 export const RANK_COLUMN = { wide: "grid grid-cols-[20px_minmax(0,1fr)] gap-x-2", phone: "grid grid-cols-[16px_minmax(0,1fr)] gap-x-2" } as const;
 /** The text edge as a left padding: the rank column and its gap. */
 export const TEXT_EDGE = { wide: "pl-[28px]", phone: "pl-[24px]" } as const;
 /** The title edge in Workspace grouping, past the face column (24px) and its gap: where its rows' titles start. */
 export const FACE_TEXT_EDGE = { wide: "pl-[60px]", phone: "pl-[56px]" } as const;
-
-/** A deploy a milestone reached, as its row draws it (Connected, with components/priorities/parts DeployMark). */
-export type DeployInfo = { id: string; short_id: string; target: string; status: string; at: number };

@@ -153,8 +153,6 @@ export type ShortcutAction =
   | 'priorities.next'
   | 'priorities.prev'
   | 'priorities.open'
-  | 'priorities.resume'
-  | 'priorities.start'
   | 'priorities.search'
   | 'priorities.escape'
   | 'task.status'
@@ -580,13 +578,11 @@ export const SHORTCUTS: ShortcutDef[] = [
   // menu is open. The walk takes the arrows as well as j/k (a focused rank
   // handle keeps its own); Enter leaves a focused control its own. Escape
   // clears the focus, never from a field: the search box's Escape is its own.
-  { key: 'j', action: 'priorities.next', when: 'priorities', description: 'Next priority or milestone' },
-  { key: 'arrowdown', action: 'priorities.next', when: 'priorities', description: 'Next priority or milestone' },
-  { key: 'k', action: 'priorities.prev', when: 'priorities', description: 'Previous priority or milestone' },
-  { key: 'arrowup', action: 'priorities.prev', when: 'priorities', description: 'Previous priority or milestone' },
-  { key: 'enter', action: 'priorities.open', when: 'priorities', noRepeat: true, description: "Open the priority, resume the milestone's session or open it in place, unfold the heading" },
-  { key: 'o', action: 'priorities.resume', when: 'priorities', noRepeat: true, description: "Resume the milestone's live session" },
-  { key: 's', action: 'priorities.start', when: 'priorities', noRepeat: true, description: 'Start a session on the milestone' },
+  { key: 'j', action: 'priorities.next', when: 'priorities', description: 'Next priority or item' },
+  { key: 'arrowdown', action: 'priorities.next', when: 'priorities', description: 'Next priority or item' },
+  { key: 'k', action: 'priorities.prev', when: 'priorities', description: 'Previous priority or item' },
+  { key: 'arrowup', action: 'priorities.prev', when: 'priorities', description: 'Previous priority or item' },
+  { key: 'enter', action: 'priorities.open', when: 'priorities', noRepeat: true, description: "Open the priority or item, unfold the heading" },
   { key: '/', action: 'priorities.search', when: 'priorities', noRepeat: true, description: 'Search priorities' },
   { key: 'escape', action: 'priorities.escape', when: 'priorities', description: 'Clear the focus' },
   // The Evals area (components/evals, spec 4). Its walks use the list
