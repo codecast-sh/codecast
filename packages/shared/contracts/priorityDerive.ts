@@ -1,9 +1,27 @@
 // Priorities v2 (design doc s97cb1f047f6b8b6fyay8yxytx8jyd91): what is derived
-// on read, never stored. Which plan a priority or a milestone belongs to, each
-// milestone's state in the session language (design doc
-// s970aanfa345d2w12zt9menbys8k0wan), and how a step's sessions rank. Pure, so
-// the server's list and every client agree.
-import type { PriorityPlanRef, PrioritySessionState } from "./priorities";
+// on read, never stored. How a priority's items sort (orderItems), and, until
+// the web and phone stop drawing milestones (pl-1199 waves 3 and 4), each
+// milestone's state in the session language and how a step's sessions rank.
+// Which plan a milestone belonged to (attributePlans) is read only by the
+// priorityStepsToRefs backfill, and goes with it. Pure, so the server's list
+// and every client agree.
+import type { PriorityItem, PriorityItemState, PrioritySessionState } from "./priorities";
+
+// ── Items ───────────────────────────────────────────────────────────────
+
+const ITEM_RANK: Record<PriorityItemState, number> = { needs_you: 0, working: 1, idle: 2, unstarted: 3, done: 4 };
+
+/** A session's state as its item sorts: dormant reads idle, killed reads done. */
+export function itemStateOfSession(state: PrioritySessionState): PriorityItemState {
+  if (state === "killed" || state === "done") return "done";
+  if (state === "dormant") return "idle";
+  return state;
+}
+
+/** A priority's items in the order they show: needs you, working, idle, unstarted tasks, done; within each, the most recent first. */
+export function orderItems<T extends Pick<PriorityItem, "state" | "last_active_at">>(items: readonly T[]): T[] {
+  return [...items].sort((a, b) => ITEM_RANK[a.state] - ITEM_RANK[b.state] || b.last_active_at - a.last_active_at);
+}
 
 // ── Plan attribution ─────────────────────────────────────────────────────
 
@@ -11,7 +29,7 @@ import type { PriorityPlanRef, PrioritySessionState } from "./priorities";
 export const SMALL_PLAN_MAX = 40;
 const DEAD_PLAN = new Set(["abandoned", "cancelled", "canceled"]);
 
-export type PlanFacts = PriorityPlanRef & { id: string; status?: string };
+export type PlanFacts = { id: string; short_id: string; title: string; done: number; total: number; size: number; status?: string };
 
 export type PlanAttribution = {
   /** Holds tasks from at least half the priority's task-bearing milestones, whatever its size: shown once, on the priority. */
