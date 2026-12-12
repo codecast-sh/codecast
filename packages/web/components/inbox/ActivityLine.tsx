@@ -106,13 +106,13 @@ function ShippingWords({ activity, actionHref }: { activity: ShippingActivity; a
  * The Shipping folder's line for a session, as its under-line draws it (the
  * words and the bar, in the attention colour when the step waits on the
  * viewer): what a priority's line shows while that session's change ships
- * (components/priorities/Items).
+ * (components/priorities/Items). Its words are plain text there, never the
+ * step's link: the whole line is already a link to the session.
  */
-export function ShippingStatus({ sessionId, activity }: { sessionId: string; activity: ShippingActivity }) {
-  const actionHref = useInboxStore((st) => (activity.holder === "you" ? shipActionHref(st, sessionId) : null));
+export function ShippingStatus({ activity }: { activity: ShippingActivity }) {
   return (
     <span data-activity-line="shipping" title={activity.words} className={`flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap text-meta leading-[18px] ${activity.holder === "you" ? "text-sol-yellow/90" : "text-sol-text-dim"}`}>
-      <ShippingWords activity={activity} actionHref={actionHref} />
+      <ShippingWords activity={activity} actionHref={null} />
     </span>
   );
 }
