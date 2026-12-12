@@ -88,7 +88,7 @@ export function formatPriorityLines(rows: PriorityRow[], now = Date.now()): stri
   });
 }
 
-const STATE_WORD: Record<PriorityItem["state"], string> = { needs_you: "needs you", working: "working", idle: "idle", unstarted: "unstarted", done: "done" };
+const STATE_WORD: Record<PriorityItem["state"], string> = { needs_you: "needs you", working: "working", idle: "idle", delivered: "delivered", unstarted: "unstarted", done: "done" };
 
 /** An item on the critical path: a critical task, or a session standing for one. */
 export function itemCritical(item: PriorityItem): boolean {
