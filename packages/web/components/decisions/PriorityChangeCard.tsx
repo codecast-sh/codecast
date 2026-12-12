@@ -7,7 +7,7 @@
 // option rows. Presentational: the caller owns the ticks and the answer.
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
-  ArrowDown, ArrowUp, Check, CheckCheck, CircleCheck, CircleDot, CircleX, Flag, GitMerge, PenLine, Plus, Quote, RotateCcw, Sparkles, SquarePlus, Target,
+  ArrowDown, ArrowUp, CheckCheck, CircleDot, GitMerge, PenLine, Quote, RotateCcw, SquarePlus, Target,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -45,13 +45,6 @@ const ICON: Record<PriorityChangeKind, { icon: LucideIcon; tone: string }> = {
   reopen: { icon: RotateCcw, tone: "down" },
   serves: { icon: Target, tone: "blue" },
   merge: { icon: GitMerge, tone: "edit" },
-  new_milestone: { icon: Plus, tone: "new" },
-  rename_milestone: { icon: PenLine, tone: "edit" },
-  milestone_done: { icon: CircleCheck, tone: "up" },
-  milestone_reopen: { icon: RotateCcw, tone: "down" },
-  to_critical: { icon: Flag, tone: "edit" },
-  to_polish: { icon: Sparkles, tone: "mute" },
-  drop_milestone: { icon: CircleX, tone: "red" },
 };
 
 const movesDown = (c: PriorityChange) => c.kind === "move" && Number(c.to) > Number(c.from);
@@ -71,11 +64,10 @@ function when(at: number, ref: number) {
   return Math.abs(ref - at) < 6 * 86_400_000 ? `${dayFmt.format(at)} ${timeFmt.format(at)}` : dateFmt.format(at);
 }
 
-/** An existing thing the row names (a milestone, a priority, an initiative): an outlined chip, never plain text. */
-function Chip({ title, state }: { title: string; state?: "open" | "done" }) {
+/** An existing thing the row names (a priority, an initiative): an outlined chip, never plain text. */
+function Chip({ title }: { title: string }) {
   return (
     <span className="pcc-chip" data-pcc-chip>
-      {state && <MilestoneMark done={state === "done"} />}
       <span className="pcc-chip-title">{title}</span>
     </span>
   );
@@ -83,7 +75,6 @@ function Chip({ title, state }: { title: string; state?: "open" | "done" }) {
 
 /** What the row says after its prefix: plain words describe the change, chips name what already exists. */
 function rowBody(c: PriorityChange, card: PriorityCard): ReactNode {
-  const ms = c.milestone ? <Chip title={c.milestone.title} state={c.milestone.state} /> : null;
   switch (c.kind) {
     case "move": return `to #${c.to} from #${c.from}`;
     case "rename": return `${c.to}`;
@@ -91,9 +82,6 @@ function rowBody(c: PriorityChange, card: PriorityCard): ReactNode {
     case "done": case "reopen": return card.groups.find((g) => g.priority === c.priority)?.title ?? c.priority;
     case "serves": return c.to ? <><Chip title={String(c.to)} />{c.from ? <> instead of <Chip title={String(c.from)} /></> : null}</> : "no goal";
     case "merge": return <>absorbs <Chip title={String(c.from ?? c.target ?? "")} /></>;
-    case "new_milestone": return `${c.to}`;
-    case "rename_milestone": return <>{ms ?? <Chip title={String(c.from)} />} → {`${c.to}`}</>;
-    default: return ms ?? "";
   }
 }
 
@@ -376,18 +364,5 @@ export function PriorityChangeCard({ card, ticked, onToggle, answered, onAnswer,
         </div>
       </article>
     </TooltipProvider>
-  );
-}
-
-/** A milestone's state on the card: an open ring, or a green check once done. */
-function MilestoneMark({ done }: { done: boolean }) {
-  return (
-    <Mark id={done ? "priority.milestone_done" : "priority.milestone_open"}>
-      <span data-milestone-mark={done ? "done" : "open"} role="img" aria-label={done ? "Done" : "Open"} className="flex size-[14px] shrink-0 items-center justify-center">
-        {done
-          ? <Check className="size-3.5 text-sol-green" strokeWidth={2.5} aria-hidden />
-          : <span aria-hidden className="block size-[8px] rounded-full border-[1.5px] border-sol-text-dim" />}
-      </span>
-    </Mark>
   );
 }
