@@ -316,7 +316,7 @@ export async function replayReads(
     rows.set(s.id, row);
     for (const p of priorities) p.sessions = p.sessions.filter((x) => x.id !== s.id);
     const choice = row.choice;
-    if (choice && choice !== 'new') priorities.find((x) => x.short_id === choice.priority)?.sessions.unshift({ id: s.id, title: s.title, step_key: choice.step, last_active: s.last_active });
+    if (choice && choice !== 'new') priorities.find((x) => x.short_id === choice.priority)?.sessions.unshift({ id: s.id, title: s.title, last_active: s.last_active });
   }
   return [...rows.values()];
 }
@@ -719,7 +719,7 @@ async function runClassifierLocal(golden: Golden, goldenPath: string, arg: (name
       }
       if (!inherited && !s.asks.length) continue;
       placements.push({ session: s.id, title: s.title, choice, asks, ...(inherited ? { inherited_from: s.parent! } : {}) });
-      if (choice && choice !== 'new') priorities.find((x) => x.short_id === choice.priority)?.sessions.unshift({ id: s.id, title: s.title, step_key: choice.step, last_active: s.last_active });
+      if (choice && choice !== 'new') priorities.find((x) => x.short_id === choice.priority)?.sessions.unshift({ id: s.id, title: s.title, last_active: s.last_active });
     }
     const scored = saved.args.workspace !== 'all' || w.facts.sessions_read.some((s) => labeled.has(labelId(s.id)));
     return { workspace: w.workspace, name: w.name, scored, sessions_read: w.facts.sessions_read, priorities, placements };

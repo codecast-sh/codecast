@@ -142,7 +142,7 @@ export const priorityTables = {
     cursor_at: v.number(),
     model: v.string(),
     cost_usd: v.optional(v.number()),
-    counts: v.object({ created: v.number(), updated: v.number(), merged: v.number(), mapped_sessions: v.number() }),
+    counts: v.object({ created: v.number(), updated: v.number(), merged: v.number(), mapped_sessions: v.number(), new_tasks: v.optional(v.number()) }),
     error: v.optional(v.string()),
     /** An error that will happen again on the same input (an unreadable reply, a prompt the call refuses): enough of them step the cursor past it. */
     repeats: v.optional(v.boolean()),
