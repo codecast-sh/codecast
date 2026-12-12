@@ -13,6 +13,9 @@ const PROD_URL = "https://codecast.sh";
 // the same answer.
 const LOCAL_DEV_URL = "https://local.codecast.sh";
 const LOCAL_DEV_FLAG = "CODECAST_LOCAL_DEV";
+// The self-hosted server this run loads (customServer.js), the same way: main
+// sets it from settings.json at startup and the preload reads it.
+const CUSTOM_SERVER_FLAG = "CODECAST_CUSTOM_SERVER";
 
 // The origins whose documents are the app: production, the local dev site
 // when this run may use it, and the site the run was pointed at.
@@ -155,4 +158,4 @@ function localDevCertVerifier({ enabled, resolve }) {
   };
 }
 
-module.exports = { originOf, trustedShellUrl, shellOrigins, LOCAL_DEV_URL, LOCAL_DEV_FLAG, createShellAuthority, installShellCapabilities, localDevCertVerifier, isLoopbackAddress };
+module.exports = { originOf, trustedShellUrl, shellOrigins, PROD_URL, LOCAL_DEV_URL, LOCAL_DEV_FLAG, CUSTOM_SERVER_FLAG, createShellAuthority, installShellCapabilities, localDevCertVerifier, isLoopbackAddress };

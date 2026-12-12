@@ -36,6 +36,7 @@
     "files": [
       "main.js",
       "shellAuthority.js",
+      "customServer.js",
       "settingsFile.js",
       "appWindows.mjs",
       "callWindowPolicy.js",
