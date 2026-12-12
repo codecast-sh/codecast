@@ -204,11 +204,14 @@ export type PrioritySession = {
 
 /**
  * Where an item sorts on its priority, in this order: needs you, working,
- * idle, an unstarted task, done. The server reads a session off its
- * conversation alone (no liveness), so it never says "working"; a client
- * holding the session's inbox row lays the inbox's own verdict over it.
+ * idle, delivered, an unstarted task, done. The server reads a session off its
+ * conversation alone (no liveness), so it never says "working" or
+ * "delivered"; a client holding the session's inbox row lays the inbox's own
+ * verdict over it. Delivered is a session the inbox files under Done
+ * (finished, its result not yet read): still the person's to look at, so it
+ * stays open. Only a session that left the inbox (closed, dismissed) is done.
  */
-export type PriorityItemState = "needs_you" | "working" | "idle" | "unstarted" | "done";
+export type PriorityItemState = "needs_you" | "working" | "idle" | "delivered" | "unstarted" | "done";
 
 type PriorityItemBase = {
   /** The row's id: a conversation, task or plan _id. */
