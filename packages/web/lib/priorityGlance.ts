@@ -1,11 +1,9 @@
 // /priorities at a glance (both apps may read it, so relative imports only):
 // folding its headings, the active priorities under each, and the sessions
 // the viewer started on teammates' priorities ("helping on").
-import type { PriorityRow, PriorityStep } from "@codecast/shared/contracts/priorities";
-import { isClosedSession } from "@codecast/shared/contracts/priorityDerive";
+import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 import type { DrawnMark } from "../store/inboxMark";
-import { milestoneLinksOf } from "./priorities";
-import { buildModels, sessionRowStatus, type SessionLine } from "./priorityList";
+import { buildModels, itemsOf, sessionRowStatus, type ItemLine } from "./priorityList";
 import { drawnFolds, headingAncestors, type NavItem } from "./priorityNav";
 import type { SectionItem } from "./prioritySections";
 import { SESSION_STATUS, type SessionStatus } from "./sessionStatus";
@@ -59,30 +57,30 @@ export function activeUnder(items: readonly SectionItem[]): ReadonlyMap<string, 
 
 // ── Helping on ───────────────────────────────────────────────────────────
 
-export type HelpingItem = { row: PriorityRow; step: PriorityStep; session: SessionLine };
+export type HelpingItem = { row: PriorityRow; session: ItemLine & { kind: "session" } };
 
-/** The word a helping item's mark says, as a milestone's session row prints it (components/priorities/Connected SessionItem). */
+/** The word a helping item's mark says, as the session's item row prints it (components/priorities/Items). */
 export function helpingWord(item: HelpingItem): string {
   const { mark, shipped } = sessionRowStatus(item.session);
   return shipped ? "Shipped" : SESSION_STATUS[mark].word;
 }
 
-/** A helping item in full, for its title and accessible name: "Priority — milestone — session title — Working". */
+/** A helping item in full, for its title and accessible name: "Priority — session title — Working". */
 export const helpingTitle = (item: HelpingItem): string =>
-  [item.row.title, item.step.title, item.session.title, helpingWord(item)].filter(Boolean).join(" — ");
+  [item.row.title, item.session.title, helpingWord(item)].filter(Boolean).join(" — ");
 
 /** The order of the marks the lines draw: needs you (an error asks too), working, sleeping, idle, then the rest. */
 const HELP_ORDER: Partial<Record<SessionStatus, number>> = { needs_you: 0, error: 0, working: 1, starting: 1, shipping: 1, dormant: 2, idle: 3 };
 const helpOrder = (item: HelpingItem) => HELP_ORDER[sessionRowStatus(item.session).mark] ?? 4;
 
+const startedHere = (r: PriorityRow) => itemsOf(r).some((i) => i.kind === "session" && i.started_by_viewer);
+
 /**
- * The live sessions the viewer started on milestones of teammates' active
- * priorities, outside hidden workspaces, none stashed and none whose row
- * draws Done or Closed, by the mark each line
- * draws: needs you, working, sleeping, idle,
- * then by the priority's rank and title. A session on two milestones is
- * listed once, at its first (rank, then step order). `live` answers what the
- * inbox draws, as buildModels takes it.
+ * The live sessions the viewer started on teammates' active priorities,
+ * outside hidden workspaces, none stashed and none whose row draws Done or
+ * Closed, by the mark each line draws: needs you, working, sleeping, idle,
+ * then by the priority's rank and title. `live` answers what the inbox
+ * draws, as buildModels takes it.
  */
 export function helpingOn(
   rows: readonly PriorityRow[],
@@ -90,22 +88,17 @@ export function helpingOn(
   live: (conversationId: string) => DrawnMark | undefined,
 ): HelpingItem[] {
   const candidates = rows
-    .filter((r) => !r.mine && r.status === "active" && !hidden.includes(r.workspace))
-    .filter((r) => milestoneLinksOf(r).some((l) => l.sessions.some((s) => s.started_by_viewer === true)))
+    .filter((r) => !r.mine && r.status === "active" && !hidden.includes(r.workspace) && startedHere(r))
     .sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity) || a.title.localeCompare(b.title));
   const seen = new Set<string>();
   const items: HelpingItem[] = [];
   for (const model of buildModels(candidates, undefined, live, [])) {
-    for (const m of model.milestones) {
-      for (const session of m.sessions) {
-        // A stashed session is set aside: nobody is on the milestone through it (buildModels).
-        if (session.started_by_viewer !== true || isClosedSession(session) || session.mark === "stashed" || seen.has(session.conversation_id)) continue;
-        // A session the inbox draws Done reads idle in the milestone vocabulary (lineOf): its row's mark says it is finished.
-        const { mark } = sessionRowStatus(session);
-        if (mark === "done" || mark === "killed") continue;
-        seen.add(session.conversation_id);
-        items.push({ row: model.row, step: m.step, session });
-      }
+    for (const line of model.open) {
+      if (line.kind !== "session" || !line.started_by_viewer || seen.has(line.id)) continue;
+      const { mark } = sessionRowStatus(line);
+      if (mark === "done" || mark === "killed" || mark === "stashed") continue;
+      seen.add(line.id);
+      items.push({ row: model.row, session: line as HelpingItem["session"] });
     }
   }
   // Stable: within a state, the rank-then-title order above stands.

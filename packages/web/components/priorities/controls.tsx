@@ -1,16 +1,16 @@
-// The person's controls over a priority, its milestones and its sessions, on
-// the list, the pri-N page and the card. Each press runs a store action
+// The person's controls over a priority and its sessions, on the list, the
+// pri-N page and the card. Each press runs a store action
 // (lib/priorityWrites), which paints at once and rides dispatch to the
 // override the pass then keeps. Only the owner sees a write; a teammate's
-// menu holds Copy link alone. A drop and a merge cannot be taken back, so
-// each opens the confirm flow (components/consequential) first. Correct…
+// menu holds Copy link alone. A merge cannot be taken back, so it opens the
+// confirm flow (components/consequential) first. Correct…
 // opens a popover on the menu's own button; its box is uncontrolled, so a
 // keystroke commits nothing. Menus and that popover mount their Radix roots
 // only when first used.
 import { cloneElement, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactElement, type ReactNode, type Ref, type RefObject } from "react";
 import { toast } from "sonner";
 import { MoreHorizontal } from "lucide-react";
-import type { PriorityRow, PriorityStep } from "@codecast/shared/contracts/priorities";
+import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 import { effectivePriorityOrder } from "@codecast/shared/contracts/priorities";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
@@ -19,8 +19,8 @@ import { Popover, PopoverAnchor, PopoverContent } from "../ui/popover";
 import { Button } from "../ui/button";
 import { SwitchReview, type SwitchLedger } from "../consequential/ConsequentialSwitch";
 import { usePriorities, usePriorityWrites } from "../../hooks/usePriorities";
-import { milestoneLinksOf, priorityHref, rankProvenance } from "../../lib/priorities";
-import { COARSE_TALL, type SessionLine } from "../../lib/priorityList";
+import { priorityHref, rankProvenance } from "../../lib/priorities";
+import { COARSE_TALL, itemsOf } from "../../lib/priorityList";
 import { isOpen } from "../../lib/priorityFilters";
 import { cn } from "../../lib/utils";
 import { workspaceDisplayName, workspaceRefOf } from "../../lib/workspaceScope";
@@ -62,7 +62,7 @@ function menuButtonClass(reveal?: string) {
 
 /**
  * A ⋯ menu whose Radix root mounts the first time a mouse or focus comes to
- * its button, and stays (a list draws one per row and milestone, most never
+ * its button, and stays (a list draws one per row, most never
  * opened). Until then the button is drawn alone, the same look. A press that
  * comes first (a tap: touch sends no hover before it) mounts it open, as
  * Radix's own trigger opens on pointerdown, Enter, Space and ArrowDown.
@@ -97,10 +97,10 @@ function LazyMenu({ button, children }: { button: ReactElement<ButtonHTMLAttribu
 }
 
 /**
- * "Correct…": what the pass got wrong about a priority or one of its
- * milestones. Saved, the row reads "correction pending" until a pass reads
- * it. `children` is the one element it opens on; the popover's Radix root
- * mounts the first time it opens (a list draws one per row and milestone).
+ * "Correct…": what the pass got wrong about a priority. Saved, the row reads
+ * "correction pending" until a pass reads it. `children` is the one element
+ * it opens on; the popover's Radix root mounts the first time it opens (a
+ * list draws one per row).
  */
 export function CorrectPopover({ open, onOpenChange, subject, onSave, children }: { open: boolean; onOpenChange: (open: boolean) => void; subject: string; onSave: (text: string) => void; children: ReactElement<{ ref?: Ref<HTMLElement> }> }) {
   const anchor = useRef<HTMLElement>(null);
@@ -150,27 +150,16 @@ const copyLink = (shortId: string) => {
   toast("Link copied");
 };
 
-/**
- * The sessions linked to a priority's milestones (or to one of them), each
- * once, plus the ones each link counts but does not carry: what the rows
- * draw, so a merge and a drop count the same way.
- */
-function linkedSessionCount(row: Pick<PriorityRow, "links" | "mapped_links">, stepKey?: string): number {
-  const links = milestoneLinksOf(row).filter((l) => stepKey == null || l.key === stepKey);
-  const ids = new Set(links.flatMap((l) => l.sessions.map((s) => s.conversation_id)));
-  return ids.size + links.reduce((n, l) => n + l.sessions_more, 0);
-}
-
 /** A merge: what moves and what ends, before it happens (there is no unmerge). */
 function mergeLedger(from: PriorityRow, into: PriorityRow): SwitchLedger {
-  const n = from.steps.length;
-  const sessions = linkedSessionCount(from);
+  const items = itemsOf(from).length;
+  const sessions = from.session_count;
   return {
     name: "Merge priority",
     subject: `${from.title} into ${into.title}`,
     shift: null,
     figures: [
-      { value: String(n), label: n === 1 ? "milestone moves" : "milestones move" },
+      { value: String(items), label: items === 1 ? "item moves" : "items move" },
       { value: String(sessions), label: sessions === 1 ? "session moves" : "sessions move" },
     ],
     rows: [
@@ -179,25 +168,6 @@ function mergeLedger(from: PriorityRow, into: PriorityRow): SwitchLedger {
       { k: "Undo", v: "None", tone: "warn" },
     ],
     confirm: "Merge",
-    keep: "Cancel",
-  };
-}
-
-/** A drop: the milestone leaves the priority, and the pass never proposes it again. Its sessions stay on the priority. */
-function dropLedger(row: PriorityRow, step: Pick<PriorityStep, "key" | "title">): SwitchLedger {
-  const sessions = linkedSessionCount(row, step.key);
-  return {
-    name: "Drop milestone",
-    subject: step.title,
-    shift: null,
-    figures: [{ value: String(sessions), label: sessions === 1 ? "linked session" : "linked sessions" }],
-    rows: [
-      { k: "Priority", v: row.title },
-      { k: "Sessions", v: "Stay on the priority, without that milestone" },
-      { k: "The pass", v: "Never proposes it again" },
-      { k: "Undo", v: "None", tone: "warn" },
-    ],
-    confirm: "Drop",
     keep: "Cancel",
   };
 }
@@ -214,7 +184,7 @@ export function PriorityMenu({ row, reveal, label, className, onRename }: { row:
   const why = row.status === "active" && row.rank != null ? rankProvenance(row) : null;
   return (
     <span className={cn("inline-flex", className)} onClick={stop} onKeyDown={stop}>
-      <CorrectPopover open={correcting} onOpenChange={setCorrecting} subject={row.title} onSave={(text) => writes.correct(row.short_id, text, null)}>
+      <CorrectPopover open={correcting} onOpenChange={setCorrecting} subject={row.title} onSave={(text) => writes.correct(row.short_id, text)}>
         <span className="inline-flex">
           <LazyMenu
             button={
@@ -291,60 +261,11 @@ function OwnerPriorityItems({ row, onCorrect, onMerge }: { row: PriorityRow; onC
 }
 
 /**
- * A milestone's ⋯, for the owner: Done or Undone, its tier, Drop, Correct….
- * Rename is a double-click on the title; only a coarse pointer, which has no
- * double-click to speak of, keeps it here.
+ * A session's ⋯ on a priority. For the owner of both: off this priority, or
+ * onto another; `unlinkOnly` (the session or the priority is someone
+ * else's): off this priority alone.
  */
-export function MilestoneMenu({ row, step, onRename, reveal, className }: {
-  row: PriorityRow;
-  step: PriorityStep;
-  onRename: () => void;
-  reveal?: string;
-  className?: string;
-}) {
-  const writes = usePriorityWrites();
-  const [correcting, setCorrecting] = useState(false);
-  const [dropping, setDropping] = useState(false);
-  const polish = step.tier === "polish";
-  return (
-    <span className={cn("inline-flex", className)} onClick={stop} onKeyDown={stop}>
-      <CorrectPopover open={correcting} onOpenChange={setCorrecting} subject={step.title} onSave={(text) => writes.correct(row.short_id, text, step.key)}>
-        <span className="inline-flex">
-          <LazyMenu
-            button={
-              <button type="button" data-milestone-menu={step.key} aria-label={`More for ${step.title}`} onClick={stop} className={menuButtonClass(reveal)}>
-                <MoreHorizontal className="size-3.5" />
-              </button>
-            }
-          >
-            <DropdownMenuContent align="end" className={cn("min-w-[11rem]", TOUCH_ITEMS)} onClick={stop} onCloseAutoFocus={(e) => e.preventDefault()}>
-              <DropdownMenuItem data-act="step-done" onSelect={() => writes.setStepDone(row.short_id, step.key, !step.done)}>{step.done ? "Undone" : "Done"}</DropdownMenuItem>
-              <DropdownMenuItem data-act="rename" onSelect={afterMenu(onRename)} className="[@media(pointer:fine)]:hidden">Rename</DropdownMenuItem>
-              <DropdownMenuItem data-act="tier" onSelect={() => writes.setStepTier(row.short_id, step.key, polish ? "critical" : "polish")}>{polish ? "Move to critical" : "Move to polish"}</DropdownMenuItem>
-              <DropdownMenuItem data-act="drop" onSelect={() => setDropping(true)}>Drop…</DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem data-act="correct" onSelect={afterMenu(() => setCorrecting(true))}>Correct…</DropdownMenuItem>
-            </DropdownMenuContent>
-          </LazyMenu>
-        </span>
-      </CorrectPopover>
-      {dropping && (
-        <SwitchReview
-          ledger={dropLedger(row, step)}
-          onClose={() => setDropping(false)}
-          onConfirm={() => { writes.dropStep(row.short_id, step.key); setDropping(false); }}
-        />
-      )}
-    </span>
-  );
-}
-
-/**
- * A session's ⋯ under a milestone. For the owner of both: off this milestone,
- * off this priority, or to another milestone; `unlinkOnly` (the session or
- * the priority is someone else's): off this priority alone.
- */
-export function SessionMenu({ row, s, stepKey, unlinkOnly }: { row: PriorityRow; s: Pick<SessionLine, "short_id" | "title">; stepKey: string | null; unlinkOnly?: boolean }) {
+export function SessionMenu({ row, s, unlinkOnly }: { row: PriorityRow; s: { short_id: string; title: string }; unlinkOnly?: boolean }) {
   const writes = usePriorityWrites();
   return (
     <span className="inline-flex" onClick={stop} onKeyDown={stop}>
@@ -355,13 +276,12 @@ export function SessionMenu({ row, s, stepKey, unlinkOnly }: { row: PriorityRow;
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className={cn("min-w-[12rem]", TOUCH_ITEMS)} onClick={stop}>
-          {stepKey && !unlinkOnly && <DropdownMenuItem data-act="not-milestone" onSelect={() => writes.moveSession(s.short_id, row.short_id, row.short_id, null)}>Not this milestone</DropdownMenuItem>}
           <DropdownMenuItem data-act="not-priority" onSelect={() => writes.sessionNotThis(s.short_id, row.short_id)}>Not this priority</DropdownMenuItem>
           {!unlinkOnly && (
             <DropdownMenuSub>
               <DropdownMenuSubTrigger data-act="move-session">Move to…</DropdownMenuSubTrigger>
               <DropdownMenuSubContent {...SUB_PROPS} data-sub-list="move-session" className={cn(SUB_LIST, TOUCH_ITEMS)} onClick={stop}>
-                <MoveTargets row={row} session={s.short_id} stepKey={stepKey} />
+                <MoveTargets row={row} session={s.short_id} />
               </DropdownMenuSubContent>
             </DropdownMenuSub>
           )}
@@ -385,76 +305,32 @@ function useOwnActiveElsewhere(row: PriorityRow): Array<{ workspace: string; nam
 }
 
 /**
- * Where a session can move: this priority's other milestones under its name
- * (critical, then polish after a separator), then each of the owner's other
- * active priorities and its milestones, then those in each of their other
- * workspaces under its name.
+ * Where a session can move: each of the owner's other active priorities in
+ * this workspace, in order, then those in each of their other workspaces
+ * under its name.
  */
-function MoveTargets({ row, session, stepKey }: { row: PriorityRow; session: string; stepKey: string | null }) {
+function MoveTargets({ row, session }: { row: PriorityRow; session: string }) {
   const writes = usePriorityWrites();
   const others = useOwnActive(row).filter((r) => r.short_id !== row.short_id);
   const elsewhere = useOwnActiveElsewhere(row);
-  const steps = (r: PriorityRow) => r.steps.filter((st) => !st.done && !st.dropped);
-  const item = (to: PriorityRow, st: PriorityStep) => (
-    <DropdownMenuItem key={`${to.short_id}/${st.key}`} data-move-session-to={`${to.short_id}/${st.key}`} onSelect={() => writes.moveSession(session, row.short_id, to.short_id, st.key)}>
-      <span className={WRAP}>{st.title}</span>
+  const priority = (r: PriorityRow) => (
+    <DropdownMenuItem key={r.short_id} data-move-session-to={r.short_id} onSelect={() => writes.moveSession(session, row.short_id, r.short_id)} className="items-start">
+      <span className="w-5 shrink-0 text-right tabular-nums text-sol-text-dim">{r.rank}</span>
+      <span className={WRAP}>{r.title}</span>
     </DropdownMenuItem>
   );
-  const priority = (r: PriorityRow) => (
-    <DropdownMenuSub key={r.short_id}>
-      <DropdownMenuSubTrigger data-move-session-priority={r.short_id} className="items-start">
-        <span className="w-5 shrink-0 text-right tabular-nums text-sol-text-dim">{r.rank}</span>
-        <span className={WRAP}>{r.title}</span>
-      </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent {...SUB_PROPS} className={cn(SUB_LIST, TOUCH_ITEMS)} onClick={stop}>
-        {steps(r).length ? steps(r).map((st) => item(r, st)) : <DropdownMenuLabel className="text-meta font-normal text-sol-text-dim">No open milestones</DropdownMenuLabel>}
-      </DropdownMenuSubContent>
-    </DropdownMenuSub>
-  );
-  const here = steps(row).filter((st) => st.key !== stepKey);
-  const critical = here.filter((st) => st.tier === "critical");
-  const polish = here.filter((st) => st.tier === "polish");
   return (
     <>
-      {here.length > 0 && <DropdownMenuLabel data-move-here className="text-mark font-semibold uppercase tracking-wide text-sol-text-dim">{row.title}</DropdownMenuLabel>}
-      {critical.map((st) => item(row, st))}
-      {critical.length > 0 && polish.length > 0 && <DropdownMenuSeparator data-move-polish />}
-      {polish.map((st) => item(row, st))}
-      {here.length > 0 && others.length > 0 && <DropdownMenuSeparator />}
       {others.map(priority)}
-      {elsewhere.map((g) => (
+      {elsewhere.map((g, i) => (
         <div key={g.workspace} data-move-workspace={g.workspace}>
-          <DropdownMenuSeparator />
+          {(others.length > 0 || i > 0) && <DropdownMenuSeparator />}
           <DropdownMenuLabel className="text-mark font-semibold uppercase tracking-wide text-sol-text-dim">{g.name}</DropdownMenuLabel>
           {g.rows.map(priority)}
         </div>
       ))}
-      {here.length === 0 && others.length === 0 && elsewhere.length === 0 && <DropdownMenuLabel className="text-meta font-normal text-sol-text-dim">No other milestone</DropdownMenuLabel>}
+      {others.length === 0 && elsewhere.length === 0 && <DropdownMenuLabel className="text-meta font-normal text-sol-text-dim">No other priority</DropdownMenuLabel>}
     </>
-  );
-}
-
-/**
- * "Looks done?": the milestone is open, yet every task it names is done. For
- * the owner it is a button that marks it done, the same store action as its
- * box (a refusal puts the paint back); for anyone else, the words alone.
- */
-export function LooksDone({ row, step }: { row: PriorityRow; step: Pick<PriorityStep, "key"> }) {
-  const writes = usePriorityWrites();
-  const look = "inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-sol-border px-1.5 text-mark leading-[18px] text-sol-text-muted";
-  if (!row.mine) return <span data-looks-done title="Every task it names is done" className={look}>Looks done?</span>;
-  // The button is the press (44px tall under a coarse pointer); the pill inside it is the look.
-  return (
-    <button
-      type="button"
-      data-looks-done
-      title="Every task it names is done: mark it done"
-      onClick={(e) => { e.stopPropagation(); writes.setStepDone(row.short_id, step.key, true); }}
-      onKeyDown={stop}
-      className="group/looks inline-flex shrink-0 items-center [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
-    >
-      <span className={cn(look, "group-hover/looks:border-sol-text-dim group-hover/looks:text-sol-text")}>Looks done?</span>
-    </button>
   );
 }
 
@@ -471,8 +347,7 @@ function returnFocus(host: HTMLElement | null) {
 }
 
 /**
- * A milestone's (or, with its `label`, a priority's) title being renamed in
- * place: Enter keeps it, Escape takes it back, and so does leaving it, unless
+ * A priority's title being renamed in place: Enter keeps it, Escape takes it back, and so does leaving it, unless
  * the person left on purpose (a press outside the box, or Tab), which keeps
  * it. A browser extension can swallow Escape and just blur the box, and a
  * window switch blurs it too: neither may save an edit the person was
@@ -480,7 +355,7 @@ function returnFocus(host: HTMLElement | null) {
  * Escape or a bare blur, focus goes back to the title (returnFocus), never to
  * the page.
  */
-export function MilestoneTitleInput({ title, onDone, className, label = "Milestone title" }: { title: string; onDone: (title: string | null) => void; className?: string; label?: string }) {
+export function TitleInput({ title, onDone, className, label = "Priority title" }: { title: string; onDone: (title: string | null) => void; className?: string; label?: string }) {
   const done = useRef(false);
   const box = useRef<HTMLInputElement>(null);
   const leaving = useRef(false);

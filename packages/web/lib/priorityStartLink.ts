@@ -1,5 +1,5 @@
-// A milestone's Start opens the composer with the priority and milestone the
-// create links the session to (dispatch createSession, which puts the session
+// A compose link's start (lib/composeLink `priority`) opens the composer with
+// the priority the create links the session to (dispatch createSession, which puts the session
 // in the priority's workspace). The server can still refuse the link (the
 // person picked Hidden, the folder is locked private, the priority went
 // away); then the person is told so, instead of finding the session unlinked.
@@ -31,7 +31,7 @@ export function startLinkVerdict(
   if (!priorityWorkspace) return `This session isn't on ${what}`;
   if (row.team_id && priorityWorkspace !== `team:${row.team_id}`) return `This folder belongs to ${teamName(String(row.team_id)) ?? "another team"}, so the session isn't on ${what}`;
   if (row.is_private && priorityWorkspace?.startsWith("team:")) return `This session is private, so it isn't on ${what}: share it with the team to link it`;
-  return `This session isn't on ${what}: that milestone can't take it`;
+  return `This session isn't on ${what}`;
 }
 
 /** Passes `created` through; once it resolves, says (`say`) if the server's row came back without the Start's link. */
