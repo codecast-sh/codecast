@@ -84,7 +84,8 @@ export const ItemList = memo(function ItemList({ model, limit, kbFocus, focusSes
   if (!open.length && !low.length && !done.length) {
     // A row cached by a build from before items (the store's copy until the feed's first answer) says nothing rather than "Nothing linked yet".
     if (!row.items) return null;
-    // The list read none of a cut row's items: its page has them.
+    // The list read none of a cut row's items: its page has them. On that page they are still loading, so it draws nothing yet.
+    if (cut && page) return null;
     return cut
       ? <Link data-items-more href={priorityHref(row.short_id)} className={SMALL}>Its items are on its page</Link>
       : <p data-items-empty className="py-1 text-meta text-sol-text-dim">Nothing linked yet</p>;
