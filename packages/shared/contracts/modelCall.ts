@@ -35,7 +35,7 @@ export type ModelCallResult =
 export const MODEL_CALL_LIMITS = {
   prompt_chars: 400_000,
   system_chars: 60_000,
-  max_tokens: 16_000,
+  max_tokens: 24_000,
 } as const;
 
 /** Why a call spec cannot be sent, or null. */

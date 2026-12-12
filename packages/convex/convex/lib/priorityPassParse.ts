@@ -9,6 +9,7 @@ export function taskStatusMap(input: PriorityPassInput): Map<string, string> {
   const out = new Map<string, string>();
   for (const t of input.step_tasks) out.set(t.short_id, t.status);
   for (const s of input.sessions) for (const t of s.tasks) out.set(t.short_id, t.status);
+  for (const c of input.calls) for (const t of c.tasks ?? []) out.set(t.short_id, t.status);
   return out;
 }
 
@@ -26,6 +27,7 @@ function knownRefs(input: PriorityPassInput): Set<string> {
     for (const pr of s.prs) known.add(`pr:${pr.ref}`);
   }
   for (const s of input.unfiled ?? []) known.add(`session:${s.id}`);
+  for (const c of input.calls) for (const t of c.tasks ?? []) known.add(`task:${t.short_id}`);
   return known;
 }
 
