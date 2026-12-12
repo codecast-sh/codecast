@@ -239,9 +239,9 @@ describe("priorityStepsToRefs", () => {
         typed: await insertConv(ctx, ada, "jx7yes"),
         subagent: await insertConv(ctx, ada, "jx7sub", { is_subagent: true, parent_conversation_id: parent }),
         worker: await insertConv(ctx, ada, "jx7wrk", { parent_conversation_id: parent }),
-        untyped: await insertConv(ctx, ada, "jx7quiet", {}, false),
+        untyped: await insertConv(ctx, ada, "jx7qut", {}, false),
       };
-      const sessions = ["jx7yes", "jx7sub", "jx7wrk", "jx7quiet"].map((id) => ({ kind: "session" as const, id }));
+      const sessions = ["jx7yes", "jx7sub", "jx7wrk", "jx7qut"].map((id) => ({ kind: "session" as const, id }));
       const p = await ctx.db.insert("priorities", {
         user_id: ada, workspace: `user:${ada}`, short_id: "pri-1", title: "Mine", summary: "", status: "active", ai_rank: 1,
         steps: [step("s1", sessions)], step_key_max: 1,
