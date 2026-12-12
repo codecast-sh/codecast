@@ -134,7 +134,7 @@ export function huddleBoardNote(board?: string | null): string {
 // A task on the call is listed on the call's page and the board's Huddles view.
 export function huddleTasksNote(call?: string | null): string {
   const ref = call || "<the call's id, from `cast calls`>";
-  return `Work the room asks for, and anything someone on the call agrees to do, becomes a task on this call, so people find it after the call ends instead of scrolling the chat: \`cast task create "<title>" --from-call ${ref} --assignee <who it is for>\`. A task filed this way is listed on the call's page and in the task board's Huddles view. Before filing, read the call's tasks (\`cast call ${ref}\` lists them) and add to the one that asks for the same outcome rather than filing a second. Name the task's short id in your reply, so the room hears where it went.`;
+  return `Work the room asks for, and anything someone on the call agrees to do, becomes a task on this call, so people find it after the call ends instead of scrolling the chat: \`cast task create "<title>" --from-call ${ref} --assignee <who it is for>\`, with \`-p high\` when the room weighed it and agreed (a passing ask keeps the default). A task filed this way is listed on the call's page and in the task board's Huddles view. Before filing, read the call's tasks (\`cast call ${ref}\` lists them) and add to the one that asks for the same outcome rather than filing a second. Name the task's short id in your reply, so the room hears where it went.`;
 }
 
 // How an agent asks the room for time. The words keep flowing into the

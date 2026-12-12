@@ -44,3 +44,17 @@ export function openTasksVouchForWaiting(
 ): boolean {
   return !!openTasksAt && openTaskCount > 0 && heartbeatAlive;
 }
+
+// The open tasks a close must not cut off. A command the harness moved to the
+// background on timeout ("promoted") that was already running when the agent
+// pinned its work done is one the agent never chose to wait on and declared
+// finished without, so stopping it loses nothing. A hung grep reading a socket
+// held a merged session's close aside for hours (2026-11-28). Every other kind
+// was armed on purpose and still holds; so does a task with no start time.
+export function openTasksHoldingClose(
+  tasks: readonly OpenTaskReport[] | null | undefined,
+  pin: { thread_state_status?: string | null; thread_state_at?: number | null },
+): OpenTaskReport[] {
+  const doneAt = pin.thread_state_status === "done" ? pin.thread_state_at ?? null : null;
+  return (tasks ?? []).filter((t) => !(t.kind === "promoted" && doneAt != null && t.started_at != null && t.started_at < doneAt));
+}
