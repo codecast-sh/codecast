@@ -3035,8 +3035,8 @@
 "long": "--for"
 },
 {
-"flags": "--serves <pri-N/sK>",
-"description": "The priority or milestone this session serves: a hint the priorities pass weighs, never a link",
+"flags": "--serves <pri-N>",
+"description": "The priority this session serves: a hint the priorities pass weighs, never a link",
 "type": "value",
 "long": "--serves"
 },
