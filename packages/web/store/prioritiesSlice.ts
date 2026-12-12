@@ -1,6 +1,6 @@
 // The person's controls over their priorities (convex priorities.ts): a move,
-// a title, a milestone's tier, done state, title and drop, a priority's done, set
-// aside, restore and merge, a session's move and "not this", and corrections.
+// a title, a milestone's tier, done state, title and drop, a priority's done,
+// close, snooze, stash, hide from the timeline, restore and merge, a session's move and "not this", and corrections.
 // Each paints the rows at once (lib/priorities paint*): the `priorities` list
 // row, else the detail's own copy of a priority the list does not hold, and
 // the detail's corrections. Each rides `dispatch` to the side effect of the
@@ -15,8 +15,8 @@ import { asyncAction } from "./mutativeMiddleware";
 import { PRIORITY_OBJECT_FIELDS } from "./clientSyncRegistry";
 import type { PriorDone, PriorityRow, PrioritySetBy, PriorityStepTier } from "@codecast/shared/contracts/priorities";
 import {
-  paintCorrection, paintCorrectionDelete, paintDetachedMove, paintDrop, paintedRow, paintMerge, paintMove, paintPriorityDone, paintRename, paintSessionMove,
-  paintSessionNotThis, paintStatus, paintStepDone, paintTier, paintTitle, paintUndoPriorityDone, paintUndoStepDone, type PaintState, type PriorityMove,
+  paintArchive, paintCorrection, paintCorrectionDelete, paintDetachedMove, paintDrop, paintedRow, paintMerge, paintMove, paintPriorityDone, paintRename, paintSessionMove,
+  paintSessionNotThis, paintSnooze, paintStatus, paintStepDone, paintTier, paintTitle, paintUndoPriorityDone, paintUndoStepDone, type PaintState, type PriorityMove,
 } from "../lib/priorities";
 
 export type PrioritiesSliceActions = {
@@ -24,6 +24,9 @@ export type PrioritiesSliceActions = {
   setPriorityStepTier: (shortId: string, stepKey: string, tier: PriorityStepTier) => Promise<unknown>;
   setPriorityAside: (shortId: string) => Promise<unknown>;
   restorePriority: (shortId: string) => Promise<unknown>;
+  closePriority: (shortId: string) => Promise<unknown>;
+  snoozePriority: (shortId: string, until: number | null) => Promise<unknown>;
+  archivePriority: (shortId: string, archived: boolean) => Promise<unknown>;
   setPriorityStepDone: (shortId: string, stepKey: string, done: boolean) => Promise<unknown>;
   renamePriorityTitle: (shortId: string, title: string) => Promise<unknown>;
   renamePriorityStep: (shortId: string, stepKey: string, title: string) => Promise<unknown>;
@@ -86,6 +89,18 @@ export function createPrioritiesSlice(): PrioritiesSliceActions {
     restorePriority: asyncAction(function (this: PaintState, shortId: string) {
       paintStatus(listOf(this), shortId, "active");
     }) as PrioritiesSliceActions["restorePriority"],
+    closePriority: asyncAction(function (this: PaintState, shortId: string) {
+      const row = paintedRow(this, shortId);
+      if (row) paintPriorityDone(row, Date.now(), true);
+    }) as PrioritiesSliceActions["closePriority"],
+    snoozePriority: asyncAction(function (this: PaintState, shortId: string, until: number | null) {
+      const row = paintedRow(this, shortId);
+      if (row) paintSnooze(row, until);
+    }) as PrioritiesSliceActions["snoozePriority"],
+    archivePriority: asyncAction(function (this: PaintState, shortId: string, archived: boolean) {
+      const row = paintedRow(this, shortId);
+      if (row) paintArchive(row, archived);
+    }) as PrioritiesSliceActions["archivePriority"],
     setPriorityStepDone: asyncAction(function (this: PaintState, shortId: string, stepKey: string, done: boolean) {
       const row = paintedRow(this, shortId);
       if (row) paintStepDone(row, stepKey, done, Date.now());

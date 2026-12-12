@@ -284,11 +284,13 @@ describe("rankDraggable", () => {
     expect(rankDraggable("workspace_person", mine)).toBe(true);
     expect(rankDraggable("person_workspace", mine)).toBe(true);
   });
-  test("never in Workspace or None grouping, never a teammate's, never a past row", () => {
-    expect(rankDraggable("workspace", mine)).toBe(false);
-    expect(rankDraggable("none", mine)).toBe(false);
+  test("in every grouping, Workspace and None included; never a teammate's, a past or a sleeping row", () => {
+    expect(rankDraggable("workspace", mine)).toBe(true);
+    expect(rankDraggable("none", mine)).toBe(true);
     expect(rankDraggable("workspace_person", row({ user_id: "ashot" }))).toBe(false);
     expect(rankDraggable("workspace_person", row({ status: "done" }))).toBe(false);
+    expect(rankDraggable("none", row({ snoozed_until: Date.now() + 60_000 }))).toBe(false);
+    expect(rankDraggable("none", row({ snoozed_until: Date.now() - 60_000 }))).toBe(true);
   });
 });
 

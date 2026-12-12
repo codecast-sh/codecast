@@ -426,9 +426,9 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
 
 /** Whether the sections hold any priority, listed or folded. */
 function drawsAny(sections: Sections): boolean {
-  if (sections.groupBy === "workspace" || sections.groupBy === "none") return sections.sections.some((s) => s.active.length || s.past.length);
-  if (sections.groupBy === "person_workspace") return sections.sections.some((p) => p.workspaces.some((w) => w.active.length || w.past.length));
-  return sections.sections.some((s) => s.people.some((p) => p.active.length || p.past.length));
+  if (sections.groupBy === "workspace" || sections.groupBy === "none") return sections.sections.some((s) => s.active.length || s.sleeping.length || s.past.length);
+  if (sections.groupBy === "person_workspace") return sections.sections.some((p) => p.workspaces.some((w) => w.active.length || w.sleeping.length || w.past.length));
+  return sections.sections.some((s) => s.people.some((p) => p.active.length || p.sleeping.length || p.past.length));
 }
 
 const NO_KEYS: ReadonlySet<string> = new Set();

@@ -1,9 +1,10 @@
 // The Completed timeline at the bottom of /priorities (lib/priorityTimeline
 // completedTimeline): one header with this week's and this month's counts and
 // a bar per day for the last seven, then a green spine down the rank column
-// with a check node per completed priority, newest first under its local
-// day. Each entry is its title (to its page) and ⋯, a meta line whose
-// "N critical milestones" opens its critical list, and its polish milestones
+// with a check node per completed priority (an ✕ for one the person closed
+// unfinished), newest first under its local day. Each entry is its title (to
+// its page) and ⋯ (Restore and Hide on hover for the owner), a meta line
+// whose "N critical milestones" opens its critical list, and its polish milestones
 // open beneath a POLISH x/y head that folds. Milestone lines are the list's
 // own (PriorityBlock MilestoneRow), so a completed priority stays fully
 // actionable: unchecking a critical milestone moves it back up into its
@@ -11,7 +12,7 @@
 // budget); a chevron turns once when pressed.
 import { memo, useState, type CSSProperties } from "react";
 import Link from "next/link";
-import { Check, ChevronRight } from "lucide-react";
+import { ArrowUpLeft, Check, ChevronRight, EyeOff, X } from "lucide-react";
 import { priorityHref } from "../../lib/priorities";
 import type { ListLayout, PriorityModel } from "../../lib/priorityList";
 import { RANK_COLUMN } from "../../lib/priorityList";
@@ -19,7 +20,8 @@ import { milestoneFocusKey, polishInOrder, rowFocusKey, type TimelineFolds } fro
 import { criticalLabel, durationLabel, type CompletedTimeline as Timeline } from "../../lib/priorityTimeline";
 import { workspaceLabel } from "../../lib/prioritySections";
 import { cn } from "../../lib/utils";
-import { PriorityMenu } from "./controls";
+import { PriorityMenu, RowAct, hideFromTimeline } from "./controls";
+import { usePriorityWrites } from "../../hooks/usePriorities";
 import { KB_FOCUS } from "./glance";
 import { MilestoneRow } from "./PriorityBlock";
 import { OwnerFace } from "./PrioritySections";
@@ -161,6 +163,7 @@ const Entry = memo(function Entry({ model, critical, days, layout, newest, face,
 }) {
   const { row } = model;
   const wide = layout === "wide";
+  const closed = row.status === "done" && !!row.abandoned;
   const headFocus = focus === rowFocusKey(row.short_id) ? focus : undefined;
   // Its milestone lists stay mounted once drawn and are hidden while Compact, as a list row's are (PriorityBlock).
   const [drawn, setDrawn] = useState(!compact);
@@ -175,12 +178,12 @@ const Entry = memo(function Entry({ model, critical, days, layout, newest, face,
       <span className="flex justify-center pt-[3px]">
         <span
           aria-hidden
-          data-timeline-node
+          data-timeline-node={closed ? "closed" : "done"}
           data-newest={newest || undefined}
-          className={cn("flex items-center justify-center rounded-full bg-sol-green text-sol-bg", wide ? "size-[18px]" : "size-4")}
-          style={newest ? { boxShadow: `0 0 0 4px color-mix(in srgb, ${GREEN} 18%, transparent)` } : undefined}
+          className={cn("flex items-center justify-center rounded-full text-sol-bg", closed ? "bg-sol-text-dim" : "bg-sol-green", wide ? "size-[18px]" : "size-4")}
+          style={newest && !closed ? { boxShadow: `0 0 0 4px color-mix(in srgb, ${GREEN} 18%, transparent)` } : undefined}
         >
-          <Check className={wide ? "size-3" : "size-2.5"} strokeWidth={3.5} />
+          {closed ? <X className={wide ? "size-3" : "size-2.5"} strokeWidth={3.5} /> : <Check className={wide ? "size-3" : "size-2.5"} strokeWidth={3.5} />}
         </span>
       </span>
       <div className="min-w-0">
@@ -194,10 +197,11 @@ const Entry = memo(function Entry({ model, critical, days, layout, newest, face,
           >
             {row.title}
           </Link>
-          {row.status === "done" && (
-            <span data-done-pill className="shrink-0 rounded-full border border-sol-green/40 px-1.5 text-mark font-medium leading-4 text-sol-green">Done</span>
-          )}
+          {row.status === "done" && (closed
+            ? <span data-closed-pill className="shrink-0 rounded-full border border-sol-border px-1.5 text-mark font-medium leading-4 text-sol-text-dim">Closed</span>
+            : <span data-done-pill className="shrink-0 rounded-full border border-sol-green/40 px-1.5 text-mark font-medium leading-4 text-sol-green">Done</span>)}
           <PriorityMenu row={row} reveal="group-hover/head:opacity-100" />
+          {row.mine && row.status === "done" && <EntryActions row={row} />}
         </div>
         <div data-timeline-meta className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-meta tabular-nums text-sol-text-dim">
           {critical > 0 && (
@@ -242,6 +246,17 @@ const Entry = memo(function Entry({ model, critical, days, layout, newest, face,
     </li>
   );
 });
+
+/** An owner's done or closed entry on hover (mouse only; the ⋯ holds both on touch): back into the ranked list, or off the timeline. */
+function EntryActions({ row }: { row: PriorityModel["row"] }) {
+  const writes = usePriorityWrites();
+  return (
+    <span data-timeline-actions className="ml-auto flex shrink-0 items-center opacity-0 focus-within:opacity-100 group-hover/head:opacity-100 [@media(hover:none)]:hidden">
+      <RowAct label="Restore" act="restore" icon={<ArrowUpLeft className="size-3.5 shrink-0" />} onClick={() => writes.restore(row.short_id)} />
+      <RowAct label="Hide from timeline" act="hide" icon={<EyeOff className="size-3.5 shrink-0" />} onClick={() => hideFromTimeline(writes, row)} />
+    </span>
+  );
+}
 
 /**
  * An entry's critical list (when opened) and its polish under its POLISH x/y
