@@ -227,6 +227,9 @@ describe("a priority made for a teammate from a call", () => {
     const made = await createTask({ title: "Book the venue", under_priority: "pri-1", from_call: "cl-7", source: "meeting", priority: "high" });
     expect(await priority("pri-1")).toMatchObject({ status: "active", critical_done: 0, critical_total: 1 });
     await t.mutation(api.tasks.update, { api_token: TOKEN, short_id: made.short_id, status: "done" } as any);
+    // The close schedules the settle (priorityTaskSettle): let it start, then wait for it.
+    await new Promise((started) => setTimeout(started, 0));
+    await t.finishInProgressScheduledFunctions();
     const p = await priority("pri-1");
     expect(p.user_id).toBe(ana);
     expect(p).toMatchObject({ status: "done", critical_done: 1, critical_total: 1, refs: [{ kind: "task", id: made.short_id, by: "link" }] });

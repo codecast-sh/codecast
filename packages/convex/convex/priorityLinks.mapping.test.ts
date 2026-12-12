@@ -9,7 +9,7 @@ import { allModules } from "./testModules.testkit";
 import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { spawnSessionCore } from "./spawn";
-import { inheritLink, linkFromPlan, linkFromStart, linkFromTask } from "./lib/priorityLinks";
+import { inheritLink, linkFromPlan, linkFromStart, linkFromTask, settleLinkedTask } from "./lib/priorityLinks";
 import { TASK, SOURCE, ADA, apply, engineCtx, sameIssue } from "./issueSync.testkit";
 import type { Id } from "./_generated/dataModel";
 
@@ -265,7 +265,7 @@ describe("the person's corrections stand against links", () => {
 
 describe("an inbound issue sync closing or reopening a task", () => {
   test("settles the priority linking it: done at the close's time, active again on reopen", async () => {
-    const { ctx, tables } = engineCtx({
+    const { ctx, tables, scheduled } = engineCtx({
       tasks: [{ ...structuredClone(TASK), workspace: "team:team_cc" }], issue_sync_sources: [SOURCE], users: [ADA], task_history: [], task_comments: [],
       conversations: [], entity_conversations: [],
       // Priorities on in the task's team, or a close settles nothing.
@@ -275,10 +275,17 @@ describe("an inbound issue sync closing or reopening a task", () => {
         refs: [{ kind: "task", id: "ct-1", by: "pass" }], first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW,
       }],
     });
+    // The sync schedules the settle (priorityTaskSettle); run what it scheduled, as the backend would.
+    const settle = async () => {
+      for (const { args } of scheduled.splice(0)) if (args?.taskId) await settleLinkedTask(ctx, args.taskId, args.planIds);
+    };
     await apply(ctx, { source_id: "src_1", issue: sameIssue({ state: { id: "s_done", name: "Done", type: "completed" } }) });
+    expect(tables.priorities[0].status).toBe("active");
+    await settle();
     const closedAt = tables.tasks[0].closed_at;
     expect(tables.priorities[0]).toMatchObject({ status: "done", done_at: closedAt, critical_done: 1, critical_total: 1 });
     await apply(ctx, { source_id: "src_1", issue: sameIssue({ state: { id: "s_doing", name: "In Progress", type: "started" }, updatedAt: "2026-09-01T12:00:00.000Z" }) });
+    await settle();
     expect(tables.tasks[0].status).toBe("in_progress");
     expect(tables.priorities[0]).toMatchObject({ status: "active", critical_done: 0, critical_total: 1 });
     expect(tables.priorities[0].done_at).toBeUndefined();
