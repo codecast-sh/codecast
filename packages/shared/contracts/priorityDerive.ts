@@ -7,7 +7,7 @@ import type { PriorityItem, PriorityItemState, PrioritySessionState } from "./pr
 
 // ── Items ───────────────────────────────────────────────────────────────
 
-const ITEM_RANK: Record<PriorityItemState, number> = { needs_you: 0, working: 1, idle: 2, unstarted: 3, done: 4 };
+const ITEM_RANK: Record<PriorityItemState, number> = { needs_you: 0, working: 1, idle: 2, delivered: 3, unstarted: 4, done: 5 };
 
 /** A session's state as its item sorts: dormant reads idle, killed reads done. */
 export function itemStateOfSession(state: PrioritySessionState): PriorityItemState {

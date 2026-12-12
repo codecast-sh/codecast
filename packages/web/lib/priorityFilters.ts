@@ -20,7 +20,8 @@ export const SORT_SHORT: Record<PrioritySort, string> = { rank: "Rank", recent: 
 export const GROUP_SHORT: Record<GroupBy, string> = { workspace_person: "Workspace, person", person_workspace: "Person, workspace", workspace: "Workspace", none: "None" };
 
 /** Every state an open item can show, so a new state is a compile error here, never an item no filter finds. */
-export type ItemFacet = Exclude<PriorityItemState, "done">;
+/** The item states the Filter offers: open ones, a delivered session aside (it waits on a read, not on work). */
+export type ItemFacet = Exclude<PriorityItemState, "done" | "delivered">;
 export const ITEM_FACETS: readonly ItemFacet[] = ["needs_you", "working", "idle", "unstarted"];
 export const ITEM_LABEL: Record<ItemFacet, string> = { needs_you: "Needs you", working: "Working", idle: "Idle", unstarted: "Not started" };
 

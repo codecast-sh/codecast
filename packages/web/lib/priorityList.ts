@@ -57,13 +57,14 @@ export function itemAgeAt(item: PriorityItem): number | null {
  * Where a session item sorts once the inbox's verdict is laid over it: an ask
  * is handled before this (lineOf), so a needs-you glyph here waits on someone
  * else and reads idle; an error is a failure the person must clear, so it
- * sorts with Needs you; Done is the inbox's finished-and-waiting, the server's
- * done too. Total over SessionStatus, so a new inbox state is a compile error
- * here, never a silent Idle.
+ * sorts with Needs you; Done is the inbox's finished-and-waiting (its result
+ * not yet read), still open as delivered; only a session that left the inbox
+ * (dismissed or closed, the Closed mark) is done. Total over SessionStatus, so
+ * a new inbox state is a compile error here, never a silent Idle.
  */
 const STATE_OF_MARK: Record<SessionStatus, PriorityItemState> = {
   needs_you: "idle", error: "needs_you", working: "working", starting: "working", shipping: "working",
-  done: "done", dormant: "idle", idle: "idle", stashed: "idle", killed: "done",
+  done: "delivered", dormant: "idle", idle: "idle", stashed: "idle", killed: "done",
 };
 
 /**
