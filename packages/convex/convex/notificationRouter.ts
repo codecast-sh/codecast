@@ -7,7 +7,7 @@ import { isTeamMember } from "./privacy";
 import { ENTITY_TYPE, NOTIFICATION_TYPE } from "./lib/notificationTypes";
 import { isEphemeralTask } from "./lib/taskExecution";
 import { sessionNotifyLevel } from "./lib/sessionWatch";
-import { sessionIdleOn } from "@codecast/shared/contracts";
+import { decisionPushOn, sessionIdleOn } from "@codecast/shared/contracts";
 
 export const PREFERENCE_MAP: Record<string, string> = {
   task_assigned: "task_activity",
@@ -61,16 +61,18 @@ export const PREFERENCE_MAP: Record<string, string> = {
   deploy_dropped_work: "mention",
   // Production is still paused, addressed to the person who lifts it.
   production_paused: "mention",
-  // Someone acted on a question addressed to you by name: a mention's class.
-  decision_answered_for_you: "mention",
-  // A decision handed to you by name, with a note: a mention's class too.
-  decision_passed: "mention",
-  decision_escalated: "mention",
-  decision_assigned: "mention",
-  // A card waiting on you (lib/decisionPush.ts, which applies this switch itself).
-  decision_waiting: "mention",
-  // A comment on a decision you own or discuss: a reply's class.
-  decision_comment: "mention",
+  // Decision notices have their own switch. An unset one reads as the mention
+  // switch they used to ride (decisionPushOn), so nothing changes until a
+  // person flips it. Someone acted on a question addressed to you by name:
+  decision_answered_for_you: "decision",
+  // a decision handed to you by name, with a note:
+  decision_passed: "decision",
+  decision_escalated: "decision",
+  decision_assigned: "decision",
+  // a card waiting on you (lib/decisionPush.ts, which applies this switch itself):
+  decision_waiting: "decision",
+  // and a comment on a decision you own or discuss.
+  decision_comment: "decision",
   // Someone asking into your team (yours to decide), and being let into one:
   // both addressed to one person by name, the same class as a mention.
   team_join_request: "mention",
@@ -81,12 +83,16 @@ export const PREFERENCE_MAP: Record<string, string> = {
   role_moved: "mention",
 };
 
+// The switches for news addressed to the person by name, which a muted session does not silence.
+const ADDRESSED_PREFS = new Set(["mention", "decision"]);
+
 function isNotificationEnabled(
   prefs: Record<string, any> | undefined,
   notificationType: string
 ): boolean {
   const prefKey = PREFERENCE_MAP[notificationType];
   if (prefKey === "session_idle") return sessionIdleOn(prefs);
+  if (prefKey === "decision") return decisionPushOn(prefs);
   if (!prefs) return true;
   if (!prefKey) return true;
   const val = prefs[prefKey];
@@ -304,7 +310,7 @@ export async function emitNotification(ctx: MutationCtx, args: ObjectType<typeof
   let created = 0;
   // News about a session reaches nobody who muted it (or its project, folder
   // or runner), except what is addressed to them by name or must reach them.
-  const addressed = args.always || PREFERENCE_MAP[args.event_type] === "mention";
+  const addressed = args.always || ADDRESSED_PREFS.has(PREFERENCE_MAP[args.event_type]);
   const conv = !addressed && args.conversation_id ? await ctx.db.get(args.conversation_id) : null;
 
   for (const recipient of allowed) {

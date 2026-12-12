@@ -317,6 +317,10 @@ export default defineSchema({
       // A laptop or daemon under sustained load (machine_overloaded,
       // daemon_overloaded). Absent reads as ON.
       machine_alerts: v.optional(v.boolean()),
+      // Decision notices (a card waiting on you, one passed or escalated to
+      // you). Absent reads as the `mention` switch they used to ride
+      // (shared decisionPushOn), so no backfill is needed.
+      decision: v.optional(v.boolean()),
     })),
     // Cooldown stamp for the email digest — at most one digest per cooldown
     // window, and items created before this stamp are never re-emailed.
