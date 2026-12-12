@@ -1,15 +1,15 @@
 // What the phone's priorities (the list, app/priorities.tsx, and a priority's
 // screen, app/priority/[id].tsx) say and offer, as pure functions over web's
 // models (lib/priorityList), so they are tested without React Native: each
-// item line's native route and the words after its title, the "N done" fold
-// and "N more", the ten-day bars, the owner's ⋯ menus as sheet rows whose
+// item line's native route and the words after its title, the "4 done, 6 low
+// priority" fold and "N more", the ten-day bars, the owner's ⋯ menus as sheet rows whose
 // presses are web's writes (lib/priorityWrites), what a row says under its
 // title (when a sleeping one wakes, where a past one stands), the list's
 // filters and sort (web lib/priorityFilters) as the pref keeps them and the
 // Filter and Sort sheets offer them, and the Completed timeline's bars (web
 // lib/priorityTimeline completedTimeline holds the rest).
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
-import { ago, sessionRowStatus, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
+import { ageLabel, itemAgeAt, sessionRowStatus, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { pastBadge, rankProvenance, snoozePresets, wakesLabel, type PriorityWrites } from '@codecast/web/lib/priorities';
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from '@codecast/web/lib/prioritySections';
 import {
@@ -36,36 +36,37 @@ export function itemRoute(item: ItemLine): string | null {
 }
 
 /**
- * What a line says after its title (web Items itemMeta): a session the task it
- * stands for, then its state word and age, the word marked when it needs the
- * viewer; a task "Critical" while open and critical, then its status; a plan
- * its progress.
+ * What a line says after its title (web Items itemMeta): a plan its progress
+ * ("3/22"), a session its age since its last activity, a task its age since
+ * it was made ("7d ago"). Its state is its icon's: no word for it.
  */
-export type ItemMeta =
-  | { kind: 'session'; standsFor: string | null; word: string; needsYou: boolean; age: string }
-  | { kind: 'task'; critical: boolean; word: string }
-  | { kind: 'plan'; word: string };
-
-export function itemMeta(item: ItemLine, now: number): ItemMeta {
-  if (item.kind === 'plan') return { kind: 'plan', word: `${item.done}/${item.total}` };
-  if (item.kind === 'task') return { kind: 'task', critical: item.critical && item.state !== 'done', word: taskVisual(item.status).label };
-  const { mark, shipped } = sessionRowStatus(item);
-  return { kind: 'session', standsFor: item.task ?? null, word: shipped ? 'Shipped' : SESSION_STATUS[mark].word, needsYou: item.state === 'needs_you', age: age(item.last_active_at, now) };
+export function itemMeta(item: ItemLine, now: number): string | null {
+  if (item.kind === 'plan') return `${item.done}/${item.total}`;
+  const at = itemAgeAt(item);
+  return at == null ? null : ageLabel(at, now);
 }
 
-/** A line's words as one sentence, for VoiceOver and tests: "Fix login · ct-12 · Working · 3m ago". */
+/** The state the icon draws, in words, for VoiceOver: a session's ("Working", "Shipped"), a task's status ("Open"). */
+export function itemStateWord(item: ItemLine): string | null {
+  if (item.kind === 'plan') return null;
+  if (item.kind === 'task') return taskVisual(item.status).label;
+  const { mark, shipped } = sessionRowStatus(item);
+  return shipped ? 'Shipped' : SESSION_STATUS[mark].word;
+}
+
+/** A line's words as one sentence, for VoiceOver and tests: "Fix login · Working · 3m ago". */
 export function itemLabel(item: ItemLine, title: string, now: number): string {
-  const m = itemMeta(item, now);
-  const parts = m.kind === 'session' ? [m.standsFor, m.word, m.age] : m.kind === 'task' ? [m.critical ? 'Critical' : null, m.word] : [m.word];
-  return [title, ...parts].filter(Boolean).join(' · ');
+  return [title, itemStateWord(item), itemMeta(item, now)].filter(Boolean).join(' · ');
 }
 
 /**
- * What a priority's item list draws (web Items ItemList): its open items (on
- * the list the first LIST_ITEMS, then "N more" to its screen), its done ones
- * folded under "N done", and for a row whose items the list read only in part
- * (items_cut, items_partial) a way to its screen; with nothing at all, "Its
- * items are on its screen" for a cut row, else "Nothing linked yet".
+ * What a priority's item list draws on the list (web Items ItemList): its
+ * open sessions, plans and critical tasks (the first LIST_ITEMS, then "N
+ * more" to its screen), then one fold line, "4 done, 6 low priority", whose
+ * counts open the done items and the low-priority tasks in place; for a row
+ * whose items the list read only in part (items_cut, items_partial) a way to
+ * its screen; with nothing at all, "Its items are on its screen" for a cut
+ * row, else "Nothing linked yet".
  */
 export type ItemFold = {
   shown: ItemLine[];
@@ -73,17 +74,27 @@ export type ItemFold = {
   more: number;
   /** The list read only part of the row's items: its screen has the rest. */
   cut: boolean;
+  /** Open low-priority tasks: the fold's "N low priority", drawn quiet. */
+  low: ItemLine[];
   done: ItemLine[];
   /** Nothing to draw: what to say instead. */
   empty: 'on_page' | 'nothing' | null;
 };
 
-export function itemFold(model: Pick<PriorityModel, 'row' | 'open' | 'done'>, limit?: number): ItemFold {
-  const { row, open, done } = model;
+export function itemFold(model: Pick<PriorityModel, 'row' | 'open' | 'low' | 'done'>, limit?: number): ItemFold {
+  const { row, open, low, done } = model;
   const shown = limit != null && open.length > limit ? open.slice(0, limit) : open;
   const cut = !!(row.items_cut || row.items_partial);
-  const empty = open.length || done.length ? null : cut ? 'on_page' : 'nothing';
-  return { shown, more: open.length - shown.length, cut, done, empty };
+  const empty = open.length || low.length || done.length ? null : cut ? 'on_page' : 'nothing';
+  return { shown, more: open.length - shown.length, cut, low, done, empty };
+}
+
+/** The fold line's two counts, each its own press: "4 done", "6 low priority"; a zero one is left out. */
+export function foldCounts(fold: Pick<ItemFold, 'done' | 'low'>): Array<{ key: 'done' | 'low'; label: string }> {
+  return [
+    ...(fold.done.length ? [{ key: 'done' as const, label: `${fold.done.length} done` }] : []),
+    ...(fold.low.length ? [{ key: 'low' as const, label: `${fold.low.length} low priority` }] : []),
+  ];
 }
 
 /** A session's title; a workflow step's ("Review · ct-9 tidy") reads as what it works on, "Review: <task title>", never its id. Other items keep their titles. */
@@ -98,9 +109,6 @@ const WORKFLOW_TITLE = /^([A-Z][A-Za-z]+) · ((?:ct|pl)-\d+)\s*(.*)$/;
 
 /** The task or plan a workflow step's session works on ("Review · ct-9 tidy" → "ct-9"), or null for any other title. */
 export const workflowRef = (title: string): string | null => WORKFLOW_TITLE.exec(title)?.[2] ?? null;
-
-/** "6m ago", "just now". */
-export const age = (ts: number, now: number) => { const a = ago(ts, now); return a === 'just now' ? a : `${a} ago`; };
 
 /** A day's bar in the Completed header, against the busiest of the seven: an empty day is a 2pt line, else its height and its green's strength (%). */
 export function completedBar(n: number, peak: number, max = 18): { height: number; green: number | null } {

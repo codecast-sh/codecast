@@ -1,11 +1,12 @@
 // A priority on the phone (`pri-N`), the list's row made bigger as web's
 // priority page is: its title whole, ten days of typing across the screen
 // with the day under each, then every item (its sessions, tasks and plans,
-// best first, the done ones folded under "N done";
-// components/priorities/Items), and the owner's corrections to the pass. The
-// header carries Share and the priority's ⋯ (Rename, the verbs for where it
-// stands, Brainstorm, Copy pri-N); a sleeping one says when it wakes under
-// its title. Store-fed: priorities.show feeds priorityDetails (web
+// best first, then its low-priority tasks as quiet lines, then its completed
+// ones as the Completed timeline; components/priorities/Items), and the
+// owner's corrections to the pass. The header's line, beside "‹ Priorities",
+// carries the owner's Brainstorm and the priority's ⋯ (Rename, the verbs for
+// where it stands, Brainstorm, Copy pri-N, Copy link, Share…); a sleeping one
+// says when it wakes under its title. Store-fed: priorities.show feeds priorityDetails (web
 // hooks/usePriorityDetail), which holds the full items where the list row's
 // are partial; the workspace list's row paints until the detail lands, and
 // the store's task rows are laid over it (web lib/priorityDetail). The model
@@ -28,7 +29,7 @@ import { rowBadge } from '@/lib/prioritiesList';
 import { usePriorityDetail, useSyncPriorityDetail } from '@codecast/web/hooks/usePriorityDetail';
 import type { PriorityView } from '@codecast/web/lib/priorityDetail';
 import { ObjectHeader, ObjectMissing, SectionLabel, objectStyles } from '@/components/objects/ObjectParts';
-import { DayStrip, PendingMark, priorityMenuSheet, type OwnOf } from '@/components/priorities/PriorityParts';
+import { DayStrip, PendingMark, brainstorm, priorityMenuSheet, type OwnOf } from '@/components/priorities/PriorityParts';
 import { ItemList } from '@/components/priorities/Items';
 
 const api = _api as any;
@@ -85,7 +86,14 @@ function PriorityBody({ row }: { row: PriorityView }) {
 
   return (
     <>
-      <ObjectHeader type="priority" shortId={row.short_id} title={row.title} menu={menu} />
+      <ObjectHeader
+        type="priority"
+        shortId={row.short_id}
+        title={row.title}
+        menu={menu}
+        actions={row.mine ? [{ icon: 'pencil-square-o', label: 'Brainstorm', onPress: () => brainstorm(row), testID: 'priority-brainstorm' }] : undefined}
+        shareInMenu
+      />
       <ScrollView style={objectStyles.container} contentContainerStyle={objectStyles.content} testID={`priority-screen-${row.short_id}`}>
         <RNText style={[objectStyles.title, styles.title]}>{row.title}</RNText>
         {(badge || pending) && (
@@ -98,7 +106,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
         <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={Math.max(1, ...model.counts)} page />
 
         <RNView style={styles.items}>
-          <ItemList model={model} now={now} own={own} />
+          <ItemList model={model} now={now} own={own} page />
         </RNView>
 
         {row.corrections.length > 0 && (

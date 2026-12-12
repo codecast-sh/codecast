@@ -322,7 +322,7 @@ const DETAIL = (r: any = rows()[1], over: Record<string, unknown> = {}) => ({
 });
 const inRouter = (node: React.ReactNode, path = "/priorities/pri-2") => mountSurface(<MemoryRouter initialEntries={[path]}>{node}</MemoryRouter>);
 
-test("the page: Brainstorm beside Share opens the docked composer; a correction's delete takes it off", async () => {
+test("the page: Brainstorm beside ⋯ opens the docked composer; a correction's delete takes it off", async () => {
   answers["priorities:show"] = DETAIL();
   answers["priorities:history"] = { days, lanes: [] };
   const page = await inRouter(<PriorityPage id="pri-2" />);
@@ -355,13 +355,14 @@ test("the page: every item in one list, none cut to the list's few, and the head
     expect(page.container.querySelectorAll("[data-items] li[data-item]")).toHaveLength(7);
     expect(page.container.querySelector("[data-items-more]")).toBeNull();
     await key(page.container.querySelector('[data-priority-menu="pri-2"]')!, "Enter");
-    expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["rename", "snooze", "defer", "stash", "mark-done", "close", "merge", "brainstorm", "copy-link"]);
+    // Share is the menu's last item: the page has no Share icon of its own.
+    expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["rename", "snooze", "defer", "stash", "mark-done", "close", "merge", "brainstorm", "copy-link", "share"]);
   } finally {
     await page.unmount();
   }
 }, 60_000);
 
-test("the page opened at a session (?session=) highlights its line; a done session's opens the done fold", async () => {
+test("the page opened at a session (?session=) highlights its line; a done session's is highlighted in the Completed timeline, which the page never folds", async () => {
   const DONE = sess("olddone", "Shipped the first cut", "done", 30);
   const r1 = row(1, "Cam's eval requests flow", 1, [FEED, task("ct-101", "Work the open eval requests", "open", "high"), DONE]);
   useInboxStore.getState().syncTable("priorities", [r1] as any, { isDelta: true });
@@ -371,16 +372,17 @@ test("the page opened at a session (?session=) highlights its line; a done sessi
   try {
     await open.waitFor(() => !!open.container.querySelector("[data-items]"));
     expect(focusedIds(open.container)).toEqual([FEED.short_id]);
-    // The done one stays folded: nothing names it.
-    expect(open.container.querySelector("[data-items-done-list]")).toBeNull();
+    // The done one is drawn in the timeline all the same, not highlighted: nothing names it.
+    expect(open.container.querySelector(`[data-items-timeline] li[data-item="${DONE.short_id}"]`)!.hasAttribute("data-focus")).toBe(false);
   } finally {
     await open.unmount();
   }
   const done = await inRouter(<PriorityPage id="pri-1" />, `/priorities/pri-1?session=${DONE.id}`);
   try {
     await done.waitFor(() => !!done.container.querySelector("[data-items]"));
-    expect(done.container.querySelector("[data-items-done]")!.getAttribute("aria-expanded")).toBe("true");
-    expect(done.container.querySelector(`[data-items-done-list] li[data-item="${DONE.short_id}"]`)!.hasAttribute("data-focus")).toBe(true);
+    // No fold to open: the page draws it in its timeline.
+    expect(done.container.querySelector("[data-items-done]")).toBeNull();
+    expect(done.container.querySelector(`[data-items-timeline] li[data-item="${DONE.short_id}"]`)!.hasAttribute("data-focus")).toBe(true);
     expect(focusedIds(done.container)).toEqual([DONE.short_id]);
   } finally {
     await done.unmount();

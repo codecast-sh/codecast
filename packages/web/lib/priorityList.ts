@@ -41,6 +41,18 @@ export function ago(ts: number, now: number): string {
   return h < 24 ? `${h}h` : `${Math.round(h / 24)}d`;
 }
 
+/** "7d ago", "just now": a line's age (itemAgeAt). */
+export function ageLabel(ts: number, now: number): string {
+  const a = ago(ts, now);
+  return a === "just now" ? a : `${a} ago`;
+}
+
+/** What a line's age counts from: a session's last activity, a task's making. A plan shows its progress instead (null). */
+export function itemAgeAt(item: PriorityItem): number | null {
+  if (item.kind === "session") return item.last_active_at;
+  return item.kind === "task" ? item.created_at ?? null : null;
+}
+
 /**
  * Where a session item sorts once the inbox's verdict is laid over it: an ask
  * is handled before this (lineOf), so a needs-you glyph here waits on someone
@@ -105,10 +117,19 @@ function lineOf(item: PriorityItem, live: (conversationId: string) => DrawnMark 
   return { ...item, ...was, href: `/conversation/${item.id}` };
 }
 
+/**
+ * A task off the critical path ("low priority"): what a priority's row folds
+ * and its page draws quiet. A session is never low, whatever task it stands
+ * for: a priority always shows its sessions.
+ */
+export const lowPriority = (item: PriorityItem): boolean => item.kind === "task" && !item.critical;
+
 export type PriorityModel = {
   row: PriorityRow;
-  /** Its open items, best first (orderItems: needs you, working, idle, unstarted). */
+  /** Its open sessions, plans and critical tasks, best first (orderItems: needs you, working, idle, unstarted). */
   open: ItemLine[];
+  /** Its open low-priority tasks (lowPriority): a list folds them beside "N done", its page draws them quiet after the open ones. */
+  low: ItemLine[];
   /** Its done items, most recent first: folded under "N done". */
   done: ItemLine[];
   /** Messages typed into it per shown day. */
@@ -138,7 +159,8 @@ export function buildModels(
     const lines = orderItems(itemsOf(row).map((i) => lineOf(i, live, shipped)));
     return {
       row,
-      open: lines.filter((l) => l.state !== "done"),
+      open: lines.filter((l) => l.state !== "done" && !lowPriority(l)),
+      low: lines.filter((l) => l.state !== "done" && lowPriority(l)),
       done: lines.filter((l) => l.state === "done"),
       counts: alignCounts(history, days, lanes.get(row.short_id)?.counts),
     };
@@ -212,7 +234,7 @@ const criticalMemo = new WeakMap<PriorityModel, PriorityModel>();
 export function criticalModel(m: PriorityModel): PriorityModel {
   let out = criticalMemo.get(m);
   if (!out) {
-    out = { ...m, open: m.open.filter(onCriticalPath), done: m.done.filter(onCriticalPath) };
+    out = { ...m, open: m.open.filter(onCriticalPath), low: [], done: m.done.filter(onCriticalPath) };
     criticalMemo.set(m, out);
   }
   return out;
