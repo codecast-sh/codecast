@@ -346,7 +346,7 @@ Short ids render as live pills wherever codecast shows prose.`,
       "  cast notify jx7c6zk mute\n" +
       "  cast notify jx7c6zk default\n" +
       "  cast notify --list        # every session with its own setting\n" +
-      "  cast notify focus on --top 3",
+      "  cast notify focus 10 --workspace Codecast",
     load: () => import("./notifyCommand.js").then((m) => m.registerNotifyCommand),
   },
   { token: "priorities", description: "What you are driving at, inferred from your own sessions, and how far along each is", load: () => import("./prioritiesCommand.js").then((m) => m.registerPrioritiesCommand) },

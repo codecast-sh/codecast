@@ -42,13 +42,13 @@ export const priorityStep = v.object({
 });
 
 // users.priority_focus (shared/contracts/priorityFocus PriorityFocus).
-export const priorityFocusValidator = v.object({
-  on: v.boolean(),
-  top: v.number(),
-  always: v.optional(v.array(v.id("priorities"))),
-  never: v.optional(v.array(v.id("priorities"))),
-  unfiled: v.optional(v.boolean()),
-});
+// The object branch is the one row written before lines were per workspace;
+// every reader takes it as All (focusLines), and the first write replaces it.
+// Delete that branch once no row holds it.
+export const priorityFocusValidator = v.union(
+  v.array(v.object({ workspace: v.string(), top: v.number() })),
+  v.object({ on: v.boolean(), top: v.number(), always: v.optional(v.array(v.id("priorities"))), never: v.optional(v.array(v.id("priorities"))), unfiled: v.optional(v.boolean()) }),
+);
 
 export const priorityTables = {
   priorities: defineTable({

@@ -3454,8 +3454,8 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     return await ctx.runMutation!(api.users.updateNotificationPreferences, patch as any);
   },
   // "Only my top priorities" (store setPriorityFocus paints currentUser.priority_focus first).
-  setPriorityFocus: async (ctx, _userId, [patch]: [{ on?: boolean; top?: number; unfiled?: boolean; priority?: string; rings?: boolean }]) => {
-    return await ctx.runMutation!(api.priorityFocus.set, patch);
+  setPriorityFocus: async (ctx, _userId, [workspace, top]: [string, number | null]) => {
+    return await ctx.runMutation!(api.priorityFocus.set, { workspace, top });
   },
   setSessionNotify: async (ctx, _userId, [conversation_id, level]: [string, any]) => ctx.runMutation!(api.sessionWatch.setLevel, { conversation_id, level }),
   setAgentPermissionModes: async (ctx, _userId, [modes]: [Record<string, any>]) => {

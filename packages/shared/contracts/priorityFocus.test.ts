@@ -1,53 +1,35 @@
-import { describe, expect, test } from "bun:test";
-import { clampFocusTop, focusVerdict, pinPriority, setPriorityRings, type PriorityFocus } from "./priorityFocus";
+import { expect, test } from "bun:test";
+import { clampFocusTop, focusRings, focusTopFor, focusTopLabel, setFocusTop } from "./priorityFocus";
 
-const focus = (extra: Partial<PriorityFocus> = {}): PriorityFocus => ({ on: true, top: 3, always: [], never: [], unfiled: false, ...extra });
-
-describe("focusVerdict", () => {
-  test("rank decides, overrides win, never beats always", () => {
-    expect(focusVerdict(focus(), { ids: ["a"], rank: 3 })).toBe("ring");
-    expect(focusVerdict(focus(), { ids: ["a"], rank: 4 })).toBe("hold");
-    expect(focusVerdict(focus({ always: ["a"] }), { ids: ["a"], rank: 9 })).toBe("ring");
-    expect(focusVerdict(focus({ never: ["a"] }), { ids: ["a"], rank: 1 })).toBe("hold");
-    expect(focusVerdict(focus({ always: ["a"], never: ["a"] }), { ids: ["a"], rank: 1 })).toBe("hold");
-  });
-
-  test("a priority that is not active rings only when the person said always", () => {
-    expect(focusVerdict(focus(), { ids: ["a"], rank: null })).toBe("hold");
-    expect(focusVerdict(focus({ always: ["a"] }), { ids: ["a"], rank: null })).toBe("ring");
-  });
-
-  test("an override on an id the priority was merged from holds", () => {
-    expect(focusVerdict(focus({ always: ["old"] }), { ids: ["new", "old"], rank: 7 })).toBe("ring");
-  });
-
-  test("a session with no priority of yours follows the unfiled switch", () => {
-    expect(focusVerdict(focus(), null)).toBe("hold");
-    expect(focusVerdict(focus({ unfiled: true }), null)).toBe("ring");
-  });
+test("a workspace with no line is All, and every session there rings", () => {
+  expect(focusTopFor([], "team:a")).toBeNull();
+  expect(focusTopFor(undefined, "team:a")).toBeNull();
+  expect(focusRings(null, null)).toBe(true);
+  expect(focusRings(null, 40)).toBe(true);
 });
 
-describe("setPriorityRings keeps only deviations from rank", () => {
-  test("switching a ranked-in priority off, then on, leaves nothing", () => {
-    const off = setPriorityRings(focus(), "a", 2, false);
-    expect(off).toMatchObject({ always: [], never: ["a"] });
-    expect(setPriorityRings(off, "a", 2, true)).toMatchObject({ always: [], never: [] });
-  });
-
-  test("switching a ranked-out priority on, then off, leaves nothing", () => {
-    const on = setPriorityRings(focus(), "b", 8, true);
-    expect(on).toMatchObject({ always: ["b"], never: [] });
-    expect(setPriorityRings(on, "b", 8, false)).toMatchObject({ always: [], never: [] });
-  });
+test("under a top N only priorities ranked N or higher ring; no priority holds", () => {
+  expect(focusRings(3, 3)).toBe(true);
+  expect(focusRings(3, 4)).toBe(false);
+  expect(focusRings(3, null)).toBe(false);
 });
 
-test("clampFocusTop", () => {
-  expect([clampFocusTop(0), clampFocusTop(4.4), clampFocusTop(50), clampFocusTop(NaN)]).toEqual([1, 4, 10, 3]);
+test("each workspace keeps its own line, and All removes it", () => {
+  const one = setFocusTop([], "team:a", 10);
+  const two = setFocusTop(one, "user:me", 3);
+  expect(focusTopFor(two, "team:a")).toBe(10);
+  expect(focusTopFor(two, "user:me")).toBe(3);
+  expect(setFocusTop(two, "team:a", 2)).toEqual([{ workspace: "user:me", top: 3 }, { workspace: "team:a", top: 2 }]);
+  expect(setFocusTop(two, "team:a", null)).toEqual([{ workspace: "user:me", top: 3 }]);
 });
 
-test("pinPriority keeps a pin whatever the rank, and null drops it", () => {
-  const ring = pinPriority(focus(), "a", true);
-  expect(ring).toMatchObject({ always: ["a"], never: [] });
-  expect(pinPriority(ring, "a", false)).toMatchObject({ always: [], never: ["a"] });
-  expect(pinPriority(ring, "a", null)).toMatchObject({ always: [], never: [] });
+test("clampFocusTop and labels", () => {
+  expect([clampFocusTop(0), clampFocusTop(4.4), clampFocusTop(50), clampFocusTop(NaN)]).toEqual([1, 4, 10, 1]);
+  expect([focusTopLabel(null), focusTopLabel(3)]).toEqual(["All", "Top 3"]);
+});
+
+test("a stored value from before lines were per workspace reads as All everywhere", () => {
+  const old = { on: true, top: 5, always: [], never: [], unfiled: false };
+  expect(focusTopFor(old, "team:a")).toBeNull();
+  expect(setFocusTop(old, "team:a", 10)).toEqual([{ workspace: "team:a", top: 10 }]);
 });

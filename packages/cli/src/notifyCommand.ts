@@ -44,48 +44,36 @@ export function formatNotifyList(rows: NotifyRow[], titleOf: (id: string) => str
     .map((r) => `${r.conversation_id.slice(0, 7)}  ${NOTIFY_LEVEL_LABEL[r.level].padEnd(26)}  ${titleOf(r.conversation_id)}`.trimEnd());
 }
 
-// `cast notify focus`: "only my top priorities" (convex priorityFocus). The
-// person's top N in each workspace ring, plus the priorities they said ring,
-// minus the ones they said hold; sessions with no priority of theirs follow
-// the unfiled switch. Anything held lands in the bell without a buzz.
+// `cast notify focus`: "only my top priorities" (convex priorityFocus). Each
+// workspace has its own line: All (every session buzzes you) or a top N, under
+// which only sessions on your top N priorities there buzz you; the rest land
+// in the bell without a buzz.
 
-export type FocusRow = { _id: string; short_id: string; title: string; workspace: string; workspace_name?: string; rank: number; rings: boolean; override: "always" | "never" | null };
-export type FocusState = { focus: { on: boolean; top: number; unfiled?: boolean }; priorities: FocusRow[] };
+export type FocusLine = { workspace: string; name: string; top: number | null };
 
-/** The setting and each list, one line per priority: ● rings, ○ held, with the override that made it so. */
-export function formatFocus(state: FocusState): string[] {
-  const f = state.focus;
-  if (!f.on) return ["Only my top priorities: off. Every session can buzz you.", "Turn it on: cast notify focus on --top 3"];
-  const lines = [`Only my top priorities: on, top ${f.top} of each list. Sessions with no priority of yours: ${f.unfiled ? "ring" : "held"}.`];
-  const byWs = new Map<string, FocusRow[]>();
-  for (const p of state.priorities) byWs.set(p.workspace, [...(byWs.get(p.workspace) ?? []), p]);
-  for (const [ws, rows] of byWs) {
-    lines.push("", rows[0]?.workspace_name ?? ws);
-    for (const p of rows) {
-      const mark = p.rings ? "●" : "○";
-      const why = p.override === "always" ? "  (pinned: always rings)" : p.override === "never" ? "  (pinned: never rings)" : "";
-      lines.push(`  ${mark} ${String(p.rank).padStart(2)}  ${p.short_id.padEnd(8)} ${p.title}${why}`);
-    }
-  }
-  return lines;
+/** One line per workspace: its name and All or Top N. */
+export function formatFocus(lines: FocusLine[]): string[] {
+  const width = Math.max(0, ...lines.map((l) => l.name.length));
+  return lines.map((l) => `${l.name.padEnd(width)}  ${l.top == null ? "All" : `Top ${l.top}`}`);
 }
 
 const FOCUS_REASON: Record<string, string> = {
-  off: "rings: focus is off",
+  off: "rings: no workspace is set to its top priorities",
   not_yours: "rings: it is someone else's session reaching you",
   session_setting: "rings: you set this session to notify you",
-  in_set: "rings: it serves a priority in your focus",
-  out_of_set: "held: it serves a priority outside your focus",
-  unfiled_rings: "rings: it serves no priority of yours, and those ring",
-  unfiled_held: "held: it serves no priority of yours",
+  all: "rings: its workspace is set to All",
+  in_top: "rings: it serves one of your top priorities",
+  out_of_top: "held: it serves a priority outside your top",
+  no_priority: "held: it serves no priority of yours",
 };
 
 /** One line saying why a session rings or is held. */
-export function formatFocusWhy(r: { reason: string; title: string; priority: { short_id: string; rank: number | null; title: string } | null }): string {
+export function formatFocusWhy(r: { reason: string; title: string; top?: number | null; priority: { short_id: string; rank: number | null; title: string } | null }): string {
+  const top = r.top != null ? ` ${r.top}` : "";
+  const reason = (FOCUS_REASON[r.reason] ?? r.reason).replace("your top", `your top${top}`);
   const p = r.priority ? ` (${r.priority.short_id}${r.priority.rank != null ? `, #${r.priority.rank}` : ", not active"}: ${r.priority.title})` : "";
-  return `${r.title}: ${FOCUS_REASON[r.reason] ?? r.reason}${p}`;
+  return `${r.title}: ${reason}${p}`;
 }
-
 
 /** A signed-in client for the convex functions `cast notify` calls, or exit. */
 async function notifyClient(deps: GroupDeps): Promise<{ client: any; api_token: string }> {
@@ -139,28 +127,22 @@ export function registerNotifyCommand(program: Command, deps: GroupDeps): void {
   notify
     .command("focus")
     .description(
-      "Only my top priorities: while on, a session waiting on you, asking permission,\n" +
-      "failing or asking a decision buzzes you only when it serves one of your top N\n" +
-      "priorities in its workspace, or one you said rings; the rest land in the bell\n" +
-      "without a buzz. Same setting as Settings > Notifications.\n\n" +
+      "Only my top priorities: in a workspace set to a top N, a session waiting on\n" +
+      "you, asking permission, failing or asking a decision buzzes you only when it\n" +
+      "serves one of your top N priorities there; the rest land in the bell without\n" +
+      "a buzz. All, the default, lets every session buzz you. Same setting as\n" +
+      "Settings > Notifications > Sessions.\n\n" +
       "Examples:\n" +
-      "  cast notify focus                     # the setting and which priorities ring\n" +
-      "  cast notify focus on --top 3\n" +
-      "  cast notify focus --ring pri-12       # always rings, whatever its rank\n" +
-      "  cast notify focus --hold pri-4        # never rings, whatever its rank\n" +
-      "  cast notify focus --auto pri-12       # drop the pin: its rank decides again\n" +
-      "  cast notify focus --unfiled ring      # sessions with no priority ring (or: hold)\n" +
-      "  cast notify focus --why jx7c6zk       # why a session rings or is held\n" +
-      "  cast notify focus off",
+      "  cast notify focus                        # each workspace's line\n" +
+      "  cast notify focus 10 --workspace Codecast # only your top 10 there buzz you\n" +
+      "  cast notify focus 3 --workspace Personal\n" +
+      "  cast notify focus all --workspace Codecast # every session there buzzes you\n" +
+      "  cast notify focus --why jx7c6zk          # why a session rings or is held",
     )
-    .argument("[state]", "on | off")
-    .option("--top <n>", "How many of each priority list ring (1-10)")
-    .option("--ring <priorities...>", "These priorities always ring, whatever their rank")
-    .option("--hold <priorities...>", "These priorities never ring, whatever their rank")
-    .option("--auto <priorities...>", "Drop these priorities' pins: their rank decides again")
-    .option("--unfiled <ring|hold>", "Whether sessions with no priority of yours ring")
+    .argument("[top]", "all | 1-10")
+    .option("--workspace <name>", "Which workspace's line: a team name or Personal (needed when you are in more than one)")
     .option("--why <session>", "Why a session rings or is held")
-    .action(async (state: string | undefined, opts: { top?: string; ring?: string[]; hold?: string[]; auto?: string[]; unfiled?: string; why?: string }) => {
+    .action(async (top: string | undefined, opts: { workspace?: string; why?: string }) => {
       const { client, api_token } = await notifyClient(deps);
       try {
         if (opts.why) {
@@ -169,18 +151,15 @@ export function registerNotifyCommand(program: Command, deps: GroupDeps): void {
           console.log(formatFocusWhy(r));
           return;
         }
-        if (state && state !== "on" && state !== "off") throw new Error("Say on or off");
-        if (opts.unfiled && opts.unfiled !== "ring" && opts.unfiled !== "hold") throw new Error("--unfiled takes ring or hold");
-        const top = opts.top !== undefined ? Number(opts.top) : undefined;
-        if (top !== undefined && !Number.isFinite(top)) throw new Error("--top takes a number from 1 to 10");
-        const set = (args: Record<string, unknown>) => client.mutation("priorityFocus:set", { api_token, ...args });
-        if (state || top !== undefined || opts.unfiled) {
-          await set({ ...(state ? { on: state === "on" } : {}), ...(top !== undefined ? { top } : {}), ...(opts.unfiled ? { unfiled: opts.unfiled === "ring" } : {}) });
+        let lines: FocusLine[] = await client.query("priorityFocus:get", { api_token });
+        if (top !== undefined) {
+          const n = top.trim().toLowerCase() === "all" ? null : Number(top);
+          if (n !== null && !Number.isFinite(n)) throw new Error("Say all or a number from 1 to 10");
+          if (!opts.workspace && lines.length > 1) throw new Error(`Say which workspace: --workspace ${lines.map((l) => JSON.stringify(l.name)).join(" | ")}`);
+          await client.mutation("priorityFocus:set", { api_token, workspace: opts.workspace ?? lines[0].workspace, top: n });
+          lines = await client.query("priorityFocus:get", { api_token });
         }
-        for (const priority of opts.ring ?? []) await set({ priority, pin: "ring" });
-        for (const priority of opts.hold ?? []) await set({ priority, pin: "hold" });
-        for (const priority of opts.auto ?? []) await set({ priority, pin: "auto" });
-        for (const line of formatFocus(await client.query("priorityFocus:get", { api_token }))) console.log(line);
+        for (const line of formatFocus(lines)) console.log(line);
       } catch (err: any) {
         console.error(String(err?.message ?? err).replace(/^.*Uncaught Error: /s, "").split("\n")[0]);
         process.exit(1);
