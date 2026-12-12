@@ -632,6 +632,31 @@ describe("settled recipient recovery end to end", () => {
     expect((await db.get("convBob"))?.has_pending_messages).toBe(false);
   });
 
+  // Prod rewrote ~240 such rows a minute (2026-12-09): each write changed nothing the daemon
+  // reads, and its sync row raced syncOutbox:drain.
+  test("a stale pending row already in repended state is not rewritten, and its flag is restored if lost", async () => {
+    const now = Date.now();
+    const { ctx, db, tables } = world({ now });
+    await performSessionSend(ctx as any, "uBob" as any, { to: "jxbob01", body: "still waiting" });
+    const msg = tables.pending_messages[0];
+    await db.patch(msg._id, { created_at: now - 60 * 60_000 });
+    await db.patch("msBob", { agent_status: "idle" });
+    const patched: string[] = [];
+    const patch = ctx.db.patch.bind(ctx.db);
+    ctx.db.patch = (async (id: any, value: any) => { patched.push(String(id)); return patch(id, value); }) as any;
+
+    expect((await db.get("convBob"))?.has_pending_messages).toBe(true);
+    expect(await healAndNotifyStuckMessages(ctx as any, now)).toMatchObject({ revived: 0, acted: [] });
+    expect(patched).toEqual([]);
+
+    await db.patch("convBob", { has_pending_messages: false });
+    patched.length = 0;
+    expect(await healAndNotifyStuckMessages(ctx as any, now)).toMatchObject({ revived: 0, acted: [msg._id] });
+    expect(patched).toEqual(["convBob"]);
+    expect((await db.get("convBob"))?.has_pending_messages).toBe(true);
+    expect(await collectDeliverableForOwner(ctx as any, "uBob" as any, "devBob")).toEqual([expect.objectContaining({ _id: msg._id })]);
+  });
+
   test.each(["working", "thinking", "compacting", "permission_blocked", "starting", "resuming", "stopped"])("preserves unacknowledged input while recipient is %s", async agentStatus => {
     const now = Date.now();
     const { ctx, db, tables } = world({ now });

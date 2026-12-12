@@ -20,8 +20,10 @@
 export const OUTBOX_OWNER_LOCK_PREFIX = "platform-outbox-owner:";
 
 type LockInfoLike = { name?: string };
+export const OUTBOX_ADOPT_LOCK_PREFIX = "platform-outbox-adopt:";
+
 export type LockManagerLike = {
-  request(name: string, options: { mode: "exclusive" }, callback: () => Promise<unknown>): Promise<unknown>;
+  request(name: string, options: { mode: "exclusive"; ifAvailable?: boolean }, callback: (lock: unknown) => Promise<unknown> | unknown): Promise<unknown>;
   query(): Promise<{ held?: LockInfoLike[] }>;
 };
 
@@ -65,4 +67,28 @@ export function ownedByAnotherLiveWindow(
   live: Set<string> | null,
 ): boolean {
   return !!entry.owner && entry.owner !== self && !!live?.has(entry.owner);
+}
+
+/**
+ * Claim a dead owner's rows for this window: `held` when this window holds
+ * that owner's adoption lock, false when another live window does. One window
+ * adopts a dead page's rows, so each is sent once (F44). The holder releases
+ * it with `release` (a hidden or frozen window, or one whose adopted rows are
+ * all gone), so a window in front can take them. Without a lock manager every
+ * window may adopt.
+ */
+export function claimAdoption(deadOwner: string, locks: LockManagerLike | null): Promise<{ held: boolean; release: () => void }> {
+  const none = { held: false, release: () => {} };
+  if (!locks) return Promise.resolve({ held: true, release: () => {} });
+  return new Promise((resolve) => {
+    locks
+      .request(`${OUTBOX_ADOPT_LOCK_PREFIX}${deadOwner}`, { mode: "exclusive", ifAvailable: true }, (lock) => {
+        if (!lock) {
+          resolve(none);
+          return undefined;
+        }
+        return new Promise<void>((done) => resolve({ held: true, release: done }));
+      })
+      .catch(() => resolve(none));
+  });
 }
