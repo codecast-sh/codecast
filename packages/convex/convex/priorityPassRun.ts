@@ -422,6 +422,29 @@ function taskWorkspace(workspace: string): { workspace: "team"; team_id: Id<"tea
   return ws?.type === "team" ? { workspace: "team", team_id: ws.teamId } : { workspace: "personal" };
 }
 
+/** The most of the owner's priorities of each status heldElsewhere reads, the most recently active first: settleLinkedTask's workspace bounds, and as many set aside. */
+const HELD_READ = { active: 300, quiet: 300, done: 100, set_aside: 100 } as const;
+
+/**
+ * The tasks and plans ("task:ct-1", "plan:pl-2") the owner's priorities in a
+ * workspace hold against the pass, each with the priority holding it: every
+ * one a person or a link put there, and every one on a priority the person
+ * holds (personHeld). Read from the rows (refsOf, so milestones the backfill
+ * has not reached count), not the pass's input, which shows each priority's
+ * newest links only and leaves out long-finished ones. linkWork judges the
+ * same from the input; writeLinks holds to this.
+ */
+async function heldElsewhere(ctx: MutationCtx, userId: Id<"users">, workspace: string): Promise<Map<string, Id<"priorities">>> {
+  const held = new Map<string, Id<"priorities">>();
+  for (const [status, n] of Object.entries(HELD_READ)) {
+    const rows: Doc<"priorities">[] = await ctx.db.query("priorities")
+      .withIndex("by_user_workspace_status_active", (q: any) => q.eq("user_id", userId).eq("workspace", workspace).eq("status", status))
+      .order("desc").take(n);
+    for (const p of rows) for (const r of refsOf(p)) if (r.by !== "pass" || personHeld(p)) held.set(`${r.kind}:${r.id}`, p._id);
+  }
+  return held;
+}
+
 /**
  * One priority's links from a pass (lib/priorityPass linkWork): its tasks and
  * plans in its workspace as refs by "pass" (one already there keeps who linked
@@ -432,17 +455,22 @@ function taskWorkspace(workspace: string): { workspace: "team"; team_id: Id<"tea
  * task with that title already. Never a task's title, description or status.
  * Then its linked tasks settle its status. Nothing for a priority the person
  * holds (personHeld), and no new task for one they snoozed or one that is
- * done (the pass's done too). Returns how many
- * tasks it made.
+ * done (the pass's done too). Nothing another of the owner's priorities
+ * holds (heldElsewhere) is linked here or re-tiered. Returns how many tasks it
+ * made.
  */
-async function writeLinks(ctx: MutationCtx, userId: Id<"users">, priorityId: Id<"priorities"> | null, links: PriorityLinks): Promise<number> {
+async function writeLinks(ctx: MutationCtx, userId: Id<"users">, priorityId: Id<"priorities"> | null, links: PriorityLinks, held: Map<string, Id<"priorities">>): Promise<number> {
   const row: Doc<"priorities"> | null = priorityId ? await ctx.db.get(priorityId) : null;
   if (!row || row.status === "merged" || personHeld(row)) return 0;
+  const elsewhere = (kind: "task" | "plan", id: string) => {
+    const at = held.get(`${kind}:${id}`);
+    return !!at && String(at) !== String(row._id);
+  };
   const refs: PriorityLinkRef[] = [];
   const have = new Set((await linkedTasks(ctx, row)).map((t) => sameTitle(t.title)));
   for (const { id, critical } of links.tasks) {
     const task: Doc<"tasks"> | null = await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", id)).first();
-    if (!task || task.workspace !== row.workspace) continue;
+    if (!task || task.workspace !== row.workspace || elsewhere("task", id)) continue;
     refs.push({ kind: "task", id, by: "pass" });
     have.add(sameTitle(task.title));
     const priority = tierPriority(task.priority, critical);
@@ -452,7 +480,7 @@ async function writeLinks(ctx: MutationCtx, userId: Id<"users">, priorityId: Id<
   }
   for (const id of links.plans) {
     const plan: Doc<"plans"> | null = await ctx.db.query("plans").withIndex("by_short_id", (q: any) => q.eq("short_id", id)).first();
-    if (plan && plan.workspace === row.workspace) refs.push({ kind: "plan", id, by: "pass" });
+    if (plan && plan.workspace === row.workspace && !elsewhere("plan", id)) refs.push({ kind: "plan", id, by: "pass" });
   }
   let made = 0;
   // No new task for one asleep, nor one done: work past done is a new priority.
@@ -624,8 +652,9 @@ export async function writePlan(
       await ctx.db.patch(row._id, { refs: kept, updated_at: now });
       await settleStatus(ctx, row._id);
     }
+    const held = plan.links?.length ? await heldElsewhere(ctx, args.user_id, args.workspace) : new Map<string, Id<"priorities">>();
     for (const l of plan.links ?? []) {
-      const made = await writeLinks(ctx, args.user_id, await resolve(l.priority), l);
+      const made = await writeLinks(ctx, args.user_id, await resolve(l.priority), l, held);
       if (made) counts.new_tasks = (counts.new_tasks ?? 0) + made;
     }
 
