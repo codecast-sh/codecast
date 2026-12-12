@@ -328,6 +328,27 @@ mod's folder (cast mod types rewrites it).`,
 Short ids render as live pills wherever codecast shows prose.`,
     load: () => import("./objCommand.js").then((m) => m.registerObjCommand),
   },
+  {
+    token: "notify",
+    args: ["[session]", "[level]"],
+    hasOptions: true,
+    description:
+      "How loudly a session reaches you: every message, needs input, muted\n\n" +
+      "Sets this session's own notification level, the same choice as the\n" +
+      "Notifications item in the session menu on the web and the phone. all pings\n" +
+      "on every reply (bursts folded to one push), needs-input pings every time it\n" +
+      "waits on a person, mute silences it, default goes back to the usual rules.\n" +
+      "Project, folder and teammate mutes are set in the app. cast notify focus\n" +
+      "lets only sessions serving your top priorities buzz you.\n\n" +
+      "Examples:\n" +
+      "  cast notify jx7c6zk all\n" +
+      "  cast notify jx7c6zk needs-input\n" +
+      "  cast notify jx7c6zk mute\n" +
+      "  cast notify jx7c6zk default\n" +
+      "  cast notify --list        # every session with its own setting\n" +
+      "  cast notify focus on --top 3",
+    load: () => import("./notifyCommand.js").then((m) => m.registerNotifyCommand),
+  },
   { token: "priorities", description: "What you are driving at, inferred from your own sessions, and how far along each is", load: () => import("./prioritiesCommand.js").then((m) => m.registerPrioritiesCommand) },
   {
     token: "shortcuts",

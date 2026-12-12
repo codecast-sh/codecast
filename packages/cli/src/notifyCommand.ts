@@ -1,3 +1,8 @@
+import type { Command } from "commander";
+import { c } from "./colors.js";
+import { commandGroup } from "./commandGroupLookup.js";
+import type { GroupDeps } from "./commandGroupTypes.js";
+
 // `cast notify`: how loudly the person hears one session (convex
 // sessionWatch). The same four levels as the session menu's Notifications
 // submenu on the web and the phone.
@@ -81,8 +86,56 @@ export function formatFocusWhy(r: { reason: string; title: string; priority: { s
   return `${r.title}: ${FOCUS_REASON[r.reason] ?? r.reason}${p}`;
 }
 
-/** `cast notify focus`, as a subcommand of `cast notify` (returned, so the chain that builds `notify` ends here). */
-export function registerNotifyFocus<C extends { command(name: string): any }>(readConfig: () => { convex_url?: string; auth_token?: string } | null, notify: C): C {
+
+/** A signed-in client for the convex functions `cast notify` calls, or exit. */
+async function notifyClient(deps: GroupDeps): Promise<{ client: any; api_token: string }> {
+  const config = deps.readConfig();
+  if (!config?.convex_url || !config.auth_token) {
+    console.error("Not signed in: run cast auth first");
+    process.exit(1);
+  }
+  const { ConvexHttpClient } = await import("convex/browser");
+  return { client: new ConvexHttpClient(config.convex_url) as any, api_token: config.auth_token };
+}
+
+export function registerNotifyCommand(program: Command, deps: GroupDeps): void {
+  const notify = program
+    .command("notify")
+    .description(commandGroup("notify").description)
+    .argument("[session]", "Session short ID (default: current session)")
+    .argument("[level]", "all | needs-input | mute | default")
+    .option("--list", "List every session that has its own notification setting")
+    .action(async (session: string | undefined, level: string | undefined, opts: { list?: boolean }) => {
+      const { client, api_token } = await notifyClient(deps);
+      if (opts.list) {
+        const rows = await client.query("sessionWatch:listMine", { api_token });
+        for (const line of formatNotifyList(rows, () => "")) console.log(line);
+        return;
+      }
+      // One argument is a level for the current session when it names one.
+      if (session && !level && parseNotifyLevel(session)) {
+        level = session;
+        session = undefined;
+      }
+      const parsed = level ? parseNotifyLevel(level) : null;
+      if (!parsed) {
+        console.error("Name a level: all, needs-input, mute or default (e.g. cast notify jx7c6zk needs-input)");
+        process.exit(1);
+      }
+      const target = session || deps.detectCurrentSessionId();
+      if (!target) {
+        console.error("No session given and none detected: pass a short ID (e.g. cast notify jx7c6zk all)");
+        process.exit(1);
+      }
+      try {
+        const result = await client.mutation("sessionWatch:setLevel", { api_token, conversation_id: target, level: parsed });
+        console.log(`${c.green}ok${c.reset} ${c.cyan}${String(result.conversation_id).slice(0, 7)}${c.reset} notifies you: ${NOTIFY_LEVEL_LABEL[parsed]}`);
+      } catch (err: any) {
+        console.error(/not found/i.test(String(err?.message)) ? `No session ${target} that you can read` : `Could not set it: ${err?.message ?? err}`);
+        process.exit(1);
+      }
+    });
+
   notify
     .command("focus")
     .description(
@@ -106,14 +159,7 @@ export function registerNotifyFocus<C extends { command(name: string): any }>(re
     .option("--unfiled <ring|hold>", "Whether sessions with no priority of yours ring")
     .option("--why <session>", "Why a session rings or is held")
     .action(async (state: string | undefined, opts: { top?: string; ring?: string[]; hold?: string[]; unfiled?: string; why?: string }) => {
-      const config = readConfig();
-      if (!config?.convex_url || !config.auth_token) {
-        console.error("Not signed in: run cast auth first");
-        process.exit(1);
-      }
-      const { ConvexHttpClient } = await import("convex/browser");
-      const client = new ConvexHttpClient(config.convex_url) as any;
-      const api_token = config.auth_token;
+      const { client, api_token } = await notifyClient(deps);
       try {
         if (opts.why) {
           const r = await client.query("priorityFocus:why", { api_token, conversation_id: opts.why });
@@ -137,5 +183,4 @@ export function registerNotifyFocus<C extends { command(name: string): any }>(re
         process.exit(1);
       }
     });
-  return notify;
 }
