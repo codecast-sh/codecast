@@ -144,7 +144,8 @@ export async function settleStatus(ctx: Ctx, priorityId: Id<"priorities">): Prom
   const counts = p.critical_total == null || path.done !== (p.critical_done ?? 0) || path.total !== p.critical_total ? { critical_done: path.done, critical_total: path.total } : {};
   const next = pathStatus(p, path);
   const now = Date.now();
-  if (next === "done") await ctx.db.patch(p._id, { ...counts, status: "done", done_at: path.done_at ?? now, snoozed_until: undefined, updated_at: now });
+  // Done by its path, a person's reopening included: the pass's again.
+  if (next === "done") await ctx.db.patch(p._id, { ...counts, status: "done", status_set_by: undefined, reopened_total: undefined, done_at: path.done_at ?? now, snoozed_until: undefined, updated_at: now });
   else if (next === "active") {
     const placed = p.person_pos != null || p.ai_rank != null;
     const ai_rank = placed ? p.ai_rank : lastPriorityKey(await activeGroup(ctx, p.user_id, p.workspace));

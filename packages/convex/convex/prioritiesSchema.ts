@@ -86,6 +86,8 @@ export const priorityTables = {
     /** Its critical path (shared/contracts/priorities criticalPath), as lib/priorityLinks settleStatus last read it from its linked tasks. */
     critical_done: v.optional(v.number()),
     critical_total: v.optional(v.number()),
+    /** Its critical total when the person last restored it (priorityWrite doRestore): only work linked after that finishes it (shared pathStatus). */
+    reopened_total: v.optional(v.number()),
     /** Unset by the priorityStepsToRefs backfill; the field goes once it has run (pl-1199). */
     steps: v.optional(v.array(priorityStep)),
     first_seen_at: v.number(),
