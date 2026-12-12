@@ -1,21 +1,20 @@
 // What the priorities' icons mean, behind a quiet ⓘ in the Priorities
-// header (web lists the same marks in its shared icon legend, lib/marks/priorities): the milestone and session
-// states (the two bordered ones are the actions), the task states, and the
-// other kinds an open milestone lists, each drawn with the phone's own mark.
+// header (web lists the same marks in its shared icon legend): a priority's
+// items, each drawn with the phone's own mark: the session states, the task
+// states and the plan.
 import { useState, type ReactNode } from 'react';
 import { ScrollView, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import Feather from '@expo/vector-icons/Feather';
 import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
-import { MILESTONE_STATE_WORD } from '@codecast/web/lib/priorityList';
 import { SESSION_STATUS } from '@codecast/web/lib/sessionStatus';
 import { BottomSheet } from '@/components/BottomSheet';
 import { STATUS_CONFIG } from '@/components/TaskItem';
 import { SessionStatusMark, TaskStatusMark } from '@/components/marks';
-import { NeedsYouBox, NewSessionBox } from '@/components/priorities/MilestoneMark';
-import { DeployMark, KIND_ICON, PR_LOOK } from '@/components/priorities/PriorityParts';
 
 const TASK_STATES = ['backlog', 'open', 'in_progress', 'in_review', 'done', 'dropped'] as const;
+/** The marks a session item draws: its inbox's. */
+const SESSION_STATES = ['needs_you', 'error', 'working', 'starting', 'shipping', 'dormant', 'idle', 'stashed', 'done', 'killed'] as const;
 
 function Row({ icon, word }: { icon: ReactNode; word: string }) {
   return (
@@ -32,7 +31,6 @@ const Head = ({ children }: { children: string }) => <RNText maxFontSizeMultipli
 export function Legend() {
   const Theme = useTheme();
   const [open, setOpen] = useState(false);
-  const icon = (name: (typeof KIND_ICON)[keyof typeof KIND_ICON] | (typeof PR_LOOK)[keyof typeof PR_LOOK]['icon'], color: string) => <Feather name={name} size={14} color={color} />;
   return (
     <>
       <TouchableOpacity onPress={() => setOpen(true)} style={styles.trigger} accessibilityRole="button" accessibilityLabel="What the icons mean" testID="priorities-legend">
@@ -43,20 +41,8 @@ export function Legend() {
         <ScrollView style={styles.scroll} contentContainerStyle={styles.body}>
           <RNView style={styles.columns}>
             <RNView style={styles.column}>
-              <Head>Milestones and sessions</Head>
-              <Row icon={<NeedsYouBox />} word={MILESTONE_STATE_WORD.needs_you} />
-              <Row icon={<NewSessionBox />} word={MILESTONE_STATE_WORD.start} />
-              <Row icon={<SessionStatusMark status="working" size={13} />} word={MILESTONE_STATE_WORD.working} />
-              <Row icon={<SessionStatusMark status="shipping" size={13} />} word={MILESTONE_STATE_WORD.shipping} />
-              <Row icon={<SessionStatusMark status="dormant" size={13} />} word={MILESTONE_STATE_WORD.dormant} />
-              <Row icon={<SessionStatusMark status="idle" size={13} />} word={MILESTONE_STATE_WORD.idle} />
-              <Row icon={<SessionStatusMark status="done" size={13} />} word={MILESTONE_STATE_WORD.done} />
-              <Row icon={<SessionStatusMark status="killed" size={13} />} word="Closed" />
-              {/* A session row draws its inbox's mark, these three included. */}
-              <Row icon={<SessionStatusMark status="starting" size={13} />} word={SESSION_STATUS.starting.word} />
-              <Row icon={<SessionStatusMark status="error" size={13} />} word={SESSION_STATUS.error.word} />
-              <Row icon={<SessionStatusMark status="stashed" size={13} />} word={SESSION_STATUS.stashed.word} />
-              <Row icon={icon(KIND_ICON.workflow, Theme.textDim)} word="Workflow run" />
+              <Head>Sessions</Head>
+              {SESSION_STATES.map((k) => <Row key={k} icon={<SessionStatusMark status={k} size={13} />} word={SESSION_STATUS[k].word} />)}
             </RNView>
             <RNView style={styles.column}>
               <Head>Tasks</Head>
@@ -66,20 +52,7 @@ export function Legend() {
             </RNView>
           </RNView>
           <Head>Other</Head>
-          <RNView style={styles.columns}>
-            <RNView style={styles.column}>
-              <Row icon={icon(PR_LOOK.open.icon, Theme[PR_LOOK.open.color])} word="Pull request, open" />
-              <Row icon={icon(PR_LOOK.merged.icon, Theme[PR_LOOK.merged.color])} word="Pull request, merged" />
-              <Row icon={icon(PR_LOOK.closed.icon, Theme[PR_LOOK.closed.color])} word="Pull request, closed" />
-            </RNView>
-            <RNView style={styles.column}>
-              <Row icon={icon(KIND_ICON.branch, Theme.textDim)} word="Branch" />
-              <Row icon={icon(KIND_ICON.plan, Theme.textDim)} word="Plan" />
-              <Row icon={<DeployMark status="live" />} word="Deploy, live" />
-              <Row icon={<DeployMark status="failed" />} word="Deploy, failed" />
-              <Row icon={<DeployMark status="running" />} word="Deploy, not live yet" />
-            </RNView>
-          </RNView>
+          <Row icon={<Feather name="map" size={14} color={Theme.violet} />} word="Plan" />
         </ScrollView>
       </BottomSheet>
     </>
