@@ -1,11 +1,10 @@
 // /priorities' filters and sorts (lib/priorityFilters, hooks/usePriorities
 // usePriorityFiltersState, components/priorities/PrioritiesToolbar), mounted
 // in jsdom over list fixtures in two workspaces with two teammates. Proves:
-// the Filter menu narrows by person, status, milestone state (from the live
-// models), open critical milestones, a plan, a workspace and text, each
-// option with its faceted count; the Filter face names every term (the
-// search, each filter, the workspaces shown, Done and Polish) and its × clears
-// them all, Show rows included; the search opens across the row and closes on
+// the Filter menu narrows by person, status, item state (from the live
+// models), open critical tasks, a plan, a workspace and text, each option
+// with its faceted count; the Filter face names every term (the search, each
+// filter, the workspaces shown) and its × clears them all; the search opens across the row and closes on
 // Enter, keeping its text; the two empty states; the address is the truth (a
 // link opens its slice and writes no pref, a change rewrites the address and
 // the pref, a bare address opens the remembered view and names it); the
@@ -27,7 +26,7 @@ const React = await import("react");
 const { useLocation } = await import("react-router");
 const { useInboxStore } = await import("../../store/inboxStore");
 const { SEARCH_ADDRESS_MS } = await import("../../hooks/usePriorities");
-const { PL_1075, block, links, mount, order, row, seedNeedsYou, sess, step, view } = await import("../../test-helpers/prioritiesList");
+const { PL_1075, block, mount, order, row, seedNeedsYou, sess, task, view } = await import("../../test-helpers/prioritiesList");
 const { act } = React as any;
 
 const OTHER_TEAM = "team-aardvark";
@@ -45,12 +44,12 @@ const kim = { ...sam, user_id: "user-kim", owner: "Kim Teammate" };
 // The viewer: two in Degrade Co (one asking them), one in Aardvark (worked on, with a plan), one done (the Completed timeline's). Sam: one.
 // Kim: only a set-aside one, so nothing of hers is listed until a status filter asks for it.
 const ROWS = [
-  row(1, "Ship the redesign", 1, [step("s1", "Land it", "critical"), step("s2", "Write the notes", "critical")], { links: [links("s1", [sess("ask1", "Redesign review", "needs_you", 1)]), links("s2", [])], last_active_at: 10, first_seen_at: 1 }),
-  row(2, "Cut eval spend", 2, [step("s1", "Drop the broker job", "critical"), step("p1", "Tidy", "polish")], { links: [links("s1", []), links("p1", [])], last_active_at: 30, first_seen_at: 4 }),
-  row(3, "Union launch", 1, [step("s1", "Pick a date", "critical")], { workspace: AARD, plan: PL_1075, links: [links("s1", [sess("work1", "Launch prep", "working", 0)])], last_active_at: 20, first_seen_at: 2 }),
-  row(5, "Sharded engine", 1, [step("s1", "Shadow mode", "critical"), step("s2", "Soak", "critical")], { ...sam, mapped_links: [links("s1", []), links("s2", [])], last_active_at: 40, first_seen_at: 3 }),
-  row(8, "Old broker thing", null, [step("s1", "Done", "critical", true)], { status: "done", done_at: 5 }),
-  row(9, "Parked idea", null, [step("s1", "Think", "critical")], { ...kim, status: "set_aside" }),
+  row(1, "Ship the redesign", 1, [sess("ask1", "Redesign review", "needs_you", 1), task("ct-12", "Write the notes", "open", "high")], { last_active_at: 10, first_seen_at: 1 }),
+  row(2, "Cut eval spend", 2, [task("ct-21", "Drop the broker job", "open", "high"), task("ct-22", "Tidy", "open", "low")], { last_active_at: 30, first_seen_at: 4 }),
+  row(3, "Union launch", 1, [sess("work1", "Launch prep", "working", 0), task("ct-31", "Pick a date", "open", "high"), PL_1075], { workspace: AARD, last_active_at: 20, first_seen_at: 2 }),
+  row(5, "Sharded engine", 1, [task("ct-51", "Shadow mode", "open", "high"), task("ct-52", "Soak", "open", "high")], { ...sam, last_active_at: 40, first_seen_at: 3 }),
+  row(8, "Old broker thing", null, [task("ct-81", "Done", "done", "high")], { status: "done", done_at: 5 }),
+  row(9, "Parked idea", null, [task("ct-91", "Think", "open", "high")], { ...kim, status: "set_aside" }),
 ];
 
 // What the router holds: the test's address bar.
@@ -140,18 +139,18 @@ test("a status filter lists its rows in place of the fold; drag is not offered a
   }
 }, 60_000);
 
-test("milestone state comes from the live models; milestones outside it are dimmed", async () => {
+test("item state comes from the live models", async () => {
   const unseed = seedNeedsYou("ask1");
   const p = await page();
   const c = p.container;
   try {
     await openMenu(c, "[data-filter-menu]");
-    // Nobody on it: pri-1's notes, pri-2's polish and both of Sam's (a teammate's open milestone can be started too).
-    expect([countOf("ms:needs_you"), countOf("ms:working"), countOf("ms:start"), countOf("ms:dormant")]).toEqual(["1", "1", "3", "0"]);
-    await press(option("ms:needs_you")!);
+    // The sidebar's Needs You holds ask1; the plan (24 of 37) is idle; every open task is not started.
+    expect([countOf("item:needs_you"), countOf("item:working"), countOf("item:idle"), countOf("item:unstarted")]).toEqual(["1", "1", "1", "4"]);
+    await press(option("item:needs_you")!);
     expect(order(c)).toEqual(["pri-1"]);
-    expect([...block(c, "pri-1").querySelectorAll("li[data-milestone]")].map((m) => `${m.getAttribute("data-milestone")}:${m.hasAttribute("data-dimmed")}`)).toEqual(["s1:false", "s2:true"]);
-    await press(option("ms:working")!);
+    expect(params()).toEqual({ item: "needs_you" });
+    await press(option("item:working")!);
     expect(order(c)).toEqual(["pri-1", "pri-3"]);
     expect(face(c)).toBe("Needs you, Working");
   } finally {
@@ -160,7 +159,7 @@ test("milestone state comes from the live models; milestones outside it are dimm
   }
 }, 60_000);
 
-test("open critical milestones and a plan", async () => {
+test("open critical tasks and a plan", async () => {
   const p = await page();
   const c = p.container;
   try {
@@ -177,7 +176,7 @@ test("open critical milestones and a plan", async () => {
   }
 }, 60_000);
 
-test("search: titles and milestone titles; the address follows after a pause, the pref never; Escape clears and closes", async () => {
+test("search: titles and item titles; the address follows after a pause, the pref never; Escape clears and closes", async () => {
   setPref({ group_by: "workspace_person" });
   const p = await page();
   const c = p.container;
@@ -215,7 +214,7 @@ test("the Filter face's × clears every facet, the text and the hidden workspace
     // Recent activity within each group: Degrade Co (the viewer's, then Sam's), then Aardvark.
     expect(order(c)).toEqual(["pri-2", "pri-1", "pri-5", "pri-3"]);
     expect(c.querySelector("[data-clear-filters]")).toBeNull();
-    expect(pref()).toEqual({ filters: { people: [], statuses: [], milestones: [], critical: false, plan: false }, sort: "recent", hidden: [] });
+    expect(pref()).toEqual({ filters: { people: [], statuses: [], items: [], critical: false, plan: false }, sort: "recent", hidden: [] });
     expect(counted).toBeNull();
   } finally {
     await p.unmount();
@@ -308,7 +307,7 @@ test("a change rewrites the address and the pref; the link's other params ride a
 }, 60_000);
 
 test("a bare address opens the remembered view and is rewritten to name it", async () => {
-  setPref({ hidden: [AARD], sort: "recent", filters: { people: [VIEWER_ID], statuses: [], milestones: [], critical: false, plan: false } });
+  setPref({ hidden: [AARD], sort: "recent", filters: { people: [VIEWER_ID], statuses: [], items: [], critical: false, plan: false } });
   const p = await page();
   try {
     expect(order(p.container)).toEqual(["pri-2", "pri-1"]);
@@ -343,7 +342,7 @@ test("a workspace whose priorities land after the address is written starts show
   try {
     expect(params()).toEqual({ hide: AARD });
     // Gamma's first priority lands (a new team turns Priorities on).
-    await act(async () => { pushRows([...ROWS, row(11, "Gamma kickoff", 1, [step("s1", "Pick a lead", "critical")], { workspace: GAMMA })]); });
+    await act(async () => { pushRows([...ROWS, row(11, "Gamma kickoff", 1, [task("ct-111", "Pick a lead", "open", "high")], { workspace: GAMMA })]); });
     expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5", "pri-11"]);
     await openMenu(c, "[data-filter-menu]");
     expect(option(`ws:${GAMMA}`)!.getAttribute("aria-checked")).toBe("true");
@@ -405,7 +404,7 @@ test("phone: the same one row; a control's 44px comes from a coarse pointer, nev
   }
 }, 60_000);
 
-test("the Filter face names the search, each filter, the workspaces shown and the Show rows that are on; its × clears them all", async () => {
+test("the Filter face names the search, each filter and the workspaces shown; its × clears them all", async () => {
   const p = await page();
   const c = p.container;
   try {
@@ -413,26 +412,21 @@ test("the Filter face names the search, each filter, the workspaces shown and th
     expect(c.querySelector("[data-filter-menu]")!.hasAttribute("data-active")).toBe(false);
     expect(c.querySelector("[data-clear-filters]")).toBeNull();
     await openMenu(c, "[data-filter-menu]");
-    // The menu opens with Show, both off by default.
-    expect(option("show:done")!.getAttribute("aria-checked")).toBe("false");
-    expect(option("show:polish")!.getAttribute("aria-checked")).toBe("false");
     await press(option("person:user-sam")!);
     await press(option(`ws:${AARD}`)!);
-    await press(option("show:done")!);
-    await press(option("show:polish")!);
-    expect(pref()).toMatchObject({ show_done: true, show_polish: true });
+    await press(option("critical")!);
     const box = await openSearch(c);
     await typeInto(box, "engine");
     // Enter closes the field; its text stays, named first on the face.
     await act(async () => { box.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
     expect(c.querySelector("[data-priorities-search]")).toBeNull();
-    expect(face(c)).toBe("‘engine’, Sam Teammate, Degrade Co, Done, Polish");
+    expect(face(c)).toBe("‘engine’, Sam Teammate, Open critical, Degrade Co");
     expect(c.querySelector("[data-filter-menu]")!.hasAttribute("data-active")).toBe(true);
     expect(order(c)).toEqual(["pri-5"]);
     await press(c.querySelector("[data-clear-filters]")!);
     expect(face(c)).toBe("Filter");
     expect(c.querySelector("[data-clear-filters]")).toBeNull();
-    expect(pref()).toMatchObject({ show_done: false, show_polish: false, hidden: [] });
+    expect(pref()).toMatchObject({ filters: { people: [], critical: false }, hidden: [] });
     expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5", "pri-3"]);
   } finally {
     await p.unmount();

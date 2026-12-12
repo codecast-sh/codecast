@@ -4,11 +4,11 @@
 // open (renumbered with no gaps, a move still landing where the person put it).
 // Run: bun test lib/__tests__/priorityTimeline.test.ts
 import { describe, expect, test } from "bun:test";
-import type { MilestoneStateKind } from "@codecast/shared/contracts/priorityDerive";
-import { effectivePriorityOrder } from "@codecast/shared/contracts/priorities";
-import { ownerGroups, paintMove, paintStepDone, storedMove, withLiveRanks, type PriorityRow } from "../priorities";
+import { effectivePriorityOrder, type PriorityItem, type PriorityItemState } from "@codecast/shared/contracts/priorities";
+import { ownerGroups, paintMove, storedMove, withLiveRanks, type PriorityRow } from "../priorities";
 import { DEFAULT_FILTERS, completedRows, facetCounts, isCompleted, isOpen, parseFilterParams, statusOf, storedFilters, type KindsOf, type PriorityFilters } from "../priorityFilters";
 import { completedAt, completedTimeline, criticalLabel, dayKeyIn, dayLabel, durationLabel } from "../priorityTimeline";
+import { withLiveTasks } from "../priorityLive";
 import { buildSections } from "../prioritySections";
 
 const ME = "u-me";
@@ -24,20 +24,13 @@ function row(over: Partial<PriorityRow> & { user_id?: string }): PriorityRow {
   const user_id = over.user_id ?? ME;
   return {
     _id: `id-${short_id}`, short_id, title: short_id, summary: "", status: "active", rank: null, person_pos: null, ai_rank: null,
-    rank_source: "ai", status_set_by: "pass", serves: null, steps: [],
+    rank_source: "ai", status_set_by: "pass", serves: null, steps: [], items: [], counts: { critical_done: 0, critical_total: 0 },
     workspace: "team:codecast", owner: user_id === ME ? "Jason" : user_id, owner_image: null, mine: user_id === ME, first_seen_at: 0, last_active_at: 0,
     done_at: null, session_count: 0, session_count_more: false, sessions: [], correction_pending: false, ...over, user_id,
-    // The server's counts: every non-dropped critical step, hidden ones included.
-    counts: over.counts ?? countsOf(over.steps ?? []),
   };
 }
-function countsOf(steps: PriorityRow["steps"]) {
-  const critical = steps.filter((s) => s.tier === "critical" && !s.dropped);
-  return { critical_done: critical.filter((s) => s.done).length, critical_total: critical.length };
-}
-type StepOver = { tier?: "critical" | "polish"; done?: boolean; done_at?: number; dropped?: boolean };
-const step = (key: string, o: StepOver = {}) => ({ key, title: key, tier: o.tier ?? "critical", tier_set_by: "pass" as const, refs: [], done: o.done ?? false, ...(o.done_at != null ? { done_at: o.done_at } : {}), ...(o.dropped ? { dropped: true } : {}) });
-const doneStep = (key: string, at?: number) => step(key, { done: true, done_at: at });
+/** Its critical path: `done` of `total` critical tasks. */
+const path = (done: number, total: number) => ({ counts: { critical_done: done, critical_total: total } });
 const f = (over: Partial<PriorityFilters> = {}): PriorityFilters => ({ ...DEFAULT_FILTERS, ...over });
 const ids = (rows: readonly { short_id: string }[]) => rows.map((r) => r.short_id);
 const entryIds = (t: ReturnType<typeof completedTimeline>) => t.days.flatMap((d) => d.entries.map((e) => e.row.short_id));
@@ -53,59 +46,40 @@ test("a priority the person hid from the timeline (archived) is left out; a clos
 });
 
 describe("isCompleted", () => {
-  test("done, or active with a critical path every milestone of which is done", () => {
+  test("done, and nothing else: set aside, quiet and merged never", () => {
     expect(isCompleted(row({ status: "done" }))).toBe(true);
-    expect(isCompleted(row({ steps: [doneStep("s1"), doneStep("s2"), step("p1", { tier: "polish" })] }))).toBe(true);
-    expect(isCompleted(row({ steps: [doneStep("s1"), step("s2")] }))).toBe(false);
+    expect(isCompleted(row({}))).toBe(false);
+    expect(isCompleted(row({ status: "set_aside", ...path(1, 1) }))).toBe(false);
+    expect(isCompleted(row({ status: "quiet", ...path(1, 1) }))).toBe(false);
+    expect(isCompleted(row({ status: "merged", ...path(1, 1) }))).toBe(false);
   });
 
-  test("no critical milestone, set aside, quiet and merged never; a dropped one does not count either way", () => {
-    expect(isCompleted(row({ steps: [] }))).toBe(false);
-    expect(isCompleted(row({ steps: [step("p1", { tier: "polish", done: true })] }))).toBe(false);
-    expect(isCompleted(row({ status: "set_aside", steps: [doneStep("s1")] }))).toBe(false);
-    expect(isCompleted(row({ status: "quiet", steps: [doneStep("s1")] }))).toBe(false);
-    expect(isCompleted(row({ status: "merged", steps: [doneStep("s1")] }))).toBe(false);
-    expect(isCompleted(row({ steps: [doneStep("s1"), step("s2", { dropped: true })] }))).toBe(true);
-    expect(isCompleted(row({ steps: [step("s1", { dropped: true, done: true })] }))).toBe(false);
+  test("the status is the server's to settle: an active row whose critical tasks are all done stays open until it says done", () => {
+    expect(isCompleted(row(path(2, 2)))).toBe(false);
+    expect(isOpen(row(path(2, 2)))).toBe(true);
+    expect(isCompleted(row({ status: "done", ...path(0, 2) }))).toBe(true);
   });
 
-  test("read off the steps, so a check-off completes it and an uncheck opens it on the same paint", () => {
-    const r = row({ steps: [doneStep("s1"), step("s2")] });
-    paintStepDone(r, "s2", true, NOW);
-    expect(isCompleted(r)).toBe(true);
-    paintStepDone(r, "s1", false, NOW);
-    expect(isCompleted(r)).toBe(false);
-    expect(isOpen(r)).toBe(true);
-  });
-
-  test("a teammate's row is judged by the server's counts: a hidden open critical milestone keeps it open", () => {
-    // Zoe's z1 shows its one visible critical milestone done; s2, critical and open, is on a session the viewer cannot see.
-    const z1 = row({ short_id: "z1", user_id: "zoe", rank: 1, steps: [doneStep("s1", 10)], counts: { critical_done: 1, critical_total: 2 } });
-    const z2 = row({ short_id: "z2", user_id: "zoe", rank: 2 });
-    expect(isCompleted(z1)).toBe(false);
-    expect(Object.fromEntries(withLiveRanks([z1, z2]).map((r) => [r.short_id, r.rank]))).toEqual({ z1: 1, z2: 2 });
-    expect(completedTimeline([z1, z2], f(), [], undefined, NOW, TZ).count).toBe(0);
-    // Every critical milestone done, a hidden one included: completed, though none shows.
-    expect(isCompleted(row({ user_id: "zoe", steps: [], counts: { critical_done: 2, critical_total: 2 } }))).toBe(true);
-    expect(isCompleted(row({ user_id: "zoe", status: "done", counts: { critical_done: 0, critical_total: 2 } }))).toBe(true);
-    expect(isCompleted(row({ user_id: "zoe", status: "quiet", counts: { critical_done: 2, critical_total: 2 } }))).toBe(false);
-    // The viewer's own row reads its steps, even while its counts lag a check-off.
-    expect(isCompleted(row({ steps: [doneStep("s1"), doneStep("s2")], counts: { critical_done: 1, critical_total: 2 } }))).toBe(true);
+  test("a task closed in the store completes it on the same paint (lib/priorityLive), and reopening one opens it", () => {
+    const item: PriorityItem = { kind: "task", id: "t1", short_id: "ct-1", title: "Last one", status: "open", priority: "high", critical: true, state: "unstarted", last_active_at: 0, by: "pass" };
+    const r = row({ items: [item], ...path(0, 1) });
+    const closed = withLiveTasks(r, { t1: { short_id: "ct-1", title: "Last one", status: "done", priority: "high", closed_at: NOW } } as any);
+    expect(isCompleted(closed)).toBe(true);
+    expect(completedAt(closed)).toBe(NOW);
+    const reopened = withLiveTasks({ ...closed }, { t1: { short_id: "ct-1", title: "Last one", status: "open", priority: "high" } } as any);
+    expect(isOpen(reopened)).toBe(true);
   });
 
   test("each row answers to one status option", () => {
-    expect([row({}), row({ status: "done" }), row({ steps: [doneStep("s1")] }), row({ status: "quiet" }), row({ status: "set_aside" }), row({ status: "merged" })].map(statusOf))
-      .toEqual(["active", "completed", "completed", "quiet", "set_aside", null]);
+    expect([row({}), row({ status: "done" }), row(path(1, 1)), row({ status: "quiet" }), row({ status: "set_aside" }), row({ status: "merged" })].map(statusOf))
+      .toEqual(["active", "completed", "active", "quiet", "set_aside", null]);
   });
 });
 
 describe("when it completed", () => {
-  test("a done row's done_at; else the latest critical done_at; else its last activity", () => {
-    expect(completedAt(row({ status: "done", done_at: 500, steps: [doneStep("s1", 900)] }))).toBe(500);
-    expect(completedAt(row({ steps: [doneStep("s1", 300), doneStep("s2", 700), step("p1", { tier: "polish", done: true, done_at: 999 })] }))).toBe(700);
-    expect(completedAt(row({ steps: [doneStep("s1"), doneStep("s2", 200)] }))).toBe(200);
-    expect(completedAt(row({ steps: [doneStep("s1")], last_active_at: 42 }))).toBe(42);
-    expect(completedAt(row({ status: "done", done_at: null, steps: [doneStep("s1", 80)], last_active_at: 42 }))).toBe(80);
+  test("its done_at (its last critical task's close); else its last activity", () => {
+    expect(completedAt(row({ status: "done", done_at: 500, last_active_at: 900 }))).toBe(500);
+    expect(completedAt(row({ status: "done", done_at: null, last_active_at: 42 }))).toBe(42);
   });
 });
 
@@ -128,28 +102,30 @@ describe("local days", () => {
 
   test("words for the meta line", () => {
     expect([durationLabel(0), durationLabel(1), durationLabel(6)]).toEqual(["under a day", "1 day", "6 days"]);
-    expect([criticalLabel(1), criticalLabel(4)]).toEqual(["1 critical milestone", "4 critical milestones"]);
+    expect([criticalLabel(1), criticalLabel(4)]).toEqual(["1 critical task", "4 critical tasks"]);
   });
 });
 
 // Sat Nov 28 2026 is the day NOW falls on in Los Angeles.
+const planItem: PriorityItem = { kind: "plan", id: "p1", short_id: "pl-1", title: "Old plan", status: "done", done: 3, total: 3, state: "done", last_active_at: 0, by: "pass" };
 const ROWS: PriorityRow[] = [
-  row({ short_id: "today-late", title: "See deploy status everywhere", first_seen_at: NOW - 6 * DAY - 2 * HOUR, steps: [doneStep("s1", NOW - HOUR), doneStep("s2", NOW - 3 * DAY), step("p1", { tier: "polish" })] }),
-  row({ short_id: "today-early", title: "Standard icons", first_seen_at: NOW - 4 * DAY, steps: [doneStep("s1", NOW - 5 * HOUR)] }),
-  row({ short_id: "yesterday", status: "done", done_at: NOW - DAY, first_seen_at: NOW - 10 * DAY, steps: [doneStep("s1"), step("s2")] }),
-  row({ short_id: "wed", user_id: "zoe", workspace: "team:union", rank: 4, first_seen_at: NOW - 12 * DAY, steps: [doneStep("s1", NOW - 3 * DAY - 2 * HOUR)] }),
-  row({ short_id: "last-month", status: "done", done_at: Date.UTC(2026, 9, 20, 20), steps: [] }),
-  row({ short_id: "open", steps: [doneStep("s1", NOW), step("s2")] }),
-  row({ short_id: "aside", status: "set_aside", steps: [doneStep("s1", NOW)] }),
-  row({ short_id: "quiet", status: "quiet", steps: [doneStep("s1", NOW)] }),
-  row({ short_id: "no-critical", steps: [step("p1", { tier: "polish", done: true, done_at: NOW })] }),
-  row({ short_id: "merged", status: "merged", done_at: NOW, steps: [doneStep("s1", NOW)] }),
+  row({ short_id: "today-late", title: "See deploy status everywhere", status: "done", done_at: NOW - HOUR, first_seen_at: NOW - 6 * DAY - 2 * HOUR, ...path(2, 2) }),
+  row({ short_id: "today-early", title: "Standard icons", status: "done", done_at: NOW - 5 * HOUR, first_seen_at: NOW - 4 * DAY, ...path(1, 1) }),
+  // Marked done by the person with a critical task still open.
+  row({ short_id: "yesterday", status: "done", status_set_by: "person", done_at: NOW - DAY, first_seen_at: NOW - 10 * DAY, ...path(1, 2) }),
+  row({ short_id: "wed", user_id: "zoe", workspace: "team:union", status: "done", first_seen_at: NOW - 12 * DAY, done_at: NOW - 3 * DAY - 2 * HOUR, ...path(1, 1) }),
+  row({ short_id: "last-month", status: "done", done_at: Date.UTC(2026, 9, 20, 20), items: [planItem] }),
+  row({ short_id: "open", ...path(1, 2) }),
+  row({ short_id: "aside", status: "set_aside", ...path(1, 1) }),
+  row({ short_id: "quiet", status: "quiet", ...path(1, 1) }),
+  row({ short_id: "settling", ...path(1, 1) }),
+  row({ short_id: "merged", status: "merged", done_at: NOW, ...path(1, 1) }),
 ];
 
 describe("completedTimeline", () => {
   const t = completedTimeline(ROWS, f(), [], undefined, NOW, TZ);
 
-  test("holds every completed priority, newest first; open, set aside, quiet, no critical path and merged ones never", () => {
+  test("holds every done priority, newest first; open, set aside, quiet, not yet settled and merged ones never", () => {
     expect(entryIds(t)).toEqual(["today-late", "today-early", "yesterday", "wed", "last-month"]);
     expect(t.count).toBe(5);
   });
@@ -163,7 +139,7 @@ describe("completedTimeline", () => {
     ]);
   });
 
-  test("each entry: when, how many days from first seen, its critical milestones", () => {
+  test("each entry: when, how many days from first seen, its critical tasks", () => {
     const e = t.days[0].entries[0];
     expect([e.at, e.days, e.critical]).toEqual([NOW - HOUR, 6, 2]);
     expect(t.days[2].entries[0].critical).toBe(1);
@@ -181,17 +157,17 @@ describe("completedTimeline", () => {
 });
 
 describe("filters reach the timeline", () => {
-  const kinds: Record<string, Partial<Record<MilestoneStateKind, number>>> = { "today-late": { needs_you: 1 } };
-  const kindsOf: KindsOf = (r) => new Map(Object.entries(kinds[r.short_id] ?? {}) as [MilestoneStateKind, number][]);
+  const kinds: Record<string, Partial<Record<PriorityItemState, number>>> = { "today-late": { needs_you: 1 } };
+  const kindsOf: KindsOf = (r) => new Map(Object.entries(kinds[r.short_id] ?? {}) as [PriorityItemState, number][]);
   const shown = (filters: PriorityFilters, hidden: string[] = []) => entryIds(completedTimeline(ROWS, filters, hidden, kindsOf, NOW, TZ));
 
-  test("every facet but status applies: person, hidden workspace, milestone state, open critical, plan, search", () => {
+  test("every facet but status applies: person, hidden workspace, item state, open critical, plan, search", () => {
     expect(shown(f({ people: ["zoe"] }))).toEqual(["wed"]);
     expect(shown(f(), ["team:union"])).toEqual(["today-late", "today-early", "yesterday", "last-month"]);
-    expect(shown(f({ milestones: ["needs_you"] }))).toEqual(["today-late"]);
-    // Only a priority marked done with a critical milestone still open answers to Open critical.
+    expect(shown(f({ items: ["needs_you"] }))).toEqual(["today-late"]);
+    // Only a priority marked done with a critical task still open answers to Open critical.
     expect(shown(f({ critical: true }))).toEqual(["yesterday"]);
-    expect(shown(f({ plan: true }))).toEqual([]);
+    expect(shown(f({ plan: true }))).toEqual(["last-month"]);
     expect(shown(f({ q: "deploy" }))).toEqual(["today-late"]);
   });
 
@@ -225,15 +201,15 @@ describe("filters reach the timeline", () => {
 });
 
 describe("ranks of what stays open", () => {
-  // Jason's order on the scale: o1, c2 (critical complete), o3, d4 (done), o5; Zoe's server ranks 1..3 with her #2 complete.
+  // Jason's order on the scale: o1, c2 (completed), o3, d4 (done, unplaced), o5; Zoe's server ranks 1..3 with her #2 completed.
   const world = () => [
     row({ short_id: "o1", person_pos: 1 }),
-    row({ short_id: "c2", person_pos: 2, steps: [doneStep("s1", 10)] }),
+    row({ short_id: "c2", status: "done", person_pos: 2 }),
     row({ short_id: "o3", person_pos: 3 }),
     row({ short_id: "d4", status: "done", person_pos: null }),
     row({ short_id: "o5", person_pos: 5 }),
     row({ short_id: "z1", user_id: "zoe", rank: 1 }),
-    row({ short_id: "z2", user_id: "zoe", rank: 2, steps: [doneStep("s1")] }),
+    row({ short_id: "z2", user_id: "zoe", status: "done", rank: 2 }),
     row({ short_id: "z3", user_id: "zoe", rank: 3 }),
   ];
   const ranks = (rows: PriorityRow[]) => Object.fromEntries(withLiveRanks(rows).map((r) => [r.short_id, r.rank]));
@@ -247,9 +223,9 @@ describe("ranks of what stays open", () => {
     expect(ranks(rows).u1).toBe(1);
   });
 
-  test("an uncheck puts it back in its place, and the numbers follow", () => {
+  test("reopened, it is back in its place, and the numbers follow", () => {
     const rows = world();
-    paintStepDone(rows[1], "s1", false, NOW);
+    rows[1] = { ...rows[1], status: "active" };
     expect(ranks(rows)).toMatchObject({ o1: 1, c2: 2, o3: 3, o5: 4 });
   });
 

@@ -1,13 +1,10 @@
 // What every surface that draws a priority (the list, a reference's card, the
-// priority page) reads beside its rows: the inbox's live verdict for each
-// linked session, and the store's lookups for a milestone's branches, pull
-// requests and deploys (lib/priorityList builds the models from them).
+// priority page) reads beside its rows: the inbox's live verdict for each of
+// its sessions (lib/priorityList builds the models from it).
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
 import { useMemo, useRef, useState } from "react";
 import type { PriorityHistory, PriorityRow } from "@codecast/shared/contracts/priorities";
-import { alignCounts, buildModels, type MilestoneModel, type PriorityModel } from "../lib/priorityList";
-import { milestoneLinksOf } from "../lib/priorities";
-import type { TeamDeployRow } from "../lib/deploys/targets";
+import { alignCounts, buildModels, itemSessionIds, itemsOf, type PriorityModel } from "../lib/priorityList";
 import { hostedStopsSig } from "../lib/hostedNotice";
 import {
   pendingSendWakeSig, placementDecisionsSig, resolveShowOld, sessionStructuralSig, sessionsWakeSig, teamInboxIdsOf, useInboxStore, useTrackedStore,
@@ -15,13 +12,11 @@ import {
 } from "../store/inboxStore";
 import { makeCollectionSig } from "../store/wakeSig";
 import { inboxMarkOf, type DrawnMark, type MarkInbox } from "../store/inboxMark";
-import { useWorkspacesCollection } from "./useWorkspaceCollection";
 import { INBOX_CLOCK_MS, subscribeCoarseTick, useCoarseNow } from "./useCoarseNow";
 import { useWatchEffect } from "./useWatchEffect";
-import type { DeployInfo } from "../lib/priorityList";
 
 /**
- * Whose inbox a milestone's marks follow: web's sidebar, or the phone's inbox
+ * Whose inbox a session item's marks follow: web's sidebar, or the phone's inbox
  * (store/inboxMark inboxMarkOf).
  */
 export type LiveInbox = MarkInbox;
@@ -64,7 +59,7 @@ function markFactsHash(r: InboxSession): number {
   return h;
 }
 /** What the Decisions queue (the sidebar's section, the phone's screen) reads off a decision (lib/decisionQueue queuesDecision): who it is asked of, and whether it stands. */
-// A priority card is its person's, never its session's ask (isPriorityCard), so it wakes no milestone.
+// A priority card is its person's, never its session's ask (isPriorityCard), so it wakes no item.
 const queuedDecisionsSig = makeCollectionSig((d: SessionDecisionItem) => isPriorityCard(d) ? "" :
   `${d.conversation_id}|${d.status}|${d.blocking ? 1 : 0}|${d.stack_id ?? ""}|${d.in_queue === false ? 0 : 1}|${(d.asked_user_ids ?? []).join(",")}`);
 
@@ -162,56 +157,10 @@ export function usePriorityLiveStates(ids: readonly string[], now: number, inbox
 
 const marksSig = (marks: Map<string, DrawnMark>) => [...marks].map(([id, m]) => `${id}:${m.mark}:${m.asks ? 1 : 0}:${m.target}`).join(",");
 
-/** Every linked session's conversation id across `rows`, sorted, once each. */
-export function linkedSessionIds(rows: ReadonlyArray<Pick<PriorityRow, "links" | "mapped_links">>): string[] {
-  return [...new Set(rows.flatMap((r) => milestoneLinksOf(r).flatMap((l) => l.sessions.map((s) => s.conversation_id))))].sort();
+/** Every session item's conversation id across `rows`, sorted, once each. */
+export function linkedSessionIds(rows: ReadonlyArray<Pick<PriorityRow, "items">>): string[] {
+  return [...new Set(rows.flatMap(itemSessionIds))].sort();
 }
-
-const prIndexes = new WeakMap<object, Map<string, string>>();
-/** A pull request's state by "owner/repo#N", from the rows the store holds. */
-function prStateIn(coll: Record<string, any> | undefined, ref: string): string | undefined {
-  if (!coll) return undefined;
-  let idx = prIndexes.get(coll);
-  if (!idx) {
-    idx = new Map();
-    for (const pr of Object.values(coll)) idx.set(`${String(pr.repository).toLowerCase()}#${pr.number}`, pr.state ?? "open");
-    prIndexes.set(coll, idx);
-  }
-  return idx.get(ref.toLowerCase());
-}
-
-/**
- * The newest deploy per target that shipped one of a milestone's tasks or
- * carried one of its sessions' commits. A milestone's deploys come only from
- * its priority's own workspace (`workspace`): where the store holds none of
- * that workspace's deploys there are none, never another workspace's.
- */
-function deploysFor(m: MilestoneModel, workspace: string, deploys: readonly TeamDeployRow[]): DeployInfo[] {
-  const tasks = new Set(m.tasks);
-  const sessions = new Set(m.sessions.map((s) => s.conversation_id));
-  const out: DeployInfo[] = [];
-  const hits = deploys
-    .filter((d) => d.workspace === workspace)
-    .filter((d) => (d.tasks ?? []).some((t) => t.short_id && tasks.has(t.short_id)) || d.sessions.some((x) => sessions.has(x.conversation_id)))
-    .map((d) => ({ id: d._id, short_id: d.short_id, target: d.target, status: d.status, at: d.live_at ?? d.finished_at ?? d.created_at }))
-    .sort((a, b) => b.at - a.at);
-  for (const d of hits) if (!out.some((x) => x.target === d.target)) out.push(d);
-  return out;
-}
-
-/** What a milestone's links need from the store around the row: branches by session, a PR's state, deploys. */
-export type LinkLookups = {
-  branchOf: (conversationId: string) => string | null;
-  prState: (ref: string) => string | undefined;
-  /** `workspace`: the milestone's priority's own (PriorityRow.workspace). */
-  deploysOf: (m: MilestoneModel, workspace: string) => DeployInfo[];
-};
-
-const DEFAULT_BRANCHES = new Set(["main", "master", "HEAD", "develop"]);
-
-/** A milestone's branches: its sessions' worktree or git branch, never a default one. */
-export const branchesOf = (m: MilestoneModel, lookups: LinkLookups) =>
-  [...new Set(m.sessions.map((s) => lookups.branchOf(s.conversation_id)).filter((b): b is string => !!b && !DEFAULT_BRANCHES.has(b)))];
 
 const NO_DAYS: string[] = [];
 
@@ -223,11 +172,12 @@ export function usePriorityModel(row: PriorityRow, history?: PriorityHistory, da
   return useMemo(() => buildModels([row], history, live, days)[0], [row, history, live, days]);
 }
 
-/** What a row's model reads from `live`: each linked session's drawn mark, whether it asks, and where it opens. */
+/** What a row's model reads from `live`: each session item's drawn mark, whether it asks, and where it opens. */
 function rowMarksSig(row: PriorityRow, live: (conversationId: string) => DrawnMark | undefined): string {
   let out = "";
-  for (const l of milestoneLinksOf(row)) for (const s of l.sessions) {
-    const d = live(s.conversation_id);
+  for (const i of itemsOf(row)) {
+    if (i.kind !== "session") continue;
+    const d = live(i.id);
     out += d ? `${d.mark}.${d.asks ? 1 : 0}.${d.target};` : "-;";
   }
   return out;
@@ -258,37 +208,4 @@ export function useRowModels(rows: readonly PriorityRow[], history: PriorityHist
     kept.current = next;
     return models;
   }, [rows, history, live, days]);
-}
-
-/** Every pull request (`owner/repo#N`) the milestones of `rows` name, sorted, once each. */
-export function linkedPrRefs(rows: ReadonlyArray<{ steps: ReadonlyArray<{ refs: ReadonlyArray<{ kind: string; id: string }> }> }>): string[] {
-  return [...new Set(rows.flatMap((r) => r.steps.flatMap((st) => st.refs.filter((x) => x.kind === "pr").map((x) => x.id))))].sort();
-}
-
-/**
- * The lookups for the linked sessions (`sessionIds`), pull requests
- * (`prRefs`) and the workspaces (`workspaces`: the drawn priorities' own) a
- * surface draws. One subscription to a signature of just their branches and
- * states, so a branch or a PR's state changing repaints its chip, and nothing
- * else in those collections wakes it.
- */
-export function usePriorityLookups(sessionIds: readonly string[], prRefs: readonly string[], workspaces: readonly string[]): LinkLookups {
-  const deploys = useWorkspacesCollection<TeamDeployRow>("teamDeploys", (d) => `${d.status}:${d.live_at ?? ""}:${d.sessions.length}:${d.tasks?.length ?? 0}`, workspaces);
-  const ids = sessionIds.join(",");
-  const prs = prRefs.join(",");
-  const sig = useInboxStore((s) => {
-    const sessions = s.sessions as Record<string, any>;
-    const branches = ids ? ids.split(",").map((id) => sessions[id]?.worktree_branch || sessions[id]?.git_branch || "").join(",") : "";
-    const states = prs ? prs.split(",").map((ref) => prStateIn(s.pullRequests as Record<string, any>, ref) ?? "").join(",") : "";
-    return `${branches}|${states}`;
-  });
-  return useMemo<LinkLookups>(() => ({
-    branchOf: (id) => {
-      const row = (useInboxStore.getState().sessions as Record<string, any>)[id];
-      return row?.worktree_branch || row?.git_branch || null;
-    },
-    prState: (ref) => prStateIn(useInboxStore.getState().pullRequests as Record<string, any>, ref),
-    deploysOf: (m, workspace) => deploysFor(m, workspace, deploys),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the signature is what the getState() reads above wake on
-  }), [deploys, sig]);
 }

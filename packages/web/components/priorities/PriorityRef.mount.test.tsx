@@ -2,16 +2,16 @@
 // answers by name (test-helpers/missingBackend.tsx) with priorities.show's
 // contract. Proves: `pri-N` in a message is a pill (owner's face, rank badge,
 // title, critical meter, n/m; a wide one wraps as prose) that opens
-// /priorities/pri-N; hovering it shows the card (face, rank badge, title,
-// plan, its open critical milestones with their states, pri-N, Share and
-// Open), a teammate's with their face and real rank; on a touch screen a tap
-// opens the same card as a bottom sheet; alone on a line it is the card; and
-// the page at /priorities/pri-N is the
-// list row made bigger: its title (the owner double-clicks it to rename),
-// Correct…, Share with Copy ID and ⋯, the ten days, the plan once, its
-// milestones in one list by state with every one expanded and its sessions
-// unfolded (closed last, shipped ones reading done), and the corrections; no
-// meta line, AI summary, Next box, Linked section, or Done and Polish heads.
+// /priorities/pri-N; hovering it shows the card (face, rank badge, title, its
+// first open items with their states, pri-N, Share and Open), a teammate's
+// with their face and real rank; on a touch screen a tap opens the same card
+// as a bottom sheet; alone on a line it is the card; and the page at
+// /priorities/pri-N is the list row made bigger: its title (the owner
+// double-clicks it to rename), Correct…, Share with Copy ID and ⋯, the ten
+// days, every item in one flat list, best first, its done ones (closed
+// sessions among them, shipped ones reading Shipped) folded under "N done",
+// the session a link names highlighted, and the corrections; no meta line or
+// AI summary.
 // Run: cd packages/web && bun test --isolate components/priorities/PriorityRef.mount.test.tsx
 import { afterEach, expect, test } from "bun:test";
 import { describeFailures, fixtureId, installDom, installMissingBackend, seedViewer, TEAM_ID, VIEWER_ID } from "../../test-helpers/missingBackend";
@@ -31,44 +31,41 @@ const { EntityObjectCard } = await import("../EntityObjectCard");
 const { default: PriorityPage } = await import("./PriorityPage");
 const { PriorityRankChip } = await import("../inbox/PriorityRankChip");
 const { lastDays } = await import("../../lib/priorityList");
+const { plan, sess, task } = await import("../../test-helpers/prioritiesList");
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const NOW = Date.now();
 const days = lastDays(10, NOW);
 
-const step = (key: string, title: string, tier: "critical" | "polish", done = false, extra: Record<string, unknown> = {}) => ({ key, title, tier, tier_set_by: "pass", refs: [], done, sessions: [], ...extra });
-const sess = (tag: string, title: string, state: string, ageHours: number, extra: Record<string, unknown> = {}) => ({
-  short_id: `jx7${tag}`.slice(0, 7), conversation_id: fixtureId(tag), title, state, mine: true, workflow: false, why: ["mapped"], last_active_at: NOW - ageHours * HOUR, ...extra,
-});
-const links = (key: string, sessions: unknown[], extra: Record<string, unknown> = {}) => ({ key, sessions, sessions_more: 0, plan: null, part_of: [], looks_done: false, correction_pending: false, ...extra });
-const PLAN = { short_id: "pl-1075", title: "Codecast follows what each person drives", done: 5, total: 6, size: 6 };
+const PLAN = plan("pl-1075", "Codecast follows what each person drives", 5, 6);
+const BUILD = sess("build", "Priorities feature build", "needs_you", 3);
+const ITEMS = [
+  BUILD,
+  sess("runone", "Review · ct-9001 mapping", "idle", 5, { workflow: true }),
+  task("ct-61", "Calibrate goal finding and session mapping", "open", "high"),
+  task("ct-62", "Session mapping reaches 0.75", "open", "urgent"),
+  PLAN,
+  task("ct-63", "Priorities page redesign", "open", "low"),
+  task("ct-64", "Priorities live behind a flag", "done", "high", { last_active_at: NOW - 2 * HOUR }),
+  task("ct-65", "Turn on for the Union team", "done", "urgent", { last_active_at: NOW - DAY }),
+];
 
 const DETAIL = {
   _id: fixtureId("pri60"), short_id: "pri-60", title: "Priorities for Union",
   summary: "Priorities is live on Union; session mapping sits around 0.65, short of the 0.75 bar, and calibration is paused.",
   status: "active", rank: 7, person_pos: null, ai_rank: 7, rank_source: "ai", status_set_by: "pass", serves: null,
-  steps: [
-    step("s1", "Priorities live behind a flag", "critical", true, { done_at: NOW - 2 * HOUR }),
-    step("s2", "Calibrate goal finding and session mapping", "critical"),
-    step("s3", "Turn on for the Union team", "critical", true, { done_at: NOW - DAY }),
-    step("s4", "Session mapping reaches 0.75", "critical"),
-    step("p1", "Priorities page redesign", "polish"),
-  ],
+  steps: [],
+  items: ITEMS,
   counts: { critical_done: 2, critical_total: 4 },
   workspace: `team:${TEAM_ID}`, user_id: VIEWER_ID, owner: "Dana Viewer", owner_image: null, mine: true,
-  first_seen_at: NOW - 3 * DAY, last_active_at: NOW, done_at: null, session_count: 3, session_count_more: false, sessions: [], correction_pending: true,
-  links: [
-    links("s1", []),
-    links("s2", [sess("build", "Priorities feature build", "needs_you", 3), sess("runone", "Review · ct-9001 mapping", "idle", 5, { workflow: true })]),
-    links("s3", []),
-    links("s4", [sess("build", "Priorities feature build", "needs_you", 3)], { correction_pending: true }),
-    links("p1", [sess("polish", "Visual design polish", "needs_you", 7)]),
-  ],
-  plan: PLAN,
+  first_seen_at: NOW - 3 * DAY, last_active_at: NOW, done_at: null, session_count: 2, session_count_more: false, sessions: [], correction_pending: true,
   other_sessions: [],
-  corrections: [{ _id: "c1", step_key: "s4", text: "Calibration scorer belongs here, not under Calibrate goal finding.", status: "pending", created_at: NOW - DAY }],
+  shipped_sessions: [] as string[],
+  corrections: [{ _id: "c1", text: "Calibration scorer belongs here, not under Calibrate goal finding.", status: "pending", created_at: NOW - DAY }],
 };
+/** DETAIL with other items. */
+const withItems = (items: unknown[], over: Record<string, unknown> = {}) => ({ ...DETAIL, items, ...over });
 const at = (n: number) => days.map((_, i) => (i === days.length - 1 ? n : i === days.length - 2 ? 6 : 0));
 const HISTORY = { days, lanes: [{ key: "pri-60", short_id: "pri-60", title: "Priorities for Union", status: "active", counts: at(1), total: 7 }] };
 
@@ -76,7 +73,7 @@ answers["priorities:show"] = DETAIL;
 answers["priorities:history"] = HISTORY;
 
 // The sessions DETAIL says ask, as the sidebar files them under Needs You (blocked on the viewer, theirs): only
-// such a row makes a milestone read Needs you.
+// such a row makes an item read Needs you.
 const asking = { message_count: 4, status: "completed", updated_at: NOW - 10 * 60_000, last_turn_at: NOW - 11 * 60_000, user_id: VIEWER_ID, thread_state_status: "blocked", thread_state_at: NOW - 10 * 60_000 };
 useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, ...Object.fromEntries([fixtureId("build"), fixtureId("evalmap"), fixtureId("polish")].map((id) => [id, { _id: id, title: id, ...asking }])) } }));
 
@@ -121,7 +118,7 @@ test("pri-N in a message is a pill: face, rank badge, title, critical meter, and
   }
 });
 
-test("hovering the pill shows the card: face, rank badge, title, plan, its open milestones with their states, pri-N, Share and Open; no summary, no meter", async () => {
+test("hovering the pill shows the card: face, rank badge, title, its first open items with their states, pri-N, Share and Open; no summary, no meter", async () => {
   const page = await inRouter(<p>See <EntityIdPill shortId="pri-60" /></p>);
   try {
     await page.waitFor(() => !!page.container.querySelector("[data-priority-pill]"));
@@ -138,13 +135,13 @@ test("hovering the pill shows the card: face, rank badge, title, plan, its open 
     expect(text).toContain("pri-60");
     expect(card.querySelector("[data-owner-face]")?.getAttribute("title")).toBe("You");
     expect(card.querySelector("[data-rank-mark]")?.textContent).toBe("7");
-    expect(card.querySelector('[data-chip="plan"]')?.textContent).toContain(PLAN.title);
-    // Each open critical milestone with its state, as the list draws it, and the polish one that needs you: Needs you opens the session to answer.
-    const listed = [...card.querySelectorAll("[data-priority-milestones] li[data-milestone]")].map((li) => `${li.getAttribute("data-milestone")}:${li.getAttribute("data-state")}`);
-    expect(listed).toEqual(["s2:needs_you", "s4:needs_you", "p1:needs_you"]);
-    expect(card.querySelector('[data-milestone="s2"]')!.textContent).toContain("Calibrate goal finding and session mapping");
-    expect(card.querySelector('[data-milestone="s2"] [data-state-action="needs_you"]')?.getAttribute("href")).toBe(`/conversation/${fixtureId("build")}`);
-    // The milestones and their marks say where it stands: no AI summary, no critical pips.
+    // Its first three open items, best first, each with its state; the rest counted. Needs you opens the session to answer.
+    const listed = [...card.querySelectorAll("[data-priority-items] li[data-item]")].map((li) => `${li.getAttribute("data-item")}:${li.getAttribute("data-state")}`);
+    expect(listed).toEqual([`${BUILD.short_id}:needs_you`, "pl-1075:idle", `${sess("runone", "", "idle", 0).short_id}:idle`]);
+    expect(card.querySelector("[data-priority-items]")!.textContent).toContain("+3 more");
+    expect(card.querySelector(`li[data-item="${BUILD.short_id}"] a`)?.getAttribute("href")).toBe(`/conversation/${fixtureId("build")}`);
+    expect(card.querySelector('li[data-item="pl-1075"] a')?.getAttribute("href")).toBe("/plans/pl-1075");
+    // The items and their marks say where it stands: no AI summary, no critical pips.
     expect(text).not.toContain("session mapping sits around 0.65");
     expect(card.querySelector("[data-critical-meter]")).toBeNull();
     expect(card.querySelector("[data-priority-share]")).not.toBeNull();
@@ -154,7 +151,7 @@ test("hovering the pill shows the card: face, rank badge, title, plan, its open 
   }
 });
 
-test("a teammate's card: their face and real rank, and no write control on its milestones", async () => {
+test("a teammate's card: their face and real rank, its items, and no write control", async () => {
   answers["priorities:show"] = { ...DETAIL, mine: false, user_id: fixtureId("mate"), owner: "Sam Teammate", owner_image: null, rank: 3, person_pos: 3, rank_source: "person" };
   const page = await inRouter(<EntityObjectCard refId="pri-60" count={1} />);
   try {
@@ -163,8 +160,8 @@ test("a teammate's card: their face and real rank, and no write control on its m
     expect(card.querySelector("[data-owner-face]")?.getAttribute("aria-label")).toBe("Sam Teammate");
     expect(card.querySelector("[data-owner-face]")?.textContent).toBe("S");
     expect(card.querySelector("[data-rank-mark]")?.textContent).toBe("3");
-    expect(card.querySelectorAll("[data-priority-milestones] li[data-milestone]").length).toBeGreaterThan(0);
-    expect(card.querySelector('[data-state-action="start"], [data-milestone-menu]')).toBeNull();
+    expect(card.querySelectorAll("[data-priority-items] li[data-item]").length).toBeGreaterThan(0);
+    expect(card.querySelector("[data-session-menu], [data-priority-menu]")).toBeNull();
   } finally {
     await page.unmount();
     answers["priorities:show"] = DETAIL;
@@ -213,8 +210,8 @@ test("on a touch screen a tap opens the same card as a bottom sheet, and does no
     await page.waitFor(() => !!document.querySelector("[data-priority-sheet]"), 2000);
     const sheet = document.querySelector("[data-priority-sheet]") as HTMLElement;
     expect(sheet).not.toBeNull();
-    expect(sheet.querySelector("[data-priority-card]")?.textContent).toContain("Calibrate goal finding and session mapping");
-    expect(sheet.querySelector('[data-state-action="needs_you"]')).not.toBeNull();
+    expect(sheet.querySelector("[data-priority-card]")?.textContent).toContain("Priorities feature build");
+    expect(sheet.querySelector(`li[data-item="${BUILD.short_id}"][data-state="needs_you"]`)).not.toBeNull();
     expect(sheet.querySelector("[data-priority-open]")?.getAttribute("href")).toBe("/priorities/pri-60");
   } finally {
     await page.unmount();
@@ -245,121 +242,84 @@ test("pri-N alone on its line is the card its pill opens", async () => {
     expect(describeFailures(page)).toBe("");
     const card = page.container.querySelector('[data-entity-card="priority"] [data-priority-card]')!;
     expect(card.textContent).toContain("Priorities for Union");
-    expect(card.querySelector('[data-state-action="needs_you"]')).not.toBeNull();
+    expect(card.querySelector(`li[data-item="${BUILD.short_id}"][data-state="needs_you"]`)).not.toBeNull();
   } finally {
     await page.unmount();
   }
 });
 
-test("the page lists every milestone in one list by state, critical before polish, done last; each open, the polish one marked; no Done or Polish heads", async () => {
-  const both = [sess("evalmap", "Session mapping eval", "needs_you", 7), sess("build", "Priorities feature build", "needs_you", 3)];
-  answers["priorities:show"] = { ...DETAIL, links: DETAIL.links.map((l: any) => (l.key === "s4" ? { ...l, sessions: both } : l)) };
+test("the page lists every item in one list, best first, none cut; its done ones fold under \"N done\" and open in place", async () => {
   const page = await inRouter(<PriorityPage id="pri-60" />, "/priorities/pri-60");
   try {
-    await page.waitFor(() => !!page.container.querySelector('[data-milestones] [data-milestone="s4"] [data-state-action="needs_you"]'));
-    // The most recent ask is the one to answer.
-    expect(page.container.querySelector('[data-milestones] [data-milestone="s4"] [data-state-action="needs_you"]')!.getAttribute("href")).toBe(`/conversation/${fixtureId("build")}`);
-    const rows = [...page.container.querySelectorAll("[data-milestones] li[data-milestone]")];
-    expect(rows.map((li) => `${li.getAttribute("data-milestone")}:${li.getAttribute("data-state")}`)).toEqual(["s2:needs_you", "s4:needs_you", "p1:needs_you", "s1:done", "s3:done"]);
-    // Every one open, done ones too, and one list: no section heads.
-    expect(rows.map((li) => li.querySelector("[role=button]")!.getAttribute("aria-expanded"))).toEqual(["true", "true", "true", "true", "true"]);
-    expect(page.container.querySelector("[data-milestones] [data-section], [data-milestones] [data-sections]")).toBeNull();
-    // A polish milestone says so beside its title; a critical one says nothing.
-    expect(rows.filter((li) => li.querySelector("[data-polish]")).map((li) => li.getAttribute("data-milestone"))).toEqual(["p1"]);
-    // Room above each milestone but the first.
-    expect(rows[1].className).toContain("mt-3");
-    expect(rows[0].className).toContain("first:mt-0");
+    await page.waitFor(() => !!page.container.querySelector("[data-items]"));
+    const el = page.container;
+    const open = [...el.querySelectorAll("[data-items-open] li[data-item]")].map((li) => `${li.getAttribute("data-item")}:${li.getAttribute("data-state")}`);
+    expect(open).toEqual([`${BUILD.short_id}:needs_you`, "pl-1075:idle", `${sess("runone", "", "idle", 0).short_id}:idle`, "ct-61:unstarted", "ct-62:unstarted", "ct-63:unstarted"]);
+    // The page draws them all: no "N more".
+    expect(el.querySelector("[data-items-more]")).toBeNull();
+    // Critical tasks say so; a low one does not.
+    expect(el.querySelector('li[data-item="ct-62"] [data-critical]')).not.toBeNull();
+    expect(el.querySelector('li[data-item="ct-63"] [data-critical]')).toBeNull();
+    const doneToggle = el.querySelector("[data-items-done]") as HTMLElement;
+    expect(doneToggle.textContent).toBe("2 done");
+    expect(el.querySelector("[data-items-done-list]")).toBeNull();
+    await act(async () => { doneToggle.click(); });
+    expect([...el.querySelectorAll("[data-items-done-list] li[data-item]")].map((li) => li.getAttribute("data-item"))).toEqual(["ct-64", "ct-65"]);
   } finally {
-    answers["priorities:show"] = DETAIL;
     await page.unmount();
   }
 }, 60_000);
 
-test("the page lists a milestone's closed sessions after the live ones, never folded; a closed one whose work reached main reads Shipped", async () => {
-  const s2 = [
-    sess("build", "Priorities feature build", "needs_you", 3),
+test("the page folds closed sessions with the done items, most recent first; a closed one whose work reached main reads Shipped", async () => {
+  const closed = [
     sess("plain", "Abandoned spike", "killed", 1),
-    sess("shipped", "Visual design polish", "killed", 30),
     sess("settled", "Mapping notes", "done", 2),
+    sess("shipped", "Visual design polish", "killed", 30),
   ];
   // Which closed ones landed is show's alone to say.
-  answers["priorities:show"] = { ...DETAIL, links: DETAIL.links.map((l: any) => (l.key === "s2" ? { ...l, sessions: s2 } : l)), shipped_sessions: [fixtureId("shipped")] };
+  answers["priorities:show"] = withItems([BUILD, ...closed], { shipped_sessions: [fixtureId("shipped")] });
   const page = await inRouter(<PriorityPage id="pri-60" />, "/priorities/pri-60");
   try {
-    await page.waitFor(() => !!page.container.querySelector('[data-milestone="s2"] [data-connected] [data-session-row]'));
-    const box = page.container.querySelector('[data-milestone="s2"] [data-connected]')!;
-    expect(box.querySelector("[data-closed-sessions]")).toBeNull();
-    const rows = [...box.querySelectorAll("[data-session-row]")];
-    // Live first, then the closed: shipped before merely settled or closed, each in the sidebar's order.
-    expect(rows.map((r) => r.getAttribute("data-session-row"))).toEqual([fixtureId("build"), fixtureId("shipped"), fixtureId("settled"), fixtureId("plain")]);
-    expect(rows.map((r) => r.getAttribute("data-row-mark"))).toEqual(["needs_you", "done", "done", "killed"]);
-    const shipped = rows[1];
-    expect(shipped.hasAttribute("data-shipped")).toBe(true);
-    expect(shipped.textContent).toContain("Shipped");
-    expect(shipped.textContent).not.toContain("Closed");
-    expect(rows[2].textContent).toContain("Done");
-    expect(rows[3].textContent).toContain("Closed");
-    expect(box.querySelector('[data-group="sessions"]')!.textContent).toContain("Sessions4");
+    await page.waitFor(() => !!page.container.querySelector("[data-items-done]"));
+    const el = page.container;
+    expect(el.querySelector("[data-items-done]")!.textContent).toBe("3 done");
+    await act(async () => { (el.querySelector("[data-items-done]") as HTMLElement).click(); });
+    const meta = (tag: string) => el.querySelector(`[data-items-done-list] li[data-item="${sess(tag, "", "done", 0).short_id}"] [data-item-meta]`)!.textContent!;
+    expect([...el.querySelectorAll("[data-items-done-list] li[data-item]")].map((li) => li.getAttribute("data-item"))).toEqual(closed.map((c) => c.short_id));
+    expect(meta("plain")).toContain("Closed");
+    expect(meta("settled")).toContain("Done");
+    expect(meta("shipped")).toContain("Shipped");
+    expect(meta("shipped")).not.toContain("Closed");
   } finally {
     answers["priorities:show"] = DETAIL;
     await page.unmount();
   }
 }, 60_000);
 
-test("the page opened at a milestone (the list's \"+N older sessions\") brings that milestone into view", async () => {
+test("the page opened at a session (a card's priority chip) highlights that session's line alone and brings it into view", async () => {
   const proto = (window as any).HTMLElement.prototype;
   const real = proto.scrollIntoView;
   const seen: string[] = [];
-  proto.scrollIntoView = function (this: Element) { seen.push(this.getAttribute("data-milestone") ?? ""); };
-  try {
-    const at = await inRouter(<PriorityPage id="pri-60" />, "/priorities/pri-60?milestone=s4");
-    await at.waitFor(() => !!at.container.querySelector("[data-milestones]"));
-    expect(seen).toEqual(["s4"]);
-    await at.unmount();
-  } finally {
-    if (real) proto.scrollIntoView = real;
-    else delete proto.scrollIntoView;
-  }
-}, 60_000);
-
-test("the page opened at a session (a card's priority chip) highlights that session's row alone and brings it into view", async () => {
-  const proto = (window as any).HTMLElement.prototype;
-  const real = proto.scrollIntoView;
-  const seen: string[] = [];
-  proto.scrollIntoView = function (this: Element) { seen.push(this.getAttribute("data-session-row") ?? this.getAttribute("data-milestone") ?? ""); };
-  // Listed under two milestones: s2 (whose tasks it touched) and s3, its own.
+  proto.scrollIntoView = function (this: Element) { seen.push(this.getAttribute("data-item") ?? ""); };
   const chipped = sess("chipped", "Priority page cleanup", "working", 3);
-  answers["priorities:show"] = { ...DETAIL, links: DETAIL.links.map((l: any) => (l.key === "s2" ? { ...l, sessions: [chipped, sess("other", "Mapping notes", "working", 2)] } : l.key === "s3" ? { ...l, sessions: [chipped] } : l)) };
-  const lit = (page: { container: Element }) => [...page.container.querySelectorAll("[data-session-row][data-focus]")].map((r) => `${r.closest("[data-milestone]")!.getAttribute("data-milestone")}:${r.getAttribute("data-session-row")}`);
+  answers["priorities:show"] = withItems([...ITEMS, chipped, sess("other", "Mapping notes", "working", 2)]);
+  const lit = (page: { container: Element }) => [...page.container.querySelectorAll("[data-item][data-focus]")].map((r) => r.getAttribute("data-item"));
   try {
-    // The milestone named beside it is ignored when the session's row is on the page: the row is what the link is for.
-    // With its own milestone unknown, every row of it is lit, and the first in view.
-    let at = await inRouter(<PriorityPage id="pri-60" />, `/priorities/pri-60?session=${fixtureId("chipped")}&milestone=s4`);
+    const at = await inRouter(<PriorityPage id="pri-60" />, `/priorities/pri-60?session=${fixtureId("chipped")}`);
     try {
-      await at.waitFor(() => !!at.container.querySelector("[data-session-row]"));
-      expect(lit(at)).toEqual([`s2:${fixtureId("chipped")}`, `s3:${fixtureId("chipped")}`]);
-      expect(seen).toEqual([fixtureId("chipped")]);
+      await at.waitFor(() => !!at.container.querySelector("[data-items]"));
+      expect(lit(at)).toEqual([chipped.short_id]);
+      expect(seen).toEqual([chipped.short_id]);
     } finally {
       await at.unmount();
     }
-    // The store knows its own milestone: only that row is lit.
+    // A session no longer on the page highlights nothing and scrolls nowhere.
     seen.length = 0;
-    useInboxStore.getState().syncRecord("sessions", fixtureId("chipped"), { _id: fixtureId("chipped"), title: "Priority page cleanup", priority_id: DETAIL._id, priority_step_key: "s3" } as any);
-    at = await inRouter(<PriorityPage id="pri-60" />, `/priorities/pri-60?session=${fixtureId("chipped")}`);
+    const gone = await inRouter(<PriorityPage id="pri-60" />, "/priorities/pri-60?session=nowhere");
     try {
-      await at.waitFor(() => !!at.container.querySelector("[data-session-row]"));
-      expect(lit(at)).toEqual([`s3:${fixtureId("chipped")}`]);
-      expect(seen).toEqual([fixtureId("chipped")]);
-    } finally {
-      await at.unmount();
-    }
-    // A session no longer on the page highlights nothing and falls back to the milestone.
-    seen.length = 0;
-    const gone = await inRouter(<PriorityPage id="pri-60" />, "/priorities/pri-60?session=nowhere&milestone=s4");
-    try {
-      await gone.waitFor(() => !!gone.container.querySelector("[data-milestones]"));
-      expect(gone.container.querySelector("[data-session-row][data-focus]")).toBeNull();
-      expect(seen).toEqual(["s4"]);
+      await gone.waitFor(() => !!gone.container.querySelector("[data-items]"));
+      expect(lit(gone)).toEqual([]);
+      expect(seen).toEqual([]);
     } finally {
       await gone.unmount();
     }
@@ -370,36 +330,7 @@ test("the page opened at a session (a card's priority chip) highlights that sess
   }
 }, 60_000);
 
-test("the page opened at a done or a polish milestone shows it open and brings it into view", async () => {
-  const proto = (window as any).HTMLElement.prototype;
-  const real = proto.scrollIntoView;
-  const seen: string[] = [];
-  proto.scrollIntoView = function (this: Element) { seen.push(this.getAttribute("data-milestone") ?? ""); };
-  // p1 with nothing asking: on the list it would fold behind POLISH.
-  answers["priorities:show"] = { ...DETAIL, links: DETAIL.links.map((l: any) => (l.key === "p1" ? { ...l, sessions: [] } : l)) };
-  try {
-    for (const key of ["s3", "p1"]) {
-      seen.length = 0;
-      const at = await inRouter(<PriorityPage id="pri-60" />, `/priorities/pri-60?milestone=${key}`);
-      try {
-        await at.waitFor(() => !!at.container.querySelector("[data-milestones]"));
-        const li = at.container.querySelector(`[data-milestones] li[data-milestone="${key}"]`)!;
-        expect(li).not.toBeNull();
-        // Opened at it, the milestone shows what it is connected to.
-        expect(li.querySelector("[role=button]")!.getAttribute("aria-expanded")).toBe("true");
-        expect(seen).toEqual([key]);
-      } finally {
-        await at.unmount();
-      }
-    }
-  } finally {
-    answers["priorities:show"] = DETAIL;
-    if (real) proto.scrollIntoView = real;
-    else delete proto.scrollIntoView;
-  }
-}, 60_000);
-
-test("the page: title, Brainstorm, Share and ⋯; ten days; the plan once; milestones; corrections; no meta line or AI summary", async () => {
+test("the page: title, Brainstorm, Share and ⋯; ten days; its items, its plan among them; corrections; no meta line or AI summary", async () => {
   const page = await inRouter(<PriorityPage id="pri-60" />, "/priorities/pri-60");
   try {
     await page.waitFor(() => !!page.container.querySelector("[data-priority-page]"));
@@ -436,27 +367,16 @@ test("the page: title, Brainstorm, Share and ⋯; ten days; the plan once; miles
     expect([...ten.querySelectorAll("[data-day]")].map((d) => d.getAttribute("data-count"))).toEqual(["0", "0", "0", "0", "0", "0", "0", "0", "6", "1"]);
     expect(ten.textContent).toContain("Today");
 
-    // The priority's plan once, above the milestones, not under each of them.
-    const plans = el.querySelectorAll('[data-priority-plan="pl-1075"]');
-    expect(plans).toHaveLength(1);
-    expect(plans[0].getAttribute("href")).toBe("/plans/pl-1075");
-    expect(plans[0].textContent).toContain(PLAN.title);
-    expect(plans[0].textContent).toContain("5/6");
-    // Its title wraps to two lines on a phone or a touch screen, one on a wide page under a mouse.
-    for (const cls of ["truncate", "[@container(max-width:40rem)]:line-clamp-2", "[@media(pointer:coarse)]:line-clamp-2"]) expect(plans[0].querySelector("[data-priority-plan-title]")!.className).toContain(cls);
-    const list = el.querySelector("[data-milestones]")!;
-    expect(list.querySelector('[data-group="plans"]')).toBeNull();
-    expect(list.textContent).not.toContain(PLAN.title);
+    // Its plan is one of its items, a line like the rest, never a block of its own.
+    const plan = el.querySelector('[data-items] li[data-item="pl-1075"]')!;
+    expect(plan.getAttribute("data-kind")).toBe("plan");
+    expect(plan.querySelector("[data-item-link]")!.getAttribute("href")).toBe("/plans/pl-1075");
+    expect(plan.querySelector("[data-item-meta]")!.textContent).toBe("5/6");
+    expect(el.querySelectorAll('[data-item="pl-1075"]')).toHaveLength(1);
 
-    // Every milestone in one list by state, each expanded with its connected items; no Done or Polish heads.
-    expect([...list.querySelectorAll("li[data-milestone]")].map((li) => `${li.getAttribute("data-milestone")}:${li.getAttribute("data-state")}`)).toEqual(["s2:needs_you", "s4:needs_you", "p1:needs_you", "s1:done", "s3:done"]);
-    expect(list.querySelector('[data-milestone="s4"] [data-correction-pending]')).not.toBeNull();
-    expect(list.querySelectorAll('[data-milestone="s2"] [data-connected] [data-session-row]')).toHaveLength(2);
-    expect(list.querySelector("[data-section]")).toBeNull();
-
-    // Corrections, with the milestone each is about.
+    // Corrections, each its text.
     const corrections = el.querySelector("[data-corrections]")!;
-    expect(corrections.textContent).toContain("Session mapping reaches 0.75: Calibration scorer belongs here");
+    expect(corrections.querySelector("[data-correction-text]")!.textContent).toBe("Calibration scorer belongs here, not under Calibrate goal finding.");
   } finally {
     await page.unmount();
   }
@@ -475,22 +395,6 @@ test("the page's strip, with no typing yet, is its baseline: no counts, no hover
   } finally {
     await page.unmount();
     answers["priorities:history"] = HISTORY;
-  }
-});
-
-test("a milestone's own plan, other than the priority's, still shows under that milestone", async () => {
-  const OWN = { short_id: "pl-77", title: "Session mapping scorer", done: 1, total: 3, size: 3 };
-  answers["priorities:show"] = { ...DETAIL, links: DETAIL.links.map((l: any) => (l.key === "s4" ? { ...l, plan: OWN } : l.key === "s2" ? { ...l, plan: PLAN } : l)) };
-  const page = await inRouter(<PriorityPage id="pri-60" />, "/priorities/pri-60");
-  try {
-    await page.waitFor(() => !!page.container.querySelector("[data-milestones]"));
-    const list = page.container.querySelector("[data-milestones]")!;
-    expect(page.container.querySelectorAll("[data-priority-plan]")).toHaveLength(1);
-    expect(list.querySelector('[data-milestone="s2"] [data-group="plans"]')).toBeNull();
-    expect(list.querySelector('[data-milestone="s4"] [data-group="plans"]')!.textContent).toContain(OWN.title);
-  } finally {
-    answers["priorities:show"] = DETAIL;
-    await page.unmount();
   }
 });
 
@@ -567,10 +471,10 @@ const { renderGalleryRecords, GALLERY_PRIORITY } = await import("../../lib/rende
 
 /** The list row of DETAIL as priorities.list carries it, beside another of the owner's that sits first. */
 const listRows = () => {
-  const { corrections: _c, other_sessions: _o, ...row } = DETAIL;
+  const { corrections: _c, other_sessions: _o, shipped_sessions: _s, ...row } = DETAIL;
   return [
-    { ...row, steps: row.steps.map(({ sessions: _s, ...st }) => st), title: "Priorities for Union, as listed", person_pos: null, ai_rank: 7 },
-    { ...row, _id: fixtureId("pri61"), short_id: "pri-61", title: "Another one", person_pos: 2, ai_rank: null, rank_source: "person", links: [] },
+    { ...row, title: "Priorities for Union, as listed", person_pos: null, ai_rank: 7 },
+    { ...row, _id: fixtureId("pri61"), short_id: "pri-61", title: "Another one", person_pos: 2, ai_rank: null, rank_source: "person", items: [] },
   ];
 };
 
@@ -586,7 +490,7 @@ test("the list row wins: the detail holds only what show alone returns, and the 
     expect(el.querySelector("[data-corrections]")?.textContent).toContain("Calibration scorer belongs here");
     // The detail row is not a second copy of the priority.
     const detail = (useInboxStore.getState() as any).priorityDetails[DETAIL._id];
-    expect(Object.keys(detail).sort()).toEqual(["_cachedAt", "_id", "corrections", "other_sessions", "shipped_sessions", "short_id"]);
+    expect(Object.keys(detail).sort()).toEqual(["_cachedAt", "_id", "corrections", "shipped_sessions", "short_id"]);
     // Pinned while the page shows it.
     expect(isDetailPinned("priorityDetails", DETAIL._id)).toBe(true);
     // A rename paints through the list row, before any server push.
@@ -610,8 +514,7 @@ test("a teammate's priority: its owner by the title, its title is no rename, and
     const owner = el.querySelector("header [data-priority-owner]")!;
     expect(owner.textContent).toBe("SSam Teammate");
     expect(owner.querySelector("[data-owner-face]")?.getAttribute("aria-label")).toBe("Sam Teammate");
-    // No write control on a teammate's milestones; the viewer's own sessions on them may only leave (Not this priority).
-    expect(el.querySelector("[data-priority-page] [data-milestone-menu]")).toBeNull();
+    // No write control on a teammate's priority; the viewer's own sessions on it may only leave (Not this priority).
     const sessionMenu = el.querySelector("[data-priority-page] [data-session-menu]")!;
     await act(async () => { sessionMenu.dispatchEvent(new (window as any).KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
     expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["not-priority"]);
@@ -658,7 +561,7 @@ test("the render gallery's priority shows its Needs you, and the real server's r
     const page = await inRouter(<EntityObjectCard refId={GALLERY_PRIORITY.short} count={1} />);
     await page.waitFor(() => !!page.container.querySelector('[data-entity-card="priority"]'));
     const card = page.container.querySelector('[data-entity-card="priority"]')!;
-    expect(card.querySelector('[data-state-action="needs_you"]')?.getAttribute("href")).toBe(`/conversation/${GALLERY_PRIORITY.asking}`);
+    expect(card.querySelector('li[data-item="jx7pri9"][data-state="needs_you"] a')?.getAttribute("href")).toBe(`/conversation/${GALLERY_PRIORITY.asking}`);
     // The owner's face (no picture, so their initial) and the rank badge.
     expect(card.querySelector("[data-rank-mark]")?.textContent).toBe("7");
     expect(card.querySelector("[data-owner-face]")?.textContent).toBe("D");
