@@ -298,7 +298,7 @@ describe("review fixes", () => {
     ]);
   });
 
-  test("the reply's status is written as given (its linked tasks settle it when the plan lands); the person's status and a set-aside stand", () => {
+  test("the reply's status is written as given, except a done its critical tasks have not reached (they settle it when the plan lands); the person's status and a set-aside stand", () => {
     const inp = input({
       priorities: [
         priority("pri-1", { ai_rank: 1 }),
@@ -314,7 +314,7 @@ describe("review fixes", () => {
       proposal({ short_id: "pri-4", status: "active" }),
     ]));
     const patch = (id: string) => plan.updates.find((u) => u.short_id === id)?.patch;
-    expect(patch("pri-1")).toMatchObject({ status: "done", done_at: NOW, ai_rank: null });
+    expect([patch("pri-1")?.status, patch("pri-1")?.done_at]).toEqual([undefined, undefined]);
     expect(patch("pri-2")?.status).toBeUndefined();
     expect(patch("pri-3")?.status).toBeUndefined();
     expect(patch("pri-4")).toMatchObject({ status: "active", done_at: null });
