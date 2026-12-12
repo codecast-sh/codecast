@@ -1,5 +1,5 @@
 // Priorities API writes (priorities.ts, priorityWrite.ts): the owner's
-// controls (a move, step tier, set aside, merge, corrections) that the pass
+// controls (a move, set aside, merge, corrections) that the pass
 // must never override. The reads are priorities.test.ts.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { PRIORITY_PASS_DAILY_USD } from "./priorityPassRun";
@@ -9,6 +9,7 @@ import { allModules } from "./testModules.testkit";
 import { api, internal } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
+import { MILESTONES_GONE } from "@codecast/shared/contracts/priorities";
 import type { Id } from "./_generated/dataModel";
 import { countSessionSend } from "./lib/sessionSendDaily";
 
@@ -22,8 +23,6 @@ const NOW = Date.now();
 
 /** A list answer's rows. */
 const rowsOf = async (asUser: any, args: Record<string, unknown>) => (await asUser.query(pri.list, args)).priorities;
-
-const step = (key: string, tier: "critical" | "polish", done = false) => ({ key, title: `Step ${key}`, tier, tier_set_by: "pass" as const, refs: [], done });
 
 /**
  * Ada and Bea share team Acme (priorities on); Cy is in team Other. Ada is
@@ -48,9 +47,9 @@ async function world() {
     const ws = `team:${acme}`;
     const insertPriority = (short_id: string, fields: Record<string, unknown>) => ctx.db.insert("priorities", {
       user_id: ada, workspace: ws, short_id, title: `Priority ${short_id}`, summary: "", status: "active",
-      steps: [], first_seen_at: NOW - 10 * DAY, last_active_at: NOW - DAY, pass_at: NOW, created_at: NOW, updated_at: NOW, ...fields,
+      refs: [], first_seen_at: NOW - 10 * DAY, last_active_at: NOW - DAY, pass_at: NOW, created_at: NOW, updated_at: NOW, ...fields,
     } as any);
-    const p1 = await insertPriority("pri-1", { ai_rank: 1, steps: [step("s1", "critical", true), step("s2", "critical"), step("s3", "polish")] });
+    const p1 = await insertPriority("pri-1", { ai_rank: 1 });
     const p2 = await insertPriority("pri-2", { ai_rank: 2 });
     const p3 = await insertPriority("pri-3", { last_active_at: NOW - 2 * DAY });
     const p4 = await insertPriority("pri-4", { status: "done", done_at: NOW - DAY });
@@ -61,9 +60,9 @@ async function world() {
       user_id: ada, team_id: acme, agent_type: "claude_code", session_id: short_id, short_id, title: `Session ${short_id}`,
       started_at: NOW, updated_at: NOW, message_count: 3, is_private: false, team_visibility: "full", status: "active", ...fields,
     } as any);
-    const c1 = await conv("jx7one1", { priority_id: p1, priority_step_key: "s2" });
+    const c1 = await conv("jx7one1", { priority_id: p1 });
     const c2 = await conv("jx7two2", {});
-    const c3 = await conv("jx7pvt3", { priority_id: p1, priority_step_key: "s1", is_private: true, team_visibility: "private" });
+    const c3 = await conv("jx7pvt3", { priority_id: p1, is_private: true, team_visibility: "private" });
     const c4 = await conv("jx7per4", { priority_id: personal });
     // A teammate reads a priority only through a session of it listed to the team: one each for pri-2..4.
     for (const [short_id, priority_id] of [["jx7two5", p2], ["jx7thr6", p3], ["jx7fou7", p4]] as const) await conv(short_id, { priority_id, updated_at: NOW - 2 * DAY });
@@ -115,11 +114,11 @@ describe("writes", () => {
       const out: Id<"priorities">[] = [];
       for (let i = 0; i < 250; i++) {
         out.push(await ctx.db.insert("priorities", {
-          user_id: ada, workspace: ws, short_id: `pri-${100 + i}`, title: `P${i}`, summary: "", status: "active", ai_rank: i + 1, steps: [],
+          user_id: ada, workspace: ws, short_id: `pri-${100 + i}`, title: `P${i}`, summary: "", status: "active", ai_rank: i + 1, refs: [],
           first_seen_at: 1, last_active_at: NOW - (250 - i) * 60_000, pass_at: 1, created_at: 1, updated_at: 1,
         } as any));
       }
-      await ctx.db.patch(c1, { priority_id: out[249], priority_step_key: undefined } as any);
+      await ctx.db.patch(c1, { priority_id: out[249] });
       return out;
     });
     const listed = (await rowsOf(as(ada), { workspace: ws, status: "active" })) as any[];
@@ -142,7 +141,7 @@ describe("writes", () => {
       for (let i = 0; i < n; i++) {
         await ctx.db.insert("priority_corrections", {
           user_id: ada, workspace: ws, priority_id, text: `fix ${i}`, status: "pending", created_at: NOW + i,
-          snapshot: { short_id: "x", title: "x", summary: "", status: "active", steps: [] },
+          snapshot: { short_id: "x", title: "x", summary: "", status: "active", refs: [] },
         } as any);
       }
     });
@@ -171,13 +170,27 @@ describe("writes", () => {
     expect(await positions(as(ada))).toEqual(["1:pri-1", "2:pri-2", "3:pri-3"]);
   });
 
-  test("a step's tier is the person's once set", async () => {
-    const { t, as, ada, p1 } = await world();
-    await as(ada).mutation(pri.setStepTier, { short_id: "pri-1", step_key: "s2", tier: "polish" });
-    const steps = await t.run(async (ctx) => (await ctx.db.get(p1))!.steps);
-    expect(steps.find((s) => s.key === "s2")).toMatchObject({ tier: "polish", tier_set_by: "person" });
-    expect(steps.find((s) => s.key === "s1")).toMatchObject({ tier: "critical", tier_set_by: "pass" });
-    expect(await t.mutation(pri.cliSetStepTier, { api_token: TOKEN, short_id: "pri-1", step_key: "s9", tier: "critical" })).toEqual({ error: "pri-1 has no milestone s9; its milestones: s1, s2, s3" });
+  test("a merge adds the absorbed priority's links to the survivor, once each, and moves its sessions there", async () => {
+    const { t, as, ada, ws, p1, p2 } = await world();
+    const two5 = await t.run(async (ctx) => {
+      await ctx.db.patch(p1, { refs: [{ kind: "task", id: "ct-1", by: "pass" }] });
+      await ctx.db.patch(p2, { refs: [{ kind: "task", id: "ct-1", by: "person" }, { kind: "task", id: "ct-2", by: "pass" }, { kind: "plan", id: "pl-1", by: "link" }] });
+      return (await ctx.db.query("conversations").withIndex("by_short_id", (q) => q.eq("short_id", "jx7two5")).first())!._id;
+    });
+    await as(ada).mutation(pri.merge, { short_id: "pri-2", into: "pri-1" });
+    const [into, from, session] = await t.run(async (ctx) => [await ctx.db.get(p1), await ctx.db.get(p2), await ctx.db.get(two5)] as const);
+    expect(into!.refs).toEqual([{ kind: "task", id: "ct-1", by: "pass" }, { kind: "task", id: "ct-2", by: "pass" }, { kind: "plan", id: "pl-1", by: "link" }]);
+    expect(from).toMatchObject({ status: "merged", merged_into: p1, status_set_by: "person" });
+    expect(session!.priority_id).toBe(p1);
+    expect((await rowsOf(as(ada), { workspace: ws })).map((r: any) => r.short_id)).not.toContain("pri-2");
+  });
+
+  test("a CLI released before milestones went is told they are gone, and nothing changes", async () => {
+    const { t, p1 } = await world();
+    const before = await t.run(async (ctx) => ctx.db.get(p1));
+    expect(await t.mutation(pri.cliSetStepTier, { api_token: TOKEN, short_id: "pri-1", step_key: "s1", tier: "polish" })).toEqual({ error: MILESTONES_GONE });
+    expect(await t.mutation(pri.cliMilestone, { api_token: TOKEN, short_id: "pri-1", step_key: "s1", done: true })).toEqual({ error: MILESTONES_GONE });
+    expect(await t.run(async (ctx) => ctx.db.get(p1))).toEqual(before);
   });
 
   test("set aside leaves the ranking; restore brings it back as the pass's, after every ranked one", async () => {
@@ -203,7 +216,7 @@ describe("writes", () => {
       await ctx.db.patch(p3, { person_pos: 2 });
       await ctx.db.insert("priorities", {
         user_id: ada, workspace: ws, short_id: "pri-8", title: "C", summary: "", status: "active", person_pos: 3,
-        steps: [], first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW,
+        refs: [], first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW,
       } as any);
     });
     await t.mutation(pri.cliRestore, { api_token: TOKEN, short_id: "pri-4" });
