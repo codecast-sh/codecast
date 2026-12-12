@@ -1542,7 +1542,30 @@ export function gatePayload(node: WorkflowNode, graph: WorkflowGraph, context: R
     ...(node.asker && context[`${node.asker}.session_id`] ? { asker_session_id: context[`${node.asker}.session_id`] } : {}),
     // The session the change came from (flows.md FL4): a run nobody's session started asks from it, not its own log.
     ...(context["change_conversation"] ? { subject_conversation_id: context["change_conversation"] } : {}),
+    // What stopped the run since a gate was last answered: a card asked again names it beside the answer (ct-109650).
+    ...(context[SINCE_ANSWER] ? { reask_since: context[SINCE_ANSWER].split("\n") } : {}),
   };
+}
+
+const SINCE_ANSWER = "human.gate.since_answer";
+
+/**
+ * Keeps, between a gate's answer and the next card, what sent the run back: each segment stop it took (a conflict
+ * with main, a review's findings, a Revise) and each command station that failed (an approval the flow would not
+ * take), one line each, the last three. A person's answer at a gate starts the list over.
+ */
+export function noteSinceAnswer(node: WorkflowNode, graph: WorkflowGraph, context: Record<string, string>, outcome: NodeOutcome): void {
+  if (node.type === "human") {
+    if (outcome !== "failure" && !context["human.gate.no_card"]) delete context[SINCE_ANSWER];
+    return;
+  }
+  const text = node.segment_exit === "stop" && node.stop ? expandPromptVars(node.stop, graph, context)
+    : node.type === "command" && outcome === "failure" ? context[`${node.id}.output`] ?? ""
+    : "";
+  const line = text.split("\n").map((l) => l.replace(/^#+\s*/, "").trim()).find((l) => l && !/^\{"exit"/.test(l));
+  if (!line) return;
+  const kept = (context[SINCE_ANSWER] ? context[SINCE_ANSWER].split("\n") : []).filter((l) => l !== line.slice(0, 300));
+  context[SINCE_ANSWER] = [...kept, line.slice(0, 300)].slice(-3).join("\n");
 }
 
 /**
@@ -2200,6 +2223,11 @@ async function reportGate(
       }),
     });
     const asked = await resp.json().catch(() => null) as { error?: string; present_again?: boolean } | null;
+    // A backend from before reask_since refuses the call whole; the card is then asked without it.
+    if (asked?.error && payload.reask_since && /reask_since/.test(asked.error)) {
+      const { reask_since: _since, ...older } = payload;
+      return reportGate(options, nodeId, older, choices);
+    }
     if (asked?.present_again) return PRESENT_AGAIN;
     // Nobody was asked: stop here so the failure path says why, rather than
     // wait on an answer that cannot come.
@@ -2822,6 +2850,7 @@ async function runNodeLoop(
     state.context[`${current.id}.outcome`] = outcome;
     nodeOutcomes[current.id] = outcome;
     state.completed.push(current.id);
+    noteSinceAnswer(current, graph, state.context, outcome);
 
     // A hand killed for outliving its node is a stall, not a routable outcome
     // (the-line.md L4): the run ends here and the bound task returns to open.
@@ -2896,7 +2925,7 @@ async function runNodeLoop(
     // A gate's answer reaches the session the change came from, unless where it routes says it anyway: a station the
     // session does (a Revise note) or a stop (the run's end message). A question back to the reviewer is no answer.
     if (current.type === "human" && outcome !== "failure" && next && next.backend !== "subject" && next.segment_exit !== "stop" && !state.context["human.gate.question"] && state.context["human.gate.label"]) {
-      await tellSubject(options, state.context, gateAnswerMessage(current.segment_label ?? current.label, state.context["human.gate.label"], state.context["human.message"]), { key: `${current.id}.answer`, quiet: true, unless: (row) => row?.agent_status === "hibernated" });
+      await tellSubject(options, state.context, gateAnswerMessage(current.segment_label ?? current.label, state.context["human.gate.label"], state.context["human.message"], { taskId: options.taskId, branch: state.context["branch"] }), { key: `${current.id}.answer`, quiet: true, unless: (row) => row?.agent_status === "hibernated" });
     }
     if (stationBlocked && !next) {
       console.log(`\n${c.yellow}  '${current.label}' is waiting on a person; the run stops here${c.reset}`);

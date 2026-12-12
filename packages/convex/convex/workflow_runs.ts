@@ -26,6 +26,7 @@ import { noticeCardWaiting, noticeChangeShipped } from "./lineNotices";
 import { createDataContext } from "./data";
 import { askTrialGate, trialProjectOf } from "./lineTrial";
 import { gateMirror, gateResponseOf, standingCard } from "./lib/gateChoices";
+import { gateReaskNote } from "./lib/gateReask";
 import { newLineMemo, runSuperseded, type LineMemo } from "./lib/superseded";
 import { resolveOwnerDevice } from "./devices";
 import { openRunPrice } from "./lib/trialRunPrices";
@@ -221,7 +222,7 @@ export async function openDecisionOf(ctx: Ctx, conversationId: Id<"conversations
 export async function pauseAtGateCore(
   ctx: Ctx,
   auth: { userId: Id<"users"> },
-  args: { run_id: Id<"workflow_runs">; node_id: string; prompt: string; choices: GateChoice[]; doc_md?: string; category?: string; stack?: string; card?: ChangeCard; proposal?: unknown; judge_fix?: unknown; asker_session_id?: string; asker?: string },
+  args: { run_id: Id<"workflow_runs">; node_id: string; prompt: string; choices: GateChoice[]; doc_md?: string; category?: string; stack?: string; card?: ChangeCard; proposal?: unknown; judge_fix?: unknown; asker_session_id?: string; asker?: string; reask_since?: string[] },
 ) {
   const run = await ctx.db.get(args.run_id);
   if (!run || String(run.user_id) !== String(auth.userId)) return { error: "Not found" };
@@ -321,7 +322,9 @@ export async function pauseAtGateCore(
   if (asker) {
     const [first, ...rest] = args.prompt.split("\n");
     const question = first.trim() || args.node_id;
-    const body = rest.join("\n").trim();
+    // A gate asked again after a person answered it says so first, with the run's stops since (lib/gateReask.ts).
+    const reask = await gateReaskNote(ctx, run, args.node_id, asker._id, args.reask_since);
+    const body = [reask, rest.join("\n").trim()].filter(Boolean).join("\n\n");
     // The run asks through its asker, which may be a session another account
     // owns (the project lead's, chosen at create for a run started outside a
     // session): ask as that session's owner, or askCore refuses it as not ours.
@@ -1494,7 +1497,7 @@ export const ingestSnapshot = mutation({
       workflow_name: args.workflow_name,
       status: runStatus,
       node_statuses,
-      phases: args.phases,
+      phases: args.phases.map(({ title, detail }) => (detail === undefined ? { title } : { title, detail })),
       total_tokens: args.total_tokens,
       agent_count: args.agent_count ?? args.agents.length,
       project_path: args.project_path,
@@ -1633,6 +1636,8 @@ export const pauseAtGate = mutation({
     asker_session_id: v.optional(v.string()),
     /** The station the gate names (`asker=`), sent even before it ran: a gate with a presenter never asks a question of its own. */
     asker: v.optional(v.string()),
+    /** What stopped the run since a gate was last answered (a conflict, a review's findings, a refused approval): a re-asked card names it. */
+    reask_since: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
