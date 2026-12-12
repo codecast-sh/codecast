@@ -68,7 +68,7 @@ import { orgRoleTokenTables } from "./orgRoleTokensSchema";
 import { liveFlowTables } from "./liveFlowsSchema";
 import { flowMapTables } from "./flowMapSchema";
 import { sessionFlowTables } from "./sessionFlowsSchema";
-import { priorityTables } from "./prioritiesSchema";
+import { priorityFocusValidator, priorityTables } from "./prioritiesSchema";
 import { folderMoveFields, folderTables } from "./foldersSchema";
 import { landedChangeTables } from "./landedChangesSchema";
 import { slackTables } from "./slackSchema";
@@ -393,6 +393,13 @@ export default defineSchema({
     // (lib/sessionWatch.ts).
     muted_projects: v.optional(v.array(v.id("projects"))),
     muted_folders: v.optional(v.array(v.string())),
+    // "Only my top priorities" (shared/contracts/priorityFocus): while on, a
+    // session waiting on this person, asking permission, failing or asking a
+    // decision interrupts them only when it serves one of their priorities in
+    // the focus set; the rest land quiet in the bell (lib/priorityFocus.ts).
+    // Its own field, not a notification_preferences key: the phone rebuilds
+    // that object by hand on every toggle.
+    priority_focus: v.optional(priorityFocusValidator),
     team_conversations_last_seen: v.optional(v.number()),
     cli_version: v.optional(v.string()),
     cli_platform: v.optional(v.string()),

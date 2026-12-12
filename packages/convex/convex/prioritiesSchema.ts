@@ -41,6 +41,15 @@ export const priorityStep = v.object({
   dropped: v.optional(v.boolean()),
 });
 
+// users.priority_focus (shared/contracts/priorityFocus PriorityFocus).
+export const priorityFocusValidator = v.object({
+  on: v.boolean(),
+  top: v.number(),
+  always: v.optional(v.array(v.id("priorities"))),
+  never: v.optional(v.array(v.id("priorities"))),
+  unfiled: v.optional(v.boolean()),
+});
+
 export const priorityTables = {
   priorities: defineTable({
     user_id: v.id("users"),

@@ -10,6 +10,7 @@ import { ACTIVE_AGENT_STATUSES } from "@codecast/shared/contracts";
 import { AWAY_DEBOUNCE_MS, HOLD_WHILE_ACTIVE_MS, enqueuePush } from "../pushRouter";
 import { DECISION_PUSH_TYPE, decisionPushContent, lineNoticesCard, ringsPhone, sessionLabel } from "./decisionRing";
 import { stageTextAlert } from "./textRail";
+import { focusHolds } from "./priorityFocus";
 
 // The decision helpers type the scheduler optional; every mutation ctx has one.
 type Ctx = { db: any; scheduler?: any };
@@ -53,6 +54,25 @@ export async function announceDecisionWaiting(
     if (!user || user.is_bot) continue;
     // Rides the mention switch, as every other decision notice does (notificationRouter PREFERENCE_MAP).
     if (user.notification_preferences?.mention === false) continue;
+    // Outside "only my top priorities": the card waits in the bell, quiet,
+    // with no push and no text.
+    if (await focusHolds(ctx, user, conv)) {
+      const content = decisionPushContent(conv, [decision]);
+      await ctx.db.insert("notifications", {
+        recipient_user_id: userId,
+        type: DECISION_PUSH_TYPE,
+        actor_name: sessionLabel(conv),
+        entity_type: "conversation",
+        entity_id: conversationId,
+        conversation_id: decision.conversation_id,
+        link: content.link,
+        message: content.body,
+        read: false,
+        created_at: now,
+        quiet: true,
+      });
+      continue;
+    }
     // A person who paired a phone with decisions on also gets the card by
     // text, numbered so a reply of "2" answers it (channels/textRail.flush
     // renders it and holds while their desktop is active).

@@ -19,6 +19,7 @@ import { PhonePage } from './PhonePage';
 import { useTeamRosterIdentity } from '@codecast/web/hooks/useTeamRoster';
 import { peopleOf } from '@codecast/shared/team/memberKind';
 import { sessionIdleOn } from '@codecast/shared/contracts';
+import { DEFAULT_PRIORITY_FOCUS, PRIORITY_FOCUS_TOPS, type PriorityFocus } from '@codecast/shared/contracts/priorityFocus';
 import { Text as RNText, TextInput } from '@/components/Themed';
 import { Theme, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { copyToClipboard } from '@/lib/clipboard';
@@ -301,6 +302,8 @@ function NotificationsPage() {
             {Platform.OS === 'ios' && toggleRow({ type: 'live_activity', label: 'Lock Screen', description: 'A Live Activity with every running agent, on the Lock Screen and in the Dynamic Island' })}
           </SettingsGroup>
 
+          <PriorityFocusGroup />
+
           <SettingsGroup title="Sessions">{SESSION_NOTIFICATIONS.map(toggleRow)}</SettingsGroup>
           <SettingsGroup title="Tasks, docs and plans">{WORK_NOTIFICATIONS.map(toggleRow)}</SettingsGroup>
 
@@ -320,6 +323,39 @@ function NotificationsPage() {
         </>
       )}
     </SettingsScroll>
+  );
+}
+
+/** "Only my top priorities" (shared/contracts/priorityFocus): the switch, how
+ *  many of each list ring, and whether sessions with no priority ring. Which
+ *  priorities ring one by one is set on the web or with `cast notify focus`. */
+function PriorityFocusGroup() {
+  const focus = useInboxStore((s) => (s.currentUser as any)?.priority_focus) as PriorityFocus | undefined;
+  const setFocus = useInboxStore((s) => s.setPriorityFocus);
+  const f: PriorityFocus = { ...DEFAULT_PRIORITY_FOCUS, ...(focus ?? {}) };
+  const pickTop = () => showActionSheet('Top priorities that notify you', PRIORITY_FOCUS_TOPS.map((n) => ({
+    label: `Top ${n}`,
+    selected: n === f.top,
+    onPress: () => setFocus({ top: n }),
+  })));
+  return (
+    <SettingsGroup title="Priorities">
+      <ToggleRow
+        label="Only My Top Priorities"
+        description="Other sessions land in the bell without a buzz"
+        value={f.on}
+        onValueChange={(on) => setFocus({ on })}
+      />
+      {f.on && <NavRow label="Top" detail={`${f.top} of each list`} onPress={pickTop} />}
+      {f.on && (
+        <ToggleRow
+          label="Sessions With No Priority"
+          description="Not yet filed, leads, triggers"
+          value={!!f.unfiled}
+          onValueChange={(unfiled) => setFocus({ unfiled })}
+        />
+      )}
+    </SettingsGroup>
   );
 }
 

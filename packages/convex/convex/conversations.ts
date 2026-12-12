@@ -179,6 +179,7 @@ import { personDriven, prioritiesOn, prioritiesPossibleFor } from "./lib/priorit
 import { askClassifier } from "./lib/priorityClassifierHook";
 import { parseServesHint } from "@codecast/shared/contracts/priorities";
 import { stageTextAlert } from "./lib/textRail";
+import { focusHolds } from "./lib/priorityFocus";
 export { generateShareToken, isNonEmptyMessage };
 
 // Single relevance-ranked search-index lookup shared by every message-search
@@ -12537,11 +12538,16 @@ export async function performSetThreadState(
   // the role first, as above, and a worker reaches its parent, so neither
   // texts anybody from here.
   else if (status === "blocked" && changed && !conv.inbox_killed_at && !conv.parent_conversation_id) {
-    await stageTextAlert(ctx, (conv.owner_user_id ?? conv.user_id) as Id<"users">, {
-      kind: "blocked",
-      body: `${conv.title?.trim() || "A session"} is blocked: ${text}`,
-      conversation_id: conv._id,
-    });
+    const personId = (conv.owner_user_id ?? conv.user_id) as Id<"users">;
+    const person = await ctx.db.get(personId);
+    // "Only my top priorities" holds the text of a session outside the set.
+    if (person && !(await focusHolds(ctx, person, conv))) {
+      await stageTextAlert(ctx, personId, {
+        kind: "blocked",
+        body: `${conv.title?.trim() || "A session"} is blocked: ${text}`,
+        conversation_id: conv._id,
+      });
+    }
   }
   // A worker declaring done or blocked frees its fleet slot and settles its
   // worktree (subagentFleet.ts).

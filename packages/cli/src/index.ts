@@ -3165,13 +3165,29 @@ program
     "  cast notify jx7c6zk needs-input\n" +
     "  cast notify jx7c6zk mute\n" +
     "  cast notify jx7c6zk default\n" +
-    "  cast notify --list        # every session with its own setting"
+    "  cast notify --list        # every session with its own setting\n\n" +
+    "Only my top priorities (focus): while on, a session waiting on you, asking\n" +
+    "permission, failing or asking a decision buzzes you only when it serves one\n" +
+    "of your top N priorities in its workspace, or one you said rings. The rest\n" +
+    "land in the bell without a buzz. Same setting as Settings > Notifications.\n" +
+    "  cast notify focus                     # the setting and which priorities ring\n" +
+    "  cast notify focus on --top 3\n" +
+    "  cast notify focus --ring pri-12       # rings whatever its rank\n" +
+    "  cast notify focus --hold pri-4        # never rings, whatever its rank\n" +
+    "  cast notify focus --unfiled ring      # sessions with no priority ring (or: hold)\n" +
+    "  cast notify focus --why jx7c6zk       # why a session rings or is held\n" +
+    "  cast notify focus off"
   )
-  .argument("[session]", "Session short ID (default: current session)")
-  .argument("[level]", "all | needs-input | mute | default")
+  .argument("[session]", "Session short ID (default: current session), or focus")
+  .argument("[level]", "all | needs-input | mute | default; after focus: on | off")
   .option("--list", "List every session that has its own notification setting")
-  .action(async (session: string | undefined, level: string | undefined, opts: { list?: boolean }) => {
-    const { parseNotifyLevel, formatNotifyList, NOTIFY_LEVEL_LABEL } = await import("./notifyCommand");
+  .option("--top <n>", "focus: how many of each priority list ring (1-10)")
+  .option("--ring <priorities...>", "focus: these priorities ring whatever their rank")
+  .option("--hold <priorities...>", "focus: these priorities never ring")
+  .option("--unfiled <ring|hold>", "focus: whether sessions with no priority of yours ring")
+  .option("--why <session>", "focus: why a session rings or is held")
+  .action(async (session: string | undefined, level: string | undefined, opts: { list?: boolean; top?: string; ring?: string[]; hold?: string[]; unfiled?: string; why?: string }) => {
+    const { parseNotifyLevel, formatNotifyList, NOTIFY_LEVEL_LABEL, formatFocus, formatFocusWhy } = await import("./notifyCommand");
     const config = readConfig();
     if (!config?.convex_url || !config.auth_token) {
       console.error("Not signed in: run cast auth first");
@@ -3179,6 +3195,33 @@ program
     }
     const { ConvexHttpClient } = await import("convex/browser");
     const client = new ConvexHttpClient(config.convex_url) as any;
+    if (session === "focus") {
+      const api_token = config.auth_token;
+      try {
+        if (opts.why) {
+          const r = await client.query("priorityFocus:why", { api_token, conversation_id: opts.why });
+          if (!r) throw new Error(`No session ${opts.why} that you can read`);
+          console.log(formatFocusWhy(r));
+          return;
+        }
+        if (level && level !== "on" && level !== "off") throw new Error("After focus, say on or off");
+        if (opts.unfiled && opts.unfiled !== "ring" && opts.unfiled !== "hold") throw new Error("--unfiled takes ring or hold");
+        const top = opts.top !== undefined ? Number(opts.top) : undefined;
+        if (top !== undefined && !Number.isFinite(top)) throw new Error("--top takes a number from 1 to 10");
+        const set = (args: Record<string, unknown>) => client.mutation("priorityFocus:set", { api_token, ...args });
+        if (level || top !== undefined || opts.unfiled) {
+          await set({ ...(level ? { on: level === "on" } : {}), ...(top !== undefined ? { top } : {}), ...(opts.unfiled ? { unfiled: opts.unfiled === "ring" } : {}) });
+        }
+        for (const priority of opts.ring ?? []) await set({ priority, rings: true });
+        for (const priority of opts.hold ?? []) await set({ priority, rings: false });
+        const state = await client.query("priorityFocus:get", { api_token });
+        for (const line of formatFocus(state)) console.log(line);
+      } catch (err: any) {
+        console.error(String(err?.message ?? err).replace(/^.*Uncaught Error: /s, "").split("\n")[0]);
+        process.exit(1);
+      }
+      return;
+    }
     if (opts.list) {
       const rows = await client.query("sessionWatch:listMine", { api_token: config.auth_token });
       for (const line of formatNotifyList(rows, () => "")) console.log(line);
