@@ -30,6 +30,14 @@ const LIST_COUNT_CAP = 50;
 export const TEAMMATE_LINKED = 25;
 /** The most of the viewer's own active priorities one list gives full items, across every workspace by rank (each workspace's #1, then each #2, and so on); the rest list sessions only, like teammates' past TEAMMATE_LINKED. */
 export const OWN_LINKED = 40;
+/**
+ * The most of the viewer's own, and of teammates', most recently completed
+ * priorities one list gives full items: the Completed timeline opens each to
+ * its critical tasks. Judged after every active one, so the ref budget
+ * (REF_JUDGE_BUDGET) runs out on these first.
+ */
+export const OWN_DONE_LINKED = 20;
+export const TEAMMATE_DONE_LINKED = 10;
 /** The most teammates' priorities one list judges in one workspace, the most recently active first (with `all` or a status, TEAMMATE_ALL_CAP across every workspace); past that it says `teammates_truncated`. */
 export const TEAMMATE_PRIORITIES_CAP = 60;
 /**
@@ -322,6 +330,7 @@ async function itemsFor(r: Reader, reads: LinkReads, p: Priority, refs: Priority
   const addSession = async (c: Doc<"conversations">, through?: Pick<PrioritySessionItem, "task" | "task_status" | "task_priority" | "plan">) => {
     const id = String(c._id);
     const had = sessions.get(id);
+    // A session owns at most one task (conversations.active_task_id), so this only lays a plan onto a task's stand-in, or repeats one.
     if (had) return void Object.assign(had, through ?? {});
     const session_state = linkedSessionState(c, now);
     sessions.set(id, {
@@ -492,7 +501,8 @@ export async function listFor(ctx: Ctx, viewer: Id<"users">, args: { workspace?:
     || b.last_active_at - a.last_active_at);
   const byRank = (a: Priority, b: Priority) => at(a) - at(b) || a.workspace.localeCompare(b.workspace) || String(a.user_id).localeCompare(String(b.user_id));
   const linkedOf = (own: boolean, most: number) => rows.filter((p) => isOwner(viewer, p) === own && p.status === "active").sort(byRank).slice(0, most).map((p) => String(p._id));
-  const fullLinks = new Set([...linkedOf(true, OWN_LINKED), ...linkedOf(false, TEAMMATE_LINKED)]);
+  const doneOf = (own: boolean, most: number) => rows.filter((p) => isOwner(viewer, p) === own && p.status === "done").sort((a, b) => (b.done_at ?? b.last_active_at) - (a.done_at ?? a.last_active_at)).slice(0, most).map((p) => String(p._id));
+  const fullLinks = new Set([...linkedOf(true, OWN_LINKED), ...linkedOf(false, TEAMMATE_LINKED), ...doneOf(true, OWN_DONE_LINKED), ...doneOf(false, TEAMMATE_DONE_LINKED)]);
   // Links judged in rank order (every #1, then each #2), so the ref budget (REF_JUDGE_BUDGET) runs out on the lowest-ranked teammates' priorities.
   const refsOf = new Map<string, PriorityLinkRef[]>();
   for (const p of [...rows].sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status] || byRank(a, b))) if (fullLinks.has(String(p._id))) refsOf.set(String(p._id), await r.refsFor(p));
@@ -500,7 +510,7 @@ export async function listFor(ctx: Ctx, viewer: Id<"users">, args: { workspace?:
   const reads = linkReads(ctx, r);
   const now = Date.now();
   for (const p of rows) {
-    // Full items (its tasks and plans read) for OWN_LINKED of the viewer's own active priorities and TEAMMATE_LINKED teammates' (the read cap); every other row lists the sessions it read already, marked partial so a client never takes them for full ones.
+    // Full items (its tasks and plans read) for OWN_LINKED of the viewer's own active priorities and TEAMMATE_LINKED teammates' (the read cap), and the newest completed ones (OWN_DONE_LINKED, TEAMMATE_DONE_LINKED); every other row lists the sessions it read already, marked partial so a client never takes them for full ones.
     const refs = refsOf.get(String(p._id)) ?? null;
     const items = await itemsFor(r, reads, p, refs, refs ? Math.max(LINK_MAPPED_READ, listRead(viewer, p)) : listRead(viewer, p), now);
     const row = rowFor(viewer, p, ownerOf(people, p), positions.get(String(p._id)) ?? null, items, await mappedSessions(r, p, listRead(viewer, p)), await correctionPending(ctx, viewer, p), LIST_SESSIONS);

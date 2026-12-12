@@ -3,9 +3,12 @@
 // a bar per day for the last seven, then a green spine down the rank column
 // with a check node per completed priority, newest first under its local
 // day. Each entry is its title (to its page) and ⋯, and a meta line whose
-// "N critical tasks" opens its items in place, the list's own lines
-// (components/priorities/Items), so reopening a critical task from its line
-// moves the priority back up into its ranked list on the same paint. Nothing
+// "N critical tasks" opens those tasks in place (lib/priorityList
+// criticalModel; a list reads full items for the newest completed ones,
+// convex priorityRead OWN_DONE_LINKED, and links to the page for the rest), in
+// the list's own lines (components/priorities/Items), so reopening a critical
+// task from its line moves the priority back up into its ranked list on the
+// same paint. Nothing
 // here animates in a loop (the typing budget); a chevron turns once when
 // pressed.
 import { memo, type CSSProperties } from "react";
@@ -13,7 +16,7 @@ import Link from "next/link";
 import { Check, ChevronRight } from "lucide-react";
 import { priorityHref } from "../../lib/priorities";
 import type { ListLayout, PriorityModel } from "../../lib/priorityList";
-import { RANK_COLUMN } from "../../lib/priorityList";
+import { RANK_COLUMN, criticalModel } from "../../lib/priorityList";
 import { itemFocusKey, rowFocusKey, type TimelineFolds } from "../../lib/priorityNav";
 import { criticalLabel, durationLabel, type CompletedTimeline as Timeline } from "../../lib/priorityTimeline";
 import { workspaceLabel } from "../../lib/prioritySections";
@@ -190,7 +193,7 @@ const Entry = memo(function Entry({ model, critical, days, layout, newest, face,
           <PriorityMenu row={row} reveal="group-hover/head:opacity-100" />
         </div>
         <div data-timeline-meta className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-meta tabular-nums text-sol-text-dim">
-          {(critical > 0 || model.open.length + model.done.length > 0) && (
+          {critical > 0 && (
             <>
               <button
                 type="button"
@@ -199,7 +202,7 @@ const Entry = memo(function Entry({ model, critical, days, layout, newest, face,
                 onClick={() => onToggle(row.short_id)}
                 className={cn(SMALL_CONTROL, "pr-0")}
               >
-                {critical > 0 ? criticalLabel(critical) : `${model.open.length + model.done.length} items`}
+                {criticalLabel(critical)}
                 <ChevronRight aria-hidden className={cn("size-3 transition-transform", open && "rotate-90")} />
               </button>
               <span aria-hidden>·</span>
@@ -218,7 +221,7 @@ const Entry = memo(function Entry({ model, critical, days, layout, newest, face,
         </div>
         {open && !compact && (
           <div data-timeline-items className="mt-1">
-            <ItemList model={model} foldDone={false} kbFocus={focus && focus !== headFocus ? focus : undefined} />
+            <ItemList model={criticalModel(model)} foldDone={false} kbFocus={focus && focus !== headFocus ? focus : undefined} />
           </div>
         )}
       </div>
