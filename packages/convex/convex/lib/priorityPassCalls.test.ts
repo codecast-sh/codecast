@@ -1,7 +1,8 @@
 // The call action items a priority takes up (lib/priorityPass): the ids the prompt shows, and the plan's items from a reply's.
 import { describe, expect, test } from "bun:test";
 import type { PriorityPassOutput, PriorityProposal } from "@codecast/shared/contracts/priorities";
-import { PRIORITY_PASS_CAPS, PRIORITY_PASS_SCHEMA, buildPriorityPassPrompt, fitLines, mergePriorities, type PassPriority, type PriorityPassInput } from "./priorityPass";
+import { PRIORITY_PASS_CAPS, PRIORITY_PASS_SCHEMA, buildPriorityPassPrompt, mergePriorities, type PassPriority, type PriorityPassInput } from "./priorityPass";
+import { fitLines } from "./priorityPassText";
 import { parsePriorityPassOutput } from "./priorityPassParse";
 
 const NOW = Date.UTC(2026, 10, 24, 15);
