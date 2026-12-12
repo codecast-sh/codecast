@@ -13,7 +13,7 @@ export type TimelineEntry = {
   at: number;
   /** Whole days from first seen to completed. */
   days: number;
-  /** Its critical milestones, dropped ones aside. */
+  /** Its critical tasks. */
   critical: number;
 };
 
@@ -45,15 +45,9 @@ const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-/**
- * When a priority completed: a done one's done_at; otherwise the latest
- * done_at among its critical milestones; else its last activity.
- */
-export function completedAt(row: Pick<PriorityRow, "status" | "done_at" | "steps" | "last_active_at">): number {
-  if (row.status === "done" && row.done_at != null) return row.done_at;
-  let latest: number | null = null;
-  for (const s of row.steps) if (s.tier === "critical" && !s.dropped && s.done_at != null) latest = Math.max(latest ?? s.done_at, s.done_at);
-  return latest ?? row.last_active_at;
+/** When a priority completed: its done_at (its last critical task's close), else its last activity. */
+export function completedAt(row: Pick<PriorityRow, "done_at" | "last_active_at">): number {
+  return row.done_at ?? row.last_active_at;
 }
 
 const formatters = new Map<string, Intl.DateTimeFormat>();
@@ -90,8 +84,8 @@ export function durationLabel(days: number): string {
   return days < 1 ? "under a day" : days === 1 ? "1 day" : `${days} days`;
 }
 
-/** "1 critical milestone", "4 critical milestones". */
-export const criticalLabel = (n: number) => `${n} critical milestone${n === 1 ? "" : "s"}`;
+/** "1 critical task", "4 critical tasks". */
+export const criticalLabel = (n: number) => `${n} critical task${n === 1 ? "" : "s"}`;
 
 /**
  * The timeline for these filters (every facet but status applies; a status
@@ -113,7 +107,7 @@ export function completedTimeline(
       at,
       key: dayKeyIn(at, tz),
       days: Math.max(0, Math.floor((at - row.first_seen_at) / DAY)),
-      critical: row.steps.filter((s) => s.tier === "critical" && !s.dropped).length,
+      critical: row.counts.critical_total,
     };
   });
   entries.sort((a, b) => b.at - a.at || a.row.title.localeCompare(b.row.title));

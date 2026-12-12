@@ -12,7 +12,7 @@ const ME = "user_me";
 const row = (id: string, priority_id?: string, extra: Partial<InboxSession> = {}): InboxSession =>
   ({ _id: id.padEnd(32, "x"), session_id: id, updated_at: 1, project_path: "/Users/me/src/app", git_root: "/Users/me/src/app", priority_id, ...extra }) as InboxSession;
 const priority = (id: string, rank: number, workspace = "team:t1", user_id = ME) =>
-  ({ _id: id, status: "active", ai_rank: rank, person_pos: null, workspace, last_active_at: 0, user_id, steps: [], mine: user_id === ME, counts: { critical_done: 0, critical_total: 0 } });
+  ({ _id: id, status: "active", ai_rank: rank, person_pos: null, workspace, last_active_at: 0, user_id, mine: user_id === ME, counts: { critical_done: 0, critical_total: 0 } });
 
 // Ranks 1..12 in the active workspace, the viewer's #1 in another workspace, one a teammate's.
 const priorities: Record<string, ReturnType<typeof priority>> = {};
@@ -75,10 +75,10 @@ describe("Top N filter", () => {
   });
 
   it("counts open priorities only, as /priorities numbers them: a completed one holds no rank and the next takes its place", () => {
-    // The viewer's o1, c2 (every critical milestone done), o3 on the scale.
+    // The viewer's o1, c2 (done), o3 on the scale.
     const mine = (id: string, person_pos: number, done: boolean) => ({
-      ...priority(id, 0), ai_rank: null, person_pos, rank: null, rank_source: "person",
-      steps: [{ key: "s1", title: "s1", tier: "critical", tier_set_by: "pass", refs: [], done }], counts: { critical_done: done ? 1 : 0, critical_total: 1 },
+      ...priority(id, 0), status: done ? "done" : "active", ai_rank: null, person_pos, rank: null, rank_source: "person",
+      counts: { critical_done: done ? 1 : 0, critical_total: 1 },
     });
     const world = { o1: mine("o1", 1, false), c2: mine("c2", 2, true), o3: mine("o3", 3, false) };
     const page = Object.fromEntries(withLiveRanks(Object.values(world) as any).map((r) => [r._id, r.rank]));
