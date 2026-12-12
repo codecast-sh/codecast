@@ -256,4 +256,22 @@ describe("priorityStepsToRefs", () => {
     for (const id of [ids.subagent, ids.worker, ids.untyped]) expect((await get(t, id)).priority_id).toBeUndefined();
     expect((await get(t, p)).session_count).toBe(1);
   });
+
+  test("the dry run counts the active rows a restore marked the person's with no baseline, steps or not", async () => {
+    const t = convexTest(schema, allModules);
+    await t.run(async (ctx) => {
+      const ada = await ctx.db.insert("users", { name: "Ada" } as any);
+      const row = (short_id: string, fields: Record<string, unknown>) => ctx.db.insert("priorities", {
+        user_id: ada, workspace: `user:${ada}`, short_id, title: short_id, summary: "", status: "active", ai_rank: 1,
+        first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW, session_count: 0, ...fields,
+      } as any);
+      await row("pri-1", { status_set_by: "person" });
+      await row("pri-2", { status_set_by: "person", steps: [step("s1", [])], step_key_max: 1 });
+      await row("pri-3", { status_set_by: "person", reopened_total: 2 });
+      await row("pri-4", { status: "done", status_set_by: "person" });
+      await row("pri-5", {});
+    });
+    const [dry] = await runAll(t, true);
+    expect(dry).toMatchObject({ legacy_person_active: 2 });
+  });
 });

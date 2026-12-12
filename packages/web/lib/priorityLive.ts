@@ -84,12 +84,13 @@ export function withLiveTasks(row: PriorityRow, tasks: Tasks): PriorityRow {
     if (i.kind === "task") return { ...i, status: t.status, priority: t.priority, title: t.title || i.title, critical: isCriticalTask(now), state: taskItemState(t.status) };
     return { ...i, task_status: t.status, task_priority: t.priority } as PriorityItem;
   });
-  const counts = { critical_done: Math.max(0, done), critical_total: Math.max(0, total) };
+  const counts = { ...row.counts, critical_done: Math.max(0, done), critical_total: Math.max(0, total) };
   // Against the counts the server settled at, as it judges a reopen.
   const status = pathStatus({ ...row, ...row.counts }, { done: counts.critical_done, total: counts.critical_total });
   const out: PriorityRow = { ...row, items: next, counts };
   if (status === "done") {
     out.status = "done";
+    out.status_set_by = "pass";
     out.done_at = Math.max(row.done_at ?? 0, closedAt) || Date.now();
     out.snoozed_until = null;
   } else if (status === "active") {
