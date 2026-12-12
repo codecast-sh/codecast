@@ -6,6 +6,7 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { internal } from "./_generated/api";
+import { addRefs, settleStatus } from "./lib/priorityLinks";
 
 setDefaultTimeout(60_000);
 
@@ -150,22 +151,44 @@ describe("priorityStepsToRefs", () => {
     expect(await get(t, p1)).toEqual(after);
   });
 
-  test("a priority the old rules marked done stays done though a linked critical task is open; the dry run counts it", async () => {
+  test("a priority the old rules marked done stays done through the backfill and every later settle; only work that makes its path worse reopens it", async () => {
     const t = convexTest(schema, allModules);
-    const p = await t.run(async (ctx) => {
+    const { p, legacy, ct7 } = await t.run(async (ctx) => {
       const ada = await ctx.db.insert("users", { name: "Ada" } as any);
       const ws = `user:${ada}`;
-      await ctx.db.insert("tasks", { user_id: ada, workspace: ws, short_id: "ct-7", title: "Polish", status: "open", task_type: "task", priority: "high", source: "agent", created_at: NOW, updated_at: NOW } as any);
-      return ctx.db.insert("priorities", {
-        user_id: ada, workspace: ws, short_id: "pri-1", title: "Shipped", summary: "", status: "done", done_at: NOW - H,
-        steps: [step("s1", [{ kind: "task", id: "ct-7" }])], step_key_max: 1,
+      const task = (short_id: string) => ctx.db.insert("tasks", { user_id: ada, workspace: ws, short_id, title: short_id, status: "open", task_type: "task", priority: "high", source: "agent", created_at: NOW, updated_at: NOW } as any);
+      const ct7 = await task("ct-7");
+      await task("ct-8");
+      await task("ct-9");
+      const done = (short_id: string, refs: Array<{ kind: "task"; id: string }>) => ctx.db.insert("priorities", {
+        user_id: ada, workspace: ws, short_id, title: short_id, summary: "", status: "done", done_at: NOW - H,
+        steps: [step("s1", refs)], step_key_max: 1,
         first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW, session_count: 0,
       } as any);
+      // pri-1's milestone names two open high tasks; pri-2's names none (a 0/0 path).
+      return { p: await done("pri-1", [{ kind: "task", id: "ct-7" }, { kind: "task", id: "ct-8" }]), legacy: await done("pri-2", []), ct7 };
     });
+    // The dry run says what the real run does: it reopens neither.
     const [dry] = await runAll(t, true);
-    expect(dry).toMatchObject({ priorities_written: 1, finishes: 0, would_reopen: 1 });
-    await runAll(t, false);
-    expect(await get(t, p)).toMatchObject({ status: "done", done_at: NOW - H, critical_done: 0, critical_total: 1, refs: [{ kind: "task", id: "ct-7", by: "pass" }] });
+    expect(dry).toMatchObject({ priorities_written: 2, finishes: 0, would_reopen: 0 });
+    const [real] = await runAll(t, false);
+    expect(real).toMatchObject({ finishes: 0, would_reopen: 0 });
+    expect(await get(t, p)).toMatchObject({ status: "done", done_at: NOW - H, critical_done: 0, critical_total: 2 });
+    expect(await get(t, legacy)).toMatchObject({ status: "done", critical_done: 0, critical_total: 0 });
+
+    // One of its open critical tasks closes: a later settle, without the backfill, leaves it done.
+    await t.run((ctx) => ctx.db.patch(ct7, { status: "done", closed_at: NOW }));
+    await t.mutation((internal as any).priorityTaskSettle.settleLinkedTask, { taskId: ct7, planIds: [] });
+    expect(await get(t, p)).toMatchObject({ status: "done", critical_done: 1, critical_total: 2 });
+
+    // A new critical task linked open: its path got worse than it settled at, so it reopens.
+    await t.run((ctx) => addRefs(ctx, p, [{ kind: "task", id: "ct-9", by: "link" }]));
+    const reopened = await get(t, p);
+    expect([reopened.status, reopened.critical_done, reopened.critical_total, reopened.done_at]).toEqual(["active", 1, 3, undefined]);
+
+    // The 0/0 one settles again and stays done.
+    await t.run((ctx) => settleStatus(ctx, legacy));
+    expect((await get(t, legacy)).status).toBe("done");
   });
 
   test("a milestone's task, or the plan it holds, outside the priority's workspace is never linked: a task in a team the owner left", async () => {
