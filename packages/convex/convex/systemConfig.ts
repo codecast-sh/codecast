@@ -109,3 +109,29 @@ export const setMinDesktopVersion = mutation({
   handler: async (ctx, args) =>
     setSystemConfig(ctx, "min_desktop_version", args.version, args.api_token),
 });
+
+// The API level this deployment serves. The phone app compares it against the
+// level it needs, so a client newer than its server can say "this server needs
+// an update" instead of breaking screens. Bump it when a change ships functions
+// or behavior the app depends on and a server without them would break the
+// app; additive changes the app already degrades around don't need a bump.
+export const SERVER_API_LEVEL = 1;
+
+export type ServerInfo = { apiLevel: number; webOrigin: string | null };
+
+/** The web origin from a SITE_URL value: trailing slashes stripped, null when unset or blank. */
+export function normalizeWebOrigin(siteUrl: string | undefined | null): string | null {
+  const trimmed = (siteUrl ?? "").trim().replace(/\/+$/, "");
+  return trimmed || null;
+}
+
+// Public and unauthenticated: an app asks it before signing in to learn which
+// API level this server speaks and where its web app lives. It reads only the
+// deployment's environment, never a user or a row.
+export const getServerInfo = query({
+  args: {},
+  handler: async (): Promise<ServerInfo> => ({
+    apiLevel: SERVER_API_LEVEL,
+    webOrigin: normalizeWebOrigin(process.env.SITE_URL),
+  }),
+});
