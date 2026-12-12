@@ -508,9 +508,8 @@ const CHAT_TYPES = new Set(["chat_mention", "chat_reply", "chat_here", "chat_dm"
 // agent that has stopped is the one thing the human cannot afford to miss.
 const ADDRESSED = new Set(["chat_mention", "chat_dm", "chat_here", "session_idle", "permission_request", DECISION_PUSH_TYPE]);
 
-// Pushes that ask the person something. Folded into "3 notifications", a
-// burst of them (several agents waiting at once, the moment it matters most)
-// would show no question at all, so each goes out as its own push.
+// Pushes that ask the person something. The newest three go out on their own;
+// older overflow folds into the aggregate so a burst cannot buzz without bound.
 export const INDIVIDUAL_PUSH_TYPES: ReadonlySet<string> = new Set([
   "permission_request",
   DECISION_PUSH_TYPE,
@@ -520,10 +519,10 @@ export const INDIVIDUAL_PUSH_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * What one flush sends, in order: every question on its own push, then
- * everything else folded into one. Two questions of one type about the same
- * thing (one session asking for permission twice inside the window) are one
- * push, the newer, so the phone still buzzes once per question.
+ * What one flush sends, in order: the newest three unique questions on their
+ * own pushes, oldest first, then older questions and everything else folded
+ * into one. Two questions of one type about the same thing (one session asking
+ * for permission twice inside the window) are one push, the newer.
  */
 export function planPushBatches<T extends { type?: string; created_at?: number; data?: any }>(rows: T[]): T[][] {
   const questions = new Map<string, T>();
@@ -535,10 +534,10 @@ export function planPushBatches<T extends { type?: string; created_at?: number; 
     const held = questions.get(key);
     if (!held || (row.created_at ?? 0) >= (held.created_at ?? 0)) questions.set(key, row);
   });
-  const batches = [...questions.values()]
-    .sort((a, b) => (a.created_at ?? 0) - (b.created_at ?? 0))
-    .map((row) => [row]);
-  if (rest.length > 0) batches.push(rest);
+  const ordered = [...questions.values()].sort((a, b) => (a.created_at ?? 0) - (b.created_at ?? 0));
+  const batches = ordered.slice(-3).map((row) => [row]);
+  const overflow = ordered.slice(0, -3);
+  if (overflow.length > 0 || rest.length > 0) batches.push([...overflow, ...rest]);
   return batches;
 }
 

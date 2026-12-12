@@ -1,7 +1,6 @@
-// A push that asks the person something (a decision card, a permission
-// request) goes out on its own, never folded into "N notifications": a burst of
-// them is exactly when several agents are waiting, and the folded push named
-// no question. Everything else still folds into one push per flush.
+// The newest three unique questions go out on their own, oldest first, so a
+// burst still names what several agents are waiting on without buzzing once
+// per question. Older questions and everything else fold into one push.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
@@ -44,6 +43,24 @@ describe("planPushBatches", () => {
       { type: "permission_request", created_at: 3, data: { conversationId: "c2" }, body: "other session" },
     ];
     expect(planPushBatches(rows).map((b) => b[0].body)).toEqual(["second", "other session"]);
+  });
+
+  test("only the newest three unique questions go alone; older ones join ordinary news", () => {
+    const rows: Row[] = [
+      { type: "permission_request", created_at: 60, data: { conversationId: "c1" }, body: "first, updated" },
+      { type: "session_error", created_at: 15, body: "signed out" },
+      { type: "permission_request", created_at: 40, data: { conversationId: "c4" }, body: "fourth" },
+      { type: "permission_request", created_at: 20, data: { conversationId: "c2" }, body: "second" },
+      { type: "permission_request", created_at: 50, data: { conversationId: "c5" }, body: "fifth" },
+      { type: "permission_request", created_at: 10, data: { conversationId: "c1" }, body: "first, stale" },
+      { type: "permission_request", created_at: 30, data: { conversationId: "c3" }, body: "third" },
+    ];
+    expect(planPushBatches(rows).map((b) => b.map((r) => r.body))).toEqual([
+      ["fourth"],
+      ["fifth"],
+      ["first, updated"],
+      ["second", "third", "signed out"],
+    ]);
   });
 
   test("questions with nothing to key on are never merged", () => {
