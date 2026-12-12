@@ -15,6 +15,7 @@ import { InboxRowEnvProvider, SessionItem, type SessionData } from '@/components
 import { showActionSheet, type SheetItem } from '@/lib/popups';
 import { copyToClipboard } from '@/lib/clipboard';
 import { shareLink } from '@/lib/shareLink';
+import { WEB_ORIGIN } from '@/lib/links';
 import { buildEntityUrl, type EntityType } from '@codecast/shared/entities';
 import type { ProjectProgress } from '@codecast/shared/tasks';
 
@@ -38,7 +39,7 @@ export function ObjectHeader({ type, shortId, refId, link, title, menu }: {
   const Theme = useTheme();
   const textSize = useTextSize();
   const ref = refId ?? shortId;
-  const url = link ?? (ref && type ? buildEntityUrl(type, ref) : null);
+  const url = link ?? (ref && type && WEB_ORIGIN ? buildEntityUrl(type, ref, WEB_ORIGIN) : null);
   const items: SheetItem[] = [
     ...(menu ?? []),
     ...(shortId ? [{ label: `Copy ${shortId}`, onPress: () => { void copyToClipboard(shortId); } }] : []),

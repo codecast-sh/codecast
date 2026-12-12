@@ -23,6 +23,7 @@ import { DEFAULT_PRIORITY_FOCUS, PRIORITY_FOCUS_TOPS, type PriorityFocus } from 
 import { Text as RNText, TextInput } from '@/components/Themed';
 import { Theme, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { copyToClipboard } from '@/lib/clipboard';
+import { webLink } from '@/lib/links';
 import { useAuth } from '@/lib/auth';
 import { appAlert, appPrompt, showActionSheet } from '@/lib/popups';
 import { showNotice } from '@/lib/undoBar';
@@ -458,7 +459,7 @@ function TeamPage() {
   const currentUser = useSettingsUser();
   const { activeTeamId, activeTeam } = useActiveTeamSettings();
   const regenerateInvite = useMutation(api.teams.regenerateInviteCode);
-  const inviteUrl = activeTeam?.invite_code ? `https://codecast.sh/join/${activeTeam.invite_code}` : null;
+  const inviteUrl = activeTeam?.invite_code ? webLink(`/join/${activeTeam.invite_code}`) : null;
 
   const handleShareInvite = useCallback(async () => {
     if (!inviteUrl) return;

@@ -211,7 +211,7 @@ function Board({ scope, head }: { scope: ScopeRef; head: React.ReactElement }) {
     // A row's link can resolve to a tab; openAppRoute goes there without stacking one.
     if (route) openAppRoute(router, route);
     // A page the phone has no screen for (an artifact, a decision) opens on the web.
-    else void openLink(/^https?:/i.test(row.href) ? row.href : `https://codecast.sh${row.href}`);
+    else void openLink(row.href);
   }, [router]);
 
   const renderItem = useCallback(({ item: row }: { item: FeedRow }) => {

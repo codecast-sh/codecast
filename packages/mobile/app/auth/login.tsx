@@ -8,6 +8,7 @@ import { Link } from 'expo-router';
 import { Theme, Spacing, FontSize, BorderRadius, themedStyles, useTheme } from '@/constants/Theme';
 import { Feather, Ionicons } from '@expo/vector-icons';
 import { appAlert } from '@/lib/popups';
+import { ServerSwitch } from '@/components/auth/ServerSwitch';
 
 export default function LoginScreen() {
   const Theme = useTheme();
@@ -272,6 +273,8 @@ export default function LoginScreen() {
             </TouchableOpacity>
           </Link>
         </View>
+
+        <ServerSwitch />
       </ScrollView>
     </KeyboardAvoidingView>
   );
