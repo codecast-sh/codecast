@@ -191,7 +191,7 @@ export function visibleCount(rows: readonly PriorityRow[], hidden: readonly stri
  * `groupBy` is the one buildSections used.
  */
 export function rankDraggable(groupBy: GroupBy, row: Pick<PriorityRow, "mine" | "status">, view: { sort?: PrioritySort; filters?: Pick<PriorityFilters, "statuses"> } = {}): boolean {
-  return groupBy !== "workspace" && groupBy !== "none" && row.mine && row.status === "active" && (view.sort ?? DEFAULT_SORT) === "rank" && !view.filters?.statuses.length;
+  return row.mine && row.status === "active" && (view.sort ?? DEFAULT_SORT) === "rank" && !view.filters?.statuses.length;
 }
 
 /** A heading's mark: a workspace's icon, or a person's face (their first row carries it). */
