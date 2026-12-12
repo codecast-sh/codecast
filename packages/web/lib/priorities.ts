@@ -280,11 +280,11 @@ export function paintMerge(s: PaintState, from: PriorityRow, into: PriorityRow):
  */
 function leftBehind(s: PaintState & { tasks?: Record<string, any> }, item: PrioritySessionItem): PriorityItem[] {
   if (!item.task || !item.task_status || !item.task_priority) return [];
-  const t = lookup(s.tasks, item.task) as { _id?: string; title?: string } | undefined;
+  const t = lookup(s.tasks, item.task) as { _id?: string; title?: string; created_at?: number } | undefined;
   const status = item.task_status;
   return [{
     kind: "task", id: t?._id ? String(t._id) : item.task, short_id: item.task, title: t?.title ?? item.task, status, priority: item.task_priority,
-    critical: isCriticalTask({ priority: item.task_priority, status }), state: taskItemState(status), last_active_at: item.last_active_at, by: "pass",
+    critical: isCriticalTask({ priority: item.task_priority, status }), state: taskItemState(status), last_active_at: item.last_active_at, created_at: t?.created_at ?? item.last_active_at, by: "pass",
   }];
 }
 

@@ -16,7 +16,7 @@
 // arrow, words and pills on one vertical centre.
 import type { ReactNode, MouseEvent } from "react";
 import { X } from "lucide-react";
-import type { SessionActivity } from "@codecast/shared/contracts/sessionActivity";
+import type { SessionActivity, ShippingActivity } from "@codecast/shared/contracts/sessionActivity";
 import Link from "next/link";
 import { useInboxStore, type InboxSession } from "../../store/inboxStore";
 import { shipActionHref } from "../../lib/railActivity";
@@ -94,6 +94,29 @@ type ActivityParts = {
   trigger: TriggerRow | null;
 };
 
+/** A shipping line's words and the change's bar. A step held for the viewer opens where they act. */
+function ShippingWords({ activity, actionHref }: { activity: ShippingActivity; actionHref: string | null }) {
+  const words = activity.holder === "you" && actionHref
+    ? <Link href={actionHref} data-ship-action className="truncate underline-offset-2 hover:underline">{activity.words}</Link>
+    : <span className="truncate">{activity.words}</span>;
+  return <>{words}<ShipBar stage={activity.stage} failed={activity.failed} /></>;
+}
+
+/**
+ * The Shipping folder's line for a session, as its under-line draws it (the
+ * words and the bar, in the attention colour when the step waits on the
+ * viewer): what a priority's line shows while that session's change ships
+ * (components/priorities/Items).
+ */
+export function ShippingStatus({ sessionId, activity }: { sessionId: string; activity: ShippingActivity }) {
+  const actionHref = useInboxStore((st) => (activity.holder === "you" ? shipActionHref(st, sessionId) : null));
+  return (
+    <span data-activity-line="shipping" title={activity.words} className={`flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap text-meta leading-[18px] ${activity.holder === "you" ? "text-sol-yellow/90" : "text-sol-text-dim"}`}>
+      <ShippingWords activity={activity} actionHref={actionHref} />
+    </span>
+  );
+}
+
 /** What a row's line says, shared by the rail's under-line and the header chip. */
 function activityParts(activity: RowActivity, session: InboxSession, now: number, actionHref: string | null): ActivityParts {
   const parts = (p: Partial<ActivityParts> & Pick<ActivityParts, "label" | "body">): ActivityParts => ({ warn: false, right: null, title: null, trigger: null, ...p });
@@ -103,13 +126,10 @@ function activityParts(activity: RowActivity, session: InboxSession, now: number
     // the words open where they act (the run's gate, the deploy). A hold on
     // someone else stays neutral.
     const mine = activity.holder === "you";
-    const words = mine && actionHref
-      ? <Link href={actionHref} data-ship-action className="truncate underline-offset-2 hover:underline">{activity.words}</Link>
-      : <span className="truncate">{activity.words}</span>;
     return parts({
       label: mine ? "What the change waits on you for" : "Where the change is",
       warn: mine,
-      body: <>{words}<ShipBar stage={activity.stage} failed={activity.failed} /></>,
+      body: <ShippingWords activity={activity} actionHref={actionHref} />,
       title: activity.words,
     });
   }

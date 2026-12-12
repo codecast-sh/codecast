@@ -22,15 +22,20 @@ import { cn } from "../../lib/utils";
 import { AuthorAvatar } from "../entityDisplay";
 import { ItemMark } from "./Items";
 
-/** The critical path as pips and n/m. `size="inline"` scales with the prose it sits in. */
+/** The most pips a meter draws: past it the pips stand for shares of the path, so an inline pill never grows into a long bar. */
+export const MAX_PIPS = 8;
+
+/** The critical path as pips and n/m. `size="inline"` scales with the prose it sits in. Past MAX_PIPS tasks each pip is a share of them, filled as far as the done share reaches. */
 export function CriticalMeter({ done, total, size = "card", className }: { done: number; total: number; size?: "inline" | "card"; className?: string }) {
   if (!total) return null;
   const inline = size === "inline";
+  const pips = Math.min(total, MAX_PIPS);
+  const filled = total <= MAX_PIPS ? done : Math.floor((done / total) * pips);
   return (
     <span data-critical-meter className={cn("inline-flex shrink-0 items-center gap-[0.3em]", className)} aria-label={`${done} of ${total} critical tasks done`}>
       <span aria-hidden className={cn("inline-flex", inline ? "gap-px" : "gap-[2px]")}>
-        {Array.from({ length: total }, (_, i) => (
-          <i key={i} className={cn("block rounded-[1px]", inline ? "h-[0.5em] w-[0.32em]" : "h-[7px] w-[7px] rounded-[1.5px]", i < done ? "bg-sol-green" : "bg-sol-text/20")} />
+        {Array.from({ length: pips }, (_, i) => (
+          <i key={i} className={cn("block rounded-[1px]", inline ? "h-[0.5em] w-[0.32em]" : "h-[7px] w-[7px] rounded-[1.5px]", i < filled ? "bg-sol-green" : "bg-sol-text/20")} />
         ))}
       </span>
       <span className={cn("tabular-nums", inline ? "" : "text-meta text-sol-text-muted")}>{done}/{total}</span>

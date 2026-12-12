@@ -123,7 +123,7 @@ function priorityWorld(realNow: number, { ME, convId, sessionRows }: Lent) {
     const items = [
       { ...linked(0), task: `ct-${9000 + i}`, task_status: "in_progress", task_priority: "high" },
       linked(1),
-      { kind: "task", id: `tk7${String(i).padStart(29, "0")}`, short_id: `ct-${8000 + i}`, title: `Task of priority ${i}: measure it`, status: taskDone ? "done" : "open", priority: "urgent", critical: true, state: taskDone ? "done" : "unstarted", last_active_at: realNow - (i % 30) * HOUR, by: "pass" },
+      { kind: "task", id: `tk7${String(i).padStart(29, "0")}`, short_id: `ct-${8000 + i}`, title: `Task of priority ${i}: measure it`, status: taskDone ? "done" : "open", priority: "urgent", critical: true, state: taskDone ? "done" : "unstarted", last_active_at: realNow - (i % 30) * HOUR, created_at: realNow - (i % 30) * 24 * HOUR, by: "pass" },
       { kind: "plan", id: `pl7${String(i).padStart(29, "0")}`, short_id: `pl-${700 + i}`, title: `Plan for priority ${i}`, status: "active", done: 2, total: 5, state: "idle", last_active_at: realNow - (i % 30) * HOUR, by: "pass" },
     ];
     // Full items on each owner's first eight (the list's read budget); the rest are cut (priorityRead listFor).

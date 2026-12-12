@@ -12,7 +12,7 @@ import { DEFAULT_FILTERS, facetCounts, kindsOfModels, pageRows, peopleOf } from 
 import { completedTimeline, criticalLabel } from '@codecast/web/lib/priorityTimeline';
 import {
   CLEAR_ALL_FILTERS, completedBar, filterSheetSections, faceWords, hiddenByFiltersText, prefAfter, sortSheet, viewOfPref,
-  age, dayBar, dayLabel, groupBySheet, itemFold, itemLabel, itemMeta, itemRoute, itemTitle, toggleHidden, viewOptionsSheet, workflowRef,
+  dayBar, dayLabel, foldCounts, groupBySheet, itemFold, itemLabel, itemMeta, itemRoute, itemTitle, toggleHidden, viewOptionsSheet, workflowRef,
   moveToItems, priorityMenu, rowBadge, sessionMenu, sessionTargets, snoozeItems, standingOf,
 } from './prioritiesList';
 
@@ -25,7 +25,7 @@ const sess = (id: string, state: string, over: Over = {}) => ({
 }) as PriorityItem;
 const task = (id: string, status: string, over: Over = {}) => ({
   kind: 'task', id: `task-${id}`, short_id: id, title: `Task ${id}`, status, priority: 'high', critical: status !== 'dropped', by: 'pass',
-  state: status === 'done' || status === 'dropped' ? 'done' : status === 'in_progress' || status === 'in_review' ? 'idle' : 'unstarted', last_active_at: NOW - 2 * HOUR, ...over,
+  state: status === 'done' || status === 'dropped' ? 'done' : status === 'in_progress' || status === 'in_review' ? 'idle' : 'unstarted', last_active_at: NOW - 2 * HOUR, created_at: NOW - 7 * 24 * HOUR, ...over,
 }) as PriorityItem;
 const plan = (id: string, over: Over = {}) => ({
   kind: 'plan', id: `plan-${id}`, short_id: id, title: `Plan ${id}`, status: 'active', done: 1, total: 4, by: 'pass', state: 'idle', last_active_at: NOW - 3 * HOUR, ...over,
@@ -59,19 +59,37 @@ function recorder() {
 const noUi = { open: () => {}, rename: () => {}, moveTo: () => {}, snooze: () => {}, mergeInto: () => {}, hide: () => {}, brainstorm: () => {}, copyLink: () => {} };
 
 describe("a priority's items", () => {
-  it('lists the open ones best first (needs you, working, idle, not started) and the done ones apart', () => {
+  it('lists the open ones best first (needs you, working, idle, not started), the low-priority tasks and the done ones apart', () => {
     const m = model(row(), ['conv-a']);
-    expect(m.open.map((i) => i.short_id)).toEqual(['a', 'w', 'b', 'pl-60', 'ct-1', 'ct-2']);
+    expect(m.open.map((i) => i.short_id)).toEqual(['a', 'w', 'b', 'pl-60', 'ct-1']);
+    expect(m.low.map((i) => i.short_id)).toEqual(['ct-2']);
     expect(m.done.map((i) => i.short_id)).toEqual(['d', 'ct-3']);
   });
 
-  it('the list draws the first five open ones and "N more"; the screen draws them all; done ones fold under "N done" either way', () => {
-    const m = model(row(), ['conv-a']);
+  it('the list draws the first five open ones and "N more"; the screen draws them all; low and done ones fold apart', () => {
+    const extra = [sess('x', 'working'), task('ct-8', 'open', { priority: 'low', critical: false })];
+    const m = model(row({ items: [...ITEMS, ...extra] }), ['conv-a']);
     const listed = itemFold(m, 5);
-    expect(listed.shown.map((i) => i.short_id)).toEqual(['a', 'w', 'b', 'pl-60', 'ct-1']);
-    expect([listed.more, listed.done.length, listed.cut, listed.empty]).toEqual([1, 2, false, null]);
+    expect(listed.shown.map((i) => i.short_id)).toEqual(['a', 'w', 'x', 'b', 'pl-60']);
+    expect([listed.more, listed.low.length, listed.done.length, listed.cut, listed.empty]).toEqual([1, 2, 2, false, null]);
     const screen = itemFold(m);
-    expect([screen.shown.length, screen.more, screen.done.length]).toEqual([6, 0, 2]);
+    expect([screen.shown.length, screen.more, screen.low.length, screen.done.length]).toEqual([6, 0, 2, 2]);
+  });
+
+  it('the fold line reads "N done, M low priority", each count its own press; a zero one is left out', () => {
+    const m = model(row({ items: [...ITEMS, task('ct-8', 'open', { priority: 'low', critical: false })] }));
+    expect(foldCounts(itemFold(m, 5))).toEqual([{ key: 'done', label: '2 done' }, { key: 'low', label: '2 low priority' }]);
+    expect(foldCounts(itemFold(model(row({ items: [sess('w', 'working'), task('ct-3', 'done')] })), 5))).toEqual([{ key: 'done', label: '1 done' }]);
+    expect(foldCounts(itemFold(model(row({ items: [task('ct-2', 'open', { priority: 'medium', critical: false })] })), 5))).toEqual([{ key: 'low', label: '1 low priority' }]);
+  });
+
+  it('a session is never folded as low priority, even standing for a non-critical task', () => {
+    const m = model(row({ items: [sess('s', 'idle', { task: 'ct-5', task_status: 'open', task_priority: 'low' })] }));
+    expect([m.open.length, m.low.length]).toEqual([1, 0]);
+  });
+
+  it('a row with only low-priority tasks is not empty', () => {
+    expect(itemFold(model(row({ items: [task('ct-2', 'open', { priority: 'medium', critical: false })] })), 5).empty).toBeNull();
   });
 
   it('a row the list read only in part says its screen has the rest; with nothing read, that its items are there', () => {
@@ -80,31 +98,32 @@ describe("a priority's items", () => {
     expect(itemFold(model(row({ items: [] })), 5).empty).toBe('nothing');
   });
 
-  it('a task a session stands for is that session\'s line, naming the task; it has no line of its own', () => {
+  it('a task a session stands for is that session\'s line, with no task id: only its age', () => {
     const standIn = sess('s9', 'working', { task: 'ct-9', task_status: 'in_progress', task_priority: 'urgent' });
     const m = model(row({ items: [standIn, task('ct-1', 'open')] }));
     expect(m.open.map((i) => `${i.kind}:${i.short_id}`)).toEqual(['session:s9', 'task:ct-1']);
-    const meta = itemMeta(m.open[0], NOW);
-    expect(meta).toEqual({ kind: 'session', standsFor: 'ct-9', word: 'Working', needsYou: false, age: '1h ago' });
-    expect(itemLabel(m.open[0], 'Session s9', NOW)).toBe('Session s9 · ct-9 · Working · 1h ago');
+    expect(itemMeta(m.open[0], NOW)).toBe('1h ago');
+    // VoiceOver still hears the state the mark draws.
+    expect(itemLabel(m.open[0], 'Session s9', NOW)).toBe('Session s9 · Working · 1h ago');
   });
 
-  it('a session line says Needs you only when its line sorts as needs you', () => {
+  it('a session line says no state word, only its age; the mark carries Needs you', () => {
     const asked = model(row(), ['conv-a']).open[0];
-    expect(itemMeta(asked, NOW)).toMatchObject({ word: 'Needs you', needsYou: true });
-    // The viewer's own needs_you the inbox does not draw reads idle (nothing asks them through it).
-    const quiet = model(row()).open.find((i) => i.short_id === 'a')!;
-    expect(itemMeta(quiet, NOW)).toMatchObject({ word: 'Idle', needsYou: false });
+    expect(itemMeta(asked, NOW)).toBe('1h ago');
+    expect(itemLabel(asked, 'Session a', NOW)).toBe('Session a · Needs you · 1h ago');
+    expect(itemMeta(model(row()).open.find((i) => i.short_id === 'w')!, NOW)).toBe('just now');
   });
 
-  it('a task line says Critical while open and critical, then its status; a plan its progress', () => {
+  it('a task line says when it was made, never its status or Critical; a plan its progress', () => {
     const m = model(row());
-    const line = (id: string) => [...m.open, ...m.done].find((i) => i.short_id === id)!;
-    expect(itemMeta(line('ct-1'), NOW)).toEqual({ kind: 'task', critical: true, word: 'Open' });
-    expect(itemMeta(line('ct-2'), NOW)).toEqual({ kind: 'task', critical: false, word: 'Open' });
-    expect(itemMeta(line('ct-3'), NOW)).toEqual({ kind: 'task', critical: false, word: 'Done' });
-    expect(itemMeta(line('pl-60'), NOW)).toEqual({ kind: 'plan', word: '1/4' });
-    expect(itemLabel(line('ct-1'), 'Task ct-1', NOW)).toBe('Task ct-1 · Critical · Open');
+    const line = (id: string) => [...m.open, ...m.low, ...m.done].find((i) => i.short_id === id)!;
+    expect(itemMeta(line('ct-1'), NOW)).toBe('7d ago');
+    expect(itemMeta(line('ct-2'), NOW)).toBe('7d ago');
+    expect(itemMeta(line('ct-3'), NOW)).toBe('7d ago');
+    expect(itemMeta(line('pl-60'), NOW)).toBe('1/4');
+    expect(itemLabel(line('ct-1'), 'Task ct-1', NOW)).toBe('Task ct-1 · Open · 7d ago');
+    // A task from before created_at existed says nothing after its title.
+    expect(itemMeta(model(row({ items: [task('ct-4', 'open', { created_at: undefined })] })).open[0], NOW)).toBeNull();
   });
 
   it('every line opens its native screen, never a web page: a session at its target, a task, a plan', () => {
@@ -137,11 +156,6 @@ describe("a priority's items", () => {
     expect(workflowRef('Review · ct-98544 tidy the list')).toBe('ct-98544');
     expect(workflowRef('Ship · pl-12')).toBe('pl-12');
     expect(workflowRef('Eval case scoping')).toBeNull();
-  });
-
-  it('says how long ago', () => {
-    expect(age(NOW - 6 * 60_000, NOW)).toBe('6m ago');
-    expect(age(NOW, NOW)).toBe('just now');
   });
 });
 
