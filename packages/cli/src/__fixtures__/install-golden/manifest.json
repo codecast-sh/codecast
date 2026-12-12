@@ -193,11 +193,11 @@
     "stdout": "* Orchestration — updated in ~/.claude/skills/, ~/.claude/agents/, and ~/.claude/settings.json (hooks)\n",
     "wroteClaudeMd": false,
     "otherFiles": {
-      ".claude/agents/critic.md": "bd99e7786ce5b525",
-      ".claude/agents/implementer.md": "952adc7a9e5ec50d",
-      ".claude/agents/reviewer.md": "ed6462a9e2f2f8d9",
+      ".claude/agents/critic.md": "b8fbb0d1e8278748",
+      ".claude/agents/implementer.md": "12acc72bac0c5957",
+      ".claude/agents/reviewer.md": "56cda477caf3c12f",
       ".claude/settings.json": "d3b7568f317c3f0f",
-      ".claude/skills/codecast-orchestrate/SKILL.md": "f00c9f7df4a39924",
+      ".claude/skills/codecast-orchestrate/SKILL.md": "627ed8dd6c1f6de8",
       ".codecast/orchestration/scripts/agent-complete.sh": "02834fb294e9cb68",
       ".codecast/orchestration/scripts/reground.sh": "0032a90b8d285b09"
     }
@@ -229,7 +229,7 @@
       ".claude/skills/cast-pickup/SKILL.md": "2d52de61a84e9eda",
       ".claude/skills/cast-plan/SKILL.md": "76010f0efab8ed03",
       ".claude/skills/cast-research/SKILL.md": "d2e0b79a7994edb4",
-      ".claude/skills/cast-rethink/SKILL.md": "4a911ffb2d682a85",
+      ".claude/skills/cast-rethink/SKILL.md": "2d61fc8398540846",
       ".claude/skills/cast-review/SKILL.md": "cd57a6e1b6ccde85",
       ".claude/skills/cast-second-opinion/SKILL.md": "6712e76233059c8f",
       ".claude/skills/cast-ship/SKILL.md": "f37c5f8151f3f669",
