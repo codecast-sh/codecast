@@ -12,7 +12,10 @@ function knownWork(input: PriorityPassInput): { tasks: Set<string>; plans: Set<s
   const plans = new Set<string>();
   for (const p of input.priorities) {
     for (const t of p.tasks) tasks.add(t.short_id);
-    for (const pl of p.plans) plans.add(pl.short_id);
+    for (const pl of p.plans) {
+      plans.add(pl.short_id);
+      for (const t of pl.critical ?? []) tasks.add(t.short_id);
+    }
   }
   for (const s of input.sessions) {
     for (const t of s.tasks) tasks.add(t.short_id);

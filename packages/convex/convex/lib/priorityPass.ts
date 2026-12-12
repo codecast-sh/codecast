@@ -48,6 +48,8 @@ export const PRIORITY_PASS_CAPS = {
   /** The tasks listed under one existing priority (open ones first, done ones cut first), and its plans. */
   tasks_per_priority: 30,
   plans_per_priority: 10,
+  /** The open critical tasks listed under one linked plan, newest first. */
+  plan_critical_tasks: 8,
   /** A priority done or quiet for longer than this is left out of the prompt. */
   finished_days: 30,
   /** Calls in the window, newest kept, and how much of each the prompt holds. */
@@ -84,8 +86,8 @@ export type PassLinkedTask = PassTask & { by: PriorityLinkBy };
 /** A plan as a session shows it. */
 export type PassPlanRef = { short_id: string; title: string; status: string };
 
-/** A plan a priority links, with how many of its tasks are done. */
-export type PassPlan = PassPlanRef & { by: PriorityLinkBy; done: number; total: number };
+/** A plan a priority links, with how many of its tasks are done and its open critical tasks (urgent or high, newest first), which count on the priority's critical path. */
+export type PassPlan = PassPlanRef & { by: PriorityLinkBy; done: number; total: number; critical?: PassTask[] };
 
 /** session: the person's own work; role: a standing role's seat. Workers never reach the pass (passInputs). */
 export type PassSessionKind = "session" | "role";
@@ -197,7 +199,7 @@ Keeping the list:
 What a priority holds:
 - sessions: each session that belongs to the priority, by session id. A session belongs to at most one priority.
 - tasks: each task that is part of the result, by task short id, with critical true or false. Critical tasks are the 80/20 that makes the result land, usually 2 to 6 of them; every other task is polish. A task's priority shown as "set by a person" keeps its tier whatever you return. A canceled task is gone: never link or propose it again under its own name or a similar one.
-- plans: each plan whose work is part of the result, by plan short id.
+- plans: each plan whose work is part of the result, by plan short id. A plan's tasks count toward the priority, and its open critical tasks are listed under it so you can mark its leftovers not critical in tasks.
 - new_tasks: work toward the result that the input shows remains and that no task holds yet, each with a short title in the person's terms and critical true or false. At most 3 per priority per pass, and only for work the input says is still to do; never for work already done or held by a session.
 - Use only ids that appear in the input.
 
@@ -342,6 +344,7 @@ function priorityBlock(p: PassPriority, position: number | undefined): string {
   if (tasks.length) lines.push(`  Tasks: ${tasks.map(taskLine).join("; ")}${moreTasks ? `; and ${moreTasks} more` : ""}`);
   const plans = p.plans.slice(0, c.plans_per_priority);
   if (plans.length) lines.push(`  Plans: ${plans.map((pl) => `${pl.short_id} "${clip(pl.title, 160)}" (${pl.status}, ${pl.done} of ${pl.total} tasks done)`).join("; ")}`);
+  for (const pl of plans) if (pl.critical?.length) lines.push(`  Open critical tasks of ${pl.short_id}: ${pl.critical.slice(0, c.plan_critical_tasks).map(taskLine).join("; ")}`);
   const newest = [...p.sessions].sort((a, b) => b.last_active - a.last_active).slice(0, c.sessions_per_priority);
   const more = p.sessions.length - newest.length;
   if (newest.length) lines.push(`  Sessions: ${newest.map((s) => `${s.id} "${clip(s.title, 120)}"${s.by_person ? " placed by the person" : s.linked_by ? ` ${placedBy(s.linked_by).toLowerCase()}` : ""}`).join("; ")}${more ? `; and ${more} older` : ""}`);

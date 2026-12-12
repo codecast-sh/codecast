@@ -18,6 +18,8 @@ import { notMaterial } from "./lib/priorityFixSessions";
 import { isWorker, personTyped } from "./lib/priorityPassSchedule";
 import { refsOf } from "./lib/priorityRefs";
 import { isRunLog, parseRoomKey } from "@codecast/shared/contracts";
+import { isCriticalTask } from "@codecast/shared/contracts/priorities";
+import { PLAN_TASKS_READ } from "./lib/priorityLinks";
 import { vendorRefusalFromDb } from "./lib/vendorGuard";
 import { PRIORITY_PASS_CAPS, type PassCall, type PassCorrection, type PassLinkedTask, type PassPlan, type PassPlanRef, type PassPriority, type PassSession, type PassTask, type PassUnfiled, type PriorityPassInput } from "./lib/priorityPass";
 import { passMayTier } from "./lib/priorityTaskTier";
@@ -533,7 +535,9 @@ const LINKED_PLANS_READ = PRIORITY_PASS_CAPS.plans_per_priority;
  * What a priority links, as the pass reads it: its tasks (canceled ones too,
  * so the pass never proposes them again), each with its own priority and, for
  * an open one, whether a person chose that priority; and its plans with their
- * progress. Only rows in the pass's workspace.
+ * progress and their open critical tasks, which count on its critical path
+ * (linkedTasks reads as many of a plan's tasks). Only rows in the pass's
+ * workspace.
  */
 async function linkedWork(ctx: { db: any }, p: Doc<"priorities">, workspace: string): Promise<{ tasks: PassLinkedTask[]; plans: PassPlan[] }> {
   const refs = refsOf(p);
@@ -547,7 +551,14 @@ async function linkedWork(ctx: { db: any }, p: Doc<"priorities">, workspace: str
   for (const ref of refs.filter((r) => r.kind === "plan").slice(-LINKED_PLANS_READ)) {
     const plan: Doc<"plans"> | null = await ctx.db.query("plans").withIndex("by_short_id", (q: any) => q.eq("short_id", ref.id)).first();
     if (!plan || plan.workspace !== workspace) continue;
-    plans.push({ short_id: ref.id, title: plan.title, status: plan.status, by: ref.by, done: plan.progress?.done ?? 0, total: plan.progress?.total ?? plan.task_ids?.length ?? 0 });
+    const planTasks: Doc<"tasks">[] = await ctx.db.query("tasks").withIndex("by_plan_id", (q: any) => q.eq("plan_id", plan._id)).order("desc").take(PLAN_TASKS_READ);
+    const critical: PassTask[] = [];
+    for (const t of planTasks) {
+      if (critical.length >= PRIORITY_PASS_CAPS.plan_critical_tasks) break;
+      if (t.workspace !== workspace || t.status === "done" || !isCriticalTask(t)) continue;
+      critical.push({ short_id: t.short_id, title: t.title, status: t.status, priority: t.priority, ...(await fixedFor(ctx, t, p.user_id)) });
+    }
+    plans.push({ short_id: ref.id, title: plan.title, status: plan.status, by: ref.by, done: plan.progress?.done ?? 0, total: plan.progress?.total ?? plan.task_ids?.length ?? 0, ...(critical.length ? { critical } : {}) });
   }
   return { tasks, plans };
 }

@@ -7,7 +7,10 @@
 // holds only what `show` alone returns: the owner's corrections, which closed
 // sessions shipped (one read each, so only `show` asks), and the full items
 // where the list row's are partial (a row past the list's link caps, a
-// teammate's cut short). A priority the list does not hold (another
+// teammate's cut short). Those full items are the priority's one home for
+// its items while a page or card holds the answer live, the list row's
+// partial ones otherwise (lib/priorities itemsHome): the list and the page
+// read the same home and a write paints only there. A priority the list does not hold (another
 // workspace's, a teammate's past the list's cap) keeps its row as `base` on
 // the detail row, its only home. Imported by the phone too, so it reaches
 // nothing DOM-only.
@@ -96,6 +99,12 @@ function withFullItems(raw: PriorityRow, items: PriorityItem[], ranked: Priority
     fulls.set(raw, kept);
   }
   return withLiveTasks(kept.out, tasks);
+}
+
+/** A list row as the list draws it: its items read from their home (the detail's full ones while a page holds them, else its own), the store's task rows laid over. */
+export function withHomeItems(raw: PriorityRow, details: Record<string, PriorityDetailRow> | undefined, tasks: TaskRows): PriorityRow {
+  const items = details?.[String(raw._id)]?.items;
+  return items ? withFullItems(raw, items, undefined, tasks) : withLiveTasks(raw, tasks);
 }
 
 /** A priority by `pri-N` or _id from the store's state, as every surface reads it. */
