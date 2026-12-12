@@ -19,7 +19,7 @@ import { personTyped } from "./lib/priorityPassSchedule";
 import { isRunLog, parseRoomKey } from "@codecast/shared/contracts";
 import { vendorRefusalFromDb } from "./lib/vendorGuard";
 import { PRIORITY_PASS_CAPS, type PassCall, type PassCorrection, type PassLinkedTask, type PassPlan, type PassPlanRef, type PassPriority, type PassSession, type PassTask, type PassUnfiled, type PriorityPassInput } from "./lib/priorityPass";
-import { personChosePriority } from "./lib/priorityTaskTier";
+import { passMayTier } from "./lib/priorityTaskTier";
 
 export const DAY = 86_400_000;
 export const MINUTE = 60_000;
@@ -543,8 +543,9 @@ async function linkedWork(ctx: { db: any }, p: Doc<"priorities">, workspace: str
   for (const ref of refs.filter((r) => r.kind === "task").slice(-LINKED_TASKS_READ)) {
     const t: Doc<"tasks"> | null = await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", ref.id)).first();
     if (!t || t.workspace !== workspace) continue;
-    const open = t.status !== "done" && t.status !== "dropped";
-    tasks.push({ short_id: t.short_id, title: t.title, status: t.status, priority: t.priority, by: ref.by, ...(open && (await personChosePriority(ctx, t)) ? { person_chose: true } : {}) });
+    // Shown as a person's choice wherever the pass may not change it: chosen by a person here, in Linear or GitHub, or a teammate's.
+    const held = t.status !== "dropped" && !(await passMayTier(ctx, t, p.user_id));
+    tasks.push({ short_id: t.short_id, title: t.title, status: t.status, priority: t.priority, by: ref.by, ...(held ? { person_chose: true } : {}) });
   }
   const plans: PassPlan[] = [];
   for (const ref of refs.filter((r) => r.kind === "plan").slice(-LINKED_PLANS_READ)) {
@@ -685,7 +686,7 @@ export const passInputs = internalQuery({
           // Filed here from another workspace: it stays, but the pass never reads it, so nothing of that workspace's
           // reaches this priority's title or summary, which this workspace's teammates read.
           continue;
-        } else if (String(c.user_id) === String(args.user_id) && readable.length < PRIORITY_PASS_CAPS.sessions_per_priority && (await mayRead(c))) readable.push(c);
+        } else if (String(c.user_id) === String(args.user_id) && !isWorker(c) && readable.length < PRIORITY_PASS_CAPS.sessions_per_priority && (await mayRead(c))) readable.push(c);
       }
       // Named one at a time: whether a name must be longer depends on those named before it.
       const sessionsOf: PassPriority["sessions"] = [];

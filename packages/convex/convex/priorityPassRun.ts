@@ -28,7 +28,7 @@ import { sessionVisibility, type SessionVisibility } from "./lib/prioritySession
 import { passOn, personTyped } from "./lib/priorityPassSchedule";
 import { askRerun } from "./lib/priorityClassifierHook";
 import { addRefs, linkedTasks, refsOf, settleStatus } from "./lib/priorityLinks";
-import { personChosePriority, tierPriority } from "./lib/priorityTaskTier";
+import { passMayTier, tierPriority } from "./lib/priorityTaskTier";
 import { patchTask } from "./lib/taskWrite";
 import { bySystem, recordTaskChange } from "./lib/taskHistory";
 import { createTaskAs } from "./tasks";
@@ -36,7 +36,7 @@ import { appendCallItems, callIdOf, type StoredCallItem } from "./lib/priorityCa
 import { PRIORITY_PASS_CAPS, PRIORITY_PASS_MODEL, mergePriorities, priorityPassRequest, sameTitle, unfiledGist, type MergePlan, type PriorityLinks, type PriorityPassInput, type PriorityWrite } from "./lib/priorityPass";
 import { moveMergedSessionsNow, sessionMover } from "./priorityPassSessions";
 import { parsePriorityPassOutput } from "./lib/priorityPassParse";
-import { PRIORITY_NEW_TASKS_MAX, type PriorityLinkRef } from "@codecast/shared/contracts/priorities";
+import { PRIORITY_NEW_TASKS_MAX, personHeld, type PriorityLinkRef } from "@codecast/shared/contracts/priorities";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { DAY, LATE_MARGIN_MS, MINUTE, RESERVATION_TTL_MS, cursorFor, filedAcrossFrom, firstAfter, inWorkspace, strayFrom, recentRuns, type PassInputs } from "./priorityPassInputs";
 
@@ -412,15 +412,17 @@ function taskWorkspace(workspace: string): { workspace: "team"; team_id: Id<"tea
 /**
  * One priority's links from a pass (lib/priorityPass linkWork): its tasks and
  * plans in its workspace as refs by "pass" (one already there keeps who linked
- * it), each open task's own priority set by the tier the reply gave it unless
- * a person chose it (lib/priorityTaskTier), and the new tasks, made for the
+ * it), each task's own priority (done ones too, never a canceled one) set by
+ * the tier the reply gave it where the pass may (lib/priorityTaskTier
+ * passMayTier), and the new tasks, made for the
  * person, high when critical and medium otherwise, unless the priority holds a
  * task with that title already. Never a task's title, description or status.
- * Then its linked tasks settle its status. Returns how many tasks it made.
+ * Then its linked tasks settle its status. Nothing for a priority the person
+ * holds (personHeld). Returns how many tasks it made.
  */
 async function writeLinks(ctx: MutationCtx, userId: Id<"users">, priorityId: Id<"priorities"> | null, links: PriorityLinks): Promise<number> {
   const row: Doc<"priorities"> | null = priorityId ? await ctx.db.get(priorityId) : null;
-  if (!row || row.status === "merged") return 0;
+  if (!row || row.status === "merged" || personHeld(row)) return 0;
   const refs: PriorityLinkRef[] = [];
   const have = new Set((await linkedTasks(ctx, row)).map((t) => sameTitle(t.title)));
   for (const { id, critical } of links.tasks) {
@@ -429,7 +431,7 @@ async function writeLinks(ctx: MutationCtx, userId: Id<"users">, priorityId: Id<
     refs.push({ kind: "task", id, by: "pass" });
     have.add(sameTitle(task.title));
     const priority = tierPriority(task.priority, critical);
-    if (!priority || task.status === "done" || task.status === "dropped" || (await personChosePriority(ctx, task))) continue;
+    if (!priority || task.status === "dropped" || !(await passMayTier(ctx, task, row.user_id))) continue;
     await patchTask(ctx, task, { priority, updated_at: Date.now() });
     await recordTaskChange(ctx, task._id, bySystem, [["priority", task.priority, priority]]);
   }

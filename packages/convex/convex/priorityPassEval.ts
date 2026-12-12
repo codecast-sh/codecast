@@ -133,7 +133,7 @@ export function applyPlanInMemory(state: EvalState, plan: MergePlan, input: Prio
       if (!task) continue;
       const had = p.tasks.find((t) => t.short_id === id);
       const tier = tierPriority(task.priority, critical);
-      if (tier && !had?.person_chose && task.status !== "done" && task.status !== "dropped") task.priority = tier;
+      if (tier && !had?.person_chose && task.status !== "dropped") task.priority = tier;
       if (!had) p.tasks.push({ ...task, by: "pass" });
     }
     for (const id of l.plans) {

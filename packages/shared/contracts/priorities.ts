@@ -163,8 +163,11 @@ export function criticalPath(tasks: readonly PathTask[]): CriticalPath {
  * or their reopening of one the path marked done). The server writes it
  * (convex lib/priorityLinks settleStatus).
  */
+/** A priority the person set aside or set the status of themselves: the pass links nothing new to it, makes no task for it and re-tiers none of its tasks, and its tasks never move its status. */
+export const personHeld = (p: { status: string; status_set_by?: string | null }): boolean => p.status === "set_aside" || p.status_set_by === "person";
+
 export function pathStatus(p: { status: string; status_set_by?: string | null }, path: Pick<CriticalPath, "done" | "total">): "done" | "active" | null {
-  if (p.status === "set_aside" || p.status === "merged" || p.status_set_by === "person") return null;
+  if (p.status === "merged" || personHeld(p)) return null;
   if (path.total > 0 && path.done === path.total) return p.status === "done" ? null : "done";
   return p.status === "done" && path.done < path.total ? "active" : null;
 }
