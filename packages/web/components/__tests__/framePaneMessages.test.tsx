@@ -73,7 +73,7 @@ test("a pane gesture from the framed page lands on this window's stage", async (
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  // The frame is a stage leaf: an Option-click inside it must focus that leaf
+  // The frame is a stage leaf: a Shift-click inside it must focus that leaf
   // before splitting, since the click never reached the cell's pointer-down
   // focus — otherwise "the other pane" was this pane, and it got replaced.
   const pane = { tabId: "t1", pathname: "/browser", params: {}, searchParams: new URLSearchParams(), isActive: true, leafId: "leaf-frame" };

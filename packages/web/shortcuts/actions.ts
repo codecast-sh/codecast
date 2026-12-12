@@ -32,7 +32,7 @@ import { checkMilestone } from "../tips/useTips";
 import { menuVerb, noteKeyboardNavigation, noteRowVerbActed, rowVerbIds, watchHoverTarget } from "../lib/hoverTarget";
 import { animatedCloseSessions, animatedHideSessions, fileSessionsAsRest, toggleSessionsLikeFirst } from "../store/undoActions";
 import { switchToWorkbench, sortedWorkbenches } from "../lib/workbenchSwitch";
-import { nextFromSessionPane, openSessionInSessionPane, sessionPaneLeaf } from "../lib/stage";
+import { nextInPinnedStage, openSessionInPinnedStage, pinnedStageTarget } from "../lib/stage";
 
 // The session a per-session chord (stash/kill/defer/pin/rename/label) acts on:
 // the row the user sees highlighted. The fleet board's drill-in overlay wins
@@ -78,12 +78,12 @@ export function rowVerbTarget(
   return ids.length ? { ids, advance: ids.length === 1 && ids[0] === focused } : null;
 }
 
-// Ctrl+J/K has just moved the store's pointer: an inbox session pane on a
-// split stage takes focus showing where it landed.
-function focusInboxSessionPane() {
+// Ctrl+J/K has just moved the store's pointer: on a stage with a pinned pane,
+// the pane beside it shows where it landed.
+function showPointerInPinnedStage() {
   const s = useInboxStore.getState();
   const id = s.viewingDismissedId ?? s.currentSessionId;
-  if (id) openSessionInSessionPane(id);
+  if (id) openSessionInPinnedStage(id);
 }
 
 // Every input to focusedActionSessionId, whichever page it is read on.
@@ -144,12 +144,12 @@ export function useGlobalShortcutActions() {
 
   useShortcutAction('session.next', useCallback(() => {
     const store = useInboxStore.getState();
-    const next = nextFromSessionPane(1);
+    const next = nextInPinnedStage(1);
     if (next !== undefined) {
       if (next) openSession(next);
-    } else if (isOnInboxPage || sessionPaneLeaf()) {
+    } else if (isOnInboxPage || pinnedStageTarget()) {
       store.navigateDown();
-      focusInboxSessionPane();
+      showPointerInPinnedStage();
     } else {
       const ordered = store.visualOrder();
       if (ordered.length === 0) return;
@@ -162,12 +162,12 @@ export function useGlobalShortcutActions() {
 
   useShortcutAction('session.prev', useCallback(() => {
     const store = useInboxStore.getState();
-    const next = nextFromSessionPane(-1);
+    const next = nextInPinnedStage(-1);
     if (next !== undefined) {
       if (next) openSession(next);
-    } else if (isOnInboxPage || sessionPaneLeaf()) {
+    } else if (isOnInboxPage || pinnedStageTarget()) {
       store.navigateUp();
-      focusInboxSessionPane();
+      showPointerInPinnedStage();
     } else {
       const ordered = store.visualOrder();
       if (ordered.length === 0) return;

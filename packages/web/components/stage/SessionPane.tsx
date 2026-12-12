@@ -29,11 +29,14 @@ const noop = () => {};
 
 export const SessionPane = memo(function SessionPane({
   sessionId,
+  leafId,
   onClose,
   onExpand,
   targetMessageId,
 }: {
   sessionId: string;
+  /** The split pane it fills, so its header's controls can pin it. */
+  leafId?: string;
   onClose?: () => void;
   onExpand?: () => void;
   /** A `#msg-<id>` deep link: the pane opens scrolled to that message. */
@@ -60,8 +63,8 @@ export const SessionPane = memo(function SessionPane({
   // Stable, so the memoized conversation below holds across this pane's renders.
   const onSendAndDismiss = useCallback(() => animatedHideSession(sessionId, "stash"), [sessionId]);
   const headerEnd = useMemo(
-    () => (onClose || onExpand ? <PaneControls onExpand={onExpand} onClose={onClose} /> : undefined),
-    [onClose, onExpand],
+    () => (onClose || onExpand ? <PaneControls leafId={leafId} onExpand={onExpand} onClose={onClose} /> : undefined),
+    [leafId, onClose, onExpand],
   );
   if (!session) {
     if (!killed && missing !== null) return <ConversationPlaceholder id={sessionId} />;

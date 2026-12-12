@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore } from "@/store/inboxStore";
-import { besideLeafId, leavesOf } from "@/store/stageSplit";
+import { leavesOf } from "@/store/stageSplit";
 // The split target is served by the stage, which registers itself on load.
 import "@/lib/stage";
 import {
@@ -25,10 +25,10 @@ describe("openTargetForClick", () => {
     expect(openTargetForClick({ button: 0, ctrlKey: true })).toBe("tab");
     expect(openTargetForClick({ button: 1 })).toBe("tab");
     expect(openTargetForClick({ button: 0, metaKey: true, shiftKey: true })).toBe("window");
-    // Shift alone is not ours; Option alone splits the stage, Option with
-    // any other modifier (or a middle click) is nobody's gesture.
-    expect(openTargetForClick({ button: 0, shiftKey: true })).toBeNull();
-    expect(openTargetForClick({ button: 0, altKey: true })).toBe("split");
+    // Shift alone opens a new pane; Option, alone or with anything, is
+    // nobody's gesture.
+    expect(openTargetForClick({ button: 0, shiftKey: true })).toBe("split");
+    expect(openTargetForClick({ button: 0, altKey: true })).toBeNull();
     expect(openTargetForClick({ button: 0, metaKey: true, altKey: true })).toBeNull();
     expect(openTargetForClick({ button: 0, shiftKey: true, altKey: true })).toBeNull();
     expect(openTargetForClick({ button: 1, altKey: true })).toBeNull();
@@ -110,7 +110,7 @@ describe("divertNavigation", () => {
     expect(opened).toEqual(["/conversation/jx7abc#msg-m1"]);
   });
 
-  it("Option-click opens the path as a pane beside the stage", async () => {
+  it("Shift-click opens the path in a new pane, which takes focus", async () => {
     (globalThis as any).window.innerWidth = 1400;
     beginClickIntent("split");
     expect(divertNavigation("/tasks/ct-1")).toBe(true);
@@ -119,10 +119,8 @@ describe("divertNavigation", () => {
     expect(tabs).toHaveLength(1); // no new tab: the view split instead
     const leaves = tabs[0].layout ? leavesOf(tabs[0].layout) : [];
     expect(leaves.map((l) => l.path)).toEqual(["/inbox", "/tasks/ct-1"]);
-    // The beside pane is the tab's one stable target and opens unfocused: the
-    // page the reader clicked in keeps focus, its path and its URL.
-    expect(leaves[1].id).toBe(besideLeafId("tab_1"));
-    expect(tabs[0].focusedLeafId).toBe(leaves[0].id);
+    // Focus follows what opened.
+    expect(tabs[0].focusedLeafId).toBe(leaves[1].id);
   });
 
   it("a session link splits in as the conversation itself, not an inbox around it", async () => {
@@ -134,7 +132,7 @@ describe("divertNavigation", () => {
     expect(layout && leavesOf(layout).map((l) => l.path)).toEqual(["/inbox", "/conversation/jx7abc"]);
   });
 
-  it("Option-click on a stage too narrow to split navigates the tab instead", async () => {
+  it("Shift-click on a stage too narrow to split navigates the tab instead", async () => {
     (globalThis as any).window.innerWidth = 800;
     beginClickIntent("split");
     expect(divertNavigation("/tasks/ct-1")).toBe(true);
@@ -175,22 +173,45 @@ describe("capture listener", () => {
   });
 
   // Owns: whether the click lands inside a [data-owns-modifier-click] subtree.
-  const optionClick = (owns: boolean) => onClick!({
+  const shiftClick = (owns: boolean) => onClick!({
     button: 0,
-    altKey: true,
+    shiftKey: true,
     target: { closest: (sel: string) => (sel === "[data-owns-modifier-click]" && owns ? {} : null) },
     preventDefault() {},
   });
 
-  it("arms a split for an Option-click on an ordinary row", () => {
-    optionClick(false);
+  it("arms a new pane for a Shift-click on an ordinary row", () => {
+    shiftClick(false);
     expect(pendingOpenTarget()).toBe("split");
   });
 
-  it("leaves an Option-click inside a subtree that owns it unarmed", () => {
-    // A label chip's Option-click excludes the label; the focus move that
-    // follows must navigate in place, not open a pane.
-    optionClick(true);
+  it("leaves a Shift-click inside a subtree that owns it unarmed", () => {
+    // A label chip's modifier click is its own; the focus move that follows
+    // must navigate in place, not open a pane.
+    shiftClick(true);
+    expect(pendingOpenTarget()).toBeNull();
+    expect(divertSessionOpen("s_top")).toBe(false);
+  });
+
+  it("stops an Option-click on an in-app link, which the browser would download, and arms nothing", () => {
+    let prevented = false;
+    const anchor = { getAttribute: (k: string) => (k === "href" ? "/tasks/ct-1" : null), target: "", hasAttribute: () => false };
+    onClick!({
+      button: 0,
+      altKey: true,
+      target: { closest: (sel: string) => (sel === "a[href]" ? anchor : null) },
+      preventDefault() { prevented = true; },
+    });
+    expect(prevented).toBe(true);
+    expect(pendingOpenTarget()).toBeNull();
+  });
+});
+
+describe("filter chips own their modifier clicks", () => {
+  it("a Shift-click on a chip filters and disarms the new-pane intent", async () => {
+    const { clickProjectChip } = await import("../store/chipFilterClicks");
+    beginClickIntent("split");
+    clickProjectChip("codecast", null, false, true);
     expect(pendingOpenTarget()).toBeNull();
     expect(divertSessionOpen("s_top")).toBe(false);
   });

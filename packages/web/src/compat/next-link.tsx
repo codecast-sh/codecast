@@ -2,7 +2,7 @@ import { Link as RRLink, useNavigate } from "react-router";
 import { forwardRef, useCallback, type AnchorHTMLAttributes, type ReactNode } from "react";
 import { interceptSettingsNav, shouldUseTabRouting, tabNavigate } from "./tabRouting";
 import { divertNavigation } from "@/lib/openIntent";
-import { openLinkInSessionPane } from "@/lib/stage";
+import { openInPinnedStage } from "@/lib/stage";
 
 interface LinkProps extends Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href"> {
   href: string;
@@ -39,9 +39,8 @@ const Link = forwardRef<HTMLAnchorElement, LinkProps>(
       // entry (back/forward traversable) unless the caller asked to replace.
       if (shouldUseTabRouting(href)) {
         e.preventDefault();
-        // A session link in a pane beside the session pane (priorities beside
-        // a conversation) opens there; the pane it was clicked in stays put.
-        if (!replace && openLinkInSessionPane(href)) return;
+        // A link followed from a pinned pane opens beside it (lib/stage).
+        if (!replace && openInPinnedStage(href)) return;
         tabNavigate(href, replace ? "replace" : "push");
       }
     }, [href, onClick, replace, navigate]);

@@ -4,13 +4,14 @@
 //   Cmd/Ctrl-click, middle-click   → new in-app tab, opened in the BACKGROUND
 //                                    and mounted hidden so it is warm on switch
 //   Cmd/Ctrl-Shift-click           → detached OS window
-//   Option/Alt-click               → a pane beside what's on stage (lib/stage)
+//   Shift-click                    → a new pane on the stage (lib/stage)
+//   Option/Alt-click               → nothing (stopped: the browser would
+//                                    download the link target)
 //
 // The tab and window gestures are DESKTOP ONLY: on the web the browser keeps
 // its own Cmd-click (a real browser tab), by decision; the shell has no browser
-// tabs, so the app's tab strip and OS windows take that role. The split gesture
-// runs everywhere: the browser's own Alt-click downloads the link target, which
-// is never what an in-app route means.
+// tabs, so the app's tab strip and OS windows take that role. The pane gesture
+// runs everywhere, in place of the browser's Shift-click (a new window).
 //
 // Object links reach navigation through a handful of chokepoints, not through
 // their hundreds of call sites: anchors rendered by the `Link` shim, the
@@ -67,11 +68,10 @@ export function openTargetForClick(e: {
   button?: number;
 }): OpenTarget | null {
   if (e.button !== undefined && e.button !== 0 && e.button !== 1) return null;
-  // Option alone splits; Option with any other modifier is nobody's gesture.
-  if (e.altKey) return e.metaKey || e.ctrlKey || e.shiftKey || e.button === 1 ? null : "split";
+  if (e.altKey) return null;
   if (e.button === 1) return "tab";
-  if (!(e.metaKey || e.ctrlKey)) return null;
-  return e.shiftKey ? "window" : "tab";
+  if (e.metaKey || e.ctrlKey) return e.shiftKey ? "window" : "tab";
+  return e.shiftKey ? "split" : null;
 }
 
 /** Arm the intent for the click being dispatched now. Cleared on the next
@@ -159,8 +159,6 @@ export function openIn(target: OpenTarget, path: string): void {
     // from inside a store action's draft. When the stage can't take a pane
     // (narrow window, pane cap, a route with no pane form) the click still
     // means "go there": navigate the tab instead of dropping the gesture.
-    // `reuse`: one stable target pane per tab, re-pointed by each Option-click,
-    // opened unfocused so the page clicked in does not move (lib/stage).
     queueMicrotask(() => {
       if (!(splitOpener?.(path) ?? false)) goHere(path);
     });
@@ -218,7 +216,7 @@ export function navigateHere(path: string): void {
  *
  * The split fallback cannot go through `navigateHere`: by the time its
  * microtask runs, the click has been marked consumed, so `divertNavigation`
- * answers "already handled" and the navigation is dropped. An Option-click on
+ * answers "already handled" and the navigation is dropped. A Shift-click on
  * a stage too narrow to split then did nothing at all.
  */
 function goHere(path: string): void {
@@ -273,7 +271,13 @@ export const OWNS_MODIFIER_CLICK = { "data-owns-modifier-click": "" } as const;
 
 function onCaptureClick(e: MouseEvent): void {
   const target = openTargetForClick(e);
-  if (!target) return;
+  if (!target) {
+    // Option-click is no gesture of ours, and the browser's own downloads the
+    // link target: on an in-app link it does nothing.
+    const a = e.altKey ? ((e.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null) : null;
+    if (a && anchorAppPath(a) && !(e.target as Element).closest?.("[data-owns-modifier-click]")) e.preventDefault();
+    return;
+  }
   if (target !== "split" && !isDesktop()) return; // the browser's own tab gestures
 
   const el = e.target as Element | null;
