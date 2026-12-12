@@ -13,7 +13,7 @@ import { toast } from "sonner";
 import { ContextMenu, CtxItem, CtxSeparator, useContextMenu } from "./ui/context-menu";
 import { useEventListener } from "../hooks/useEventListener";
 import { anchorAppPath, navigateHere, openIn } from "../lib/openIntent";
-import { besideLabel, canOpenBeside } from "../lib/stage";
+import { canOpenBeside } from "../lib/stage";
 import { isDesktop } from "../lib/desktop";
 import { copyToClipboard, shareOrigin } from "../lib/utils";
 import { sessionsLinkForAppPath, type SessionsLink } from "../lib/sessionSearchLinks";
@@ -38,7 +38,7 @@ export function OpenLinkItems({ href, openLabel = "Open" }: { href: string; open
     <>
       <CtxItem icon={ExternalLink} onSelect={() => navigateHere(href)}>{openLabel}</CtxItem>
       {canOpenBeside() && (
-        <CtxItem icon={Columns2} onSelect={() => openIn("split", href)}>{besideLabel()}</CtxItem>
+        <CtxItem icon={Columns2} onSelect={() => openIn("split", href)}>Open in new pane</CtxItem>
       )}
       <CtxItem icon={PanelTop} onSelect={() => openIn("tab", href)}>Open in new tab</CtxItem>
       <CtxItem icon={AppWindow} onSelect={() => desktop ? openIn("window", href) : window.open(href, "_blank")}>

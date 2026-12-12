@@ -196,7 +196,7 @@ const PATCH_ONLY_ACTIONS = new Set([
   "setIsolatedWorktreeMode", "setNavCollapsed", "setPagination", "setRecentProjects",
   "setSessionCharacter", "setSessionCharacters", "setSessionRest", "setViewingDismissedId",
   "snoozeSession", "stageCloseLeaf", "stageExpandLeaf", "stageFocusLeaf",
-  "stageInsertLeaf", "stageMoveLeaf", "stageSetLeafPath", "stageSetSizes",
+  "stageInsertLeaf", "stageMoveLeaf", "stageSetLeafPath", "stageSetLeafPinned", "stageSetSizes",
   "switchTab", "toggleBucketFilterTerm", "toggleCollapsedSection",
   "toggleFavorite", "toggleProjectFilterTerm", "toggleSidePanel", "touchMru",
   "updateClientDismissed", "updateSessionProject", "updateTab", "wakeSnoozedSession",

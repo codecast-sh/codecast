@@ -1,4 +1,5 @@
 import { useInboxStore, chipBucketFilters, chipProjectFilters } from "./inboxStore";
+import { endClickIntent } from "../lib/openIntent";
 
 // ONE gesture table for every term of the filter, a label or any project-axis
 // kind, on every surface that names one (the Filter menu, a session card):
@@ -16,6 +17,10 @@ function clickTerm(
   set: (id: string | null, exclude?: boolean) => void,
   toggle: (id: string, exclude: boolean) => void,
 ) {
+  // ⇧ and ⌥ are this gesture's own, so a click armed as a new pane
+  // (lib/openIntent) is disarmed: a focus move the filter causes (off a
+  // session it just hid) navigates in place, never into a pane.
+  endClickIntent();
   if (shift) {
     toggle(id, !!alt);
     return;

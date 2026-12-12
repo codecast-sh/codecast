@@ -7,7 +7,7 @@ import { isPrewarmTab, clearPrewarmTab } from "../lib/openIntent";
 import { tabSessionId } from "../lib/tabTitle";
 import { conversationTabPath, pathLabel, tabNeedsUrlRestore } from "../lib/pathLabel";
 import { SessionPrewarm } from "./SessionPrewarm";
-import { stageRenderLayout } from "../lib/stage";
+import { stageRenderLayout, startPaneUseRecorder } from "../lib/stage";
 import { useNarrowStage } from "../hooks/useNarrowStage";
 import { useStageShortcuts } from "../hooks/useStageShortcuts";
 import { startVisitRecorder } from "../lib/visitRecorder";
@@ -97,6 +97,8 @@ export function TabContent() {
   // What this shell shows feeds recents. A window borrowing the tab shell
   // (a detached tab, an embedded pane) shows no tab of its own.
   useMountEffect(() => (borrowsTabShell() ? undefined : startVisitRecorder()));
+  // Which unpinned pane was used last: where an open goes beside a pin.
+  useMountEffect(startPaneUseRecorder);
   // And the way back (lib/navTrail): Modern's back control walks it, and
   // closing an item follows it in every style.
   useMountEffect(() => (borrowsTabShell() ? undefined : startNavTrail()));

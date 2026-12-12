@@ -10,6 +10,7 @@ import { useInboxStore } from "@/store/inboxStore";
 import { borrowsTabShell } from "@/lib/desktop";
 import { interceptSettingsNav, shouldUseTabRouting, tabNavigate } from "./tabRouting";
 import { divertNavigation } from "@/lib/openIntent";
+import { openInPinnedStage } from "@/lib/stage";
 
 /**
  * Returns the current pathname. When tabs are active, reads from the active
@@ -61,6 +62,8 @@ export function useRouter() {
           return;
         }
         if (shouldUseTabRouting(path)) {
+          // An open from outside a pane (the palette) follows a pin as a link does.
+          if (openInPinnedStage(path)) return;
           tabNavigate(path, "push", tabId, options?.state);
         } else {
           navigate(path, { state: options?.state });
