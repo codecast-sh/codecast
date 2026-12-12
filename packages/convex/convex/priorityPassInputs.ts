@@ -709,6 +709,7 @@ export const passInputs = internalQuery({
         ai_rank: p.ai_rank ?? null,
         ...(p.status_set_by ? { status_set_by: p.status_set_by } : {}),
         ...(p.snoozed_until ? { snoozed_until: p.snoozed_until } : {}),
+        ...(p.archived ? { archived: true as const } : {}),
         serves: p.serves ?? null,
         ...(await linkedWork(ctx, p, args.workspace)),
         last_active_at: p.last_active_at,
