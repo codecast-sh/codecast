@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { MAC_DAEMON_RESTART_SCRIPT, MAC_HOST_PATH, macDaemonScript } from "./provisionMac.js";
+import { macDaemonScript } from "./provisionMac.js";
 
 // The host scripts run here under bash with stand-ins first on MAC_HOST_PATH
 // ($HOME/.local/bin). Each records its argv in $HOME/log, and launchctl answers
@@ -128,44 +128,78 @@ describe("macDaemonScript", () => {
   });
 });
 
-describe("MAC_DAEMON_RESTART_SCRIPT", () => {
-  // A kickstart without -k, once the old process is gone, and no bootout.
-  const KICKSTART_ONLY = ["sudo -n launchctl kickstart gui/502/sh.codecast.daemon", "launchctl kickstart gui/502/sh.codecast.daemon"];
+describe("macDaemonScript with restart (cast hosts update --restart)", () => {
+  const restart = macDaemonScript({ user: "codecast" }, { restart: true });
+  const KICKSTART = "launchctl kickstart gui/502/sh.codecast.daemon";
   const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  // Never the whole job down: no kickstart -k, no bootout of the login-session job, no cast stop.
+  const takesJobDown = (log: string[]) => log.some((line) => line.includes("kickstart -k") || line.includes("bootout gui") || line.startsWith("cast stop"));
 
   // The daemon is launchd's child on a Mac, reaped the moment it dies. A child
   // of this test would stay a zombie while spawnSync blocks, so the stand-in
   // is orphaned to init, and each wait in the script lasts a real 0.1 s.
-  function restartWith(daemon: string) {
-    const home = fakeHost([]);
+  function restartWith(daemon: string, state = ["gui", "agent", "agent-running"]) {
+    const home = fakeHost(state);
     fs.writeFileSync(path.join(home, ".local", "bin", "sleep"), `#!/bin/sh\necho "sleep $*" >> "$HOME/log"\nexec /bin/sleep 0.1\n`, { mode: 0o755 });
     fs.mkdirSync(path.join(home, ".codecast"), { recursive: true });
     const pid = Number(spawnSync("/bin/sh", ["-c", `(${daemon}) >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }).stdout.trim());
     fs.writeFileSync(path.join(home, ".codecast", "daemon.pid"), String(pid));
-    const r = runOn(home, `${MAC_HOST_PATH}\n${MAC_DAEMON_RESTART_SCRIPT}`);
-    return { r, pid, waits: r.log.filter((line) => line.startsWith("sleep")).length, kicks: r.log.filter((line) => !line.startsWith("sleep")) };
+    const r = runOn(home, restart);
+    return { r, pid, waits: r.log.filter((line) => line.startsWith("sleep")).length };
   }
 
   test("stops the daemon's process, then has launchd start the job again without taking it down", () => {
-    const { r, pid, waits, kicks } = restartWith("exec /bin/sleep 300");
+    const { r, pid, waits } = restartWith("exec /bin/sleep 300");
     expect(r.status).toBe(0);
+    expect(r.stdout).toContain("MAC-DAEMON-OK");
     expect(alive(pid)).toBe(false);
     expect(waits).toBeLessThan(3);
-    expect(kicks).toEqual(KICKSTART_ONLY);
+    expect(r.log).toContain(KICKSTART);
+    expect(r.log).not.toContain("kickstart-while-alive");
+    expect(takesJobDown(r.log)).toBe(false);
+    expect(r.log.some((line) => line.startsWith("cast "))).toBe(false);
   });
 
   test("kills a daemon that ignores the stop, and kicks the job once it is gone", () => {
-    const { r, pid, waits, kicks } = restartWith("trap '' TERM; exec /bin/sleep 300");
+    const { r, pid, waits } = restartWith("trap '' TERM; exec /bin/sleep 300");
     expect(r.status).toBe(0);
     expect(alive(pid)).toBe(false);
     expect(waits).toBeGreaterThanOrEqual(10);
-    expect(kicks).toEqual(KICKSTART_ONLY);
+    expect(r.log).toContain(KICKSTART);
+    expect(r.log).not.toContain("kickstart-while-alive");
   });
 
   test("with no daemon running, only kicks the job", () => {
-    const home = fakeHost([]);
-    const r = runOn(home, `${MAC_HOST_PATH}\n${MAC_DAEMON_RESTART_SCRIPT}`);
+    const r = runOn(fakeHost(["gui", "agent", "agent-starts"]), restart);
     expect(r.status).toBe(0);
-    expect(r.log).toEqual(KICKSTART_ONLY);
+    expect(r.stdout).toContain("MAC-DAEMON-OK");
+    expect(r.log).toContain(KICKSTART);
+    expect(takesJobDown(r.log)).toBe(false);
+  });
+
+  test("moves a Mac still on the boot-time job to the login session, installing the job it lacks", () => {
+    const r = runOn(fakeHost(["gui", "sysjob", "agent-starts"]), restart);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("MAC-DAEMON-OK");
+    const bootout = at(r.log, "launchctl bootout system/sh.codecast.remote.codecast");
+    expect(bootout).toBeGreaterThan(-1);
+    expect(at(r.log, "cast setup noautostart=1 asuser=1")).toBeGreaterThan(bootout);
+    expect(r.log).not.toContain(KICKSTART);
+    expect(takesJobDown(r.log)).toBe(false);
+  });
+
+  test("reinstalls a login-session job an earlier release deleted rather than kicking a job that is not there", () => {
+    const r = runOn(fakeHost(["gui", "agent-starts"]), restart);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("MAC-DAEMON-OK");
+    expect(r.log).toContain("cast setup noautostart=1 asuser=1 marker=yes");
+    expect(r.log).not.toContain(KICKSTART);
+  });
+
+  test("with no desktop session, removes the boot-time job and reports that the daemon waits for the login", () => {
+    const r = runOn(fakeHost(["sysjob"]), restart);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("MAC-DAEMON-AT-LOGIN");
+    expect(at(r.log, "launchctl bootout system/sh.codecast.remote.codecast")).toBeGreaterThan(-1);
   });
 });

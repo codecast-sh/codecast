@@ -83,9 +83,36 @@ export type MacDaemon = "running" | "at-login";
  * logins its sessions start with. Under the boot-time system job earlier host
  * setup installed, the eval host's daemon failed every minute to store one
  * (Dec 12, 2026), so this script deletes that job.
+ *
+ * Host setup and `cast hosts update --restart` both run it, so a Mac set up
+ * with the boot-time job moves to the login session on its next update. With
+ * `restart`, a login-session job that is already loaded has its daemon
+ * stopped and is started again onto the newly installed cast. `kickstart -k`
+ * takes the job down whole and ended every session on the Mac with it
+ * (2026-10-16), and the bootout in `cast stop` takes it down the same way;
+ * stopping only the process leaves their panes running. The stop escalates as
+ * `cast stop` does, and the kickstart waits until the process is gone, because
+ * launchd holds back a KeepAlive job whose recent runs crashed.
  */
-export function macDaemonScript(host: Pick<RemoteHost, "user">): string {
+export function macDaemonScript(host: Pick<RemoteHost, "user">, opts: { restart?: boolean } = {}): string {
   const label = macServiceLabel(host.user);
+  const setup = `sudo launchctl asuser "$uid" sudo -n -H -u '${host.user}' env PATH="$PATH" CODECAST_NO_AUTOSTART=1 "$CAST_BIN" setup`;
+  const start = opts.restart
+    ? `if sudo launchctl print "gui/$uid/sh.codecast.daemon" >/dev/null 2>&1; then
+  pid=$(cat "$HOME/.codecast/daemon.pid" 2>/dev/null || true)
+  case "$pid" in ''|*[!0-9]*) ;; *)
+    kill -TERM "$pid" 2>/dev/null || true
+    for attempt in $(seq 1 ${DAEMON_STOP_SIGKILL_MS / 1000}); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+    kill -KILL "$pid" 2>/dev/null || true
+    for attempt in 1 2 3 4 5; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done;;
+  esac
+  sudo -n launchctl kickstart "gui/$uid/sh.codecast.daemon"
+else
+  ${setup}
+fi`
+    : `# A job already running keeps its daemon, since \`cast setup\` boots the job out to reload it.
+if running; then echo MAC-DAEMON-OK; exit 0; fi
+${setup}`;
   return `set -euo pipefail
 ${MAC_HOST_PATH}
 sudo -n true
@@ -108,9 +135,7 @@ if ! sudo launchctl print "gui/$uid" >/dev/null 2>&1; then
   exit 0
 fi
 running() { case "$(sudo launchctl print "gui/$uid/sh.codecast.daemon" 2>/dev/null || true)" in *"state = running"*) return 0;; esac; return 1; }
-# A job already running keeps its daemon, since \`cast setup\` boots the job out to reload it.
-if running; then echo MAC-DAEMON-OK; exit 0; fi
-sudo launchctl asuser "$uid" sudo -n -H -u '${host.user}' env PATH="$PATH" CODECAST_NO_AUTOSTART=1 "$CAST_BIN" setup
+${start}
 for attempt in {1..30}; do
   if running; then echo MAC-DAEMON-OK; exit 0; fi
   sleep 1
@@ -119,23 +144,13 @@ echo 'The daemon did not start; inspect ~/.codecast/launchd.err.log' >&2
 exit 1`;
 }
 
-/**
- * Restart the daemon onto a newly installed cast by stopping its process and
- * having launchd start the login-session job again. `kickstart -k` takes the
- * job down whole and ended every session on the Mac with it (2026-10-16), and
- * the bootout in `cast stop` takes it down the same way; stopping only the
- * process leaves their panes running. The stop escalates as `cast stop` does,
- * and the kickstart waits until the process is gone, because launchd holds
- * back a KeepAlive job whose recent runs crashed.
- */
-export const MAC_DAEMON_RESTART_SCRIPT = `pid=$(cat "$HOME/.codecast/daemon.pid" 2>/dev/null || true)
-case "$pid" in ''|*[!0-9]*) ;; *)
-  kill -TERM "$pid" 2>/dev/null || true
-  for attempt in $(seq 1 ${DAEMON_STOP_SIGKILL_MS / 1000}); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
-  kill -KILL "$pid" 2>/dev/null || true
-  for attempt in 1 2 3 4 5; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done;;
-esac
-sudo -n launchctl kickstart "gui/$(id -u)/sh.codecast.daemon"`;
+/** Restart a Mac host's daemon onto a newly installed cast (macDaemonScript), saying where it was left. */
+export function restartMacDaemon(host: RemoteHost): MacDaemon {
+  const out = run(host, macDaemonScript(host, { restart: true }), 90_000);
+  if (out.includes("MAC-DAEMON-OK")) return "running";
+  if (out.includes("MAC-DAEMON-AT-LOGIN")) return "at-login";
+  throw new Error(`Mac daemon restart failed: ${out.slice(-600)}`);
+}
 
 function run(host: RemoteHost, script: string, timeout: number): string {
   return execFileSync("ssh", [...sshBase(host), sshDestination(host), "bash -s"], {

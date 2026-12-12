@@ -20,7 +20,7 @@ import { getVersion } from "../cliVersion.js";
 import { remoteExec } from "../browser/remote.js";
 import type { RemoteHost } from "../remote/session-move.js";
 import { installMacCast } from "./updateMac.js";
-import { MAC_DAEMON_RESTART_SCRIPT, MAC_HOST_PATH } from "./provisionMac.js";
+import { MAC_HOST_PATH, restartMacDaemon } from "./provisionMac.js";
 
 export type HostCastPlatform = "linux" | "darwin" | "devbox";
 
@@ -55,7 +55,8 @@ export function updateHostCast(host: RemoteHost, platform: HostCastPlatform, opt
   if (platform === "darwin") {
     const version = installMacCast(host, log, source, opts.release);
     if (!opts.restart) return { version };
-    remoteExec(host, `${MAC_HOST_PATH}\n${MAC_DAEMON_RESTART_SCRIPT}`, 60_000);
+    // The same script host setup runs, so a Mac still on the boot-time job moves to the login session here.
+    if (restartMacDaemon(host) === "at-login") return { version, restart: { refused: `no daemon runs on this Mac until ${host.user} signs into its desktop, where launchd starts it` } };
     return { version, restart: { pid: "launchd" } };
   }
   const { version } = installLinuxCast(host, log, source, opts.release);

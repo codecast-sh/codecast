@@ -1208,7 +1208,7 @@ export function buildHostsCommand(parent: Command): Command {
         console.log(`${OK} cast ${version} is installed on ${up.id}${platform !== "darwin" ? " and runs there" : ""}`);
         if (!restart) console.log(fmt.muted("  the running daemon is untouched; `cast hosts update` without --no-restart moves it over"));
         else if ("refused" in restart) die(restart.refused);
-        else console.log(`${OK} ${platform === "darwin" ? "Mac service restarted" : `daemon restarted onto ${version} (pid ${restart.pid})`}`);
+        else console.log(`${OK} ${platform === "darwin" ? `daemon restarted onto ${version} in ${remote.user}'s desktop session` : `daemon restarted onto ${version} (pid ${restart.pid})`}`);
       } catch (err) {
         die((err as Error).message);
       }
