@@ -119,6 +119,8 @@ export type PassPriority = {
   ai_rank: number | null;
   /** "person": they marked it done; its status stands. */
   status_set_by?: PrioritySetBy;
+  /** The person snoozed it until then: while that is ahead its status and existence are theirs (never merged away), and the wake counts as activity for the quiet clock. */
+  snoozed_until?: number;
   serves: string | null;
   steps: PriorityStep[];
   last_active_at: number;
@@ -330,7 +332,7 @@ function sessionBlock(s: PassSession): string {
 function priorityBlock(p: PassPriority, position: number | undefined, taskStatus: Map<string, string>): string {
   const rank = position == null ? "unranked" : `rank ${position}${p.person_pos != null ? " (placed by the person)" : ""}`;
   const hide = !!p.needs_rewrite; // its words may tell of sessions gone from view: withheld, so a rewrite cannot copy them back
-  const status = p.status === "set_aside" ? "set aside by the person" : p.status_set_by === "person" ? `${p.status} (set by the person)` : p.status;
+  const status = p.status === "set_aside" ? "set aside by the person" : p.status_set_by === "person" ? `${p.status} (set by the person)` : p.snoozed_until ? `${p.status}, snoozed by the person until ${day(p.snoozed_until)}` : p.status;
   const head = `${p.short_id} · ${hide ? "(title withheld: write it again)" : `"${p.title}"`} · ${status} · ${rank}${p.serves ? ` · serves ${p.serves}` : ""} · last active ${day(p.last_active_at)}`;
   const lines = [`${head}${hide ? " · rewrite" : ""}`, `  Where it stands: ${hide ? "(withheld: write it again from what is shown)" : p.summary}`];
   for (const s of p.steps.filter((s) => !s.dropped)) {
@@ -567,6 +569,7 @@ export function mergePriorities(input: PriorityPassInput, output: PriorityPassOu
       if (gone.status === "set_aside") { plan.notes.push(`${m}: not merged into ${target}, the person set it aside`); continue; }
       if (gone.status_set_by === "person") { plan.notes.push(`${m}: not merged into ${target}, the person marked it done`); continue; }
       if (gone.title_set_by === "person") { plan.notes.push(`${m}: not merged into ${target}, the person named it`); continue; }
+      if ((gone.snoozed_until ?? 0) > now) { plan.notes.push(`${m}: not merged into ${target}, the person snoozed it`); continue; }
       absorbed.push(gone);
       mergedAway.add(m);
     }
@@ -656,7 +659,10 @@ export function mergePriorities(input: PriorityPassInput, output: PriorityPassOu
   for (const [id, c] of current) holds.set(id, c.priority);
   for (const id of plan.unmap) holds.delete(id);
   for (const [id, m] of sessionMap) holds.set(id, m.priority);
-  const last = new Map(rows.map((r) => [r.target, Math.max(r.prior?.last_active_at ?? 0, ...r.absorbed.map((a) => a.last_active_at))]));
+  // A snooze that has woken counts as activity at its wake: a priority snoozed for longer than QUIET_DAYS comes back active, not quiet.
+  // (While it sleeps, writePlan keeps its status whatever this says.)
+  const woke = (p: PassPriority | null) => (p?.snoozed_until != null && p.snoozed_until <= now ? p.snoozed_until : 0);
+  const last = new Map(rows.map((r) => [r.target, Math.max(r.prior?.last_active_at ?? 0, woke(r.prior), ...r.absorbed.map((a) => a.last_active_at))]));
   const holdsTouched = new Set<string>();
   for (const [id, target] of holds) {
     const at = touched.get(id) ?? current.get(id)?.last_active ?? 0;
