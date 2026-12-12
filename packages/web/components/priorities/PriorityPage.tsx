@@ -8,12 +8,12 @@
 // owner's corrections to the pass when there are any. The
 // row is the store's (priorityDetails, fed from priorities.show); typing per
 // day is an enrichment read beside it, as on the list. The owner's controls
-// are the list's (components/priorities/controls): Correct… and ⋯ beside
+// are the list's (components/priorities/controls): Brainstorm and ⋯ beside
 // Share, each milestone's ⋯, each session's ⋯ in an open milestone, and a
 // delete on each correction.
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, ArrowLeft, Map as MapIcon, PencilLine, SquarePen, Target, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Map as MapIcon, SquarePen, Target, X } from "lucide-react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import type { PriorityHistory } from "@codecast/shared/contracts/priorities";
 import type { PriorityView } from "../../lib/priorityDetail";
@@ -31,12 +31,14 @@ import { ShareControl } from "../ShareControl";
 import { EmptyState } from "../ui/empty-state";
 import { SkeletonRows } from "../ui/skeleton";
 import { PageFrame } from "../ui/page-header";
-import { pastBadge, priorityHref } from "../../lib/priorities";
+import { pastBadge, priorityHref, wakesLabel } from "../../lib/priorities";
+import { isSleeping } from "../../lib/priorityFilters";
 import { LIST_DAYS, lastDays, localDayKey } from "../../lib/priorityList";
 import { DayStrip } from "./parts";
 import { Milestones, PriorityTitleInput } from "./PriorityBlock";
 import { OwnerFace } from "./PriorityRef";
-import { CorrectPopover, PriorityMenu, openBrainstorm } from "./controls";
+import { PriorityMenu } from "./controls";
+import { openBrainstorm } from "../../lib/priorityBrainstorm";
 import { usePriorityWrites } from "../../hooks/usePriorities";
 
 const api = _api as any;
@@ -124,6 +126,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
           {/* A teammate's priority says whose it is; the viewer's own needs no name. */}
           {!row.mine && row.owner && <span data-priority-owner className="inline-flex items-center gap-1 whitespace-nowrap text-meta text-sol-text-dim"><OwnerFace row={row} size={16} />{row.owner}</span>}
           {past && <span data-past className="whitespace-nowrap text-meta text-sol-text-dim">{pastBadge(row)}</span>}
+          {isSleeping(row) && row.snoozed_until != null && <span data-wakes className="whitespace-nowrap text-meta text-sol-text-dim">{wakesLabel(row.snoozed_until, Date.now())}</span>}
         </div>
         <div data-priority-actions className="flex shrink-0 items-center gap-1 [@container(max-width:40rem)]:order-first [@container(max-width:40rem)]:self-end">
           {row.mine && <BrainstormButton row={row} />}

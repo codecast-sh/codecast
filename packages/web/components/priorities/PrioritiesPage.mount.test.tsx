@@ -328,10 +328,10 @@ test("a teammate's priorities follow the viewer's own under their name; each per
     expect(page.container.querySelector("[data-workspace-chips], [data-section-heading]")).toBeNull();
     expect([...page.container.querySelectorAll("[data-person-label] [data-heading-name]")].map((h) => h.textContent)).toEqual(["You", "Sam Teammate"]);
     const past = page.container.querySelector("[data-past-toggle]") as HTMLElement;
-    expect(past.textContent).toBe("Set aside and quiet 1");
+    expect(past.textContent).toBe("Stashed1");
     await act(async () => { past.click(); });
     expect(order(page.container)).toEqual(["pri-1", "pri-2", "pri-3", "pri-4", "pri-5", "pri-7", "pri-20"]);
-    expect(block(page.container, "pri-7").querySelector("[data-past]")!.textContent).toBe("Set aside");
+    expect(block(page.container, "pri-7").querySelector("[data-past]")!.textContent).toBe("Stashed");
     // The done one is in the Completed timeline, with its Done pill and its owner's face (a teammate is on the page).
     const done = page.container.querySelector('[data-timeline-entry="pri-6"]')!;
     expect(done.querySelector("[data-done-pill]")!.textContent).toBe("Done");
@@ -492,13 +492,13 @@ test("phone, Daylight and desktop: the list's own width picks the layout", async
   const phone = await mount(view({ layout: "phone" }));
   try {
     expect(describeFailures(phone)).toBe("");
-    // Titles wrap to two lines; rows keep the desktop's 32px on a mouse and are 44px under a coarse pointer; the rank is no drag handle.
+    // Titles wrap to two lines; rows keep the desktop's 32px on a mouse and are 44px under a coarse pointer; the owner's rank drags here too.
     expect(block(phone.container, "pri-1").querySelector("[data-priority-title]")!.className).toContain("line-clamp-2");
     for (const li of phone.container.querySelectorAll("li[data-milestone]")) {
       for (const c of ["min-h-8", "[@media(pointer:coarse)]:min-h-11"]) expect(li.querySelector("[role=button]")!.className.split(" ")).toContain(c);
       expect(li.querySelector("[data-milestone-title]")!.className).toContain("line-clamp-2");
     }
-    expect(phone.container.querySelector("[data-rank-handle]")).toBeNull();
+    expect(block(phone.container, "pri-1").querySelector("[data-rank-handle]")).not.toBeNull();
   } finally {
     await phone.unmount();
   }

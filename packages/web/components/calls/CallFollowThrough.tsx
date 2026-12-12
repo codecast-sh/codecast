@@ -52,7 +52,7 @@ const STAGE_WORDS: Record<FollowStage, string> = {
   dropped: "Dropped",
 };
 
-const STATUS_WORDS: Record<string, string> = { done: "Done", quiet: "Quiet", set_aside: "Set aside" };
+const STATUS_WORDS: Record<string, string> = { done: "Done", quiet: "Idle", set_aside: "Stashed" };
 
 /** A priority heading a call's asks: its place on its owner's list ("#3", or its status once it left the active list), its title and its owner. */
 function PriorityRow({ p }: { p: CallPriorityRow | null }) {
