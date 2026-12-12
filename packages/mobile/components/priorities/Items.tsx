@@ -8,9 +8,10 @@
 // making), a plan its progress: the mark carries the state. A session whose
 // change is shipping says where the change is instead, as the inbox's
 // Shipping section does (inbox/ActivityLine ShippingStatus). On the list a
-// row draws its first few open items (`limit`), then one fold line, "15
-// more, 4 done, 6 low priority": "N more" opens its screen, the counts open
-// those items in place; a session is never folded. A priority's screen (`page`) folds
+// row draws its first few open items (`limit`, LIST_ITEMS: every session that
+// needs you, however many, then the rest to the limit; web shownItems), then
+// one fold line, "15 more, 4 done, 6 low priority": "N more" opens its
+// screen, the counts open those items in place. A priority's screen (`page`) folds
 // nothing: every open item, then its low-priority tasks as quiet lines, then
 // its completed items drawn as the Completed timeline (timelineParts). A
 // session's ⋯ holds Not this priority and Move to… for whoever may move it.
@@ -191,7 +192,8 @@ const ItemRow = memo(function ItemRow({ row, item, now, own, quiet, dated }: { r
         accessibilityLabel={itemLabel(item, title, now)}
         testID={`priorities-item-open-${item.short_id}`}
       >
-        <RNView style={styles.mark}><ItemMark item={item} /></RNView>
+        {/* A timeline row's mark is its spine node (done or closed), as on the Completed timeline: one mark a row. */}
+        {!dated && <RNView style={styles.mark}><ItemMark item={item} /></RNView>}
         {/* The title is whole, wrapping when it does not fit; its age sits at the right of its first line, and a shipping change's line under it. */}
         <RNView style={styles.text}>
           <RNView style={styles.firstLine}>

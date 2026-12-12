@@ -7,9 +7,10 @@
 // progress; the icon carries the state. A session whose change is shipping
 // shows the Shipping folder's line instead (inbox/ActivityLine
 // ShippingStatus). On /priorities a row draws its first few open items
-// (`limit`), then one fold line, "15 more, 4 done, 6 low priority": "N more"
-// opens its page, the counts open those items in place; a session is never
-// folded. A priority's page (`page`) folds nothing: every open item, then its
+// (`limit`, LIST_ITEMS: every session that needs you, however many, then the
+// rest to the limit; shownItems), then one fold line, "15 more, 4 done, 6 low
+// priority": "N more" opens its page, the counts open those items in place.
+// A priority's page (`page`) folds nothing: every open item, then its
 // low-priority tasks as quiet lines, then its completed items drawn as the
 // Completed timeline. A session's ⋯ holds "Not this priority" and "Move to…"
 // for whoever may move it.
@@ -202,7 +203,8 @@ const ItemRow = memo(function ItemRow({ row, item, now, kbFocus, focused, quiet,
     >
       <ItemHover item={item}>
         <Link href={item.href} data-item-link className="flex min-w-0 flex-1 items-start gap-2 self-stretch py-1 outline-none focus-visible:underline [@media(pointer:coarse)]:py-3">
-          <span className="flex h-5 w-4 shrink-0 items-center justify-center"><ItemMark item={item} /></span>
+          {/* A timeline row's mark is its spine node (done or closed), as on the Completed timeline: one mark a row. */}
+          {!dated && <span className="flex h-5 w-4 shrink-0 items-center justify-center"><ItemMark item={item} /></span>}
           <span className="flex min-w-0 flex-1 items-baseline gap-x-2">
             <ItemTitle item={item} quiet={quiet} />
             {shipping && item.kind === "session" && <span data-item-shipping className="flex min-w-0 shrink items-center"><ShippingStatus activity={shipping} /></span>}
