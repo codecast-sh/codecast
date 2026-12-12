@@ -396,7 +396,8 @@ await test("priorities-filter", "picking a person in the Filter menu renders and
       // Mate 1's eight active priorities stay; the other 104 go.
       // pl-1156: the helping-on strip (5 lines and "+n more"), the headings' folds and person counts, Collapse all, nested headings' active counts (was 1,078).
       // pl-1154: Mate 1's done priority in the Completed timeline (was 1,180).
-      priorities: 8, domNodes: 1186, // ct-108871: Done and Polish milestones hidden until Show turns them on, one toolbar row, quieter headings (was 1,281).
+      // No "hidden by filters" foot under the list (was 1,186).
+      priorities: 8, domNodes: 1176, // ct-108871: Done and Polish milestones hidden until Show turns them on, one toolbar row, quieter headings (was 1,281).
       // The list renders for the pref and again for the address (as for a
       // chip); the eight rows that stay keep every prop.
       rendered: { PrioritiesView: 2, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
@@ -432,7 +433,8 @@ await test("priorities-type", "typing a search writes nothing to the store and r
       storeWrites: 0, keys: [], convexSubscribes: 0,
       // The 28 active titles holding "broker fix" stay.
       // pl-1156: the helping-on strip (5 lines and "+n more"), the headings' folds and person counts, Collapse all, nested headings' active counts (was 3,212).
-      priorities: 28, domNodes: 3202, // ct-108871: Done and Polish milestones hidden until Show turns them on, one toolbar row, quieter headings (was 3,612).
+      // No "hidden by filters" foot under the list (was 3,202).
+      priorities: 28, domNodes: 3192, // ct-108871: Done and Polish milestones hidden until Show turns them on, one toolbar row, quieter headings (was 3,612).
       // Each key renders the list twice (the box's text, then the deferred
       // filter); no row that stays renders or mounts.
       rendered: { PrioritiesView: 20, PriorityBlock: 0, MilestoneRow: 0, DayStrip: 0 },
