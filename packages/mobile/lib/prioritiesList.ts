@@ -148,6 +148,7 @@ export const dayLabel = (day: string, today: boolean) => (today ? 'Today' : Stri
 export type MenuUi = {
   open?: () => void;
   rename: () => void;
+  moveTo: () => void;
   snooze: () => void;
   mergeInto: () => void;
   hide: () => void;
@@ -165,8 +166,8 @@ export function standingOf(row: Pick<PriorityRow, 'status' | 'snoozed_until'>, n
 
 /**
  * The priority's ⋯ (web's PriorityMenu): who placed it, then for the owner
- * Rename and the verbs for where it stands (open: Snooze…, Defer, Stash,
- * Mark done, Close, Merge into…; sleeping: Wake now, Close; stashed or
+ * Rename and the verbs for where it stands (open: the moves, which stand in
+ * for web's drag, Snooze…, Defer, Stash, Mark done, Close, Merge into…; sleeping: Wake now, Close; stashed or
  * quiet: Restore, Close; done or closed: Restore, Hide from timeline) and
  * Brainstorm; Open and Copy link for anyone. `own` is the owner's active
  * priorities in order.
@@ -181,6 +182,10 @@ export function priorityMenu(row: PriorityRow, own: readonly PriorityRow[], writ
     const close: SheetItem = { label: 'Close', icon: 'x', onPress: () => writes.close(id) };
     items.push({ label: 'Rename', icon: 'type', onPress: ui.rename });
     if (standing === 'open') {
+      const count = Math.max(own.filter((r) => standingOf(r, now) === 'open').length, rank ?? 0);
+      if (rank != null && rank > 1) items.push({ label: 'Move up', icon: 'arrow-up', onPress: () => writes.move(id, 'up') });
+      if (rank != null && rank < count) items.push({ label: 'Move down', icon: 'arrow-down', onPress: () => writes.move(id, 'down') });
+      if (rank != null && count > 1) items.push({ label: 'Move to #…', icon: 'hash', onPress: ui.moveTo });
       items.push(
         { label: 'Snooze…', icon: 'clock', onPress: ui.snooze },
         { label: 'Defer', icon: 'chevrons-down', onPress: () => writes.defer(id) },
@@ -203,6 +208,17 @@ export function priorityMenu(row: PriorityRow, own: readonly PriorityRow[], writ
   }
   items.push({ label: 'Copy link', icon: 'link', onPress: ui.copyLink });
   return { title: why ? `#${rank} · ${why}` : row.title, items };
+}
+
+/** Move to #…: every place in the owner's open order, the current one marked. */
+export function moveToItems(row: PriorityRow, own: readonly PriorityRow[], writes: PriorityWrites, now: number = Date.now()): SheetItem[] {
+  const rank = standingOf(row, now) === 'open' ? row.rank : null;
+  const count = Math.max(own.filter((r) => standingOf(r, now) === 'open').length, rank ?? 0);
+  return Array.from({ length: count }, (_, i) => i + 1).map((n) => ({
+    label: `#${n}`,
+    selected: n === rank,
+    onPress: () => { if (n !== rank) writes.move(row.short_id, n); },
+  }));
 }
 
 /** Snooze…: web's presets, each a wake time counted from when the sheet opens. */

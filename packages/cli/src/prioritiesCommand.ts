@@ -91,7 +91,7 @@ export function formatPriorityLines(rows: PriorityRow[], now = Date.now()): stri
 /** One priority: its line of facts, its summary, and its steps under Critical path and Polish. */
 export function formatPriorityDetail(p: PriorityDetail, now = Date.now()): string[] {
   const facts = [
-    statusWord(p, Date.now()),
+    statusWord(p, now),
     // A teammate's rank carries no source (rank_source null): the number alone.
     p.rank != null && p.status === "active" ? `#${p.rank}${p.rank_source === "person" ? " (you placed it)" : p.rank_source ? " (ranked by AI)" : ""}` : null,
     `critical ${p.counts.critical_done}/${p.counts.critical_total}`,

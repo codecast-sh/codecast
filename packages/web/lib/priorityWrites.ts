@@ -99,7 +99,14 @@ export function priorityWrites(onError: (message: string) => void): PriorityWrit
     setStepTier: (id, key, tier) => run(() => st().setPriorityStepTier(id, key, tier)),
     setAside: (id) => run(() => st().setPriorityAside(id)),
     restore: (id) => run(() => st().restorePriority(id)),
-    close: (id) => run(() => st().closePriority(id)),
+    // Close records the same undo as Mark done: the priority goes back to its place, not last.
+    close: (id) => {
+      const before = row(id);
+      const prior = before ? priorDoneOf(before) : null;
+      const close = () => run(() => st().closePriority(id));
+      if (!before || !prior) return close();
+      doneUndoable(`Closed ${quoted(before.title, "priority")}`, () => row(id)?.status === "done", close, () => undoDone(id, prior));
+    },
     snooze: (id, until) => run(() => st().snoozePriority(id, until)),
     archive: (id, archived) => run(() => st().archivePriority(id, archived)),
     // The last place among its owner's open priorities (storedMove maps it onto the stored order).
