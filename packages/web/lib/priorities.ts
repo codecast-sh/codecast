@@ -5,7 +5,7 @@
 // from them lives in lib/priorityList.
 import type { PriorDone, PriorityCorrection, PriorityDetail, PriorityHistory, PriorityHistoryLane, PriorityList, PriorityMilestoneLinks, PriorityPlanRef, PriorityRow, PrioritySetBy, PriorityStatus, PriorityStep, PriorityStepTier } from "@codecast/shared/contracts/priorities";
 import type { PriorityDetailRow } from "./priorityDetail";
-import { criticalDoneAt, effectivePriorityOrder, lastPriorityKey, pathStatus, placePriority, priorityPositions, rankSourceOf } from "@codecast/shared/contracts/priorities";
+import { effectivePriorityOrder, lastPriorityKey, pathStatus, placePriority, priorityPositions, rankSourceOf } from "@codecast/shared/contracts/priorities";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { composeLinkHref } from "./composeLink";
 import { lookup } from "./liveEntities";
@@ -164,10 +164,11 @@ export function paintTier(row: PriorityRow, stepKey: string, tier: PriorityStepT
  */
 function paintMilestones(row: PriorityRow): void {
   row.counts = criticalCounts(row.steps);
-  const next = pathStatus(row, row.steps);
+  // pl-1199 wave 3 deletes milestone presses; until then they paint as they did.
+  const next = pathStatus(row, { done: row.counts.critical_done, total: row.counts.critical_total });
   if (!next) return;
   row.status = next;
-  row.done_at = next === "done" ? criticalDoneAt(row.steps) ?? Date.now() : null;
+  row.done_at = next === "done" ? Math.max(0, ...row.steps.filter((s) => s.tier === "critical" && !s.dropped).map((s) => s.done_at ?? 0)) || Date.now() : null;
 }
 
 /**
