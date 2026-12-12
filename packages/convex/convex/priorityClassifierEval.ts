@@ -16,7 +16,7 @@
 //     the task links made by then, the pin as it stood, its first generated
 //     title (live reads the title it has then), and no `serves` hint.
 // Only sessions live would ask about (classifierReads) are asked. A placement
-// joins its milestone in memory, so later sessions see it as an example, as
+// joins its priority in memory, so later sessions see it as an example, as
 // they would live. Calls go on codecast's own key. Internal, so staff run it
 // (packages/convex/run.sh).
 
@@ -167,10 +167,10 @@ export const evalClassify = internalAction({
     const now = Math.min(args.window_end + LATE_MARGIN_MS, started);
     let state: ClassifierEvalState = (args.resume as ClassifierEvalState | undefined) ?? { cursor_at: args.window_start, priorities: (args.priorities as PassPriority[] | undefined) ?? [] };
     const result: ClassifierEvalResult = { placements: [], priorities: state.priorities, sessions_read: [], cost_usd: 0 };
-    const taskIds = [...new Set(state.priorities.flatMap((p) => p.steps.flatMap((s) => s.refs.filter((r) => r.kind === "task").map((r) => r.id))))];
+    const taskIds = [...new Set(state.priorities.flatMap((p) => p.tasks.map((t) => t.short_id)))];
     let tasks: Map<string, ClassifierTask> | null = null;
     const placementOf = (session: string) => {
-      for (const p of state.priorities) for (const s of p.sessions) if (s.id === session) return { priority: p.short_id, step: s.step_key };
+      for (const p of state.priorities) for (const s of p.sessions) if (s.id === session) return { priority: p.short_id };
       return null;
     };
     for (;;) {
@@ -211,7 +211,7 @@ export const evalClassify = internalAction({
         if (!inherited && !s.asks.length) continue;
         result.placements.push({ session: s.id, title: s.title, choice, asks, ...(inherited ? { inherited_from: s.parent! } : {}) });
         if (!choice || choice === "new") continue;
-        state.priorities.find((x) => x.short_id === choice.priority)?.sessions.unshift({ id: s.id, title: s.title, step_key: choice.step, last_active: s.last_active });
+        state.priorities.find((x) => x.short_id === choice.priority)?.sessions.unshift({ id: s.id, title: s.title, last_active: s.last_active });
       }
       if (!read.more || read.read_to <= state.cursor_at) return { ...result, priorities: state.priorities };
       state = { ...state, cursor_at: read.read_to };
