@@ -387,4 +387,49 @@ describe("the replay's tiers", () => {
       { short_id: "ct-2", title: "New", status: "open", priority: "high" },
     ]);
   });
+
+  test("a linked plan carries its tasks: its counts, its critical path, and a lowered leftover with no link of its own", () => {
+    const pri = { short_id: "pri-1", title: "Evals", summary: "", status: "active" as const, person_pos: null, ai_rank: 1, serves: null, tasks: [], plans: [], last_active_at: 1, sessions: [] };
+    const tasks = [
+      { short_id: "ct-1", title: "Leftover", status: "open", priority: "high" },
+      { short_id: "ct-2", title: "Landed", status: "done", priority: "high" },
+      { short_id: "ct-3", title: "Canceled", status: "dropped", priority: "high" },
+    ];
+    const plans = [{ short_id: "pl-1", title: "Rollout", status: "active", tasks: ["ct-1", "ct-2", "ct-3"] }];
+    const plan: MergePlan = {
+      creates: [], updates: [], merges: [], sessions: [], unmap: [], notes: [], rewritten: [],
+      links: [{ priority: "pri-1", tasks: [{ id: "ct-1", critical: false }], plans: ["pl-1"], new_tasks: [] }],
+    };
+    const input = { person: "Ana", workspace: "Acme", now: 1, window_start: 0, priorities: [pri], initiatives: [], sessions: [], calls: [] } as PriorityPassInput;
+    const after = applyPlanInMemory({ cursor_at: 0, priorities: [pri], tasks, plans, next_id: 1 }, plan, input);
+    const [p] = after.priorities;
+    expect(p.tasks).toEqual([]);
+    expect(p.plans).toEqual([{ short_id: "pl-1", title: "Rollout", status: "active", by: "pass", done: 1, total: 2 }]);
+    // ct-1 lowered, ct-2 done: the plan's critical path is complete.
+    expect(after.tasks.find((t) => t.short_id === "ct-1")?.priority).toBe("medium");
+    expect(p.status).toBe("done");
+    expect(after.settled).toEqual({ "pri-1": { done: 1, total: 1 } });
+  });
+
+  test("a replay reads a plan's tasks once a priority links it and shows its counts and open critical tasks to the next chunk", async () => {
+    const w = await world();
+    await w.t.run(async (ctx) => {
+      const plan = await ctx.db.insert("plans", { user_id: w.ana, team_id: w.acme, workspace: w.team, short_id: "pl-1", title: "Rollout", status: "active", source: "human", created_at: 1, updated_at: 1 } as any);
+      const base = { user_id: w.ana, team_id: w.acme, workspace: w.team, task_type: "task", priority: "high", source: "agent", plan_id: plan, created_at: 1, updated_at: 1 };
+      await ctx.db.insert("tasks", { ...base, short_id: "ct-101", title: "Leftover", status: "open", created_from_conversation: w.oldConv } as any);
+      await ctx.db.insert("tasks", { ...base, short_id: "ct-102", title: "Landed", status: "done" } as any);
+    });
+    await w.send(w.ana, w.oldConv, w.now - 2 * DAY, "start the rollout");
+    await w.send(w.ana, w.teamConv, w.now - H, "rollout is in place");
+    model.reply = () => model.prompts.length === 1
+      ? JSON.stringify({ priorities: [proposal({ sessions: ["jx7old"], plans: ["pl-1"] })], unassigned: [] })
+      : JSON.stringify({ priorities: [proposal({ short_id: "pri-1", sessions: ["jx7team"], tasks: [{ id: "ct-101", critical: false }] })], unassigned: [] });
+    // The replay reads rows made by its now, the action's start: let the clock pass the inserts (several land in one millisecond).
+    await Bun.sleep(5);
+    const r = await w.t.action(pass.evalPass, { user_id: w.ana, workspace: w.team, window_start: w.now - 3 * DAY, window_end: w.now, chunk: 1 });
+    expect(model.prompts).toHaveLength(2);
+    expect(model.prompts[1]).toContain('pl-1 "Rollout" (active, 1 of 2 tasks done)');
+    expect(model.prompts[1]).toContain('Open critical tasks of pl-1: ct-101 "Leftover" (open, high)');
+    expect(r.priorities[0]).toMatchObject({ status: "done", tasks: [], plans: [{ short_id: "pl-1", done: 1, total: 2 }] });
+  });
 });

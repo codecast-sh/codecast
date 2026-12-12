@@ -564,6 +564,23 @@ async function linkedWork(ctx: { db: any }, p: Doc<"priorities">, workspace: str
 }
 
 /**
+ * A plan's tasks in this workspace as a replay reads them at `asOf`: those
+ * made by then, newest first, as many as linkedTasks reads, each with its
+ * status then. Null when no such plan is in the workspace.
+ */
+export async function planTasksAsOf(ctx: { db: any }, planShortId: string, workspace: string, owner: Id<"users">, asOf: number): Promise<PassTask[] | null> {
+  const plan: Doc<"plans"> | null = await ctx.db.query("plans").withIndex("by_short_id", (q: any) => q.eq("short_id", planShortId)).first();
+  if (!plan || plan.workspace !== workspace) return null;
+  const rows: Doc<"tasks">[] = await ctx.db.query("tasks").withIndex("by_plan_id", (q: any) => q.eq("plan_id", plan._id)).order("desc").take(PLAN_TASKS_READ);
+  const out: PassTask[] = [];
+  for (const t of rows) {
+    if (t.workspace !== workspace || t._creationTime > asOf) continue;
+    out.push({ short_id: t.short_id, title: t.title, status: await taskStatusAsOf(ctx, t, asOf), priority: t.priority, ...(await fixedFor(ctx, t, owner)) });
+  }
+  return out;
+}
+
+/**
  * Assembles the pass's input for one person in one workspace: what they
  * touched since the cursor, and their priorities now. A session filed under a
  * team whose data may not go to the model vendor is left out, whichever
