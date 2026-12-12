@@ -654,9 +654,9 @@ export function mergePriorities(input: PriorityPassInput, output: PriorityPassOu
 
 /**
  * The tasks and plans each proposal links, and the tasks it creates. A task or
- * plan the person or a known link put on another priority stays there and is
- * not linked here too; one the pass linked to another priority moves (an
- * unlink there). A new task whose title the priority already holds (a linked
+ * plan the person or a known link put on another priority, or any on a
+ * priority the person holds (personHeld), stays there and is not linked here
+ * too; one the pass linked to another priority moves (an unlink there). A new task whose title the priority already holds (a linked
  * task's, canceled ones included, or one created earlier in the list) is not
  * made again, and at most PRIORITY_NEW_TASKS_MAX are made. writePlan checks
  * both again against the rows as they are when it writes.
@@ -664,10 +664,12 @@ export function mergePriorities(input: PriorityPassInput, output: PriorityPassOu
 function linkWork(input: PriorityPassInput, rows: Array<{ target: PriorityTarget; prior: PassPriority | null; proposal: PriorityProposal | null; absorbed: PassPriority[] }>, mergedAway: Set<string>, plan: MergePlan): void {
   const heldBy = (kind: "task" | "plan") => {
     const held = new Map<string, string>();
-    for (const p of input.priorities) for (const r of kind === "task" ? p.tasks : p.plans) if (r.by !== "pass") held.set(r.short_id, p.short_id);
+    // A priority the person holds keeps every ref it has, the pass's too: nothing moves off it.
+    for (const p of input.priorities) for (const r of kind === "task" ? p.tasks : p.plans) if (r.by !== "pass" || personHeld(p)) held.set(r.short_id, p.short_id);
     return held;
   };
   const held = { task: heldBy("task"), plan: heldBy("plan") };
+  const heldIds = new Set(input.priorities.filter(personHeld).map((p) => p.short_id));
   // A priority absorbed into the target holds its refs for it: they move with the merge.
   const elsewhere = (kind: "task" | "plan", id: string, target: PriorityTarget, absorbed: PassPriority[]) => {
     const at = held[kind].get(id);
@@ -684,12 +686,12 @@ function linkWork(input: PriorityPassInput, rows: Array<{ target: PriorityTarget
     }
     const tasks = prop.tasks.filter((t) => {
       const at = elsewhere("task", t.id, r.target, r.absorbed);
-      if (at) plan.notes.push(`${r.target}: left task ${t.id} on ${at}, where the person or a link put it`);
+      if (at) plan.notes.push(`${r.target}: left task ${t.id} on ${at}, ${heldIds.has(at) ? "which the person holds" : "where the person or a link put it"}`);
       return !at;
     });
     const plans = prop.plans.filter((id) => {
       const at = elsewhere("plan", id, r.target, r.absorbed);
-      if (at) plan.notes.push(`${r.target}: left plan ${id} on ${at}, where the person or a link put it`);
+      if (at) plan.notes.push(`${r.target}: left plan ${id} on ${at}, ${heldIds.has(at) ? "which the person holds" : "where the person or a link put it"}`);
       return !at;
     });
     const have = new Set([r.prior, ...r.absorbed].flatMap((p) => p?.tasks ?? []).map((t) => sameTitle(t.title)));
@@ -708,7 +710,7 @@ function linkWork(input: PriorityPassInput, rows: Array<{ target: PriorityTarget
   }
   const unlinks: NonNullable<MergePlan["unlinks"]> = [];
   for (const p of input.priorities) {
-    if (mergedAway.has(p.short_id)) continue;
+    if (mergedAway.has(p.short_id) || heldIds.has(p.short_id)) continue;
     for (const kind of ["task", "plan"] as const) {
       for (const ref of kind === "task" ? p.tasks : p.plans) {
         const to = claimed[kind].get(ref.short_id);
