@@ -84,8 +84,9 @@ let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 // the newer call. Without this, join A → join B while A awaits connects TWO
 // SFU rooms and leaks A's live mic.
 let callGen = 0;
-// The room a PERSON joined on purpose (JoinOpts.intent), if any. Auto-scribe
-// reads it: a walkie's background seat never transcribes.
+// The room a PERSON joined on purpose (JoinOpts.intent), or took over from
+// another of their windows (JoinOpts.handoff), if any. Auto-scribe reads it:
+// a walkie's background seat never transcribes.
 let deliberateRoomKey: string | null = null;
 
 // React binds the live Convex client here (useCallSync); everything below
@@ -301,12 +302,19 @@ function teardownMedia() {
 //   LISTEN — the walkie taking a seat so a teammate's burst can play. Nobody
 //   pressed anything, so a microphone that will not open is not a failure to
 //   report: the seat still hears the room, which is what it was taken for.
-//   BACKGROUND (the absent default) — a window handing the call to another
-//   window of its own. These carry their own mute state, so this path never
-//   writes one; the server's muted default stands behind them.
+//   BACKGROUND (the absent default) — a seat nobody pressed for, and the
+//   window-to-window handoff (`handoff`). These carry their own mute state, so
+//   this path never writes one; the server's muted default stands behind them.
 export type JoinOpts = {
   micTrack?: MediaStreamTrack;
   intent?: "deliberate" | "listen";
+  /** The person's own call moving between their windows (takeOverCall): the
+   *  call panel popping out, closing back, or Open on the voice host. The
+   *  media rules stay BACKGROUND's (mute carried, no ring answered), but the
+   *  seat is still the one the person chose, so the window taking it counts
+   *  it as deliberate. Without this the call panel, where every desktop
+   *  huddle lives, never auto-transcribed (ct-106985). */
+  handoff?: boolean;
   /** Stamp the seat as "stepped into a burst on purpose" (schema:
    *  call_members.walkie_joined_at). It is what upgrades both sides' surfaces
    *  from the walkie strip to the call. */
@@ -452,12 +460,14 @@ async function joinCallHere(roomKey: string, opts?: JoinOpts): Promise<void> {
     if (opts?.intent === "deliberate") {
       deliberateRoomKey = roomKey;
       await applyDeliberateJoin(roomKey, opts);
+    } else if (opts?.handoff) {
+      deliberateRoomKey = roomKey;
     }
     return;
   }
   const rejoin = !!opts?.rejoin;
   if (!rejoin) {
-    deliberateRoomKey = opts?.intent === "deliberate" ? roomKey : null;
+    deliberateRoomKey = opts?.intent === "deliberate" || opts?.handoff ? roomKey : null;
     // A fresh seat starts unstamped; `controlJoin` records the stamp if this
     // join carries one.
     walkieJoinedSeat = null;
@@ -963,7 +973,7 @@ export async function takeOverCall(opts: {
   scribe?: boolean;
 }): Promise<void> {
   setCall({ muted: !opts.mic });
-  await joinCall(opts.roomKey);
+  await joinCall(opts.roomKey, { handoff: true });
   if (useInboxStore.getState().call.phase !== "connected") return;
   // Carried across the window, not chosen again — a camera a walkie burst
   // opened must not become the person's standing preference by being handed off.
