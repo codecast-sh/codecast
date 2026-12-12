@@ -11,6 +11,7 @@ import { nextDailyPass } from "./priorityPassSweep";
 import { countSessionSend } from "./lib/sessionSendDaily";
 import { sessionListedToTeam, sessionSharedWithTeam } from "./lib/prioritySessionVisibility";
 import type { Id } from "./_generated/dataModel";
+import { orderItems } from "@codecast/shared/contracts/priorityDerive";
 import { CY_TOKEN, DAY, NOW, TOKEN, pri, rowsOf, world } from "./prioritiesWorld.testkit";
 
 setDefaultTimeout(60_000);
@@ -61,7 +62,8 @@ describe("reads", () => {
     const theirs = (await rowsOf(as(bea), { workspace: ws })).find((r: any) => r.short_id === "pri-1");
     expect(theirs).toMatchObject({ session_count: 4, session_count_more: true });
     expect(await as(bea).query(pri.show, { short_id: "pri-1" })).toMatchObject({ session_count: 4, session_count_more: true });
-    expect(shown.other_sessions).toHaveLength(50);
+    // show lists every mapped session it read.
+    expect(shown.sessions).toHaveLength(52);
     const ids = async (args: any) => (await rowsOf(as(ada), { workspace: ws, ...args })).map((r: any) => r.short_id);
     expect(await ids({})).not.toContain("pri-7");
     expect(await ids({ all: true })).toContain("pri-7");
@@ -110,137 +112,93 @@ describe("reads", () => {
     await t.run(async (ctx) => { for (const j of jobs) await ctx.scheduler.cancel(j._id); });
   });
 
-  test("show groups the mapped sessions under their steps", async () => {
+  test("show carries every mapped session it reads", async () => {
     const { as, ada } = await world();
     const p = await as(ada).query(pri.show, { short_id: "PRI-1" });
-    expect(p.steps.map((s: any) => [s.key, s.sessions.map((c: any) => c.short_id)])).toEqual([["s1", ["jx7pvt3"]], ["s2", ["jx7one1"]], ["s3", []]]);
-    expect(p.other_sessions).toEqual([]);
+    expect(p.sessions.map((c: any) => c.short_id).sort()).toEqual(["jx7one1", "jx7pvt3"]);
+    expect(p.items.filter((i: any) => i.kind === "session").map((i: any) => i.short_id).sort()).toEqual(["jx7one1", "jx7pvt3"]);
   });
 
-  test("every readable active row carries each step's sessions (state, mine, workflow, why), its plans, Looks done and pending corrections; a past one does not", async () => {
-    const { t, as, ada, bea, acme, ws, p1, c1 } = await world();
+  test("a priority's items: a live owning session stands for its task or plan, once; workers never stand; done tasks stay, marked done; needs you, idle, unstarted, done", async () => {
+    const { t, as, ada, bea, acme, ws, p1, c1, c3 } = await world();
     await t.run(async (ctx) => {
-      const plan = (short_id: string, size: number, status = "active") => ctx.db.insert("plans", {
-        user_id: ada, team_id: acme, workspace: ws, short_id, title: `Plan ${short_id}`, status, source: "human", created_at: NOW, updated_at: NOW,
-        task_ids: [], progress: { total: size, done: 2, in_progress: 0, open: size - 2 },
-      } as any);
-      const small = await plan("pl-1075", 37);
-      const big = await plan("pl-619", 140);
+      const taskId = async (short_id: string) => (await ctx.db.query("tasks").withIndex("by_short_id", (q) => q.eq("short_id", short_id)).first())!._id;
       const conv = (short_id: string, fields: Record<string, unknown>) => ctx.db.insert("conversations", {
         user_id: ada, team_id: acme, agent_type: "claude_code", session_id: short_id, short_id, title: `Session ${short_id}`,
         started_at: NOW, updated_at: NOW - 3_600_000, message_count: 3, is_private: false, team_visibility: "full", status: "active", ...fields,
       } as any);
-      const blocked = { thread_state_status: "blocked", thread_state_at: NOW, last_turn_at: NOW - 1000 };
-      const hidden = await conv("jx7hid1", { is_private: true, team_visibility: "private" });
-      const asks = await conv("jx7ask1", blocked);
-      const run = await conv("jx7run1", { title: "Review · ct-901 tidy", is_subagent: true, parent_conversation_id: c1, inbox_killed_at: NOW });
-      await conv("jx7prk1", { thread_state_status: "dormant", thread_state_at: NOW, last_turn_at: NOW - 1000 });
-      // Bea's session works Ada's task and asks Bea something: it reads needs-you to Ada too, though it is not hers.
-      const beas = await conv("jx7bea1", { ...blocked, user_id: bea });
-      const task = (short_id: string, plan_id: Id<"plans"> | undefined, conversation_ids: Id<"conversations">[], status = "open") => ctx.db.insert("tasks", {
-        user_id: ada, team_id: acme, workspace: ws, short_id, title: `Task ${short_id}`, status, plan_id, conversation_ids, created_at: NOW, updated_at: NOW,
+      const task = (short_id: string, priority: string, status: string, updated_at: number) => ctx.db.insert("tasks", {
+        short_id, title: `Task ${short_id}`, status, priority, task_type: "task", source: "human", user_id: ada, team_id: acme, workspace: ws, created_at: NOW, updated_at,
       } as any);
-      // A task's newest two sessions only: the private one is older.
-      await task("ct-901", small, [hidden, asks, run]);
-      await task("ct-902", small, [beas]);
-      await task("ct-903", big, [], "done");
-      const p = await ctx.db.get(p1);
-      await ctx.db.patch(p1, { steps: [
-        { ...p!.steps[0], refs: [{ kind: "task", id: "ct-901" }] },
-        { ...p!.steps[1], refs: [{ kind: "task", id: "ct-902" }, { kind: "session", id: "jx7prk1" }] },
-        { ...p!.steps[2], refs: [{ kind: "task", id: "ct-903" }] },
-      ] } as any);
+      const plan = (short_id: string, fields: Record<string, unknown>) => ctx.db.insert("plans", {
+        user_id: ada, team_id: acme, workspace: ws, short_id, title: `Plan ${short_id}`, status: "active", source: "human", created_at: NOW, updated_at: NOW - 2 * 3_600_000,
+        task_ids: [], progress: { total: 37, done: 2, in_progress: 0, open: 35 }, ...fields,
+      } as any);
+      await task("ct-4", "high", "in_progress", NOW);
+      await task("ct-5", "medium", "open", NOW - 6 * DAY);
+      await ctx.db.patch(c3, { updated_at: NOW - 30 * 60_000 });
+      // ct-2's owner (the session `cast task start` bound) asks Ada something: it stands for ct-2.
+      await conv("jx7ask1", { thread_state_status: "blocked", thread_state_at: NOW, last_turn_at: NOW - 1000, active_task_id: await taskId("ct-2") });
+      // ct-3's owner is a worker: it never stands, so ct-3 shows as itself.
+      await conv("jx7wrk1", { is_subagent: true, parent_conversation_id: c1, active_task_id: await taskId("ct-3") });
+      // ct-4's owner is jx7one1, already mapped here: it appears once, carrying ct-4.
+      await ctx.db.patch(c1, { active_task_id: await taskId("ct-4") } as any);
+      // ct-5's owner is closed: only a live session stands for its task.
+      await conv("jx7old1", { inbox_killed_at: NOW, active_task_id: await taskId("ct-5") });
+      // A worker mapped straight onto the priority is left off; a closed mapped session is kept, done.
+      await conv("jx7run1", { is_subagent: true, parent_conversation_id: c1, priority_id: p1 });
+      await conv("jx7cls1", { inbox_killed_at: NOW, priority_id: p1 });
+      // pl-2's current session is live (dormant): it stands for pl-2. pl-1 has none.
+      await plan("pl-1", {});
+      await plan("pl-2", { current_session_id: await conv("jx7pln1", { thread_state_status: "dormant", thread_state_at: NOW, last_turn_at: NOW - 1000 }) });
+      await ctx.db.patch(p1, { refs: [...["ct-1", "ct-2", "ct-3", "ct-4", "ct-5"].map((id) => ({ kind: "task", id, by: "pass" })), { kind: "plan", id: "pl-1", by: "person" }, { kind: "plan", id: "pl-2", by: "pass" }] } as any);
       await ctx.db.insert("priority_corrections", {
-        user_id: ada, workspace: ws, priority_id: p1, step_key: "s2", text: "Session mapping is wrong", status: "pending", created_at: NOW,
+        user_id: ada, workspace: ws, priority_id: p1, text: "Session mapping is wrong", status: "pending", created_at: NOW,
         snapshot: { short_id: "pri-1", title: "Priority pri-1", summary: "", status: "active", steps: [] },
       } as any);
     });
+    const shape = (i: any) => [i.kind, i.short_id, i.state, i.task ?? i.plan ?? null];
     const [row] = await rowsOf(as(ada), { workspace: ws });
-    const links = Object.fromEntries(row.links.map((l: any) => [l.key, l]));
-    // s1: the session asking via its task first, the mapped one, the closed workflow run last.
-    expect(links.s1.sessions.map((s: any) => [s.short_id, s.state, s.mine, s.workflow, s.why])).toEqual([
-      ["jx7ask1", "needs_you", true, false, ["via ct-901"]],
-      ["jx7pvt3", "idle", true, false, ["mapped"]],
-      ["jx7run1", "killed", true, true, ["via ct-901"]],
+    expect(row.items.map(shape)).toEqual([
+      ["session", "jx7ask1", "needs_you", "ct-2"],
+      ["session", "jx7one1", "idle", "ct-4"],
+      ["session", "jx7pvt3", "idle", null],
+      ["session", "jx7pln1", "idle", "pl-2"],
+      ["plan", "pl-1", "idle", null],
+      ["task", "ct-3", "unstarted", null],
+      ["task", "ct-5", "unstarted", null],
+      ["session", "jx7cls1", "done", null],
+      ["task", "ct-1", "done", null],
     ]);
-    // s2: Bea's blocked session reports needs-you, not Ada's, and ranks first: a teammate's ask reads as the viewer's own would.
-    expect(links.s2.sessions.map((s: any) => [s.short_id, s.state, s.mine, s.why])).toEqual([
-      ["jx7bea1", "needs_you", false, ["via ct-902"]],
-      ["jx7prk1", "dormant", true, ["linked"]],
-      ["jx7one1", "idle", true, ["mapped"]],
-    ]);
+    const item = (short_id: string) => row.items.find((i: any) => i.short_id === short_id);
+    expect(item("jx7ask1")).toMatchObject({ session_state: "needs_you", mine: true, started_by_viewer: true });
+    expect(item("jx7pln1")).toMatchObject({ session_state: "dormant" });
+    expect(item("jx7cls1")).toMatchObject({ session_state: "killed" });
+    expect(item("ct-1")).toMatchObject({ status: "done", priority: "high", critical: true, by: "pass" });
+    expect(item("ct-3")).toMatchObject({ status: "open", priority: "low", critical: false });
+    expect(item("pl-1")).toMatchObject({ status: "active", done: 2, total: 37, by: "person" });
     // Last activity to the 10 minutes, so a heartbeat leaves the answer as it was.
-    for (const l of row.links) for (const s of l.sessions) expect(s.last_active_at % 600_000).toBe(0);
-    // pl-1075 holds tasks from two of three task-bearing steps: the priority's plan; the 140-task pl-619 only "part of".
-    expect(row.plan).toMatchObject({ short_id: "pl-1075", done: 2, total: 37 });
-    expect(links.s1.plan).toBeNull();
-    expect(links.s3.plan).toBeNull();
-    expect(links.s3.part_of.map((p: any) => p.short_id)).toEqual(["pl-619"]);
-    // s3 is open with its one task done; s1's task is open.
-    expect([links.s1.looks_done, links.s3.looks_done]).toEqual([false, true]);
-    expect([links.s1.correction_pending, links.s2.correction_pending]).toEqual([false, true]);
+    for (const i of row.items) expect(i.last_active_at % 600_000).toBe(0);
+    expect(row.counts).toEqual({ critical_done: 1, critical_total: 2 });
+    expect(row.items_partial).toBeUndefined();
     expect(row.correction_pending).toBe(true);
-    // A teammate's active row carries links as the owner's does, each session only if listed to them; a past row carries none.
-    const [theirs] = await rowsOf(as(bea), { workspace: ws });
-    const theirLinks = Object.fromEntries(theirs.links.map((l: any) => [l.key, l]));
-    expect(theirLinks.s1.sessions.map((s: any) => [s.short_id, s.state, s.mine])).toEqual([["jx7ask1", "needs_you", false], ["jx7run1", "killed", false]]);
-    expect(theirLinks.s2.sessions.map((s: any) => [s.short_id, s.state, s.mine])).toEqual([["jx7bea1", "needs_you", true], ["jx7prk1", "dormant", false], ["jx7one1", "idle", false]]);
-    expect(theirs.plan).toMatchObject({ short_id: "pl-1075" });
-    const past = (await rowsOf(as(ada), { workspace: ws })).find((r: any) => r.short_id === "pri-4");
-    expect(past.links).toBeUndefined();
-    // `show` (the page and the reference card) carries the same links and plan, on any priority the viewer can read.
+    // `show` (the page and the reference card) carries the same items.
     const shown = await as(ada).query(pri.show, { short_id: "pri-1" });
-    expect(shown.links).toEqual(row.links);
-    expect(shown.plan).toEqual(row.plan);
-    expect(Array.isArray((await as(ada).query(pri.show, { short_id: "pri-4" })).links)).toBe(true);
-    // A teammate reading the page learns of no correction waiting: corrections are the owner's alone.
-    const beaShown = await as(bea).query(pri.show, { short_id: "pri-1" });
-    expect(beaShown.links.map((l: any) => l.correction_pending)).toEqual([false, false, false]);
-    expect(beaShown.correction_pending).toBe(false);
-  });
-
-  test("a milestone's capped sessions keep every live one: closed sessions are cut first, never a live workflow run", async () => {
-    const { t, as, ada, acme, ws, p1, c1 } = await world();
-    await t.run(async (ctx) => {
-      const conv = (short_id: string, fields: Record<string, unknown>) => ctx.db.insert("conversations", {
-        user_id: ada, team_id: acme, agent_type: "claude_code", session_id: short_id, short_id, title: `Session ${short_id}`,
-        started_at: NOW, updated_at: NOW, message_count: 3, is_private: false, team_visibility: "full", status: "active",
-        priority_id: p1, priority_step_key: "s2", ...fields,
-      } as any);
-      // Six of the person's sessions, all closed and newer than the run.
-      for (let i = 0; i < 6; i++) await conv(`jx7cl${i}`, { inbox_killed_at: NOW, updated_at: NOW - i * 1000 });
-      // One live review a workflow ran, older than all of them.
-      await conv("jx7rvw1", { title: "Review · ct-901 tidy", is_subagent: true, parent_conversation_id: c1, updated_at: NOW - DAY });
-    });
-    const [row] = await rowsOf(as(ada), { workspace: ws });
-    const s2 = row.links.find((l: any) => l.key === "s2");
-    const shown = s2.sessions.map((s: any) => s.short_id);
-    // The live ones lead (the person's mapped session, then the run); the closed fill the rest, and the cut takes only closed ones.
-    expect(shown.slice(0, 2)).toEqual(["jx7one1", "jx7rvw1"]);
-    expect(shown).toHaveLength(6);
-    expect(s2.sessions.slice(2).every((s: any) => s.state === "killed" || s.state === "done")).toBe(true);
-    expect(s2.sessions_more).toBe(2);
-  });
-
-  test("the cap never cuts a live session: six old sleeping ones and the newest idle one are all sent", async () => {
-    const { t, as, ada, acme, ws, p1 } = await world();
-    await t.run(async (ctx) => {
-      const conv = (short_id: string, fields: Record<string, unknown>) => ctx.db.insert("conversations", {
-        user_id: ada, team_id: acme, agent_type: "claude_code", session_id: short_id, short_id, title: `Session ${short_id}`,
-        started_at: NOW, message_count: 3, is_private: false, team_visibility: "full", status: "active",
-        priority_id: p1, priority_step_key: "s2", ...fields,
-      } as any);
-      for (let i = 0; i < 6; i++) await conv(`jx7sl${i}`, { thread_state_status: "dormant", thread_state_at: NOW - (3 + i) * DAY, last_turn_at: NOW - (3 + i) * DAY, updated_at: NOW - (3 + i) * DAY });
-      await conv("jx7new1", { updated_at: NOW });
-      await conv("jx7cls1", { inbox_killed_at: NOW, updated_at: NOW - 1000 });
-    });
-    const [row] = await rowsOf(as(ada), { workspace: ws });
-    const s2 = row.links.find((l: any) => l.key === "s2");
-    const shown = s2.sessions.map((s: any) => s.short_id);
-    for (const id of ["jx7new1", "jx7one1", ...Array.from({ length: 6 }, (_, i) => `jx7sl${i}`)]) expect(shown).toContain(id);
-    // Eight live sessions fill past the six: the closed one is the only cut, and the only one counted as more.
-    expect(shown).not.toContain("jx7cls1");
-    expect(s2.sessions_more).toBe(1);
+    expect(shown.items).toEqual(row.items);
+    // A teammate reads the same list, less what is not listed to them (the private session), none of it theirs, and no correction waiting.
+    const [theirs] = await rowsOf(as(bea), { workspace: ws });
+    expect(theirs.items.map(shape)).toEqual(row.items.map(shape).filter(([, id]: any) => id !== "jx7pvt3"));
+    expect(theirs.items.filter((i: any) => i.kind === "session").every((i: any) => !i.mine && !i.started_by_viewer)).toBe(true);
+    expect(theirs.correction_pending).toBe(false);
+    expect((await as(bea).query(pri.show, { short_id: "pri-1" })).correction_pending).toBe(false);
+    // A past row lists only the sessions it read, marked partial; its page reads them all.
+    const past = (await rowsOf(as(ada), { workspace: ws })).find((r: any) => r.short_id === "pri-4");
+    expect(past.items_partial).toBe(true);
+    expect(past.items.every((i: any) => i.kind === "session")).toBe(true);
+    expect(Array.isArray((await as(ada).query(pri.show, { short_id: "pri-4" })).items)).toBe(true);
+    // Only a client's live verdict says working: it sorts between needs you and idle.
+    const at = (state: string) => ({ state, last_active_at: 0 });
+    expect(orderItems([at("done"), at("unstarted"), at("idle"), at("working"), at("needs_you")] as any).map((i: any) => i.state)).toEqual(["needs_you", "working", "idle", "unstarted", "done"]);
   });
 
   test("a session settled done reads closed only while the verdict is current: once it works again it is live", async () => {
@@ -249,14 +207,14 @@ describe("reads", () => {
       const conv = (short_id: string, fields: Record<string, unknown>) => ctx.db.insert("conversations", {
         user_id: ada, team_id: acme, agent_type: "claude_code", session_id: short_id, short_id, title: `Session ${short_id}`,
         started_at: NOW, message_count: 3, is_private: false, team_visibility: "full", status: "active",
-        priority_id: p1, priority_step_key: "s2", ...fields,
+        priority_id: p1, ...fields,
       } as any);
       // Settled done, nothing since; and settled done a day ago, working again now.
       await conv("jx7setl", { settle_verdict: "done", settle_verdict_at: NOW, updated_at: NOW - 1000 });
       await conv("jx7agan", { settle_verdict: "done", settle_verdict_at: NOW - DAY, updated_at: NOW });
     });
     const [row] = await rowsOf(as(ada), { workspace: ws });
-    const states = Object.fromEntries(row.links.find((l: any) => l.key === "s2").sessions.map((s: any) => [s.short_id, s.state]));
+    const states = Object.fromEntries(row.items.map((i: any) => [i.short_id, i.state]));
     expect(states.jx7setl).toBe("done");
     expect(states.jx7agan).toBe("idle");
   });
@@ -267,7 +225,7 @@ describe("reads", () => {
       const conv = (short_id: string, fields: Record<string, unknown>) => ctx.db.insert("conversations", {
         user_id: ada, team_id: acme, agent_type: "claude_code", session_id: short_id, short_id, title: `Session ${short_id}`,
         started_at: NOW, updated_at: NOW, message_count: 3, is_private: false, team_visibility: "full", status: "active",
-        priority_id: p1, priority_step_key: "s2", ...fields,
+        priority_id: p1, ...fields,
       } as any);
       const commit = (conversation_id: Id<"conversations">, sha: string, main_at?: number) => ctx.db.insert("commits", {
         conversation_id, sha, message: "m", author_name: "Ada", author_email: "a@x", timestamp: NOW, files_changed: 1, insertions: 1, deletions: 0, repository: "o/r",
@@ -283,7 +241,7 @@ describe("reads", () => {
       return { shipped: String(shipped), kept: String(kept), live: String(live) };
     });
     const shown = await as(ada).query(pri.show, { short_id: "pri-1" });
-    const sent = shown.links.find((l: any) => l.key === "s2").sessions.map((s: any) => s.conversation_id);
+    const sent = shown.items.filter((i: any) => i.kind === "session").map((i: any) => i.id);
     expect(sent).toEqual(expect.arrayContaining([ids.shipped, ids.kept, ids.live]));
     expect(shown.shipped_sessions).toEqual([ids.shipped]);
     const [row] = await rowsOf(as(ada), { workspace: ws });

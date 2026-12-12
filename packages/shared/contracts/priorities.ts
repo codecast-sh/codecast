@@ -1,27 +1,34 @@
 // Priorities (design doc s97c8407b2g6brbrbf6mz93n298jxjn0): what one person is
-// driving at for a day to a month, inferred from their own sessions by a pass
-// that follows their work. A priority is a lens over existing work, not work
-// itself: it points up to at most one company goal (`serves`, an initiative)
-// and down, through its milestones (stored as `steps`), at tasks, sessions,
-// PRs and commits. One level only, and never across workspaces. The person's
-// own settings always win over the pass, enforced where the pass writes
-// (priorityPassRun applyPlan): a placed rank; a milestone's tier, title, done state and
-// drop; a priority's set aside, done and merge; a session's move and "not
-// this". The person's corrections are read by every later pass.
+// driving at, inferred from their own sessions by a pass that follows their
+// work. A priority is a lens over existing work, not work itself: it points up
+// to at most one company goal (`serves`, an initiative) and down at one flat
+// list of work: its sessions (conversations.priority_id) and the tasks and
+// plans it links (`refs`). One level only, and never across workspaces. Its
+// critical path is its linked tasks of priority urgent or high (criticalPath):
+// it is done once it has one and every one is done. The person's own settings
+// always win over the pass, enforced where the pass writes (priorityPassRun
+// applyPlan): a placed rank; a priority's set aside, done and merge; a
+// session's move and "not this". The person's corrections are read by every
+// later pass.
 
 /**
- * A `cast state --serves` hint, "pri-N" or "pri-N/sK" (any case), normalized;
- * null when it is neither. The pass reads it as a hint and nothing links by it.
+ * A `cast state --serves` hint, "pri-N" (any case), normalized; null when it
+ * is not one. "pri-N/sK", which named a milestone before milestones went, is
+ * still accepted from older agents and CLIs, its suffix dropped. The pass
+ * reads it as a hint and nothing links by it.
  */
 export function parseServesHint(raw: string): string | null {
-  const ref = raw.trim().toLowerCase();
-  return /^pri-\d+(\/s\d+)?$/.test(ref) ? ref : null;
+  const m = /^(pri-\d+)(\/s\d+)?$/.exec(raw.trim().toLowerCase());
+  return m ? m[1] : null;
 }
+
+/** What a milestone verb answers now that milestones are gone (convex's deploy aliases for older CLIs and open tabs). */
+export const MILESTONES_GONE = "priorities no longer have milestones: a priority is its sessions, tasks and plans, and its high and urgent tasks are its critical path";
 
 export type PriorityStatus = "active" | "done" | "quiet" | "set_aside" | "merged";
 export const PRIORITY_STATUSES: PriorityStatus[] = ["active", "done", "quiet", "set_aside", "merged"];
 
-/** Critical path = the 80/20 that makes the priority done; polish = follow-ups and nice-to-haves. */
+/** A milestone's tier. pl-1199 wave 2: the pass still proposes milestones until its prompt is rewritten. */
 export type PriorityStepTier = "critical" | "polish";
 
 /** Who last decided a field the person can also set. The pass never overwrites "person". */
@@ -35,6 +42,13 @@ export type PriorDone = { status: "active" | "quiet" | "set_aside"; status_set_b
 
 export type PriorityRankSource = "person" | "ai";
 
+/** What a priority links (prioritiesSchema `refs`): a task or a plan, by short id ("ct-12", "pl-3"). */
+export type PriorityLinkKind = "task" | "plan";
+/** Who linked it: the pass, the person, or a known link (`cast task create --under pri-N`). */
+export type PriorityLinkBy = "pass" | "person" | "link";
+export type PriorityLinkRef = { kind: PriorityLinkKind; id: string; by: PriorityLinkBy };
+
+/** pl-1199 wave 2: a milestone's ref, which the pass still proposes. */
 export type PriorityRefKind = "task" | "session" | "pr" | "commit";
 /**
  * task: a task short id ("ct-123"); session: a conversation short id or _id;
@@ -42,7 +56,7 @@ export type PriorityRefKind = "task" | "session" | "pr" | "commit";
  */
 export type PriorityRef = { kind: PriorityRefKind; id: string };
 
-/** A milestone (stored as a step). */
+/** A milestone (stored as a step). pl-1199 wave 2: milestones are gone from every read; the pass still proposes them until its prompt is rewritten. */
 export type PriorityStep = {
   /** Stable within its priority across passes ("s1", "s2", …). */
   key: string;
@@ -105,8 +119,45 @@ export type PriorityPinLine = {
   rank: number | null;
   critical_done: number;
   critical_total: number;
-  step_title?: string;
 };
+
+// ── The critical path: linked tasks of priority urgent or high ──
+
+/** What the critical path reads of a linked task. */
+export type PathTask = { priority: string; status: string; closed_at?: number | null; updated_at: number };
+
+/** A task on the critical path: priority urgent or high, and not dropped (canceled). */
+export const isCriticalTask = (t: Pick<PathTask, "priority" | "status">): boolean => (t.priority === "urgent" || t.priority === "high") && t.status !== "dropped";
+
+export type CriticalPath = {
+  done: number;
+  total: number;
+  /** When it finished: the latest done time among its critical tasks; null until every one is done. */
+  done_at: number | null;
+};
+
+/** A priority's critical path over its linked tasks (each once): how many critical tasks are done, of how many, and when the last finished. */
+export function criticalPath(tasks: readonly PathTask[]): CriticalPath {
+  const critical = tasks.filter(isCriticalTask);
+  const done = critical.filter((t) => t.status === "done");
+  const finished = critical.length > 0 && done.length === critical.length;
+  return { done: done.length, total: critical.length, done_at: finished ? Math.max(...done.map((t) => t.closed_at ?? t.updated_at)) : null };
+}
+
+/**
+ * The status a priority's critical path gives it: done once it has a critical
+ * task and every one is done, active again once one reopens or a new one is
+ * linked. A done priority with no critical task at all (one finished before
+ * milestones went) stays done: only an open critical task reopens it. Null
+ * when the status stands: set aside, merged, or the person's own (their done,
+ * or their reopening of one the path marked done). The server writes it
+ * (convex lib/priorityLinks settleStatus).
+ */
+export function pathStatus(p: { status: string; status_set_by?: string | null }, path: Pick<CriticalPath, "done" | "total">): "done" | "active" | null {
+  if (p.status === "set_aside" || p.status === "merged" || p.status_set_by === "person") return null;
+  if (path.total > 0 && path.done === path.total) return p.status === "done" ? null : "done";
+  return p.status === "done" && path.done < path.total ? "active" : null;
+}
 
 // ── What the priorities API returns (convex/priorities.ts) ──
 
@@ -114,10 +165,68 @@ export type PriorityPinLine = {
 export type PrioritySession = {
   short_id: string;
   title: string;
-  step_key: string | null;
   /** The person moved it here: the pass never moves it. */
   set_by_person?: boolean;
 };
+
+/**
+ * Where an item sorts on its priority, in this order: needs you, working,
+ * idle, an unstarted task, done. The server reads a session off its
+ * conversation alone (no liveness), so it never says "working"; a client
+ * holding the session's inbox row lays the inbox's own verdict over it.
+ */
+export type PriorityItemState = "needs_you" | "working" | "idle" | "unstarted" | "done";
+
+type PriorityItemBase = {
+  /** The row's id: a conversation, task or plan _id. */
+  id: string;
+  short_id: string;
+  title: string;
+  state: PriorityItemState;
+  /** Its last activity, to the 10 minutes (a heartbeat leaves the list's answer as it was). */
+  last_active_at: number;
+};
+
+/**
+ * A session on the priority: one mapped to it, or the live session that owns
+ * one of its tasks (the one `cast task start` bound) or is bound to one of its
+ * plans, which then stands for that task or plan (`task`, `plan`).
+ */
+export type PrioritySessionItem = PriorityItemBase & {
+  kind: "session";
+  session_state: PrioritySessionState;
+  /** The viewer's own (or co-owned). */
+  mine: boolean;
+  /** The viewer started it (its user_id): they may say Not this priority of it (priorityWrite doSessionNotThis). */
+  started_by_viewer: boolean;
+  /** The person moved it here: the pass never moves it. */
+  set_by_person?: boolean;
+  /** The linked task it owns, which it stands for ("ct-12"). */
+  task?: string;
+  /** The linked plan it is bound to, which it stands for ("pl-3"). */
+  plan?: string;
+};
+
+export type PriorityTaskItem = PriorityItemBase & {
+  kind: "task";
+  /** Its status category (shared/tasks/statuses). */
+  status: string;
+  priority: string;
+  /** On the critical path (isCriticalTask). */
+  critical: boolean;
+  by: PriorityLinkBy;
+};
+
+export type PriorityPlanItem = PriorityItemBase & {
+  kind: "plan";
+  status: string;
+  done: number;
+  total: number;
+  by: PriorityLinkBy;
+};
+
+/** One row of a priority's flat list (priorityRead itemsFor). */
+export type PriorityItem = PrioritySessionItem | PriorityTaskItem | PriorityPlanItem;
 
 /** One priority as a list, a write's echo and `cast priorities --json` return it. */
 export type PriorityRow = {
@@ -137,9 +246,17 @@ export type PriorityRow = {
   /** "person" when the person marked it done or merged it: the pass leaves its status alone. */
   status_set_by: PrioritySetBy;
   serves: string | null;
-  steps: PriorityStep[];
-  /** A list ran out of its ref budget (convex REF_JUDGE_BUDGET) on this teammate priority: some milestones are left out here; its page shows them all. */
-  milestones_cut?: boolean;
+  /**
+   * Its sessions, tasks and plans, in their order (priorityDerive
+   * orderItems), done ones included and marked done. A session appears once,
+   * and a task or plan whose live session is listed appears as that session.
+   */
+  items: PriorityItem[];
+  /** A list read only this row's mapped sessions (it is past the list's link caps): no task or plan is in `items`. Its page reads them all. */
+  items_partial?: boolean;
+  /** A list ran out of its ref budget (convex REF_JUDGE_BUDGET) on this teammate priority: some tasks and plans are left out here; its page shows them all. */
+  items_cut?: boolean;
+  /** Its critical path (criticalPath), as last settled. */
   counts: { critical_done: number; critical_total: number };
   workspace: string;
   user_id: string;
@@ -158,23 +275,15 @@ export type PriorityRow = {
   sessions: PrioritySession[];
   /** The owner wrote a correction no pass has read yet (always false for a teammate). */
   correction_pending: boolean;
-  /** Links per step (priorityDerive): a list carries them on the active rows it links in full (the viewer's own top OWN_LINKED and its first teammates'), `show` on every priority; absent from a server that predates them. */
-  links?: PriorityMilestoneLinks[];
-  /** A list's other active rows, the viewer's own or a teammate's (past its read budget): each step's links from the sessions mapped to it alone, no task or plan read, so no plan and nothing looks done. `show` carries full `links` for them. */
-  mapped_links?: PriorityMilestoneLinks[];
-  /** The plan holding tasks from at least half the task-bearing steps (attributePlans); absent as above. */
-  plan?: PriorityPlanRef | null;
   /** The call it was made in (a transcript id), present only when it was: a board marks frames of that call's objects "new". */
   from_call?: string;
   /** The call action items the pass said it takes up (transcript id and the item's words), present only when there are some: the calls page shows what each call became. */
   call_items?: PriorityCallItem[];
 };
 
-/** A correction the person wrote on a priority or one of its milestones: every later pass reads it until it is deleted. */
+/** A correction the person wrote on a priority: every later pass reads it until it is deleted. */
 export type PriorityCorrection = {
   _id: string;
-  /** The milestone it is about, if any. */
-  step_key: string | null;
   text: string;
   /** "applied" once a pass that read it succeeded. */
   status: "pending" | "applied";
@@ -187,43 +296,6 @@ export type PriorityCorrection = {
  * client holding the session's inbox row lays the inbox's own verdict over it.
  */
 export type PrioritySessionState = "needs_you" | "working" | "dormant" | "idle" | "done" | "killed";
-
-/** Why a session counts as working a step: the pass mapped it, a step ref names it, a task of the step ("via ct-12"), or the step's plan. */
-export type PriorityLinkWhy = "mapped" | "linked" | `via ${string}`;
-
-export type PriorityLinkedSession = {
-  short_id: string;
-  conversation_id: string;
-  title: string;
-  state: PrioritySessionState;
-  /** The viewer's own (or co-owned). A teammate's session that needs input still reads needs_you on their milestone (priorityDerive orderSessions). */
-  mine: boolean;
-  /** The viewer started it (its user_id, not a co-owner's share): they may say Not this priority of it (priorityWrite doSessionNotThis); absent from a server that predates it. */
-  started_by_viewer?: boolean;
-  /** A step a workflow run spawned, not a session a person drives. */
-  workflow: boolean;
-  why: PriorityLinkWhy[];
-  /** Its last activity, to the 10 minutes (a heartbeat leaves the list's answer as it was). */
-  last_active_at: number;
-};
-
-export type PriorityPlanRef = { short_id: string; title: string; done: number; total: number; size: number };
-
-/** One step's links as a list row carries them. */
-export type PriorityMilestoneLinks = {
-  key: string;
-  /** Best first (priorityDerive orderSessions), at most a handful. */
-  sessions: PriorityLinkedSession[];
-  /** Linked sessions past those shown. */
-  sessions_more: number;
-  /** Its own plan (never the priority's), and the big plans it is part of. */
-  plan: PriorityPlanRef | null;
-  part_of: PriorityPlanRef[];
-  /** Still open, but every task it names is done: "Looks done?". */
-  looks_done: boolean;
-  /** A correction on this milestone waits for the next pass. */
-  correction_pending: boolean;
-};
 
 /** A list answer: the rows, what it left out, and when the viewer's pass in the listed workspace runs. */
 export type PriorityList = {
@@ -238,17 +310,14 @@ export type PriorityList = {
   next_pass_at: number | null;
 };
 
-/** One priority with every step's sessions (`show`). */
-export type PriorityDetail = Omit<PriorityRow, "steps"> & {
-  steps: Array<PriorityStep & { sessions: PrioritySession[] }>;
-  /** Mapped sessions whose step is unknown or gone. */
-  other_sessions: PrioritySession[];
+/** One priority with all its items (`show`). */
+export type PriorityDetail = PriorityRow & {
   /** The owner's corrections, newest first (empty for a teammate). */
   corrections: PriorityCorrection[];
   /**
-   * The closed (done or killed) linked sessions, by conversation id, one of
-   * whose commits reached its repository's default branch: their work shipped.
-   * Only `show` asks (one read per closed session it sends), never the list.
+   * The done session items, by conversation id, one of whose commits reached
+   * its repository's default branch: their work shipped. Only `show` asks
+   * (one read per done session it sends), never the list.
    */
   shipped_sessions: string[];
 };
@@ -326,26 +395,6 @@ export function priorityPositions<T extends PriorityOrderRow & { user_id: string
 /** The pass's place for a priority that comes back active (a restore): after every active one, so no active priority is ever without a place. */
 export function lastPriorityKey(rows: readonly PriorityOrderRow[]): number {
   return Math.max(0, ...rows.filter((r) => r.status === "active").map((r) => orderKey(r) ?? 0)) + 1;
-}
-
-const criticalSteps = (steps: readonly PriorityStep[]) => steps.filter((s) => s.tier === "critical" && !s.dropped);
-
-/** When the critical path finished: its last milestone's done time (null when none carries one). */
-export const criticalDoneAt = (steps: readonly PriorityStep[]): number | null =>
-  Math.max(0, ...criticalSteps(steps).map((s) => s.done_at ?? 0)) || null;
-
-/**
- * The status a priority's critical path gives it: done once every critical
- * milestone is done, active again once one reopens. Null when the status
- * stands: set aside, merged, or the person's own (their done, or their
- * reopening of one the pass marked done). The server writes it (convex
- * lib/priorityLinks settleStatus, the pass) and web paints it.
- */
-export function pathStatus(p: { status: string; status_set_by?: string | null }, steps: readonly PriorityStep[]): "done" | "active" | null {
-  if (p.status === "set_aside" || p.status === "merged" || p.status_set_by === "person") return null;
-  const critical = criticalSteps(steps);
-  if (critical.length > 0 && critical.every((s) => s.done)) return p.status === "done" ? null : "done";
-  return p.status === "done" ? "active" : null;
 }
 
 export type PriorityPlacement<T> ={ row: T; person_pos?: number; ai_rank?: number };
