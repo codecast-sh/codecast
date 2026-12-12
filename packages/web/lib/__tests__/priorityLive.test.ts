@@ -70,12 +70,13 @@ describe("withLiveTasks", () => {
     expect(withLiveTasks(r, tasks(["ct-1", "open", "low"])).counts).toEqual({ critical_done: 3, critical_total: 4 });
   });
 
-  test("the same object while the tasks it reads are unchanged, and the signature moves only with them", () => {
+  test("the same object while the tasks it reads are unchanged; the signature is a digest that moves only with what it reads", () => {
     const r = row([task(1, "open", "high")]);
     const t = tasks(["ct-1", "done", "high"]);
     expect(withLiveTasks(r, t)).toBe(withLiveTasks(r, { ...t, other: { short_id: "ct-99", status: "open", priority: "low" } }));
-    const before = liveTasksSig([r], t);
-    expect(liveTasksSig([r], { ...t, other: { short_id: "ct-99", status: "open", priority: "low" } })).toBe(before);
-    expect(liveTasksSig([r], tasks(["ct-1", "open", "high"]))).not.toBe(before);
+    const before = liveTasksSig(t as any);
+    expect(before.length).toBeLessThan(24);
+    expect(liveTasksSig({ ...t, id0: { ...(t as any).id0, updated_at: 99 } } as any)).toBe(before);
+    expect(liveTasksSig(tasks(["ct-1", "open", "high"]) as any)).not.toBe(before);
   });
 });
