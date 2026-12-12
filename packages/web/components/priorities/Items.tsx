@@ -7,13 +7,13 @@
 // progress; the icon carries the state. A session whose change is shipping
 // shows the Shipping folder's line instead (inbox/ActivityLine
 // ShippingStatus). On /priorities a row draws its first few open items
-// (`limit`), "N more" to its page, and one fold line, "4 done, 6 low
-// priority", whose counts open those items in place; a session is never
+// (`limit`), then one fold line, "15 more, 4 done, 6 low priority": "N more"
+// opens its page, the counts open those items in place; a session is never
 // folded. A priority's page (`page`) folds nothing: every open item, then its
 // low-priority tasks as quiet lines, then its completed items drawn as the
 // Completed timeline. A session's ⋯ holds "Not this priority" and "Move to…"
 // for whoever may move it.
-import { memo, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Fragment, memo, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import Link from "next/link";
 import { ChevronRight, Map as MapIcon } from "lucide-react";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
@@ -99,30 +99,36 @@ export const ItemList = memo(function ItemList({ model, limit, kbFocus, focusSes
       </div>
     );
   }
-  const folds = foldDone && (done.length > 0 || low.length > 0);
+  // One fold line: "15 more" to the page, then the counts that open in place: "15 more, 59 done, 13 low priority".
+  const parts: Array<[string, ReactNode]> = [];
+  if (more > 0 || cut) parts.push(["more", <Link data-items-more href={priorityHref(row.short_id)} className={SMALL}>{more > 0 ? `${more} more` : "More on its page"}</Link>]);
+  if (foldDone && done.length > 0) {
+    parts.push(["done", (
+      <button type="button" data-items-done aria-expanded={doneOpen} onClick={() => setDoneOpen((o) => !o)} className={SMALL}>
+        <ChevronRight aria-hidden className={cn("size-3 transition-transform", doneOpen && "rotate-90")} />
+        {done.length} done
+      </button>
+    )]);
+  }
+  if (foldDone && low.length > 0) {
+    parts.push(["low", (
+      <button type="button" data-items-low-fold aria-expanded={lowOpen} onClick={() => setLowOpen((o) => !o)} className={SMALL}>
+        {done.length === 0 && <ChevronRight aria-hidden className={cn("size-3 transition-transform", lowOpen && "rotate-90")} />}
+        {low.length} low priority
+      </button>
+    )]);
+  }
   return (
     <div data-items>
       <ul data-items-open>{shown.map((i) => line(i))}{!foldDone && done.map((i) => line(i))}</ul>
-      {(more > 0 || cut) && (
-        <Link data-items-more href={priorityHref(row.short_id)} className={SMALL}>
-          {more > 0 ? `${more} more` : "More on its page"}
-        </Link>
-      )}
-      {folds && (
+      {parts.length > 0 && (
         <div data-items-fold className="flex flex-wrap items-center text-meta text-sol-text-dim">
-          {done.length > 0 && (
-            <button type="button" data-items-done aria-expanded={doneOpen} onClick={() => setDoneOpen((o) => !o)} className={SMALL}>
-              <ChevronRight aria-hidden className={cn("size-3 transition-transform", doneOpen && "rotate-90")} />
-              {done.length} done
-            </button>
-          )}
-          {done.length > 0 && low.length > 0 && <span aria-hidden className="-ml-1 mr-1">,</span>}
-          {low.length > 0 && (
-            <button type="button" data-items-low-fold aria-expanded={lowOpen} onClick={() => setLowOpen((o) => !o)} className={SMALL}>
-              {done.length === 0 && <ChevronRight aria-hidden className={cn("size-3 transition-transform", lowOpen && "rotate-90")} />}
-              {low.length} low priority
-            </button>
-          )}
+          {parts.map(([key, part], i) => (
+            <Fragment key={key}>
+              {i > 0 && <span aria-hidden className="-ml-1 mr-1">,</span>}
+              {part}
+            </Fragment>
+          ))}
         </div>
       )}
       {foldDone && lowOpen && low.length > 0 && <ul data-items-low>{low.map(quietLine)}</ul>}
