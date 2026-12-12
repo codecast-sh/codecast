@@ -1,4 +1,4 @@
-// The folder a milestone's Start opens the composer in, so the session lands
+// The folder a compose link to a priority opens the composer in, so the session lands
 // where its link to a team priority can hold (dispatch createSession keeps a
 // session in the team its folder rule names, and never widens sharing): a
 // folder the person maps to the priority's team with auto-share, the most
