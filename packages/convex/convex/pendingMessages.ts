@@ -984,7 +984,9 @@ const ledBy = (c: any, leadId: string): boolean =>
 // twin of their lead (2026-11-17) and a notice for the caller's own session to
 // a teammate's (jx7fw61, 2026-11-30). A reply needs no rank: a sender whose
 // short id is shared signs its header with a longer prefix (distinctShortRef).
-async function resolveSendTarget(ctx: { db: any }, authUserId: Id<"users">, to: string, sender: any | null): Promise<{ target: any | null; role: boolean }> {
+// `fromSession`: the send names a sending session, resolved or not; it is what
+// makes the send below refuse a session inside its parent's process.
+async function resolveSendTarget(ctx: { db: any }, authUserId: Id<"users">, to: string, sender: any | null, fromSession: boolean): Promise<{ target: any | null; role: boolean }> {
   const roleTarget = await standingSessionForHandle(ctx, authUserId, to);
   if (roleTarget) return { target: (await canSendProductMessage(ctx, authUserId, roleTarget)) ? roleTarget : null, role: true };
   const target = await findConversationByAnyRefWhere(
@@ -997,7 +999,7 @@ async function resolveSendTarget(ctx: { db: any }, authUserId: Id<"users">, to: 
       // A session the send below would refuse (ended, or inside its parent's
       // process) ranks after every one it would take: when it shares a short
       // id with a live session, the live one is who the sender means.
-      const refused = !!conversation.ended_at || (!!sender && runsInParentProcess(conversation) && conversation.parent_released_at == null);
+      const refused = !!conversation.ended_at || (fromSession && runsInParentProcess(conversation) && conversation.parent_released_at == null);
       return (refused ? 10 : 0) + await sendRank(conversation);
     },
   );
@@ -1074,7 +1076,7 @@ export async function performSessionSend(
   const ownSender = fromRef ? await findConversationByAnyRef(ctx, fromRef, authUserId) : null;
   // A role's standing session (named by handle, or resolved by `cast role wake`)
   // is never held as killed or idle below.
-  const { target, role: roleTarget } = args.target ? { target: args.target, role: true } : await resolveSendTarget(ctx, authUserId, args.to, ownSender);
+  const { target, role: roleTarget } = args.target ? { target: args.target, role: true } : await resolveSendTarget(ctx, authUserId, args.to, ownSender, !!fromRef && !args.direct);
   if (!target) {
     throw new Error(`No session found for "${args.to}" (you can only message your own sessions, sessions shared with your team, sessions whose owner granted you send access, or a session that messaged yours)`);
   }
@@ -2244,6 +2246,12 @@ export function planStuckMessageHeal(
   return { kind: "skip" };
 }
 
+/** A pending row a repend (retry count 0, no hold) would write back unchanged. */
+function isAlreadyRepended(msg: { status: string; retry_count?: number; delivered_at?: number; paste_verified_at?: number; delivery_disposition_reason?: string; delivery_hold_screen?: string }): boolean {
+  return msg.status === "pending" && (msg.retry_count ?? 0) === 0 && msg.delivered_at === undefined
+    && msg.paste_verified_at === undefined && msg.delivery_disposition_reason === undefined && msg.delivery_hold_screen === undefined;
+}
+
 async function failUnconfirmed(ctx: { db: any }, msg: any): Promise<void> {
   await ctx.db.patch(msg._id, { status: "failed" as const, delivery_disposition_reason: UNCONFIRMED_DELIVERY_REASON });
   await clearHasPendingIfQuiet(ctx, msg.conversation_id);
@@ -2605,6 +2613,7 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
     const rewoken = new Set<string>();
     const hostedChecked = new Set<string>();
     const registerOnly = new Set<string>();
+    const pendingFlag = new Map<string, boolean>();
     for (const msg of candidates) {
       // Fenced rows use delivery attempts and permits; legacy elapsed-time
       // healing must never reinterpret their state or synthesize a retry.
@@ -2615,6 +2624,7 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
         safetyBlocked.set(conversationId, !!conversation && isConversationSafetyBlocked(conversation));
         if (conversation && isHostedAgentType(conversation.agent_type)) hosted.set(conversationId, conversation);
         if (conversation?.register_only) registerOnly.add(conversationId);
+        pendingFlag.set(conversationId, !!conversation?.has_pending_messages);
         if (!conversation) {
           gone.add(conversationId);
           ready.delete(conversationId);
@@ -2701,6 +2711,18 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
       }
       const action = planStuckMessageHeal(msg, now);
       if (action.kind === "skip") continue;
+      // A row already in the state a repend writes gains nothing from the
+      // write: the daemon's query answers the same, so it is not woken. The
+      // write only bumped the row and fanned a sync row out to every reader,
+      // about 240 rows a minute on prod, racing syncOutbox:drain (2026-12-09).
+      // The conversation flag is the part that can still be wrong.
+      if (action.kind === "repend" && isAlreadyRepended(msg)) {
+        if (!pendingFlag.get(conversationId)) {
+          acted.add(msg._id);
+          reflag.add(msg.conversation_id);
+        }
+        continue;
+      }
       acted.add(msg._id);
       if (action.kind === "deliver_control") {
         await markPendingDelivered(ctx, msg);

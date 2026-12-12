@@ -173,6 +173,23 @@ describe("another session's message to an in-process child", () => {
     const row = await w.row(sent.message_id);
     expect(String(row.conversation_id)).toBe(String(lead));
   });
+  test("a short id shared with an in-process child reaches a teammate's live session when the sender is not one of the caller's rows", async () => {
+    // jx7fqs8 -> jx74a65 (2026-12-12): the sending session belonged to a
+    // teammate, so it never resolved as the caller's own; the old child of the
+    // caller's outranked the teammate's lead, and the send was refused.
+    const w = await world({ team: true });
+    const lead = await w.t.run(async (ctx) => {
+      const team = (await ctx.db.get(w.ids.parent) as any).team_id;
+      const lead = await ctx.db.insert("conversations", { user_id: w.ids.mate, team_id: team, agent_type: "claude_code", project_path: "/tmp/p", started_at: 3, updated_at: 3, message_count: 2, status: "active", session_id: "0b6e2c1a-0000-4000-8000-0000000000bb", short_id: "jxdup02" } as any);
+      await ctx.db.insert("conversations", { user_id: w.ids.me, team_id: team, agent_type: "claude_code", project_path: "/tmp/p", started_at: 1, updated_at: 1, message_count: 2, status: "active", session_id: "agent-dup2", short_id: "jxdup02", parent_conversation_id: w.ids.parent, is_subagent: true, runs_in_parent: true } as any);
+      await ctx.db.insert("conversations", { user_id: w.ids.mate, team_id: team, agent_type: "claude_code", project_path: "/tmp/p", started_at: 2, updated_at: 2, message_count: 2, status: "active", session_id: "0b6e2c1a-0000-4000-8000-0000000000cc", short_id: "jxmat01" } as any);
+      return lead;
+    });
+    const sent = await w.t.mutation(api.pendingMessages.sendSessionMessage, { to: "jxdup02", from: "jxmat01", body: "heads-up", api_token: TOKEN });
+    expect(sent.message_id).toBeTruthy();
+    const row = await w.row(sent.message_id);
+    expect(String(row.conversation_id)).toBe(String(lead));
+  });
   test("reaches a child with its own process as before", async () => {
     const w = await world();
     const sent = await w.t.mutation(api.pendingMessages.sendSessionMessage, { to: "jxown01", from: "jxpar01", body: "status?", api_token: TOKEN });

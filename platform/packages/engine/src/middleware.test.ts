@@ -713,7 +713,9 @@ describe("refusals of same-millisecond writes of one value", () => {
     refusals[1]!();
     await sleep(10);
     expect(h.state.items[SERVER_ID].title).toBe("a");
-    expect(h.state.pending[`items:${SERVER_ID}:title`]).toMatchObject({ value: "a" });
+    // The landed write's lock is not brought back: its send was acknowledged, so its value stands with no lock
+    // (RC43 106499: a re-planted acked lock hid every later server value of the field).
+    expect(h.state.pending[`items:${SERVER_ID}:title`]).toBeUndefined();
   });
 
   it("a refused write does not take a later landed write's identical lock", async () => {
@@ -881,7 +883,13 @@ describe("view guard", () => {
 function fakeLocks() {
   const held = new Set<string>();
   const manager: LockManagerLike = {
-    request: (name) => { held.add(name); return new Promise(() => {}); },
+    // As Web Locks do: the callback runs with the lock, or with null when
+    // ifAvailable finds it taken.
+    request: (name, opts, cb) => {
+      if (opts?.ifAvailable && held.has(name)) return Promise.resolve(cb(null));
+      held.add(name);
+      return Promise.resolve(cb({ name }));
+    },
     query: async () => ({ held: [...held].map((name) => ({ name })) }),
   };
   return { manager, held, release: (name: string) => held.delete(name) };
