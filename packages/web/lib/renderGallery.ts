@@ -59,7 +59,7 @@ export const GALLERY_PRIORITY = { id: "gallerypriority000000001", short: "pri-90
 
 function priorityRecord(now: number, viewerId: string, workspace: string) {
   const hour = 3_600_000;
-  const task = (n: number, title: string, status: string, priority: string) => ({ kind: "task" as const, id: `gallerytask00000000000000${n}`, short_id: `ct-9000${n}`, title, status, priority, critical: priority === "urgent" || priority === "high", state: status === "done" ? "done" as const : status === "in_progress" ? "idle" as const : "unstarted" as const, last_active_at: now - n * hour, by: "pass" as const });
+  const task = (n: number, title: string, status: string, priority: string) => ({ kind: "task" as const, id: `gallerytask00000000000000${n}`, short_id: `ct-9000${n}`, title, status, priority, critical: priority === "urgent" || priority === "high", state: status === "done" ? "done" as const : status === "in_progress" ? "idle" as const : "unstarted" as const, last_active_at: now - n * hour, created_at: now - 24 * n * hour, by: "pass" as const });
   const show: PriorityDetail = {
     _id: GALLERY_PRIORITY.id, short_id: GALLERY_PRIORITY.short, title: "Priorities for Union",
     summary: "Priorities is live on Union; session mapping sits around 0.65, short of the 0.75 bar, and calibration waits on one answer.",
