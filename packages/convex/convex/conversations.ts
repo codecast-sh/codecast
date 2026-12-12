@@ -8899,6 +8899,8 @@ async function enrichInboxSessionRow(
     project_path: conv.project_path,
     rewind_staged: conv.rewind_staged ?? null,
     priority_id: conv.priority_id ?? null,
+    // pl-1199 deploy window: phone builds from before milestones went read it. Always null; delete once they have updated.
+    priority_step_key: null,
     git_root: conv.git_root,
     git_branch: conv.git_branch,
     git_remote_url: conv.git_remote_url,
@@ -9190,6 +9192,7 @@ async function buildSubagentChildRow(child: any, maps: InboxSessionMaps, now: nu
     project_path: child.project_path,
     rewind_staged: child.rewind_staged ?? null,
     priority_id: child.priority_id ?? null,
+    priority_step_key: null, // pl-1199 deploy window, as on the row above
     git_root: child.git_root,
     git_branch: child.git_branch,
     git_remote_url: child.git_remote_url,
