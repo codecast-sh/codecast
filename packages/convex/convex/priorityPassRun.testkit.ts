@@ -74,10 +74,6 @@ export function stubModel(): ModelStub {
 }
 
 /**
- * Ana and Ben in Acme (priorities on); Ana and Carl in Other (off). Ana runs
- * a team session in each team and a personal one; Ben runs one in Acme.
- */
-/**
  * Marks a session as one its owner typed in (lib/priorityPassSchedule personTyped): a send at t=1, before every window,
  * with no text, so nothing reads it as a typed message. Priorities read only sessions a person typed in.
  */
@@ -87,6 +83,10 @@ export async function typedIn(ctx: any, conversation: Id<"conversations">): Prom
   await ctx.db.insert("user_sends", { user_id: conv.user_id, conversation_id: conversation, message_id: message, timestamp: 1, words: 0, text: "", clipped: false } as any);
 }
 
+/**
+ * Ana and Ben in Acme (priorities on); Ana and Carl in Other (off). Ana runs
+ * a team session in each team and a personal one; Ben runs one in Acme.
+ */
 export async function world() {
   const t = convexTest(schema, allModules);
   worlds.push(t);

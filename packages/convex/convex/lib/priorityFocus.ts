@@ -19,7 +19,7 @@ type FocusConv = Pick<Doc<"conversations">, "_id"> & {
   parent_conversation_id?: Id<"conversations">;
 };
 
-/** How far up a worker's parents the priority is looked for: a worker takes its parent's placement (lib/priorityLinks inheritLink). */
+/** How far up a worker's parents the priority is looked for: a worker is never placed itself (lib/priorityLinks inheritLink), so this walk is how it reaches its parent's priority. */
 const PARENT_HOPS = 3;
 
 /** The priority a session serves: its own, else the nearest parent's. */
