@@ -6,12 +6,13 @@
 // first open items with their states, pri-N, Share and Open), a teammate's
 // with their face and real rank; on a touch screen a tap opens the same card
 // as a bottom sheet; alone on a line it is the card; and the page at
-// /priorities/pri-N is the list row made bigger: its title (the owner
-// double-clicks it to rename), Correct…, Share with Copy ID and ⋯, the ten
-// days, every item in one flat list, best first, its done ones (closed
-// sessions among them, shipped ones reading Shipped) folded under "N done",
-// the session a link names highlighted, and the corrections; no meta line or
-// AI summary.
+// /priorities/pri-N is the list row made bigger: a top line with "←
+// Priorities", Brainstorm and ⋯ (whose Share… opens the share popover with
+// Copy ID), its title (the owner double-clicks it to rename), the ten days,
+// every item with nothing folded: its open ones best first, its low-priority
+// tasks quiet after them, then its done ones (closed sessions among them,
+// shipped ones drawing the done mark) as a Completed timeline, dated by day; the session a
+// link names highlighted, and the corrections; no meta line or AI summary.
 // Run: cd packages/web && bun test --isolate components/priorities/PriorityRef.mount.test.tsx
 import { afterEach, expect, test } from "bun:test";
 import { describeFailures, fixtureId, installDom, installMissingBackend, seedViewer, TEAM_ID, VIEWER_ID } from "../../test-helpers/missingBackend";
@@ -135,10 +136,11 @@ test("hovering the pill shows the card: face, rank badge, title, its first open 
     expect(text).toContain("pri-60");
     expect(card.querySelector("[data-owner-face]")?.getAttribute("title")).toBe("You");
     expect(card.querySelector("[data-rank-mark]")?.textContent).toBe("7");
-    // Its first three open items, best first, each with its state; the rest counted. Needs you opens the session to answer.
+    // Its first three open items, best first, each with its state; the rest of the open ones counted (its low-priority task is
+    // not open work here, so not among them). Needs you opens the session to answer.
     const listed = [...card.querySelectorAll("[data-priority-items] li[data-item]")].map((li) => `${li.getAttribute("data-item")}:${li.getAttribute("data-state")}`);
     expect(listed).toEqual([`${BUILD.short_id}:needs_you`, "pl-1075:idle", `${sess("runone", "", "idle", 0).short_id}:idle`]);
-    expect(card.querySelector("[data-priority-items]")!.textContent).toContain("+3 more");
+    expect(card.querySelector("[data-priority-items]")!.textContent).toContain("+2 more");
     expect(card.querySelector(`li[data-item="${BUILD.short_id}"] a`)?.getAttribute("href")).toBe(`/conversation/${fixtureId("build")}`);
     expect(card.querySelector('li[data-item="pl-1075"] a')?.getAttribute("href")).toBe("/plans/pl-1075");
     // The items and their marks say where it stands: no AI summary, no critical pips.
@@ -248,29 +250,38 @@ test("pri-N alone on its line is the card its pill opens", async () => {
   }
 });
 
-test("the page lists every item in one list, best first, none cut; its done ones fold under \"N done\" and open in place", async () => {
+test("the page folds nothing: its open items best first, then its low-priority tasks quiet, then its done ones as a Completed timeline", async () => {
   const page = await inRouter(<PriorityPage id="pri-60" />, "/priorities/pri-60");
   try {
     await page.waitFor(() => !!page.container.querySelector("[data-items]"));
     const el = page.container;
+    const ids = (sel: string) => [...el.querySelectorAll(`${sel} li[data-item]`)].map((li) => li.getAttribute("data-item"));
     const open = [...el.querySelectorAll("[data-items-open] li[data-item]")].map((li) => `${li.getAttribute("data-item")}:${li.getAttribute("data-state")}`);
-    expect(open).toEqual([`${BUILD.short_id}:needs_you`, "pl-1075:idle", `${sess("runone", "", "idle", 0).short_id}:idle`, "ct-61:unstarted", "ct-62:unstarted", "ct-63:unstarted"]);
-    // The page draws them all: no "N more".
-    expect(el.querySelector("[data-items-more]")).toBeNull();
-    // Critical tasks say so; a low one does not.
-    expect(el.querySelector('li[data-item="ct-62"] [data-critical]')).not.toBeNull();
-    expect(el.querySelector('li[data-item="ct-63"] [data-critical]')).toBeNull();
-    const doneToggle = el.querySelector("[data-items-done]") as HTMLElement;
-    expect(doneToggle.textContent).toBe("2 done");
-    expect(el.querySelector("[data-items-done-list]")).toBeNull();
-    await act(async () => { doneToggle.click(); });
-    expect([...el.querySelectorAll("[data-items-done-list] li[data-item]")].map((li) => li.getAttribute("data-item"))).toEqual(["ct-64", "ct-65"]);
+    expect(open).toEqual([`${BUILD.short_id}:needs_you`, "pl-1075:idle", `${sess("runone", "", "idle", 0).short_id}:idle`, "ct-61:unstarted", "ct-62:unstarted"]);
+    // The three groups, in this order, each drawn whole: no "N more", no fold line, nothing to press.
+    const groups = [...el.querySelector("[data-items]")!.children].map((c) => (c.hasAttribute("data-items-open") ? "open" : c.hasAttribute("data-items-low") ? "low" : c.hasAttribute("data-items-timeline") ? "done" : c.tagName));
+    expect(groups).toEqual(["open", "low", "done"]);
+    expect(el.querySelector("[data-items-more], [data-items-fold], [data-items-done], [data-items-low-fold]")).toBeNull();
+    // The low-priority task is a quiet line; open ones are not. No line says "Critical".
+    expect(ids("[data-items-low]")).toEqual(["ct-63"]);
+    expect(el.querySelector('li[data-item="ct-63"]')!.hasAttribute("data-quiet")).toBe(true);
+    expect(el.querySelector('li[data-item="ct-63"] [data-item-title]')!.className).toContain("text-sol-text-dim");
+    expect(el.querySelector('li[data-item="ct-62"]')!.hasAttribute("data-quiet")).toBe(false);
+    expect(el.querySelector("[data-items] [data-critical]")).toBeNull();
+    // The done ones draw as the Completed timeline, newest first, each on a node of the spine.
+    const timeline = el.querySelector("[data-items-done-list][data-items-timeline]")!;
+    expect(timeline.querySelector("[data-timeline-header]")!.textContent).toContain("Completed");
+    expect(timeline.querySelector("[data-timeline-spine]")).not.toBeNull();
+    expect(ids("[data-items-timeline]")).toEqual(["ct-64", "ct-65"]);
+    expect([...timeline.querySelectorAll("[data-timeline-node]")].map((n) => n.getAttribute("data-timeline-node"))).toEqual(["done", "done"]);
+    expect(timeline.querySelectorAll("[data-timeline-node][data-newest]")).toHaveLength(1);
+    expect(timeline.querySelectorAll("[data-timeline-day-label]").length).toBeGreaterThan(0);
   } finally {
     await page.unmount();
   }
 }, 60_000);
 
-test("the page folds closed sessions with the done items, most recent first; a closed one whose work reached main reads Shipped", async () => {
+test("the page draws closed sessions with the done items in its timeline, most recent first; a closed one whose work reached main draws the done mark", async () => {
   const closed = [
     sess("plain", "Abandoned spike", "killed", 1),
     sess("settled", "Mapping notes", "done", 2),
@@ -280,16 +291,18 @@ test("the page folds closed sessions with the done items, most recent first; a c
   answers["priorities:show"] = withItems([BUILD, ...closed], { shipped_sessions: [fixtureId("shipped")] });
   const page = await inRouter(<PriorityPage id="pri-60" />, "/priorities/pri-60");
   try {
-    await page.waitFor(() => !!page.container.querySelector("[data-items-done]"));
+    await page.waitFor(() => !!page.container.querySelector("[data-items-timeline]"));
     const el = page.container;
-    expect(el.querySelector("[data-items-done]")!.textContent).toBe("3 done");
-    await act(async () => { (el.querySelector("[data-items-done]") as HTMLElement).click(); });
-    const meta = (tag: string) => el.querySelector(`[data-items-done-list] li[data-item="${sess(tag, "", "done", 0).short_id}"] [data-item-meta]`)!.textContent!;
-    expect([...el.querySelectorAll("[data-items-done-list] li[data-item]")].map((li) => li.getAttribute("data-item"))).toEqual(closed.map((c) => c.short_id));
-    expect(meta("plain")).toContain("Closed");
-    expect(meta("settled")).toContain("Done");
-    expect(meta("shipped")).toContain("Shipped");
-    expect(meta("shipped")).not.toContain("Closed");
+    const line = (tag: string) => el.querySelector(`[data-items-timeline] li[data-item="${sess(tag, "", "done", 0).short_id}"]`)!;
+    expect([...el.querySelectorAll("[data-items-timeline] li[data-item]")].map((li) => li.getAttribute("data-item"))).toEqual(closed.map((c) => c.short_id));
+    // The mark says how each ended, never a word ("Closed", "Done", "Shipped"); under its day heading a line has no age of its own.
+    expect(line("plain").querySelector("[data-status-mark]")!.getAttribute("data-status-mark")).toBe("killed");
+    expect(line("settled").querySelector("[data-status-mark]")!.getAttribute("data-status-mark")).toBe("done");
+    expect(line("shipped").querySelector("[data-status-mark]")!.getAttribute("data-status-mark")).toBe("done");
+    for (const tag of ["plain", "settled", "shipped"]) expect(line(tag).querySelector("[data-item-meta]")!.textContent).toBe("");
+    // The spine's node: a ✕ for one closed before its work shipped, a check for the others.
+    const node = (tag: string) => line(tag).closest("ol > li")!.querySelector("[data-timeline-node]")!.getAttribute("data-timeline-node");
+    expect(["plain", "settled", "shipped"].map(node)).toEqual(["closed", "done", "done"]);
   } finally {
     answers["priorities:show"] = DETAIL;
     await page.unmount();
@@ -330,7 +343,7 @@ test("the page opened at a session (a card's priority chip) highlights that sess
   }
 }, 60_000);
 
-test("the page: title, Brainstorm, Share and ⋯; ten days; its items, its plan among them; corrections; no meta line or AI summary", async () => {
+test("the page: a top line of ← Priorities, Brainstorm and ⋯; its title below; ten days; its items, its plan among them; corrections; no meta line or AI summary", async () => {
   const page = await inRouter(<PriorityPage id="pri-60" />, "/priorities/pri-60");
   try {
     await page.waitFor(() => !!page.container.querySelector("[data-priority-page]"));
@@ -348,19 +361,32 @@ test("the page: title, Brainstorm, Share and ⋯; ten days; its items, its plan 
     // The viewer's own priority names no owner.
     expect(el.querySelector("[data-priority-owner]")).toBeNull();
 
-    // Brainstorm, Share and ⋯ in the header; on a phone they take a row of their own above the title, which gets the whole width.
-    const actions = el.querySelector("header [data-priority-actions]")!;
+    // One top line: "← Priorities" on the left, Brainstorm and ⋯ on the right; the title has the line below to itself.
+    const topline = el.querySelector("header [data-priority-topline]")!;
+    const back = topline.querySelector("[data-priority-back]")!;
+    expect(back.getAttribute("href")).toBe("/priorities");
+    expect(back.textContent!.trim()).toBe("Priorities");
+    const actions = topline.querySelector("[data-priority-actions]")!;
+    expect([...topline.children].map((c) => (c.hasAttribute("data-priority-back") ? "back" : c.hasAttribute("data-priority-actions") ? "actions" : c.tagName))).toEqual(["back", "actions"]);
+    expect(actions.className.split(" ")).toContain("ml-auto");
+    expect(topline.contains(el.querySelector("h1"))).toBe(false);
+    // Only one way back on the page.
+    expect(el.querySelectorAll('a[href="/priorities"]')).toHaveLength(1);
     // On a phone Brainstorm is its glyph, its name kept for a screen reader rather than removed.
     const brainstorm = actions.querySelector("[data-brainstorm-priority]")!;
     expect(brainstorm.textContent).toContain("Brainstorm");
     expect(brainstorm.querySelector("span")!.className).toContain("[@container(max-width:40rem)]:sr-only");
     expect(brainstorm.innerHTML).not.toContain("[@container(max-width:40rem)]:hidden");
     expect(el.querySelector("[data-correct-priority]")).toBeNull();
-    expect(actions.querySelector("[data-share-trigger]")?.getAttribute("aria-label")).toBe("Share priority");
-    expect(actions.querySelector('[data-priority-menu="pri-60"]')).not.toBeNull();
-    expect(actions.className).toContain("[@container(max-width:40rem)]:order-first");
-    expect(actions.parentElement!.className).toContain("[@container(max-width:40rem)]:flex-col");
-    expect(el.querySelector("h1")!.parentElement!.className).toContain("[@container(max-width:40rem)]:self-stretch");
+    // Brainstorm, then ⋯. Share is no icon of its own: ⋯ holds it, and the popover hangs from a hidden anchor under ⋯.
+    const menu = actions.querySelector('[data-priority-menu="pri-60"]')!;
+    expect(menu).not.toBeNull();
+    expect(brainstorm.compareDocumentPosition(menu) & (window as any).Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(el.querySelector("[data-share-trigger]")).toBeNull();
+    expect(actions.querySelector("[data-share-anchor]")).not.toBeNull();
+    // The old phone header, its actions on a row of their own above the title, is gone.
+    expect(el.querySelector("header")!.innerHTML).not.toContain("order-first");
+    expect(el.querySelector("header")!.innerHTML).not.toContain("[@container(max-width:40rem)]:flex-col");
 
     // Ten days across the page, today last, each with its date.
     const ten = el.querySelector("[data-ten-days]")!;
@@ -398,16 +424,20 @@ test("the page's strip, with no typing yet, is its baseline: no counts, no hover
   }
 });
 
-test("the page's Share holds the priority's id with Copy ID", async () => {
+test("the page's ⋯ holds Share…, which opens the share popover holding the priority's id with Copy ID", async () => {
   const copied: string[] = [];
   const nav = window.navigator as any;
   const realClipboard = nav.clipboard;
   Object.defineProperty(nav, "clipboard", { configurable: true, value: { writeText: async (t: string) => { copied.push(t); } } });
   const page = await inRouter(<PriorityPage id="pri-60" />, "/priorities/pri-60");
   try {
-    await page.waitFor(() => !!page.container.querySelector("[data-share-trigger]"));
-    await act(async () => { (page.container.querySelector("[data-share-trigger]") as HTMLElement).click(); });
-    await page.waitFor(() => !!document.querySelector("[data-copy-id]"));
+    await page.waitFor(() => !!page.container.querySelector('[data-priority-menu="pri-60"]'));
+    expect(document.querySelector("[data-copy-id]")).toBeNull();
+    await act(async () => { page.container.querySelector('[data-priority-menu="pri-60"]')!.dispatchEvent(new (window as any).KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    const share = document.querySelector('[role="menuitem"][data-act="share"]') as HTMLElement;
+    expect(share.textContent).toBe("Share…");
+    await act(async () => { share.click(); await new Promise((r) => setTimeout(r, 20)); });
+    await page.waitFor(() => !!document.querySelector("[data-copy-id]"), 2000);
     const row = document.querySelector("[data-copy-id]")!;
     expect(row.textContent).toContain("pri-60");
     await act(async () => { (row.querySelector('[data-act="copy-id"]') as HTMLElement).click(); await new Promise((r) => setTimeout(r, 20)); });
@@ -522,7 +552,8 @@ test("a teammate's priority: its owner by the title, its title is no rename, and
     await act(async () => { el.querySelector("h1")!.dispatchEvent(new (window as any).MouseEvent("dblclick", { bubbles: true })); });
     expect(el.querySelector("[data-rename-input]")).toBeNull();
     await act(async () => { el.querySelector('[data-priority-menu="pri-60"]')!.dispatchEvent(new (window as any).KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
-    expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["copy-link"]);
+    // Anyone may copy its link or share it.
+    expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["copy-link", "share"]);
   } finally {
     await page.unmount();
     answers["priorities:show"] = DETAIL;

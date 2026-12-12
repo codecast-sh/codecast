@@ -1,12 +1,16 @@
 // A priority's items on the phone (components/priorities/Items, and the
 // Completed timeline that draws them), over host stand-ins for React Native
 // and web's real model (lib/priorityList buildModels). Proves: done items
-// fold under one "N done" line that opens and closes; the list draws the
-// first five open items and "N more" to the priority's screen; a task a
-// session stands for is that session's line, naming the task; a line's press
-// opens the native session, task or plan screen; a session's ⋯ is there for
-// its starter; a Completed entry's "N critical tasks" opens to those tasks
-// alone, and one with none has no toggle.
+// and low-priority tasks fold into one "N done, M low priority" line whose
+// counts each open their own items in place, the low ones quiet; the list
+// draws the first five open items and "N more" to the priority's screen; a
+// priority's screen folds nothing: open items, then quiet low-priority ones,
+// then the done ones on the Completed timeline; a line says only its age (a
+// plan its progress) on a one-line title; a task a session stands for is
+// that session's line, with no task id; a session whose change ships says
+// where it is; a line's press opens the native session, task or plan screen;
+// a session's ⋯ is there for its starter; a Completed entry's "N critical
+// tasks" opens to those tasks alone, and one with none has no toggle.
 import { beforeAll, describe, expect, mock, test } from 'bun:test';
 import React from 'react';
 import type { PriorityItem, PriorityRow } from '@codecast/shared/contracts/priorities';
@@ -37,6 +41,9 @@ mock.module('./PriorityParts', () => ({
 }));
 mock.module('./PrioritiesToolbar', () => ({ OwnerFace: host('OwnerFace'), WorkspaceMark: host('WorkspaceMark') }));
 mock.module('@/lib/solColor', () => ({ solColor: () => '#859900', mixColor: (a: string) => a }));
+mock.module('@/components/inbox/ActivityLine', () => ({ ShippingStatus: host('ShippingStatus') }));
+const shipping: Record<string, unknown> = {};
+mock.module('@/lib/inboxActivity', () => ({ shippingOf: (_st: unknown, item: { id: string }) => shipping[item.id] ?? null }));
 
 type Instance = import('react-test-renderer').ReactTestInstance;
 let TestRenderer: typeof import('react-test-renderer');
@@ -66,7 +73,7 @@ const sess = (id: string, state: string, over: Over = {}) => ({
 }) as PriorityItem;
 const task = (id: string, status: string, over: Over = {}) => ({
   kind: 'task', id: `task-${id}`, short_id: id, title: `Task ${id}`, status, priority: 'high', critical: true, by: 'pass',
-  state: status === 'done' ? 'done' : 'unstarted', last_active_at: NOW - 2 * HOUR, ...over,
+  state: status === 'done' ? 'done' : 'unstarted', last_active_at: NOW - 2 * HOUR, created_at: NOW - 3 * 24 * HOUR, ...over,
 }) as PriorityItem;
 const plan = (id: string) => ({ kind: 'plan', id: `plan-${id}`, short_id: id, title: `Plan ${id}`, status: 'active', done: 2, total: 5, by: 'pass', state: 'idle', last_active_at: NOW - 3 * HOUR }) as PriorityItem;
 function row(items: PriorityItem[], over: Over = {}): PriorityRow {
@@ -87,10 +94,11 @@ function render(node: React.ReactElement) {
 const byId = (root: Instance, id: string) => root.findAll((n) => n.props.testID === id && typeof n.type === 'string');
 const one = (root: Instance, id: string) => byId(root, id)[0]!;
 const textOf = (n: Instance): string => n.children.map((c) => (typeof c === 'string' ? c : textOf(c))).join('');
-const lines = (root: Instance) => root.findAll((n) => typeof n.type === 'string' && /^priorities-item-(?!open|meta|menu)/.test(String(n.props.testID ?? ''))).map((n) => String(n.props.testID).slice('priorities-item-'.length));
+const low = (id: string, over: Over = {}) => task(id, 'open', { priority: 'low', critical: false, ...over });
+const lines = (root: Instance) => root.findAll((n) => typeof n.type === 'string' && /^priorities-item-(?!open|meta|menu|title|shipping)/.test(String(n.props.testID ?? ''))).map((n) => String(n.props.testID).slice('priorities-item-'.length));
 
 describe('ItemList', () => {
-  test('done items fold under one "N done" line that opens and closes in place', () => {
+  test('done items fold into the fold line\'s "N done", which opens and closes in place', () => {
     const root = render(<ItemList model={modelOf(row([sess('w', 'working'), task('ct-1', 'done'), sess('d', 'done')]))} now={NOW} own={own} />);
     expect(lines(root)).toEqual(['w']);
     const fold = one(root, 'priorities-items-done-pri-1');
@@ -119,14 +127,83 @@ describe('ItemList', () => {
     expect(textOf(one(render(<ItemList model={modelOf(row([]))} now={NOW} own={own} limit={5} />), 'priorities-items-empty-pri-1'))).toBe('Nothing linked yet');
   });
 
-  test('a task a session stands for is that session\'s line: its mark, the task\'s id, its state and age', () => {
+  test('a task a session stands for is that session\'s line: its mark and its age, no task id, no state word', () => {
     const root = render(<ItemList model={modelOf(row([sess('s9', 'working', { task: 'ct-9', task_status: 'in_progress', task_priority: 'high' }), task('ct-1', 'open')]))} now={NOW} own={own} />);
     expect(lines(root)).toEqual(['s9', 'ct-1']);
     expect(byId(root, 'priorities-item-ct-9')).toHaveLength(0);
-    expect(textOf(one(root, 'priorities-item-meta-s9'))).toBe('ct-9  Working · 1h ago');
+    expect(textOf(one(root, 'priorities-item-meta-s9'))).toBe('1h ago');
     expect(one(root, 'priorities-item-s9').findByType('SessionStatusMark' as any).props.status).toBe('working');
-    expect(textOf(one(root, 'priorities-item-meta-ct-1'))).toBe('Critical  Open');
-    expect(one(root, 'priorities-item-open-ct-1').props.accessibilityLabel).toBe('Task ct-1 · Critical · Open');
+    // A task says when it was made: no status, no "Critical". VoiceOver hears the status its disc draws.
+    expect(textOf(one(root, 'priorities-item-meta-ct-1'))).toBe('3d ago');
+    expect(one(root, 'priorities-item-open-ct-1').props.accessibilityLabel).toBe('Task ct-1 · Open · 3d ago');
+    // Titles keep to one line.
+    expect(one(root, 'priorities-item-title-s9').props.numberOfLines).toBe(1);
+    expect(one(root, 'priorities-item-title-ct-1').props.numberOfLines).toBe(1);
+  });
+
+  test('a session whose change is shipping says where it is, with the inbox\'s Shipping line, and keeps its age', () => {
+    const activity = { state: 'shipping', stage: 'review', failed: false, words: 'In review' };
+    shipping['conv-sh'] = activity;
+    try {
+      const root = render(<ItemList model={modelOf(row([sess('sh', 'working', { task: 'ct-4' }), sess('w', 'working')]))} now={NOW} own={own} />);
+      const line = one(root, 'priorities-item-shipping-sh');
+      expect(line.findByType('ShippingStatus' as any).props.activity).toEqual(activity);
+      expect(textOf(line)).toBe('1h ago');
+      expect(byId(root, 'priorities-item-meta-sh')).toHaveLength(0);
+      expect(byId(root, 'priorities-item-shipping-w')).toHaveLength(0);
+    } finally {
+      delete shipping['conv-sh'];
+    }
+  });
+
+  test('low-priority tasks fold beside the done ones: "2 done, 3 low priority", each count opening its own items', () => {
+    const root = render(<ItemList model={modelOf(row([sess('w', 'working'), task('ct-1', 'open'), low('ct-5'), low('ct-6'), low('ct-7'), task('ct-2', 'done'), sess('d', 'done')]))} now={NOW} own={own} limit={5} />);
+    expect(lines(root)).toEqual(['w', 'ct-1']);
+    expect(textOf(one(root, 'priorities-items-fold-pri-1'))).toBe('2 done, 3 low priority');
+    const lowFold = one(root, 'priorities-items-low-pri-1');
+    TestRenderer.act(() => { lowFold.props.onPress(); });
+    expect(one(root, 'priorities-items-low-pri-1').props.accessibilityState.expanded).toBe(true);
+    expect(one(root, 'priorities-items-done-pri-1').props.accessibilityState.expanded).toBe(false);
+    expect(lines(one(root, 'priorities-items-low-list-pri-1'))).toEqual(['ct-5', 'ct-6', 'ct-7']);
+    expect(byId(root, 'priorities-items-done-list-pri-1')).toHaveLength(0);
+    // Quiet: the title dims, the disc keeps its strength.
+    const title = one(root, 'priorities-item-title-ct-5');
+    expect(title.props.style.flat().filter(Boolean)).toContainEqual({ color: THEME.textDim });
+    expect(one(root, 'priorities-item-title-ct-1').props.style.flat().filter(Boolean)).not.toContainEqual({ color: THEME.textDim });
+    expect(one(root, 'priorities-item-ct-5').findByType('TaskStatusMark' as any).props.status).toBe('open');
+    TestRenderer.act(() => { one(root, 'priorities-items-done-pri-1').props.onPress(); });
+    expect(lines(one(root, 'priorities-items-done-list-pri-1'))).toEqual(['d', 'ct-2']);
+  });
+
+  test('a session that needs you is never folded, whatever task it stands for', () => {
+    const root = render(<ItemList model={modelOf(row([sess('n', 'needs_you', { task: 'ct-9', task_priority: 'low', task_status: 'open' }), low('ct-5')]))} now={NOW} own={own} limit={5} />);
+    expect(lines(root)).toEqual(['n']);
+    expect(textOf(one(root, 'priorities-items-fold-pri-1'))).toBe('1 low priority');
+  });
+
+  test('a priority\'s screen folds nothing: open items, then quiet low-priority ones, then the done ones on the Completed timeline', () => {
+    const items = [
+      sess('w', 'working'), task('ct-1', 'open'), low('ct-5'),
+      task('ct-2', 'done', { last_active_at: NOW - 2 * 60_000 }), sess('d', 'done', { last_active_at: NOW - 60_000 }),
+      task('ct-3', 'done', { last_active_at: NOW - 3 * 24 * HOUR }), task('ct-4', 'dropped', { state: 'done', last_active_at: NOW - 3 * 24 * HOUR - 60_000 }),
+    ];
+    const root = render(<ItemList model={modelOf(row(items))} now={NOW} own={own} limit={1} page />);
+    expect(byId(root, 'priorities-items-fold-pri-1')).toHaveLength(0);
+    expect(byId(root, 'priorities-items-more-pri-1')).toHaveLength(0);
+    // Every group drawn, in order.
+    expect(lines(root)).toEqual(['w', 'ct-1', 'ct-5', 'd', 'ct-2', 'ct-3', 'ct-4']);
+    expect(lines(one(root, 'priorities-items-low-list-pri-1'))).toEqual(['ct-5']);
+    expect(one(root, 'priorities-item-title-ct-5').props.style.flat().filter(Boolean)).toContainEqual({ color: THEME.textDim });
+    // The timeline: its header with the counts, a day per local day (newest first), a node per item, the newest haloed, a dropped one an ✕.
+    const t = one(root, 'priorities-items-done-list-pri-1');
+    expect(textOf(one(t, 'priorities-items-timeline-pri-1-counts'))).toMatch(/^\d+ this week · \d+ in [A-Z][a-z]+$/);
+    const days = t.findAll((n) => typeof n.type === 'string' && String(n.props.testID ?? '').startsWith('priorities-items-day-'));
+    expect(days).toHaveLength(2);
+    expect(lines(days[0])).toEqual(['d', 'ct-2']);
+    expect(lines(days[1])).toEqual(['ct-3', 'ct-4']);
+    expect(byId(t, 'priorities-items-node-d-newest')).toHaveLength(1);
+    expect(one(t, 'priorities-items-node-ct-4').findByType('Feather' as any).props.name).toBe('x');
+    expect(one(t, 'priorities-items-node-ct-3').findByType('Feather' as any).props.name).toBe('check');
   });
 
   test('every line is one press that opens its native screen; a session\'s starter gets its ⋯', () => {

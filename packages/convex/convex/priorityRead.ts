@@ -359,7 +359,7 @@ async function itemsFor(r: Reader, reads: LinkReads, p: Priority, refs: Priority
       if (!t) continue;
       const owner = await listable(reads, await reads.owner(t));
       if (standsIn(owner)) await addSession(owner, { task: t.short_id, task_status: t.status, task_priority: t.priority });
-      else others.push({ kind: "task", id: String(t._id), short_id: t.short_id, title: t.title, state: taskState(t), last_active_at: roundActive(t.updated_at), status: t.status, priority: t.priority, critical: isCriticalTask(t), by: ref.by });
+      else others.push({ kind: "task", id: String(t._id), short_id: t.short_id, title: t.title, state: taskState(t), last_active_at: roundActive(t.updated_at), status: t.status, priority: t.priority, critical: isCriticalTask(t), created_at: t.created_at, by: ref.by });
       continue;
     }
     const plan = await reads.plan(ref.id);

@@ -1,8 +1,9 @@
 // /priorities mounted in jsdom (test-helpers/prioritiesList.tsx): each priority's items as one flat list
 // (components/priorities/Items ItemList): open items ordered by state (needs you, working, idle, not started),
-// each line its kind's mark and a link to it; done items folded under "N done"; the first LIST_ITEMS open lines
-// and "N more" to the priority's page; a session standing for a task in that task's place; a row with no items;
-// the coarse-pointer targets; and the layout the list's width and the screen pick.
+// each line its kind's mark and a link to it, saying only its age (a plan its progress); one fold line with
+// "N done" and "N low priority", each opening its own list; the first LIST_ITEMS open lines and "N more" to the
+// priority's page; a session standing for a task in that task's place; a row with no items; the coarse-pointer
+// targets; and the layout the list's width and the screen pick.
 // Run: cd packages/web && bun test --isolate components/priorities/PrioritiesLines.mount.test.tsx
 import { expect, test } from "bun:test";
 import { fixtureId, TEAM_ID, VIEWER_ID, installDom, installMissingBackend, seedViewer } from "../../test-helpers/missingBackend";
@@ -27,6 +28,9 @@ const href = (b: Element, shortId: string) => line(b, shortId).querySelector("[d
 const meta = (b: Element, shortId: string) => line(b, shortId).querySelector("[data-item-meta]")!.textContent;
 const doneToggle = (b: Element) => b.querySelector("[data-items-done]") as HTMLButtonElement | null;
 const doneIds = (b: Element) => [...b.querySelectorAll("[data-items-done-list] li[data-item]")].map((li) => li.getAttribute("data-item"));
+const lowToggle = (b: Element) => b.querySelector("[data-items-low-fold]") as HTMLButtonElement | null;
+const lowIds = (b: Element) => [...b.querySelectorAll("[data-items-low] li[data-item]")].map((li) => li.getAttribute("data-item"));
+const openIds = (b: Element) => [...b.querySelectorAll("[data-items-open] li[data-item]")].map((li) => li.getAttribute("data-item"));
 const press = (el: Element) => act(async () => { (el as HTMLElement).click(); });
 
 test("a priority's items are one list ordered by state, each line its kind's mark and a link to it", async () => {
@@ -55,9 +59,9 @@ test("a priority's items are one list ordered by state, each line its kind's mar
     expect(line(b, "jx7wrk5").querySelector('[data-status-mark="working"]')).not.toBeNull();
     expect(line(b, "ct-5002").querySelector('[data-task-status="open"]')).not.toBeNull();
     expect(line(b, "pl-501").querySelector('[data-mark="entity.plan"]')).not.toBeNull();
-    // What each says of itself: a session its state and age, an open critical task so and its status, a plan its progress.
-    expect(meta(b, "jx7ask5")).toBe("Needs you · 3h ago");
-    expect(meta(b, "ct-5002")).toBe("CriticalOpen");
+    // What each says of itself: a session and a task their age, a plan its progress; the mark carries the state.
+    expect(meta(b, "jx7ask5")).toBe("3h ago");
+    expect(meta(b, "ct-5002")).toBe("1d ago");
     expect(meta(b, "pl-501")).toBe("2/5");
     expect(line(b, "jx7wrk5").querySelector("[data-item-title]")!.textContent).toBe("Working session");
   } finally {
@@ -71,7 +75,7 @@ test("done items fold under \"N done\", closed by default; a press opens them in
   // The inbox has filed this one away (Closed): its line draws the inbox's mark and word.
   useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [id]: { _id: id, title: "Filed session", message_count: 4, updated_at: NOW, inbox_dismissed_at: NOW } } }));
   const r = row(51, "Folds", 1, [
-    task("ct-5101", "Still open", "open", "medium"),
+    task("ct-5101", "Still open", "open", "high"),
     task("ct-5102", "Closed a day ago", "done", "high", { last_active_at: NOW - 24 * HOUR }),
     sess("filed5", "Filed session", "idle", 1),
     sess("gone5", "Killed session", "killed", 30),
@@ -89,7 +93,10 @@ test("done items fold under \"N done\", closed by default; a press opens them in
     expect(doneIds(b)).toEqual(["jx7file", "ct-5102", "jx7gone"]);
     expect(line(b, "jx7file").getAttribute("data-state")).toBe("done");
     expect(line(b, "jx7file").querySelector('[data-status-mark="killed"]')).not.toBeNull();
-    expect(meta(b, "jx7file")).toMatch(/^Closed · /);
+    // The mark says it is closed; the line says only how long ago it was last active.
+    expect(meta(b, "jx7file")).toBe("1h ago");
+    // No low-priority tasks: the fold line holds "N done" alone.
+    expect(lowToggle(b)).toBeNull();
     await press(toggle);
     expect(b.querySelector("[data-items-done-list]")).toBeNull();
   } finally {
@@ -101,10 +108,144 @@ test("done items fold under \"N done\", closed by default; a press opens them in
   }
 }, 60_000);
 
+test("one fold line: \"2 done, 3 low priority\"; each count opens its own list, low lines quiet; a needs-you session is never folded", async () => {
+  const r = row(58, "Folds both", 1, [
+    // A session standing for a medium task is still a session: it is never low priority.
+    sess("ask58", "Asking session", "needs_you", 1, { task: "ct-5899", task_status: "in_progress", task_priority: "medium" }),
+    task("ct-5801", "The critical one", "open", "high"),
+    task("ct-5802", "Medium polish", "open", "medium", { last_active_at: NOW - HOUR }),
+    task("ct-5803", "Low polish", "open", "low", { last_active_at: NOW - 3 * HOUR }),
+    task("ct-5804", "Medium in flight", "in_progress", "medium"),
+    task("ct-5805", "Done a day ago", "done", "medium", { last_active_at: NOW - 24 * HOUR }),
+    task("ct-5806", "Done just now", "done", "high", { last_active_at: NOW - 60_000 }),
+  ]);
+  const unseed = seedNeedsYou("ask58");
+  const page = await mount(view({ rows: [r] }));
+  try {
+    const b = block(page.container, "pri-58");
+    expect(openIds(b)).toEqual(["jx7ask5", "ct-5801"]);
+    expect(line(b, "jx7ask5").getAttribute("data-state")).toBe("needs_you");
+    // One line, two counts, each its own button; both closed.
+    const fold = b.querySelector("[data-items-fold]")!;
+    expect(fold.textContent).toBe("2 done,3 low priority");
+    const done = doneToggle(b)!;
+    const low = lowToggle(b)!;
+    expect(fold.contains(done) && fold.contains(low)).toBe(true);
+    expect(done.textContent).toBe("2 done");
+    expect(low.textContent).toBe("3 low priority");
+    expect([done.getAttribute("aria-expanded"), low.getAttribute("aria-expanded")]).toEqual(["false", "false"]);
+    expect(b.querySelector("[data-items-low], [data-items-done-list]")).toBeNull();
+    // The low count opens the low list alone; its lines are quiet.
+    await press(low);
+    expect(low.getAttribute("aria-expanded")).toBe("true");
+    expect(lowIds(b).sort()).toEqual(["ct-5802", "ct-5803", "ct-5804"]);
+    for (const id of lowIds(b)) {
+      expect(line(b, id!).hasAttribute("data-quiet")).toBe(true);
+      expect(line(b, id!).querySelector("[data-item-title]")!.className).toContain("text-sol-text-dim");
+    }
+    expect(b.querySelector("[data-items-done-list]")).toBeNull();
+    // The done count opens the done list, newest first; its lines are not quiet.
+    await press(done);
+    expect(doneIds(b)).toEqual(["ct-5806", "ct-5805"]);
+    expect(line(b, "ct-5806").hasAttribute("data-quiet")).toBe(false);
+    expect(lowIds(b)).toHaveLength(3);
+    // Each closes on its own.
+    await press(low);
+    expect(b.querySelector("[data-items-low]")).toBeNull();
+    expect(doneIds(b)).toHaveLength(2);
+    // Open lines are never quiet.
+    expect(line(b, "ct-5801").hasAttribute("data-quiet")).toBe(false);
+  } finally {
+    await page.unmount();
+    unseed();
+  }
+}, 60_000);
+
+test("a row with only low-priority open tasks draws no open lines and folds them, the count carrying the chevron", async () => {
+  const r = row(59, "Only low", 1, [task("ct-5901", "Medium one", "open", "medium"), task("ct-5902", "Low one", "open", "low")]);
+  const page = await mount(view({ rows: [r] }));
+  try {
+    const b = block(page.container, "pri-59");
+    expect(openIds(b)).toEqual([]);
+    expect(b.querySelector("[data-items-empty]")).toBeNull();
+    expect(doneToggle(b)).toBeNull();
+    const low = lowToggle(b)!;
+    expect(low.textContent).toBe("2 low priority");
+    expect(low.querySelector("svg")).not.toBeNull();
+    await press(low);
+    expect(lowIds(b)).toEqual(["ct-5901", "ct-5902"]);
+  } finally {
+    await page.unmount();
+  }
+}, 60_000);
+
+test("a line says only its age (a session's last activity, a task's making) or a plan's progress: no status words", async () => {
+  // Five open lines: all drawn (LIST_ITEMS).
+  const r = row(60, "Meta", 1, [
+    sess("idle60", "Idle session", "dormant", 5),
+    sess("ask60", "Asking session", "needs_you", 2),
+    task("ct-6001", "Critical task", "open", "urgent", { created_at: NOW - 3 * 24 * HOUR, last_active_at: NOW - 60_000 }),
+    task("ct-6002", "Started task", "in_progress", "high", { created_at: NOW - 2 * HOUR }),
+    plan("pl-601", "A plan", 5, 6),
+  ]);
+  const unseed = seedNeedsYou("ask60");
+  const page = await mount(view({ rows: [r] }));
+  try {
+    const b = block(page.container, "pri-60");
+    expect(meta(b, "jx7idle")).toBe("5h ago");
+    expect(meta(b, "jx7ask6")).toBe("2h ago");
+    // A task's age counts from its making, not its last activity.
+    expect(meta(b, "ct-6001")).toBe("3d ago");
+    expect(meta(b, "ct-6002")).toBe("2h ago");
+    expect(meta(b, "pl-601")).toBe("5/6");
+    const all = [...b.querySelectorAll("[data-item-meta]")].map((m) => m.textContent).join("|");
+    for (const word of ["Needs you", "Working", "Idle", "Shipped", "Critical", "Open", "In progress", "Dormant"]) expect(all).not.toContain(word);
+    expect(b.querySelector("[data-critical], [data-stands-for]")).toBeNull();
+  } finally {
+    await page.unmount();
+    unseed();
+  }
+}, 60_000);
+
+test("a session whose change is shipping draws the Shipping folder's line (words and bar) beside its title; other lines draw none", async () => {
+  const id = fixtureId("ship61");
+  // The rail's Shipping row (components/__tests__/railActivitySections): a parked session whose live change run is in CI.
+  useInboxStore.setState((s: any) => ({
+    sessions: { ...s.sessions, [id]: {
+      _id: id, session_id: "s-ship61", agent_type: "claude_code", title: "Shipping session", user_id: VIEWER_ID, owned_by_me: true, status: "active",
+      message_count: 6, updated_at: NOW - 5 * 60_000, agent_status_updated_at: NOW - 5 * 60_000, started_at: NOW - 30 * 60_000, last_heartbeat: NOW - 5_000,
+      is_idle: true, has_pending: false, is_connected: true, agent_status: "dormant", project_path: "/src/project",
+      pr_status: { pr_id: "p61", repository: "acme/app", number: 261, state: "ci_pending" },
+    } },
+    workflowRuns: { ...s.workflowRuns, r61: { _id: "r61", spawner_conversation_id: id, takes_change: true, status: "running", created_at: NOW - HOUR, updated_at: NOW - 60_000, current_node_id: "ci", current_node_label: "CI" } },
+  }));
+  const r = row(61, "Shipping", 1, [sess("ship61", "Shipping session", "dormant", 0), sess("idle61", "Idle session", "dormant", 2)]);
+  const page = await mount(view({ rows: [r] }));
+  try {
+    const b = block(page.container, "pri-61");
+    const ship = line(b, "jx7ship");
+    expect(ship.querySelector('[data-status-mark="shipping"]')).not.toBeNull();
+    const status = ship.querySelector("[data-item-shipping] [data-activity-line=\"shipping\"]")!;
+    expect(status.textContent).toContain("CI running · #261");
+    expect(status.querySelector("[data-ship-bar]")!.getAttribute("data-ship-bar")).toBe("ci");
+    // Its age stays after it.
+    expect(meta(b, "jx7ship")).toMatch(/ago$|^just now$/);
+    expect(line(b, "jx7idle").querySelector("[data-item-shipping]")).toBeNull();
+  } finally {
+    await page.unmount();
+    useInboxStore.setState((s: any) => {
+      const { [id]: _, ...rest } = s.sessions;
+      const { r61: __, ...runs } = s.workflowRuns ?? {};
+      return { sessions: rest, workflowRuns: runs };
+    });
+  }
+}, 60_000);
+
 test("the list draws a row's first LIST_ITEMS open items, then \"N more\" to the priority's page", async () => {
   expect(LIST_ITEMS).toBe(5);
-  const many = row(52, "Many", 1, Array.from({ length: 8 }, (_, i) => task(`ct-52${i}`, `Task ${i}`, "open", "medium", { last_active_at: NOW - i * HOUR })));
-  const five = row(53, "Five", 2, Array.from({ length: 5 }, (_, i) => task(`ct-53${i}`, `Task ${i}`, "open", "medium", { last_active_at: NOW - i * HOUR })));
+  // Critical tasks: the open list holds them (a medium one folds as low priority instead).
+  const many = row(52, "Many", 1, Array.from({ length: 8 }, (_, i) => task(`ct-52${i}`, `Task ${i}`, "open", "high", { last_active_at: NOW - i * HOUR })));
+  const five = row(53, "Five", 2, Array.from({ length: 5 }, (_, i) => task(`ct-53${i}`, `Task ${i}`, "open", "high", { last_active_at: NOW - i * HOUR })));
   const page = await mount(view({ rows: [many, five, ...ROWS] }));
   try {
     const b = block(page.container, "pri-52");
@@ -125,22 +266,21 @@ test("the list draws a row's first LIST_ITEMS open items, then \"N more\" to the
   }
 }, 60_000);
 
-test("a task a session stands for is that session's line, naming the task; no line of its own", async () => {
+test("a task a session stands for is that session's line, which says only its age; the task has no line of its own", async () => {
   const r = row(54, "Stand-ins", 1, [
     sess("stand1", "Building the grader", "working", 0, { task: "ct-6001", task_status: "in_progress", task_priority: "high" }),
-    task("ct-6002", "Another task", "open", "medium"),
+    task("ct-6002", "Another task", "open", "high"),
   ]);
   const page = await mount(view({ rows: [r] }));
   try {
     const b = block(page.container, "pri-54");
     expect(itemIds(b)).toEqual(["jx7stan", "ct-6002"]);
     expect(b.querySelector('li[data-item="ct-6001"]')).toBeNull();
-    const stands = line(b, "jx7stan").querySelector("[data-item-meta] [data-stands-for]")!;
-    expect(stands.getAttribute("data-stands-for")).toBe("ct-6001");
-    expect(stands.textContent).toBe("ct-6001");
-    // The line still opens the session, and only one line names the task.
+    // The session's line no longer names the task it stands for: its meta is its age alone.
+    expect(b.querySelector("[data-stands-for]")).toBeNull();
+    expect(meta(b, "jx7stan")).toBe("just now");
+    // The line still opens the session.
     expect(href(b, "jx7stan")).toBe(`/conversation/${fixtureId("stand1")}`);
-    expect(b.querySelectorAll('[data-stands-for="ct-6001"]')).toHaveLength(1);
   } finally {
     await page.unmount();
   }
@@ -176,7 +316,8 @@ test("a workflow run's line draws its inbox's mark, an error in Needs You includ
     const item = line(block(page.container, "pri-16"), "jx7wfer");
     expect(item.getAttribute("data-state")).toBe("needs_you");
     expect(item.querySelector('[data-status-mark="error"]')).not.toBeNull();
-    expect(item.querySelector("[data-item-meta]")!.textContent).toMatch(/^Error · /);
+    // The mark says it errored; the line says only its age.
+    expect(item.querySelector("[data-item-meta]")!.textContent).toBe("1h ago");
     // A workflow step's title names what it works on, never its id.
     expect(item.querySelector("[data-item-title]")!.textContent).toBe("Review: tidy");
   } finally {
@@ -204,7 +345,7 @@ test("a dropped task is struck through; a done one is quiet", async () => {
   }
 }, 60_000);
 
-test("under a coarse pointer every control on the list is a 44px target, at every layout; each item line is one whole target whose title wraps on a phone or a touch screen", async () => {
+test("under a coarse pointer every control on the list is a 44px target, at every layout; each item line is one whole target whose title keeps to one truncated line", async () => {
   // A size of 44px or more (h-11, size-11, min-h-11) at every pointer, or one a coarse pointer gets: its own, 12px above and below a
   // 20px line, or a 44px ::after press area.
   const sized = /(?:^|\s)(?:size-11|h-11|min-h-11)(?:\s|$)|\[@media\(pointer:coarse\)\]:(?:h-11|min-h-11|size-11|py-3|after:)/;
@@ -215,19 +356,22 @@ test("under a coarse pointer every control on the list is a 44px target, at ever
   for (const layout of ["wide", "phone"] as const) {
     const page = await mount(view({ rows: ROWS, layout }));
     try {
-      // Open a done fold, so its lines are in the count too.
+      // Open a done fold and a low-priority fold, so their lines are in the count too.
       await press(doneToggle(block(page.container, "pri-2"))!);
+      await press(lowToggle(block(page.container, "pri-3"))!);
       const controls = [...page.container.querySelectorAll("a[href], button, [role=button]")];
       expect(controls.length).toBeGreaterThan(30);
       const small = controls.filter((el) => !sized.test(el.className) && !inTallRow(el) && !mouseOnly(el)).map((el) => el.outerHTML.slice(0, 120));
       expect(small.join("\n")).toBe("");
-      // Each line's link fills its row; its title wraps to two lines under a coarse pointer.
+      // Each line's link fills its row; its title is one truncated line at every pointer.
       const lines = [...page.container.querySelectorAll("li[data-item]")];
       expect(lines.length).toBeGreaterThan(10);
       for (const li of lines) {
         expect(li.className.split(" ")).toContain("[@media(pointer:coarse)]:min-h-11");
         expect(li.querySelector("[data-item-link]")!.className.split(" ")).toContain("self-stretch");
-        expect(li.querySelector("[data-item-title]")!.className).toContain("[@media(pointer:coarse)]:line-clamp-2");
+        const title = li.querySelector("[data-item-title]")!.className;
+        expect(title.split(" ")).toContain("truncate");
+        expect(title).not.toContain("line-clamp");
       }
     } finally {
       await page.unmount();

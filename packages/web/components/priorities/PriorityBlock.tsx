@@ -131,10 +131,10 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
       {drag?.over && <span aria-hidden data-drop-at={drag.over} className={cn("pointer-events-none absolute inset-x-0 z-10 h-0.5 rounded-full bg-sol-blue", drag.over === "before" ? "top-0" : "bottom-0")} />}
       {/* A full row's 12px top (4 of the row's own, 8 here); its 8px bottom is the row's 4 and the wrap's 4. */}
       <div aria-hidden data-row-spacer hidden={compact || undefined} className="h-2" />
-      {/* Where the list is too narrow for any day (rowDayHide), the strip's column and its gap go too, and the title takes the room. */}
+      {/* A phone-width list draws no day strip: its title takes the room and keeps to one line. */}
       <div data-priority-head data-kb-focus={headFocus} className={cn("group/head relative grid items-center gap-x-2", headFocus && KB_FOCUS, face
-        ? (wide ? "grid-cols-[20px_24px_minmax(0,1fr)_auto]" : "grid-cols-[16px_24px_minmax(0,1fr)_auto] [@container(max-width:16rem)]:grid-cols-[16px_24px_minmax(0,1fr)]")
-        : (wide ? "grid-cols-[20px_minmax(0,1fr)_auto]" : "grid-cols-[16px_minmax(0,1fr)_auto] [@container(max-width:16rem)]:grid-cols-[16px_minmax(0,1fr)]"))}>
+        ? (wide ? "grid-cols-[20px_24px_minmax(0,1fr)_auto]" : "grid-cols-[16px_24px_minmax(0,1fr)]")
+        : (wide ? "grid-cols-[20px_minmax(0,1fr)_auto]" : "grid-cols-[16px_minmax(0,1fr)]"))}>
         <Rank row={row} drag={drag} />
         {face && <span data-priority-face className="flex justify-center"><OwnerFace row={row} /></span>}
         <span className="flex min-w-0 items-center gap-1">
@@ -146,7 +146,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
                 row={row}
                 onRename={() => setRenaming(true)}
                 // Under a coarse pointer 13px above and below an 18px line make it a 44px target, and never less. Compact keeps every title to one line.
-                className={cn("min-w-0 font-semibold text-sol-text decoration-sol-text-dim/50 hover:underline [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:py-[13px]", wide ? cn("truncate text-body", !compact && COARSE_WRAP) : cn(compact ? "truncate" : "line-clamp-2", "text-ui"), past && "text-sol-text-muted")}
+                className={cn("min-w-0 font-semibold text-sol-text decoration-sol-text-dim/50 hover:underline [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:py-[13px]", wide ? cn("truncate text-body", !compact && COARSE_WRAP) : "truncate text-ui", past && "text-sol-text-muted")}
               />
             )}
             {past && <span data-past className="shrink-0 whitespace-nowrap text-meta text-sol-text-dim">{pastBadge(row)}</span>}
@@ -160,7 +160,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
             </span>
           )}
         </span>
-        <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={peak} pending={typingPending} className="[@container(max-width:16rem)]:hidden" />
+        {wide && <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={peak} pending={typingPending} className="[@container(max-width:16rem)]:hidden" />}
       </div>
       {drawn && (
         <div data-items-wrap hidden={compact || undefined} className={cn(wide ? "ml-[28px] mt-1 pb-1" : "ml-[24px] mt-1 pb-1", "empty:hidden")}>

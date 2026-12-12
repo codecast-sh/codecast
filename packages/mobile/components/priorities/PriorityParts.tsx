@@ -73,7 +73,7 @@ export function More({ label, onPress, testID }: { label: string; onPress: () =>
 }
 
 /** Brainstorm: the new-session composer, prefilled with web's prompt on the priority. */
-const brainstorm = (row: Pick<PriorityRow, 'short_id'>) => openCompose(brainstormPrompt(row));
+export const brainstorm = (row: Pick<PriorityRow, 'short_id'>) => openCompose(brainstormPrompt(row));
 
 /** Hide a done or closed priority from the Completed timeline, with Undo on the undo bar (its screen's ⋯ shows it again later). */
 function hideFromTimeline(row: Pick<PriorityRow, 'short_id'>) {
