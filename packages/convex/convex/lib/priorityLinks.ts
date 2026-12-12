@@ -137,6 +137,11 @@ export async function criticalPathOf(ctx: Ctx, p: Pick<Priority, "refs" | "steps
  * never had them included: they are the baseline the next settle compares
  * against. Returns the status change it made.
  */
+/** The finish time settleStatus moves a path-done row to, when a critical task that closed later joined it (and its status stands); else null. */
+export function movedDoneAt(p: Pick<Priority, "status" | "status_set_by" | "archived" | "done_at">, path: Pick<CriticalPath, "done_at">): number | null {
+  return p.status === "done" && p.status_set_by !== "person" && !p.archived && path.done_at != null && path.done_at !== p.done_at ? path.done_at : null;
+}
+
 export async function settleStatus(ctx: Ctx, priorityId: Id<"priorities">): Promise<"done" | "active" | null> {
   const p: Priority | null = await ctx.db.get(priorityId);
   if (!p || p.status === "merged") return null;
@@ -150,7 +155,7 @@ export async function settleStatus(ctx: Ctx, priorityId: Id<"priorities">): Prom
     const placed = p.person_pos != null || p.ai_rank != null;
     const ai_rank = placed ? p.ai_rank : lastPriorityKey(await activeGroup(ctx, p.user_id, p.workspace));
     await ctx.db.patch(p._id, { ...counts, status: "active", done_at: undefined, ai_rank, updated_at: now });
-  } else if (p.status === "done" && p.status_set_by !== "person" && !p.archived && path.done_at != null && path.done_at !== p.done_at) {
+  } else if (movedDoneAt(p, path) != null) {
     // Done by its path, and a critical task that closed later joined it: it finished then.
     await ctx.db.patch(p._id, { ...counts, done_at: path.done_at, updated_at: now });
   } else if (Object.keys(counts).length) await ctx.db.patch(p._id, { ...counts, updated_at: now });

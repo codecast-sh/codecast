@@ -26,7 +26,9 @@
 // done; `would_reopen`: the done ones it would reopen, which only one whose
 // path got worse than counts a settle since the deploy stored can be;
 // `legacy_person_active`: active rows a restore marked the person's before
-// restores kept a baseline, which shared pathStatus reads as the path's). Run it after deploy.sh:
+// restores kept a baseline, which shared pathStatus reads as the path's;
+// `done_at_moved`: done rows the settle gives a later finish time, a critical
+// task that closed after it joining them, lib/priorityLinks movedDoneAt). Run it after deploy.sh:
 //   packages/convex/run.sh priorityStepsToRefs:run '{}'                                  (dry run, one page)
 //   packages/convex/run.sh priorityStepsToRefs:run '{"auto":true}'                       (dry run, every page, both types)
 //   packages/convex/run.sh priorityStepsToRefs:run '{"dryRun":false,"auto":true}'
@@ -40,7 +42,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { attributePlans, type PlanFacts } from "@codecast/shared/contracts/priorityDerive";
 import { pathStatus, type PriorityLinkRef } from "@codecast/shared/contracts/priorities";
-import { criticalPathOf, settleStatus } from "./lib/priorityLinks";
+import { criticalPathOf, movedDoneAt, settleStatus } from "./lib/priorityLinks";
 import { stepTaskRefs } from "./lib/priorityRefs";
 import { moveSessionCount } from "./lib/prioritySessionCount";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
@@ -116,7 +118,7 @@ export const run = internalMutation({
     }
 
     const page = await ctx.db.query("priorities").paginate({ cursor, numItems: pageSize });
-    const counts = { priorities_read: page.page.length, priorities_written: 0, task_refs: 0, plan_refs: 0, sessions_mapped: 0, finishes: 0, would_reopen: 0, legacy_person_active: 0 };
+    const counts = { priorities_read: page.page.length, priorities_written: 0, task_refs: 0, plan_refs: 0, sessions_mapped: 0, finishes: 0, would_reopen: 0, done_at_moved: 0, legacy_person_active: 0 };
     // A dry run writes no priority_id, so a session two priorities' milestones name counts once (the first, as a real run maps it).
     const mapped = new Set<string>();
     const visibility = sessionVisibility(ctx);
@@ -152,11 +154,17 @@ export const run = internalMutation({
       };
       // A real run's settle reads the path itself and says what it did.
       if (dryRun) {
-        tally(p.status === "merged" ? null : pathStatus(p, await criticalPathOf(ctx, { refs, workspace: p.workspace })));
+        if (p.status === "merged") continue;
+        const path = await criticalPathOf(ctx, { refs, workspace: p.workspace });
+        const next = pathStatus(p, path);
+        tally(next);
+        if (next === null && movedDoneAt(p, path) != null) counts.done_at_moved++;
         continue;
       }
       await ctx.db.patch(p._id, { refs, steps: undefined, step_key_max: undefined });
       tally(await settleStatus(ctx, p._id));
+      const after: Doc<"priorities"> | null = await ctx.db.get(p._id);
+      if (p.status === "done" && after?.status === "done" && after.done_at !== p.done_at) counts.done_at_moved++;
     }
     if (args.auto) await again(page.isDone ? { kind: "conversations", cursor: null } : { kind, cursor: page.continueCursor });
     const out = { dryRun, kind, ...counts, done: page.isDone, cursor: page.continueCursor };
