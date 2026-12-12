@@ -185,7 +185,7 @@ const ItemRow = memo(function ItemRow({ row, item, now, kbFocus, focused, quiet,
   /** Under a timeline's day heading, which says when: no age of its own (a plan keeps its progress). */
   dated?: boolean;
 }) {
-  const shipping = useShipping(item);
+  const shipping = useShipping(item, now);
   const menu = item.kind === "session" && (row.mine || (item.started_by_viewer ?? item.mine))
     // As the server takes it (doSessionNotThis, doSessionMove): its starter or the priority's owner may unlink it; moving it needs both to be the viewer's.
     ? <SessionMenu row={row} s={item} unlinkOnly={!(row.mine && (item.started_by_viewer ?? item.mine))} />
@@ -278,12 +278,13 @@ function itemMeta(item: ItemLine, now: number): ReactNode {
 }
 
 /** A session's change while it ships, as the rail's Shipping folder reads it (lib/railActivity rowActivity); null for every other line, which reads nothing. */
-function useShipping(item: ItemLine): ShippingActivity | null {
+function useShipping(item: ItemLine, now: number): ShippingActivity | null {
+  // `now` is the list's coarse clock, never Date.now(): a selector read twice in one render gives the same string, and the parse keeps its ref until it changes.
   const sig = useInboxStore((st) => {
     if (item.kind !== "session" || item.mark !== "shipping") return null;
     const held = (st.sessions as Record<string, InboxSession | undefined>)[item.id];
     if (!held) return null;
-    const a = rowActivity(st, held, Date.now());
+    const a = rowActivity(st, held, now);
     return a.state === "shipping" ? JSON.stringify(a) : null;
   });
   return useMemo(() => (sig ? (JSON.parse(sig) as ShippingActivity) : null), [sig]);
