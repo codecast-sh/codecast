@@ -9,7 +9,7 @@ const NOW = Date.UTC(2026, 10, 24, 18);
 const HOUR = 3_600_000;
 
 const row = (over: Partial<PriorityRow>): PriorityRow => ({
-  _id: "p1", short_id: "pri-1", title: "Trusted evals", summary: "", status: "active", rank: 1, person_pos: null, ai_rank: 1, rank_source: "ai", serves: null, steps: [],
+  _id: "p1", short_id: "pri-1", title: "Trusted evals", summary: "", status: "active", rank: 1, person_pos: null, ai_rank: 1, rank_source: "ai", serves: null, steps: [], items: [],
   counts: { critical_done: 3, critical_total: 6 }, workspace: "team:t1", user_id: "u1", owner: "Ada", owner_image: null, mine: true,
   first_seen_at: NOW - 30 * 24 * HOUR, last_active_at: NOW - 2 * HOUR, done_at: null, session_count: 0, session_count_more: false, sessions: [],
   status_set_by: "pass", correction_pending: false,
@@ -43,13 +43,13 @@ describe("output", () => {
     expect(detail({ rank: 2, rank_source: null, mine: false, owner: "Bea" })).toContain("active · #2 · critical 3/6");
   });
 
-  test("show: steps under Critical path and Polish, done ones ticked, with their refs and sessions", () => {
+  test("show: steps under Critical path and Polish, done ones ticked, with their refs", () => {
     const detail = formatPriorityDetail({
       ...row({ summary: "Grader faults are the last blocker.", serves: "in-5", session_count: 50, session_count_more: true }),
       steps: [
-        { key: "s1", title: "Judge window", tier: "critical", tier_set_by: "pass", refs: [{ kind: "task", id: "ct-12" }], done: true, sessions: [{ short_id: "jx7abc1", title: "", step_key: "s1" }] },
-        { key: "s2", title: "Grader faults under 10%", tier: "critical", tier_set_by: "person", refs: [{ kind: "pr", id: "acme/web#4" }], done: false, sessions: [] },
-        { key: "s3", title: "Docs", title_set_by: "person", tier: "polish", tier_set_by: "pass", refs: [], done: false, sessions: [] },
+        { key: "s1", title: "Judge window", tier: "critical", tier_set_by: "pass", refs: [{ kind: "task", id: "ct-12" }], done: true },
+        { key: "s2", title: "Grader faults under 10%", tier: "critical", tier_set_by: "person", refs: [{ kind: "pr", id: "acme/web#4" }], done: false },
+        { key: "s3", title: "Docs", title_set_by: "person", tier: "polish", tier_set_by: "pass", refs: [], done: false },
       ],
       other_sessions: [{ short_id: "jx7zzz9", title: "", step_key: null }],
       corrections: [{ _id: "c1", step_key: "s2", text: "The grader shipped already", status: "pending", created_at: NOW }],
@@ -61,7 +61,7 @@ describe("output", () => {
       "Grader faults are the last blocker.",
       "",
       "Critical path",
-      "  ✓ s1  Judge window  ct-12 · jx7abc1",
+      "  ✓ s1  Judge window  ct-12",
       "    s2  Grader faults under 10%  (yours)  acme/web#4",
       "",
       "Polish",
