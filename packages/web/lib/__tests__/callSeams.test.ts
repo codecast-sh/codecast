@@ -688,3 +688,45 @@ describe("the walkie's own linger is drawn, not hidden", () => {
     expect(callDockSurface(status({}), { roomKey: null, phase: "idle" }, { expanded: false })).toBe("none");
   });
 });
+
+// A DESKTOP HUDDLE LIVES IN THE CALL PANEL, and the panel takes the seat over
+// from the window that joined (takeOverCall). That window joined on purpose;
+// the panel taking its seat must count it the same way, or every huddle that
+// pops out holds its auto-scribe forever (ct-106985, cl-270: twelve minutes
+// untranscribed until somebody pressed Transcribe).
+const { decideAutoScribe } = await import("../calls/autoScribe");
+describe("a call handed to another window of mine still transcribes itself", () => {
+  const verdict = () =>
+    decideAutoScribe({
+      roomKey: ROOM,
+      connected: true,
+      deliberate: callManager.isDeliberateRoom(ROOM),
+      transcribeOff: false,
+      rosterIds: ["me", "them"],
+      meId: "me",
+      live: null,
+      scribeActive: false,
+    });
+
+  test("the window taking the call over counts it as joined on purpose", async () => {
+    await callManager.takeOverCall({ roomKey: ROOM, mic: true, camera: false });
+    expect(S().call).toMatchObject({ phase: "connected", roomKey: ROOM });
+    // MUTATION CHECK: drop `{ handoff: true }` from takeOverCall's join and
+    // this reads false, and the verdict below is "hold".
+    expect(callManager.isDeliberateRoom(ROOM)).toBe(true);
+    expect(verdict()).toBe("start");
+  });
+
+  test("the handoff keeps the background join's media rules: the carried mute, no ring answered", async () => {
+    await callManager.takeOverCall({ roomKey: ROOM, mic: true, camera: false });
+    const join = named("joinRoom").at(-1)!;
+    expect(join.args.muted).toBe(false);
+    expect(join.args.deliberate).toBeUndefined();
+  });
+
+  test("a join nobody pressed for, which no window handed over, still never scribes", async () => {
+    await callManager.joinCall(ROOM);
+    expect(callManager.isDeliberateRoom(ROOM)).toBe(false);
+    expect(verdict()).toBe("hold");
+  });
+});
