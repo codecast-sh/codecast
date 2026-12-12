@@ -1,133 +1,112 @@
 // What the phone's priorities (the list, app/priorities.tsx, and a priority's
 // screen, app/priority/[id].tsx) say and offer, as pure functions over web's
 // models (lib/priorityList), so they are tested without React Native: each
-// milestone's mark, what the Filter sheet's Show rows would add to the list
-// (web lib/priorityNav listedMilestones decides which milestones a list row
-// draws; the priority's screen lists every one by state: milestonesByState), an open milestone's
-// connected groups, the ten-day bars, the owner's ⋯ menus as sheet rows
-// whose presses are web's writes (lib/priorityWrites), what a row says under
-// its title (when a sleeping one wakes, where a past one stands), the list's
-// sections per workspace and person as the rows it draws in order, and its
+// item line's native route and the words after its title, the "N done" fold
+// and "N more", the ten-day bars, the owner's ⋯ menus as sheet rows whose
+// presses are web's writes (lib/priorityWrites), what a row says under its
+// title (when a sleeping one wakes, where a past one stands), the list's
 // filters and sort (web lib/priorityFilters) as the pref keeps them and the
-// Filter and Sort sheets offer them, and the Completed timeline's entries and
-// bars (web lib/priorityTimeline completedTimeline holds the rest).
-import type { PriorityPlanRef, PriorityRow, PriorityStep } from '@codecast/shared/contracts/priorities';
-import { MILESTONE_MARK, MILESTONE_STATE_WORD, ago, sessionRows, type MilestoneModel, type PriorityModel, type SessionLine } from '@codecast/web/lib/priorityList';
-import { milestoneStart, pastBadge, rankProvenance, snoozePresets, wakesLabel, type PriorityWrites } from '@codecast/web/lib/priorities';
-import { listedMilestones, polishInOrder, type MilestoneShow, type ShowCounts } from '@codecast/web/lib/priorityNav';
-import { GROUP_BY_LABEL, type GroupBy, type PageControls, type Sections } from '@codecast/web/lib/prioritySections';
+// Filter and Sort sheets offer them, and the Completed timeline's bars (web
+// lib/priorityTimeline completedTimeline holds the rest).
+import type { PriorityRow } from '@codecast/shared/contracts/priorities';
+import { ago, sessionRowStatus, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
+import { pastBadge, rankProvenance, snoozePresets, wakesLabel, type PriorityWrites } from '@codecast/web/lib/priorities';
+import { GROUP_BY_LABEL, type GroupBy, type PageControls } from '@codecast/web/lib/prioritySections';
 import {
-  DEFAULT_FILTERS, MILESTONE_FACETS, MILESTONE_LABEL, SORTS, SORT_LABEL, STATUS_FACETS, STATUS_LABEL, isSleeping, rememberedFilters, storedFilters, storedSort,
-  type FacetCounts, type FilterPerson, type FilterState, type MilestoneFacet, type PriorityFilters, type PrioritySort,
+  DEFAULT_FILTERS, ITEM_FACETS, ITEM_LABEL, SORTS, SORT_LABEL, STATUS_FACETS, STATUS_LABEL, isSleeping, rememberedFilters, storedFilters, storedSort,
+  type FacetCounts, type FilterPerson, type FilterState, type ItemFacet, type PriorityFilters, type PrioritySort,
 } from '@codecast/web/lib/priorityFilters';
-import type { SessionStatus } from '@codecast/web/lib/sessionStatus';
-import type { SessionStart } from '@codecast/web/store/composeSlice';
-import type { ComposeTask } from './compose';
+import { SESSION_STATUS } from '@codecast/web/lib/sessionStatus';
+import { taskVisual } from '@codecast/web/components/TaskStatusBadge';
+import { mobileEntityRoute } from './linkRoutes';
 import type { SheetItem } from './popups';
 
-// ── A milestone's mark ──────────────────────────────────────────────────
+// ── A priority's items ──────────────────────────────────────────────────
 
 /**
- * What a milestone's first column draws. Only two marks are actions: Needs
- * you opens the session to answer, New session opens the composer seeded
- * with the milestone's brief. The rest are a session state's mark alone.
+ * Where an item line opens on the phone: a session's screen (its target, the
+ * lead a role's session rides when the answer is there, as web's href says),
+ * a task's, a plan's. Never a web page.
  */
-export type MilestoneMark =
-  | { kind: 'needs_you'; session: SessionLine; label: string }
-  | { kind: 'start'; label: string }
-  | { kind: 'quiet'; status: SessionStatus; label: string }
-  /** Nobody on it and nothing to start (a teammate's, a past priority's): an empty box. */
-  | { kind: 'none' };
-
-export function milestoneMark(m: Pick<MilestoneModel, 'state'>): MilestoneMark {
-  const { kind, session } = m.state;
-  if (kind === 'needs_you') return session ? { kind: 'needs_you', session, label: `Needs you: ${sessionLabel(session)}` } : { kind: 'none' };
-  if (kind === 'start') return { kind: 'start', label: 'New session on this milestone' };
-  if (kind === 'none') return { kind: 'none' };
-  return { kind: 'quiet', status: MILESTONE_MARK[kind], label: MILESTONE_STATE_WORD[kind] };
+export function itemRoute(item: ItemLine): string | null {
+  if (item.kind === 'task') return mobileEntityRoute('task', item.short_id);
+  if (item.kind === 'plan') return mobileEntityRoute('plan', item.short_id);
+  const target = item.href.startsWith('/conversation/') ? item.href.slice('/conversation/'.length) : item.id;
+  return mobileEntityRoute('session', target);
 }
-
-type TaskRow = { _id?: string; short_id?: string; title?: string; status?: string };
 
 /**
- * New session on a milestone, as web starts it: the composer seeded with the
- * same brief (milestones, open tasks and plan as live references) and the
- * session linked at creation to the priority, the milestone and its plan,
- * and bound to the milestone's first open task (the store's row, by its id).
+ * What a line says after its title (web Items itemMeta): a session the task it
+ * stands for, then its state word and age, the word marked when it needs the
+ * viewer; a task "Critical" while open and critical, then its status; a plan
+ * its progress.
  */
-export function startCompose(
-  row: Parameters<typeof milestoneStart>[0],
-  m: Parameters<typeof milestoneStart>[1],
-  task: (shortId: string) => TaskRow | undefined,
-): { seed: string; start: SessionStart; task: ComposeTask | null } {
-  const { draft, start, task: first } = milestoneStart(row, m, task);
-  const t = first ? task(first) : undefined;
-  return { seed: draft, start, task: first && t?._id ? { _id: String(t._id), short_id: first, title: t.title, status: t.status } : null };
+export type ItemMeta =
+  | { kind: 'session'; standsFor: string | null; word: string; needsYou: boolean; age: string }
+  | { kind: 'task'; critical: boolean; word: string }
+  | { kind: 'plan'; word: string };
+
+export function itemMeta(item: ItemLine, now: number): ItemMeta {
+  if (item.kind === 'plan') return { kind: 'plan', word: `${item.done}/${item.total}` };
+  if (item.kind === 'task') return { kind: 'task', critical: item.critical && item.state !== 'done', word: taskVisual(item.status).label };
+  const { mark, shipped } = sessionRowStatus(item);
+  return { kind: 'session', standsFor: item.task ?? null, word: shipped ? 'Shipped' : SESSION_STATUS[mark].word, needsYou: item.state === 'needs_you', age: age(item.last_active_at, now) };
 }
 
-// ── A row's milestones ──────────────────────────────────────────────
+/** A line's words as one sentence, for VoiceOver and tests: "Fix login · ct-12 · Working · 3m ago". */
+export function itemLabel(item: ItemLine, title: string, now: number): string {
+  const m = itemMeta(item, now);
+  const parts = m.kind === 'session' ? [m.standsFor, m.word, m.age] : m.kind === 'task' ? [m.critical ? 'Critical' : null, m.word] : [m.word];
+  return [title, ...parts].filter(Boolean).join(' · ');
+}
 
 /**
- * A Completed timeline entry's milestones (web CompletedTimeline): its critical ones, folded behind "N critical
- * milestones", and its polish, open by default under POLISH x/y, the open ones first and the done ones after.
+ * What a priority's item list draws (web Items ItemList): its open items (on
+ * the list the first LIST_ITEMS, then "N more" to its screen), its done ones
+ * folded under "N done", and for a row whose items the list read only in part
+ * (items_cut, items_partial) a way to its screen; with nothing at all, "Its
+ * items are on its screen" for a cut row, else "Nothing linked yet".
  */
-export function timelineMilestones(model: Pick<PriorityModel, 'milestones'>): { critical: MilestoneModel[]; polish: MilestoneModel[]; polishCount: string } {
-  const polish = polishInOrder(model.milestones);
-  return { critical: model.milestones.filter((m) => m.tier === 'critical'), polish, polishCount: `${polish.filter((m) => m.done).length}/${polish.length}` };
+export type ItemFold = {
+  shown: ItemLine[];
+  /** Open items past the limit: "N more", opening the priority's screen. */
+  more: number;
+  /** The list read only part of the row's items: its screen has the rest. */
+  cut: boolean;
+  done: ItemLine[];
+  /** Nothing to draw: what to say instead. */
+  empty: 'on_page' | 'nothing' | null;
+};
+
+export function itemFold(model: Pick<PriorityModel, 'row' | 'open' | 'done'>, limit?: number): ItemFold {
+  const { row, open, done } = model;
+  const shown = limit != null && open.length > limit ? open.slice(0, limit) : open;
+  const cut = !!(row.items_cut || row.items_partial);
+  const empty = open.length || done.length ? null : cut ? 'on_page' : 'nothing';
+  return { shown, more: open.length - shown.length, cut, done, empty };
 }
 
-/** A day's bar in the Completed header, against the busiest of the seven: an empty day is a 2pt line, else its height and its green's strength (%). */
-export function completedBar(n: number, peak: number, max = 18): { height: number; green: number | null } {
-  if (n <= 0) return { height: 2, green: null };
-  const share = n / Math.max(1, peak);
-  return { height: Math.max(4, Math.round(max * share)), green: Math.round(35 + 65 * share) };
+/** A session's title; a workflow step's ("Review · ct-9 tidy") reads as what it works on, "Review: <task title>", never its id. Other items keep their titles. */
+export function itemTitle(item: Pick<ItemLine, 'kind' | 'title' | 'short_id'>, titleOf: (shortId: string) => string | undefined = () => undefined): string {
+  if (item.kind !== 'session') return item.title || item.short_id;
+  const m = WORKFLOW_TITLE.exec(item.title);
+  if (!m) return item.title || 'Untitled session';
+  return `${m[1]}: ${titleOf(m[2]) || m[3] || 'work'}`;
 }
-
-// ── An open milestone ───────────────────────────────────────────────────
 
 const WORKFLOW_TITLE = /^([A-Z][A-Za-z]+) · ((?:ct|pl)-\d+)\s*(.*)$/;
 
 /** The task or plan a workflow step's session works on ("Review · ct-9 tidy" → "ct-9"), or null for any other title. */
 export const workflowRef = (title: string): string | null => WORKFLOW_TITLE.exec(title)?.[2] ?? null;
 
-/** A session's title; a workflow step's ("Review · ct-9 tidy") reads as what it works on, "Review: <task title>", never its id. */
-export function sessionLabel(s: Pick<SessionLine, 'title'>, titleOf: (shortId: string) => string | undefined = () => undefined): string {
-  const m = WORKFLOW_TITLE.exec(s.title);
-  if (!m) return s.title || 'Untitled session';
-  return `${m[1]}: ${titleOf(m[2]) || m[3] || 'work'}`;
-}
-
 /** "6m ago", "just now". */
 export const age = (ts: number, now: number) => { const a = ago(ts, now); return a === 'just now' ? a : `${a} ago`; };
 
-export type Connected = {
-  /** Live sessions, sorted the way the sidebar files them: needs you, working, sleeping, idle, then the most recent. */
-  live: SessionLine[];
-  /** Finished or closed, the shipped first (web lib/priorityList sessionRows): folded under "› n closed" on the list, listed after the live on the priority's screen. */
-  closed: SessionLine[];
-  /** Linked sessions the row does not carry. */
-  more: number;
-  tasks: string[];
-  prs: string[];
-  plans: Array<{ plan: PriorityPlanRef; partOf: boolean }>;
-};
-
-/**
- * Everything an open milestone is connected to, grouped by kind. Its plans
- * are its own and the big plans it is part of: the priority's plan is never
- * repeated under a milestone, on the list or the screen (web Connected).
- */
-export function connectedOf(m: MilestoneModel): Connected {
-  const { live, closed } = sessionRows(m.sessions);
-  const own = m.plan;
-  return {
-    live: live.map((r) => r.s),
-    closed: closed.map((r) => r.s),
-    more: m.more,
-    tasks: m.tasks,
-    prs: m.prs,
-    plans: [...(own ? [{ plan: own, partOf: false }] : []), ...m.partOf.map((plan) => ({ plan, partOf: true }))],
-  };
+/** A day's bar in the Completed header, against the busiest of the seven: an empty day is a 2pt line, else its height and its green's strength (%). */
+export function completedBar(n: number, peak: number, max = 18): { height: number; green: number | null } {
+  if (n <= 0) return { height: 2, green: null };
+  const share = n / Math.max(1, peak);
+  return { height: Math.max(4, Math.round(max * share)), green: Math.round(35 + 65 * share) };
 }
 
 // ── Ten days ────────────────────────────────────────────────────────────
@@ -232,45 +211,24 @@ export function rowBadge(row: Pick<PriorityRow, 'status' | 'snoozed_until' | 'do
   return row.status === 'active' ? null : pastBadge(row);
 }
 
-/** The milestone's ⋯ (web's MilestoneMenu), for the owner: Done or Undone, Rename, its tier, Drop, Brainstorm (on `pri-N/sK`). */
-export function milestoneMenu(row: PriorityRow, step: PriorityStep, writes: PriorityWrites, ui: { rename: () => void; drop: () => void; brainstorm: () => void }): SheetItem[] {
-  const polish = step.tier === 'polish';
-  return [
-    { label: step.done ? 'Undone' : 'Done', icon: step.done ? 'square' : 'check-square', onPress: () => writes.setStepDone(row.short_id, step.key, !step.done) },
-    { label: 'Rename', icon: 'type', onPress: ui.rename },
-    { label: polish ? 'Move to critical' : 'Move to polish', icon: polish ? 'arrow-up-circle' : 'arrow-down-circle', onPress: () => writes.setStepTier(row.short_id, step.key, polish ? 'critical' : 'polish') },
-    { label: 'Drop…', icon: 'trash-2', destructive: true, onPress: ui.drop },
-    { label: 'Brainstorm', icon: 'edit', onPress: ui.brainstorm },
-  ];
-}
-
 /**
- * A session's ⋯ under a milestone (web's SessionMenu), for the session's
- * owner or the priority's, else null. For the owner of both: off this
- * milestone, off this priority, or to another milestone; when one of them is
- * someone else's, off this priority alone.
+ * A session's ⋯ (web's SessionMenu), for the session's starter or the
+ * priority's owner, else null. For the owner of both: off this priority, or
+ * to another of their priorities; when one of them is someone else's, off
+ * this priority alone.
  */
-export function sessionMenu(row: Pick<PriorityRow, 'short_id' | 'mine'>, s: Pick<SessionLine, 'short_id' | 'mine' | 'started_by_viewer'>, stepKey: string | null, writes: PriorityWrites, ui: { moveTo: () => void }): SheetItem[] | null {
+export function sessionMenu(row: Pick<PriorityRow, 'short_id' | 'mine'>, s: Pick<ItemLine & { kind: 'session' }, 'short_id' | 'mine' | 'started_by_viewer'>, writes: PriorityWrites, ui: { moveTo: () => void }): SheetItem[] | null {
   // As the server takes it (doSessionNotThis, doSessionMove): the session's starter, never a co-owner.
   const started = s.started_by_viewer ?? s.mine;
   if (!row.mine && !started) return null;
   const notThis: SheetItem = { label: 'Not this priority', icon: 'x-circle', onPress: () => writes.sessionNotThis(s.short_id, row.short_id) };
   if (!(row.mine && started)) return [notThis];
-  return [
-    ...(stepKey ? [{ label: 'Not this milestone', icon: 'minus-circle' as const, onPress: () => writes.moveSession(s.short_id, row.short_id, row.short_id, null) }] : []),
-    notThis,
-    { label: 'Move to…', icon: 'corner-down-right', onPress: ui.moveTo },
-  ];
+  return [notThis, { label: 'Move to…', icon: 'corner-down-right', onPress: ui.moveTo }];
 }
 
-/** An open milestone a session can move to: this priority's other ones first, then each of the owner's other active priorities'. */
-export function sessionTargets(row: PriorityRow, own: readonly PriorityRow[], stepKey: string | null): Array<{ priority: PriorityRow; step: PriorityStep }> {
-  const open = (r: PriorityRow) => r.steps.filter((st) => !st.done && !st.dropped);
-  const here = open(row).filter((st) => st.key !== stepKey).sort((a, b) => Number(a.tier === 'polish') - Number(b.tier === 'polish'));
-  return [
-    ...here.map((step) => ({ priority: row, step })),
-    ...own.filter((r) => r.short_id !== row.short_id).flatMap((r) => open(r).map((step) => ({ priority: r, step }))),
-  ];
+/** Where a session can move: each of the owner's other active priorities, in their order. */
+export function sessionTargets(row: Pick<PriorityRow, 'short_id'>, own: readonly PriorityRow[]): PriorityRow[] {
+  return own.filter((r) => r.short_id !== row.short_id);
 }
 
 /** A Workspace row's press in the Filter sheet: hide that workspace, or show it again. */
@@ -312,31 +270,26 @@ export function prefAfter(current: ViewPref | null | undefined, opened: FilterSt
   return { ...current, filters: rememberedFilters({ ...opened.filters, ...facets, q: '' }), sort, hidden };
 }
 
-/** A Show row's write to the view pref (clientState.ui.priorities_view). */
-export type ShowPatch = { show_done: boolean } | { show_polish: boolean };
-
-/** One checkbox row of the Filter sheet: its mark, its name, its count, and the change a press makes: to the filters (`patch`), or to the view (`show`). */
+/** One checkbox row of the Filter sheet: its mark, its name, its count, and the change a press makes to the filters. */
 export type FilterSheetRow = {
   id: string;
   label: string;
   checked: boolean;
   count: number;
-  mark?: { person: FilterPerson } | { workspace: string } | { milestone: MilestoneFacet };
-} & ({ patch: PriorityFiltersPatch; show?: undefined } | { show: ShowPatch; patch?: undefined });
+  patch: PriorityFiltersPatch;
+  mark?: { person: FilterPerson } | { workspace: string } | { item: ItemFacet };
+};
 export type FilterSheetSection = { title: string; rows: FilterSheetRow[] };
 
 const toggled = <T,>(list: readonly T[], v: T): T[] => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
 /**
- * The Filter sheet (web's FilterMenu): Show first (Done and Polish
- * milestones, which widen the list, each with what it would add), then
- * Person, Workspace, Status, Milestones and More, each option with its
- * faceted count. A person whose count is 0 is left out unless picked; every
- * workspace is listed (hiding one is done here), while the page holds more than one.
+ * The Filter sheet (web's FilterMenu): Person, Workspace, Status, Items and
+ * More, each option with its faceted count. A person whose count is 0 is left
+ * out unless picked; every workspace is listed (hiding one is done here),
+ * while the page holds more than one.
  */
-export function filterSheetSections({ show, showCounts, counts, filters, hidden, people, workspaces, showWorkspaces }: {
-  show: MilestoneShow;
-  showCounts: ShowCounts;
+export function filterSheetSections({ counts, filters, hidden, people, workspaces, showWorkspaces }: {
   counts: FacetCounts;
   filters: PriorityFilters;
   hidden: readonly string[];
@@ -344,13 +297,7 @@ export function filterSheetSections({ show, showCounts, counts, filters, hidden,
   workspaces: PageControls['workspaces'];
   showWorkspaces: boolean;
 }): FilterSheetSection[] {
-  const out: FilterSheetSection[] = [{
-    title: 'Show',
-    rows: [
-      { id: 'show:done', label: 'Done milestones', checked: show.done, count: showCounts.done, show: { show_done: !show.done } },
-      { id: 'show:polish', label: 'Polish milestones', checked: show.polish, count: showCounts.polish, show: { show_polish: !show.polish } },
-    ],
-  }];
+  const out: FilterSheetSection[] = [];
   const listed = people.filter((p) => (counts.people[p.user_id] ?? 0) > 0 || filters.people.includes(p.user_id));
   if (listed.length) {
     out.push({
@@ -369,13 +316,13 @@ export function filterSheetSections({ show, showCounts, counts, filters, hidden,
     rows: STATUS_FACETS.map((s) => ({ id: `status:${s}`, label: STATUS_LABEL[s], checked: filters.statuses.includes(s), count: counts.statuses[s], patch: { statuses: toggled(filters.statuses, s) } })),
   });
   out.push({
-    title: 'Milestones',
-    rows: MILESTONE_FACETS.map((m) => ({ id: `ms:${m}`, label: MILESTONE_LABEL[m], checked: filters.milestones.includes(m), count: counts.milestones[m], patch: { milestones: toggled(filters.milestones, m) }, mark: { milestone: m } })),
+    title: 'Items',
+    rows: ITEM_FACETS.map((m) => ({ id: `item:${m}`, label: ITEM_LABEL[m], checked: filters.items.includes(m), count: counts.items[m], patch: { items: toggled(filters.items, m) }, mark: { item: m } })),
   });
   out.push({
     title: 'More',
     rows: [
-      { id: 'critical', label: 'Open critical milestones', checked: filters.critical, count: counts.critical, patch: { critical: !filters.critical } },
+      { id: 'critical', label: 'Open critical tasks', checked: filters.critical, count: counts.critical, patch: { critical: !filters.critical } },
       { id: 'plan', label: 'Has a plan', checked: filters.plan, count: counts.plan, patch: { plan: !filters.plan } },
     ],
   });

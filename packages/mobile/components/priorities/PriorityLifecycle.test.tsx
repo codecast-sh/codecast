@@ -2,8 +2,8 @@
 // Native: the Sleeping and Stashed folds (PriorityFold) with the sessions'
 // dormant and stashed marks, the Completed timeline's ✕ and Closed for a
 // priority closed unfinished (a hidden one is not drawn), its ⋯'s Restore
-// and Hide, and Brainstorm on a priority or a milestone opening the phone's
-// new-session composer prefilled with web's prompt.
+// and Hide, and Brainstorm on a priority opening the phone's new-session
+// composer prefilled with web's prompt.
 import { beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
 import React from 'react';
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
@@ -58,16 +58,15 @@ beforeAll(async () => {
 beforeEach(() => { sheets.length = 0; });
 
 const NOW = new Date(2026, 11, 12, 15, 0).getTime();
-const step = (key: string, over: Record<string, unknown> = {}) => ({ key, title: `Step ${key}`, tier: 'critical' as const, tier_set_by: 'pass' as const, refs: [], done: false, ...over });
+const task = (short_id: string) => ({ kind: 'task', id: `task-${short_id}`, short_id, title: `Task ${short_id}`, status: 'open', priority: 'high', by: 'pass', state: 'unstarted', last_active_at: NOW });
 function row(short_id: string, over: Record<string, unknown> = {}): PriorityRow {
   return {
     _id: `id-${short_id}`, short_id, title: `Title ${short_id}`, summary: '', status: 'active', rank: 1, person_pos: null, ai_rank: null, rank_source: 'ai',
-    status_set_by: 'pass', serves: null, steps: [step('s1')], counts: { critical_done: 0, critical_total: 1 }, workspace: 'team:a', user_id: 'me', owner: 'Jason Benn',
+    status_set_by: 'pass', serves: null, items: [task('ct-1')], counts: { critical_done: 0, critical_total: 1 }, workspace: 'team:a', user_id: 'me', owner: 'Jason Benn',
     owner_image: null, mine: true, first_seen_at: NOW - 86_400_000, last_active_at: NOW, done_at: null, session_count: 0, session_count_more: false, sessions: [],
     correction_pending: false, ...over,
   } as PriorityRow;
 }
-const NO_LOOKUPS = { branchOf: () => null, prState: () => undefined, deploysOf: () => [] };
 const textOf = (n: import('react-test-renderer').ReactTestInstance): string => n.children.map((c) => (typeof c === 'string' ? c : textOf(c))).join('');
 function render(node: React.ReactElement) {
   let r!: import('react-test-renderer').ReactTestRenderer;
@@ -98,7 +97,7 @@ describe('the Completed timeline', () => {
   const draw = (rows: PriorityRow[]) => {
     const timeline = lib.completedTimeline(rows, lib.DEFAULT_FILTERS, [], undefined, NOW);
     const models = new Map(lib.buildModels(rows, undefined, () => undefined, []).map((m) => [m.row.short_id, m]));
-    return render(<CompletedTimeline timeline={timeline} models={models} now={NOW} lookups={NO_LOOKUPS} own={() => []} compact faces={false} workspaces={false} workspaceNames={{}} />);
+    return render(<CompletedTimeline timeline={timeline} models={models} now={NOW} own={() => []} compact faces={false} workspaces={false} workspaceNames={{}} />);
   };
   const done = (id: string, over: Record<string, unknown> = {}) => row(id, { status: 'done', status_set_by: 'person', rank: null, done_at: NOW - 1000, ...over });
 
@@ -128,18 +127,5 @@ describe('Brainstorm', () => {
     parts.priorityMenuSheet(r, () => [r]).items.find((i) => i.label === 'Brainstorm')!.onPress();
     expect(useCompose.getState()).toMatchObject({ open: true, seed: lib.brainstormPrompt(r), opens: before + 1 });
     expect(useCompose.getState().seed).toContain('pri-7');
-  });
-
-  test("a milestone's ⋯ brainstorms on pri-N/sK", () => {
-    const r = row('pri-7', { steps: [step('s2')] });
-    const model = lib.buildModels([r], undefined, () => undefined, [])[0];
-    const root = render(<parts.MilestoneLine model={model} m={model.milestones[0]} now={NOW} lookups={NO_LOOKUPS} own={() => [r]} defaultOpen={false} />);
-    const more = root.findAll((n) => typeof n.type === 'string' && String(n.props.accessibilityLabel ?? '').startsWith('More for Step s2'))[0];
-    TestRenderer.act(() => { more.props.onPress(); });
-    const items = sheets.at(-1)!.items;
-    expect(items.map((i) => i.label)).toEqual(['Done', 'Rename', 'Move to polish', 'Drop…', 'Brainstorm']);
-    items.find((i) => i.label === 'Brainstorm')!.onPress();
-    expect(useCompose.getState().seed).toBe(lib.brainstormPrompt(r, 's2'));
-    expect(useCompose.getState().seed).toContain('pri-7/s2');
   });
 });
