@@ -596,7 +596,7 @@ export async function writePlan(
     // Its tasks and plans: a pass ref the reply moved comes off where it was, then each priority links what the reply gave it.
     for (const u of plan.unlinks ?? []) {
       const row = await mine(u.priority);
-      if (!row || row.status === "merged") continue;
+      if (!row || row.status === "merged" || personHeld(row)) continue;
       const refs = refsOf(row);
       const kept = refs.filter((r) => !(r.kind === u.kind && r.id === u.id && r.by === "pass"));
       if (kept.length === refs.length) continue;
