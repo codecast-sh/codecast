@@ -19,7 +19,7 @@ import { useMountEffect } from "../../hooks/useMountEffect";
 import { usePriorityWrites } from "../../hooks/usePriorities";
 import { DayStrip, MilestoneStateMark } from "./parts";
 import { Connected } from "./Connected";
-import { LooksDone, MilestoneMenu, MilestoneTitleInput, PriorityMenu } from "./controls";
+import { LooksDone, MilestoneMenu, MilestoneTitleInput, PriorityMenu, PriorityRowActions } from "./controls";
 import { KB_FOCUS } from "./glance";
 import { OwnerFace } from "./PrioritySections";
 import { listedMilestones, milestoneFocusKey, rowFocusKey } from "../../lib/priorityNav";
@@ -58,7 +58,7 @@ const COARSE_WRAP = "[@media(pointer:coarse)]:line-clamp-2 [@media(pointer:coars
  * so it reads on any background. A touch screen shows its ⋯ always, so there they keep their own room.
  */
 const HEAD_MENU_FLOAT = "[@media(hover:hover)_and_(pointer:fine)]:absolute [@media(hover:hover)_and_(pointer:fine)]:right-0 [@media(hover:hover)_and_(pointer:fine)]:top-1/2 [@media(hover:hover)_and_(pointer:fine)]:-translate-y-1/2";
-const HEAD_FADE = "[@media(hover:hover)_and_(pointer:fine)]:group-hover/head:[mask-image:linear-gradient(to_left,transparent_1.75rem,black_3rem)] [@media(hover:hover)_and_(pointer:fine)]:group-has-[[data-priority-menu][data-state=open]]/head:[mask-image:linear-gradient(to_left,transparent_1.75rem,black_3rem)] [@media(hover:hover)_and_(pointer:fine)]:group-has-[[data-priority-menu]:focus-visible]/head:[mask-image:linear-gradient(to_left,transparent_1.75rem,black_3rem)]";
+const HEAD_FADE = "[@media(hover:hover)_and_(pointer:fine)]:group-hover/head:[mask-image:linear-gradient(to_left,transparent_7.5rem,black_9rem)] [@media(hover:hover)_and_(pointer:fine)]:group-has-[[data-priority-menu][data-state=open]]/head:[mask-image:linear-gradient(to_left,transparent_7.5rem,black_9rem)] [@media(hover:hover)_and_(pointer:fine)]:group-has-[[data-priority-menu]:focus-visible]/head:[mask-image:linear-gradient(to_left,transparent_7.5rem,black_9rem)]";
 const LINE_TAIL_FLOAT = "[@media(hover:hover)_and_(pointer:fine)]:absolute [@media(hover:hover)_and_(pointer:fine)]:inset-y-0 [@media(hover:hover)_and_(pointer:fine)]:right-1.5";
 /** Fades the title under the line's tail: the ⋯ and chevron (42px) on the owner's line, the chevron alone on a teammate's. */
 const LINE_FADE = "[@media(hover:hover)_and_(pointer:fine)]:group-hover/line:[mask-image:linear-gradient(to_left,transparent_2.75rem,black_4.5rem)] [@media(hover:hover)_and_(pointer:fine)]:group-has-[[data-milestone-menu][data-state=open]]/line:[mask-image:linear-gradient(to_left,transparent_2.75rem,black_4.5rem)] [@media(hover:hover)_and_(pointer:fine)]:group-has-[[data-milestone-menu]:focus-visible]/line:[mask-image:linear-gradient(to_left,transparent_2.75rem,black_4.5rem)]";
@@ -121,7 +121,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
       // A row off screen skips its style, layout and paint (content-visibility), sized by its last drawn height, else a
       // typical row's; its containment clips paint at the row's edge, so a touch area or focus ring past the edge keeps 12px.
       className={cn(
-        "relative border-sol-border/50 py-1 [[data-priority]+&]:border-t [content-visibility:auto] [overflow-clip-margin:12px]",
+        "relative list-none border-sol-border/50 py-1 [[data-priority]+&]:border-t [content-visibility:auto] [overflow-clip-margin:12px]",
         mountedCompact ? "[contain-intrinsic-size:auto_36px]" : wide ? "[contain-intrinsic-size:auto_136px]" : "[contain-intrinsic-size:auto_160px]",
         drag?.dragging && "opacity-40",
       )}
@@ -153,7 +153,12 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
             {past && <span data-past className="shrink-0 whitespace-nowrap text-meta text-sol-text-dim">{pastBadge(row)}</span>}
             {pending && <PendingMark />}
           </span>
-          {!renaming && <PriorityMenu row={row} reveal="group-hover/head:opacity-100" onRename={() => setRenaming(true)} className={headFloats ? HEAD_MENU_FLOAT : undefined} />}
+          {!renaming && (
+            <span data-head-actions className={cn("flex items-center gap-0.5", headFloats && HEAD_MENU_FLOAT)}>
+              <PriorityRowActions row={row} reveal="group-hover/head:opacity-100" />
+              <PriorityMenu row={row} reveal="group-hover/head:opacity-100" onRename={() => setRenaming(true)} />
+            </span>
+          )}
         </span>
         <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={peak} pending={typingPending} className="[@container(max-width:16rem)]:hidden" />
       </div>

@@ -13,7 +13,7 @@
 // delete on each correction.
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, ArrowLeft, Map as MapIcon, PencilLine, Target, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Map as MapIcon, PencilLine, SquarePen, Target, X } from "lucide-react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import type { PriorityHistory } from "@codecast/shared/contracts/priorities";
 import type { PriorityView } from "../../lib/priorityDetail";
@@ -36,7 +36,7 @@ import { LIST_DAYS, lastDays, localDayKey } from "../../lib/priorityList";
 import { DayStrip } from "./parts";
 import { Milestones, PriorityTitleInput } from "./PriorityBlock";
 import { OwnerFace } from "./PriorityRef";
-import { CorrectPopover, PriorityMenu } from "./controls";
+import { CorrectPopover, PriorityMenu, openBrainstorm } from "./controls";
 import { usePriorityWrites } from "../../hooks/usePriorities";
 
 const api = _api as any;
@@ -126,7 +126,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
           {past && <span data-past className="whitespace-nowrap text-meta text-sol-text-dim">{pastBadge(row)}</span>}
         </div>
         <div data-priority-actions className="flex shrink-0 items-center gap-1 [@container(max-width:40rem)]:order-first [@container(max-width:40rem)]:self-end">
-          {row.mine && <CorrectButton row={row} />}
+          {row.mine && <BrainstormButton row={row} />}
           {/* Under a coarse pointer the shared Share trigger takes a 44px press area here. */}
           <ShareControl label="priority" path={priorityHref(row.short_id)} copyId={row.short_id} className="[@media(pointer:coarse)]:[&_[data-share-trigger]]:size-11" />
           <PriorityMenu row={row} onRename={() => setRenaming(true)} />
@@ -189,15 +189,11 @@ function PriorityBody({ row }: { row: PriorityView }) {
   );
 }
 
-/** "Correct…" beside Share: what the pass got wrong about the whole priority. */
-function CorrectButton({ row }: { row: PriorityView }) {
-  const writes = usePriorityWrites();
-  const [open, setOpen] = useState(false);
+/** Brainstorm beside Share: a new session, prefilled to read the whole priority and think it through. */
+function BrainstormButton({ row }: { row: PriorityView }) {
   return (
-    <CorrectPopover open={open} onOpenChange={setOpen} subject={row.title} onSave={(text) => writes.correct(row.short_id, text, null)}>
-      <button type="button" data-correct-priority onClick={() => setOpen(true)} className="inline-flex h-8 items-center justify-center gap-1.5 rounded-control px-2.5 text-meta text-sol-text-muted hover:bg-sol-bg-alt hover:text-sol-text [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-w-11">
-        <PencilLine className="size-3.5" aria-hidden /> <span className="[@container(max-width:40rem)]:sr-only">Correct…</span>
-      </button>
-    </CorrectPopover>
+    <button type="button" data-brainstorm-priority onClick={() => openBrainstorm(row)} className="inline-flex h-8 items-center justify-center gap-1.5 rounded-control px-2.5 text-meta text-sol-text-muted hover:bg-sol-bg-alt hover:text-sol-text [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-w-11">
+      <SquarePen className="size-3.5" aria-hidden /> <span className="[@container(max-width:40rem)]:sr-only">Brainstorm</span>
+    </button>
   );
 }

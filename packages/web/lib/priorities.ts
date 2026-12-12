@@ -459,8 +459,8 @@ const shortDate = (at: number) => new Date(at).toLocaleDateString("en-US", { mon
 /** What a finished or past priority's row says where its count would be. */
 export function pastBadge(row: Pick<PriorityRow, "status" | "done_at" | "last_active_at">): string {
   if (row.status === "done") return `✓ Done ${row.done_at ? shortDate(row.done_at) : ""}`.trim();
-  if (row.status === "quiet") return `Quiet since ${shortDate(row.last_active_at)}`;
-  return "Set aside";
+  if (row.status === "quiet") return `Idle since ${shortDate(row.last_active_at)}`;
+  return "Stashed";
 }
 
 /** Its milestones' links as a list row carries them: full `links`, else `mapped_links` (a row past the list's link budget, the viewer's own too). */

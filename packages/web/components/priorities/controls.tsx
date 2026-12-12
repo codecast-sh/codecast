@@ -9,7 +9,9 @@
 // only when first used.
 import { cloneElement, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactElement, type ReactNode, type Ref, type RefObject } from "react";
 import { toast } from "sonner";
-import { MoreHorizontal } from "lucide-react";
+import { ChevronsDown, ArrowUpLeft, Clock, Link as LinkIcon, MoreHorizontal, SquarePen, X } from "lucide-react";
+import { ShortcutTooltip } from "../ShortcutTooltip";
+import { SessionStatusMark } from "../inbox/SessionStatusMark";
 import type { PriorityRow, PriorityStep } from "@codecast/shared/contracts/priorities";
 import { effectivePriorityOrder } from "@codecast/shared/contracts/priorities";
 import {
@@ -202,6 +204,46 @@ function dropLedger(row: PriorityRow, step: Pick<PriorityStep, "key" | "title">)
   };
 }
 
+/** The prompt Brainstorm prefills: the priority's id, which the agent opens itself. */
+export function brainstormPrompt(row: Pick<PriorityRow, "short_id">, stepKey?: string): string {
+  const ref = stepKey ? `${row.short_id}/${stepKey}` : row.short_id;
+  return `Let's think through ${ref} together. Run \`cast priorities show ${row.short_id}\` and read everything it links (tasks, plans, sessions, PRs and call transcripts) before we start. When we agree on a change, make it with \`cast priorities\` so the next pass keeps it.`;
+}
+export const openBrainstorm = (row: Pick<PriorityRow, "short_id">, stepKey?: string) => useInboxStore.getState().openCompose(brainstormPrompt(row, stepKey));
+
+const ICON = "size-3.5 shrink-0";
+const ITEM_ICON = "mr-2 size-3.5 shrink-0 text-sol-text-dim";
+const ACT = "rounded p-1 text-sol-text-dim transition-colors hover:bg-sol-bg-highlight hover:text-sol-text";
+
+/**
+ * The row's hover actions, the session card's set in the session card's
+ * glyphs: an open priority snoozes, defers to the bottom, stashes or closes;
+ * a stashed or closed one restores. The rest stays in the ⋯.
+ */
+export function PriorityRowActions({ row, reveal, className }: { row: PriorityRow; reveal?: string; className?: string }) {
+  const writes = usePriorityWrites();
+  if (!row.mine) return null;
+  const open = row.status === "active";
+  const btn = (label: string, act: string, icon: ReactNode, onClick: () => void) => (
+    <ShortcutTooltip key={act} label={label} side="bottom">
+      <button type="button" data-row-act={act} aria-label={label} onClick={(e) => { e.stopPropagation(); onClick(); }} className={ACT}>{icon}</button>
+    </ShortcutTooltip>
+  );
+  return (
+    <span data-row-actions className={cn("flex shrink-0 items-center", reveal && cn("opacity-0 focus-within:opacity-100 [@media(hover:none)]:hidden", reveal), className)}>
+      {open ? [
+        btn("Snooze…", "snooze", <Clock className={ICON} />, () => {}),
+        btn("Defer to the bottom", "defer", <ChevronsDown className={ICON} />, () => {}),
+        btn("Stash", "stash", <SessionStatusMark status="stashed" size={12} />, () => {}),
+        btn("Close (done)", "close", <X className={ICON} />, () => {}),
+      ] : [
+        btn("Restore", "restore", <ArrowUpLeft className={ICON} />, () => {}),
+        row.status !== "done" ? btn("Close (done)", "close", <X className={ICON} />, () => {}) : null,
+      ]}
+    </span>
+  );
+}
+
 /**
  * The priority's ⋯: who placed it, then the owner's moves, done, set aside or
  * restore, merge, Correct…, and Copy link for anyone. Rename is a double-click
@@ -226,8 +268,8 @@ export function PriorityMenu({ row, reveal, label, className, onRename }: { row:
             <DropdownMenuContent align="end" className={cn("min-w-[12rem]", TOUCH_ITEMS)} onClick={stop} onCloseAutoFocus={(e) => e.preventDefault()}>
               {why && <DropdownMenuLabel data-menu-rank-by className="text-meta font-normal text-sol-text-dim">#{row.rank} · {why}</DropdownMenuLabel>}
               {row.mine && onRename && <DropdownMenuItem data-act="rename" onSelect={afterMenu(onRename)} className="[@media(pointer:fine)]:hidden">Rename</DropdownMenuItem>}
-              {row.mine && <OwnerPriorityItems row={row} onCorrect={afterMenu(() => setCorrecting(true))} onMerge={setMerging} />}
-              <DropdownMenuItem data-act="copy-link" onSelect={() => copyLink(row.short_id)}>Copy link</DropdownMenuItem>
+              {row.mine && <OwnerPriorityItems row={row} onMerge={setMerging} />}
+              <DropdownMenuItem data-act="copy-link" onSelect={() => copyLink(row.short_id)}><LinkIcon className={ITEM_ICON} />Copy link</DropdownMenuItem>
             </DropdownMenuContent>
           </LazyMenu>
         </span>
@@ -243,20 +285,33 @@ export function PriorityMenu({ row, reveal, label, className, onRename }: { row:
   );
 }
 
-function OwnerPriorityItems({ row, onCorrect, onMerge }: { row: PriorityRow; onCorrect: () => void; onMerge: (into: PriorityRow) => void }) {
+function OwnerPriorityItems({ row, onMerge }: { row: PriorityRow; onMerge: (into: PriorityRow) => void }) {
   const writes = usePriorityWrites();
   const own = useOwnActive(row);
   const rank = row.status === "active" ? row.rank : null;
   // Ranks number the open ones (lib/priorities withLiveRanks): a completed priority holds no place to move to.
   const count = Math.max(own.filter(isOpen).length, rank ?? 0);
   const others = own.filter((r) => r.short_id !== row.short_id);
+  const open = row.status === "active";
   return (
     <>
-      {rank != null && rank > 1 && <DropdownMenuItem data-act="move-up" onSelect={() => writes.move(row.short_id, "up")}>Move up</DropdownMenuItem>}
-      {rank != null && rank < count && <DropdownMenuItem data-act="move-down" onSelect={() => writes.move(row.short_id, "down")}>Move down</DropdownMenuItem>}
+      {open ? (
+        <>
+          <DropdownMenuItem data-act="snooze"><Clock className={ITEM_ICON} />Snooze…</DropdownMenuItem>
+          <DropdownMenuItem data-act="defer"><ChevronsDown className={ITEM_ICON} />Defer</DropdownMenuItem>
+          <DropdownMenuItem data-act="stash"><span className="mr-2 flex size-3.5 shrink-0 items-center justify-center text-sol-text-dim"><SessionStatusMark status="stashed" size={12} /></span>Stash</DropdownMenuItem>
+          <DropdownMenuItem data-act="close"><X className={ITEM_ICON} />Close</DropdownMenuItem>
+        </>
+      ) : (
+        <>
+          <DropdownMenuItem data-act="restore"><ArrowUpLeft className={ITEM_ICON} />Restore</DropdownMenuItem>
+          {row.status !== "done" && <DropdownMenuItem data-act="close"><X className={ITEM_ICON} />Close</DropdownMenuItem>}
+        </>
+      )}
+      {open && (count > 1 || others.length > 0) && <DropdownMenuSeparator />}
       {rank != null && count > 1 && (
         <DropdownMenuSub>
-          <DropdownMenuSubTrigger data-act="move-to">Move to #…</DropdownMenuSubTrigger>
+          <DropdownMenuSubTrigger data-act="move-to"><span className="mr-2 w-3.5 text-center text-meta text-sol-text-dim">#</span>Move to…</DropdownMenuSubTrigger>
           <DropdownMenuSubContent className={cn("max-h-[60vh] min-w-[8rem] overflow-y-auto", TOUCH_ITEMS)} onClick={stop}>
             {Array.from({ length: count }, (_, i) => i + 1).map((n) => (
               <DropdownMenuItem key={n} data-move-to={n} disabled={n === rank} onSelect={() => writes.move(row.short_id, n)} className="tabular-nums">
@@ -266,14 +321,9 @@ function OwnerPriorityItems({ row, onCorrect, onMerge }: { row: PriorityRow; onC
           </DropdownMenuSubContent>
         </DropdownMenuSub>
       )}
-      {/* Only a group that has a move in it ends in a separator. */}
-      {rank != null && count > 1 && <DropdownMenuSeparator />}
-      {row.status !== "done" && <DropdownMenuItem data-act="mark-done" onSelect={() => writes.markDone(row.short_id)}>Mark done</DropdownMenuItem>}
-      {row.status === "active" && <DropdownMenuItem data-act="set-aside" onSelect={() => writes.setAside(row.short_id)}>Set aside</DropdownMenuItem>}
-      {(row.status === "set_aside" || row.status === "done") && <DropdownMenuItem data-act="restore" onSelect={() => writes.restore(row.short_id)}>Restore</DropdownMenuItem>}
-      {row.status === "active" && others.length > 0 && (
+      {open && others.length > 0 && (
         <DropdownMenuSub>
-          <DropdownMenuSubTrigger data-act="merge">Merge into…</DropdownMenuSubTrigger>
+          <DropdownMenuSubTrigger data-act="merge"><span className="mr-2 w-3.5" />Merge into…</DropdownMenuSubTrigger>
           <DropdownMenuSubContent {...SUB_PROPS} data-sub-list="merge" className={cn(SUB_LIST, TOUCH_ITEMS)} onClick={stop}>
             {others.map((r) => (
               <DropdownMenuItem key={r.short_id} data-merge-into={r.short_id} onSelect={() => onMerge(r)} className="items-start">
@@ -284,8 +334,8 @@ function OwnerPriorityItems({ row, onCorrect, onMerge }: { row: PriorityRow; onC
           </DropdownMenuSubContent>
         </DropdownMenuSub>
       )}
-      <DropdownMenuItem data-act="correct" onSelect={onCorrect}>Correct…</DropdownMenuItem>
       <DropdownMenuSeparator />
+      <DropdownMenuItem data-act="brainstorm" onSelect={() => openBrainstorm(row)}><SquarePen className={ITEM_ICON} />Brainstorm</DropdownMenuItem>
     </>
   );
 }
