@@ -120,6 +120,13 @@ describe('ItemList', () => {
     expect(textOf(more)).toBe('2 more');
     TestRenderer.act(() => { more.props.onPress(); });
     expect(pushed).toEqual(['/priority/pri-1']);
+    // "N more" leads the one fold line, the counts after it: "2 more, 1 done".
+    const withDone = render(<ItemList model={modelOf(row([...items, task('ct-9', 'done')]))} now={NOW} own={own} limit={5} />);
+    expect(textOf(one(withDone, 'priorities-items-fold-pri-1'))).toBe('2 more, 1 done');
+    // The chevron leads only a line a count leads: after "N more" it would read as a separator.
+    expect(one(withDone, 'priorities-items-fold-pri-1').findAll((n) => n.type === 'Feather')).toHaveLength(0);
+    const countLed = render(<ItemList model={modelOf(row([items[0], task('ct-9', 'done')]))} now={NOW} own={own} limit={5} />);
+    expect(one(countLed, 'priorities-items-fold-pri-1').findAll((n) => n.type === 'Feather')).toHaveLength(1);
   });
 
   test('a row the list read none of says its items are on its screen; an empty one says nothing is linked', () => {

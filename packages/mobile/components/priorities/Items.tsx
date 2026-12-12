@@ -8,9 +8,9 @@
 // making), a plan its progress: the mark carries the state. A session whose
 // change is shipping says where the change is instead, as the inbox's
 // Shipping section does (inbox/ActivityLine ShippingStatus). On the list a
-// row draws its first few open items (`limit`), "N more" to its screen, and
-// one fold line, "4 done, 6 low priority", whose counts open those items in
-// place; a session is never folded. A priority's screen (`page`) folds
+// row draws its first few open items (`limit`), then one fold line, "15
+// more, 4 done, 6 low priority": "N more" opens its screen, the counts open
+// those items in place; a session is never folded. A priority's screen (`page`) folds
 // nothing: every open item, then its low-priority tasks as quiet lines, then
 // its completed items drawn as the Completed timeline (timelineParts). A
 // session's ⋯ holds Not this priority and Move to… for whoever may move it.
@@ -73,33 +73,40 @@ export const ItemList = memo(function ItemList({ model, now, own, limit, foldDon
   }
   const counts = foldDone ? foldCounts(fold) : [];
   const toggles = { done: [doneOpen, setDoneOpen], low: [lowOpen, setLowOpen] } as const;
+  // One fold line: "15 more" to the screen, then the counts that open in place: "15 more, 59 done, 13 low priority".
+  // The chevron marks the counts as opening in place, so it leads the line only when a count does: after
+  // "N more" it would read as a separator.
+  const parts: Array<[string, ReactNode]> = [];
+  if (fold.more > 0 || (fold.cut && limit != null)) {
+    parts.push(['more', <Small label={fold.more > 0 ? `${fold.more} more` : 'More on its screen'} onPress={openPriority} testID={`priorities-items-more-${row.short_id}`} />]);
+  }
+  counts.forEach(({ key, label }, i) => {
+    const [open, setOpen] = toggles[key];
+    parts.push([key, (
+      <TouchableOpacity
+        onPress={() => setOpen((o) => !o)}
+        style={styles.small}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        testID={`priorities-items-${key}-${row.short_id}`}
+      >
+        {i === 0 && parts.length === 0 && <Feather name={open ? 'chevron-down' : 'chevron-right'} size={12} color={Theme.textDim} accessibilityElementsHidden importantForAccessibility="no" />}
+        <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.meta}>{label}</RNText>
+      </TouchableOpacity>
+    )]);
+  });
   return (
     <RNView testID={`priorities-items-${row.short_id}`}>
       {fold.shown.map((i) => line(i))}
       {!foldDone && fold.done.map((i) => line(i))}
-      {(fold.more > 0 || (fold.cut && limit != null)) && (
-        <Small label={fold.more > 0 ? `${fold.more} more` : 'More on its screen'} onPress={openPriority} testID={`priorities-items-more-${row.short_id}`} />
-      )}
-      {counts.length > 0 && (
+      {parts.length > 0 && (
         <RNView style={styles.fold} testID={`priorities-items-fold-${row.short_id}`}>
-          {counts.map(({ key, label }, i) => {
-            const [open, setOpen] = toggles[key];
-            return (
-              <RNView key={key} style={styles.foldPart}>
-                {i > 0 && <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.meta}>, </RNText>}
-                <TouchableOpacity
-                  onPress={() => setOpen((o) => !o)}
-                  style={styles.small}
-                  accessibilityRole="button"
-                  accessibilityState={{ expanded: open }}
-                  testID={`priorities-items-${key}-${row.short_id}`}
-                >
-                  {i === 0 && <Feather name={open ? 'chevron-down' : 'chevron-right'} size={12} color={Theme.textDim} />}
-                  <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.meta}>{label}</RNText>
-                </TouchableOpacity>
-              </RNView>
-            );
-          })}
+          {parts.map(([key, part], i) => (
+            <RNView key={key} style={styles.foldPart}>
+              {i > 0 && <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.meta} accessibilityElementsHidden importantForAccessibility="no">, </RNText>}
+              {part}
+            </RNView>
+          ))}
         </RNView>
       )}
       {foldDone && lowOpen && fold.low.length > 0 && <RNView testID={`priorities-items-low-list-${row.short_id}`}>{fold.low.map(quietLine)}</RNView>}
