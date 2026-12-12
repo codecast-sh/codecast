@@ -57,19 +57,22 @@ const CONFIDENCE_RANK: Record<Confidence, number> = { low: 0, medium: 1, high: 2
 
 /** One labeled unit: a task (with the sessions that worked it) or a session that had no task. */
 export type TaskPriority = 'urgent' | 'high' | 'medium' | 'low' | 'none';
-/** A task's own priority as it stood when the cases were built, and whether someone set it (anything but the untouched default "medium"): the pass may set priority only on a task still at the default. */
+/**
+ * A task's own priority as it stood when the cases were built, and whether a person chose it (pl-1199): a task a
+ * person created, or one whose priority was edited after creation. An agent's create-time priority is a default the
+ * pass may set; only a person's choice must stand.
+ */
 export type TaskFacts = { priority: TaskPriority; preset: boolean; closed_at: number | null };
 export type CaseUnit = { kind: 'task' | 'session'; id: string; sessions: string[]; label: Label; confidence: Confidence; evidence_kind: 'words' | 'behavior' | 'inference'; evidence: string; answered?: boolean; task?: TaskFacts };
 
 /** The critical path in the coming design: a task is on it when its own priority is urgent or high. */
 export const isCritical = (priority: TaskPriority | null | undefined) => priority === 'urgent' || priority === 'high';
 
-/** A task record (cast task show --json) as TaskFacts. The CLI creates tasks at "medium", so medium with no priority change in the history is the default. */
-export function taskFacts(t: { priority?: string | null; history?: unknown; closed_at?: number | null }): TaskFacts {
-  const priority = (t.priority ?? 'none') as TaskPriority;
+/** A task record (cast task show --json) as TaskFacts. */
+export function taskFacts(t: { priority?: string | null; source?: string | null; history?: unknown; closed_at?: number | null }): TaskFacts {
   const history = typeof t.history === 'string' ? t.history : JSON.stringify(t.history ?? '');
-  const changed = /'field': 'priority'|"field":\s*"priority"/.test(history);
-  return { priority, preset: priority !== 'medium' || changed, closed_at: t.closed_at ?? null };
+  const edited = /'field': 'priority'|"field":\s*"priority"/.test(history);
+  return { priority: (t.priority ?? 'none') as TaskPriority, preset: t.source === 'human' || edited, closed_at: t.closed_at ?? null };
 }
 
 /**
@@ -85,7 +88,7 @@ export function presetOverrides(cases: Case[], proposed: Map<string, TaskPriorit
   return out;
 }
 
-/** How well the task priorities people and agents already set pick out the labeled critical path, with no pass at all. */
+/** How well the task priorities people and agents set at creation pick out the labeled critical path, with no pass at all. */
 export function presetBaseline(cases: Case[]) {
   let tp = 0, fp = 0, fn = 0, n = 0;
   for (const c of cases) for (const u of c.units) {
@@ -364,7 +367,7 @@ function score(arg: (name: string, fallback?: string) => string) {
   if (units !== 'task' && units !== 'all') throw new Error('--units is task or all');
   console.log(`${cases.length} cases (${split}), ${units === 'task' ? 'tasks' : 'tasks and loose sessions'} at ${minConfidence} confidence or above`);
   const preset = presetBaseline(cases);
-  console.log(`task priority as people and agents set it, no pass: precision ${f2(preset.precision)}, recall ${f2(preset.recall)} over ${preset.tasks} tasks; ${cases.reduce((n, c) => n + c.units.filter((u) => u.task?.preset).length, 0)} tasks hold a preset priority the pass must leave alone`);
+  console.log(`task priority as set at creation, no pass: precision ${f2(preset.precision)}, recall ${f2(preset.recall)} over ${preset.tasks} tasks; ${cases.reduce((n, c) => n + c.units.filter((u) => u.task?.preset).length, 0)} tasks hold a priority a person chose, which the pass must leave alone`);
   const detail = process.argv.includes('--detail');
   const base = scoreRun(arg('runs'), cases, minConfidence, units);
   printRun(arg('runs'), base, detail);
