@@ -268,6 +268,22 @@ describe("what the pass never re-tiers", () => {
     expect((await taskRow(w, "ct-101")).priority).toBe("medium");
   });
 
+  test("a plan never reopens or merges away a done priority the person hid", async () => {
+    const w = await world();
+    await w.t.run(async (ctx) => {
+      const base = { user_id: w.ana, workspace: w.team, summary: "", first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 };
+      await ctx.db.insert("priorities", { ...base, short_id: "pri-1", title: "Shipped", status: "done", archived: true, done_at: 1 } as any);
+      await ctx.db.insert("priorities", { ...base, short_id: "pri-2", title: "Live", status: "active", ai_rank: 1 } as any);
+    });
+    const plan: MergePlan = {
+      creates: [], updates: [{ short_id: "pri-1", patch: { status: "active", done_at: null, ai_rank: 2 } }], merges: [{ short_id: "pri-1", merged_into: "pri-2" }],
+      sessions: [], unmap: [], notes: [], rewritten: [],
+    };
+    await w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m", plan });
+    const [shipped] = await w.priorities();
+    expect([shipped.status, shipped.done_at, shipped.merged_into]).toEqual(["done", 1, undefined]);
+  });
+
   test("a sleeping priority keeps getting links but no new task, nothing merges into it, and it is done once its path is", async () => {
     const w = await world();
     await task(w, "ct-101", { priority: "high", status: "done", closed_at: 5 });
