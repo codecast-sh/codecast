@@ -13,10 +13,10 @@ const session = (id: string, typed: string[], over: Partial<PassSession> = {}): 
   id, kind: "session", title: `Session ${id}`, first_prompt: "", pin: null, idle_summary: null, last_active: NOW - H, tasks: [], prs: [], pin_events: [], typed: typed.map((text, i) => ({ at: NOW - H + i, text })), ...over,
 });
 const priority = (short_id: string, over: Partial<PassPriority> = {}): PassPriority => ({
-  short_id, title: short_id, summary: "", status: "active", person_pos: null, ai_rank: Number(short_id.slice(4)), serves: null, steps: [], last_active_at: NOW - H, sessions: [], ...over,
+  short_id, title: short_id, summary: "", status: "active", person_pos: null, ai_rank: Number(short_id.slice(4)), serves: null, tasks: [], plans: [], last_active_at: NOW - H, sessions: [], ...over,
 });
 const input = (over: Partial<PriorityPassInput> = {}): PriorityPassInput => ({
-  person: "Ana", workspace: "Acme", now: NOW, window_start: NOW - 3 * H, priorities: [], initiatives: [], step_tasks: [], sessions: [], calls: [], ...over,
+  person: "Ana", workspace: "Acme", now: NOW, window_start: NOW - 3 * H, priorities: [], initiatives: [], sessions: [], calls: [], ...over,
 });
 const draftOf = (inp: PriorityPassInput, output: PriorityPassOutput): CardDraft => {
   const plan = mergePriorities(inp, output);
@@ -25,18 +25,16 @@ const draftOf = (inp: PriorityPassInput, output: PriorityPassOutput): CardDraft 
 const merge = { id: "c1", kind: "merge", priority: "pri-1", target: "pri-2", from: "Grader", evidence: [] } as PriorityChange;
 
 describe("merges wait, the rest is written", () => {
-  const step = (key: string, title: string) => ({ key, title, tier: "critical" as const, tier_set_by: "pass" as const, refs: [], done: false });
   const inp = input({
     priorities: [
-      priority("pri-1", { title: "Evals", steps: [step("s1", "Faults"), step("s2", "Docs")], sessions: [{ id: "a", title: "a", step_key: "s1", last_active: NOW - H }] }),
-      priority("pri-2", { title: "Grader", steps: [step("s1", "Calibrate"), step("s2", "Docs")], sessions: [{ id: "b", title: "b", step_key: "s1", last_active: NOW - H }] }),
+      priority("pri-1", { title: "Evals", sessions: [{ id: "a", title: "a", last_active: NOW - H }] }),
+      priority("pri-2", { title: "Grader", sessions: [{ id: "b", title: "b", last_active: NOW - H }] }),
     ],
     sessions: [session("a", ["x"]), session("b", ["y"])],
   });
   const output: PriorityPassOutput = { priorities: [{
     short_id: "pri-1", title: "Trusted evals", summary: "", status: "active", serves: null, rank: 1, merges: ["pri-2"],
-    steps: [{ key: "s1", title: "Faults", tier: "critical", refs: [] }, { key: "s2", title: "Docs", tier: "polish", refs: [] }, { key: "pri-2/s1", title: "Calibrate", tier: "critical", refs: [] }],
-    sessions: [{ session: "a", step: "s1" }, { session: "b", step: "pri-2/s1" }],
+    sessions: ["a", "b"], tasks: [], plans: [], new_tasks: [],
   }], unassigned: [] };
 
   test("the run without its merges: the survivor's own changes are written, the absorbed one is left as it is, and its sessions stay", () => {
@@ -56,7 +54,7 @@ describe("merges wait, the rest is written", () => {
   });
 
   test("a new priority that absorbs one is created now, with its own sessions; the merge names it once it has its short id", () => {
-    const out: PriorityPassOutput = { priorities: [{ title: "Grading", summary: "", status: "active", serves: null, rank: 1, merges: ["pri-2"], steps: [{ key: "pri-2/s1", title: "Calibrate", tier: "critical", refs: [] }, { title: "Essays", tier: "critical", refs: [] }], sessions: [{ session: "a", step: "Essays" }, { session: "b", step: "pri-2/s1" }] }], unassigned: [] };
+    const out: PriorityPassOutput = { priorities: [{ title: "Grading", summary: "", status: "active", serves: null, rank: 1, merges: ["pri-2"], sessions: ["a", "b"], tasks: [], plans: [], new_tasks: [] }], unassigned: [] };
     const plan = mergePriorities(inp, out);
     const direct = planWithoutMerges(inp, out, plan);
     expect(direct.creates.map((c) => [c.ref, c.title])).toEqual([["new-1", "Grading"]]);
@@ -85,7 +83,7 @@ describe("evidence", () => {
       sessions: [session("jx7a", ["the change request flow is the same thing"])],
       calls: [{ id: "cl-244", title: "Broker email quality", at: NOW - 2 * H, summary: "", action_items: ["Jason works on the change request flow"] }],
     });
-    const { changes } = draftOf(inp, { priorities: [{ short_id: "pri-1", title: "Broker email", summary: "", status: "active", serves: null, rank: 1, merges: ["pri-2"], steps: [], sessions: [], why: ["the change request flow is the same", "Jason works on the change", "never said by anyone"] }], unassigned: [] });
+    const { changes } = draftOf(inp, { priorities: [{ short_id: "pri-1", title: "Broker email", summary: "", status: "active", serves: null, rank: 1, merges: ["pri-2"], sessions: [], tasks: [], plans: [], new_tasks: [], why: ["the change request flow is the same", "Jason works on the change", "never said by anyone"] }], unassigned: [] });
     expect(changes.map((c) => c.evidence)).toEqual([[
       { kind: "quote", text: "the change request flow is the same", session: "jx7a", session_title: "Session jx7a", at: NOW - H },
       { kind: "event", text: "Action item on “Broker email quality”: Jason works on the change request flow", ref: "cl-244", at: NOW - 2 * H },
@@ -96,10 +94,10 @@ describe("evidence", () => {
 describe("typed shares", () => {
   test("by the priority each session sits on once the direct part is written; none is its own row", () => {
     const inp = input({
-      priorities: [priority("pri-1", { sessions: [{ id: "a", title: "a", step_key: null, last_active: NOW - H }] }), priority("pri-2")],
+      priorities: [priority("pri-1", { sessions: [{ id: "a", title: "a", last_active: NOW - H }] }), priority("pri-2")],
       sessions: [session("a", ["12345"]), session("b", ["1234567890"]), session("c", ["12"])],
     });
-    const plan = mergePriorities(inp, { priorities: [{ short_id: "pri-2", title: "pri-2", summary: "", status: "active", serves: null, rank: 2, steps: [], sessions: [{ session: "b" }] }], unassigned: [] });
+    const plan = mergePriorities(inp, { priorities: [{ short_id: "pri-2", title: "pri-2", summary: "", status: "active", serves: null, rank: 2, sessions: ["b"], tasks: [], plans: [], new_tasks: [] }], unassigned: [] });
     expect(typedByPriority(inp, plan).sort((x, y) => y.chars - x.chars)).toEqual([{ priority: "pri-2", chars: 10 }, { priority: "pri-1", chars: 5 }, { priority: null, chars: 2 }]);
   });
 });

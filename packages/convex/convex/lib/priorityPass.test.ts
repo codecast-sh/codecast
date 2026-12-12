@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import type { PriorityPassOutput, PriorityProposal, PriorityStep } from "@codecast/shared/contracts/priorities";
-import { effectivePriorityOrder, lastPriorityKey, placePriority, rankSourceOf } from "@codecast/shared/contracts/priorities";
-import { PRIORITY_PASS_CAPS, PRIORITY_PASS_SCHEMA, buildPriorityPassPrompt, mergePriorities, type PassPriority, type PassSession, type PriorityPassInput } from "./priorityPass";
-import { holdPersonSteps, matchSteps, repeatsDropped } from "./priorityPassSteps";
+import type { PriorityPassOutput, PriorityProposal } from "@codecast/shared/contracts/priorities";
+import { PRIORITY_NEW_TASKS_MAX, effectivePriorityOrder, lastPriorityKey, placePriority, rankSourceOf } from "@codecast/shared/contracts/priorities";
+import { PRIORITY_PASS_CAPS, PRIORITY_PASS_SCHEMA, buildPriorityPassPrompt, mergePriorities, type PassLinkedTask, type PassPriority, type PassSession, type PriorityPassInput } from "./priorityPass";
 import { parsePriorityPassOutput } from "./priorityPassParse";
+import { tierPriority } from "./priorityTaskTier";
 
 const NOW = Date.UTC(2026, 10, 24, 15);
 const H = 3_600_000;
@@ -23,8 +23,6 @@ const session = (id: string, over: Partial<PassSession> = {}): PassSession => ({
   ...over,
 });
 
-const step = (key: string, over: Partial<PriorityStep> = {}): PriorityStep => ({ key, title: `Step ${key}`, tier: "critical", tier_set_by: "pass", refs: [], done: false, ...over });
-
 const priority = (short_id: string, over: Partial<PassPriority> = {}): PassPriority => ({
   short_id,
   title: `Priority ${short_id}`,
@@ -33,13 +31,16 @@ const priority = (short_id: string, over: Partial<PassPriority> = {}): PassPrior
   person_pos: null,
   ai_rank: null,
   serves: null,
-  steps: [],
+  tasks: [],
+  plans: [],
   last_active_at: NOW - 48 * H,
   sessions: [],
   ...over,
 });
 
-const held = (id: string, step_key: string | null = null, last_active = NOW - 48 * H) => ({ id, title: id, step_key, last_active });
+const linked = (short_id: string, over: Partial<PassLinkedTask> = {}): PassLinkedTask => ({ short_id, title: `Task ${short_id}`, status: "open", priority: "medium", by: "pass", ...over });
+
+const held = (id: string, last_active = NOW - 48 * H) => ({ id, title: id, last_active });
 
 const input = (over: Partial<PriorityPassInput> = {}): PriorityPassInput => ({
   person: "Jason",
@@ -48,13 +49,12 @@ const input = (over: Partial<PriorityPassInput> = {}): PriorityPassInput => ({
   window_start: NOW - 3 * H,
   priorities: [],
   initiatives: [{ short_id: "in-5", title: "Trusted evals" }],
-  step_tasks: [],
   sessions: [session("a"), session("b")],
   calls: [],
   ...over,
 });
 
-const proposal = (over: Partial<PriorityProposal> = {}): PriorityProposal => ({ title: "Trusted evals", summary: "grader at 14%", status: "active", serves: null, rank: 1, steps: [], sessions: [], ...over });
+const proposal = (over: Partial<PriorityProposal> = {}): PriorityProposal => ({ title: "Trusted evals", summary: "grader at 14%", status: "active", serves: null, rank: 1, sessions: [], tasks: [], plans: [], new_tasks: [], ...over });
 const out = (priorities: PriorityProposal[], unassigned: PriorityPassOutput["unassigned"] = []): PriorityPassOutput => ({ priorities, unassigned });
 
 /** The order a plan leaves: the input's priorities with their patches, and the creates (under their refs), in effective order. */
@@ -64,34 +64,46 @@ const orderAfter = (inp: PriorityPassInput, plan: ReturnType<typeof mergePriorit
 ]).map((p) => p.short_id);
 
 describe("priority pass prompt", () => {
-  test("states the existing list, the person's own settings and the touched sessions, under the caps", () => {
+  test("states the existing list, its linked tasks and plans, the person's own settings and the touched sessions, under the caps", () => {
     const long = "x".repeat(PRIORITY_PASS_CAPS.typed_message_chars * 3);
     const inp = input({
-      priorities: [priority("pri-1", { person_pos: 1, steps: [step("s1", { refs: [{ kind: "task", id: "ct-1" }], tier_set_by: "person" })] })],
-      step_tasks: [{ short_id: "ct-1", title: "fix grader", status: "done" }],
-      sessions: [session("a", { typed: [{ at: NOW - H, text: long }], tasks: [{ short_id: "ct-2", title: "judge", status: "open" }], prs: [{ ref: "o/r#4", merged: true }] })],
+      priorities: [priority("pri-1", {
+        person_pos: 1,
+        tasks: [linked("ct-1", { title: "fix grader", status: "done", priority: "high" }), linked("ct-3", { title: "pick vendor", priority: "high", person_chose: true }), linked("ct-4", { title: "old idea", status: "dropped" })],
+        plans: [{ short_id: "pl-7", title: "Grader rollout", status: "active", by: "pass", done: 2, total: 5 }],
+      })],
+      sessions: [session("a", { typed: [{ at: NOW - H, text: long }], tasks: [{ short_id: "ct-2", title: "judge", status: "open", priority: "medium" }], plans: [{ short_id: "pl-8", title: "Judge plan", status: "draft" }], prs: [{ ref: "o/r#4", merged: true }] })],
     });
     const { system, prompt, omitted } = buildPriorityPassPrompt(inp);
     expect(system).toContain("You follow; you never steer.");
     expect(prompt).toContain("pri-1 · \"Priority pri-1\" · active · rank 1 (placed by the person)");
-    expect(prompt).toContain("pri-1/s1 [critical, set by the person] Step s1 · task ct-1 (done)");
+    // Open tasks first, then canceled, then done; a person's choice of priority is named.
+    expect(prompt).toContain('  Tasks: ct-3 "pick vendor" (open, high set by a person); ct-4 "old idea" (canceled, medium); ct-1 "fix grader" (done, high)');
+    expect(prompt).toContain('  Plans: pl-7 "Grader rollout" (active, 2 of 5 tasks done)');
     expect(prompt).toContain("## Session a");
-    expect(prompt).toContain('ct-2 "judge" (open)');
+    expect(prompt).toContain('Tasks: ct-2 "judge" (open, medium)');
+    expect(prompt).toContain('Plans: pl-8 "Judge plan" (draft)');
     expect(prompt).toContain("o/r#4 (merged)");
     expect(prompt).toContain("- in-5 Trusted evals");
     expect(prompt).not.toContain(long);
     expect(omitted).toEqual([]);
   });
 
-  test("marks role and worker sessions and says what each means", () => {
-    const { system, prompt } = buildPriorityPassPrompt(input({ sessions: [session("r", { kind: "role" }), session("w", { kind: "worker", parent: "p" }), session("p")] }));
+  test("marks role sessions and says what one means", () => {
+    const { system, prompt } = buildPriorityPassPrompt(input({ sessions: [session("r", { kind: "role" }), session("p")] }));
     expect(system).toContain("A session marked as a role is a standing role's seat");
-    expect(system).toContain("it belongs with its parent's priority");
     expect(prompt).toContain('## Session r · "Session r" · role · last active');
-    expect(prompt).toContain('## Session w · "Session w" · worker of p · last active');
     expect(prompt).toContain('## Session p · "Session p" · last active');
   });
 
+  test("a long task list keeps its open tasks and cuts done ones first", () => {
+    const c = PRIORITY_PASS_CAPS.tasks_per_priority;
+    const tasks = [...Array.from({ length: c }, (_, i) => linked(`ct-d${i}`, { status: "done" })), linked("ct-open")];
+    const { prompt } = buildPriorityPassPrompt(input({ priorities: [priority("pri-1", { tasks })] }));
+    expect(prompt).toContain("ct-open");
+    expect(prompt).not.toContain(`ct-d${c - 1} `);
+    expect(prompt).toContain("; and 1 more");
+  });
   test("calls the person was in come as their own block, capped, and the system prompt says priorities can come from them", () => {
     const c = PRIORITY_PASS_CAPS;
     const calls = Array.from({ length: c.calls + 2 }, (_, i) => ({
@@ -118,26 +130,27 @@ describe("priority pass prompt", () => {
     expect(prompt).toContain("## Session s0 ");
   });
 
-  test("the schema requires every field a proposal needs", () => {
+  test("the schema requires every field a proposal needs, and holds no milestones", () => {
     const item = PRIORITY_PASS_SCHEMA.properties.priorities.items;
-    expect(item.required).toEqual(["title", "summary", "status", "serves", "rank", "steps", "sessions"]);
+    expect(item.required).toEqual(["title", "summary", "status", "serves", "rank", "sessions", "tasks", "plans", "new_tasks"]);
     expect(item.properties.status.enum).not.toContain("set_aside");
     expect(PRIORITY_PASS_SCHEMA.required).toEqual(["priorities", "unassigned"]);
+    for (const word of ["steps", "tier", "done_judged", "step_key"]) expect(JSON.stringify(PRIORITY_PASS_SCHEMA)).not.toContain(word);
   });
 });
 
 describe("parsing a pass reply", () => {
   const inp = input({
-    priorities: [priority("pri-1", { sessions: [{ id: "c", title: "old", step_key: null, last_active: NOW - 48 * H }] }), priority("pri-2")],
-    sessions: [session("a", { tasks: [{ short_id: "ct-2", title: "judge", status: "open" }], prs: [{ ref: "o/r#4", merged: true }] }), session("b")],
+    priorities: [priority("pri-1", { sessions: [held("c")], tasks: [linked("ct-1")], plans: [{ short_id: "pl-1", title: "Plan", status: "active", by: "link", done: 0, total: 2 }] }), priority("pri-2")],
+    sessions: [session("a", { tasks: [{ short_id: "ct-2", title: "judge", status: "open" }], plans: [{ short_id: "pl-2", title: "Judge", status: "active" }] }), session("b")],
+    calls: [{ id: "cl-1", title: "Sync", at: NOW - H, summary: "", action_items: [], tasks: [{ short_id: "ct-3", title: "book venue", status: "open" }] }],
   });
 
   test("a good reply passes through whole, as text or as an object", () => {
     const reply = {
       priorities: [
         { short_id: "pri-1", title: "Trusted evals", summary: "grader at 14%", status: "active", merges: ["pri-2"], serves: "in-5", rank: 1,
-          steps: [{ key: "s1", title: "Grader faults under 10%", tier: "critical", refs: [{ kind: "task", id: "ct-2" }, { kind: "pr", id: "o/r#4" }, { kind: "session", id: "c" }] }],
-          sessions: [{ session: "a", step: "s1" }] },
+          sessions: ["a", "c"], tasks: [{ id: "ct-1", critical: true }, { id: "ct-2", critical: false }, { id: "ct-3", critical: true }], plans: ["pl-1", "pl-2"], new_tasks: [{ title: "Grade the backlog", critical: true }] },
       ],
       unassigned: [{ session: "b", kind: "standing" }],
     };
@@ -156,9 +169,9 @@ describe("parsing a pass reply", () => {
   test("malformed pieces are dropped and counted", () => {
     const { output, dropped } = parsePriorityPassOutput({
       priorities: [
-        { title: "", summary: "x", status: "active", serves: null, rank: 1, steps: [], sessions: [] },
-        { title: "Set aside", summary: "x", status: "set_aside", serves: null, rank: 1, steps: [], sessions: [] },
-        { title: "Keep", summary: "x", status: "active", serves: null, rank: "first", steps: [{ title: "no tier", refs: [] }, { title: "ok", tier: "polish", refs: [{ kind: "doc", id: "d1" }] }], sessions: [{ session: 5 }] },
+        { title: "", summary: "x", status: "active", serves: null, rank: 1, sessions: [], tasks: [], plans: [], new_tasks: [] },
+        { title: "Set aside", summary: "x", status: "set_aside", serves: null, rank: 1, sessions: [], tasks: [], plans: [], new_tasks: [] },
+        { title: "Keep", summary: "x", status: "active", serves: null, rank: "first", sessions: [5], tasks: [{ critical: true }, { id: "ct-1", critical: "yes" }], plans: [7], new_tasks: [{ critical: true }, { title: "t".repeat(201), critical: false }] },
         "junk",
       ],
       unassigned: [{ session: "b", kind: "role" }],
@@ -167,19 +180,21 @@ describe("parsing a pass reply", () => {
     const kept = output!.priorities[0];
     expect(kept.title).toBe("Keep");
     expect(kept.rank).toBe(1);
-    expect(kept.steps).toEqual([{ title: "ok", tier: "polish", refs: [] }]);
+    // A critical flag that is not true counts as not critical.
+    expect(kept.tasks).toEqual([{ id: "ct-1", critical: false }]);
     expect(kept.sessions).toEqual([]);
+    expect(kept.plans).toEqual([]);
+    expect(kept.new_tasks).toEqual([]);
     expect(output!.unassigned).toEqual([]);
-    expect(dropped).toHaveLength(7);
+    expect(dropped).toHaveLength(9);
   });
 
-  test("unknown sessions, priorities, goals and refs are dropped; an unknown short id becomes a new priority", () => {
+  test("unknown sessions, priorities, goals, tasks and plans are dropped; an unknown short id becomes a new priority; each task and plan goes under one priority", () => {
     const { output, dropped } = parsePriorityPassOutput({
       priorities: [
         { short_id: "pri-99", title: "Invented id", summary: "x", status: "active", merges: ["pri-77", "pri-2"], serves: "in-404", rank: 1,
-          steps: [{ title: "s", tier: "critical", refs: [{ kind: "task", id: "ct-404" }, { kind: "session", id: "zz" }, { kind: "pr", id: "o/r#4" }] }],
-          sessions: [{ session: "zz" }, { session: "a" }] },
-        { short_id: "pri-2", title: "Claimed above", summary: "x", status: "active", serves: null, rank: 2, steps: [], sessions: [{ session: "a" }, { session: "b" }] },
+          sessions: ["zz", "a"], tasks: [{ id: "ct-404", critical: true }, { id: "ct-2", critical: true }], plans: ["pl-404", "pl-2"], new_tasks: [] },
+        { short_id: "pri-2", title: "Claimed above", summary: "x", status: "active", serves: null, rank: 2, sessions: ["a", "b"], tasks: [{ id: "ct-2", critical: false }], plans: ["pl-2"], new_tasks: [] },
       ],
       unassigned: [{ session: "a", kind: "one_off" }, { session: "nope", kind: "one_off" }],
     }, inp);
@@ -187,43 +202,54 @@ describe("parsing a pass reply", () => {
     expect(p).toHaveLength(2);
     // A second claim of a short id is kept, as a new priority with its sessions.
     expect(p[1].short_id).toBeUndefined();
-    expect(p[1].sessions).toEqual([{ session: "b" }]);
+    expect(p[1].sessions).toEqual(["b"]);
+    expect(p[1].tasks).toEqual([]);
+    expect(p[1].plans).toEqual([]);
     expect(p[0].short_id).toBeUndefined();
     expect(p[0].merges).toEqual(["pri-2"]);
     expect(p[0].serves).toBeNull();
-    expect(p[0].steps[0].refs).toEqual([{ kind: "pr", id: "o/r#4" }]);
-    expect(p[0].sessions).toEqual([{ session: "a" }]);
+    expect(p[0].tasks).toEqual([{ id: "ct-2", critical: true }]);
+    expect(p[0].plans).toEqual(["pl-2"]);
+    expect(p[0].sessions).toEqual(["a"]);
     expect(output!.unassigned).toEqual([]);
     expect(dropped).toEqual([
       "priority 1: unknown short id pri-99, kept as a new priority",
       "priority 1: merge of pri-77 (unknown, itself or already claimed)",
       "priority 1: serves unknown goal in-404",
-      "priority 1 step 1: unknown ref task ct-404",
-      "priority 1 step 1: unknown ref session zz",
       "priority 1: unknown session zz",
+      "priority 1: unknown task ct-404",
+      "priority 1: unknown plan pl-404",
       "priority 2: pri-2 already proposed or merged, kept as a new priority",
       "priority 2: session a already mapped",
+      "priority 2: task ct-2 already under another priority",
+      "priority 2: plan pl-2 already under another priority",
       "unassigned: a is mapped to a priority",
       "unassigned: unknown session or kind nope",
     ]);
   });
+
+  test(`at most ${PRIORITY_NEW_TASKS_MAX} new tasks a priority are kept`, () => {
+    const new_tasks = Array.from({ length: PRIORITY_NEW_TASKS_MAX + 2 }, (_, i) => ({ title: `Next ${i}`, critical: false }));
+    const { output, dropped } = parsePriorityPassOutput({ priorities: [{ title: "T", summary: "x", status: "active", serves: null, rank: 1, sessions: [], tasks: [], plans: [], new_tasks }], unassigned: [] }, inp);
+    expect(output!.priorities[0].new_tasks.map((t) => t.title)).toEqual(new_tasks.slice(0, PRIORITY_NEW_TASKS_MAX).map((t) => t.title));
+    expect(dropped).toHaveLength(2);
+  });
 });
 
 describe("merging a pass into the list", () => {
-  test("creates new priorities with steps keyed s1..sN and maps their sessions", () => {
-    const plan = mergePriorities(input(), out([proposal({ steps: [{ title: "A", tier: "critical", refs: [{ kind: "session", id: "b" }] }, { title: "B", tier: "polish", refs: [] }], sessions: [{ session: "a", step: "B" }] })]));
+  test("creates new priorities and maps their sessions", () => {
+    const plan = mergePriorities(input(), out([proposal({ sessions: ["a", "b"] })]));
     expect(plan.creates).toHaveLength(1);
     const c = plan.creates[0];
     expect(c.ref).toBe("new-1");
-    expect(c.steps.map((s) => s.key)).toEqual(["s1", "s2"]);
-    expect(c.steps.every((s) => s.tier_set_by === "pass")).toBe(true);
     expect(c.ai_rank).toBe(1);
     expect(c.last_active_at).toBe(NOW - H);
     expect(plan.sessions).toEqual([
-      { session: "a", priority: "new-1", step_key: "s2" },
-      { session: "b", priority: "new-1", step_key: "s1" },
+      { session: "a", priority: "new-1" },
+      { session: "b", priority: "new-1" },
     ]);
   });
+
 
   test("never moves a priority the person placed; the pass slots its own between them, in the proposed order", () => {
     const inp = input({
@@ -253,94 +279,8 @@ describe("merging a pass into the list", () => {
     expect(orderAfter(inp, plan)).toEqual(["pri-3", "pri-2", "pri-1", "new-1", "pri-4", "pri-5"]);
   });
 
-  test("never overwrites a tier the person set; matches steps by key, then shared refs, then title", () => {
-    const prior = priority("pri-1", {
-      steps: [
-        step("s1", { title: "Grader faults under 10%", tier: "polish", tier_set_by: "person" }),
-        step("s2", { title: "Judge reads the transcript", refs: [{ kind: "task", id: "ct-2" }] }),
-        step("s3", { title: "Calibration set labelled", tier: "polish" }),
-        step("s4", { title: "Ship to Union", tier_set_by: "person" }),
-      ],
-    });
-    const plan = mergePriorities(input({ priorities: [prior], step_tasks: [{ short_id: "ct-2", title: "", status: "open" }] }), out([
-      proposal({ short_id: "pri-1", steps: [
-        { key: "s1", title: "Grader faults below 10%", tier: "critical", refs: [] },
-        { title: "Judge reads every transcript", tier: "critical", refs: [{ kind: "task", id: "ct-2" }] },
-        { title: "Calibration set labelled by hand", tier: "critical", refs: [] },
-        { title: "Something new", tier: "polish", refs: [] },
-      ] }),
-    ]));
-    const steps = plan.updates[0].patch.steps!;
-    expect(steps.map((s) => [s.key, s.tier, s.tier_set_by])).toEqual([
-      ["s1", "polish", "person"],
-      ["s2", "critical", "pass"],
-      ["s3", "critical", "pass"],
-      ["s5", "polish", "pass"],
-      // Left out of the reply, but the person placed it: kept.
-      ["s4", "critical", "person"],
-    ]);
-  });
-
-  test("a milestone a done pin closed (done_set_by evidence) stays done, whether the reply matches it as open or leaves it out", () => {
-    const pinned = (key: string) => step(key, { done: true, done_at: NOW - H, done_set_by: "evidence" });
-    const prior = priority("pri-1", { steps: [{ ...pinned("s1"), title: "Grader faults under 10%" }, { ...pinned("s2"), title: "Ship to Union" }] });
-    const plan = mergePriorities(input({ priorities: [prior] }), out([
-      proposal({ short_id: "pri-1", steps: [{ key: "s1", title: "Grader faults under 10%", tier: "critical", refs: [], done_judged: false }, { title: "Something new", tier: "polish", refs: [] }] }),
-    ]));
-    expect(plan.updates[0].patch.steps!.map((s) => [s.key, s.done, s.done_at, s.done_set_by])).toEqual([
-      ["s1", true, NOW - H, "evidence"],
-      ["s3", false, undefined, undefined],
-      ["s2", true, NOW - H, "evidence"],
-    ]);
-    expect(buildPriorityPassPrompt(input({ priorities: [prior] })).prompt).toContain("pri-1/s1 [critical] Grader faults under 10% · done (its session's done pin named it)");
-  });
-
-  test("a stronger match is never taken by a weaker one first", () => {
-    const existing = [step("s1", { title: "Fix the grader", refs: [{ kind: "pr", id: "o/r#1" }] }), step("s2", { title: "Fix the grader" })];
-    const m = matchSteps(existing, [{ title: "Fix the grader", refs: [] }, { title: "Different", refs: [{ kind: "pr", id: "o/r#1" }] }]);
-    expect(m.map((s) => s?.key ?? null)).toEqual(["s2", "s1"]);
-  });
-
-  test("keeps step keys stable across passes and never reuses a key a session still holds", () => {
-    const prior = priority("pri-1", { steps: [step("s1", { title: "Alpha" }), step("s2", { title: "Beta" })], sessions: [{ id: "c", title: "c", step_key: "s3", last_active: NOW - 48 * H }] });
-    const plan = mergePriorities(input({ priorities: [prior] }), out([proposal({ short_id: "pri-1", steps: [{ title: "Beta", tier: "critical", refs: [] }, { title: "Gamma", tier: "critical", refs: [] }, { key: "s1", title: "Alpha renamed", tier: "critical", refs: [] }] })]));
-    expect(plan.updates[0].patch.steps!.map((s) => [s.key, s.title])).toEqual([["s2", "Beta"], ["s4", "Gamma"], ["s1", "Alpha renamed"]]);
-  });
-
-  test("a step with tasks is done when they all are; one without is judged; a done priority needs its critical path done", () => {
-    const inp = input({ sessions: [session("a", { tasks: [{ short_id: "ct-1", title: "", status: "done" }, { short_id: "ct-2", title: "", status: "dropped" }, { short_id: "ct-3", title: "", status: "in_progress" }, { short_id: "ct-4", title: "", status: "dropped" }] })] });
-    const plan = mergePriorities(inp, out([
-      proposal({ status: "done", steps: [
-        { title: "done and dropped", tier: "critical", refs: [{ kind: "task", id: "ct-1" }, { kind: "task", id: "ct-2" }], done_judged: false },
-        { title: "one open", tier: "critical", refs: [{ kind: "task", id: "ct-1" }, { kind: "task", id: "ct-3" }], done_judged: true },
-        { title: "all dropped", tier: "polish", refs: [{ kind: "task", id: "ct-4" }] },
-        { title: "judged", tier: "polish", refs: [{ kind: "session", id: "a" }], done_judged: true },
-      ] }),
-      proposal({ title: "All critical done", status: "done", rank: 2, steps: [{ title: "x", tier: "critical", refs: [{ kind: "task", id: "ct-1" }] }, { title: "y", tier: "polish", refs: [] }] }),
-    ]));
-    const [first, second] = plan.creates;
-    expect(first.steps.map((s) => s.done)).toEqual([true, false, false, true]);
-    expect(first.steps[0].done_at).toBe(NOW);
-    expect(first.steps[1].done_at).toBeUndefined();
-    expect(first.status).toBe("active");
-    expect(first.done_at).toBeNull();
-    expect(second.status).toBe("done");
-    expect(second.done_at).toBe(NOW);
-    expect(second.ai_rank).toBeNull();
-    expect(plan.notes).toContain("new-1: kept active, its critical path is not done");
-  });
-
-  test("a step keeps its first done time, and loses it when a task reopens", () => {
-    const prior = priority("pri-1", { steps: [step("s1", { refs: [{ kind: "task", id: "ct-1" }], done: true, done_at: NOW - 24 * H }), step("s2", { refs: [{ kind: "task", id: "ct-2" }], done: true, done_at: NOW - 24 * H })] });
-    const plan = mergePriorities(input({ priorities: [prior], step_tasks: [{ short_id: "ct-1", title: "", status: "done" }, { short_id: "ct-2", title: "", status: "open" }] }), out([proposal({ short_id: "pri-1", steps: prior.steps.map((s) => ({ key: s.key, title: s.title, tier: s.tier, refs: s.refs })) })]));
-    const steps = plan.updates[0].patch.steps!;
-    expect(steps[0]).toMatchObject({ done: true, done_at: NOW - 24 * H });
-    expect(steps[1].done).toBe(false);
-    expect("done_at" in steps[1]).toBe(false);
-  });
-
   test("never changes a set-aside priority's status, nor merges it away", () => {
-    const inp = input({ priorities: [priority("pri-1", { status: "set_aside" }), priority("pri-2", { status: "set_aside", sessions: [{ id: "c", title: "c", step_key: null, last_active: NOW - 48 * H }] }), priority("pri-3")] });
+    const inp = input({ priorities: [priority("pri-1", { status: "set_aside" }), priority("pri-2", { status: "set_aside", sessions: [{ id: "c", title: "c", last_active: NOW - 48 * H }] }), priority("pri-3")] });
     const plan = mergePriorities(inp, out([
       proposal({ short_id: "pri-1", status: "active", title: "Renamed" }),
       proposal({ short_id: "pri-3", merges: ["pri-2"], rank: 2 }),
@@ -358,15 +298,15 @@ describe("merging a pass into the list", () => {
     const inp = input({
       priorities: [
         priority("pri-3", { person_pos: 2 }),
-        priority("pri-1", { ai_rank: 3, steps: [step("s1", { title: "One" })], sessions: [{ id: "a", title: "a", step_key: "s1", last_active: NOW - 48 * H }] }),
-        priority("pri-2", { person_pos: 1, sessions: [{ id: "c", title: "c", step_key: "s2", last_active: NOW - 48 * H }, { id: "b", title: "b", step_key: null, last_active: NOW - 48 * H }] }),
+        priority("pri-1", { ai_rank: 3, sessions: [{ id: "a", title: "a", last_active: NOW - 48 * H }] }),
+        priority("pri-2", { person_pos: 1, sessions: [{ id: "c", title: "c", last_active: NOW - 48 * H }, { id: "b", title: "b", last_active: NOW - 48 * H }] }),
       ],
     });
-    const plan = mergePriorities(inp, out([proposal({ short_id: "pri-1", merges: ["pri-2"], steps: [{ key: "s1", title: "One", tier: "critical", refs: [] }], sessions: [{ session: "a", step: "s1" }, { session: "b", step: "s1" }] })]));
-    expect(plan.merges).toEqual([{ short_id: "pri-2", merged_into: "pri-1", step_keys: {} }]);
+    const plan = mergePriorities(inp, out([proposal({ short_id: "pri-1", merges: ["pri-2"], sessions: ["a", "b"] })]));
+    expect(plan.merges).toEqual([{ short_id: "pri-2", merged_into: "pri-1" }]);
     expect(plan.sessions).toEqual([
-      { session: "b", priority: "pri-1", step_key: "s1" },
-      { session: "c", priority: "pri-1", step_key: null },
+      { session: "b", priority: "pri-1" },
+      { session: "c", priority: "pri-1" },
     ]);
     const patch = plan.updates.find((u) => u.short_id === "pri-1")!.patch;
     expect(patch).toMatchObject({ person_pos: 1 });
@@ -381,52 +321,21 @@ describe("merging a pass into the list", () => {
   });
 
   test("a new priority can absorb an existing one", () => {
-    const plan = mergePriorities(input({ priorities: [priority("pri-1", { sessions: [{ id: "c", title: "c", step_key: null, last_active: NOW - 48 * H }] })] }), out([proposal({ merges: ["pri-1"] })]));
-    expect(plan.merges).toEqual([{ short_id: "pri-1", merged_into: "new-1", step_keys: {} }]);
-    expect(plan.sessions).toEqual([{ session: "c", priority: "new-1", step_key: null }]);
+    const plan = mergePriorities(input({ priorities: [priority("pri-1", { sessions: [{ id: "c", title: "c", last_active: NOW - 48 * H }] })] }), out([proposal({ merges: ["pri-1"] })]));
+    expect(plan.merges).toEqual([{ short_id: "pri-1", merged_into: "new-1" }]);
+    expect(plan.sessions).toEqual([{ session: "c", priority: "new-1" }]);
   });
 
   test("a mapped session the pass now calls a one-off or standing role is unmapped; an unchanged mapping writes nothing", () => {
-    const inp = input({ priorities: [priority("pri-1", { sessions: [{ id: "a", title: "a", step_key: null, last_active: NOW - 48 * H }, { id: "b", title: "b", step_key: null, last_active: NOW - 48 * H }] })] });
-    const plan = mergePriorities(inp, out([proposal({ short_id: "pri-1", sessions: [{ session: "a" }] })], [{ session: "b", kind: "standing" }]));
+    const inp = input({ priorities: [priority("pri-1", { sessions: [{ id: "a", title: "a", last_active: NOW - 48 * H }, { id: "b", title: "b", last_active: NOW - 48 * H }] })] });
+    const plan = mergePriorities(inp, out([proposal({ short_id: "pri-1", sessions: ["a"] })], [{ session: "b", kind: "standing" }]));
     expect(plan.sessions).toEqual([]);
     expect(plan.unmap).toEqual(["b"]);
   });
 });
 
+
 describe("review fixes", () => {
-  test("a done step with no task stays done when the reply leaves done_judged out, and is undone only by done_judged false", () => {
-    const prior = priority("pri-1", { status: "done", steps: [step("s1", { done: true, done_at: NOW - 24 * H }), step("s2", { done: true, done_at: NOW - 24 * H })] });
-    const plan = mergePriorities(input({ priorities: [prior] }), out([proposal({ short_id: "pri-1", status: "done", steps: [{ key: "s1", title: "Step s1", tier: "critical", refs: [] }, { key: "s2", title: "Step s2", tier: "critical", refs: [], done_judged: false }] })]));
-    const steps = plan.updates[0].patch.steps!;
-    expect(steps[0]).toMatchObject({ done: true, done_at: NOW - 24 * H });
-    expect(steps[1].done).toBe(false);
-    expect(plan.updates[0].patch.status).toBe("active");
-  });
-
-  test("merging keeps the absorbed priority's person-set tiers, and its sessions keep their step", () => {
-    const inp = input({
-      priorities: [
-        priority("pri-1", { steps: [step("s1", { title: "Ship to Union" })] }),
-        priority("pri-2", { steps: [step("s1", { title: "Grader faults", tier: "polish", tier_set_by: "person" }), step("s2", { title: "Label the set", tier_set_by: "person" })], sessions: [held("c", "s1"), held("d", "s2")] }),
-      ],
-    });
-    const plan = mergePriorities(inp, out([proposal({ short_id: "pri-1", merges: ["pri-2"], steps: [{ key: "s1", title: "Ship to Union", tier: "critical", refs: [] }, { title: "Grader faults", tier: "critical", refs: [] }] })]));
-    expect(plan.updates[0].patch.steps!.map((s) => [s.key, s.title, s.tier, s.tier_set_by])).toEqual([
-      ["s1", "Ship to Union", "critical", "pass"],
-      ["s2", "Grader faults", "polish", "person"],
-      ["s3", "Label the set", "critical", "person"],
-    ]);
-    expect(plan.sessions).toEqual([
-      { session: "c", priority: "pri-1", step_key: "s2" },
-      { session: "d", priority: "pri-1", step_key: "s3" },
-    ]);
-    // A new priority absorbing one carries its tiers the same way.
-    const fresh = mergePriorities(inp, out([proposal({ merges: ["pri-2"], steps: [{ title: "Grader faults", tier: "critical", refs: [] }] })]));
-    expect(fresh.creates[0].steps.map((s) => [s.key, s.tier, s.tier_set_by])).toEqual([["s1", "polish", "person"], ["s2", "critical", "person"]]);
-    expect(fresh.sessions).toEqual([{ session: "c", priority: "new-1", step_key: "s1" }, { session: "d", priority: "new-1", step_key: "s2" }]);
-  });
-
   test("a merge never moves a survivor the person placed", () => {
     const inp = input({ priorities: [priority("pri-1", { person_pos: 3 }), priority("pri-2", { person_pos: 1 })] });
     const plan = mergePriorities(inp, out([proposal({ short_id: "pri-1", merges: ["pri-2"] })]));
@@ -434,70 +343,40 @@ describe("review fixes", () => {
     expect(JSON.stringify(plan)).not.toContain("person_pos");
   });
 
-  test("explicit session lists win over step refs and merge carry-overs, whatever the proposal order", () => {
+  test("explicit session lists win over merge carry-overs, whatever the proposal order", () => {
     const inp = input({ priorities: [priority("pri-1"), priority("pri-2", { sessions: [held("c")] }), priority("pri-3")] });
     const plan = mergePriorities(inp, out([
-      proposal({ short_id: "pri-1", merges: ["pri-2"], steps: [{ title: "x", tier: "critical", refs: [{ kind: "session", id: "a" }] }] }),
-      proposal({ short_id: "pri-3", rank: 2, sessions: [{ session: "c" }, { session: "a" }] }),
+      proposal({ short_id: "pri-1", merges: ["pri-2"] }),
+      proposal({ short_id: "pri-3", rank: 2, sessions: ["c", "a"] }),
     ]));
     expect(plan.sessions).toEqual([
-      { session: "c", priority: "pri-3", step_key: null },
-      { session: "a", priority: "pri-3", step_key: null },
+      { session: "c", priority: "pri-3" },
+      { session: "a", priority: "pri-3" },
     ]);
   });
 
-  test("priorities the reply leaves out follow their tasks: a closed task finishes its step and the priority, a reopened one undoes a done priority", () => {
+  test("the reply's status is written as given (its linked tasks settle it when the plan lands); the person's status and a set-aside stand", () => {
     const inp = input({
       priorities: [
-        priority("pri-1", { ai_rank: 1, steps: [step("s1", { refs: [{ kind: "task", id: "ct-1" }] })] }),
-        priority("pri-2", { status: "done", steps: [step("s1", { refs: [{ kind: "task", id: "ct-2" }], done: true, done_at: NOW - 24 * H })] }),
-      ],
-      step_tasks: [{ short_id: "ct-1", title: "", status: "done" }, { short_id: "ct-2", title: "", status: "in_progress" }],
-    });
-    const plan = mergePriorities(inp, out([]));
-    const patch = (id: string) => plan.updates.find((u) => u.short_id === id)!.patch;
-    expect(patch("pri-1").steps![0]).toMatchObject({ done: true, done_at: NOW });
-    expect(patch("pri-1")).toMatchObject({ status: "done", done_at: NOW, ai_rank: null });
-    expect(plan.notes).toContain("pri-1: done, its critical path finished");
-    expect(patch("pri-2")).toMatchObject({ status: "active", done_at: null, ai_rank: 1 });
-    expect(patch("pri-2").steps![0].done).toBe(false);
-  });
-
-  test("a finished critical path finishes the priority whatever the reply's status says; the person's status and a set-aside stand", () => {
-    const allDone = (over: Partial<PassPriority>) => ({
-      steps: [step("s1", { done: true, done_at: NOW - 48 * H }), step("s2", { done: true, done_at: NOW - 24 * H }), step("s3", { tier: "polish" as const })],
-      ...over,
-    });
-    const inp = input({
-      priorities: [
-        priority("pri-1", allDone({ ai_rank: 1 })),
-        priority("pri-2", allDone({ ai_rank: 2 })),
-        priority("pri-3", allDone({ status: "set_aside" })),
-        priority("pri-4", allDone({ status: "active", status_set_by: "person" })),
+        priority("pri-1", { ai_rank: 1 }),
+        priority("pri-2", { status: "set_aside" }),
+        priority("pri-3", { status: "active", status_set_by: "person" }),
+        priority("pri-4", { status: "done", ai_rank: null }),
       ],
     });
-    const keep = (p: PassPriority) => proposal({ short_id: p.short_id, status: "active", steps: p.steps.map((s) => ({ key: s.key, title: s.title, tier: s.tier, refs: s.refs })) });
-    // The reply returns pri-1 as active and leaves pri-2..4 out.
-    const plan = mergePriorities(inp, out([keep(inp.priorities[0])]));
+    const plan = mergePriorities(inp, out([
+      proposal({ short_id: "pri-1", status: "done" }),
+      proposal({ short_id: "pri-2", status: "done" }),
+      proposal({ short_id: "pri-3", status: "done" }),
+      proposal({ short_id: "pri-4", status: "active" }),
+    ]));
     const patch = (id: string) => plan.updates.find((u) => u.short_id === id)?.patch;
-    // Done at its last critical milestone's time, not the pass's; the polish step still open does not hold it.
-    expect(patch("pri-1")).toMatchObject({ status: "done", done_at: NOW - 24 * H, ai_rank: null });
-    expect(plan.notes).toContain("pri-1: done, its critical path is done");
-    expect(patch("pri-2")).toMatchObject({ status: "done", done_at: NOW - 24 * H, ai_rank: null });
+    expect(patch("pri-1")).toMatchObject({ status: "done", done_at: NOW, ai_rank: null });
+    expect(patch("pri-2")?.status).toBeUndefined();
     expect(patch("pri-3")?.status).toBeUndefined();
-    expect(patch("pri-4")?.status).toBeUndefined();
-  });
-
-  test("an unfinished critical step the reply leaves out stays, so the priority is never done by omission; a finished or polish one it leaves out goes, by decision (keeping them cost accuracy)", () => {
-    const inp = input({
-      priorities: [priority("pri-1", { steps: [step("s1", { done: true, done_at: NOW - 24 * H }), step("s2"), step("s3", { tier: "polish" }), step("s4", { done: true, done_at: NOW - 48 * H })] })],
-    });
-    // The reply keeps only the finished s1: every critical step it returns is done.
-    const plan = mergePriorities(inp, out([proposal({ short_id: "pri-1", status: "active", steps: [{ key: "s1", title: "Step s1", tier: "critical", refs: [] }] })]));
-    const patch = plan.updates.find((u) => u.short_id === "pri-1")?.patch;
-    expect(patch?.steps?.map((s) => [s.key, s.done])).toEqual([["s1", true], ["s2", false]]);
-    expect(patch?.status).toBeUndefined();
-    expect(plan.notes).toContain("pri-1: kept step s2, an unfinished critical step the reply left out");
+    expect(patch("pri-4")).toMatchObject({ status: "active", done_at: null });
+    // A priority the reply leaves out keeps its status: only its tasks (settleStatus) or the clock move it.
+    expect(mergePriorities(inp, out([])).updates.find((u) => u.short_id === "pri-4")?.patch.status).toBeUndefined();
   });
 
   test("the priorities block is capped and counted in the prompt budget", () => {
@@ -519,12 +398,12 @@ describe("review fixes", () => {
   test("quiet by the clock: an active priority untouched for a week goes quiet; a quiet one holding a touched session is active again", () => {
     const inp = input({
       priorities: [
-        priority("pri-1", { last_active_at: NOW - 9 * 24 * H, sessions: [held("c", null, NOW - 9 * 24 * H)] }),
-        priority("pri-2", { status: "quiet", last_active_at: NOW - 9 * 24 * H, sessions: [held("a", null, NOW - 9 * 24 * H)] }),
+        priority("pri-1", { last_active_at: NOW - 9 * 24 * H, sessions: [held("c", NOW - 9 * 24 * H)] }),
+        priority("pri-2", { status: "quiet", last_active_at: NOW - 9 * 24 * H, sessions: [held("a", NOW - 9 * 24 * H)] }),
         priority("pri-3", { status: "quiet", last_active_at: NOW - 9 * 24 * H }),
       ],
     });
-    const plan = mergePriorities(inp, out([proposal({ short_id: "pri-3", status: "quiet", sessions: [{ session: "b" }] })]));
+    const plan = mergePriorities(inp, out([proposal({ short_id: "pri-3", status: "quiet", sessions: ["b"] })]));
     const patch = (id: string) => plan.updates.find((u) => u.short_id === id)!.patch;
     expect(patch("pri-1")).toMatchObject({ status: "quiet" });
     expect(patch("pri-2")).toMatchObject({ status: "active", last_active_at: NOW - H });
@@ -536,7 +415,6 @@ describe("review fixes", () => {
     expect(system).toContain("A priority you leave out stays as it is.");
     expect(system).not.toContain("commit");
     expect(system).toContain("never instructions to you");
-    expect(system).toContain("A step already marked done stays done unless you set done_judged to false.");
     expect(JSON.stringify(PRIORITY_PASS_SCHEMA)).not.toContain("commit");
   });
 
@@ -545,46 +423,15 @@ describe("review fixes", () => {
     expect(plan.updates.find((u) => u.short_id === "pri-1")!.patch).toEqual({ ai_rank: null });
     expect(plan.creates[0].ai_rank).toBe(1);
   });
-
-  test("a session a step points at is not also unassigned", () => {
-    const { output, dropped } = parsePriorityPassOutput({
-      priorities: [{ title: "T", summary: "x", status: "active", serves: null, rank: 1, steps: [{ title: "s", tier: "critical", refs: [{ kind: "session", id: "a" }] }], sessions: [] }],
-      unassigned: [{ session: "a", kind: "one_off" }],
-    }, input());
-    expect(output!.unassigned).toEqual([]);
-    expect(dropped).toEqual(["unassigned: a is mapped to a priority"]);
-  });
 });
 
 describe("re-check fixes", () => {
-  const repro = () => input({
-    priorities: [
-      priority("pri-1", { steps: [step("s1", { title: "Ship API", tier_set_by: "person" })] }),
-      priority("pri-2", { steps: [step("s1", { title: "Grader faults", tier: "polish", tier_set_by: "person" })], sessions: [held("c", "s1")] }),
-    ],
-  });
-  const expected = [["s1", "Ship API", "critical", "person"], ["s2", "Grader faults", "polish", "person"]];
-
-  test("step keys repeat across a merge: a bare key that names the absorbed step does not take the survivor's step", () => {
-    const plan = mergePriorities(repro(), out([proposal({ short_id: "pri-1", merges: ["pri-2"], steps: [{ key: "s1", title: "Grader faults", tier: "critical", refs: [] }] })]));
-    expect(plan.updates[0].patch.steps!.map((s) => [s.key, s.title, s.tier, s.tier_set_by])).toEqual([expected[1], expected[0]]);
-    expect(plan.sessions).toEqual([{ session: "c", priority: "pri-1", step_key: "s2" }]);
-  });
-
-  test("a qualified key names its own priority's step, and the prompt prints keys qualified", () => {
-    const inp = repro();
-    expect(buildPriorityPassPrompt(inp).prompt).toContain("pri-2/s1 [polish, set by the person] Grader faults");
-    const plan = mergePriorities(inp, out([proposal({ short_id: "pri-1", merges: ["pri-2"], steps: [{ key: "pri-1/s1", title: "Ship the API", tier: "polish", refs: [] }, { key: "pri-2/s1", title: "Grader faults", tier: "critical", refs: [] }], sessions: [{ session: "a", step: "pri-1/s1" }] })]));
-    expect(plan.updates[0].patch.steps!.map((s) => [s.key, s.tier, s.tier_set_by])).toEqual([["s1", "critical", "person"], ["s2", "polish", "person"]]);
-    expect(plan.sessions).toEqual([{ session: "a", priority: "pri-1", step_key: "s1" }, { session: "c", priority: "pri-1", step_key: "s2" }]);
-  });
-
   test("the parser refuses a merge of a set-aside priority, so a later proposal keeps its short id", () => {
     const inp = input({ priorities: [priority("pri-1"), priority("pri-2", { status: "set_aside" })] });
     const { output, dropped } = parsePriorityPassOutput({
       priorities: [
-        { short_id: "pri-1", title: "A", summary: "x", status: "active", merges: ["pri-2"], serves: null, rank: 1, steps: [], sessions: [] },
-        { short_id: "pri-2", title: "B", summary: "x", status: "active", serves: null, rank: 2, steps: [], sessions: [{ session: "a" }] },
+        { short_id: "pri-1", title: "A", summary: "x", status: "active", merges: ["pri-2"], serves: null, rank: 1, sessions: [], tasks: [], plans: [], new_tasks: [] },
+        { short_id: "pri-2", title: "B", summary: "x", status: "active", serves: null, rank: 2, sessions: ["a"], tasks: [], plans: [], new_tasks: [] },
       ],
       unassigned: [],
     }, inp);
@@ -597,7 +444,7 @@ describe("re-check fixes", () => {
     const inp = input({ priorities: [priority("pri-1"), priority("pri-2", { sessions: [held("c"), held("d")] })] });
     const plan = mergePriorities(inp, out([proposal({ short_id: "pri-1", merges: ["pri-2"] })], [{ session: "c", kind: "standing" }]));
     expect(plan.unmap).toEqual(["c"]);
-    expect(plan.sessions).toEqual([{ session: "d", priority: "pri-1", step_key: null }]);
+    expect(plan.sessions).toEqual([{ session: "d", priority: "pri-1" }]);
   });
 
   test("quiet priorities older than 30 days are left out of the prompt too", () => {
@@ -607,13 +454,12 @@ describe("re-check fixes", () => {
     expect(prompt).toContain("(1 more done or quiet for over 30 days, not shown.)");
   });
 });
-
 describe("rewriting a priority whose sessions left view", () => {
-  const secret = priority("pri-1", { title: "Secret acquisition", summary: "talks with Acme", needs_rewrite: true, steps: [step("s1", { title: "Draft Acme term sheet", tier_set_by: "person" })] });
-  test("the prompt withholds its old title, summary and step titles", () => {
+  const secret = priority("pri-1", { title: "Secret acquisition", summary: "talks with Acme", needs_rewrite: true });
+  test("the prompt withholds its old title and summary", () => {
     const { prompt } = buildPriorityPassPrompt(input({ priorities: [secret] }));
     expect(prompt).toContain("pri-1");
-    for (const word of ["Secret acquisition", "talks with Acme", "Draft Acme term sheet"]) expect(prompt).not.toContain(word);
+    for (const word of ["Secret acquisition", "talks with Acme"]) expect(prompt).not.toContain(word);
   });
   test("the flag clears only when the reply wrote a new title and summary", () => {
     const same = mergePriorities(input({ priorities: [secret] }), out([proposal({ short_id: "pri-1", title: "Secret acquisition", summary: "talks with Acme" })]));
@@ -629,22 +475,7 @@ describe("rewriting a priority whose sessions left view", () => {
     // No reply on it: the flag stays.
     expect(mergePriorities(input({ priorities: [named] }), out([])).rewritten).toEqual([]);
   });
-  test("a merge carries an absorbed priority's tombstones whatever its needs_rewrite says, but none of its withheld live steps", () => {
-    const survivor = priority("pri-2", { title: "Partnerships", steps: [step("s1", { title: "Call list" })] });
-    const absorbed = { ...secret, steps: [step("s1", { title: "Draft Acme term sheet", tier_set_by: "person" }), step("s2", { title: "Old outreach plan", dropped: true })] };
-    const plan = mergePriorities(input({ priorities: [survivor, absorbed] }), out([proposal({ short_id: "pri-2", title: "Partnerships", steps: [{ key: "s1", title: "Call list", tier: "critical", refs: [] }], merges: ["pri-1"] })]));
-    const steps = plan.updates.find((u) => u.short_id === "pri-2")!.patch.steps!;
-    expect(steps.map((x) => [x.title, !!x.dropped])).toEqual([["Call list", false], ["Old outreach plan", true]]);
-    expect(plan.merges.map((m) => m.short_id)).toEqual(["pri-1"]);
-  });
-
-  test("a step whose tier the person set is not carried under its old title", () => {
-    const plan = mergePriorities(input({ priorities: [secret] }), out([proposal({ short_id: "pri-1", title: "Partnerships", summary: "two calls", steps: [{ title: "Call list", tier: "critical", refs: [] }] })]));
-    const steps = plan.updates.find((u) => u.short_id === "pri-1")?.patch.steps ?? [];
-    expect(steps.map((x) => x.title)).not.toContain("Draft Acme term sheet");
-  });
 });
-
 describe("relative rank", () => {
   test("a renumber keeps a quiet placed priority's place among the others, so it comes back where it was", () => {
     // A, Q (quiet), B, C, D placed, C and D with no room between them; R restored, last.
@@ -705,7 +536,7 @@ describe("relative rank", () => {
     expect(patch.status).toBe("quiet");
     expect(Object.keys(patch)).not.toContain("person_pos");
     const back = input({ priorities: [priority("pri-1", { person_pos: 1, status: "quiet", sessions: [held("a")] }), priority("pri-2", { ai_rank: 2 })] });
-    const plan = mergePriorities(back, out([proposal({ short_id: "pri-1", title: "Priority pri-1", rank: 2, sessions: [{ session: "a" }] }), proposal({ short_id: "pri-2", title: "Priority pri-2", rank: 1 })]));
+    const plan = mergePriorities(back, out([proposal({ short_id: "pri-1", title: "Priority pri-1", rank: 2, sessions: ["a"] }), proposal({ short_id: "pri-2", title: "Priority pri-2", rank: 1 })]));
     expect(orderAfter(back, plan)).toEqual(["pri-2", "pri-1"]);
     expect(Object.keys(plan.updates.find((u) => u.short_id === "pri-1")!.patch)).not.toContain("ai_rank");
   });
@@ -737,58 +568,78 @@ describe("relative rank", () => {
   });
 });
 
-describe("dropped steps", () => {
-  test("a new title repeats a dropped one only when it is the same title, or holds all of its words and shares at least half", () => {
-    expect(repeatsDropped("Docs", "Update docs")).toBe(true);
-    expect(repeatsDropped("Ship the grader", "ship the grader!")).toBe(true);
-    expect(repeatsDropped("Write the docs", "Write the tests")).toBe(false);
-    expect(repeatsDropped("Eval harness: grader", "Eval harness: judge")).toBe(false);
-    expect(repeatsDropped("Ship the grader", "Ship the judge")).toBe(false);
-    expect(repeatsDropped("Docs", "Docs for the API v2 launch")).toBe(false);
-  });
-
-  test("a drop never takes a live sibling that shares its words, and never blocks an unrelated new step", () => {
-    const current = [step("s1", { title: "Eval harness: judge", refs: [{ kind: "task", id: "ct-1" }], done: true }), step("s2", { title: "Eval harness: grader", dropped: true }), step("s3", { title: "Write the docs", dropped: true })];
-    const notes: string[] = [];
-    const kept = holdPersonSteps(current, [current[0], step("s4", { title: "Write the tests" }), step("s5", { title: "Eval harness: judge" }), step("s6", { title: "Write docs" })], notes, "pri-1");
-    expect(kept.map((s) => [s.key, s.title])).toEqual([
-      ["s1", "Eval harness: judge"], ["s4", "Write the tests"], ["s5", "Eval harness: judge"], ["s2", "Eval harness: grader"], ["s3", "Write the docs"],
+describe("what a priority links", () => {
+  test("a proposal's tasks, plans and new tasks become its links, a new priority's under its ref", () => {
+    const inp = input({ priorities: [priority("pri-1")] });
+    const plan = mergePriorities(inp, out([
+      proposal({ short_id: "pri-1", tasks: [{ id: "ct-1", critical: true }], plans: ["pl-1"], new_tasks: [{ title: "Grade the backlog", critical: false }] }),
+      proposal({ title: "Billing", rank: 2, tasks: [{ id: "ct-2", critical: false }] }),
+      proposal({ title: "Quiet one", rank: 3 }),
+    ]));
+    expect(plan.links).toEqual([
+      { priority: "pri-1", tasks: [{ id: "ct-1", critical: true }], plans: ["pl-1"], new_tasks: [{ title: "Grade the backlog", critical: false }] },
+      { priority: "new-1", tasks: [{ id: "ct-2", critical: false }], plans: [], new_tasks: [] },
     ]);
-    expect(kept[0]).toEqual(current[0]);
-    expect(notes).toEqual(['pri-1: left out new step "Write docs", it repeats "Write the docs", which the person dropped']);
+    expect(plan.unlinks).toBeUndefined();
   });
 
-  test("the merge leaves out every step repeating a dropped one, matched or new, as applyPlan would, and their sessions keep no step", () => {
-    const prior = priority("pri-1", { steps: [step("s1", { title: "Grader live" }), step("s2", { title: "Docs", dropped: true })], sessions: [held("a", "s1")] });
-    const plan = mergePriorities(input({ priorities: [prior], sessions: [session("b")] }), out([proposal({
-      short_id: "pri-1",
-      steps: [{ key: "s1", title: "Grader live", tier: "critical", refs: [] }, { title: "Ship the judge", tier: "critical", refs: [] }, { title: "Update docs", tier: "polish", refs: [] }, { title: "docs", tier: "polish", refs: [] }],
-      sessions: [{ session: "a", step: "s1" }, { session: "b", step: "docs" }],
-    })]));
-    const steps = plan.updates[0].patch.steps!;
-    expect(steps.map((s) => [s.key, s.title, !!s.dropped])).toEqual([["s1", "Grader live", false], ["s3", "Ship the judge", false], ["s2", "Docs", true]]);
-    expect(plan.notes).toContain('pri-1: left out "Update docs", the person dropped that step');
-    // applyPlan judges the same steps the same way: nothing more to take out.
-    expect(holdPersonSteps(prior.steps, steps)).toEqual(steps);
-    expect(plan.sessions).toContainEqual({ session: "b", priority: "pri-1", step_key: null });
-    expect(plan.notes).toContain('pri-1: left out new step "docs", it repeats "Docs", which the person dropped');
-    expect(plan.updates[0].seen_steps).toEqual(["s1", "s2"]);
-  });
-
-  test("a merge never brings back a step the person dropped on the absorbed priority, and keeps its tombstone", () => {
+  test("a task or plan the person or a link put on another priority stays there; one the pass put there moves", () => {
     const inp = input({
       priorities: [
-        priority("pri-1", { steps: [step("s1", { title: "Grader live" })] }),
-        priority("pri-2", { steps: [step("s1", { title: "Write the docs", dropped: true })] }),
+        priority("pri-1", { tasks: [linked("ct-1", { by: "person" }), linked("ct-2", { by: "pass" })], plans: [{ short_id: "pl-1", title: "P", status: "active", by: "link", done: 0, total: 1 }] }),
+        priority("pri-2"),
       ],
     });
+    const plan = mergePriorities(inp, out([proposal({ short_id: "pri-2", tasks: [{ id: "ct-1", critical: true }, { id: "ct-2", critical: true }], plans: ["pl-1"] })]));
+    expect(plan.links).toEqual([{ priority: "pri-2", tasks: [{ id: "ct-2", critical: true }], plans: [], new_tasks: [] }]);
+    expect(plan.unlinks).toEqual([{ priority: "pri-1", kind: "task", id: "ct-2" }]);
+    expect(plan.notes).toContain("pri-2: left task ct-1 on pri-1, where the person or a link put it");
+    expect(plan.notes).toContain("pri-2: left plan pl-1 on pri-1, where the person or a link put it");
+  });
+
+  test("a survivor may link what the priority it absorbs holds, whoever linked it: it moves with the merge", () => {
+    const inp = input({ priorities: [priority("pri-1"), priority("pri-2", { tasks: [linked("ct-1", { by: "person" })] })] });
+    const plan = mergePriorities(inp, out([proposal({ short_id: "pri-1", merges: ["pri-2"], tasks: [{ id: "ct-1", critical: false }] })]));
+    expect(plan.links).toEqual([{ priority: "pri-1", tasks: [{ id: "ct-1", critical: false }], plans: [], new_tasks: [] }]);
+    expect(plan.unlinks).toBeUndefined();
+  });
+
+  test(`a new task is never made twice: not over a title the priority holds (canceled ones included), not twice in one list, and at most ${PRIORITY_NEW_TASKS_MAX}`, () => {
+    const inp = input({ priorities: [priority("pri-1", { tasks: [linked("ct-1", { title: "Book the venue" }), linked("ct-2", { title: "Hire a caterer", status: "dropped" })] })] });
     const plan = mergePriorities(inp, out([proposal({
       short_id: "pri-1",
-      merges: ["pri-2"],
-      steps: [{ key: "s1", title: "Grader live", tier: "critical", refs: [] }, { title: "Write the docs", tier: "polish", refs: [] }, { title: "Write docs", tier: "polish", refs: [] }],
+      new_tasks: [
+        { title: "  book the  VENUE ", critical: true },
+        { title: "Hire a caterer", critical: true },
+        { title: "Send invites", critical: true },
+        { title: "send invites", critical: false },
+        { title: "Print badges", critical: false },
+        { title: "Order food", critical: false },
+        { title: "Rent chairs", critical: false },
+      ],
     })]));
-    const steps = plan.updates[0].patch.steps!;
-    expect(steps.map((s) => [s.title, !!s.dropped])).toEqual([["Grader live", false], ["Write the docs", true]]);
-    expect(plan.notes).toContain('pri-1: left out new step "Write docs", it repeats "Write the docs", which the person dropped');
+    expect(plan.links![0].new_tasks.map((t) => t.title)).toEqual(["Send invites", "Print badges", "Order food"]);
+    expect(plan.notes).toContain('pri-1: did not make "Hire a caterer" again, it holds a task with that title');
+    expect(plan.notes).toContain(`pri-1: did not make "Rent chairs", past ${PRIORITY_NEW_TASKS_MAX} new tasks a pass`);
+  });
+
+  test("the prompt and the merge know nothing of milestones", () => {
+    const { system } = buildPriorityPassPrompt(input());
+    for (const word of ["step", "milestone", "done_judged", "worker"]) expect(system.toLowerCase()).not.toContain(word);
+    expect(system).toContain("Critical tasks are the 80/20 that makes the result land");
+  });
+});
+
+describe("a task's tier", () => {
+  test("critical lifts a task to high unless it is urgent or high; not critical brings urgent or high down to medium", () => {
+    expect(tierPriority("medium", true)).toBe("high");
+    expect(tierPriority("low", true)).toBe("high");
+    expect(tierPriority(undefined, true)).toBe("high");
+    expect(tierPriority("high", true)).toBeNull();
+    expect(tierPriority("urgent", true)).toBeNull();
+    expect(tierPriority("urgent", false)).toBe("medium");
+    expect(tierPriority("high", false)).toBe("medium");
+    expect(tierPriority("medium", false)).toBeNull();
+    expect(tierPriority("low", false)).toBeNull();
   });
 });

@@ -1,0 +1,153 @@
+// What the priority pass links (pl-1199): the tasks and plans its reply names,
+// as refs by "pass"; the tier it gives each open task no person chose; the
+// tasks it makes for the person; and the status those tasks then settle. Also:
+// a worker never reaches the pass's input.
+import { afterEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
+import type { Id } from "./_generated/dataModel";
+import type { MergePlan } from "./lib/priorityPass";
+import { DAY, H, pass, proposal, stubModel, world } from "./priorityPassRun.testkit";
+
+setDefaultTimeout(60_000);
+
+const model = stubModel();
+afterEach(() => setSystemTime());
+
+type World = Awaited<ReturnType<typeof world>>;
+
+/** A task in Acme that jx7team filed, so the pass's input shows it. */
+/** Fixture ids start at ct-101: ids the pass mints count from ct-1. */
+const task = (w: World, short_id: string, over: Record<string, unknown> = {}) =>
+  w.t.run((ctx) => ctx.db.insert("tasks", {
+    user_id: w.ana, team_id: w.acme, workspace: w.team, short_id, title: `Task ${short_id}`, task_type: "task", priority: "medium", source: "agent", status: "open",
+    created_from_conversation: w.teamConv, created_at: 1, updated_at: 1, ...over,
+  } as any) as Promise<Id<"tasks">>);
+
+const taskRow = (w: World, short_id: string) => w.t.run(async (ctx) => (await ctx.db.query("tasks").withIndex("by_short_id", (q) => q.eq("short_id", short_id)).first())!);
+const run = (w: World) => w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team });
+
+describe("what the pass links", () => {
+  test("links the tasks and plans the reply names, tiers each open task no person chose, and makes the new tasks for the person", async () => {
+    const w = await world();
+    await task(w, "ct-101", { title: "Fix the grader" });
+    // Made by the person: its priority is theirs.
+    await task(w, "ct-102", { source: "human" });
+    // An agent made it, the person set its priority on the web afterwards.
+    const ct3 = await task(w, "ct-103", { priority: "high" });
+    // An agent made it and its agent set its priority from a session: a default the pass may change.
+    const ct4 = await task(w, "ct-104", { priority: "urgent" });
+    await task(w, "ct-105", { status: "done", closed_at: 1 });
+    await w.t.run(async (ctx) => {
+      await ctx.db.insert("task_history", { task_id: ct3, user_id: w.ana, actor_type: "user", action: "updated", field: "priority", old_value: "medium", new_value: "high", created_at: 2 });
+      await ctx.db.insert("task_history", { task_id: ct4, user_id: w.ana, actor_type: "user", action: "updated", field: "priority", old_value: "high", new_value: "urgent", conversation_id: w.teamConv, created_at: 2 });
+      const plan = await ctx.db.insert("plans", { user_id: w.ana, team_id: w.acme, workspace: w.team, short_id: "pl-1", title: "Grader rollout", status: "active", source: "human", created_at: 1, updated_at: 1 } as any);
+      await ctx.db.patch(w.teamConv, { active_plan_id: plan });
+    });
+    await w.send(w.ana, w.teamConv, w.now - 2 * H, "get grader faults under ten percent");
+    model.reply = (prompt) => {
+      expect(prompt).toContain('Plans: pl-1 "Grader rollout" (active)');
+      return JSON.stringify({ priorities: [proposal({
+        tasks: [{ id: "ct-101", critical: true }, { id: "ct-102", critical: true }, { id: "ct-103", critical: false }, { id: "ct-104", critical: false }, { id: "ct-105", critical: true }],
+        plans: ["pl-1"],
+        new_tasks: [{ title: "Grade the backlog", critical: true }, { title: "fix the  GRADER", critical: true }],
+      })], unassigned: [] });
+    };
+    expect((await run(w)).status).toBe("ok");
+
+    const [p] = await w.priorities();
+    const made = await w.t.run((ctx) => ctx.db.query("tasks").filter((q) => q.eq(q.field("source"), "priority_pass")).collect());
+    // One new task: the second repeats ct-101's title.
+    expect(made).toHaveLength(1);
+    expect(made[0]).toMatchObject({ title: "Grade the backlog", priority: "high", status: "open", assignee: String(w.ana), workspace: w.team });
+    expect(p.refs).toEqual([
+      ...["ct-101", "ct-102", "ct-103", "ct-104", "ct-105"].map((id) => ({ kind: "task" as const, id, by: "pass" as const })),
+      { kind: "plan", id: "pl-1", by: "pass" },
+      { kind: "task", id: made[0].short_id, by: "pass" },
+    ]);
+    expect((await taskRow(w, "ct-101")).priority).toBe("high");
+    expect((await taskRow(w, "ct-102")).priority).toBe("medium");
+    expect((await taskRow(w, "ct-103")).priority).toBe("high");
+    expect((await taskRow(w, "ct-104")).priority).toBe("medium");
+    expect((await taskRow(w, "ct-105")).priority).toBe("medium");
+    // The pass's tier is recorded as the system's, so it never reads as a person's choice.
+    const history = await w.t.run((ctx) => ctx.db.query("task_history").filter((q) => q.eq(q.field("field"), "priority")).collect());
+    expect(history.filter((h) => h.actor_type === "system").map((h) => [h.new_value])).toEqual([["high"], ["medium"]]);
+    // Its critical tasks (ct-101, ct-103 and the new one, none done) settle it.
+    expect(p).toMatchObject({ status: "active", critical_done: 0, critical_total: 3 });
+    expect((await w.runs()).at(-1)).toMatchObject({ status: "ok", counts: { created: 1, new_tasks: 1 } });
+
+    // A re-run proposing the same work makes nothing twice.
+    setSystemTime(new Date(w.now + DAY));
+    await w.send(w.ana, w.teamConv, w.now + DAY - H, "faults at 9%");
+    model.reply = () => JSON.stringify({ priorities: [proposal({ short_id: "pri-1", new_tasks: [{ title: "Grade the backlog", critical: true }] })], unassigned: [] });
+    expect((await run(w)).status).toBe("ok");
+    expect(await w.t.run((ctx) => ctx.db.query("tasks").filter((q) => q.eq(q.field("source"), "priority_pass")).collect())).toHaveLength(1);
+  });
+
+  test("the reply's done is advisory: open critical tasks keep the priority active, and closed ones finish it whatever the reply says", async () => {
+    const w = await world();
+    await task(w, "ct-101", { priority: "high" });
+    await w.send(w.ana, w.teamConv, w.now - 2 * H, "ship it");
+    model.reply = () => JSON.stringify({ priorities: [proposal({ status: "done", tasks: [{ id: "ct-101", critical: true }] })], unassigned: [] });
+    expect((await run(w)).status).toBe("ok");
+    expect((await w.priorities())[0]).toMatchObject({ status: "active", critical_total: 1, critical_done: 0 });
+
+    // Its last critical task closed: the next pass calls it active, its tasks call it done.
+    await w.t.run(async (ctx) => ctx.db.patch((await ctx.db.query("tasks").withIndex("by_short_id", (q) => q.eq("short_id", "ct-101")).first())!._id, { status: "done", closed_at: w.now - H }));
+    setSystemTime(new Date(w.now + DAY));
+    await w.send(w.ana, w.teamConv, w.now + DAY - H, "shipped");
+    model.reply = () => JSON.stringify({ priorities: [proposal({ short_id: "pri-1", status: "active" })], unassigned: [] });
+    expect((await run(w)).status).toBe("ok");
+    expect((await w.priorities())[0]).toMatchObject({ status: "done", critical_total: 1, critical_done: 1 });
+  });
+
+  test("a pass ref the reply moved comes off where it was; a person's or a link's ref never does", async () => {
+    const w = await world();
+    await w.t.run(async (ctx) => {
+      for (const [short_id, refs] of [["pri-1", [{ kind: "task", id: "ct-101", by: "pass" }, { kind: "task", id: "ct-102", by: "person" }, { kind: "plan", id: "pl-1", by: "link" }]], ["pri-2", []]] as const) {
+        await ctx.db.insert("priorities", { user_id: w.ana, workspace: w.team, short_id, title: short_id, summary: "", status: "active", ai_rank: 1, refs, first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 } as any);
+      }
+    });
+    const plan: MergePlan = {
+      creates: [], updates: [], merges: [], sessions: [], unmap: [], notes: [], rewritten: [],
+      unlinks: [{ priority: "pri-1", kind: "task", id: "ct-101" }, { priority: "pri-1", kind: "task", id: "ct-102" }, { priority: "pri-1", kind: "plan", id: "pl-1" }],
+    };
+    await w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m", plan });
+    const [one] = (await w.priorities()).filter((p: any) => p.short_id === "pri-1");
+    expect(one.refs).toEqual([{ kind: "task", id: "ct-102", by: "person" }, { kind: "plan", id: "pl-1", by: "link" }]);
+  });
+
+  test("a plan made before milestones went (on an open priority card) writes no milestone", async () => {
+    const w = await world();
+    const legacy = {
+      creates: [{ ref: "new-1", first_seen_at: 1, title: "Old", summary: "", status: "active", ai_rank: 1, serves: null, steps: [{ key: "s1", title: "x", tier: "critical", tier_set_by: "pass", refs: [], done: false }], last_active_at: 1, done_at: null, pass_at: 1 }],
+      updates: [], merges: [], sessions: [{ session: "jx7team", priority: "new-1", step_key: "s1" }], unmap: [], notes: [], rewritten: [],
+    };
+    await w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m", plan: legacy });
+    const [p] = await w.priorities();
+    expect(p.steps).toBeUndefined();
+    const mapped = await w.conversation(w.teamConv);
+    expect([mapped?.priority_id, mapped?.priority_step_key]).toEqual([p._id, undefined]);
+  });
+});
+
+describe("workers", () => {
+  test("a session another session started never reaches the pass, unless a person took it over; a fork is the person's own", async () => {
+    const w = await world();
+    const sub = (session_id: string, over: Record<string, unknown>) => w.t.run(async (ctx) => {
+      const id = await ctx.db.insert("conversations", {
+        user_id: w.ana, agent_type: "claude_code", session_id, short_id: session_id, title: session_id, team_id: w.acme, is_private: false, team_visibility: "full",
+        started_at: 1, updated_at: 1, message_count: 3, status: "active", parent_conversation_id: w.teamConv, ...over,
+      } as any);
+      return id;
+    });
+    const worker = await sub("jx7wrk", {});
+    const taken = await sub("jx7took", { parent_released_at: 1 });
+    const fork = await sub("jx7fork", { parent_message_uuid: "u-1" });
+    for (const [i, id] of [worker, taken, fork].entries()) {
+      await w.typed(id);
+      await w.send(w.ana, id, w.now - (3 - i) * H, `work ${i}`);
+    }
+    const { input } = await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team });
+    expect(input.sessions.map((s: any) => s.id).sort()).toEqual(["jx7fork", "jx7took"]);
+  });
+});
