@@ -4,7 +4,7 @@
 // viewer's priorities carries its rank and title, and its workspace's mark
 // when that is not the active one. The Priorities view also sorts each status
 // section by that priority's rank in whichever workspace holds it (the active
-// workspace's first on a tie, then its milestone), every other session after
+// workspace's first on a tie), every other session after
 // in the order it had. Pinned keeps the person's order, so the inbox does not
 // pass it through `sort`.
 import { priorityOrderSig, priorityPlaceReader, rankLabelOf, sortByPriority, type PriorityOrderState, type PriorityRankLabel } from '@codecast/web/store/priorityOrder';
@@ -20,7 +20,7 @@ export type PriorityInboxView = {
 
 /**
  * What the view wakes on, as web's panel does: each session's priority link,
- * each priority's owner, rank and milestones, other workspaces' ranks, the
+ * each priority's owner and rank, other workspaces' ranks, the
  * viewer and the active workspace. A link that changes re-sorts the list.
  */
 export const priorityInboxSig = priorityOrderSig;
