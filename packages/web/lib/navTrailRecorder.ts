@@ -11,7 +11,8 @@
 // (hooks/useNavTrail useNavClose) reads it in Classic and Minimal too.
 
 import { useInboxStore } from "../store/inboxStore";
-import { placeKey } from "./navPlace";
+import { placeKey, placeSessionId } from "./navPlace";
+import { blankFate } from "./sessionHistoryEntry";
 import { placeName } from "./placeTitle";
 import { recordTrail, type TrailMove } from "./navTrail";
 
@@ -62,10 +63,13 @@ export function startNavTrail(): () => void {
     // A tab switch shows another tab's place: its own trail already ends there.
     const moved = shown.scope === lastScope && shown.path !== last;
     const fresh = shown.scope !== lastScope;
+    // A blank being left that holds a draft or was sent stays on the trail.
+    const leftId = moved && last ? placeSessionId(last) : null;
+    const keptBlank = !!leftId && blankFate(leftId, st) === true;
     last = shown.path;
     lastScope = shown.scope;
     if (!moved && !fresh) return;
-    recordTrail(shown.scope, shown.path, fresh ? "push" : moveFor(shown.path), placeName(st, shown.path), st.tabs.map((t) => t.id));
+    recordTrail(shown.scope, shown.path, fresh ? "push" : moveFor(shown.path), placeName(st, shown.path), st.tabs.map((t) => t.id), keptBlank);
   };
   // Decide after the move settles: a history step's popstate listeners all run
   // before this, whichever registered first.
