@@ -610,6 +610,28 @@ describe("what a priority links", () => {
     expect(plan.notes).toContain("pri-4: not merged into pri-2, the person set it aside or marked it done");
   });
 
+  test("a priority the person hid from the timeline or closed is held like their done one", () => {
+    const inp = input({ priorities: [priority("pri-1", { status: "done", archived: true }), priority("pri-2", { status: "done", status_set_by: "person" }), priority("pri-3")] });
+    const plan = mergePriorities(inp, out([
+      proposal({ short_id: "pri-1", status: "done", tasks: [{ id: "ct-1", critical: true }], merges: ["pri-3"] }),
+    ]));
+    expect(plan.links ?? []).toEqual([]);
+    expect(plan.merges).toEqual([]);
+    expect(plan.notes).toContain("pri-1: linked nothing to it, the person set it aside or marked it done");
+    expect(plan.notes).toContain("pri-3: not merged into pri-1, the person set it aside or marked it done");
+  });
+
+  test("a sleeping priority still gets links, but no new task, and nothing merges into it", () => {
+    const inp = input({ priorities: [priority("pri-1", { snoozed_until: NOW + 24 * H }), priority("pri-2")] });
+    const plan = mergePriorities(inp, out([
+      proposal({ short_id: "pri-1", tasks: [{ id: "ct-1", critical: true }], new_tasks: [{ title: "More", critical: true }], merges: ["pri-2"] }),
+    ]));
+    expect(plan.links).toEqual([{ priority: "pri-1", tasks: [{ id: "ct-1", critical: true }], plans: [], new_tasks: [] }]);
+    expect(plan.merges).toEqual([]);
+    expect(plan.notes).toContain("pri-1: made no task for it, the person snoozed it");
+    expect(plan.notes).toContain("pri-2: not merged into pri-1, the person snoozed it");
+  });
+
   test("the prompt and the merge know nothing of milestones", () => {
     const { system } = buildPriorityPassPrompt(input());
     for (const word of ["step", "milestone", "done_judged", "worker"]) expect(system.toLowerCase()).not.toContain(word);

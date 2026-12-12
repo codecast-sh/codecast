@@ -418,7 +418,8 @@ function taskWorkspace(workspace: string): { workspace: "team"; team_id: Id<"tea
  * person, high when critical and medium otherwise, unless the priority holds a
  * task with that title already. Never a task's title, description or status.
  * Then its linked tasks settle its status. Nothing for a priority the person
- * holds (personHeld). Returns how many tasks it made.
+ * holds (personHeld), and no new task for one they snoozed. Returns how many
+ * tasks it made.
  */
 async function writeLinks(ctx: MutationCtx, userId: Id<"users">, priorityId: Id<"priorities"> | null, links: PriorityLinks): Promise<number> {
   const row: Doc<"priorities"> | null = priorityId ? await ctx.db.get(priorityId) : null;
@@ -440,7 +441,8 @@ async function writeLinks(ctx: MutationCtx, userId: Id<"users">, priorityId: Id<
     if (plan && plan.workspace === row.workspace) refs.push({ kind: "plan", id, by: "pass" });
   }
   let made = 0;
-  for (const t of links.new_tasks.slice(0, PRIORITY_NEW_TASKS_MAX)) {
+  const asleep = (row.snoozed_until ?? 0) > Date.now();
+  for (const t of asleep ? [] : links.new_tasks.slice(0, PRIORITY_NEW_TASKS_MAX)) {
     if (have.has(sameTitle(t.title))) continue;
     have.add(sameTitle(t.title));
     const { short_id } = await createTaskAs(ctx, userId, { title: t.title, priority: t.critical ? "high" : "medium", assignee: "me", ...taskWorkspace(row.workspace) }, { source: "priority_pass" });
@@ -529,7 +531,7 @@ export async function writePlan(
       const row = await mine(m.short_id);
       const into = await resolve(m.merged_into);
       const intoRow: Doc<"priorities"> | null = into ? await ctx.db.get(into) : null;
-      if (!row || !into || !intoRow || row.status === "set_aside" || row.status === "merged" || row.status_set_by === "person" || row.title_set_by === "person" || (row.snoozed_until ?? 0) > now || intoRow.status === "merged" || personHeld(intoRow)) continue;
+      if (!row || !into || !intoRow || row.status === "set_aside" || row.status === "merged" || row.status_set_by === "person" || row.title_set_by === "person" || (row.snoozed_until ?? 0) > now || intoRow.status === "merged" || personHeld(intoRow) || (intoRow.snoozed_until ?? 0) > now) continue;
       await ctx.db.patch(row._id, { status: "merged", merged_into: into, ai_rank: undefined, updated_at: now });
       // Its tasks and plans join the survivor, as a person's merge carries them (priorityWrite doMerge).
       await addRefs(ctx, into, row.refs ?? []);
