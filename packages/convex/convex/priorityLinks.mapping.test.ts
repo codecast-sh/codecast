@@ -1,7 +1,7 @@
 // Known links map a session at creation, with no pass run (lib/priorityLinks.ts),
-// the person's corrections stand against evidence and links, and an inbound
-// issue sync closing or reopening a task moves its milestone. Evidence itself
-// is priorityLinks.test.ts.
+// the person's corrections stand against links, and an inbound issue sync
+// closing or reopening a linked task settles its priority. The critical path
+// itself is priorityLinks.test.ts.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
@@ -20,16 +20,12 @@ const TOKEN = "cc_test_priority_links_ada";
 const BEA_TOKEN = "cc_test_priority_links_bea";
 const H = 3_600_000;
 const NOW = Date.now();
-const REPO = "acme/app";
-
-const step = (key: string, refs: Array<{ kind: "task" | "pr" | "session"; id: string }> = []) =>
-  ({ key, title: `Milestone ${key}`, tier: "critical" as const, tier_set_by: "pass" as const, refs, done: false });
 
 /**
- * Ada's personal workspace holds pri-1: s1 names task ct-1, s2 names PR
- * acme/app#5, s3 and s4 name nothing (their sessions decide), s5 names ct-3
- * and ct-4. Bea owns pri-9. Sessions: cTask links ct-1, cPr links the PR,
- * cPin is mapped to s3, cDec to s4, cFree to nothing.
+ * Ada's personal workspace holds pri-1, linking task ct-1 and plan pl-1 (which
+ * holds ct-3), and pri-2, linking nothing. Bea owns pri-9. Sessions: cTask
+ * links ct-1, cPin and cDec are mapped to pri-1 (by the pass), cOther to
+ * pri-2 (by the pass), cFree to nothing.
  */
 async function world() {
   const t = convexTest(schema, allModules);
@@ -45,24 +41,25 @@ async function world() {
     const ws = `user:${ada}`;
     const p1 = await ctx.db.insert("priorities", {
       user_id: ada, workspace: ws, short_id: "pri-1", title: "Ship it", summary: "", status: "active", ai_rank: 1,
-      steps: [
-        step("s1", [{ kind: "task", id: "ct-1" }]), step("s2", [{ kind: "pr", id: `${REPO}#5` }]), step("s3"), step("s4"),
-        step("s5", [{ kind: "task", id: "ct-3" }, { kind: "task", id: "ct-4" }]), step("s6", [{ kind: "task", id: "ct-5" }]), step("s7", [{ kind: "pr", id: `${REPO}#6` }]),
-      ],
+      refs: [{ kind: "task", id: "ct-1", by: "pass" }, { kind: "plan", id: "pl-1", by: "pass" }],
       first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW, session_count: 2,
+    } as any);
+    const p2 = await ctx.db.insert("priorities", {
+      user_id: ada, workspace: ws, short_id: "pri-2", title: "Other", summary: "", status: "active", ai_rank: 2, refs: [],
+      first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW, session_count: 1,
     } as any);
     const p9 = await ctx.db.insert("priorities", {
       user_id: bea, workspace: `user:${bea}`, short_id: "pri-9", title: "Bea's", summary: "", status: "active", ai_rank: 1,
-      steps: [step("s1")], first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW, session_count: 0,
+      refs: [], first_seen_at: NOW, last_active_at: NOW, pass_at: NOW, created_at: NOW, updated_at: NOW, session_count: 0,
     } as any);
     const conv = (short_id: string, fields: Record<string, unknown> = {}) => ctx.db.insert("conversations", {
       user_id: ada, agent_type: "claude_code", session_id: `sess-${short_id}`, short_id, title: short_id,
       started_at: NOW, updated_at: NOW, message_count: 1, is_private: true, status: "active", ...fields,
     } as any);
     const cTask = await conv("jx7task");
-    const cPr = await conv("jx7pr01");
-    const cPin = await conv("jx7pin1", { priority_id: p1, priority_step_key: "s3" });
-    const cDec = await conv("jx7dec1", { priority_id: p1, priority_step_key: "s4" });
+    const cPin = await conv("jx7pin1", { priority_id: p1 });
+    const cDec = await conv("jx7dec1", { priority_id: p1 });
+    const cOther = await conv("jx7oth1", { priority_id: p2 });
     const cFree = await conv("jx7free");
     const plan = await ctx.db.insert("plans", { user_id: ada, workspace: ws, short_id: "pl-1", title: "Plan", status: "active", source: "human", created_at: NOW, updated_at: NOW } as any);
     const task = (short_id: string, fields: Record<string, unknown> = {}) => ctx.db.insert("tasks", {
@@ -71,23 +68,11 @@ async function world() {
     } as any);
     const ct1 = await task("ct-1", { conversation_ids: [cTask] });
     const ct3 = await task("ct-3", { plan_id: plan });
-    const ct4 = await task("ct-4");
-    // No session links ct-5: its owner's priorities are where it is found.
-    const ct5 = await task("ct-5");
-    const pullRequest = (number: number, fields: Record<string, unknown> = {}) => ctx.db.insert("pull_requests", {
-      repository: REPO, number, github_pr_id: 1000 + number, title: `PR ${number}`, body: "", state: "open", author_github_username: "ada",
-      linked_session_ids: [cPr], created_at: NOW, updated_at: NOW, ...fields,
-    } as any);
-    const pr = await pullRequest(5);
-    // A pull request of another team's repository counts toward none of Ada's personal priorities.
-    const elsewhere = await ctx.db.insert("teams", { name: "Elsewhere", created_at: NOW } as any);
-    const foreignPr = await pullRequest(6, { team_id: elsewhere });
-    return { ada, bea, p1, p9, cTask, cPr, cPin, cDec, cFree, ct1, ct3, ct4, ct5, pr, foreignPr };
+    return { ada, bea, p1, p2, p9, cTask, cPin, cDec, cOther, cFree, ct1, ct3 };
   });
   return { t, ...ids };
 }
 
-const stepOf = async (t: any, p: Id<"priorities">, key: string) => (await t.run((ctx: any) => ctx.db.get(p))).steps.find((s: any) => s.key === key);
 const convOf = (t: any, id: Id<"conversations">) => t.run((ctx: any) => ctx.db.get(id));
 
 describe("a known link maps a session at creation, with no pass", () => {

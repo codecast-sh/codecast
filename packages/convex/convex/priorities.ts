@@ -8,12 +8,11 @@
 // has written it yet (`pass_at` 0); nothing is
 // readable, writable or run while the `priorities` feature is off there. Only the owner
 // changes a priority (a member of its workspace may create one for them or add
-// a task's milestone to it, priorityCreate.ts), and every change marks its
-// field set by the person, so the pass (lib/priorityPass.ts, priorityPassRun
-// applyPlan) never overrides it:
-// a placed rank; its title; a milestone's tier, done state, title and drop (steps are milestones);
-// set aside, done and merge; a session's move and "not this". Corrections are
-// the person's words to the pass, read by every later pass until deleted.
+// a task to it, priorityCreate.ts), and every change marks its field set by
+// the person, so the pass (lib/priorityPass.ts, priorityPassRun applyPlan)
+// never overrides it: a placed rank; its title; set aside, done and merge; a
+// session's move and "not this". Corrections are the person's words to the
+// pass, read by every later pass until deleted.
 
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -23,9 +22,9 @@ import { accessStampFromDoc, authorizedFor, heldKeysFor, parseWorkspaceKey } fro
 import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
 import { FEATURE, featureCheck, readerFor, type Reader } from "./lib/priorityAccess";
 import { hasOkRun, runBlocker } from "./priorityPassRun";
-import type { PriorityDetail, PriorityHistory, PriorityList, PriorityPinLine } from "@codecast/shared/contracts/priorities";
+import { MILESTONES_GONE, type PriorityDetail, type PriorityHistory, type PriorityList, type PriorityPinLine } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
-import { type Priority, type Result, cliWorkspace, criticalCounts, isOwner, listFor, showFor, tokenUser } from "./priorityRead";
+import { type Priority, type Result, cliWorkspace, criticalCounts, listFor, showFor, tokenUser } from "./priorityRead";
 import { positionOf } from "./lib/priorityGroup";
 import { historyFor } from "./priorityHistory";
 import { cursorState } from "./priorityPassInputs";
@@ -34,7 +33,7 @@ import { doCreate } from "./priorityCreate";
 import { createWorkContext } from "./data";
 import { fromCallWorkspace } from "./callReads";
 import { passTiming } from "./priorityPassSweep";
-import { type MilestoneChange, doCorrect, doCorrectionDelete, doMerge, doMilestone, doMove, doPriorityDone, doRetitle, doSessionMove, doSessionNotThis, doSetAside, doUndoPriorityDone } from "./priorityWrite";
+import { doCorrect, doCorrectionDelete, doMerge, doMove, doPriorityDone, doRetitle, doSessionMove, doSessionNotThis, doSetAside, doUndoPriorityDone } from "./priorityWrite";
 
 function orThrow<T>(res: Result<T>): T {
   if (res && typeof res === "object" && "error" in res) throw new Error(res.error);
@@ -42,7 +41,6 @@ function orThrow<T>(res: Result<T>): T {
 }
 
 const statusArg = v.optional(v.union(v.literal("active"), v.literal("done"), v.literal("quiet"), v.literal("set_aside"), v.literal("merged")));
-const tierArg = v.union(v.literal("critical"), v.literal("polish"));
 const setByArg = v.union(v.literal("pass"), v.literal("person"));
 /** What a person's done replaced (shared/contracts/priorities PriorDone). */
 const priorDoneArg = v.object({
@@ -154,16 +152,7 @@ export const pinLine = query({
       if (!(String(conv.user_id) === String(p.user_id) ? await r.vis.listedTo(conv, ws.teamId) : await r.canRead(p))) return null;
     }
     if (!(await featureCheck(ctx)(p.workspace))) return null;
-    // A teammate reads a step only as the page shows it to them (Reader.stepsFor): never one written from a session they cannot see.
-    const steps = isOwner(viewer, p) ? p.steps : await r.stepsFor(p);
-    const step = steps.find((s) => s.key === conv.priority_step_key && !s.dropped);
-    return {
-      short_id: p.short_id,
-      title: p.title,
-      rank: await positionOf(ctx, r, p),
-      ...criticalCounts(p),
-      ...(step ? { step_title: step.title } : {}),
-    };
+    return { short_id: p.short_id, title: p.title, rank: await positionOf(ctx, r, p), ...criticalCounts(p) };
   },
 });
 
@@ -188,35 +177,9 @@ export const moveDown = mutation({
   handler: async (ctx, args) => orThrow(await doMove(ctx, await authed(ctx), args.short_id, "down")),
 });
 
-export const setStepTier = mutation({
-  args: { short_id: v.string(), step_key: v.string(), tier: tierArg },
-  handler: async (ctx, args) => orThrow(await doMilestone(ctx, await authed(ctx), args.short_id, args.step_key, { tier: args.tier })),
-});
-
-export const setStepDone = mutation({
-  args: { short_id: v.string(), step_key: v.string(), done: v.boolean() },
-  handler: async (ctx, args) => orThrow(await doMilestone(ctx, await authed(ctx), args.short_id, args.step_key, { done: args.done })),
-});
-
-/** The undo of the person's own milestone done: open again, its done state back with whoever held it (`set_by`; none: the pass). */
-export const undoStepDone = mutation({
-  args: { short_id: v.string(), step_key: v.string(), set_by: v.optional(setByArg) },
-  handler: async (ctx, args) => orThrow(await doMilestone(ctx, await authed(ctx), args.short_id, args.step_key, { undoDone: args.set_by ?? null })),
-});
-
-export const renameStep = mutation({
-  args: { short_id: v.string(), step_key: v.string(), title: v.string() },
-  handler: async (ctx, args) => orThrow(await doMilestone(ctx, await authed(ctx), args.short_id, args.step_key, { title: args.title })),
-});
-
 export const renameTitle = mutation({
   args: { short_id: v.string(), title: v.string() },
   handler: async (ctx, args) => orThrow(await doRetitle(ctx, await authed(ctx), args.short_id, args.title)),
-});
-
-export const dropStep = mutation({
-  args: { short_id: v.string(), step_key: v.string() },
-  handler: async (ctx, args) => orThrow(await doMilestone(ctx, await authed(ctx), args.short_id, args.step_key, { drop: true })),
 });
 
 export const markDone = mutation({
@@ -235,9 +198,10 @@ export const merge = mutation({
   handler: async (ctx, args) => orThrow(await doMerge(ctx, await authed(ctx), args.short_id, args.into)),
 });
 
+// `step_key` is ignored: a running web client still sends it (pl-1199 follow-up: drop the arg once none does).
 export const moveSession = mutation({
   args: { session: v.string(), short_id: v.string(), step_key: v.optional(v.string()) },
-  handler: async (ctx, args) => orThrow(await doSessionMove(ctx, await authed(ctx), args.session, args.short_id, args.step_key)),
+  handler: async (ctx, args) => orThrow(await doSessionMove(ctx, await authed(ctx), args.session, args.short_id)),
 });
 
 export const sessionNotThis = mutation({
@@ -245,9 +209,10 @@ export const sessionNotThis = mutation({
   handler: async (ctx, args) => orThrow(await doSessionNotThis(ctx, await authed(ctx), args.session)),
 });
 
+// `step_key` is ignored, as for moveSession.
 export const correct = mutation({
   args: { short_id: v.string(), text: v.string(), step_key: v.optional(v.string()), client_key: v.optional(v.string()) },
-  handler: async (ctx, args) => orThrow(await doCorrect(ctx, await authed(ctx), args.short_id, args.text, args.step_key, args.client_key)),
+  handler: async (ctx, args) => orThrow(await doCorrect(ctx, await authed(ctx), args.short_id, args.text, args.client_key)),
 });
 
 export const deleteCorrection = mutation({
@@ -332,26 +297,16 @@ export const cliMove = mutation({
   },
 });
 
+// Deploy aliases (pl-1199): `cast priorities step` and `cast priorities milestone` from a CLI released before milestones
+// went. Each answers that milestones are gone. Delete both, and their routes (lib/priorityRoutes), after the next CLI release.
 export const cliSetStepTier = mutation({
-  args: { api_token: v.string(), short_id: v.string(), step_key: v.string(), tier: tierArg },
-  handler: async (ctx, args) => {
-    const viewer = await tokenUser(ctx, args.api_token);
-    if (!viewer) return { error: "Unauthorized" };
-    return doMilestone(ctx, viewer, args.short_id, args.step_key, { tier: args.tier });
-  },
+  args: { api_token: v.string(), short_id: v.string(), step_key: v.string(), tier: v.string() },
+  handler: async () => ({ error: MILESTONES_GONE }),
 });
 
-/** `cast priorities milestone done|undone|rename|drop`: one change to one milestone. */
 export const cliMilestone = mutation({
   args: { api_token: v.string(), short_id: v.string(), step_key: v.string(), done: v.optional(v.boolean()), title: v.optional(v.string()), drop: v.optional(v.boolean()) },
-  handler: async (ctx, args) => {
-    const viewer = await tokenUser(ctx, args.api_token);
-    if (!viewer) return { error: "Unauthorized" };
-    const changes = [args.done !== undefined, args.title !== undefined, !!args.drop].filter(Boolean).length;
-    if (changes !== 1) return { error: "name exactly one change: done, title or drop" };
-    const change: MilestoneChange = args.done !== undefined ? { done: args.done } : args.title !== undefined ? { title: args.title } : { drop: true };
-    return doMilestone(ctx, viewer, args.short_id, args.step_key, change);
-  },
+  handler: async () => ({ error: MILESTONES_GONE }),
 });
 
 /** `cast priorities rename <id> <title>`. */
@@ -382,12 +337,13 @@ export const cliMerge = mutation({
   },
 });
 
+// `step_key` is ignored: an older CLI still sends it.
 export const cliMoveSession = mutation({
   args: { api_token: v.string(), session: v.string(), short_id: v.string(), step_key: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const viewer = await tokenUser(ctx, args.api_token);
     if (!viewer) return { error: "Unauthorized" };
-    return doSessionMove(ctx, viewer, args.session, args.short_id, args.step_key);
+    return doSessionMove(ctx, viewer, args.session, args.short_id);
   },
 });
 
@@ -400,12 +356,13 @@ export const cliSessionNotThis = mutation({
   },
 });
 
+// `step_key` is ignored, as for cliMoveSession.
 export const cliCorrect = mutation({
   args: { api_token: v.string(), short_id: v.string(), text: v.string(), step_key: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const viewer = await tokenUser(ctx, args.api_token);
     if (!viewer) return { error: "Unauthorized" };
-    return doCorrect(ctx, viewer, args.short_id, args.text, args.step_key);
+    return doCorrect(ctx, viewer, args.short_id, args.text);
   },
 });
 
@@ -511,7 +468,7 @@ export const exportCases = internalQuery({
       out.push({
         id: c._id, user_id: c.user_id, workspace: c.workspace, created_at: c.created_at, applied_at: c.applied_at!, window: c.applied_window ?? null,
         step_key: c.step_key ?? null, text: c.text, before: c.snapshot,
-        after: now ? { short_id: now.short_id, title: now.title, summary: now.summary, status: now.status, steps: now.steps } : null,
+        after: now ? { short_id: now.short_id, title: now.title, summary: now.summary, status: now.status, refs: now.refs ?? [], steps: now.steps } : null,
       });
     }
     return { cases: out, more: rows.length === EXPORT_CASES };

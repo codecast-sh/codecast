@@ -1,5 +1,5 @@
-// The reads behind priorities.ts: rows, milestone links, lists and a
-// priority's detail, under the access rules lib/priorityAccess.ts sets, and
+// The reads behind priorities.ts: rows, their flat lists of items, lists and
+// a priority's detail, under the access rules lib/priorityAccess.ts sets, and
 // `owned`, the check every write starts from. No Convex functions here.
 
 import { verifyApiToken } from "./apiTokens";
@@ -11,24 +11,24 @@ import { activeGroup, positionOf, positionsOf } from "./lib/priorityGroup";
 import { passTiming } from "./priorityPassSweep";
 import { rowPinPredatesTurn } from "@codecast/shared/contracts/inboxPlacement";
 import { isSettleVerdictCurrent } from "@codecast/shared/contracts";
-import { attributePlans, isClosedSession, isWorkflowSession, orderSessions, type PlanFacts } from "@codecast/shared/contracts/priorityDerive";
-import type { PriorityCorrection, PriorityDetail, PriorityLinkedSession, PriorityLinkWhy, PriorityList, PriorityMilestoneLinks, PriorityPlanRef, PriorityRow, PrioritySession, PrioritySessionState, PriorityStatus, PriorityStep } from "@codecast/shared/contracts/priorities";
+import { itemStateOfSession, orderItems } from "@codecast/shared/contracts/priorityDerive";
+import { isCriticalTask, type PriorityCorrection, type PriorityDetail, type PriorityItem, type PriorityItemState, type PriorityLinkRef, type PriorityList, type PriorityRow, type PrioritySession, type PrioritySessionItem, type PrioritySessionState, type PriorityStatus } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
-import { planFactsOf } from "./lib/priorityLinks";
+import { personDriven } from "./lib/priorityPassSchedule";
 
 export const DAY = 86_400_000;
 /** Sessions a list shows per priority, and how many of the owner's mapped sessions it reads to count them before the pass stored a count ("50+" past that). */
 const LIST_SESSIONS = 3;
 const LIST_COUNT_CAP = 50;
 /**
- * The most teammates' active priorities one list gives full links (linksFor),
- * every teammate's #1 first, then each #2, and so on; the rest are linked
- * from the sessions their row read already. Full links read each milestone's
- * tasks, their sessions and plans (about 30 reads a priority), and Convex
+ * The most teammates' active priorities one list gives full items (itemsFor),
+ * every teammate's #1 first, then each #2, and so on; the rest list only the
+ * sessions their row read already. Full items read each linked task, its
+ * owning session and each linked plan (about 30 reads a priority), and Convex
  * fails a query past 4,096 reads: per-workspace caps let a list hold hundreds.
  */
 export const TEAMMATE_LINKED = 25;
-/** The most of the viewer's own active priorities one list gives full links, across every workspace by rank (each workspace's #1, then each #2, and so on); the rest are linked like teammates' past TEAMMATE_LINKED. */
+/** The most of the viewer's own active priorities one list gives full items, across every workspace by rank (each workspace's #1, then each #2, and so on); the rest list sessions only, like teammates' past TEAMMATE_LINKED. */
 export const OWN_LINKED = 40;
 /** The most teammates' priorities one list judges in one workspace, the most recently active first (with `all` or a status, TEAMMATE_ALL_CAP across every workspace); past that it says `teammates_truncated`. */
 export const TEAMMATE_PRIORITIES_CAP = 60;
@@ -47,11 +47,10 @@ export const OWN_PRIORITIES_READ = 200;
 export const OWN_SCAN_READ = 1_000;
 /** The most mapped sessions `show` reads. */
 const SHOW_SESSIONS = 200;
-/** A list's links: the newest mapped sessions it reads per priority, a task's newest sessions, and how many closed ones a step shows besides its live ones (the server never cuts a live session from what it reads: the LINK_MAPPED_READ newest mapped per priority). */
+/** The newest mapped sessions a list's items read per priority, and a task's newest sessions a history's reach follows. */
 const LINK_MAPPED_READ = 10;
 const LINK_TASK_SESSIONS = 2;
-const LINK_STEP_SESSIONS = 6;
-/** A linked session's last activity, to the 10 minutes: a heartbeat or a streamed message re-runs the list but leaves its answer as it was. */
+/** An item's last activity, to the 10 minutes: a heartbeat or a streamed message re-runs the list but leaves its answer as it was. */
 const LINK_ACTIVE_ROUND_MS = 10 * 60_000;
 /** The most of today's unassigned sessions a history names. */
 export const LOOSE_SESSIONS = 30;
@@ -67,7 +66,7 @@ export const MAX_HISTORY_DAYS = 30;
  */
 export const HISTORY_SESSION_DAYS_CAP = 1_000;
 export const HISTORY_CONVERSATION_CAP = 500;
-/** The most reads one history's milestone links make (priorityHistory reachedSessions): each task, plan and named session, read once. Past it the least recently active priorities are not followed; it keeps the reach inside the room HISTORY_SESSION_DAYS_CAP leaves under Convex's 4,096-document cap (priorityReadBudget). */
+/** The most reads one history's reach makes (priorityHistory reachedSessions): each linked task, its owning session and each linked plan, read once. Past it the least recently active priorities are not followed; it keeps the reach inside the room HISTORY_SESSION_DAYS_CAP leaves under Convex's 4,096-document cap (priorityReadBudget). */
 export const HISTORY_REACH_READS = 1_200;
 /** Without --all or a status, a list leaves out what finished or went quiet longer ago than this. */
 const FINISHED_WINDOW_DAYS = 60;
@@ -92,9 +91,9 @@ export const STATUS_ORDER: Record<PriorityStatus, number> = { active: 0, done: 1
 /** What a list shows without a status: everything but merged, read status by status so merged rows are never read. */
 const LISTED_STATUSES: PriorityStatus[] = ["active", "done", "quiet", "set_aside"];
 
+/** Its critical path as settleStatus last wrote it (lib/priorityLinks). */
 export function criticalCounts(p: Priority): { critical_done: number; critical_total: number } {
-  const critical = p.steps.filter((s) => s.tier === "critical" && !s.dropped);
-  return { critical_done: critical.filter((s) => s.done).length, critical_total: critical.length };
+  return { critical_done: p.critical_done ?? 0, critical_total: p.critical_total ?? 0 };
 }
 
 /**
@@ -109,7 +108,7 @@ async function mappedSessions(r: Reader, p: Priority, read: number): Promise<Map
   const out: Mapped = [];
   for (const c of await r.sessionsOf(p, read)) {
     out.push((await r.listed(c)) ? {
-      short_id: c.short_id ?? String(c._id), title: c.title ?? "", step_key: c.priority_step_key ?? null,
+      short_id: c.short_id ?? String(c._id), title: c.title ?? "",
       ...(c.priority_set_by === "person" ? { set_by_person: true } : {}),
     } : null);
   }
@@ -161,7 +160,7 @@ async function correctionsOf(ctx: Ctx, viewer: Id<"users">, p: Priority, limit =
   return await ctx.db.query("priority_corrections").withIndex("by_priority_created", (q: any) => q.eq("priority_id", p._id)).order("desc").filter((q: any) => q.eq(q.field("deleted_at"), undefined)).take(limit);
 }
 
-export const correctionOut = (c: Doc<"priority_corrections">): PriorityCorrection => ({ _id: c._id, step_key: c.step_key ?? null, text: c.text, status: c.status, created_at: c.created_at });
+export const correctionOut = (c: Doc<"priority_corrections">): PriorityCorrection => ({ _id: c._id, text: c.text, status: c.status, created_at: c.created_at });
 
 /** Whether the owner has a correction on it no pass has read: one indexed read. */
 async function correctionPending(ctx: Ctx, viewer: Id<"users">, p: Priority): Promise<boolean> {
@@ -171,11 +170,12 @@ async function correctionPending(ctx: Ctx, viewer: Id<"users">, p: Priority): Pr
 
 /**
  * `position` is where it shows among the owner's active priorities as the
- * viewer reads them (positionOf, or listFor's numbering; null when not active); `steps` are the
- * ones the viewer may see (Reader.stepsFor); the row lists at most `limit`
- * sessions. The critical-path counts are the priority's own, over every step.
+ * viewer reads them (positionOf, or listFor's numbering; null when not
+ * active); `items` are its list as the viewer may see it (itemsFor); the row
+ * lists at most `limit` sessions. The critical-path counts are the
+ * priority's own, over every linked task.
  */
-function rowFor(viewer: Id<"users">, p: Priority, owner: Owner, position: number | null, steps: PriorityStep[], mapped: Mapped, pending: boolean, limit = Infinity): PriorityRow {
+function rowFor(viewer: Id<"users">, p: Priority, owner: Owner, position: number | null, items: PriorityItem[], mapped: Mapped, pending: boolean, limit = Infinity): PriorityRow {
   const { count, more } = sessionCount(viewer, p, mapped);
   return {
     _id: p._id,
@@ -190,7 +190,7 @@ function rowFor(viewer: Id<"users">, p: Priority, owner: Owner, position: number
     rank_source: isOwner(viewer, p) ? rankSourceOf(p) : null,
     status_set_by: p.status_set_by ?? "pass",
     serves: p.serves ?? null,
-    steps,
+    items,
     counts: criticalCounts(p),
     workspace: p.workspace,
     user_id: p.user_id,
@@ -206,6 +206,8 @@ function rowFor(viewer: Id<"users">, p: Priority, owner: Owner, position: number
     correction_pending: pending,
     ...(p.from_call ? { from_call: String(p.from_call) } : {}),
     ...(p.call_items?.length ? { call_items: p.call_items.map((c) => ({ call: String(c.call), item: c.item })) } : {}),
+    // pl-1199 deploy window: binaries built while priorities had milestones read `steps` unguarded.
+    steps: [],
   };
 }
 
@@ -225,23 +227,22 @@ export function linkedSessionState(c: Doc<"conversations">, now: number): Priori
   return "idle";
 }
 
-/** A plan as links read it: its facts, and the session it is bound to now. */
-type LinkPlan = PlanFacts & { current: string | null };
+/** A plan as items read it, and the session it is bound to now. */
+type ItemPlan = Doc<"plans">;
 
 export type LinkReads = {
   conv: (id: string) => Promise<Doc<"conversations"> | null>;
-  /** A step's session ref (a short id), as the priority owner's own conversation. */
-  ownedConv: (ref: string, owner: string) => Promise<Doc<"conversations"> | null>;
   task: (shortId: string) => Promise<Doc<"tasks"> | null>;
-  plan: (id: string) => Promise<LinkPlan | null>;
+  /** A plan by short id, only when the viewer may read it. */
+  plan: (shortId: string) => Promise<ItemPlan | null>;
+  /** The session that owns a task now (the one `cast task start` bound: conversations.active_task_id), never one reviewing it. */
+  owner: (task: Doc<"tasks">) => Promise<Doc<"conversations"> | null>;
   listed: (c: Doc<"conversations">) => Promise<boolean>;
   /** The viewer's own session (theirs, or one they co-own). */
   mine: (c: Doc<"conversations">) => Promise<boolean>;
-  /** The milestone keys of a priority's pending corrections ("" for one on the priority itself). */
-  pending: (p: Priority) => Promise<Set<string>>;
 };
 
-/** The reads links make, each once per list call. A plan answers only when the viewer may read it. */
+/** The reads items make, each once per list call. A plan answers only when the viewer may read it. */
 export function linkReads(ctx: Ctx, r: Reader): LinkReads {
   const memo = <T>(fn: (k: string) => Promise<T>) => {
     const seen = new Map<string, Promise<T>>();
@@ -264,140 +265,124 @@ export function linkReads(ctx: Ctx, r: Reader): LinkReads {
     const id = ctx.db.normalizeId("conversations", ref);
     return id ? await ctx.db.get(id) : await ctx.db.query("conversations").withIndex("by_short_id", (q: any) => q.eq("short_id", ref)).first();
   });
+  const owners = memo(async (taskId): Promise<Doc<"conversations"> | null> => {
+    const bound: Doc<"conversations">[] = await ctx.db.query("conversations").withIndex("by_active_task", (q: any) => q.eq("active_task_id", taskId)).take(5);
+    return bound.filter((c) => String(c.review_of_task_id ?? "") !== taskId).sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0))[0] ?? null;
+  });
   return {
     conv: convs,
-    ownedConv: r.ownedConv,
     task: memo((shortId) => ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", shortId)).first()),
-    plan: memo(async (id): Promise<LinkPlan | null> => {
-      const plan: Doc<"plans"> | null = await ctx.db.get(id as Id<"plans">);
+    plan: memo(async (shortId): Promise<ItemPlan | null> => {
+      const plan: Doc<"plans"> | null = await ctx.db.query("plans").withIndex("by_short_id", (q: any) => q.eq("short_id", shortId)).first();
       if (!plan || !authorizedFor(await accessStampFor(ctx, "plans", plan), String(r.viewer), r.held)) return null;
-      return { ...planFactsOf(plan), current: plan.current_session_id ? String(plan.current_session_id) : null };
+      return plan;
     }),
+    owner: (task) => owners(String(task._id)),
     listed,
     mine: r.owns,
-    // Corrections are their owner's alone: no one else learns one is waiting.
-    pending: async (p) => {
-      if (!isOwner(r.viewer, p)) return new Set();
-      const rows = await ctx.db.query("priority_corrections").withIndex("by_priority_status", (q: any) => q.eq("priority_id", p._id).eq("status", "pending")).filter((q: any) => q.eq(q.field("deleted_at"), undefined)).take(50);
-      return new Set(rows.map((c: any) => c.step_key ?? ""));
-    },
   };
 }
 
-const planRef = ({ short_id, title, done, total, size }: PlanFacts): PriorityPlanRef => ({ short_id, title, done, total, size });
+const roundActive = (at: number) => Math.floor(at / LINK_ACTIVE_ROUND_MS) * LINK_ACTIVE_ROUND_MS;
 
-/**
- * The sessions each step reaches past the pass's mapping, handed to `add`: a
- * step ref naming the session, one of the newest LINK_TASK_SESSIONS of a task
- * the step names, or the current session of the step's own plan. Also the
- * plans its tasks belong to (priorityDerive) and which steps' tasks are all
- * done. linksFor draws these on a row; historyFor counts their typing. A
- * session reached through a task or a plan comes as its id, unread, since a
- * count needs only that.
- */
-export async function stepReach(reads: LinkReads, p: Priority, steps: PriorityStep[], add: (key: string, c: Doc<"conversations"> | string | null, why: PriorityLinkWhy) => Promise<void>) {
-  const taskPlans = new Map<string, Array<string | null>>();
-  const tasksDone = new Map<string, boolean>();
-  for (const s of steps) {
-    const plans: Array<string | null> = [];
-    let allDone = true;
-    for (const ref of s.refs) {
-      if (ref.kind === "session") await add(s.key, await reads.ownedConv(ref.id, String(p.user_id)), "linked");
-      if (ref.kind !== "task") continue;
-      const task = await reads.task(ref.id);
-      allDone &&= task?.status === "done";
-      plans.push(task?.plan_id ? String(task.plan_id) : null);
-      for (const cid of (task?.conversation_ids ?? []).slice(-LINK_TASK_SESSIONS)) await add(s.key, String(cid), `via ${ref.id}`);
-    }
-    taskPlans.set(s.key, plans);
-    tasksDone.set(s.key, plans.length > 0 && allDone);
-  }
-  const facts = new Map<string, LinkPlan>();
-  for (const id of new Set([...taskPlans.values()].flat())) {
-    const f = id ? await reads.plan(id) : null;
-    if (f) facts.set(id!, f);
-  }
-  const attribution = attributePlans(steps.map((s) => ({ key: s.key, taskPlans: (taskPlans.get(s.key) ?? []).map((id) => (id && facts.has(id) ? id : null)) })), (id) => facts.get(id));
-  const current = (f: PlanFacts | null | undefined) => (f ? facts.get(f.id)?.current ?? null : null);
-  for (const s of steps) {
-    const bound = current(attribution.steps.get(s.key)?.plan);
-    if (bound) await add(s.key, bound, "via plan");
-  }
-  return { attribution, tasksDone };
+/** A task as its item sorts: done or dropped is done; started (in progress, in review) is idle; else not started. */
+function taskState(t: Doc<"tasks">): PriorityItemState {
+  if (t.status === "done" || t.status === "dropped") return "done";
+  return t.status === "in_progress" || t.status === "in_review" ? "idle" : "unstarted";
 }
 
+/** A plan as its item sorts: done or abandoned is done; with nothing done yet, not started; else idle. */
+function planState(plan: ItemPlan): PriorityItemState {
+  if (plan.status === "done" || plan.status === "abandoned") return "done";
+  return (plan.progress?.done ?? 0) === 0 && (plan.progress?.in_progress ?? 0) === 0 ? "unstarted" : "idle";
+}
+
+/** A session that may stand on a priority's list: one a person drives (no worker, subagent, role's, trigger's or workflow station's session) and the viewer may see. */
+async function listable(reads: LinkReads, c: Doc<"conversations"> | null): Promise<Doc<"conversations"> | null> {
+  return c && personDriven(c) && (await reads.listed(c)) ? c : null;
+}
+
+/** A live session: not done or closed. Only a live one stands for the task or plan it works. */
+const isLive = (state: PrioritySessionState) => state !== "done" && state !== "killed";
+
 /**
- * Each step's links as a list row carries them, and the priority's plan: the
- * sessions working it (the pass mapped it among the newest LINK_MAPPED_READ, a
- * step ref names it, it is one of the newest LINK_TASK_SESSIONS of a task of
- * the step, or it is the step's own plan's current session), each listed to
- * the viewer, best first; the plans its tasks belong to, by the attribution
- * rules (priorityDerive); whether every task it names is done ("Looks
- * done?"); and whether a correction on it waits for a pass. For every active
- * priority the viewer can read (listFor), a teammate's as their own: each
- * session reports its real state, a teammate's needs-you included. Not
- * `full`: only the mapped sessions the row read already (listRead), with no
- * task, ref or plan read, so no plan and nothing looks done.
+ * A priority's items as the viewer sees them, best first (orderItems): the
+ * sessions mapped to it among the newest `mapped` (each one a person drives,
+ * listed to the viewer), then, when `refs` are given, each linked task and
+ * plan. A task whose owning session is live and listable is that session
+ * alone, carrying the task's id; a plan whose current session is, likewise.
+ * A session appears once. Without `refs` (a list's rows past its link caps)
+ * no task or plan is read.
  */
-async function linksFor(r: Reader, reads: LinkReads, p: Priority, steps: PriorityStep[], now: number, full = true): Promise<{ links: PriorityMilestoneLinks[]; plan: PriorityPlanRef | null }> {
-  const bySteps = new Map<string, Map<string, { c: Doc<"conversations">; why: PriorityLinkWhy[] }>>(steps.map((s) => [s.key, new Map()]));
-  const add = async (key: string, reached: Doc<"conversations"> | string | null, why: PriorityLinkWhy) => {
-    const into = bySteps.get(key);
-    const c = typeof reached === "string" ? await reads.conv(reached) : reached;
-    if (!c || !into || !(await reads.listed(c))) return;
+async function itemsFor(r: Reader, reads: LinkReads, p: Priority, refs: PriorityLinkRef[] | null, mapped: number, now: number): Promise<PriorityItem[]> {
+  const sessions = new Map<string, PrioritySessionItem>();
+  const addSession = async (c: Doc<"conversations">, through?: { task?: string; plan?: string }) => {
     const id = String(c._id);
-    const had = into.get(id);
-    if (!had) into.set(id, { c, why: [why] });
-    else if (!had.why.includes(why)) had.why.push(why);
-  };
-  // The row's own read covers this window (listRead), so it slices that read rather than reading more.
-  const mapped = full ? Math.max(LINK_MAPPED_READ, listRead(r.viewer, p)) : listRead(r.viewer, p);
-  for (const c of (await r.sessionsOf(p, mapped)).slice(0, LINK_MAPPED_READ)) if (c.priority_step_key) await add(c.priority_step_key, c, "mapped");
-  const { attribution, tasksDone } = await stepReach(reads, p, full ? steps : steps.map((s) => ({ ...s, refs: [] })), add);
-  const pending = await reads.pending(p);
-  const links: PriorityMilestoneLinks[] = [];
-  for (const s of steps) {
-    const own = attribution.steps.get(s.key);
-    const sessions: PriorityLinkedSession[] = [];
-    for (const { c, why } of bySteps.get(s.key)!.values()) {
-      const mine = await reads.mine(c);
-      sessions.push({
-        short_id: c.short_id ?? String(c._id),
-        conversation_id: String(c._id),
-        title: c.title ?? "",
-        state: linkedSessionState(c, now),
-        mine,
-        started_by_viewer: String(c.user_id) === String(r.viewer),
-        workflow: isWorkflowSession(c as any),
-        why,
-        last_active_at: Math.floor(c.updated_at / LINK_ACTIVE_ROUND_MS) * LINK_ACTIVE_ROUND_MS,
-      });
-    }
-    // The server never cuts a live session from what it reads (the LINK_MAPPED_READ newest mapped per priority, and
-    // each task's newest): every live one read is sent, and only the closed fill what room is left.
-    const ordered = orderSessions(sessions);
-    const live = ordered.filter((x) => !isClosedSession(x));
-    const closed = ordered.filter(isClosedSession);
-    const closedShown = Math.max(0, LINK_STEP_SESSIONS - live.length);
-    links.push({
-      key: s.key,
-      sessions: [...live, ...closed.slice(0, closedShown)],
-      sessions_more: Math.max(0, closed.length - closedShown),
-      plan: own?.plan ? planRef(own.plan) : null,
-      part_of: (own?.part_of ?? []).map(planRef),
-      looks_done: !s.done && !!tasksDone.get(s.key),
-      correction_pending: pending.has(s.key),
+    const had = sessions.get(id);
+    if (had) return void Object.assign(had, through ?? {});
+    const session_state = linkedSessionState(c, now);
+    sessions.set(id, {
+      kind: "session",
+      id,
+      short_id: c.short_id ?? id,
+      title: c.title ?? "",
+      state: itemStateOfSession(session_state),
+      session_state,
+      last_active_at: roundActive(c.updated_at),
+      mine: await reads.mine(c),
+      started_by_viewer: String(c.user_id) === String(r.viewer),
+      ...(String(c.priority_id ?? "") === String(p._id) && c.priority_set_by === "person" ? { set_by_person: true } : {}),
+      ...through,
     });
+  };
+  for (const c of await r.sessionsOf(p, mapped)) if (await listable(reads, c)) await addSession(c);
+  const others: PriorityItem[] = [];
+  for (const ref of refs ?? []) {
+    if (ref.kind === "task") {
+      const t = await reads.task(ref.id);
+      if (!t) continue;
+      const owner = await listable(reads, await reads.owner(t));
+      if (owner && isLive(linkedSessionState(owner, now))) await addSession(owner, { task: t.short_id });
+      else others.push({ kind: "task", id: String(t._id), short_id: t.short_id, title: t.title, state: taskState(t), last_active_at: roundActive(t.updated_at), status: t.status, priority: t.priority, critical: isCriticalTask(t), by: ref.by });
+      continue;
+    }
+    const plan = await reads.plan(ref.id);
+    if (!plan) continue;
+    const current = await listable(reads, plan.current_session_id ? await reads.conv(String(plan.current_session_id)) : null);
+    if (current && isLive(linkedSessionState(current, now))) await addSession(current, { plan: plan.short_id });
+    else others.push({ kind: "plan", id: String(plan._id), short_id: plan.short_id, title: plan.title, state: planState(plan), last_active_at: roundActive(plan.updated_at), status: plan.status, done: plan.progress?.done ?? 0, total: plan.progress?.total ?? plan.task_ids?.length ?? 0, by: ref.by });
   }
-  return { links, plan: attribution.priority ? planRef(attribution.priority) : null };
+  return orderItems([...sessions.values(), ...others]);
 }
 
-/** One priority's row as a write echoes it. */
+/**
+ * The sessions a priority's links reach without holding them, handed to
+ * `add`: each linked task's owning session and its newest LINK_TASK_SESSIONS
+ * sessions, and each linked plan's current session, as ids, unread, since a
+ * count needs only that. historyFor counts their typing.
+ */
+export async function refReach(reads: LinkReads, refs: PriorityLinkRef[], add: (c: string) => Promise<void>) {
+  for (const ref of refs) {
+    if (ref.kind === "task") {
+      const task = await reads.task(ref.id);
+      if (!task) continue;
+      const owner = await reads.owner(task);
+      if (owner) await add(String(owner._id));
+      for (const cid of (task.conversation_ids ?? []).slice(-LINK_TASK_SESSIONS)) await add(String(cid));
+      continue;
+    }
+    const plan = await reads.plan(ref.id);
+    if (plan?.current_session_id) await add(String(plan.current_session_id));
+  }
+}
+
+/** One priority's row as a write echoes it: its mapped sessions as its items, none of its links read (a list or `show` reads them). */
 export async function echo(ctx: Ctx, viewer: Id<"users">, id: Id<"priorities">): Promise<PriorityRow> {
   const p: Priority = await ctx.db.get(id);
   const r = await readerFor(ctx, viewer);
   const mapped = await mappedSessions(r, p, listRead(viewer, p));
-  return rowFor(viewer, p, ownerOf(await owners(ctx, [p]), p), await positionOf(ctx, r, p), await r.stepsFor(p), mapped, await correctionPending(ctx, viewer, p), LIST_SESSIONS);
+  const items = await itemsFor(r, linkReads(ctx, r), p, null, listRead(viewer, p), Date.now());
+  return { ...rowFor(viewer, p, ownerOf(await owners(ctx, [p]), p), await positionOf(ctx, r, p), items, mapped, await correctionPending(ctx, viewer, p), LIST_SESSIONS), items_partial: true };
 }
 
 /**
@@ -504,20 +489,20 @@ export async function listFor(ctx: Ctx, viewer: Id<"users">, args: { workspace?:
   const byRank = (a: Priority, b: Priority) => at(a) - at(b) || a.workspace.localeCompare(b.workspace) || String(a.user_id).localeCompare(String(b.user_id));
   const linkedOf = (own: boolean, most: number) => rows.filter((p) => isOwner(viewer, p) === own && p.status === "active").sort(byRank).slice(0, most).map((p) => String(p._id));
   const fullLinks = new Set([...linkedOf(true, OWN_LINKED), ...linkedOf(false, TEAMMATE_LINKED)]);
-  // Steps judged in rank order (every #1, then each #2), so the ref budget (REF_JUDGE_BUDGET) runs out on the lowest-ranked teammates' priorities.
-  const stepsOf = new Map<string, PriorityStep[]>();
-  for (const p of [...rows].sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status] || byRank(a, b))) stepsOf.set(String(p._id), await r.stepsFor(p));
+  // Links judged in rank order (every #1, then each #2), so the ref budget (REF_JUDGE_BUDGET) runs out on the lowest-ranked teammates' priorities.
+  const refsOf = new Map<string, PriorityLinkRef[]>();
+  for (const p of [...rows].sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status] || byRank(a, b))) if (fullLinks.has(String(p._id))) refsOf.set(String(p._id), await r.refsFor(p));
   const out: PriorityRow[] = [];
   const reads = linkReads(ctx, r);
   const now = Date.now();
   for (const p of rows) {
-    const steps = stepsOf.get(String(p._id))!;
-    // Links on every active priority, a teammate's too: the rows whose milestones show a state. Full `links` for OWN_LINKED of the viewer's own and TEAMMATE_LINKED teammates' (the read cap); the rest `mapped_links`, so a client never takes them for full ones.
-    const full = fullLinks.has(String(p._id));
-    const linked = p.status === "active" ? await linksFor(r, reads, p, steps, now, full) : null;
-    const row = rowFor(viewer, p, ownerOf(people, p), positions.get(String(p._id)) ?? null, steps, await mappedSessions(r, p, listRead(viewer, p)), await correctionPending(ctx, viewer, p), LIST_SESSIONS);
-    if (r.stepsCut(p)) row.milestones_cut = true;
-    out.push(!linked ? row : full ? { ...row, ...linked } : { ...row, mapped_links: linked.links });
+    // Full items (its tasks and plans read) for OWN_LINKED of the viewer's own active priorities and TEAMMATE_LINKED teammates' (the read cap); every other row lists the sessions it read already, marked partial so a client never takes them for full ones.
+    const refs = refsOf.get(String(p._id)) ?? null;
+    const items = await itemsFor(r, reads, p, refs, refs ? Math.max(LINK_MAPPED_READ, listRead(viewer, p)) : listRead(viewer, p), now);
+    const row = rowFor(viewer, p, ownerOf(people, p), positions.get(String(p._id)) ?? null, items, await mappedSessions(r, p, listRead(viewer, p)), await correctionPending(ctx, viewer, p), LIST_SESSIONS);
+    if (!refs) row.items_partial = true;
+    if (r.refsCut(p)) row.items_cut = true;
+    out.push(row);
   }
   return { priorities: out, own_truncated, teammates_truncated, ...(args.workspace ? await passTiming(ctx, viewer, args.workspace, Date.now()) : { behind_by_ms: null, next_pass_at: null }) };
 }
@@ -540,30 +525,24 @@ export async function showFor(ctx: Ctx, viewer: Id<"users">, shortId: string): P
   const p = await readable(ctx, r, shortId);
   if ("error" in p) return p;
   const mapped = await mappedSessions(r, p, SHOW_SESSIONS);
-  const steps = await r.stepsFor(p);
   const corrections = await correctionsOf(ctx, viewer, p);
-  const row = rowFor(viewer, p, ownerOf(await owners(ctx, [p]), p), await positionOf(ctx, r, p), steps, mapped, corrections.some((c) => c.status === "pending"));
-  const sessions = row.sessions;
-  // The page and the reference card draw each step's sessions and plans as the list does, for any priority the viewer can read.
-  const linked = await linksFor(r, linkReads(ctx, r), p, steps, Date.now());
-  return {
-    ...row,
-    ...linked,
-    steps: steps.map((s) => ({ ...s, sessions: sessions.filter((c) => c.step_key === s.key) })),
-    other_sessions: sessions.filter((c) => !steps.some((s) => s.key === c.step_key)),
-    corrections: corrections.map(correctionOut),
-    shipped_sessions: await shippedOf(ctx, linked.links),
-  };
+  // The page and the reference card draw every item, for any priority the viewer can read.
+  const items = await itemsFor(r, linkReads(ctx, r), p, await r.refsFor(p), SHOW_SESSIONS, Date.now());
+  const row = rowFor(viewer, p, ownerOf(await owners(ctx, [p]), p), await positionOf(ctx, r, p), items, mapped, corrections.some((c) => c.status === "pending"));
+  return { ...row, corrections: corrections.map(correctionOut), shipped_sessions: await shippedOf(ctx, items) };
 }
 
+/** The most done sessions `show` asks shipped of. */
+const SHIPPED_READ = 50;
+
 /**
- * The closed sessions `links` sends whose work reached main: one indexed read
- * each (commits.by_conversation_main, main_at set; undefined sorts below every
- * number). Only `show` asks, one priority's at most LINK_STEP_SESSIONS a
- * milestone: the list, across every priority, never does.
+ * The done session items whose work reached main: one indexed read each
+ * (commits.by_conversation_main, main_at set; undefined sorts below every
+ * number), at most SHIPPED_READ. Only `show` asks: the list, across every
+ * priority, never does.
  */
-async function shippedOf(ctx: Ctx, links: readonly PriorityMilestoneLinks[]): Promise<string[]> {
-  const closed = [...new Set(links.flatMap((l) => l.sessions.filter(isClosedSession).map((s) => s.conversation_id)))];
+async function shippedOf(ctx: Ctx, items: readonly PriorityItem[]): Promise<string[]> {
+  const closed = items.filter((i) => i.kind === "session" && i.state === "done").map((i) => i.id).slice(0, SHIPPED_READ);
   const landed = await Promise.all(closed.map((id) => ctx.db.query("commits").withIndex("by_conversation_main", (q: any) => q.eq("conversation_id", id).gt("main_at", 0)).first()));
   return closed.filter((_, i) => landed[i]);
 }
