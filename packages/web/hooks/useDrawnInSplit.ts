@@ -1,5 +1,5 @@
 import type { WorkState } from "@codecast/shared/contracts";
-import { useTrackedStore, placeInboxRows } from "../store/inboxStore";
+import { useTrackedStore, placeInboxRows, placedRailPlacement } from "../store/inboxStore";
 import { rowSigExcluding } from "../store/wakeSig";
 import { useCoarseNow } from "./useCoarseNow";
 
@@ -24,7 +24,7 @@ export function useHeaderPlacement(conversationId: string | undefined): { drawnI
   const placed = placeInboxRows(s, { focusedId: s.currentSessionId ?? null, now });
   return {
     drawnInSplit: placed.dormant.some((r) => r._id === conversationId),
-    workState: placed.placements.get(conversationId)?.work_state ?? null,
+    workState: placedRailPlacement(placed, conversationId)?.state ?? null,
   };
 }
 
