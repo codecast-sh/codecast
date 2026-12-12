@@ -1432,7 +1432,8 @@ export async function setTaskStatus(
   if (next === "done" && task.started_at) patch.actual_minutes = Math.round((now - task.started_at) / 60000);
   const before = { ...task };
   await ctx.db.patch(task._id, patch);
-  if (movesCriticalPath(task, patch)) await linkedTaskMoved(ctx, task, patch);
+  // Every caller is a mutation, whose ctx schedules (this module types ctx as its db alone).
+  if (movesCriticalPath(task, patch)) await linkedTaskMoved(ctx as Ctx & { scheduler: any }, task, patch);
   await afterStatusEdges(ctx as any, before, next, release);
   if (closing) {
     for (const convId of task.conversation_ids ?? []) {
