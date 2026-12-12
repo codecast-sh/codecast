@@ -23,7 +23,7 @@ import { AuthorAvatar } from "../entityDisplay";
 import { ItemMark } from "./Items";
 
 /** The most pips a meter draws: past it the pips stand for shares of the path, so an inline pill never grows into a long bar. */
-export const MAX_PIPS = 8;
+const MAX_PIPS = 8;
 
 /** The critical path as pips and n/m. `size="inline"` scales with the prose it sits in. Past MAX_PIPS tasks each pip is a share of them, filled as far as the done share reaches. */
 export function CriticalMeter({ done, total, size = "card", className }: { done: number; total: number; size?: "inline" | "card"; className?: string }) {

@@ -14,7 +14,7 @@ import { RANK_COLUMN, sessionRowStatus, type ListLayout } from "../../lib/priori
 import { cn } from "../../lib/utils";
 import { HELPING_SHOWN } from "./glance";
 import { OwnerFace } from "./PrioritySections";
-import { useSessionLabel } from "./Items";
+import { useSessionLabel } from "../../hooks/useSessionLabel";
 
 /** A group heading's small caps (PrioritySections LABEL). */
 const LABEL = "text-mark font-semibold uppercase tracking-wide text-sol-text-dim";
