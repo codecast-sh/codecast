@@ -11,6 +11,7 @@ import { hashToken } from "./apiTokens";
 import { teamFeatureOffMessage } from "./lib/teamFeatureGuard";
 import { MILESTONES_GONE } from "@codecast/shared/contracts/priorities";
 import type { Id } from "./_generated/dataModel";
+import { addRefs, settleStatus } from "./lib/priorityLinks";
 import { countSessionSend } from "./lib/sessionSendDaily";
 
 setDefaultTimeout(60_000);
@@ -288,7 +289,7 @@ describe("writes", () => {
     expect(back.abandoned).toBeUndefined();
   });
 
-  test("a restore from set aside and the undo of the person's done settle the priority on its tasks", async () => {
+  test("a restore from set aside is the person's reopening, though its tasks are done; the undo of the person's done settles it on its tasks", async () => {
     const { t, as, ada, acme, ws, p1, p2 } = await world();
     // Each priority's one critical task finished while the person held its status.
     await t.run(async (ctx) => {
@@ -298,15 +299,50 @@ describe("writes", () => {
       }
       await ctx.db.patch(p1, { status: "set_aside" });
     });
-    expect(await as(ada).mutation(pri.restore, { short_id: "pri-1" })).toMatchObject({ status: "done", done_at: 42 });
+    expect(await as(ada).mutation(pri.restore, { short_id: "pri-1" })).toMatchObject({ status: "active", status_set_by: "person", done_at: null });
     await as(ada).mutation(pri.markDone, { short_id: "pri-2" });
     expect(await as(ada).mutation(pri.undoDone, { short_id: "pri-2", prior: { status: "active", ai_rank: 2 } })).toMatchObject({ status: "done", done_at: 42 });
   });
 
-  test("a quiet priority restores in its own place, and the pass keeps it active", async () => {
+  test("a quiet priority restores in its own place, still the path's, its quiet clock started again", async () => {
     const { t, as, ada, p2 } = await world();
     await t.run(async (ctx) => ctx.db.patch(p2, { status: "quiet" }));
-    expect(await as(ada).mutation(pri.restore, { short_id: "pri-2" })).toMatchObject({ status: "active", status_set_by: "person", ai_rank: 2 });
+    const before = Date.now();
+    expect(await as(ada).mutation(pri.restore, { short_id: "pri-2" })).toMatchObject({ status: "active", status_set_by: "pass", ai_rank: 2 });
+    expect((await t.run((ctx) => ctx.db.get(p2)))!.last_active_at).toBeGreaterThanOrEqual(before);
+  });
+
+  test("a restored priority whose work was all done stays active until work linked since finishes it; a restored quiet one finishes when its last critical task closes", async () => {
+    const { t, as, ada, acme, ws, p1, p2 } = await world();
+    const ids = await t.run(async (ctx) => {
+      const task = (short_id: string, status: string) => ctx.db.insert("tasks", { user_id: ada, team_id: acme, workspace: ws, short_id, title: short_id, task_type: "task", priority: "high", source: "human", status, created_at: 1, updated_at: 1, ...(status === "done" ? { closed_at: 42 } : {}) } as any);
+      const ids = { ct1: await task("ct-1", "done"), ct2: await task("ct-2", "open"), ct3: await task("ct-3", "open") };
+      await ctx.db.patch(p1, { refs: [{ kind: "task", id: "ct-1", by: "pass" }] });
+      await ctx.db.patch(p2, { refs: [{ kind: "task", id: "ct-3", by: "pass" }], status: "quiet" });
+      return ids;
+    });
+    await as(ada).mutation(pri.markDone, { short_id: "pri-1" });
+    // Its one critical task is done: restored, it stays active, and settling again changes nothing.
+    expect(await as(ada).mutation(pri.restore, { short_id: "pri-1" })).toMatchObject({ status: "active", status_set_by: "person" });
+    await t.run((ctx) => settleStatus(ctx, p1));
+    expect((await t.run((ctx) => ctx.db.get(p1)))!.status).toBe("active");
+    // A critical task linked since, then closed: that work finished it, as the path's.
+    await t.run((ctx) => addRefs(ctx, p1, [{ kind: "task", id: "ct-2", by: "link" }]));
+    expect((await t.run((ctx) => ctx.db.get(p1)))!.status).toBe("active");
+    await t.run(async (ctx) => {
+      await ctx.db.patch(ids.ct2, { status: "done", closed_at: 50 });
+      await settleStatus(ctx, p1);
+    });
+    const finished = (await t.run((ctx) => ctx.db.get(p1)))!;
+    expect([finished.status, finished.done_at, finished.status_set_by, finished.reopened_total]).toEqual(["done", 50, undefined, undefined]);
+
+    // The quiet one comes back as the path's: its last critical task closing finishes it.
+    await as(ada).mutation(pri.restore, { short_id: "pri-2" });
+    await t.run(async (ctx) => {
+      await ctx.db.patch(ids.ct3, { status: "done", closed_at: 60 });
+      await settleStatus(ctx, p2);
+    });
+    expect(await t.run((ctx) => ctx.db.get(p2))).toMatchObject({ status: "done", done_at: 60 });
   });
 
   test("only the owner changes a priority", async () => {
