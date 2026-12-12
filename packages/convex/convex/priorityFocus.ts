@@ -18,6 +18,7 @@ import { focusExplain, type FocusReason, type OwnPriority } from "./lib/priority
 import {
   DEFAULT_PRIORITY_FOCUS,
   clampFocusTop,
+  pinPriority,
   priorityRings,
   setPriorityRings,
   type PriorityFocus,
@@ -76,8 +77,10 @@ export const get = query({
 
 /**
  * Change one part of the focus: on, top, whether unfiled sessions ring, or
- * one priority's switch (`priority` + `rings`), which keeps only what differs
- * from its rank. Returns the focus as it now stands.
+ * one priority's switch (`priority` + `rings`, the settings screen's), which
+ * keeps only what differs from its rank, or its pin (`priority` + `pin`, the
+ * CLI's), which holds whatever its rank becomes. Returns the focus as it now
+ * stands.
  */
 export const set = mutation({
   args: {
@@ -87,6 +90,7 @@ export const set = mutation({
     unfiled: v.optional(v.boolean()),
     priority: v.optional(v.string()),
     rings: v.optional(v.boolean()),
+    pin: v.optional(v.union(v.literal("ring"), v.literal("hold"), v.literal("auto"))),
   },
   handler: async (ctx, args): Promise<PriorityFocus> => {
     const userId = await getAuthenticatedUserId(ctx as any, args.api_token);
@@ -96,10 +100,12 @@ export const set = mutation({
     if (args.top !== undefined) focus.top = clampFocusTop(args.top);
     if (args.unfiled !== undefined) focus.unfiled = args.unfiled;
     if (args.priority !== undefined) {
-      if (args.rings === undefined) throw new Error("Say whether it rings");
+      if (args.rings === undefined && args.pin === undefined) throw new Error("Say whether it rings");
       const p = await ownPriorityByRef(ctx, userId, args.priority);
       if (!p) throw new Error(`No priority ${args.priority} of yours`);
-      focus = setPriorityRings(focus, String(p._id), await rankOf(ctx, userId, p), args.rings);
+      focus = args.pin
+        ? pinPriority(focus, String(p._id), args.pin === "auto" ? null : args.pin === "ring")
+        : setPriorityRings(focus, String(p._id), await rankOf(ctx, userId, p), args.rings!);
     }
     await ctx.db.patch(userId, { priority_focus: focus as any });
     return focus;

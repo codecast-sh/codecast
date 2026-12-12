@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { clampFocusTop, focusVerdict, setPriorityRings, type PriorityFocus } from "./priorityFocus";
+import { clampFocusTop, focusVerdict, pinPriority, setPriorityRings, type PriorityFocus } from "./priorityFocus";
 
 const focus = (extra: Partial<PriorityFocus> = {}): PriorityFocus => ({ on: true, top: 3, always: [], never: [], unfiled: false, ...extra });
 
@@ -43,4 +43,11 @@ describe("setPriorityRings keeps only deviations from rank", () => {
 
 test("clampFocusTop", () => {
   expect([clampFocusTop(0), clampFocusTop(4.4), clampFocusTop(50), clampFocusTop(NaN)]).toEqual([1, 4, 10, 3]);
+});
+
+test("pinPriority keeps a pin whatever the rank, and null drops it", () => {
+  const ring = pinPriority(focus(), "a", true);
+  expect(ring).toMatchObject({ always: ["a"], never: [] });
+  expect(pinPriority(ring, "a", false)).toMatchObject({ always: [], never: ["a"] });
+  expect(pinPriority(ring, "a", null)).toMatchObject({ always: [], never: [] });
 });
