@@ -514,7 +514,7 @@ export async function writePlan(
       if (row.person_pos != null) delete patch.person_pos;
       if (row.title_set_by === "person") delete patch.title;
       // A sleeping priority keeps its status until it wakes: the person snoozed it, not the pass.
-      if (row.status === "set_aside" || row.status_set_by === "person" || (row.snoozed_until ?? 0) > Date.now()) {
+      if (personHeld(row) || row.status_set_by === "person" || (row.snoozed_until ?? 0) > Date.now()) {
         delete patch.status;
         delete patch.done_at;
         if (row.status !== "active") delete patch.ai_rank;
@@ -537,7 +537,7 @@ export async function writePlan(
       const row = await mine(m.short_id);
       const into = await resolve(m.merged_into);
       const intoRow: Doc<"priorities"> | null = into ? await ctx.db.get(into) : null;
-      if (!row || !into || !intoRow || row.status === "set_aside" || row.status === "merged" || row.status_set_by === "person" || row.title_set_by === "person" || (row.snoozed_until ?? 0) > now || intoRow.status === "merged" || personHeld(intoRow) || (intoRow.snoozed_until ?? 0) > now) continue;
+      if (!row || !into || !intoRow || personHeld(row) || row.status === "merged" || row.status_set_by === "person" || row.title_set_by === "person" || (row.snoozed_until ?? 0) > now || intoRow.status === "merged" || personHeld(intoRow) || (intoRow.snoozed_until ?? 0) > now) continue;
       await ctx.db.patch(row._id, { status: "merged", merged_into: into, ai_rank: undefined, updated_at: now });
       // Its tasks and plans join the survivor, as a person's merge carries them (priorityWrite doMerge).
       await addRefs(ctx, into, row.refs ?? []);
