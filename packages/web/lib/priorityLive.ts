@@ -93,6 +93,7 @@ export function withLiveTasks(row: PriorityRow, tasks: Tasks): PriorityRow {
   if (status === "done") {
     out.status = "done";
     out.done_at = Math.max(row.done_at ?? 0, closedAt) || Date.now();
+    out.snoozed_until = null;
   } else if (status === "active") {
     out.status = "active";
     out.done_at = null;

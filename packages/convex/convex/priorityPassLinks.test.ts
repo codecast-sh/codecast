@@ -232,6 +232,41 @@ describe("what the pass never re-tiers", () => {
     expect((await w.conversation(w.teamConv))?.priority_id).toBe(live._id);
   });
 
+  test("a done priority the person hid from the timeline gets no links or new tasks, and stays done", async () => {
+    const w = await world();
+    await task(w, "ct-101");
+    await w.t.run((ctx) => ctx.db.insert("priorities", { user_id: w.ana, workspace: w.team, short_id: "pri-1", title: "Shipped", summary: "", status: "done", archived: true, done_at: 1, first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 } as any));
+    const plan: MergePlan = {
+      creates: [], updates: [], merges: [], sessions: [], unmap: [], notes: [], rewritten: [],
+      links: [{ priority: "pri-1", tasks: [{ id: "ct-101", critical: true }], plans: [], new_tasks: [{ title: "Reopen it", critical: true }] }],
+    };
+    await w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m", plan });
+    const [p] = await w.priorities();
+    expect([p.status, p.refs ?? []]).toEqual(["done", []]);
+    expect((await taskRow(w, "ct-101")).priority).toBe("medium");
+  });
+
+  test("a sleeping priority keeps getting links but no new task, nothing merges into it, and it is done once its path is", async () => {
+    const w = await world();
+    await task(w, "ct-101", { priority: "high", status: "done", closed_at: 5 });
+    await w.t.run(async (ctx) => {
+      const base = { user_id: w.ana, workspace: w.team, summary: "", first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 };
+      await ctx.db.insert("priorities", { ...base, short_id: "pri-1", title: "Later", status: "active", ai_rank: 1, snoozed_until: Date.now() + 2 * DAY } as any);
+      await ctx.db.insert("priorities", { ...base, short_id: "pri-2", title: "Live", status: "active", ai_rank: 2 } as any);
+    });
+    const plan: MergePlan = {
+      creates: [], updates: [], merges: [{ short_id: "pri-2", merged_into: "pri-1" }], sessions: [], unmap: [], notes: [], rewritten: [],
+      links: [{ priority: "pri-1", tasks: [{ id: "ct-101", critical: true }], plans: [], new_tasks: [{ title: "Plan the next leg", critical: true }] }],
+    };
+    await w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m", plan });
+    const [later, live] = await w.priorities();
+    expect(later.refs?.map((r: any) => r.id)).toEqual(["ct-101"]);
+    expect(await w.t.run((ctx) => ctx.db.query("tasks").filter((q) => q.eq(q.field("source"), "priority_pass")).collect())).toEqual([]);
+    expect(live.status).toBe("active");
+    // Its one critical task is done: so is it, and nothing is left to wake for.
+    expect([later.status, later.done_at, later.snoozed_until]).toEqual(["done", 5, undefined]);
+  });
+
   test("a person's priority edit counts however much history came after it", async () => {
     const w = await world();
     const id = await task(w, "ct-101");
