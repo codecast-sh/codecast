@@ -28,6 +28,7 @@ import { isStandingSession } from "./orgOwnership";
 import { parseWorkspaceKey } from "./accessKeys";
 import { teamHasFeature, workspaceHasFeature } from "./teamFeatureGuard";
 import { isTeamMember } from "../privacy";
+import { classifyUserSend } from "./userSend";
 
 const MINUTE = 60_000;
 export const PASS_DEBOUNCE_MS = 10 * MINUTE;
@@ -128,6 +129,43 @@ export const isWorker = (c: Pick<Doc<"conversations">, "is_subagent" | "parent_c
 export const personDriven = (conv: Pick<Doc<"conversations">, MachineFields | "is_subagent" | "parent_conversation_id" | "parent_message_uuid">): boolean => !machineSession(conv) && !isWorker(conv);
 
 type MachineFields = "standing_role_id" | "anchor_id" | "agent_task_id" | "workflow_run_id" | "is_workflow_primary" | "is_workflow_sub";
+
+type TypedConv = Pick<Doc<"conversations">, "_id" | "_creationTime" | "user_id" | "is_subagent" | "parent_message_uuid" | "forked_from">;
+
+/** Messages after a fork point that personTyped reads for a typed one. */
+const FORK_SCAN = 30;
+
+/**
+ * When the session's owner first typed in it (by `asOf`, for a replay), or null if they never did: priorities read
+ * only the places the person types (Jason, 2026-12-11), so the classifier, a pass and a parent's placement never
+ * reach a worker or station agent nobody typed into. A send is the owner's own (user_sends), never a teammate's, and a
+ * picked card option is not typing (lib/userSend), so answering a worker's question does not count.
+ *
+ * A fork logs no send for what its owner types at the terminal (lib/userSend isProgramLaunched: its transcript
+ * repeats the parent's history, which must not count twice), so a fork also counts a user message after its fork
+ * point that classifyUserSend would call the owner's typing.
+ */
+export async function firstTyped(ctx: { db: any }, conv: TypedConv, asOf?: number): Promise<number | null> {
+  const until = (q: any) => (asOf === undefined ? q : q.lte("timestamp", asOf));
+  const sent: Doc<"user_sends"> | null = await ctx.db
+    .query("user_sends")
+    .withIndex("by_conversation_timestamp", (q: any) => until(q.eq("conversation_id", conv._id)))
+    .filter((q: any) => q.and(q.eq(q.field("user_id"), conv.user_id), q.neq(q.field("decision.picked"), true)))
+    .first();
+  if (conv.is_subagent || !(conv.parent_message_uuid || conv.forked_from)) return sent?.timestamp ?? null;
+  const point: Doc<"messages"> | null = conv.parent_message_uuid
+    ? await ctx.db.query("messages").withIndex("by_message_uuid", (q: any) => q.eq("message_uuid", conv.parent_message_uuid)).first()
+    : null;
+  const after: Doc<"messages">[] = await ctx.db
+    .query("messages")
+    .withIndex("by_conversation_timestamp", (q: any) => until(q.eq("conversation_id", conv._id).gt("timestamp", point?.timestamp ?? conv._creationTime)))
+    .take(FORK_SCAN);
+  const typed = after.find((m) => classifyUserSend(conv as Doc<"conversations">, m)?.user_id === conv.user_id);
+  return typed && (!sent || typed.timestamp < sent.timestamp) ? typed.timestamp : sent?.timestamp ?? null;
+}
+
+/** Whether the session's owner typed in it (firstTyped). */
+export const personTyped = async (ctx: { db: any }, conv: TypedConv, asOf?: number): Promise<boolean> => (await firstTyped(ctx, conv, asOf)) !== null;
 
 /** A machine's session: a role's standing session, a trigger's run, a workflow's run log or one of its station agents. */
 export const machineSession = (conv: Pick<Doc<"conversations">, MachineFields>): boolean =>

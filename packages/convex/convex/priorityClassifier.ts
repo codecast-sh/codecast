@@ -17,6 +17,7 @@ import { linkSession } from "./lib/priorityLinks";
 import { sessionVisibility } from "./lib/prioritySessionVisibility";
 import { classifierOn, classifierReads, classifierWorkspaces, rerunUnassigned } from "./lib/priorityClassifierHook";
 import { notMaterial } from "./lib/priorityFixSessions";
+import { personTyped } from "./lib/priorityPassSchedule";
 import {
   CLASSIFIER_CAPS,
   classifierPriorities,
@@ -127,7 +128,7 @@ type Prep =
   | { skip: string }
   | { input: ClassifierInput; workspace: string; conversation_id: Id<"conversations">; budgeted: boolean; model: string };
 
-/** What a pending ask reads, or why it stands down: the feature off, the session gone, mapped since, one the classifier never reads, fix work or a workflow station. */
+/** What a pending ask reads, or why it stands down: the feature off, the session gone, mapped since, one the classifier never reads or nobody typed in, fix work or a workflow station. */
 export const classifierInput = internalQuery({
   args: { classification_id: v.id("priority_classifications") },
   handler: async (ctx, args): Promise<Prep> => {
@@ -137,6 +138,8 @@ export const classifierInput = internalQuery({
     if (!conv) return { skip: "session gone" };
     if (conv.priority_id) return { skip: "mapped since it was asked" };
     if (!classifierReads(conv)) return { skip: "not a session the classifier reads" };
+    // An ask queued before the person-typed rule (askClassifier personTyped) stands down too.
+    if (!(await personTyped(ctx, conv))) return { skip: "nobody typed there" };
     const why = await notMaterial(ctx)(conv);
     if (why) return { skip: why === "fix" ? "fix work" : "a workflow station" };
     // The ask's workspace is where it is billed (lib/priorityClassifierHook askClassifier); the candidates are every workspace of the person's it is on in.

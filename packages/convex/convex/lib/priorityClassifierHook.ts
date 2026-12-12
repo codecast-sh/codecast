@@ -20,7 +20,7 @@
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { sessionVisibility } from "./prioritySessionVisibility";
-import { machineSession, passOn, prioritiesOn, prioritiesPossibleFor } from "./priorityPassSchedule";
+import { machineSession, passOn, personTyped, prioritiesOn, prioritiesPossibleFor } from "./priorityPassSchedule";
 import { parseWorkspaceKey } from "./accessKeys";
 import { userTeams, workspaceHasFeature } from "./teamFeatureGuard";
 import { worstCaseCost } from "./teamBudget";
@@ -50,16 +50,12 @@ const fns = () => (internal as any).priorityClassifier;
 export const CLASSIFY_HOLD_USD = worstCaseCost(PRIORITY_CLASSIFIER_MODEL, CLASSIFIER_CAPS.prompt_chars + PRIORITY_CLASSIFIER_SYSTEM.length, CLASSIFIER_CAPS.max_tokens);
 
 /**
- * The sessions the classifier reads: never a machine's (machineSession: a
+ * The sessions the classifier may read: never a machine's (machineSession: a
  * role's standing session, a trigger's run, a workflow's run log or one of its
- * station agents), nor a Task-tool subagent, which rolls up under its parent
- * (lib/priorityLinks inheritLink). A worker is read: it takes its parent's
- * placement when that has one, and is asked on its own when none reached it
- * (a role's seat is never placed). A worker another session started carries
- * is_subagent too; spawned_by_conversation_id or ship_target_key tells it apart.
+ * station agents). It asks only about one the person typed in (askClassifier,
+ * personTyped), so a worker or subagent nobody typed into is never read.
  */
-export const classifierReads = (conv: Doc<"conversations">): boolean =>
-  !machineSession(conv) && (!conv.is_subagent || !!conv.spawned_by_conversation_id || !!conv.ship_target_key);
+export const classifierReads = (conv: Doc<"conversations">): boolean => !machineSession(conv);
 
 /** Whether the classifier may run where it would write: the priorities feature on there (passOn) and the classifier's own flag, by the same rule. */
 export async function classifierOn(ctx: { db: any }, userId: Id<"users">, workspace: string): Promise<boolean> {
@@ -141,7 +137,7 @@ export async function askClassifier(ctx: { db: any; scheduler?: any }, conv: Doc
   const workspace = await sessionVisibility(ctx).workspaceOf(conv);
   if (!(await classifierOn(ctx, conv.user_id, workspace)) || (await notMaterial(ctx)(conv))) return false;
   const asks = await ctx.db.query("priority_classifications").withIndex("by_conversation_at", (q: any) => q.eq("conversation_id", conv._id)).take(ASKS_PER_SESSION);
-  if (!asksNow(asks, Date.now())) return false;
+  if (!asksNow(asks, Date.now()) || !(await personTyped(ctx, conv))) return false;
   return enqueue({ db: ctx.db, scheduler: ctx.scheduler }, conv, workspace, trigger, 0, await roomToday(ctx, conv.user_id, workspace));
 }
 
@@ -175,7 +171,7 @@ export async function rerunUnassigned(ctx: { db: any; scheduler: any }, userId: 
     seen.add(key);
     if (r.at >= since) continue;
     const conv: Doc<"conversations"> | null = await ctx.db.get(r.conversation_id);
-    if (!conv || conv.priority_id || !classifierReads(conv) || (await vis.workspaceOf(conv)) !== workspace) continue;
+    if (!conv || conv.priority_id || !classifierReads(conv) || (await vis.workspaceOf(conv)) !== workspace || !(await personTyped(ctx, conv))) continue;
     if (!(await enqueue(ctx, conv, workspace, "rerun", asked * RERUN_STAGGER_MS, room))) break;
     if (++asked >= RERUN_MAX) break;
   }

@@ -15,6 +15,7 @@ import { canReadCall } from "./transcripts";
 import { isRestricted } from "./chatAccess";
 import { isStandingSession } from "./lib/orgOwnership";
 import { notMaterial } from "./lib/priorityFixSessions";
+import { personTyped } from "./lib/priorityPassSchedule";
 import { isRunLog, parseRoomKey } from "@codecast/shared/contracts";
 import { vendorRefusalFromDb } from "./lib/vendorGuard";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
@@ -507,6 +508,14 @@ export const passInputs = internalQuery({
       }
       return convs.get(key)!;
     };
+    // Priorities read only the places the person types: a session enters only once they typed there (by `now`, for a
+    // replay), so a worker's or station's pins alone bring nothing in. A typed session's pins stay its evidence.
+    const typedIn = new Map<string, Promise<boolean>>();
+    const typed = (conv: Doc<"conversations">) => {
+      const key = String(conv._id);
+      if (!typedIn.has(key)) typedIn.set(key, personTyped(ctx, conv, now));
+      return typedIn.get(key)!;
+    };
     // The person's typed messages and pin events, oldest first, collapsed into
     // the sessions they touched: the read stops at the SESSIONS_READ-th session
     // (or ACTIVITY_SCAN rows) and the cursor moves to just before the first
@@ -525,7 +534,7 @@ export const passInputs = internalQuery({
       if (++scanned > ACTIVITY_SCAN) { stopAt = at; break; }
       if (fresh(at, row._creationTime)) {
         const conv = await convOf(row.conversation_id);
-        if (conv) {
+        if (conv && (await typed(conv))) {
           const key = String(conv._id);
           if (!touched.has(key) && touched.size >= SESSIONS_READ) { stopAt = at; break; }
           const t = touched.get(key) ?? { conv, last: 0, typed: [], pin_events: [] };
@@ -651,7 +660,7 @@ export const passInputs = internalQuery({
         if (unfiled.length >= PRIORITY_PASS_CAPS.unfiled) break;
         if (touched.has(String(r.conversation_id))) continue;
         const c = await convOf(r.conversation_id);
-        if (!c || c.priority_id) continue;
+        if (!c || c.priority_id || !(await typed(c))) continue;
         unfiled.push({ id: await names.name(c), title: r.title, last_active: r.at, gist: r.gist });
       }
     }

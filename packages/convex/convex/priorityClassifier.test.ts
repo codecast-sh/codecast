@@ -18,7 +18,7 @@ import { mergePriorities } from "./lib/priorityPass";
 import { parsePriorityPassOutput } from "./lib/priorityPassParse";
 import { ASKS_PER_SESSION, CLASSIFIER_DAILY_USD, PENDING_STALE_MS, RERUN_DELAY_MS, RERUN_MAX, asksNow } from "./lib/priorityClassifierHook";
 import { PRIORITY_CLASSIFIER_SYSTEM, parseClassifierReply, type ClassifierInput } from "./lib/priorityClassifier";
-import { DAY, H, pass, proposal, stubModel, world } from "./priorityPassRun.testkit";
+import { DAY, H, pass, proposal, stubModel, typedIn, world } from "./priorityPassRun.testkit";
 import { applyPlan } from "./priorityPassRun";
 
 setDefaultTimeout(60_000);
@@ -153,7 +153,7 @@ describe("when it asks", () => {
     expect(reruns).toHaveLength(0);
   });
 
-  test("never a role's standing session, a trigger's run, a workflow's run log, its station agent or a Task-tool subagent", async () => {
+  test("never a role's standing session, a trigger's run, a workflow's run log, its station agent or a Task-tool subagent nobody typed in", async () => {
     const w = await classifierWorld();
     model.reply = () => answer("pri-1");
     const machine = await w.t.run(async (ctx) => {
@@ -178,25 +178,44 @@ describe("when it asks", () => {
     expect(await classifications(w)).toHaveLength(0);
   });
 
-  test("a worker another session started is asked about on its own when its parent gave it no placement", async () => {
+  test("a worker nobody typed in is never asked about, a picked card answer is not typing, and once the person types there it is", async () => {
     const w = await classifierWorld();
     model.reply = () => answer("pri-1/s1");
     const { sub, ship } = await w.t.run(async (ctx) => {
       const make = (short_id: string, fields: Record<string, unknown>) =>
         ctx.db.insert("conversations", { user_id: w.ana, agent_type: "claude_code", session_id: short_id, short_id, team_id: w.acme, is_private: false, team_visibility: "full", started_at: 1, updated_at: 1, message_count: 3, status: "active", ...fields } as any);
-      // A role's seat is never placed, so nothing reaches the workers it spawns.
-      const seat = await ctx.db.insert("org_roles", { team_id: w.acme, title: "Prompting lead", created_at: 1 } as any);
-      const lead = await make("jx7lead", { standing_role_id: seat });
       return {
-        sub: await make("jx7sub", { is_subagent: true, parent_conversation_id: lead, spawned_by_conversation_id: lead }),
-        ship: await make("jx7ship", { is_subagent: true, parent_conversation_id: lead, ship_target_key: "task:ct-11" }),
+        sub: await make("jx7sub", { is_subagent: true, parent_conversation_id: w.teamConv, spawned_by_conversation_id: w.teamConv }),
+        ship: await make("jx7ship", { is_subagent: true, parent_conversation_id: w.teamConv, ship_target_key: "task:ct-11" }),
       };
     });
+    const send = async (conv: Id<"conversations">, content: string) => {
+      const at = Date.now();
+      const message = await w.t.run((ctx) => ctx.db.insert("messages", { conversation_id: conv, role: "user", content, timestamp: at } as any));
+      await w.t.mutation(fn.userSends.record, { conversation_id: conv, message_id: message, user_id: w.ana, words: 3, by_person: true, timestamp: at });
+      await drain(w);
+    };
     await title(w, sub, "Retry the flaky grader calls");
+    await pin(w, sub, "Retries in");
     await title(w, ship, "Ship the grader retries");
-    expect(classifierPrompts()).toHaveLength(2);
+    // The person answers a card the ship session posted: an option pick, not typing.
+    await w.t.run(async (ctx) => {
+      const message = await ctx.db.insert("messages", { conversation_id: ship, role: "user", content: "Yes", timestamp: Date.now() } as any);
+      await ctx.db.insert("user_sends", { user_id: w.ana, conversation_id: ship, message_id: message, timestamp: Date.now(), words: 0, text: "Yes", clipped: false, decision: { question: "Merge?", picked: true } } as any);
+    });
+    await pin(w, ship, "Merged");
+    expect(classifierPrompts()).toHaveLength(0);
+    expect(await classifications(w)).toHaveLength(0);
+
+    // An ask queued for the worker before the rule (asked at its title then) stands down without a model call.
+    const queued = await w.t.run((ctx) => ctx.db.insert("priority_classifications", { user_id: w.ana, workspace: w.team, conversation_id: ship, at: Date.now(), trigger: "title", status: "pending", model: "m", held_usd: 0, cost_usd: 0 }));
+    expect(await w.t.query(fn.priorityClassifier.classifierInput, { classification_id: queued })).toEqual({ skip: "nobody typed there" });
+    await w.t.run((ctx) => ctx.db.delete(queued));
+
+    await send(sub, "also cover the timeout path");
+    expect(classifierPrompts()).toHaveLength(1);
     expect(await w.conversation(sub)).toMatchObject({ priority_id: w.grader, priority_step_key: "s1", priority_set_by: "classifier" });
-    expect(await w.conversation(ship)).toMatchObject({ priority_id: w.grader, priority_step_key: "s1", priority_set_by: "classifier" });
+    expect((await w.conversation(ship)).priority_id).toBeUndefined();
   });
 
   test("a session already linked is never asked about", async () => {
@@ -378,10 +397,12 @@ describe("precedence: the person > a known link > the classifier and the pass", 
     const own = await w.t.run(async (ctx) => {
       await ctx.db.patch(w.teamConv, { priority_id: w.grader, priority_step_key: "s1", priority_set_by: "classifier" } as any);
       await ctx.db.patch(w.oldConv, { priority_id: w.grader, priority_set_by: "link" } as any);
-      return ctx.db.insert("conversations", {
+      const free = await ctx.db.insert("conversations", {
         user_id: w.ana, agent_type: "claude_code", session_id: "jx7free", short_id: "jx7free", team_id: w.acme, is_private: false, team_visibility: "full",
         started_at: 1, updated_at: 1, message_count: 3, status: "active", priority_id: w.grader,
       } as any);
+      await typedIn(ctx, free);
+      return free;
     });
     await w.t.mutation(pass.applyPlan, {
       user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m",
@@ -456,7 +477,7 @@ describe("precedence: the person > a known link > the classifier and the pass", 
   });
 });
 
-describe("a fork, spawn worker or handoff takes its parent's strength", () => {
+describe("a fork or handoff takes its parent's strength", () => {
   test("the person's placement or a link becomes a link, the classifier's stays the classifier's, the pass's stays the pass's", async () => {
     const w = await classifierWorld();
     const cases = [["person", "link"], ["link", "link"], ["classifier", "classifier"], ["pass", undefined], [undefined, undefined]] as const;
@@ -475,7 +496,7 @@ describe("a fork, spawn worker or handoff takes its parent's strength", () => {
     }
   });
 
-  test("a workflow's station, or a session under a run log, follows the person's placement only at the pass's strength", async () => {
+  test("a worker, a workflow's station, or a session under a run log inherits nothing, even from the person's placement", async () => {
     const w = await classifierWorld();
     const runRow = await w.t.run((ctx) => ctx.db.insert("workflow_runs", { user_id: w.ana, status: "running", created_at: 1 } as any));
     const make = (ctx: any, short_id: string, fields: Record<string, unknown>) => ctx.db.insert("conversations", {
@@ -487,13 +508,12 @@ describe("a fork, spawn worker or handoff takes its parent's strength", () => {
       const station = await make(ctx, "jx7stn1", { parent_conversation_id: w.teamConv, workflow_run_id: runRow, is_workflow_sub: true });
       const log = await make(ctx, "jx7log1", { workflow_run_id: runRow, is_workflow_primary: true, priority_id: w.grader, priority_step_key: "s1", priority_set_by: "person" });
       const underLog = await make(ctx, "jx7und1", { parent_conversation_id: log });
-      for (const [child, parent] of [[station, w.teamConv], [underLog, log]] as const) expect(await inheritLink(ctx, child, parent, w.ana)).toBe(true);
-      return [station, underLog];
+      const worker = await make(ctx, "jx7wrk1", { parent_conversation_id: w.teamConv, is_subagent: true, spawned_by_conversation_id: w.teamConv });
+      const ship = await make(ctx, "jx7shp1", { parent_conversation_id: w.teamConv, is_subagent: true, ship_target_key: "task:ct-11" });
+      for (const [child, parent] of [[station, w.teamConv], [underLog, log], [worker, w.teamConv], [ship, w.teamConv]] as const) expect(await inheritLink(ctx, child, parent, w.ana)).toBe(false);
+      return [station, underLog, worker, ship];
     });
-    for (const id of kids) {
-      const conv = await w.conversation(id);
-      expect([conv?.priority_id, conv?.priority_step_key, conv?.priority_set_by]).toEqual([w.grader, "s1", undefined]);
-    }
+    for (const id of kids) expect((await w.conversation(id))?.priority_id).toBeUndefined();
   });
 
   test("a fork of a session the pass placed is the pass's to move", async () => {
@@ -505,6 +525,7 @@ describe("a fork, spawn worker or handoff takes its parent's strength", () => {
         started_at: 1, updated_at: 1, message_count: 1, status: "active", parent_conversation_id: w.teamConv,
       } as any);
       await inheritLink(ctx, child, w.teamConv, w.ana);
+      await typedIn(ctx, child);
       return child;
     });
     await w.t.mutation(pass.applyPlan, {
@@ -599,8 +620,15 @@ describe('"new" and the re-run', () => {
           user_id: w.ana, agent_type: "claude_code", session_id: `jx7n${i}`, short_id: `jx7n${i}`, team_id: w.acme, is_private: false, team_visibility: "full",
           started_at: 1, updated_at: 1, message_count: 3, status: "active",
         } as any);
+        await typedIn(ctx, conv);
         await ctx.db.insert("priority_classifications", { user_id: w.ana, workspace: w.team, conversation_id: conv, at: t0 - DAY + i * 60_000, trigger: "title", status: "new", model: "m", held_usd: 0, cost_usd: 0 });
       }
+      // The newest, which nobody typed in (asked before the rule), is never asked again.
+      const idle = await ctx.db.insert("conversations", {
+        user_id: w.ana, agent_type: "claude_code", session_id: "jx7idle", short_id: "jx7idle", team_id: w.acme, is_private: false, team_visibility: "full",
+        started_at: 1, updated_at: 1, message_count: 3, status: "active", is_subagent: true,
+      } as any);
+      await ctx.db.insert("priority_classifications", { user_id: w.ana, workspace: w.team, conversation_id: idle, at: t0 - 60_000, trigger: "title", status: "new", model: "m", held_usd: 0, cost_usd: 0 });
     });
     expect(await w.t.mutation(fn.priorityClassifier.rerun, { user_id: w.ana, workspace: w.team, since: t0 })).toBe(RERUN_MAX);
     const asked = (await classifications(w)).filter((r) => r.trigger === "rerun");
@@ -608,11 +636,12 @@ describe('"new" and the re-run', () => {
     // The five oldest wait for the next re-run.
     const convs = await w.t.run(async (ctx) => Promise.all(asked.map(async (r) => (await ctx.db.get(r.conversation_id))!.short_id)));
     for (const i of [0, 1, 2, 3, 4]) expect(convs).not.toContain(`jx7n${i}`);
+    expect(convs).not.toContain("jx7idle");
   });
 
   test("the calibration replay asks about each session as live would, when live would, against the priorities handed to it, and writes nothing", async () => {
     const w = await classifierWorld();
-    const { role, worker, sub, ship, taskTool } = await w.t.run(async (ctx) => {
+    const { role, worker, sub, ship, taskTool, idle } = await w.t.run(async (ctx) => {
       const seat = await ctx.db.insert("org_roles", { team_id: w.acme, title: "Head of Evals", created_at: 1 } as any);
       const make = (short_id: string, fields: Record<string, unknown>) => ctx.db.insert("conversations", {
         user_id: w.ana, agent_type: "claude_code", session_id: short_id, short_id, title: `Session ${short_id}`, team_id: w.acme, is_private: false, team_visibility: "full",
@@ -622,12 +651,15 @@ describe('"new" and the re-run', () => {
         role: await make("jx7role", { standing_role_id: seat }),
         // A handoff: live asks about it, and it takes its source's placement first.
         worker: await make("jx7work", { handed_off_from_conversation_id: w.teamConv }),
-        // A `cast spawn` subagent: it takes its parent's placement when spawned, and is asked about only when none reached it.
+        // A `cast spawn` subagent the person typed in: it takes nothing from its parent and is asked about on its own.
         sub: await make("jx7sub", { is_subagent: true, parent_conversation_id: w.teamConv, spawned_by_conversation_id: w.teamConv }),
-        // A ship session started with no requester: a spawn.ts subagent with no spawner, which inherits all the same.
+        // A ship session the person typed in: the same.
         ship: await make("jx7ship", { is_subagent: true, parent_conversation_id: w.teamConv, ship_target_key: "task:ct-11" }),
-        // A Task-tool subagent the daemon synced: never asked about and never given a placement.
-        taskTool: await make("jx7task", { is_subagent: true, parent_conversation_id: w.teamConv }),
+        // A Task-tool subagent the daemon synced with the message that started it, and a typed send: no fork, so it
+        // takes nothing from its parent, and is asked about like any session the person typed in.
+        taskTool: await make("jx7task", { is_subagent: true, parent_conversation_id: w.teamConv, parent_message_uuid: "msg-1" }),
+        // A worker nobody typed in, only pinning: never read, asked about or placed.
+        idle: await make("jx7idle", { is_subagent: true, parent_conversation_id: w.teamConv, spawned_by_conversation_id: w.teamConv }),
       };
     });
     await w.send(w.ana, w.teamConv, w.now - 3 * H, "retry the flaky grader calls");
@@ -640,6 +672,7 @@ describe('"new" and the re-run', () => {
     await w.send(w.ana, w.oldConv, w.now - 2 * H, "answer the billing question");
     await w.t.run((ctx) => ctx.db.insert("thread_state_events", { conversation_id: w.oldConv, user_id: w.ana, at: w.now - 1.5 * H, text: "Billing export shipped", status: "working" }));
     await w.send(w.ana, role, w.now - 2 * H, "duty");
+    await w.pin(w.ana, idle, w.now - 2.2 * H, "Worker progress");
     const seeded = [{
       short_id: "pri-1", title: "Grader", summary: "Grader", status: "active", person_pos: null, ai_rank: null, serves: null, last_active_at: 1, sessions: [],
       steps: [step("s1", "Faults under 10%", [{ kind: "task", id: "ct-11" }])],
@@ -651,6 +684,9 @@ describe('"new" and the re-run', () => {
         expect(p).toContain('task ct-11 "Retry flaky grader calls" (in_progress)');
         return answer("pri-1/s1");
       }
+      expect(p).not.toContain("Worker progress");
+      if (p.includes("spawned subagent") || p.includes("ship it")) return answer("pri-1/s1");
+      if (p.includes("task tool subagent")) return answer("new");
       // The later session sees the earlier ones as examples under its milestone.
       expect(p).toContain('sessions: "Session jx7ship"; "Session jx7sub"; "Session jx7work"');
       return answer("new");
@@ -662,8 +698,9 @@ describe('"new" and the re-run', () => {
     expect(r.placements.map((p: any) => [short(p.session), p.choice, p.asks.map((a: any) => a.trigger), short(p.inherited_from ?? null)])).toEqual([
       ["jx7team", { priority: "pri-1", step: "s1" }, ["message"], null],
       ["jx7work", { priority: "pri-1", step: "s1" }, [], "jx7team"],
-      ["jx7sub", { priority: "pri-1", step: "s1" }, [], "jx7team"],
-      ["jx7ship", { priority: "pri-1", step: "s1" }, [], "jx7team"],
+      ["jx7sub", { priority: "pri-1", step: "s1" }, ["message"], null],
+      ["jx7ship", { priority: "pri-1", step: "s1" }, ["message"], null],
+      ["jx7task", "new", ["message"], null],
       ["jx7old", "new", ["message", "pin"], null],
     ]);
     expect(classifierPrompts().filter((p) => p.includes("Billing export shipped"))).toHaveLength(1);
@@ -672,6 +709,26 @@ describe('"new" and the re-run', () => {
     expect(r.cost_usd).toBeGreaterThan(0);
     expect((await w.conversation(w.teamConv))?.priority_id).toBeUndefined();
     expect(await classifications(w)).toHaveLength(0);
+  });
+
+  test("the replay's facts ask nothing of a session before the person first typed there, and nothing of one they never typed in", async () => {
+    const w = await classifierWorld();
+    const idle = await w.t.run((ctx) => ctx.db.insert("conversations", {
+      user_id: w.ana, agent_type: "claude_code", session_id: "jx7idle", short_id: "jx7idle", title: "Worker", team_id: w.acme, is_private: false, team_visibility: "full",
+      started_at: 1, updated_at: 1, message_count: 3, status: "active", is_subagent: true, parent_conversation_id: w.teamConv, spawned_by_conversation_id: w.teamConv,
+    } as any));
+    const fresh = await w.t.run((ctx) => ctx.db.insert("conversations", {
+      user_id: w.ana, agent_type: "claude_code", session_id: "jx7frsh", short_id: "jx7frsh", title: "Fresh", team_id: w.acme, is_private: false, team_visibility: "full",
+      started_at: 1, updated_at: 1, message_count: 3, status: "active",
+    } as any));
+    await w.pin(w.ana, idle, w.now - 3 * H, "Worker progress");
+    await w.pin(w.ana, fresh, w.now - 3 * H, "Agent's first pin");
+    await w.send(w.ana, fresh, w.now - 2 * H, "now look at the grader");
+    const facts = await w.t.query(fn.priorityClassifierEval.evalFacts, {
+      workspace: w.team, tasks: [], until: w.now,
+      sessions: [{ conversation_id: idle, first_at: w.now - 3 * H }, { conversation_id: fresh, first_at: w.now - 3 * H }],
+    });
+    expect(facts.sessions.map((x: any) => [x.title, x.parent, x.asks.map((a: any) => [a.trigger, a.at])])).toEqual([["Fresh", null, [["message", w.now - 2 * H]]]]);
   });
 
   test("measuring a cadence, the replay's facts ask at each typed message in the window and none after it, each seeing the pin as of then", async () => {

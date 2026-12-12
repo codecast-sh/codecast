@@ -77,6 +77,16 @@ export function stubModel(): ModelStub {
  * Ana and Ben in Acme (priorities on); Ana and Carl in Other (off). Ana runs
  * a team session in each team and a personal one; Ben runs one in Acme.
  */
+/**
+ * Marks a session as one its owner typed in (lib/priorityPassSchedule personTyped): a send at t=1, before every window,
+ * with no text, so nothing reads it as a typed message. Priorities read only sessions a person typed in.
+ */
+export async function typedIn(ctx: any, conversation: Id<"conversations">): Promise<void> {
+  const conv = await ctx.db.get(conversation);
+  const message = await ctx.db.insert("messages", { conversation_id: conversation, role: "user", content: "", timestamp: 1 } as any);
+  await ctx.db.insert("user_sends", { user_id: conv.user_id, conversation_id: conversation, message_id: message, timestamp: 1, words: 0, text: "", clipped: false } as any);
+}
+
 export async function world() {
   const t = convexTest(schema, allModules);
   worlds.push(t);
@@ -102,6 +112,7 @@ export async function world() {
     const benConv = await conv(ben, "jx7ben", { team_id: acme, is_private: false, team_visibility: "full" });
     const otherConv = await conv(ana, "jx7othr", { team_id: other, is_private: false, team_visibility: "full" });
     const carlConv = await conv(carl, "jx7carl", { team_id: other, is_private: false, team_visibility: "full" });
+    for (const c of [teamConv, oldConv, personalConv, benConv, otherConv, carlConv]) await typedIn(ctx, c);
     return { ana, ben, carl, acme, other, teamConv, oldConv, personalConv, benConv, otherConv, carlConv };
   });
   const send = (user: Id<"users">, conversation: Id<"conversations">, timestamp: number, text: string) => t.run(async (ctx) => {
@@ -116,7 +127,8 @@ export async function world() {
   const latestRun = async (workspace = team, user = ids.ana) => (await runs(workspace, user)).at(-1);
   const priorities = () => t.run((ctx) => ctx.db.query("priorities").collect());
   const conversation = (id: Id<"conversations">) => t.run((ctx) => ctx.db.get(id));
-  return { t, now, ...ids, team, send, pin, runs, latestRun, priorities, conversation };
+  const typed = (conversation: Id<"conversations">) => t.run((ctx) => typedIn(ctx, conversation));
+  return { t, now, ...ids, team, send, pin, typed, runs, latestRun, priorities, conversation };
 }
 
 export const proposal = (over: Record<string, unknown> = {}) => ({

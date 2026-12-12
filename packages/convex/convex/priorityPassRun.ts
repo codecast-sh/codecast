@@ -25,7 +25,7 @@ import { runModelCall, type CallScope } from "./modelCalls";
 import { modelCallProblem } from "@codecast/shared/contracts/modelCall";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { sessionVisibility, type SessionVisibility } from "./lib/prioritySessionVisibility";
-import { passOn } from "./lib/priorityPassSchedule";
+import { passOn, personTyped } from "./lib/priorityPassSchedule";
 import { askRerun } from "./lib/priorityClassifierHook";
 import { recheckSpentToday } from "./lib/priorityRecheck";
 import { recomputeStepDone, settleStatus } from "./lib/priorityLinks";
@@ -436,15 +436,19 @@ export async function writePlan(
       return findConversationByAnyRefWhere(ctx, ref, (c) => inWorkspace(vis, c, args.user_id, args.workspace), (c) => c._creationTime);
     };
     // A step's new session ref is stored as storedSessionId of the conversation it names, so later reads land on it; one
-    // the row already holds stays as it is, with no read (the input showed stored refs as stored).
-    const storedRefs = new Map<string, Promise<string>>();
+    // the row already holds stays as it is, with no read (the input showed stored refs as stored). A new one naming a
+    // session nobody typed in is left out (personTyped), as that session is never filed.
+    const storedRefs = new Map<string, Promise<string | null>>();
     const storedRef = (ref: string) => {
-      if (!storedRefs.has(ref)) storedRefs.set(ref, conversationOf(ref).then((c) => (c ? storedSessionId(ctx, c) : ref)));
+      if (!storedRefs.has(ref)) storedRefs.set(ref, conversationOf(ref).then(async (c) => (!c ? ref : (await personTyped(ctx, c)) ? storedSessionId(ctx, c) : null)));
       return storedRefs.get(ref)!;
     };
     const sessionRefs = (steps: PriorityStep[]) => new Set(steps.flatMap((st) => st.refs.filter((r) => r.kind === "session").map((r) => r.id)));
     const storeRefs = (steps: PriorityStep[], held: Set<string>) =>
-      Promise.all(steps.map(async (st) => ({ ...st, refs: await Promise.all(st.refs.map(async (r) => (r.kind === "session" && !held.has(r.id) ? { ...r, id: await storedRef(r.id) } : r))) })));
+      Promise.all(steps.map(async (st) => {
+        const refs = await Promise.all(st.refs.map(async (r) => (r.kind === "session" && !held.has(r.id) ? { ...r, id: await storedRef(r.id) } : r)));
+        return { ...st, refs: refs.filter((r): r is PriorityStep["refs"][number] => r.id !== null) };
+      }));
     for (const c of plan.creates) c.steps = await storeRefs(c.steps, new Set());
     for (const u of plan.updates) if (u.patch.steps) u.patch.steps = await storeRefs(u.patch.steps, sessionRefs((await mine(u.short_id))?.steps ?? []));
 
@@ -602,6 +606,8 @@ export async function writePlan(
       const conv = await conversationOf(s.session);
       const priority = await resolve(s.priority);
       if (!conv || !priority || refused(conv, priority)) continue;
+      // Priorities read only the places the person types: a plan never files a session nobody typed in (passInputs reads none, but a ref can name any).
+      if (!(await personTyped(ctx, conv))) continue;
       // A filing across workspaces stands: no pass reads the other workspace's side of it (filedAcrossFrom).
       if (await filedAcrossFrom(ctx, conv, args.workspace)) continue;
       const target: Doc<"priorities"> | null = await ctx.db.get(priority);
