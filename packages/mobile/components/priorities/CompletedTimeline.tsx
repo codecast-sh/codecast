@@ -107,7 +107,7 @@ const Entry = memo(function Entry({ model, critical, days, newest, face, workspa
         {face && <OwnerFace row={row} />}
         <RNView style={styles.headTitle}>
           <TouchableOpacity style={styles.titlePress} onPress={openPriority} accessibilityRole="link" testID={`priorities-completed-open-${row.short_id}`}>
-            <RNText style={styles.title} numberOfLines={2}>{row.title}</RNText>
+            <RNText style={styles.title}>{row.title}</RNText>
           </TouchableOpacity>
           {row.status === 'done' && (
             <RNView style={[styles.pill, { borderColor: closed ? Theme.border : mixColor(green, 40, 'transparent') }]} testID={`priorities-completed-${closed ? 'closed' : 'done'}-${row.short_id}`}>

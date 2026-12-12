@@ -136,9 +136,9 @@ describe('ItemList', () => {
     // A task says when it was made: no status, no "Critical". VoiceOver hears the status its disc draws.
     expect(textOf(one(root, 'priorities-item-meta-ct-1'))).toBe('3d ago');
     expect(one(root, 'priorities-item-open-ct-1').props.accessibilityLabel).toBe('Task ct-1 · Open · 3d ago');
-    // Titles keep to one line.
-    expect(one(root, 'priorities-item-title-s9').props.numberOfLines).toBe(1);
-    expect(one(root, 'priorities-item-title-ct-1').props.numberOfLines).toBe(1);
+    // Titles are whole: never cut to a line count, so a long one wraps.
+    expect(one(root, 'priorities-item-title-s9').props.numberOfLines).toBeUndefined();
+    expect(one(root, 'priorities-item-title-ct-1').props.numberOfLines).toBeUndefined();
   });
 
   test('a session whose change is shipping says where it is, with the inbox\'s Shipping line, and keeps its age', () => {
@@ -148,8 +148,8 @@ describe('ItemList', () => {
       const root = render(<ItemList model={modelOf(row([sess('sh', 'working', { task: 'ct-4' }), sess('w', 'working')]))} now={NOW} own={own} />);
       const line = one(root, 'priorities-item-shipping-sh');
       expect(line.findByType('ShippingStatus' as any).props.activity).toEqual(activity);
-      expect(textOf(line)).toBe('1h ago');
-      expect(byId(root, 'priorities-item-meta-sh')).toHaveLength(0);
+      // Its age stays at the right of the title's first line; the shipping line sits under the title.
+      expect(textOf(one(root, 'priorities-item-meta-sh'))).toBe('1h ago');
       expect(byId(root, 'priorities-item-shipping-w')).toHaveLength(0);
     } finally {
       delete shipping['conv-sh'];
