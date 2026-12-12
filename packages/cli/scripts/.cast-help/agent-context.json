@@ -586,7 +586,7 @@
       "aliases": [
         "agents"
       ],
-      "summary": "Agent definitions and chains: named roles every launch surface runs as\n\nA definition binds a client, a model, an effort, a tool policy and a\nsystem prompt under one name. `cast exec --as reviewer`, `cast spawn --as\nreviewer`, `cast trigger add --as reviewer` and a workflow node's\n`definition=reviewer` all resolve it. Definitions are workspace rows,\nedited here or in Settings > Agent Library, and travel as markdown files\nwith frontmatter (the pi and Claude Code agents/*.md shape).\n\nA chain runs definitions in order; each step's output feeds the next.\n\nExamples:\n  cast agent ls                              # definitions and chains\n  cast agent show reviewer                   # the markdown form\n  cast agent create reviewer --agent codex --model gpt-5.5 --effort high \\\n    --tools Read,Grep,Bash --safe -d \"Reviews a diff\" - <<'EOF'\n  You are a senior reviewer. ...\n  EOF\n  cast agent import ~/.claude/agents/*.md    # bring existing roles in\n  cast agent export reviewer > reviewer.md\n  cast agent rm reviewer\n  cast agent chain create implement --step scout:\"Find code for: {task}\" \\\n    --step planner:\"Plan: {task}\\n{previous}\" --step worker:\"Do it: {previous}\"\n  cast agent run implement \"add retries to the sync loop\"   # = cast exec --chain",
+      "summary": "Agent definitions and chains: named roles every launch surface runs as\n\nA definition binds a client, a model, an effort, a tool policy and a\nsystem prompt under one name. `cast exec --as reviewer`, `cast spawn --as\nreviewer`, `cast trigger add --as reviewer` and a workflow node's\n`definition=reviewer` all resolve it. Definitions are workspace rows,\nedited here or in Settings > Agent Library, and travel as markdown files\nwith frontmatter (the pi and Claude Code agents/*.md shape).\n\nA chain runs definitions in order; each step's output feeds the next.\n\nExamples:\n  cast agent ls                              # definitions and chains\n  cast agent show reviewer                   # the markdown form\n  cast agent create reviewer --agent codex --model gpt-6.2-sol --effort high \\\n    --tools Read,Grep,Bash --safe -d \"Reviews a diff\" - <<'EOF'\n  You are a senior reviewer. ...\n  EOF\n  cast agent import ~/.claude/agents/*.md    # bring existing roles in\n  cast agent export reviewer > reviewer.md\n  cast agent rm reviewer\n  cast agent chain create implement --step scout:\"Find code for: {task}\" \\\n    --step planner:\"Plan: {task}\\n{previous}\" --step worker:\"Do it: {previous}\"\n  cast agent run implement \"add retries to the sync loop\"   # = cast exec --chain",
       "usage": "cast agent [options] [command]",
       "flags": [
         {
@@ -38712,7 +38712,7 @@
         },
         {
           "flags": "--model <name>",
-          "description": "Model option key (opus, sonnet, gpt-5.4, …)",
+          "description": "Model option key (opus, sonnet, gpt-6.2-sol, …)",
           "type": "value",
           "long": "--model"
         },

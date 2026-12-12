@@ -662,7 +662,7 @@ A chain runs definitions in order; each step's output feeds the next.
 Examples:
   cast agent ls                              # definitions and chains
   cast agent show reviewer                   # the markdown form
-  cast agent create reviewer --agent codex --model gpt-5.5 --effort high \\
+  cast agent create reviewer --agent codex --model gpt-6.2-sol --effort high \\
     --tools Read,Grep,Bash --safe -d "Reviews a diff" - <<'EOF'
   You are a senior reviewer. ...
   EOF
