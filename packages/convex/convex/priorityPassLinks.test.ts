@@ -393,6 +393,28 @@ describe("what the pass never re-tiers", () => {
     expect(await w.t.run((ctx) => ctx.db.query("tasks").filter((q) => q.eq(q.field("source"), "priority_pass")).collect())).toEqual([]);
   });
 
+  test("a task another priority holds past the input's window is neither linked nor tiered: a set-aside priority's 61st-newest ref, a person's ref on an active one", async () => {
+    const w = await world();
+    await task(w, "ct-101", { priority: "medium" });
+    await task(w, "ct-102", { priority: "medium" });
+    await w.t.run(async (ctx) => {
+      const base = { user_id: w.ana, workspace: w.team, summary: "", first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 };
+      // Sixty newer links after each held one: the pass's input shows only the newest.
+      const newer = (from: number) => Array.from({ length: 60 }, (_, i) => ({ kind: "task", id: `ct-${from + i}`, by: "pass" }));
+      await ctx.db.insert("priorities", { ...base, short_id: "pri-1", title: "Shelved", status: "set_aside", refs: [{ kind: "task", id: "ct-101", by: "pass" }, ...newer(1000)] } as any);
+      await ctx.db.insert("priorities", { ...base, short_id: "pri-2", title: "Live", status: "active", ai_rank: 1 } as any);
+      await ctx.db.insert("priorities", { ...base, short_id: "pri-3", title: "Chosen", status: "active", ai_rank: 2, refs: [{ kind: "task", id: "ct-102", by: "person" }, ...newer(2000)] } as any);
+    });
+    const plan: MergePlan = {
+      creates: [], updates: [], merges: [], sessions: [], unmap: [], notes: [], rewritten: [],
+      links: [{ priority: "pri-2", tasks: [{ id: "ct-101", critical: true }, { id: "ct-102", critical: true }], plans: [], new_tasks: [] }],
+    };
+    await w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m", plan });
+    const live = (await w.t.run((ctx) => ctx.db.query("priorities").withIndex("by_short_id", (q) => q.eq("short_id", "pri-2")).first()))!;
+    expect(live.refs ?? []).toEqual([]);
+    expect([(await taskRow(w, "ct-101")).priority, (await taskRow(w, "ct-102")).priority]).toEqual(["medium", "medium"]);
+  });
+
   test("`cast task create -p high` from a person's terminal is the person's choice; from a session it is the agent's", async () => {
     const w = await world();
     const token = "cc_test_terminal_create";

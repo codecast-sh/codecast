@@ -27,16 +27,13 @@ import { parseWorkspaceKey } from "./lib/accessKeys";
 import { sessionVisibility, type SessionVisibility } from "./lib/prioritySessionVisibility";
 import { passOn, personTyped } from "./lib/priorityPassSchedule";
 import { askRerun } from "./lib/priorityClassifierHook";
-import { addRefs, linkedTasks, refsOf, settleStatus } from "./lib/priorityLinks";
-import { passMayTier, tierPriority } from "./lib/priorityTaskTier";
-import { patchTask } from "./lib/taskWrite";
-import { bySystem, recordTaskChange } from "./lib/taskHistory";
-import { createTaskAs } from "./tasks";
+import { addRefs, refsOf, settleStatus } from "./lib/priorityLinks";
 import { appendCallItems, callIdOf, type StoredCallItem } from "./lib/priorityCallItems";
-import { PRIORITY_PASS_CAPS, PRIORITY_PASS_MODEL, mergePriorities, priorityPassRequest, sameTitle, unfiledGist, type MergePlan, type PriorityLinks, type PriorityPassInput, type PriorityWrite } from "./lib/priorityPass";
+import { PRIORITY_PASS_CAPS, PRIORITY_PASS_MODEL, mergePriorities, priorityPassRequest, unfiledGist, type MergePlan, type PriorityPassInput, type PriorityWrite } from "./lib/priorityPass";
 import { moveMergedSessionsNow, sessionMover } from "./priorityPassSessions";
+import { heldElsewhere, writeLinks } from "./priorityPassLinkWrite";
 import { parsePriorityPassOutput } from "./lib/priorityPassParse";
-import { PRIORITY_NEW_TASKS_MAX, personHeld, type PriorityLinkRef } from "@codecast/shared/contracts/priorities";
+import { personHeld } from "@codecast/shared/contracts/priorities";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { DAY, LATE_MARGIN_MS, MINUTE, RESERVATION_TTL_MS, cursorFor, filedAcrossFrom, firstAfter, inWorkspace, strayFrom, recentRuns, type PassInputs } from "./priorityPassInputs";
 
@@ -416,58 +413,6 @@ function currentShape(plan: any): MergePlan {
   };
 }
 
-/** The workspace a new task goes to, as createTaskAs names it. */
-function taskWorkspace(workspace: string): { workspace: "team"; team_id: Id<"teams"> } | { workspace: "personal" } {
-  const ws = parseWorkspaceKey(workspace);
-  return ws?.type === "team" ? { workspace: "team", team_id: ws.teamId } : { workspace: "personal" };
-}
-
-/**
- * One priority's links from a pass (lib/priorityPass linkWork): its tasks and
- * plans in its workspace as refs by "pass" (one already there keeps who linked
- * it), each task's own priority (done ones too, never a canceled one) set by
- * the tier the reply gave it where the pass may (lib/priorityTaskTier
- * passMayTier), and the new tasks, made for the
- * person, high when critical and medium otherwise, unless the priority holds a
- * task with that title already. Never a task's title, description or status.
- * Then its linked tasks settle its status. Nothing for a priority the person
- * holds (personHeld), and no new task for one they snoozed or one that is
- * done (the pass's done too). Returns how many
- * tasks it made.
- */
-async function writeLinks(ctx: MutationCtx, userId: Id<"users">, priorityId: Id<"priorities"> | null, links: PriorityLinks): Promise<number> {
-  const row: Doc<"priorities"> | null = priorityId ? await ctx.db.get(priorityId) : null;
-  if (!row || row.status === "merged" || personHeld(row)) return 0;
-  const refs: PriorityLinkRef[] = [];
-  const have = new Set((await linkedTasks(ctx, row)).map((t) => sameTitle(t.title)));
-  for (const { id, critical } of links.tasks) {
-    const task: Doc<"tasks"> | null = await ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", id)).first();
-    if (!task || task.workspace !== row.workspace) continue;
-    refs.push({ kind: "task", id, by: "pass" });
-    have.add(sameTitle(task.title));
-    const priority = tierPriority(task.priority, critical);
-    if (!priority || task.status === "dropped" || !(await passMayTier(ctx, task, row.user_id))) continue;
-    await patchTask(ctx, task, { priority, updated_at: Date.now() });
-    await recordTaskChange(ctx, task._id, bySystem, [["priority", task.priority, priority]]);
-  }
-  for (const id of links.plans) {
-    const plan: Doc<"plans"> | null = await ctx.db.query("plans").withIndex("by_short_id", (q: any) => q.eq("short_id", id)).first();
-    if (plan && plan.workspace === row.workspace) refs.push({ kind: "plan", id, by: "pass" });
-  }
-  let made = 0;
-  // No new task for one asleep, nor one done: work past done is a new priority.
-  const closed = (row.snoozed_until ?? 0) > Date.now() || row.status === "done";
-  for (const t of closed ? [] : links.new_tasks.slice(0, PRIORITY_NEW_TASKS_MAX)) {
-    if (have.has(sameTitle(t.title))) continue;
-    have.add(sameTitle(t.title));
-    const { short_id } = await createTaskAs(ctx, userId, { title: t.title, priority: t.critical ? "high" : "medium", assignee: "me", ...taskWorkspace(row.workspace) }, { source: "priority_pass" });
-    refs.push({ kind: "task", id: short_id, by: "pass" });
-    made++;
-  }
-  if (!(await addRefs(ctx, row._id, refs))) await settleStatus(ctx, row._id);
-  return made;
-}
-
 /**
  * A plan's writes (applyPlan's, and an answered priority card's through
  * lib/priorityCardApply), with no run bookkeeping: the checks against the rows
@@ -624,8 +569,9 @@ export async function writePlan(
       await ctx.db.patch(row._id, { refs: kept, updated_at: now });
       await settleStatus(ctx, row._id);
     }
+    const held = plan.links?.length ? await heldElsewhere(ctx, args.user_id, args.workspace) : new Map<string, Id<"priorities">>();
     for (const l of plan.links ?? []) {
-      const made = await writeLinks(ctx, args.user_id, await resolve(l.priority), l);
+      const made = await writeLinks(ctx, args.user_id, await resolve(l.priority), l, held);
       if (made) counts.new_tasks = (counts.new_tasks ?? 0) + made;
     }
 
