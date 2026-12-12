@@ -92,7 +92,8 @@ const { mergeAgentDock, placeAgentDock } = require("./agentDock");
 const { createOsPermissions, loadNotificationsAddon } = require("./osPermissions");
 const { createComputerPermissions } = require("./computerPermissions");
 const { createDaemonSetup } = require("./daemonSetup");
-const { createShellAuthority, originOf, trustedShellUrl, installShellCapabilities, shellOrigins, localDevCertVerifier, LOCAL_DEV_URL, LOCAL_DEV_FLAG } = require("./shellAuthority");
+const { createShellAuthority, originOf, trustedShellUrl, installShellCapabilities, shellOrigins, localDevCertVerifier, LOCAL_DEV_URL, LOCAL_DEV_FLAG, CUSTOM_SERVER_FLAG } = require("./shellAuthority");
+const { resolveServer, createServerSwitch } = require("./customServer");
 const { createSettingsFile } = require("./settingsFile");
 const { createEditUndo } = require("./editUndo");
 const { createMenuKeys } = require("./menuKeys");
@@ -152,9 +153,25 @@ const LOCAL_DEV_ALLOWED = !app.isPackaged || loadFullSettings().localDev === tru
 if (LOCAL_DEV_ALLOWED) process.env[LOCAL_DEV_FLAG] = "1";
 else delete process.env[LOCAL_DEV_FLAG];
 // Env is sticky across restarts: the last toggled choice is persisted in
-// settings.json (see toggleEnvironment). An explicit CODECAST_URL still wins.
-const BASE_URL =
-  process.env.CODECAST_URL || (LOCAL_DEV_ALLOWED && loadFullSettings().env === "local" ? LOCAL_URL : PROD_URL);
+// settings.json (see toggleEnvironment), and so is a self-hosted server chosen
+// in the app menu (customServer.js). An explicit CODECAST_URL still wins.
+const { baseUrl: BASE_URL, customServer: CUSTOM_SERVER } = resolveServer({
+  envUrl: process.env.CODECAST_URL,
+  localDev: LOCAL_DEV_ALLOWED,
+  settings: loadFullSettings(),
+});
+if (CUSTOM_SERVER) process.env[CUSTOM_SERVER_FLAG] = CUSTOM_SERVER;
+else delete process.env[CUSTOM_SERVER_FLAG];
+// Codecast > Use Another Server… and Use codecast.sh: the only way to set a
+// self-hosted server, since its origin gets the bridge.
+const serverSwitch = createServerSwitch({
+  BrowserWindow,
+  dialog,
+  settings: settingsFile,
+  relaunch: () => { app.relaunch(); app.exit(0); },
+  current: CUSTOM_SERVER,
+  envUrl: process.env.CODECAST_URL,
+});
 const SHELL_ORIGINS = shellOrigins({ localDev: LOCAL_DEV_ALLOWED, baseUrl: BASE_URL });
 
 // local.codecast.sh resolves to 127.0.0.1 and is served with a locally
@@ -3228,6 +3245,8 @@ function buildAppMenu() {
         { label: "Check for Updates…", click: () => checkForDesktopUpdate({ manual: true }) },
         { type: "separator" },
         { label: "Settings…", accelerator: menuKeys.accelerator("ui.openSettings", "CommandOrControl+,"), click: () => navigateMain("/settings") },
+        { label: "Use Another Server…", click: () => serverSwitch.choose() },
+        ...(CUSTOM_SERVER ? [{ label: "Use codecast.sh", click: () => serverSwitch.reset() }] : []),
         { type: "separator" },
         { role: "services" },
         { type: "separator" },
