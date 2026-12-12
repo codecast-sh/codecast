@@ -47,7 +47,7 @@ export async function heldElsewhere(ctx: MutationCtx, userId: Id<"users">, works
 /**
  * One priority's links from a pass (lib/priorityPass linkWork): its tasks and
  * plans in its workspace as refs by "pass" (one already there keeps who linked
- * it), each task's own priority (done ones too, never a canceled one) set by
+ * it), each open task's own priority set by
  * the tier the reply gave it where the pass may (lib/priorityTaskTier
  * passMayTier), and the new tasks, made for the
  * person, high when critical and medium otherwise, unless the priority holds a
@@ -77,7 +77,8 @@ export async function writeLinks(ctx: MutationCtx, userId: Id<"users">, priority
     refs.push({ kind: "task", id, by: "pass" });
     have.add(sameTitle(task.title));
     const priority = tierPriority(task.priority, critical);
-    if (!priority || task.status === "dropped" || !(await passMayTier(ctx, task, row.user_id))) continue;
+    // Only an open task: re-tiering a closed one rewrites its record and can move its priority's finish time.
+    if (!priority || task.status === "done" || task.status === "dropped" || !(await passMayTier(ctx, task, row.user_id))) continue;
     await patchTask(ctx, task, { priority, updated_at: Date.now() });
     await recordTaskChange(ctx, task._id, bySystem, [["priority", task.priority, priority]]);
   }

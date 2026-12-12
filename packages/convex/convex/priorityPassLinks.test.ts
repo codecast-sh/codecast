@@ -29,7 +29,7 @@ const taskRow = (w: World, short_id: string) => w.t.run(async (ctx) => (await ct
 const run = (w: World) => w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team });
 
 describe("what the pass links", () => {
-  test("links the tasks and plans the reply names, tiers each task no person chose (done ones too), and makes the new tasks for the person", async () => {
+  test("links the tasks and plans the reply names, tiers each open task no person chose, and makes the new tasks for the person", async () => {
     const w = await world();
     await task(w, "ct-101", { title: "Fix the grader" });
     // Made by the person: its priority is theirs.
@@ -38,7 +38,7 @@ describe("what the pass links", () => {
     const ct3 = await task(w, "ct-103", { priority: "high" });
     // An agent made it and its agent set its priority from a session: a default the pass may change.
     const ct4 = await task(w, "ct-104", { priority: "urgent" });
-    // Done: the pass tiers it too (the result is in place when its critical tasks are done), never its status.
+    // Done: the pass links it but never re-tiers it, which would rewrite a closed record and could move its priority's finish time.
     await task(w, "ct-105", { status: "done", closed_at: 1 });
     await w.t.run(async (ctx) => {
       await ctx.db.insert("task_history", { task_id: ct3, user_id: w.ana, actor_type: "user", action: "updated", field: "priority", old_value: "medium", new_value: "high", created_at: 2 });
@@ -71,12 +71,12 @@ describe("what the pass links", () => {
     expect((await taskRow(w, "ct-102")).priority).toBe("medium");
     expect((await taskRow(w, "ct-103")).priority).toBe("high");
     expect((await taskRow(w, "ct-104")).priority).toBe("medium");
-    expect(await taskRow(w, "ct-105")).toMatchObject({ priority: "high", status: "done" });
+    expect(await taskRow(w, "ct-105")).toMatchObject({ priority: "medium", status: "done", updated_at: 1 });
     // The pass's tier is recorded as the system's, so it never reads as a person's choice.
     const history = await w.t.run((ctx) => ctx.db.query("task_history").filter((q) => q.eq(q.field("field"), "priority")).collect());
-    expect(history.filter((h) => h.actor_type === "system").map((h) => [h.new_value])).toEqual([["high"], ["medium"], ["high"]]);
-    // Its critical tasks (ct-101, ct-103, ct-105 done, and the new one) settle it.
-    expect(p).toMatchObject({ status: "active", critical_done: 1, critical_total: 4 });
+    expect(history.filter((h) => h.actor_type === "system").map((h) => [h.new_value])).toEqual([["high"], ["medium"]]);
+    // Its critical tasks (ct-101, ct-103 and the new one) settle it.
+    expect(p).toMatchObject({ status: "active", critical_done: 0, critical_total: 3 });
     expect((await w.runs()).at(-1)).toMatchObject({ status: "ok", counts: { created: 1, new_tasks: 1 } });
 
     // A re-run proposing the same work makes nothing twice.
