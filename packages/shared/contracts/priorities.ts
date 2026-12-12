@@ -255,6 +255,8 @@ export type PriorityTaskItem = PriorityItemBase & {
   critical: boolean;
   /** When it was made: its row says how long ago. */
   created_at: number;
+  /** When it closed (done or dropped): its day on the Completed timeline. Absent from rows cached before it was sent: they fall back to last_active_at, its last update. */
+  closed_at?: number | null;
   by: PriorityLinkBy;
 };
 
