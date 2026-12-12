@@ -251,6 +251,28 @@ describe("what it reads", () => {
     expect(prompt.indexOf("Trusted evals")).toBeLessThan(prompt.indexOf("Simple deploys"));
   });
 
+  test("a priority shows at most 12 of its tasks: every open one first, newest first, then its newest done", async () => {
+    const w = await classifierWorld();
+    await w.t.run(async (ctx: any) => {
+      const refs = [{ kind: "task", id: "ct-11", by: "pass" }];
+      const task = async (short_id: string, status: string, at: number) => {
+        await ctx.db.insert("tasks", { short_id, title: `Task ${short_id}`, status, workspace: w.team, user_id: w.ana, created_at: at, updated_at: at, ...(status === "done" ? { closed_at: at } : {}) });
+        refs.push({ kind: "task", id: short_id, by: "pass" });
+      };
+      // Twenty done tasks closed one an hour apart, then three open ones made long ago, after ct-11.
+      for (let i = 0; i < 20; i++) await task(`ct-${100 + i}`, "done", w.now - (20 - i) * H);
+      for (let i = 0; i < 3; i++) await task(`ct-${200 + i}`, "open", 2 + i);
+      await ctx.db.patch(w.grader, { refs });
+    });
+    let prompt = "";
+    model.reply = (p) => ((prompt = p), answer("new"));
+    await title(w, w.teamConv, "Retry the flaky grader");
+    const block = prompt.slice(prompt.indexOf('pri-1 "Trusted evals"'), prompt.indexOf('pri-2 "Simple deploys"'));
+    const shown = [...block.matchAll(/task (ct-\d+)/g)].map((m) => m[1]);
+    // Four open (ct-11, made first, last of them), then the eight newest done.
+    expect(shown).toEqual(["ct-202", "ct-201", "ct-200", "ct-11", "ct-119", "ct-118", "ct-117", "ct-116", "ct-115", "ct-114", "ct-113", "ct-112"]);
+  });
+
   test("a session is filed onto the best fit in any of the person's workspaces, marked across only when that is another than its own", async () => {
     const w = await classifierWorld();
     model.reply = () => answer("pri-3");
