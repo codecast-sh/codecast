@@ -21,7 +21,7 @@ import { usePriorities, usePriorityWrites } from "../../hooks/usePriorities";
 import { milestoneLinksOf, priorityHref, rankProvenance, snoozePresets, type PriorityWrites } from "../../lib/priorities";
 import type { SessionLine } from "../../lib/priorityList";
 import { isSleeping } from "../../lib/priorityFilters";
-import { openBrainstorm } from "../../lib/priorityBrainstorm";
+import { brainstormPrompt } from "../../lib/priorityBrainstorm";
 import { cn } from "../../lib/utils";
 import { workspaceDisplayName, workspaceRefOf } from "../../lib/workspaceScope";
 import { useInboxStore } from "../../store/inboxStore";
@@ -96,6 +96,10 @@ function LazyMenu({ button, children, onOpenChange }: { button: ReactElement<But
     onKeyDown: (e) => { if (e.key === "Enter" || e.key === " " || e.key === "ArrowDown") openNow(e); },
   });
 }
+
+/** Brainstorm on web: the docked new-session composer, prefilled, so the page stays usable beside it. */
+export const openBrainstorm = (row: Pick<PriorityRow, "short_id">, stepKey?: string) =>
+  useInboxStore.getState().openCompose(brainstormPrompt(row, stepKey), undefined, { dock: true });
 
 const copyLink = (shortId: string) => {
   void navigator.clipboard?.writeText(window.location.origin + priorityHref(shortId));

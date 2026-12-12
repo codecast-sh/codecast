@@ -37,8 +37,7 @@ import { LIST_DAYS, lastDays, localDayKey } from "../../lib/priorityList";
 import { DayStrip } from "./parts";
 import { Milestones, PriorityTitleInput } from "./PriorityBlock";
 import { OwnerFace } from "./PriorityRef";
-import { PriorityMenu } from "./controls";
-import { openBrainstorm } from "../../lib/priorityBrainstorm";
+import { PriorityMenu, openBrainstorm } from "./controls";
 import { usePriorityWrites } from "../../hooks/usePriorities";
 
 const api = _api as any;
