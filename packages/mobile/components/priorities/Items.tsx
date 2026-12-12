@@ -8,9 +8,10 @@
 // making), a plan its progress: the mark carries the state. A session whose
 // change is shipping says where the change is instead, as the inbox's
 // Shipping section does (inbox/ActivityLine ShippingStatus). On the list a
-// row draws its first few open items (`limit`), then one fold line, "15
-// more, 4 done, 6 low priority": "N more" opens its screen, the counts open
-// those items in place; a session is never folded. A priority's screen (`page`) folds
+// row draws its first few open items (`limit`, LIST_ITEMS: every session that
+// needs you, however many, then the rest to the limit; web shownItems), then
+// one fold line, "15 more, 4 done, 6 low priority": "N more" opens its
+// screen, the counts open those items in place. A priority's screen (`page`) folds
 // nothing: every open item, then its low-priority tasks as quiet lines, then
 // its completed items drawn as the Completed timeline (timelineParts). A
 // session's ⋯ holds Not this priority and Move to… for whoever may move it.
