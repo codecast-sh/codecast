@@ -2,11 +2,12 @@
 // live sessions the viewer started on teammates' priorities (web's
 // lib/priorityGlance helpingOn), one 44pt row each: the session's mark in
 // the rank column, then its priority's owner's face, the priority and the
-// milestone. A row opens the session's screen (its target, as a milestone's
-// session row does). Its label ends with the word its mark says. The first
+// session. A row opens the session's screen (its target, as its item line
+// does). Its label ends with the word its mark says. The first
 // HELPING_SHOWN rows show (the order puts the ones that need the viewer
 // first); "+n more" opens the rest, for this visit only.
 import { memo, useState } from 'react';
+import { useRouter } from 'expo-router';
 import { StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, themedStyles } from '@/constants/Theme';
@@ -14,12 +15,12 @@ import { helpingTitle, type HelpingItem } from '@codecast/web/lib/priorityGlance
 import { sessionRowStatus } from '@codecast/web/lib/priorityList';
 import { HELPING_SHOWN } from '@codecast/web/components/priorities/glance';
 import { SessionStatusMark } from '@/components/marks';
-import { usePriorityActs } from '@/components/priorities/MilestoneMark';
+import { itemRoute, itemTitle } from '@/lib/prioritiesList';
 import { OwnerFace } from '@/components/priorities/PrioritiesToolbar';
 
 /** Memoized: the list re-renders on every key typed in its search with the same items. */
 export const HelpingOn = memo(function HelpingOn({ items }: { items: HelpingItem[] }) {
-  const { openSession } = usePriorityActs();
+  const router = useRouter();
   const [all, setAll] = useState(false);
   if (!items.length) return null;
   const more = items.length - HELPING_SHOWN;
@@ -33,8 +34,8 @@ export const HelpingOn = memo(function HelpingOn({ items }: { items: HelpingItem
       </RNView>
       {shown.map((item) => (
         <TouchableOpacity
-          key={item.session.conversation_id}
-          onPress={() => openSession(item.session)}
+          key={item.session.id}
+          onPress={() => { const route = itemRoute(item.session); if (route) router.push(route as never); }}
           style={styles.row}
           activeOpacity={0.6}
           accessibilityRole="link"
@@ -46,7 +47,7 @@ export const HelpingOn = memo(function HelpingOn({ items }: { items: HelpingItem
           <RNText numberOfLines={1} style={styles.text}>
             <RNText style={styles.priority}>{item.row.title}</RNText>
             <RNText style={styles.dot}>{'  ·  '}</RNText>
-            <RNText style={styles.milestone}>{item.step.title}</RNText>
+            <RNText style={styles.session}>{itemTitle(item.session)}</RNText>
           </RNText>
         </TouchableOpacity>
       ))}
@@ -79,5 +80,5 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   text: { flex: 1, minWidth: 0, fontSize: 13.5, lineHeight: 18 },
   priority: { color: Theme.text },
   dot: { color: Theme.textDim },
-  milestone: { color: Theme.textMuted },
+  session: { color: Theme.textMuted },
 }));

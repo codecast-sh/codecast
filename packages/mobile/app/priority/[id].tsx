@@ -1,5 +1,6 @@
 // A priority on the phone (`pri-N`), the list's row made bigger as web's
 // priority page is: its title whole, ten days of typing across the screen
+<<<<<<< ours
 // with the day under each, its plan once, then its milestones in one list by
 // state with no Done or Polish sections, every one expanded to what it is
 // connected to and its sessions unfolded (components/priorities/PriorityParts
@@ -10,9 +11,30 @@
 // (web hooks/usePriorityDetail); the workspace list's row paints until the
 // detail lands. The model is web's lib/priorityList, so states and order
 // match web.
+||||||| base
+// with the day under each, its plan once, then its milestones in one list by
+// state with no Done or Polish sections, every one expanded to what it is
+// connected to and its sessions unfolded (components/priorities/PriorityParts
+// Milestones `expand`), and the owner's corrections to the
+// pass. The header carries Share and the priority's ⋯ (Rename, the moves,
+// Correct…, Copy pri-N). Store-fed: priorities.show feeds priorityDetails
+// (web hooks/usePriorityDetail); the workspace list's row paints until the
+// detail lands. The model is web's lib/priorityList, so states and order
+// match web.
+=======
+// with the day under each, then every item (its sessions, tasks and plans,
+// best first, the done ones folded under "N done";
+// components/priorities/Items), and the owner's corrections to the pass. The
+// header carries Share and the priority's ⋯ (Rename, the moves, Correct…,
+// Copy pri-N). Store-fed: priorities.show feeds priorityDetails (web
+// hooks/usePriorityDetail), which holds the full items where the list row's
+// are partial; the workspace list's row paints until the detail lands, and
+// the store's task rows are laid over it (web lib/priorityDetail). The model
+// is web's lib/priorityList, so states and order match web.
+>>>>>>> theirs
 import { useCallback, useMemo } from 'react';
 import { ScrollView, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import Feather from '@expo/vector-icons/Feather';
 import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, Spacing, themedStyles, useTheme } from '@/constants/Theme';
@@ -21,14 +43,15 @@ import { effectivePriorityOrder, type PriorityHistory, type PriorityRow } from '
 import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { useWorkspaceCollection } from '@codecast/web/hooks/useWorkspaceCollection';
-import { linkedPrRefs, linkedSessionIds, usePriorityLookups, usePriorityModel } from '@codecast/web/hooks/usePriorityModels';
+import { usePriorityModel } from '@codecast/web/hooks/usePriorityModels';
 import { LIST_DAYS, lastDays, localDayKey } from '@codecast/web/lib/priorityList';
 import { prioritySig } from '@codecast/web/lib/priorities';
 import { rowBadge } from '@/lib/prioritiesList';
 import { usePriorityDetail, useSyncPriorityDetail } from '@codecast/web/hooks/usePriorityDetail';
 import type { PriorityView } from '@codecast/web/lib/priorityDetail';
 import { ObjectHeader, ObjectMissing, SectionLabel, objectStyles } from '@/components/objects/ObjectParts';
-import { DayStrip, Milestones, PendingMark, priorityMenuSheet, type OwnOf } from '@/components/priorities/PriorityParts';
+import { DayStrip, PendingMark, priorityMenuSheet, type OwnOf } from '@/components/priorities/PriorityParts';
+import { ItemList } from '@/components/priorities/Items';
 
 const api = _api as any;
 
@@ -63,8 +86,6 @@ export default function PriorityScreen() {
 }
 
 function PriorityBody({ row }: { row: PriorityView }) {
-  const Theme = useTheme();
-  const router = useRouter();
   const now = useCoarseNow(30_000);
   const days = useMemo(() => lastDays(LIST_DAYS, now), [now]);
   const todayIndex = days.indexOf(localDayKey(now));
@@ -77,15 +98,20 @@ function PriorityBody({ row }: { row: PriorityView }) {
   ).data as PriorityHistory | undefined;
   // Needs you exactly when the phone's own inbox files a session under Needs You.
   const model = usePriorityModel(row, history, days, 'phone');
-  const linked = useMemo(() => ({ ids: linkedSessionIds([row]), prs: linkedPrRefs([row]) }), [row]);
-  const lookups = usePriorityLookups(linked.ids, linked.prs, [row.workspace]);
   // The owner's active priorities in this workspace, from the list the store holds: where a move, a merge or a session can go.
   const listed = useWorkspaceCollection<PriorityRow>('priorities', prioritySig);
   const own = useCallback<OwnOf>((r) => effectivePriorityOrder(listed.filter((x) => x.mine && x.workspace === r.workspace && x.status === 'active')), [listed]);
   const menu = priorityMenuSheet(row, own).items.filter((i) => i.label !== 'Copy link');
+<<<<<<< ours
   const pending = row.correction_pending && !model.milestones.some((m) => m.correctionPending);
   const badge = rowBadge(row, now);
   const plan = model.plan;
+||||||| base
+  const pending = row.correction_pending && !model.milestones.some((m) => m.correctionPending);
+  const plan = model.plan;
+=======
+  const pending = row.correction_pending;
+>>>>>>> theirs
 
   return (
     <>
@@ -101,33 +127,22 @@ function PriorityBody({ row }: { row: PriorityView }) {
 
         <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={Math.max(1, ...model.counts)} page />
 
-        {plan && (
-          <TouchableOpacity style={styles.plan} onPress={() => router.push(`/plan/${plan.short_id}` as never)} activeOpacity={0.6} accessibilityRole="link" testID="priority-plan">
-            <Feather name="map" size={14} color={Theme.textDim} />
-            <RNText style={styles.planTitle} numberOfLines={2}>{plan.title}</RNText>
-            <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.dim}>{plan.done}/{plan.total}</RNText>
-          </TouchableOpacity>
-        )}
-
-        <RNView style={styles.milestones}>
-          <Milestones model={model} now={now} lookups={lookups} own={own} expand />
+        <RNView style={styles.items}>
+          <ItemList model={model} now={now} own={own} />
         </RNView>
 
         {row.corrections.length > 0 && (
           <RNView style={objectStyles.section} testID="priority-corrections">
             <SectionLabel>Corrections</SectionLabel>
             <RNView style={objectStyles.list}>
-              {row.corrections.map((c) => {
-                const about = c.step_key ? row.steps.find((s) => s.key === c.step_key)?.title : null;
-                return (
-                  <RNView key={c._id} style={styles.correction}>
-                    <RNText style={styles.correctionText}>{c.text}</RNText>
-                    <RNText style={styles.dim} numberOfLines={1}>
-                      {c.status === 'pending' ? 'Waits for the next pass' : 'Applied'} · {shortDate(c.created_at)}{about ? ` · ${about}` : ''}
-                    </RNText>
-                  </RNView>
-                );
-              })}
+              {row.corrections.map((c) => (
+                <RNView key={c._id} style={styles.correction}>
+                  <RNText style={styles.correctionText}>{c.text}</RNText>
+                  <RNText style={styles.dim} numberOfLines={1}>
+                    {c.status === 'pending' ? 'Waits for the next pass' : 'Applied'} · {shortDate(c.created_at)}
+                  </RNText>
+                </RNView>
+              ))}
             </RNView>
           </RNView>
         )}
@@ -144,9 +159,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   title: { marginBottom: Spacing.md },
   badges: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: -6, marginBottom: Spacing.md },
   dim: { fontSize: 12, color: Theme.textMuted, fontVariant: ['tabular-nums'] },
-  plan: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44, marginTop: Spacing.md },
-  planTitle: { flex: 1, fontSize: 14, color: Theme.text, lineHeight: 19 },
-  milestones: { marginTop: Spacing.sm, marginLeft: -8 },
+  items: { marginTop: Spacing.md },
   correction: { gap: 2, paddingHorizontal: Spacing.md, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Theme.bgHighlight },
   correctionText: { fontSize: 14.5, color: Theme.text, lineHeight: 20 },
 }));
