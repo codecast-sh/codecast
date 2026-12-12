@@ -5,8 +5,8 @@ import { Stage, t } from "../../../blog/figureKit";
 import { Box, Label, Sheet } from "../figureParts";
 
 /**
- * Figures for the orchestration guide. The review verdicts, round limits and
- * critic sweep are the /orchestrate skill's (packages/cli/orchestration).
+ * Figures for the orchestration guide. The check verdicts, round limits and
+ * final check are the /orchestrate skill's (packages/cli/orchestration).
  */
 
 // ─── Waves through a dependency graph ──────────────────────────────────────
@@ -70,7 +70,7 @@ export function WavesFigure() {
                 </g>
               );
             })}
-            <Label x={40} y={262} lines={["One implementer agent per running task, a few at a time.", "A task starts the moment every task it depends on is done."]} ink="base01" size={10.5} className="bj-fade" style={t(5.6)} />
+            <Label x={40} y={262} lines={["One implementer agent per sizeable task, a few at a time.", "A task starts the moment every task it depends on is done."]} ink="base01" size={10.5} className="bj-fade" style={t(5.6)} />
           </>
         )}
       </Sheet>
@@ -78,17 +78,17 @@ export function WavesFigure() {
   );
 }
 
-// ─── One task: implement, review, merge ────────────────────────────────────
+// ─── One task: implement, check, merge ─────────────────────────────────────
 
-/** An implementer works on its own branch; a reviewer's verdict decides what happens to it. */
+/** An implementer works on its own branch; the verdict of the check on it decides what happens to it. */
 export function ReviewVerdictFigure() {
   return (
     <Stage minWidth={640}>
-      <Sheet w={760} h={260} label="An implementer works in its own copy of the repository. A reviewer returns pass, needs changes, or reject. Pass merges to main, needs changes goes back with the review, reject goes to a person">
+      <Sheet w={760} h={260} label="An implementer works in its own copy of the repository. The lead agent, or a reviewer it sends, checks the change against the task and returns pass, needs changes, or reject. Pass merges to main, needs changes goes back with the review, reject goes to a person">
         {(arrow) => (
           <>
             <Box x={20} y={92} w={170} h={56} title="implementer" sub="its own copy of the repo" ink="blue" className="bj-pop" style={t(0.1)} />
-            <Box x={290} y={92} w={160} h={56} title="reviewer" sub="diff vs. the task" ink="violet" className="bj-pop" style={t(0.6)} />
+            <Box x={290} y={92} w={160} h={56} title="check vs. the task" sub="lead agent or reviewer" ink="violet" className="bj-pop" style={t(0.6)} />
             <Box x={570} y={36} w={170} h={46} title="merge to main" sub="next wave unlocks" ink="green" className="bj-pop" style={t(1.5)} />
             <Box x={570} y={170} w={170} h={46} title="you" sub="with the rationale" ink="red" className="bj-pop" style={t(2.9)} />
 
@@ -99,7 +99,7 @@ export function ReviewVerdictFigure() {
             <Label x={500} y={66} lines={["pass"]} ink="green" weight={700} anchor="end" className="bj-fade" style={t(1.3)} />
 
             <path d="M370 150C370 222 105 222 105 152" pathLength={1} stroke={SOL.orange} strokeWidth={1.6} fill="none" markerEnd={arrow("orange")} className="bj-draw" style={t(2.0, 0.5)} />
-            <Label x={238} y={228} lines={["needs changes: the review goes back with it"]} ink="orange" anchor="middle" className="bj-fade" style={t(2.2)} />
+            <Label x={238} y={228} lines={["needs changes: the notes go back with it"]} ink="orange" anchor="middle" className="bj-fade" style={t(2.2)} />
 
             <path d="M452 132Q520 190 566 192" pathLength={1} stroke={SOL.red} strokeWidth={1.6} fill="none" markerEnd={arrow("red")} className="bj-draw" style={t(2.7, 0.3)} />
             <Label x={500} y={192} lines={["reject"]} ink="red" weight={700} anchor="end" className="bj-fade" style={t(2.8)} />
@@ -112,29 +112,19 @@ export function ReviewVerdictFigure() {
   );
 }
 
-// ─── Critic rounds after the graph completes ───────────────────────────────
+// ─── The final check after the graph completes ─────────────────────────────
 
-const CRITICS = [
-  { y: 30, focus: "correctness" },
-  { y: 92, focus: "security, edge cases" },
-  { y: 154, focus: "UX, completeness" },
-];
-
-/** Critics sweep the integrated result; serious findings become a new wave. */
+/** The integrated result is checked once against the plan; serious findings become a new wave. */
 export function CriticRoundFigure() {
   return (
     <Stage minWidth={640}>
-      <Sheet w={760} h={264} label="When every task passes, two or three critics review the integrated code in parallel. Critical or major findings become fix tasks that run as a new wave; minor findings or none mean the plan is ready">
+      <Sheet w={760} h={264} label="When every task passes, the lead agent or a critic checks the integrated code against the plan. Critical or major findings become fix tasks that run as a new wave; minor findings or none mean the plan is ready">
         {(arrow) => (
           <g transform="translate(0 14)">
             <Box x={20} y={88} w={150} h={52} title="integrated main" sub="every task passed" ink="base01" className="bj-pop" style={t(0.1)} />
-            {CRITICS.map((c, i) => (
-              <g key={c.focus}>
-                <path d={`M173 114C210 114 210 ${c.y + 22} 246 ${c.y + 22}`} pathLength={1} fill="none" stroke={SOL.base1} strokeWidth={1.2} markerEnd={arrow()} className="bj-draw" style={t(0.4 + i * 0.1, 0.3)} />
-                <Box x={250} y={c.y} w={170} h={44} title={`critic ${i + 1}`} sub={c.focus} ink="magenta" className="bj-pop" style={t(0.6 + i * 0.12)} />
-                <path d={`M423 ${c.y + 22}C460 ${c.y + 22} 460 114 494 114`} pathLength={1} fill="none" stroke={SOL.magenta} strokeWidth={1.2} markerEnd={arrow("magenta")} className="bj-draw" style={t(1.3 + i * 0.1, 0.3)} />
-              </g>
-            ))}
+            <path d="M173 114H246" pathLength={1} fill="none" stroke={SOL.base1} strokeWidth={1.2} markerEnd={arrow()} className="bj-draw" style={t(0.4, 0.3)} />
+            <Box x={250} y={88} w={170} h={52} title="final check" sub="lead agent or a critic" ink="magenta" className="bj-pop" style={t(0.6)} />
+            <path d="M423 114H494" pathLength={1} fill="none" stroke={SOL.magenta} strokeWidth={1.2} markerEnd={arrow("magenta")} className="bj-draw" style={t(1.3, 0.3)} />
             <Box x={498} y={88} w={110} h={52} title="findings" sub="by severity" ink="magenta" className="bj-pop" style={t(1.7)} />
 
             <Box x={640} y={24} w={104} h={46} title="fix tasks" sub="a new wave" ink="orange" className="bj-pop" style={t(2.3)} />
@@ -146,7 +136,7 @@ export function CriticRoundFigure() {
             <path d="M610 126Q630 160 650 160" pathLength={1} fill="none" stroke={SOL.green} strokeWidth={1.4} markerEnd={arrow("green")} className="bj-draw" style={t(3.2, 0.25)} />
             <Label x={632} y={128} lines={["minor, or none"]} ink="green" size={10} className="bj-fade" style={t(3.3)} />
 
-            <Label x={20} y={234} lines={["Each round repeats the sweep on the new main, until the critics find nothing serious."]} ink="base01" size={10.5} className="bj-fade" style={t(3.8)} />
+            <Label x={20} y={234} lines={["Each round repeats the check on the new main, until nothing serious is left."]} ink="base01" size={10.5} className="bj-fade" style={t(3.8)} />
           </g>
         )}
       </Sheet>
