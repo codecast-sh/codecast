@@ -201,37 +201,6 @@ function printState(text: string, provenance: string): void {
   if (provenance) console.log(`  ${fmt.muted(provenance)}`);
 }
 
-/**
- * A done pin with no --serves closes no milestone (it means the turn was
- * delivered). When the session is linked to one, the server names it, and
- * this line says how to close it.
- */
-/** Why a done pin naming its milestone closed nothing (the server's serves_refused reason). */
-const REFUSED: Record<string, (serves: string) => string> = {
-  worker: (s) => `--serves ${s}: a worker's pin doesn't close a milestone; the session that started it closes it`,
-  machine: (s) => `--serves ${s}: a role's, trigger's or workflow's pin doesn't close a milestone`,
-  done: (s) => `--serves ${s} is already done; nothing changed`,
-  person: (s) => `--serves ${s}: the person marked this milestone not done; nothing changed`,
-};
-
-export function servesHint(result: {
-  milestone?: { serves: string; title: string } | null;
-  serves_mismatch?: { serves: string; milestone: string } | null;
-  serves_unlinked?: { serves: string } | null;
-  serves_refused?: { serves: string; reason: string } | null;
-  serves_decided_by?: "tasks" | "pull_requests" | null;
-}, serves?: string): string | null {
-  const r = result.serves_refused;
-  if (r) return REFUSED[r.reason]?.(r.serves) ?? `--serves ${r.serves}: nothing closed`;
-  if (result.serves_decided_by) return `${serves ?? "this milestone"} closes when its ${result.serves_decided_by === "tasks" ? "tasks close" : "pull requests merge"}; the pin closed nothing`;
-  const x = result.serves_mismatch;
-  if (x) return `--serves ${x.serves} doesn't match this session's milestone ${x.milestone}; nothing closed`;
-  const u = result.serves_unlinked;
-  if (u) return `this session isn't on ${u.serves.split("/")[0]} yet; the pin is kept and counts once it's linked`;
-  const m = result.milestone;
-  return m ? `Linked to ${m.serves} ${m.title}: if this finished it, re-pin with --serves ${m.serves}` : null;
-}
-
 export function registerStateCommand(program: Command, deps: PublishDeps): void {
   program
     .command("state")
@@ -242,7 +211,7 @@ export function registerStateCommand(program: Command, deps: PublishDeps): void 
       "Who acts next: working (default) | blocked | done | dormant; files the session under Needs You / Done / Sleeping when the turn ends",
     )
     .option("--for <session>", "Target another session (default: the current one)")
-    .option("--serves <pri-N/sK>", "The priority or milestone this session serves: a hint the priorities pass weighs, never a link")
+    .option("--serves <pri-N>", "The priority this session serves: a hint the priorities pass weighs, never a link")
     .option("--on <ref>", "With --status dormant: what this session waits on, which wakes it when done: a session (jx7c6zk) settling, a task (ct-12) closing, a pull request ('#42' quoted, owner/repo#42 or its URL) merging or closing, or a person (@handle) answering --ask. The next pin without --on clears it")
     .option("--ask <question>", "With --on @handle: the question their answer settles, sent to them now as a decision card; the answer wakes this session, and a day without one asks your person")
     .option("-o, --option <label>", "With --ask: a choice for them, repeatable (\"Label :: what happens\"); none asks for a free answer", (v: string, all: string[]) => [...all, v], [] as string[])
@@ -292,7 +261,7 @@ EOF
       const askOptions = person.ask && options.option?.length ? options.option.map((await import("./decideCommand.js")).parseDecideOption) : undefined;
       const serves = options.serves === undefined ? undefined : parseServesHint(options.serves);
       if (serves === null) {
-        console.error(`"${options.serves}" is not a priority or milestone: --serves pri-N or pri-N/sK, like pri-3/s2`);
+        console.error(`"${options.serves}" is not a priority: --serves pri-N, like pri-3`);
         process.exit(1);
       }
       if (intent.mode !== "set" && serves !== undefined) {
@@ -385,7 +354,5 @@ EOF
       } else if ((result as { stashed?: boolean }).stashed) {
         console.log(fmt.muted("this session is stashed: out of the human's inbox, and trigger wakes keep it there. When they should see something, declare --status blocked or run cast restore to bring it back"));
       }
-      const hint = servesHint(result, serves);
-      if (hint) console.log(fmt.muted(hint));
     });
 }
