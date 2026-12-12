@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { performMirrorAdvance, performBackfillScopes, dropMirroredMessage, MIRROR_WINDOW_MS, MIRROR_LIVE_SLACK_MS } from "./searchMirror";
+import { performMirrorAdvance, planMirrorAdvance, applyMirrorPlan, performBackfillScopes, dropMirroredMessage, MIRROR_WINDOW_MS, MIRROR_LIVE_SLACK_MS } from "./searchMirror";
 
 // ── In-memory Convex-ish ctx ─────────────────────────────────────────────────
 // Same pattern as notifications.needsInput.test.ts: a fake ctx.db faithful
@@ -183,22 +183,22 @@ describe("performMirrorAdvance", () => {
   });
 
   test("content budget break rewinds the cursor and never bumps to the ceiling", async () => {
-    // Per-row content is capped at 32k BEFORE budgeting, so the 4M batch
-    // budget trips on row volume: 125 capped rows fit, the 126th breaks.
+    // Per-row content is capped at 32k BEFORE budgeting, so the 2M batch
+    // budget trips on row volume: 62 capped rows fit, the 63rd breaks.
     const at = NOW - MIRROR_WINDOW_MS + 5_000;
     const capped = "x".repeat(32_000);
     const { ctx, tables } = createCtx({
-      messages: Array.from({ length: 126 }, (_, i) => msg(`m${i}`, at + i, { content: capped })),
+      messages: Array.from({ length: 63 }, (_, i) => msg(`m${i}`, at + i, { content: capped })),
     });
     const res = await performMirrorAdvance(ctx, { now: NOW, batch: 200 });
-    expect(res.copied).toBe(125);
-    // Cursor parked just before row 126 — NOT at the ceiling — so it is
+    expect(res.copied).toBe(62);
+    // Cursor parked just before row 63 — NOT at the ceiling — so it is
     // re-read next run even though the scan drained below the batch limit.
-    expect(res.cursor).toBeLessThan(at + 125);
-    expect(res.cursor).toBeGreaterThan(at + 124);
+    expect(res.cursor).toBeLessThan(at + 62);
+    expect(res.cursor).toBeGreaterThan(at + 61);
     const res2 = await performMirrorAdvance(ctx, { now: NOW, batch: 200 });
     expect(res2.copied).toBe(1);
-    expect(tables.message_search_recent).toHaveLength(126);
+    expect(tables.message_search_recent).toHaveLength(63);
   });
 
   test("upsert-count budget break: dense content backlog stops at the op cap and resumes", async () => {
@@ -340,5 +340,35 @@ describe("performMirrorAdvance", () => {
     expect(resStale.caught_up).toBe(false);
     // Cursor = m2's creation time, beyond the slack → live flips false.
     expect(resStale.live).toBe(false);
+  });
+
+  test("planning only reads, so streaming conversations cannot put the tick in an OCC loop", async () => {
+    const at = NOW - 60_000;
+    const { ctx } = createCtx({
+      messages: [msg("m1", at), msg("m2", CEILING - 5_000)],
+      conversations: [{ _id: "conv_1", user_id: "user_a", team_id: "team_x" }],
+    });
+    const readOnly = {
+      db: {
+        ...ctx.db,
+        insert: () => { throw new Error("plan wrote"); },
+        patch: () => { throw new Error("plan wrote"); },
+        delete: () => { throw new Error("plan wrote"); },
+      },
+    };
+    const plan = await planMirrorAdvance(readOnly as any, { now: NOW });
+    expect(plan.docs.map((d) => d.message_id).sort()).toEqual(["m1", "m2"]);
+    expect(plan.docs[0]).toMatchObject({ user_id: "user_a", team_id: "team_x" });
+    expect(plan.base_cursor).toBeNull();
+  });
+
+  test("a plan read before another tick moved the cursor is refused", async () => {
+    const { ctx, tables } = createCtx({ messages: [msg("m1", NOW - 60_000)] });
+    const stalePlan = await planMirrorAdvance(ctx, { now: NOW });
+    await performMirrorAdvance(ctx, { now: NOW + 1_000 });
+    const before = JSON.stringify(tables);
+    const res = await applyMirrorPlan(ctx, stalePlan);
+    expect(res).toEqual({ skipped: "cursor moved since the plan was read" });
+    expect(JSON.stringify(tables)).toBe(before);
   });
 });
