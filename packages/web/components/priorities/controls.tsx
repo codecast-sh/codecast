@@ -21,7 +21,7 @@ import { usePriorities, usePriorityWrites } from "../../hooks/usePriorities";
 import { milestoneLinksOf, priorityHref, rankProvenance, snoozePresets, type PriorityWrites } from "../../lib/priorities";
 import type { SessionLine } from "../../lib/priorityList";
 import { isSleeping } from "../../lib/priorityFilters";
-import { openBrainstorm } from "../../lib/priorityBrainstorm";
+import { openBrainstorm } from "../../lib/openBrainstorm";
 import { cn } from "../../lib/utils";
 import { workspaceDisplayName, workspaceRefOf } from "../../lib/workspaceScope";
 import { useInboxStore } from "../../store/inboxStore";
