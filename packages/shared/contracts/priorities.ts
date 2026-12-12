@@ -169,18 +169,24 @@ export const personHeld = (p: { status: string; status_set_by?: string | null; a
  * reopens it. A new priority is done only with every critical task done, so
  * for it this is the plain rule. A sleeping one is done like any other once its
  * path is (the server ends its snooze). Null when the status stands: set
- * aside, merged, hidden from the timeline, or the person's own (their done or
- * close, or their reopening of one the path marked done). The server writes it
- * (convex lib/priorityLinks settleStatus).
+ * aside, merged, hidden from the timeline, or the person's own: their done or
+ * close always; their reopening (a restore) until work linked since finishes
+ * it, its path complete with more critical tasks than it had when they
+ * restored it (`reopened_total`). The reopening alone never finishes it. The
+ * server writes it (convex lib/priorityLinks settleStatus).
  */
 export function pathStatus(
-  p: { status: string; status_set_by?: string | null; archived?: boolean | null; critical_done?: number | null; critical_total?: number | null },
+  p: { status: string; status_set_by?: string | null; archived?: boolean | null; critical_done?: number | null; critical_total?: number | null; reopened_total?: number | null },
   path: Pick<CriticalPath, "done" | "total">,
 ): "done" | "active" | null {
-  if (p.status === "set_aside" || p.status === "merged" || p.status_set_by === "person" || p.archived) return null;
-  if (path.total > 0 && path.done === path.total) return p.status === "done" ? null : "done";
-  if (p.status !== "done" || p.critical_total == null) return null;
-  return path.total - path.done > p.critical_total - (p.critical_done ?? 0) ? "active" : null;
+  if (p.status === "set_aside" || p.status === "merged" || p.archived) return null;
+  const complete = path.total > 0 && path.done === path.total;
+  // Critical tasks open when it last settled; null when it never stored its counts.
+  const wasOpen = p.critical_total == null ? null : p.critical_total - (p.critical_done ?? 0);
+  if (p.status_set_by === "person") return p.status !== "done" && complete && p.reopened_total != null && path.total > p.reopened_total ? "done" : null;
+  if (complete) return p.status === "done" ? null : "done";
+  if (p.status !== "done" || wasOpen == null) return null;
+  return path.total - path.done > wasOpen ? "active" : null;
 }
 
 // ── What the priorities API returns (convex/priorities.ts) ──
