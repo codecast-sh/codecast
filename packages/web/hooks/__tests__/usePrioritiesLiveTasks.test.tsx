@@ -2,8 +2,9 @@
 // row (lib/priorityLive withLiveTasks): a task closed in the store moves its
 // item's state and the row's critical count at once, closing the last
 // critical task completes the priority and reopening one makes it active
-// again, a session standing for a task counts that task, and a task row no
-// item names wakes nothing.
+// again, a session standing for a task counts that task, a field the overlay
+// does not read wakes nothing, and a task row no item names leaves the row the
+// same object.
 // Run: cd packages/web && bun test --isolate hooks/__tests__/usePrioritiesLiveTasks.test.tsx
 import { expect, test } from "bun:test";
 import { installDom, installMissingBackend, seedViewer } from "../../test-helpers/missingBackend";
@@ -65,10 +66,17 @@ test("a task closed in the store moves its item and the critical count; the last
     expect(seen.status).toBe("done");
     expect(fromStore().status).toBe("done");
 
-    // A task no item names wakes nothing.
+    // A field the overlay does not read (a task row's updated_at) wakes nothing: the subscription is a digest of
+    // status, priority, title and closed_at over every task row (liveTasksSig).
     const before = renders;
-    await putTasks(taskRow(999, "done", "urgent"));
+    await act(async () => {
+      useInboxStore.setState((st: any) => ({ tasks: { ...st.tasks, tk901: { ...st.tasks.tk901, updated_at: NOW + 1 } } }));
+    });
     expect(renders).toBe(before);
+    // A task no item names may wake it (the digest covers every row), but the priority it hands back is the same object.
+    const was = seen;
+    await putTasks(taskRow(999, "done", "urgent"));
+    expect(seen).toBe(was);
 
     // Reopening a critical task makes the priority active again.
     await putTasks(taskRow(901, "open", "high"));
