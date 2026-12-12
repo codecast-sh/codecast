@@ -554,4 +554,37 @@ describe("a branch's carry", () => {
     await snapshotRunTree(worktree, runDir);
     expect((await refreezeSessionChange(here, runDir, worktree)).change.tip).toBe(mine);
   }, 180_000);
+
+  // A Merge conflict briefs the session to bring its change onto main; it rebases in its own checkout and pushes the
+  // branch for the first time. Origin's tip is the change now: replaying the frozen, pre-rebase change onto it
+  // conflicted with itself (jx77swd:201, jx7a9zn:388).
+  test("a branch origin never held, rebased and pushed by its author, is taken from origin; only the worktree's own edits go on top", async () => {
+    const { origin, here, there, worktree, runDir } = originWorld("first-push");
+    git(here, "push", "--quiet", "origin", ":refs/heads/feat");
+    git(here, "update-ref", "-d", "refs/remotes/origin/feat");
+    write(worktree, "a.txt", "mine\n");
+    git(worktree, "commit", "--quiet", "-am", "the change");
+    const frozen = git(here, "rev-parse", "feat");
+    writeFrozenChange(runDir, { source: "task", session: "jx7aaaa", base: frozen, tip: frozen, branch: "feat", worktree: "run-wt-first-push", paths: ["a.txt"], shared: [], held: [] } as any);
+    // Main moves under a.txt; the author rebases the change onto it, resolving the clash, and pushes the branch.
+    git(there, "fetch", "--quiet", "origin");
+    git(there, "checkout", "--quiet", "-B", "main", "origin/main");
+    write(there, "a.txt", "main\n");
+    git(there, "commit", "--quiet", "-am", "main moves");
+    git(there, "push", "--quiet", "origin", "main");
+    write(there, "a.txt", "main and mine\n");
+    git(there, "commit", "--quiet", "-am", "the change, rebased");
+    git(there, "push", "--quiet", "origin", "HEAD:refs/heads/feat");
+    const rebased = git(origin, "rev-parse", "feat");
+    await snapshotRunTree(worktree, runDir);
+    expect((await refreezeSessionChange(here, runDir, worktree)).change.tip).toBe(rebased);
+    expect(git(worktree, "rev-parse", "HEAD")).toBe(rebased);
+
+    // An edit the session leaves in the run's worktree after that goes on origin's tip.
+    await snapshotRunTree(worktree, runDir);
+    write(worktree, "b.txt", "left here\n");
+    const { change } = await refreezeSessionChange(here, runDir, worktree);
+    expect(git(here, "rev-parse", `${change.tip}^`)).toBe(rebased);
+    expect([git(here, "show", `${change.tip}:a.txt`), git(here, "show", `${change.tip}:b.txt`)]).toEqual(["main and mine", "left here"]);
+  }, 180_000);
 });
