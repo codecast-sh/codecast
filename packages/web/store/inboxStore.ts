@@ -658,7 +658,7 @@ export type InboxSession = ToolBlockerRow & {
   // an outbox-cap/boot heal can reissue createSession without losing the
   // originating task/doc/plan relation; the server row never needs this field.
   _linkedObject?: { type: string; id: string };
-  // Local only: the priority milestone and plan a compose stub's create links
+  // Local only: the priority and plan a compose stub's create links
   // (store/composeSlice bindComposeStart), kept for a heal like _linkedObject.
   _start?: SessionStart;
   // Local only: a stub started from its project's own composer, so the create
@@ -891,9 +891,8 @@ export type InboxSession = ToolBlockerRow & {
   agent_name?: string | null;
   active_plan?: PlanRef;
   active_task?: TaskRef;
-  /** The priority the pass mapped this session to (a priorities _id) and its milestone's key. Read through sessionPriorityOf. */
+  /** The priority the pass mapped this session to (a priorities _id). Read through sessionPriorityOf. */
   priority_id?: string | null;
-  priority_step_key?: string | null;
   worktree_name?: string | null;
   worktree_branch?: string | null;
   // "Run in the cloud", before the host has it: the row is parked on the cloud

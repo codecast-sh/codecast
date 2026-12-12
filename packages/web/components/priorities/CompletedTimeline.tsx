@@ -2,37 +2,34 @@
 // completedTimeline): one header with this week's and this month's counts and
 // a bar per day for the last seven, then a green spine down the rank column
 // with a check node per completed priority, newest first under its local
-// day. Each entry is its title (to its page) and ⋯, a meta line whose
-// "N critical milestones" opens its critical list, and its polish milestones
-// open beneath a POLISH x/y head that folds. Milestone lines are the list's
-// own (PriorityBlock MilestoneRow), so a completed priority stays fully
-// actionable: unchecking a critical milestone moves it back up into its
-// ranked list on the same paint. Nothing here animates in a loop (the typing
-// budget); a chevron turns once when pressed.
-import { memo, useState, type CSSProperties } from "react";
+// day. Each entry is its title (to its page) and ⋯, and a meta line whose
+// "N critical tasks" opens its items in place, the list's own lines
+// (components/priorities/Items), so reopening a critical task from its line
+// moves the priority back up into its ranked list on the same paint. Nothing
+// here animates in a loop (the typing budget); a chevron turns once when
+// pressed.
+import { memo, type CSSProperties } from "react";
 import Link from "next/link";
 import { Check, ChevronRight } from "lucide-react";
 import { priorityHref } from "../../lib/priorities";
 import type { ListLayout, PriorityModel } from "../../lib/priorityList";
 import { RANK_COLUMN } from "../../lib/priorityList";
-import { milestoneFocusKey, polishInOrder, rowFocusKey, type TimelineFolds } from "../../lib/priorityNav";
+import { itemFocusKey, rowFocusKey, type TimelineFolds } from "../../lib/priorityNav";
 import { criticalLabel, durationLabel, type CompletedTimeline as Timeline } from "../../lib/priorityTimeline";
 import { workspaceLabel } from "../../lib/prioritySections";
 import { cn } from "../../lib/utils";
 import { PriorityMenu } from "./controls";
 import { KB_FOCUS } from "./glance";
-import { MilestoneRow } from "./PriorityBlock";
+import { ItemList } from "./Items";
 import { OwnerFace } from "./PrioritySections";
 import { WorkspaceMark } from "./PrioritiesToolbar";
 
 const LABEL = "text-mark font-semibold uppercase tracking-wide tabular-nums text-sol-text-dim";
 const GREEN = "var(--sol-green)";
-/** A done milestone in the timeline reads finished: dimmed (MilestoneRow) and struck through. */
-const STRIKE_DONE = "[&_li[data-done]_[data-milestone-title]]:line-through";
 /** A small control: 24px on a mouse, 44px under a coarse pointer. */
 const SMALL_CONTROL = "-ml-1 inline-flex min-h-6 items-center gap-1 rounded px-1 hover:bg-sol-bg-alt hover:text-sol-text [@media(pointer:coarse)]:min-h-11";
 
-export function CompletedTimeline({ timeline, models, layout, faces, workspaces, workspaceNames, folds, onToggleCritical, onTogglePolish, focused, compact }: {
+export function CompletedTimeline({ timeline, models, layout, faces, workspaces, workspaceNames, folds, onToggle, focused, compact }: {
   timeline: Timeline;
   models: ReadonlyMap<string, PriorityModel>;
   layout: ListLayout;
@@ -41,9 +38,9 @@ export function CompletedTimeline({ timeline, models, layout, faces, workspaces,
   /** More than one workspace is shown: each entry names its workspace. */
   workspaces: boolean;
   workspaceNames: Readonly<Record<string, string>>;
+  /** The entries whose items are open. */
   folds: TimelineFolds;
-  onToggleCritical: (shortId: string) => void;
-  onTogglePolish: (shortId: string) => void;
+  onToggle: (shortId: string) => void;
   /** The keyboard focus's key (usePriorityFocus). */
   focused: string | null;
   /** One line per priority: the head alone. */
@@ -54,7 +51,7 @@ export function CompletedTimeline({ timeline, models, layout, faces, workspaces,
   return (
     <section data-completed-timeline aria-label="Completed" className="mt-8">
       <Header timeline={timeline} layout={layout} />
-      <div className={cn("relative pt-3", STRIKE_DONE)}>
+      <div className="relative pt-3">
         {/* The spine, centred in the rank column: it hangs from the header's rule and fades out below the oldest entry, so neither end reads as cut off. */}
         <span
           aria-hidden
@@ -82,11 +79,9 @@ export function CompletedTimeline({ timeline, models, layout, faces, workspaces,
                     newest={id === newest}
                     face={faces}
                     workspace={workspaces ? workspaceLabel(e.row.workspace, workspaceNames) : undefined}
-                    criticalOpen={folds.criticalOpen.has(id)}
-                    polishOpen={!folds.polishClosed.has(id)}
-                    onToggleCritical={onToggleCritical}
-                    onTogglePolish={onTogglePolish}
-                    focus={focused && (focused === rowFocusKey(id) || focused.startsWith(milestoneFocusKey(id, ""))) ? focused : undefined}
+                    open={folds.has(id)}
+                    onToggle={onToggle}
+                    focus={focused && (focused === rowFocusKey(id) || focused.startsWith(itemFocusKey(id, ""))) ? focused : undefined}
                     compact={compact}
                   />
                 );
@@ -143,7 +138,7 @@ function barStyle(n: number, peak: number): CSSProperties {
  * the short id), so a render of the page re-renders only the entries that
  * changed.
  */
-const Entry = memo(function Entry({ model, critical, days, layout, newest, face, workspace, criticalOpen, polishOpen, onToggleCritical, onTogglePolish, focus, compact }: {
+const Entry = memo(function Entry({ model, critical, days, layout, newest, face, workspace, open, onToggle, focus, compact }: {
   model: PriorityModel;
   critical: number;
   days: number;
@@ -151,20 +146,15 @@ const Entry = memo(function Entry({ model, critical, days, layout, newest, face,
   newest: boolean;
   face: boolean;
   workspace?: string;
-  criticalOpen: boolean;
-  polishOpen: boolean;
-  onToggleCritical: (shortId: string) => void;
-  onTogglePolish: (shortId: string) => void;
-  /** The keyboard focus's key when this entry holds it (its own or one of its milestones'). */
+  open: boolean;
+  onToggle: (shortId: string) => void;
+  /** The keyboard focus's key when this entry holds it (its own or one of its items'). */
   focus?: string;
   compact: boolean;
 }) {
   const { row } = model;
   const wide = layout === "wide";
   const headFocus = focus === rowFocusKey(row.short_id) ? focus : undefined;
-  // Its milestone lists stay mounted once drawn and are hidden while Compact, as a list row's are (PriorityBlock).
-  const [drawn, setDrawn] = useState(!compact);
-  if (!compact && !drawn) setDrawn(true);
   return (
     <li
       data-timeline-entry={row.short_id}
@@ -200,17 +190,17 @@ const Entry = memo(function Entry({ model, critical, days, layout, newest, face,
           <PriorityMenu row={row} reveal="group-hover/head:opacity-100" />
         </div>
         <div data-timeline-meta className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-meta tabular-nums text-sol-text-dim">
-          {critical > 0 && (
+          {(critical > 0 || model.open.length + model.done.length > 0) && (
             <>
               <button
                 type="button"
                 data-timeline-critical
-                aria-expanded={criticalOpen}
-                onClick={() => onToggleCritical(row.short_id)}
+                aria-expanded={open}
+                onClick={() => onToggle(row.short_id)}
                 className={cn(SMALL_CONTROL, "pr-0")}
               >
-                {criticalLabel(critical)}
-                <ChevronRight aria-hidden className={cn("size-3 transition-transform", criticalOpen && "rotate-90")} />
+                {critical > 0 ? criticalLabel(critical) : `${model.open.length + model.done.length} items`}
+                <ChevronRight aria-hidden className={cn("size-3 transition-transform", open && "rotate-90")} />
               </button>
               <span aria-hidden>·</span>
             </>
@@ -226,62 +216,12 @@ const Entry = memo(function Entry({ model, critical, days, layout, newest, face,
             </>
           )}
         </div>
-        {drawn && (
-          <div data-timeline-milestones hidden={compact || undefined}>
-            <EntryMilestones
-              model={model}
-              layout={layout}
-              criticalOpen={criticalOpen}
-              polishOpen={polishOpen}
-              onTogglePolish={onTogglePolish}
-              kbFocus={focus && focus !== headFocus ? focus : undefined}
-            />
+        {open && !compact && (
+          <div data-timeline-items className="mt-1">
+            <ItemList model={model} foldDone={false} kbFocus={focus && focus !== headFocus ? focus : undefined} />
           </div>
         )}
       </div>
     </li>
-  );
-});
-
-/**
- * An entry's critical list (when opened) and its polish under its POLISH x/y
- * head. Memoized apart from the entry's head, so a change there (the newest
- * halo moving to another entry, the focus on the head) re-renders no line.
- */
-const EntryMilestones = memo(function EntryMilestones({ model, layout, criticalOpen, polishOpen, onTogglePolish, kbFocus }: {
-  model: PriorityModel;
-  layout: ListLayout;
-  criticalOpen: boolean;
-  polishOpen: boolean;
-  onTogglePolish: (shortId: string) => void;
-  /** The keyboard focus's key when it is on one of these milestones. */
-  kbFocus?: string;
-}) {
-  const id = model.row.short_id;
-  const critical = model.milestones.filter((m) => m.tier === "critical");
-  // Open ones first, live with their marks and Start; the done ones after, struck through.
-  const polish = polishInOrder(model.milestones);
-  const line = (m: (typeof model.milestones)[number]) => (
-    <MilestoneRow key={m.key} model={model} m={m} layout={layout} kbFocus={kbFocus === milestoneFocusKey(id, m.key) ? kbFocus : undefined} />
-  );
-  return (
-    <>
-      {criticalOpen && critical.length > 0 && <ul data-timeline-critical-list className="mt-1">{critical.map(line)}</ul>}
-      {polish.length > 0 && (
-        <div data-timeline-polish className="mt-1.5 border-l-2 border-sol-border pl-2.5">
-          <button
-            type="button"
-            data-section="polish"
-            aria-expanded={polishOpen}
-            onClick={() => onTogglePolish(id)}
-            className={cn(SMALL_CONTROL, LABEL)}
-          >
-            Polish <span className="font-normal">{polish.filter((m) => m.done).length}/{polish.length}</span>
-            <ChevronRight aria-hidden className={cn("size-3 transition-transform", polishOpen && "rotate-90")} />
-          </button>
-          {polishOpen && <ul data-section-open="polish">{polish.map(line)}</ul>}
-        </div>
-      )}
-    </>
   );
 });

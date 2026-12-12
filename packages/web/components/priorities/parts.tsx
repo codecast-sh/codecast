@@ -1,33 +1,16 @@
-// The small pieces every priority draws: the ten-day strip, and a milestone's
-// state mark in the session language (components/inbox/SessionStatusMark).
-// Only two marks are actions, and only they are bordered: Needs you (yellow,
-// as the sidebar files it) opens the session to answer, and New session (the
-// New session button's pen, filled primary) opens the composer seeded with
-// the milestone's brief.
+// The ten-day strip every priority draws, its tap target on a touch screen,
+// and the one day card its bars share.
 import { createContext, memo, useContext, useId, useMemo, useReducer, useRef, useState, type ReactNode, type RefObject, type SyntheticEvent } from "react";
-import Link from "next/link";
-import { Rocket, SquarePen } from "lucide-react";
-import type { PriorityRow } from "@codecast/shared/contracts/priorities";
-import type { MilestoneStateKind } from "@codecast/shared/contracts/priorityDerive";
-import { SessionStatusMark } from "../inbox/SessionStatusMark";
 import { Mark } from "../Mark";
-import { Button } from "../ui/button";
 import { Popover, PopoverAnchor, PopoverContent } from "../ui/popover";
 import { useHoverCard } from "../../hooks/useHoverCard";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { HoverCardClose } from "../../lib/hoverCardsOff";
-import { lookup } from "../../lib/liveEntities";
-import { milestoneStartHref } from "../../lib/priorities";
 import { dayDate } from "../../lib/priorityBreakdown";
-import { deployPillState } from "../../lib/deploys/deployPill";
-import { deployMarkId } from "../../lib/marks/work";
-import { MILESTONE_MARK, MILESTONE_STATE_WORD, TOUCH_AREA, rowDayHide, type MilestoneModel } from "../../lib/priorityList";
+import { rowDayHide } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
-import { useTrackedStore } from "../../store/inboxStore";
-import { stableRefId } from "../../store/wakeSig";
 
 const stop = (e: React.MouseEvent) => e.stopPropagation();
-const NO_TASKS: string[] = [];
 
 /**
  * On a coarse pointer a whole strip is one tap target: at least 44px tall,
@@ -228,90 +211,4 @@ function StripDaysCard({ counts, days, todayIndex }: { counts: number[]; days: r
       ))}
     </ul>
   );
-}
-
-/** The 24px box a state mark sits in, the milestone line's first column. */
-const BOX = "flex size-6 shrink-0 items-center justify-center";
-
-/**
- * The bordered yellow Needs you mark: the same meaning as a session's Needs
- * you (session.needs_you), drawn as the milestone's action. `href`: the
- * session to answer; without one it is the mark alone.
- */
-export function NeedsYouMark({ href, label }: { href?: string; label?: string }) {
-  // The mark is the box alone, never the link around it, so every milestone's is one glyph in the legend.
-  const box = (
-    <Mark id="session.needs_you">
-      <span className={cn(BOX, "rounded-control border border-sol-yellow/70 bg-sol-yellow/15 shadow-sm group-hover/needs:bg-sol-yellow/25")}>
-        {/* The glyph inside is named by the box around it. */}
-        <SessionStatusMark status="needs_you" size={13} quiet />
-      </span>
-    </Mark>
-  );
-  if (!href) return box;
-  return <Link href={href} onClick={stop} data-state-action="needs_you" aria-label={label} className={cn("group/needs flex rounded-control outline-none focus-visible:ring-2 focus-visible:ring-sol-text-dim/60", TOUCH_AREA)}>{box}</Link>;
-}
-
-/**
- * A deploy in an open milestone's list, each state its own shape so a
- * grayscale screen tells them apart: live a green rocket, failed the
- * sessions' red error mark, still on its way a dashed grey rocket. Named as a
- * deploy pill names its state (deploy.*). `labeled`: its state's word sits
- * beside it.
- */
-export function DeployMark({ status, labeled }: { status: string; labeled?: boolean }) {
-  const id = deployMarkId(deployPillState({ status } as Parameters<typeof deployPillState>[0]));
-  if (status === "failed") return <span data-deploy-mark="failed" className="flex"><SessionStatusMark status="error" size={13} markId={id} labeled={labeled} /></span>;
-  return (
-    <Mark id={id} labeled={labeled}>
-      {status === "live"
-        ? <Rocket data-deploy-mark="live" className="size-3.5 text-sol-green" aria-hidden />
-        : <Rocket data-deploy-mark="pending" strokeDasharray="3 2" className="size-3.5 text-sol-text-dim" aria-hidden />}
-    </Mark>
-  );
-}
-
-/** A task whose row has not loaded has no status to draw: a neutral dot, never Open. */
-export function UnknownTaskMark() {
-  return <Mark id="priority.task_loading"><span data-task-status="unknown" aria-hidden className="block size-1.5 rounded-full bg-sol-text-dim/50" /></Mark>;
-}
-
-/** The filled primary pen, the New session button's icon, opening the composer at `href`. The mark is the button's face, not the link, so every milestone's is one glyph in the legend. */
-export function NewSessionMark({ href }: { href: string }) {
-  return (
-    <Link href={href} onClick={stop} data-state-action="start" aria-label="New session on this milestone" className={cn("group/start flex shrink-0 rounded-control outline-none focus-visible:ring-2 focus-visible:ring-sol-text-dim/60", TOUCH_AREA)}>
-      <Mark id="priority.new_session">
-        <Button asChild variant="primary" size="icon-sm" className="size-6 shrink-0">
-          <span><SquarePen aria-hidden /></span>
-        </Button>
-      </Mark>
-    </Link>
-  );
-}
-
-/** A quiet state as its mark alone: a live session's inbox mark (working, shipping, done, an error…), or a done milestone's check. */
-function QuietMark({ kind }: { kind: keyof typeof MILESTONE_MARK }) {
-  return (
-    <span data-state={kind} role="img" aria-label={MILESTONE_STATE_WORD[kind]} className={BOX}>
-      <SessionStatusMark status={MILESTONE_MARK[kind]} size={13} />
-    </span>
-  );
-}
-
-/** A milestone's state in its line's first column (lib/priorityList MilestoneModel.state). */
-export function MilestoneStateMark({ row, m }: { row: Pick<PriorityRow, "short_id" | "plan">; m: Pick<MilestoneModel, "state" | "step" | "plan" | "tasks"> }) {
-  const { kind, session } = m.state;
-  if (kind === "needs_you") return <span data-state="needs_you" className="flex"><NeedsYouMark href={session?.href} label={`Needs you: ${session?.title || "open the session"}`} /></span>;
-  if (kind === "start") return <span data-state="start" className="flex"><StartMark row={row} m={m} /></span>;
-  // Nobody on it, and nothing to start (a past priority): no mark, the column kept.
-  if (kind === "none") return <span data-state="none" className={BOX} />;
-  return <QuietMark kind={kind} />;
-}
-
-/** New session on a milestone: the composer seeded with its brief, which names its open tasks by title from the store's task rows. */
-function StartMark({ row, m }: { row: Pick<PriorityRow, "short_id" | "plan">; m: Pick<MilestoneModel, "step" | "plan" | "tasks"> }) {
-  const taskIds = m.tasks.length ? m.tasks : NO_TASKS;
-  // Read again whenever one of those tasks changes (a title, a close).
-  const s = useTrackedStore([(st) => taskIds.map((id) => { const t = lookup(st.tasks, id); return t ? stableRefId(t) : 0; }).join(",")]);
-  return <NewSessionMark href={milestoneStartHref(row, m, (id) => lookup(s.tasks, id))} />;
 }

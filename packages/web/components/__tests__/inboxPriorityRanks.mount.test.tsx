@@ -109,18 +109,18 @@ function row(_id: string, title: string, extra: Record<string, unknown> = {}) {
 
 /** A priority the pass slotted at `ai_rank`; its rank is its position among its owner's (five fillers put p2 at #7). */
 const priority = (_id: string, ai_rank: number, user_id = "me") => ({
-  _id, short_id: _id, title: _id, ai_rank, person_pos: null, workspace: "team:t1", last_active_at: 0, user_id, status: "active", mine: user_id === "me", counts: { critical_done: 0, critical_total: 1 }, steps: [{ key: "s1", title: "One", tier: "critical", tier_set_by: "pass", refs: [], done: false }],
+  _id, short_id: _id, title: _id, ai_rank, person_pos: null, workspace: "team:t1", last_active_at: 0, user_id, status: "active", mine: user_id === "me", counts: { critical_done: 0, critical_total: 1 }, items: [], steps: [],
 });
 
 function seed(mode: "priorities" | "grouped", prioritiesOn = true) {
   __resetInboxPlacementCacheForTests();
   const rows = [
     row(UNLINKED, "No priority"),
-    row(SECOND, "Second priority", { priority_id: "p2", priority_step_key: "s1" }),
-    row(FIRST, "First priority", { priority_id: "p1", priority_step_key: "s1" }),
-    row(TEAMMATES, "A teammate's priority", { priority_id: "pt", priority_step_key: "s1" }),
-    row(ELSEWHERE, "Another workspace's priority", { priority_id: "pOther", priority_step_key: "s1" }),
-    row(UNKNOWN, "A priority with no rank loaded", { priority_id: "pGone", priority_step_key: "s1" }),
+    row(SECOND, "Second priority", { priority_id: "p2" }),
+    row(FIRST, "First priority", { priority_id: "p1" }),
+    row(TEAMMATES, "A teammate's priority", { priority_id: "pt" }),
+    row(ELSEWHERE, "Another workspace's priority", { priority_id: "pOther" }),
+    row(UNKNOWN, "A priority with no rank loaded", { priority_id: "pGone" }),
   ];
   useInboxStore.setState({
     sessions: Object.fromEntries(rows.map((r) => [r._id, r])),
@@ -258,8 +258,8 @@ test("Decisions rows carry their rank too, sorted by it, numbered as the stepper
   const ASK_FIRST = id("askfirst");
   // Asking sessions file under Decisions; the queue's longest-waiting-first order there is not the rank order.
   const asks = [
-    row(ASK_FIRST, "Asks for the first priority", { awaiting_input: true, priority_id: "p1", priority_step_key: "s1", updated_at: NOW - 10 * 60_000 }),
-    row(ASK_SECOND, "Asks for the second", { awaiting_input: true, priority_id: "p2", priority_step_key: "s1", updated_at: NOW - 20 * 60_000 }),
+    row(ASK_FIRST, "Asks for the first priority", { awaiting_input: true, priority_id: "p1", updated_at: NOW - 10 * 60_000 }),
+    row(ASK_SECOND, "Asks for the second", { awaiting_input: true, priority_id: "p2", updated_at: NOW - 20 * 60_000 }),
     row(ASK_NONE, "Asks for nothing ranked", { awaiting_input: true, updated_at: NOW - 30 * 60_000 }),
   ];
   useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, ...Object.fromEntries(asks.map((r) => [r._id, r])) } }));
@@ -364,8 +364,8 @@ test("the view re-sorts when a session's priority changes after it mounted", asy
     useInboxStore.setState((s: any) => ({
       sessions: {
         ...s.sessions,
-        [UNLINKED]: { ...s.sessions[UNLINKED], priority_id: "p1", priority_step_key: "s1" },
-        [FIRST]: { ...s.sessions[FIRST], priority_id: "p2", priority_step_key: "s1" },
+        [UNLINKED]: { ...s.sessions[UNLINKED], priority_id: "p1" },
+        [FIRST]: { ...s.sessions[FIRST], priority_id: "p2" },
       },
     }));
   });

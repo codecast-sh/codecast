@@ -54,23 +54,28 @@ import type { PriorityDetail } from "@codecast/shared/contracts/priorities";
 // hold (lib/priorityDetail detailRowOf). The pill and card draw the owner's
 // face (no picture here, so their initial) and the rank badge. Its asking
 // session is a fixture id no inbox holds, so no live state overrides it and
-// the card shows that milestone's state mark.
+// the card shows its server state's mark beside the priority's tasks and plan.
 export const GALLERY_PRIORITY = { id: "gallerypriority000000001", short: "pri-90001", asking: "galleryprioritysession0000000001" } as const;
 
 function priorityRecord(now: number, viewerId: string, workspace: string) {
   const hour = 3_600_000;
-  const step = (key: string, title: string, tier: "critical" | "polish", done: boolean, at?: number) =>
-    ({ key, title, tier, tier_set_by: "pass" as const, refs: [], done, ...(done && at ? { done_at: at } : {}), sessions: [] });
-  const session = { short_id: "jx7pri9", conversation_id: GALLERY_PRIORITY.asking, title: "Priorities feature build", state: "needs_you" as const, mine: true, workflow: false, why: ["mapped" as const], last_active_at: now - 3 * hour };
-  const link = (key: string, sessions: typeof session[]) => ({ key, sessions, sessions_more: 0, plan: null, part_of: [], looks_done: false, correction_pending: false });
+  const task = (n: number, title: string, status: string, priority: string) =>
+    ({ kind: "task" as const, id: `gallerytask00000000000000${n}`, short_id: `ct-9000${n}`, title, status, priority, critical: priority === "urgent" || priority === "high", state: status === "done" ? "done" as const : status === "in_progress" ? "idle" as const : "unstarted" as const, last_active_at: now - n * hour, by: "pass" as const });
   const show: PriorityDetail = {
     _id: GALLERY_PRIORITY.id, short_id: GALLERY_PRIORITY.short, title: "Priorities for Union",
     summary: "Priorities is live on Union; session mapping sits around 0.65, short of the 0.75 bar, and calibration waits on one answer.",
     status: "active", rank: 7, person_pos: null, ai_rank: 7, rank_source: "ai", status_set_by: "pass", serves: null,
-    steps: [step("s1", "Priorities live behind a flag", "critical", true, now - 20 * hour), step("s2", "Calibrate goal finding and session mapping", "critical", false), step("s3", "Turn on for the Union team", "critical", true, now - 6 * hour), step("s4", "Session mapping reaches 0.75", "critical", false), step("s5", "Priorities page redesign", "polish", false)],
-    items: [], counts: { critical_done: 2, critical_total: 4 }, workspace, user_id: viewerId, owner: "Dana Viewer", owner_image: null, mine: true,
+    steps: [],
+    items: [
+      { kind: "session", id: GALLERY_PRIORITY.asking, short_id: "jx7pri9", title: "Priorities feature build", state: "needs_you", session_state: "needs_you", last_active_at: now - 3 * hour, mine: true, started_by_viewer: true, task: "ct-90002", task_status: "in_progress", task_priority: "high" },
+      task(4, "Session mapping reaches 0.75", "open", "urgent"),
+      { kind: "plan", id: "galleryplan0000000000001", short_id: "pl-90001", title: "Priorities v2", status: "active", done: 3, total: 8, state: "idle", last_active_at: now - 5 * hour, by: "pass" },
+      task(5, "Priorities page redesign", "open", "medium"),
+      task(1, "Priorities live behind a flag", "done", "high"),
+      task(3, "Turn on for the Union team", "done", "urgent"),
+    ],
+    counts: { critical_done: 2, critical_total: 4 }, workspace, user_id: viewerId, owner: "Dana Viewer", owner_image: null, mine: true,
     first_seen_at: now - 30 * hour, last_active_at: now - hour, done_at: null, session_count: 1, session_count_more: false, sessions: [], correction_pending: false,
-    links: [link("s1", []), link("s2", [session]), link("s3", []), link("s4", []), link("s5", [])], plan: null,
     other_sessions: [], corrections: [], shipped_sessions: [],
   };
   return detailRowOf(show, undefined, undefined, now);
