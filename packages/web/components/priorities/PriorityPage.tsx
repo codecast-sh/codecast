@@ -38,7 +38,7 @@ import { DayStrip } from "./parts";
 import { Milestones, PriorityTitleInput } from "./PriorityBlock";
 import { OwnerFace } from "./PriorityRef";
 import { PriorityMenu } from "./controls";
-import { openBrainstorm } from "../../lib/priorityBrainstorm";
+import { openBrainstorm } from "../../lib/openBrainstorm";
 import { usePriorityWrites } from "../../hooks/usePriorities";
 
 const api = _api as any;
