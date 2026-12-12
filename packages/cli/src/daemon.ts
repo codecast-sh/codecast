@@ -32388,7 +32388,8 @@ async function main(): Promise<void> {
         project_path: projectPath,
         workflow_name: snap.workflowName || "workflow",
         status: snap.status || "running",
-        phases: snap.phases || [],
+        // Only the fields the server stores: the runtime adds more per phase over time.
+        phases: (snap.phases || []).map(({ title, detail }) => (detail === undefined ? { title } : { title, detail })),
         agents,
         total_tokens: snap.totalTokens,
         agent_count: snap.agentCount ?? agents.length,
