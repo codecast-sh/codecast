@@ -1,4 +1,4 @@
-// The folder the new-session sheet opens in for a milestone's Start: one
+// The folder the new-session sheet opens in for a session started on a priority: one
 // mapped to the priority's team (web lib/priorityStartFolder), so the
 // session's link can hold; sharing stays what the folder gives.
 import type { SessionStart } from '@codecast/web/store/composeSlice';

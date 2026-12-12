@@ -354,7 +354,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
     const path = projectPath.trim() || undefined;
     // Bound to this render's picks, so a retry after the sheet has reset still
     // re-sends exactly what the user launched with.
-    // A Start's create says so when the server could not put the session on its milestone (web's toast, an alert here).
+    // A create linked to a priority says so when the server could not put the session on it (web's toast, an alert here).
     const create = (stubId: string) =>
       sayIfStartUnlinked(store.createSession({
         agent_type,
@@ -362,9 +362,9 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
         git_root: path,
         session_id: stubId,
         ...launchStampsForCreate(),
-        // A milestone's Start (lib/compose): linked to its priority, milestone, plan and first open task at creation, as on web.
+        // Linked at creation (lib/compose) to its priority, plan and task, as on web.
         ...linkedCreateArgs(start ?? null, task ?? null),
-      }), start, (message) => appAlert("Not on the milestone", message));
+      }), start, (message) => appAlert("Not on the priority", message));
     let stubId: string;
     try {
       const started = store.beginOptimisticSession({

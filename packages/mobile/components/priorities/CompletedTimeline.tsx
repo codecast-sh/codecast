@@ -2,6 +2,7 @@
 // CompletedTimeline from the same pure function (web lib/priorityTimeline
 // completedTimeline): a header with this week's and this month's counts and a
 // bar per day for the last seven, then a green spine down the rank column
+<<<<<<< ours
 // with a check node per completed priority (an ✕ and Closed for one the
 // person closed unfinished), newest first under its local day; one the
 // person hid is left out. Each entry is its title (to its screen) and ⋯
@@ -11,29 +12,45 @@
 // own (PriorityParts MilestoneLine), so a completed priority stays fully
 // actionable: unchecking a critical milestone moves it back up into its
 // ranked list on the same paint. Nothing here animates.
+||||||| base
+// with a check node per completed priority, newest first under its local day.
+// Each entry is its title (to its screen) and ⋯, a meta line whose
+// "N critical milestones" opens its critical list, and its polish milestones
+// open beneath a POLISH x/y head that folds. Milestone lines are the list's
+// own (PriorityParts MilestoneLine), so a completed priority stays fully
+// actionable: unchecking a critical milestone moves it back up into its
+// ranked list on the same paint. Nothing here animates.
+=======
+// with a check node per completed priority, newest first under its local day.
+// Each entry is its title (to its screen) and ⋯, and a meta line whose
+// "N critical tasks" opens those tasks in place (web lib/priorityList
+// criticalModel), in the list's own item lines (components/priorities/Items),
+// so reopening a critical task from its screen moves the priority back up
+// into its ranked list on the same paint. No toggle when it has none.
+// Nothing here animates.
+>>>>>>> theirs
 import { memo, useState } from 'react';
 import { StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { useRouter } from 'expo-router';
 import Feather from '@expo/vector-icons/Feather';
 import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
-import type { LinkLookups } from '@codecast/web/hooks/usePriorityModels';
-import type { PriorityModel } from '@codecast/web/lib/priorityList';
+import { criticalModel, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { criticalLabel, durationLabel, type CompletedTimeline as Timeline } from '@codecast/web/lib/priorityTimeline';
 import { workspaceLabel } from '@codecast/web/lib/prioritySections';
-import { completedBar, timelineMilestones } from '@/lib/prioritiesList';
+import { completedBar } from '@/lib/prioritiesList';
 import { mixColor, solColor } from '@/lib/solColor';
 import { showActionSheet } from '@/lib/popups';
-import { MilestoneLine, More, priorityMenuSheet, type OwnOf } from './PriorityParts';
+import { More, priorityMenuSheet, type OwnOf } from './PriorityParts';
+import { ItemList } from './Items';
 import { OwnerFace, WorkspaceMark } from './PrioritiesToolbar';
 
-export function CompletedTimeline({ timeline, models, now, lookups, own, compact, faces, workspaces, workspaceNames }: {
+export function CompletedTimeline({ timeline, models, now, own, compact, faces, workspaces, workspaceNames }: {
   timeline: Timeline;
   models: ReadonlyMap<string, PriorityModel>;
   now: number;
-  lookups: LinkLookups;
   own: OwnOf;
-  /** One line per priority: the head and its meta, no milestones. */
+  /** One line per priority: the head and its meta, no items. */
   compact: boolean;
   /** A teammate's priority is on the page: each entry shows its owner's face. */
   faces: boolean;
@@ -67,7 +84,6 @@ export function CompletedTimeline({ timeline, models, now, lookups, own, compact
                 workspace={workspaces ? workspaceLabel(e.row.workspace, workspaceNames) : undefined}
                 compact={compact}
                 now={now}
-                lookups={lookups}
                 own={own}
                 green={green}
               />
@@ -101,7 +117,7 @@ function Header({ timeline, green }: { timeline: Timeline; green: string }) {
 }
 
 /** One completed priority. Memoized: typing in the search field re-renders the list with every entry's props unchanged. */
-const Entry = memo(function Entry({ model, critical, days, newest, face, workspace, compact, now, lookups, own, green }: {
+const Entry = memo(function Entry({ model, critical, days, newest, face, workspace, compact, now, own, green }: {
   model: PriorityModel;
   critical: number;
   days: number;
@@ -110,7 +126,6 @@ const Entry = memo(function Entry({ model, critical, days, newest, face, workspa
   workspace?: string;
   compact: boolean;
   now: number;
-  lookups: LinkLookups;
   own: OwnOf;
   green: string;
 }) {
@@ -118,16 +133,21 @@ const Entry = memo(function Entry({ model, critical, days, newest, face, workspa
   const router = useRouter();
   const { row } = model;
   const [criticalOpen, setCriticalOpen] = useState(false);
+<<<<<<< ours
   const [polishOpen, setPolishOpen] = useState(true);
   const lines = timelineMilestones(model);
   const closed = row.status === 'done' && !!row.abandoned;
   const dim = Theme.textDim;
+||||||| base
+  const [polishOpen, setPolishOpen] = useState(true);
+  const lines = timelineMilestones(model);
+=======
+>>>>>>> theirs
   const openPriority = () => router.push(`/priority/${row.short_id}` as never);
   const menu = () => {
     const { title, items } = priorityMenuSheet(row, own, openPriority);
     showActionSheet(title, items);
   };
-  const line = (m: (typeof lines.polish)[number]) => <MilestoneLine key={m.key} model={model} m={m} now={now} lookups={lookups} own={own} defaultOpen={false} strike />;
   const chevron = (open: boolean) => <Feather name={open ? 'chevron-down' : 'chevron-right'} size={12} color={Theme.textDim} />;
 
   return (
@@ -179,21 +199,9 @@ const Entry = memo(function Entry({ model, critical, days, newest, face, workspa
             </>
           )}
         </RNView>
-        {!compact && criticalOpen && lines.critical.length > 0 && <RNView testID={`priorities-completed-critical-list-${row.short_id}`}>{lines.critical.map(line)}</RNView>}
-        {!compact && lines.polish.length > 0 && (
-          <RNView style={styles.polish}>
-            <TouchableOpacity
-              onPress={() => setPolishOpen((o) => !o)}
-              style={styles.polishHead}
-              accessibilityRole="button"
-              accessibilityState={{ expanded: polishOpen }}
-              testID={`priorities-completed-polish-${row.short_id}`}
-            >
-              <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.label}>POLISH</RNText>
-              <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.label, styles.labelCount]}>{lines.polishCount}</RNText>
-              {chevron(polishOpen)}
-            </TouchableOpacity>
-            {polishOpen && lines.polish.map(line)}
+        {!compact && criticalOpen && critical > 0 && (
+          <RNView testID={`priorities-completed-critical-list-${row.short_id}`}>
+            <ItemList model={criticalModel(model)} now={now} own={own} foldDone={false} />
           </RNView>
         )}
       </RNView>
@@ -230,8 +238,4 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   metaPress: { flexDirection: 'row', alignItems: 'center', gap: 3, minHeight: 44 },
   metaText: { fontSize: 12.5, color: Theme.textDim, fontVariant: ['tabular-nums'] },
   workspace: { flexShrink: 1 },
-  polish: { marginTop: 4, borderLeftWidth: 2, borderLeftColor: Theme.borderLight, paddingLeft: 4 },
-  polishHead: { flexDirection: 'row', alignItems: 'center', gap: 5, minHeight: 44, paddingLeft: 6 },
-  label: { fontSize: 11, fontWeight: '600', color: Theme.textDim, letterSpacing: 0.5, fontVariant: ['tabular-nums'] },
-  labelCount: { fontWeight: '400' },
 }));
