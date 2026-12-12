@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { flatViewSessions, type InboxSession } from '@codecast/web/store/inboxStore';
 import type { QueueItem } from '@codecast/web/lib/decisionQueue';
-import { flatAllItems, foldedPeek, listHeaderTotal, needsYouItems, sectionItems, withSharedBlockers, type InboxListItem } from './inboxListItems';
+import { flatAllItems, flatCountRows, foldedPeek, listHeaderTotal, needsYouItems, sectionItems, withSharedBlockers, type InboxListItem } from './inboxListItems';
 
 const NOW = 1_700_000_000_000;
 const id = (tag: string) => tag.padEnd(32, '0');
@@ -52,6 +52,12 @@ describe("the phone's flat All run", () => {
     const items = flatAllItems(alone, subsByParent, { collapsed: false, meId: 'me' });
     expect(items[0]).toMatchObject({ kind: 'header', count: 2 });
     expect(items.some((item) => item.kind === 'row' && item.underParent)).toBe(false);
+  });
+
+  test('the Filter counts the cards the run draws: a Task subagent card, never an owned child', () => {
+    expect(flatCountRows(flat, subsByParent, 'me').map((s) => s._id)).toEqual([PARENT, TASK, OTHER]);
+    const [header] = flatAllItems(flat, subsByParent, { collapsed: false, meId: 'me' });
+    expect(header).toMatchObject({ count: flatCountRows(flat, subsByParent, 'me').length });
   });
 
   test('collapsed, the run is its header alone', () => {
@@ -134,6 +140,18 @@ describe('the Needs you block', () => {
     const cards = items.filter((i) => i.kind === 'node').length;
     const rows = items.filter((i) => i.kind === 'row').length;
     expect(header).toMatchObject({ kind: 'header', count: 1 + cards + rows });
+  });
+
+  test('past a couple, the decisions stack into one line that leads with the first in queue order, and still count each', () => {
+    const queue = ['d1', 'd2', 'd3', 'd4'].map((k, i) => decision(k, `s${i}`));
+    const items = needsYouItems({ decisions: queue, asking: [], rows: [session('c')] });
+    expect(kinds(items)).toEqual(['header:5', 'decisions:mine', 'row:c']);
+    expect(items[1]).toMatchObject({ kind: 'decisions', count: 4, next: { key: 'd1' } });
+  });
+
+  test('a long run held by leads stacks the same way under its heading', () => {
+    const held = ['d1', 'd2', 'd3'].map((k) => ({ ...decision(k, 'b'), heldByRole: true }) as QueueItem);
+    expect(kinds(needsYouItems({ decisions: held, asking: [], rows: [] }))).toEqual(['header:3', 'decisions:with_lead']);
   });
 
   test('with nothing waiting there is no block', () => {

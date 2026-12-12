@@ -1,7 +1,7 @@
 // What the phone's Priorities list (app/priorities.tsx) and a priority's
 // screen (app/priority/[id].tsx) both draw: the ten-day strip, a priority's
-// milestones (each with its state mark, then DONE n and POLISH x/y), and an
-// open milestone's connected list, grouped by kind. A teammate's priority
+// milestones (each with its state mark; on the list, the ones the viewer's
+// Show prefs let through), and an open milestone's connected list, grouped by kind. A teammate's priority
 // draws the same marks and acts the same (Start, open a session). The words
 // and choices are lib/prioritiesList's; every press opens a native screen or
 // runs web's write (lib/priorityWrites).
@@ -19,7 +19,10 @@ import type { MilestoneStateKind } from '@codecast/shared/contracts/priorityDeri
 import { milestonesByState, sessionRowStatus, type MilestoneModel, type PriorityModel, type SessionLine } from '@codecast/web/lib/priorityList';
 import { SESSION_STATUS } from '@codecast/web/lib/sessionStatus';
 import { milestoneLinksOf, priorityHref } from '@codecast/web/lib/priorities';
+import { listedMilestones, SHOW_NONE, type MilestoneShow } from '@codecast/web/lib/priorityNav';
 import { priorityWrites } from '@codecast/web/lib/priorityWrites';
+import { brainstormPrompt } from '@codecast/web/lib/priorityBrainstorm';
+import { getUndoHistory, pushUndo, showUndoToast } from '@platform/engine';
 import { branchesOf, type LinkLookups } from '@codecast/web/hooks/usePriorityModels';
 import { lookup } from '@codecast/web/lib/liveEntities';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
@@ -29,9 +32,9 @@ import { mobileEntityRoute } from '@/lib/linkRoutes';
 import { appAlert, appPrompt, showActionSheet } from '@/lib/popups';
 import { copyToClipboard } from '@/lib/clipboard';
 import {
-  age, connectedOf, dayBar, dayLabel, milestoneMenu, milestoneSections, moveToItems, priorityMenu, sectionRuns, sessionLabel, sessionMenu, sessionTargets,
-  workflowRef, type MenuUi, type SectionKind,
+  age, connectedOf, dayBar, dayLabel, milestoneMenu, moveToItems, priorityMenu, sessionLabel, sessionMenu, sessionTargets, snoozeItems, workflowRef, type MenuUi,
 } from '@/lib/prioritiesList';
+import { openCompose } from '@/lib/compose';
 
 /** The owner's writes; a refusal puts the paint back and says the server's reason. */
 const writes = priorityWrites((message) => appAlert("Couldn't save that", message));
@@ -87,13 +90,17 @@ export function More({ label, onPress, testID }: { label: string; onPress: () =>
   );
 }
 
-const correctPrompt = (subject: string, save: (text: string) => void) => appPrompt('Correct', {
-  message: `${subject}\nThe next pass keeps this.`,
-  placeholder: 'What did it get wrong?',
-  confirm: 'Save',
-  accepts: (t) => t.trim().length > 0,
-  onSubmit: (t) => { if (t.trim()) save(t.trim()); },
-});
+/** Brainstorm: the new-session composer, prefilled with web's prompt on the priority (or `pri-N/sK`). */
+const brainstorm = (row: Pick<PriorityRow, 'short_id'>, stepKey?: string) => openCompose(brainstormPrompt(row, stepKey));
+
+/** Hide a done or closed priority from the Completed timeline, with Undo on the undo bar (its screen's ⋯ shows it again later). */
+function hideFromTimeline(row: Pick<PriorityRow, 'short_id'>) {
+  const label = 'Hidden from the timeline';
+  const set = (archived: boolean) => () => { writes.archive(row.short_id, archived); return { ok: true as const, applied: 1, skipped: 0 }; };
+  set(true)();
+  const id = pushUndo({ label, undo: set(false), redo: set(true) });
+  if (getUndoHistory().head === id) showUndoToast(label);
+}
 
 const renamePrompt = (title: string, what: string, save: (next: string) => void) => appPrompt(`Rename ${what}`, {
   defaultValue: title,
@@ -115,6 +122,7 @@ export function priorityMenuSheet(row: PriorityRow, own: OwnOf, open?: () => voi
     open,
     rename: () => renamePrompt(row.title, 'priority', (next) => writes.renamePriority(row.short_id, next)),
     moveTo: () => showActionSheet('Move to', moveToItems(row, ownRows, writes)),
+    snooze: () => showActionSheet('Snooze until', snoozeItems(row, writes, Date.now())),
     mergeInto: () => showActionSheet('Merge into', ownRows.filter((r) => r.short_id !== row.short_id).map((into) => ({
       label: `${into.rank ?? ''} ${into.title}`.trim(),
       onPress: () => {
@@ -126,7 +134,8 @@ export function priorityMenuSheet(row: PriorityRow, own: OwnOf, open?: () => voi
         ]);
       },
     }))),
-    correct: () => correctPrompt(row.title, (text) => writes.correct(row.short_id, text, null)),
+    hide: () => hideFromTimeline(row),
+    brainstorm: () => brainstorm(row),
     copyLink: () => { void copyToClipboard(CODECAST_BASE_URL + priorityHref(row.short_id)); void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success); },
   };
   return priorityMenu(row, ownRows, writes, ui);
@@ -140,14 +149,15 @@ export function PendingMark() {
 // ── Milestones ──────────────────────────────────────────────────────────
 
 /**
- * A priority's milestones. On the list: its open critical ones, then DONE n
- * and POLISH x/y; a closed section is its head, sharing one line with the
- * next closed one; an open one is its head over its milestones. On the
- * priority's screen (`expand`), as on web's page: no sections, every
+ * A priority's milestones. On the list, the ones web lib/priorityNav
+ * listedMilestones lets through, in its order: Needs you and the open
+ * critical ones, then polish while `show.polish`, then the done critical
+ * ones while `show.done` (the Filter sheet's Show rows); the rest are not
+ * drawn. On the priority's screen (`expand`), as on web's page: every
  * milestone in one list by state (milestonesByState), each open, its
  * sessions unfolded.
  */
-export function Milestones({ model, now, lookups, own, expand = false, dim }: {
+export function Milestones({ model, now, lookups, own, expand = false, dim, show = SHOW_NONE }: {
   model: PriorityModel;
   now: number;
   lookups: LinkLookups;
@@ -155,8 +165,9 @@ export function Milestones({ model, now, lookups, own, expand = false, dim }: {
   expand?: boolean;
   /** A milestone-state filter is on (the list's): milestones in none of these states are dimmed, still listed. */
   dim?: readonly MilestoneStateKind[];
+  /** Which finished milestones the list shows (the viewer's priorities_view show_done and show_polish). */
+  show?: MilestoneShow;
 }) {
-  const [openSections, setOpenSections] = useState<ReadonlySet<SectionKind>>(new Set());
   if (expand) {
     return (
       <RNView testID={`priorities-milestones-${model.row.short_id}`}>
@@ -164,51 +175,11 @@ export function Milestones({ model, now, lookups, own, expand = false, dim }: {
       </RNView>
     );
   }
-  const { open, sections } = milestoneSections(model);
   const line = (m: MilestoneModel) => {
     const el = <MilestoneLine key={m.key} model={model} m={m} now={now} lookups={lookups} own={own} defaultOpen={false} />;
     return dim && !dim.includes(m.state.kind) ? <RNView key={m.key} style={styles.dimmed} testID={`priorities-dimmed-${model.row.short_id}-${m.key}`}>{el}</RNView> : el;
   };
-  const toggle = (kind: SectionKind) => setOpenSections((s) => {
-    const next = new Set(s);
-    if (!next.delete(kind)) next.add(kind);
-    return next;
-  });
-  return (
-    <RNView testID={`priorities-milestones-${model.row.short_id}`}>
-      {open.map(line)}
-      {sectionRuns(sections, openSections).map((run) => (
-        <RNView key={run.sections[0].kind}>
-          <RNView style={styles.sectionLine}>
-            {run.sections.map((x) => (
-              <TouchableOpacity
-                key={x.kind}
-                onPress={() => toggle(x.kind)}
-                style={styles.sectionHead}
-                accessibilityRole="button"
-                accessibilityState={{ expanded: run.open }}
-                testID={`priorities-section-${x.kind}-${model.row.short_id}`}
-              >
-                <SectionWords label={x.label} count={x.count} open={run.open} />
-              </TouchableOpacity>
-            ))}
-          </RNView>
-          {run.open && run.sections[0].rows.map(line)}
-        </RNView>
-      ))}
-    </RNView>
-  );
-}
-
-function SectionWords({ label, count, open }: { label: string; count: string; open: boolean }) {
-  const Theme = useTheme();
-  return (
-    <>
-      <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.label}>{label.toUpperCase()}</RNText>
-      <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.label, styles.labelCount]}>{count}</RNText>
-      <Feather name={open ? 'chevron-down' : 'chevron-right'} size={12} color={Theme.textDim} />
-    </>
-  );
+  return <RNView testID={`priorities-milestones-${model.row.short_id}`}>{listedMilestones(model, show).map(line)}</RNView>;
 }
 
 export function MilestoneLine({ model, m, now, lookups, own, defaultOpen, page = false, first = false, strike = false }: {
@@ -237,7 +208,7 @@ export function MilestoneLine({ model, m, now, lookups, own, defaultOpen, page =
         { text: 'Drop', style: 'destructive', onPress: () => writes.dropStep(row.short_id, step.key) },
       ]);
     },
-    correct: () => correctPrompt(step.title, (text) => writes.correct(row.short_id, text, step.key)),
+    brainstorm: () => brainstorm(row, step.key),
   }));
 
   return (
@@ -502,9 +473,6 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   pending: { fontSize: 11.5, color: Theme.textDim },
   label: { fontSize: 11, fontWeight: '600', color: Theme.textDim, letterSpacing: 0.5, fontVariant: ['tabular-nums'] },
   labelCount: { fontWeight: '400' },
-
-  sectionLine: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 20, paddingLeft: 44 },
-  sectionHead: { flexDirection: 'row', alignItems: 'center', gap: 5, minHeight: 44 },
 
   line: { flexDirection: 'row', alignItems: 'center', minHeight: 48, borderRadius: 8 },
   pageLine: { marginTop: 12 },

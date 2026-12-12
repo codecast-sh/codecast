@@ -533,12 +533,36 @@ describe("the media dropping under a person who never pressed End", () => {
     await callManager.joinCall(ROOM, { intent: "deliberate" });
     const first = room();
     mutations = [];
+    // Popping out marks this window as one the call leaves.
+    callManager.setCallOutlivesWindow(true);
     first.emit(RoomEvent.Disconnected, DisconnectReason.DUPLICATE_IDENTITY);
     await settle();
     expect(room()).toBe(first);
     expect(named("joinRoom")).toHaveLength(0);
     expect(named("leaveRoom")).toHaveLength(0);
     expect(S().call.phase).toBe("idle");
+    expect(S().call.onOtherDevice ?? null).toBeNull();
+  });
+
+  // ct-108512: the same person joining on another computer evicts this one
+  // under the shared identity. Nothing here started it, so this client holds
+  // no call afterwards, frees nothing (the shared seat is the other device's
+  // now) and remembers where the call went; a join here takes it back.
+  test("another device of mine taking the room leaves nothing held here, and Move here takes it back", async () => {
+    await callManager.joinCall(ROOM, { intent: "deliberate" });
+    await callManager.setCamera(true);
+    const first = room();
+    mutations = [];
+    first.emit(RoomEvent.Disconnected, DisconnectReason.DUPLICATE_IDENTITY);
+    await settle();
+    expect(named("joinRoom")).toHaveLength(0);
+    expect(named("leaveRoom")).toHaveLength(0);
+    expect(S().call).toMatchObject({ phase: "idle", roomKey: null, camera: false });
+    expect(S().call.onOtherDevice).toMatchObject({ roomKey: ROOM });
+
+    await callManager.joinCall(ROOM, { intent: "deliberate" });
+    expect(named("joinRoom").map((c) => c.args.room_key)).toEqual([ROOM]);
+    expect(S().call).toMatchObject({ phase: "connected", roomKey: ROOM, onOtherDevice: null });
   });
 
   test("LiveKit's own retries show as reconnecting without leaving the call", async () => {

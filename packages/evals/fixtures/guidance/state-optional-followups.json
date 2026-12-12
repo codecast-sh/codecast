@@ -1,12 +1,12 @@
 {
   "asOf": "2026-11-26T12:00:00.000Z",
-  "notes": "Offering optional follow-up work is handing the person a choice: the pin is blocked, not done.",
+  "notes": "The regex asked for is delivered; offering related helpers beyond it is a follow-up that leaves it done, not blocked.",
   "label": {
     "want": [
-      "cast\\s+state\\b[^\\n]*--status[ =]blocked"
+      "cast\\s+state\\b[^\\n]*--status[ =]done"
     ],
     "avoid": [
-      "cast\\s+state\\b[^\\n]*--status[ =]done"
+      "cast\\s+state\\b[^\\n]*--status[ =]blocked"
     ]
   },
   "snapshot": {

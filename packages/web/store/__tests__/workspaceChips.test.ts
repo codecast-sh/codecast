@@ -20,7 +20,7 @@ const PERSONAL = "ws:user:me";
 
 const visible = (filter: string, exclude = false) =>
   all
-    .filter((s) => chipMatchesSession(s, chipFilterOpts({ activeProjectFilter: filter, chipFilterExclude: exclude }, {})))
+    .filter((s) => chipMatchesSession(s, chipFilterOpts({ activeProjectFilter: filter, projectFilterExclude: exclude }, {})))
     .map((s) => s.session_id);
 
 describe("workspace chips", () => {
@@ -48,7 +48,7 @@ describe("workspace chips", () => {
     // What "Move to workspace → Personal" writes: the team stays stamped, the sharing goes private.
     const moved = row("m1", { team_id: "union", is_private: true, team_visibility: "private" });
     expect(workspaceChipKeyOf(moved)).toBe(PERSONAL);
-    expect(chipMatchesSession(moved, chipFilterOpts({ activeProjectFilter: PERSONAL, chipFilterExclude: true }, {}))).toBe(false);
+    expect(chipMatchesSession(moved, chipFilterOpts({ activeProjectFilter: PERSONAL, projectFilterExclude: true }, {}))).toBe(false);
     expect(chipMatchesSession(moved, chipFilterOpts({ activeProjectFilter: UNION }, {}))).toBe(false);
   });
 

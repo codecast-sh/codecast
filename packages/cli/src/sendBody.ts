@@ -110,6 +110,18 @@ export function expandCommandStdinDashes(cmd: Command, readStdin: () => string =
     return at < 0 ? Infinity : at;
   };
   const options = cmd.options.filter((opt) => takesStdinDash(opt.description)).sort((a, b) => written(a) - written(b));
+
+  // Commander keeps a positional past the declared ones and drops it, so a
+  // `- <<'EOF'` written after `cast trigger update <id>` reported success
+  // while the heredoc went nowhere. A command that reads stdin through named
+  // options says which one to use instead.
+  const declared = cmd.registeredArguments;
+  const takesRest = declared.length > 0 && declared[declared.length - 1].variadic;
+  if (!takesRest && options.length > 0 && cmd.args.slice(declared.length).includes("-")) {
+    const flags = options.map((opt) => `${opt.long ?? opt.short} -`).join(", ");
+    throw new Error(`error: a lone '-' here is an extra argument, and \`${cmd.name()}\` would ignore it. To read stdin, pass it to the option: ${flags}`);
+  }
+
   for (const opt of options) {
     const key = opt.attributeName();
     slots.push({ get: () => cmd.getOptionValue(key), set: (v) => cmd.setOptionValue(key, v), label: opt.long ?? opt.short });

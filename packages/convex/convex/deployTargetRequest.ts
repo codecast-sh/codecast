@@ -5,7 +5,7 @@ import { workspaceGrantsAccess } from "./lib/accessKeys";
 import { nextShortId } from "./counters";
 import { enqueueConfigCommand } from "./users";
 import { DEPLOY_SHORT_ID_PREFIX, liveDeploys } from "@codecast/shared/contracts/deploys";
-import { canRedeploySha, commitTouchesTarget, isLiveVersionBump, NOT_YOUR_MACHINE } from "@codecast/shared/contracts/deployTargets";
+import { canRedeploySha, commitRowFiles, commitTouchesTarget, isLiveVersionBump, NOT_YOUR_MACHINE } from "@codecast/shared/contracts/deployTargets";
 import { teamKey } from "./deployTargetsCi";
 import { refuseWhilePaused } from "./deployPause";
 import { kickDispatch, sendsThroughGithub } from "./deployDispatch";
@@ -86,9 +86,8 @@ export async function requestTargetDeployCore(
   let commits: Doc<"deploys">["commits"] & {} = [];
   if (action === "deploy") {
     const after = await mainCommitsAfter(ctx, t.repository, live?.sha ?? null, sha ?? null);
-    const filesOf = (c: Doc<"commits">) => (c.files ?? []).map((f) => f.filename);
     commits = await deployCommitsOf(ctx, after.commits
-      .filter((c) => commitTouchesTarget(t, filesOf(c)) && !isLiveVersionBump(t, { subject: c.message, files: filesOf(c) }, live?.version))
+      .filter((c) => commitTouchesTarget(t, commitRowFiles(c)) && !isLiveVersionBump(t, { subject: c.message, files: commitRowFiles(c) }, live?.version))
       .reverse()
       .slice(0, COMMITS_MAX));
   }

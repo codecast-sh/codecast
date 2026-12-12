@@ -15,6 +15,7 @@ import { DEFAULT_GROUP_BY, type GroupBy } from "../lib/prioritySections";
 import {
   DEFAULT_FILTERS, DEFAULT_SORT, FILTER_PARAMS, filterParams, namesFilters, parseFilterParams, rememberedFilters, storedFilters, storedSort,
   type PriorityFilters, type PrioritySort,
+  isSleeping,
 } from "../lib/priorityFilters";
 import { useMountEffect } from "./useMountEffect";
 import { useWatchEffect } from "./useWatchEffect";
@@ -53,6 +54,17 @@ export function usePriorityListMeta(): PriorityListMeta {
   return listMeta(data as PriorityListMeta | null | undefined);
 }
 
+const NO_READ_TO: Record<string, number> = {};
+
+/** How far each named person's priorities pass has read in a workspace (priorities.passReadTo), by user id: the calls board marks a call still being allocated on their list. It only enriches the board. */
+export function usePassReadTo(workspace: string | null, userIds: string[]): Record<string, number> {
+  const settled = useServerAuthSettled();
+  const key = [...new Set(userIds)].sort().join(",");
+  const args = useMemo(() => (settled && workspace && key ? { workspace, user_ids: key.split(",") } : "skip"), [settled, workspace, key]);
+  const { data } = useQueryNoThrow(api.priorities.passReadTo, args, { remember: true });
+  return (data as Record<string, number> | null | undefined) ?? NO_READ_TO;
+}
+
 /** Every workspace the viewer holds: each of their teams, and their own. */
 export function useHeldWorkspaceKeys(): string[] {
   const teams = useInboxStore((s) => (s.teams ?? []).map((t: any) => `team:${t._id}`).join("\n"));
@@ -60,15 +72,26 @@ export function useHeldWorkspaceKeys(): string[] {
   return useMemo(() => [...(teams ? teams.split("\n") : []), ...(personal ? [personal] : [])], [teams, personal]);
 }
 
-/** Reader: the priorities in every workspace the viewer holds, waking on what a row paints, the viewer's ranks read live from their places. */
+/** Which rows sleep at `now`: the clock below re-renders only when one wakes (or a snooze passes). */
+const sleepingSig = (rows: readonly PriorityRow[]) => (now: number) => rows.filter((r) => isSleeping(r, now)).map((r) => r.short_id).join(",");
+
+/**
+ * Reader: the priorities in every workspace the viewer holds, waking on what
+ * a row paints, the viewer's ranks read live from their places. A sleeping
+ * priority holds no rank (lib/priorityFilters isSleeping), so when its snooze
+ * passes the ranks are read again on the clock: it is back in its place
+ * within half a minute, with no reload.
+ */
 export function usePriorities(): PriorityRow[] {
   const rows = useWorkspacesCollection<PriorityRow>("priorities", prioritySig, useHeldWorkspaceKeys());
-  return useMemo(() => withLiveRanks(rows), [rows]);
+  const now = useNowWhen(sleepingSig(rows), 30_000);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `now` moves only when a row wakes: every reader of the rows reclassifies then
+  return useMemo(() => withLiveRanks(rows), [rows, now]);
 }
 
-/** The viewer's view of /priorities (components/priorities/PrioritiesToolbar): the grouping as stored, Compact, folded headings (lib/priorityGlance). The workspaces turned off, the filters and the sort are the address's (usePriorityFiltersState). */
-export type PrioritiesViewPrefs = { groupBy: unknown; compact: boolean; collapsed: string[] };
-type PrioritiesViewPatch = Partial<{ hidden: string[]; group_by: GroupBy; compact: boolean; collapsed: string[]; filters: Omit<PriorityFilters, "q">; sort: PrioritySort }>;
+/** The viewer's view of /priorities (components/priorities/PrioritiesToolbar): the grouping as stored, Compact, folded headings (lib/priorityGlance), and whether Done and Polish milestones show (both off unless turned on). The workspaces turned off, the filters and the sort are the address's (usePriorityFiltersState). */
+export type PrioritiesViewPrefs = { groupBy: unknown; compact: boolean; collapsed: string[]; showDone: boolean; showPolish: boolean };
+export type PrioritiesViewPatch = Partial<{ hidden: string[]; group_by: GroupBy; compact: boolean; collapsed: string[]; filters: Omit<PriorityFilters, "q">; sort: PrioritySort; show_done: boolean; show_polish: boolean }>;
 
 const NO_HIDDEN: string[] = [];
 const NO_COLLAPSED: string[] = [];
@@ -80,7 +103,9 @@ export function usePrioritiesView(): [PrioritiesViewPrefs, (patch: PrioritiesVie
   const groupBy = stored?.group_by ?? DEFAULT_GROUP_BY;
   const compact = !!stored?.compact;
   const collapsed = stored?.collapsed ?? NO_COLLAPSED;
-  const view = useMemo(() => ({ groupBy, compact, collapsed }), [groupBy, compact, collapsed]);
+  const showDone = stored?.show_done === true;
+  const showPolish = stored?.show_polish === true;
+  const view = useMemo(() => ({ groupBy, compact, collapsed, showDone, showPolish }), [groupBy, compact, collapsed, showDone, showPolish]);
   const set = useCallback((patch: PrioritiesViewPatch) => {
     const current = useInboxStore.getState().clientState.ui?.priorities_view;
     updateClientUI({ priorities_view: { ...current, ...patch } });

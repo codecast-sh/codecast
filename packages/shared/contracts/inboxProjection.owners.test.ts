@@ -3,6 +3,7 @@ import {
   agentAnswersRow,
   agentOwnerOfRow,
   endedEscalationPatch,
+  ownerToldThisEpisode,
   inboxEpoch,
   inWorkingSet,
   isUnderRole,
@@ -43,13 +44,13 @@ function waiting(id: string, overrides: Partial<ProjectableInboxRow> & Record<st
 // Under the model; `mine` stamps owned_by_me, the viewer's own claim.
 const on = (row: ProjectableInboxRow, mine = true): ProjectableInboxRow => ({ ...row, owners_model: true, owned_by_me: mine });
 
-describe("agent owners answer: a wait files as working, With <owner>", () => {
-  test("a role owner: flag on files working and keeps the raw work state; flag off is today's needs_input", () => {
+describe("agent owners answer: a wait files as dormant, With <owner>", () => {
+  test("a role owner: flag on files dormant and keeps the raw work state; flag off is today's needs_input", () => {
     const row = waiting("s", { org_role_id: "role1" });
     expect(placeProjectableRow(row, false, EPOCH)).toEqual({ bucket: "needs_input", work_state: "needs_input" });
     const placed = placeProjectableRow(on(row), false, EPOCH);
-    expect(placed).toEqual({ bucket: "working", work_state: "needs_input" });
-    expect(personWorkState(on(row), placed)).toBe("working");
+    expect(placed).toEqual({ bucket: "dormant", work_state: "needs_input" });
+    expect(personWorkState(on(row), placed)).toBe("dormant");
     expect(personWorkState(row, placeProjectableRow(row, false, EPOCH))).toBe("needs_input");
     expect(agentOwnerOfRow(on(row))).toEqual({ kind: "role", id: "role1" });
     expect(agentOwnerOfRow(row)).toBeNull();
@@ -57,7 +58,7 @@ describe("agent owners answer: a wait files as working, With <owner>", () => {
 
   test("a parent session owner answers the same way; the role comes first when both own it", () => {
     const child = waiting("c", { owner_session_id: "p" });
-    expect(placeProjectableRow(on(child), false, EPOCH).bucket).toBe("working");
+    expect(placeProjectableRow(on(child), false, EPOCH).bucket).toBe("dormant");
     expect(agentOwnerOfRow(on(child))).toEqual({ kind: "session", id: "p" });
     expect(agentOwnerOfRow(on({ ...child, org_role_id: "r" }))).toEqual({ kind: "role", id: "r" });
     // Flag off: no owner_session_id is stamped, and nothing answers.
@@ -77,10 +78,10 @@ describe("agent owners answer: a wait files as working, With <owner>", () => {
     expect(agentAnswersRow({ ...row, message_count: 5 })).toBe(true);
   });
 
-  test("the person's figures read working in every section an agent-answered wait sits in, unless the person filed it", () => {
+  test("the person's figures read dormant in every section an agent-answered wait sits in, unless the person filed it", () => {
     const hand = on(waiting("s", { org_role_id: "r" }));
-    for (const bucket of ["working", "pinned", "stashed", "snoozed", "dismissed"] as const) {
-      expect(personWorkState(hand, { bucket, work_state: "needs_input" })).toBe("working");
+    for (const bucket of ["dormant", "pinned", "stashed", "snoozed", "dismissed"] as const) {
+      expect(personWorkState(hand, { bucket, work_state: "needs_input" })).toBe("dormant");
     }
     expect(personWorkState(hand, { bucket: "questions", work_state: "needs_input" })).toBe("needs_input");
     expect(personWorkState({ ...hand, user_rest: "needs_input" }, { bucket: "needs_input", work_state: "needs_input" })).toBe("needs_input");
@@ -122,6 +123,44 @@ describe("agent owners answer: a wait files as working, With <owner>", () => {
     expect(placeProjectableRow(working, false, EPOCH)).toEqual({ bucket: "working", work_state: "working" });
     const done = on(waiting("d", { org_role_id: "r", agent_status: "done" }));
     expect(placeProjectableRow(done, false, EPOCH).bucket).toBe("done");
+  });
+});
+
+// A worker whose settle reached its lead (owner_told) is the lead's to act on:
+// done for its person. The judge rounds of 2026-12-06 sat under Working "With
+// <lead>" for days after their lead had read them.
+describe("a settle handed to its agent owner files done", () => {
+  // A worker with no daemon status (its machine's row aged out) and no pin.
+  const worker = (overrides: Partial<ProjectableInboxRow> & Record<string, any> = {}) =>
+    on(waiting("w", { owner_session_id: "lead", agent_status: null, raw_agent_status: null, ...overrides }));
+
+  test("told: done, for the person too; not told: dormant, With <owner>", () => {
+    const told = placeProjectableRow(worker({ owner_told: true }), false, EPOCH);
+    expect(told).toEqual({ bucket: "done", work_state: "done" });
+    expect(personWorkState(worker({ owner_told: true }), told)).toBe("done");
+    expect(placeProjectableRow(worker(), false, EPOCH)).toEqual({ bucket: "dormant", work_state: "needs_input" });
+  });
+
+  test("a declared block stays open with its owner; an ask that reached the viewer stays a question", () => {
+    const blocked = worker({ owner_told: true, thread_state_status: "blocked", thread_state_at: EPOCH - HOUR, last_turn_at: EPOCH - 2 * HOUR });
+    expect(placeProjectableRow(blocked, false, EPOCH)).toEqual({ bucket: "dormant", work_state: "needs_input" });
+    expect(placeProjectableRow(worker({ owner_told: true }), true, EPOCH).bucket).toBe("questions");
+  });
+
+  test("only under an agent owner: a wait that reached its people, or a row off the model, ignores the stamp", () => {
+    expect(placeProjectableRow(worker({ owner_told: true, wait_up_count: 4 }), false, EPOCH).bucket).toBe("needs_input");
+    const off = waiting("w", { owner_session_id: "lead", agent_status: null, owner_told: true } as any);
+    expect(placeProjectableRow(off, false, EPOCH).bucket).toBe("needs_input");
+  });
+
+  test("ownerToldThisEpisode: the lead was told at this message count, or the worker reported during its latest turn", () => {
+    expect(ownerToldThisEpisode({ hand_wake_notified_key: "147:", message_count: 147 })).toBe(true);
+    expect(ownerToldThisEpisode({ hand_wake_notified_key: "58:No holds placed", message_count: 58 })).toBe(true);
+    // Told about an earlier settle: the turn since is news the lead has not had.
+    expect(ownerToldThisEpisode({ hand_wake_notified_key: "1980:Last review round pushed", message_count: 5333 })).toBe(false);
+    expect(ownerToldThisEpisode({ reported_to_parent_at: 2_000, last_turn_at: 1_000, message_count: 9 })).toBe(true);
+    expect(ownerToldThisEpisode({ reported_to_parent_at: 500, last_turn_at: 1_000, message_count: 9 })).toBe(false);
+    expect(ownerToldThisEpisode({ message_count: 9 })).toBe(false);
   });
 });
 
@@ -194,7 +233,7 @@ describe("membership: only owned rows, nested ones included, nothing rides", () 
     const off = projectInbox([lead, hand], EPOCH);
     expect(off.placements.get("hand")!.bucket).toBe(off.placements.get("lead")!.bucket);
     const onProj = projectInbox([on(lead), on(hand)], EPOCH);
-    expect(onProj.placements.get("hand")!.bucket).toBe("working");
+    expect(onProj.placements.get("hand")!.bucket).toBe("dormant");
     expect(onProj.placements.get("hand")!.work_state).toBe("needs_input");
     // The lead's standing session keeps its own anchor rule.
     expect(onProj.placements.get("lead")!.bucket).toBe("hidden");

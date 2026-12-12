@@ -250,3 +250,19 @@ export const resolveConversationRefRanked = async (
   }
   return candidates[0];
 };
+
+// The session a command's `--session` names. The CLI passes the agent's own session id when it detects one, and a
+// person passes what codecast shows: a short id or a conversation id. The exact agent session id wins; any other
+// reference resolves like every other session lookup, the caller's own sessions first on a shared short id. Ownership
+// stays each caller's check.
+export const conversationOfSessionRef = async (
+  ctx: LookupCtx,
+  ref: string,
+  authUserId: { toString(): string } | string
+): Promise<LookupRecord | null> => {
+  const exact = await ctx.db
+    .query("conversations")
+    .withIndex("by_session_id", (q: any) => q.eq("session_id", ref))
+    .first();
+  return exact ?? (await findConversationByAnyRefWhere(ctx, ref, () => true, callerFirst(authUserId)));
+};

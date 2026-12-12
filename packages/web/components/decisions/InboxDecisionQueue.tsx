@@ -9,7 +9,7 @@ import { useInboxStore } from "../../store/inboxStore";
 import { useCollectionRows } from "../../hooks/useCollectionRows";
 import { useDecisionQueue } from "../../hooks/useDecisionQueue";
 import { SectionHeader } from "../inbox/SectionHeader";
-import { askedOfViewer, isStackedAsk, type QueueItem } from "../../lib/decisionQueue";
+import { askedOfViewer, askingOutsideQueue, decisionGroupKey, isStackedAsk, numberedQueue, type QueueItem } from "../../lib/decisionQueue";
 import { WorkspaceTile } from "../identity/WorkspaceTile";
 import { ACTIVE_CARD_CLASS } from "../inbox/sessionCardTypes";
 import { ModernFlowChip, ModernProjectChip } from "../inbox/ModernCardParts";
@@ -17,12 +17,14 @@ import { workProjectSig } from "../../lib/workProjectSig";
 import { useSyncWorkflowRun } from "../../hooks/useSyncWorkflows";
 import { gateRunLabel } from "../../lib/decisionLinks";
 import { PriorityRankChip } from "../inbox/PriorityRankChip";
-import { rankLabelOf, sortByPriority, type PriorityRankLabel, type PriorityStanding } from "../../store/priorityOrder";
+import { rankLabelOf, type PriorityRankLabel, type PriorityStanding } from "../../store/priorityOrder";
 import { projectRootOf } from "../../lib/recentProjectPaths";
 import { compactAge } from "../../lib/threadState";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { priorityCardAsk } from "../../lib/priorityCardDecision";
 import { useJumpToDecisionAsk } from "../../hooks/useJumpToDecisionAsk";
+import { useWatchEffect } from "../../hooks/useWatchEffect";
+import { useMountEffect } from "../../hooks/useMountEffect";
 
 // The inbox panel's Decisions section IS the decision queue: one row per
 // decision waiting on the viewer, grouped under the session that asked. Its
@@ -76,7 +78,7 @@ export function InboxDecisionQueue({
   onSelectSession,
   matches,
   priorityPlaceOf,
-  sortByRank,
+  arrange,
 }: {
   collapsed: boolean;
   onToggle: () => void;
@@ -90,8 +92,8 @@ export function InboxDecisionQueue({
   matches?: (conversationId: string) => boolean;
   /** Where a session stands in the viewer's priority order: its chip. */
   priorityPlaceOf?: (s: InboxSession) => PriorityStanding;
-  /** The Priorities view: the asking sessions outside the queue also sort by that order. */
-  sortByRank?: boolean;
+  /** Grouped by Status: the asking sessions outside the queue follow the chosen sort, as the queue does. */
+  arrange?: (rows: InboxSession[]) => InboxSession[];
 }) {
   const fullQueue = useDecisionQueue();
   // A queue item carries the session row it was built from; a priority link
@@ -100,7 +102,7 @@ export function InboxDecisionQueue({
     const live = (useInboxStore.getState().sessions as Record<string, InboxSession | undefined>)[id] ?? row;
     return live && priorityPlaceOf ? priorityPlaceOf(live) : null;
   };
-  const numbered = useMemo(() => fullQueue.map((item, i) => ({ item, n: i + 1 })).filter(({ item }) => !matches || matches(item.conversationId)), [fullQueue, matches]);
+  const numbered = useMemo(() => numberedQueue(fullQueue, matches), [fullQueue, matches]);
   const queue = useMemo(() => numbered.map(({ item }) => item), [numbered]);
   // The decision whose page is open, by the address: its row is lit.
   const open = openRef(usePathname());
@@ -117,7 +119,7 @@ export function InboxDecisionQueue({
     const byConv = new Map<string, Group>();
     numbered.forEach(({ item, n }) => {
       const card = item.decisionId ? cardAsk.get(item.decisionId) : undefined;
-      const key = card ? `card:${item.key}` : item.conversationId;
+      const key = decisionGroupKey(item, !!card);
       let g = byConv.get(key);
       if (!g) {
         g = {
@@ -145,9 +147,12 @@ export function InboxDecisionQueue({
     if (budget > 0) budget -= g.asks.length;
   }
   const hidden = queue.length - shown.reduce((n, g) => n + g.asks.length, 0);
-  const covered = useMemo(() => new Set(queue.map((i) => i.conversationId)), [queue]);
-  const asking = extraSessions.filter((s) => !covered.has(s._id));
-  const extras = sortByRank && priorityPlaceOf ? sortByPriority(asking, priorityPlaceOf) : asking;
+  const asking = useMemo(() => askingOutsideQueue(queue, extraSessions), [queue, extraSessions]);
+  const extras = arrange ? arrange(asking) : asking;
+  // Ctrl+J/K walks the sessions in the order drawn here (store/panelNavSets orderDrawnQuestions).
+  const drawnSig = [...shown.filter((g) => !g.card).map((g) => g.conversationId), ...extras.map((x) => x._id)].join(",");
+  useWatchEffect(() => useInboxStore.getState().setDecisionNavOrder(drawnSig ? drawnSig.split(",") : []), [drawnSig]);
+  useMountEffect(() => () => useInboxStore.getState().setDecisionNavOrder(null));
   const rankOf = (id: string, row?: InboxSession) => (priorityPlaceOf ? rankLabelOf(placeOfConv(id, row)) : undefined);
   // Collapsed, the section still draws the open session's card under its
   // header (the rail's peek, GlobalSessionPanel's renderSection), and nothing else.

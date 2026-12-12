@@ -637,6 +637,7 @@ function actionsInto(log: Pressed[]) {
     answer: on("answer"),
     decline: on("decline"),
     cancel: on("cancel"),
+    moveHere: on("moveHere"),
   };
 }
 

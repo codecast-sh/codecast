@@ -40,6 +40,17 @@ describe("request bodies", () => {
     expect(upload).toEqual({ access_key: "rk", secret: "rs", region: "auto", endpoint: bucket.endpoint, bucket: "codecast-call-recordings", force_path_style: true });
   });
 
+  test("another S3 store's upload takes its region from R2_REGION", () => {
+    const saved = process.env.R2_REGION;
+    process.env.R2_REGION = "eu-central-1";
+    try {
+      expect(egressS3Upload(bucket).region).toBe("eu-central-1");
+    } finally {
+      if (saved === undefined) delete process.env.R2_REGION;
+      else process.env.R2_REGION = saved;
+    }
+  });
+
   test("the room composite is one MP4, speaker layout at 1080p unless told otherwise", () => {
     expect(roomCompositeEgressRequest({ room: "dm:a:b", filepath: "calls/t1/composite-1.mp4", upload })).toEqual({
       room_name: "dm:a:b",

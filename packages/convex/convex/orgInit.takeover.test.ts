@@ -307,9 +307,10 @@ describe("the read budget of a takeover", () => {
     expect(dry).toBeLessThan(150);
     // Each moved session also reads its team owners three times (its access
     // grants, its decisions' routing, and the org log's record of its parent,
-    // team sessions): about 300 reads at this size (measured 1,223 against
-    // roughly 923 before).
-    expect(apply).toBeLessThan(1300);
+    // team sessions), and its pending queue once more to put the move's line
+    // (a person's) ahead of queued agent reports (putAheadOfMachineRows): a
+    // measured 1,324 at this size, 300 of them team owners and 100 that queue.
+    expect(apply).toBeLessThan(1400);
     // Accept all keeps one takeover change to a transaction (acceptAllChunk),
     // and even two of this size would fit the limit now.
     expect(apply * 2).toBeLessThan(4096);

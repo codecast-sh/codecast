@@ -52,8 +52,9 @@ const isProducing = (s: InboxSession, now: number) => !s.inbox_killed_at && (isA
 
 export function fleetBandFor(s: InboxSession, opts: FleetBandOpts): FleetBand {
   const band = fleetBandOf(s, opts);
-  // A wait its agent owner answers is the agent's (shared agentAnswersRow), as
-  // the inbox files it: running, "With <owner>". The person's own filing wins.
+  // A wait its agent owner answers is the agent's (shared agentAnswersRow): the
+  // inbox files it dormant, "With <owner>", and this board, which has no parked
+  // band, keeps it out of Needs You as running. The person's own filing wins.
   return band === "needsYou" && agentAnswersRow(s) && !s.user_rest ? "running" : band;
 }
 

@@ -8,6 +8,12 @@ export function openaiRefusal(gate: VendorGate): Promise<string | null> {
   return vendorRefusalFor(gate.ctx, gate.scope, "openai");
 }
 
+/** api.openai.com, or the gateway or regional endpoint a deployment names in
+ *  OPENAI_BASE_URL. Paths carry their own /v1, so the base stops before it. */
+export function openaiBaseUrl(): string {
+  return (process.env.OPENAI_BASE_URL || "https://api.openai.com").replace(/\/+$/, "");
+}
+
 /**
  * One request to the OpenAI API (`path` like "/v1/embeddings"), with the
  * deployment's key as the bearer. Null when the key is missing or the gate's
@@ -16,5 +22,5 @@ export function openaiRefusal(gate: VendorGate): Promise<string | null> {
 export async function openaiFetch(gate: VendorGate, path: `/${string}`, init: RequestInit = {}): Promise<Response | null> {
   const key = process.env.OPENAI_API_KEY;
   if (!key || (await openaiRefusal(gate))) return null;
-  return fetch(`https://api.openai.com${path}`, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${key}` } });
+  return fetch(`${openaiBaseUrl()}${path}`, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${key}` } });
 }

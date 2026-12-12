@@ -87,6 +87,13 @@ export type SavedViewRow = {
 // (store/priorityOrder).
 export type InboxViewMode = "grouped" | "priorities" | "recent" | "time" | "bucket" | "plan" | "project" | "goal" | "reports" | "trigger" | "machine" | "browser";
 
+// The inbox's two arrangement prefs (ui.inbox_group, ui.inbox_sort), read
+// through resolveInboxArrange (store/inboxArrange), which falls back to the
+// legacy inbox_view_mode until they are written. Group decides the sections;
+// sort orders the sessions inside each one ("bucket" groups by label).
+export type InboxGroup = "none" | "status" | "bucket" | "plan" | "project" | "goal" | "reports" | "trigger" | "machine" | "browser";
+export type InboxSort = "recent" | "created" | "priority";
+
 export type ClientLayouts = {
   dashboard?: { sidebar: number; main: number };
   inbox?: { main: number; sidebar: number };

@@ -28,11 +28,13 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { type Priority, type Result, cliWorkspace, criticalCounts, isOwner, listFor, showFor, tokenUser } from "./priorityRead";
 import { positionOf } from "./lib/priorityGroup";
 import { historyFor } from "./priorityHistory";
+import { cursorState } from "./priorityPassInputs";
+import { prioritiesOn } from "./lib/priorityPassSchedule";
 import { doCreate } from "./priorityCreate";
 import { createWorkContext } from "./data";
 import { fromCallWorkspace } from "./callReads";
 import { passTiming } from "./priorityPassSweep";
-import { type MilestoneChange, doCorrect, doCorrectionDelete, doMerge, doMilestone, doMove, doPriorityDone, doRetitle, doSessionMove, doSessionNotThis, doSetAside, doUndoPriorityDone } from "./priorityWrite";
+import { type MilestoneChange, doCorrect, doCorrectionDelete, doMerge, doMilestone, doMove, doPriorityDone, doRetitle, doSessionMove, doSessionNotThis, doSetAside, doSnooze, doArchive, doUndoPriorityDone } from "./priorityWrite";
 
 function orThrow<T>(res: Result<T>): T {
   if (res && typeof res === "object" && "error" in res) throw new Error(res.error);
@@ -48,6 +50,7 @@ const priorDoneArg = v.object({
   status_set_by: v.optional(setByArg),
   person_pos: v.optional(v.number()),
   ai_rank: v.optional(v.number()),
+  snoozed_until: v.optional(v.number()),
 });
 const cliScope = { team_id: v.optional(v.id("teams")), personal: v.optional(v.boolean()) };
 
@@ -75,6 +78,32 @@ export const timing = query({
     if (!viewer) return null;
     if (!(await readerFor(ctx, viewer)).held.has(workspace)) return { behind_by_ms: null, next_pass_at: null };
     return passTiming(ctx, viewer, workspace, Date.now());
+  },
+});
+
+/** The most people one passReadTo answers for: the people in a fortnight of a team's calls. */
+const READ_TO_PEOPLE = 40;
+
+/**
+ * How far each named person's priorities pass has read in one workspace (its
+ * cursor, priorityPassInputs cursorState): the calls page marks a call whose
+ * summary landed past a person's cursor as still being allocated on their
+ * list. Only people with a pass there; nothing for a workspace the viewer
+ * does not hold, or where priorities are off.
+ */
+export const passReadTo = query({
+  // A call's participant ids, as its row lists them: a guest's is no user id and is skipped.
+  args: { workspace: v.string(), user_ids: v.array(v.string()) },
+  handler: async (ctx, { workspace, user_ids }): Promise<Record<string, number>> => {
+    const viewer = await getAuthUserId(ctx);
+    if (!viewer || !(await readerFor(ctx, viewer)).held.has(workspace) || !(await prioritiesOn(ctx, workspace))) return {};
+    const out: Record<string, number> = {};
+    for (const ref of [...new Set(user_ids)].slice(0, READ_TO_PEOPLE)) {
+      const id = ctx.db.normalizeId("users", ref);
+      const state = id ? await cursorState(ctx, id, workspace) : null;
+      if (state) out[ref] = state.cursor_at;
+    }
+    return out;
   },
 });
 
@@ -237,6 +266,24 @@ export const restore = mutation({
   handler: async (ctx, args) => orThrow(await doSetAside(ctx, await authed(ctx), args.short_id, false)),
 });
 
+/** Close: done, unfinished (an ✕ in the Completed timeline). */
+export const close = mutation({
+  args: { short_id: v.string() },
+  handler: async (ctx, args) => orThrow(await doPriorityDone(ctx, await authed(ctx), args.short_id, true)),
+});
+
+/** Snooze until a time (ms); null wakes it now. */
+export const snooze = mutation({
+  args: { short_id: v.string(), until: v.union(v.number(), v.null()) },
+  handler: async (ctx, args) => orThrow(await doSnooze(ctx, await authed(ctx), args.short_id, args.until)),
+});
+
+/** Hide a done priority from the Completed timeline (or show it again). */
+export const archive = mutation({
+  args: { short_id: v.string(), archived: v.boolean() },
+  handler: async (ctx, args) => orThrow(await doArchive(ctx, await authed(ctx), args.short_id, args.archived)),
+});
+
 // ── CLI (api token) ──────────────────────────────────────────────────────
 
 export const cliList = query({
@@ -396,6 +443,24 @@ export const cliSetAside = mutation({
     const viewer = await tokenUser(ctx, args.api_token);
     if (!viewer) return { error: "Unauthorized" };
     return doSetAside(ctx, viewer, args.short_id, true);
+  },
+});
+
+export const cliClose = mutation({
+  args: { api_token: v.string(), short_id: v.string() },
+  handler: async (ctx, args) => {
+    const viewer = await tokenUser(ctx, args.api_token);
+    if (!viewer) return { error: "Unauthorized" };
+    return doPriorityDone(ctx, viewer, args.short_id, true);
+  },
+});
+
+export const cliSnooze = mutation({
+  args: { api_token: v.string(), short_id: v.string(), until: v.union(v.number(), v.null()) },
+  handler: async (ctx, args) => {
+    const viewer = await tokenUser(ctx, args.api_token);
+    if (!viewer) return { error: "Unauthorized" };
+    return doSnooze(ctx, viewer, args.short_id, args.until);
   },
 });
 

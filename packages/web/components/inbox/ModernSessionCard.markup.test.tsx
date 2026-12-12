@@ -153,6 +153,23 @@ describe("the Modern session card", () => {
     expect(word(render({ _id: "c-off", org_role_id: "r1", role } as never, { variant: "working" }))).toBe("Working");
   });
 
+  // Since projection v33 such a wait files under Dormant (nothing is producing),
+  // and keeps saying who has it there.
+  test("an agent-answered wait says With <owner> in Dormant too", () => {
+    expect(word(render({ _id: "c-child", owners_model: true, owner_session_id: "c-lead" } as never, { sectionStatus: "dormant" }))).toBe("With Webhook retry rewrite");
+  });
+
+  // A done pin the settle classifier overruled files under Needs You, and the
+  // card carries the classifier's line, not the pin's claim of delivery.
+  test("an overruled done pin shows the action the classifier read", () => {
+    const pin = { thread_state: "Found the classes; all done", thread_state_status: "done", thread_state_at: Date.now(), thread_state_msg_count: 12 };
+    const html = render({ _id: "c-refuted", ...pin, settle_verdict: "needs_input", idle_summary: "Choose whether to run the class search" }, { sectionStatus: "blocked" });
+    expect(html).toContain("Choose whether to run the class search");
+    expect(html).not.toContain("Found the classes; all done");
+    const stands = render({ _id: "c-stands", ...pin, settle_verdict: "done", idle_summary: "Found the classes" }, { sectionStatus: "done" });
+    expect(stands).toContain("Found the classes; all done");
+  });
+
   test("a failure in Needs You says Error and what failed", () => {
     const html = render({ _id: "c-limit", pending_api_error: true, pending_api_error_kind: "limit" }, { sectionStatus: "blocked" });
     expect(word(html)).toBe("Error");

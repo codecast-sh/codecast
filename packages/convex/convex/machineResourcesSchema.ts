@@ -30,8 +30,9 @@ export const machineResourceTables = {
     user_id: v.id("users"), device_id: v.string(), received_at: v.number(),
     snapshot: resourceSnapshot, history: v.array(resourcePoint),
     // The last overload notification for this machine (machineResources.overloadAlertDue):
-    // the incident it announced, so one incident rings once, and when.
-    overload_alert: v.optional(v.object({ since: v.number(), level: v.union(v.literal("elevated"), v.literal("critical")), at: v.number() })),
+    // the episode it announced (since, level), when it rang (at), and the last
+    // report that still had an incident (seen), so one episode rings once.
+    overload_alert: v.optional(v.object({ since: v.number(), level: v.union(v.literal("elevated"), v.literal("critical")), at: v.number(), seen: v.optional(v.number()) })),
     // Sessions a person put at background priority on this machine. Handed to
     // the daemon with every report answer; it lowers each process they own.
     background_sessions: v.optional(v.array(v.string())),

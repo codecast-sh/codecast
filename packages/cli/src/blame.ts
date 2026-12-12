@@ -276,6 +276,7 @@ export function contentLinesToMatch(parsed: ParsedBlame, nowMs: number): Content
 }
 
 function execGit(args: string[], cwd: string): Promise<{ stdout: string; stderr: string }> {
+  if (!fs.existsSync(cwd)) return Promise.reject(new Error(`No such directory: ${cwd} (relative paths are read from ${process.cwd()})`));
   return new Promise((resolve, reject) => {
     execFile("git", args, { cwd, maxBuffer: 256 * 1024 * 1024 }, (error, stdout, stderr) => {
       if (error) reject(new Error(stderr.trim() || error.message));

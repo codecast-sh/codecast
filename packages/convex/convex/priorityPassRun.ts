@@ -25,11 +25,12 @@ import { runModelCall, type CallScope } from "./modelCalls";
 import { modelCallProblem } from "@codecast/shared/contracts/modelCall";
 import { parseWorkspaceKey } from "./lib/accessKeys";
 import { sessionVisibility, type SessionVisibility } from "./lib/prioritySessionVisibility";
-import { passOn } from "./lib/priorityPassSchedule";
+import { passOn, personTyped } from "./lib/priorityPassSchedule";
 import { askRerun } from "./lib/priorityClassifierHook";
 import { recheckSpentToday } from "./lib/priorityRecheck";
 import { recomputeStepDone, settleStatus } from "./lib/priorityLinks";
 import { stepKeyMark } from "./lib/priorityGroup";
+import { appendCallItems, callIdOf, type StoredCallItem } from "./lib/priorityCallItems";
 import { PRIORITY_PASS_CAPS, PRIORITY_PASS_MODEL, mergePriorities, priorityPassRequest, unfiledGist, type MergePlan, type PriorityPassInput, type PriorityWrite } from "./lib/priorityPass";
 import { stepKeyMax, holdPersonSteps, isPersonHeld, withPersonFields } from "./lib/priorityPassSteps";
 import { SESSION_PAGE, clearDeadStepKeysNow, moveMergedSessionsNow, sessionMover } from "./priorityPassSessions";
@@ -435,15 +436,19 @@ export async function writePlan(
       return findConversationByAnyRefWhere(ctx, ref, (c) => inWorkspace(vis, c, args.user_id, args.workspace), (c) => c._creationTime);
     };
     // A step's new session ref is stored as storedSessionId of the conversation it names, so later reads land on it; one
-    // the row already holds stays as it is, with no read (the input showed stored refs as stored).
-    const storedRefs = new Map<string, Promise<string>>();
+    // the row already holds stays as it is, with no read (the input showed stored refs as stored). A new one naming a
+    // session nobody typed in is left out (personTyped), as that session is never filed.
+    const storedRefs = new Map<string, Promise<string | null>>();
     const storedRef = (ref: string) => {
-      if (!storedRefs.has(ref)) storedRefs.set(ref, conversationOf(ref).then((c) => (c ? storedSessionId(ctx, c) : ref)));
+      if (!storedRefs.has(ref)) storedRefs.set(ref, conversationOf(ref).then(async (c) => (!c ? ref : (await personTyped(ctx, c)) ? storedSessionId(ctx, c) : null)));
       return storedRefs.get(ref)!;
     };
     const sessionRefs = (steps: PriorityStep[]) => new Set(steps.flatMap((st) => st.refs.filter((r) => r.kind === "session").map((r) => r.id)));
     const storeRefs = (steps: PriorityStep[], held: Set<string>) =>
-      Promise.all(steps.map(async (st) => ({ ...st, refs: await Promise.all(st.refs.map(async (r) => (r.kind === "session" && !held.has(r.id) ? { ...r, id: await storedRef(r.id) } : r))) })));
+      Promise.all(steps.map(async (st) => {
+        const refs = await Promise.all(st.refs.map(async (r) => (r.kind === "session" && !held.has(r.id) ? { ...r, id: await storedRef(r.id) } : r)));
+        return { ...st, refs: refs.filter((r): r is PriorityStep["refs"][number] => r.id !== null) };
+      }));
     for (const c of plan.creates) c.steps = await storeRefs(c.steps, new Set());
     for (const u of plan.updates) if (u.patch.steps) u.patch.steps = await storeRefs(u.patch.steps, sessionRefs((await mine(u.short_id))?.steps ?? []));
 
@@ -481,7 +486,8 @@ export async function writePlan(
       // A merge survivor's carried place lands only where the person has not placed it since.
       if (row.person_pos != null) delete patch.person_pos;
       if (row.title_set_by === "person") delete patch.title;
-      if (row.status === "set_aside" || row.status_set_by === "person") {
+      // A sleeping priority keeps its status until it wakes: the person snoozed it, not the pass.
+      if (row.status === "set_aside" || row.status_set_by === "person" || (row.snoozed_until ?? 0) > Date.now()) {
         delete patch.status;
         delete patch.done_at;
         if (row.status !== "active") delete patch.ai_rank;
@@ -550,7 +556,7 @@ export async function writePlan(
       const row = await mine(m.short_id);
       const into = await resolve(m.merged_into);
       const intoRow: Doc<"priorities"> | null = into ? await ctx.db.get(into) : null;
-      if (!row || !into || !intoRow || row.status === "set_aside" || row.status === "merged" || row.status_set_by === "person" || row.title_set_by === "person" || intoRow.status === "merged") continue;
+      if (!row || !into || !intoRow || row.status === "set_aside" || row.status === "merged" || row.status_set_by === "person" || row.title_set_by === "person" || (row.snoozed_until ?? 0) > now || intoRow.status === "merged") continue;
       await ctx.db.patch(row._id, { status: "merged", merged_into: into, ai_rank: undefined, updated_at: now });
       // A milestone of the absorbed priority a session the person placed (or a known link) sits on goes to the survivor too, as a person's merge carries every one
       // (priorities.ts doMerge): the plan saw only its newest sessions. One the plan mapped live already has its key.
@@ -601,6 +607,8 @@ export async function writePlan(
       const conv = await conversationOf(s.session);
       const priority = await resolve(s.priority);
       if (!conv || !priority || refused(conv, priority)) continue;
+      // Priorities read only the places the person types: a plan never files a session nobody typed in (passInputs reads none, but a ref can name any).
+      if (!(await personTyped(ctx, conv))) continue;
       // A filing across workspaces stands: no pass reads the other workspace's side of it (filedAcrossFrom).
       if (await filedAcrossFrom(ctx, conv, args.workspace)) continue;
       const target: Doc<"priorities"> | null = await ctx.db.get(priority);
@@ -626,6 +634,22 @@ export async function writePlan(
 
     // A session on a milestone this plan removed, or on a key no milestone holds (left from before), keeps the priority, step unknown, whoever put it there.
     for (const [id, removed] of gone) await clearDeadStepKeysNow(ctx, id, removed);
+
+    // The call action items each priority takes up; an absorbed priority's go to its survivor.
+    for (const [from, { into }] of mergedInto) await appendCallItems(ctx, into, ((await ctx.db.get(from)) as Doc<"priorities"> | null)?.call_items ?? []);
+    const calls = new Map<string, Id<"transcripts"> | null>();
+    for (const { priority, items } of plan.call_items ?? []) {
+      const id = await resolve(priority);
+      const target: Doc<"priorities"> | null = id ? await ctx.db.get(id) : null;
+      if (!target || target.status === "merged") continue;
+      const add: StoredCallItem[] = [];
+      for (const it of items) {
+        if (!calls.has(it.call)) calls.set(it.call, await callIdOf(ctx, it.call));
+        const call = calls.get(it.call);
+        if (call) add.push({ call, item: it.item, at: now });
+      }
+      await appendCallItems(ctx, target._id, add);
+    }
 
     await recount();
     // A new priority or milestone: the classifier asks again about the sessions it left unassigned.

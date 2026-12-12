@@ -9,7 +9,7 @@
 import { useLayoutEffect, useMemo, useState, type RefObject } from "react";
 import type { PriorityRow, StartTask } from "../../lib/priorities";
 import type { PriorityModel } from "../../lib/priorityList";
-import { focusAction, focusStops, listedMilestones, moveFocus, resolveFocus, timelineMilestones, timelineStops, type FocusAction, type FocusStop, type TimelineFolds } from "../../lib/priorityNav";
+import { SHOW_NONE, focusAction, focusStops, listedMilestones, moveFocus, resolveFocus, timelineMilestones, timelineStops, type FocusAction, type FocusStop, type MilestoneShow, type TimelineFolds } from "../../lib/priorityNav";
 import type { SectionItem } from "../../lib/prioritySections";
 import { usePriorityKeys } from "./usePriorityKeys";
 
@@ -25,6 +25,8 @@ export type PriorityFocusOptions = {
   /** The Completed timeline's entries in page order and which of their milestone lists are open: stops after the sections'. */
   timeline: readonly PriorityRow[];
   timelineFolds: TimelineFolds;
+  /** Which finished milestones the rows draw (the Filter menu's Show rows). */
+  show?: MilestoneShow;
   /** The page is the active pane (useTabActive): the keys answer only then. */
   active: boolean;
   /** The page's root element: the focused element and the search box are looked up inside it. */
@@ -51,13 +53,13 @@ function releaseControl(root: HTMLElement | null) {
 const stopsSig = (stops: readonly FocusStop[]) => stops.map((s) => `${s.key} ${s.under.join(" ")}`).join("\n");
 
 export function usePriorityFocus(opts: PriorityFocusOptions): { focused: string | null } {
-  const { items, folded, compact, models, openPast, timeline, timelineFolds } = opts;
+  const { items, folded, compact, models, openPast, timeline, timelineFolds, show = SHOW_NONE } = opts;
   const stops = useMemo(
     () => [
-      ...focusStops(items, { folded, compact, milestonesOf: (row) => { const m = models.get(row.short_id); return m ? listedMilestones(m) : []; }, openPast }),
+      ...focusStops(items, { folded, compact, milestonesOf: (row) => { const m = models.get(row.short_id); return m ? listedMilestones(m, show).map((x) => x.key) : []; }, openPast }),
       ...timelineStops(timeline, { compact, milestonesOf: (row) => { const m = models.get(row.short_id); return m ? timelineMilestones(m, timelineFolds) : []; } }),
     ],
-    [items, folded, compact, models, openPast, timeline, timelineFolds],
+    [items, folded, compact, models, openPast, timeline, timelineFolds, show],
   );
 
   // The focus and the stops it was resolved against, by content (`sig`). When
@@ -102,8 +104,9 @@ export function usePriorityFocus(opts: PriorityFocusOptions): { focused: string 
     resume: verb("resume"),
     start: verb("start"),
     search: () => {
-      const box = opts.root.current?.querySelector<HTMLElement>("[data-priorities-search]");
+      const box = opts.root.current?.querySelector<HTMLElement>("[data-priorities-search]") ?? opts.root.current?.querySelector<HTMLElement>("[data-priorities-search-open]");
       if (!box) return false;
+      if (box.hasAttribute("data-priorities-search-open")) { box.click(); return true; }
       box.focus();
       return true;
     },

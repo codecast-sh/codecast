@@ -6,11 +6,11 @@ import type { InboxSession } from "../store/inboxStore";
 import { roleRowsOf } from "./roleRows";
 import { ownerFactsOf } from "../store/sessionOwnersSlice";
 
-/** The "With <owner>" a card or row draws: only while it reads working and no
- *  send of yours is pending, the one rule web's two card styles and the phone
- *  row share. */
-export function withOwnerShown(label: string | null, working: boolean, pendingSend: boolean): string | null {
-  return label && working && !pendingSend ? label : null;
+/** The "With <owner>" a card or row draws: only while it reads working or
+ *  dormant (a wait its agent owner answers files dormant) and no send of yours
+ *  is pending, the one rule web's two card styles and the phone row share. */
+export function withOwnerShown(label: string | null, withAgent: boolean, pendingSend: boolean): string | null {
+  return label && withAgent && !pendingSend ? label : null;
 }
 
 /** The row with its role and owning session as the owners read says them:

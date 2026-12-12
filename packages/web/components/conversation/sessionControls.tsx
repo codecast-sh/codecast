@@ -1234,7 +1234,7 @@ function NewSessionBucketPill({ conversation }: { conversation: ConversationData
   const bucketAssignments = useInboxStore((st) => st.bucketAssignments);
   // Auto-filing applies only to an INCLUDE label chip — an excluded label must
   // never claim new blanks.
-  const activeBucketFilter = useInboxStore((st) => (st.chipFilterExclude ? null : st.activeBucketFilter));
+  const activeBucketFilter = useInboxStore((st) => (st.bucketFilterExclude ? null : st.activeBucketFilter));
   const convId = conversation._id;
 
   const visibleBuckets = useMemo(

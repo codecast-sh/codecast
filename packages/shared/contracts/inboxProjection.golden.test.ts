@@ -127,6 +127,10 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   // v32: the settle classifier's machine_wait parks behind a verified wake
   // and stays needs_input without one (the machine_wait rows in buckets.json).
   32: "9d3cb44d4441068b",
+  // v33: a wait an agent owner answers files dormant, not working (the owned
+  // waiting rows in owners.json); a refuted done claim and a handed settle
+  // have no fixture rows.
+  33: "2f53ba1538d3d1d3",
 };
 
 type Expected = {

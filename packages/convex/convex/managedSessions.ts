@@ -48,7 +48,7 @@ async function scheduleNeedsInputCheck(
   // A spawned worker that settles tells the session it reports to, and the sessions waiting on it (cast state --on).
   if (!ACTIVE_AGENT_STATUSES.has(agentStatus)) for (const schedule of [scheduleWorkerSettle, scheduleSessionWaiters]) await schedule(ctx, conversationId, statusTs);
   const delay =
-    agentStatus === "idle"
+    agentStatus === "idle" || agentStatus === "done"
       ? NEEDS_INPUT_IDLE_CHECK_DELAY_MS
       : agentStatus === "permission_blocked"
         ? NEEDS_INPUT_PERMISSION_CHECK_DELAY_MS
@@ -59,14 +59,14 @@ async function scheduleNeedsInputCheck(
           ? NEEDS_INPUT_PERMISSION_CHECK_DELAY_MS
           : null;
   if (delay === null) return;
-  await ctx.scheduler.runAfter(delay, internal.notifications.checkNeedsInput, {
+  if (agentStatus !== "done") await ctx.scheduler.runAfter(delay, internal.notifications.checkNeedsInput, { // a done claim's refuting verdict pushes itself (idleSummary)
     conversation_id: conversationId,
     status_ts: statusTs,
   });
-  // The settle classifier rides the same idle transition but has its OWN gate
-  // (idleSummary.classifySettle): the push check above stands down for pinned,
-  // agent-spawned and schedule-run rows, and those still need a verdict.
-  if (agentStatus === "idle") {
+  // The settle classifier rides the same idle or done transition (it checks a
+  // done claim) under its OWN gate (idleSummary.classifySettle): the push check
+  // stands down for pinned, agent-spawned and schedule-run rows, which still need a verdict.
+  if (agentStatus === "idle" || agentStatus === "done") {
     await ctx.scheduler.runAfter(delay, internal.idleSummary.classifySettle, {
       conversation_id: conversationId,
       status_ts: statusTs,

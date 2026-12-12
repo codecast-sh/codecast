@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 590" role="img" aria-labelledby="t d">
   <title id="t">Self-hosted codecast topology</title>
-  <desc id="d">A Railway project from the convex-w-reverse-proxy template runs four services: caddy-proxy on the public domain, convex-backend with HTTP actions on port 3211 and the backend on port 3210, the Convex dashboard on 6791 and Postgres on 5432. Caddy sends /cli, /.well-known, /api/auth, /api/public, /api/webhooks and /api/github-app to the HTTP actions and everything else to the backend. A separate Railway service runs the Hono web server that serves the SPA. Browsers, the desktop and mobile apps, each user's cast daemon and incoming webhooks all reach Convex through Caddy. packages/convex/deploy.sh pushes functions through the same proxy with the admin key.</desc>
+  <desc id="d">A Railway project from the convex-w-reverse-proxy template runs four services: caddy-proxy on the public domain, convex-backend serving HTTP actions under /http and the rest of its API on port 3210, the Convex dashboard on 6791 and Postgres on 5432. Caddy sends /cli, /.well-known, /api/auth, /api/public, /api/webhooks and /api/github-app to the HTTP actions with the /http prefix added, and everything else to the backend as it is. A separate Railway service runs the Hono web server that serves the SPA. Browsers, the desktop and mobile apps, each user's cast daemon and incoming webhooks all reach Convex through Caddy. packages/convex/deploy.sh pushes functions through the same proxy with the admin key.</desc>
   <style>
     .page { fill: #FBF5E2 }
     .card { fill: #ffffff; stroke: #93a1a1; stroke-width: 1.25 }
@@ -70,7 +70,7 @@
   <rect class="core" x="290" y="196" width="250" height="208" rx="10"/>
   <text class="l" x="306" y="218">caddy-proxy</text>
   <text class="n" x="306" y="236">convex.yourdomain.com</text>
-  <text class="k" x="306" y="262">TO 3211, HTTP ACTIONS</text>
+  <text class="k" x="306" y="262">TO 3210 /http, HTTP ACTIONS</text>
   <text class="n" x="306" y="280">/cli/*  /.well-known/*</text>
   <text class="n" x="306" y="296">/api/auth/*  /api/public/*</text>
   <text class="n" x="306" y="312">/api/webhooks/*</text>
@@ -83,7 +83,7 @@
   <rect class="core" x="600" y="196" width="310" height="164" rx="10"/>
   <text class="h" x="616" y="222">convex-backend</text>
   <rect class="inset" x="616" y="240" width="278" height="46" rx="5"/>
-  <text class="l" x="628" y="259">3211 HTTP actions</text>
+  <text class="l" x="628" y="259">3210 /http, HTTP actions</text>
   <text class="n" x="628" y="276">cli endpoints, webhooks, auth</text>
   <rect class="inset" x="616" y="294" width="278" height="46" rx="5"/>
   <text class="l" x="628" y="313">3210 backend</text>

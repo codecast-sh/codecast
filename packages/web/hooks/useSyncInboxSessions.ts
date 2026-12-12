@@ -1,4 +1,5 @@
 import { useRef, useCallback, useState } from "react";
+import { focusHoldsSession } from "../store/priorityFocus";
 import { useMutation, useConvex, type ConvexReactClient } from "convex/react";
 import { captureError } from "../lib/analytics";
 import { api } from "@codecast/convex/convex/_generated/api";
@@ -374,9 +375,10 @@ export function useSyncInboxSessions() {
     const liveness = applyMineLivenessPayload(data);
     if (!liveness) return;
     const store = useInboxStore.getState();
+    // "Only my top priorities" holds the chime as the server holds the push.
     const merged = Object.keys(liveness)
       .map((id) => store.sessions[id])
-      .filter(Boolean) as InboxSession[];
+      .filter((row) => row && !focusHoldsSession(store as any, row as any)) as InboxSession[];
     const soundState = shouldPlayWaitingSound(
       merged,
       store.sessionsWithQueuedMessages,

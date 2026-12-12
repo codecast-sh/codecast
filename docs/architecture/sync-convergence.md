@@ -335,8 +335,10 @@ question files under questions (`escalatedAsks`). byIds admits the person an esc
 reached, so a row that only fell past the cap keeps its claim.
 Nothing rides: no role riding, no `child_live`, no teammate ride, and no
 child's ask lifts its parent. A wait an agent owner answers
-(`agentAnswersRow`: the role, else the owning session) files under working,
-"With <owner>", keeping its raw work state for the agents that watch it; only
+(`agentAnswersRow`: the role, else the owning session) files under dormant,
+"With <owner>", keeping its raw work state for the agents that watch it, and
+under done once its settle reached the owner (`owner_told`) unless a declared
+block or an open prompt holds it; only
 a decision routed to the viewer asks them. The agent is told
 (`convex/lib/agentOwnerWaits.ts`: the role's route up, or a frame queued into
 the owning session) and nobody is rung. When it cannot be told (a closed,

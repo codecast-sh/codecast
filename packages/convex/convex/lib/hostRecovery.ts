@@ -38,25 +38,50 @@ export async function recoveryFleet(
   return { ...host, cc_auto_switch: on, cc_recovery_ask: false, cc_auto_continue: false };
 }
 
+/** How often one local machine may book a switch-ahead check. Its meters
+ *  change on nearly every 30s beat (each fetch restamps fetched_at), and a
+ *  check per beat across the fleet was a quarter of all scheduled jobs on
+ *  2026-12-10, enough to hold the scheduler 45 minutes behind. */
+export const SWITCH_AHEAD_BOOK_MS = 2 * 60 * 1000;
+
+/**
+ * When a meter change on a local machine should be checked: now when the last
+ * booking is a window old, else at the end of the current window. A booking
+ * still ahead covers the change already, because the check reads the machine's
+ * meters when it runs, so it returns undefined.
+ */
+export function switchAheadSlot(bookedAt: number | undefined, now: number): number | undefined {
+  if (bookedAt === undefined || now - bookedAt >= SWITCH_AHEAD_BOOK_MS) return now;
+  if (bookedAt >= now) return undefined;
+  return bookedAt + SWITCH_AHEAD_BOOK_MS;
+}
+
 /**
  * Book the switch-ahead check a heartbeat calls for. A local machine on the
- * fleet store asks when its inventory changed (new meters). A cloud host on
- * its own fleet store reads its meters from each account's holder, whose beats
- * it never sees, so it asks on its own beat, at most once a write throttle
- * window (`seenStale`).
+ * fleet store asks when its inventory changed (new meters), at most once a
+ * SWITCH_AHEAD_BOOK_MS window (switchAheadSlot); it returns the time it booked,
+ * which the caller keeps on the device row as `switch_ahead_at`. A cloud host
+ * on its own fleet store reads its meters from each account's holder, whose
+ * beats it never sees, so it asks on its own beat, at most once a write
+ * throttle window (`seenStale`).
  */
 export async function scheduleSwitchAhead(
   ctx: { scheduler: { runAfter: (ms: number, fn: any, args: any) => Promise<any> } },
   userId: Id<"users">,
-  beat: { deviceId: string; local: boolean; ccAccounts?: { fleet_store?: boolean } | null; previous?: unknown; seenStale: boolean },
-): Promise<void> {
-  if (!beat.ccAccounts?.fleet_store) return;
+  beat: { deviceId: string; local: boolean; ccAccounts?: { fleet_store?: boolean } | null; previous?: unknown; seenStale: boolean; bookedAt?: number; now: number },
+): Promise<number | undefined> {
+  if (!beat.ccAccounts?.fleet_store) return undefined;
   if (beat.local) {
-    if (JSON.stringify(beat.ccAccounts) === JSON.stringify(beat.previous)) return;
-    await ctx.scheduler.runAfter(0, internal.accountSwitch.switchAheadCheck, { user_id: userId });
-  } else if (beat.seenStale) {
+    if (JSON.stringify(beat.ccAccounts) === JSON.stringify(beat.previous)) return undefined;
+    const at = switchAheadSlot(beat.bookedAt, beat.now);
+    if (at === undefined) return undefined;
+    await ctx.scheduler.runAfter(at - beat.now, internal.accountSwitch.switchAheadCheck, { user_id: userId });
+    return at;
+  }
+  if (beat.seenStale) {
     await ctx.scheduler.runAfter(0, internal.accountSwitch.switchAheadCheck, { user_id: userId, device_id: beat.deviceId });
   }
+  return undefined;
 }
 
 type BeatAccounts = { profiles?: ReadonlyArray<{ email?: string }> } | null | undefined;

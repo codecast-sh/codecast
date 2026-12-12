@@ -11,6 +11,7 @@ import { listSessionPartyIds } from "../sessionOwners";
 import { inboxOwnersOf, waitAudienceOf } from "./inboxOwners";
 import { cardRangFor } from "./decisionRing";
 import { sessionNotifyLevel } from "./sessionWatch";
+import { focusHolds } from "./priorityFocus";
 
 export type SessionNotifType =
   | "session_idle"
@@ -71,15 +72,18 @@ export async function deliverSessionNotification(
   // "waiting for you" would be the same news again, without the question.
   // Someone the card did not ring still hears the session wait.
   if (type === "session_idle" && (await cardRangFor(ctx, conversationId, user))) return false;
+  // "Only my top priorities": a session outside the person's focus set still
+  // writes its row, quiet: in the bell, no push and no banner.
+  let quiet = false;
   if (!opts?.watched && SESSION_STATE_TYPES.has(type)) {
     const conv = await ctx.db.get(conversationId);
     if (conv && (await sessionNotifyLevel(ctx, user, conv)) === "muted") return false;
+    quiet = await focusHolds(ctx, user, conv);
   }
 
   // Open window → this row joins the fold-up and stays quiet. Closed window →
-  // it alerts now and opens the next one.
-  let quiet = false;
-  if (type === "session_idle" && !opts?.bypassDigest && !opts?.watched && idleDigestOn(user.notification_preferences)) {
+  // it alerts now and opens the next one. A row focus holds stays out of it.
+  if (!quiet && type === "session_idle" && !opts?.bypassDigest && !opts?.watched && idleDigestOn(user.notification_preferences)) {
     const now = Date.now();
     const state = user.idle_digest_state;
     const windowEndsAt = (state?.last_alerted_at ?? 0) + IDLE_DIGEST_WINDOW_MS;

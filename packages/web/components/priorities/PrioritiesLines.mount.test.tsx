@@ -265,6 +265,8 @@ test("under a coarse pointer every control on the list is a 44px target, at ever
   const sized = /(?:^|\s)(?:size-11|h-11|min-h-11)(?:\s|$)|\[@media\(pointer:coarse\)\]:(?:h-11|min-h-11|size-11|py-3|after:)/;
   // A link or button inside a 44px row counts only when it stretches to the row's full height.
   const inTallRow = (el: Element) => /(?:^|\s)self-stretch(?:\s|$)/.test(el.className) && !!el.parentElement?.closest("li")?.className.includes("[@media(pointer:coarse)]:min-h-11");
+  // The rows' hover actions are a mouse's alone: a coarse pointer never draws them (the ⋯ holds every one).
+  const mouseOnly = (el: Element) => !!el.closest("[data-row-actions], [data-timeline-actions]")?.className.includes("[@media(pointer:coarse)]:hidden");
   for (const layout of ["wide", "phone"] as const) {
     const page = await mount(view({ rows: [...ROWS, KINDS], layout }));
     try {
@@ -272,7 +274,7 @@ test("under a coarse pointer every control on the list is a 44px target, at ever
       await openLine(block(page.container, "pri-9"), "s1");
       const controls = [...page.container.querySelectorAll("a[href], button, [role=button]")];
       expect(controls.length).toBeGreaterThan(30);
-      const small = controls.filter((el) => !sized.test(el.className) && !inTallRow(el)).map((el) => el.outerHTML.slice(0, 120));
+      const small = controls.filter((el) => !sized.test(el.className) && !inTallRow(el) && !mouseOnly(el)).map((el) => el.outerHTML.slice(0, 120));
       expect(small.join("\n")).toBe("");
     } finally {
       await page.unmount();

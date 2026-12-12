@@ -31,7 +31,7 @@ export type { FaceState } from "./faceState";
 // shared by React (hooks/useFaceRow) and non React readers (engine callbacks,
 // the desktop bridge). It is memoized on a signature of its inputs, so a store
 // push that changed nothing a face draws hands back the same row object.
-import { CALL_HEARTBEAT_MS, CALL_MEMBER_STALE_MS, parseRoomKey } from "@codecast/shared/contracts";
+import { parseRoomKey } from "@codecast/shared/contracts";
 import { JOIN_TITLE_MS, getJoinAnnouncement, subscribeJoinAnnouncement, type JoinAnnouncement } from "../calls/joinAnnounce";
 import { getCallTiles, subscribeCallTiles } from "../calls/callManager";
 import {
@@ -58,6 +58,8 @@ import { useInboxStore } from "../../store/inboxStore";
 import { dmUnreadByMember, railUnreadSig } from "./faceDmUnread";
 import { selfMemberOf } from "./selfMember";
 import { subscribeCoarseTick } from "../../hooks/useCoarseNow";
+import { subscribeWindowRole } from "../desktop";
+import { machineMayHoldSeat, mySeatedRoom, seatedRoomOf, seatIsHere, withoutLeftRoom } from "./ownSeat";
 import {
   idOf,
   liveRoomsSig,
@@ -158,6 +160,10 @@ export type FaceCard =
   /** Somebody stepped in: the live card, with the join said in words for a
    *  few seconds. Same controls as `live`, so nothing disappears under the notice. */
   | { kind: "joined-notice"; roomKey: string; text: string; end: true; mute: boolean; muted: boolean; camera: boolean; cameraOn: boolean }
+  /** I am in this room on another device (my other computer, the phone) and
+   *  nowhere here: the call is not this machine's to mute or end, only to
+   *  move here, which takes it from the other device. */
+  | { kind: "other-device"; roomKey: string; title: string; moveHere: true }
   | { kind: "ring-in"; roomKey: string; from: string; name: string; answer: true; decline: true }
   /** `hangUp`: the ring goes out from a room the viewer sits in alone, so
    *  Cancel ends the call with it rather than leaving them on a line with
@@ -243,6 +249,9 @@ export type FaceRowInput = {
     guests?: { identity: string; muted: boolean }[] | null;
     /** The room this window last hung up on (the call slice's `left`). */
     left?: { roomKey: string; at: number } | null;
+    /** The room another device of mine took from this machine (the call
+     *  slice's `onOtherDevice`, the host's when it is elsewhere). */
+    onOtherDevice?: { roomKey: string; at: number } | null;
   };
   followLeaderId: string | null;
   rings: {
@@ -259,6 +268,12 @@ export type FaceRowInput = {
   /** The engaged room's door is locked (callRooms `locked`). */
   roomLocked?: boolean;
   now: number;
+  /** Whether a seat the roster lists for me can be this machine's: a window
+   *  here reports a call (another window is the voice host, or an older
+   *  shell's call panel), or a browser, which cannot tell its other tabs from
+   *  another device. False on a desktop with no call anywhere in it, where
+   *  such a seat is my other computer's or my phone's. Absent reads true. */
+  seatHeldHere?: boolean;
 };
 
 // ── the model ───────────────────────────────────────────────────────────────
@@ -282,46 +297,6 @@ function seatsIn(input: FaceRowInput, roomKey: string | null): FaceSeat[] {
   return input.liveRooms.find((r) => r.room_key === roomKey)?.members ?? [];
 }
 
-/**
- * THE ROOM THE VIEWER IS ENGAGED IN. The walkie's live room is canonical: it
- * is non null from the instant of a press until the seat is handed back, so
- * the linger after Stop and the listen after a burst both count. An ordinary
- * huddle is the call plane's room while its phase is anything but idle, which
- * includes a LiveKit reconnect (phase `connecting`) and the local first
- * `connecting` before any round trip. A seat the roster still shows the viewer
- * in (another window is the voice host) counts too. The phase alone never
- * decides against the other two: a room the walkie holds is engaged even when
- * the call plane went idle under it.
- */
-/** A hang up holds for as long as the server could still list our seat: its
- *  lease, and the sweep that clears it, when the leave itself never lands. */
-const LEFT_HOLD_MS = CALL_MEMBER_STALE_MS + CALL_HEARTBEAT_MS;
-
-/** The input as of the press: the room this window just hung up on holds no
- *  seat of ours and no ring of ours, whatever the next push still says. The
- *  server drops both on the leave; this reads them dropped from the press. */
-function withoutLeftRoom(input: FaceRowInput): FaceRowInput {
-  const left = input.call.left;
-  const me = input.viewer?.id;
-  if (!left || !me || input.now - left.at >= LEFT_HOLD_MS) return input;
-  const key = left.roomKey;
-  // Back in it (a rejoin, a fresh ring to the same person): the press is over.
-  if (input.walkie.liveRoom?.key === key || (input.call.phase !== "idle" && input.call.roomKey === key)) return input;
-  const seated = (seats: FaceSeat[]) => seats.some((m) => idOf(m.user_id) === me);
-  const unseat = (seats: FaceSeat[]) => seats.filter((m) => idOf(m.user_id) !== me);
-  const stale =
-    input.rings.outgoing.some((r) => r.room_key === key) ||
-    seated(input.occupancy[key] ?? []) ||
-    input.liveRooms.some((r) => r.room_key === key && seated(r.members));
-  if (!stale) return input;
-  return {
-    ...input,
-    occupancy: input.occupancy[key] ? { ...input.occupancy, [key]: unseat(input.occupancy[key]) } : input.occupancy,
-    liveRooms: input.liveRooms.map((r) => (r.room_key === key ? { ...r, members: unseat(r.members) } : r)),
-    rings: { ...input.rings, outgoing: input.rings.outgoing.filter((r) => r.room_key !== key) },
-  };
-}
-
 /** A ring into the call the viewer is already in is answered: being seated
  *  is the answer, whichever path seated them, and the server settles the
  *  invite on the seat (calls.answerRingsInto). Until its push lands the ring
@@ -333,14 +308,23 @@ function withoutAnsweredRings(input: FaceRowInput, room: string | null, mode: st
   return { ...input, rings: { ...input.rings, incoming: input.rings.incoming.filter((r) => r.room_key !== room) } };
 }
 
+/**
+ * THE ROOM THE VIEWER IS ENGAGED IN. The walkie's live room is canonical: it
+ * is non null from the instant of a press until the seat is handed back, so
+ * the linger after Stop and the listen after a burst both count. An ordinary
+ * huddle is the call plane's room while its phase is anything but idle, which
+ * includes a LiveKit reconnect (phase `connecting`) and the local first
+ * `connecting` before any round trip. A seat the roster still shows the viewer
+ * in counts too, when this machine can be the one holding it (ownSeat). The phase alone never
+ * decides against the other two: a room the walkie holds is engaged even when
+ * the call plane went idle under it.
+ */
 function engagedRoomOf(input: FaceRowInput): string | null {
   const walkieRoom = input.walkie.liveRoom?.key ?? null;
   if (walkieRoom) return walkieRoom;
   if (input.call.phase !== "idle" && input.call.roomKey) return input.call.roomKey;
-  const me = input.viewer?.id ?? "";
-  if (!me) return null;
-  const seated = input.liveRooms.find((r) => r.members.some((m) => idOf(m.user_id) === me));
-  return seated?.room_key ?? null;
+  const seated = mySeatedRoom(input);
+  return seated && seatIsHere(input, seated) ? seated : null;
 }
 
 /** Burst, listen or call: what the engaged room IS. */
@@ -537,6 +521,10 @@ function cardOf(
   const ringOut =
     input.rings.outgoing.find((r) => (r.status ?? "ringing") === "ringing") ?? input.rings.outgoing.find((r) => r.status !== "accepted");
   if (ringOut) return ringOutCard(ringOut, false);
+  if (!room) {
+    const elsewhere = mySeatedRoom(input);
+    if (elsewhere) return { kind: "other-device", roomKey: elsewhere, title: input.roomLabel || "Huddle", moveHere: true };
+  }
   return { kind: "none" };
 }
 
@@ -789,7 +777,7 @@ export function faceRowInputSig(
     liveRoomsSig(st.liveRooms),
     lockedRoomsSig(st.callRooms),
     walkieRowSig(walkie),
-    `${call.phase}|${call.roomKey ?? ""}|${call.muted ? 1 : 0}|${call.micDenied ? 1 : 0}|${call.camera ? 1 : 0}|${call.speaking.join(",")}|${call.cameras.join(",")}|${(call.guests ?? []).map((g) => `${g.identity}:${g.muted ? 1 : 0}`).join(",")}|${st.call?.left ? `${st.call.left.roomKey}@${st.call.left.at}` : ""}`,
+    `${call.phase}|${call.roomKey ?? ""}|${call.muted ? 1 : 0}|${call.micDenied ? 1 : 0}|${call.camera ? 1 : 0}|${call.speaking.join(",")}|${call.cameras.join(",")}|${(call.guests ?? []).map((g) => `${g.identity}:${g.muted ? 1 : 0}`).join(",")}|${st.call?.left ? `${st.call.left.roomKey}@${st.call.left.at}` : ""}|${call.onOtherDevice ? `${call.onOtherDevice.roomKey}@${call.onOtherDevice.at}` : ""}|${machineMayHoldSeat() ? 1 : 0}`,
     st.followLeaderId ?? "",
     ringsSig(st.myCalls),
     announcement ? `${announcement.roomKey}|${announcement.at}` : "",
@@ -810,7 +798,13 @@ export function faceRowInputFrom(
   // the camera and the speakers all come from the mirror or from nowhere.
   const call = walkieCallState();
   const u = st.currentUser;
-  const room = walkie.liveRoom?.key ?? (call.phase !== "idle" ? call.roomKey : null);
+  const seatHeldHere = machineMayHoldSeat();
+  // The room the row is about: the one held here, else my seat on another
+  // device, which the card names.
+  const room =
+    walkie.liveRoom?.key ??
+    (call.phase !== "idle" ? call.roomKey : null) ??
+    seatedRoomOf(st.liveRooms ?? [], idOf(u?._id));
   return {
     viewer: u?._id ? { id: idOf(u._id), name: u.name ?? u.email, image: u.image ?? u.github_avatar_url } : null,
     roster: teamMembersOf(st),
@@ -834,6 +828,7 @@ export function faceRowInputFrom(
       cameras: call.cameras,
       guests: call.guests,
       left: st.call?.left ?? null,
+      onOtherDevice: call.onOtherDevice,
     },
     followLeaderId: st.followLeaderId ?? null,
     rings: { incoming: st.myCalls?.incoming ?? [], outgoing: st.myCalls?.outgoing ?? [] },
@@ -843,6 +838,7 @@ export function faceRowInputFrom(
     roomPrivate: room ? roomIsPrivate(st, room) : false,
     roomLocked: room ? !!st.callRooms?.[room]?.locked : false,
     now,
+    seatHeldHere,
   };
 }
 
@@ -911,6 +907,9 @@ export function subscribeFaceRow(cb: () => void): () => void {
     subscribeJoinAnnouncement(cb),
     subscribeCallTiles(cb),
     subscribeCoarseTick(FACE_ROW_TICK_MS, cb),
+    // Whether a window here holds a call decides whether my listed seat is
+    // this machine's (seatHeldHere).
+    subscribeWindowRole(cb),
   ];
   fakeListeners.add(cb);
   return () => {

@@ -76,9 +76,11 @@ describe("buildSettlePrompt / parseSettleReply", () => {
     expect(p).not.toMatch(/\bdormant\b/);
   });
 
-  test("an audit is done when its report lands only when it offers no further work", () => {
+  test("follow-ups offered beyond the asked-for work leave it done", () => {
     const p = buildSettlePrompt(shapeSettleTail([{ role: "assistant", content: "ok" }]));
-    expect(p).toContain("An audit asked for as an audit is finished when the report lands (done), unless it recommends or offers further work (above).");
+    expect(p).toContain("An audit asked for as an audit is finished when the report lands (done).");
+    expect(p).toContain("Whatever comes after the delivery and goes beyond the ask leaves it done");
+    expect(p).not.toContain("even optional");
   });
 
   test("parses the two-line reply and ignores anything but the three verdicts", () => {
@@ -179,5 +181,31 @@ describe("settle request from rows", () => {
       const body = goldenBody(settleRequest(shapeSettleTail(newestFirst)));
       expect(body).toBe(golden.find((g) => g.case === fx.name)!.body);
     }
+  });
+});
+
+// The classifier's gate: a declared park (dormant, waiting) outranks it, and a
+// done claim is checked, not trusted (shared doneClaimRefuted).
+describe("classifySettle gate", () => {
+  const run = async (agent_status: string) => {
+    const t = convexTest(schema, { "./_generated/server.ts": () => import("./_generated/server"), "./idleSummary.ts": () => import("./idleSummary") });
+    const conversation_id = await t.run(async (ctx) => {
+      const user_id = await ctx.db.insert("users", { name: "Fixture" } as any);
+      const id = await ctx.db.insert("conversations", {
+        user_id, agent_type: "claude_code", session_id: `s-${agent_status}`, started_at: S0, updated_at: S0,
+        message_count: 3, is_private: true, status: "active",
+      } as any);
+      await ctx.db.insert("managed_sessions", { session_id: `s-${agent_status}`, user_id, pid: 1, started_at: S0, last_heartbeat: S0, conversation_id: id, agent_status } as any);
+      return id;
+    });
+    return await t.mutation(internal.idleSummary.classifySettle, { conversation_id });
+  };
+
+  test("a done claim gets the call; a dormant or waiting one does not", async () => {
+    expect(await run("done")).toEqual({ scheduled: true });
+    expect(await run("idle")).toEqual({ scheduled: true });
+    expect(await run("dormant")).toEqual({ scheduled: false, reason: "declared" });
+    expect(await run("waiting")).toEqual({ scheduled: false, reason: "declared" });
+    expect(await run("working")).toEqual({ scheduled: false, reason: "status_working" });
   });
 });

@@ -4,7 +4,9 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { showUndoToast } from "../store/undoStack";
 import { undoAsOne } from "../store/undoActions";
-import { Check, ChevronLeft, ChevronRight, EyeOff, Filter, FilterX, ListFilter, Plus, Search, Trash2, X } from "lucide-react";
+import { Archive, Check, ChevronDown, ChevronLeft, ChevronRight, EyeOff, Filter, FilterX, ListFilter, Plus, Search, Trash2, Users, X, type LucideIcon } from "lucide-react";
+import { useShiftHeld } from "../hooks/useShiftHeld";
+import { filterKindIcon } from "../lib/filterKindIcon";
 import {
   useInboxStore,
   useTrackedStore,
@@ -15,6 +17,8 @@ import {
   chipProjectFilters,
   type BucketItem,
 } from "../store/inboxStore";
+import { DELETED_LABEL, filterFace } from "../store/filterFace";
+import { clearedFilterState, toggledFilterState, type FilterState, type FilterTermRef } from "../store/filterPreview";
 import { clickBucketChip, clickProjectChip } from "../store/chipFilterClicks";
 import { axisKeyShowsCount, projectAxisNoun, workProjectIdOfChipKey } from "../store/workProjects";
 import { useProjectAxisLabel } from "../hooks/useProjectAxisLabel";
@@ -44,22 +48,26 @@ type ChipCtxPayload =
 // every folder a session ever ran in (scratch folders named after prompts or
 // UUIDs included) in front of the person all the time.
 //
-// The menu lists Codecast projects, then the five folders the person works in
-// most over the last 30 days (lib/railFolderFilter) with "All folders…", which
+// The menu opens with Show (the team's sessions, old ones), then lists
+// workspaces, Codecast projects, the five folders the person works in most
+// over the last 30 days (lib/railFolderFilter) with "All folders…", which
 // swaps the menu to the full list with a search field, then machines, then
 // Top 3 / 5 / 10 of the person's priorities. Labels come last, with
-// "New label…". Every chip capability survives in the menu:
+// "New label…". Each row wears its kind's icon in one column.
 //   - click filters to one term; ⇧-click adds or removes a term and keeps the
 //     menu open; ⌥-click hides (the same keys work with Enter on the keyboard);
+//     the hint line at the bottom says so;
+//   - counts are each row's total; while ⇧ is held they turn cyan and say how
+//     many cards the list would hold after ⇧-clicking that row
+//     (store/filterPreview, the predicate the list filters with);
 //   - right-click opens the shared chip menu (filter, add, hide, delete label);
 //   - labels drag to reorder, and a session card dragged onto the button opens
 //     the menu so it can be dropped on a label.
-// While a filter is on, the button names it ("littlebird", "Not littlebird",
-// "growth +1") and a × beside it clears it, so a narrowed list never passes
-// for the plain inbox.
+// While a filter is on, the button names every term ("billing, Not web",
+// a gone label as "Deleted label"), and the Show rows that widen the list
+// ("Team's sessions"), with a × that clears the terms and turns those off.
 
-/** The modifier keys behind the click or Enter that picked a menu item. */
-type Mods = { alt: boolean; shift: boolean };
+type Mods = { alt: boolean; shift: boolean }; // the keys behind the click or Enter that picked an item
 
 export function RailFilterMenu({
   bucketCounts,
@@ -70,6 +78,13 @@ export function RailFilterMenu({
   priorityCounts,
   workspaceCounts,
   dropSessionOnLabel,
+  cardsFor,
+  showTeam,
+  teamScope,
+  onTeamScope,
+  oldCount,
+  showOld,
+  onShowOld,
 }: {
   bucketCounts: Record<string, number>;
   projectCounts: Array<[string, number]>;
@@ -82,6 +97,16 @@ export function RailFilterMenu({
   /** `ws:` keys on the same axis; empty when every session is in one workspace. */
   workspaceCounts: Array<[string, number]>;
   dropSessionOnLabel: (draggedId: string, bucketId: string | null) => void;
+  /** How many cards the list on screen draws under a filter state, by the calls that draw it (GlobalSessionPanel). */
+  cardsFor: (state: FilterState) => number;
+  /** Show: the team's sessions beside the viewer's own (offered outside Favorites). */
+  showTeam: boolean;
+  teamScope: boolean;
+  onTeamScope: (on: boolean) => void;
+  /** Show: sessions past the fold; the row appears only when there are some. */
+  oldCount: number;
+  showOld: boolean;
+  onShowOld: (on: boolean) => void;
 }) {
   const s = useTrackedStore([
     st => st.buckets,
@@ -89,7 +114,7 @@ export function RailFilterMenu({
     st => st.projects,
     st => st.activeBucketFilter,
     st => st.activeProjectFilter,
-    st => st.chipFilterExclude,
+    st => st.bucketFilterExclude, st => st.projectFilterExclude,
     st => st.extraBucketFilters,
     st => st.activeProjectPath,
     st => st.extraProjectFilters,
@@ -102,16 +127,15 @@ export function RailFilterMenu({
   const chipLabel = useProjectAxisLabel();
   const workProjects = useMemo(() => projectCounts.filter(([name]) => workProjectIdOfChipKey(name)), [projectCounts]);
   const folders = useMemo(() => projectCounts.filter(([name]) => !workProjectIdOfChipKey(name)), [projectCounts]);
-  const labelFilters = useMemo(
-    () => chipBucketFilters(s),
-    [s.activeBucketFilter, s.chipFilterExclude, s.extraBucketFilters],
-  );
+  const labelFilters = useMemo(() => chipBucketFilters(s), [s.activeBucketFilter, s.bucketFilterExclude, s.extraBucketFilters]);
   const projectFilters = useMemo(
     () => chipProjectFilters(s),
-    [s.activeProjectFilter, s.activeProjectPath, s.chipFilterExclude, s.extraProjectFilters],
+    [s.activeProjectFilter, s.activeProjectPath, s.projectFilterExclude, s.extraProjectFilters],
   );
 
   const [open, setOpen] = useState(false);
+  // While ⇧ is held with the menu open, each count previews its row's ⇧-click.
+  const shiftHeld = useShiftHeld(open);
   // "main": short folder list + labels. "folders": every folder, searchable.
   const [view, setView] = useState<"main" | "folders">("main");
   const [query, setQuery] = useState("");
@@ -252,7 +276,6 @@ export function RailFilterMenu({
 
   // ── Folders ──────────────────────────────────────────────────────────────
   const priorityRows = useMemo(() => priorityMenuRows(priorityCounts, projectFilters), [priorityCounts, projectFilters]);
-  const countByFolder = useMemo(() => new Map([...projectCounts, ...machineCounts, ...priorityRows, ...workspaceCounts]), [projectCounts, machineCounts, priorityRows, workspaceCounts]);
   const shortFolders = useMemo(() => {
     const list = folderShortList(folders, projectActivity);
     // A folder in the filter always shows here, so it can be seen and undone
@@ -266,25 +289,18 @@ export function RailFilterMenu({
   }, [folders, query]);
 
   // ── The button's face ────────────────────────────────────────────────────
-  const activeTerms = labelFilters.length > 0 ? labelFilters : projectFilters;
-  const activeKind: "label" | "project" | null = labelFilters.length > 0 ? "label" : projectFilters.length > 0 ? "project" : null;
-  const headTerm = activeTerms[0];
-  const headName = !headTerm
-    ? null
-    : activeKind === "label"
-      ? s.buckets[headTerm.id]?.name ?? "label"
-      : chipLabel(headTerm.id);
-  const faceText = headName ? `${headTerm!.exclude ? "Not " : ""}${headName}` : "Filter";
-  const extraCount = activeTerms.length - 1;
-  const faceTitle = headName
-    ? activeTerms
-        .map((t) => `${t.exclude ? "Hiding" : "Showing"} ${activeKind === "label" ? "label" : projectAxisNoun(t.id)} "${activeKind === "label" ? s.buckets[t.id]?.name ?? t.id : chipLabel(t.id)}"`)
-        .join(", ")
-    : "Filter by workspace, project, folder, machine, priority or label";
+  // Every term, the project axis first, led by the Show rows that are on, so a widened list never looks like the plain inbox.
+  const shown = [...(showTeam && teamScope ? ["Team's sessions"] : []), ...(showOld && oldCount > 0 ? ["Old sessions"] : [])];
+  const face = filterFace(projectFilters, labelFilters, { axis: chipLabel, noun: projectAxisNoun, label: (id) => s.buckets[id]?.name }, shown);
+  const filtered = !!face;
+  const faceText = face?.text ?? "Filter";
+  const faceTitle = face?.title ?? "Filter by workspace, project, folder, machine, priority or label";
   const clearFilter = () => {
     const store = useInboxStore.getState();
     if (labelFilters.length > 0) store.setActiveBucketFilter(null);
     if (projectFilters.length > 0) store.setActiveProjectFilter(null, null);
+    if (showTeam && teamScope) onTeamScope(false);
+    if (showOld) onShowOld(false);
   };
 
   // ── Rows ─────────────────────────────────────────────────────────────────
@@ -296,6 +312,13 @@ export function RailFilterMenu({
   );
   const ROW = "text-[13px] gap-2 px-2 py-1.5 cursor-pointer";
   const COUNT = "ml-auto pl-3 text-meta tabular-nums text-sol-text-dim";
+  const PREVIEW = "ml-auto pl-3 text-meta tabular-nums text-sol-cyan";
+  // Each row's kind, as an icon in one column (a label's colour square sits in the same 14px box).
+  const kindIcon = (Icon: LucideIcon) => <Icon data-filter-kind-icon className="w-3.5 h-3.5 flex-shrink-0 text-sol-text-dim" />;
+  // A row's count, in cards (store/filterPreview): the list after a plain click, or while ⇧ is held after a ⇧-click.
+  const count = (term: FilterTermRef) => shiftHeld
+    ? <span data-filter-preview className={PREVIEW}>{cardsFor(toggledFilterState(useInboxStore.getState(), term))}</span>
+    : <span data-filter-count className={COUNT}>{cardsFor(toggledFilterState(clearedFilterState(useInboxStore.getState()), term))}</span>;
 
   const folderItem = (name: string) => {
     const term = projectFilters.find((t) => t.id === name);
@@ -310,8 +333,9 @@ export function RailFilterMenu({
         title={term ? (term.exclude ? "Hidden — click to clear" : "In the filter — click to clear") : `Filter to this ${projectAxisNoun(name)} — ⇧-click adds, ⌥-click hides`}
       >
         {stateIcon(term)}
+        {kindIcon(filterKindIcon(name))}
         <span className={`truncate ${term ? "text-sol-text" : ""}`}>{chipLabel(name)}</span>
-        {axisKeyShowsCount(name) && <span className={COUNT}>{countByFolder.get(name) ?? 0}</span>}
+        {(shiftHeld || axisKeyShowsCount(name)) && count({ axis: "project", id: name, path: projectPathByName[name] || null })}
       </DropdownMenuItem>
     );
   };
@@ -370,9 +394,11 @@ export function RailFilterMenu({
         title={term ? (term.exclude ? "Hidden — click to clear" : "In the filter — click to clear") : "Filter to this label — ⇧-click adds, ⌥-click hides, drag to reorder"}
       >
         {stateIcon(term)}
-        <span className={`w-2 h-2 flex-shrink-0 rounded-[2px] ${getLabelColor(bucket.name).dot}`} />
+        <span className="w-3.5 h-3.5 flex-shrink-0 inline-flex items-center justify-center">
+          <span className={`w-2 h-2 rounded-[2px] ${getLabelColor(bucket.name).dot}`} />
+        </span>
         <span className={`truncate ${term ? "text-sol-text" : ""}`}>{bucket.name}</span>
-        <span className={COUNT}>{bucketCounts[bucket._id] || 0}</span>
+        {count({ axis: "label", id: bucket._id })}
       </DropdownMenuItem>
     );
   };
@@ -381,15 +407,16 @@ export function RailFilterMenu({
   const hasHiddenFolders = folders.length > shortFolders.length;
 
   return (
-    <div data-sv-rail-filter {...OWNS_MODIFIER_CLICK} className="flex min-w-0 flex-shrink items-center">
+    // Narrowing, the terms truncate but keep about their first 6 characters and the × (the row sheds Group and Sort's values next: useRailHead).
+    <div data-sv-rail-filter {...OWNS_MODIFIER_CLICK} className={`flex items-center text-meta ${faceText.length > 6 ? "min-w-[calc(6ch+3.5rem)] flex-shrink" : "flex-shrink-0"}`}>
       <DropdownMenu open={open} onOpenChange={onOpenChange}>
         <ShortcutTooltip label={faceTitle} side="bottom">
           <DropdownMenuTrigger asChild>
             <button
               type="button"
               data-sv-filter-button
-              data-active={headName ? "true" : undefined}
-              aria-label={headName ? `Filter: ${faceText}${extraCount > 0 ? ` and ${extraCount} more` : ""}` : "Filter"}
+              data-active={filtered ? "true" : undefined}
+              aria-label={filtered ? `Filter: ${faceText}` : "Filter"}
               onDragOver={(e) => {
                 // A session card dragged here opens the menu, whose labels
                 // take the drop.
@@ -402,24 +429,22 @@ export function RailFilterMenu({
                 }
               }}
               className={`flex min-w-0 items-center gap-1 h-6 px-2 rounded-control text-meta font-medium transition-colors data-[state=open]:bg-sol-text/[0.06] ${
-                headName
+                filtered
                   ? "bg-sol-text/[0.06] text-sol-text hover:bg-sol-text/[0.09]"
                   : "text-sol-text-secondary hover:text-sol-text hover:bg-sol-text/[0.06]"
-              } ${headName ? "rounded-r-none" : ""}`}
+              } ${filtered ? "rounded-r-none" : ""}`}
             >
-              {activeKind === "label" && headName ? (
-                <span className={`w-2 h-2 flex-shrink-0 rounded-[2px] ${getLabelColor(headName).dot}`} />
-              ) : headTerm?.exclude ? (
-                <EyeOff className="w-3 h-3 shrink-0" />
+              {face?.label !== undefined ? (
+                <span data-filter-face-label className={`w-2 h-2 flex-shrink-0 rounded-[2px] ${getLabelColor(face.label).dot}`} />
               ) : (
                 <ListFilter className="w-3 h-3 shrink-0" />
               )}
-              <span className="truncate max-w-[10rem]">{faceText}</span>
-              {extraCount > 0 && <span className="shrink-0 tabular-nums text-sol-text-dim">+{extraCount}</span>}
+              <span data-filter-face-text className="truncate max-w-[14rem]">{faceText}</span>
+              {!filtered && <ChevronDown className="w-2.5 h-2.5 shrink-0 opacity-60" />}
             </button>
           </DropdownMenuTrigger>
         </ShortcutTooltip>
-        {headName && (
+        {filtered && (
           <button
             type="button"
             data-sv-rail-filter-clear
@@ -456,12 +481,45 @@ export function RailFilterMenu({
         >
           {view === "main" ? (
             <>
-              {headName && (
+              {filtered && (
                 <>
-                  <DropdownMenuItem onSelect={clearFilter} className={ROW}>
+                  <DropdownMenuItem data-filter-clear onSelect={clearFilter} className={ROW}>
                     <FilterX className="w-3.5 h-3.5 text-sol-text-dim" />
                     <span>Clear filter</span>
                   </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                </>
+              )}
+              {(showTeam || oldCount > 0) && (
+                <>
+                  {/* Which sessions the list draws at all: the team's beside
+                      the viewer's own, and those past the fold. */}
+                  <DropdownMenuLabel className={groupLabel}>Show</DropdownMenuLabel>
+                  {showTeam && (
+                    <DropdownMenuItem
+                      data-filter-show="team"
+                      data-term={teamScope ? "include" : undefined}
+                      onSelect={(e) => { e.preventDefault(); onTeamScope(!teamScope); }}
+                      className={ROW}
+                    >
+                      {stateIcon(teamScope ? { exclude: false } : undefined)}
+                      {kindIcon(Users)}
+                      <span className={teamScope ? "text-sol-text" : ""}>Team&apos;s sessions</span>
+                    </DropdownMenuItem>
+                  )}
+                  {oldCount > 0 && (
+                    <DropdownMenuItem
+                      data-filter-show="old"
+                      data-term={showOld ? "include" : undefined}
+                      onSelect={(e) => { e.preventDefault(); onShowOld(!showOld); }}
+                      className={ROW}
+                    >
+                      {stateIcon(showOld ? { exclude: false } : undefined)}
+                      {kindIcon(Archive)}
+                      <span className={showOld ? "text-sol-text" : ""}>Old sessions</span>
+                      <span className={COUNT}>{oldCount}</span>
+                    </DropdownMenuItem>
+                  )}
                   <DropdownMenuSeparator />
                 </>
               )}
@@ -526,6 +584,12 @@ export function RailFilterMenu({
               )}
               <DropdownMenuLabel className={groupLabel}>Labels</DropdownMenuLabel>
               {labels.map((b) => (listedLabelIds.has(b._id) || showEmpty ? labelItem(b) : null))}
+              {/* A term whose label is gone (restored after a reload, or deleted on another device): any click removes just it. */}
+              {labelFilters.filter((t) => !s.buckets[t.id]).map((t) => (
+                <DropdownMenuItem key={t.id} data-filter-label={t.id} data-term={t.exclude ? "exclude" : "include"} onSelect={() => useInboxStore.getState().toggleBucketFilterTerm(t.id, t.exclude)} className={ROW}>
+                  {stateIcon(t)}<span className="w-3.5 h-3.5 flex-shrink-0" /><span className="truncate text-sol-text-dim">{DELETED_LABEL}</span>
+                </DropdownMenuItem>
+              ))}
               {emptyCount > 0 && (
                 <DropdownMenuItem
                   onSelect={(e) => {
@@ -628,6 +692,12 @@ export function RailFilterMenu({
               )}
             </>
           )}
+          <div data-filter-keys className="mt-1 flex items-center gap-x-2.5 border-t border-sol-border/40 px-2 pt-2 pb-1 text-meta text-sol-text-dim">
+            <span data-filter-keys-shift={shiftHeld ? "held" : undefined} className={`flex items-center gap-1 ${shiftHeld ? "text-sol-cyan" : ""}`}>
+              <KeyCap size="xs" tone={shiftHeld ? "held" : "default"}>⇧</KeyCap>combine
+            </span>
+            <span className="flex items-center gap-1"><KeyCap size="xs">{isMac ? "⌥" : "Alt"}</KeyCap>exclude</span>
+          </div>
         </DropdownMenuContent>
       </DropdownMenu>
 

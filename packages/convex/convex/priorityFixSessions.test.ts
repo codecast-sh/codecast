@@ -7,7 +7,7 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { H, pass, stubModel, world } from "./priorityPassRun.testkit";
+import { H, pass, stubModel, typedIn, world } from "./priorityPassRun.testkit";
 import * as backfill from "./priorityFixSessionBackfill";
 
 setDefaultTimeout(60_000);
@@ -20,11 +20,15 @@ type World = Awaited<ReturnType<typeof world>>;
 async function fixWorld() {
   const w = await world();
   const ids = await w.t.run(async (ctx) => {
-    const make = (short_id: string, fields: Record<string, unknown> = {}) =>
-      ctx.db.insert("conversations", {
+    // Each typed in, so only what each session is keeps it out.
+    const make = async (short_id: string, fields: Record<string, unknown> = {}) => {
+      const id = await ctx.db.insert("conversations", {
         user_id: w.ana, agent_type: "claude_code", session_id: short_id, short_id, title: `Session ${short_id}`, first_prompt: `work on ${short_id}`,
         team_id: w.acme, is_private: false, team_visibility: "full", started_at: w.now - 2 * H, updated_at: w.now - H, message_count: 3, status: "active", ...fields,
       } as any);
+      await typedIn(ctx, id);
+      return id;
+    };
     const task = async (short_id: string, task_type: string) =>
       ctx.db.insert("tasks", { user_id: w.ana, team_id: w.acme, workspace: w.team, short_id, title: `Task ${short_id}`, task_type, priority: "medium", source: "human", status: "in_progress", created_at: 1, updated_at: 1 } as any);
     const workflow = (slug: string) => ctx.db.insert("workflows", { user_id: w.ana, name: slug, slug, nodes: [], edges: [], created_at: 1, updated_at: 1 } as any);

@@ -75,7 +75,9 @@ test("pressure recovery has hysteresis and sampling gaps break an incident", () 
   const high = Array.from({ length: 7 }, (_, i) => p(i * 30000, 95));
   expect(sustainedResourcePressure([...high, p(210000, 70)], 210000)).not.toBeNull();
   expect(sustainedResourcePressure([...high, p(210000, 70), p(240000, 70), p(270000, 70)], 270000)).toBeNull();
-  expect(sustainedResourcePressure([...high, p(290000, 95)], 290000)).toBeNull();
+  // The ordinary 60-120 s between stored reports continues an incident; a longer gap breaks it.
+  expect(sustainedResourcePressure([...high, p(300000, 95)], 300000)).not.toBeNull();
+  expect(sustainedResourcePressure([...high, p(340000, 95)], 340000)).toBeNull();
 });
 
 test("a sustained incident escalates when critical memory pressure persists", () => {

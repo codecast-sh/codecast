@@ -60,6 +60,7 @@ import {
   underOwnersModel,
   isInboxMember,
   agentAnswersRow,
+  ownerToldThisEpisode,
   escalatedToViewer,
   escalatedAsks,
   type OwnersModelRow,
@@ -178,6 +179,7 @@ import { personDriven, prioritiesOn, prioritiesPossibleFor } from "./lib/priorit
 import { askClassifier } from "./lib/priorityClassifierHook";
 import { parseServesHint } from "@codecast/shared/contracts/priorities";
 import { stageTextAlert } from "./lib/textRail";
+import { focusHolds } from "./lib/priorityFocus";
 export { generateShareToken, isNonEmptyMessage };
 
 // Single relevance-ranked search-index lookup shared by every message-search
@@ -9049,6 +9051,9 @@ async function enrichInboxSessionRow(
     // last_user_message_at moves on every tool call, so shipping it would
     // resend the list on each one (rowPinPredatesTurn).
     pin_predates_user_message: pinPredatesUserMessage(conv),
+    // Its current settle reached its lead (shared ownerToldThisEpisode), as an
+    // answer: the counts it reads move on every message.
+    owner_told: ownerToldThisEpisode(conv),
     // The pull request this session shepherds (see schema). Folded onto the row
     // so the inbox card and the thread state panel can show its state without
     // reading pull_requests per card.
@@ -9209,6 +9214,7 @@ async function buildSubagentChildRow(child: any, maps: InboxSessionMaps, now: nu
     waiting_on: child.waiting_on ?? null,
     last_turn_at: child.last_turn_at ?? null,
     pin_predates_user_message: pinPredatesUserMessage(child),
+    owner_told: ownerToldThisEpisode(child),
     last_turn_origin: child.last_turn_origin ?? null,
     loop_state: child.loop_state && child.loop_state.status !== "stopped" ? child.loop_state : null,
     settle_verdict: isSettleVerdictCurrent(child) ? (child.settle_verdict ?? null) : null,
@@ -10732,7 +10738,7 @@ export const PLACEMENT_LIVENESS_FIELDS = [
 // leaves out files the same session two ways.
 export const PLACEMENT_ROW_FIELDS = [
   "thread_state_status", "thread_state_at", "last_turn_at", "pin_predates_user_message", "parked_wake_kind", "armed_trigger_kind",
-  "loop_state", "settle_verdict", "last_turn_origin", "pending_api_error", "session_error", "agent_type",
+  "loop_state", "settle_verdict", "owner_told", "last_turn_origin", "pending_api_error", "session_error", "agent_type",
   "inbox_killed_at", "inbox_snoozed_until", "inbox_dismissed_at", "inbox_stashed_at", "inbox_pinned_at", "inbox_rest", "inbox_rest_at", "inbox_closed_at", "inbox_stash_hidden",
 ] as const;
 
@@ -10781,6 +10787,7 @@ export function placeConversationRow(
       last_message_preview: lastUserMessage ?? null,
       last_user_message: null,
       last_turn_allows_park: undefined,
+      owner_told: ownerToldThisEpisode(conv),
     },
     asking,
     now,
@@ -12531,11 +12538,16 @@ export async function performSetThreadState(
   // the role first, as above, and a worker reaches its parent, so neither
   // texts anybody from here.
   else if (status === "blocked" && changed && !conv.inbox_killed_at && !conv.parent_conversation_id) {
-    await stageTextAlert(ctx, (conv.owner_user_id ?? conv.user_id) as Id<"users">, {
-      kind: "blocked",
-      body: `${conv.title?.trim() || "A session"} is blocked: ${text}`,
-      conversation_id: conv._id,
-    });
+    const personId = (conv.owner_user_id ?? conv.user_id) as Id<"users">;
+    const person = await ctx.db.get(personId);
+    // "Only my top priorities" holds the text of a session outside the set.
+    if (person && !(await focusHolds(ctx, person, conv))) {
+      await stageTextAlert(ctx, personId, {
+        kind: "blocked",
+        body: `${conv.title?.trim() || "A session"} is blocked: ${text}`,
+        conversation_id: conv._id,
+      });
+    }
   }
   // A worker declaring done or blocked frees its fleet slot and settles its
   // worktree (subagentFleet.ts).

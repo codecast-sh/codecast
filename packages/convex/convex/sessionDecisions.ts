@@ -29,6 +29,7 @@ import { nextShortId } from "./counters";
 import { internal } from "./_generated/api";
 import { enqueuePendingMessage, reachableRole, tellRole, wakeHostedConversation } from "./pendingMessages";
 import { sayIntoSession } from "./lib/sessionTell";
+import { conversationOfSessionRef } from "./conversationSessionLookup";
 import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, projectLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
@@ -1185,10 +1186,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   const shapeError = validateShape(kind, args) ?? invalidImpact(args.impact) ?? (await missingOptionPage(ctx, args.options));
   if (shapeError) return { error: shapeError };
 
-  const conversation = await ctx.db
-    .query("conversations")
-    .withIndex("by_session_id", (q: any) => q.eq("session_id", args.session_id))
-    .first();
+  const conversation = await conversationOfSessionRef(ctx, args.session_id, auth.userId);
   if (!conversation) return { error: "Session not found" };
   if (conversation.user_id.toString() !== auth.userId.toString()) {
     // A run on another account's machine (a role's run on the team's line pool) asks its own decisions through the
@@ -1338,7 +1336,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   const short_id = await nextShortId(ctx.db as any, "sd");
   const id: Id<"session_decisions"> = await ctx.db.insert("session_decisions", {
     conversation_id: conversation._id,
-    session_id: args.session_id,
+    session_id: conversation.session_id ?? args.session_id,
     user_id: conversation.user_id,
     short_id,
     question: args.question,
@@ -1454,6 +1452,13 @@ export const ask = mutation({
 // The row an agent may act on: it must exist and belong to the token's user.
 // A decision id is the handle `cast decide` printed; the session id is only a
 // sanity check (an agent must not edit another session's question by id).
+/** Did the session `ref` names ask `row`? `ref` is the agent's session id or any reference a person has for the session. */
+async function isAskingSession(ctx: any, auth: { userId: any }, row: DecisionRow, ref: string): Promise<boolean> {
+  if (row.session_id === ref) return true;
+  const conversation = await conversationOfSessionRef(ctx, ref, auth.userId);
+  return !!conversation && String(conversation._id) === String(row.conversation_id);
+}
+
 async function ownedDecision(
   ctx: any,
   auth: { userId: any },
@@ -1463,7 +1468,7 @@ async function ownedDecision(
   const row = await findDecision(ctx, decisionRef);
   if (!row) return { error: "Decision not found" };
   if (row.user_id.toString() !== auth.userId.toString()) return { error: "Unauthorized: not your decision" };
-  if (sessionId && row.session_id !== sessionId) {
+  if (sessionId && !(await isAskingSession(ctx, auth, row, sessionId))) {
     return { error: `Decision belongs to another session. To withdraw it from here, say why it no longer applies: cast decide cancel ${row.short_id ?? decisionRef} --note "<why>"; that session is told.` };
   }
   // A priority card is posted by codecast for its person to answer; no session's agent edits or takes it back.
@@ -1622,11 +1627,11 @@ export const withdraw = mutation({
       return { error: `Decision is already ${row.status}`, ...resolvedSummary(row) };
     }
     const now = Date.now();
-    if (!reason || !args.session_id || row.session_id === args.session_id) {
+    if (!reason || !args.session_id || (await isAskingSession(ctx, auth, row, args.session_id))) {
       return withdrawCore(ctx, row, now, row.conversation_id, reason, { presentAgain: true });
     }
     // Another session takes it back: no card is asked in its place, and the asker hears why.
-    const caller = await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", args.session_id)).first();
+    const caller = await conversationOfSessionRef(ctx, args.session_id, auth.userId);
     const result = await withdrawCore(ctx, row, now, caller?._id ?? row.conversation_id, reason);
     // An asker that finished or died is the case this serves: it reads the line on its next turn rather than being woken (sayIntoSession).
     const asker = await ctx.db.get(row.conversation_id);
@@ -1767,10 +1772,7 @@ export async function listForSessionCore(
 ): Promise<any> {
   let conversation: any = undefined;
   if (args.session_id) {
-    conversation = await ctx.db
-      .query("conversations")
-      .withIndex("by_session_id", (q: any) => q.eq("session_id", args.session_id))
-      .first();
+    conversation = await conversationOfSessionRef(ctx, args.session_id, auth.userId);
     if (!conversation) return { error: "Session not found" };
     if (conversation.user_id.toString() !== auth.userId.toString()) {
       return { error: "Unauthorized: not your session" };
@@ -1953,10 +1955,7 @@ async function callerHop(
   sessionId: string | undefined,
 ): Promise<{ role: Doc<"org_roles">; hopIndex: number } | { error: string }> {
   if (!sessionId) return { error: "A role acts from its session: pass --session or run inside one" };
-  const conversation = await ctx.db
-    .query("conversations")
-    .withIndex("by_session_id", (q: any) => q.eq("session_id", sessionId))
-    .first();
+  const conversation = await conversationOfSessionRef(ctx, sessionId, auth.userId);
   if (!conversation) return { error: "Session not found" };
   if (conversation.user_id.toString() !== auth.userId.toString()) return { error: "Unauthorized: not your session" };
   const role = await roleOfConversation(ctx, conversation);
@@ -2043,10 +2042,7 @@ async function answererFor(
   forHuman = false,
 ): Promise<AnsweredBy | { error: string }> {
   if (sessionId) {
-    const conversation = await ctx.db
-      .query("conversations")
-      .withIndex("by_session_id", (q: any) => q.eq("session_id", sessionId))
-      .first();
+    const conversation = await conversationOfSessionRef(ctx, sessionId, auth.userId);
     if (!conversation) return { error: "Session not found" };
     if (conversation.user_id.toString() !== auth.userId.toString()) return { error: "Unauthorized: not your session" };
     if (forHuman) {

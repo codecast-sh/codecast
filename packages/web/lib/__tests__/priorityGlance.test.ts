@@ -1,11 +1,10 @@
-// /priorities at a glance as pure functions: folding headings and what a
-// folded heading says, milestone counts by state, and the helping-on list.
+// /priorities at a glance as pure functions: folding headings, the active
+// priorities under each, and the helping-on list.
 // Run: bun test lib/__tests__/priorityGlance.test.ts
 import { describe, expect, test } from "bun:test";
 import type { PriorityRow } from "../priorities";
 import type { DrawnMark } from "../../store/inboxMark";
-import { buildModels, lastDays } from "../priorityList";
-import { activeUnder, countsByPerson, foldAll, foldSummaries, foldSummary, headingKeys, helpingOn, helpingTitle, isAllFolded, stateCountLabel, stateCounts, toggleFold, visibleItems } from "../priorityGlance";
+import { activeUnder, foldAll, headingKeys, helpingOn, helpingTitle, isAllFolded, toggleFold, visibleItems } from "../priorityGlance";
 import { buildSections, sectionItems, type SectionItem } from "../prioritySections";
 import { focusStops, type NavItem } from "../priorityNav";
 
@@ -27,7 +26,6 @@ function row(short_id: string, over: Record<string, unknown> = {}): PriorityRow 
 const heading = (key: string, level: "section" | "group" = key.includes("/") ? "group" : "section"): NavItem => ({ kind: "heading", key, level });
 const item = (r: PriorityRow, under: string[]): NavItem => ({ kind: "row", key: r.short_id, row: r, under });
 const NAMES: Record<string, string> = { "team:a": "Codecast", "team:b": "Union" };
-const workspaceName = (k: string) => NAMES[k] ?? k;
 
 describe("folds", () => {
   const items: NavItem[] = [heading("ws:a"), heading("ws:a/person:me"), item(row("p1"), ["ws:a", "ws:a/person:me"]), heading("ws:b")];
@@ -110,69 +108,7 @@ describe("folds of headings not drawn", () => {
   });
 });
 
-describe("foldSummary", () => {
-  const people = [
-    row("a1", { user_id: "u-ashot", owner: "Ashot Petrosian", mine: false }),
-    row("m1"), row("m2"),
-    row("a2", { user_id: "u-ashot", owner: "Ashot Petrosian", mine: false }),
-    row("s1", { user_id: "u-samvit", owner: "Samvit", mine: false }),
-    row("d1", { user_id: "u-d", owner: "Dmitri S", mine: false }),
-    row("e1", { user_id: "u-e", owner: "Eve", mine: false }),
-    row("f1", { user_id: "u-f", owner: "Frank", mine: false }),
-    row("m3", { status: "done" }),
-  ];
-  const items: NavItem[] = [heading("ws:a"), ...people.map((r) => item(r, ["ws:a"])), heading("ws:b"), item(row("x1", { workspace: "team:b" }), ["ws:b"])];
-
-  test("a workspace section: people with active counts, the viewer first, four names then +n", () => {
-    expect(foldSummary({ key: "ws:a", level: "section" }, items, { workspaceName })).toBe("You 2 · Ashot 2 · Samvit 1 · Dmitri 1 · +2");
-    expect(foldSummary({ key: "ws:b", level: "section" }, items, { workspaceName })).toBe("You 1");
-  });
-
-  test("a person section: workspaces with counts", () => {
-    const byPerson: NavItem[] = [
-      heading("person:me"),
-      heading("person:me/ws:team:a"),
-      ...["p1", "p2", "p3"].map((id) => item(row(id), ["person:me", "person:me/ws:team:a"])),
-      heading("person:me/ws:team:b"),
-      item(row("p4", { workspace: "team:b" }), ["person:me", "person:me/ws:team:b"]),
-    ];
-    expect(foldSummary({ key: "person:me", level: "section" }, byPerson, { workspaceName })).toBe("Codecast 3 · Union 1");
-  });
-
-  test("a group: its first two active titles with ranks, then +n", () => {
-    const group: NavItem[] = [
-      heading("ws:a/person:me"),
-      item(row("g1", { rank: 1, title: "Ship it" }), ["ws:a", "ws:a/person:me"]),
-      item(row("g2", { rank: 2, title: "Fix it" }), ["ws:a", "ws:a/person:me"]),
-      item(row("g3", { rank: 3, title: "Test it" }), ["ws:a", "ws:a/person:me"]),
-      item(row("g4", { rank: null, title: "Gone", status: "set_aside" }), ["ws:a", "ws:a/person:me"]),
-    ];
-    expect(foldSummary({ key: "ws:a/person:me", level: "group" }, group, { workspaceName })).toBe("#1 Ship it · #2 Fix it · +1");
-    expect(foldSummary({ key: "ws:a/person:me", level: "group" }, group.slice(0, 2), { workspaceName })).toBe("#1 Ship it");
-  });
-});
-
-describe("stateCounts", () => {
-  test("active priorities' milestones by state; a done one that asks counts, past priorities do not", () => {
-    const active = row("c1", {
-      steps: [step("s1"), step("s2"), step("s3", { done: true }), step("s4"), step("s5"), step("s6", { done: true })],
-      links: [
-        link("s1", [session("a", "needs_you", { mine: false })]),
-        link("s2", [session("b", "working")]),
-        link("s3", [session("c", "needs_you", { mine: false })]),
-        link("s4", [session("d", "dormant")]),
-        link("s5", [session("e", "idle")]),
-        link("s6", [session("f", "working")]),
-      ],
-    });
-    const past = row("c2", { status: "set_aside", steps: [step("s1")], links: [link("s1", [session("g", "working")])] });
-    const models = buildModels([active, past], undefined, () => undefined, lastDays(10, NOW));
-    expect(stateCounts(models)).toEqual({ needs_you: 2, working: 1, dormant: 1 });
-    expect(stateCounts([])).toEqual({ needs_you: 0, working: 0, dormant: 0 });
-  });
-});
-
-describe("heading counts", () => {
+describe("activeUnder", () => {
   const sec = (key: string, count?: number): SectionItem => ({ kind: "heading", key, level: key.includes("/") ? "group" : "section", mark: null, name: key, ...(count != null ? { count } : {}) });
   const r = (id: string, under: string[], over: Record<string, unknown> = {}): SectionItem => ({ kind: "row", key: id, row: row(id, over), under });
   const ashot = { user_id: "u-ashot", owner: "Ashot Petrosian", mine: false };
@@ -185,22 +121,10 @@ describe("heading counts", () => {
     r("a1", ["ws:a", "ws:a/person:u-ashot"], { ...ashot, steps: [step("s1"), step("s2")], links: [link("s1", [session("b", "working")]), link("s2", [session("c", "dormant")])] }),
     r("a2", ["ws:a", "ws:a/person:u-ashot"], ashot),
   ];
-  const models = new Map(buildModels(items.flatMap((i) => (i.kind === "row" ? [i.row] : [])), undefined, () => undefined, lastDays(10, NOW)).map((m) => [m.row.short_id, m]));
-
   test("a heading with no count gets its active rows'; one with a count is left alone", () => {
     expect([...activeUnder(items)]).toEqual([["ws:a/person:me", 1], ["ws:a/person:u-ashot", 2]]);
   });
 
-  test("each person heading: whose (you, else a first name), the uid, and their milestones by state", () => {
-    const counts = countsByPerson(items, models);
-    expect(counts.has("ws:a")).toBe(false);
-    expect(counts.get("ws:a/person:me")).toEqual({ uid: "me", who: "you", counts: { needs_you: 1, working: 0, dormant: 0 } });
-    expect(counts.get("ws:a/person:u-ashot")).toEqual({ uid: "u-ashot", who: "Ashot", counts: { needs_you: 0, working: 1, dormant: 1 } });
-  });
-
-  test("a summary for each folded heading alone", () => {
-    expect([...foldSummaries(items, new Set(["ws:a/person:u-ashot", "person:gone"]), { workspaceName })]).toEqual([["ws:a/person:u-ashot", "#1 Title a1 · #1 Title a2"]]);
-  });
 });
 
 describe("helpingOn", () => {
@@ -265,13 +189,6 @@ describe("helpingOn", () => {
 });
 
 describe("words", () => {
-  test("a count says what it counts, for the viewer or a teammate", () => {
-    expect(stateCountLabel("needs_you", 2, "you")).toBe("2 need you");
-    expect(stateCountLabel("needs_you", 1, "you")).toBe("1 needs you");
-    expect(stateCountLabel("needs_you", 2, "Ashot")).toBe("2 need Ashot");
-    expect(stateCountLabel("working", 3, "Ashot")).toBe("3 working");
-    expect(stateCountLabel("dormant", 1, "you")).toBe("1 sleeping");
-  });
   test("a helping item's title names its priority, milestone and session, ending with the word its mark says", () => {
     const r = row("p9", { title: "Ship it" });
     const s = { ...session("x", "working"), title: "Fix the bug", target: "conv-x", href: "/conversation/conv-x" };

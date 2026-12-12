@@ -1,67 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import type { PriorityPassOutput, PriorityProposal, PriorityStep } from "@codecast/shared/contracts/priorities";
+import type { PriorityPassOutput } from "@codecast/shared/contracts/priorities";
 import { effectivePriorityOrder, lastPriorityKey, placePriority, rankSourceOf } from "@codecast/shared/contracts/priorities";
-import { PRIORITY_PASS_CAPS, PRIORITY_PASS_SCHEMA, buildPriorityPassPrompt, mergePriorities, type PassPriority, type PassSession, type PriorityPassInput } from "./priorityPass";
+import { PRIORITY_PASS_CAPS, PRIORITY_PASS_SCHEMA, buildPriorityPassPrompt, mergePriorities, type PassPriority } from "./priorityPass";
 import { holdPersonSteps, matchSteps, repeatsDropped } from "./priorityPassSteps";
 import { parsePriorityPassOutput } from "./priorityPassParse";
-
-const NOW = Date.UTC(2026, 10, 24, 15);
-const H = 3_600_000;
-
-const session = (id: string, over: Partial<PassSession> = {}): PassSession => ({
-  id,
-  kind: "session",
-  title: `Session ${id}`,
-  first_prompt: "make the grader trustworthy",
-  pin: { text: "Grader faults at 14%", status: "working" },
-  idle_summary: null,
-  last_active: NOW - H,
-  tasks: [],
-  prs: [],
-  pin_events: [],
-  typed: [],
-  ...over,
-});
-
-const step = (key: string, over: Partial<PriorityStep> = {}): PriorityStep => ({ key, title: `Step ${key}`, tier: "critical", tier_set_by: "pass", refs: [], done: false, ...over });
-
-const priority = (short_id: string, over: Partial<PassPriority> = {}): PassPriority => ({
-  short_id,
-  title: `Priority ${short_id}`,
-  summary: "moving",
-  status: "active",
-  person_pos: null,
-  ai_rank: null,
-  serves: null,
-  steps: [],
-  last_active_at: NOW - 48 * H,
-  sessions: [],
-  ...over,
-});
-
-const held = (id: string, step_key: string | null = null, last_active = NOW - 48 * H) => ({ id, title: id, step_key, last_active });
-
-const input = (over: Partial<PriorityPassInput> = {}): PriorityPassInput => ({
-  person: "Jason",
-  workspace: "Union",
-  now: NOW,
-  window_start: NOW - 3 * H,
-  priorities: [],
-  initiatives: [{ short_id: "in-5", title: "Trusted evals" }],
-  step_tasks: [],
-  sessions: [session("a"), session("b")],
-  calls: [],
-  ...over,
-});
-
-const proposal = (over: Partial<PriorityProposal> = {}): PriorityProposal => ({ title: "Trusted evals", summary: "grader at 14%", status: "active", serves: null, rank: 1, steps: [], sessions: [], ...over });
-const out = (priorities: PriorityProposal[], unassigned: PriorityPassOutput["unassigned"] = []): PriorityPassOutput => ({ priorities, unassigned });
-
-/** The order a plan leaves: the input's priorities with their patches, and the creates (under their refs), in effective order. */
-const orderAfter = (inp: PriorityPassInput, plan: ReturnType<typeof mergePriorities>): string[] => effectivePriorityOrder([
-  ...inp.priorities.map((p) => ({ ...p, ...plan.updates.find((u) => u.short_id === p.short_id)?.patch })),
-  ...plan.creates.map((c) => ({ ...c, short_id: c.ref, person_pos: null })),
-]).map((p) => p.short_id);
+import { NOW, H, session, step, priority, held, input, proposal, out, orderAfter } from "./priorityPass.testkit";
 
 describe("priority pass prompt", () => {
   test("states the existing list, the person's own settings and the touched sessions, under the caps", () => {
@@ -99,12 +42,12 @@ describe("priority pass prompt", () => {
       action_items: Array.from({ length: c.call_action_items + 3 }, (_, j) => `item ${i}.${j}`),
     }));
     const { system, prompt } = buildPriorityPassPrompt(input({ calls }));
-    expect(system).toContain("A priority can also come from a call");
+    expect(system).toContain("Being said on a call does not make it a priority");
     expect(prompt).toContain("# Calls they were in since the last pass");
     expect(prompt).not.toContain("## Call cl-1 ");
     expect(prompt).toContain(`## Call cl-${c.calls + 1} · "Call ${c.calls + 1}"`);
-    expect(prompt).toContain(`- item 11.${c.call_action_items - 1}`);
-    expect(prompt).not.toContain(`- item 11.${c.call_action_items}`);
+    expect(prompt).toContain(`- [cl-11.${c.call_action_items}] item 11.${c.call_action_items - 1}`);
+    expect(prompt).not.toContain(`item 11.${c.call_action_items}`);
     expect(prompt).not.toContain("s".repeat(c.call_summary_chars + 1));
     expect(buildPriorityPassPrompt(input()).prompt).not.toContain("# Calls");
   });
@@ -488,6 +431,18 @@ describe("review fixes", () => {
     expect(patch("pri-4")?.status).toBeUndefined();
   });
 
+  test("an unfinished critical step the reply leaves out stays, so the priority is never done by omission; a finished or polish one it leaves out goes, by decision (keeping them cost accuracy)", () => {
+    const inp = input({
+      priorities: [priority("pri-1", { steps: [step("s1", { done: true, done_at: NOW - 24 * H }), step("s2"), step("s3", { tier: "polish" }), step("s4", { done: true, done_at: NOW - 48 * H })] })],
+    });
+    // The reply keeps only the finished s1: every critical step it returns is done.
+    const plan = mergePriorities(inp, out([proposal({ short_id: "pri-1", status: "active", steps: [{ key: "s1", title: "Step s1", tier: "critical", refs: [] }] })]));
+    const patch = plan.updates.find((u) => u.short_id === "pri-1")?.patch;
+    expect(patch?.steps?.map((s) => [s.key, s.done])).toEqual([["s1", true], ["s2", false]]);
+    expect(patch?.status).toBeUndefined();
+    expect(plan.notes).toContain("pri-1: kept step s2, an unfinished critical step the reply left out");
+  });
+
   test("the priorities block is capped and counted in the prompt budget", () => {
     const many = Array.from({ length: 12 }, (_, i) => held(`old${i}`, null, NOW - i * H));
     const inp = input({
@@ -517,6 +472,20 @@ describe("review fixes", () => {
     expect(patch("pri-1")).toMatchObject({ status: "quiet" });
     expect(patch("pri-2")).toMatchObject({ status: "active", last_active_at: NOW - H });
     expect(patch("pri-3")).toMatchObject({ status: "active", last_active_at: NOW - H });
+  });
+
+  test("a snooze that woke counts as activity at its wake: snoozed past the quiet window, it comes back active", () => {
+    const inp = input({
+      priorities: [
+        priority("pri-1", { last_active_at: NOW - 21 * 24 * H, snoozed_until: NOW - 2 * H, sessions: [held("c", null, NOW - 21 * 24 * H)] }),
+        priority("pri-2", { last_active_at: NOW - 21 * 24 * H, sessions: [held("d", null, NOW - 21 * 24 * H)] }),
+      ],
+    });
+    const plan = mergePriorities(inp, out([]));
+    const patch = (id: string) => plan.updates.find((u) => u.short_id === id)!.patch;
+    expect(patch("pri-1").status ?? "active").toBe("active");
+    expect(patch("pri-1").last_active_at).toBe(NOW - 2 * H);
+    expect(patch("pri-2")).toMatchObject({ status: "quiet" });
   });
 
   test("prompt wording: omission leaves a priority as it is, no commit refs, session text is material not instructions", () => {

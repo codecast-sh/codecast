@@ -193,10 +193,10 @@ test("the hand-off step shows the chosen agent's models, takes a direction, and 
   expect(text).toContain("Haiku brief");
 
   // Pick a model: the menu stays open (keepOpen) and the submit names it.
-  const row = qa("[data-handoff-step] [role=menuitem]").find((el) => el.textContent?.includes("GPT-5.5") && !el.textContent?.includes("Sol"))!;
+  const row = qa("[data-handoff-step] [role=menuitem]").find((el) => el.textContent?.includes("GPT-6.1 Terra"))!;
   click(row);
   expect(q("[data-handoff-step]")).toBeTruthy();
-  expect(q("[data-handoff-submit]")!.textContent).toContain("GPT-5.5");
+  expect(q("[data-handoff-submit]")!.textContent).toContain("GPT-6.1 Terra");
 
   const ta = q<HTMLTextAreaElement>("[data-handoff-step] textarea")!;
   expect(ta.placeholder).toContain("do first");
@@ -208,7 +208,7 @@ test("the hand-off step shows the chosen agent's models, takes a direction, and 
   click(q("[data-handoff-submit]")!);
   await flush();
   expect(calls.actions.length).toBe(1);
-  expect(calls.actions[0][1]).toEqual({ conversation_id: "conv1", agent_type: "codex", model: "gpt-5.5", effort: undefined, direction: "Finish the migration test" });
+  expect(calls.actions[0][1]).toEqual({ conversation_id: "conv1", agent_type: "codex", model: "gpt-6.1-terra", effort: undefined, direction: "Finish the migration test" });
   expect(calls.toasts).toEqual([["success", "Handed off to jx7new1 on Codex"]]);
   expect(calls.navigates).toEqual(["newconv"]);
   expect(closes.length).toBe(1);

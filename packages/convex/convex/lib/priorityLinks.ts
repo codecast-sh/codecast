@@ -43,8 +43,7 @@ import { activeGroup } from "./priorityGroup";
 import { sessionVisibility } from "./prioritySessionVisibility";
 import { askRecheck } from "./priorityRecheck";
 import { moveSessionCount } from "./prioritySessionCount";
-import { isWorker, passOn, personDriven, prioritiesOn, prioritiesPossibleFor } from "./priorityPassSchedule";
-import { classifierReads } from "./priorityClassifierHook";
+import { isWorker, machineSession, passOn, personDriven, prioritiesOn, prioritiesPossibleFor } from "./priorityPassSchedule";
 import { readerFor } from "./priorityAccess";
 import { rerankQueued } from "./startQueueRank";
 
@@ -52,6 +51,9 @@ type Ctx = { db: any };
 type Priority = Doc<"priorities">;
 type Step = Priority["steps"][number];
 type Conv = Doc<"conversations">;
+
+/** A session a task or plan may link: never a role's seat, a trigger's run, a workflow's session or any subagent, a spawned worker included. */
+const linksFromWork = (conv: Conv): boolean => !machineSession(conv) && !conv.is_subagent;
 
 /** The most of one person's priorities in one workspace a hook reads, the most recently active first. */
 const OWN_READ = 100;
@@ -472,10 +474,10 @@ export async function startPlanId(ctx: Ctx, shortId: string, stepKey: string | u
 
 /**
  * A session bound to a task (lib/taskOwner claimTaskOwnership, `cast task start`): the first milestone naming the task, active priorities first.
- * Never a role's seat, a trigger's run, a workflow's session or a subagent (classifierReads): their work is not the person's.
+ * Never a role's seat, a trigger's run, a workflow's session or a subagent (linksFromWork): their work is not the person's.
  */
 export async function linkFromTask(ctx: Ctx, conv: Conv, task: Pick<Doc<"tasks">, "short_id">): Promise<boolean> {
-  if (!classifierReads(conv) || !(await prioritiesPossibleFor(ctx, conv))) return false;
+  if (!linksFromWork(conv) || !(await prioritiesPossibleFor(ctx, conv))) return false;
   const workspace = await sessionVisibility(ctx).workspaceOf(conv);
   for (const p of await ownPriorities(ctx, conv.user_id, workspace)) {
     const step = p.steps.find((s) => !s.dropped && s.refs.some((r) => r.kind === "task" && r.id === task.short_id));
@@ -490,10 +492,10 @@ export async function linkFromTask(ctx: Ctx, conv: Conv, task: Pick<Doc<"tasks">
  * rules 1 and 3 (not abandoned; at most MILESTONE_PLAN_MAX_TASKS tasks; holds
  * at least half of the milestone's tasks). A session already mapped keeps its
  * mapping: a plan is a weaker sign than the link it has. As for a task, only
- * a session the classifier would read.
+ * a session linksFromWork allows.
  */
 export async function linkFromPlan(ctx: Ctx, conv: Conv, plan: Pick<Doc<"plans">, "_id" | "status">): Promise<boolean> {
-  if (conv.priority_id || plan.status === "abandoned" || !classifierReads(conv) || !(await prioritiesPossibleFor(ctx, conv))) return false;
+  if (conv.priority_id || plan.status === "abandoned" || !linksFromWork(conv) || !(await prioritiesPossibleFor(ctx, conv))) return false;
   const tasks: Doc<"tasks">[] = await ctx.db.query("tasks").withIndex("by_plan_id", (q: any) => q.eq("plan_id", plan._id)).take(MILESTONE_PLAN_MAX_TASKS + 1);
   if (!tasks.length || tasks.length > MILESTONE_PLAN_MAX_TASKS) return false;
   const inPlan = new Set(tasks.map((t) => t.short_id));
@@ -509,12 +511,14 @@ export async function linkFromPlan(ctx: Ctx, conv: Conv, plan: Pick<Doc<"plans">
 }
 
 /**
- * A fork, a `cast spawn` worker or a handoff of `parentId` starts under the
- * parent's priority and milestone, as strongly as the parent holds it: the
- * person's placement or a known link becomes a known link, the classifier's
- * stays the classifier's, and the pass's stays the pass's to move; a
- * workflow's station or run only ever the pass's. A Task-tool subagent the daemon syncs does not: it rolls up under its parent
- * and is never counted on its own.
+ * A fork or a handoff of `parentId`, the person's own thread going on, starts
+ * under the parent's priority and milestone, as strongly as the parent holds
+ * it: the person's placement or a known link becomes a known link, the
+ * classifier's stays the classifier's, and the pass's stays the pass's to
+ * move. A worker (`cast spawn --subagent`, a ship session, a Task-tool
+ * subagent) and a workflow's station or run take nothing: priorities read
+ * only the places the person types (personTyped), and the classifier asks
+ * about one once they type there.
  */
 export async function inheritLink(ctx: Ctx, childId: Id<"conversations">, parentId: Id<"conversations"> | undefined, ownerId: Id<"users">): Promise<boolean> {
   // The flag first: with priorities on in none of the owner's workspaces, the parent is never read.
@@ -523,8 +527,7 @@ export async function inheritLink(ctx: Ctx, childId: Id<"conversations">, parent
   if (!parent?.priority_id) return false;
   const child: Conv | null = await ctx.db.get(childId);
   if (!child) return false;
-  // A workflow's own session (a station, or the run under a run log) follows at the pass's strength: it never anchors a milestone.
-  const workflow = !!child.workflow_run_id || !!child.is_workflow_sub || !!child.is_workflow_primary || isRunLog(parent) || !!parent.is_workflow_sub;
-  const by: LinkedBy = workflow ? "pass" : parent.priority_set_by === "person" || parent.priority_set_by === "link" ? "link" : parent.priority_set_by === "classifier" ? "classifier" : "pass";
+  if (child.is_subagent || child.workflow_run_id || child.is_workflow_sub || child.is_workflow_primary || isRunLog(parent) || parent.is_workflow_sub) return false;
+  const by: LinkedBy = parent.priority_set_by === "person" || parent.priority_set_by === "link" ? "link" : parent.priority_set_by === "classifier" ? "classifier" : "pass";
   return linkSession(ctx, child, parent.priority_id, parent.priority_step_key, by, { follows: !!parent.priority_across });
 }

@@ -10,11 +10,15 @@
 import type { MilestoneStateKind } from "@codecast/shared/contracts/priorityDerive";
 import type { PriorityRow } from "./priorities";
 import type { PriorityModel } from "./priorityList";
+import type { GroupBy } from "./prioritySections";
 
 export type PrioritySort = "rank" | "recent" | "needs_you" | "critical" | "newest";
 export const SORTS: readonly PrioritySort[] = ["rank", "recent", "needs_you", "critical", "newest"];
 export const DEFAULT_SORT: PrioritySort = "rank";
 export const SORT_LABEL: Record<PrioritySort, string> = { rank: "Rank", recent: "Recent activity", needs_you: "Needs you first", critical: "Most open critical", newest: "Newest" };
+// The menus spell a choice out (SORT_LABEL, lib/prioritySections GROUP_BY_LABEL); the toolbar's faces keep a short name, as the rail's do.
+export const SORT_SHORT: Record<PrioritySort, string> = { rank: "Rank", recent: "Recent", needs_you: "Needs you", critical: "Critical", newest: "Newest" };
+export const GROUP_SHORT: Record<GroupBy, string> = { workspace_person: "Workspace, person", person_workspace: "Person, workspace", workspace: "Workspace", none: "None" };
 
 /** Every state an open milestone can show (a past priority's "none" has nothing to pick), so a new state is a compile error here, never a milestone no filter finds. */
 export type MilestoneFacet = Exclude<MilestoneStateKind, "done" | "none">;
@@ -26,12 +30,12 @@ export const MILESTONE_LABEL: Record<MilestoneFacet, string> = {
 /** Active is open (its critical path not finished); Completed is done or every critical milestone done (isCompleted). */
 export type StatusFacet = "active" | "completed" | "set_aside" | "quiet";
 export const STATUS_FACETS: readonly StatusFacet[] = ["active", "completed", "set_aside", "quiet"];
-export const STATUS_LABEL: Record<StatusFacet, string> = { active: "Active", completed: "Completed", set_aside: "Set aside", quiet: "Quiet" };
+export const STATUS_LABEL: Record<StatusFacet, string> = { active: "Active", completed: "Completed", set_aside: "Stashed", quiet: "Idle" };
 
 export type PriorityFilters = {
   /** User ids; [] = everyone. */
   people: string[];
-  /** [] = the whole page: open ones listed, set aside and quiet folded, completed ones in the timeline below. */
+  /** [] = the whole page: open ones listed, sleeping, stashed and quiet folded, completed ones in the timeline below. */
   statuses: StatusFacet[];
   milestones: MilestoneFacet[];
   /** Has an open critical milestone. */
@@ -61,7 +65,7 @@ export const hasFilters = (f: PriorityFilters): boolean =>
 export const openCritical = (row: Pick<PriorityRow, "steps">): number =>
   row.steps.reduce((n, s) => n + (s.tier === "critical" && !s.done && !s.dropped ? 1 : 0), 0);
 
-type CompletionRow = Pick<PriorityRow, "status" | "steps" | "mine" | "counts">;
+type CompletionRow = Pick<PriorityRow, "status" | "steps" | "mine" | "counts" | "snoozed_until">;
 
 /**
  * Finished: done, or active with a critical path and every critical milestone
@@ -78,8 +82,18 @@ export function isCompleted(row: CompletionRow): boolean {
   return row.steps.some((s) => s.tier === "critical" && !s.dropped) && openCritical(row) === 0;
 }
 
-/** Active and not completed: what holds a rank and lists in the sections. */
-export const isOpen = (row: CompletionRow): boolean => row.status === "active" && !isCompleted(row);
+/**
+ * Snoozed until a time still ahead: an active priority that keeps its place
+ * but holds no rank and draws in its group's Sleeping fold until then. Read
+ * against the clock when called; a list that must wake on time re-reads on
+ * the clock (hooks/usePriorities).
+ */
+export function isSleeping(row: Pick<PriorityRow, "status" | "snoozed_until">, now: number = Date.now()): boolean {
+  return row.status === "active" && row.snoozed_until != null && row.snoozed_until > now;
+}
+
+/** Active, not sleeping and not completed: what holds a rank and lists in the sections. One argument, so `rows.filter(isOpen)` reads the clock, never an index. */
+export const isOpen = (row: CompletionRow): boolean => row.status === "active" && !isSleeping(row) && !isCompleted(row);
 
 /** The status option a row answers to; merged rows to none. */
 export function statusOf(row: CompletionRow): StatusFacet | null {
@@ -106,8 +120,10 @@ export const pageRows = (rows: readonly PriorityRow[]) => rows.filter((r) => r.s
 
 /** The workspaces turned off, except that a page holding one workspace never hides it into an empty page. */
 export function effectiveHidden(rows: readonly PriorityRow[], hidden: readonly string[]): readonly string[] {
-  return new Set(pageRows(rows).map((r) => r.workspace)).size > 1 ? hidden : [];
+  return new Set(pageRows(rows).map((r) => r.workspace)).size > 1 ? hidden : NO_HIDDEN;
 }
+/** One empty list, so a memo that takes effectiveHidden holds on a one-workspace page. */
+const NO_HIDDEN: readonly string[] = [];
 
 type Facet = "person" | "workspace" | "status" | "milestone" | "critical" | "plan" | "q";
 type Test = (row: PriorityRow) => boolean;
@@ -251,13 +267,44 @@ export function filterPills(f: PriorityFilters, people: readonly FilterPerson[])
   return out;
 }
 
-/** What narrows the list, in words: each filter by name, the search text, the workspaces turned off (the narrowed line's middle). */
-export function narrowedBy(f: PriorityFilters, people: readonly FilterPerson[], hiddenNames: readonly string[]): string[] {
+/**
+ * What the toolbar's Filter face names, as the rail names its terms: the
+ * search text in curly quotes, each filter, the workspaces (workspaceTerms),
+ * then the Show rows that are on. Its × clears every one of them. Web's and
+ * the phone's toolbars both read it.
+ */
+export function filterTerms({ q, filters, people, off, workspaces, showDone, showPolish }: {
+  q: string;
+  filters: PriorityFilters;
+  people: readonly FilterPerson[];
+  /** The workspaces the page hides (effectiveHidden). */
+  off: readonly string[];
+  /** Every workspace on the page, by name. */
+  workspaces: readonly { key: string; name: string }[];
+  showDone: boolean;
+  showPolish: boolean;
+}): string[] {
   return [
-    ...filterPills(f, people).map((p) => p.label),
-    ...(f.q.trim() ? [`‘${f.q.trim()}’`] : []),
-    ...hiddenNames.map((n) => `${n} hidden`),
+    ...(q.trim() ? [`‘${q.trim()}’`] : []),
+    ...filterPills(filters, people).map((p) => p.label),
+    ...workspaceTerms(workspaces, off),
+    ...(showDone ? ["Done"] : []),
+    ...(showPolish ? ["Polish"] : []),
   ];
+}
+
+/**
+ * The workspaces a narrowed page holds, by the shorter side: the ones shown
+ * while they are no more than the hidden ones ("Personal"), else "Not <name>"
+ * for each hidden one; "No workspace" when every one is hidden. Nothing
+ * while none is hidden or the page holds one.
+ */
+function workspaceTerms(workspaces: readonly { key: string; name: string }[], off: readonly string[]): string[] {
+  const hidden = workspaces.filter((w) => off.includes(w.key));
+  if (workspaces.length < 2 || hidden.length === 0) return [];
+  const shown = workspaces.filter((w) => !off.includes(w.key));
+  if (shown.length === 0) return ["No workspace"];
+  return shown.length <= hidden.length ? shown.map((w) => w.name) : hidden.map((w) => `Not ${w.name}`);
 }
 
 // ── Sorts ────────────────────────────────────────────────────────────────

@@ -14,6 +14,24 @@ export { CHEAP_MODEL, sendsThinkingOff };
 /** The current Sonnet, for work the cheap model is too small for. It refuses any temperature. */
 export const STRONG_MODEL = "claude-sonnet-5-5";
 
+/** Where every Messages call goes: api.anthropic.com, or the gateway or
+ *  regional endpoint a deployment names in ANTHROPIC_BASE_URL. */
+export function anthropicBaseUrl(): string {
+  return (process.env.ANTHROPIC_BASE_URL || "https://api.anthropic.com").replace(/\/+$/, "");
+}
+
+/**
+ * The model a request is posted with. Request builders name a tier
+ * (CHEAP_MODEL, STRONG_MODEL), and a deployment whose endpoint names its
+ * models differently sets CODECAST_CHEAP_MODEL and CODECAST_STRONG_MODEL.
+ * Any other model goes as named.
+ */
+export function wireModel(model: string): string {
+  if (model === CHEAP_MODEL) return process.env.CODECAST_CHEAP_MODEL || CHEAP_MODEL;
+  if (model === STRONG_MODEL) return process.env.CODECAST_STRONG_MODEL || STRONG_MODEL;
+  return model;
+}
+
 export interface ModelUsage {
   input_tokens: number;
   output_tokens: number;
@@ -70,11 +88,12 @@ function userContent(req: SurfaceRequest) {
  *
  * The cheap model thinks by default, and its thinking spends the reply's
  * max_tokens. Its prompts are short single answers sized for a model that
- * did not think, so it runs with thinking off.
+ * did not think, so it runs with thinking off, whichever model
+ * CODECAST_CHEAP_MODEL puts in its place (wireModel).
  */
 export function anthropicBody(req: SurfaceRequest) {
   return {
-    model: req.model,
+    model: wireModel(req.model),
     max_tokens: req.max_tokens,
     ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
     ...(sendsThinkingOff(req.model) ? { thinking: { type: "disabled" as const } } : {}),
@@ -115,7 +134,7 @@ export async function postMessages(req: SurfaceRequest, opts: AnthropicAuth & { 
 
 /** The fetch itself, for a caller that has already asked the gate. */
 function sendMessages(req: SurfaceRequest, apiKey: string, signal?: AbortSignal): Promise<Response> {
-  return fetch("https://api.anthropic.com/v1/messages", {
+  return fetch(`${anthropicBaseUrl()}/v1/messages`, {
     method: "POST",
     signal,
     headers: { "Content-Type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
@@ -127,7 +146,7 @@ function sendMessages(req: SurfaceRequest, apiKey: string, signal?: AbortSignal)
  *  machine's model route (castMachineProxy.ts), which streams the raw answer
  *  back to the machine. `path` is the route and query, `/v1/messages…`. */
 export function forwardMessages(path: string, headers: Headers, body: ArrayBuffer): Promise<Response> {
-  return fetch(`https://api.anthropic.com${path}`, { method: "POST", headers, body });
+  return fetch(`${anthropicBaseUrl()}${path}`, { method: "POST", headers, body });
 }
 
 // Message Batches: the same request bodies, run asynchronously at half the
@@ -148,7 +167,7 @@ export async function createBatch(gate: VendorGate, requests: Array<{ custom_id:
   if (!apiKey) throw new Error("ANTHROPIC_API_KEY is not set on this deployment");
   const refusal = await anthropicRefusal({ gate });
   if (refusal) throw new Error(refusal);
-  const response = await fetch("https://api.anthropic.com/v1/messages/batches", {
+  const response = await fetch(`${anthropicBaseUrl()}/v1/messages/batches`, {
     method: "POST",
     headers: apiHeaders(apiKey),
     body: JSON.stringify({ requests: requests.map((r) => ({ custom_id: r.custom_id, params: anthropicBody(r.req) })) }),
@@ -160,7 +179,7 @@ export async function createBatch(gate: VendorGate, requests: Array<{ custom_id:
 export async function getBatch(id: string): Promise<BatchState> {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) throw new Error("ANTHROPIC_API_KEY is not set on this deployment");
-  const response = await fetch(`https://api.anthropic.com/v1/messages/batches/${encodeURIComponent(id)}`, { headers: apiHeaders(apiKey) });
+  const response = await fetch(`${anthropicBaseUrl()}/v1/messages/batches/${encodeURIComponent(id)}`, { headers: apiHeaders(apiKey) });
   if (!response.ok) throw new Error(`batch read answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
   return response.json();
 }
@@ -282,12 +301,12 @@ export function cheapModelCost(usage: ModelUsage): number {
 }
 
 /**
- * Dollars for a usage on `model`, from the one price table (`PRICE_OVERRIDES`
- * in @platform/agent). A model it does not list is charged at its dearest
- * entry, so a cap never undercounts.
+ * Dollars for a usage on `model`, as posted (wireModel), from the one price
+ * table (`PRICE_OVERRIDES` in @platform/agent). A model it does not list is
+ * charged at its dearest entry, so a cap never undercounts.
  */
 export function modelCost(model: string, usage: ModelUsage): number {
-  return usageCost({ input: usage.input_tokens, output: usage.output_tokens, cacheRead: 0, cacheWrite: 0 }, priceFor(model));
+  return usageCost({ input: usage.input_tokens, output: usage.output_tokens, cacheRead: 0, cacheWrite: 0 }, priceFor(wireModel(model)));
 }
 
 // The JSON value a reply starts with: one implementation, shared with the CLI

@@ -186,26 +186,34 @@ function isParticipantRemovedDisconnect(reason: unknown): boolean {
 }
 
 /**
- * Should this renderer let the room go without hanging up?
+ * Who took this call away, when nobody here pressed End?
  *
- * `elsewhere` — a call panel exists and this renderer is not it (we just
- * popped out; any disconnect here is the panel taking over).
- * `outlivesWindow` — this window was opened as a place the call would leave
- * (the panel, or the source of a pop-out). A removal then is the other
- * window joining, not a hang-up.
+ * `"window"`: another window of this machine joined the room, so the call is
+ * still going one window over. `elsewhere` (a call panel exists and this
+ * renderer is not it: we just popped out, and any disconnect here is the
+ * panel taking over), or `outlivesWindow` (this window was opened as a place
+ * the call would leave: the panel, or the source of a pop-out) says so.
  *
- * A real kick, a network drop, a room that closed: not a handoff, and
- * yielding would leave a ghost seat. Whether those end the call or rejoin it
- * is `shouldRejoinAfterDisconnect`'s question.
+ * `"device"`: an eviction for our own identity that no window here started.
+ * The LiveKit identity is the user id, so the person joining the same room on
+ * another computer, the phone or a browser evicts this client the same way a
+ * window does. It must not hang up either (the seat in call_members is shared
+ * and now belongs to the other device), but it is no handoff: this machine
+ * holds nothing afterwards, and says where the call went.
+ *
+ * null: a real kick, a network drop, a room that closed. Yielding would leave
+ * a ghost seat; whether those end the call or rejoin it is
+ * `shouldRejoinAfterDisconnect`'s question.
  */
-export function shouldYieldCallOnDisconnect(
+export function callTakenOverBy(
   reason: unknown,
   opts: { elsewhere: boolean; outlivesWindow: boolean },
-): boolean {
-  if (isDuplicateIdentityDisconnect(reason)) return true;
-  if (opts.elsewhere) return true;
-  if (opts.outlivesWindow && isParticipantRemovedDisconnect(reason)) return true;
-  return false;
+): "window" | "device" | null {
+  const local = opts.elsewhere || opts.outlivesWindow;
+  if (isDuplicateIdentityDisconnect(reason)) return local ? "window" : "device";
+  if (opts.elsewhere) return "window";
+  if (opts.outlivesWindow && isParticipantRemovedDisconnect(reason)) return "window";
+  return null;
 }
 
 /**

@@ -44,12 +44,13 @@ export function WorkbenchSection({
   const activeBucketFilter = useInboxStore((s) => s.activeBucketFilter);
   const activeProjectFilter = useInboxStore((s) => s.activeProjectFilter);
   const activeProjectPath = useInboxStore((s) => s.activeProjectPath);
-  const chipFilterExclude = useInboxStore((s) => s.chipFilterExclude);
+  const bucketFilterExclude = useInboxStore((s) => s.bucketFilterExclude);
+  const projectFilterExclude = useInboxStore((s) => s.projectFilterExclude);
   const buckets = useInboxStore((s) => s.buckets);
 
   const liveFilter = useMemo(
-    () => chipFilterOf({ activeBucketFilter, activeProjectFilter, activeProjectPath, chipFilterExclude, buckets }),
-    [activeBucketFilter, activeProjectFilter, activeProjectPath, chipFilterExclude, buckets],
+    () => chipFilterOf({ activeBucketFilter, activeProjectFilter, activeProjectPath, bucketFilterExclude, projectFilterExclude, buckets }),
+    [activeBucketFilter, activeProjectFilter, activeProjectPath, bucketFilterExclude, projectFilterExclude, buckets],
   );
 
   const saved = useMemo(

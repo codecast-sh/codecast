@@ -5,7 +5,7 @@ export const WORK_PROJECT_SEP = "\u0000";
 type SigState = WorkProjectSource & {
   projects: Record<string, { title?: string; color?: string }>;
   activeProjectFilter?: string | null;
-  chipFilterExclude?: boolean;
+  projectFilterExclude?: boolean;
   extraProjectFilters?: unknown[] | null;
 };
 
@@ -15,6 +15,6 @@ export function workProjectSig(s: SigState, sessionId: string): string {
   const pid = workProjectsBySession(s).get(sessionId);
   const p = pid ? s.projects[pid] : undefined;
   if (!pid || !p) return "";
-  if (s.activeProjectFilter === workProjectChipKey(pid) && !s.chipFilterExclude && !s.extraProjectFilters?.length) return "";
+  if (s.activeProjectFilter === workProjectChipKey(pid) && !s.projectFilterExclude && !s.extraProjectFilters?.length) return "";
   return [pid, p.color ?? "", p.title ?? ""].join(WORK_PROJECT_SEP);
 }

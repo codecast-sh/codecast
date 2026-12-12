@@ -5,10 +5,12 @@
 // priorities it is handed (the golden set's, seeded), writing nothing. It
 // reads the window's sessions through passInputs, oldest first, and does for
 // each what live would have done, as live would have seen it then:
-//   - a fork, spawn worker or handoff whose parent the replay placed takes
-//     its parent's placement, with no call (lib/priorityLinks inheritLink);
+//   - a fork or handoff whose parent the replay placed takes its parent's
+//     placement, with no call (lib/priorityLinks inheritLink); a worker or a
+//     workflow's session takes nothing;
 //   - else the classifier is asked at each of the person's typed messages and
-//     each pin in the window, in order, until an answer files the session
+//     each pin in the window from their first typed message on (live asks
+//     only once they typed there: personTyped), in order, until an answer files the session
 //     (lib/priorityClassifierHook asksNow), at most ASKS_PER_SESSION, each
 //     through sessionFor `asOf` that moment: only what the person typed and
 //     the task links made by then, the pin as it stood, its first generated
@@ -25,6 +27,7 @@ import type { Doc } from "./_generated/dataModel";
 import { classifierPriorities, type ClassifierChoice, type ClassifierSession, type ClassifierTask } from "./lib/priorityClassifier";
 import { ASKS_PER_SESSION, classifierReads } from "./lib/priorityClassifierHook";
 import type { PassPriority } from "./lib/priorityPass";
+import { firstTyped } from "./lib/priorityPassSchedule";
 import { LATE_MARGIN_MS, MINUTE, type PassInputs } from "./priorityPassInputs";
 import { classifierTasks, classifyOnce, sessionFor } from "./priorityClassifier";
 
@@ -68,24 +71,25 @@ export type ClassifierEvalResult = {
 /**
  * The session a child took its placement from when live created it
  * (lib/priorityLinks inheritLink's callers): a fork (forkConversation, or the
- * daemon's parent message), a handoff, or a subagent spawn.ts started (a
- * `cast spawn` worker, or a ship session, which may have no spawner). A
- * Task-tool subagent the daemon synced gets none.
+ * daemon's parent message) or a handoff. A worker (a `cast spawn` subagent, a
+ * ship session, a Task-tool subagent) and a workflow's session get none.
  */
 function inheritsFrom(conv: Doc<"conversations">): string | null {
+  if (conv.is_subagent || conv.workflow_run_id || conv.is_workflow_sub || conv.is_workflow_primary) return null;
   if (conv.forked_from) return String(conv.forked_from);
   if (conv.handed_off_from_conversation_id) return String(conv.handed_off_from_conversation_id);
-  if (conv.parent_conversation_id && (conv.parent_message_uuid || (conv.is_subagent && (conv.spawned_by_conversation_id || conv.ship_target_key)))) return String(conv.parent_conversation_id);
+  if (conv.parent_conversation_id && conv.parent_message_uuid) return String(conv.parent_conversation_id);
   return null;
 }
 
 /**
  * The window's sessions as live would treat them: each one live asks about,
- * with its asks as of their moments, and each one live never asks about (a
- * spawned subagent, a workflow's session) that inherits a placement, with
- * none; each with the session it would inherit from (inheritsFrom). Also the
- * tasks the priorities name. A session with nothing typed or pinned in the
- * window is asked once, at its first activity there.
+ * with its asks as of their moments (none before the person first typed
+ * there), and each one live never asks about (a machine's session) that
+ * inherits a placement, with none; each with the session it would inherit
+ * from (inheritsFrom). Also the tasks the priorities name. A session with
+ * nothing typed or pinned in the window is asked once, at its first activity
+ * there, if the person had typed in it by then.
  */
 export const evalFacts = internalQuery({
   args: {
@@ -117,6 +121,12 @@ export const evalFacts = internalQuery({
         .take(TYPED_SCAN))
         .filter((m: Doc<"user_sends">) => !m.decision?.picked);
       const truncated = sends.length === TYPED_SCAN ? { truncated: true } : {};
+      // Live asks only once the owner typed there (askClassifier personTyped): no moment before their first typed message.
+      const typedAt = await firstTyped(ctx, conv, until);
+      if (typedAt === null) {
+        if (parent) sessions.push({ id: String(conv._id), title: conv.title ?? "", last_active: first_at, parent, asks: [] });
+        continue;
+      }
       const read = (trigger: EvalAsk["trigger"], at: number, chars?: number): Promise<EvalAsk> =>
         sessionFor(ctx, conv, args.workspace, { at, pin: trigger !== "title" }).then((session) => ({ trigger, at, session, ...(chars === undefined ? {} : { chars }) }));
       const asks: EvalAsk[] = [];
@@ -136,12 +146,13 @@ export const evalFacts = internalQuery({
           .withIndex("by_conversation_at", (q) => q.eq("conversation_id", conv._id).gte("at", first_at).lte("at", until))
           .take(ASKS_PER_SESSION);
         const moments = [...sends.map((m) => ({ trigger: "message" as const, at: m.timestamp })), ...pins.map((p) => ({ trigger: "pin" as const, at: p.at }))]
+          .filter((m) => m.at >= typedAt)
           .sort((a, b) => a.at - b.at)
           .slice(0, ASKS_PER_SESSION);
         for (const m of moments) asks.push(await read(m.trigger, m.at));
       }
-      // Nothing typed or pinned in the window: asked once at its first activity, under the title it has.
-      if (!asks.length) asks.push(await read("title", first_at));
+      // Nothing typed or pinned in the window: asked once at its first activity, under the title it has, if they had typed there by then.
+      if (!asks.length && typedAt <= first_at) asks.push(await read("title", first_at));
       sessions.push({ id: String(conv._id), title: conv.title ?? "", last_active: first_at, parent, asks, ...truncated });
     }
     return { sessions, tasks: [...(await classifierTasks(ctx, args.tasks, args.workspace)).values()] };

@@ -1,5 +1,5 @@
 import { View } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useGlobalSearchParams, usePathname, useRouter } from 'expo-router';
 import { goToTab, isTabAddress } from '@/lib/tabNavigation';
 import Feather from '@expo/vector-icons/Feather';
 import * as Haptics from 'expo-haptics';
@@ -10,19 +10,24 @@ import { useAnyWorkspaceFeatureState, useWorkspaceFeatureState } from '@/lib/tea
 import { useDecisionQueue } from '@codecast/web/hooks/useDecisionQueue';
 
 /** What waits in the app menu: the decisions on you and whether a huddle is
- *  live. The menu's rows show them, and the ☰ that opens it carries them. */
+ *  live, shown on the menu's rows. */
 export function useMenuSignals(): { waiting: number; live: boolean } {
   const live = useLiveRooms(useCallsOn()).length > 0;
   const waiting = useDecisionQueue().length;
   return { waiting, live };
 }
 
-/** The app's places that are not tabs, as slide-out rows: the questions
- *  you own, calls, the week, priorities, plans, docs, triggers and the org. `onLeave`
- *  closes the panel the rows sit in. */
+/** Where a drawer row goes and when it is the page on screen. */
+type Place = { page: string; name: string; icon: keyof typeof Feather.glyphMap; route: string; count?: number; live?: boolean };
+
+/** The app's pages as the desktop's left rail groups them (web
+ *  lib/navRegistry), holding the ones the phone has a screen for, the page on
+ *  screen lit. `onLeave` closes the panel the rows sit in. */
 export function Places({ onLeave }: { onLeave: () => void }) {
   const Theme = useTheme();
   const router = useRouter();
+  const pathname = usePathname();
+  const { segment } = useGlobalSearchParams<{ segment?: string }>();
   const orgOn = useWorkspaceFeatureState('org');
   // Priorities lists every workspace the viewer holds: its row shows while any has it on.
   const prioritiesOn = useAnyWorkspaceFeatureState('priorities');
@@ -34,30 +39,49 @@ export function Places({ onLeave }: { onLeave: () => void }) {
     if (isTabAddress(route)) goToTab(router, route);
     else router.navigate(route as never);
   };
-  const icon = (name: keyof typeof Feather.glyphMap) => <Feather name={name} size={17} color={Theme.textMuted} />;
-  const rows: Array<{ page: string; name: string; icon: keyof typeof Feather.glyphMap; route: string; count?: number; live?: boolean }> = [
-    { page: '/decisions', name: 'Decisions', icon: 'help-circle', route: '/decisions', count: waiting || undefined },
-    { page: '/calls', name: 'Calls', icon: 'phone', route: '/calls', live },
-    { page: '/week', name: 'Week', icon: 'calendar', route: '/week' },
-    ...(prioritiesOn === true ? [{ page: '/priorities', name: 'Priorities', icon: 'target' as const, route: '/priorities' }] : []),
-    { page: '/plans', name: 'Plans', icon: 'map', route: '/(tabs)/tasks?segment=plans' },
-    { page: '/docs', name: 'Docs', icon: 'file-text', route: '/(tabs)/tasks?segment=docs' },
-    { page: '/triggers', name: 'Triggers', icon: 'clock', route: '/(tabs)/tasks?segment=routines' },
-    ...(orgOn === true ? [{ page: '/org', name: 'Org', icon: 'users' as const, route: '/org' }] : []),
+  // The Tasks tab holds Docs and Triggers as segments: each lights its own row.
+  const here = pathname === '/tasks' ? (segment === 'docs' ? '/docs' : segment === 'routines' ? '/triggers' : '/tasks') : pathname === '/' ? '/inbox' : pathname;
+  const groups: Array<[string | null, Place[]]> = [
+    [null, [
+      { page: '/inbox', name: 'Inbox', icon: 'inbox', route: '/(tabs)/inbox' },
+      { page: '/decisions', name: 'Decisions', icon: 'help-circle', route: '/decisions', count: waiting || undefined },
+    ]],
+    ['Team', [
+      { page: '/chat', name: 'Chat', icon: 'message-square', route: '/(tabs)/chat' },
+      { page: '/calls', name: 'Calls', icon: 'phone', route: '/calls', live },
+    ]],
+    ['Work', [
+      { page: '/tasks', name: 'Tasks', icon: 'check-square', route: '/(tabs)/tasks?segment=tasks' },
+      { page: '/docs', name: 'Docs', icon: 'file-text', route: '/(tabs)/tasks?segment=docs' },
+      ...(prioritiesOn === true ? [{ page: '/priorities', name: 'Priorities', icon: 'target' as const, route: '/priorities' }] : []),
+      ...(orgOn === true ? [{ page: '/org', name: 'Org', icon: 'users' as const, route: '/org' }] : []),
+      { page: '/week', name: 'Week', icon: 'calendar', route: '/week' },
+    ]],
+    ['Automation', [
+      { page: '/triggers', name: 'Triggers', icon: 'zap', route: '/(tabs)/tasks?segment=routines' },
+    ]],
+    ['Code & Ops', [
+      { page: '/deploys', name: 'Deploys', icon: 'upload-cloud', route: '/deploys' },
+    ]],
   ];
 
   return (
     <View>
-      <DrawerHeading>Go to</DrawerHeading>
-      {rows.map((r) => (
-        <DrawerRow
-          key={r.page}
-          icon={icon(r.icon)}
-          name={r.name}
-          count={r.count}
-          trailing={r.live ? <LivePulse color={Theme.green} size={7} /> : undefined}
-          onPress={() => go(r.route)}
-        />
+      {groups.map(([heading, rows]) => (
+        <View key={heading ?? 'top'}>
+          {heading && <DrawerHeading>{heading}</DrawerHeading>}
+          {rows.map((r) => (
+            <DrawerRow
+              key={r.page}
+              icon={<Feather name={r.icon} size={17} color={here === r.page ? Theme.text : Theme.textMuted} />}
+              name={r.name}
+              count={r.count}
+              selected={here === r.page}
+              trailing={r.live ? <LivePulse color={Theme.green} size={7} /> : undefined}
+              onPress={() => go(r.route)}
+            />
+          ))}
+        </View>
       ))}
     </View>
   );

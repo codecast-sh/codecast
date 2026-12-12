@@ -46,7 +46,8 @@ import {
   readPaneMessage,
   withoutEmbedFlag,
 } from "../../../lib/browserPane";
-import { openBrowserPane } from "../../../lib/stage";
+import { openBrowserPane, stageFocus } from "../../../lib/stage";
+import { useTabContext } from "../../../lib/tabParams";
 import { openIn } from "../../../lib/openIntent";
 import type { BackendProps } from "./types";
 
@@ -65,6 +66,7 @@ function blockedAsMixedContent(url: string): boolean {
 export function FrameBackend({ source, reloadToken, onTitle, onUrl, onState }: BackendProps) {
   const url = source.kind === "url" ? source.url : "";
   const frameRef = useRef<HTMLIFrameElement>(null);
+  const leafId = useTabContext()?.leafId;
   // A published page in a pane follows the codecast light or dark setting.
   const { onLoad: postFrameTheme } = useFrameTheme(frameRef);
   const nothingAnswered = useRef(false);
@@ -144,11 +146,17 @@ export function FrameBackend({ source, reloadToken, onTitle, onUrl, onState }: B
 
   // A codecast page in this frame has no stage, so its pane gestures arrive
   // here and land on this window's stage (postToPaneHost in lib/browserPane).
+  // A click inside the frame never reaches the stage cell's pointer-down
+  // focus, so this pane takes focus itself first: "beside" means beside the
+  // pane the click came from (as NativeBackend's "focus" event does).
   useEventListener("message", (event) => {
     const message = readPaneMessage(event, frameRef.current?.contentWindow);
     if (!message) return;
     if (message.type === "codecast:open-pane") openBrowserPane(message.source);
-    else openIn("split", message.path);
+    else {
+      if (leafId) stageFocus(leafId);
+      openIn("split", message.path);
+    }
   });
 
   const handleLoad = useCallback(() => {

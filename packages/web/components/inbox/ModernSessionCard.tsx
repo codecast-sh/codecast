@@ -153,7 +153,7 @@ export function ModernSessionCardView({
   });
   const meta = SESSION_STATUS[status];
   // Under the owners model a wait its agent owner answers says who has it.
-  const shown = withOwnerShown(ownerLabel, status === "working", isPendingSend);
+  const shown = withOwnerShown(ownerLabel, status === "working" || status === "dormant", isPendingSend);
   const withOwner = shown ? `With ${shown}` : null;
   const queuedPlace = useQueuedPlace(session._id);
   const line = sessionCardLine({

@@ -18,7 +18,7 @@ const all = [a1, a2, b1, none];
 
 const visible = (filter: string, exclude = false) =>
   all
-    .filter((s) => chipMatchesSession(s, chipFilterOpts({ activeProjectFilter: filter, chipFilterExclude: exclude }, {})))
+    .filter((s) => chipMatchesSession(s, chipFilterOpts({ activeProjectFilter: filter, projectFilterExclude: exclude }, {})))
     .map((s) => s.session_id);
 
 describe("machine chips", () => {

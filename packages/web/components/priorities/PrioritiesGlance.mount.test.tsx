@@ -1,18 +1,17 @@
-// /priorities with its keyboard focus, folds, per-person counts and helping-on
-// strip wired in (components/priorities/PrioritiesPage PrioritiesView), mounted
-// in jsdom under the real shortcut provider over list fixtures in two
-// workspaces with a teammate. Proves: j/k walk priorities and their drawn
-// milestones in page order, a folded heading is one stop that Enter unfolds,
-// Enter on a priority opens its page, Escape clears; a fold drops its rows,
-// keeps its count and says what it folds, is written to
-// priorities_view.collapsed and survives a re-mount; Collapse all / Expand
-// all; each person heading counts their milestones by state and a count
-// narrows the list to that person and state; the helping-on strip lists a
+// /priorities with its keyboard focus, folds and helping-on strip wired in
+// (components/priorities/PrioritiesPage PrioritiesView), mounted in jsdom
+// under the real shortcut provider over list fixtures in two workspaces with
+// a teammate. Proves: j/k walk priorities and their drawn milestones in page
+// order, a folded heading is one stop that Enter unfolds, Enter on a priority
+// opens its page, Escape clears; a fold drops its rows, keeps its count, is
+// written to priorities_view.collapsed and survives a re-mount; a heading's
+// whole line is one fold button, name then count then its chevron last, the
+// name the only part that shrinks, 44px tall under a coarse pointer;
+// Collapse all / Expand all from View options; the helping-on strip lists a
 // session the viewer started on a teammate's milestone and is gone when none;
 // the focus survives a push that removes its row and a fold of its group;
 // the strip stays when the filters match no priority; a heading inside a
-// section counts its active priorities; a folded heading's summary is cut
-// before its name; coarse-pointer targets are 44px boxes that never overlap.
+// section counts its active priorities.
 // Run: cd packages/web && bun test --isolate components/priorities/PrioritiesGlance.mount.test.tsx
 import { afterEach, expect, test } from "bun:test";
 import { installDom, installMissingBackend, seedViewer, TEAM_ID, VIEWER_ID } from "../../test-helpers/missingBackend";
@@ -162,7 +161,7 @@ test("a folded heading is one stop, and Enter on it unfolds it", async () => {
   }
 }, 60_000);
 
-test("a fold drops its rows, keeps its count, says what it folds, is remembered and survives a re-mount", async () => {
+test("a fold drops its rows, keeps its count, is remembered and survives a re-mount", async () => {
   const p = await page();
   const c = p.container;
   try {
@@ -174,9 +173,8 @@ test("a fold drops its rows, keeps its count, says what it folds, is remembered 
     const folded = heading(c, TEAM);
     expect(folded.hasAttribute("data-folded")).toBe(true);
     expect(chevron(folded).getAttribute("aria-expanded")).toBe("false");
-    // Its count stays; its line names its people with their counts, the viewer first.
-    expect(folded.textContent).toContain("3");
-    expect(folded.querySelector("[data-fold-summary]")!.textContent).toBe("You 2 · Sam 1");
+    // Its count stays.
+    expect(folded.querySelector("[data-heading-count]")!.textContent).toBe("3");
     // Its person groups are folded away with it.
     expect(c.querySelectorAll(`[data-person-label="${VIEWER_ID}"]`)).toHaveLength(1);
     expect(c.querySelector('[data-person-label="user-sam"]')).toBeNull();
@@ -186,8 +184,7 @@ test("a fold drops its rows, keeps its count, says what it folds, is remembered 
   const again = await page();
   try {
     expect(order(again.container)).toEqual(["pri-3"]);
-    expect(heading(again.container, TEAM).querySelector("[data-fold-summary]")!.textContent).toBe("You 2 · Sam 1");
-    // The name toggles it too.
+    // The name is part of the fold button: a press on it unfolds.
     await click(heading(again.container, TEAM).querySelector("[data-heading-name]"));
     expect(pref()?.collapsed).toEqual([]);
     expect(order(again.container)).toEqual(["pri-1", "pri-2", "pri-5", "pri-3"]);
@@ -196,15 +193,22 @@ test("a fold drops its rows, keeps its count, says what it folds, is remembered 
   }
 }, 60_000);
 
-test("a person group folds to its first titles", async () => {
+test("a heading's whole line is one fold button: its name, its count, then its chevron last; only the name shrinks", async () => {
   const p = await page();
   const c = p.container;
   try {
-    const key = `ws:${TEAM}/person:${VIEWER_ID}`;
-    await click(chevron(c.querySelector(`[role=heading][data-person-label="${VIEWER_ID}"]`)!));
-    expect(pref()?.collapsed).toEqual([key]);
+    const h = () => c.querySelector(`[role=heading][data-person-label="${VIEWER_ID}"]`)!;
+    const button = chevron(h());
+    expect(button.tagName).toBe("BUTTON");
+    expect(button.getAttribute("aria-label")).toBe("Collapse You");
+    expect(button.querySelector("[data-heading-name]")!.className.split(/\s+/)).toEqual(expect.arrayContaining(["min-w-0", "truncate"]));
+    expect(button.querySelector("[data-heading-count]")!.className.split(/\s+/)).toContain("shrink-0");
+    expect(button.lastElementChild!.tagName.toLowerCase()).toBe("svg");
+    expect(c.querySelector("[data-fold-summary], [data-state-counts]")).toBeNull();
+    await click(button);
+    expect(pref()?.collapsed).toEqual([`ws:${TEAM}/person:${VIEWER_ID}`]);
     expect(order(c)).toEqual(["pri-5", "pri-3"]);
-    expect(c.querySelector(`[role=heading][data-person-label="${VIEWER_ID}"] [data-fold-summary]`)!.textContent).toBe("#1 Ship the redesign · #2 Cut eval spend");
+    expect(chevron(h()).getAttribute("aria-label")).toBe("Expand You");
   } finally {
     await p.unmount();
   }
@@ -236,33 +240,14 @@ test("a heading inside a section counts its active priorities, open and folded, 
   }
 }, 60_000);
 
-test("a folded heading's summary is cut first: the name, count, chevron and state counts never shrink", async () => {
-  setPref({ collapsed: [`ws:${TEAM}/person:${VIEWER_ID}`] });
+test("under a coarse pointer each heading's fold button is 44px tall, with no overhanging touch area", async () => {
   const p = await page();
   try {
-    const h = p.container.querySelector(`[role=heading][data-person-label="${VIEWER_ID}"]`)!;
-    const cls = (sel: string) => (h.querySelector(sel) as HTMLElement).className.split(/\s+/);
-    // The name gives way only when it alone overflows: it shrinks (min-w-0), but the summary's basis is 0 so it never squeezes it.
-    expect(cls("[data-heading-name]")).toEqual(expect.arrayContaining(["min-w-0", "truncate"]));
-    expect(cls("[data-heading-name]")).not.toContain("flex-1");
-    for (const sel of ["[data-heading-count]", "[data-fold-toggle]", "[data-state-counts]"]) expect(cls(sel)).toContain("shrink-0");
-    expect(cls("[data-fold-summary]")).toEqual(expect.arrayContaining(["min-w-0", "flex-1", "truncate"]));
-    // The summary comes last on the line.
-    expect(h.querySelector("[data-fold-summary]")!.parentElement!.lastElementChild!.hasAttribute("data-fold-summary")).toBe(true);
-  } finally {
-    await p.unmount();
-  }
-}, 60_000);
-
-test("under a coarse pointer each count and the chevron is a real 44px box, with no overhanging touch area", async () => {
-  const p = await page();
-  try {
-    const h = p.container.querySelector(`[role=heading][data-person-label="${VIEWER_ID}"]`)!;
-    const targets = [h.querySelector("[data-fold-toggle]")!, ...h.querySelectorAll("button[data-state-count]")];
+    const targets = [...p.container.querySelectorAll("[role=heading] [data-fold-toggle]")];
     expect(targets.length).toBeGreaterThan(1);
     for (const t of targets) {
       const cls = t.className.split(/\s+/);
-      expect(cls).toEqual(expect.arrayContaining(["[@media(pointer:coarse)]:h-11", "[@media(pointer:coarse)]:min-w-11", "[@media(pointer:coarse)]:justify-center"]));
+      expect(cls).toContain("[@media(pointer:coarse)]:min-h-11");
       // TOUCH_AREA's ::after overhang is what made neighbours overlap.
       expect(cls.some((c) => c.includes(":after:"))).toBe(false);
     }
@@ -271,18 +256,26 @@ test("under a coarse pointer each count and the chevron is a real 44px box, with
   }
 }, 60_000);
 
-test("Collapse all folds every heading drawn; Expand all opens them again", async () => {
+const openViewOptions = (c: Element) => act(async () => { c.querySelector("[data-priorities-view-options]")!.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+// A View options pick runs after the menu's close (PrioritiesToolbar afterMenuCloses).
+const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+
+test("Collapse all (in View options) folds every heading drawn; Expand all opens them again", async () => {
   const p = await page();
   const c = p.container;
   try {
-    const button = () => c.querySelector("[data-collapse-all]") as HTMLElement;
+    const button = () => document.querySelector("[data-collapse-all]") as HTMLElement;
+    await openViewOptions(c);
     expect(button().textContent).toBe("Collapse all");
     await click(button());
+    await settle();
     expect(new Set(pref()?.collapsed)).toEqual(new Set([`ws:${TEAM}`, `ws:${TEAM}/person:${VIEWER_ID}`, `ws:${TEAM}/person:user-sam`, `ws:${AARD}`, `ws:${AARD}/person:${VIEWER_ID}`]));
     expect(order(c)).toEqual([]);
     expect(c.querySelectorAll("[role=heading][data-folded]")).toHaveLength(2);
+    await openViewOptions(c);
     expect(button().textContent).toBe("Expand all");
     await click(button());
+    await settle();
     expect(pref()?.collapsed).toEqual([]);
     expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5", "pri-3"]);
   } finally {
@@ -294,28 +287,9 @@ test("no heading drawn: no Collapse all", async () => {
   const p = await page([MINE_1, MINE_2]);
   try {
     expect(p.container.querySelector("[role=heading]")).toBeNull();
-    expect(p.container.querySelector("[data-collapse-all]")).toBeNull();
-  } finally {
-    await p.unmount();
-  }
-}, 60_000);
-
-test("each person heading counts their milestones by state; a count narrows the list to that person and state", async () => {
-  const p = await page();
-  const c = p.container;
-  try {
-    const counts = (h: Element | null) => Object.fromEntries([...h!.querySelectorAll("[data-state-count]")].map((b) => [b.getAttribute("data-state-count"), b.getAttribute("aria-label")]));
-    // The viewer in Degrade Co: pri-1's s1 working (s2 has nobody: not counted). In Aardvark: one sleeping. Sam: one working.
-    expect(counts(c.querySelector(`[role=heading][data-person-label="${VIEWER_ID}"]`))).toEqual({ working: "1 working" });
-    expect(counts(c.querySelector('[role=heading][data-person-label="user-sam"]'))).toEqual({ working: "1 working" });
-    const aard = [...c.querySelectorAll(`[role=heading][data-person-label="${VIEWER_ID}"]`)][1];
-    expect(counts(aard)).toEqual({ dormant: "1 sleeping" });
-    // Workspace headings carry none.
-    expect(heading(c, TEAM).querySelector(":scope > span > [data-state-counts]")).toBeNull();
-    await click(c.querySelector('[role=heading][data-person-label="user-sam"] [data-state-count="working"]'));
-    expect(location).toContain("person=user-sam");
-    expect(order(c)).toEqual(["pri-5"]);
-    expect(pref()?.filters).toMatchObject({ people: ["user-sam"], milestones: ["working"] });
+    await openViewOptions(p.container);
+    expect(document.querySelector("[data-compact-toggle]")).not.toBeNull();
+    expect(document.querySelector("[data-collapse-all]")).toBeNull();
   } finally {
     await p.unmount();
   }

@@ -4,8 +4,9 @@
 // state with no Done or Polish sections, every one expanded to what it is
 // connected to and its sessions unfolded (components/priorities/PriorityParts
 // Milestones `expand`), and the owner's corrections to the
-// pass. The header carries Share and the priority's ⋯ (Rename, the moves,
-// Correct…, Copy pri-N). Store-fed: priorities.show feeds priorityDetails
+// pass. The header carries Share and the priority's ⋯ (Rename, the verbs
+// for where it stands, Brainstorm, Copy pri-N); a sleeping one says when it
+// wakes under its title. Store-fed: priorities.show feeds priorityDetails
 // (web hooks/usePriorityDetail); the workspace list's row paints until the
 // detail lands. The model is web's lib/priorityList, so states and order
 // match web.
@@ -22,7 +23,8 @@ import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { useWorkspaceCollection } from '@codecast/web/hooks/useWorkspaceCollection';
 import { linkedPrRefs, linkedSessionIds, usePriorityLookups, usePriorityModel } from '@codecast/web/hooks/usePriorityModels';
 import { LIST_DAYS, lastDays, localDayKey } from '@codecast/web/lib/priorityList';
-import { pastBadge, prioritySig } from '@codecast/web/lib/priorities';
+import { prioritySig } from '@codecast/web/lib/priorities';
+import { rowBadge } from '@/lib/prioritiesList';
 import { usePriorityDetail, useSyncPriorityDetail } from '@codecast/web/hooks/usePriorityDetail';
 import type { PriorityView } from '@codecast/web/lib/priorityDetail';
 import { ObjectHeader, ObjectMissing, SectionLabel, objectStyles } from '@/components/objects/ObjectParts';
@@ -82,6 +84,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
   const own = useCallback<OwnOf>((r) => effectivePriorityOrder(listed.filter((x) => x.mine && x.workspace === r.workspace && x.status === 'active')), [listed]);
   const menu = priorityMenuSheet(row, own).items.filter((i) => i.label !== 'Copy link');
   const pending = row.correction_pending && !model.milestones.some((m) => m.correctionPending);
+  const badge = rowBadge(row, now);
   const plan = model.plan;
 
   return (
@@ -89,9 +92,9 @@ function PriorityBody({ row }: { row: PriorityView }) {
       <ObjectHeader type="priority" shortId={row.short_id} title={row.title} menu={menu} />
       <ScrollView style={objectStyles.container} contentContainerStyle={objectStyles.content} testID={`priority-screen-${row.short_id}`}>
         <RNText style={[objectStyles.title, styles.title]}>{row.title}</RNText>
-        {(row.status !== 'active' || pending) && (
+        {(badge || pending) && (
           <RNView style={styles.badges}>
-            {row.status !== 'active' && <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.dim}>{pastBadge(row)}</RNText>}
+            {badge && <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.dim} testID="priority-badge">{badge}</RNText>}
             {pending && <PendingMark />}
           </RNView>
         )}

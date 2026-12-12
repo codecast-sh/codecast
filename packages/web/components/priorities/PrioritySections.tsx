@@ -1,26 +1,25 @@
 // /priorities' sections as lib/prioritySections sectionItems lays them out,
 // one flat keyed list: a heading per workspace or person, a subheading per
-// person or workspace inside it, each group's priorities, and "Set aside and
-// quiet n" as each group's last row (completed ones are the timeline's,
+// person or workspace inside it, each group's priorities, then its
+// "Sleeping n" and "Stashed n" folds (completed ones are the timeline's,
 // CompletedTimeline). Faces, workspace icons and ranks share the rank column;
 // every heading and priority title starts at the text edge after it
-// (lib/priorityList RANK_COLUMN, TEXT_EDGE). Each heading folds to one line
-// (its count, a person's milestone counts, and a summary of what it folds);
-// the keyboard focus (usePriorityFocus) reaches a row as its `focus` and a
-// folded heading by its key.
+// (lib/priorityList RANK_COLUMN, TEXT_EDGE). A heading is drawn as the inbox
+// rail's sections are (components/inbox/ModernSectionHeader): its mark, its
+// name, its count, a rule, and its fold's chevron at the right edge; the
+// keyboard focus (usePriorityFocus) reaches a row as its `focus` and a folded
+// heading by its key.
 import type { ReactNode } from "react";
-import { ChevronRight } from "lucide-react";
+import { SessionStatusMark } from "../inbox/SessionStatusMark";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import type { PriorityRow } from "../../lib/priorities";
 import { FACE_TEXT_EDGE, RANK_COLUMN, TEXT_EDGE, type ListLayout } from "../../lib/priorityList";
 import type { SectionItem } from "../../lib/prioritySections";
-import type { PersonCounts, StateCountKind } from "../../lib/priorityGlance";
 import { headingFocusKey } from "../../lib/priorityNav";
 import { AvatarImg } from "../../lib/avatarCache";
 import { cn } from "../../lib/utils";
 import { WorkspaceMark } from "./PrioritiesToolbar";
-import { FoldChevron } from "./FoldToggle";
 import { KB_FOCUS } from "./glance";
-import { StateCounts } from "./StateCounts";
 
 /** Draws one priority: `face` puts its owner's face after the rank (Workspace grouping). */
 export type BlockOf = (row: PriorityRow, opts?: { face?: boolean }) => ReactNode;
@@ -50,11 +49,12 @@ export function OwnerFace({ row }: { row: Pick<PriorityRow, "owner" | "owner_ima
 }
 
 /**
- * A heading: its mark centred in the rank column, its name at the text edge.
- * `top` is a section's own heading (a workspace, or a person grouped first);
- * otherwise it is a group's small-caps label inside one.
+ * A heading: its mark centred in the rank column, its name at the text edge,
+ * its count, a rule to the right edge and the chevron there; the whole line
+ * folds it. `top` is a section's own heading (a workspace, or a person grouped
+ * first), in the body face; otherwise it is a group's small-caps label inside one.
  */
-function Heading({ mark, name, count, top, gap, level, layout, folded, onFold, summary, counts, focused, ...data }: {
+function Heading({ mark, name, count, top, gap, level, layout, folded, onFold, focused, ...data }: {
   mark: ReactNode;
   name: string;
   count?: number;
@@ -64,10 +64,6 @@ function Heading({ mark, name, count, top, gap, level, layout, folded, onFold, s
   layout: ListLayout;
   folded: boolean;
   onFold: () => void;
-  /** What a folded heading folds away, in a line. */
-  summary?: string;
-  /** A person's milestone counts, drawn after the count. */
-  counts?: ReactNode;
   /** The keyboard focus's key, when it is on this (folded) heading. */
   focused?: string;
 } & Record<`data-${string}`, string>) {
@@ -79,40 +75,47 @@ function Heading({ mark, name, count, top, gap, level, layout, folded, onFold, s
       {...data}
       data-folded={folded || undefined}
       data-kb-focus={focused}
-      className={cn(RANK_COLUMN[layout], "items-center", top ? "border-b border-sol-border/60 pb-2 pt-1" : "pt-2", gap && "mt-6", focused && KB_FOCUS)}
+      className={cn(RANK_COLUMN[layout], "items-center", top ? "pb-1 pt-1" : "pt-2", gap && "mt-5", focused && KB_FOCUS)}
     >
       <span className="flex justify-center">{mark}</span>
-      <span className={cn("flex min-w-0 items-center gap-2", top ? "text-ui font-semibold text-sol-text" : LABEL)}>
-        {/* The name toggles the fold too; the chevron is the control a keyboard or screen reader uses. */}
-        {/* The summary is cut first: its flex basis is 0, so it takes only the width left after the name, count, chevron and
-            state counts (none of which shrink) and vanishes when none is left. The name gives way only when it alone overflows. */}
-        <span data-heading-name onClick={onFold} className="min-w-0 truncate cursor-pointer">{name}</span>
-        {count != null && <span data-heading-count className="shrink-0 font-normal tabular-nums text-sol-text-dim">{count}</span>}
-        <FoldChevron folded={folded} onToggle={onFold} label={name} />
-        {counts}
-        {folded && summary && <span data-fold-summary className="min-w-0 flex-1 truncate text-meta font-normal normal-case tracking-normal text-sol-text-dim">{summary}</span>}
-      </span>
+      <button
+        type="button"
+        data-fold-toggle
+        aria-expanded={!folded}
+        aria-label={folded ? `Expand ${name}` : `Collapse ${name}`}
+        onClick={onFold}
+        className="flex min-h-6 min-w-0 items-center gap-2 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-sol-text-dim/60 [@media(pointer:coarse)]:min-h-11"
+      >
+        <span data-heading-name className={cn("min-w-0 truncate", top ? "text-ui font-semibold text-sol-text" : LABEL)}>{name}</span>
+        {count != null && <span data-heading-count className="shrink-0 text-mark tabular-nums text-sol-text-dim">{count}</span>}
+        <span aria-hidden className="h-px min-w-4 flex-1 bg-sol-border" />
+        <ChevronDown aria-hidden className={cn("size-3.5 shrink-0 text-sol-text-dim transition-transform", folded && "-rotate-90")} />
+      </button>
     </div>
   );
 }
 
-/** A group's set-aside and quiet priorities, folded, starting at the title edge (past the face column in Workspace grouping). */
-function PastFold({ rows, block, layout, face, group, open, onToggle }: { rows: PriorityRow[]; block: BlockOf; layout: ListLayout; face?: boolean; group: string; open: boolean; onToggle: () => void }) {
+/** A group's sleeping priorities, or its stashed and quiet ones, folded under a heading with the sessions' own mark (dormant, stashed). */
+function PastFold({ rows, fold, block, layout, face, group, open, onToggle }: { rows: PriorityRow[]; fold: "sleeping" | "stashed"; block: BlockOf; layout: ListLayout; face?: boolean; group: string; open: boolean; onToggle: () => void }) {
+  const sleeping = fold === "sleeping";
   return (
     // Not a priority: the list counts its rows, the fold's own list counts what it holds.
-    <div role="presentation" data-past-priorities data-priority-group={group}>
-      <div className={cn(face ? FACE_TEXT_EDGE[layout] : TEXT_EDGE[layout], "py-1")}>
-        <button
-          type="button"
-          data-past-toggle
-          aria-expanded={open}
-          onClick={onToggle}
-          className={cn("-ml-1 inline-flex min-h-6 items-center gap-1 rounded px-1 hover:bg-sol-bg-alt hover:text-sol-text [@media(pointer:coarse)]:min-h-11", LABEL)}
-        >
-          Set aside and quiet <span className="font-normal tabular-nums">{rows.length}</span>
-          <ChevronRight className={cn("size-3 transition-transform", open && "rotate-90")} aria-hidden />
-        </button>
-      </div>
+    <div role="presentation" {...(sleeping ? { "data-sleeping-priorities": "" } : { "data-past-priorities": "" })} data-priority-group={group}>
+      <button
+        type="button"
+        {...(sleeping ? { "data-sleeping-toggle": "" } : { "data-past-toggle": "" })}
+        aria-expanded={open}
+        onClick={onToggle}
+        className={cn(RANK_COLUMN[layout], "mt-1 min-h-8 w-full items-center rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-sol-text-dim/60 [@media(pointer:coarse)]:min-h-11")}
+      >
+        <span className="flex justify-center"><SessionStatusMark status={sleeping ? "dormant" : "stashed"} /></span>
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="text-ui font-semibold text-sol-text-muted">{sleeping ? "Sleeping" : "Stashed"}</span>
+          <span className="shrink-0 text-meta tabular-nums text-sol-text-dim">{rows.length}</span>
+          <span aria-hidden className="h-px min-w-4 flex-1 bg-sol-border/60" />
+          <ChevronDown aria-hidden className={cn("size-3.5 shrink-0 text-sol-text-dim transition-transform", !open && "-rotate-90")} />
+        </span>
+      </button>
       {open && <ol>{rows.map((r) => block(r, { face }))}</ol>}
     </div>
   );
@@ -136,7 +139,7 @@ function headingData(item: Extract<SectionItem, { kind: "heading" }>): Record<`d
  * another row, which is where each group's own list drew one between rows.
  * `items` are the ones the folds leave (lib/priorityGlance visibleItems).
  */
-export function PrioritySections({ items, face, block, layout, folded, onFold, summaries, counts, activeCounts, onPickCount, openPast, onTogglePast, focused }: {
+export function PrioritySections({ items, face, block, layout, folded, onFold, activeCounts, openPast, onTogglePast, focused }: {
   items: readonly SectionItem[];
   /** Workspace grouping: each row and fold starts past its owner's face. */
   face: boolean;
@@ -144,15 +147,9 @@ export function PrioritySections({ items, face, block, layout, folded, onFold, s
   layout: ListLayout;
   folded: ReadonlySet<string>;
   onFold: (heading: string) => void;
-  /** Each folded heading's one line, by its key. */
-  summaries: ReadonlyMap<string, string>;
-  /** Each person heading's milestone counts, by its key. */
-  counts: ReadonlyMap<string, PersonCounts>;
   /** A heading sectionItems gives no count (a group inside a section): its active priorities, by its key. */
   activeCounts: ReadonlyMap<string, number>;
-  /** A count pressed: the list narrows to that person and state. */
-  onPickCount: (uid: string, kind: StateCountKind) => void;
-  /** The "Set aside and quiet" folds open, by their item key. */
+  /** The Sleeping and Stashed folds open, by their item key. */
   openPast: ReadonlySet<string>;
   onTogglePast: (key: string) => void;
   /** The keyboard focus's key (usePriorityFocus). */
@@ -166,14 +163,13 @@ export function PrioritySections({ items, face, block, layout, folded, onFold, s
       {items.map((item) => {
         if (item.kind === "row") return block(item.row, item.face ? { face: true } : undefined);
         if (item.kind === "past") {
-          return <PastFold key={item.key} rows={item.rows} block={block} layout={layout} face={face} group={item.key.slice(0, -"/past".length)} open={openPast.has(item.key)} onToggle={() => onTogglePast(item.key)} />;
+          return <PastFold key={item.key} rows={item.rows} fold={item.fold} block={block} layout={layout} face={face} group={item.key.slice(0, item.key.lastIndexOf("/"))} open={openPast.has(item.key)} onToggle={() => onTogglePast(item.key)} />;
         }
         const top = item.level === "section";
         // Sections space themselves from each other, never from the toolbar before the first.
         const gap = top && !firstSection;
         if (top) firstSection = false;
         const mark = item.mark == null ? null : "workspace" in item.mark ? <WorkspaceMark workspace={item.mark.workspace} className={WORKSPACE_ICON} /> : <OwnerFace row={item.mark.face} />;
-        const person = counts.get(item.key);
         const isFolded = folded.has(item.key);
         return (
           <Heading
@@ -188,8 +184,6 @@ export function PrioritySections({ items, face, block, layout, folded, onFold, s
             count={item.count ?? activeCounts.get(item.key)}
             folded={isFolded}
             onFold={() => onFold(item.key)}
-            summary={summaries.get(item.key)}
-            counts={person && <StateCounts counts={person.counts} who={person.who} onPick={(kind) => onPickCount(person.uid, kind)} />}
             focused={isFolded && focused === headingFocusKey(item.key) ? focused : undefined}
           />
         );

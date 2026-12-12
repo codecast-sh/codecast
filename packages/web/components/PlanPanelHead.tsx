@@ -13,6 +13,7 @@ import { policyTeamOf } from "@codecast/shared/contracts";
 import { Badge } from "./ui/badge";
 import { ShareControl } from "./ShareControl";
 import { PageHeader } from "./ui/page-header";
+import { useInPaneStrip } from "./stage/paneStripSlot";
 import { Mark } from "./Mark";
 import { PLAN_STATUS_CONFIG } from "../lib/planStatus";
 import { useNavClose, useNavCloseTarget } from "../hooks/useNavTrail";
@@ -72,6 +73,16 @@ export function PlanPanelTitleRow({ plan, status, storeShareToken, closeHref }: 
   );
 }
 
+/** The plan's own close; in a split pane's strip the pane's close and the way back stand beside it, so it drops out. */
+function PlanClose({ onClose }: { onClose: () => void }) {
+  if (useInPaneStrip()) return null;
+  return (
+    <button type="button" onClick={onClose} className="inline-flex size-7 items-center justify-center rounded-control text-sol-text-dim hover:bg-sol-bg-alt hover:text-sol-text" title="Close" aria-label="Close">
+      <X className="size-4" />
+    </button>
+  );
+}
+
 /** Modern: the shared page header, pinned while the plan scrolls under it. */
 export function PlanPanelBar({ plan, status, storeShareToken, closeHref }: PlanHeadProps) {
   const StatusIcon = status.icon;
@@ -87,11 +98,7 @@ export function PlanPanelBar({ plan, status, storeShareToken, closeHref }: PlanH
       status={<span className={`text-meta font-medium ${status.color}`}>{status.label}</span>}
       share={<>
         <PlanShare plan={plan} storeShareToken={storeShareToken} />
-        {closeHref && (
-          <button type="button" onClick={close} className="inline-flex size-7 items-center justify-center rounded-control text-sol-text-dim hover:bg-sol-bg-alt hover:text-sol-text" title="Close" aria-label="Close">
-            <X className="size-4" />
-          </button>
-        )}
+        {closeHref && <PlanClose onClose={close} />}
       </>}
     />
   );

@@ -324,6 +324,11 @@ export function registerVaultCommand(program: Command, deps: PublishDeps): void 
   registerReadVerbs(vault, deps);
   registerRequestVerbs(vault, deps);
   registerManageVerbs(vault, deps);
+  // Commander 12 drops arguments past the last declared one without a word, so
+  // `cast vault request show sec-406` would ask for a secret named "show".
+  for (const verb of vault.commands) {
+    if (!verb.registeredArguments.some((a) => a.variadic)) verb.allowExcessArguments(false);
+  }
 }
 
 function listAction(deps: PublishDeps) {
@@ -716,7 +721,9 @@ function envAction(deps: PublishDeps) {
 }
 
 function requestAction(deps: PublishDeps) {
-  return async (name: string, o: { kind?: string; env: string[]; site: string[]; why?: string; team?: string; personal?: boolean; json?: boolean }) => {
+  return async (name: string, o: { kind?: string; env: string[]; site: string[]; why?: string; team?: string; personal?: boolean; json?: boolean }, cmd: Command) => {
+    const verbs = new Set(cmd.parent?.commands.flatMap((c) => [c.name(), ...c.aliases()]));
+    if (verbs.has(name)) fail(`"${name}" is a vault verb, not a secret name: cast vault ${name} --help says what it does (cast vault show sec-N shows a request)`);
     // Sent only when given: an open request keeps the kind its first asker named.
     const kind = o.kind ? kindOf(o.kind, SECRET_KINDS) : undefined;
     const envProblem = kind && secretEnvProblem({ name, kind, env: o.env });

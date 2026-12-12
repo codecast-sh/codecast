@@ -20,7 +20,7 @@ export function unattendedGuidance(startedBy = "an automated codecast run"): str
     "- Do every step you can yourself. Before you call something a blocker, try another route, and never hand a person a command or chore you could do.",
     "- Write for a reader who has not followed the work: plain words, what changes for people rather than how the code does it, and everything they need in front of them.",
     "",
-    "The run reads only how your turn ends, so end with the command your brief names. If it names none, pin the outcome with `cast state --status done`, or `--status blocked` if you could not finish, a person must act, or you offer them named work, even optional.",
+    "The run reads only how your turn ends, so end with the command your brief names. If it names none, pin the outcome with `cast state --status done`, or `--status blocked` if you could not finish or it cannot go on until a person acts. Follow-ups you suggest beyond the brief leave it done.",
     "",
     "A question asked here reaches nobody. A decision that is genuinely a person's (what they intend where nothing written settles it, a fact only they hold, money beyond what this run was given, or an irreversible change whose mistake would reach many people) goes through `cast decide`, and you wait for the answer. Decide the rest yourself and say what you chose.",
   ].join("\n");

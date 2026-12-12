@@ -43,7 +43,7 @@ export function validateResourceSnapshot(snapshot: MachineResourceSnapshot, now:
 // history), about 65 KB, and Convex keeps every version for its retention
 // window: at the daemon's 15 s cadence that was 27% of all bytes the backend
 // wrote on 2026-10-22, about 7 GB a day (ct-60898). A minute keeps every reader
-// whole: sustainedResourcePressure tolerates 90 s between points and a reading
+// whole: sustainedResourcePressure tolerates 150 s between points and a reading
 // goes stale at RESOURCE_STALE_MS (2 minutes).
 export const RESOURCE_REPORT_MIN_MS = 60_000;
 
@@ -99,7 +99,8 @@ export async function storeResourceSnapshot(ctx: MutationCtx, userId: Id<"users"
   const data = { user_id: userId, device_id: snapshot.deviceId, received_at: now, snapshot: withCarriedProcesses(snapshot, existing?.snapshot), history };
   const incident = device.is_remote ? null : sustainedResourcePressure(history, now);
   const alert = overloadAlertDue(incident, existing?.overload_alert, now);
-  const stamp = alert ? { overload_alert: { since: alert.since, level: alert.level, at: now } } : {};
+  const overload_alert = nextOverloadAlert(incident, alert, existing?.overload_alert, now);
+  const stamp = overload_alert ? { overload_alert } : {};
   const ranked = await workQueueOn(ctx, userId);
   // A timed-out capture lists no processes; with the queue on, keep the stored attendance its carried list was read with.
   const carried = ranked && data.snapshot !== snapshot && existing?.session_attendance;
@@ -218,25 +219,32 @@ async function unattendedSessions(ctx: MutationCtx, attendance: SessionAttendanc
   return out;
 }
 
-/** A fresh incident after this long rings again; an escalation to critical always does. */
-export const OVERLOAD_REALERT_MS = 30 * 60_000;
+/** How long a machine must go without any incident before a new one rings again. */
+export const OVERLOAD_QUIET_MS = 60 * 60_000;
+
+type OverloadAlert = NonNullable<Doc<"machine_resources">["overload_alert"]>;
 
 /**
- * Whether this sample should announce the incident: once when it starts (the
- * sample that confirmed it, so the alert is as timely as the incident itself),
- * once more if it turns critical, and a new incident only after a quiet spell,
- * so a laptop hovering at the bar does not ring every few minutes.
+ * Whether this sample should announce the incident. An episode is incidents
+ * with less than OVERLOAD_QUIET_MS between them, counted from `seen` (the last
+ * report that had one). It rings once when it starts, on the sample that
+ * confirmed it, and once more if it turns critical. An incident's `since` can
+ * not identify it: sustainedResourcePressure reads a 10-minute window, so the
+ * `since` of a longer incident moves with every report, and the old same-`since`
+ * check rang a machine hovering at the bar every half hour (jb-m2-pro: 91
+ * alerts in 3 days, 2026-12-10).
  */
-export function overloadAlertDue(
-  incident: ResourceIncident | null,
-  last: { since: number; level: "elevated" | "critical"; at: number } | undefined,
-  now: number,
-): ResourceIncident | null {
+export function overloadAlertDue(incident: ResourceIncident | null, last: OverloadAlert | undefined, now: number): ResourceIncident | null {
   if (!incident) return null;
-  const escalated = incident.level === "critical" && last?.level !== "critical";
-  if (!last) return incident;
-  if (last.since === incident.since) return escalated ? incident : null;
-  return escalated || now - last.at >= OVERLOAD_REALERT_MS ? incident : null;
+  if (!last || now - (last.seen ?? last.at) >= OVERLOAD_QUIET_MS) return incident;
+  return incident.level === "critical" && last.level !== "critical" ? { ...incident, since: last.since } : null;
+}
+
+/** The overload stamp this report stores: the alert it rang, else the episode it continues, with `seen` moved to now. */
+export function nextOverloadAlert(incident: ResourceIncident | null, alert: ResourceIncident | null, last: OverloadAlert | undefined, now: number): OverloadAlert | undefined {
+  if (alert) return { since: alert.since, level: alert.level, at: now, seen: now };
+  if (incident && last) return { ...last, seen: now };
+  return undefined;
 }
 
 /** The notification's words: what is wrong, how bad, and which sessions are behind it. */

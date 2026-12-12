@@ -1,15 +1,18 @@
-// One priority on /priorities: its rank, its title with the ⋯ right after it
-// (on hover; always on touch), and its ten days of typing; then its open
+// One priority on /priorities: its rank, its title, and its ten days of
+// typing, with its actions (Snooze, Defer, Stash, Close, ⋯) over the strip's
+// end on hover (the ⋯ alone after the title on touch); then its open
 // critical milestones, each with its state mark in the box column
-// (components/priorities/parts), then DONE n and POLISH x/y. A milestone
+// (components/priorities/parts), then its polish and done ones when the
+// Filter menu's Show turns them on (lib/priorityNav listedMilestones). A milestone
 // opens in place to everything it is connected to (Connected); its ⋯ holds
 // Done/Undone and the rest of the owner's controls (controls), and a
-// double-click on its title renames it. On a desktop list the owner's rank is
-// a drag handle (arrow keys step it).
+// double-click on its title renames it. The owner's rank is a drag handle
+// (arrow keys step it). A sleeping one says when it wakes.
 import { memo, useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import Link from "next/link";
 import { ChevronRight } from "lucide-react";
-import { pastBadge, priorityHref, rankProvenance, type PriorityRow } from "../../lib/priorities";
+import { pastBadge, priorityHref, rankProvenance, wakesLabel, type PriorityRow } from "../../lib/priorities";
+import { isSleeping } from "../../lib/priorityFilters";
 import type { ListLayout, MilestoneModel, PriorityModel } from "../../lib/priorityList";
 import type { MilestoneFacet } from "../../lib/priorityFilters";
 import { TOUCH_AREA, milestonesByState } from "../../lib/priorityList";
@@ -18,10 +21,10 @@ import { useMountEffect } from "../../hooks/useMountEffect";
 import { usePriorityWrites } from "../../hooks/usePriorities";
 import { DayStrip, MilestoneStateMark } from "./parts";
 import { Connected } from "./Connected";
-import { LooksDone, MilestoneMenu, MilestoneTitleInput, PriorityMenu } from "./controls";
+import { LooksDone, MilestoneMenu, MilestoneTitleInput, PriorityMenu, PriorityRowActions } from "./controls";
 import { KB_FOCUS } from "./glance";
 import { OwnerFace } from "./PrioritySections";
-import { milestoneFocusKey, rowFocusKey } from "../../lib/priorityNav";
+import { listedMilestones, milestoneFocusKey, rowFocusKey } from "../../lib/priorityNav";
 
 /**
  * A desktop drag of the owner's rank (PrioritiesView): this row's part in it.
@@ -50,15 +53,29 @@ const C_RANK = "text-center text-ui tabular-nums text-sol-text-dim";
 
 /** A title on one line on a mouse; under a coarse pointer it wraps onto a second, since nothing there hovers for the rest. */
 const COARSE_WRAP = "[@media(pointer:coarse)]:line-clamp-2 [@media(pointer:coarse)]:whitespace-normal";
-const LABEL = "text-mark font-semibold uppercase tracking-wide tabular-nums text-sol-text-dim";
 
 /*
- * A title runs to its row's edge. On a mouse the controls that show only on hover (a ⋯, a milestone's chevron) float
- * over the title's end rather than holding room beside it, and while they show the end fades out under them: a mask,
- * so it reads on any background. A touch screen shows its ⋯ always, so there they keep their own room.
+ * On a mouse the head's actions show on hover, right-justified over the day strip's end (the session card's
+ * CardHoverToolbar): a ground that fades in from transparent hides the strip and any title under them, so nothing
+ * readable sits beneath a button. A touch screen shows the ⋯ alone, always, in its own room after the title.
  */
-const HEAD_MENU_FLOAT = "[@media(hover:hover)_and_(pointer:fine)]:absolute [@media(hover:hover)_and_(pointer:fine)]:right-0 [@media(hover:hover)_and_(pointer:fine)]:top-1/2 [@media(hover:hover)_and_(pointer:fine)]:-translate-y-1/2";
-const HEAD_FADE = "[@media(hover:hover)_and_(pointer:fine)]:group-hover/head:[mask-image:linear-gradient(to_left,transparent_1.75rem,black_3rem)] [@media(hover:hover)_and_(pointer:fine)]:group-has-[[data-priority-menu][data-state=open]]/head:[mask-image:linear-gradient(to_left,transparent_1.75rem,black_3rem)] [@media(hover:hover)_and_(pointer:fine)]:group-has-[[data-priority-menu]:focus-visible]/head:[mask-image:linear-gradient(to_left,transparent_1.75rem,black_3rem)]";
+// Whole class names, so Tailwind finds each one in the source.
+const HEAD_ACTIONS = [
+  "flex shrink-0 items-center gap-0.5",
+  "[@media(hover:hover)_and_(pointer:fine)]:absolute",
+  "[@media(hover:hover)_and_(pointer:fine)]:inset-y-0",
+  "[@media(hover:hover)_and_(pointer:fine)]:right-0",
+  // Over the strip, which is positioned too and comes after it.
+  "[@media(hover:hover)_and_(pointer:fine)]:z-10",
+  "[@media(hover:hover)_and_(pointer:fine)]:pl-10",
+  "[@media(hover:hover)_and_(pointer:fine)]:pointer-events-none",
+  "[@media(hover:hover)_and_(pointer:fine)]:[&_button]:pointer-events-auto",
+  "[@media(hover:hover)_and_(pointer:fine)]:bg-[linear-gradient(to_right,transparent,var(--sol-bg)_2.5rem)]",
+  "[@media(hover:hover)_and_(pointer:fine)]:opacity-0",
+  "[@media(hover:hover)_and_(pointer:fine)]:group-hover/head:opacity-100",
+  "[@media(hover:hover)_and_(pointer:fine)]:focus-within:opacity-100",
+  "[@media(hover:hover)_and_(pointer:fine)]:has-[[data-state=open]]:opacity-100",
+].join(" ");
 const LINE_TAIL_FLOAT = "[@media(hover:hover)_and_(pointer:fine)]:absolute [@media(hover:hover)_and_(pointer:fine)]:inset-y-0 [@media(hover:hover)_and_(pointer:fine)]:right-1.5";
 /** Fades the title under the line's tail: the ⋯ and chevron (42px) on the owner's line, the chevron alone on a teammate's. */
 const LINE_FADE = "[@media(hover:hover)_and_(pointer:fine)]:group-hover/line:[mask-image:linear-gradient(to_left,transparent_2.75rem,black_4.5rem)] [@media(hover:hover)_and_(pointer:fine)]:group-has-[[data-milestone-menu][data-state=open]]/line:[mask-image:linear-gradient(to_left,transparent_2.75rem,black_4.5rem)] [@media(hover:hover)_and_(pointer:fine)]:group-has-[[data-milestone-menu]:focus-visible]/line:[mask-image:linear-gradient(to_left,transparent_2.75rem,black_4.5rem)]";
@@ -69,7 +86,7 @@ const LINE_FADE_CHEVRON = "[@media(hover:hover)_and_(pointer:fine)]:group-hover/
  * (PrioritiesView keeps each row's model, the days, the lookups and the drag
  * parts), so a render of the page re-renders only the rows that changed.
  */
-export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, todayIndex, peak, typingPending, drag, compact, face, dim, focus }: {
+export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, todayIndex, peak, typingPending, drag, compact, face, dim, focus, showDone, showPolish }: {
   model: PriorityModel;
   layout: ListLayout;
   days: readonly string[];
@@ -88,15 +105,18 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
   dim?: readonly MilestoneFacet[];
   /** The keyboard focus's key when this row holds it: the row's own (`row:<id>`) or one of its milestones' (`ms:<id>/<step>`). */
   focus?: string;
+  /** Done and Polish milestones show (the Filter menu's Show rows); off, they are not drawn. */
+  showDone?: boolean;
+  showPolish?: boolean;
 }) {
   const { row } = model;
   const headFocus = focus === rowFocusKey(row.short_id) ? focus : undefined;
   const wide = layout === "wide";
   const past = row.status !== "active";
+  const sleeping = isSleeping(row);
   // The row's own correction, when no milestone line carries it.
   const pending = row.correction_pending && !model.milestones.some((m) => m.correctionPending);
   const [renaming, setRenaming] = useState(false);
-  const headFloats = !renaming && !past && !pending;
   // Milestones stay mounted once drawn and are hidden while compact: Compact off then shows them without building every
   // row again (Milestones is memoized, so the press re-renders none of them). A display:none subtree adds nothing to the
   // row's height, so the size content-visibility remembers for a compact row is its head's.
@@ -118,7 +138,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
       // A row off screen skips its style, layout and paint (content-visibility), sized by its last drawn height, else a
       // typical row's; its containment clips paint at the row's edge, so a touch area or focus ring past the edge keeps 12px.
       className={cn(
-        "relative border-sol-border/50 py-1 [[data-priority]+&]:border-t [content-visibility:auto] [overflow-clip-margin:12px]",
+        "relative list-none border-sol-border/50 py-1 [[data-priority]+&]:border-t [content-visibility:auto] [overflow-clip-margin:12px]",
         mountedCompact ? "[contain-intrinsic-size:auto_36px]" : wide ? "[contain-intrinsic-size:auto_136px]" : "[contain-intrinsic-size:auto_160px]",
         drag?.dragging && "opacity-40",
       )}
@@ -128,15 +148,13 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
       {/* A full row's 12px top (4 of the row's own, 8 here); its 8px bottom is the row's 4 and the wrap's 4. */}
       <div aria-hidden data-row-spacer hidden={compact || undefined} className="h-2" />
       {/* Where the list is too narrow for any day (rowDayHide), the strip's column and its gap go too, and the title takes the room. */}
-      <div data-priority-head data-kb-focus={headFocus} className={cn("grid items-center gap-x-2", headFocus && KB_FOCUS, face
+      <div data-priority-head data-kb-focus={headFocus} className={cn("group/head relative grid items-center gap-x-2", headFocus && KB_FOCUS, face
         ? (wide ? "grid-cols-[20px_24px_minmax(0,1fr)_auto]" : "grid-cols-[16px_24px_minmax(0,1fr)_auto] [@container(max-width:16rem)]:grid-cols-[16px_24px_minmax(0,1fr)]")
         : (wide ? "grid-cols-[20px_minmax(0,1fr)_auto]" : "grid-cols-[16px_minmax(0,1fr)_auto] [@container(max-width:16rem)]:grid-cols-[16px_minmax(0,1fr)]"))}>
         <Rank row={row} drag={drag} />
         {face && <span data-priority-face className="flex justify-center"><OwnerFace row={row} /></span>}
-        <span className="group/head relative flex min-w-0 items-center gap-1">
-          {/* The title runs to the cell's edge: on a mouse the ⋯ floats over its end on hover, and the end fades under it.
-              A badge after the title (past, a pending correction) is never covered: then the ⋯ keeps its own room. */}
-          <span data-head-title className={cn("flex min-w-0 flex-1 items-center gap-1", headFloats && HEAD_FADE)}>
+        <span className="flex min-w-0 items-center gap-1">
+          <span data-head-title className="flex min-w-0 flex-1 items-center gap-1">
             {renaming ? (
               <PriorityTitleInput row={row} onDone={() => setRenaming(false)} className={wide ? "font-semibold sm:text-body" : "font-semibold"} />
             ) : (
@@ -148,15 +166,21 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
               />
             )}
             {past && <span data-past className="shrink-0 whitespace-nowrap text-meta text-sol-text-dim">{pastBadge(row)}</span>}
+            {sleeping && row.snoozed_until != null && <span data-wakes className="shrink-0 whitespace-nowrap text-meta text-sol-text-dim">{wakesLabel(row.snoozed_until, Date.now())}</span>}
             {pending && <PendingMark />}
           </span>
-          {!renaming && <PriorityMenu row={row} reveal="group-hover/head:opacity-100" onRename={() => setRenaming(true)} className={headFloats ? HEAD_MENU_FLOAT : undefined} />}
+          {!renaming && (
+            <span data-head-actions className={HEAD_ACTIONS}>
+              <PriorityRowActions row={row} />
+              <PriorityMenu row={row} onRename={() => setRenaming(true)} />
+            </span>
+          )}
         </span>
         <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={peak} pending={typingPending} className="[@container(max-width:16rem)]:hidden" />
       </div>
       {drawn && (
-        <div data-milestones-wrap hidden={compact || undefined} className={wide ? "ml-[28px] mt-1 pb-1" : "ml-[24px] mt-1 pb-1"}>
-          <Milestones model={model} layout={layout} dim={dim} kbFocus={headFocus ? undefined : focus} />
+        <div data-milestones-wrap hidden={compact || undefined} className={cn(wide ? "ml-[28px] mt-1 pb-1" : "ml-[24px] mt-1 pb-1", "empty:hidden")}>
+          <Milestones model={model} layout={layout} dim={dim} kbFocus={headFocus ? undefined : focus} showDone={showDone} showPolish={showPolish} />
           {/* The list judged only part of this teammate's milestones (it reads only so many); the priority's page has them all. */}
           {row.milestones_cut && (
             <Link data-milestones-cut href={priorityHref(row.short_id)} className="inline-flex min-h-6 items-center text-meta text-sol-text-dim hover:text-sol-text hover:underline [@media(pointer:coarse)]:min-h-11">
@@ -283,35 +307,15 @@ function PendingMark() {
   return <span data-correction-pending title="Your correction waits for the next pass" className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-mark text-sol-text-dim"><i aria-hidden className="block size-[5px] rounded-full border border-sol-text-dim" />correction pending</span>;
 }
 
-/** A section's head: DONE 4 or POLISH 0/2, the number after the word, its caret beside it. */
-function SectionHead({ kind, label, count, open, onClick, className }: { kind: string; label: string; count: string; open: boolean; onClick: () => void; className?: string }) {
-  return (
-    <button
-      type="button"
-      data-section={kind}
-      aria-expanded={open}
-      onClick={onClick}
-      className={cn("-ml-1 inline-flex min-h-6 items-center gap-1 rounded px-1 hover:bg-sol-bg-alt hover:text-sol-text [@media(pointer:coarse)]:min-h-11", LABEL, className)}
-    >
-      {label} <span className="font-normal">{count}</span>
-      <ChevronRight className={cn("size-3 transition-transform", open && "rotate-90")} aria-hidden />
-    </button>
-  );
-}
-
-type Section = { kind: string; label: string; count: string; open: boolean; toggle: () => void; rows: MilestoneModel[] };
-
 /**
- * A priority's milestones. On the list: the open critical ones and any that
- * need you, then Done and Polish. A closed section is its head, sharing one
- * line with the next closed one; an open one is its head, caret and all, over
- * its milestones; `focus` opens the one a link named, and the section that
- * holds it. On the priority's page (`expand`): no sections, every milestone
- * in one list by state (lib/priorityList milestonesByState), each open.
- * Memoized: a block that re-renders for its head alone (its rank becoming a
- * drag handle or not) leaves its milestones be.
+ * A priority's milestones. On the list: the ones lib/priorityNav
+ * listedMilestones gives (the open ones, then Polish and Done while the
+ * Filter menu shows them). On the priority's page (`expand`): every milestone in one list
+ * by state (lib/priorityList milestonesByState), each open. Memoized: a block
+ * that re-renders for its head alone (its rank becoming a drag handle or not)
+ * leaves its milestones be.
  */
-export const Milestones = memo(function Milestones({ model, layout, expand, focus, focusSession, focusSessionStep, dim, kbFocus }: {
+export const Milestones = memo(function Milestones({ model, layout, expand, focus, focusSession, focusSessionStep, dim, kbFocus, showDone = false, showPolish = false }: {
   model: PriorityModel;
   layout: ListLayout;
   expand?: boolean;
@@ -322,37 +326,16 @@ export const Milestones = memo(function Milestones({ model, layout, expand, focu
   dim?: readonly MilestoneFacet[];
   /** The keyboard focus's key when it is on one of these milestones (`ms:<id>/<step>`). */
   kbFocus?: string;
+  showDone?: boolean;
+  showPolish?: boolean;
 }) {
-  // A milestone that reads Needs you, whatever its tier and whether done, sits with the open ones, never folded.
-  // DONE n counts its fold; POLISH x/y counts every polish milestone; a head with an empty fold is hidden (lib/priorityList).
-  const unfolded = (m: MilestoneModel) => m.state.kind === "needs_you" || (m.tier === "critical" && !m.done);
-  const polish = model.milestones.filter((m) => m.tier === "polish");
-  const done = model.milestones.filter((m) => m.tier === "critical" && !unfolded(m));
-  const [doneOpen, setDoneOpen] = useState(() => done.some((m) => m.key === focus));
-  const [polishOpen, setPolishOpen] = useState(() => polish.some((m) => m.key === focus));
   if (expand) return <ul data-milestone-list>{milestonesByState(model.milestones).map((m) => <MilestoneRow key={m.key} model={model} m={m} layout={layout} defaultOpen page focusSession={!focusSessionStep || m.key === focusSessionStep ? focusSession : null} />)}</ul>;
-  const line = (m: MilestoneModel) => <MilestoneRow key={m.key} model={model} m={m} layout={layout} defaultOpen={m.key === focus} dimmed={!!dim && !(dim as readonly string[]).includes(m.state.kind)} kbFocus={kbFocus === milestoneFocusKey(model.row.short_id, m.key) ? kbFocus : undefined} />;
-  const sections: Section[] = [];
-  if (done.length) sections.push({ kind: "done", label: "Done", count: `${done.length}`, open: doneOpen, toggle: () => setDoneOpen((o) => !o), rows: done });
-  const polishFolded = polish.filter((m) => !unfolded(m));
-  if (polishFolded.length) sections.push({ kind: "polish", label: "Polish", count: `${polish.filter((m) => m.done).length}/${polish.length}`, open: polishOpen, toggle: () => setPolishOpen((o) => !o), rows: polishFolded });
-  // In order: consecutive closed sections share one line; an open one is its head over its milestones. Every head
-  // stays a child of this one container, keyed by its kind, and only CSS moves it, so pressing one never remounts
-  // it and its focus stays put. A section starts a line when it is open or follows an open one.
-  const starts = (i: number) => i === 0 || sections[i].open || sections[i - 1].open;
+  const rows = listedMilestones(model, { done: showDone, polish: showPolish }, focus);
+  if (!rows.length) return null;
   return (
-    <>
-      <ul>{model.milestones.filter(unfolded).map(line)}</ul>
-      {sections.length > 0 && (
-        <div data-sections className="mt-0.5 flex flex-wrap items-center gap-x-5">
-          {sections.flatMap((x, i) => [
-            i > 0 && <span key={`${x.kind}-break`} aria-hidden className={cn("h-0", starts(i) ? "basis-full" : "hidden")} />,
-            <SectionHead key={`${x.kind}-head`} kind={x.kind} label={x.label} count={x.count} open={x.open} onClick={x.toggle} className={starts(i) ? "ml-7" : undefined} />,
-            x.open && <ul key={`${x.kind}-rows`} data-section-open={x.kind} className="basis-full">{x.rows.map(line)}</ul>,
-          ])}
-        </div>
-      )}
-    </>
+    <ul>
+      {rows.map((m) => <MilestoneRow key={m.key} model={model} m={m} layout={layout} defaultOpen={m.key === focus} dimmed={!!dim && !(dim as readonly string[]).includes(m.state.kind)} kbFocus={kbFocus === milestoneFocusKey(model.row.short_id, m.key) ? kbFocus : undefined} />)}
+    </ul>
   );
 });
 

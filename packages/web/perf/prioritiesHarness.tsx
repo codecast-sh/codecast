@@ -187,6 +187,12 @@ export async function setupPriorities(mode: PrioritiesWorkload, h: Lent): Promis
   const click = async (sel: string) => { await act(async () => { host.querySelector<HTMLElement>(sel)!.click(); }); };
   // A Filter menu option (the menu draws in a portal, outside the host).
   const option = (id: string) => host.ownerDocument.querySelector<HTMLElement>(`[data-filter-option="${id}"]`);
+  // Opens a toolbar menu (it draws in a portal, outside the host) and waits until it shows what the run presses.
+  const openMenu = async (trigger: string, ready: () => boolean, what: string) => {
+    await act(async () => { host.querySelector(trigger)!.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    await until(ready, what);
+    await settle();
+  };
   const setView = async (patch: Record<string, unknown>) => {
     await act(async () => { useInboxStore.getState().updateClientUI({ priorities_view: { ...useInboxStore.getState().clientState.ui?.priorities_view, ...patch } } as any); });
   };
@@ -203,12 +209,15 @@ export async function setupPriorities(mode: PrioritiesWorkload, h: Lent): Promis
     case "priorities-load":
       await hide();
       return { run: async () => withNodes(await measure(show)), reset: hide };
-    case "priorities-chip":
-      // One press turns the second team's chip off; reset turns it back on.
+    case "priorities-chip": {
+      // One press in the open Filter menu turns the second team off; reset turns it back on.
+      await openMenu("[data-filter-menu]", () => !!option(`ws:${PRI_CHIP}`), "the Filter menu to open");
+      const press = async () => { await act(async () => { option(`ws:${PRI_CHIP}`)!.click(); }); };
       return {
-        run: async () => withNodes(await measure(async () => { await click(`[data-workspace-chip="${PRI_CHIP}"]`); await until(() => !host.querySelector(`[data-section="${PRI_CHIP}"]`), "the section to go"); await settle(); })),
-        reset: async () => { await click(`[data-workspace-chip="${PRI_CHIP}"]`); await until(() => !!host.querySelector(`[data-section="${PRI_CHIP}"]`), "the section to return"); await settle(); },
+        run: async () => withNodes(await measure(async () => { await press(); await until(() => !host.querySelector(`[data-section="${PRI_CHIP}"]`), "the section to go"); await settle(); })),
+        reset: async () => { await press(); await until(() => !!host.querySelector(`[data-section="${PRI_CHIP}"]`), "the section to return"); await settle(); },
       };
+    }
     case "priorities-groupby":
       // Group by person, then workspace (the toolbar's setter: one write of the pref); reset puts it back.
       return {
@@ -219,6 +228,9 @@ export async function setupPriorities(mode: PrioritiesWorkload, h: Lent): Promis
     case "priorities-compact-off": {
       // Compact keeps every drawn row's milestones mounted and hides them (PriorityBlock); -off measures the press back.
       const shown = () => !!host.querySelector("[data-milestones-wrap]:not([hidden])");
+      // One line per priority, pressed in the open View options menu (it stays open between presses).
+      await openMenu("[data-priorities-view-options]", () => !!host.ownerDocument.querySelector("[data-compact-toggle]"), "View options to open");
+      const click = async (sel: string) => { await act(async () => { host.ownerDocument.querySelector<HTMLElement>(sel)!.click(); }); };
       const fold = async () => { await click("[data-compact-toggle]"); await until(() => !shown(), "the milestones to fold"); await settle(); };
       const unfold = async () => { await click("[data-compact-toggle]"); await until(shown, "the milestones to return"); await settle(); };
       if (mode === "priorities-compact") return { run: async () => withNodes(await measure(fold)), reset: unfold };
@@ -258,9 +270,7 @@ export async function setupPriorities(mode: PrioritiesWorkload, h: Lent): Promis
     }
     case "priorities-filter": {
       // The Filter menu stays open between picks; each run picks one person through it, and reset takes them off.
-      await act(async () => { host.querySelector("[data-filter-menu]")!.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
-      await until(() => !!option(`person:${PRI_PERSON}`), "the Filter menu to open");
-      await settle();
+      await openMenu("[data-filter-menu]", () => !!option(`person:${PRI_PERSON}`), "the Filter menu to open");
       const theirs = world.rows.filter((r) => r.status === "active" && r.user_id === PRI_PERSON).length;
       return {
         run: async () => withNodes(await measure(async () => { await act(async () => { option(`person:${PRI_PERSON}`)!.click(); }); await until(() => drawn() === theirs, "only their priorities"); await settle(); })),
@@ -277,12 +287,15 @@ export async function setupPriorities(mode: PrioritiesWorkload, h: Lent): Promis
       const pick = async (sort: string) => { await act(async () => { host.ownerDocument.querySelector<HTMLElement>(`[data-sort-option="${sort}"]`)!.click(); }); };
       await openSort();
       return {
-        run: async () => withNodes(await measure(async () => { await pick("recent"); await until(() => host.querySelector("[data-sort-picker]")!.textContent === "Sort: Recent activity", "the new sort"); await settle(); })),
-        reset: async () => { await openSort(); await pick("rank"); await until(() => host.querySelector("[data-sort-picker]")!.textContent === "Sort: Rank", "rank again"); await settle(); await openSort(); },
+        run: async () => withNodes(await measure(async () => { await pick("recent"); await until(() => host.querySelector("[data-sort-picker]")!.textContent === "Recent", "the new sort"); await settle(); })),
+        reset: async () => { await openSort(); await pick("rank"); await until(() => host.querySelector("[data-sort-picker]")!.textContent === "Rank", "rank again"); await settle(); await openSort(); },
       };
     }
     case "priorities-type": {
       // "broker fix" typed a key at a time; reset waits out the address write, clears the box and waits out its write too.
+      // The search field opens from its icon, then stays open while it has the text.
+      await click("[data-priorities-search-open]");
+      await until(() => !!host.querySelector("[data-priorities-search]"), "the search field to open");
       const box = () => host.querySelector<HTMLInputElement>("[data-priorities-search]")!;
       const setter = Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype, "value")!.set!;
       const key = async (value: string) => {

@@ -41,6 +41,15 @@ export const priorityStep = v.object({
   dropped: v.optional(v.boolean()),
 });
 
+// users.priority_focus (shared/contracts/priorityFocus PriorityFocus).
+// The object branch is the one row written before lines were per workspace;
+// every reader takes it as All (focusLines), and the first write replaces it.
+// Delete that branch once no row holds it.
+export const priorityFocusValidator = v.union(
+  v.array(v.object({ workspace: v.string(), top: v.number() })),
+  v.object({ on: v.boolean(), top: v.number(), always: v.optional(v.array(v.id("priorities"))), never: v.optional(v.array(v.id("priorities"))), unfiled: v.optional(v.boolean()) }),
+);
+
 export const priorityTables = {
   priorities: defineTable({
     user_id: v.id("users"),
@@ -68,6 +77,12 @@ export const priorityTables = {
     first_seen_at: v.number(),
     last_active_at: v.number(),
     done_at: v.optional(v.number()),
+    /** The person closed it without finishing it: done, drawn with an ✕ in the Completed timeline. */
+    abandoned: v.optional(v.boolean()),
+    /** The person snoozed it: an active priority that keeps its rank and sleeps until then (read-time; the pass leaves its status alone meanwhile). */
+    snoozed_until: v.optional(v.number()),
+    /** The person hid it from the Completed timeline. */
+    archived: v.optional(v.boolean()),
     /** The last pass that wrote it; 0 for one a person created that no pass has written yet. */
     pass_at: v.number(),
     /** How many sessions it holds (conversations.priority_id), kept by the pass as it maps them. */
@@ -85,6 +100,12 @@ export const priorityTables = {
     // The call this priority was pulled from (a transcripts row). Set by `cast
     // priorities create --from-call`.
     from_call: v.optional(v.id("transcripts")),
+    // The call action items the pass said this priority takes up, oldest
+    // first: the item's words as the call's summary wrote them. Appended by
+    // each pass that cites one, carried over on a merge, capped at
+    // CALL_ITEMS_MAX (priorityPassRun writePlan). The calls page reads them to
+    // show what each call became on whose list.
+    call_items: v.optional(v.array(v.object({ call: v.id("transcripts"), item: v.string(), at: v.number() }))),
     created_at: v.number(),
     updated_at: v.number(),
   })

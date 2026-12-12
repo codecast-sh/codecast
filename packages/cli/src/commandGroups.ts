@@ -328,6 +328,27 @@ mod's folder (cast mod types rewrites it).`,
 Short ids render as live pills wherever codecast shows prose.`,
     load: () => import("./objCommand.js").then((m) => m.registerObjCommand),
   },
+  {
+    token: "notify",
+    args: ["[session]", "[level]"],
+    hasOptions: true,
+    description:
+      "How loudly a session reaches you: every message, needs input, muted\n\n" +
+      "Sets this session's own notification level, the same choice as the\n" +
+      "Notifications item in the session menu on the web and the phone. all pings\n" +
+      "on every reply (bursts folded to one push), needs-input pings every time it\n" +
+      "waits on a person, mute silences it, default goes back to the usual rules.\n" +
+      "Project, folder and teammate mutes are set in the app. cast notify focus\n" +
+      "lets only sessions serving your top priorities buzz you.\n\n" +
+      "Examples:\n" +
+      "  cast notify jx7c6zk all\n" +
+      "  cast notify jx7c6zk needs-input\n" +
+      "  cast notify jx7c6zk mute\n" +
+      "  cast notify jx7c6zk default\n" +
+      "  cast notify --list        # every session with its own setting\n" +
+      "  cast notify focus 10 --workspace Codecast",
+    load: () => import("./notifyCommand.js").then((m) => m.registerNotifyCommand),
+  },
   { token: "priorities", description: "What you are driving at, inferred from your own sessions, and how far along each is", load: () => import("./prioritiesCommand.js").then((m) => m.registerPrioritiesCommand) },
   {
     token: "shortcuts",
@@ -433,8 +454,9 @@ Subcommands:
 
 --status answers WHO ACTS NEXT and files the session in the inbox at turn end:
   working   still moving (default)
-  blocked   a human must act, or you offer them named work, even optional → Needs You
-  done      delivered, no work for them (a You: line is refused) → Done
+  blocked   the asked-for work cannot go on until a human acts → Needs You
+  done      the asked-for work is delivered; offered follow-ups leave it done
+            (a You: line is refused) → Done
   dormant   a machine wakes you; name the wake in the text → Sleeping
 done and dormant cover exactly the turn that declares them: after the next
 wake, declare again or the session returns to Needs You.
@@ -661,7 +683,7 @@ A chain runs definitions in order; each step's output feeds the next.
 Examples:
   cast agent ls                              # definitions and chains
   cast agent show reviewer                   # the markdown form
-  cast agent create reviewer --agent codex --model gpt-5.5 --effort high \\
+  cast agent create reviewer --agent codex --model gpt-6.2-sol --effort high \\
     --tools Read,Grep,Bash --safe -d "Reviews a diff" - <<'EOF'
   You are a senior reviewer. ...
   EOF

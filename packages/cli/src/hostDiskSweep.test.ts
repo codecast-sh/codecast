@@ -111,3 +111,29 @@ test("a destroyed worktree is deleted once its grace is over, with no git probe;
   expect(r.kept).toEqual([{ path: fresh, reason: "destroyed under 5 min ago" }]);
   expect([fs.existsSync(old), fs.existsSync(fresh)]).toEqual([false, true]);
 });
+
+test("a clean workspace a live session acquired, or a process works in, stays; once both are gone it goes (jx7cs6z:998, 2026-12-10)", async () => {
+  const { work } = world();
+  const repo = path.join(work, "app");
+  execFileSync("git", ["clone", "-q", path.join(work, "repo"), repo]);
+  const { acquireWorkspace } = await import("./workspace/lifecycle.js");
+  const { recordWorkspaceSession } = await import("./workspace/contract.js");
+  const mk = async (name: string, session: string) => {
+    const ws = (await acquireWorkspace(repo, name, { branch: `codecast/${name}`, skipPool: true, skipSetup: true, skipHooks: true, noPorts: true })).workspace;
+    recordWorkspaceSession(repo, name, session);
+    return ws.path;
+  };
+  // The session that acquired it sits in the main checkout and runs replays from inside the worktree.
+  const acquired = await mk("guest-reply-base", "live-session");
+  const busy = await mk("guest-reply-edit", "ended-session");
+  const done = await mk("finished", "ended-session");
+  const r = await sweepHostDisk({
+    workDir: work, inUsePaths: [repo], liveSessionIds: new Set(["live-session"]),
+    processCwds: async () => [path.join(busy, "outreach")], log: () => {},
+  });
+  expect(Object.fromEntries(r.kept.filter((k) => !path.basename(k.path).startsWith("_trash")).map((k) => [path.basename(k.path), k.reason]))).toEqual({
+    "guest-reply-base": "a live session acquired it", "guest-reply-edit": "a running process sits in it",
+  });
+  expect(r.released).toEqual([done]);
+  expect([fs.existsSync(acquired), fs.existsSync(busy), fs.existsSync(done)]).toEqual([true, true, false]);
+}, 60_000);

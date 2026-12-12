@@ -14,7 +14,7 @@
 import { useSyncExternalStore } from "react";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { useInboxStore } from "../../store/inboxStore";
-import { parseRoomKey } from "@codecast/shared/contracts";
+import { parseRoomKey, type ChannelBuzz } from "@codecast/shared/contracts";
 import { acceptInvite, declineInvite, holdRing, joinCall, releaseRing, startHuddle } from "./actions";
 import { readJoinPrefs } from "./joinPrefs";
 
@@ -26,8 +26,10 @@ export type HuddleStartRequest = {
   anchorTitle?: string;
   /** Buzz everyone in the channel. */
   ringChannel?: boolean;
-  /** For a channel: how many members the buzz reaches. */
-  channelMemberCount?: number;
+  /** For a channel: who the buzz reaches, the caller included, and whether
+   *  that is the whole team (a public channel has no member list of its own,
+   *  so calls.startHuddle rings every teammate: channelHuddleMemberIds). */
+  channelBuzz?: ChannelBuzz;
   /** What this room's huddle is for, when it is more than "talk here". */
   hint?: string;
   /** Set when the request answers a ring rather than starts a huddle: the

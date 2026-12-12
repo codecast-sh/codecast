@@ -1,10 +1,12 @@
 // The phone Priorities list's data (app/priorities.tsx): priorities.list over
 // every workspace the viewer holds, live while the screen is open (web's
 // hooks/usePriorityFeeds, which the inbox's polled feeder shares), read across
-// every workspace, each rank read live from its place; the active workspace's pass
+// every workspace, each rank read live from its place (read again when a
+// sleeping one's snooze passes, so it is back in its place within half a
+// minute with no relaunch); the active workspace's pass
 // timing from its own small query (priorities.timing); and the viewer's view
-// of the list (Group by, Compact, folded headings, and the filters, sort and hidden
-// workspaces) from clientState.ui.priorities_view, so it follows them to every
+// of the list (Group by, Compact, folded headings, Show done and polish
+// milestones, and the filters, sort and hidden workspaces) from clientState.ui.priorities_view, so it follows them to every
 // device. The phone has no address: the pref is the filters' truth, and the
 // search text alone is the screen's own, never remembered. Web's
 // hooks/usePriorities is the twin, with the same args, prefs key and
@@ -15,10 +17,11 @@ import type { PriorityRow } from '@codecast/shared/contracts/priorities';
 import type { useSyncCollection } from '@codecast/web/hooks/useSyncCollection';
 import { useSyncPriorities } from '@codecast/web/hooks/usePriorityFeeds';
 import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
+import { useNowWhen } from '@codecast/web/hooks/useCoarseNow';
 import { useActiveWorkspaceKey, useWorkspacesCollection } from '@codecast/web/hooks/useWorkspaceCollection';
 import { listMeta, prioritySig, withLiveRanks, type PriorityListMeta } from '@codecast/web/lib/priorities';
 import { DEFAULT_GROUP_BY, type GroupBy } from '@codecast/web/lib/prioritySections';
-import { DEFAULT_FILTERS, DEFAULT_SORT, type PriorityFilters, type PrioritySort } from '@codecast/web/lib/priorityFilters';
+import { DEFAULT_FILTERS, DEFAULT_SORT, isSleeping, type PriorityFilters, type PrioritySort } from '@codecast/web/lib/priorityFilters';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { prefAfter, viewOfPref, type PriorityFiltersPatch } from '@/lib/prioritiesList';
 
@@ -35,15 +38,18 @@ export function usePriorityList(): { feed: ReturnType<typeof useSyncCollection>;
   const workspace = useActiveWorkspaceKey();
   const feed = useSyncPriorities();
   const stored = useWorkspacesCollection<PriorityRow>('priorities', prioritySig, useHeldWorkspaceKeys());
-  const rows = useMemo(() => withLiveRanks(stored), [stored]);
+  // Which rows sleep at a time: the clock re-renders only when one wakes, and every reader of the rows reclassifies then (web hooks/usePriorities).
+  const now = useNowWhen((t) => stored.filter((r) => isSleeping(r, t)).map((r) => r.short_id).join(','), 30_000);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `now` moves only when a row wakes
+  const rows = useMemo(() => withLiveRanks(stored), [stored, now]);
   // When the active workspace's pass runs: its own query, so a workspace switch never re-runs the list.
   const meta = listMeta(useQueryNoThrow(api.priorities.timing, workspace ? { workspace } : 'skip', { remember: true }).data as PriorityListMeta | null | undefined);
   return { feed, rows, meta };
 }
 
-/** The viewer's view of the list: the grouping as stored, Compact, folded headings (web lib/priorityGlance). The workspaces turned off, the filters and the sort are usePriorityFilters'. */
-export type PrioritiesViewPrefs = { groupBy: unknown; compact: boolean; collapsed: string[] };
-export type PrioritiesViewPatch = Partial<{ group_by: GroupBy; compact: boolean; collapsed: string[] }>;
+/** The viewer's view of the list: the grouping as stored, Compact, folded headings (web lib/priorityGlance), and whether Done and Polish milestones show (both off unless turned on). The workspaces turned off, the filters and the sort are usePriorityFilters'. */
+export type PrioritiesViewPrefs = { groupBy: unknown; compact: boolean; collapsed: string[]; showDone: boolean; showPolish: boolean };
+export type PrioritiesViewPatch = Partial<{ group_by: GroupBy; compact: boolean; collapsed: string[]; show_done: boolean; show_polish: boolean }>;
 
 const NO_COLLAPSED: string[] = [];
 
@@ -54,7 +60,9 @@ export function usePrioritiesView(): [PrioritiesViewPrefs, (patch: PrioritiesVie
   const groupBy = stored?.group_by ?? DEFAULT_GROUP_BY;
   const compact = !!stored?.compact;
   const collapsed = stored?.collapsed ?? NO_COLLAPSED;
-  const view = useMemo(() => ({ groupBy, compact, collapsed }), [groupBy, compact, collapsed]);
+  const showDone = stored?.show_done === true;
+  const showPolish = stored?.show_polish === true;
+  const view = useMemo(() => ({ groupBy, compact, collapsed, showDone, showPolish }), [groupBy, compact, collapsed, showDone, showPolish]);
   const set = useCallback((patch: PrioritiesViewPatch) => {
     const current = useInboxStore.getState().clientState.ui?.priorities_view;
     updateClientUI({ priorities_view: { ...current, ...patch } });
