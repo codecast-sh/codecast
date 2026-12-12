@@ -6,6 +6,7 @@ import { afterEach, describe, expect, setDefaultTimeout, setSystemTime, test } f
 import type { Id } from "./_generated/dataModel";
 import type { MergePlan } from "./lib/priorityPass";
 import { DAY, H, pass, proposal, stubModel, world } from "./priorityPassRun.testkit";
+import { personChosePriority } from "./lib/priorityTaskTier";
 
 setDefaultTimeout(60_000);
 
@@ -26,7 +27,7 @@ const taskRow = (w: World, short_id: string) => w.t.run(async (ctx) => (await ct
 const run = (w: World) => w.t.action(pass.runPass, { user_id: w.ana, workspace: w.team });
 
 describe("what the pass links", () => {
-  test("links the tasks and plans the reply names, tiers each open task no person chose, and makes the new tasks for the person", async () => {
+  test("links the tasks and plans the reply names, tiers each task no person chose (done ones too), and makes the new tasks for the person", async () => {
     const w = await world();
     await task(w, "ct-101", { title: "Fix the grader" });
     // Made by the person: its priority is theirs.
@@ -35,6 +36,7 @@ describe("what the pass links", () => {
     const ct3 = await task(w, "ct-103", { priority: "high" });
     // An agent made it and its agent set its priority from a session: a default the pass may change.
     const ct4 = await task(w, "ct-104", { priority: "urgent" });
+    // Done: the pass tiers it too (the result is in place when its critical tasks are done), never its status.
     await task(w, "ct-105", { status: "done", closed_at: 1 });
     await w.t.run(async (ctx) => {
       await ctx.db.insert("task_history", { task_id: ct3, user_id: w.ana, actor_type: "user", action: "updated", field: "priority", old_value: "medium", new_value: "high", created_at: 2 });
@@ -67,12 +69,12 @@ describe("what the pass links", () => {
     expect((await taskRow(w, "ct-102")).priority).toBe("medium");
     expect((await taskRow(w, "ct-103")).priority).toBe("high");
     expect((await taskRow(w, "ct-104")).priority).toBe("medium");
-    expect((await taskRow(w, "ct-105")).priority).toBe("medium");
+    expect(await taskRow(w, "ct-105")).toMatchObject({ priority: "high", status: "done" });
     // The pass's tier is recorded as the system's, so it never reads as a person's choice.
     const history = await w.t.run((ctx) => ctx.db.query("task_history").filter((q) => q.eq(q.field("field"), "priority")).collect());
-    expect(history.filter((h) => h.actor_type === "system").map((h) => [h.new_value])).toEqual([["high"], ["medium"]]);
-    // Its critical tasks (ct-101, ct-103 and the new one, none done) settle it.
-    expect(p).toMatchObject({ status: "active", critical_done: 0, critical_total: 3 });
+    expect(history.filter((h) => h.actor_type === "system").map((h) => [h.new_value])).toEqual([["high"], ["medium"], ["high"]]);
+    // Its critical tasks (ct-101, ct-103, ct-105 done, and the new one) settle it.
+    expect(p).toMatchObject({ status: "active", critical_done: 1, critical_total: 4 });
     expect((await w.runs()).at(-1)).toMatchObject({ status: "ok", counts: { created: 1, new_tasks: 1 } });
 
     // A re-run proposing the same work makes nothing twice.
@@ -130,6 +132,90 @@ describe("what the pass links", () => {
   });
 });
 
+describe("what the pass never re-tiers", () => {
+  const linkAll = (ids: string[], critical: boolean) => () => JSON.stringify({ priorities: [proposal({ tasks: ids.map((id) => ({ id, critical })) })], unassigned: [] });
+
+  test("a task synced from Linear or GitHub keeps the provider's priority, and nothing is pushed back", async () => {
+    const w = await world();
+    const external = { provider: "linear", id: "lin-1", identifier: "ENG-1", url: "https://linear.app/x/issue/ENG-1" };
+    await task(w, "ct-101", { source: "import", priority: "urgent", external });
+    await task(w, "ct-102", { priority: "high", external: { ...external, id: "lin-2", identifier: "ENG-2" } });
+    await w.send(w.ana, w.teamConv, w.now - 2 * H, "work the issues");
+    model.reply = linkAll(["ct-101", "ct-102"], false);
+    expect((await run(w)).status).toBe("ok");
+    expect((await taskRow(w, "ct-101")).priority).toBe("urgent");
+    expect((await taskRow(w, "ct-102")).priority).toBe("high");
+    expect((await w.priorities())[0].refs?.map((r: any) => r.id)).toEqual(["ct-101", "ct-102"]);
+    const pushes = await w.t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((f: any) => f.name.includes("issueSync")));
+    expect(pushes).toEqual([]);
+  });
+
+  test("a teammate's task is linked but keeps its priority; one a teammate made for the person is the person's to tier", async () => {
+    const w = await world();
+    await task(w, "ct-101", { user_id: w.ben, assignee: String(w.ben) });
+    await task(w, "ct-102", { user_id: w.ben, assignee: String(w.ana) });
+    await task(w, "ct-103", { user_id: w.ana, assignee: String(w.ben) });
+    await w.send(w.ana, w.teamConv, w.now - 2 * H, "work");
+    model.reply = linkAll(["ct-101", "ct-102", "ct-103"], true);
+    expect((await run(w)).status).toBe("ok");
+    expect((await w.priorities())[0].refs?.map((r: any) => r.id)).toEqual(["ct-101", "ct-102", "ct-103"]);
+    expect((await taskRow(w, "ct-101")).priority).toBe("medium");
+    expect((await taskRow(w, "ct-102")).priority).toBe("high");
+    // The next pass shows the teammate's task as a priority it may not change.
+    setSystemTime(new Date(w.now + DAY));
+    await w.send(w.ana, w.teamConv, w.now + DAY - H, "more work");
+    model.reply = (prompt) => {
+      expect(prompt).toContain('ct-101 "Task ct-101" (open, medium set by a person)');
+      expect(prompt).toContain('ct-102 "Task ct-102" (open, high)');
+      return JSON.stringify({ priorities: [proposal({ short_id: "pri-1" })], unassigned: [] });
+    };
+    expect((await run(w)).status).toBe("ok");
+    expect((await taskRow(w, "ct-103")).priority).toBe("high");
+  });
+
+  test("a priority the person set aside or set done gets no links, no new tasks and no re-tiers", async () => {
+    const w = await world();
+    await task(w, "ct-101");
+    await task(w, "ct-102");
+    await w.t.run(async (ctx) => {
+      const base = { user_id: w.ana, workspace: w.team, summary: "", ai_rank: 1, first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 };
+      await ctx.db.insert("priorities", { ...base, short_id: "pri-1", title: "Parked", status: "set_aside" } as any);
+      await ctx.db.insert("priorities", { ...base, short_id: "pri-2", title: "Shipped", status: "done", status_set_by: "person", done_at: 1 } as any);
+    });
+    const plan: MergePlan = {
+      creates: [], updates: [], merges: [], sessions: [], unmap: [], notes: [], rewritten: [],
+      links: [
+        { priority: "pri-1", tasks: [{ id: "ct-101", critical: true }], plans: [], new_tasks: [{ title: "Restart it", critical: true }] },
+        { priority: "pri-2", tasks: [{ id: "ct-102", critical: true }], plans: [], new_tasks: [{ title: "Polish it", critical: false }] },
+      ],
+    };
+    await w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m", plan });
+    for (const p of await w.priorities()) expect(p.refs ?? []).toEqual([]);
+    expect(await w.t.run((ctx) => ctx.db.query("tasks").filter((q) => q.eq(q.field("source"), "priority_pass")).collect())).toEqual([]);
+    expect((await taskRow(w, "ct-101")).priority).toBe("medium");
+    expect((await taskRow(w, "ct-102")).priority).toBe("medium");
+    expect((await w.priorities()).map((p: any) => p.status)).toEqual(["set_aside", "done"]);
+  });
+
+  test("a person's priority edit counts however much history came after it", async () => {
+    const w = await world();
+    const id = await task(w, "ct-101");
+    await w.t.run(async (ctx) => {
+      await ctx.db.insert("task_history", { task_id: id, user_id: w.ana, actor_type: "user", action: "updated", field: "priority", old_value: "medium", new_value: "high", created_at: 1 });
+      for (let i = 0; i < 250; i++) await ctx.db.insert("task_history", { task_id: id, user_id: w.ana, actor_type: "agent", action: "updated", field: "description", created_at: 2 + i });
+    });
+    const late = await task(w, "ct-102");
+    await w.t.run(async (ctx) => {
+      for (let i = 0; i < 250; i++) await ctx.db.insert("task_history", { task_id: late, user_id: w.ana, actor_type: "agent", action: "updated", field: "description", created_at: 2 + i });
+      await ctx.db.insert("task_history", { task_id: late, user_id: w.ana, actor_type: "user", action: "updated", field: "priority", old_value: "medium", new_value: "high", created_at: 300 });
+    });
+    const agentOnly = await task(w, "ct-103");
+    await w.t.run((ctx) => ctx.db.insert("task_history", { task_id: agentOnly, user_id: w.ana, actor_type: "user", action: "updated", field: "priority", old_value: "medium", new_value: "high", conversation_id: w.teamConv, created_at: 1 }));
+    const chose = (short: string) => w.t.run(async (ctx) => personChosePriority(ctx, (await ctx.db.query("tasks").withIndex("by_short_id", (q) => q.eq("short_id", short)).first())!));
+    expect([await chose("ct-101"), await chose("ct-102"), await chose("ct-103")]).toEqual([true, true, false]);
+  });
+});
+
 describe("workers", () => {
   test("a session another session started never reaches the pass, unless a person took it over; a fork is the person's own", async () => {
     const w = await world();
@@ -149,5 +235,20 @@ describe("workers", () => {
     }
     const { input } = await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team });
     expect(input.sessions.map((s: any) => s.id).sort()).toEqual(["jx7fork", "jx7took"]);
+  });
+
+  test("a worker filed on a priority is not among the sessions the priority shows", async () => {
+    const w = await world();
+    const p = await w.t.run((ctx) => ctx.db.insert("priorities", { user_id: w.ana, workspace: w.team, short_id: "pri-1", title: "Evals", summary: "", status: "active", ai_rank: 1, first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1 } as any));
+    await w.t.run(async (ctx) => {
+      await ctx.db.patch(w.teamConv, { priority_id: p });
+      await ctx.db.insert("conversations", {
+        user_id: w.ana, agent_type: "claude_code", session_id: "jx7wrk", short_id: "jx7wrk", title: "worker", team_id: w.acme, is_private: false, team_visibility: "full",
+        started_at: 1, updated_at: w.now - H, message_count: 3, status: "active", parent_conversation_id: w.teamConv, priority_id: p,
+      } as any);
+    });
+    await w.send(w.ana, w.oldConv, w.now - H, "something new");
+    const { input } = await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team });
+    expect(input.priorities[0].sessions.map((s: any) => s.id)).toEqual(["jx7team"]);
   });
 });

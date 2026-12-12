@@ -19,7 +19,7 @@ import type {
   PrioritySetBy,
   PriorityStatus,
 } from "@codecast/shared/contracts/priorities";
-import { PRIORITY_NEW_TASKS_MAX, effectivePriorityOrder } from "@codecast/shared/contracts/priorities";
+import { PRIORITY_NEW_TASKS_MAX, effectivePriorityOrder, personHeld } from "@codecast/shared/contracts/priorities";
 import type { SurfaceRequest } from "./anthropic";
 import { STRONG_MODEL } from "./anthropic";
 import { MODEL_CALL_LIMITS } from "@codecast/shared/contracts/modelCall";
@@ -77,7 +77,7 @@ const DAY = 86_400_000;
 /** A task as the pass reads it: its status and its own priority (urgent, high, medium, low). */
 export type PassTask = { short_id: string; title: string; status: string; priority?: string };
 
-/** A task a priority links: who linked it, and whether a person chose its priority (lib/priorityTaskTier personChosePriority), which then stands. */
+/** A task a priority links: who linked it, and whether its priority stands (lib/priorityTaskTier passMayTier: a person chose it, here or in Linear or GitHub, or it is a teammate's). */
 export type PassLinkedTask = PassTask & { by: PriorityLinkBy; person_chose?: boolean };
 
 /** A plan as a session shows it. */
@@ -665,6 +665,10 @@ function linkWork(input: PriorityPassInput, rows: Array<{ target: PriorityTarget
   for (const r of rows) {
     const prop = r.proposal;
     if (!prop) continue;
+    if (r.prior && personHeld(r.prior)) {
+      if (prop.tasks.length || prop.plans.length || prop.new_tasks.length) plan.notes.push(`${r.target}: linked nothing to it, the person set its status`);
+      continue;
+    }
     const tasks = prop.tasks.filter((t) => {
       const at = elsewhere("task", t.id, r.target, r.absorbed);
       if (at) plan.notes.push(`${r.target}: left task ${t.id} on ${at}, where the person or a link put it`);

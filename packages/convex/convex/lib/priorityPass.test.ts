@@ -623,6 +623,19 @@ describe("what a priority links", () => {
     expect(plan.notes).toContain(`pri-1: did not make "Rent chairs", past ${PRIORITY_NEW_TASKS_MAX} new tasks a pass`);
   });
 
+  test("a priority the person set aside or set the status of gets no links and no new tasks", () => {
+    const inp = input({ priorities: [priority("pri-1", { status: "set_aside" }), priority("pri-2", { status: "done", status_set_by: "person" }), priority("pri-3")] });
+    const ask = { tasks: [{ id: "ct-1", critical: true }], plans: ["pl-1"], new_tasks: [{ title: "More", critical: true }] };
+    const plan = mergePriorities(inp, out([
+      proposal({ short_id: "pri-1", status: "set_aside", ...ask }),
+      proposal({ short_id: "pri-2", status: "done", rank: 2, ...ask, tasks: [{ id: "ct-2", critical: true }], plans: [] }),
+      proposal({ short_id: "pri-3", rank: 3, tasks: [{ id: "ct-3", critical: true }] }),
+    ]));
+    expect(plan.links).toEqual([{ priority: "pri-3", tasks: [{ id: "ct-3", critical: true }], plans: [], new_tasks: [] }]);
+    expect(plan.notes).toContain("pri-1: linked nothing to it, the person set its status");
+    expect(plan.notes).toContain("pri-2: linked nothing to it, the person set its status");
+  });
+
   test("the prompt and the merge know nothing of milestones", () => {
     const { system } = buildPriorityPassPrompt(input());
     for (const word of ["step", "milestone", "done_judged", "worker"]) expect(system.toLowerCase()).not.toContain(word);
