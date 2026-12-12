@@ -550,3 +550,55 @@ describe("the sidebar's pinned sections", () => {
     expect(matchesWorkbench(workedIn(), snap)).toBe(true);
   });
 });
+
+describe("the priorities view", () => {
+  afterEach(resetChipStore);
+  const PLANNING = { group_by: "workspace", compact: true, collapsed: ["done"], filters: { people: ["u1"] }, sort: "updated", hidden: ["team:x"], show_done: true };
+
+  it("is captured by save and update, {} when nothing was set", () => {
+    useInboxStore.setState({ clientState: { ui: { priorities_view: PLANNING } }, workspace: createWorkspace() } as any);
+    let created: any;
+    useInboxStore.setState({ createSavedView: (v: any) => { created = v; } } as any);
+    useInboxStore.getState().saveWorkbench("Planning", "/priorities");
+    expect(created.prefs.priorities).toEqual(PLANNING);
+
+    useInboxStore.setState({ clientState: { ui: {} } } as any);
+    useInboxStore.getState().saveWorkbench("Bare", "/inbox");
+    expect(created.prefs.priorities).toEqual({});
+    useInboxStore.setState({ createSavedView: useInboxStore.getInitialState().createSavedView } as any);
+  });
+
+  it("is restored whole, with a fresh cross-device stamp", () => {
+    useInboxStore.setState({ clientState: { ui: { priorities_view: { compact: false, sort: "rank" }, "priorities_view:ts": 1 } } } as any);
+    useInboxStore.getState().applyWorkbench(captureWorkbench(createWorkspace(), { path: "/priorities", priorities: PLANNING }));
+    const ui = useInboxStore.getState().clientState.ui as any;
+    expect(ui.priorities_view).toEqual(PLANNING);
+    expect(ui["priorities_view:ts"]).toBeGreaterThan(1);
+  });
+
+  it("a layout saved with nothing set resets the view to its defaults", () => {
+    useInboxStore.setState({ clientState: { ui: { priorities_view: PLANNING } } } as any);
+    useInboxStore.getState().applyWorkbench(captureWorkbench(createWorkspace(), { path: "/inbox", priorities: {} }));
+    expect(useInboxStore.getState().clientState.ui?.priorities_view).toEqual({});
+  });
+
+  it("a save from before the field leaves the view alone", () => {
+    useInboxStore.setState({ clientState: { ui: { priorities_view: PLANNING } } } as any);
+    useInboxStore.getState().applyWorkbench(captureWorkbench(createWorkspace(), { path: "/inbox" }));
+    expect(useInboxStore.getState().clientState.ui?.priorities_view).toEqual(PLANNING);
+  });
+
+  // The list reads filters from the address while it names any, so staying
+  // on /priorities would keep showing the old filters over the restored pref.
+  it("switching on /priorities drops the address's filters so the restored view shows", () => {
+    const pushed: string[] = [];
+    const nav = { push: (p: string) => { pushed.push(p); } };
+    const snap = captureWorkbench(createWorkspace(), { path: "/priorities", priorities: PLANNING });
+    switchToWorkbench(snap, nav, "/priorities");
+    expect(pushed).toEqual(["/priorities"]);
+
+    pushed.length = 0;
+    switchToWorkbench(captureWorkbench(createWorkspace(), { path: "/priorities" }), nav, "/priorities");
+    expect(pushed).toEqual([]);
+  });
+});

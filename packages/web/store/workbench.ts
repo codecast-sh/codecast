@@ -8,7 +8,8 @@
 //
 // A workbench is a snapshot of the ENTIRE chrome: every slot's occupant kind,
 // presentation and size, plus zen mode, the session panel's chip filter, the
-// sidebar sections pinned open or closed, and (optionally) the surface it
+// sidebar sections pinned open or closed, the /priorities view (grouping,
+// filters, sort and the rest of its toolbar), and (optionally) the surface it
 // belongs on. Applying one restores all of it
 // atomically. Contents stay re-derived — the same rule the ambient workspace
 // persistence follows: a snapshot records that the context edge shows comments,
@@ -82,6 +83,12 @@ export type WorkbenchSnapshot = {
    *  snapshot drops the live pins and hands every section back to its route
    *  default, the same rule the chip follows. */
   navSections?: Record<string, boolean>;
+  /** /priorities' view as the user left it (clientState.ui.priorities_view:
+   *  grouping, Compact, folds, filters, sort, workspaces off, Done/Polish).
+   *  Every save carries it, {} when nothing was set; applying one replaces the
+   *  view whole. Absent only on saves from before this field, which leave the
+   *  view alone rather than wipe settings they never recorded. */
+  priorities?: Record<string, unknown>;
   slots: Partial<Record<SlotId, WorkbenchSlot>>;
 };
 
@@ -107,7 +114,7 @@ function occupantOf(pane: Pane | null): WorkbenchOccupant {
 /** The current chrome, in full — every slot, zen, the surface and the chip. */
 export function captureWorkbench(
   ws: WorkspaceState,
-  opts?: { zen?: boolean; path?: string; filter?: WorkbenchFilter; navSections?: Record<string, boolean> },
+  opts?: { zen?: boolean; path?: string; filter?: WorkbenchFilter; navSections?: Record<string, boolean>; priorities?: Record<string, unknown> },
 ): WorkbenchSnapshot {
   const slots: Partial<Record<SlotId, WorkbenchSlot>> = {};
   for (const id of SLOT_IDS) {
@@ -121,6 +128,7 @@ export function captureWorkbench(
     filter: opts?.filter,
     // An empty pin bag is the same as none — don't grow every snapshot a {}.
     navSections: navSections && Object.keys(navSections).length ? { ...navSections } : undefined,
+    priorities: opts?.priorities ? { ...opts.priorities } : undefined,
     slots,
   };
 }

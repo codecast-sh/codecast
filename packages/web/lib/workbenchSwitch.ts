@@ -43,4 +43,8 @@ export function switchToWorkbench(
   const goes = !!snap.path && !sameSurface(surfaceForPath(snap.path), surfaceForPath(pathname ?? ""));
   useInboxStore.getState().applyWorkbench(snap, id, goes ? snap.path! : pathname);
   if (goes) nav.push(snap.path!);
+  // The priorities list reads its filters from the address while the address
+  // names any (usePriorityFiltersState), so staying on it would keep the old
+  // ones. The bare address reopens the view the layout just restored.
+  else if (snap.priorities && pathname === "/priorities") nav.push("/priorities");
 }
