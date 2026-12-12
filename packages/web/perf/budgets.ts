@@ -269,11 +269,12 @@ await test("priorities-chip", "turning one workspace chip off re-renders none of
     expect({ ...pick(r, ["storeWrites", "convexSubscribes", "priorities", "domNodes"]), keys: r.detail.storeKeys, rendered: renders(r, ROWS) }).toEqual({
       // The pref write (clientState.ui.priorities_view).
       storeWrites: 1, keys: ["clientState"], convexSubscribes: 0,
-      // Clear all, the line saying what narrows the page and the foot saying
-      // what it hides join while a workspace is hidden, and the off chip's × (was 8,400 before the filter bar).
+      // Clear all, the line saying what narrows the page and the off chip's × join while a workspace is hidden (was 8,400 before the filter bar).
       // pl-1156: the helping-on strip (5 lines and "+n more"), the headings' folds and person counts, Collapse all, nested headings' active counts (was 8,521).
       // pl-1154: the Completed timeline's entries outside the hidden workspace (was 8,748).
-      priorities: 80, domNodes: 8906, // ct-108871: Done and Polish milestones hidden until Show turns them on, one toolbar row, quieter headings (was 9,573).
+      // ct-108871: Done and Polish milestones hidden until Show turns them on, one toolbar row, quieter headings (was 9,573).
+      // ct-109432: the hidden workspace's row leaves "Where your messages went" (-59); the hidden-by-filters foot is gone (-10) (was 8,906).
+      priorities: 80, domNodes: 8837,
       // The 80 rows still shown keep every prop (was 80 renders: the link
       // lookups changed whenever the set of shown sessions did). The list
       // renders for the pref write and again for the address (the hidden
