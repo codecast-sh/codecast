@@ -5,7 +5,7 @@ import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router";
 
-// A compose link (a milestone's Start, or any ?compose= link) opens a
+// A compose link (a priority's start, or any ?compose= link) opens a
 // composer holding the link's text. That text is the link's, not the
 // person's: closing the composer untouched, or discarding it, leaves no draft
 // and no stub, however many times React mounts and unmounts the composer on
@@ -41,7 +41,7 @@ afterAll(() => {
   restoreGlobals();
 });
 
-const BRIEF = "pri-57, milestone: Deploy drops the eval job\nPlan: pl-1075";
+const BRIEF = "pri-57: Deploy drops the eval job\nPlan: pl-1075";
 const LINKS = {
   start: `/inbox?compose=${encodeURIComponent(BRIEF)}&priority=pri-57&step=s2&plan=pl-1075`,
   plain: `/inbox?compose=${encodeURIComponent("About in-22 Infrastructure: ")}`,
