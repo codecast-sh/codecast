@@ -111,7 +111,6 @@ export function useComposeLink(active: boolean): void {
     // them only when they are the starter's (linkFromStart, bindStartPlan).
     const start = {
       ...(link.priority ? { priority: link.priority } : {}),
-      ...(link.step ? { priority_step: link.step } : {}),
       ...(link.plan ? { plan: link.plan } : {}),
     };
     st.openCompose(draft || undefined, {
