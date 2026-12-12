@@ -59,7 +59,7 @@ A weekly spawned trigger runs it and iterates. A change to the wording is proven
 - `run.py` and `stats.py` run the scenario ablation, graded in code by `scenarios.py`;
 - `sim.py` runs the multi-agent world (`WORLD=big LEAD_FEED=1` for ten workers with a lead digest).
 
-Every run uses a saved account profile (`--account`), so a machine login switch cannot break it.
+Every run uses a saved account profile (`--account`), so a machine login switch cannot break it. After it, `weekly_checks.py` reads the DM cap (`chat_agent_quota` counts only), the saw-guidance split and exact repeats by sender kind from the same exports, into `checks.json` in the run directory.
 
 **What to watch, and what each number means:**
 
@@ -208,3 +208,17 @@ First week under the policy and the huddle gap (700 messages, 109 agent to agent
 - **Saw-guidance split:** no injection record carries `org`. The CLI change that writes it is still uncommitted in a worktree on the Linux cloud host, with the question to Ashot already asked by the Agent Comms lead.
 - **Exact repeats into the same session: 54 (75).** Line runs sent 32 and flow stations 21 (the role-routine count was a misfile, since Line run sessions carry a role id); one sender was unidentified. The top three texts: "The run is back at this station" (30, above), "The change this session sent to main came back" (17 across 8 tasks) and "CI and an independent reviewer read this session's change" (4).
 - **Next run:** whether noise and idle fall once the CLI release carrying the re-hand change reaches the Line hosts; unplaced messages as the lineage cache fills; the RC area's hub once it is placed.
+
+### 2026-12-08
+
+5,094 messages over Dec 1 to 8 (5,605 the week before), 118 agent to agent and 2 huddle cases read.
+
+- **The Line re-hand fix holds.** CLI 1.1.359 (Dec 5) carried "What brought it back" to the Line hosts by Dec 6. Every re-hand from Dec 7 leads with it (45 of 45), and its exact repeats fell from 30 to 5. Agent noise fell to 4.2% (8.4%), and idle with asked-for results left out to 6.8% (8.4%).
+- **The largest remaining source is the Land gate's answer. It now names the change.** When a person answers a run's gate, the run tells the session that owns the change "Land: Approve merge. The run goes on; this session will hear how it ends." The message names no task or run, so a session with several changes in flight cannot tell the answers apart. 52 were sent this week, and 26 were exact repeats into the same session; the Release Captain worker "Land change requests" received 16 across 9 tasks. It spent four tool calls matching three of them to their runs ("Judging by which runs sent them, they look like sd-5036 and sd-4996. Confirming"). In the sample, 4 of the 8 idle cases and 1 of the 5 noise cases are this notice. One recipient wrote "The approval is for my other change, ct-106388" before the run's end message named it a line later. `gateAnswerMessage` (`packages/cli/src/workflow/subjectStation.ts`) now names the task, or the branch when there is none: "Land: Approve merge on ct-102131." The tests are in `subjectStation.e2e.test.ts`.
+- **Run-end notices quoted a code fence.** 105 of 189 read "is over: Merged. ``` Nothing more is waiting", because the last station's output ended in a fenced block and `runEndMessage` takes its last line. Fenced blocks are now skipped, with a test in `runsCli.test.ts`. Both fixes reach the hosts with the next CLI release.
+- **The rest of the table:** changed recipient 69%, peer share 4.8%, and out-of-line direction followed 81%. The directing cases are flows sending CI or review results back to the session that ran them, rulings inside the RC area, a role answering a simulator question, and one peer relaying Ashot's own "hot fix now". There is no peer steering and no wording change. Hub share with own workers' reports left out fell to 32.5% (42.1%). 1,098 messages (22%) are unplaced (1,380), still mostly the RC area's pre-Nov 16 sessions. Huddle: 78 unnamed chunks, 1 (1.4%) inside the gap, 0 of 2 read were noise.
+- **DM cap:** 8 runs reached a cap across 8 DMs and 7 posters: 2 at 30 lines (0 last week) and 6 at 5 roots. In 5 of them no person had ever written in the DM. In the other 3 the person's last line was 10, 130 and 156 hours before, so none was within the hour.
+- **Saw-guidance split:** no injection record carries `org`. `stableContext.ts` still writes only mode, global, injected_at and items.
+- **Exact repeats into the same session: 67 (54).** By sender: flow stations 57, Line 5, other 5. The top texts are "Land: Approve merge" (26, above), "The change this session sent to main came back" (19 across 9 tasks; 17 across 8 last week), and the Line re-hand (5).
+- **Next run:** Land answers once the release reaches the hosts; whether "came back" repeats are the same findings sent twice; unplaced messages.
+
