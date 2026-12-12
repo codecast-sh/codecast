@@ -39,6 +39,7 @@ const CLASSIFIED: Record<string, Kind> = {
   "workflow_runs.ts:openDecisionOf": { handles: "a run's station card is never the priority card" },
   "workflow_runs.ts:withdrawOpenGate": { handles: "a run that ends never withdraws the card" },
   "lib/gateChoices.ts:standingCard": { handles: "a station's standing card is never the priority card" },
+  "lib/gateReask.ts:previousGateAnswer": { ignores: "reads only cards bound to a run's gate (gate_node_id and workflow_run_id), which a priority card never is" },
   "lib/taskVerdicts.ts:personAnswersIn": { handles: "an answered card is no verdict on the session's work" },
   "lib/decisionTeam.ts:restampDecisionTeams": { handles: "a card is routed by its workspace, not its session's team" },
   "lib/decisionPush.ts:releaseDecisionPushes": { ignores: "a card is silent: it never pushes" },
