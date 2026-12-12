@@ -335,7 +335,7 @@ describe("what the pass never re-tiers", () => {
 });
 
 describe("workers", () => {
-  test("a session another session started never reaches the pass, unless a person took it over; a fork is the person's own", async () => {
+  test("a session another session started, or a Task-tool subagent, never reaches the pass, unless a person took it over; a fork is the person's own", async () => {
     const w = await world();
     const sub = (session_id: string, over: Record<string, unknown>) => w.t.run(async (ctx) => {
       const id = await ctx.db.insert("conversations", {
@@ -347,9 +347,10 @@ describe("workers", () => {
     const worker = await sub("jx7wrk", {});
     const taken = await sub("jx7took", { parent_released_at: 1 });
     const fork = await sub("jx7fork", { parent_message_uuid: "u-1" });
-    for (const [i, id] of [worker, taken, fork].entries()) {
+    const subagent = await sub("jx7task", { parent_message_uuid: "u-2", is_subagent: true });
+    for (const [i, id] of [worker, taken, fork, subagent].entries()) {
       await w.typed(id);
-      await w.send(w.ana, id, w.now - (3 - i) * H, `work ${i}`);
+      await w.send(w.ana, id, w.now - (4 - i) * H, `work ${i}`);
     }
     const { input } = await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team });
     expect(input.sessions.map((s: any) => s.id).sort()).toEqual(["jx7fork", "jx7took"]);
