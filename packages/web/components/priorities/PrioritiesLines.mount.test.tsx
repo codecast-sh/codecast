@@ -21,7 +21,7 @@ const { useInboxStore } = await import("../../store/inboxStore");
 const { default: PrioritiesPage } = await import("./PrioritiesPage");
 const { default: PrioritiesRoute } = await import("../../app/priorities/page");
 const { LIST_ITEMS } = await import("../../lib/priorityList");
-const { HISTORY, HOUR, NOW, ROWS, block, itemIds, listOf, mount, plan, row, seedNeedsYou, sess, states, task, view } = await import("../../test-helpers/prioritiesList");
+const { DAY, HISTORY, HOUR, NOW, ROWS, block, itemIds, listOf, mount, plan, row, seedNeedsYou, sess, states, task, view } = await import("../../test-helpers/prioritiesList");
 
 const line = (b: Element, shortId: string) => b.querySelector(`li[data-item="${shortId}"]`) as HTMLElement;
 const href = (b: Element, shortId: string) => line(b, shortId).querySelector("[data-item-link]")!.getAttribute("href");
@@ -116,8 +116,9 @@ test("one fold line: \"2 done, 3 low priority\"; each count opens its own list, 
     task("ct-5802", "Medium polish", "open", "medium", { last_active_at: NOW - HOUR }),
     task("ct-5803", "Low polish", "open", "low", { last_active_at: NOW - 3 * HOUR }),
     task("ct-5804", "Medium in flight", "in_progress", "medium"),
-    task("ct-5805", "Done a day ago", "done", "medium", { last_active_at: NOW - 24 * HOUR }),
-    task("ct-5806", "Done just now", "done", "high", { last_active_at: NOW - 60_000 }),
+    // Done items list newest first by the age their line shows, a task's making.
+    task("ct-5805", "Made a week ago", "done", "medium", { last_active_at: NOW - 24 * HOUR, created_at: NOW - 7 * DAY }),
+    task("ct-5806", "Made this morning", "done", "high", { last_active_at: NOW - 60_000, created_at: NOW - 3 * HOUR }),
   ]);
   const unseed = seedNeedsYou("ask58");
   const page = await mount(view({ rows: [r] }));
@@ -257,8 +258,9 @@ test("the list draws a row's first LIST_ITEMS open items, then \"N more\" to the
     expect(itemIds(block(page.container, "pri-53"))).toHaveLength(5);
     expect(block(page.container, "pri-53").querySelector("[data-items-more]")).toBeNull();
     // The fixtures' ship flow: six open (the plan among them) and one closed session; "more" counts only open ones.
+    // Within a state, newest first by the age each line shows: the plan's activity (3h) before ct-201's making (4d).
     const ship = block(page.container, "pri-2");
-    expect(itemIds(ship)).toEqual(["jx7driv", "jx7revi", "ct-201", "pl-1075", "ct-202"]);
+    expect(itemIds(ship)).toEqual(["jx7driv", "jx7revi", "pl-1075", "ct-201", "ct-202"]);
     expect(ship.querySelector("[data-items-more]")!.textContent).toBe("1 more");
     expect(doneToggle(ship)!.textContent).toBe("1 done");
   } finally {
