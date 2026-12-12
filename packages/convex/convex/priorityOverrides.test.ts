@@ -25,6 +25,9 @@ const run = async (w: World) => {
 /** Lands after the last pass, just under its cursor: the overlap reads it (LATE_MARGIN_MS, OVERLAP_MS). */
 const late = () => Date.now() - 7 * 60_000;
 const byShort = async (w: World, short_id: string) => (await w.priorities()).find((p: any) => p.short_id === short_id)!;
+const plan = (over: Record<string, unknown>) => ({ creates: [], updates: [], merges: [], sessions: [], unmap: [], notes: [], rewritten: [], ...over });
+const apply = (w: World, over: Record<string, unknown>) =>
+  w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m", plan: plan(over) });
 
 const steps = [
   { key: "s1", title: "Grader faults under 10%", tier: "critical", refs: [{ kind: "session", id: "jx7team" }] },
@@ -32,7 +35,7 @@ const steps = [
   { key: "s3", title: "Docs", tier: "polish", refs: [] },
 ];
 
-/** Ana's first pass: pri-1 with three milestones, holding jx7team. */
+/** Ana's first pass: pri-1, holding jx7team. */
 async function seeded() {
   const w = await world();
   await w.send(w.ana, w.teamConv, w.now - 3 * H, "get grader faults under ten percent");
@@ -41,65 +44,20 @@ async function seeded() {
   return w;
 }
 
-describe("milestone overrides survive the next pass", () => {
-  test("done, rename, tier and drop hold against a reply that undoes each, and a dropped one is not recreated under a near name", async () => {
-    const w = await seeded();
-    const me = as(w, w.ana);
-    await me.mutation(pri.setStepDone, { short_id: "pri-1", step_key: "s1", done: true });
-    await me.mutation(pri.renameStep, { short_id: "pri-1", step_key: "s2", title: "Grader live in prod" });
-    await me.mutation(pri.setStepTier, { short_id: "pri-1", step_key: "s2", tier: "polish" });
-    await me.mutation(pri.dropStep, { short_id: "pri-1", step_key: "s3" });
+/** An open high task of Ana's in the team workspace (critical: it holds a priority that links it). */
+const openTask = (w: World, short_id: string) => w.t.run((ctx) => ctx.db.insert("tasks", {
+  user_id: w.ana, team_id: w.acme, workspace: w.team, short_id, title: short_id, task_type: "task", priority: "high", source: "human", status: "open", created_at: 1, updated_at: 1,
+} as any));
 
-    await w.send(w.ana, w.teamConv, late(), "grader still flaky");
-    model.reply = (prompt) => {
-      expect(prompt).toContain("pri-1/s1 [critical] Grader faults under 10% · done (set by the person)");
-      expect(prompt).toContain("pri-1/s2 [polish, set by the person] Grader live in prod (title set by the person)");
-      expect(prompt).toContain('Dropped by the person (never propose again, under any name): pri-1/s3 "Docs"');
-      return JSON.stringify({
-        priorities: [proposal({
-          short_id: "pri-1",
-          steps: [
-            { key: "s1", title: "Grader faults under 10%", tier: "critical", refs: [{ kind: "session", id: "jx7team" }], done_judged: false },
-            { key: "s2", title: "Ship the grader", tier: "critical", refs: [] },
-            { key: "s3", title: "Docs", tier: "polish", refs: [] },
-            { title: "Update docs", tier: "polish", refs: [] },
-          ],
-        })],
-        unassigned: [],
-      });
-    };
-    await run(w);
-
-    const after = await byShort(w, "pri-1");
-    const s = (key: string) => after.steps.find((x: any) => x.key === key);
-    expect(s("s1")).toMatchObject({ done: true, done_set_by: "person" });
-    expect(s("s2")).toMatchObject({ title: "Grader live in prod", title_set_by: "person", tier: "polish", tier_set_by: "person" });
-    expect(s("s3")).toMatchObject({ title: "Docs", dropped: true });
-    expect(after.steps.filter((x: any) => /docs/i.test(x.title))).toHaveLength(1);
-
-    // Reads never show the tombstone; the counts leave it out.
-    const shown = await me.query(pri.show, { short_id: "pri-1" });
-    expect(shown.steps.map((x: any) => x.key)).toEqual(["s1", "s2"]);
-    expect(shown.counts).toEqual({ critical_done: 1, critical_total: 1 });
-    await expect(me.mutation(pri.renameStep, { short_id: "pri-1", step_key: "s3", title: "Back" })).rejects.toThrow("pri-1 has no milestone s3; its milestones: s1, s2");
-    // A session on the dropped milestone shows the priority's line, not the tombstone's title.
-    await w.t.run((ctx) => ctx.db.patch(w.teamConv, { priority_step_key: "s3" }));
-    expect(await me.query(pri.pinLine, { conversation_id: w.teamConv })).not.toHaveProperty("step_title");
-  });
-
-  test("not done, set by the person, holds even when the step's task closes", async () => {
-    const w = await seeded();
-    await w.t.run(async (ctx) => {
-      await ctx.db.insert("tasks", { user_id: w.ana, team_id: w.acme, workspace: w.team, short_id: "ct-9", title: "Grader", task_type: "task", priority: "medium", source: "human", status: "done", created_from_conversation: w.teamConv, created_at: 1, updated_at: 1 } as any);
-      const p = (await ctx.db.query("priorities").collect())[0];
-      await ctx.db.patch(p._id, { steps: p.steps.map((s) => (s.key === "s2" ? { ...s, refs: [{ kind: "task" as const, id: "ct-9" }] } : s)) });
-    });
-    await as(w, w.ana).mutation(pri.setStepDone, { short_id: "pri-1", step_key: "s2", done: false });
-    await w.send(w.ana, w.teamConv, late(), "more");
-    model.reply = () => JSON.stringify({ priorities: [], unassigned: [] });
-    await run(w);
-    expect((await byShort(w, "pri-1")).steps.find((x: any) => x.key === "s2")).toMatchObject({ done: false, done_set_by: "person" });
-  });
+/** pri-2 "Auth", inserted straight (no pass), linking ct-20. */
+const insertAuth = (w: World, fields: Record<string, unknown> = {}) => w.t.run(async (ctx) => {
+  await ctx.db.insert("tasks", {
+    user_id: w.ana, team_id: w.acme, workspace: w.team, short_id: "ct-20", title: "Auth rewrite", task_type: "task", priority: "high", source: "human", status: "open", created_at: 1, updated_at: 1,
+  } as any);
+  return ctx.db.insert("priorities", {
+    user_id: w.ana, workspace: w.team, short_id: "pri-2", title: "Auth", summary: "", status: "active", ai_rank: 2, refs: [{ kind: "task", id: "ct-20", by: "pass" }],
+    first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1, session_count: 0, ...fields,
+  } as any);
 });
 
 describe("priority overrides survive the next pass", () => {
@@ -120,26 +78,31 @@ describe("priority overrides survive the next pass", () => {
     expect(await as(w, w.ana).mutation(pri.restore, { short_id: "pri-1" })).toMatchObject({ status: "active", status_set_by: "pass" });
   });
 
-  test("a merge by the person carries milestones, sessions and corrections, and the pass does not bring it back", async () => {
+  test("a merge by the person carries its links, sessions and corrections, and the pass does not bring it back", async () => {
     const w = await seeded();
     await w.send(w.ana, w.oldConv, late(), "other work");
-    model.reply = () => JSON.stringify({ priorities: [proposal({ title: "Second", steps: [{ title: "Other", tier: "critical", refs: [] }], sessions: [{ session: "jx7old", step: "Other" }] })], unassigned: [] });
+    model.reply = () => JSON.stringify({ priorities: [proposal({ title: "Second", steps: [{ title: "Other", tier: "critical", refs: [] }], sessions: [{ session: "jx7old" }] })], unassigned: [] });
     await run(w);
+    await openTask(w, "ct-9");
+    await w.t.run(async (ctx) => {
+      const p2 = (await ctx.db.query("priorities").collect()).find((p) => p.short_id === "pri-2")!;
+      await ctx.db.patch(p2._id, { refs: [{ kind: "task", id: "ct-9", by: "pass" }] });
+    });
     const me = as(w, w.ana);
-    await me.mutation(pri.correct, { short_id: "pri-2", step_key: "s1", text: "This is part of the grader work" });
+    await me.mutation(pri.correct, { short_id: "pri-2", text: "This is part of the grader work" });
     const into = await me.mutation(pri.merge, { short_id: "pri-2", into: "pri-1" });
-    expect(into.steps.map((s: any) => [s.key, s.title])).toEqual([["s1", "Grader faults under 10%"], ["s2", "Ship the grader"], ["s3", "Docs"], ["s4", "Other"]]);
-    expect(await w.conversation(w.oldConv)).toMatchObject({ priority_id: into._id, priority_step_key: "s4" });
+    // The absorbed priority's task is the survivor's now, and holds it open.
+    expect(await byShort(w, "pri-1")).toMatchObject({ refs: [{ kind: "task", id: "ct-9", by: "pass" }], status: "active", critical_done: 0, critical_total: 1 });
+    expect(await w.conversation(w.oldConv)).toMatchObject({ priority_id: into._id });
     expect(await byShort(w, "pri-2")).toMatchObject({ status: "merged", status_set_by: "person", merged_into: into._id });
     const shown = await me.query(pri.show, { short_id: "pri-1" });
-    expect(shown.corrections).toMatchObject([{ step_key: "s4", text: "This is part of the grader work", status: "pending" }]);
+    expect(shown.items.filter((i: any) => i.kind === "task").map((i: any) => i.short_id)).toEqual(["ct-9"]);
+    expect(shown.counts).toEqual({ critical_done: 0, critical_total: 1 });
+    expect(shown.corrections).toMatchObject([{ text: "This is part of the grader work", status: "pending" }]);
     expect(await me.query(pri.show, { short_id: "pri-2" })).toBeNull();
 
     // A pass that read before the merge and still names pri-2 writes nothing to it.
-    const counts = await w.t.mutation(pass.applyPlan, {
-      user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m",
-      plan: { creates: [], updates: [{ short_id: "pri-2", patch: { status: "active", title: "Back" } }], merges: [], sessions: [{ session: "jx7old", priority: "pri-2", step_key: null }], unmap: [], notes: [], rewritten: [] },
-    });
+    const counts = await apply(w, { updates: [{ short_id: "pri-2", patch: { status: "active", title: "Back" } }], sessions: [{ session: "jx7old", priority: "pri-2", step_key: null }] });
     expect(counts).toMatchObject({ updated: 0, mapped_sessions: 0 });
     expect(await byShort(w, "pri-2")).toMatchObject({ status: "merged", title: "Second" });
     expect((await w.conversation(w.oldConv))?.priority_id).toBe(into._id);
@@ -197,179 +160,51 @@ describe("a priority's title the person set", () => {
   });
 });
 
-describe("a person's merge while a pass reads", () => {
-  test("the stale plan keeps the milestones the merge carried in, and its own new step takes the next key", async () => {
-    const w = await seeded();
-    await w.send(w.ana, w.oldConv, late(), "other work");
-    model.reply = () => JSON.stringify({ priorities: [proposal({ title: "Second", steps: [{ title: "Judge rollout", tier: "critical", refs: [] }], sessions: [{ session: "jx7old", step: "Judge rollout" }] })], unassigned: [] });
-    await run(w);
-    // The pass reads pri-1 as s1..s3; meanwhile the person merges pri-2 into it, which carries its step in as s4.
-    const before = await byShort(w, "pri-1");
-    await as(w, w.ana).mutation(pri.merge, { short_id: "pri-2", into: "pri-1" });
-    const passStep = (key: string, title: string) => ({ key, title, tier: "critical", tier_set_by: "pass", refs: [], done: false });
-    await w.t.mutation(pass.applyPlan, {
-      user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m",
-      plan: {
-        creates: [],
-        updates: [{ short_id: "pri-1", seen_steps: before.steps.map((s: any) => s.key), patch: { steps: [...before.steps, passStep("s4", "Fresh work")] } }],
-        merges: [], sessions: [{ session: "jx7team", priority: "pri-1", step_key: "s4" }], unmap: [], notes: [], rewritten: [],
-      },
-    });
-    const after = await byShort(w, "pri-1");
-    expect(after.steps.map((s: any) => [s.key, s.title])).toEqual([["s1", "Grader faults under 10%"], ["s2", "Ship the grader"], ["s3", "Docs"], ["s5", "Fresh work"], ["s4", "Judge rollout"]]);
-    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_step_key: "s5" });
-    expect(await w.conversation(w.oldConv)).toMatchObject({ priority_id: after._id, priority_step_key: "s4" });
-  });
-});
-
-describe("a milestone holding a session the person placed survives the pass", () => {
-  test("the person moves a session onto s3; the next plan leaves s3 out; s3 stays with the session on it", async () => {
-    const w = await seeded();
-    await as(w, w.ana).mutation(pri.moveSession, { session: "jx7old", short_id: "pri-1", step_key: "s3" });
-    await w.send(w.ana, w.teamConv, late(), "grader again");
-    // The reply keeps s1 and s2 and says nothing of s3.
-    model.reply = () => JSON.stringify({ priorities: [proposal({ short_id: "pri-1", steps: steps.slice(0, 2) })], unassigned: [] });
-    await run(w);
-    const p1 = await byShort(w, "pri-1");
-    expect(p1.steps.filter((s: any) => !s.dropped).map((s: any) => s.key)).toEqual(["s1", "s2", "s3"]);
-    expect(await w.conversation(w.oldConv)).toMatchObject({ priority_id: p1._id, priority_step_key: "s3", priority_set_by: "person" });
-
-    // A stale plan written straight to applyPlan without s3 is held the same way.
-    await w.t.mutation(pass.applyPlan, {
-      user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m",
-      plan: { creates: [], updates: [{ short_id: "pri-1", patch: { steps: p1.steps.filter((s: any) => s.key !== "s3") } }], merges: [], sessions: [], unmap: [], notes: [], rewritten: [] },
-    });
-    expect((await byShort(w, "pri-1")).steps.map((s: any) => s.key)).toContain("s3");
-    expect((await w.conversation(w.oldConv))?.priority_step_key).toBe("s3");
-  });
-});
-
-
-describe("milestone keys from before the mark", () => {
-  test("a priority with no mark takes it from its milestones and its sessions' keys the first time it is written; a new key past a session's old one", async () => {
-    const w = await seeded();
-    const p1 = await byShort(w, "pri-1");
-    // Written before the mark: a session still holds s5, from a milestone since removed.
-    await w.t.run(async (ctx) => {
-      await ctx.db.patch(p1._id, { step_key_max: undefined } as any);
-      await ctx.db.patch(w.oldConv, { priority_id: p1._id, priority_step_key: "s5" } as any);
-    });
-    const fresh = { key: "s5", title: "Grader in CI", tier: "critical", tier_set_by: "pass", refs: [], done: false };
-    await w.t.mutation(pass.applyPlan, {
-      user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m",
-      plan: { creates: [], updates: [{ short_id: "pri-1", seen_steps: p1.steps.map((s: any) => s.key), patch: { steps: [...p1.steps, fresh] } }], merges: [], sessions: [{ session: "jx7team", priority: "pri-1", step_key: "s5" }], unmap: [], notes: [], rewritten: [] },
-    });
-    const after = await byShort(w, "pri-1");
-    expect(after.steps.find((s: any) => s.title === "Grader in CI")?.key).toBe("s6");
-    expect(after.step_key_max).toBe(6);
-    // The session the plan put on the new milestone follows its new key.
-    expect((await w.conversation(w.teamConv))?.priority_step_key).toBe("s6");
-  });
-
-  test("a plan that removes a milestone clears it from every session on it, and a dangling key on a pass-mapped one", async () => {
-    const w = await seeded();
-    const p1 = await byShort(w, "pri-1");
-    await w.t.run(async (ctx) => {
-      await ctx.db.patch(w.teamConv, { priority_id: p1._id, priority_step_key: "s2", priority_set_by: undefined } as any);
-      await ctx.db.patch(w.oldConv, { priority_id: p1._id, priority_step_key: "s9", priority_set_by: undefined } as any);
-    });
-    await w.t.mutation(pass.applyPlan, {
-      user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m",
-      plan: { creates: [], updates: [{ short_id: "pri-1", patch: { steps: p1.steps.filter((s: any) => s.key !== "s2") } }], merges: [], sessions: [], unmap: [], notes: [], rewritten: [] },
-    });
-    for (const id of [w.teamConv, w.oldConv]) {
-      const conv = await w.conversation(id);
-      expect(conv?.priority_id).toBe(p1._id);
-      expect(conv?.priority_step_key).toBeUndefined();
-    }
-  });
-});
-
-describe("milestone keys are never reused", () => {
-  test("the pass removes s3; its next new milestone is s4, not s3 again", async () => {
-    const w = await seeded();
-    await w.send(w.ana, w.teamConv, late(), "grader again");
-    model.reply = () => JSON.stringify({ priorities: [proposal({ short_id: "pri-1", steps: steps.slice(0, 2) })], unassigned: [] });
-    await run(w);
-    const after = await byShort(w, "pri-1");
-    expect([after.steps.map((s: any) => s.key), after.step_key_max]).toEqual([["s1", "s2"], 3]);
-    await w.send(w.ana, w.teamConv, late(), "grader in CI");
-    model.reply = () => JSON.stringify({ priorities: [proposal({ short_id: "pri-1", steps: [...steps.slice(0, 2), { title: "Grader in CI", tier: "critical", refs: [] }] })], unassigned: [] });
-    await run(w);
-    const latest = await byShort(w, "pri-1");
-    expect(latest.steps.map((s: any) => [s.key, s.title])).toEqual([["s1", steps[0].title], ["s2", steps[1].title], ["s4", "Grader in CI"]]);
-    expect(latest.step_key_max).toBe(4);
-  });
-});
-
-describe("a pass merge keeps a placed session's milestone", () => {
-  test("the person places a session on pri-2/s1 \"Ship the auth rewrite\"; the pass merges pri-2 into pri-1 without repeating it; the session lands on the survivor's carried milestone", async () => {
+describe("a pass merge", () => {
+  test("the person places a session on pri-2; the pass merges pri-2 into pri-1 without naming it; the session lands on the survivor, still the person's", async () => {
     const w = await seeded();
     await w.send(w.ana, w.oldConv, late(), "auth rewrite");
     model.reply = () => JSON.stringify({ priorities: [proposal({ title: "Auth", steps: [{ title: "Ship the auth rewrite", tier: "critical", refs: [] }], sessions: [] })], unassigned: [] });
     await run(w);
-    await as(w, w.ana).mutation(pri.moveSession, { session: "jx7old", short_id: "pri-2", step_key: "s1" });
+    await as(w, w.ana).mutation(pri.moveSession, { session: "jx7old", short_id: "pri-2" });
 
     await w.send(w.ana, w.teamConv, late(), "grader and auth together");
     model.reply = () => JSON.stringify({ priorities: [proposal({ short_id: "pri-1", steps, merges: ["pri-2"] })], unassigned: [] });
     await run(w);
     expect(await byShort(w, "pri-2")).toMatchObject({ status: "merged" });
     const survivor = await byShort(w, "pri-1");
-    const carried = survivor.steps.find((s: any) => s.title === "Ship the auth rewrite" && !s.dropped);
-    expect(carried).toBeDefined();
-    expect(await w.conversation(w.oldConv)).toMatchObject({ priority_id: survivor._id, priority_step_key: carried.key, priority_set_by: "person" });
+    expect(await w.conversation(w.oldConv)).toMatchObject({ priority_id: survivor._id, priority_set_by: "person" });
+    expect((await w.conversation(w.oldConv))?.priority_step_key).toBeUndefined();
   });
-});
 
-describe("a pass merge carries the absorbed priority's drops as they are now", () => {
-  test("a milestone the person drops after the plan's input was read is still a tombstone on the survivor", async () => {
+  test("a placed session older than the newest eight the plan saw goes to the survivor too, still the person's", async () => {
     const w = await seeded();
-    await w.t.run((ctx) => ctx.db.insert("priorities", {
-      user_id: w.ana, workspace: w.team, short_id: "pri-2", title: "Auth", summary: "", status: "active", ai_rank: 2,
-      steps: [{ key: "s1", title: "Auth rewrite", tier: "critical", tier_set_by: "pass", refs: [], done: false }],
-      first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1, session_count: 0,
-    } as any));
-    // The plan was made while pri-2/s1 was live; the person drops it before it lands.
-    await as(w, w.ana).mutation(pri.dropStep, { short_id: "pri-2", step_key: "s1" });
-    await w.t.mutation(pass.applyPlan, {
-      user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m",
-      plan: { creates: [], updates: [], merges: [{ short_id: "pri-2", merged_into: "pri-1", step_keys: {} }], sessions: [], unmap: [], notes: [], rewritten: [] },
-    });
-    const survivor = await byShort(w, "pri-1");
-    expect(survivor.steps.filter((s: any) => s.dropped).map((s: any) => [s.key, s.title])).toEqual([["s4", "Auth rewrite"]]);
-    // Its key is spent like any other.
-    expect(survivor.step_key_max).toBe(4);
-  });
-});
-
-describe("a pass merge reads the absorbed priority's sessions itself", () => {
-  test("a placed session older than the newest eight the plan saw keeps its milestone: the survivor gains it", async () => {
-    const w = await seeded();
-    const pri2 = await w.t.run(async (ctx) => {
+    await w.t.run(async (ctx) => {
       const id = await ctx.db.insert("priorities", {
-        user_id: w.ana, workspace: w.team, short_id: "pri-2", title: "Auth", summary: "", status: "active", ai_rank: 2,
-        steps: [{ key: "s1", title: "Auth rewrite", tier: "critical", tier_set_by: "pass", refs: [], done: false }],
+        user_id: w.ana, workspace: w.team, short_id: "pri-2", title: "Auth", summary: "", status: "active", ai_rank: 2, refs: [],
         first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1, session_count: 10,
       } as any);
       for (let i = 0; i < 10; i++) {
         await ctx.db.insert("conversations", {
           user_id: w.ana, agent_type: "claude_code", session_id: `jx7a${i}`, short_id: `jx7a${i}`, title: `a${i}`, team_id: w.acme, is_private: false, team_visibility: "full",
-          started_at: 1, updated_at: 1 + i, message_count: 3, status: "active", priority_id: id, ...(i === 0 ? { priority_step_key: "s1", priority_set_by: "person" } : {}),
+          started_at: 1, updated_at: 1 + i, message_count: 3, status: "active", priority_id: id, ...(i === 0 ? { priority_set_by: "person" } : {}),
         } as any);
       }
-      return id;
     });
-    // The plan saw the newest eight, none on s1: it maps no step.
-    await w.t.mutation(pass.applyPlan, {
-      user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m",
-      plan: { creates: [], updates: [], merges: [{ short_id: "pri-2", merged_into: "pri-1", step_keys: {} }], sessions: [], unmap: [], notes: [], rewritten: [] },
-    });
+    // The plan saw the newest eight and names none of them.
+    await apply(w, { merges: [{ short_id: "pri-2", merged_into: "pri-1", step_keys: {} }] });
     const survivor = await byShort(w, "pri-1");
-    const carried = survivor.steps.find((s: any) => s.title === "Auth rewrite");
-    expect([carried?.key, !!carried?.dropped]).toEqual(["s4", false]);
     const placed = await w.t.run(async (ctx) => (await ctx.db.query("conversations").withIndex("by_short_id", (q) => q.eq("short_id", "jx7a0")).first())!);
-    expect(placed).toMatchObject({ priority_id: survivor._id, priority_step_key: "s4", priority_set_by: "person" });
-    void pri2;
+    expect(placed).toMatchObject({ priority_id: survivor._id, priority_set_by: "person" });
+    expect(survivor.session_count).toBe(11);
+  });
+
+  test("the survivor takes the absorbed priority's task links, as a person's merge does", async () => {
+    const w = await seeded();
+    await insertAuth(w);
+    await apply(w, { merges: [{ short_id: "pri-2", merged_into: "pri-1", step_keys: {} }] });
+    expect(await byShort(w, "pri-2")).toMatchObject({ status: "merged" });
+    expect(await byShort(w, "pri-1")).toMatchObject({ refs: [{ kind: "task", id: "ct-20", by: "pass" }], critical_total: 1 });
   });
 });
 
@@ -383,10 +218,11 @@ describe("session overrides survive the next pass", () => {
     const p1 = await byShort(w, "pri-1");
     const p2 = await byShort(w, "pri-2");
 
-    // jx7team moves from pri-1 to pri-2's s1; jx7old is "not this" for pri-2.
+    // jx7team moves from pri-1 to pri-2; jx7old is "not this" for pri-2. A step key an older client still sends is ignored.
     await me.mutation(pri.moveSession, { session: "jx7team", short_id: "pri-2", step_key: "s1" });
     await me.mutation(pri.sessionNotThis, { session: "jx7old" });
-    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: p2._id, priority_step_key: "s1", priority_set_by: "person" });
+    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: p2._id, priority_set_by: "person" });
+    expect((await w.conversation(w.teamConv))?.priority_step_key).toBeUndefined();
     const old = await w.conversation(w.oldConv);
     expect(old?.priority_id).toBeUndefined();
     expect(old?.priority_not).toEqual([p2._id]);
@@ -395,7 +231,7 @@ describe("session overrides survive the next pass", () => {
     await w.send(w.ana, w.teamConv, late(), "grader again");
     await w.send(w.ana, w.oldConv, late(), "other again");
     model.reply = (prompt) => {
-      expect(prompt).toContain("Placed by the person on pri-2/s1: it stays there.");
+      expect(prompt).toContain("Placed by the person on pri-2: it stays there.");
       expect(prompt).toContain("Not part of pri-2 (the person said).");
       return JSON.stringify({
         priorities: [
@@ -406,7 +242,7 @@ describe("session overrides survive the next pass", () => {
       });
     };
     await run(w);
-    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: p2._id, priority_step_key: "s1", priority_set_by: "person" });
+    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: p2._id, priority_set_by: "person" });
     expect((await w.conversation(w.oldConv))?.priority_id).toBeUndefined();
 
     // Another priority may still take the not-this session.
@@ -424,53 +260,39 @@ describe("session overrides survive the next pass", () => {
     const w = await seeded();
     const me = as(w, w.ana);
     // jx7mine is a private, personal session; pri-1 is the team's.
-    await me.mutation(pri.moveSession, { session: "jx7mine", short_id: "pri-1", step_key: "s2" });
-    expect(await w.conversation(w.personalConv)).toMatchObject({ priority_step_key: "s2", priority_set_by: "person", priority_across: true });
+    await me.mutation(pri.moveSession, { session: "jx7mine", short_id: "pri-1" });
+    expect(await w.conversation(w.personalConv)).toMatchObject({ priority_set_by: "person", priority_across: true });
     await w.send(w.ana, w.teamConv, late(), "more grader work");
     await run(w);
     const p1 = await byShort(w, "pri-1");
-    expect(await w.conversation(w.personalConv)).toMatchObject({ priority_id: p1._id, priority_step_key: "s2", priority_across: true });
+    expect(await w.conversation(w.personalConv)).toMatchObject({ priority_id: p1._id, priority_set_by: "person", priority_across: true });
     // Moved back to a priority in its own workspace, it is no longer across.
     await w.t.run(async (ctx: any) => {
       await ctx.db.insert("priorities", {
-        user_id: w.ana, workspace: `user:${w.ana}`, short_id: "pri-90", title: "Laptop", summary: "", status: "active", ai_rank: 1,
-        steps: [{ key: "s1", title: "Find the leak", tier: "critical", tier_set_by: "pass", refs: [], done: false }],
+        user_id: w.ana, workspace: `user:${w.ana}`, short_id: "pri-90", title: "Laptop", summary: "", status: "active", ai_rank: 1, refs: [],
         first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1, session_count: 0,
       } as any);
     });
-    await me.mutation(pri.moveSession, { session: "jx7mine", short_id: "pri-90", step_key: "s1" });
+    await me.mutation(pri.moveSession, { session: "jx7mine", short_id: "pri-90" });
     expect((await w.conversation(w.personalConv))?.priority_across).toBeUndefined();
   });
 
   test("applyPlan refuses every change to what the person set, whatever the plan says", async () => {
     const w = await seeded();
     const me = as(w, w.ana);
-    await me.mutation(pri.setStepDone, { short_id: "pri-1", step_key: "s1", done: true });
-    await me.mutation(pri.renameStep, { short_id: "pri-1", step_key: "s2", title: "Mine" });
-    await me.mutation(pri.dropStep, { short_id: "pri-1", step_key: "s3" });
-    await me.mutation(pri.moveSession, { session: "jx7team", short_id: "pri-1", step_key: "s2" });
+    await me.mutation(pri.renameTitle, { short_id: "pri-1", title: "Mine" });
+    await me.mutation(pri.moveSession, { session: "jx7team", short_id: "pri-1" });
     await me.mutation(pri.markDone, { short_id: "pri-1" });
     const before = await byShort(w, "pri-1");
 
-    const pass_step = (key: string, title: string) => ({ key, title, tier: "critical", tier_set_by: "pass", refs: [], done: false });
-    await w.t.mutation(pass.applyPlan, {
-      user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m",
-      plan: {
-        creates: [],
-        updates: [{ short_id: "pri-1", patch: { status: "active", ai_rank: 1, steps: [pass_step("s1", "Grader faults under 10%"), pass_step("s2", "Theirs"), pass_step("s3", "Docs"), pass_step("s4", "Docs") ] } }],
-        merges: [], sessions: [{ session: "jx7team", priority: "pri-1", step_key: "s1" }], unmap: ["jx7team"], notes: [], rewritten: [],
-      },
+    await apply(w, {
+      updates: [{ short_id: "pri-1", patch: { status: "active", ai_rank: 1, title: "Theirs", done_at: null } }],
+      sessions: [{ session: "jx7team", priority: "pri-1", step_key: "s1" }], unmap: ["jx7team"],
     });
     const after = await byShort(w, "pri-1");
-    expect(after.status).toBe("done");
+    expect(after).toMatchObject({ status: "done", status_set_by: "person", title: "Mine", title_set_by: "person", done_at: before.done_at });
     expect(after.ai_rank).toBeUndefined();
-    expect(after.steps).toEqual([
-      // The person's done keeps its refs too: the plan's would hand its state back to them.
-      { ...pass_step("s1", "Grader faults under 10%"), refs: before.steps[0].refs, done: true, done_at: before.steps[0].done_at, done_set_by: "person" },
-      { ...pass_step("s2", "Mine"), title_set_by: "person" },
-      before.steps[2],
-    ]);
-    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_step_key: "s2", priority_set_by: "person" });
+    expect(await w.conversation(w.teamConv)).toMatchObject({ priority_id: after._id, priority_set_by: "person" });
   });
 });
 
@@ -478,8 +300,10 @@ describe("corrections", () => {
   test("a correction shows pending, reaches the next pass's prompt, turns applied when it succeeds, and stays in every later prompt until deleted", async () => {
     const w = await seeded();
     const me = as(w, w.ana);
+    // A step key an older client still sends is ignored: a correction is on the whole priority.
     const c = await me.mutation(pri.correct, { short_id: "pri-1", step_key: "s2", text: "The grader shipped last week; this is about the judge" });
-    expect(c).toMatchObject({ step_key: "s2", status: "pending" });
+    expect(c).toMatchObject({ status: "pending" });
+    expect(c).not.toHaveProperty("step_key");
     const list = await me.query(pri.list, { workspace: w.team });
     expect(list.priorities[0].correction_pending).toBe(true);
     // A teammate never sees the owner's corrections.
@@ -487,12 +311,12 @@ describe("corrections", () => {
 
     // Nothing touched since the last pass: the pending correction is work enough.
     const read = await w.t.query(pass.passInputs, { user_id: w.ana, workspace: w.team });
-    expect(read.input.corrections).toMatchObject([{ priority: "pri-1", step_key: "s2", text: "The grader shipped last week; this is about the judge" }]);
+    expect(read.input.corrections).toMatchObject([{ priority: "pri-1", text: "The grader shipped last week; this is about the judge" }]);
     expect(read.corrections).toHaveLength(1);
     model.reply = () => JSON.stringify({ priorities: [], unassigned: [] });
     await run(w);
     expect(model.prompts.at(-1)).toContain("# Corrections the person wrote (follow every one)");
-    expect(model.prompts.at(-1)).toContain("on pri-1/s2: The grader shipped last week; this is about the judge");
+    expect(model.prompts.at(-1)).toContain("on pri-1: The grader shipped last week; this is about the judge");
 
     const shown = await me.query(pri.show, { short_id: "pri-1" });
     expect(shown.corrections).toMatchObject([{ _id: c._id, status: "applied" }]);
@@ -588,13 +412,13 @@ describe("corrections", () => {
     expect(await w.t.query(pass.sweepCandidates, { team_id: w.acme })).toContainEqual({ user_id: w.ana, workspace: w.team });
   });
 
-  test("a merge by the pass takes the absorbed priority's corrections to the survivor, onto the step their step became", async () => {
+  test("a merge by the pass takes the absorbed priority's corrections to the survivor", async () => {
     const w = await seeded();
     await w.send(w.ana, w.oldConv, late(), "other work");
     model.reply = () => JSON.stringify({ priorities: [proposal({ title: "Second", steps: [{ title: "Judge rollout", tier: "critical", refs: [] }], sessions: [{ session: "jx7old", step: "Judge rollout" }] })], unassigned: [] });
     await run(w);
     const me = as(w, w.ana);
-    await me.mutation(pri.correct, { short_id: "pri-2", step_key: "s1", text: "Rollout waits on the grader" });
+    await me.mutation(pri.correct, { short_id: "pri-2", text: "Rollout waits on the grader" });
     await me.mutation(pri.correct, { short_id: "pri-2", text: "Same thing as the grader work" });
 
     await w.send(w.ana, w.oldConv, late(), "one priority after all");
@@ -602,14 +426,13 @@ describe("corrections", () => {
     await run(w);
     expect(await byShort(w, "pri-2")).toMatchObject({ status: "merged" });
     const shown = await me.query(pri.show, { short_id: "pri-1" });
-    expect(shown.steps.map((s: any) => [s.key, s.title])).toContainEqual(["s4", "Judge rollout"]);
-    expect(shown.corrections.map((c: any) => [c.step_key, c.text]).sort()).toEqual([[null, "Same thing as the grader work"], ["s4", "Rollout waits on the grader"]]);
+    expect(shown.corrections.map((c: any) => c.text).sort()).toEqual(["Rollout waits on the grader", "Same thing as the grader work"]);
   });
 
   test("calibration never reads the person's corrections or placements", async () => {
     const w = await seeded();
     await as(w, w.ana).mutation(pri.correct, { short_id: "pri-1", text: "a real correction" });
-    await as(w, w.ana).mutation(pri.moveSession, { session: "jx7team", short_id: "pri-1", step_key: "s2" });
+    await as(w, w.ana).mutation(pri.moveSession, { session: "jx7team", short_id: "pri-1" });
     model.prompts.length = 0;
     await w.t.action(pass.evalPass, { user_id: w.ana, workspace: w.team, window_start: w.now - 4 * H, window_end: w.now });
     expect(model.prompts).toHaveLength(1);
@@ -623,43 +446,5 @@ describe("corrections", () => {
     await expect(as(w, w.ben).mutation(pri.correct, { short_id: "pri-1", text: "y" })).rejects.toThrow();
     await expect(as(w, w.ben).mutation(pri.deleteCorrection, { correction_id: c._id })).rejects.toThrow(`no correction ${c._id} of yours`);
     await expect(as(w, w.ana).mutation(pri.correct, { short_id: "pri-1", text: "  " })).rejects.toThrow("a correction is 1 to 2000 characters");
-  });
-});
-
-describe("a pass merge carries the absorbed priority's milestones as the person left them during the call", () => {
-  /** pri-2 holds "Auth" (s1); the plan, read before the person's change, merges pri-2 into pri-1 carrying Auth as s4. */
-  const staleMerge = async (change: (w: World) => Promise<unknown>) => {
-    const w = await seeded();
-    const p1 = await byShort(w, "pri-1");
-    await w.t.run((ctx) => ctx.db.insert("priorities", {
-      user_id: w.ana, workspace: w.team, short_id: "pri-2", title: "Auth", summary: "", status: "active", ai_rank: 5, step_key_max: 1,
-      steps: [{ key: "s1", title: "Auth", tier: "critical", tier_set_by: "pass", refs: [], done: false }], first_seen_at: 1, last_active_at: 1, pass_at: 1, created_at: 1, updated_at: 1,
-    } as any));
-    await change(w);
-    await w.t.mutation(pass.applyPlan, {
-      user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m",
-      plan: {
-        creates: [], sessions: [], unmap: [], notes: [], rewritten: [],
-        updates: [{ short_id: "pri-1", seen_steps: p1.steps.map((s: any) => s.key), patch: { steps: [...p1.steps, { key: "s4", title: "Auth", tier: "critical", tier_set_by: "pass", refs: [], done: false }] } }],
-        merges: [{ short_id: "pri-2", merged_into: "pri-1", step_keys: { s1: "s4" } }],
-      },
-    });
-    return (await byShort(w, "pri-1")).steps;
-  };
-
-  test("one the person dropped stays dropped on the survivor", async () => {
-    const steps = await staleMerge((w) => as(w, w.ana).mutation(pri.dropStep, { short_id: "pri-2", step_key: "s1" }));
-    expect(steps.filter((s: any) => s.title === "Auth").map((s: any) => [s.key, !!s.dropped])).toEqual([["s4", true]]);
-  });
-
-  test("one the person renamed, re-tiered or marked done keeps what they set", async () => {
-    const steps = await staleMerge(async (w) => {
-      const me = as(w, w.ana);
-      await me.mutation(pri.renameStep, { short_id: "pri-2", step_key: "s1", title: "Auth via SSO" });
-      await me.mutation(pri.setStepTier, { short_id: "pri-2", step_key: "s1", tier: "polish" });
-      await me.mutation(pri.setStepDone, { short_id: "pri-2", step_key: "s1", done: true });
-    });
-    expect(steps.find((s: any) => s.key === "s4")).toMatchObject({ title: "Auth via SSO", title_set_by: "person", tier: "polish", tier_set_by: "person", done: true, done_set_by: "person" });
-    expect(steps.filter((s: any) => s.title === "Auth")).toEqual([]);
   });
 });

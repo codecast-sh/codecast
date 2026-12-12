@@ -39,12 +39,12 @@ describe("merges wait, the rest is written", () => {
     sessions: [{ session: "a", step: "s1" }, { session: "b", step: "pri-2/s1" }],
   }], unassigned: [] };
 
-  test("the run without its merges: the survivor takes no milestone of the absorbed one (its own same-titled one stays), and the absorbed one's sessions stay", () => {
+  test("the run without its merges: the survivor's own changes are written, the absorbed one is left as it is, and its sessions stay", () => {
     const plan = mergePriorities(inp, output);
     const direct = planWithoutMerges(inp, output, plan);
     expect(direct.merges).toEqual([]);
     const evals = direct.updates.find((u) => u.short_id === "pri-1")!;
-    expect([evals.patch.title, evals.patch.steps?.map((s) => [s.key, s.title, s.tier])]).toEqual(["Trusted evals", [["s1", "Faults", "critical"], ["s2", "Docs", "polish"]]]);
+    expect(evals.patch.title).toBe("Trusted evals");
     expect(direct.updates.some((u) => u.short_id === "pri-2" && u.patch.status)).toBe(false);
     expect(direct.sessions.map((s) => s.session)).not.toContain("b");
   });
@@ -55,11 +55,11 @@ describe("merges wait, the rest is written", () => {
     expect(card.groups.map((g) => g.changes)).toEqual([[card.changes[0].id]]);
   });
 
-  test("a new priority that absorbs one is created now, with its own milestones and sessions; the merge names it once it has its short id", () => {
+  test("a new priority that absorbs one is created now, with its own sessions; the merge names it once it has its short id", () => {
     const out: PriorityPassOutput = { priorities: [{ title: "Grading", summary: "", status: "active", serves: null, rank: 1, merges: ["pri-2"], steps: [{ key: "pri-2/s1", title: "Calibrate", tier: "critical", refs: [] }, { title: "Essays", tier: "critical", refs: [] }], sessions: [{ session: "a", step: "Essays" }, { session: "b", step: "pri-2/s1" }] }], unassigned: [] };
     const plan = mergePriorities(inp, out);
     const direct = planWithoutMerges(inp, out, plan);
-    expect(direct.creates.map((c) => [c.ref, c.title, c.steps.map((s) => s.title)])).toEqual([["new-1", "Grading", ["Essays"]]]);
+    expect(direct.creates.map((c) => [c.ref, c.title])).toEqual([["new-1", "Grading"]]);
     expect(direct.sessions.map((s) => [s.session, s.priority])).toEqual([["a", "new-1"]]);
     const card = withCreatedIds(mergeCardDraft(plan, direct, inp, out), { "new-1": "pri-9" });
     expect([card.changes.map((c) => [c.kind, c.priority, c.target]), card.groups.map((g) => g.priority)]).toEqual([[["merge", "pri-9", "pri-2"]], ["pri-9"]]);
