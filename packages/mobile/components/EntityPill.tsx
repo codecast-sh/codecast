@@ -200,7 +200,7 @@ export function EntityPill({ shortId, type: typeProp, id: idProp, fallback, to, 
     rawId,
     typeLabel: TYPE_LABEL[type],
   }) + (entity ? callRefLabelSuffix(callRef) + replayRefLabelSuffix(replayRef) : '') + proposalChangeLabelSuffix(type === 'proposal' && entity ? parseProposalChangeRef(rawId) : null)
-    // A priority reads as its title and how many critical milestones are done.
+    // A priority reads as its title and how many critical tasks are done.
     + (type === 'priority' && entity?.counts?.critical_total ? ` ${entity.counts.critical_done}/${entity.counts.critical_total}` : '');
   // A session that wears a character or a role is named as that person, the
   // same rule as the web pill: its face in place of the glyph, its name as the
