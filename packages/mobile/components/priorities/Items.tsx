@@ -162,7 +162,7 @@ const ItemRow = memo(function ItemRow({ row, item, now, own, quiet, dated }: { r
   // A workflow step's title names its task or plan by id: read the store's title for it.
   const ref = item.kind === 'session' ? workflowRef(item.title) : null;
   const refTitle = useInboxStore((st) => (ref ? (lookup(ref.startsWith('pl-') ? (st as any).plans : st.tasks, ref)?.title as string | undefined) ?? '' : ''));
-  const shipping = useShipping(item);
+  const shipping = useShipping(item, now);
   const title = itemTitle(item, () => refTitle || undefined);
   const meta = dated && item.kind !== 'plan' ? null : itemMeta(item, now);
   const dim = item.state === 'done' || quiet;
@@ -212,9 +212,10 @@ const ItemRow = memo(function ItemRow({ row, item, now, own, quiet, dated }: { r
 });
 
 /** A session's change while it ships, as the inbox's Shipping section reads it (lib/inboxActivity shippingOf); null for every other line, which reads nothing. */
-function useShipping(item: ItemLine): ShippingActivity | null {
+function useShipping(item: ItemLine, now: number): ShippingActivity | null {
+  // `now` is the list's coarse clock, never Date.now(): a selector read twice in one render gives the same string, and the parse keeps its ref until it changes.
   const sig = useInboxStore((st) => {
-    const a = shippingOf(st as any, item, Date.now());
+    const a = shippingOf(st as any, item, now);
     return a ? JSON.stringify(a) : null;
   });
   return useMemo(() => (sig ? (JSON.parse(sig) as ShippingActivity) : null), [sig]);
