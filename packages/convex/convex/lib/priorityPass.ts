@@ -500,7 +500,12 @@ function carrySteps(target: PriorityTarget, prior: PassPriority | null, absorbed
   // A step a session the person placed, or a known link, sits on stays, as a step the person set something on does: the survivor's own, and an absorbed priority's ("pri-N/sK").
   const anchored = new Set([prior, ...absorbed].flatMap((p) => (p?.sessions ?? []).filter((s) => s.step_key && (s.by_person || s.linked_by === "link")).map((s) => `${p === prior ? "" : p!.short_id}/${s.step_key}`)));
   const ownerOf = new Map<PriorityStep, string>();
-  const holds = (s: PriorityStep) => isPersonHeld(s) || (!s.dropped && anchored.has(`${ownerOf.get(s) ?? ""}/${s.key}`));
+  const anchoredStep = (s: PriorityStep) => !s.dropped && anchored.has(`${ownerOf.get(s) ?? ""}/${s.key}`);
+  // An unfinished critical step of its own the reply left out stays too, so a priority is never done by omission. A
+  // finished or polish one it leaves out goes, on purpose: keeping those, and telling the model so, made it leave far
+  // more steps out and cost accuracy in the November replay (ct-108865: kept 211 times against 6, F1 0.80 to 0.77).
+  const openCritical = (s: PriorityStep) => !s.dropped && !ownerOf.has(s) && s.tier === "critical" && !s.done;
+  const holds = (s: PriorityStep) => isPersonHeld(s) || anchoredStep(s) || openCritical(s);
   const needsRewrite = new Set([prior, ...absorbed].filter((p) => p?.needs_rewrite).map((p) => (p === prior ? target : p!.short_id)));
   for (const p of absorbed) for (const s of p.steps) ownerOf.set(s, p.short_id);
   const pool = [...own, ...ownerOf.keys()];
@@ -532,7 +537,7 @@ function carrySteps(target: PriorityTarget, prior: PassPriority | null, absorbed
     if (!holds(s) || matched.includes(s) || (!s.dropped && needsRewrite.has(ownerOf.get(s) ?? target))) continue;
     const from = ownerOf.get(s);
     steps.push(withDone({ ...s, key: keyOf(s) }, s.done, s, taskStatus, now));
-    if (!s.dropped) notes.push(`${target}: kept step ${from ? `${from} ${s.key}` : s.key}, ${isPersonHeld(s) ? "the person set it" : "a session the person or a link put there is on it"}`);
+    if (!s.dropped) notes.push(`${target}: kept step ${from ? `${from} ${s.key}` : s.key}, ${isPersonHeld(s) ? "the person set it" : anchoredStep(s) ? "a session the person or a link put there is on it" : "an unfinished critical step the reply left out"}`);
   }
   // A matched dropped step stays a tombstone, under its own key.
   for (const s of pool) if (s.dropped && matched.includes(s)) steps.push({ ...s, key: keyOf(s) });
