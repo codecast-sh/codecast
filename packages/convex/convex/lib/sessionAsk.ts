@@ -213,15 +213,6 @@ export interface AskRead {
 }
 
 /**
- * Read a session under a step and wall-time budget. The newest lines go
- * first, because a later line is what revises an earlier answer: the tail
- * gets up to half the budget, then the start is read forward until it meets
- * the tail or the budget runs out. A session that fits is read whole either
- * way and numbered as `cast read` numbers it; one that does not keeps true
- * numbers for its head and counts its tail back from the end (-1 is the
- * last), the same numbering `cast read -n` uses on a long session.
- */
-/**
  * Heap the scan may hold in lines. An action runs in 64 MB, and a held line
  * costs about 650 bytes of object and arrays plus its text (measured: 934
  * bytes for a 283-character line), so a 72k-message session's lines alone
@@ -239,6 +230,15 @@ export function heldLineBytes(l: AskScanLine): number {
   return 700 + 2 * chars;
 }
 
+/**
+ * Read a session under a step, wall-time and held-bytes budget. The newest lines go
+ * first, because a later line is what revises an earlier answer: the tail
+ * gets up to half the budget, then the start is read forward until it meets
+ * the tail or the budget runs out. A session that fits is read whole either
+ * way and numbered as `cast read` numbers it; one that does not keeps true
+ * numbers for its head and counts its tail back from the end (-1 is the
+ * last), the same numbering `cast read -n` uses on a long session.
+ */
 export async function readSession(
   step: AskScanStepFn,
   budget: { maxSteps: number; maxMs: number; maxBytes?: number; now?: () => number },
