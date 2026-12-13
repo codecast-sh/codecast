@@ -7,6 +7,7 @@ import { mock } from "bun:test";
 import { replaceGlobals } from "../../../../test-helpers/globals";
 import { closeDomWindow } from "../../../../test-helpers/domGlobals";
 import { CARD_DECISION_OPTIONS, type ChangeCard } from "@codecast/shared/contracts/changeCard";
+import { CHECKING_LABEL } from "@codecast/shared/contracts";
 import { openFixDecisionFor, openFixDecisions } from "../../../../lib/line/fixDecision";
 
 // The line's fix decision (LineDecision): a header naming the problem, the
@@ -469,6 +470,16 @@ test("a decision its line replaced waits on nobody: it says what replaced it, wi
   expect(container.querySelector("[data-decision-banner]")).not.toBeNull();
   expect(container.querySelector("[data-line-decision-dock]")).toBeNull();
   expect(container.querySelector(".ld-sub [data-tone=wait], .ld-sub [data-tone=ask]")).toBeNull();
+  await unmount();
+});
+
+test("a card still with its readers says so and offers no answer the server would refuse", async () => {
+  const checking = { ...decisionRow(), status: "checking" } as never;
+  const { container, unmount } = await mount(<LineDecisionBody decision={checking} detail={detailOf(checking)} answerable />);
+  expect(container.querySelector("[data-decision-banner] [data-decision-checking]")?.textContent).toContain(CHECKING_LABEL);
+  expect(container.querySelector("[data-line-decision-dock]")).toBeNull();
+  expect(container.querySelector("[data-line-decision-answers] button")).toBeNull();
+  expect(container.textContent).not.toContain("Closed without an answer");
   await unmount();
 });
 

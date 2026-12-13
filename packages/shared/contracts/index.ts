@@ -120,6 +120,7 @@ export * from "./sessionEscalation";
 export * from "./vaultMessages";
 export * from "./slashCommand";
 export * from "./decisionAnswers";
+export * from "./decisionChecking";
 export * from "./mcpRegistry";
 export * from "./usageLimits";
 // The connectable-apps catalog (the /capabilities Apps tab): Convex answers

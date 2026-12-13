@@ -10,7 +10,7 @@ import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { toast } from "sonner";
 import { AlertTriangle, ShieldCheck, Undo2 } from "lucide-react";
 import { autonomyOn } from "@codecast/shared/contracts/roleAutonomy";
-import { answerOpenToChange } from "@codecast/shared/contracts";
+import { CHECKING_LABEL, CHECKING_NEXT, answerOpenToChange, isCheckingDecision } from "@codecast/shared/contracts";
 import { CARD_GATE_NODE_ID } from "@codecast/shared/contracts/changeCard";
 import { answersForOthers, mayAnswerFromDocument, useInboxStore, useTrackedStore, type SessionDecisionItem, type DecisionDetailItem, type DecisionAnswerInput } from "../../store/inboxStore";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
@@ -168,7 +168,11 @@ export function useDecisionAnswering(decision: SessionDecisionItem, detail: Deci
   const reaskable = decision.status === "pending" && !trial && act && (detail.superseded?.why === "station_gone" || detail.superseded?.why === "line_changed")
     && run?.status === "paused" && !!run.task_id && !(run as { flow_versions?: unknown[] }).flow_versions?.length
     && !!meId && String((run as { user_id?: string }).user_id ?? "") === meId;
-  const banner: ReactNode = decision.status === "pending" && detail.superseded ? (
+  // With its readers: nobody may answer yet (the server refuses), so the page says what it waits on and offers no controls.
+  const checking = isCheckingDecision(decision);
+  const banner: ReactNode = checking ? (
+    <span data-decision-checking><b className="font-semibold text-sol-text">{CHECKING_LABEL}.</b> {CHECKING_NEXT}</span>
+  ) : decision.status === "pending" && detail.superseded ? (
     <span className="inline-flex flex-wrap items-center gap-3">
       <SupersededNote superseded={detail.superseded} runId={decision.workflow_run_id} />
       {reaskable && <ReaskButton at={decision.reask_at ?? detail.reask_at ?? 0} subject={decision.short_id ?? decision.question} onReask={() => reaskDecision(decision._id)} onRefused={() => useInboxStore.getState().reaskRefused(decision._id)} className="inline-flex items-center gap-1.5 rounded-md border border-sol-border px-2.5 py-1 text-[12px] text-sol-text hover:border-sol-text-dim disabled:opacity-60" />}
@@ -185,11 +189,11 @@ export function useDecisionAnswering(decision: SessionDecisionItem, detail: Deci
   ) : null;
 
   // The answer section shows unless the answer already sits on the options or the card's outcome line says it all.
-  const answerSection = (!pending || !answerInOptions) && (!outcome || canReopen || !!detail.grant_offer) && !(closed && !canReopen && !detail.grant_offer);
+  const answerSection = !checking && (!pending || !answerInOptions) && (!outcome || canReopen || !!detail.grant_offer) && !(closed && !canReopen && !detail.grant_offer);
 
   return {
     meId, now, run, cardTask, doubt, pending, changeable, rec, answerInOptions, verdictBar, chosen, onAnswer, onDismiss, onReopen,
-    holderLine, heldNote, answeredByLine, scope, outcome, canReopen, closed, closedWords, banner, answerSection,
+    holderLine, heldNote, answeredByLine, scope, outcome, canReopen, closed, closedWords, checking, banner, answerSection,
   };
 }
 

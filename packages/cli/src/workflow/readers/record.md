@@ -39,10 +39,15 @@ settle, and machinery goes to the flow's machine owner as a task.
 Find the card's stated reason and test it. Search the past answers, rulings
 and instructions for anything that already settles the question, or one so
 close that asking again re-asks it. Where a standing rule names the person who
-owns this kind of call (wording a named person owns, say), that settles the
-need: check only that the card goes to that person and that its question is the
-real one. Check that every answer offered is really open: an answer a rule
-forbids, or one the asker could never carry out, is not.
+owns this kind of call (wording a named person owns, an approval a named person
+gives), the call is theirs once: when the record shows they already answered
+this same call on an earlier card, the need is met, and a new card re-asks it
+whoever it goes to, unless what they answered has since changed in a way that
+could change their answer. What is left then (a reviewer wanting more proof,
+proof that cannot run) is the session's. Otherwise check only that the card
+goes to that person and that its question is the real one. Check that every
+answer offered is really open: an answer a rule forbids, or one the asker
+could never carry out, is not.
 
 If no class applies, or the record already holds the answer, your verdict is
 stand_down. Name the rule, ruling or earlier answer and where it is, and say
