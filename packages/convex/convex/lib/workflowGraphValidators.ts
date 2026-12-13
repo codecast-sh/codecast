@@ -118,7 +118,10 @@ export const ingestSnapshotArgs = {
   project_path: v.optional(v.string()),
   workflow_name: v.string(),
   status: v.string(),
-  phases: v.array(v.object({ title: v.string(), detail: v.optional(v.string()) })),
+  // The runtime's meta.phases may carry more than a title and detail (a
+  // per-phase `model`); older daemons forward each entry whole, so the args
+  // accept it and the handler stores only title and detail.
+  phases: v.array(v.object({ title: v.string(), detail: v.optional(v.string()), model: v.optional(v.string()) })),
   agents: v.array(v.object({
     agent_id: v.string(),
     label: v.optional(v.string()),

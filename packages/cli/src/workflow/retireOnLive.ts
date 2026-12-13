@@ -120,7 +120,8 @@ async function unpushedCommits(root: string, main: string): Promise<string | nul
 /** Changed files in the checkout no session's edits account for, as a reason to keep, or null when there are none. */
 async function unclaimedChanges(root: string, upstream: string): Promise<string | null> {
   try {
-    const { paths, attribution } = await freezeAndAttribute(root, upstream);
+    // Only who wrote what matters here, so the stale-copy history walk is skipped.
+    const { paths, attribution } = await freezeAndAttribute(root, upstream, undefined, { staleScope: () => new Set() });
     if (attribution.partial) return "its checkout's changes could not all be attributed";
     const stray = paths.filter((p) => !attribution.owners.has(p));
     return stray.length ? `its checkout has changes no session's edits account for: ${stray.slice(0, 5).join(", ")}${stray.length > 5 ? ` and ${stray.length - 5} more` : ""}` : null;
