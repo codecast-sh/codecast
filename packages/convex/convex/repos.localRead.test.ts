@@ -142,6 +142,27 @@ describe("pendingLocalReads and answerLocalRead", () => {
     expect(await pending(context(null))).toEqual([]);
   });
 
+  test("reads only the pending rows of the source's team, not the repository's failures", async () => {
+    const failed = Array.from({ length: 50 }, (_, i) => ({ _id: `f${i}`, team_id: "team", repository: "acme/demo", kind: "blob", ref: "main", path: `old/${i}.ts`, requested_by: "reader", status: "failed", error: "no such path", created_at: 1, updated_at: 1 }));
+    const ctx = context("publisher", { repo_read_requests: failed });
+    await request(ctx, {});
+    const scanned: any[] = [];
+    const query = ctx.db.query.bind(ctx.db);
+    ctx.db.query = (table: string) => {
+      const q = query(table);
+      const withIndex = q.withIndex.bind(q);
+      q.withIndex = (name: string, range: any) => {
+        const r = withIndex(name, range);
+        const collect = r.collect.bind(r);
+        r.collect = async () => { const rows = await collect(); if (table === "repo_read_requests") scanned.push(...rows); return rows; };
+        return r;
+      };
+      return q;
+    };
+    expect((await pending(ctx)).map((r: any) => r.path)).toEqual(["src/x.ts"]);
+    expect(scanned.map((r: any) => r.status)).toEqual(["pending"]);
+  });
+
   test("an answer lands under the request's key and closes it", async () => {
     const ctx = context("publisher");
     await request(ctx, {});

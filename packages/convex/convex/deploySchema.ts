@@ -85,6 +85,8 @@ export const deployTables = {
     // The CI workflow file whose pass on main makes a commit green (ci.yml): a rollback's pause waits for it.
     ci_workflow: v.optional(v.string()),
     // The checkout that published it and the machine it is on: where a deploy of it runs.
+    // The machine a pinned target runs on (DeployTarget.machine): only a publish from it moves the target.
+    machine: v.optional(v.string()),
     device_id: v.optional(v.string()),
     root: v.optional(v.string()),
     publisher_user_id: v.id("users"),

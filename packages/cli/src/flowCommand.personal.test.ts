@@ -266,14 +266,14 @@ describe("a directory established as personal, whatever team is active", () => {
   test("--team still names a team's pool", async () => {
     const r = await castFlow(repo(), ["run", "--branch", "feature", "--dry-run", "--team", "active"], PERSONAL);
     expect(r.poolReads).toEqual(["active"]);
-    expect(r.err).toContain("running change, the workspace's default");
+    expect(r.err).toContain("Running change, the workspace's default flow");
   });
 });
 
 describe("in a personal workspace", () => {
   test("a nameless run runs personal, the default", async () => {
     const r = await castFlow(repo(), ["run", "--branch", "feature", "--dry-run"], PERSONAL);
-    expect(r.err).toContain("No flow named: running personal, the workspace's default");
+    expect(r.err).toContain("Running personal, the workspace's default flow");
     expect(r.out).toMatch(/^Ship: /);
   });
 
@@ -306,7 +306,7 @@ describe("in a personal workspace", () => {
     expect(named.out).toMatch(/^Repo change: Repo review\n/);
     expect(named.err).not.toContain("personal Ship");
     const nameless = await castFlow(root, ["run", "--branch", "feature", "--dry-run"], PERSONAL);
-    expect(nameless.err).toContain("running change, the workspace's default");
+    expect(nameless.err).toContain("Running change, the workspace's default flow");
     expect(nameless.out).toMatch(/^Repo change: /);
     expect(changeFlowOf(poolFlows(root, null, []), null, true)?.where).toBe("repo");
   });
@@ -364,7 +364,7 @@ describe("a team workspace is unchanged", () => {
     const root = repo();
     const nameless = await castFlow(root, ["run", "--branch", "feature", "--dry-run"], TEAM);
     expect(nameless.poolReads).toEqual(["dir"]);
-    expect(nameless.err).toContain("running change, the workspace's default");
+    expect(nameless.err).toContain("Running change, the workspace's default flow");
     const named = await castFlow(root, ["run", "change", "--branch", "feature", "--dry-run"], TEAM);
     expect(named.err).not.toContain("personal Ship");
     const json = JSON.parse((await castFlow(root, ["ls", "--json"], TEAM)).out);
