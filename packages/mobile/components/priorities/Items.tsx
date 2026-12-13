@@ -3,12 +3,12 @@
 // PriorityModel): its sessions, plans and critical tasks, best first (needs
 // you, working, idle, not started), each one 44pt line in the app's own marks
 // (a session's inbox mark, a task's status disc, the plan glyph), the whole
-// line opening the native session, task or plan screen. A line says its title
-// on one line and under it only an age (a session's last activity, a task's
-// making), a plan its progress: the mark carries the state. A session whose
-// change is shipping says where the change is instead, as the inbox's
-// Shipping section does (inbox/ActivityLine ShippingStatus). On the list a
-// row draws its first few open items (`limit`, LIST_ITEMS: every session that
+// line opening the native session, task or plan screen. A line says its whole
+// title, wrapping when it does not fit, and at the right of its first line
+// only an age (a session's last activity, a task's making), a plan its
+// progress: the mark carries the state. A session whose change is shipping
+// says where the change is instead, as the inbox's Shipping section does
+// (inbox/ActivityLine ShippingStatus). On the list a row draws its first few open items (`limit`, LIST_ITEMS: every session that
 // needs you, however many, then the rest to the limit; web shownItems), then
 // one fold line, "15 more, 4 done, 6 low priority": "N more" opens its
 // screen, the counts open those items in place. A priority's screen (`page`) folds
@@ -154,7 +154,7 @@ function Small({ label, onPress, testID }: { label: string; onPress: () => void;
   );
 }
 
-/** One item: its mark, its title on one line and under it what it says of itself, the whole line opening it; a session's ⋯ after it. A quiet line (low priority) dims its title, its mark at full strength. */
+/** One item: its mark, its whole title (wrapping) and under it what it says of itself, the whole line opening it; a session's ⋯ after it. A quiet line (low priority) dims its title, its mark at full strength. */
 /** `dated`: under a timeline's day heading, which says when, so no age of its own (a plan keeps its progress), as on web. */
 const ItemRow = memo(function ItemRow({ row, item, now, own, quiet, dated }: { row: PriorityRow; item: ItemLine; now: number; own: OwnOf; quiet?: boolean; dated?: boolean }) {
   const Theme = useTheme();
