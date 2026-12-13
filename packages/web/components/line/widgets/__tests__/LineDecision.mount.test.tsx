@@ -7,7 +7,7 @@ import { mock } from "bun:test";
 import { replaceGlobals } from "../../../../test-helpers/globals";
 import { closeDomWindow } from "../../../../test-helpers/domGlobals";
 import { CARD_DECISION_OPTIONS, type ChangeCard } from "@codecast/shared/contracts/changeCard";
-import { CHECKING_LABEL } from "@codecast/shared/contracts";
+import { CHECKING_LABEL } from "@codecast/shared/contracts/decisionChecking";
 import { openFixDecisionFor, openFixDecisions } from "../../../../lib/line/fixDecision";
 
 // The line's fix decision (LineDecision): a header naming the problem, the
