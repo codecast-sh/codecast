@@ -15,7 +15,8 @@
 //   changed lockfile, manifest, tsconfig, bunfig or test preload runs the
 //   whole suite. test-always already ran each suite's guards, ratchets and
 //   crossing tests. Where the hub rule left tests out, the run says so.
-// - the steps in DEFAULT_DROPS run only with --full; RUNNER_SETUP never runs.
+// - the steps in DEFAULT_DROPS run only with --full, or when the change reaches
+//   what they draw (DROP_UNLESS); RUNNER_SETUP never runs.
 // - a job whose `runs-on` is another OS and whose steps need it (xvfb-run,
 //   apt) is skipped as not reproducible here: neither a failure nor no verdict.
 //
@@ -80,19 +81,30 @@ export const REACHED_STEPS: Record<string, Record<string, string>> = {
 /** The ci.yml steps only --full runs, with why the default run leaves them out. */
 export const DEFAULT_DROPS: Record<string, Record<string, string>> = {
   build: { Build: "builds every bundle: minutes, and a break shows in typecheck first" },
-  "test-web": { "Perf budgets (web)": "exact render and store counts; minutes, and only a change to the web source they draw moves them" },
+  "test-web": { "Perf budgets (web)": "exact render and store counts; minutes, and only a change to a file they draw moves them" },
   "test-cli": {
     "E2E messaging pipeline (real tmux + fake-claude shim)": "the cli step already ran messaging.e2e when the change reaches it; three attempts absorb runner flake",
     "Injection suites (captured frames; real-client cells skip without agent binaries)": "the cli step already ran the inject suites the change reaches; three attempts absorb runner flake",
   },
 };
 /**
- * A dropped step a default run keeps when a changed path matches: any web source the budgets draw moves an exact
- * count (removing one menu button moved eight DOM totals and turned main red on 809ca2e).
+ * A dropped step a default run keeps when the change reaches what it draws: the import closure of its entry files.
+ * Any file the budgets draw can move an exact count (removing one menu button moved eight DOM totals and turned main
+ * red on 809ca2e).
  */
-export const DROP_UNLESS: Record<string, Record<string, RegExp>> = {
-  "test-web": { "Perf budgets (web)": /^packages\/web\/(app|components|hooks|lib|perf|store)\/(?!.*(\.test\.|__tests__\/))/ },
+export const DROP_UNLESS: Record<string, Record<string, string[]>> = {
+  "test-web": { "Perf budgets (web)": ["packages/web/perf/budgets.ts", "packages/web/perf/harness.tsx", "packages/web/perf/prioritiesHarness.tsx"] },
 };
+const drawn = new Map<string, Set<string>>();
+/** Whether a changed path is in the import closure of a dropped step's entry files. */
+export function reachesDropped(job: string, step: string, changed: string[]): boolean {
+  const entries = DROP_UNLESS[job]?.[step];
+  if (!entries) return false;
+  const key = `${job} › ${step}`;
+  let files = drawn.get(key);
+  if (!files) drawn.set(key, (files = new Set(entries.flatMap((entry) => [...repoClosure(entry).keys()]))));
+  return changed.some((p) => files.has(p));
+}
 /** CI's typecheck steps, which cast check stands in for in both modes: they run a bare tsc per program. */
 export const CAST_CHECK_REPLACES = ["Typecheck"];
 /** The programs CI's typecheck matrix checks, which --full asks cast check for by name. */
@@ -377,7 +389,7 @@ function planJob(job: string, changed: string[], flags: Record<string, boolean>,
       plan.steps.push(...reached.steps);
       if (reached.narrowed) plan.narrowed.push(reached.narrowed);
       if (reached.wide) plan.wide.push(`${suite} (${reached.wide})`);
-    } else if (!o.full && DEFAULT_DROPS[job]?.[step.name] && !changed.some((p) => DROP_UNLESS[job]?.[step.name]?.test(p))) {
+    } else if (!o.full && DEFAULT_DROPS[job]?.[step.name] && !reachesDropped(job, step.name, changed)) {
       dropped.push(step.name);
     } else {
       for (const { matrix, i } of on) {
