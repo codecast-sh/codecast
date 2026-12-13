@@ -27,7 +27,7 @@ import { MarkdownRenderer } from "../tools/MarkdownRenderer";
 import { hasCanvasFence } from "../HtmlSnippet";
 import { plainParagraphs } from "@codecast/shared/contracts/plainText";
 import { decisionWords } from "@codecast/shared/contracts/changeCard";
-import { CHECKING_LABEL } from "@codecast/shared/contracts";
+import { CHECKING_LABEL } from "@codecast/shared/contracts/decisionChecking";
 import { TOUCH_HEIGHT } from "../../lib/narrowTouch";
 import { priorityCardAnswerWord, priorityCardAsk } from "../../lib/priorityCardDecision";
 import "./decisions.css";

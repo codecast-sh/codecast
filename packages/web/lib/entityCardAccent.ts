@@ -3,7 +3,7 @@ import {
   Hexagon, KeyRound, Map as MapIcon, MessageSquare, Network, Phone, Radio, Rocket, Signpost, Target, UserRound, Workflow, Zap,
   type LucideIcon,
 } from "lucide-react";
-import { CHECKING_LABEL } from "@codecast/shared/contracts";
+import { CHECKING_LABEL } from "@codecast/shared/contracts/decisionChecking";
 import type { EntityType } from "./entityLinks";
 
 /** Each kind's glyph, drawn in its accent (ACCENT[type].text): the card, every

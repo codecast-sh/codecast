@@ -2,7 +2,8 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { ArrowUpRight, ChevronDown, ChevronRight } from "lucide-react";
-import { CHECKING_LABEL, decisionAnswerLabel } from "@codecast/shared/contracts";
+import { decisionAnswerLabel } from "@codecast/shared/contracts";
+import { CHECKING_LABEL } from "@codecast/shared/contracts/decisionChecking";
 import { useCollectionRows } from "../../hooks/useCollectionRows";
 import { useTrackedStore, type SessionDecisionItem } from "../../store/inboxStore";
 import { decisionHref } from "../../lib/decisionLinks";

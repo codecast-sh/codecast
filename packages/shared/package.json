@@ -29,6 +29,7 @@
     "./contracts/castPlayer": "./contracts/castPlayer.ts",
     "./contracts/deliveryFailed": "./contracts/deliveryFailed.ts",
     "./contracts/decisionAnswers": "./contracts/decisionAnswers.ts",
+    "./contracts/decisionChecking": "./contracts/decisionChecking.ts",
     "./contracts/decisionEscalation": "./contracts/decisionEscalation.ts",
     "./contracts/__fixtures__/inboxProjectionGen": "./contracts/__fixtures__/inboxProjectionGen.ts",
     "./contracts/__fixtures__/teamWorldGen": "./contracts/__fixtures__/teamWorldGen.ts",

@@ -20,7 +20,8 @@ import { useSyncDecisionDetail, useDecisionDetail } from '@codecast/web/hooks/us
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import type { AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 import { AnswerButton, AnswerControls, appAnswerLook } from '@/components/decisions/AnswerControls';
-import { CHECKING_LABEL, CHECKING_NEXT, decisionAnswerLabel, isCheckingDecision } from '@codecast/shared/contracts';
+import { decisionAnswerLabel } from '@codecast/shared/contracts';
+import { CHECKING_LABEL, CHECKING_NEXT, isCheckingDecision } from '@codecast/shared/contracts/decisionChecking';
 
 import { DecisionThread } from '@/components/decisions/DecisionThread';
 import { FlowContext } from '@/components/flow/FlowContext';

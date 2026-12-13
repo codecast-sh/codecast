@@ -28,7 +28,8 @@ import { useDecisionDraft } from '@codecast/web/hooks/useDecisionDraft';
 import { useSyncDecisionDetail, useDecisionDetail } from '@codecast/web/hooks/useSyncDecisionDetail';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import type { AnswerDraft } from '@codecast/web/lib/decisionAnswer';
-import { CHECKING_LABEL, CHECKING_NEXT, decisionAnswerLabel, isCheckingDecision } from '@codecast/shared/contracts';
+import { decisionAnswerLabel } from '@codecast/shared/contracts';
+import { CHECKING_LABEL, CHECKING_NEXT, isCheckingDecision } from '@codecast/shared/contracts/decisionChecking';
 import { appAlert } from '@/lib/popups';
 
 
