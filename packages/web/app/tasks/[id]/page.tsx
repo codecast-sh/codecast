@@ -47,7 +47,7 @@ import { useSyncOrgTreeFeeder } from "../../../hooks/useSyncOrgTree";
 import { TaskSessionList } from "../../../components/tasks/TaskSessionList";
 import { PropertyDropdown, TaskStatusPicker } from "../../../components/tasks/TaskStatusPicker";
 import { SubtasksSection } from "../../../components/tasks/SubtasksSection";
-import { TaskSessionEmpty, TaskSessionSection } from "../../../components/work/TaskSessionSection";
+import { TaskSessionSection } from "../../../components/work/TaskSessionSection";
 import { Badge } from "../../../components/ui/badge";
 import { getLabelColor } from "../../../lib/labelColors";
 import Link from "next/link";
@@ -548,7 +548,7 @@ export function TaskDetailContent({ taskId, variant = "page", onClose, onOpen, c
             <p className="text-sol-cyan text-sm font-medium">Drop images to attach</p>
           </div>
         )}
-        {modern && <TaskModernHeader {...head} status={status} edit={titleEdit} />}
+        {modern && <TaskModernHeader {...head} status={status} edit={titleEdit} onPickAgent={() => openCmd("agent_run")} />}
         <div ref={bodyScrollRef} className="flex-1 overflow-y-auto">
         <div className="flex flex-col min-h-full">
         <div className={isInline ? "flex-1 px-4 py-4 w-full" : "flex-1 max-w-4xl mx-auto px-6 py-6 w-full"}>
@@ -733,10 +733,7 @@ export function TaskDetailContent({ taskId, variant = "page", onClose, onOpen, c
           {/* The session doing this task, read and answered in place */}
           {ownerSession ? (
             <TaskSessionSection session={ownerSession} task={data} onOpen={openLinkedSession} active={paneActive} rowOnly={isInline} />
-          ) : data.status !== "done" && data.status !== "dropped" && !(data as any).cause && (
-            // A line problem is run by its line (learning-loop.md LL5): the story above says where it stands, and handing it to an agent would skip the start switch.
-            <TaskSessionEmpty onStart={() => openCmd("agent_run")} />
-          )}
+          ) : null}
 
           {!blockedOnDecision && !isProblem && <TaskDecisions taskId={data._id} />}
 
