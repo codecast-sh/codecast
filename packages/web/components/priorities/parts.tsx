@@ -6,7 +6,6 @@ import { Popover, PopoverAnchor, PopoverContent } from "../ui/popover";
 import { useHoverCard } from "../../hooks/useHoverCard";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { HoverCardClose } from "../../lib/hoverCardsOff";
-import { dayDate } from "../../lib/priorityBreakdown";
 import { rowDayHide } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
 
@@ -138,13 +137,28 @@ export function DayCardHost({ children }: { children: ReactNode }) {
   );
 }
 
+const dayDates = new Map<string, string>();
+
+/**
+ * "Wed, Nov 25" for a local day key. Formatted once per key: each call of
+ * toLocaleDateString with options builds an Intl formatter, and every strip
+ * on /priorities asks for its ten days on each render.
+ */
+function dayDate(day: string): string {
+  let label = dayDates.get(day);
+  if (label === undefined) {
+    label = new Date(`${day}T12:00:00`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+    dayDates.set(day, label);
+  }
+  return label;
+}
+
 /**
  * Ten days as bars on the page's one scale (`peak`), shaded by how much was
  * typed, today outlined. Hovering a day opens its card (DayCardHost): the
  * date and the messages. A list row's bars are 20px (7px on a narrow list,
- * where the oldest days drop out first as it narrows further: rowDayHide),
- * the day columns "Where your messages went" draws under the list; `page`
- * spreads them across the page with a date under each. On a touch screen the
+ * where the oldest days drop out first as it narrows further: rowDayHide);
+ * `page` spreads them across the page with a date under each. On a touch screen the
  * strip is one tap target listing all ten days (StripTap). `pending`: the
  * typing has not arrived, so every day is its empty baseline and no day
  * opens a card (it would say 0 messages). Memoized: a row whose shape
