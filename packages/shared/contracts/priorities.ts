@@ -97,7 +97,7 @@ export type PriorityProposal = {
   rank: number;
   /** Session ids the pass maps to this priority. */
   sessions: string[];
-  /** Tasks that are part of its result, by short id: critical ones are the 80/20 that lands it (the task's own priority, high or medium, unless a person chose it). */
+  /** Tasks that are part of its result, by short id: critical ones are the 80/20 that lands it. Critical is the task's own priority urgent or high (isCriticalTask): the pass lifts one to high or lowers one to medium, unless a person chose it. */
   tasks: Array<{ id: string; critical: boolean }>;
   /** Plans whose work is part of its result, by short id. */
   plans: string[];
