@@ -75,8 +75,8 @@ async function sendStatus(ctx: any, installationId: number, repository: string, 
  * which names the failed jobs),
  * superseded and abandoned leases as errors (no verdict, and none coming), and a not_triggered lease as a success
  * whose description begins "not triggered", as GitHub reads a required check that was skipped; a reader that wants
- * the parent commit's verdict reads that prefix. Any other conclusion posts a success beginning "not judged: <it>",
- * which a reader takes as no verdict.
+ * the parent commit's verdict reads that prefix. A refusal, and any conclusion codecast does not know, is an error:
+ * readers act on the state alone, so nothing that judged no commit may read as a pass.
  */
 export function leaseStatusOf(lease: Pick<Doc<"ci_leases">, "status" | "host" | "conclusion" | "event">, name: string): CommitStatus {
   const context = `codecast/${name}`;
@@ -90,9 +90,12 @@ export function leaseStatusOf(lease: Pick<Doc<"ci_leases">, "status" | "host" | 
   if (c === "infra") return say("error", `${name} could not judge this commit: the runner broke`);
   if (c === "not_triggered") return say("success", "not triggered: no CI job runs for this change");
   if (c.startsWith("superseded")) return say("error", c);
-  // A conclusion codecast does not know (a runner pausing its landing runs, say) judged nothing about the commit: it
-  // closes the pending without an error, and a reader takes "not judged" as no verdict, never as a pass.
-  return say("success", `not judged: ${c || "no conclusion"}`);
+  // A host that refused to run the commit (a push off the pool's branch, a landing head from outside the repository that
+  // would run with its secrets) judged nothing, and green would read as a pass: it stays an error, saying so.
+  if (c === "refused") return say("error", `${name} refused to run this commit`);
+  // Any other ending, or none, is an error too: GitHub and Land read only the state, so an ending codecast does not
+  // know must never read as a pass.
+  return say("error", `${name} ended ${c || "without a verdict"}`);
 }
 
 const SEVERITY: Record<CommitStatus["state"], number> = { failure: 3, error: 2, pending: 1, success: 0 };
@@ -106,7 +109,7 @@ const SEVERITY: Record<CommitStatus["state"], number> = { failure: 3, error: 2, 
 export function commitStatusFrom(leases: Array<Pick<Doc<"ci_leases">, "status" | "host" | "conclusion" | "event">>, row: Parameters<typeof commitStatusOf>[0] | null, name: string): CommitStatus | null {
   if (!leases.length) return null;
   const all = leases.map((l) => leaseStatusOf(l, name));
-  const worst = all.reduce((a, b) => (SEVERITY[b.state] > SEVERITY[a.state] || (b.state === a.state && b.state === "success" && !/^not (triggered|judged)/.test(b.description)) ? b : a));
+  const worst = all.reduce((a, b) => (SEVERITY[b.state] > SEVERITY[a.state] || (b.state === a.state && b.state === "success" && !b.description.startsWith("not triggered")) ? b : a));
   const recorded = row && row.status === "completed" ? commitStatusOf(row) : null;
   return recorded && recorded.state === worst.state && (worst.state === "failure" || worst.state === "success") ? recorded : worst;
 }
