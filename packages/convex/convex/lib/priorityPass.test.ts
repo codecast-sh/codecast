@@ -76,7 +76,8 @@ describe("priority pass prompt", () => {
   test("the schema requires every field a proposal needs, and holds no milestones", () => {
     const item = PRIORITY_PASS_SCHEMA.properties.priorities.items;
     expect(item.required).toEqual(["title", "summary", "status", "serves", "rank", "sessions", "tasks", "plans", "new_tasks"]);
-    expect(item.properties.status.enum).not.toContain("set_aside");
+    // Its critical tasks decide done, never the reply.
+    expect(item.properties.status.enum).toEqual(["active", "quiet"]);
     expect(PRIORITY_PASS_SCHEMA.required).toEqual(["priorities", "unassigned"]);
     for (const word of ["steps", "tier", "done_judged", "step_key"]) expect(JSON.stringify(PRIORITY_PASS_SCHEMA)).not.toContain(word);
   });

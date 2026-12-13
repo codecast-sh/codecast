@@ -227,7 +227,8 @@ export const PRIORITY_PASS_SCHEMA = {
           short_id: STRING,
           title: STRING,
           summary: STRING,
-          status: { type: "string", enum: ["active", "done", "quiet"] },
+          // Never "done": its critical tasks decide that (settleStatus), and a reply's done is ignored (mergePriorities).
+          status: { type: "string", enum: ["active", "quiet"] },
           merges: { type: "array", items: STRING },
           calls: { type: "array", items: STRING },
           serves: { anyOf: [STRING, { type: "null" }] },
