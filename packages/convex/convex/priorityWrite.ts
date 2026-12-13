@@ -2,7 +2,7 @@
 // mutations: each marks its field set by the person, so the pass never
 // overrides it. No Convex functions here.
 
-import { lastPriorityKey, placePriority } from "@codecast/shared/contracts/priorities";
+import { heldSetBy, lastPriorityKey, placePriority } from "@codecast/shared/contracts/priorities";
 import { readerFor } from "./lib/priorityAccess";
 import { moveCorrections } from "./priorityPassRun";
 import { moveMergedSessionsNow, sessionMover } from "./priorityPassSessions";
@@ -160,7 +160,7 @@ export async function doUndoPriorityDone(ctx: Ctx, viewer: Id<"users">, shortId:
   if (p.status !== "done" || p.status_set_by !== "person") return { error: `${p.short_id} is no longer marked done by you` };
   await ctx.db.patch(p._id, {
     status: prior.status,
-    status_set_by: prior.status_set_by === "person" ? "person" : undefined,
+    status_set_by: heldSetBy(prior.status_set_by) ? prior.status_set_by : undefined,
     done_at: undefined,
     abandoned: undefined,
     person_pos: prior.person_pos,

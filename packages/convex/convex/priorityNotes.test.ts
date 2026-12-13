@@ -22,13 +22,15 @@ async function world() {
       user_id: ada, agent_type: "claude_code", session_id: "s-1", short_id: "jx7note", title: "Work",
       started_at: NOW, updated_at: NOW, message_count: 3, status: "active",
     });
-    const send = async (user_id: any, text: string, timestamp: number) => {
+    const send = async (user_id: any, text: string, timestamp: number, extra: Record<string, unknown> = {}) => {
       const message_id = await ctx.db.insert("messages", { conversation_id: conv, role: "user", content: text, timestamp });
-      await ctx.db.insert("user_sends", { user_id, conversation_id: conv, message_id, timestamp, words: 1, text, clipped: false });
+      await ctx.db.insert("user_sends", { user_id, conversation_id: conv, message_id, timestamp, words: 1, text, clipped: false, ...extra });
     };
     await send(ada, "older line", NOW - 3000);
     await send(ada, "ship the beta by friday", NOW - 2000);
     await send(bea, "a collaborator's line", NOW - 1000);
+    // An option the owner clicked on a decision card is not a line they typed.
+    await send(ada, "Option B", NOW - 500, { decision: { question: "Which?", picked: true } });
     return { ada, p, conv };
   });
   return { t, ...ids };
