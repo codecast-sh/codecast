@@ -15,6 +15,7 @@ import { outsideKeptArea, scopeIds } from "./lib/orgScope";
 import { cliDocWriter, writeDocBody } from "./lib/docBody";
 import { noteOrgChange, openOrgBatch, openBatchId, sessionParent, withOrgChange, type OrgWrite } from "./lib/orgChangeLog";
 import { withOwnersAudit } from "./lib/ownersAudit";
+import { pastSeatsFromLog } from "./lib/roleSeats";
 import { canonical, dependentBatches, invertRow, type OrgLogEntry, type OrgLogRow, type OrgUndoPreview } from "@codecast/shared/contracts/orgChange";
 
 type Ctx = { db: any; auth?: any };
@@ -425,6 +426,29 @@ export async function recordOrigin(ctx: Ctx, userId: Id<"users">, subjectId: str
   return { at: made.created_at, batch: String(batch._id), ...(batch.proposal ? { proposal: { short_id: batch.proposal.short_id, ...(batch.proposal.title ? { title: batch.proposal.title } : {}) } } : {}), undone: !!made.undone_by };
 }
 
+/**
+ * The sessions that held a role's seat before this one, newest first, when
+ * `conversationId` is a role's standing session; null otherwise. A fresh seat
+ * starts an empty transcript, so its page names where the role's earlier work
+ * is. Seats the viewer cannot open are left out.
+ */
+export async function previousSeatsOf(ctx: Ctx, userId: Id<"users">, conversationId: string) {
+  const convId = ctx.db.normalizeId("conversations", conversationId);
+  const conv = convId ? await ctx.db.get(convId) : null;
+  if (!conv?.standing_role_id || (await checkConversationAccess(ctx, userId, conv)) === "denied") return null;
+  const role = await ctx.db.get(conv.standing_role_id);
+  if (!role) return null;
+  const rows: any[] = await ctx.db.query("org_changes").withIndex("by_subject", (q: any) => q.eq("subject.id", String(role._id))).order("desc").take(500);
+  const seats = [];
+  for (const s of pastSeatsFromLog(rows, String(conv._id), role.previous_standing_conversation_id ? String(role.previous_standing_conversation_id) : null)) {
+    const id = ctx.db.normalizeId("conversations", s.conversation_id);
+    const c = id ? await ctx.db.get(id) : null;
+    if (!c || (await checkConversationAccess(ctx, userId, c)) === "denied") continue;
+    seats.push({ conversation_id: String(c._id), short_id: c.short_id ?? null, started_at: s.seated_at ?? c.started_at ?? c._creationTime, left_at: s.left_at ?? null, message_count: c.message_count ?? null });
+  }
+  return { role_name: role.name as string, seats };
+}
+
 async function caller(ctx: any, token?: string) {
   const id = await getAuthenticatedUserId(ctx, token);
   if (!id) throw new Error("Authentication required");
@@ -434,6 +458,7 @@ const authArgs = { api_token: v.optional(v.string()) };
 export const list = query({ args: { ...authArgs, team_id: v.optional(v.id("teams")), role: v.optional(v.string()), since: v.optional(v.number()), before: v.optional(v.number()), limit: v.optional(v.number()) }, handler: async (ctx, args) => listEntries(ctx, await caller(ctx, args.api_token), args) });
 export const get = query({ args: { ...authArgs, batch: v.string() }, handler: async (ctx, args) => getEntry(ctx, await caller(ctx, args.api_token), args.batch) });
 export const origin = query({ args: { subject: v.string() }, handler: async (ctx, args) => { const id = await getAuthenticatedUserId(ctx); return id ? recordOrigin(ctx, id, args.subject) : null; } });
+export const previousSeats = query({ args: { conversation_id: v.string() }, handler: async (ctx, args) => { const id = await getAuthenticatedUserId(ctx); return id ? previousSeatsOf(ctx, id, args.conversation_id) : null; } });
 export const previewUndo = query({ args: { ...authArgs, batch: v.string(), with: v.optional(v.array(v.string())) }, handler: async (ctx, args) => (await planUndo(ctx, await caller(ctx, args.api_token), args.batch, args.with)).preview });
 const undoArgs = { ...authArgs, batch: v.string(), with: v.optional(v.array(v.string())), from_session: v.optional(v.string()) };
 export const undo = mutation({ args: undoArgs, handler: async (ctx, args) => performUndo(ctx, await caller(ctx, args.api_token), args) });
