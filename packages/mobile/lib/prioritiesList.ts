@@ -9,7 +9,7 @@
 // Filter and Sort sheets offer them, and the Completed timeline's bars (web
 // lib/priorityTimeline completedTimeline holds the rest).
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
-import { ageLabel, itemAgeAt, sessionRowStatus, shownItems, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
+import { ageLabel, itemAgeAt, itemTitle, sessionRowStatus, shownItems, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { pastBadge, rankProvenance, snoozePresets, wakesLabel, type PriorityWrites } from '@codecast/web/lib/priorities';
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from '@codecast/web/lib/prioritySections';
 import {
@@ -98,18 +98,7 @@ export function foldCounts(fold: Pick<ItemFold, 'done' | 'low'>): Array<{ key: '
   ];
 }
 
-/** A session's title; a workflow step's ("Review · ct-9 tidy") reads as what it works on, "Review: <task title>", never its id. Other items keep their titles. */
-export function itemTitle(item: Pick<ItemLine, 'kind' | 'title' | 'short_id'>, titleOf: (shortId: string) => string | undefined = () => undefined): string {
-  if (item.kind !== 'session') return item.title || item.short_id;
-  const m = WORKFLOW_TITLE.exec(item.title);
-  if (!m) return item.title || 'Untitled session';
-  return `${m[1]}: ${titleOf(m[2]) || m[3] || 'work'}`;
-}
-
-const WORKFLOW_TITLE = /^([A-Z][A-Za-z]+) · ((?:ct|pl)-\d+)\s*(.*)$/;
-
-/** The task or plan a workflow step's session works on ("Review · ct-9 tidy" → "ct-9"), or null for any other title. */
-export const workflowRef = (title: string): string | null => WORKFLOW_TITLE.exec(title)?.[2] ?? null;
+export { itemTitle };
 
 /** A day's bar in the Completed header, against the busiest of the seven: an empty day is a 2pt line, else its height and its green's strength (%). */
 export function completedBar(n: number, peak: number, max = 18): { height: number; green: number | null } {
