@@ -50,8 +50,6 @@ export interface QueuedStart {
   definition?: AgentDefinitionSpec;
   callerUserId?: string;
   prompt?: string;
-  /** Pictures the first turn carries (a composer's fire-and-forget start). */
-  promptImageIds?: string[];
   // Who the brief is from, when that is not the caller: the person whose send
   // started the spawning session's turn (actingPersonOf).
   briefFromUserId?: string;
@@ -90,8 +88,7 @@ export async function startSpawnedSession(ctx: any, runnerUserId: Id<"users">, c
   if (prompt) {
     const conversation = await ctx.db.get(conversationId);
     const author = (start.briefFromUserId ?? start.callerUserId ?? runnerUserId) as Id<"users">;
-    const images = start.promptImageIds?.length ? { image_storage_ids: start.promptImageIds as Id<"_storage">[] } : {};
-    await enqueuePendingMessage(ctx, conversation, author, { content: prompt, ...images });
+    await enqueuePendingMessage(ctx, conversation, author, { content: prompt });
   }
 }
 

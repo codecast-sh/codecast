@@ -1,18 +1,19 @@
-// The composer's Ship it switch and the start it makes (FireAndForget.tsx):
-// the switch lives on the un-created stub, the start carries the launch the
-// pickers show, and a refused start reopens a composer on the same words.
+// The composer's Ship it switch and the start it makes (lib/fireAndForget):
+// the switch lives on the un-created stub, the start is the composer's own
+// create with every pick the stub holds (createOptionsFromStub), a fresh
+// session born hidden, and a refused start reopens a composer on the same words.
 // Run: bun test lib/__tests__/fireAndForget.test.ts
 import { afterEach, describe, expect, test } from "bun:test";
 import { useInboxStore } from "../../store/inboxStore";
 import { startFireAndForgetFrom } from "../fireAndForget";
 
-const STUB = "stub-faf-1";
-const real = { fireAndForget: useInboxStore.getState().fireAndForget, openCompose: useInboxStore.getState().openCompose };
+const STUB = "stubfaf1";
+const real = { createSession: useInboxStore.getState().createSession, openCompose: useInboxStore.getState().openCompose };
 
 function stub(fields: Record<string, unknown> = {}) {
   useInboxStore.getState().syncRecord("sessions", STUB, {
     _id: STUB, agent_type: "claude_code", project_path: "/Users/riley/src/app", git_root: "/Users/riley/src/app",
-    model: "claude-opus-5-5", effort: "high", target_device_id: "dev-1", picked_device_id: "dev-1", ...fields,
+    model: "claude-opus-5-5", effort: "high", ...fields,
   });
 }
 
@@ -27,32 +28,47 @@ describe("Ship it", () => {
     expect(useInboxStore.getState().sessions[STUB]?._fireAndForget).toBeUndefined();
   });
 
-  test("the start carries the request and the launch the pickers show", async () => {
-    stub();
+  test("the start is the composer's create with the stub's picks, who sees it included, as a fresh session", async () => {
+    stub({ _visibility: "private", _start: { priority: "pri-7" }, _linkedObject: { type: "task", id: "task_1" } });
     const calls: any[] = [];
-    useInboxStore.setState({ fireAndForget: async (start: any) => { calls.push(start); return { conversation_id: "c1", short_id: "jx7c1" }; } } as any);
+    useInboxStore.setState({ createSession: async (opts: any) => { calls.push(opts); return "conv_1"; } } as any);
     await startFireAndForgetFrom(STUB, "Make the badge count stashed sessions", [{ storageId: "st_1", previewUrl: "blob:1", mime: "image/png", uploading: false }]);
-    expect(calls).toEqual([{
-      prompt: "Make the badge count stashed sessions",
-      agentType: "claude_code",
-      projectPath: "/Users/riley/src/app",
-      gitRoot: "/Users/riley/src/app",
+    expect(calls).toHaveLength(1);
+    const opts = calls[0];
+    expect(opts).toMatchObject({
+      agent_type: "claude_code",
+      project_path: "/Users/riley/src/app",
       model: "opus",
       effort: "high",
-      targetDeviceId: "dev-1",
-      targetPicked: true,
-      imageStorageIds: ["st_1"],
-    }]);
+      private: true,
+      priority: "pri-7",
+      linked_object: { type: "task", id: "task_1" },
+      fire_and_forget: true,
+      first_message: "Make the badge count stashed sessions",
+      first_message_images: ["st_1"],
+    });
+    expect(opts.session_id).not.toBe(STUB);
+  });
+
+  test("the store paints the new row out of every list from the first frame", async () => {
+    stub();
+    const store = useInboxStore.getState();
+    const id = "fafrow1";
+    void store.createSession({ agent_type: "claude_code", project_path: "/Users/riley/src/app", session_id: id, fire_and_forget: true, first_message: "x" }).catch(() => {});
+    const row: any = useInboxStore.getState().sessions[id];
+    expect(row.fire_and_forget).toBe(true);
+    expect(row.inbox_stash_hidden).toBe(true);
+    expect(row.inbox_closed_at).toBe(row.inbox_stashed_at);
   });
 
   test("a refused start reopens a composer on the same words", async () => {
     stub();
     const reopened: any[] = [];
     useInboxStore.setState({
-      fireAndForget: async () => { throw new Error("Pick the project the change goes into"); },
+      createSession: async () => { throw new Error("Pick the project the change goes into"); },
       openCompose: (q: string, ctx: any) => { reopened.push([q, ctx]); },
     } as any);
     await startFireAndForgetFrom(STUB, "fix the typo");
-    expect(reopened).toEqual([["fix the typo", { projectPath: "/Users/riley/src/app", gitRoot: "/Users/riley/src/app", agentType: "claude_code", deviceId: "dev-1" }]]);
+    expect(reopened).toEqual([["fix the typo", { projectPath: "/Users/riley/src/app", gitRoot: "/Users/riley/src/app", agentType: "claude_code" }]]);
   });
 });

@@ -25,6 +25,7 @@ import { atCap } from "@codecast/shared/contracts/orgCapacity";
 import { applyHandoffLink, findHandoffSource, handoffChildFields } from "./handoff";
 import { defaultDeviceFor } from "./newSessionDefaults";
 import { applyFireAndForget } from "@codecast/shared/contracts/fireAndForget";
+import { enqueuePendingMessage } from "./pendingMessages";
 
 async function getAuthenticatedUserId(
   ctx: { db: any },
@@ -209,8 +210,6 @@ export async function spawnSessionCore(
     // patched to point forward and its state pinned done (handoff.applyHandoffLink).
     handoffFrom?: any;
     prompt?: string;
-    /** Pictures the first turn carries. */
-    promptImageIds?: string[];
     // A resolved agent definition (`cast spawn --as`): the daemon applies its
     // tool policy and system prompt at launch; agent/model/effort were folded
     // into the fields above by resolveSpawnDefinition.
@@ -326,7 +325,6 @@ export async function spawnSessionCore(
     // (runnerUserId === userId); a team agent box target keeps a plain start.
     callerUserId: String(userId),
     prompt: opts.prompt,
-    ...(opts.promptImageIds?.length ? { promptImageIds: opts.promptImageIds } : {}),
     ...(briefFrom !== userId ? { briefFromUserId: String(briefFrom) } : {}),
   };
   // A worker under a parent counts against the fleet's limits and may wait
@@ -637,7 +635,7 @@ export const createSessionFromCli = mutation({
 // applies, done excepted, and while that hide holds it is in no list.
 
 /** The person a brief names as having started the work. */
-async function personWords(ctx: { db: any }, userId: Id<"users">): Promise<string> {
+export async function personWords(ctx: { db: any }, userId: Id<"users">): Promise<string> {
   const user = await ctx.db.get(userId);
   return user?.name?.trim() || "A person";
 }
@@ -654,45 +652,33 @@ export async function markFireAndForget(ctx: { db: any }, userId: Id<"users">, c
   }
 }
 
-export type FireAndForgetStart = {
-  prompt: string;
-  agentType?: "claude_code" | "codex" | "cursor" | "gemini" | "opencode" | "pi" | "grok" | "muse" | "antigravity";
-  projectPath?: string;
-  gitRoot?: string;
-  model?: string;
-  effort?: string;
-  /** The machine the composer shows: picked by the person, or its default (`targetPicked` false). */
-  targetDeviceId?: string | null;
-  targetPicked?: boolean;
-  /** Pictures attached to the request, already uploaded. */
-  imageStorageIds?: string[];
-};
-
 /**
- * Start a fire-and-forget session from a composer (the store's fireAndForget side effect). The same start `cast
- * spawn --ship` makes: the request with the fire-and-forget brief, out of sight from its first frame.
+ * The composer's Ship it (dispatch createSession with `fire_and_forget`): the composer's own create, with every
+ * launch pick on it, then the request with the brief queued as no person's send and the birth hide stamped, in that
+ * order, since a send to a row already hidden would read as a wake. A replayed create finds the row marked and queues
+ * nothing again.
  */
-export async function startFireAndForget(ctx: any, userId: Id<"users">, start: FireAndForgetStart): Promise<{ conversation_id: Id<"conversations">; short_id: string }> {
-  const prompt = start.prompt.trim() || (start.imageStorageIds?.length ? "Make the change the attached picture shows." : "");
-  if (!prompt) throw new Error("Say what to change");
-  const projectPath = start.projectPath || start.gitRoot;
-  if (!projectPath) throw new Error("Pick the project the change goes into");
-  const paths = [start.gitRoot, start.projectPath].filter((p): p is string => !!p);
-  const targetDeviceId = start.targetDeviceId ?? (await defaultDeviceFor(ctx, userId, paths));
-  const { conversationId, shortId } = await spawnSessionCore(ctx, userId, {
-    agentType: start.agentType,
-    projectPath,
-    gitRoot: start.gitRoot || projectPath,
-    model: start.model,
-    effort: start.effort,
-    targetDeviceId,
-    targetIsDefault: !!targetDeviceId && !start.targetPicked && !worktreeOfPath(projectPath),
-    prompt: applyFireAndForget(prompt, await personWords(ctx, userId)),
-    promptImageIds: start.imageStorageIds,
-    queueable: true,
-  });
-  await markFireAndForget(ctx, userId, conversationId);
-  return { conversation_id: conversationId, short_id: shortId };
+export async function createFireAndForget(
+  ctx: any,
+  userId: Id<"users">,
+  opts: { first_message?: string; first_message_client_id?: string; first_message_images?: string[]; fire_and_forget?: boolean; project_path?: string; git_root?: string; [key: string]: unknown },
+  create: (rest: Record<string, unknown>) => Promise<Id<"conversations">>,
+): Promise<Id<"conversations">> {
+  const { fire_and_forget: _flag, first_message, first_message_client_id, first_message_images, ...rest } = opts;
+  const request = (first_message ?? "").trim() || (first_message_images?.length ? "Make the change the attached picture shows." : "");
+  if (!request) throw new Error("Say what to change");
+  if (!rest.project_path && !rest.git_root) throw new Error("Pick the project the change goes into");
+  const conversationId = await create(rest);
+  const row: any = await ctx.db.get(conversationId);
+  if (row && !row.fire_and_forget) {
+    await enqueuePendingMessage(ctx, row, userId, {
+      content: applyFireAndForget(request, await personWords(ctx, userId)),
+      ...(first_message_client_id ? { client_id: first_message_client_id } : {}),
+      ...(first_message_images?.length ? { image_storage_ids: first_message_images as Id<"_storage">[] } : {}),
+    });
+    await markFireAndForget(ctx, userId, conversationId);
+  }
+  return conversationId;
 }
 
 // ── Hands under a role (org-roles-standing.md T4) ────────────────────────────

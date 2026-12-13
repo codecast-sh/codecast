@@ -103,7 +103,7 @@ import { broadcastGesture, BRIDGED_FIELDS, type BridgedField, type GestureMessag
 // backend and the CLI daemon. See packages/shared/contracts/agentStatus.ts.
 import { ECHO_SKEW_MS } from "../lib/pendingBanner";
 import { adoptedByClose, cascadeTakesDownRow, closeAdoptionWindow, closeLeavesStanding } from "@codecast/shared/contracts/closeCascade";
-import { type AgentStatus, ACTIVE_AGENT_STATUSES, isClosedSession, isDimmed, CONVERSATION_FIELD_TWINS, cloudAgentProviderOfConversation, childAskingAt, deriveLiveAt, type LiveFacts, type UserRest, modelOptionKey, formatDecisionAnswer, parseDecisionAnswer, decisionAnswerLabel, answerOpenToChange, hasThreadState, answeredThreadStateFields, isInboxRowField, settingsAfterSnippet, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, formatCapabilitySlug, DEFAULT_TEAM_FEATURES } from "@codecast/shared/contracts";
+import { type AgentStatus, fireAndForgetBirthFields, ACTIVE_AGENT_STATUSES, isClosedSession, isDimmed, CONVERSATION_FIELD_TWINS, cloudAgentProviderOfConversation, childAskingAt, deriveLiveAt, type LiveFacts, type UserRest, modelOptionKey, formatDecisionAnswer, parseDecisionAnswer, decisionAnswerLabel, answerOpenToChange, hasThreadState, answeredThreadStateFields, isInboxRowField, settingsAfterSnippet, type DeviceSnippetChange, managedIdsAfter, type ProviderKeyCommand, formatCapabilitySlug, DEFAULT_TEAM_FEATURES } from "@codecast/shared/contracts";
 import {
   rowLiveDeadlines,
   projectInbox,
@@ -668,9 +668,9 @@ export type InboxSession = ToolBlockerRow & {
   // project named after the first message, with this session as its
   // canonical one (session-projects.md SP4).
   _newProject?: boolean;
-  // Local-only recovery metadata for a cross-agent continuation. The server
   // Local only: the composer's Ship it switch (components/FireAndForget).
   _fireAndForget?: boolean;
+  // Local-only recovery metadata for a cross-agent continuation. The server
   // represents it as parent_conversation_id (not forked_from), but a stranded
   // stub must still reissue forkFromMessage with target_agent_type rather than
   // degrade into a blank createSession.
@@ -6999,7 +6999,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   confirmSessionCommand: (requestId: string) => void;
   dismissSessionCommand: (requestId: string) => void;
   convCommand: (convId: string, command: string, extraArgs?: Record<string, any>, optimistic?: Record<string, any>) => Promise<any>;
-  createSession: (opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string } }) => Promise<any>;
+  createSession: (opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string }; fire_and_forget?: boolean; first_message_images?: string[] }) => Promise<any>;
   // Create the server session for a DEFERRED stub, sourcing project + agent from
   // the LIVE stub row (the new-session pickers write it via updateSessionProject /
   // setConversationAgent) rather than a begin-time closure. This is what makes a
@@ -13009,7 +13009,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // first_message/first_message_client_id ride the dispatch only: a hosted
   // conversation's start queues its first message server side, matched to
   // the optimistic bubble by its client id.
-  createSession: asyncAction(function (this: Draft, opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string } } & SessionStart) {
+  createSession: asyncAction(function (this: Draft, opts: { agent_type: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: "isolated" | "shared"; cloud_start_from?: "checkout" | "origin_main"; agent_definition?: string; private?: boolean; team?: boolean; team_visibility?: "summary" | "full"; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key: string; description?: string; team_id?: string }; fire_and_forget?: boolean; first_message_images?: string[] } & SessionStart) {
     const sessionId = opts.session_id || (Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2));
     if (!opts.session_id) opts.session_id = sessionId;
     const existing = this.sessions[sessionId];
@@ -13056,6 +13056,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
       ...(opts.cloud_device_id
         ? { owner_device_id: opts.cloud_device_id, cloud_placement: "pending" as const, cloud_workspace: opts.cloud_workspace ?? "isolated" }
         : {}),
+      // Fire and forget: out of every list from the first frame, as the server stamps it.
+      ...(opts.fire_and_forget ? { fire_and_forget: true, ...fireAndForgetBirthFields(now) } : {}),
     } as InboxSession;
     nextSession._launchSnapshot = launchSnapshotFromRow(nextSession);
     this.sessions[sessionId] = nextSession;
@@ -13109,84 +13111,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
           : {}),
       });
     }
-    const projectPath = cur?.project_path ?? fallback?.projectPath;
-    const gitRoot = cur?.git_root ?? fallback?.gitRoot ?? projectPath;
-    // Fold in the blank session's chosen model/effort. The launch picker stamps
-    // these on the stub row (setConversationModel) with no server round-trip;
-    // this is where the choice reaches the daemon's launch flags. The row stores
-    // the full model id ("claude-opus-4-8"); the create wants the contract option
-    // key ("opus") — findModelOption matches on key. A model left on a different
-    // agent's id (after an agent switch) resolves to "default" and is dropped.
-    const modelKey = modelOptionKey(cur?.model ?? fallback?.model, agentType);
-    // The machine shown in the new-session row, passed through verbatim. This
-    // used to be re-checked here and DROPPED when it matched what routing would
-    // pick anyway — an optimization that quietly became a bug: the picker's
-    // default was decided by `last_seen`, which flips between two idle laptops
-    // every ~30s, so a heartbeat landing between the click and the create could
-    // discard an explicit pick and hand the choice back to a server-side
-    // coin flip. The selection is now deterministic and always stamped, so
-    // there is nothing left to second-guess.
-    const targetDeviceId = (cur?.target_device_id ?? fallback?.targetDeviceId) as string | null | undefined;
-    // Whether someone chose it (a chip click, a launcher naming its machine) or the picker only shows its
-    // default: the work queue holds a session for a chosen machine and places a default one anywhere with room.
-    const targetPicked = cur?.target_device_id ? cur.picked_device_id === cur.target_device_id : !!fallback?.targetDeviceId;
-    // "Run in the cloud" is decided by the machine STAMPED on the stub, never by
-    // the store flag (a mirror of the composer's derived mode). A stamped
-    // wake-on-use host parks the row unless the folder is one the host already
-    // holds (cloudPlacementFor === "native" — ~/work/<repo> and its worktrees),
-    // in which case it is a plain start there. The same predicate the composer's
-    // reconfigure and the server's start chokepoint apply, so all three agree.
-    const roster: MachineCandidate[] = s.machineRoster;
-    const stamped = targetDeviceId ? roster.find((d: MachineCandidate) => d.device_id === targetDeviceId) : undefined;
-    const locals = roster.filter((d: MachineCandidate) => !d.is_remote);
-    const cloudDevice = stamped && wakesOnUse(stamped)
-      && (!projectPath || cloudPlacementFor({ target: stamped, locals, paths: [gitRoot || projectPath] }) !== "native")
-      ? stamped
-      : undefined;
-    return s.createSession({
-      agent_type: agentType,
-      project_path: projectPath,
-      git_root: gitRoot || undefined,
-      session_id: stubId,
-      // What the team sees (Hidden locks it private from the first write,
-      // Summary or Full shares it at that level); Team asks for a team session
-      // and outranks it; no pick sends nothing, so the folder rule decides.
-      ...(fallback?.private || (cur?._visibility === "private" && cur?._team !== "team") ? { private: true } : {}),
-      ...(!fallback?.private && cur?._team !== "team" && (cur?._visibility === "summary" || cur?._visibility === "full") ? { team_visibility: cur._visibility } : {}),
-      ...(cur?._team === "team" && !fallback?.private ? { team: true } : {}),
-      ...(targetDeviceId ? { target_device_id: targetDeviceId, target_picked: targetPicked } : {}),
-      ...(cur?._linkedObject?.type && cur?._linkedObject?.id
-        ? { linked_object: cur._linkedObject }
-        : {}),
-      ...cur?._start,
-      // The project the stub was started in (session-projects.md SP1), and
-      // whether it is the project's own composer (its canonical session).
-      ...(cur?.project_id ? { project_id: cur.project_id, ...(cur._projectDefault ? { project_default: true } : {}) } : {}),
-      ...(cur?._newProject && !cur?.project_id ? { new_project: newProjectFor(s, stubId, fallback?.firstMessage?.content) } : {}),
-      ...(modelKey !== "default" ? { model: modelKey } : {}),
-      ...(cur?.effort ? { effort: cur.effort } : {}),
-      // A cloud session's worktree is made on the HOST, by the daemon that
-      // prepares it — so `isolated` (which asks a local daemon to make one
-      // here) must not ride along with it. The composer's cloud-mode toggle
-      // picks the workspace instead: its own worktree there (isolated, the
-      // default) or the host's main checkout (shared).
-      // The seed choice rides beside the workspace: a shared checkout is
-      // always origin/main, an isolated worktree starts from whatever the
-      // composer last picked (the laptop checkout by default).
-      ...(cloudDevice
-        ? {
-            cloud_device_id: cloudDevice.device_id, target_device_id: cloudDevice.device_id,
-            cloud_workspace: s.cloudSharedCheckout ? "shared" as const : "isolated" as const,
-            cloud_start_from: s.cloudSharedCheckout ? "origin_main" as const : resolveCloudStartFrom(s.clientState.ui),
-          }
-        : {}),
-      ...(s.isolatedWorktreeMode && !cloudDevice ? { isolated: true } : {}),
-      // Stable-context prefs stamped on the stub by the new-session context
-      // picker (setStableContextPrefs) — same lifecycle as model/effort.
-      ...(cur?.stable_mode ? { stable_mode: cur.stable_mode } : {}),
-      ...(cur?.stable_exclude?.length ? { stable_exclude: cur.stable_exclude } : {}),
-      ...(cur?.agent_definition ? { agent_definition: cur.agent_definition } : {}),
-    });
+    return s.createSession(createOptionsFromStub(s, stubId, fallback));
   },
 
   // Optimistic session creation, shared by every new-session entry point (the
@@ -17183,6 +17108,92 @@ export function rosterEscalationTargets(ownerId: string, tree: Pick<OrgTree, "pe
   const managers = tree?.people.find((p) => String(p.user_id) === ownerId)?.managers ?? [];
   const ids = [...new Set(managers.flatMap((m) => (m.kind === "user" ? [m.user_id] : peopleAboveRole(tree?.roles ?? [], m.role_id))))];
   return escalationTargetIds(ownerId, ids, (members ?? []).map((m) => ({ user_id: String(m._id), role: m.role, is_bot: m.is_bot })), byId);
+}
+
+
+/** The createSession options a new-session stub's pickers stand for (folder, agent, model, machine, who sees it,
+ *  links, worktree, context): the composer's send and Ship it (lib/fireAndForget) both create from these. */
+export function createOptionsFromStub(s: InboxStoreState, stubId: string, fallback?: { agentType?: string; projectPath?: string; gitRoot?: string; private?: boolean; model?: string; targetDeviceId?: string; firstMessage?: { content: string; clientId: string } }) {
+  const cur = (s.sessions[stubId] || s.conversations[stubId]) as any;
+  const agentType = cur?.agent_type || fallback?.agentType || defaultAgentType(s);
+  const projectPath = cur?.project_path ?? fallback?.projectPath;
+  const gitRoot = cur?.git_root ?? fallback?.gitRoot ?? projectPath;
+  // Fold in the blank session's chosen model/effort. The launch picker stamps
+  // these on the stub row (setConversationModel) with no server round-trip;
+  // this is where the choice reaches the daemon's launch flags. The row stores
+  // the full model id ("claude-opus-4-8"); the create wants the contract option
+  // key ("opus") — findModelOption matches on key. A model left on a different
+  // agent's id (after an agent switch) resolves to "default" and is dropped.
+  const modelKey = modelOptionKey(cur?.model ?? fallback?.model, agentType);
+  // The machine shown in the new-session row, passed through verbatim. This
+  // used to be re-checked here and DROPPED when it matched what routing would
+  // pick anyway — an optimization that quietly became a bug: the picker's
+  // default was decided by `last_seen`, which flips between two idle laptops
+  // every ~30s, so a heartbeat landing between the click and the create could
+  // discard an explicit pick and hand the choice back to a server-side
+  // coin flip. The selection is now deterministic and always stamped, so
+  // there is nothing left to second-guess.
+  const targetDeviceId = (cur?.target_device_id ?? fallback?.targetDeviceId) as string | null | undefined;
+  // Whether someone chose it (a chip click, a launcher naming its machine) or the picker only shows its
+  // default: the work queue holds a session for a chosen machine and places a default one anywhere with room.
+  const targetPicked = cur?.target_device_id ? cur.picked_device_id === cur.target_device_id : !!fallback?.targetDeviceId;
+  // "Run in the cloud" is decided by the machine STAMPED on the stub, never by
+  // the store flag (a mirror of the composer's derived mode). A stamped
+  // wake-on-use host parks the row unless the folder is one the host already
+  // holds (cloudPlacementFor === "native" — ~/work/<repo> and its worktrees),
+  // in which case it is a plain start there. The same predicate the composer's
+  // reconfigure and the server's start chokepoint apply, so all three agree.
+  const roster: MachineCandidate[] = s.machineRoster;
+  const stamped = targetDeviceId ? roster.find((d: MachineCandidate) => d.device_id === targetDeviceId) : undefined;
+  const locals = roster.filter((d: MachineCandidate) => !d.is_remote);
+  const cloudDevice = stamped && wakesOnUse(stamped)
+    && (!projectPath || cloudPlacementFor({ target: stamped, locals, paths: [gitRoot || projectPath] }) !== "native")
+    ? stamped
+    : undefined;
+  return {
+    agent_type: agentType,
+    project_path: projectPath,
+    git_root: gitRoot || undefined,
+    session_id: stubId,
+    // What the team sees (Hidden locks it private from the first write,
+    // Summary or Full shares it at that level); Team asks for a team session
+    // and outranks it; no pick sends nothing, so the folder rule decides.
+    ...(fallback?.private || (cur?._visibility === "private" && cur?._team !== "team") ? { private: true } : {}),
+    ...(!fallback?.private && cur?._team !== "team" && (cur?._visibility === "summary" || cur?._visibility === "full") ? { team_visibility: cur._visibility } : {}),
+    ...(cur?._team === "team" && !fallback?.private ? { team: true } : {}),
+    ...(targetDeviceId ? { target_device_id: targetDeviceId, target_picked: targetPicked } : {}),
+    ...(cur?._linkedObject?.type && cur?._linkedObject?.id
+      ? { linked_object: cur._linkedObject }
+      : {}),
+    ...cur?._start,
+    // The project the stub was started in (session-projects.md SP1), and
+    // whether it is the project's own composer (its canonical session).
+    ...(cur?.project_id ? { project_id: cur.project_id, ...(cur._projectDefault ? { project_default: true } : {}) } : {}),
+    ...(cur?._newProject && !cur?.project_id ? { new_project: newProjectFor(s, stubId, fallback?.firstMessage?.content) } : {}),
+    ...(modelKey !== "default" ? { model: modelKey } : {}),
+    ...(cur?.effort ? { effort: cur.effort } : {}),
+    // A cloud session's worktree is made on the HOST, by the daemon that
+    // prepares it — so `isolated` (which asks a local daemon to make one
+    // here) must not ride along with it. The composer's cloud-mode toggle
+    // picks the workspace instead: its own worktree there (isolated, the
+    // default) or the host's main checkout (shared).
+    // The seed choice rides beside the workspace: a shared checkout is
+    // always origin/main, an isolated worktree starts from whatever the
+    // composer last picked (the laptop checkout by default).
+    ...(cloudDevice
+      ? {
+          cloud_device_id: cloudDevice.device_id, target_device_id: cloudDevice.device_id,
+          cloud_workspace: s.cloudSharedCheckout ? "shared" as const : "isolated" as const,
+          cloud_start_from: s.cloudSharedCheckout ? "origin_main" as const : resolveCloudStartFrom(s.clientState.ui),
+        }
+      : {}),
+    ...(s.isolatedWorktreeMode && !cloudDevice ? { isolated: true } : {}),
+    // Stable-context prefs stamped on the stub by the new-session context
+    // picker (setStableContextPrefs) — same lifecycle as model/effort.
+    ...(cur?.stable_mode ? { stable_mode: cur.stable_mode } : {}),
+    ...(cur?.stable_exclude?.length ? { stable_exclude: cur.stable_exclude } : {}),
+    ...(cur?.agent_definition ? { agent_definition: cur.agent_definition } : {}),
+  };
 }
 
 export const useInboxStore = survivingInboxStore ?? createInboxStore();
