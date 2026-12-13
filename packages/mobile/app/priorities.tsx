@@ -4,7 +4,7 @@
 // web lib/prioritySections sectionItems), under the one-row toolbar of
 // Filter, Group and Sort faces, Search and View options
 // (components/priorities/PrioritiesToolbar). Each priority has its
-// whole title, wrapping when it does not fit (no day strip: a phone's width goes to the title), and
+// title on one line (no day strip: a phone's width goes to the title) and
 // its ⋯, then its first few open items (its sessions, plans and critical
 // tasks, best first: components/priorities/Items), "N more" to its screen,
 // and one fold line, "4 done, 6 low priority". Each item line opens its

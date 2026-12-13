@@ -81,10 +81,6 @@ export type ItemLine = PriorityItem & {
   shipped?: boolean;
 };
 
-/** An item's title as its line draws it: a session with none reads "Untitled session", a task or plan its id. */
-export const itemTitle = (item: Pick<ItemLine, "kind" | "title" | "short_id">): string => item.title || (item.kind === "session" ? "Untitled session" : item.short_id);
-
-
 /**
  * A session's row mark: its inbox's mark (Done's check, the stash tray, an
  * error), else its own state's, except that a settled one (Done or Closed)

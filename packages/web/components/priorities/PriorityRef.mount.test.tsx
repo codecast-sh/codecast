@@ -144,9 +144,7 @@ test("a priority line's Shipping status never draws a link of its own, even when
   try {
     const status = page.container.querySelector('[data-activity-line="shipping"]')!;
     expect(status.textContent).toContain("Approve to land");
-    // The rail's own row: its ↳, and the words in the attention colour.
-    expect(status.querySelector("[data-al-arrow]")).not.toBeNull();
-    expect(status.querySelector('[title="Approve to land"]')!.className).toContain("text-sol-yellow/90");
+    expect(status.className).toContain("text-sol-yellow/90");
     expect(status.querySelector("a, [data-ship-action]")).toBeNull();
   } finally {
     await page.unmount();

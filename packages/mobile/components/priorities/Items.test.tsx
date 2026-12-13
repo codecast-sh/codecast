@@ -41,7 +41,7 @@ mock.module('./PriorityParts', () => ({
 }));
 mock.module('./PrioritiesToolbar', () => ({ OwnerFace: host('OwnerFace'), WorkspaceMark: host('WorkspaceMark') }));
 mock.module('@/lib/solColor', () => ({ solColor: () => '#859900', mixColor: (a: string) => a }));
-mock.module('@/components/inbox/ActivityLine', () => ({ ActivityLine: host('ActivityLine') }));
+mock.module('@/components/inbox/ActivityLine', () => ({ ShippingStatus: host('ShippingStatus') }));
 const shipping: Record<string, unknown> = {};
 mock.module('@/lib/inboxActivity', () => ({ shippingOf: (_st: unknown, item: { id: string }) => shipping[item.id] ?? null }));
 
@@ -160,7 +160,7 @@ describe('ItemList', () => {
     try {
       const root = render(<ItemList model={modelOf(row([sess('sh', 'working', { task: 'ct-4' }), sess('w', 'working')]))} now={NOW} own={own} />);
       const line = one(root, 'priorities-item-shipping-sh');
-      expect(line.findByType('ActivityLine' as any).props.activity).toEqual(activity);
+      expect(line.findByType('ShippingStatus' as any).props.activity).toEqual(activity);
       // Its age stays at the right of the title's first line; the shipping line sits under the title.
       expect(textOf(one(root, 'priorities-item-meta-sh'))).toBe('1h ago');
       expect(byId(root, 'priorities-item-shipping-w')).toHaveLength(0);
