@@ -225,7 +225,7 @@ export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isIn
           className="min-w-[12ch] flex-1 border-b border-sol-cyan bg-transparent text-read font-semibold text-sol-text outline-none"
         />
       ) : (
-        <h1 title={data.title} onClick={edit.start} className="min-w-0 cursor-text truncate rounded-[4px] text-read font-semibold text-sol-text hover:bg-sol-bg-alt">
+        <h1 onClick={edit.start} className="min-w-0 cursor-text break-words rounded-[4px] text-read font-semibold text-sol-text hover:bg-sol-bg-alt">
           {data.title}
         </h1>
       )}
