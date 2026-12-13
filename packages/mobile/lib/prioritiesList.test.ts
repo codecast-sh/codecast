@@ -581,7 +581,7 @@ describe("an item's own actions (web's hover cluster) and Clear finished", () =>
     expect(p.map((i) => i.label)).toEqual(['Done', 'Drop']);
     for (const i of p) i.onPress();
     expect(calls).toEqual([
-      ['updateTask', 'ct-1', { status: 'done', subtask_resolution: 'only_parent' }], ['updateTask', 'ct-1', { status: 'dropped', subtask_resolution: 'only_parent' }], ['updateTask', 'ct-1', { priority: 'medium' }],
+      ['closeTask', 'ct-1', 'done'], ['closeTask', 'ct-1', 'dropped'], ['updateTask', 'ct-1', { priority: 'medium' }],
       ['updatePlan', 'pl-60', { status: 'done' }], ['updatePlan', 'pl-60', { status: 'abandoned' }],
     ]);
   });

@@ -235,10 +235,6 @@ export function itemActionable(item: ItemLine, owner: boolean): boolean {
   return item.kind === "session" ? item.mine : owner;
 }
 
-/** A task's Done and Drop from a priority's line: just that task, its open subtasks left as they are (else the server refuses a parent). */
-export const CLOSE_DONE = { status: "done", subtask_resolution: "only_parent" } as const;
-export const CLOSE_DROPPED = { status: "dropped", subtask_resolution: "only_parent" } as const;
-
 type SessionLine = Extract<ItemLine, { kind: "session" }>;
 /** Clear finished's sessions: the viewer's own among a model's open and low lines that their inbox reads Done or idle (not working, asking, asleep or stashed). */
 export function finishedSessions(m: Pick<PriorityModel, "open" | "low">): SessionLine[] {

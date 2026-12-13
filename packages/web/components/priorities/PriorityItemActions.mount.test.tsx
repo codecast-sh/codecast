@@ -17,7 +17,7 @@ await seedViewer();
 const { act } = (await import("react")) as any;
 const { useInboxStore } = await import("../../store/inboxStore");
 const { plan } = await import("../../test-helpers/prioritiesList");
-const { Live, MATE, NOW, block, dispatched, item, key, mount, press, row, sess, task, tick, resetPriorities } = await import("../../test-helpers/priorityControls");
+const { Live, MATE, NOW, block, calls, dispatched, item, key, mount, press, row, sess, task, tick, resetPriorities } = await import("../../test-helpers/priorityControls");
 
 const IDLE = sess("idle01", "Polished and idle", "idle", 3);
 const WORKING = sess("work01", "Still running", "working", 1);
@@ -90,8 +90,25 @@ test("Done, Drop and Low priority move a task at once and write the task", async
     await press(act_("pri-1", "ct-101", "done"));
     await tick();
     expect(block("pri-1").querySelector("[data-items-done]")!.textContent).toContain("2 done");
-    expect((await dispatched("updateTask")).slice(1)).toEqual([["ct-102", { status: "dropped", subtask_resolution: "only_parent" }], ["ct-101", { status: "done", subtask_resolution: "only_parent" }]]);
+    expect((await dispatched("updateTask")).slice(1)).toEqual([["ct-102", { status: "dropped" }], ["ct-101", { status: "done" }]]);
   } finally { await page.unmount(); }
+});
+
+test("Done on a task with an open subtask asks first, through the app's close gateway, and writes nothing yet", async () => {
+  const st = useInboxStore.getState() as any;
+  st.syncTable("tasks", [...Object.values(st.tasks), { _id: "tk999", short_id: "ct-999", title: "A step", status: "open", priority: "medium", parent_id: "tk101", updated_at: NOW }]);
+  const page = await mount(<Live />);
+  try {
+    await hover("pri-1", "ct-101");
+    await press(act_("pri-1", "ct-101", "done"));
+    expect((useInboxStore.getState() as any).taskCloseGuard).toMatchObject({ status: "done", parents: [{ shortId: "ct-101" }] });
+    await tick();
+    expect(calls.filter(([a]) => a === "updateTask")).toEqual([]);
+    expect(openIds("pri-1")).toContain("ct-101");
+  } finally {
+    (useInboxStore.getState() as any).setTaskCloseGuard(null);
+    await page.unmount();
+  }
 });
 
 test("a plan's Done and Drop close it on the list at once", async () => {
