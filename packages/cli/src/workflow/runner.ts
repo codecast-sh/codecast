@@ -882,6 +882,7 @@ async function waitOnStation(
   let restampedAt = -1;
   // The blocked pin a subject's station waits under for a person (below): when it was pinned, the transcript length
   // it was last read at, and whether the run's row says so now.
+  // A dormant pin while its task waits holds the same way, with nothing shown (`shown` false).
   let person: { at: unknown; count: number; shown: boolean } | null = null;
   const endIfCancelled = async () => {
     if (await stationWatch(options).ended?.()) throw new RunEndedOnServer(options.endedOnServer!);
@@ -1079,7 +1080,15 @@ async function waitOnStation(
     // timeout), never its quiet window, for it to pin again. It still settles on done, on being killed, and on a real ask:
     // an open question, or an error it does not come back from by itself.
     // The run's subject is the exception: it pins dormant naming this run as its wake ("the run re-checks when this
-    // turn ends", ct-85419 waited 15 minutes at Fix check), so its dormant pin after the brief is its answer.
+    // turn ends", ct-85419 waited 15 minutes at Fix check), so its dormant pin after the brief is its answer, unless
+    // its task waits (another change to land first, a PR, a time): its change is not ready, so the run holds as for a
+    // person until the turn the blocker's wake starts, never on the pin read between the two (ct-110065).
+    const taskWait = subject && pinned?.status === "dormant" && !row.is_killed ? await taskWaiting((route, body) => cliCall(options, route, body), options.taskId) : null;
+    if (taskWait) {
+      console.log(`  ${c.yellow}waiting on its task${c.reset}: ${taskWait}; the run goes on when ${shortId} next ends a turn`);
+      person = { at: pinned?.at, count: row.message_count ?? 0, shown: false };
+      continue;
+    }
     if (!subject && pinned?.status === "dormant" && state !== "done" && !row.is_killed && !row.awaiting_input && !row.blocked_on) {
       if (!heldDormant) console.log(`${c.dim}  ${shortId}: pinned dormant, waiting for its wake${c.reset}`);
       heldDormant = true;
