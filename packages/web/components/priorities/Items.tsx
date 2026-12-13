@@ -62,8 +62,6 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, f
   kbFocus?: string;
   /** The session a link opened the page at (`?session=`): its line is highlighted, and a fold holding it opens. */
   focusSession?: string | null;
-  /** Done and low-priority items fold under one line (the list); off, the done ones follow the open ones (a timeline entry, finished whole). */
-  foldDone?: boolean;
   /** A priority's own page: nothing folds; low-priority tasks follow the open items quiet, and the completed ones draw as a timeline. */
   page?: boolean;
 }) {
