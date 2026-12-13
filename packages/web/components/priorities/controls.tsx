@@ -23,15 +23,13 @@ import { itemsOf } from "../../lib/priorityList";
 import { isSleeping } from "../../lib/priorityFilters";
 import { openBrainstorm } from "../../lib/openBrainstorm";
 import { cn } from "../../lib/utils";
-import { workspaceDisplayName, workspaceRefOf } from "../../lib/workspaceScope";
-import { useInboxStore } from "../../store/inboxStore";
 import { useMountEffect } from "../../hooks/useMountEffect";
 
 const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
 /** Opens a popover after the menu that asked for it has closed, so the menu's own close does not take its focus. */
 const afterMenu = (open: () => void) => () => { setTimeout(open, 0); };
 /**
- * A submenu of names (Merge into…, a session's Move to…): never wider than the screen
+ * A submenu of names (Merge into…): never wider than the screen
  * leaves beside its parent menu, 8px clear of the edge, its names wrapping.
  */
 const SUB_LIST = "max-h-[60vh] max-w-[min(20rem,var(--radix-dropdown-menu-content-available-width))] overflow-y-auto";
@@ -327,81 +325,6 @@ function OwnerPriorityItems({ row, onMerge }: { row: PriorityRow; onMerge: (into
       )}
       <DropdownMenuSeparator />
       <DropdownMenuItem data-act="brainstorm" onSelect={() => openBrainstorm(row)}><SquarePen className={ITEM_ICON} />Brainstorm</DropdownMenuItem>
-    </>
-  );
-}
-
-/**
- * A session's ⋯ on a priority. For the owner of both: off this priority, or
- * onto another; `unlinkOnly` (the session or the priority is someone
- * else's): off this priority alone.
- */
-export function SessionMenu({ row, s, unlinkOnly }: { row: PriorityRow; s: { short_id: string; title: string }; unlinkOnly?: boolean }) {
-  const writes = usePriorityWrites();
-  return (
-    <span className="inline-flex" onClick={stop} onKeyDown={stop}>
-      <LazyMenu
-        button={
-          <button type="button" data-session-menu={s.short_id} aria-label={`Fix the link to ${s.title || "this session"}`} onClick={stop} className={menuButtonClass("group-hover/item:opacity-100")}>
-            <MoreHorizontal className="size-3.5" />
-          </button>
-        }
-      >
-        <DropdownMenuContent align="start" className={cn("min-w-[12rem]", TOUCH_ITEMS)} onClick={stop}>
-          <DropdownMenuItem data-act="not-priority" onSelect={() => writes.sessionNotThis(s.short_id, row.short_id)}>Not this priority</DropdownMenuItem>
-          {!unlinkOnly && (
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger data-act="move-session">Move to…</DropdownMenuSubTrigger>
-              <DropdownMenuSubContent {...SUB_PROPS} data-sub-list="move-session" className={cn(SUB_LIST, TOUCH_ITEMS)} onClick={stop}>
-                <MoveTargets row={row} session={s.short_id} />
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-          )}
-        </DropdownMenuContent>
-      </LazyMenu>
-    </span>
-  );
-}
-
-/** The owner's active priorities in their other workspaces, each workspace's in its own order, under its name: a session moves onto any of them (convex placedAcrossWorkspaces). */
-function useOwnActiveElsewhere(row: PriorityRow): Array<{ workspace: string; name: string; rows: PriorityRow[] }> {
-  const rows = usePriorities();
-  const teams = useInboxStore((s) => s.teams);
-  const viewerId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
-  const groups = new Map<string, PriorityRow[]>();
-  for (const r of rows) if (r.mine && r.status === "active" && r.workspace !== row.workspace) groups.set(r.workspace, [...(groups.get(r.workspace) ?? []), r]);
-  return [...groups].map(([workspace, rs]) => {
-    const ref = workspaceRefOf({ workspace });
-    return { workspace, name: ref ? workspaceDisplayName(ref, teams, viewerId) : workspace, rows: effectivePriorityOrder(rs) };
-  });
-}
-
-/**
- * Where a session can move: each of the owner's other active priorities in
- * this workspace, in order, then those in each of their other workspaces
- * under its name.
- */
-function MoveTargets({ row, session }: { row: PriorityRow; session: string }) {
-  const writes = usePriorityWrites();
-  const others = useOwnActive(row).filter((r) => r.short_id !== row.short_id);
-  const elsewhere = useOwnActiveElsewhere(row);
-  const priority = (r: PriorityRow) => (
-    <DropdownMenuItem key={r.short_id} data-move-session-to={r.short_id} onSelect={() => writes.moveSession(session, row.short_id, r.short_id)} className="items-start">
-      <span className="w-5 shrink-0 text-right tabular-nums text-sol-text-dim">{r.rank}</span>
-      <span className={WRAP}>{r.title}</span>
-    </DropdownMenuItem>
-  );
-  return (
-    <>
-      {others.map(priority)}
-      {elsewhere.map((g, i) => (
-        <div key={g.workspace} data-move-workspace={g.workspace}>
-          {(others.length > 0 || i > 0) && <DropdownMenuSeparator />}
-          <DropdownMenuLabel className="text-mark font-semibold uppercase tracking-wide text-sol-text-dim">{g.name}</DropdownMenuLabel>
-          {g.rows.map(priority)}
-        </div>
-      ))}
-      {others.length === 0 && elsewhere.length === 0 && <DropdownMenuLabel className="text-meta font-normal text-sol-text-dim">No other priority</DropdownMenuLabel>}
     </>
   );
 }

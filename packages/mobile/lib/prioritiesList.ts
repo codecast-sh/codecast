@@ -210,7 +210,7 @@ export function rowBadge(row: Pick<PriorityRow, 'status' | 'snoozed_until' | 'do
 }
 
 /**
- * A session's ⋯ (web's SessionMenu), for the session's starter or the
+ * A session's ⋯, for the session's starter or the
  * priority's owner, else null. For the owner of both: off this priority, or
  * to another of their priorities; when one of them is someone else's, off
  * this priority alone.

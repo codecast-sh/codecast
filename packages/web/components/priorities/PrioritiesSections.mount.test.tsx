@@ -292,24 +292,6 @@ test("a teammate's session that asks reads Needs you on their priority, as the v
   }
 }, 60_000);
 
-test("the session menu on a teammate's priority: a session the viewer started may leave their priority, and nothing else; a teammate's or a co-owned one has no menu", async () => {
-  const theirs = row(10, "Shared grader", 1, [
-    sess("minesess", "My pairing", "dormant", 1, { started_by_viewer: true }),
-    sess("samsess", "Sam's run", "dormant", 2, { mine: false, started_by_viewer: false }),
-    sess("coowned", "Co-owned run", "dormant", 3, { started_by_viewer: false }),
-  ], mate);
-  const page = await mount(view({ rows: [...ROWS, theirs] }));
-  try {
-    const b = block(page.container, "pri-10");
-    const menus = [...b.querySelectorAll("[data-session-menu]")].map((m) => m.getAttribute("data-session-menu"));
-    expect(menus).toEqual([sess("minesess", "", "dormant", 0).short_id]);
-    await act(async () => { b.querySelector("[data-session-menu]")!.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
-    expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["not-priority"]);
-  } finally {
-    await page.unmount();
-  }
-}, 60_000);
-
 test("on a phone the first section sits right under the toolbar; later ones space themselves from the one before", async () => {
   const page = await mount(view({ rows: ROWS, layout: "phone" }));
   try {

@@ -17,7 +17,6 @@
 import { Fragment, memo, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import Link from "next/link";
 import { ChevronRight, Map as MapIcon } from "lucide-react";
-import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 import { SessionStatusMark } from "../inbox/SessionStatusMark";
 import { SessionHoverCardContent } from "../identity/SessionHoverCard";
 import { WorkItemHoverContent } from "../EntityIdPill";
@@ -38,10 +37,8 @@ import { priorityHref } from "../../lib/priorities";
 import { cn } from "../../lib/utils";
 import { useNowWhen } from "../../hooks/useCoarseNow";
 import { useInboxStore, type InboxSession } from "../../store/inboxStore";
-import { SessionMenu } from "./controls";
 import { KB_FOCUS } from "./glance";
 
-const stop = (e: React.MouseEvent) => e.stopPropagation();
 const agesSig = (lists: ReadonlyArray<readonly ItemLine[]>, now: number) => {
   let sig = "";
   for (const list of lists) for (const it of list) { const at = itemAgeAt(it); if (at != null) sig += ageLabel(at, now) + "|"; }
@@ -77,7 +74,7 @@ export const ItemList = memo(function ItemList({ model, limit, kbFocus, focusSes
   const shown = limit != null ? shownItems(open, limit) : open;
   const more = open.length - shown.length;
   const line = (item: ItemLine, quiet?: boolean, dated?: boolean) => (
-    <ItemRow key={`${item.kind}:${item.id}`} row={row} item={item} now={now} quiet={quiet} dated={dated} kbFocus={kbFocus === itemFocusKey(row.short_id, item.short_id) ? kbFocus : undefined} focused={!!focusSession && (item.id === focusSession || item.short_id === focusSession)} />
+    <ItemRow key={`${item.kind}:${item.id}`} item={item} now={now} quiet={quiet} dated={dated} kbFocus={kbFocus === itemFocusKey(row.short_id, item.short_id) ? kbFocus : undefined} focused={!!focusSession && (item.id === focusSession || item.short_id === focusSession)} />
   );
   const quietLine = (item: ItemLine) => line(item, true);
   const cut = !!(row.items_cut || row.items_partial);
@@ -173,9 +170,8 @@ function DoneTimeline({ done, line }: { done: readonly ItemLine[]; line: (item: 
   );
 }
 
-/** One item: its mark, its title and what it says of itself, the whole line opening it, its hover card the reference's; a session's ⋯ after it. */
-const ItemRow = memo(function ItemRow({ row, item, now, kbFocus, focused, quiet, dated }: {
-  row: PriorityRow;
+/** One item: its mark, its title and what it says of itself, the whole line opening it, its hover card the reference's. */
+const ItemRow = memo(function ItemRow({ item, now, kbFocus, focused, quiet, dated }: {
   item: ItemLine;
   now: number;
   kbFocus?: string;
@@ -186,10 +182,6 @@ const ItemRow = memo(function ItemRow({ row, item, now, kbFocus, focused, quiet,
   dated?: boolean;
 }) {
   const shipping = useShipping(item, now);
-  const menu = item.kind === "session" && (row.mine || (item.started_by_viewer ?? item.mine))
-    // As the server takes it (doSessionNotThis, doSessionMove): its starter or the priority's owner may unlink it; moving it needs both to be the viewer's.
-    ? <SessionMenu row={row} s={item} unlinkOnly={!(row.mine && (item.started_by_viewer ?? item.mine))} />
-    : null;
   return (
     <li
       data-item={item.short_id}
@@ -207,14 +199,13 @@ const ItemRow = memo(function ItemRow({ row, item, now, kbFocus, focused, quiet,
           {!dated && <span className="flex h-5 w-4 shrink-0 items-center justify-center"><ItemMark item={item} /></span>}
           <span className="flex min-w-0 flex-1 items-baseline gap-x-2">
             <ItemTitle item={item} quiet={quiet} />
-            <span data-item-meta className="ml-auto shrink-0 whitespace-nowrap text-meta tabular-nums text-sol-text-dim">{dated && item.kind !== "plan" ? null : itemMeta(item, now)}</span>
+            {/* A narrow list gives an age's width to the title; a plan keeps its progress. */}
+            <span data-item-meta className={cn("ml-auto shrink-0 whitespace-nowrap text-meta tabular-nums text-sol-text-dim", item.kind !== "plan" && "[@container(max-width:40rem)]:hidden")}>{dated && item.kind !== "plan" ? null : itemMeta(item, now)}</span>
           </span>
           {/* A shipping change's line under the title, the rail's own under-line, its ↳ centred under the mark. */}
           {shipping && item.kind === "session" && <span data-item-shipping className="-ml-0.5 flex min-w-0 basis-full"><ShippingStatus activity={shipping} /></span>}
         </Link>
       </ItemHover>
-      {/* A line without a ⋯ keeps its width empty, so every line's age ends at one edge. */}
-      {menu ? <span className="flex h-7 shrink-0 items-center [@media(pointer:coarse)]:h-11" onClick={stop}>{menu}</span> : <span aria-hidden className="w-6 shrink-0" />}
     </li>
   );
 });

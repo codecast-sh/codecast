@@ -5,8 +5,7 @@
 // (convex/dispatch.ts): the row's hover actions and ⋯ (Snooze, Defer, Stash,
 // Mark done, Close, Restore, Merge into… behind its review, Brainstorm), the
 // Sleeping fold and its wake, the timeline's ✕ and Hide, a drag of the rank,
-// and the page's Brainstorm and correction delete (a session's ⋯ is
-// PrioritySessionMenu.mount.test.tsx). The page draws every item in one list
+// and the page's Brainstorm and correction delete. The page draws every item in one list
 // and highlights the session a link names (`?session=`). Rank provenance
 // reads once per surface. A teammate's priority shows no write control anywhere.
 // Run: cd packages/web && bun test --isolate components/priorities/PriorityControls.mount.test.tsx
@@ -314,11 +313,6 @@ test("the row's actions sit right-justified over the day strip on a mouse, on a 
       for (const c of ["absolute", "inset-y-0", "right-0", "pl-10", "opacity-0", "group-hover/head:opacity-100", "bg-[linear-gradient(to_right,transparent,var(--sol-bg)_2.5rem)]"]) expect(actions.className).toContain(`${MOUSE}${c}`);
       // Off a mouse it is in the title's row, shown: none of its classes apply there bare.
       expect(actions.className.split(/\s+/).filter((c) => !c.startsWith(MOUSE))).toEqual(["flex", "shrink-0", "items-center", "gap-0.5"]);
-      // A session item's ⋯ ends its line, shown while the line is hovered.
-      const sessionMenu = itemLine("pri-1", FEED.short_id).querySelector(`[data-session-menu="${FEED.short_id}"]`)!;
-      expect(itemLine("pri-1", FEED.short_id).lastElementChild!.contains(sessionMenu)).toBe(true);
-      expect(sessionMenu.className).toContain("group-hover/item:opacity-100");
-      for (const c of ["opacity-0", "[@media(hover:none)]:opacity-100", "[@media(pointer:coarse)]:opacity-100"]) expect(sessionMenu.className).toContain(c);
     } finally {
       await page.unmount();
     }
@@ -424,7 +418,7 @@ test("the page and the card of a teammate's priority show no write control", asy
   const page = await inRouter(<PriorityPage id="pri-4" />);
   try {
     await page.waitFor(() => !!page.container.querySelector("[data-items]"));
-    for (const sel of ["[data-brainstorm-priority]", "[data-row-act]", "[data-session-menu]", "[data-delete-correction]"]) expect(page.container.querySelector(sel)).toBeNull();
+    for (const sel of ["[data-brainstorm-priority]", "[data-row-act]", "[data-delete-correction]"]) expect(page.container.querySelector(sel)).toBeNull();
     // Its title is no rename.
     await act(async () => { page.container.querySelector("h1")!.dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true })); });
     expect(page.container.querySelector("[data-rename-input]")).toBeNull();
@@ -435,7 +429,7 @@ test("the page and the card of a teammate's priority show no write control", asy
   }
   const card = await mount(<PriorityCard row={stored("pri-4")} />);
   try {
-    for (const sel of ["[data-session-menu]", "[data-priority-menu]"]) expect(card.container.querySelector(sel)).toBeNull();
+    expect(card.container.querySelector("[data-priority-menu]")).toBeNull();
   } finally {
     await card.unmount();
   }
@@ -470,11 +464,12 @@ test("the row's correction pending sits by its title, on both layouts", async ()
 test("on the desktop list each ⋯ keeps its 24px look and a coarse pointer presses 44px around it", async () => {
   const page = await mount(<Live />);
   try {
-    for (const b of [priorityMenu("pri-1"), itemLine("pri-1", FEED.short_id).querySelector(`[data-session-menu="${FEED.short_id}"]`)!]) {
-      expect(b.className).toContain("size-6");
-      expect(b.className).toContain("[@media(pointer:coarse)]:after:-inset-2.5");
-    }
+    const b = priorityMenu("pri-1");
+    expect(b.className).toContain("size-6");
+    expect(b.className).toContain("[@media(pointer:coarse)]:after:-inset-2.5");
     expect(itemLine("pri-1", FEED.short_id).className).toContain("[@media(pointer:coarse)]:min-h-11");
+    // A narrow list drops a line's age so its title keeps the width.
+    expect(itemLine("pri-1", FEED.short_id).querySelector("[data-item-meta]")!.className).toContain("[@container(max-width:40rem)]:hidden");
   } finally {
     await page.unmount();
   }
