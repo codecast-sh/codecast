@@ -29,6 +29,8 @@ import { attributeEdits, isMidTurn, type Attribution } from "./attribute.js";
 import { heldBrief, type SendBrief } from "./levelConflicts.js";
 import { isTransientSkip, type LevelSweepOutcome } from "./levelSweep.js";
 import { attributionSince, upstreamRef } from "./shipCheckout.js";
+import { RUN_OPTIONS } from "@codecast/shared/contracts/commandRun";
+import { shellArg } from "@codecast/shared/contracts/shellWords";
 
 type Post = (urlPath: string, body: Record<string, unknown>) => Promise<any>;
 
@@ -44,7 +46,9 @@ type Episode = { key: string; files: string[]; reason: string; since: number; to
   /** When each file now held was first seen conflicting: its grace runs from then, not from the episode's start. */
   seen?: Record<string, number>;
   /** The files each reader has been told of (by conversation, "" for the finding): told again only about one it was not. */
-  toldFiles?: Record<string, string[]> };
+  toldFiles?: Record<string, string[]>;
+  /** When the checkout's person was asked (askOwner), and the card: once an episode. */
+  owner?: { at: number; decision: string | null } };
 
 /** The last grouping of a root's uncommitted paths, kept while the same paths stay dirty (attribution reads every transcript). */
 type Grouped = { sig: string; at: number; uncommitted: CheckoutReport["uncommitted"] };
@@ -225,6 +229,65 @@ export function listFile(r: Pick<CheckoutReport, "device_id" | "path">, who: str
 
 /** The longest a reader waits between failed sends: a send that keeps failing is still tried hourly while the episode lasts. */
 export const LEVEL_SEND_BACKOFF_MAX_MS = 60 * 60_000;
+
+/**
+ * How long a level may stay held before the checkout's person is asked. The writers hear first (LEVEL_STUCK_FILE_MS),
+ * but they are often finished sessions, and the finding for the rest reached nobody: one held file kept a checkout
+ * 723 commits behind for 16 days (ct-110113).
+ */
+export const LEVEL_OWNER_MS = 60 * 60_000;
+
+/** The attempts key for the person's card. */
+const OWNER = "owner";
+
+const hoursSince = (since: number, now: number) => {
+  const h = Math.floor((now - since) / 3_600_000);
+  return h >= 48 ? `${Math.floor(h / 24)} days` : h === 1 ? "an hour" : `${h} hours`;
+};
+
+/** The brief of the agent the card's Yes starts in the checkout. */
+export function ownerBrief(root: string, upstream: string | null, files: string[], list: string): string {
+  const main = upstream ?? "origin/main";
+  return [
+    `The shared checkout ${root} has stopped moving onto ${main}: ${files.length === 1 ? "one file holds" : `${files.length} files hold`} uncommitted edits that do not merge with ${main}'s newer version (all listed in ${list}). Every session working there reads old code until it moves. Get it level without losing anyone's work.`,
+    `For each listed file: if the edit is already on ${main} (a copy of work that shipped), take ${main}'s version. If the session that wrote it is still working (cast blame names it), ask it to settle its file with cast send. Otherwise save the edit first, as a commit on a branch named for the file's writer, then take ${main}'s version.`,
+    `Then run \`cast land level --checkout ${root}\` until it says Levelled. Never revert an edit you have not saved, and touch no file outside the list. Finish with one line per file: what you did and where any saved edit is.`,
+  ].join("\n\n");
+}
+
+/**
+ * Ask the checkout's person about a level held past LEVEL_OWNER_MS: one card whose Yes starts an agent in the checkout
+ * that sorts the held files out (ownerBrief). It hangs on the session that last wrote a held file, else on the newest
+ * session with work in the checkout, whose machine and folder the Yes runs in; with neither there is no session to
+ * ask from and the Deploys page's stuck row stands. Returns the decision, or null when there was nobody to ask from.
+ */
+export async function askOwner(post: Post, report: CheckoutReport, level: Extract<CheckoutLevel, { state: "stuck" }>, attribution: Pick<Attribution, "owners">, opts: { now: number; host?: string; dir?: string }): Promise<{ decision: string | null } | null> {
+  const writers = level.files.map((f) => attribution.owners.get(f)).filter((w): w is NonNullable<typeof w> => !!w).sort((a, b) => b.lastActivity - a.lastActivity);
+  const session = writers[0]?.sessionId ?? report.uncommitted.sessions[0]?.session_id ?? null;
+  if (!session) return null;
+  const list = listFile(report, OWNER, opts.dir);
+  fs.mkdirSync(path.dirname(list), { recursive: true });
+  fs.writeFileSync(list, `${level.files.join("\n")}\n`);
+  const host = opts.host ?? os.hostname();
+  const repo = report.repository.split("/").pop() ?? report.repository;
+  const n = level.files.length;
+  const files = n === 1 ? "a file" : `${n} files`;
+  const shown = level.files.slice(0, 8).map((f) => `- \`${f}\``).join("\n") + (n > 8 ? `\n- and ${n - 8} more` : "");
+  const result = await post("/cli/decide", {
+    session_id: session,
+    question: `Your ${repo} checkout on ${host} has been stuck behind main for ${hoursSince(level.since, opts.now)}. Start an agent there to clear the ${n === 1 ? "file" : "files"} holding it?`,
+    context_md: [
+      `**What happened.** Since ${new Date(level.since).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}, ${report.path} has not moved onto main, because ${files} with uncommitted edits ${n === 1 ? "does" : "do"} not merge with main's newer version${report.behind ? `. It is ${report.behind.toLocaleString("en-US")} commits behind, and every session working there reads that old code` : ""}:\n${shown}`,
+      `**Why it needs you.** The sessions that wrote ${n === 1 ? "it were" : "them were"} asked and have not settled ${n === 1 ? "it" : "them"}; most are finished.`,
+      `**The choice.** Yes starts an agent in that checkout. Where an edit already shipped it takes main's version; it asks any writer still working to settle its own file, and saves every other edit to a branch before taking main's. Then it moves the checkout onto main. Not now leaves it stuck; it stays on the Deploys page.`,
+    ].join("\n\n"),
+    options: RUN_OPTIONS.map((o) => ({ ...o })),
+    run: `spawn -- ${shellArg(ownerBrief(report.path, report.upstream, level.files, list))}`,
+    blocking: true,
+    kind: "single",
+  });
+  return { decision: typeof result?.short_id === "string" ? result.short_id : typeof result?.decision_id === "string" ? result.decision_id : null };
+}
 
 /** After the n-th failed send to one reader, the wait before the next: 1, 2, 4 ... minutes, at most LEVEL_SEND_BACKOFF_MAX_MS. */
 export const levelSendBackoffMs = (n: number) => Math.min(60_000 * 2 ** (n - 1), LEVEL_SEND_BACKOFF_MAX_MS);
