@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { taskSessionAction, type TaskSessionRead } from "../TaskSessionAction";
+import { taskSessionAction, type TaskSessionRead } from "../taskSessionAction";
 
 const open = { status: "open" };
 const session = (over: Partial<TaskSessionRead>): TaskSessionRead => ({ _id: "c1", live: false, updated: 1, own: true, messages: 12, ...over });
