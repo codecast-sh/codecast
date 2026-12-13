@@ -150,6 +150,37 @@ test("another workspace's card whose owner reports to a role escalates to that r
   unmount();
 });
 
+test("a private session's card offers the workspaces its session can move to, then that team's people", async () => {
+  const moved: any[] = [];
+  useInboxStore.setState({
+    // No team on the card: its session is private, so nobody can take it yet.
+    sessionDecisions: { d1: { _id: "d1", status: "pending", conversation_id: "c1", holder_key: "user:u1", holder: { kind: "user", id: "u1" } } },
+    sessions: { c1: { _id: "c1", user_id: "u1", is_private: true, team_visibility: "private" } },
+    teams: [{ _id: "k97b3xkt3wvhmc3p03dgwxtfr583m6bg", name: "Union" }, { _id: "k97b3xkt3wvhmc3p03dgwxtfr583m6bh", name: "Acme" }],
+    decisionHandoffParties: {},
+    moveSessionToWorkspace: (...args: any[]) => moved.push(args),
+  } as any);
+  applyCollectionFeed("decisionHandoffParties", { _id: "d1", team_id: null, people: [], escalate_to: [], escalate_role: null }, handoffPartyRows);
+  const { container, unmount } = await mount(<Harness />);
+  await click(buttonNamed(container, "Pass to"));
+  expect(container.textContent).not.toContain("No match");
+  expect(container.querySelector("input")).toBeNull();
+  const rows = [...container.querySelectorAll("button")].map((b) => b.textContent ?? "");
+  expect(rows.filter((t) => t === "Acme" || t === "Union")).toEqual(["Acme", "Union"]);
+  expect(rows).not.toContain("Personal");
+  await click([...container.querySelectorAll("button")].find((b) => b.textContent === "Union"));
+  expect(moved).toEqual([["c1", "k97b3xkt3wvhmc3p03dgwxtfr583m6bg"]]);
+  expect(passed).toEqual([]);
+  // The server restamps the card with the team: the open picker lists that team's people.
+  await act(async () => {
+    useInboxStore.setState({ sessionDecisions: { d1: { _id: "d1", status: "pending", conversation_id: "c1", team_id: "t1", holder_key: "user:u1", holder: { kind: "user", id: "u1" } } } } as any);
+  });
+  const people = [...container.querySelectorAll("button")].map((b) => b.textContent ?? "");
+  expect(people.some((t) => t.endsWith("Sam"))).toBe(true);
+  expect(people).not.toContain("Union");
+  unmount();
+});
+
 test("the card shows the note to its new owner, escalated or passed", async () => {
   const up = await mount(<HandoffNote decision={{ status: "pending", passed_to: { id: "u3", kind: "user", by: "u1", note: "Costs money" }, escalated: { at: 1, by: "u1", note: "Costs money", to: ["u3"] } } as any} />);
   expect(up.container.querySelector("[data-decision-handoff=escalated]")?.textContent).toContain("Costs money");
