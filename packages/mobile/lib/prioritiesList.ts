@@ -247,9 +247,9 @@ type ViewPref = { [key: string]: unknown; filters?: Record<string, unknown>; sor
 
 const NO_HIDDEN: string[] = [];
 
-/** The view the pref holds, read with defaults: unknown values dropped, never a search text (the phone has no address; the pref is the truth). */
-export function viewOfPref(stored: ViewPref | null | undefined): FilterState {
-  return { filters: storedFilters(stored?.filters), sort: storedSort(stored?.sort), hidden: Array.isArray(stored?.hidden) ? stored.hidden : NO_HIDDEN };
+/** The view the pref holds, read with defaults: unknown values dropped, never a search text (the phone has no address; the pref is the truth). Filters never chosen show the viewer's own. */
+export function viewOfPref(stored: ViewPref | null | undefined, viewer?: string): FilterState {
+  return { filters: storedFilters(stored?.filters, viewer), sort: storedSort(stored?.sort), hidden: Array.isArray(stored?.hidden) ? stored.hidden : NO_HIDDEN };
 }
 
 /**
