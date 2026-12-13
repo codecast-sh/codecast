@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { _resetUndoStacks } from "@platform/engine";
 import { useInboxStore } from "../inboxStore";
 import { setGestureChannelFactory } from "../gestureBridge";
-import { applyUpdatesToStore, buildMutUpdates } from "../syncReplication";
+import { applyMutAsHost, recordingFollowerTee } from "./replicationTestKit";
 import { declareViewNav } from "../viewNav";
 import { performUndo } from "../undoStack";
 
@@ -73,19 +73,19 @@ test("a sibling that hid the row again after the undo keeps it hidden", () => {
 });
 
 test("the host lifts its forget's excludes for the follower's undo mut", () => {
-  let teed: any[] = [];
-  s()._setActionTee((_n: string, patches: any[], state: any) => { teed.push(...buildMutUpdates(patches, state)); });
+  const muts: any[] = [];
+  s()._setActionTee(recordingFollowerTee(muts));
   s().stashSession(TEAM);
   const forward = posted.slice();
-  teed = [];
+  const mark = muts.length;
   expect(performUndo()).toBe(true);
-  const undoMut = teed;
+  const undoMut = muts.slice(mark).filter((m) => m.type === "mut").flatMap((m) => m.updates);
   s()._setActionTee(null);
 
   // The host: the forward gesture over the bridge, then only the mut.
   seed();
   for (const m of forward) s().applyGestureBridge(m);
-  applyUpdatesToStore(undoMut, { optimistic: true });
+  applyMutAsHost(undoMut);
   expect(s().sessions[TEAM]?._id).toBe(TEAM);
   expect(excludes().filter((k) => k.startsWith("sessions:"))).toEqual([]);
 });
@@ -112,17 +112,17 @@ test("without a conversations row, the sibling's conversations exclude lifts and
 
 test("without a conversations row, the host lifts the conversations exclude for the follower's undo mut", () => {
   seed({ meta: false });
-  let teed: any[] = [];
-  s()._setActionTee((_n: string, patches: any[], state: any) => { teed.push(...buildMutUpdates(patches, state)); });
+  const muts: any[] = [];
+  s()._setActionTee(recordingFollowerTee(muts));
   s().stashSession(TEAM);
   const forward = posted.slice();
-  teed = [];
+  const mark = muts.length;
   performUndo();
-  const undoMut = teed;
+  const undoMut = muts.slice(mark).filter((m) => m.type === "mut").flatMap((m) => m.updates);
   s()._setActionTee(null);
   seed({ meta: false });
   for (const m of forward) s().applyGestureBridge(m);
-  applyUpdatesToStore(undoMut, { optimistic: true });
+  applyMutAsHost(undoMut);
   expect(s().sessions[TEAM]?._id).toBe(TEAM);
   expect(excludes()).toEqual([]);
   s().syncRecord("conversations", TEAM, { _id: TEAM, is_own: false, title: "meta" });

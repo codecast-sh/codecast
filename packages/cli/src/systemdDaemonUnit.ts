@@ -81,6 +81,16 @@ export function unitUsesWantedFlag(unit: string, dir = "/etc/systemd/system"): b
   try { return fs.readFileSync(path.join(dir, file), "utf-8").includes(DAEMON_WANTED_FILE); } catch { return false; }
 }
 
+/**
+ * The one systemctl call that restarts a sudo-managed unit (null for a wanted-file unit, which has no sudo verb).
+ * systemd runs the stop and the start itself, so the start still happens when the caller lives in the unit's own
+ * cgroup and dies with the stop: a separate stop then start from the daemon's own auto-update killed the caller at
+ * the stop and left every CI pool host's daemon down (2026-12-13). `--no-block` returns before the stop reaches us.
+ */
+export function systemdRestartArgs(unit: string, usesWantedFlag: boolean): string[] | null {
+  return usesWantedFlag ? null : ["-n", "systemctl", "--no-block", "restart", unit];
+}
+
 /** Create or remove the wanted file. Its path unit notices within a second. */
 export function setDaemonWanted(wanted: boolean, home = os.homedir()): void {
   const p = daemonWantedPath(home);
