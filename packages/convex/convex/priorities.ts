@@ -24,7 +24,7 @@ import { FEATURE, featureCheck, readerFor, type Reader } from "./lib/priorityAcc
 import { hasOkRun, runBlocker } from "./priorityPassRun";
 import { MILESTONES_GONE, type PriorityDetail, type PriorityHistory, type PriorityList, type PriorityPinLine } from "@codecast/shared/contracts/priorities";
 import type { Doc, Id } from "./_generated/dataModel";
-import { type Priority, type Result, cliWorkspace, criticalCounts, listFor, showFor, tokenUser } from "./priorityRead";
+import { type Priority, type Result, cliWorkspace, criticalCounts, isOwner, listFor, owned, showFor, tokenUser } from "./priorityRead";
 import { positionOf } from "./lib/priorityGroup";
 import { historyFor } from "./priorityHistory";
 import { cursorState } from "./priorityPassInputs";
@@ -35,6 +35,9 @@ import { fromCallWorkspace } from "./callReads";
 import { passTiming } from "./priorityPassSweep";
 import { doArchive, doCorrect, doCorrectionDelete, doMerge, doMove, doPriorityDone, doRetitle, doSessionMove, doSessionNotThis, doSetAside, doSnooze, doUndoPriorityDone } from "./priorityWrite";
 import { refsOf } from "./lib/priorityRefs";
+import { linkWork, unlinkWork } from "./lib/priorityLinks";
+import { findConversationByAnyRef } from "./conversationSessionLookup";
+import { prioritySessionsOn, sessionFieldsFor, tellPriority } from "./prioritySessions";
 
 function orThrow<T>(res: Result<T>): T {
   if (res && typeof res === "object" && "error" in res) throw new Error(res.error);
@@ -266,7 +269,82 @@ export const cliShow = query({
   handler: async (ctx, args) => {
     const viewer = await tokenUser(ctx, args.api_token);
     if (!viewer) return { error: "Unauthorized" };
-    return await showFor(ctx, viewer, args.short_id);
+    const detail = await showFor(ctx, viewer, args.short_id);
+    if ("error" in detail) return detail;
+    // Its owner, in the rollout, also reads its session, its done condition and the notes since the session last looked.
+    const p = await owned(ctx, viewer, args.short_id);
+    if ("error" in p || !isOwner(viewer, p) || !(await prioritySessionsOn(ctx, p))) return detail;
+    return { ...detail, ...(await sessionFieldsFor(ctx, p, Date.now())) };
+  },
+});
+
+/**
+ * A priority-sessions write through the CLI: its owner's own priority, the owner
+ * in the rollout, and the calling session (when the CLI names one) resolved among
+ * the owner's own. `own_session` says the caller is the priority's own session.
+ */
+async function sessionWriter(ctx: any, viewer: Id<"users">, shortId: string, conversationRef: string | undefined): Promise<Result<{ p: Priority; caller: Doc<"conversations"> | null; own_session: boolean }>> {
+  const p = await owned(ctx, viewer, shortId);
+  if ("error" in p) return p;
+  if (!(await prioritySessionsOn(ctx, p))) return { error: `priority sessions are not on for ${p.short_id}` };
+  const caller: Doc<"conversations"> | null = conversationRef ? await findConversationByAnyRef(ctx, conversationRef, viewer) : null;
+  const own = !!caller && String(caller.user_id) === String(viewer);
+  return { p, caller: own ? caller : null, own_session: own && String(caller!._id) === String(p.session_id ?? "") };
+}
+
+/** A write by the priority's own session bumps written_at (its words are the session's from then). */
+async function markSessionWrite(ctx: any, p: Priority, own_session: boolean): Promise<void> {
+  if (own_session) await ctx.db.patch(p._id, { written_at: Date.now() });
+}
+
+/**
+ * `cast priorities tell <id> "<words>" [--wake]`: a note to the priority's
+ * session, from one of its owner's own sessions only; the server stamps where
+ * it came from (prioritySessions tellPriority).
+ */
+export const cliTell = mutation({
+  args: { api_token: v.string(), short_id: v.string(), text: v.string(), wake: v.optional(v.boolean()), conversation_id: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const viewer = await tokenUser(ctx, args.api_token);
+    if (!viewer) return { error: "Unauthorized" };
+    const w = await sessionWriter(ctx, viewer, args.short_id, args.conversation_id);
+    if ("error" in w) return w;
+    if (!w.caller) return { error: `tell runs from one of your own sessions; this one is not a session of yours codecast knows` };
+    return tellPriority(ctx, w.p, { text: args.text, wake: !!args.wake, source: { kind: "session", conversation_id: w.caller._id } });
+  },
+});
+
+/** The longest done condition kept. */
+const DONE_WHEN_MAX = 500;
+
+/** `cast priorities set <id> --done-when "<line>"`: its done condition, by its owner or its priority session. */
+export const cliSet = mutation({
+  args: { api_token: v.string(), short_id: v.string(), done_when: v.optional(v.string()), conversation_id: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const viewer = await tokenUser(ctx, args.api_token);
+    if (!viewer) return { error: "Unauthorized" };
+    const w = await sessionWriter(ctx, viewer, args.short_id, args.conversation_id);
+    if ("error" in w) return w;
+    if (args.done_when === undefined) return { error: "nothing to set (--done-when)" };
+    const done_when = args.done_when.trim().slice(0, DONE_WHEN_MAX);
+    await ctx.db.patch(w.p._id, { done_when: done_when || undefined, updated_at: Date.now() });
+    await markSessionWrite(ctx, w.p, w.own_session);
+    return { short_id: w.p.short_id, done_when: done_when || null };
+  },
+});
+
+/** `cast priorities link <id> <ct-N|pl-N>` and `unlink`, by its owner or its priority session. */
+export const cliLink = mutation({
+  args: { api_token: v.string(), short_id: v.string(), ref: v.string(), unlink: v.optional(v.boolean()), conversation_id: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const viewer = await tokenUser(ctx, args.api_token);
+    if (!viewer) return { error: "Unauthorized" };
+    const w = await sessionWriter(ctx, viewer, args.short_id, args.conversation_id);
+    if ("error" in w) return w;
+    const res = args.unlink ? await unlinkWork(ctx, w.p, args.ref) : await linkWork(ctx, w.p, args.ref);
+    if ("error" in res) return res;
+    await markSessionWrite(ctx, w.p, w.own_session);
+    return { short_id: w.p.short_id, ref: args.ref.trim().toLowerCase(), ...res };
   },
 });
 
@@ -340,11 +418,15 @@ export const cliRename = mutation({
 });
 
 export const cliDone = mutation({
-  args: { api_token: v.string(), short_id: v.string() },
+  // `at` and `conversation_id` (priority sessions): the date it was met, and the calling session, which stamps it the session's when it is the priority's own.
+  args: { api_token: v.string(), short_id: v.string(), at: v.optional(v.number()), conversation_id: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const viewer = await tokenUser(ctx, args.api_token);
     if (!viewer) return { error: "Unauthorized" };
-    return doPriorityDone(ctx, viewer, args.short_id);
+    if (args.at == null) return doPriorityDone(ctx, viewer, args.short_id);
+    const w = await sessionWriter(ctx, viewer, args.short_id, args.conversation_id);
+    if ("error" in w) return w;
+    return doPriorityDone(ctx, viewer, args.short_id, false, { at: args.at, by: w.own_session ? "session" : "person" });
   },
 });
 
