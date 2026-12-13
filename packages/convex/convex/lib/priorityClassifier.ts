@@ -18,7 +18,7 @@ export const CLASSIFIER_CAPS = {
    * Tasks shown under each priority: its open ones newest first, then its
    * newest done (classifierTaskShare). A priority's tasks after the backfill
    * can run to hundreds, and one such list used to take the whole prompt. Twelve
-   * of about 120 characters each is about 1.5k per priority, so the 5 to 12
+   * of about 120 characters each is about 1.5k per priority, so the 3 to 6
    * active priorities a person keeps (each about 850 characters besides) fit
    * the prompt's 40k beside a full session (about 6k); past that the prompt
    * cap drops the least recently active, as it did before.
