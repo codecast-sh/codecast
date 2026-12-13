@@ -307,6 +307,8 @@ A human tracks your work through a dashboard: report status through tasks and pl
 
 **Finishing files nothing.** Follow-up work and bugs you find along the way are not tasks. Fix what you can within the work you were given; name the rest as suggested next steps in your reply, and the human decides what to pursue.
 
+**Leave priority to the person and the priorities pass.** File at the default, medium, which the pass raises when a priority needs the task. \`-p high\` only when a person said it comes first or a call weighed it and agreed; \`urgent\` when people are broken in production now; \`low\` for follow-ups found along the way.
+
 **Plans are for coordination** across several tasks or sessions; many steps alone do not warrant one. Split one task's real steps into subtasks with \`--parent\`, shallow and small, and never mirror a plan as a subtask tree. Check for existing work before creating (\`cast task ls -q "<topic>"\`, \`cast plan ls -q\`, \`cast task ready\`), and file under a project when one fits (\`cast project ls\`).
 
 **Record what work waits on.** Work waiting on a task, a PR to merge (\`#42:checks\`: green CI), a decision or time gets a blocker, not a comment: \`cast task dep ct-200 --blocked-by "#42"\` keeps it off the ready list. To park, block the task you hold, go \`dormant\` naming the blocker, end your turn: its clearing wakes you.
@@ -320,7 +322,7 @@ A human tracks your work through a dashboard: report status through tasks and pl
 If bound to a plan, post progress and directional decisions there (\`cast plan comment <plan_id> "…"\`, \`-d -r "why"\` for a decision). If blocked, say so: **BLOCKED: <reason>** (needs a human), **NEEDS_CONTEXT: <what>** (escalates to the user), **DONE_WITH_CONCERNS: <concern>** (finished, flagged for review). After compaction, reground with \`cast task context --current\` / \`cast plan context --current\`, not memory.
 
 \`\`\`bash
-cast task create "Title" -p high               # --blocked-by "#42", --parent, --plan, --project, --human
+cast task create "Title"                       # --blocked-by "#42", --parent, --plan, --project, --human
 cast task start <id> | done <id> -m "what you verified"
 cast task comment <id> "…" -t progress
 cast task update <id> -t "…" -d "…" -s <status>
@@ -353,7 +355,7 @@ cast task show ct-1 ct-2 --json             # several ids; .sessions = linked se
 cast task context <id>                      # full context (--current for this session's task)
 cast task start|done|comment <id>           # lifecycle
 cast task start <id> --spawn                # claim it AND hand it to a fresh agent session
-cast task create "Title" -t bug -p high     # -t task|feature|bug|chore; also --blocked-by <refs>, --human, --plan, --parent, --project, --from-meeting
+cast task create "Title" -t bug -p low      # -t task|feature|bug|chore; -p urgent|high|medium|low (default medium); also --blocked-by <refs>, --human, --plan, --parent, --project, --from-meeting
 cast task create "Title" --from-call cl-42  # decided on that call: links the task to it, so it shows on the call's page
 cast task create --parent <task_id> - <<'EOF'   # bulk subtasks, one per line
 First step
@@ -451,6 +453,8 @@ Multi-line prompts go through \`-\` and a heredoc, never \`"$(cat file)"\`, whic
 **Forks** branch this conversation just before the latest user message. With several directions you take the first in place and each other becomes a branch, so issue one \`cast fork\` with all of them and carry on with the first. When forking is your own idea, pass \`--tip\`. A branch receives its direction as its human's next message and reports to nobody: never message, monitor or coordinate branches.
 
 \`--cloud\` on \`spawn\` or \`fork\` runs the session on the person's cloud host, starting from this checkout as it stands, and \`cast migrate\` moves sessions between machines when the human asks. \`cast guide forks\` covers cloud hosts, folder sync, labels and migration.
+
+Keep scratch files out of project roots and checkouts: every folder under \`~/src\`, \`~/work\` or \`$HOME\` shows up in the person's app as a project. Output you can lose goes in \`$TMPDIR\`. A patch or backup you keep goes in \`$(git rev-parse --git-common-dir)/codecast/\` or on a branch, and your reply says where; a copy of the repo is a \`cast ws acquire\` worktree.
 ${FORKS_SNIPPET_END}
 `;
 
@@ -471,7 +475,7 @@ EOF
 
 **Cloud hosts.** \`--cloud\` on \`cast spawn\` or \`cast fork\` runs the session on the person's cloud host, starting from this checkout as it stands: uncommitted and gitignored files travel, dependency and build folders are rebuilt there. The host carries their agent config, shell, logins and CLIs; on it \`$CODECAST_CLOUD\` is \`1\`. A cloud session's folder can be kept in step with a copy on the laptop, both ways (\`cast sync start <session>\` from the laptop). When something you expect is missing on the host, \`cast sync status\` says why, and \`cast sync pull <path>\` fetches it from the laptop (a file that stayed there, one outside the repo, or \`--ref <branch>\` for a branch only the laptop has) rather than recreating it; \`cast sync push\` sends your changes to the laptop copy. A laptop folder the person approved with \`cast hosts reach\` is mounted on the host at its laptop path and has no copy: read and edit it there in place, and when it holds only a \`.cast-reach\` note the laptop is offline. What a repo needs on a host (system packages, services, setup commands) belongs in the \`[host]\` table of \`.codecast/workspace.toml\`, and what should or should not travel in its \`[sync]\` table.
 
-Labels: a fork inherits the parent's label; \`--label <name>\` overrides it, or labels a spawn, and is created if new: \`cast spawn --subagent --label rollout "<task>" "<task>"\`. A label groups work without changing inbox visibility: \`cast sessions --label rollout\` lists independent sessions, while nested workers are watched by ID.
+**Labels** are the human's own filing, so add one only when the human asks, or to group two or more independent inbox sessions the human will watch together (a bakeoff's branches): \`cast fork --all-branches --label bakeoff-auth "<a>" "<b>"\` (without \`--all-branches\` this thread takes the first direction and only the rest are labeled), then \`cast sessions --label bakeoff-auth\`. Never label a single session or \`--subagent\` workers: workers already nest under you and are watched by ID, and a label holding none or one session is clutter the human clears by hand. A fork inherits its parent's label without a flag; \`--label\` creates the label if it is new.
 
 **\`cast exec\`** runs a prompt on any harness, prints the result and exits; the process is the session, with no inbox card. Use it for a result you need now, and \`spawn --subagent\` for a worker you manage across turns.
 
@@ -515,8 +519,8 @@ Pin a short state on this session saying where the work stands. The human sees i
 
 **End every turn by declaring who acts next** with \`--status\`. It decides where the session files in the human's inbox:
 
-- \`blocked\`: a human must act first, or you offer them named work, even optional (a choice, a follow-up, a step outside the session). Files under **Needs You**.
-- \`done\`: delivered, no work for them ("shout if you want changes" is fine); read at leisure.
+- \`blocked\`: the work you were asked for is not finished and needs a human to go on (a choice, an answer, access, a step only they can take). Files under **Needs You**.
+- \`done\`: the work you were asked for is delivered. Follow-ups or polish beyond it that you offer or suggest leave it done; read at leisure.
 - \`dormant\`: a machine wakes you (a trigger you armed, a background task, another session's reply, a blocker on the task you hold: a PR, a decision, a time, or a wait you set on another task while holding yours). Only when you can **name the wake** in the text; if you can't say what resumes you, you are \`blocked\`.
 - \`working\` (the default): still moving.
 
@@ -839,13 +843,13 @@ export const VAULT_SNIPPET_END = "<!-- /codecast-vault -->";
 export const VAULT_SNIPPET = `
 ## Vault
 
-Credentials: \`cast guide vault\`. Never print one or put it in argv.
+Credentials: \`cast guide vault\`. Never print one or put it in argv. One you lack comes from \`cast vault request\`, whose card a person fills; a new account's password is yours to generate.
 ${VAULT_SNIPPET_END}
 `;
 
 /** What `cast guide vault` prints after the body: the detail an install leaves out of CLAUDE.md. */
 export const VAULT_REFERENCE = `
-Take credentials from the team's Vault; never ask a person to paste one. Hand a value to the command, never your context: \`cast vault run [names] -- <cmd>\`, \`vault://<name>\` in an \`--env-file\`, or stdin via \`< <(cast vault get <name>)\`. Never put one in an argument (\`$(…)\` included: \`ps\` shows arguments to every local user), print it, or write it to a tracked file. Missing one: \`cast vault request <name> --why "…"\`; a read that exits 3 names the decision it waits on. Either way, end the turn dormant naming it.
+Take credentials from the team's Vault; never ask a person to paste one. Hand a value to the command, never your context: \`cast vault run [names] -- <cmd>\`, \`vault://<name>\` in an \`--env-file\`, or stdin via \`< <(cast vault get <name>)\`. Never put one in an argument (\`$(…)\` included: \`ps\` shows arguments to every local user), print it, or write it to a tracked file. Missing one: \`cast vault request <name> --why "…"\` (\`--kind login --site <host>\` for an account) puts a form in this conversation that a person fills; never hand them a \`cast vault\` command. A new account's password is yours: generate it, store it with \`cast vault add\` from stdin, and ask only for what they alone hold (the email it uses, a birthdate) with \`cast decide --line\`. A read that exits 3 names the decision it waits on. Either way, end the turn dormant naming it.
 
 \`\`\`bash
 cast vault ls                                    # what you can use, open requests first
@@ -1044,6 +1048,7 @@ export const REFERENCES_SNIPPET = `
 Every codecast object has a short ID. Written anywhere (a message, comment, doc or prompt), it renders as a live reference: title, state and a link.
 
 - Session \`jx7c6zk\`: \`cast feed\`, \`cast search\`, \`cast context\`
+- Message \`jx7c6zk:412\` (a stretch \`jx7c6zk:412-418\`): the line numbers \`cast read\` prints; never a bare \`L412\`
 - Task \`ct-4102\`: \`cast task ls\`, \`cast task ready\`
 - Plan \`pl-88\`: \`cast plan ls\`
 - Trigger \`tr-42\`: \`cast trigger ls\`
@@ -1546,12 +1551,12 @@ export const SNIPPET_CATALOG: SnippetDescriptor[] = [
     category: "hands",
     desc: "Typecheck through one shared tsc watcher per project (cast check)",
     detail:
-      "Adds `cast check` so agents typecheck through one shared `tsc --watch` per tree and " +
-      "project instead of each running its own `tsc --noEmit`. The watcher keeps the program " +
-      "in memory and re-checks only what changed, so a check answers in seconds however many " +
-      "sessions ask, and a machine full of agents stops building the same program dozens of " +
-      "times over. A repo names its programs in a tracked .codecast/check.toml; without one, " +
-      "the tsconfig nearest the agent's directory is checked.",
+      "Agents typecheck with `cast check`, which shares one `tsc --watch` per tree and project " +
+      "instead of each agent running its own `tsc --noEmit`. The watcher keeps the program in " +
+      "memory and re-checks only what changed, so a check answers in seconds however many " +
+      "sessions ask, and a machine full of agents stops building the same program over and " +
+      "over. A repo names its programs in a tracked .codecast/check.toml; without one, the " +
+      "tsconfig nearest the agent's directory is checked. Worktrees come from `cast ws acquire`.",
     writesTo: "CLAUDE.md — a ## Typechecking section with the command",
     shipped: "2026-09-17",
     enabledKey: "check_enabled",
@@ -1844,10 +1849,27 @@ export function guideTopics(): SnippetDescriptor[] {
  * 20 of 30 (./evals check decide). 37.1k: the line telling agents to record
  * each decision with the files it governs, which the review step's
  * \`cast decisions --touching\` check reads (sd-3566, raised without an eval).
+ * 37.8k: where a session's files go, the worktree sentence in Typechecking and
+ * the scratch-file rule in Forks & Sessions. On Opus 5.5, asked to park a
+ * patch or back up a repo before a risky rebase, 16 of 16 replies without the
+ * rule made a new folder in ~/src or $HOME, and 0 of 16 with it.
+ * 38.2k: three lines in Asking for a decision (say which product, show what is
+ * approved, an edit starts from the card as it stands). On the edit that left a
+ * launch-posts approval saying only that the date moved (decide 8f00d9f4), 0 of
+ * 8 cards without them kept the posts reachable and 8 of 8 with them did; the
+ * other 20 decide freezes went from mean 0.59 to 0.64 at 2 reps each.
+ * 38.6k: whatever an agent needs from a person comes as a card in the
+ * conversation, never a command to run (Asking for a decision, Vault). On the
+ * moment a Pinterest setup run needed a new account's email and password, 0 of
+ * 10 Opus 5.5 replies without it asked through a card and 7 of 10 with it did;
+ * replies offering to generate the password themselves went from 3 to 10.
+ * 38.7k: the tasks section's priority line, which took agent-filed polish
+ * kept below high from 67% to 99% on held-out labeled tasks, separated
+ * (packages/evals/scripts/task-priority-create.ts, ct-109728).
  */
-export const GUIDANCE_MAX_CHARS = 37_100;
-/** Each section body's budget, so detail stays in the reference `cast guide` serves. */
-export const GUIDANCE_SECTION_MAX_CHARS = 4_000;
+export const GUIDANCE_MAX_CHARS = 38_700;
+/** Each section body's budget, so detail stays in the reference `cast guide` serves. 4.35k: the tasks section's priority line (above). */
+export const GUIDANCE_SECTION_MAX_CHARS = 4_350;
 
 export function renderGuidanceFile(mode: GuidanceMode, version: string): string {
   const parts: string[] = [];
