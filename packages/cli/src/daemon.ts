@@ -483,7 +483,7 @@ import { reconciledStatus, reconciledStatusWithTasks, type TranscriptTurnState }
 export { reconciledStatus, reconciledStatusWithTasks, type TranscriptTurnState } from "./statusReconcile.js";
 import type { AgentClientId, AgentDefinitionSpec, CloudSessionSource, HeartbeatTeamPolicy, AgentPaneReadiness, AgentStatus, DeviceSnippetSettings, LivenessVerdict, MachineSettingValues, OpenTaskReport, PaneTerminalModes, ResourceProcess, StableLaunchPrefs } from "@codecast/shared/contracts";
 import { planGatedSnippets } from "./gatedSnippets";
-import { readThreadStateStamp } from "./threadStateStamp.js";
+import { declaredPinStatus, readThreadStateStamp } from "./threadStateStamp.js";
 import { compactionVerdict, noteCompactionStatus, spendCompactionVerdict } from "./idleCompactionVerdict.js";
 import { supervisedBySystemdUnit } from "./systemdDaemonUnit.js";
 import { teamHostHeartbeat } from "./hosts/teamMarker.js";
@@ -2703,8 +2703,9 @@ function sendAgentStatus(
   // declared "dormant"/"done" (see statusFlipStartsTurn), where the flip may be
   // the session's own background machinery and the genuine wake moves the mark
   // as a delivered user turn instead. Only the transition counts, so the 10s
-  // working re-sends inside a turn never move the mark.
-  if (statusFlipStartsTurn(prevStatus, status)) {
+  // working re-sends inside a turn never move the mark. A restart forgets the
+  // last status, so the pin stands in for it (declaredPinStatus).
+  if (statusFlipStartsTurn(prevStatus ?? declaredPinStatus(sessionId), status)) {
     markTurnStarted(sessionId, Date.now());
   }
   lastSentAgentStatus.set(sessionId, status);
