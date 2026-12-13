@@ -504,9 +504,10 @@ describe("what the pass never re-tiers", () => {
     const w = await world();
     const token = "cc_test_terminal_create";
     await w.t.run(async (ctx) => ctx.db.insert("api_tokens", { user_id: w.ana, token_hash: await hashToken(token), name: "cli", created_at: 1, last_used_at: 1 } as any));
-    // The bodies the CLI sends (cli/src/sessionIdentity workOriginStamp): a terminal with no session, then an agent's session.
+    // The bodies the CLI sends (cli/src/sessionIdentity workOriginStamp): a terminal with no session, then an agent's session,
+    // whose high carries its why (lib/agentPriority).
     const terminal = await w.t.mutation(api.tasks.create, { api_token: token, title: "From the terminal", priority: "high", source: "human" } as any);
-    const agent = await w.t.mutation(api.tasks.create, { api_token: token, title: "From a session", priority: "high", source: "agent", conversation_id: w.teamConv } as any);
+    const agent = await w.t.mutation(api.tasks.create, { api_token: token, title: "From a session", priority: "high", priority_reason: "Ana said it goes first", source: "agent", conversation_id: w.teamConv } as any);
     const chose = (short: string) => w.t.run(async (ctx) => personChosePriority(ctx, (await ctx.db.query("tasks").withIndex("by_short_id", (q) => q.eq("short_id", short)).first())!));
     expect([await chose(terminal.short_id), await chose(agent.short_id)]).toEqual([true, false]);
   });
