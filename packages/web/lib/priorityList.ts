@@ -147,7 +147,6 @@ const NO_IDS: string[] = [];
 /** A row's items: a row cached before items existed has none. */
 export const itemsOf = (row: Pick<PriorityRow, "items">): PriorityItem[] => row.items ?? NO_ITEMS;
 
-
 /**
  * Every priority's model. `live` answers what its inbox draws for a session
  * (by conversation id); the server's state stands for the rest.

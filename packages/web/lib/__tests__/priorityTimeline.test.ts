@@ -182,6 +182,11 @@ describe("itemsTimeline (a priority page's done items)", () => {
     expect(t.last7).toEqual([0, 0, 0, 1, 0, 1, 2]);
   });
 
+  test("its week starts on Sunday, as the Completed timeline's week headings do: on a Sunday, Wednesday's finish is last week's", () => {
+    const sunday = NOW + DAY;
+    expect(itemsTimeline([at("wed", NOW - 3 * DAY - 2 * HOUR), at("today", sunday - HOUR)], sunday, TZ).thisWeek).toBe(1);
+  });
+
   test("a done task sits on the day it closed, falling back to its last update; a session on its last activity", () => {
     const closed = itemsTimeline([
       { id: "closed-yesterday", kind: "task", last_active_at: NOW - HOUR, closed_at: NOW - DAY },
