@@ -5127,7 +5127,10 @@ export function isUnsentConversation(s: { message_count?: number; last_user_mess
  *  it draws). A role's session never draws under its role's card, so a match
  *  there stands in the card's place instead: a project's session that rides
  *  its role's standing session (which works elsewhere) shows under the project
- *  chip rather than vanishing with that card. */
+ *  chip rather than vanishing with that card. A role's session the person set
+ *  aside (closed, killed, stashed, snoozed) still rides the card, but never
+ *  stands in for it: it would file a closed session in the card's section,
+ *  Decisions included, with nothing waiting on the person. */
 export function chipFilterSection(
   items: readonly InboxSession[],
   subsByParent: ReadonlyMap<string, readonly InboxSession[]>,
@@ -5144,7 +5147,7 @@ export function chipFilterSection(
     if (seen.has(row._id)) return;
     seen.add(row._id);
     if (matches(row) || nestedMatch(row, new Set())) { out.push(row); return; }
-    for (const sub of subsByParent.get(row._id) ?? []) if (isUnderRole(sub)) visit(sub);
+    for (const sub of subsByParent.get(row._id) ?? []) if (isUnderRole(sub) && !sub.inbox_killed_at && !isSessionHidden(sub)) visit(sub);
   };
   for (const s of items) visit(s);
   return out;

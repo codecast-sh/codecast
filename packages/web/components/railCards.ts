@@ -6,7 +6,7 @@
 // blocker card, a decision group. Rows a card nests stay part of it; the
 // hidden buckets (Stashed, Closed) are not the list. No React here.
 import { groupSharedBlockers, isClosedSession } from "@codecast/shared/contracts";
-import { chipFilterSection, chipMatchesSession, useInboxStore, type ChipFilterOpts, type InboxSession } from "../store/inboxStore";
+import { chipFilterSection, chipMatchesSession, sessionPlacement, useInboxStore, type ChipFilterOpts, type InboxSession } from "../store/inboxStore";
 import type { ProjectFilterTerm } from "../store/filterTerms";
 import type { NestedRows } from "../store/filterPreview";
 import { splitHostedStops } from "../lib/hostedNotice";
@@ -52,21 +52,32 @@ const DISMISSED_VISIBLE_MS = 45 * 24 * 60 * 60 * 1000;
  *  hosted conversations that ended on a stop. */
 export function filterRail(rows: RailRows, chip: ChipMatch, messagesOf: Parameters<typeof splitHostedStops>[1], now: number) {
   const keep = (items: readonly InboxSession[]) => (chip ? chipFilterSection(items, rows.subsByParent, chip.match) : [...items]);
-  const { asks: needsInput, stopped } = splitHostedStops(keep(rows.needsInput), messagesOf);
+  // Decisions lists only what asks the person something. A role session that
+  // stands in for an asking card the chip dropped has no ask there (its own
+  // decisions draw from the queue), so it files where its own placement puts it.
+  const asking = new Set(rows.questions.map((s) => s._id));
+  const standIns: Partial<Record<string, InboxSession[]>> = {};
+  const questions = keep(rows.questions).filter((s) => {
+    if (asking.has(s._id)) return true;
+    (standIns[sessionPlacement(s, now).bucket] ??= []).push(s);
+    return false;
+  });
+  const keepWith = (items: readonly InboxSession[], bucket: string) => [...keep(items), ...(standIns[bucket] ?? [])];
+  const { asks: needsInput, stopped } = splitHostedStops(keepWith(rows.needsInput, "needs_input"), messagesOf);
   const cutoff = now - DISMISSED_VISIBLE_MS;
   const retiredAt = (s: InboxSession) => s.inbox_dismissed_at || s.inbox_killed_at || s.dismissed_at || s.updated_at || 0;
   // A kill or a close is the person's own act, never bulk noise: the shelf pages old ones in on purpose.
   const dismissed = keep(rows.dismissed).filter((s) => !!s.inbox_killed_at || isClosedSession(s) || (s.updated_at ?? 0) >= cutoff).sort((a, b) => retiredAt(b) - retiredAt(a));
   const stashed = keep(rows.stashed).filter((s) => (s.updated_at ?? 0) >= cutoff).sort((a, b) => (b.inbox_stashed_at || b.updated_at || 0) - (a.inbox_stashed_at || a.updated_at || 0));
   return {
-    questions: keep(rows.questions),
-    pinned: keep(rows.pinned),
-    newSessions: keep(rows.newSessions),
+    questions,
+    pinned: keepWith(rows.pinned, "pinned"),
+    newSessions: keepWith(rows.newSessions, "new"),
     needsInput,
     stopped,
-    done: keep(rows.done),
-    dormant: keep(rows.dormant),
-    working: keep(rows.working),
+    done: keepWith(rows.done, "done"),
+    dormant: keepWith(rows.dormant, "dormant"),
+    working: keepWith(rows.working, "working"),
     snoozed: keep(rows.snoozed),
     dismissed,
     stashed,
