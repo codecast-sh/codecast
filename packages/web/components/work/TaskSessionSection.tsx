@@ -78,23 +78,3 @@ export function TaskSessionSection({ session, task, onOpen, active, rowOnly = fa
     </section>
   );
 }
-
-/** The same section on a task nobody is working: handing it to an agent
- *  makes that session the task's owner. */
-export function TaskSessionEmpty({ onStart }: { onStart: () => void }) {
-  return (
-    <section data-task-session className="mb-6">
-      <Heading />
-      <div className="flex items-center gap-3 rounded-lg border border-dashed border-sol-border/50 px-3 py-2">
-        <span className="text-xs text-sol-text-dim flex-1">No session is working on this task yet.</span>
-        <button
-          type="button"
-          onClick={onStart}
-          className="h-6 px-2.5 rounded-md border border-sol-border/60 text-meta text-sol-text-secondary hover:text-sol-cyan hover:border-sol-cyan/40 transition-colors"
-        >
-          Hand to an agent
-        </button>
-      </div>
-    </section>
-  );
-}

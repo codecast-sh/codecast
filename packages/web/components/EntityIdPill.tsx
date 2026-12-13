@@ -110,6 +110,8 @@ import { DocDates } from "./DocDates";
 import { TimeAgo } from "./tasks/TaskCommentStream";
 import { useRevealRef } from "../lib/revealHost";
 import { RevealOpenLink } from "./ObjectReveal";
+import { TaskCardBand } from "./tasks/TaskSessionAction";
+import { plainParagraphs } from "@codecast/shared/contracts/plainText";
 import { ModObjectPill } from "./mods/ModObjectPill";
 import { ProviderIcon, SOURCE_PROVIDER_LABEL, SOURCE_STATE, sourceFacts } from "./ops/parts";
 import { replayFacts, replayTitle } from "./ops/opsModel";
@@ -150,49 +152,20 @@ function parseDateRef(text: string): { iso: string; label?: string } | null {
 // implementation, so an object reads the same as a pill, a hover card, and a
 // shared-object card.
 
+/** A task's description as the card previews it: plain paragraphs, no blank
+ *  lines between them, and each link as its host, so the clamp holds words. */
+function taskPreview(description: string): string {
+  return plainParagraphs(description)
+    .replace(/<?https?:\/\/([^/\s>]+)[^\s>)]*>?/g, "$1")
+    .replace(/\n{2,}/g, "\n")
+    .slice(0, 900);
+}
+
 function TaskHoverContent({ task }: { task: any }) {
   const { icon: StatusIcon, color: statusColor, label: statusLabel } = taskVisual(task.status);
   const priority = taskPriorityBadge(task.priority);
-  const project = taskProject(task);
   const kind = task.task_type && task.task_type !== "task" ? task.task_type : null;
-  const source = task.source && task.source !== "human" ? task.source : null;
   const labels: string[] = task.labels ?? [];
-  // The live answer carries the thread; the store's row, which paints first, carries only its count.
-  const commentCount = task.comments?.length ?? task.comment_count ?? 0;
-  const sessionCount = task.conversation_ids?.length ?? 0;
-
-  // Where the task lives and when, one wrapping line: no label column, each
-  // fact carries its own glyph.
-  const facts: DottedPart[] = [];
-  if (project) {
-    facts.push({
-      key: "project",
-      shrink: true,
-      node: (
-        <span className="inline-flex min-w-0 items-center gap-1">
-          <Folder className="w-2.5 h-2.5 flex-shrink-0" />
-          <span className="truncate">{project.title}</span>
-        </span>
-      ),
-    });
-  }
-  if (task.plan) {
-    facts.push({
-      key: "plan",
-      shrink: true,
-      node: (
-        <span className="inline-flex min-w-0 items-center gap-1 text-sol-cyan">
-          <MapIcon className="w-2.5 h-2.5 flex-shrink-0" />
-          <span className="truncate">{task.plan.title}</span>
-        </span>
-      ),
-    });
-  }
-  if (task.created_at) facts.push({ key: "dates", node: <DocDates doc={task} variant="full" className="gap-2" /> });
-  if (task.closed_at) {
-    facts.push({ key: "closed", node: <span>Closed <TimeAgo ts={task.closed_at} /></span> });
-  }
-  if (source) facts.push({ key: "source", node: <span className="capitalize">{source.replace(/_/g, " ")}</span> });
 
   return (
     <div className="space-y-2">
@@ -224,46 +197,30 @@ function TaskHoverContent({ task }: { task: any }) {
       </div>
 
       {task.description && (
-        <p className="text-meta text-sol-text-muted line-clamp-2 leading-relaxed pl-[22px]">
-          {stripMarkdown(task.description).slice(0, 200)}
+        <p className="text-meta text-sol-text-muted line-clamp-[8] leading-relaxed whitespace-pre-line pl-[22px]">
+          {taskPreview(task.description)}
         </p>
       )}
 
-      <div className="space-y-1 pl-[22px]">
-        <TaskPeople task={task} />
-        <DottedRow parts={facts} />
-        {labels.length > 0 && (
-          <div className="flex flex-wrap gap-1 pt-0.5">
-            {labels.map((l) => (
-              <span key={l} className="rounded bg-sol-magenta/10 px-1.5 text-meta leading-[1.6] text-sol-magenta">
-                {l}
-              </span>
-            ))}
-          </div>
-        )}
-      </div>
-
-      <div className="flex items-center justify-between gap-2 pt-1 border-t border-sol-border/40">
-        <span className="flex items-center gap-1.5 min-w-0 whitespace-nowrap text-meta text-sol-text-dim">
-          <ShortId id={task.short_id} />
-          {commentCount > 0 && (
-            <span className="inline-flex items-center gap-0.5">
-              <span className="text-sol-text-dim/60">·</span>
-              <MessageSquare className="w-2.5 h-2.5" />
-              {commentCount}
-            </span>
+      {(task.plan || labels.length > 0) && (
+        <div className="space-y-1">
+          {task.plan && (
+            <div className="flex min-w-0 items-center gap-2 text-meta text-sol-cyan">
+              <MapIcon className="w-3.5 h-3.5 flex-shrink-0" />
+              <span className="truncate">{task.plan.title}</span>
+            </div>
           )}
-          {sessionCount > 0 && (
-            <span>
-              <span className="text-sol-text-dim/60">· </span>
-              {sessionCount} {sessionCount === 1 ? "session" : "sessions"}
-            </span>
+          {labels.length > 0 && (
+            <div className="flex flex-wrap gap-1 pt-0.5 pl-[22px]">
+              {labels.map((l) => (
+                <span key={l} className="rounded bg-sol-magenta/10 px-1.5 text-meta leading-[1.6] text-sol-magenta">
+                  {l}
+                </span>
+              ))}
+            </div>
           )}
-        </span>
-        <span className="text-meta text-sol-text-dim inline-flex items-center gap-0.5 flex-shrink-0">
-          Open <ArrowUpRight className="w-2.5 h-2.5" />
-        </span>
-      </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1432,7 +1389,7 @@ export function EntityIdPill({
       )}
       </KeepWithCaret>
       <PopoverContent
-        className={`${type === "doc" || cardReach ? "w-96" : "w-80"} max-w-[calc(100vw-16px)] bg-sol-bg border border-sol-border shadow-xl p-0 relative`}
+        className={`${type === "doc" || type === "task" || cardReach ? "w-96" : "w-80"} max-w-[calc(100vw-16px)] bg-sol-bg border border-sol-border shadow-xl p-0 relative`}
         side="top"
         align="start"
         sideOffset={6}
@@ -1496,7 +1453,9 @@ export function EntityIdPill({
         {/* The card is the preview; the pill's caret opens the full page in
             place. Said once here, where a reader hovering for the first time
             is looking, so the split pill reads before they click. */}
-        {canReveal && (
+        {isTask && entity ? (
+          <TaskCardBand task={entity} open={canReveal ? <RevealOpenLink href={href} label={openLabel} onOpen={handleOpen} variant="compact" /> : null} />
+        ) : canReveal && (
           <div className="flex items-center justify-between gap-2 border-t border-sol-border/60 px-3 py-1.5 text-meta text-sol-text-dim">
             <span className="inline-flex min-w-0 items-center gap-1.5">
               <ChevronDown className="h-3 w-3 shrink-0" />

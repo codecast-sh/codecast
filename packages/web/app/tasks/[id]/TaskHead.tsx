@@ -12,6 +12,7 @@ import { toast } from "sonner";
 import { CornerDownRight, MoreHorizontal, X } from "lucide-react";
 import { policyTeamOf } from "@codecast/shared/contracts";
 import { ShareControl } from "../../../components/ShareControl";
+import { TaskHeadSessionControl } from "../../../components/tasks/TaskSessionAction";
 import { WatchButton } from "../../../components/WatchButton";
 import { IssueLink } from "../../../components/tasks/IssueLink";
 import { CallListFeeder, TaskCallChip } from "../../../components/tasks/TaskCallChip";
@@ -196,7 +197,7 @@ export function TaskHeadTitle({ title, status, edit }: { title: string; status: 
 const FACT = "inline-flex items-center gap-1 rounded-control px-1.5 py-0.5 text-meta";
 
 /** Modern: the shared page header, pinned above the task's body. */
-export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isInline, onOpen, close, status, edit }: HeadFacts & { status: TaskStatusLook; edit: TaskTitleEdit }) {
+export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isInline, onOpen, close, status, edit, onPickAgent }: HeadFacts & { status: TaskStatusLook; edit: TaskTitleEdit; onPickAgent?: () => void }) {
   const StatusIcon = status.icon;
   const cost = useTaskCost(data.short_id, data.workspace);
   const facts = data.external || teamInfo || taskProject || data.from_call || !taskTeamId || data.source === "insight" || cost;
@@ -240,6 +241,7 @@ export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isIn
         </button>
       }
       actions={<>
+        <TaskHeadSessionControl task={data} onPick={onPickAgent} />
         {isInline && onOpen && (
           <button type="button" onClick={onOpen} className="h-control-sm rounded-control px-2 text-ui text-sol-text-muted hover:bg-sol-bg-alt hover:text-sol-text" title="Open full page">Open</button>
         )}
