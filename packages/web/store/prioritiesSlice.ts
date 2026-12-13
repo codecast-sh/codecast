@@ -11,14 +11,13 @@
 // with its count), and the write's acknowledgement settles it on the server's
 // next answer (PRIORITY_ACTIONS); a refused write is put back by its caller
 // (lib/priorityWrites).
-import { asyncAction, sync } from "./mutativeMiddleware";
+import { asyncAction } from "./mutativeMiddleware";
 import { PRIORITY_OBJECT_FIELDS } from "./clientSyncRegistry";
 import type { PriorDone, PriorityRow } from "@codecast/shared/contracts/priorities";
 import {
   paintArchive, paintCorrection, paintCorrectionDelete, paintDetachedMove, paintedRow, paintMerge, paintMove, paintPriorityDone, paintSessionMove,
   paintSessionNotThis, paintSnooze, paintStatus, paintTitle, paintUndoPriorityDone, type PaintState, type PriorityMove,
 } from "../lib/priorities";
-import { lookup } from "../lib/liveEntities";
 
 export type PrioritiesSliceActions = {
   movePriority: (shortId: string, to: PriorityMove) => Promise<unknown>;
@@ -40,8 +39,6 @@ export type PrioritiesSliceActions = {
   deletePriorityCorrection: (correctionId: string) => Promise<unknown>;
   /** One pass now in a workspace (priorities.run). Paints nothing: the pass writes its rows in a minute. */
   runPriorities: (workspace: string) => Promise<unknown>;
-  /** The last live `show` answer for a priority went (its page or card closed): its items' home is the list row again (lib/priorities itemsHome). Local only. */
-  releasePriorityItems: (ref: string) => void;
 };
 
 const listOf = (s: PaintState): PriorityRow[] => Object.values(s.priorities ?? {});
@@ -132,10 +129,6 @@ export function createPrioritiesSlice(): PrioritiesSliceActions {
       paintCorrectionDelete(this, correctionId);
     }) as PrioritiesSliceActions["deletePriorityCorrection"],
     runPriorities: asyncAction(function (this: PaintState, _workspace: string) {}) as PrioritiesSliceActions["runPriorities"],
-    releasePriorityItems: sync(function (this: PaintState, ref: string) {
-      const detail = lookup(this.priorityDetails, ref) as { items?: unknown } | undefined;
-      if (detail?.items) delete detail.items;
-    }) as PrioritiesSliceActions["releasePriorityItems"],
   };
 }
 

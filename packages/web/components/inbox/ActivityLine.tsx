@@ -102,37 +102,17 @@ function ShippingWords({ activity, actionHref }: { activity: ShippingActivity; a
   return <>{words}<ShipBar stage={activity.stage} failed={activity.failed} /></>;
 }
 
-/** A shipping line's parts: the attention colour, and the words opening where they act, only when the step waits on the viewer. */
-function shippingParts(activity: ShippingActivity, actionHref: string | null): Pick<ActivityParts, "label" | "warn" | "body" | "title"> {
-  const mine = activity.holder === "you";
-  return { label: mine ? "What the change waits on you for" : "Where the change is", warn: mine, body: <ShippingWords activity={activity} actionHref={actionHref} />, title: activity.words };
-}
-
-/** One under-line's row: the ↳, the words, the right-hand words. The rail's under-line and a priority line's shipping line both draw this, so they match to the pixel. */
-const UNDER_ROW = "flex items-center gap-2 py-[3px] text-meta leading-[18px]";
-function UnderLineRow({ label, warn, body, right = null, title }: Pick<ActivityParts, "label" | "warn" | "body" | "title"> & { right?: ReactNode | null }) {
-  const tone = warn ? "text-sol-yellow/90" : "text-sol-text-dim";
-  return (
-    <>
-      <Arrow label={label} warn={warn} />
-      {/* The words carry the tooltip, so it never covers the arrow's own (its mark's name). */}
-      <span title={title ?? undefined} className={`flex min-w-0 flex-1 items-center gap-1 overflow-hidden whitespace-nowrap ${tone}`}>{body}</span>
-      {right != null && <span className={`ml-auto shrink-0 whitespace-nowrap tabular-nums ${tone}`}>{right}</span>}
-    </>
-  );
-}
-
 /**
- * The Shipping folder's under-line for a session, the rail's own row (the ↳,
- * the words and the bar, in the attention colour when the step waits on the
- * viewer): what a priority's line shows under its title while that session's
- * change ships (components/priorities/Items). Its words are plain text there,
- * never the step's link: the whole line is already a link to the session.
+ * The Shipping folder's line for a session, as its under-line draws it (the
+ * words and the bar, in the attention colour when the step waits on the
+ * viewer): what a priority's line shows while that session's change ships
+ * (components/priorities/Items). Its words are plain text there, never the
+ * step's link: the whole line is already a link to the session.
  */
 export function ShippingStatus({ activity }: { activity: ShippingActivity }) {
   return (
-    <span data-activity-line="shipping" className={`${UNDER_ROW} min-w-0`}>
-      <UnderLineRow {...shippingParts(activity, null)} />
+    <span data-activity-line="shipping" title={activity.words} className={`flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap text-meta leading-[18px] ${activity.holder === "you" ? "text-sol-yellow/90" : "text-sol-text-dim"}`}>
+      <ShippingWords activity={activity} actionHref={null} />
     </span>
   );
 }
@@ -141,8 +121,18 @@ export function ShippingStatus({ activity }: { activity: ShippingActivity }) {
 function activityParts(activity: RowActivity, session: InboxSession, now: number, actionHref: string | null): ActivityParts {
   const parts = (p: Partial<ActivityParts> & Pick<ActivityParts, "label" | "body">): ActivityParts => ({ warn: false, right: null, title: null, trigger: null, ...p });
   if (activity.state === "working") return parts({ label: "What is running", body: <span className="truncate">{activity.words}</span>, title: activity.words });
-  // A step held for the viewer asks them to act (the run's gate, the deploy); a hold on someone else stays neutral.
-  if (activity.state === "shipping") return parts(shippingParts(activity, actionHref));
+  if (activity.state === "shipping") {
+    // A step held for the viewer asks them to act: the attention colour, and
+    // the words open where they act (the run's gate, the deploy). A hold on
+    // someone else stays neutral.
+    const mine = activity.holder === "you";
+    return parts({
+      label: mine ? "What the change waits on you for" : "Where the change is",
+      warn: mine,
+      body: <ShippingWords activity={activity} actionHref={actionHref} />,
+      title: activity.words,
+    });
+  }
   if (activity.flavor === "waiting" && activity.on) {
     const { kind, ref } = activity.on;
     return parts({
@@ -258,6 +248,7 @@ export function ActivityUnderLine({ session, activity, now, isActive, onOpen, on
   onOpenSchedule: (row: TriggerRow) => void;
 }) {
   const { label, warn, body, right, title, trigger } = activityParts(activity, session, now, useShipAction(activity, session._id));
+  const tone = warn ? "text-sol-yellow/90" : "text-sol-text-dim";
   const open = (e: MouseEvent) => {
     if ((e.target as HTMLElement).closest("a,button")) return;
     if (trigger) onOpenSchedule({ ...trigger, openId: session._id } as TriggerRow);
@@ -274,9 +265,12 @@ export function ActivityUnderLine({ session, activity, now, isActive, onOpen, on
         role="button"
         tabIndex={-1}
         onClick={open}
-        className={`${UNDER_ROW} w-full cursor-pointer pl-3 pr-3 text-left hover:bg-sol-blue/[0.05] transition-colors`}
+        className="flex w-full cursor-pointer items-center gap-2 py-[3px] pl-3 pr-3 text-left text-meta leading-[18px] hover:bg-sol-blue/[0.05] transition-colors"
       >
-        <UnderLineRow label={label} warn={warn} body={body} right={right} title={title} />
+        <Arrow label={label} warn={warn} />
+        {/* The words carry the tooltip, so it never covers the arrow's own (its mark's name). */}
+        <span title={title ?? undefined} className={`flex min-w-0 flex-1 items-center gap-1 overflow-hidden whitespace-nowrap ${tone}`}>{body}</span>
+        {right != null && <span className={`ml-auto shrink-0 whitespace-nowrap tabular-nums ${tone}`}>{right}</span>}
       </div>
     </div>
   );

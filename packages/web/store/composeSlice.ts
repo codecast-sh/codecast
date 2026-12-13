@@ -24,8 +24,8 @@ import { sync } from "./mutativeMiddleware";
 
 /** `agentType` starts the composer on that agent rather than the default
  *  (the empty inbox's "Ask the assistant" start). `linkedTask` binds the
- *  session it creates to that task, and `start` maps it to a priority (a
- *  compose link, hooks/useComposeLink). */
+ *  session it creates to that task, and `start` maps it to a priority
+ *  and binds it to a plan (a compose link, hooks/useComposeLink). */
 export type ComposeContext = {
   projectPath?: string;
   /** The machine the session starts on, stamped on the stub as a pick (the
@@ -42,7 +42,7 @@ export type ComposeContext = {
 
 /** What a new session is born linked to besides its task: createSession's
  *  own args, by short id, each checked by the server against the starter. */
-export type SessionStart = { priority?: string };
+export type SessionStart = { priority?: string; plan?: string };
 export type ComposeInstance = {
   id: number;
   mode: "modal" | "dock";

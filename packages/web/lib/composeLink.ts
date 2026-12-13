@@ -1,6 +1,6 @@
 // A link from outside the app that opens a NEW session's composer with a
 // draft already typed (`/inbox?compose=<text>[&task=ct-N][&agent=…][&project=…]
-// [&priority=pri-N]`),
+// [&priority=pri-N][&plan=pl-N]`),
 // ready to edit or send. Nothing is ever sent by the link: the person presses
 // Enter. A day view, a doc or a bookmark builds these; every value is untrusted
 // text from whoever wrote the link, so each one either resolves to something
@@ -15,7 +15,7 @@
 import { fromConvexAgentType, toConvexAgentType, type ConvexAgentType } from "@codecast/shared/contracts";
 import { PREFILL_MAX_LENGTH, buildPrefillText, type ComposerSeed } from "./composerPrefill";
 
-export const COMPOSE_LINK_PARAMS = ["compose", "task", "agent", "project", "priority"] as const;
+export const COMPOSE_LINK_PARAMS = ["compose", "task", "agent", "project", "priority", "plan"] as const;
 
 export type ComposeLink = {
   /** The text the composer opens with, as written (capped, controls stripped). */
@@ -27,14 +27,17 @@ export type ComposeLink = {
   project?: string;
   /** A priority (`pri-…`): the session is mapped to it when created, if the priority is the viewer's (server: linkFromStart). */
   priority?: string;
+  /** A plan (`pl-…`) the session is bound to when created, if the viewer can open it. */
+  plan?: string;
 };
 
 /** What a compose link starts the session in, beside its draft. */
-export type ComposeLinkStart = Pick<ComposeLink, "task" | "priority">;
+export type ComposeLinkStart = Pick<ComposeLink, "task" | "priority" | "plan">;
 
 const LEADING_BANG = /^[\s!]+/;
 const TASK_SHORT_ID = /^ct-[a-z0-9]{1,32}$/;
 const PRIORITY_SHORT_ID = /^pri-[a-z0-9]{1,32}$/;
+const PLAN_SHORT_ID = /^pl-[a-z0-9]{1,32}$/;
 const PROJECT_MAX_LENGTH = 512;
 // C0 and C1 controls and DEL, except tab and newline: they only reach a
 // textarea's value, but a NUL or an escape sequence is never part of a draft
@@ -187,7 +190,11 @@ export function parseComposeLink(params: Pick<URLSearchParams, "get" | "has">): 
   const agent = knownAgent(params.get("agent"));
   const project = cleanText(params.get("project") ?? "", PROJECT_MAX_LENGTH).replace(/\s+/g, " ").trim() || undefined;
   const priority = id("priority", PRIORITY_SHORT_ID);
-  return { draft, ...(task ? { task } : {}), ...(agent ? { agent } : {}), ...(project ? { project } : {}), ...(priority ? { priority } : {}) };
+  const plan = id("plan", PLAN_SHORT_ID);
+  return {
+    draft, ...(task ? { task } : {}), ...(agent ? { agent } : {}), ...(project ? { project } : {}),
+    ...(priority ? { priority } : {}), ...(plan ? { plan } : {}),
+  };
 }
 
 /** The draft with the task named in it: a task-only link reads like the task
@@ -220,10 +227,11 @@ export function resolveLinkProject(
 }
 
 /** The address that opens a new session's composer with `draft` typed, and
- *  what it starts in (a task, a priority): the link parseComposeLink reads. */
+ *  what it starts in (a task, a priority, a plan): the link
+ *  parseComposeLink reads. */
 export function composeLinkHref(draft: string, start: ComposeLinkStart = {}): string {
   const sp = new URLSearchParams({ compose: draft });
-  for (const k of ["task", "priority"] as const) {
+  for (const k of ["task", "priority", "plan"] as const) {
     const v = start[k];
     if (v) sp.set(k, v);
   }
@@ -235,6 +243,8 @@ export function composeLinkHref(draft: string, start: ComposeLinkStart = {}): st
 export function stripComposeLink(pathname: string, search: string): string {
   const sp = new URLSearchParams(search);
   for (const k of COMPOSE_LINK_PARAMS) sp.delete(k);
+  // A link written before pl-1199 may still carry a milestone (`step`), which nothing reads now.
+  sp.delete("step");
   const rest = sp.toString();
   return rest ? `${pathname}?${rest}` : pathname;
 }

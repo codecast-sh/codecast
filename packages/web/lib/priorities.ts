@@ -253,23 +253,16 @@ export function priorDoneOf(row: Pick<PriorityRow, "status" | "status_set_by" | 
   };
 }
 
-/**
- * Where a priority's items live, one home per id: the detail's full items
- * while a page or card holds its live `show` answer for a row the list reads
- * in part (lib/priorityDetail), else the row itself (or the detail's base).
- * Every write paints only there and every reader reads only there
- * (priorityInStore, withHomeItems), so the list and the page paint together.
- */
-export function itemsHome(s: PaintState, row: PriorityRow): { items?: PriorityItem[] } {
+/** The items a write paints: the detail's full ones too, where the list row carries part of them. */
+function itemLists(s: PaintState, row: PriorityRow): Array<{ items?: PriorityItem[] }> {
   const detail = detailOf(s, row.short_id);
-  return detail?.items ? detail : row;
+  return detail?.items ? [row, detail] : [row];
 }
 
 /** One priority merged into another of the owner's: its items join (each once), its sessions follow, its critical path adds, and it is merged. */
 export function paintMerge(s: PaintState, from: PriorityRow, into: PriorityRow): void {
-  const home = itemsHome(s, into);
-  const held = new Set((home.items ?? []).map((i) => i.id));
-  home.items = [...(home.items ?? []), ...(itemsHome(s, from).items ?? []).filter((i) => !held.has(i.id))];
+  const held = new Set((into.items ?? []).map((i) => i.id));
+  into.items = [...(into.items ?? []), ...(from.items ?? []).filter((i) => !held.has(i.id))];
   into.counts = { critical_done: into.counts.critical_done + from.counts.critical_done, critical_total: into.counts.critical_total + from.counts.critical_total };
   into.sessions = [...from.sessions, ...into.sessions];
   into.session_count += from.session_count;
@@ -298,11 +291,12 @@ function leftBehind(s: PaintState & { tasks?: Record<string, any> }, item: Prior
 /** Takes a session (by short id) off a priority's items, its stand-in task left behind; unless it stays on the priority, off its sessions too. Returns its item. */
 function takeSession(s: PaintState, row: PriorityRow, session: string, stays: boolean): PrioritySessionItem | undefined {
   let taken: PrioritySessionItem | undefined;
-  const home = itemsHome(s, row);
-  const at = (home.items ?? []).findIndex((i) => i.kind === "session" && i.short_id === session);
-  if (at !== -1) {
-    taken = home.items![at] as PrioritySessionItem;
-    home.items = [...home.items!.slice(0, at), ...leftBehind(s, taken), ...home.items!.slice(at + 1)];
+  for (const list of itemLists(s, row)) {
+    const at = (list.items ?? []).findIndex((i) => i.kind === "session" && i.short_id === session);
+    if (at === -1) continue;
+    const item = list.items![at] as PrioritySessionItem;
+    taken ??= item;
+    list.items = [...list.items!.slice(0, at), ...leftBehind(s, item), ...list.items!.slice(at + 1)];
   }
   if (!stays && row.sessions.some((x) => x.short_id === session)) {
     row.sessions = row.sessions.filter((x) => x.short_id !== session);
@@ -321,8 +315,7 @@ export function paintSessionMove(s: PaintState, session: string, from: PriorityR
   to.session_count += 1;
   if (item) {
     const { task: _t, task_status: _s, task_priority: _p, plan: _pl, ...own } = item;
-    const home = itemsHome(s, to);
-    home.items = [{ ...own, set_by_person: true }, ...(home.items ?? []).filter((i) => i.id !== item.id)];
+    for (const list of itemLists(s, to)) list.items = [{ ...own, set_by_person: true }, ...(list.items ?? []).filter((i) => i.id !== item.id)];
   }
   relink(s, item?.id, to._id);
 }

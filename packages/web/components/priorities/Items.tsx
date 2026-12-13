@@ -5,12 +5,11 @@
 // it and its hover card the one every reference shows. A line says only its
 // title and an age (a session's last activity, a task's making), a plan its
 // progress; the icon carries the state. A session whose change is shipping
-// adds the Shipping folder's under-line beneath its title, the rail's own row
-// (inbox/ActivityLine ShippingStatus). On /priorities a row draws its first few open items
-// (`limit`, LIST_ITEMS: every session that needs you, however many, then the
-// rest to the limit; shownItems), then one fold line, "15 more, 4 done, 6 low
-// priority": "N more" opens its page, the counts open those items in place.
-// A priority's page (`page`) folds nothing: every open item, then its
+// shows the Shipping folder's line instead (inbox/ActivityLine
+// ShippingStatus). On /priorities a row draws its first few open items
+// (`limit`), then one fold line, "15 more, 4 done, 6 low priority": "N more"
+// opens its page, the counts open those items in place; a session is never
+// folded. A priority's page (`page`) folds nothing: every open item, then its
 // low-priority tasks as quiet lines, then its completed items drawn as the
 // Completed timeline. A session's ⋯ holds "Not this priority" and "Move to…"
 // for whoever may move it.
@@ -27,7 +26,8 @@ import { HoverCardClose } from "../../lib/hoverCardsOff";
 import { Mark } from "../Mark";
 import { taskVisual } from "../TaskStatusBadge";
 import { taskStatusMarkId } from "../../lib/marks/work";
-import { RANK_COLUMN, ageLabel, itemAgeAt, itemTitle, localDayKey, sessionRowStatus, shownItems, type ItemLine, type PriorityModel } from "../../lib/priorityList";
+import { useSessionLabel } from "../../hooks/useSessionLabel";
+import { RANK_COLUMN, ageLabel, itemAgeAt, sessionRowStatus, shownItems, type ItemLine, type PriorityModel } from "../../lib/priorityList";
 import { itemsTimeline } from "../../lib/priorityTimeline";
 import { rowActivity } from "../../lib/railActivity";
 import type { ShippingActivity } from "@codecast/shared/contracts/sessionActivity";
@@ -101,12 +101,12 @@ export const ItemList = memo(function ItemList({ model, limit, kbFocus, focusSes
   }
   // One fold line: "15 more" to the page, then the counts that open in place: "15 more, 59 done, 13 low priority".
   const parts: Array<[string, ReactNode]> = [];
-  if (more > 0 || cut) parts.push(["more", <Link key="more" data-items-more href={priorityHref(row.short_id)} className={SMALL}>{more > 0 ? `${more} more` : "More on its page"}</Link>]);
+  if (more > 0 || cut) parts.push(["more", <Link data-items-more href={priorityHref(row.short_id)} className={SMALL}>{more > 0 ? `${more} more` : "More on its page"}</Link>]);
   // The chevron marks a count as opening in place; it leads the line only when a count does (after "N more" it reads as a separator).
   const chevron = parts.length === 0;
   if (foldDone && done.length > 0) {
     parts.push(["done", (
-      <button key="done" type="button" data-items-done aria-expanded={doneOpen} onClick={() => setDoneOpen((o) => !o)} className={SMALL}>
+      <button type="button" data-items-done aria-expanded={doneOpen} onClick={() => setDoneOpen((o) => !o)} className={SMALL}>
         {chevron && <ChevronRight aria-hidden className={cn("size-3 transition-transform", doneOpen && "rotate-90")} />}
         {done.length} done
       </button>
@@ -114,7 +114,7 @@ export const ItemList = memo(function ItemList({ model, limit, kbFocus, focusSes
   }
   if (foldDone && low.length > 0) {
     parts.push(["low", (
-      <button key="low" type="button" data-items-low-fold aria-expanded={lowOpen} onClick={() => setLowOpen((o) => !o)} className={SMALL}>
+      <button type="button" data-items-low-fold aria-expanded={lowOpen} onClick={() => setLowOpen((o) => !o)} className={SMALL}>
         {chevron && done.length === 0 && <ChevronRight aria-hidden className={cn("size-3 transition-transform", lowOpen && "rotate-90")} />}
         {low.length} low priority
       </button>
@@ -144,9 +144,7 @@ const closedUnfinished = (item: ItemLine) => (item.kind === "task" ? item.status
 
 /** A page's completed items as the Completed timeline draws them (components/priorities/timelineParts): its header, then each local day's items on the spine, newest first. */
 function DoneTimeline({ done, line }: { done: readonly ItemLine[]; line: (item: ItemLine) => ReactNode }) {
-  // Its own clock, waking only when the local day turns, so Today and Yesterday move at midnight.
-  const now = useNowWhen(localDayKey, 60_000);
-  const t = useMemo(() => itemsTimeline(done, now), [done, now]);
+  const t = useMemo(() => itemsTimeline(done), [done]);
   const newest = t.days[0]?.entries[0]?.item;
   return (
     <section data-items-done-list data-items-timeline aria-label="Completed" className="mt-5">
@@ -185,7 +183,7 @@ const ItemRow = memo(function ItemRow({ row, item, now, kbFocus, focused, quiet,
   /** Under a timeline's day heading, which says when: no age of its own (a plan keeps its progress). */
   dated?: boolean;
 }) {
-  const shipping = useShipping(item, now);
+  const shipping = useShipping(item);
   const menu = item.kind === "session" && (row.mine || (item.started_by_viewer ?? item.mine))
     // As the server takes it (doSessionNotThis, doSessionMove): its starter or the priority's owner may unlink it; moving it needs both to be the viewer's.
     ? <SessionMenu row={row} s={item} unlinkOnly={!(row.mine && (item.started_by_viewer ?? item.mine))} />
@@ -201,17 +199,13 @@ const ItemRow = memo(function ItemRow({ row, item, now, kbFocus, focused, quiet,
       className={cn(ROW, kbFocus && KB_FOCUS, focused && "scroll-mt-16 bg-sol-yellow/15 ring-1 ring-inset ring-sol-yellow/60")}
     >
       <ItemHover item={item}>
-        <Link href={item.href} data-item-link className="flex min-w-0 flex-1 flex-col self-stretch py-1 outline-none focus-visible:underline [@media(pointer:coarse)]:py-3">
-          <span className="flex min-w-0 items-start gap-2">
-            {/* A timeline row's mark is its spine node (done or closed), as on the Completed timeline: one mark a row. */}
-            {!dated && <span className="flex h-5 w-4 shrink-0 items-center justify-center"><ItemMark item={item} /></span>}
-            <span className="flex min-w-0 flex-1 items-baseline gap-x-2">
-              <ItemTitle item={item} quiet={quiet} />
-              <span data-item-meta className="ml-auto shrink-0 whitespace-nowrap text-meta tabular-nums text-sol-text-dim">{dated && item.kind !== "plan" ? null : itemMeta(item, now)}</span>
-            </span>
+        <Link href={item.href} data-item-link className="flex min-w-0 flex-1 items-start gap-2 self-stretch py-1 outline-none focus-visible:underline [@media(pointer:coarse)]:py-3">
+          <span className="flex h-5 w-4 shrink-0 items-center justify-center"><ItemMark item={item} /></span>
+          <span className="flex min-w-0 flex-1 items-baseline gap-x-2">
+            <ItemTitle item={item} quiet={quiet} />
+            {shipping && item.kind === "session" && <span data-item-shipping className="flex min-w-0 shrink items-center"><ShippingStatus activity={shipping} /></span>}
+            <span data-item-meta className="ml-auto shrink-0 whitespace-nowrap text-meta tabular-nums text-sol-text-dim">{dated && item.kind !== "plan" ? null : itemMeta(item, now)}</span>
           </span>
-          {/* A shipping change's line under the title, the rail's own under-line, its ↳ centred under the mark. */}
-          {shipping && item.kind === "session" && <span data-item-shipping className="-ml-0.5 flex min-w-0"><ShippingStatus activity={shipping} /></span>}
         </Link>
       </ItemHover>
       {/* A line without a ⋯ keeps its width empty, so every line's age ends at one edge. */}
@@ -265,7 +259,7 @@ export function ItemMark({ item }: { item: ItemLine }) {
 
 /** Whole, never cut: the meta beside it is short, so most titles fit one line, and a long one wraps under itself. A quiet line (low priority) and a done one dim it; the icon keeps its strength. */
 function ItemTitle({ item, quiet }: { item: ItemLine; quiet?: boolean }) {
-  const label = itemTitle(item);
+  const label = useSessionLabel(item);
   const dropped = item.kind === "task" && item.status === "dropped";
   return (
     <span data-item-title className={cn("min-w-0 break-words text-ui leading-5", item.state === "done" || quiet ? "text-sol-text-dim" : "text-sol-text", dropped && "line-through decoration-sol-text-dim/60")}>
@@ -282,13 +276,12 @@ function itemMeta(item: ItemLine, now: number): ReactNode {
 }
 
 /** A session's change while it ships, as the rail's Shipping folder reads it (lib/railActivity rowActivity); null for every other line, which reads nothing. */
-function useShipping(item: ItemLine, now: number): ShippingActivity | null {
-  // `now` is the list's coarse clock, never Date.now(): a selector read twice in one render gives the same string, and the parse keeps its ref until it changes.
+function useShipping(item: ItemLine): ShippingActivity | null {
   const sig = useInboxStore((st) => {
     if (item.kind !== "session" || item.mark !== "shipping") return null;
     const held = (st.sessions as Record<string, InboxSession | undefined>)[item.id];
     if (!held) return null;
-    const a = rowActivity(st, held, now);
+    const a = rowActivity(st, held, Date.now());
     return a.state === "shipping" ? JSON.stringify(a) : null;
   });
   return useMemo(() => (sig ? (JSON.parse(sig) as ShippingActivity) : null), [sig]);

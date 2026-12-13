@@ -10,10 +10,11 @@ import { memo, useState } from "react";
 import Link from "next/link";
 import { SessionStatusMark } from "../inbox/SessionStatusMark";
 import { helpingTitle, type HelpingItem } from "../../lib/priorityGlance";
-import { RANK_COLUMN, itemTitle, sessionRowStatus, type ListLayout } from "../../lib/priorityList";
+import { RANK_COLUMN, sessionRowStatus, type ListLayout } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
 import { HELPING_SHOWN } from "./glance";
 import { OwnerFace } from "./PrioritySections";
+import { useSessionLabel } from "../../hooks/useSessionLabel";
 
 /** A group heading's small caps (PrioritySections LABEL). */
 const LABEL = "text-mark font-semibold uppercase tracking-wide text-sol-text-dim";
@@ -61,7 +62,7 @@ export const HelpingOnStrip = memo(function HelpingOnStrip({ items, layout }: { 
 
 function HelpingLine({ item, layout }: { item: HelpingItem; layout: ListLayout }) {
   const { mark } = sessionRowStatus(item.session);
-  const label = itemTitle(item.session);
+  const label = useSessionLabel(item.session);
   const title = helpingTitle(item);
   return (
     <Link

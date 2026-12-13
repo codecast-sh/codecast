@@ -144,9 +144,7 @@ test("a priority line's Shipping status never draws a link of its own, even when
   try {
     const status = page.container.querySelector('[data-activity-line="shipping"]')!;
     expect(status.textContent).toContain("Approve to land");
-    // The rail's own row: its ↳, and the words in the attention colour.
-    expect(status.querySelector("[data-al-arrow]")).not.toBeNull();
-    expect(status.querySelector('[title="Approve to land"]')!.className).toContain("text-sol-yellow/90");
+    expect(status.className).toContain("text-sol-yellow/90");
     expect(status.querySelector("a, [data-ship-action]")).toBeNull();
   } finally {
     await page.unmount();
@@ -356,12 +354,12 @@ test("the page draws closed sessions with the done items in its timeline, most r
     const el = page.container;
     const line = (tag: string) => el.querySelector(`[data-items-timeline] li[data-item="${sess(tag, "", "done", 0).short_id}"]`)!;
     expect([...el.querySelectorAll("[data-items-timeline] li[data-item]")].map((li) => li.getAttribute("data-item"))).toEqual(closed.map((c) => c.short_id));
-    // One mark a row, as on the Completed timeline: the line draws none of its own, and under its day heading no age either.
-    for (const tag of ["plain", "settled", "shipped"]) {
-      expect(line(tag).querySelector("[data-status-mark]")).toBeNull();
-      expect(line(tag).querySelector("[data-item-meta]")!.textContent).toBe("");
-    }
-    // The spine's node says how each ended, never a word: a ✕ for one closed before its work shipped, a check for the others.
+    // The mark says how each ended, never a word ("Closed", "Done", "Shipped"); under its day heading a line has no age of its own.
+    expect(line("plain").querySelector("[data-status-mark]")!.getAttribute("data-status-mark")).toBe("killed");
+    expect(line("settled").querySelector("[data-status-mark]")!.getAttribute("data-status-mark")).toBe("done");
+    expect(line("shipped").querySelector("[data-status-mark]")!.getAttribute("data-status-mark")).toBe("done");
+    for (const tag of ["plain", "settled", "shipped"]) expect(line(tag).querySelector("[data-item-meta]")!.textContent).toBe("");
+    // The spine's node: a ✕ for one closed before its work shipped, a check for the others.
     const node = (tag: string) => line(tag).closest("ol > li")!.querySelector("[data-timeline-node]")!.getAttribute("data-timeline-node");
     expect(["plain", "settled", "shipped"].map(node)).toEqual(["closed", "done", "done"]);
   } finally {

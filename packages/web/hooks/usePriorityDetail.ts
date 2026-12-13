@@ -35,16 +35,8 @@ function dropDetail(ref: string) {
   s.dropRows("priorityDetails", [row._id]);
 }
 
-/** How many mounted feeders hold each priority's live `show` answer: the last to go hands its items back to the list row. */
-const liveFeeds = new Map<string, number>();
-
 /**
- * Feeder: one priority (priorities.show) into priorityDetails. Its full
- * items (a row the list reads in part) are their home only while some feeder
- * holds the answer live (lib/priorities itemsHome): when the last one goes,
- * they are dropped and the list row, which its own feed keeps fresh, is
- * their home again, so a closed page never leaves the list reading a stale
- * copy. `refused`: no
+ * Feeder: one priority (priorities.show) into priorityDetails. `refused`: no
  * such priority the viewer can read (merged, rewritten, no longer listed to
  * them), and its cached detail is dropped so nothing it held paints again. A
  * row keyed by a client id (the render gallery's) was never the server's, so
@@ -58,16 +50,6 @@ export function useSyncPriorityDetail(shortId: string | null | undefined) {
     return !!row && !isConvexId(String(row._id));
   });
   const refused = feed.refused && !localOnly;
-  useWatchEffect(() => {
-    if (!ref) return undefined;
-    liveFeeds.set(ref, (liveFeeds.get(ref) ?? 0) + 1);
-    return () => {
-      const left = (liveFeeds.get(ref) ?? 1) - 1;
-      if (left > 0) return void liveFeeds.set(ref, left);
-      liveFeeds.delete(ref);
-      useInboxStore.getState().releasePriorityItems(ref);
-    };
-  }, [ref]);
   useWatchEffect(() => {
     if (ref && refused) dropDetail(ref);
   }, [ref, refused]);

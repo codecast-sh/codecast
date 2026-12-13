@@ -29,11 +29,9 @@ describe("buildModels: each item's state", () => {
     // Where the inbox counts it as needing you, whatever its glyph: an error in Needs You asks too.
     expect(stateOf(sess("dormant"), () => ({ mark: "needs_you", asks: true, target: "c-dormant" }))).toBe("needs_you");
     expect(stateOf(sess("dormant"), () => ({ mark: "error", asks: true, target: "c-dormant" }))).toBe("needs_you");
-    // Not counted there, the inbox's own mark stands: an error still sorts with Needs you, a Done check (finished, not yet read) is delivered and open, a change on its way out works.
+    // Not counted there, the inbox's own mark stands: an error still sorts with Needs you, a done check is done, a change on its way out works.
     expect(stateOf(sess("dormant"), () => ({ mark: "error", asks: false, target: "c-dormant" }))).toBe("needs_you");
-    expect(stateOf(sess("dormant"), () => ({ mark: "done", asks: false, target: "c-dormant" }))).toBe("delivered");
-    // Only one that left the inbox (dismissed or closed: the Closed mark) is done.
-    expect(stateOf(sess("dormant"), () => ({ mark: "killed", asks: false, target: "c-dormant" }))).toBe("done");
+    expect(stateOf(sess("dormant"), () => ({ mark: "done", asks: false, target: "c-dormant" }))).toBe("done");
     expect(stateOf(sess("dormant"), () => ({ mark: "shipping", asks: false, target: "c-dormant" }))).toBe("working");
     expect(stateOf(sess("dormant"), () => ({ mark: "stashed", asks: false, target: "c-dormant" }))).toBe("idle");
   });
@@ -48,13 +46,12 @@ describe("buildModels: each item's state", () => {
     expect(stateOf(sess("needs_you"))).toBe("idle");
   });
 
-  test("open items sort needs you, working, idle, delivered, unstarted, the done ones apart; a press opens what the inbox draws", () => {
+  test("open items sort needs you, working, idle, unstarted, the done ones apart; a press opens what the inbox draws", () => {
     const task = (short_id: string, status: string) => ({ kind: "task", id: `t-${short_id}`, short_id, title: short_id, status, priority: "high", critical: true, state: status === "done" ? "done" : "unstarted", last_active_at: NOW, by: "pass" } as PriorityItem);
-    // The finished session the inbox still files under Done (newer than the idle one) sorts after idle; the one that left the inbox is done.
-    const live = (id: string) => (id === "c-working" ? { mark: "working", asks: false, target: "lead-conv" } : id === "c-done" ? { mark: "done", asks: false, target: "c-done" } : undefined);
-    const m = models([task("ct-1", "open"), task("ct-2", "done"), sess("done"), sess("killed"), sess("dormant", true, NOW - 3_600_000), sess("working"), sess("needs_you", false)], live);
-    expect(m.open.map((l) => [l.short_id, l.state])).toEqual([["jx7needs_you", "needs_you"], ["jx7working", "working"], ["jx7dormant", "idle"], ["jx7done", "delivered"], ["ct-1", "unstarted"]]);
-    expect(m.done.map((l) => l.short_id).sort()).toEqual(["ct-2", "jx7killed"]);
+    const live = (id: string) => (id === "c-working" ? { mark: "working", asks: false, target: "lead-conv" } : undefined);
+    const m = models([task("ct-1", "open"), task("ct-2", "done"), sess("dormant"), sess("working"), sess("needs_you", false)], live);
+    expect(m.open.map((l) => [l.short_id, l.state])).toEqual([["jx7needs_you", "needs_you"], ["jx7working", "working"], ["jx7dormant", "idle"], ["ct-1", "unstarted"]]);
+    expect(m.done.map((l) => l.short_id)).toEqual(["ct-2"]);
     expect(m.open.find((l) => l.short_id === "jx7working")!.href).toBe("/conversation/lead-conv");
     expect(m.open.find((l) => l.short_id === "ct-1")!.href).toBe("/tasks/ct-1");
   });
@@ -179,20 +176,13 @@ describe("a session's move, \"not this\" and a merge", () => {
     expect(shorts(w.one)).toEqual(["ct-1"]);
   });
 
-  test("a priority whose page holds its full items paints there alone: one home, never the list row's partial copy too", () => {
+  test("a priority page's full items paint with the list row's partial ones", () => {
     const w = world();
     w.two.items_partial = true;
-    const partial = w.two.items;
     const detail = { _id: w.two._id, short_id: "pri-2", corrections: [], shipped_sessions: [], items: [...w.two.items, taskItem("ct-9")] };
     const s = { ...w.s, priorityDetails: { [w.two._id]: detail } };
     paintSessionNotThis(s as any, "jx7c-two", w.two);
     expect(detail.items.map((i) => i.short_id)).toEqual(["ct-7", "ct-8", "ct-9"]);
-    expect(w.two.items).toBe(partial);
-    // A move onto it lands there too, and its own sessions still follow on the row.
-    paintSessionMove(s as any, "jx7c-one", w.one, w.two);
-    expect(detail.items.map((i) => i.short_id)).toEqual(["jx7c-one", "ct-7", "ct-8", "ct-9"]);
-    expect(w.two.items).toBe(partial);
-    expect(w.two.sessions.map((x) => x.short_id)).toEqual(["jx7c-one"]);
   });
 
   test("a merge joins the items each once, adds the critical paths and carries every conversation over", () => {

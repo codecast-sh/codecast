@@ -479,8 +479,6 @@ export const CLIENT_SYNC_REGISTRY = {
     hydration: { phase: "deferred" },
     sync: { isDelta: true, deepFields: ["corrections", "other_sessions", "links", "plan", "base"] },
     feeds: ["priorities.show"],
-    // A detail's items are their priority's home only while a feeder holds its answer live (hooks/usePriorityDetail), and none is at boot.
-    hydrateRow: ({ items: _items, ...row }: any) => row,
   },
   // "Handled without you": decisions a role answered under a grant in the
   // last 14 days, with the role and grant for disagree / reopen. Snapshot.

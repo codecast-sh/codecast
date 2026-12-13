@@ -129,7 +129,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
       {drag?.over && <span aria-hidden data-drop-at={drag.over} className={cn("pointer-events-none absolute inset-x-0 z-10 h-0.5 rounded-full bg-sol-blue", drag.over === "before" ? "top-0" : "bottom-0")} />}
       {/* A full row's 12px top (4 of the row's own, 8 here); its 8px bottom is the row's 4 and the wrap's 4. */}
       <div aria-hidden data-row-spacer hidden={compact || undefined} className="h-2" />
-      {/* A phone-width list draws no day strip: its title takes the room, wrapping when it does not fit. */}
+      {/* A phone-width list draws no day strip: its title takes the room and keeps to one line. */}
       <div data-priority-head data-kb-focus={headFocus} className={cn("group/head relative grid items-center gap-x-2", headFocus && KB_FOCUS, face
         ? (wide ? "grid-cols-[20px_24px_minmax(0,1fr)_auto]" : "grid-cols-[16px_24px_minmax(0,1fr)]")
         : (wide ? "grid-cols-[20px_minmax(0,1fr)_auto]" : "grid-cols-[16px_minmax(0,1fr)]"))}>

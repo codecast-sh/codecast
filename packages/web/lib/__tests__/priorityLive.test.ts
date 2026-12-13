@@ -55,16 +55,6 @@ describe("withLiveTasks", () => {
     expect(held.status).toBe("done");
   });
 
-  test("a person's reopening keeps its baseline: work it already had closing leaves it active, a critical task added since finishes it; one with no baseline is the path's", () => {
-    const reopened = { status_set_by: "person" as const, counts: { critical_done: 1, critical_total: 2, reopened_total: 2 } };
-    const atBaseline = withLiveTasks(row([task(1, "done", "high"), task(2, "open", "high")], reopened), tasks(["ct-1", "done", "high"], ["ct-2", "done", "high"]));
-    expect([atBaseline.status, atBaseline.counts.reopened_total]).toEqual(["active", 2]);
-    const grown = withLiveTasks(row([task(1, "done", "high"), task(2, "done", "high"), task(3, "open", "medium")], { ...reopened, counts: { critical_done: 2, critical_total: 2, reopened_total: 2 } }), tasks(["ct-3", "done", "high"]));
-    expect([grown.status, grown.status_set_by]).toEqual(["done", "pass"]);
-    const legacy = withLiveTasks(row([task(1, "open", "high")], { status_set_by: "person", counts: { critical_done: 0, critical_total: 1 } }), tasks(["ct-1", "done", "high"]));
-    expect(legacy.status).toBe("done");
-  });
-
   test("a sleeping priority whose last critical task closes is done, no longer asleep; one hidden from the timeline stays done when a task reopens", () => {
     const sleeping = row([task(1, "open", "high")], { snoozed_until: Date.now() + 86_400_000, counts: { critical_done: 0, critical_total: 1 } });
     const done = withLiveTasks(sleeping, tasks(["ct-1", "done", "high"]));
