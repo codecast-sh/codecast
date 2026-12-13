@@ -16,7 +16,7 @@ async function decideRun(run: string) {
   writeFileSync(join(home, '.codecast', 'config.json'), JSON.stringify({ auth_token: 'test-token', convex_url: `http://127.0.0.1:${server.port}` }));
   try {
     const child = Bun.spawn(
-      [process.execPath, '--no-env-file', join(root, 'packages/cli/src/main.ts'), 'decide', 'Merge the change?', '--run', run],
+      [process.execPath, '--no-env-file', join(root, 'packages/cli/src/main.ts'), 'decide', 'Merge the change?', '--run', run, '--session', 'jx7testsession'],
       { cwd: home, env: { PATH: process.env.PATH!, HOME: home, NODE_ENV: 'test', CODECAST_NO_AUTOSTART: '1', CODECAST_CWD: home }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 20_000, killSignal: 'SIGKILL' },
     );
     const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
