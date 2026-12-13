@@ -344,6 +344,18 @@ describe("plan steps", () => {
     expect(advice).toContain("cast plan steps pl-1 --human - <<'STEPS'\nD :: it ships\nE\nSTEPS");
   });
 
+  test("a step at high or urgent carries where its priority came from, in the create and in the advice", async () => {
+    const { deps, calls } = fakeDeps();
+    const steps = [{ title: "Ship it", priority: "high", after: [] }, { title: "Tidy", priority: "medium", after: [0] }];
+    const because = 'the saved plan template "release" sets it';
+    await createPlanSteps(deps, "pl-1", steps, { base: { source: "agent" }, because });
+    expect(calls[0].body.priority_reason).toBe(because);
+    expect("priority_reason" in calls[1].body).toBe(false);
+    const failing: GraphDeps = { ...deps, cliPost: async () => { throw new Error("refused"); } };
+    const advice = await createPlanSteps(failing, "pl-1", steps, { because }).catch((e) => e.message);
+    expect(advice).toContain(`  cast task create 'Ship it' --plan pl-1 --found-during none -p high --because 'the saved plan template "release" sets it'`);
+  });
+
   test("stepsFromTitles: a step may name one further down; filed tasks and ids ride along; strangers and loops come back", () => {
     const { steps, unknown, loops } = stepsFromTitles(
       [
