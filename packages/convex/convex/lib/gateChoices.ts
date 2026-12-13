@@ -59,11 +59,12 @@ export async function standingCard(
 ) {
   const presentedAt = run.node_statuses?.find((n) => !!askerRef && n.session_id === askerRef)?.started_at ?? Infinity;
   const ofStation = (status: string) => ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", stationId).eq("status", status)).collect();
-  const [pending, answered] = await Promise.all([ofStation("pending"), ofStation("answered")]);
+  // A card still with its readers stands: the run stays paused on it until it passes and is answered.
+  const [pending, checking, answered] = await Promise.all([ofStation("pending"), ofStation("checking"), ofStation("answered")]);
   // A priority card sitting in the station's session is no card of its gate (lib/priorityCardAccess).
   const forThisGate = (d: any) => !isPriorityCard(d) && (!d.workflow_run_id || (String(d.workflow_run_id) === String(run._id) && d.gate_node_id === nodeId));
-  const stands = (d: any) => d.status === "pending" || ((d.resolved_at ?? 0) >= presentedAt && (d.answer_index !== undefined || !!d.answer_text?.trim()));
-  return [...pending, ...answered].filter((d: any) => forThisGate(d) && stands(d)).sort((a: any, b: any) => b.created_at - a.created_at)[0] ?? null;
+  const stands = (d: any) => d.status === "pending" || d.status === "checking" || ((d.resolved_at ?? 0) >= presentedAt && (d.answer_index !== undefined || !!d.answer_text?.trim()));
+  return [...pending, ...checking, ...answered].filter((d: any) => forThisGate(d) && stands(d)).sort((a: any, b: any) => b.created_at - a.created_at)[0] ?? null;
 }
 
 // What an answer hands the runner as gate_response (the-line.md L4): the

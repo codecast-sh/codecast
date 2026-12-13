@@ -68,7 +68,8 @@ export async function pendingQueueDecisions(ctx: Ctx, userId: Id<"users">): Prom
   const inboxRows = await ctx.db.query("decision_inbox").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending")).collect();
   for (const r of inboxRows) {
     const d: Doc<"session_decisions"> | null = await ctx.db.get(r.decision_id);
-    if (!d) continue;
+    // A card back with its readers (a read card edited) waits on them, not on this person, until it passes again.
+    if (!d || d.status === "checking") continue;
     // A stale inbox row from before assignment must not keep the card on the previous person's stack.
     if (d.asked_user_ids !== undefined && !d.asked_user_ids.some((id) => String(id) === String(userId))) continue;
     out.push(d);

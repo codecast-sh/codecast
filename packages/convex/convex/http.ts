@@ -1377,6 +1377,8 @@ http.route({
                 stack: body.stack,
                 category: body.category,
                 card: body.card, ...decisionImpactOf(body),
+                // The presenter's answer to the last readers' findings (cast decide edit --reply).
+                ...(typeof body.check_reply === "string" ? { check_reply: body.check_reply } : {}),
               });
       } else {
         if (!session_id || !question || !Array.isArray(options)) {
@@ -1413,6 +1415,8 @@ http.route({
           run: typeof body.run === "string" ? body.run : undefined,
           // LM5: the expectations proposal the decision settles.
           proposal: body.proposal, ...decisionImpactOf(body),
+          // The CLI starts the card's readers (decideCheck.ts), so the card waits for them.
+          ...(body.check === true ? { check: true } : {}),
         });
       }
 
@@ -1481,6 +1485,13 @@ cliRoute("/cli/team/focus", (ctx, body) =>
 // A comment in a decision's team thread (decisionThread.ts); from the session the thread talks to, the agent's.
 cliRoute("/cli/decide/comment", (ctx, body) =>
   ctx.runMutation(api.decisionThread.commentForCli, { api_token: body.api_token, decision_id: body.decision_id, text: body.text, client_id: body.client_id, parent_id: body.parent_id, session_id: body.session_id }),
+);
+// The card's independent read (sessionDecisions.readVerdictCore): the asker names the readers it started, each reader records its verdict.
+cliRoute("/cli/decide/readers", (ctx, body) =>
+  ctx.runMutation(api.sessionDecisions.registerReaders, { api_token: body.api_token, decision_id: body.decision_id, session_id: body.session_id, version: body.version, readers: body.readers }),
+);
+cliRoute("/cli/decide/read", (ctx, body) =>
+  ctx.runMutation(api.sessionDecisions.readVerdict, { api_token: body.api_token, decision_id: body.decision_id, session_id: body.session_id, verdict: body.verdict, findings: body.findings ?? "", ...(typeof body.version === "number" ? { version: body.version } : {}) }),
 );
 cliRoute("/cli/decide/show", (ctx, body) =>
   ctx.runQuery(api.sessionDecisions.showForCli, { api_token: body.api_token, decision_id: body.decision_id }),

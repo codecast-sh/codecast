@@ -1,5 +1,25 @@
 import { v } from "convex/values";
 
+/**
+ * Whether a gate with no presenting station writes its own card from the flow's prompt and doc (pauseAtGateCore).
+ * Every card is to be written by a presenter and read before a person sees it, so a gate only adopts the card its
+ * `asker=` station posted. This stays on while shipped flows (decide.cast, climb.cast) still have gates without one;
+ * once they all name it, it goes off, gateProblems refuses such a graph, and the composing path is deleted.
+ */
+export const GATE_COMPOSES_CARDS = true;
+
+/** What is wrong with a graph's gates once gates stop composing cards: each must name the station that presents its card, and none carries a doc of its own. */
+export function gateProblems(nodes: ReadonlyArray<{ id: string; shape: string; asker?: string; doc?: string }>, strict: boolean = !GATE_COMPOSES_CARDS): string[] {
+  if (!strict) return [];
+  const out: string[] = [];
+  for (const n of nodes) {
+    if (n.shape !== "hexagon") continue;
+    if (!n.asker) out.push(`gate ${n.id} names no asker=: the station that writes and posts its card`);
+    if (n.doc) out.push(`gate ${n.id} carries doc=: the presenting station's page is the card's body`);
+  }
+  return out;
+}
+
 // A graph's stations and routes as a workflows row stores them, and as a
 // session's graph is kept (session_flows): one shape, so the web draws either.
 export const workflowNodeValidator = v.object({
