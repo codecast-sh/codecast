@@ -1334,6 +1334,12 @@ export default defineSchema({
     // cleared in lockstep with pending_api_error; the web blocked-sessions
     // banner and session rows render "Xm ago" from it.
     pending_api_error_at: v.optional(v.number()),
+    // The future resets the current park's spend-limit and weekly-limit
+    // banners print (lib/spendCaps.ts limitResetsPatch), written as the
+    // banners arrive so the account readers never scan the transcript. Absent
+    // on a park stamped before this field existed: spendCapsOf scans that
+    // park's tail instead. Cleared with pending_api_error.
+    limit_resets: v.optional(v.array(v.number())),
     // When codecast last restarted this session after its context filled and
     // could not be compacted (handoff.recoverContext). A second overflow
     // inside the cooldown after a brief stays parked for a person.
