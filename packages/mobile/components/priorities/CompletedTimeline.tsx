@@ -4,23 +4,21 @@
 // bar per day for the last seven, then a green spine down the rank column
 // with a check node per completed priority (an ✕ and Closed for one the
 // person closed unfinished), newest first under its local week ("W50: Dec 6 – 12"); one the
-// person hid is left out. Each entry is its title (to its screen) and ⋯
-// (the owner's Restore and Hide from timeline), and a meta line whose
-// "N critical tasks" opens those tasks in place (web lib/priorityList
-// criticalModel), in the list's own item lines (components/priorities/Items),
-// so reopening a critical task from its screen moves the priority back up
-// into its ranked list on the same paint. No toggle when it has none.
+// person hid is left out. Each entry is one line: its title (to its screen),
+// then where its items' ages end its workspace's mark (when several are
+// shown) and how many days it took, then ⋯ (the owner's Restore and Hide from
+// timeline) in its items' ⋯ column. Under it, whatever it left open (web lib/priorityList leftoverModel:
+// open items off the critical path), in the list's own item lines
+// (components/priorities/Items); compact draws the head alone.
 // Nothing here animates.
-import { memo, useState } from 'react';
+import { memo } from 'react';
 import { StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { useRouter } from 'expo-router';
-import Feather from '@expo/vector-icons/Feather';
 import { Text as RNText } from '@/components/Themed';
-import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
-import { criticalModel, finishedSessions, leftoverModel, type PriorityModel } from '@codecast/web/lib/priorityList';
-import { criticalLabel, durationLabel, type CompletedTimeline as Timeline } from '@codecast/web/lib/priorityTimeline';
+import { CHROME_FONT_CAP, themedStyles } from '@/constants/Theme';
+import { finishedSessions, leftoverModel, type PriorityModel } from '@codecast/web/lib/priorityList';
+import { durationLabel, type CompletedTimeline as Timeline } from '@codecast/web/lib/priorityTimeline';
 import { workspaceLabel } from '@codecast/web/lib/prioritySections';
-import { mixColor } from '@/lib/solColor';
 import { showActionSheet } from '@/lib/popups';
 import { More, priorityMenuSheet, type OwnOf } from './PriorityParts';
 import { ItemList } from './Items';
@@ -32,7 +30,7 @@ export function CompletedTimeline({ timeline, models, now, own, compact, faces, 
   models: ReadonlyMap<string, PriorityModel>;
   now: number;
   own: OwnOf;
-  /** One line per priority: the head and its meta, no items. */
+  /** One line per priority: the head alone. */
   compact: boolean;
   /** A teammate's priority is on the page: each entry shows its owner's face. */
   faces: boolean;
@@ -56,7 +54,6 @@ export function CompletedTimeline({ timeline, models, now, own, compact, faces, 
               <Entry
                 key={e.row.short_id}
                 model={m}
-                critical={e.critical}
                 days={e.days}
                 newest={e.row.short_id === newest}
                 face={faces}
@@ -75,9 +72,8 @@ export function CompletedTimeline({ timeline, models, now, own, compact, faces, 
 }
 
 /** One completed priority. Memoized: typing in the search field re-renders the list with every entry's props unchanged. */
-const Entry = memo(function Entry({ model, critical, days, newest, face, workspace, compact, now, own, green }: {
+const Entry = memo(function Entry({ model, days, newest, face, workspace, compact, now, own, green }: {
   model: PriorityModel;
-  critical: number;
   days: number;
   newest: boolean;
   face: boolean;
@@ -87,18 +83,15 @@ const Entry = memo(function Entry({ model, critical, days, newest, face, workspa
   own: OwnOf;
   green: string;
 }) {
-  const Theme = useTheme();
   const router = useRouter();
   const { row } = model;
-  const [criticalOpen, setCriticalOpen] = useState(false);
   const closed = row.status === 'done' && !!row.abandoned;
-  const dim = Theme.textDim;
+  const leftovers = leftoverModel(model);
   const openPriority = () => router.push(`/priority/${row.short_id}` as never);
   const menu = () => {
-    const { title, items } = priorityMenuSheet(row, own, openPriority, finishedSessions(leftoverModel(model)));
+    const { title, items } = priorityMenuSheet(row, own, openPriority, finishedSessions(leftovers));
     showActionSheet(title, items);
   };
-  const chevron = (open: boolean) => <Feather name={open ? 'chevron-down' : 'chevron-right'} size={12} color={Theme.textDim} />;
 
   return (
     <RNView style={styles.entry} testID={`priorities-completed-${row.short_id}`}>
@@ -109,46 +102,28 @@ const Entry = memo(function Entry({ model, critical, days, newest, face, workspa
           <TouchableOpacity style={styles.titlePress} onPress={openPriority} accessibilityRole="link" testID={`priorities-completed-open-${row.short_id}`}>
             <RNText style={styles.title}>{row.title}</RNText>
           </TouchableOpacity>
-          {row.status === 'done' && (
-            <RNView style={[styles.pill, { borderColor: closed ? Theme.border : mixColor(green, 40, 'transparent') }]} testID={`priorities-completed-${closed ? 'closed' : 'done'}-${row.short_id}`}>
-              <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.pillText, { color: closed ? dim : green }]}>{closed ? 'Closed' : 'Done'}</RNText>
+          {closed && (
+            <RNView style={styles.pill} testID={`priorities-completed-closed-${row.short_id}`}>
+              <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.pillText}>Closed</RNText>
             </RNView>
           )}
+        </RNView>
+        {/* Where the items' ages end: the workspace's mark (several shown), then the days; its ⋯ in the items' ⋯ column. */}
+        <RNView style={styles.end}>
+          {workspace && (
+            <RNView style={styles.workspace} accessible accessibilityLabel={workspace} testID={`priorities-completed-workspace-${row.short_id}`}>
+              <WorkspaceMark workspace={row.workspace} size={12} />
+            </RNView>
+          )}
+          <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.days} testID={`priorities-completed-days-${row.short_id}`}>{durationLabel(days)}</RNText>
           <More label={`More for ${row.title}`} onPress={menu} testID={`priorities-completed-menu-${row.short_id}`} />
         </RNView>
       </RNView>
-      <RNView style={styles.body}>
-        <RNView style={styles.meta}>
-          {critical > 0 && (
-            <>
-              <TouchableOpacity
-                onPress={() => setCriticalOpen((o) => !o)}
-                style={styles.metaPress}
-                accessibilityRole="button"
-                accessibilityState={{ expanded: criticalOpen }}
-                testID={`priorities-completed-critical-${row.short_id}`}
-              >
-                <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.metaText}>{criticalLabel(critical)}</RNText>
-                {chevron(criticalOpen)}
-              </TouchableOpacity>
-              <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.metaText}>·</RNText>
-            </>
-          )}
-          <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.metaText}>{durationLabel(days)}</RNText>
-          {workspace && (
-            <>
-              <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.metaText}>·</RNText>
-              <WorkspaceMark workspace={row.workspace} size={12} />
-              <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} numberOfLines={1} style={[styles.metaText, styles.workspace]}>{workspace}</RNText>
-            </>
-          )}
+      {!compact && (leftovers.open.length > 0 || leftovers.low.length > 0) && (
+        <RNView style={styles.body} testID={`priorities-completed-leftovers-${row.short_id}`}>
+          <ItemList model={leftovers} now={now} own={own} page />
         </RNView>
-        {!compact && criticalOpen && critical > 0 && (
-          <RNView testID={`priorities-completed-critical-list-${row.short_id}`}>
-            <ItemList model={criticalModel(model)} now={now} own={own} foldDone={false} />
-          </RNView>
-        )}
-      </RNView>
+      )}
     </RNView>
   );
 });
@@ -160,11 +135,11 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   headTitle: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 },
   titlePress: { flexShrink: 1, minHeight: 44, justifyContent: 'center', paddingVertical: 4 },
   title: { fontSize: 15, fontWeight: '700', color: Theme.text, lineHeight: 20 },
-  pill: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 6 },
-  pillText: { fontSize: 11, fontWeight: '500', lineHeight: 16 },
+  pill: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 6, borderColor: Theme.border },
+  pillText: { fontSize: 11, fontWeight: '500', lineHeight: 16, color: Theme.textDim },
+  // No gap before ⋯: the days end where an item's age does, against its ⋯ column (Items row).
+  end: { flexDirection: 'row', alignItems: 'center', flexShrink: 0 },
+  workspace: { marginRight: 4 },
+  days: { fontSize: 12.5, color: Theme.textDim, fontVariant: ['tabular-nums'] },
   body: { marginLeft: RANK + GAP },
-  meta: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: 6, minHeight: 32 },
-  metaPress: { flexDirection: 'row', alignItems: 'center', gap: 3, minHeight: 44 },
-  metaText: { fontSize: 12.5, color: Theme.textDim, fontVariant: ['tabular-nums'] },
-  workspace: { flexShrink: 1 },
 }));

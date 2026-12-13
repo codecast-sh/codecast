@@ -4,12 +4,12 @@
 // lib/priorityList buildModels).
 import { describe, expect, it } from 'bun:test';
 import type { PriorityItem } from '@codecast/shared/contracts/priorities';
-import { buildModels, criticalModel, finishedSessions, lastDays, leftoverModel, type ItemLine } from '@codecast/web/lib/priorityList';
+import { buildModels, finishedSessions, lastDays, leftoverModel, type ItemLine } from '@codecast/web/lib/priorityList';
 import { withLiveTasks } from '@codecast/web/lib/priorityLive';
 import type { PriorityWrites } from '@codecast/web/lib/priorities';
 import { buildSections, itemRows, pageControls, sectionItems } from '@codecast/web/lib/prioritySections';
 import { DEFAULT_FILTERS, facetCounts, kindsOfModels, pageRows, peopleOf } from '@codecast/web/lib/priorityFilters';
-import { completedTimeline, criticalLabel } from '@codecast/web/lib/priorityTimeline';
+import { completedTimeline } from '@codecast/web/lib/priorityTimeline';
 import {
   CLEAR_ALL_FILTERS, completedBar, filterSheetSections, faceWords, hiddenByFiltersText, prefAfter, sortSheet, viewOfPref,
   dayBar, dayLabel, foldCounts, groupBySheet, itemFold, itemLabel, itemMeta, itemRoute, itemTitle, toggleHidden, viewOptionsSheet,
@@ -510,7 +510,6 @@ describe('the Completed timeline (web lib/priorityTimeline, drawn by components/
     const t = completedTimeline(rows, DEFAULT_FILTERS, [], undefined, NOW);
     const entries = t.weeks.flatMap((w) => w.entries);
     expect(entries.map((e) => e.row.short_id)).toEqual(['pri-a', 'pri-b']);
-    expect(entries.map((e) => e.critical)).toEqual([3, 0]);
     const models = new Map(buildModels(pageRows(rows), undefined, () => undefined, lastDays(10, NOW)).map((m) => [m.row.short_id, m]));
     expect(entries.every((e) => models.has(e.row.short_id))).toBe(true);
   });
@@ -520,14 +519,12 @@ describe('the Completed timeline (web lib/priorityTimeline, drawn by components/
     expect(completedTimeline(rows, { ...DEFAULT_FILTERS, statuses: ['active', 'completed'] }, [], undefined, NOW).count).toBe(2);
   });
 
-  it('"N critical tasks" opens to its critical tasks alone, a session standing for one included; none: no toggle', () => {
-    const t = completedTimeline(rows, DEFAULT_FILTERS, [], undefined, NOW);
-    const [a, b] = t.weeks.flatMap((w) => w.entries);
-    expect(criticalLabel(a.critical)).toBe('3 critical tasks');
-    const critical = criticalModel(model(a.row));
-    expect([...critical.open, ...critical.done].map((i) => i.short_id).sort()).toEqual(['ct-1', 'ct-2', 's']);
-    // Its other items (a low task, a plain session) are not on the critical path.
-    expect(b.critical).toBe(0);
+  it('an entry draws what it left open: its open items off the critical path and its open low tasks, nothing done', () => {
+    const [a, b] = completedTimeline(rows, DEFAULT_FILTERS, [], undefined, NOW).weeks.flatMap((w) => w.entries);
+    const left = leftoverModel(model(a.row));
+    expect([...left.open, ...left.low, ...left.done].map((i) => i.short_id)).toEqual(['ct-5']);
+    const none = leftoverModel(model(b.row));
+    expect([...none.open, ...none.low, ...none.done]).toEqual([]);
   });
 
   it("a day's bar: a 2pt line when empty, else height and green by its share of the busiest day", () => {
