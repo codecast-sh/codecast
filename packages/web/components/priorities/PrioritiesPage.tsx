@@ -2,15 +2,14 @@
 // /priorities: the page checked between sessions. Every priority the viewer
 // can read, in every workspace they hold, each with its open items in the
 // app's own language (components/priorities/PriorityBlock, Items;
-// lib/priorityList), grouped as the viewer chooses
-// (lib/prioritySections, components/priorities/PrioritySections), then the
-// Completed timeline (lib/priorityTimeline, CompletedTimeline), then where
-// the viewer's messages went. The rows come from the store (useSyncPriorities
-// feeds convex priorities.list, whose rows carry each priority's sessions,
-// tasks and plans); typing per day is an enrichment read beside them, and each
-// session's live state is the inbox's own verdict when the store holds its
-// row. The list's own width picks the layout: the desktop rows down to a
-// Daylight-sized list, the phone layout below it.
+// lib/priorityList), grouped as the viewer chooses (lib/prioritySections,
+// components/priorities/PrioritySections), then the Completed timeline
+// (lib/priorityTimeline, CompletedTimeline). The rows come from the store
+// (useSyncPriorities feeds convex priorities.list, whose rows carry each
+// priority's sessions, tasks and plans); typing per day is an enrichment read
+// beside them, and each session's live state is the inbox's own verdict when
+// the store holds its row. The list's own width picks the layout: the desktop
+// rows down to a Daylight-sized list, the phone layout below it.
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, EyeOff, Loader2, Play, SearchX, Target } from "lucide-react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
@@ -32,7 +31,7 @@ import { useServerAuthSettled } from "../../hooks/useServerAuthSettled";
 import { useInboxStore } from "../../store/inboxStore";
 import { behindLabel, nextPassLabel, passDue, type PriorityRow } from "../../lib/priorities";
 import { buildSections, pageControls, rankDraggable, sectionItems, showsFaces, visibleCount, type SectionItem, type Sections } from "../../lib/prioritySections";
-import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, isOpen, kindsOfModels, pageRows, peopleOf, type KindsOf } from "../../lib/priorityFilters";
+import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, isOpen, kindsOfModels, ownByDefault, pageRows, peopleOf, type KindsOf } from "../../lib/priorityFilters";
 import { completedTimeline } from "../../lib/priorityTimeline";
 import { CompletedTimeline } from "./CompletedTimeline";
 import { activeUnder, helpingOn, visibleItems } from "../../lib/priorityGlance";
@@ -47,7 +46,6 @@ import { PrioritySections, type BlockOf } from "./PrioritySections";
 import { COARSE_TALL, LIST_DAYS, lastDays, layoutForWidth, TABLET_QUERY, localDayKey, type ListLayout, type PriorityModel } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
 import { PriorityBlock, type RankDrag } from "./PriorityBlock";
-import { MessagesByWorkspace } from "./MessagesByWorkspace";
 import { DayCardHost } from "./parts";
 import { linkedSessionIds, usePriorityLiveStates, useRowModels } from "../../hooks/usePriorityModels";
 import { useSidebarFocusId } from "../../hooks/useSidebarFocusId";
@@ -229,7 +227,8 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const all = useMemo(() => pageRows(rows), [rows]);
   const pageWorkspaces = useMemo(() => [...new Set(all.map((r) => r.workspace))].sort(), [all]);
   const people = useMemo(() => peopleOf(all), [all]);
-  const filtering = usePriorityFiltersState();
+  const viewer = useInboxStore((s) => s.currentUser?._id) as string | undefined;
+  const filtering = usePriorityFiltersState(ownByDefault(all, viewer));
   const { filters, sort, hidden } = filtering;
   const activeWorkspace = useActiveWorkspaceKey();
   const teams = useInboxStore((s) => s.teams);
@@ -394,7 +393,6 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
             />
           </>
         )}
-        <MessagesByWorkspace days={days} todayIndex={todayIndex} history={history} off={off} />
       </div>
     </PriorityFiltersProvider>
   );
