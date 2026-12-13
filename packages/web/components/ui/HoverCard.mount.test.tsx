@@ -34,6 +34,10 @@ const wait = (ms: number) => act(() => new Promise<void>((r) => setTimeout(r, ms
 const fire = (el: Element, type: "mouseover" | "mouseout") =>
   act(() => { el.dispatchEvent(new dom.window.MouseEvent(type, { bubbles: true, relatedTarget: null })); });
 const card = () => document.querySelector("[data-test-card]");
+const move = (el: Element, movementX: number) =>
+  act(() => { el.dispatchEvent(new dom.window.MouseEvent("mousemove", { bubbles: true, movementX })); });
+// A pointer moving onto an element: the browser sends the enter, then a move with movement.
+const hover = async (el: Element) => { await fire(el, "mouseover"); await move(el, 3); };
 
 test("stays open while the pointer moves from the trigger onto the card, closes after leaving it", async () => {
   const host = document.createElement("div");
@@ -48,20 +52,51 @@ test("stays open while the pointer moves from the trigger onto the card, closes 
   });
   const trigger = document.querySelector("[data-test-trigger]")!;
 
-  await fire(trigger, "mouseover");
+  await hover(trigger);
   await wait(260);
   expect(card()).not.toBeNull();
 
   // Leave the trigger and reach the card inside the close delay (no wait
   // between: under load a short wait would outlast the delay itself).
   await fire(trigger, "mouseout");
-  await fire(card()!, "mouseover");
+  await hover(card()!);
   await wait(300);
   expect(card()).not.toBeNull();
 
   await fire(card()!, "mouseout");
   await wait(300);
   expect(card()).toBeNull();
+
+  await act(async () => root.unmount());
+});
+
+// Content scrolling under a still pointer fires an enter on every row it
+// carries past; reading a list that way must not stack cards over it. Chrome's
+// order: the enter, then that frame's scroll, then a move with no movement.
+// The trigger wires only onMouseEnter, as the reference pills do: the hook
+// itself releases the hold once the pointer moves.
+test("an enter the page's scroll made opens nothing until the pointer moves", async () => {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(
+      <HoverCard card={<button data-test-card>card</button>}>
+        <button data-test-trigger>row</button>
+      </HoverCard>,
+    );
+  });
+  const trigger = document.querySelector("[data-test-trigger]")!;
+
+  await fire(trigger, "mouseover");
+  await act(() => { window.dispatchEvent(new dom.window.Event("scroll")); });
+  await move(trigger, 0);
+  await wait(260);
+  expect(card()).toBeNull();
+
+  await move(trigger, 4);
+  await wait(260);
+  expect(card()).not.toBeNull();
 
   await act(async () => root.unmount());
 });

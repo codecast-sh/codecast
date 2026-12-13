@@ -188,6 +188,8 @@ test("hovering the pill shows the card: face, rank badge, title, its first open 
     await act(async () => {
       trigger.dispatchEvent(new (window as any).MouseEvent("mouseover", { bubbles: true }));
       trigger.dispatchEvent(new (window as any).MouseEvent("mouseenter", { bubbles: false }));
+      // A hover opens once the pointer moves (useHoverCard holds a still pointer's enter).
+      trigger.dispatchEvent(new (window as any).MouseEvent("mousemove", { bubbles: true, movementX: 3 }));
     });
     await page.waitFor(() => !!document.querySelector("[data-priority-card]"), 2000);
     const card = document.querySelector("[data-priority-card]") as HTMLElement;

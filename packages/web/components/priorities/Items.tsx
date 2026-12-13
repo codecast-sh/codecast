@@ -16,7 +16,7 @@
 // Completed timeline. On a mouse, an open item's line shows its actions on
 // hover (ItemActions), mounted the first time a pointer or the focus comes to
 // it: a list draws hundreds of lines and most are never hovered.
-import { memo, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { memo, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ChevronRight, Map as MapIcon } from "lucide-react";
 import { SessionStatusMark } from "../inbox/SessionStatusMark";
@@ -205,24 +205,55 @@ const ItemRow = memo(function ItemRow({ item, now, owner, kbFocus, focused, quie
 /**
  * The line's hover card (the app's: 200 ms in, 150 ms out, a bridge over the
  * gap), whose Radix root mounts only while it is open: a list draws a few
- * lines per priority and most are never hovered.
+ * lines per priority and most are never hovered. It hangs under the line but
+ * starts right of the pointer and of the title: straight under the line, the
+ * card sat where the pointer goes next, so moving down the list entered it and
+ * held it over the lines being scanned. With no room past the title it starts
+ * right of the pointer, and with none there it ends left of the pointer.
  */
 function ItemHover({ item, children }: { item: ItemLine; children: ReactNode }) {
   const h = useHoverCard();
   const anchor = useRef<HTMLSpanElement>(null);
+  // Where the pointer was when the card opened: the card keeps clear of the way down from it.
+  const pointerX = useRef(0);
+  const width = item.kind === "session" ? 320 : 384;
+  const corner = useMemo(() => ({
+    current: {
+      // The line itself, so the card follows it when its pane scrolls or the list shifts.
+      get contextElement() { return anchor.current ?? undefined; },
+      getBoundingClientRect() {
+        const line = anchor.current!.getBoundingClientRect();
+        const title = anchor.current!.querySelector("[data-item-title]")?.getBoundingClientRect();
+        const fits = (left: number) => left + width + 8 <= window.innerWidth;
+        const afterTitle = Math.max(pointerX.current, title?.right ?? 0) + ITEM_CARD_GAP;
+        const afterPointer = pointerX.current + ITEM_CARD_GAP;
+        const x = fits(afterTitle) ? afterTitle : fits(afterPointer) ? afterPointer : Math.max(8, pointerX.current - ITEM_CARD_GAP - width);
+        return DOMRect.fromRect({ x, y: line.top, width: 0, height: line.height });
+      },
+    },
+  }), [width]);
   return (
     <>
-      <span ref={anchor} className="flex min-w-0 flex-1 self-stretch" onMouseEnter={h.openSoon} onMouseLeave={h.closeSoon}>{children}</span>
+      <span
+        ref={anchor}
+        className="flex min-w-0 flex-1 self-stretch"
+        onMouseEnter={(e) => { pointerX.current = e.clientX; h.openSoon(e); }}
+        onMouseMove={(e) => { if (!h.open) pointerX.current = e.clientX; }}
+        onMouseLeave={h.closeSoon}
+      >
+        {children}
+      </span>
       {h.open && (
         <Popover open onOpenChange={h.setOpen}>
-          <PopoverAnchor virtualRef={anchor as RefObject<HTMLElement>} />
+          <PopoverAnchor virtualRef={corner} />
           <PopoverContent
             data-item-card={item.short_id}
             side="bottom"
             align="start"
             sideOffset={6}
             collisionPadding={8}
-            className={cn(item.kind === "session" ? "w-80" : "w-96", "relative max-w-[calc(100vw-16px)] border border-sol-border bg-sol-bg p-0 shadow-xl")}
+            style={{ width }}
+            className="relative max-w-[calc(100vw-16px)] border border-sol-border bg-sol-bg p-0 shadow-xl"
             onMouseEnter={h.openSoon}
             onMouseLeave={h.closeSoon}
             onOpenAutoFocus={(e) => e.preventDefault()}
@@ -235,6 +266,9 @@ function ItemHover({ item, children }: { item: ItemLine; children: ReactNode }) 
     </>
   );
 }
+
+/** The space between the pointer (or the title's end) and the card's edge. */
+const ITEM_CARD_GAP = 12;
 
 /** An item's mark: a session's inbox mark, a task's status icon, the plan glyph. No word sits beside any of them, so the legend lists each (Mark labeled). */
 export function ItemMark({ item }: { item: ItemLine }) {
