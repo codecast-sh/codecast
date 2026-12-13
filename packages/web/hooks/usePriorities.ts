@@ -128,6 +128,8 @@ export type PriorityFiltersState = {
   text: string;
   sort: PrioritySort;
   hidden: string[];
+  /** Whom filters never chosen show (lib/priorityFilters ownByDefault). */
+  own?: string;
   set: (patch: PriorityFiltersPatch) => void;
 };
 
@@ -162,9 +164,11 @@ export const SEARCH_ADDRESS_MS = 400;
  * change the viewer makes writes both, except the search text, which is
  * never remembered and reaches the address only after a pause in typing.
  * The workspaces turned off are written to the pref only by a change that
- * names them, so a link's `hide` never becomes the viewer's.
+ * names them, so a link's `hide` never becomes the viewer's. Filters never
+ * chosen show `own` (lib/priorityFilters ownByDefault) and are not written to
+ * the address, so they follow the viewer, the pref and the rows as each arrives.
  */
-export function usePriorityFiltersState(): PriorityFiltersState {
+export function usePriorityFiltersState(own?: string): PriorityFiltersState {
   const search = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
@@ -172,11 +176,11 @@ export function usePriorityFiltersState(): PriorityFiltersState {
   const stored = useInboxStore((s) => s.clientState.ui?.priorities_view);
   // Keyed on what each source says, so a pref write that changes none of it (Compact) keeps the same objects.
   const fromAddress = namesFilters(new URLSearchParams(address));
-  const sourceKey = fromAddress ? `a|${address}` : `p|${JSON.stringify([stored?.filters ?? null, stored?.sort ?? null, stored?.hidden ?? null])}`;
+  const sourceKey = fromAddress ? `a|${address}` : `p|${JSON.stringify([stored?.filters ?? null, stored?.sort ?? null, stored?.hidden ?? null, own ?? null])}`;
   // eslint-disable-next-line react-hooks/exhaustive-deps -- sourceKey spells out what the view is read from
   const opened = useMemo(() => (fromAddress
     ? parseFilterParams(new URLSearchParams(address))
-    : { filters: storedFilters(stored?.filters), sort: storedSort(stored?.sort), hidden: stored?.hidden ?? NO_HIDDEN }), [sourceKey]);
+    : { filters: storedFilters(stored?.filters, own), sort: storedSort(stored?.sort), hidden: stored?.hidden ?? NO_HIDDEN }), [sourceKey]);
 
   // The box's text: the address's q on arrival, and again whenever the address's q moves under the page.
   const [text, setText] = useState(opened.filters.q);
@@ -227,12 +231,13 @@ export function usePriorityFiltersState(): PriorityFiltersState {
 
   // A bare address names the remembered view.
   useWatchEffect(() => {
-    if (fromAddress) return;
+    // Filters never chosen stay out of the address: written, they would hold this visit to a guess made before the pref or the rows arrived.
+    if (fromAddress || stored?.filters == null) return;
     writeAddress({ ...opened.filters, q: latest.current.text }, opened.sort, opened.hidden);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opened]);
 
-  return useMemo(() => ({ filters, text, sort: opened.sort, hidden: opened.hidden, set }), [filters, text, opened.sort, opened.hidden, set]);
+  return useMemo(() => ({ filters, text, sort: opened.sort, hidden: opened.hidden, own, set }), [filters, text, opened.sort, opened.hidden, own, set]);
 }
 
 const WRITES = priorityWrites((message) => toast.error(message));

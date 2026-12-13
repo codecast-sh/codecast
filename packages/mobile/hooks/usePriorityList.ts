@@ -83,6 +83,8 @@ export type PriorityFiltersState = {
   text: string;
   sort: PrioritySort;
   hidden: string[];
+  /** Whom filters never chosen show (web lib/priorityFilters ownByDefault). */
+  own?: string;
   set: (patch: PriorityFiltersPatch) => void;
 };
 
@@ -107,14 +109,15 @@ export function usePriorityFilters(): [PriorityFilters, (patch: PriorityFiltersP
  * pref (priorities_view.filters, .sort, .hidden; lib/prioritiesList
  * viewOfPref) is the truth, so a change on web shows here and back. Every
  * change but the search text writes it; the text is this screen's state,
- * never stored, and the list filters on it a beat behind.
+ * never stored, and the list filters on it a beat behind. Filters never
+ * chosen show `own` (web lib/priorityFilters ownByDefault).
  */
-export function usePriorityFiltersState(): PriorityFiltersState {
+export function usePriorityFiltersState(own?: string): PriorityFiltersState {
   const stored = useInboxStore((s) => s.clientState.ui?.priorities_view);
   // Keyed on what the pref says of the filters, so a write that changes none of it (Compact) keeps the same objects.
-  const prefKey = JSON.stringify([stored?.filters ?? null, stored?.sort ?? null, stored?.hidden ?? null]);
+  const prefKey = JSON.stringify([stored?.filters ?? null, stored?.sort ?? null, stored?.hidden ?? null, own ?? null]);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- prefKey spells out what the view is read from
-  const opened = useMemo(() => viewOfPref(stored), [prefKey]);
+  const opened = useMemo(() => viewOfPref(stored, own), [prefKey]);
   const [text, setText] = useState('');
   const q = useDeferredValue(text);
   const filters = useMemo(() => (q ? { ...opened.filters, q } : opened.filters), [opened.filters, q]);
@@ -126,5 +129,5 @@ export function usePriorityFiltersState(): PriorityFiltersState {
     const next = prefAfter(current, latest.current, patch);
     if (next) useInboxStore.getState().updateClientUI({ priorities_view: next });
   }, []);
-  return useMemo(() => ({ filters, text, sort: opened.sort, hidden: opened.hidden, set }), [filters, text, opened.sort, opened.hidden, set]);
+  return useMemo(() => ({ filters, text, sort: opened.sort, hidden: opened.hidden, own, set }), [filters, text, opened.sort, opened.hidden, own, set]);
 }

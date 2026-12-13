@@ -61,7 +61,8 @@ type Action =
  */
 async function decide(root: string, entry: DiffEntry, w: string | null, base: string | null, range: { from: string; to: string }): Promise<Action | null> {
   if (w === entry.dst) return { kind: "absorb", entry };
-  if (w === base) return { kind: "write", entry, seen: w };
+  // HEAD's own content is untouched here whatever base was recorded for it (a landed copy its session put back).
+  if (w === base || w === entry.src) return { kind: "write", entry, seen: w };
   if (!w || !base || !entry.dst || entry.dstMode === SYMLINK || entry.srcMode === SYMLINK) return null;
   let current: Buffer;
   try { current = fs.readFileSync(path.join(root, entry.path)); } catch { return null; }
