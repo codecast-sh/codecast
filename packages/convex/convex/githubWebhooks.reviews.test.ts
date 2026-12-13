@@ -426,7 +426,7 @@ describe("push", () => {
     expect(ctx.db._tables.commits[0].conversation_id).toBeUndefined();
   });
 
-  test("a push to a base branch asks every PR aimed at it to recheck", async () => {
+  test("a push to a base branch schedules a sweep of every PR aimed at it", async () => {
     const ctx = context(pushPayload({ ref: "refs/heads/main" }), undefined, "push", {
       conversations: [],
     });
@@ -438,7 +438,7 @@ describe("push", () => {
     } finally {
       clock.mockRestore();
     }
-    const refresh = ctx._scheduled.filter((s: any) => s.args?.pr_ids?.includes(PR) && s.args?.attempt === 0);
+    const refresh = ctx._scheduled.filter((s: any) => s.args?.base?.branch === "main" && s.args?.repository === "codecast-sh/codecast");
     expect(refresh).toHaveLength(1);
     expect(refresh[0].at).toBe(8 * BASE_SWEEP_WINDOW_MS);
   });
