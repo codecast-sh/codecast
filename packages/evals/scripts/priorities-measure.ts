@@ -46,7 +46,7 @@ import { evalsApiKey } from '../src/adapters/apiCall';
 import { REPO_ROOT } from '../src/paths';
 
 /** What a priority is, in the person's words (ct-103720): the ideal snapshots are written to it and the shape judge reads produced lists against it. */
-export const PRIORITY_DEFINITION = `A priority is a strategic initiative: a big open problem they work through over weeks that changes what the product is. It needs their judgment again and again. A fix restores what the product was meant to do and runs without them, so fixes, polish, cleanup, bug reports, support for one user and one-off sessions are never priorities, not even gathered into a polish or maintenance bucket. There is one level only: no goal above the priorities, and parts of one initiative are one priority, not several.`;
+export const PRIORITY_DEFINITION = `A priority is a result they are driving toward that would be worth presenting to their team when it lands: complete and usable, made of many changes, and needing their judgment along the way. Most take 2 to 10 days. It is done when its critical tasks (urgent or high) are all done. A fix restores what the product was meant to do and runs without them, so fixes, polish, cleanup, bug reports, support for one user and one-off sessions are never priorities, not even gathered into a polish or maintenance bucket. A single feature or screen is usually too small, and a goal that never finishes is too big. There is one level only: no milestones and no goal above the priorities; parts of one result are one priority, not several.`;
 
 /** The judge: matching by meaning across differently worded lists is the hard part of the score, so it runs on the strong model. */
 export const JUDGE_MODEL = STRONG_MODEL;
