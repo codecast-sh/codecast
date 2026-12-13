@@ -90,7 +90,7 @@ export function DecisionsList({ activeId }: { activeId?: string }) {
       renderPreview={(d, onClose) => <DecisionPeek d={d} onClose={onClose} />}
       activeItemId={activeId ? rows.mine.find((d) => d.short_id === activeId || d._id === activeId)?._id : undefined}
       savedViews
-      publishOrder
+      publishOrder={!cards}
       headerExtra={<>
         {state.view.tab === "team" && <TeamAreaControls workspace={rows.workspaceKey} />}
         <a href={GUIDE_URL} target="_blank" rel="noreferrer" aria-label="Decisions guide" data-decisions-guide

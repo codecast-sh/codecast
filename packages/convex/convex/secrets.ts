@@ -53,6 +53,7 @@ import {
   payloadFingerprint,
   pickSecretByName,
   redactionValuesOf,
+  REDACTION_RULES_VERSION,
   secretEnvProblem,
   secretNameProblem,
   signinExpiresAt,
@@ -332,7 +333,8 @@ const nextValueVersion = (row: SecretRow, now: number) => Math.max(now + 1, valu
 const metaStamp = (row: SecretRow, by: Id<"users">) => ({ updated_by: by, updated_at: Date.now(), value_updated_at: valueVersion(row) });
 
 async function redactionVersionFor(ctx: any, userId: Id<"users">): Promise<string> {
-  const parts: string[] = [];
+  // The rules that turn a payload into values are part of the version: a daemon holding values the old rules produced refetches.
+  const parts: string[] = [`rules=${REDACTION_RULES_VERSION}`];
   for (const key of [...(await heldKeysFor(ctx, userId))].sort()) {
     const row = await ctx.db.query("counters").withIndex("by_name", (q: any) => q.eq("name", redactionCounter(key))).unique();
     parts.push(`${key}=${row?.value ?? 0}`);

@@ -5,7 +5,9 @@
 // workspace's are the viewer's own sessions' routed to no team. Each row still answers to userMayRead, so a
 // private session's decisions stay its owner's. Open line decisions are left
 // to listOpenForLines, which the page mounts beside this, so every open row
-// has one feed answering for it. Rows read the same as every other decision
+// has one feed answering for it: a flow decision is the line feed's only when
+// its task is one of the workspace's open problems (lineFeedHoldsTask), and a
+// change flow's gate on a plain task stays here. Rows read the same as every other decision
 // feed's (decisionRowsForViewer), stamped `team_workspace` for the web's prune.
 import { query } from "./_generated/server";
 import { v } from "convex/values";
@@ -14,7 +16,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { isTeamMember } from "./privacy";
 import { userMayRead } from "./lib/decisionAccess";
 import { currentDecisions } from "./lib/superseded";
-import { decisionRowsForViewer, inViewerQueue, withLiveSession } from "./sessionDecisions";
+import { decisionRowsForViewer, inViewerQueue, lineFeedHoldsTask, withLiveSession } from "./sessionDecisions";
 
 type Ctx = { db: any };
 type DecisionRow = Doc<"session_decisions">;
@@ -50,8 +52,17 @@ export async function teamDecisionsCore(ctx: Ctx, userId: Id<"users">, workspace
       .withIndex("by_user_status_resolved", (q: any) => q.eq("user_id", userId).eq("status", "answered").gte("resolved_at", since))
       .order("desc").take(ANSWERED_CAP)).filter((d: DecisionRow) => !d.team_id);
   }
+  const tasks = new Map<string, Doc<"tasks"> | null>();
+  const lineFeeds = async (d: DecisionRow) => {
+    if (!isLineDecision(d)) return false;
+    const key = String(d.task_id);
+    if (!tasks.has(key)) tasks.set(key, await ctx.db.get(d.task_id));
+    return lineFeedHoldsTask(tasks.get(key), workspace);
+  };
+  const openHere: DecisionRow[] = [];
+  for (const d of open) if (!(await lineFeeds(d))) openHere.push(d);
   const candidates = [
-    ...open.filter((d) => !isLineDecision(d)),
+    ...openHere,
     ...answered.filter((d) => (d.resolved_at ?? 0) >= since),
   ].filter((d) => !d.trial);
   const out: DecisionRow[] = [];
