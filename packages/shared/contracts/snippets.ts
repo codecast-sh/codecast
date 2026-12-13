@@ -307,8 +307,6 @@ A human tracks your work through a dashboard: report status through tasks and pl
 
 **Finishing files nothing.** Follow-up work and bugs you find along the way are not tasks. Fix what you can within the work you were given; name the rest as suggested next steps in your reply, and the human decides what to pursue.
 
-**Leave priority to the person and the priorities pass.** File at the default, medium, which the pass raises when a priority needs the task. \`-p high\` only when a person said it comes first; \`urgent\` when people are broken in production now.
-
 **Plans are for coordination** across several tasks or sessions; many steps alone do not warrant one. Split one task's real steps into subtasks with \`--parent\`, shallow and small, and never mirror a plan as a subtask tree. Check for existing work before creating (\`cast task ls -q "<topic>"\`, \`cast plan ls -q\`, \`cast task ready\`), and file under a project when one fits (\`cast project ls\`).
 
 **Record what work waits on.** Work waiting on a task, a PR to merge (\`#42:checks\`: green CI), a decision or time gets a blocker, not a comment: \`cast task dep ct-200 --blocked-by "#42"\` keeps it off the ready list. To park, block the task you hold, go \`dormant\` naming the blocker, end your turn: its clearing wakes you.
@@ -1865,16 +1863,8 @@ export function guideTopics(): SnippetDescriptor[] {
  * replies offering to generate the password themselves went from 3 to 10.
  */
 export const GUIDANCE_MAX_CHARS = 38_600;
-/**
- * Each section body's budget, so detail stays in the reference `cast guide` serves.
- * 4.25k: the tasks section's line handing task priority to the priorities pass. On
- * 174 agent-filed tasks labeled critical or polish (5 reps, Sonnet and Opus 5.5, ct-109728)
- * an agent's high was right 37-42% of the time; with the line agents file at medium,
- * so polish kept below high went from 0.67 (Opus 0.39) to 0.99 and critical-to-high
- * from 0.56 (Opus 0.93) to 0, both separated. The pass sets every linked task's
- * tier itself (0.75 held recall, priority-tiers c3), so the critical path comes from it.
- */
-export const GUIDANCE_SECTION_MAX_CHARS = 4_250;
+/** Each section body's budget, so detail stays in the reference `cast guide` serves. */
+export const GUIDANCE_SECTION_MAX_CHARS = 4_000;
 
 export function renderGuidanceFile(mode: GuidanceMode, version: string): string {
   const parts: string[] = [];
