@@ -8,7 +8,7 @@
 // View options) folds every priority to its head; and a teammate's priority
 // reads like the viewer's own: ranks, faces, and its items' real states.
 // Run: cd packages/web && bun test --isolate components/priorities/PrioritiesSections.mount.test.tsx
-import { afterEach, expect, test } from "bun:test";
+import { beforeEach, expect, test } from "bun:test";
 import { describeFailures, installDom, installMissingBackend, seedViewer, TEAM_ID, VIEWER_ID } from "../../test-helpers/missingBackend";
 
 installDom("https://app.test/priorities");
@@ -47,8 +47,9 @@ const ROWS = [
   row(8, "Old thing", null, [task("ct-81", "Done", "done", "high")], { ...mate, status: "set_aside" }),
 ];
 
-const setView = (v: Record<string, unknown> | undefined) => useInboxStore.setState((s: any) => ({ clientState: { ...s.clientState, ui: { ...s.clientState.ui, priorities_view: v } } }));
-afterEach(() => setView(undefined));
+// Everyone shown unless `v` names filters: filters never chosen show only the viewer's own.
+const setView = (v: Record<string, unknown> | undefined) => useInboxStore.setState((s: any) => ({ clientState: { ...s.clientState, ui: { ...s.clientState.ui, priorities_view: { filters: { people: [] }, ...v } } } }));
+beforeEach(() => setView(undefined));
 
 const press = (el: Element) => act(async () => { (el as HTMLElement).click(); });
 const openMenu = (c: Element, sel: string) => act(async () => { c.querySelector(sel)!.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });

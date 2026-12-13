@@ -98,4 +98,7 @@ export const ranks = () => [...document.querySelectorAll("li[data-priority]")].f
 export async function typeInto(el: HTMLTextAreaElement | HTMLInputElement, text: string) {
   await act(async () => { el.value = text; el.dispatchEvent(new window.Event("input", { bubbles: true })); });
 }
-export const setView = (v: Record<string, unknown> | undefined) => useInboxStore.setState((st: any) => ({ clientState: { ...st.clientState, ui: { ...st.clientState.ui, priorities_view: v } } }));
+/** A view that chose everyone: filters never chosen show only the viewer's own (lib/priorityFilters storedFilters). */
+export const EVERYONE = { filters: { people: [] } };
+/** The viewer's view, everyone shown unless `v` names filters. */
+export const setView = (v: Record<string, unknown> | undefined) => useInboxStore.setState((st: any) => ({ clientState: { ...st.clientState, ui: { ...st.clientState.ui, priorities_view: { ...EVERYONE, ...v } } } }));
