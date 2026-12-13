@@ -28,7 +28,7 @@ const { act } = (await import("react")) as any;
 const { useInboxStore } = await import("../../store/inboxStore");
 const { tickCoarseClocks } = await import("../../hooks/useCoarseNow");
 const { DAY, HOUR, Live, NOW, acts, block, choose, dispatched, item, key, mount, openPast, openSleeping, openSub, press, priorityMenu, ranks, row, rowAct, rows, setView, stored, task, tick, resetPriorities } = await import("../../test-helpers/priorityControls");
-beforeEach(resetPriorities);
+beforeEach(() => { resetPriorities(); setView(undefined); });
 afterAll(() => (useInboxStore.getState() as any)._clearRuntimeBindings?.());
 
 test("Mark done, Stash, Close and Restore paint the row's status and ride their overrides", async () => {
