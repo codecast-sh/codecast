@@ -1,6 +1,8 @@
 // What a node reads: its prompt with $vars expanded, the presenter brief for a
 // station that presents a decision (or its presenter subagent), the subagents it
 // may start, and the model its stylesheet picks.
+import fs from "node:fs";
+import path from "node:path";
 import type { WorkflowGraph, WorkflowNode } from "./types";
 import { contextVar } from "./commandStation";
 import { applyUnattended } from "../unattended.js";
@@ -58,6 +60,26 @@ export function expandAgentPrompt(template: string, graph: WorkflowGraph, contex
 export const PRESENTER_BASE = presenterBase.trim();
 
 /**
+ * The repository's presenter addendum, `.codecast/presenter.md` at the root of
+ * the checkout `cwd` sits in: who owns which call there and what its pages draw
+ * from. Empty when the repository has none.
+ */
+export function repoPresenterAddendum(cwd: string = process.cwd()): string {
+  for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, ".git"))) {
+      try { return fs.readFileSync(path.join(dir, ".codecast", "presenter.md"), "utf-8").trim(); } catch { return ""; }
+    }
+    if (path.dirname(dir) === dir) return "";
+  }
+}
+
+/** What a presenter reads before its line's own words: the base, then this repository's addendum. */
+export function presenterBrief(cwd?: string): string {
+  const addendum = repoPresenterAddendum(cwd);
+  return addendum ? `${PRESENTER_BASE}\n\n# This repository\n\n${addendum}` : PRESENTER_BASE;
+}
+
+/**
  * Whether `node` presents a decision: some human gate of its graph names it as
  * its asker (`asker=<node>`), so the decision that gate puts to a person is the
  * one this station posts. Such a station reads its own prompt and then the base
@@ -92,7 +114,7 @@ export function buildNodePrompt(
   const subagents = subagentNodesOf(node, graph);
   if (presentsDecision(node, graph)) {
     const presenter = subagents.find((n) => subagentName(n.id) === PRESENTER_SUBAGENT);
-    parts.push(presenter ? `\n${presenterHandoff(context)}` : `\n${PRESENTER_BASE}`);
+    parts.push(presenter ? `\n${presenterHandoff(context)}` : `\n${presenterBrief()}`);
   }
   const helpers = subagents.filter((n) => subagentName(n.id) !== PRESENTER_SUBAGENT);
   if (helpers.length) {
@@ -148,15 +170,16 @@ function presenterHandoff(context: Record<string, string>): string {
   return [
     "## Presenting a decision",
     "",
-    "When the work needs a person's decision, start the `presenter` subagent. Hand it everything it needs to stand alone: the problem and the real cases behind it, what you changed and how you proved it, where your evidence is, the courses you see and which you recommend and why. It builds the page and the card and posts them as your decision, then returns them to you.",
-    "Read what it posted cold, as the person will, and fix anything wrong or unclear with `cast decide edit`. The person's reply comes back to you here: answer it from the record, in plain words for someone who has not followed the work, and correct the decision where it is wrong.",
+    "When the work may need a person's decision, start the `presenter` subagent. Hand it everything it needs to stand alone: the problem and the real cases behind it, what you changed and how you proved it, where your evidence is, the courses you see and which you recommend and why. It first checks that a person is really needed, and when none is, posts nothing and says so. Otherwise it builds the page and the card and posts them as your decision, then returns them to you.",
+    "Two fresh readers check what it posted before anyone sees it, and their findings wake you here: fix each with `cast decide edit` (or start the presenter again with them) until both pass. The person's reply comes back to you here too: answer it from the record, in plain words for someone who has not followed the work, and correct the decision where it is wrong.",
     `If no presenter subagent is offered to you (a session resumed without it), give a general subagent the presenter's instructions at ${context["run_dir"] ? `${context["run_dir"]}/subagents/presenter.md` : "the path the run names"}.`,
   ].join("\n");
 }
 
 /**
  * The subagents a station's session may start (flows.md FL12), each with its instructions as it reads them: its
- * prompt with $vars expanded; the presenter reads the base presenter first, its own prompt as the line's addendum,
+ * prompt with $vars expanded; the presenter reads the base presenter first, then the repository's addendum, then its
+ * own prompt as the line's,
  * and is told it works for the session that started it.
  */
 export function stationSubagents(node: WorkflowNode, graph: WorkflowGraph, rawContext: Record<string, string>): AgentSubagentSpec[] {
@@ -165,7 +188,7 @@ export function stationSubagents(node: WorkflowNode, graph: WorkflowGraph, rawCo
     const name = subagentName(n.id);
     const own = n.prompt ? expandPromptVars(n.prompt, graph, context).trim() : "";
     const prompt = name === PRESENTER_SUBAGENT
-      ? [PRESENTER_AS_SUBAGENT, PRESENTER_BASE, own ? `# This line\n\n${own}` : ""].filter(Boolean).join("\n\n")
+      ? [PRESENTER_AS_SUBAGENT, presenterBrief(), own ? `# This line\n\n${own}` : ""].filter(Boolean).join("\n\n")
       : own;
     return { name, description: n.label, prompt, ...(n.model ? { model: n.model } : {}) };
   });
