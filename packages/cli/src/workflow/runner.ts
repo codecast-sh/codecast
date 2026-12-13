@@ -883,6 +883,8 @@ async function waitOnStation(
   // The blocked pin a subject's station waits under for a person (below): when it was pinned, the transcript length
   // it was last read at, and whether the run's row says so now.
   let person: { at: unknown; count: number; shown: boolean } | null = null;
+  // The transcript length at which the subject pinned dormant while its task waited (below).
+  let heldOnTask: number | null = null;
   const endIfCancelled = async () => {
     if (await stationWatch(options).ended?.()) throw new RunEndedOnServer(options.endedOnServer!);
   };
@@ -942,6 +944,17 @@ async function waitOnStation(
         await endIfCancelled();
         continue;
       }
+    }
+    // A subject held on its task's wait stays held until its transcript moves: the blocker clearing wakes it, and
+    // only the turn that wake starts answers, never the dormant pin read in the moment between the two.
+    if (heldOnTask !== null && !row.is_killed) {
+      if (state !== "working" && !AGENT_AT_WORK.has(row.agent_status ?? "") && (row.message_count ?? 0) === heldOnTask) {
+        clock.park();
+        watch.active();
+        await endIfCancelled();
+        continue;
+      }
+      heldOnTask = null;
     }
     // A hand whose start failed (its machine refused it, or a cloud host's
     // preparation failed) reads idle, never live and never killed: nothing
@@ -1079,7 +1092,21 @@ async function waitOnStation(
     // timeout), never its quiet window, for it to pin again. It still settles on done, on being killed, and on a real ask:
     // an open question, or an error it does not come back from by itself.
     // The run's subject is the exception: it pins dormant naming this run as its wake ("the run re-checks when this
-    // turn ends", ct-85419 waited 15 minutes at Fix check), so its dormant pin after the brief is its answer.
+    // turn ends", ct-85419 waited 15 minutes at Fix check), so its dormant pin after the brief is its answer, unless
+    // its task waits (another change to land first, a PR, a time). Then the change is not ready, and re-checking it
+    // now only fails again: the run holds, its clock stopped, until the subject's next turn (ct-110065).
+    if (subject && pinned?.status === "dormant" && !row.is_killed) {
+      const waiting = await taskWaiting((route, body) => cliCall(options, route, body), options.taskId);
+      if (waiting) {
+        console.log(`  ${c.yellow}waiting on its task${c.reset}: ${waiting}; the run goes on when ${shortId} next ends a turn`);
+        heldOnTask = row.message_count ?? 0;
+        clock.park();
+        watch.active();
+        askedOnce = false;
+        await endIfCancelled();
+        continue;
+      }
+    }
     if (!subject && pinned?.status === "dormant" && state !== "done" && !row.is_killed && !row.awaiting_input && !row.blocked_on) {
       if (!heldDormant) console.log(`${c.dim}  ${shortId}: pinned dormant, waiting for its wake${c.reset}`);
       heldDormant = true;

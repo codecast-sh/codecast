@@ -370,12 +370,21 @@ export function filterParams(f: PriorityFilters, sort: PrioritySort, hidden: rea
   return out;
 }
 
-/** The remembered filters (ui pref priorities_view.filters) read with defaults: unknown values dropped, never a q. */
-export function storedFilters(stored: unknown): PriorityFilters {
-  const s = (stored && typeof stored === "object" ? stored : {}) as Record<string, unknown>;
+/** Whom filters never chosen show: the viewer when they have an active priority on the page, else everyone (undefined). */
+export const ownByDefault = (rows: readonly Pick<PriorityRow, "user_id" | "status">[], viewer: string | undefined): string | undefined =>
+  viewer && rows.some((r) => String(r.user_id) === viewer && r.status === "active") ? viewer : undefined;
+
+/**
+ * The remembered filters (ui pref priorities_view.filters) read with defaults:
+ * unknown values dropped, never a q. Filters never chosen show `own`
+ * (ownByDefault); once the viewer chooses, the pref says, everyone included.
+ */
+export function storedFilters(stored: unknown, own?: string): PriorityFilters {
+  const chosen = !!stored && typeof stored === "object";
+  const s = (chosen ? stored : {}) as Record<string, unknown>;
   const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
   return {
-    people: strings(s.people),
+    people: chosen || !own ? strings(s.people) : [own],
     statuses: knownStatuses(strings(s.statuses)),
     items: known(strings(s.items), ITEM_FACETS),
     critical: s.critical === true,
