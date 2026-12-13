@@ -304,7 +304,7 @@ function fixture(transport = "tmux", cached = true) {
     selfHealIfTimersStalled: () => {}, assertLegacyDeliveryEnvelope: () => {},
     messagesInFlight: new Map(), conversationDeliveryActive: new Set(), injectedMessageTs,
     IN_FLIGHT_HARD_TTL_MS: 10000, compactionRedeliveryBypass: new Set(), injectionDedupWindowMs: () => 10000,
-    messageRetryTimers: new Set(), injectedMarkWrites, syncService, conversationCache: cached ? { sid: "conv" } : {}, titleCache: {},
+    messageRetryTimers: new Map(), injectedMarkWrites, syncService, conversationCache: cached ? { sid: "conv" } : {}, titleCache: {},
     sendAgentStatus: () => {}, awaitDeliveryEcho: () => {}, recentSessionInjections: new Map(), resetReconnectDelay: () => {},
     checkForInteractivePrompt: async () => {},
     claudeSdkBackend: null,
@@ -474,6 +474,19 @@ describe("machine prompt delivery safety", () => {
     await f.scan([{ _id: "update", content: "continue", retry_count: retryCount + 1 } as any]);
     expect(f.bodies).toEqual(["continue"]);
     expect(f.statuses.some((row: any) => row.status === "undeliverable")).toBe(false);
+  });
+
+  test("a held message's retry can be fired before its wait (a sign-in passed), and leaves no timer behind", async () => {
+    const f = fixture();
+    const calls: unknown[][] = [];
+    f.deps.syncService.retryMessage = async (...args: unknown[]) => { calls.push(args); };
+    f.scheduleMessageRetry("update", 3, "conv", "continue", "waiting for a Codex sign-in", 60_000);
+    expect(f.timers[0].ms).toBe(60_000);
+    expect(f.deps.messageRetryTimers.get("update").conversationId).toBe("conv");
+    f.deps.messageRetryTimers.get("update").fire();
+    for (let i = 0; i < 20 && calls.length === 0; i++) await Promise.resolve();
+    expect(calls).toEqual([["update", { holdReason: "waiting for a Codex sign-in" }]]);
+    expect(f.deps.messageRetryTimers.has("update")).toBe(false);
   });
 
   test("a failed retry write schedules another attempt", async () => {

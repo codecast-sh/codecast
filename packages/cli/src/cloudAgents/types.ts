@@ -267,9 +267,10 @@ function sentence(adapter: Pick<AnyCloudAgentAdapter, "spec">, problem: Paramete
 
 /**
  * A held message whose credentials are missing or refused: they are read on
- * this machine, so the first try comes soon after a sign-in. Each try is still
- * a write to the server, so a sign-in nobody makes is asked about half as often
- * each time, down to once a minute.
+ * this machine, so the first retry comes soon after the hold begins. Each try
+ * is still a write to the server, so a sign-in nobody makes is asked about half
+ * as often each time, down to once a minute. A sign-in the connect dialog
+ * confirms tries the held messages at once (CloudAgentRegistry.checkLogin).
  */
 const CREDENTIAL_RECHECK = { baseMs: 5_000, maxMs: 60_000 };
 /** A held message on a lane paused because the provider changed asks the mirror's verdict, not the provider; each try is still a write to the server, so once a minute. */

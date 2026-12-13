@@ -159,6 +159,8 @@ describe("CloudAgentRegistry", () => {
     const kept: string[] = [];
     const notes: string[] = [];
     const hostAnswers: Array<"hosted" | "not_owner" | "failed"> = [];
+    /** Conversations whose held messages the daemon was asked to try now. */
+    const retried: string[][] = [];
     const reg = new CloudAgentRegistry([adapter], {
       bindSession: (c, a) => { binds.push(`${c}=${a}`); },
       agentForConversation: (c) => bound[c],
@@ -171,11 +173,12 @@ describe("CloudAgentRegistry", () => {
       placeSession: async (sid, cwd) => { kept.push(`place ${sid} ${cwd}`); return true; },
       retitleSession: async (c, title, replaces) => { kept.push(`title ${c} ${title} replacing ${replaces.join(",")}`); return true; },
       markArchived: async (c, archived) => { kept.push(`archived ${c} ${archived}`); return true; },
+      retryHeld: (ids) => { retried.push(ids); },
       log: (m) => logs.push(m),
     }, () => path.join(dir, "sessions.json"));
     const watcher = new CloudAgentWatcher(adapter, { rootDir: dir, now: NOW });
     reg.useWatcher(watcher);
-    return { reg, client, statuses, binds, cards, queued, logs, kept, notes, hostAnswers, watcher };
+    return { reg, client, statuses, binds, cards, queued, logs, kept, notes, hostAnswers, watcher, retried };
   }
 
   test("a synced mirror's session is hosted, placed in a checkout, titled once; a failed registration is asked again", async () => {
@@ -313,6 +316,21 @@ describe("CloudAgentRegistry", () => {
     reg.runtimes[0].watcher?.signInPassed();
     await reg.deliver("conv-7", "ok");
     expect((await reg.deliver("conv-7", "denied").catch((e) => e)).recheckMs).toBe(5_000);
+  });
+
+  test("a sign-in the connect dialog confirms tries its provider's held messages now, and their waits start over", async () => {
+    const { reg, retried } = registry({});
+    (reg.runtimes[0].adapter as any).login = { whoami: async () => ({}), start: async () => {} };
+    await reg.start("cursor", "conv-8", undefined, "cloud", "");
+    (reg.runtimes[0].sessions as any).sessions["conv-8"].agentId = "bc-8";
+    // A check with nothing held asks the daemon for nothing.
+    await reg.checkLogin(FAKE_SPEC.id);
+    expect(retried).toEqual([]);
+    for (let i = 0; i < 5; i++) await reg.deliver("conv-8", "denied").catch(() => {});
+    expect((await reg.deliver("conv-8", "denied").catch((e) => e)).recheckMs).toBe(60_000);
+    expect((await reg.checkLogin(FAKE_SPEC.id)).state).toBe("signed_in");
+    expect(retried).toEqual([["conv-8"]]);
+    expect((await reg.deliver("conv-8", "denied").catch((e) => e)).recheckMs).toBe(5_000);
   });
 
   test("a launch prompt that cannot be queued is the start's error, not a silent loss", async () => {

@@ -1718,6 +1718,8 @@ function applyClaudeCloudSync(enabled: boolean): void {
   else claudeCloudRef?.stop();
 }
 let conversationCacheRef: ConversationCache | null = null;
+/** Fires the scheduled retries of these conversations' held messages now; set once delivery starts. */
+let retryHeldMessagesRef: ((conversationIds: string[]) => void) | null = null;
 
 // Cloud agent providers (cloudAgents/): each one's mirror watcher, started
 // with the transcript watchers, and the conversations that run on its agents.
@@ -1764,6 +1766,7 @@ const cloudAgents = new CloudAgentRegistry(cloudAgentAdapters(CONFIG_DIR, { runL
       return false;
     }
   },
+  retryHeld: (conversationIds) => retryHeldMessagesRef?.(conversationIds),
   markArchived: async (conversationId, archived) => {
     try {
       await syncServiceRef?.setCloudAgentArchived(conversationId, archived);
@@ -34355,7 +34358,16 @@ async function main(): Promise<void> {
   let permissionUnsubscribe: (() => void) | null = null;
   let commandUnsubscribe: (() => void) | null = null;
   const processedPermissionIds = new Set<string>();
-  const messageRetryTimers = new Set<string>();
+  /** Each message's scheduled retry: its conversation, and `fire` to run it now instead. */
+  const messageRetryTimers = new Map<string, { conversationId: string; fire: () => void }>();
+  retryHeldMessagesRef = (conversationIds) => {
+    const wanted = new Set(conversationIds);
+    for (const [messageId, retry] of [...messageRetryTimers]) {
+      if (!wanted.has(retry.conversationId)) continue;
+      logDelivery(`Retrying held msg=${messageId.slice(0, 8)} now: its sign-in passed`);
+      retry.fire();
+    }
+  };
 
   function scheduleMessageRetry(
     messageId: string,
@@ -34370,8 +34382,7 @@ async function main(): Promise<void> {
     const delays = [1000, 5000, 15000, 30000, 60000, 120000, 300000];
     const delay = holdReason ? holdMs : delays[Math.min(retryCount, delays.length - 1)];
     logDelivery(`Scheduling retry ${retryCount + 1} for msg=${messageId.slice(0, 8)} in ${delay / 1000}s`);
-    messageRetryTimers.add(messageId);
-    setTimeout(async () => {
+    const run = async () => {
       messageRetryTimers.delete(messageId);
       try {
         await rependAfterAttempt(syncService, messageId, holdReason ? { holdReason, ...(holdScreen ? { holdScreen } : {}) } : undefined);
@@ -34387,7 +34398,9 @@ async function main(): Promise<void> {
           scheduleMessageRetry(messageId, retryCount + 1, conversationId, messageContent, holdReason, holdMs, holdScreen);
         }
       }
-    }, delay);
+    };
+    const timer = setTimeout(run, delay);
+    messageRetryTimers.set(messageId, { conversationId, fire: () => { clearTimeout(timer); void run(); } });
   }
 
   // messagesInFlight / injectedMessageTs are module-scoped so kill_session can wipe a
