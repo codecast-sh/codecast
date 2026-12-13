@@ -26,7 +26,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { isRunLog } from "@codecast/shared/contracts";
-import { criticalPath, lastPriorityKey, pathStatus, type CriticalPath, type PriorityLinkRef } from "@codecast/shared/contracts/priorities";
+import { criticalPath, heldSetBy, lastPriorityKey, pathStatus, type CriticalPath, type PriorityLinkRef } from "@codecast/shared/contracts/priorities";
 import { activeGroup } from "./priorityGroup";
 import { sessionVisibility } from "./prioritySessionVisibility";
 import { moveSessionCount } from "./prioritySessionCount";
@@ -137,9 +137,9 @@ export async function criticalPathOf(ctx: Ctx, p: Pick<Priority, "refs" | "steps
  * never had them included: they are the baseline the next settle compares
  * against. Returns the status change it made.
  */
-/** The finish time settleStatus moves a path-done row to, when a critical task that closed later joined it (and its status stands); else null. */
+/** The finish time settleStatus moves a path-done row to, when a critical task that closed later joined it (and its status stands); else null. A done the person or its session set keeps its own time. */
 export function movedDoneAt(p: Pick<Priority, "status" | "status_set_by" | "archived" | "done_at">, path: Pick<CriticalPath, "done_at">): number | null {
-  return p.status === "done" && p.status_set_by !== "person" && !p.archived && path.done_at != null && path.done_at !== p.done_at ? path.done_at : null;
+  return p.status === "done" && !heldSetBy(p.status_set_by) && !p.archived && path.done_at != null && path.done_at !== p.done_at ? path.done_at : null;
 }
 
 export async function settleStatus(ctx: Ctx, priorityId: Id<"priorities">): Promise<"done" | "active" | null> {

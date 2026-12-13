@@ -63,7 +63,7 @@ export async function doCreate(
     refs: [],
     first_seen_at: now,
     last_active_at: now,
-    pass_at: 0,
+    written_at: 0,
     from_call,
   }, now);
   await askRerun(ctx, owner, args.workspace);
