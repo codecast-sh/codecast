@@ -5,8 +5,8 @@
 // it and its hover card the one every reference shows. A line says only its
 // title and an age (a session's last activity, a task's making), a plan its
 // progress; the icon carries the state. A session whose change is shipping
-// shows the Shipping folder's line instead (inbox/ActivityLine
-// ShippingStatus). On /priorities a row draws its first few open items
+// adds the Shipping folder's under-line beneath its title, the rail's own row
+// (inbox/ActivityLine ShippingStatus). On /priorities a row draws its first few open items
 // (`limit`, LIST_ITEMS: every session that needs you, however many, then the
 // rest to the limit; shownItems), then one fold line, "15 more, 4 done, 6 low
 // priority": "N more" opens its page, the counts open those items in place.
@@ -201,14 +201,17 @@ const ItemRow = memo(function ItemRow({ row, item, now, kbFocus, focused, quiet,
       className={cn(ROW, kbFocus && KB_FOCUS, focused && "scroll-mt-16 bg-sol-yellow/15 ring-1 ring-inset ring-sol-yellow/60")}
     >
       <ItemHover item={item}>
-        <Link href={item.href} data-item-link className="flex min-w-0 flex-1 items-start gap-2 self-stretch py-1 outline-none focus-visible:underline [@media(pointer:coarse)]:py-3">
-          {/* A timeline row's mark is its spine node (done or closed), as on the Completed timeline: one mark a row. */}
-          {!dated && <span className="flex h-5 w-4 shrink-0 items-center justify-center"><ItemMark item={item} /></span>}
-          <span className="flex min-w-0 flex-1 items-baseline gap-x-2">
-            <ItemTitle item={item} quiet={quiet} />
-            {shipping && item.kind === "session" && <span data-item-shipping className="flex min-w-0 shrink items-center"><ShippingStatus activity={shipping} /></span>}
-            <span data-item-meta className="ml-auto shrink-0 whitespace-nowrap text-meta tabular-nums text-sol-text-dim">{dated && item.kind !== "plan" ? null : itemMeta(item, now)}</span>
+        <Link href={item.href} data-item-link className="flex min-w-0 flex-1 flex-col self-stretch py-1 outline-none focus-visible:underline [@media(pointer:coarse)]:py-3">
+          <span className="flex min-w-0 items-start gap-2">
+            {/* A timeline row's mark is its spine node (done or closed), as on the Completed timeline: one mark a row. */}
+            {!dated && <span className="flex h-5 w-4 shrink-0 items-center justify-center"><ItemMark item={item} /></span>}
+            <span className="flex min-w-0 flex-1 items-baseline gap-x-2">
+              <ItemTitle item={item} quiet={quiet} />
+              <span data-item-meta className="ml-auto shrink-0 whitespace-nowrap text-meta tabular-nums text-sol-text-dim">{dated && item.kind !== "plan" ? null : itemMeta(item, now)}</span>
+            </span>
           </span>
+          {/* A shipping change's line under the title, the rail's own under-line, its ↳ centred under the mark. */}
+          {shipping && item.kind === "session" && <span data-item-shipping className="-ml-0.5 flex min-w-0"><ShippingStatus activity={shipping} /></span>}
         </Link>
       </ItemHover>
       {/* A line without a ⋯ keeps its width empty, so every line's age ends at one edge. */}
