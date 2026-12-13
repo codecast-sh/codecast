@@ -27,8 +27,7 @@ import { HoverCardClose } from "../../lib/hoverCardsOff";
 import { Mark } from "../Mark";
 import { taskVisual } from "../TaskStatusBadge";
 import { taskStatusMarkId } from "../../lib/marks/work";
-import { useSessionLabel } from "../../hooks/useSessionLabel";
-import { RANK_COLUMN, ageLabel, itemAgeAt, localDayKey, sessionRowStatus, shownItems, type ItemLine, type PriorityModel } from "../../lib/priorityList";
+import { RANK_COLUMN, ageLabel, itemAgeAt, itemTitle, localDayKey, sessionRowStatus, shownItems, type ItemLine, type PriorityModel } from "../../lib/priorityList";
 import { itemsTimeline } from "../../lib/priorityTimeline";
 import { rowActivity } from "../../lib/railActivity";
 import type { ShippingActivity } from "@codecast/shared/contracts/sessionActivity";
@@ -263,7 +262,7 @@ export function ItemMark({ item }: { item: ItemLine }) {
 
 /** Whole, never cut: the meta beside it is short, so most titles fit one line, and a long one wraps under itself. A quiet line (low priority) and a done one dim it; the icon keeps its strength. */
 function ItemTitle({ item, quiet }: { item: ItemLine; quiet?: boolean }) {
-  const label = useSessionLabel(item);
+  const label = itemTitle(item);
   const dropped = item.kind === "task" && item.status === "dropped";
   return (
     <span data-item-title className={cn("min-w-0 break-words text-ui leading-5", item.state === "done" || quiet ? "text-sol-text-dim" : "text-sol-text", dropped && "line-through decoration-sol-text-dim/60")}>

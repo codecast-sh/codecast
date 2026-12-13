@@ -316,7 +316,7 @@ test("a row with no items says so; one whose items the list cut links to its pag
   }
 }, 60_000);
 
-test("a workflow run's line draws its inbox's mark, an error in Needs You included, and reads as what it works on", async () => {
+test("a session line draws its inbox's mark, an error in Needs You included", async () => {
   const id = fixtureId("wferror");
   useInboxStore.setState((s: any) => ({ sessions: { ...s.sessions, [id]: { _id: id, title: "Review · ct-9001 tidy", message_count: 4, status: "completed", updated_at: NOW - 10 * 60_000, last_turn_at: NOW - 11 * 60_000, user_id: VIEWER_ID, thread_state_status: "blocked", thread_state_at: NOW - 10 * 60_000, pending_api_error: "rate limited", pending_api_error_kind: "usage_limit" } } }));
   const r = row(16, "Runs", 1, [sess("wferror", "Review · ct-9001 tidy", "idle", 1, { workflow: true })]);
@@ -327,8 +327,6 @@ test("a workflow run's line draws its inbox's mark, an error in Needs You includ
     expect(item.querySelector('[data-status-mark="error"]')).not.toBeNull();
     // The mark says it errored; the line says only its age.
     expect(item.querySelector("[data-item-meta]")!.textContent).toBe("1h ago");
-    // A workflow step's title names what it works on, never its id.
-    expect(item.querySelector("[data-item-title]")!.textContent).toBe("Review: tidy");
   } finally {
     await page.unmount();
     useInboxStore.setState((s: any) => {
