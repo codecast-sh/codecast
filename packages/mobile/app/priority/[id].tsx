@@ -23,7 +23,7 @@ import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { useWorkspaceCollection } from '@codecast/web/hooks/useWorkspaceCollection';
 import { usePriorityModel } from '@codecast/web/hooks/usePriorityModels';
-import { LIST_DAYS, finishedSessions, lastDays, localDayKey } from '@codecast/web/lib/priorityList';
+import { LIST_DAYS, finishedSessions, leftoverModel, lastDays, localDayKey } from '@codecast/web/lib/priorityList';
 import { prioritySig } from '@codecast/web/lib/priorities';
 import { rowBadge } from '@/lib/prioritiesList';
 import { usePriorityDetail, useSyncPriorityDetail } from '@codecast/web/hooks/usePriorityDetail';
@@ -80,7 +80,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
   // The owner's active priorities in this workspace, from the list the store holds: where a move, a merge or a session can go.
   const listed = useWorkspaceCollection<PriorityRow>('priorities', prioritySig);
   const own = useCallback<OwnOf>((r) => effectivePriorityOrder(listed.filter((x) => x.mine && x.workspace === r.workspace && x.status === 'active')), [listed]);
-  const menu = priorityMenuSheet(row, own, undefined, finishedSessions(model)).items.filter((i) => i.label !== 'Copy link');
+  const menu = priorityMenuSheet(row, own, undefined, finishedSessions(row.status === 'done' ? leftoverModel(model) : model)).items.filter((i) => i.label !== 'Copy link');
   const pending = row.correction_pending;
   const badge = rowBadge(row, now);
 

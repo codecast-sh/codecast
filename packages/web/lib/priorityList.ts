@@ -231,14 +231,19 @@ export function onCriticalPath(item: PriorityItem): boolean {
 /** Whether a line takes actions (web's hover cluster, the phone's ⋯): an open item the viewer may act on (their own session; a task or plan on their own priority). */
 export function itemActionable(item: ItemLine, owner: boolean): boolean {
   if (item.state === "done") return false;
-  return item.kind === "session" ? item.mine : owner;
+  // A session only when the viewer's inbox draws it (its `mark`): the store holds its row, so a press paints at once.
+  return item.kind === "session" ? item.mine && item.mark != null : owner;
 }
+
+/** A task's Done and Drop from a priority's line: just that task, its open subtasks left as they are (else the server refuses a parent). */
+export const CLOSE_DONE = { status: "done", subtask_resolution: "only_parent" } as const;
+export const CLOSE_DROPPED = { status: "dropped", subtask_resolution: "only_parent" } as const;
 
 type SessionLine = Extract<ItemLine, { kind: "session" }>;
 /** Clear finished's sessions: the viewer's own among a model's open and low lines that their inbox reads Done or idle (not working, asking, asleep or stashed). */
 export function finishedSessions(m: Pick<PriorityModel, "open" | "low">): SessionLine[] {
   return [...m.open, ...m.low].filter((item): item is SessionLine => {
-    if (item.kind !== "session" || !item.mine) return false;
+    if (item.kind !== "session" || !item.mine || item.mark == null) return false;
     const { mark } = sessionRowStatus(item);
     return mark === "done" || mark === "idle";
   });
