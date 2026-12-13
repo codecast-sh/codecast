@@ -51,6 +51,7 @@ import { defaultExec, landedSha, mergePullRequest, sleepSync, undoneChanges, typ
 import { deploysFor, runShell, shipKeyRefusal, shipSpec, type Log } from "../land/shipCheckout.js";
 import type { ShipDeployStep } from "../workspace/types.js";
 import { keepEnds } from "./keepEnds";
+import { readFrozenChange } from "./flowChangeFile";
 import { handedWords, mergeOffRole } from "@codecast/shared/contracts/mergeOff";
 import { CI_APPROVAL_FILE } from "./changeVerdicts";
 import { LEASE_LINE_MS, LeaseLineWait, holdRepoLease, leaseAccessRefused, leaseHolder, leaseRouteMissing, type RepoLease } from "../land/repoLease.js";
@@ -717,6 +718,10 @@ async function recordLanded(args: MergeStationArgs, url: string, sha: string, st
     log(`merged, but the merge could not be recorded on the run: ${message(err)}`);
   }
   await recordDeploys(args, url, steps, log);
+  // The checkout the change came from moves onto what landed now, its copies of the change replaced by it.
+  const { levelAfterLand } = await import("../land/levelSweep.js");
+  const levelled = await levelAfterLand(mainCheckout(args.cwd), readFrozenChange(args.runDir), sha).catch((err) => `the checkout was not levelled: ${message(err)}`);
+  if (levelled) log(levelled);
   return { code: 0, line: sha };
 }
 

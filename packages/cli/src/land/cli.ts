@@ -343,7 +343,6 @@ A scan that cannot run prints { "error": "..." } on stdout and exits 1.
     .option("--dry-run", "report what would be written, write nothing")
     .option("--json", "machine-readable output")
     .action(async (opts: { to?: string; checkout?: string; refLast?: boolean; fetch?: boolean; dryRun?: boolean; json?: boolean }) => {
-      const { levelCheckout } = await import("./level.js");
       const { upstreamRef } = await import("./shipCheckout.js");
       // --checkout names the checkout to level (a linked worktree included); else the main checkout of this one.
       const root = opts.checkout ? path.resolve(opts.checkout) : await repoRootOf(process.cwd());
@@ -352,7 +351,9 @@ A scan that cannot run prints { "error": "..." } on stdout and exits 1.
         const [remote, ...branch] = target.split("/");
         await execFileAsync("git", ["-C", root, "fetch", "--quiet", remote, branch.join("/")]).catch(() => {});
       }
-      const r = await levelCheckout(root, target, { dryRun: opts.dryRun, ...(opts.refLast ? { refLast: true } : {}) });
+      // The files a landed change was frozen from level from the frozen blob, as the sweep levels them (levelBases.ts).
+      const { levelWithRecord } = await import("./levelBases.js");
+      const r = await levelWithRecord(root, target, { dryRun: opts.dryRun, ...(opts.refLast ? { refLast: true } : {}) });
       if (opts.json) { console.log(JSON.stringify(r, null, 2)); if (!r.ok) process.exitCode = 1; return; }
       if (r.from === r.to) { console.log(`Already level with ${target} (${r.to.slice(0, 9)})`); return; }
       const verb = opts.dryRun ? "Would level" : r.ok ? "Levelled" : "Did not level";
