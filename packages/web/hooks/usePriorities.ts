@@ -11,7 +11,8 @@ import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { serverErrorText } from "../lib/errorCause";
 import { listMeta, prioritySig, withLiveRanks, type PriorityListMeta, type PriorityRow, type PriorityWrites } from "../lib/priorities";
 import { priorityWrites } from "../lib/priorityWrites";
-import { liveTasksSig, withLiveTasks } from "../lib/priorityLive";
+import { liveTasksSig } from "../lib/priorityLive";
+import { withHomeItems, type PriorityDetailRow } from "../lib/priorityDetail";
 import { DEFAULT_GROUP_BY, type GroupBy } from "../lib/prioritySections";
 import {
   DEFAULT_FILTERS, DEFAULT_SORT, FILTER_PARAMS, filterParams, namesFilters, parseFilterParams, rememberedFilters, storedFilters, storedSort,
@@ -88,8 +89,10 @@ export function usePriorities(): PriorityRow[] {
   const rows = useWorkspacesCollection<PriorityRow>("priorities", prioritySig, useHeldWorkspaceKeys());
   const now = useNowWhen(sleepingSig(rows), 30_000);
   const tasks = useInboxStore((s) => liveTasksSig(s.tasks as Record<string, any>));
+  // A priority's items live on its detail while its page holds them (lib/priorities itemsHome): a per-window collection that changes only on a `show` push or a write.
+  const details = useInboxStore((s) => s.priorityDetails as Record<string, PriorityDetailRow> | undefined);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the signature stands in for the churny tasks collection read through getState; `now` moves only when a row wakes
-  return useMemo(() => withLiveRanks(rows.map((r) => withLiveTasks(r, useInboxStore.getState().tasks))), [rows, tasks, now]);
+  return useMemo(() => withLiveRanks(rows.map((r) => withHomeItems(r, details, useInboxStore.getState().tasks))), [rows, tasks, now, details]);
 }
 
 /** The viewer's view of /priorities (components/priorities/PrioritiesToolbar): the grouping as stored, Compact, and folded headings (lib/priorityGlance). The workspaces turned off, the filters and the sort are the address's (usePriorityFiltersState). */

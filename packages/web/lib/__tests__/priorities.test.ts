@@ -179,13 +179,20 @@ describe("a session's move, \"not this\" and a merge", () => {
     expect(shorts(w.one)).toEqual(["ct-1"]);
   });
 
-  test("a priority page's full items paint with the list row's partial ones", () => {
+  test("a priority whose page holds its full items paints there alone: one home, never the list row's partial copy too", () => {
     const w = world();
     w.two.items_partial = true;
+    const partial = w.two.items;
     const detail = { _id: w.two._id, short_id: "pri-2", corrections: [], shipped_sessions: [], items: [...w.two.items, taskItem("ct-9")] };
     const s = { ...w.s, priorityDetails: { [w.two._id]: detail } };
     paintSessionNotThis(s as any, "jx7c-two", w.two);
     expect(detail.items.map((i) => i.short_id)).toEqual(["ct-7", "ct-8", "ct-9"]);
+    expect(w.two.items).toBe(partial);
+    // A move onto it lands there too, and its own sessions still follow on the row.
+    paintSessionMove(s as any, "jx7c-one", w.one, w.two);
+    expect(detail.items.map((i) => i.short_id)).toEqual(["jx7c-one", "ct-7", "ct-8", "ct-9"]);
+    expect(w.two.items).toBe(partial);
+    expect(w.two.sessions.map((x) => x.short_id)).toEqual(["jx7c-one"]);
   });
 
   test("a merge joins the items each once, adds the critical paths and carries every conversation over", () => {
