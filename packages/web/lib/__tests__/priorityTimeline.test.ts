@@ -153,14 +153,13 @@ describe("completedTimeline", () => {
     expect(t.weeks[0].entries[3].critical).toBe(1);
   });
 
-  test("this week (from Sunday Nov 22, the newest heading's), this month and the last seven days' bars, today last", () => {
-    expect([t.thisWeek, t.thisMonth, t.month]).toEqual([4, 4, "November"]);
+  test("the last seven days' bars, today last", () => {
     expect(t.last7).toEqual([0, 0, 0, 1, 0, 1, 2]);
   });
 
   test("nothing completed: empty", () => {
     const none = completedTimeline([row({})], f(), [], undefined, NOW, TZ);
-    expect([none.weeks, none.count, none.thisWeek, none.last7]).toEqual([[], 0, 0, [0, 0, 0, 0, 0, 0, 0]]);
+    expect([none.weeks, none.count, none.last7]).toEqual([[], 0, [0, 0, 0, 0, 0, 0, 0]]);
   });
 });
 
@@ -177,14 +176,8 @@ describe("itemsTimeline (a priority page's done items)", () => {
     expect(t.count).toBe(4);
   });
 
-  test("the header's counts, as the Completed timeline reads them", () => {
-    expect([t.thisWeek, t.thisMonth, t.month]).toEqual([4, 4, "November"]);
+  test("the header's bars, as the Completed timeline reads them", () => {
     expect(t.last7).toEqual([0, 0, 0, 1, 0, 1, 2]);
-  });
-
-  test("its week starts on Sunday, as the Completed timeline's week headings do: on a Sunday, Wednesday's finish is last week's", () => {
-    const sunday = NOW + DAY;
-    expect(itemsTimeline([at("wed", NOW - 3 * DAY - 2 * HOUR), at("today", sunday - HOUR)], sunday, TZ).thisWeek).toBe(1);
   });
 
   test("a done task sits on the day it closed, falling back to its last update; a session on its last activity", () => {
