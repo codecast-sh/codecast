@@ -631,6 +631,44 @@
       "inbox_snoozed_until": "E-1m",
       "agent_status": "done",
       "is_idle": true
+    },
+    {
+      "_id": "faf_running",
+      "status": "active",
+      "updated_at": "E-4m",
+      "message_count": 5,
+      "agent_status": "working",
+      "is_idle": false,
+      "fire_and_forget": true,
+      "inbox_closed_at": "E-30m",
+      "inbox_stashed_at": "E-30m",
+      "inbox_stash_hidden": true
+    },
+    {
+      "_id": "faf_retired",
+      "status": "active",
+      "updated_at": "E-5m",
+      "message_count": 9,
+      "agent_status": "stopped",
+      "is_idle": true,
+      "thread_state_status": "done",
+      "fire_and_forget": true,
+      "inbox_closed_at": "E-40m",
+      "inbox_stashed_at": "E-40m",
+      "inbox_stash_hidden": true,
+      "inbox_dismissed_at": "E-5m",
+      "inbox_killed_at": "E-5m"
+    },
+    {
+      "_id": "faf_blocked",
+      "status": "active",
+      "updated_at": "E-6m",
+      "message_count": 7,
+      "is_idle": true,
+      "thread_state_status": "blocked",
+      "thread_state_at": "E-6m",
+      "fire_and_forget": true,
+      "inbox_closed_at": "E-50m"
     }
   ],
   "expected": {
@@ -640,7 +678,7 @@
         "questions": 1,
         "pinned": 3,
         "new": 2,
-        "needs_input": 31,
+        "needs_input": 32,
         "done": 6,
         "dormant": 9,
         "working": 4,
@@ -665,7 +703,7 @@
         "hidden": 0
       }
     },
-    "set_digest": "6c7f5659096446e9",
+    "set_digest": "61b8227650bd9c0e",
     "placements": {
       "anchorblockedz130000000000000000": [
         "needs_input",
@@ -761,6 +799,16 @@
         "needs_input",
         "needs_input",
         true
+      ],
+      "fafblockedz100000000000000000000": [
+        "needs_input",
+        "needs_input",
+        false
+      ],
+      "fafrunningz100000000000000000000": [
+        "hidden",
+        "working",
+        false
       ],
       "forkchildz9000000000000000000000": [
         "needs_input",
@@ -1003,6 +1051,8 @@
       "dormantclaimexpiredz190000000000": -10800000,
       "dormantclaimrunz1500000000000000": -10800000,
       "dormantclaimwaitstalez2100000000": -262800000,
+      "fafblockedz100000000000000000000": -360000,
+      "fafrunningz100000000000000000000": -240000,
       "forkchildz9000000000000000000000": -2460000,
       "hibernatedaskz130000000000000000": -7200000,
       "hibernatedblockedanchorz23000000": -7200000,
@@ -1069,8 +1119,13 @@
         "waitingz700000000000000000000000",
         "declareddormantz1500000000000000"
       ],
+      "hidden": [
+        "fafrunningz100000000000000000000",
+        "anchorquietz11000000000000000000"
+      ],
       "needs_input": [
         "needsinputz100000000000000000000",
+        "fafblockedz100000000000000000000",
         "waitingblockedz14000000000000000",
         "standinghomehumanlastz2100000000",
         "boundarybarez1200000000000000000",
