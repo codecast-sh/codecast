@@ -588,6 +588,7 @@ export const applyContextRecovery = internalMutation({
       pending_api_error: false,
       pending_api_error_kind: undefined,
       pending_api_error_at: undefined,
+      limit_resets: undefined,
       updated_at: now,
     });
     await enqueuePendingMessage(ctx, conv, conv.user_id, {
