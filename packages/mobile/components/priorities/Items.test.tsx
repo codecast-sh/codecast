@@ -19,6 +19,9 @@ import type { PriorityItem, PriorityRow } from '@codecast/shared/contracts/prior
 const host = (name: string) => name;
 const pushed: string[] = [];
 const sheets: Array<{ title: string; labels: string[] }> = [];
+const sheetItems: Array<Array<{ label: string; onPress: () => void }>> = [];
+/** Every store action an item's ⋯ pressed (PriorityParts itemStore). */
+const stored: Array<[string, ...unknown[]]> = [];
 mock.module('react-native', () => ({
   View: host('View'), Text: host('Text'), Image: host('Image'), Pressable: host('Pressable'), TouchableOpacity: host('TouchableOpacity'),
   StyleSheet: { create: <T,>(s: T) => s, hairlineWidth: 1 },
@@ -33,11 +36,12 @@ mock.module('@/constants/fonts', () => ({ codeFont: { fontFamily: 'mono' } }));
 mock.module('@/components/marks', () => ({ SessionStatusMark: host('SessionStatusMark'), TaskStatusMark: host('TaskStatusMark') }));
 mock.module('@/lib/popups', () => ({
   appAlert: () => {},
-  showActionSheet: (title: string, items: Array<{ label: string }>) => sheets.push({ title, labels: items.map((i) => i.label) }),
+  showActionSheet: (title: string, items: Array<{ label: string; onPress: () => void }>) => { sheetItems.push(items); sheets.push({ title, labels: items.map((i) => i.label) }); },
 }));
 mock.module('./PriorityParts', () => ({
   More: host('More'),
   writes: new Proxy({}, { get: () => () => {} }),
+  itemStore: new Proxy({}, { get: (_t, name: string) => (...args: unknown[]) => { stored.push([name, ...args]); } }),
   priorityMenuSheet: () => ({ title: '', items: [] }),
 }));
 mock.module('./PrioritiesToolbar', () => ({ OwnerFace: host('OwnerFace'), WorkspaceMark: host('WorkspaceMark') }));
@@ -145,9 +149,12 @@ describe('ItemList', () => {
     // Titles are whole: never cut to a line count, so a long one wraps.
     expect(one(root, 'priorities-item-title-s9').props.numberOfLines).toBeUndefined();
     expect(one(root, 'priorities-item-title-ct-1').props.numberOfLines).toBeUndefined();
-    // A line without a ⋯ holds its 44pt empty, so every age ends at one edge.
-    expect(byId(root, 'priorities-item-menu-space-ct-1')).toHaveLength(1);
+    // A line with actions has its ⋯; one without (a task on a teammate's priority) holds its 44pt empty, so every age ends at one edge.
+    expect(byId(root, 'priorities-item-menu-ct-1')).toHaveLength(1);
     expect(byId(root, 'priorities-item-menu-space-s9')).toHaveLength(0);
+    const theirs = render(<ItemList model={modelOf(row([task('ct-1', 'open')], { mine: false }))} now={NOW} own={own} />);
+    expect(byId(theirs, 'priorities-item-menu-space-ct-1')).toHaveLength(1);
+    expect(byId(theirs, 'priorities-item-menu-ct-1')).toHaveLength(0);
   });
 
   test('a session whose change is shipping says where it is, with the inbox\'s Shipping line, and keeps its age', () => {
@@ -215,17 +222,28 @@ describe('ItemList', () => {
     expect(one(t, 'priorities-items-node-ct-3').findByType('Feather' as any).props.name).toBe('check');
   });
 
-  test('every line is one press that opens its native screen; a session\'s starter gets its ⋯', () => {
+  test('every line is one press that opens its native screen; each open line\'s ⋯ holds its own actions, then a session\'s place', () => {
     pushed.length = 0;
     sheets.length = 0;
+    sheetItems.length = 0;
+    stored.length = 0;
     const root = render(<ItemList model={modelOf(row([sess('w', 'working'), task('ct-1', 'open'), plan('pl-3')]))} now={NOW} own={own} />);
     for (const id of ['w', 'ct-1', 'pl-3']) TestRenderer.act(() => { one(root, `priorities-item-open-${id}`).props.onPress(); });
     expect(pushed).toEqual(['/session/conv-w', '/task/ct-1', '/plan/pl-3']);
     expect(textOf(one(root, 'priorities-item-meta-pl-3'))).toBe('2/5');
-    // Only a session has a ⋯: Not this priority, and Move to… another.
-    expect(byId(root, 'priorities-item-menu-ct-1')).toHaveLength(0);
-    TestRenderer.act(() => { root.find((n) => n.props.testID === 'priorities-item-menu-w').props.onPress(); });
-    expect(sheets).toEqual([{ title: 'Session w', labels: ['Not this priority', 'Move to…'] }]);
+    const press = (id: string) => TestRenderer.act(() => { one(root, `priorities-item-menu-${id}`).props.onPress(); });
+    for (const id of ['w', 'ct-1', 'pl-3']) press(id);
+    expect(sheets).toEqual([
+      { title: 'Session w', labels: ['Snooze…', 'Stash', 'Close', 'Not this priority', 'Move to…'] },
+      { title: 'Task ct-1', labels: ['Done', 'Drop', 'Low priority'] },
+      { title: 'Plan pl-3', labels: ['Done', 'Drop'] },
+    ]);
+    // Snooze… opens the presets as a second sheet; a preset snoozes the session's conversation.
+    sheetItems[0][0].onPress();
+    expect(sheets[3].labels).toEqual(['Tomorrow', 'Next Monday', 'In 2 weeks', 'Next month']);
+    sheetItems[3][0].onPress();
+    sheetItems[1][0].onPress();
+    expect(stored.map((c) => c.slice(0, 2))).toEqual([['snoozeSession', 'conv-w'], ['updateTask', 'ct-1']]);
   });
 });
 

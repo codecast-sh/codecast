@@ -11,18 +11,29 @@ import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
 import { CODECAST_BASE_URL } from '@codecast/shared/entities';
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
-import { itemsOf } from '@codecast/web/lib/priorityList';
+import { itemsOf, type ItemLine } from '@codecast/web/lib/priorityList';
+import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { priorityHref } from '@codecast/web/lib/priorities';
 import { priorityWrites } from '@codecast/web/lib/priorityWrites';
 import { brainstormPrompt } from '@codecast/web/lib/priorityBrainstorm';
 import { getUndoHistory, pushUndo, showUndoToast } from '@platform/engine';
 import { appAlert, appPrompt, showActionSheet } from '@/lib/popups';
 import { copyToClipboard } from '@/lib/clipboard';
-import { dayBar, dayLabel, moveToItems, priorityMenu, snoozeItems, type MenuUi } from '@/lib/prioritiesList';
+import { clearFinishedAlert, dayBar, dayLabel, moveToItems, priorityMenu, snoozeItems, type ItemStore, type MenuUi } from '@/lib/prioritiesList';
 import { openCompose } from '@/lib/compose';
 
 /** The owner's writes; a refusal puts the paint back and says the server's reason. */
 export const writes = priorityWrites((message) => appAlert("Couldn't save that", message));
+
+/** The store's own undoable actions an item's ⋯ presses (web ItemActions), read when pressed. */
+export const itemStore: ItemStore = {
+  snoozeSession: (id, until) => useInboxStore.getState().snoozeSession(id, until),
+  stashSession: (id) => useInboxStore.getState().stashSession(id),
+  closeSession: (id) => useInboxStore.getState().closeSession(id),
+  closeSessions: (ids) => useInboxStore.getState().closeSessions(ids),
+  updateTask: (ref, fields) => useInboxStore.getState().updateTask(ref, fields),
+  updatePlan: (ref, fields) => useInboxStore.getState().updatePlan(ref, fields),
+};
 
 /** The owner's active priorities in the same workspace, in order: where a move, a merge or a session can go. */
 export type OwnOf = (row: PriorityRow) => PriorityRow[];
@@ -91,8 +102,11 @@ const renamePrompt = (title: string, save: (next: string) => void) => appPrompt(
   onSubmit: (t) => { const next = t.trim(); if (next && next !== title) save(next); },
 });
 
-/** The priority's ⋯ as a sheet (lib/prioritiesList priorityMenu), each row's follow-up wired: `open` is left out on the priority's own screen. */
-export function priorityMenuSheet(row: PriorityRow, own: OwnOf, open?: () => void): { title: string; items: ReturnType<typeof priorityMenu>['items'] } {
+/**
+ * The priority's ⋯ as a sheet (lib/prioritiesList priorityMenu), each row's follow-up wired: `open` is left out on the priority's own screen.
+ * `finished` is what Clear finished… closes (web lib/priorityList finishedSessions over the row's items, or a Completed entry's leftovers).
+ */
+export function priorityMenuSheet(row: PriorityRow, own: OwnOf, open?: () => void, finished: readonly ItemLine[] = []): { title: string; items: ReturnType<typeof priorityMenu>['items'] } {
   const ownRows = own(row);
   const ui: MenuUi = {
     open,
@@ -113,6 +127,10 @@ export function priorityMenuSheet(row: PriorityRow, own: OwnOf, open?: () => voi
     }))),
     hide: () => hideFromTimeline(row),
     brainstorm: () => brainstorm(row),
+    clearFinished: finished.length ? {
+      count: finished.length,
+      press: () => { const a = clearFinishedAlert(finished, itemStore); appAlert(a.title, a.message, a.buttons); },
+    } : undefined,
     copyLink: () => { void copyToClipboard(CODECAST_BASE_URL + priorityHref(row.short_id)); void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success); },
   };
   return priorityMenu(row, ownRows, writes, ui);

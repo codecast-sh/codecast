@@ -1,7 +1,7 @@
 // The hover clusters' shared look (the priority row's, a timeline entry's, an
-// item's) and which items take actions. Plain strings, out of the component
-// files, so each stays a Fast Refresh boundary.
-import type { ItemLine } from "../../lib/priorityList";
+// item's). Plain strings, out of the component files, so each stays a Fast
+// Refresh boundary. Which items take actions is lib/priorityList's
+// itemActionable, which the phone shares.
 
 export const ICON = "size-3.5 shrink-0";
 /** A row action: the session card's toolbar buttons. */
@@ -46,9 +46,3 @@ export const ITEM_ACTIONS = [
   "opacity-0 group-hover/item:opacity-100 focus-within:opacity-100 has-[[data-state=open]]:opacity-100",
   "[@media(hover:none)]:hidden [@media(pointer:coarse)]:hidden",
 ].join(" ");
-
-/** Whether a line takes actions: an open item the viewer may act on (their own session; a task or plan on their own priority). */
-export function itemActionable(item: ItemLine, owner: boolean): boolean {
-  if (item.state === "done") return false;
-  return item.kind === "session" ? item.mine : owner;
-}

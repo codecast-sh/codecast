@@ -17,7 +17,7 @@ import { useRouter } from 'expo-router';
 import Feather from '@expo/vector-icons/Feather';
 import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
-import { criticalModel, type PriorityModel } from '@codecast/web/lib/priorityList';
+import { criticalModel, finishedSessions, leftoverModel, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { criticalLabel, durationLabel, type CompletedTimeline as Timeline } from '@codecast/web/lib/priorityTimeline';
 import { workspaceLabel } from '@codecast/web/lib/prioritySections';
 import { mixColor } from '@/lib/solColor';
@@ -95,7 +95,7 @@ const Entry = memo(function Entry({ model, critical, days, newest, face, workspa
   const dim = Theme.textDim;
   const openPriority = () => router.push(`/priority/${row.short_id}` as never);
   const menu = () => {
-    const { title, items } = priorityMenuSheet(row, own, openPriority);
+    const { title, items } = priorityMenuSheet(row, own, openPriority, finishedSessions(leftoverModel(model)));
     showActionSheet(title, items);
   };
   const chevron = (open: boolean) => <Feather name={open ? 'chevron-down' : 'chevron-right'} size={12} color={Theme.textDim} />;

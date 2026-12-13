@@ -39,7 +39,7 @@ import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { useActiveWorkspaceKey } from '@codecast/web/hooks/useWorkspaceCollection';
 import { linkedSessionIds, usePriorityLiveStates } from '@codecast/web/hooks/usePriorityModels';
-import { LIST_DAYS, buildModels, lastDays, type PriorityModel } from '@codecast/web/lib/priorityList';
+import { LIST_DAYS, buildModels, finishedSessions, lastDays, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { nextPassLabel } from '@codecast/web/lib/priorities';
 import { buildSections, pageControls, sectionItems, showsFaces, visibleCount, type SectionItem } from '@codecast/web/lib/prioritySections';
 import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, kindsOfModels, pageRows, peopleOf } from '@codecast/web/lib/priorityFilters';
@@ -292,7 +292,7 @@ const PriorityBlock = memo(function PriorityBlock({ model, now, own, compact, fa
   const pending = row.correction_pending;
   const openPriority = () => router.push(`/priority/${row.short_id}` as never);
   const menu = () => {
-    const { title, items } = priorityMenuSheet(row, own, openPriority);
+    const { title, items } = priorityMenuSheet(row, own, openPriority, finishedSessions(model));
     showActionSheet(title, items);
   };
 

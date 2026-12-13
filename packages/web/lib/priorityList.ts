@@ -228,6 +228,22 @@ export function onCriticalPath(item: PriorityItem): boolean {
   return item.kind === "session" && !!item.task_priority && isCriticalTask({ priority: item.task_priority, status: item.task_status ?? "" });
 }
 
+/** Whether a line takes actions (web's hover cluster, the phone's ⋯): an open item the viewer may act on (their own session; a task or plan on their own priority). */
+export function itemActionable(item: ItemLine, owner: boolean): boolean {
+  if (item.state === "done") return false;
+  return item.kind === "session" ? item.mine : owner;
+}
+
+type SessionLine = Extract<ItemLine, { kind: "session" }>;
+/** Clear finished's sessions: the viewer's own among a model's open and low lines that their inbox reads Done or idle (not working, asking, asleep or stashed). */
+export function finishedSessions(m: Pick<PriorityModel, "open" | "low">): SessionLine[] {
+  return [...m.open, ...m.low].filter((item): item is SessionLine => {
+    if (item.kind !== "session" || !item.mine) return false;
+    const { mark } = sessionRowStatus(item);
+    return mark === "done" || mark === "idle";
+  });
+}
+
 const leftoverMemo = new WeakMap<PriorityModel, PriorityModel>();
 /** What a finished priority left open: its sessions and plans off the critical path, then its open low-priority tasks. A Completed timeline entry draws them under its head. */
 export function leftoverModel(m: PriorityModel): PriorityModel {
