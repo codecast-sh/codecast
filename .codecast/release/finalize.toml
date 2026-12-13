@@ -32,8 +32,9 @@ jobs = ["finalize"]
 vault = "r2-endpoint"
 jobs = ["finalize"]
 
-# The Ed25519 key latest.json is signed with (docs/architecture/release-signing.md). Where it lives is decided in
-# sd-5228; the names are the vault's.
+# The Ed25519 key latest.json is signed with (docs/architecture/release-signing.md "Key custody"): the PKCS#8 PEM,
+# base64 encoded to the one line a vault key holds, which the signing step decodes. Its escrow copy stays in the
+# founder's login Keychain.
 [secrets.RELEASE_MANIFEST_SIGNING_KEY]
 vault = "cli-release-manifest-signing-key"
 jobs = ["finalize"]
