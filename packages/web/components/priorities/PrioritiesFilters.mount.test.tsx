@@ -13,7 +13,7 @@
 // owner's; rows keep their elements across filter and sort changes; and the
 // header count reads "n of m" while narrowed.
 // Run: cd packages/web && bun test --isolate components/priorities/PrioritiesFilters.mount.test.tsx
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { installDom, installMissingBackend, seedViewer, TEAM_ID, VIEWER_ID } from "../../test-helpers/missingBackend";
 
 installDom("https://app.test/priorities");
@@ -62,8 +62,10 @@ function Probe() {
 let counted: string | null = null;
 const page = (path = "/priorities", over: Record<string, unknown> = {}) => mount(<><Probe />{view({ rows: ROWS, onCount: (c: string | null) => { counted = c; }, ...over })}</>, path);
 const pref = () => useInboxStore.getState().clientState.ui?.priorities_view;
-const setPref = (v: Record<string, unknown> | undefined) => useInboxStore.setState((s: any) => ({ clientState: { ...s.clientState, ui: { ...s.clientState.ui, priorities_view: v } } }));
-afterEach(() => { setPref(undefined); counted = null; });
+// Everyone shown unless `v` names filters: filters never chosen show only the viewer's own.
+const setPref = (v: Record<string, unknown> | undefined) => useInboxStore.setState((s: any) => ({ clientState: { ...s.clientState, ui: { ...s.clientState.ui, priorities_view: { filters: { people: [] }, ...v } } } }));
+beforeEach(() => setPref(undefined));
+afterEach(() => { counted = null; });
 const press = (el: Element) => act(async () => { (el as HTMLElement).click(); });
 const params = () => Object.fromEntries(new URLSearchParams(location.split("?")[1] ?? ""));
 /** What the Filter face says: its terms, or "Filter" with none. */
@@ -82,6 +84,27 @@ const typeInto = (el: HTMLInputElement, value: string) => act(async () => {
   el.dispatchEvent(new window.Event("input", { bubbles: true }));
 });
 const pause = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+
+test("a viewer who never chose filters opens on their own; taking themselves off shows everyone, and that choice is kept", async () => {
+  setPref({ group_by: "workspace_person", filters: undefined });
+  let p = await page();
+  try {
+    expect(order(p.container)).toEqual(["pri-1", "pri-2", "pri-3"]);
+    expect(params()).toEqual({ person: VIEWER_ID });
+    await openMenu(p.container, "[data-filter-menu]");
+    await press(option(`person:${VIEWER_ID}`)!);
+    expect(order(p.container)).toContain("pri-5");
+    expect(pref()).toMatchObject({ filters: { people: [] } });
+  } finally {
+    await p.unmount();
+  }
+  p = await page();
+  try {
+    expect(order(p.container)).toContain("pri-5");
+  } finally {
+    await p.unmount();
+  }
+});
 
 test("person: each option counts what it would list; a person with nothing listed is left out until picked", async () => {
   const p = await page();
@@ -192,7 +215,7 @@ test("search: titles and item titles; the address follows after a pause, the pre
     expect(params()).toEqual({});
     await pause(SEARCH_ADDRESS_MS + 50);
     expect(params()).toEqual({ q: "broker" });
-    expect(pref()).toEqual({ group_by: "workspace_person" });
+    expect(pref()).toEqual({ filters: { people: [] }, group_by: "workspace_person" });
     await act(async () => { box.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     expect(c.querySelector("[data-priorities-search]")).toBeNull();
     expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5", "pri-3"]);
@@ -286,7 +309,7 @@ test("a link opens its slice and writes no pref", async () => {
   const p = await page(`/priorities?person=user-sam&hide=${encodeURIComponent(AARD)}`);
   try {
     expect(order(p.container)).toEqual(["pri-5"]);
-    expect(pref()).toEqual({ group_by: "workspace_person" });
+    expect(pref()).toEqual({ filters: { people: [] }, group_by: "workspace_person" });
     expect(counted).toBe("1 of 4");
   } finally {
     await p.unmount();

@@ -111,10 +111,11 @@ export function usePriorityFilters(): [PriorityFilters, (patch: PriorityFiltersP
  */
 export function usePriorityFiltersState(): PriorityFiltersState {
   const stored = useInboxStore((s) => s.clientState.ui?.priorities_view);
+  const viewer = useInboxStore((s) => s.currentUser?._id) as string | undefined;
   // Keyed on what the pref says of the filters, so a write that changes none of it (Compact) keeps the same objects.
-  const prefKey = JSON.stringify([stored?.filters ?? null, stored?.sort ?? null, stored?.hidden ?? null]);
+  const prefKey = JSON.stringify([stored?.filters ?? null, stored?.sort ?? null, stored?.hidden ?? null, viewer ?? null]);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- prefKey spells out what the view is read from
-  const opened = useMemo(() => viewOfPref(stored), [prefKey]);
+  const opened = useMemo(() => viewOfPref(stored, viewer), [prefKey]);
   const [text, setText] = useState('');
   const q = useDeferredValue(text);
   const filters = useMemo(() => (q ? { ...opened.filters, q } : opened.filters), [opened.filters, q]);
