@@ -161,13 +161,13 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
             </span>
           )}
         </span>
-        {(wide || mark) && (
+        {mark ? (
           // The strip flush right, where the items' ages end; the workspace's mark before it, the last thing a narrow row keeps.
           <span data-head-end className="flex items-center gap-1">
-            {mark && <span data-head-mark className="flex w-6 shrink-0 justify-center"><WorkspaceMark workspace={row.workspace} className="size-3.5" /></span>}
+            <span data-head-mark className="flex w-6 shrink-0 justify-center"><WorkspaceMark workspace={row.workspace} className="size-3.5" /></span>
             {wide && <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={peak} pending={typingPending} className="[@container(max-width:16rem)]:hidden" />}
           </span>
-        )}
+        ) : wide && <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={peak} pending={typingPending} className="[@container(max-width:16rem)]:hidden" />}
       </div>
       {drawn && (
         <div data-items-wrap hidden={compact || undefined} className={cn(wide ? "ml-[28px] mt-1 pb-1" : "ml-[24px] mt-1 pb-1", "empty:hidden")}>

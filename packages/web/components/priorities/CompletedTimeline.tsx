@@ -129,8 +129,9 @@ const Entry = memo(function Entry({ model, days, layout, newest, face, workspace
             <span data-timeline-days title={COMPLETED_ON.format(completedAt(row))} className="whitespace-nowrap text-meta tabular-nums text-sol-text-dim">{durationLabel(days)}</span>
           </span>
         </div>
-        {!compact && (leftovers.open.length > 0 || leftovers.low.length > 0) && (
-          <div data-timeline-leftovers className="mt-0.5">
+        {(leftovers.open.length > 0 || leftovers.low.length > 0) && (
+          // Compact hides them without unmounting, as a row's items (PriorityBlock data-items-wrap).
+          <div data-timeline-leftovers hidden={compact || undefined} className="mt-0.5">
             <ItemList model={leftovers} page kbFocus={focus && focus !== headFocus ? focus : undefined} />
           </div>
         )}
