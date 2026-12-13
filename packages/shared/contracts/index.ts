@@ -24,6 +24,8 @@ export * from "./workState";
 export * from "./idleDigest";
 // "Only my top priorities": which sessions may interrupt a person.
 export * from "./priorityFocus";
+// The Decisions push switch, falling back to Mentions while it is unset.
+export * from "./decisionPushPref";
 // The Lock Screen Live Activity wire contract and the merge that produces it,
 // shared by Convex (the pusher) and the app (the local starter).
 export * from "./liveActivity";

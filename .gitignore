@@ -94,6 +94,7 @@ VERIFICATION-*.md
 COMMENT-SYNC-VERIFICATION.md
 TESTING_PERMISSIONS.md
 .gstack/
+.revmux/tasks/
 
 # Watchman transient cookies
 .watchman-cookie-*

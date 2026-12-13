@@ -130,7 +130,7 @@ export async function routeByArea(ctx: Ctx, a: AreaRouteArgs): Promise<Id<"users
 export async function noticeAreaOwner(
   ctx: Ctx,
   to: Id<"users">,
-  d: { question: string; short_id?: string; conversation_id: Id<"conversations"> },
+  d: { _id: Id<"session_decisions">; question: string; short_id?: string; conversation_id: Id<"conversations"> },
   actor: Id<"users"> | undefined,
   count = 1,
 ): Promise<void> {
@@ -141,6 +141,7 @@ export async function noticeAreaOwner(
     entity_type: "conversation",
     entity_id: String(d.conversation_id),
     conversation_id: d.conversation_id,
+    decision_id: String(d._id),
     message: count > 1 ? `shared ${count} decisions in your areas with you, first "${question}"` : `asked "${question}", in your areas`,
     link: count > 1 ? "/decisions" : d.short_id ? `/decisions/${d.short_id}` : "/decisions",
     recipient_ids: [to],
