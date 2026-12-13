@@ -115,6 +115,9 @@ test("after the sections, j walks the Completed timeline: each entry, then what 
   try {
     expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5", "pri-3"]);
     expect(c.querySelector('[data-timeline-entry="pri-4"]')).not.toBeNull();
+    // Folded by default: nothing it left open drawn until its chevron expands it.
+    expect(c.querySelector('[data-timeline-entry="pri-4"] [data-item]')).toBeNull();
+    await click(c.querySelector('[data-timeline-entry="pri-4"] [data-row-act="expand"]'));
     // Only the open low task is drawn under it, quiet: no toggle, and nothing done or critical.
     expect([...c.querySelectorAll('[data-timeline-entry="pri-4"] [data-item]')].map((e) => [e.getAttribute("data-item"), e.hasAttribute("data-quiet")])).toEqual([["ct-43", true]]);
     expect(c.querySelector("[data-timeline-critical]")).toBeNull();

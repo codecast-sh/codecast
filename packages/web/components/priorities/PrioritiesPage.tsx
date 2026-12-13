@@ -263,6 +263,9 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   // The Completed timeline under the sections: every facet but status applies, and a status filter shows it only with Completed.
   const timeline = useMemo(() => completedTimeline(rows, filters, hidden, sectionKinds, now), [rows, filters, hidden, sectionKinds, now]);
   const timelineRows = useMemo(() => timeline.weeks.flatMap((w) => w.entries.map((e) => e.row)), [timeline]);
+  // The Completed entries expanded, by short id: folded by default, each opens its leftovers on its chevron.
+  const [openCompleted, setOpenCompleted] = useState<ReadonlySet<string>>(NO_KEYS);
+  const toggleCompleted = useCallback((id: string) => setOpenCompleted((o) => toggled(o, id)), []);
   const byId = useMemo(() => new Map(models.map((m) => [m.row.short_id, m])), [models]);
   const activeCounts = useMemo(() => activeUnder(items), [items]);
   // Helping on reads the hidden workspaces the sections apply, and no other filter.
@@ -276,6 +279,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
     models: byId,
     openPast,
     timeline: timelineRows,
+    openCompleted,
     active: useTabActive(),
     root,
     onUnfold: folds.toggle,
@@ -389,6 +393,8 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
               workspaceNames={workspaceNames}
               focused={focused}
               compact={view.compact}
+              open={openCompleted}
+              onToggle={toggleCompleted}
             />
           </>
         )}

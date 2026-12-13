@@ -55,7 +55,6 @@ test("Mark done, Stash, Close and Restore paint the row's status and ride their 
     expect(stored("pri-1")).toMatchObject({ status: "done", abandoned: true, status_set_by: "person" });
     const entry = document.querySelector('[data-timeline-entry="pri-1"]')!;
     expect(entry.querySelector("[data-timeline-node]")!.getAttribute("data-timeline-node")).toBe("closed");
-    expect(entry.querySelector("[data-closed-pill]")!.textContent).toBe("Closed");
     expect(entry.querySelector("[data-done-pill]")).toBeNull();
     expect(await dispatched("closePriority")).toEqual([["pri-1"]]);
     // A misclick has an Undo on its receipt, as a check-off does: back at #1, open, through undoPriorityDone.

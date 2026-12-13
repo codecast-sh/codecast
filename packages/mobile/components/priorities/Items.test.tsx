@@ -260,12 +260,13 @@ describe('the Completed timeline', () => {
     sess('s', 'done', { task: 'ct-6', task_status: 'done', task_priority: 'urgent' }), sess('o', 'idle'),
   ], { status: 'done', rank: null, done_at: NOW - HOUR, counts: { critical_done: 2, critical_total: 2 } });
 
-  test('an entry is one line ending in its days, no Done pill; under it what it left open, quiet, and nothing done or critical', () => {
+  test('an entry is one line ending in its days, no Done pill; folded, then its chevron opens what it left open, quiet, and nothing done or critical', () => {
     const root = draw([done()]);
     const entry = timeline.completedTimeline([done()], filters.DEFAULT_FILTERS, [], undefined, NOW).weeks[0].entries[0];
     expect(textOf(one(root, 'priorities-completed-days-pri-1'))).toBe(timeline.durationLabel(entry.days));
     expect(byId(root, 'priorities-completed-done-pri-1')).toHaveLength(0);
-    expect(byId(root, 'priorities-completed-closed-pri-1')).toHaveLength(0);
+    expect(byId(root, 'priorities-completed-leftovers-pri-1')).toHaveLength(0);
+    TestRenderer.act(() => { one(root, 'priorities-completed-toggle-pri-1').props.onPress(); });
     const left = one(root, 'priorities-completed-leftovers-pri-1');
     expect(lines(left)).toEqual(['o', 'ct-5']);
     for (const id of ['o', 'ct-5']) expect(one(left, `priorities-item-title-${id}`).props.style.flat().filter(Boolean)).toContainEqual({ color: THEME.textDim });
@@ -276,14 +277,14 @@ describe('the Completed timeline', () => {
     expect(byId(root, 'priorities-completed-bars')).toHaveLength(0);
   });
 
-  test('one closed unfinished says Closed; compact draws the head alone; one that left nothing open draws no items', () => {
+  test('one closed unfinished draws no Closed pill; compact draws the head alone, no chevron; one that left nothing open draws no chevron', () => {
     const closed = { ...done(), abandoned: true } as PriorityRow;
     const t = timeline.completedTimeline([closed], filters.DEFAULT_FILTERS, [], undefined, NOW);
     const models = new Map(priorityList.buildModels([closed], undefined, () => undefined, []).map((m) => [m.row.short_id, m]));
     const compact = render(<CompletedTimeline timeline={t} models={models} now={NOW} own={own} compact faces={false} workspaces={false} workspaceNames={{}} />);
-    expect(textOf(one(compact, 'priorities-completed-closed-pri-1'))).toBe('Closed');
-    expect(byId(compact, 'priorities-completed-leftovers-pri-1')).toHaveLength(0);
+    expect(byId(compact, 'priorities-completed-closed-pri-1')).toHaveLength(0);
+    expect(byId(compact, 'priorities-completed-toggle-pri-1')).toHaveLength(0);
     const finished = draw([row([task('ct-1', 'done')], { status: 'done', rank: null, done_at: NOW - HOUR })]);
-    expect(byId(finished, 'priorities-completed-leftovers-pri-1')).toHaveLength(0);
+    expect(byId(finished, 'priorities-completed-toggle-pri-1')).toHaveLength(0);
   });
 });
