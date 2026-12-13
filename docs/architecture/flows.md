@@ -499,7 +499,11 @@ checked commit onto the newest default branch, sends the change back to be
 checked again when the default branch's new changes overlap it and a model
 judges they interact (exit 3), runs the before-merge steps from the rebased
 tree, and pushes a fast forward; a push refused because the branch moved is
-another round. CI on the default branch runs again on whatever lands. Only a flow whose start routes on the ship mode reads these
+another round. Once landed it levels the main checkout onto the default
+branch, the frozen edits of a change from that checkout giving way to what
+landed (`levelAfterLand`; ship-checkout.md, The level sweep). A level that
+does not go through is a line in Land's log, never a refusal: the change is
+on main, and the sweep's asks reach whoever holds the checkout. CI on the default branch runs again on whatever lands. Only a flow whose start routes on the ship mode reads these
 files, and it reads only `[ship] mode` and `[line.commands]`, past any other
 key a newer cast wrote; when those cannot be read, that flow refuses to start
 rather than guess. A direct run checks and lands with the check and

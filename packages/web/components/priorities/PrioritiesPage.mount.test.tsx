@@ -26,7 +26,7 @@ const { useInboxStore } = await import("../../store/inboxStore");
 const { default: PrioritiesPage, NoPrioritiesYet } = await import("./PrioritiesPage");
 const { layoutForWidth } = await import("../../lib/priorityList");
 const { withLiveRanks } = await import("../../lib/priorities");
-const { HISTORY, HOUR, NOW, ROWS, block, days, listOf, mount, order, row, seedNeedsYou, sess, states, task, view } = await import("../../test-helpers/prioritiesList");
+const { EVERYONE_PATH, HISTORY, HOUR, NOW, ROWS, block, days, listOf, mount, order, row, seedNeedsYou, sess, states, task, view } = await import("../../test-helpers/prioritiesList");
 
 const doneCount = (b: Element) => b.querySelector("[data-items-done]")?.textContent;
 
@@ -211,7 +211,7 @@ test("a session nested under a Needs You lead still waits on you, as the sidebar
 test("a teammate's priorities follow the viewer's own under their name; each person's past ones fold into one line; finished ones are the timeline's", async () => {
   const theirs = row(20, "A teammate's priority", 1, [task("ct-2001", "Their task", "open", "high")], { mine: false, user_id: "someone-else", owner: "Sam Teammate", person_pos: null, ai_rank: null, rank_source: null });
   const parked = row(7, "A parked idea", null, [task("ct-701", "Think it over", "open", "high")], { status: "set_aside" });
-  const page = await mount(view({ rows: [...ROWS, parked, theirs] }));
+  const page = await mount(view({ rows: [...ROWS, parked, theirs] }), EVERYONE_PATH);
   const { act } = React as any;
   try {
     expect(order(page.container)).toEqual(["pri-1", "pri-2", "pri-3", "pri-4", "pri-5", "pri-20"]);

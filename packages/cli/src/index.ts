@@ -17739,6 +17739,7 @@ work
   .option("-d, --description <text>", stdinText("Description"))
   .option("-t, --type <type>", "Type: task, feature, bug, chore", choiceOption(["task", "feature", "bug", "chore"]), "task")
   .option("-p, --priority <level>", "Priority: urgent, high, medium, low, none (p0 to p3 map to urgent to low)", taskPriorityArg, "medium")
+  .option("--because <words>", "Why it is high or urgent, which an agent must say: for high, the person's words that put it first; for urgent, who is broken in production now")
   .option("--project <ref>", "Project ID, short ID, or title substring")
   .option("--blocked-by <refs>", BLOCKER_REFS_HELP)
   .option("--found-during <task_id>", "The task this was found while working on (default: the task this session is bound to); none to leave it unlinked")
@@ -17799,6 +17800,7 @@ work
         priority: options.priority,
       };
       if (options.description && titles.length === 1) body.description = options.description;
+      if (options.because) body.priority_reason = options.because;
       if (options.human) body.promoted = true;
       if (projectId) body.project_id = projectId;
       Object.assign(body, scope);
@@ -18332,6 +18334,7 @@ work
   .argument("<short_id>", "Task short ID")
   .option("-s, --status <status>", "New status: a category (backlog, open, in_progress, in_review, done, dropped) or one of your team's statuses by name, e.g. today. cancelled means dropped; what a task waits on is cast task dep")
   .option("-p, --priority <level>", "New priority: urgent, high, medium, low, none (p0 to p3 map to urgent to low)", taskPriorityArg)
+  .option("--because <words>", "Why it is high or urgent, which an agent must say: for high, the person's words that put it first; for urgent, who is broken in production now")
   .option("-t, --title <title>", stdinText("New title"))
   .option("-d, --description <text>", stdinText("New description"))
   .option("--assignee <name>", "New assignee")
@@ -18384,6 +18387,7 @@ work
     else if (options.onlyParent) body.subtask_resolution = "only_parent";
     if (options.status) body.status = options.status;
     if (options.priority) body.priority = options.priority;
+    if (options.because) body.priority_reason = options.because;
     if (options.title) body.title = options.title;
     if (options.description !== undefined) body.description = options.description;
     if (options.assignee !== undefined) body.assignee = options.assignee;

@@ -4,7 +4,7 @@
 // that had committed their fix and parked until a spent eval budget rolled
 // over were killed at 90 minutes (2026-10-23). A hand parked on a usage limit
 // or a throttle stops the clock the same way (runner.ts).
-import { waitLabel, type TaskWait } from "@codecast/shared/tasks";
+import { isTerminalTaskStatus, waitLabel, type TaskWait } from "@codecast/shared/tasks";
 
 /** A node's clock that leaves out the time its hand spends parked: from the first poll that finds it parked to the first that does not. */
 export class ParkedClock {
@@ -49,11 +49,18 @@ export class ParkedClock {
   }
 }
 
-/** What a run's task waits on while a wait is open (its first one, in words), else null. */
+/** What a run's task waits on, in words: its first open wait, else its first blocking task not yet closed, else null. */
 export async function taskWaiting(call: (route: string, body: Record<string, any>) => Promise<any>, taskId: string | undefined): Promise<string | null> {
   if (!taskId) return null;
   const task = await call("/cli/work/get", { short_id: taskId });
-  if (!task?.waiting_since) return null;
-  const open = (task.waits ?? []).find((w: TaskWait) => w.state === "waiting");
-  return open ? waitLabel(open) : "a wait";
+  if (task?.waiting_since) {
+    const open = (task.waits ?? []).find((w: TaskWait) => w.state === "waiting");
+    return open ? waitLabel(open) : "a wait";
+  }
+  for (const ref of task?.blocked_by ?? []) {
+    // A blocker that resolves to nothing blocks nothing (shared holdsBack).
+    const blocker = await call("/cli/work/get", { short_id: ref });
+    if (blocker && !isTerminalTaskStatus(blocker.status)) return blocker.short_id ?? ref;
+  }
+  return null;
 }

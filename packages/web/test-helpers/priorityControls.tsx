@@ -46,7 +46,7 @@ export const rows = () => [
 
 /** What the store dispatched since the last reset, in order. */
 export const calls: Array<[string, unknown[]]> = [];
-/** Each test's start: no locks, the dispatch captured, the rows in the store. */
+/** Each test's start: no locks, the dispatch captured, the rows in the store, everyone shown unless a view was chosen. */
 export function resetPriorities() {
   calls.length = 0;
   // The stub dispatch never settles a write's locks (lib/dispatchBinding does), so each test starts with none.
@@ -54,6 +54,8 @@ export function resetPriorities() {
   const st = useInboxStore.getState() as any;
   st._setDispatch(async (action: string, args: unknown[]) => { calls.push([action, args]); return null; });
   st.syncTable("priorities", rows());
+  // A file that never chose a view sees everyone's rows; a view a test chose stays.
+  if (!st.clientState?.ui?.priorities_view) setView(undefined);
 }
 
 /** The list as /priorities draws it, read from the store so each paint shows. */
@@ -98,4 +100,7 @@ export const ranks = () => [...document.querySelectorAll("li[data-priority]")].f
 export async function typeInto(el: HTMLTextAreaElement | HTMLInputElement, text: string) {
   await act(async () => { el.value = text; el.dispatchEvent(new window.Event("input", { bubbles: true })); });
 }
-export const setView = (v: Record<string, unknown> | undefined) => useInboxStore.setState((st: any) => ({ clientState: { ...st.clientState, ui: { ...st.clientState.ui, priorities_view: v } } }));
+/** A view that chose everyone: filters never chosen show only the viewer's own (lib/priorityFilters storedFilters). */
+export const EVERYONE = { filters: { people: [] } };
+/** The viewer's view, everyone shown unless `v` names filters. */
+export const setView = (v: Record<string, unknown> | undefined) => useInboxStore.setState((st: any) => ({ clientState: { ...st.clientState, ui: { ...st.clientState.ui, priorities_view: { ...EVERYONE, ...v } } } }));
