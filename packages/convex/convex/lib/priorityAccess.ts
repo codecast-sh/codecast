@@ -110,7 +110,20 @@ export type Reader = {
    * positionOf) whose sessions nothing else reads; the verdict is the same.
    */
   canRead: (p: Priority, narrow?: boolean) => Promise<boolean>;
-  /** The priority's links as the viewer may see them (refsFor). */
+  /**
+   * Starts the first read each of these priorities' judgments (canRead) will
+   * make, all at once, so judging them in turn waits on none of them. The
+   * widening past that first window spends a shared budget, so it still
+   * happens in the order canRead is asked for.
+   */
+  prefetch: (ps: Priority[]) => void;
+  /** A linked task or plan's row by short id, unjudged, read once a call (refsFor's judgment and the items share it). */
+  linkRow: (kind: PriorityLinkRef["kind"], shortId: string) => Promise<Doc<"tasks"> | Doc<"plans"> | null>;
+  /**
+   * The priority's links as the viewer may see them. Every ref budget
+   * decision is taken before the first read, so calls started in turn (rank
+   * order) spend the budget in that order however their reads interleave.
+   */
   refsFor: (p: Priority) => Promise<PriorityLinkRef[]>;
   /** A ref budget (readerFor `refBudget`) ran out on this priority's links, so some went unjudged. */
   refsCut: (p: Priority) => boolean;
@@ -194,12 +207,27 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget
     for (const c of owners.slice(0, TEAMMATE_SESSIONS)) if (await vis.listedTo(c, ws.teamId)) return true;
     return false;
   };
+  // The judgments that reach the session read (judge, below): a teammate's, in a team, authorized, not awaiting a call's check first.
+  const prefetch = (ps: Priority[]) => {
+    for (const p of ps) {
+      if (String(p.user_id) === String(viewer) || p.needs_rewrite || (p.from_call && p.pass_at === 0)) continue;
+      if (parseWorkspaceKey(p.workspace)?.type !== "team" || !authorizedFor(accessStampFromDoc("priorities", p), String(viewer), held)) continue;
+      // Its result is awaited by canRead; a failure surfaces there.
+      sessionsOf(p, ACCESS_SESSIONS_READ).catch(() => {});
+    }
+  };
   const canRead = (p: Priority, narrow = false) => {
     const key = String(p._id);
     if (!judged.has(key)) judged.set(key, judge(p, narrow ? TEAMMATE_SESSIONS + 1 : ACCESS_SESSIONS_READ));
     return judged.get(key)!;
   };
 
+  const rows = new Map<string, Promise<any>>();
+  const linkRow = (kind: PriorityLinkRef["kind"], shortId: string) => {
+    const key = `${kind}:${shortId}`;
+    if (!rows.has(key)) rows.set(key, ctx.db.query(kind === "task" ? "tasks" : "plans").withIndex("by_short_id", (q: any) => q.eq("short_id", shortId)).first());
+    return rows.get(key)!;
+  };
   // A link shown to a teammate: a task or a plan they can read.
   const shown = new Map<string, Promise<boolean>>();
   let refsLeft = opts.refBudget ?? Infinity;
@@ -214,22 +242,20 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget
       }
       refsLeft--;
       shown.set(key, (async () => {
-        const table = ref.kind === "task" ? "tasks" : "plans";
-        const row = await ctx.db.query(table).withIndex("by_short_id", (q: any) => q.eq("short_id", ref.id)).first();
-        return !!row && authorizedFor(await accessStampFor(ctx, table, row), String(viewer), held);
+        const row = await linkRow(ref.kind, ref.id);
+        return !!row && authorizedFor(await accessStampFor(ctx, ref.kind === "task" ? "tasks" : "plans", row), String(viewer), held);
       })());
     }
     return shown.get(key)!;
   };
   /** The owner sees every link. A teammate sees each task and plan they may read. */
-  const refsFor = async (p: Priority): Promise<PriorityLinkRef[]> => {
+  const refsFor = (p: Priority): Promise<PriorityLinkRef[]> => {
     const refs = refsOf(p);
-    if (String(p.user_id) === String(viewer)) return refs;
-    const out: PriorityLinkRef[] = [];
+    if (String(p.user_id) === String(viewer)) return Promise.resolve(refs);
     const refusedBefore = refused;
-    for (const ref of refs) if (await refShown(ref)) out.push(ref);
+    const verdicts = refs.map(refShown);
     if (refused > refusedBefore) cutIds.add(String(p._id));
-    return out;
+    return Promise.all(verdicts).then((ok) => refs.filter((_, i) => ok[i]));
   };
-  return { viewer, held, vis, sessionsOf, listed, owns, canRead, refsFor, refsCut: (p) => cutIds.has(String(p._id)) };
+  return { viewer, held, vis, sessionsOf, listed, owns, canRead, prefetch, linkRow, refsFor, refsCut: (p) => cutIds.has(String(p._id)) };
 }

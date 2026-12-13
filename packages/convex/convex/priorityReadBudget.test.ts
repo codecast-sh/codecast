@@ -9,7 +9,7 @@ import { DENSE_BUDGET, DOCS_BUDGET, DOCS_CAP, NOW, OWN, counting, world } from "
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
-import { OWN_DONE_LINKED, OWN_LINKED, TEAMMATE_ALL_CAP, TEAMMATE_LINKED, TEAMMATE_PRIORITIES_CAP, TEAMMATE_TOTAL_CAP, listFor, showFor } from "./priorityRead";
+import { OWN_DONE_LINKED, OWN_LINKED, OWN_STASHED_LINKED, TEAMMATE_ALL_CAP, TEAMMATE_LINKED, TEAMMATE_PRIORITIES_CAP, TEAMMATE_TOTAL_CAP, listFor, showFor } from "./priorityRead";
 import { sessionPriorityReader } from "./lib/sessionPriority";
 import { ACCESS_SESSIONS_READ, ACCESS_SESSIONS_WIDE, ACCESS_WIDEN_BUDGET, REF_JUDGE_BUDGET, readerFor } from "./lib/priorityAccess";
 import { isSessionOwner } from "./sessionOwners";
@@ -517,7 +517,7 @@ test("whether a closed session shipped is asked only by show, one indexed read e
   expect(new Set(shown.show.shipped_sessions)).toEqual(closed);
 });
 
-test("a list gives full items to the viewer's newest completed priorities too, after every active one, within the read cap", async () => {
+test("a list gives full items to the viewer's newest stashed and completed priorities too, after every active one, within the read cap", async () => {
   const t = convexTest(schema, allModules);
   const bea = await t.run(async (ctx: any) => {
     const bea = await ctx.db.insert("users", { name: "Bea" });
@@ -532,11 +532,13 @@ test("a list gives full items to the viewer's newest completed priorities too, a
         started_at: NOW, updated_at: NOW, message_count: 1, is_private: false, team_visibility: "full", status: "active", ...fields,
       });
     };
-    const priority = async (status: "active" | "done", at: number) => {
+    const priority = async (status: "active" | "done" | "quiet" | "set_aside", at: number) => {
       const refs = [];
       for (let s = 1; s <= 4; s++) {
         const short_id = `ct-${n++}`;
-        await ctx.db.insert("tasks", { user_id: bea, team_id: team, workspace: ws, short_id, title: short_id, status: status === "done" ? "done" : "open", priority: "high", conversation_ids: [await conv()], created_at: NOW, updated_at: NOW });
+        // A stashed priority's work is still open: two high, two low.
+        const priority = status === "active" || status === "done" || s <= 2 ? "high" : "low";
+        await ctx.db.insert("tasks", { user_id: bea, team_id: team, workspace: ws, short_id, title: short_id, status: status === "done" ? "done" : "open", priority, conversation_ids: [await conv()], created_at: NOW, updated_at: NOW });
         refs.push({ kind: "task", id: short_id, by: "pass" });
       }
       const p = await ctx.db.insert("priorities", {
@@ -547,13 +549,14 @@ test("a list gives full items to the viewer's newest completed priorities too, a
     };
     for (let rank = 1; rank <= OWN_LINKED + 5; rank++) await priority("active", rank);
     for (let i = 1; i <= OWN_DONE_LINKED + 10; i++) await priority("done", 1_000 + i);
+    for (let i = 1; i <= OWN_STASHED_LINKED + 10; i++) await priority(i % 2 ? "quiet" : "set_aside", 2_000 + i);
     return bea;
   });
-  const { list, calls } = await t.run(async (ctx: any) => {
+  const { list, calls, docs } = await t.run(async (ctx: any) => {
     const counted = counting(ctx);
-    return { list: await listFor(counted.ctx, bea, {}), calls: counted.calls() };
+    return { list: await listFor(counted.ctx, bea, {}), calls: counted.calls(), docs: counted.docs() };
   });
-  console.log(`priority list with ${OWN_LINKED + 5} active and ${OWN_DONE_LINKED + 10} completed heavy priorities: ${calls} db calls`);
+  console.log(`priority list with ${OWN_LINKED + 5} active, ${OWN_STASHED_LINKED + 10} stashed and ${OWN_DONE_LINKED + 10} completed heavy priorities: ${calls} db calls, ${docs} documents`);
   const done = list.priorities.filter((r: any) => r.status === "done");
   const full = done.filter((r: any) => !r.items_partial);
   expect(full).toHaveLength(OWN_DONE_LINKED);
@@ -562,7 +565,18 @@ test("a list gives full items to the viewer's newest completed priorities too, a
   expect(new Set(full.map((r: any) => r.short_id))).toEqual(new Set(newest.map((r: any) => r.short_id)));
   for (const r of full) expect(r.items.filter((i: any) => i.kind === "task" && i.critical)).toHaveLength(4);
   expect(list.priorities.filter((r: any) => r.status === "active" && !r.items_partial)).toHaveLength(OWN_LINKED);
+  // The most recently active stashed ones, each with its open tasks, the low-priority ones included.
+  const stashed = list.priorities.filter((r: any) => r.status === "quiet" || r.status === "set_aside");
+  const stashedFull = stashed.filter((r: any) => !r.items_partial);
+  expect(stashedFull).toHaveLength(OWN_STASHED_LINKED);
+  const recent = [...stashed].sort((a: any, b: any) => b.last_active_at - a.last_active_at).slice(0, OWN_STASHED_LINKED);
+  expect(new Set(stashedFull.map((r: any) => r.short_id))).toEqual(new Set(recent.map((r: any) => r.short_id)));
+  for (const r of stashedFull) {
+    const open = r.items.filter((i: any) => i.kind === "task" && i.state !== "done");
+    expect(open.map((i: any) => i.priority).sort()).toEqual(["high", "high", "low", "low"]);
+  }
   expect(calls).toBeLessThan(DOCS_CAP);
+  expect(docs).toBeLessThan(DOCS_CAP);
 });
 
 test("the viewer's own full links go round the workspaces by rank: every workspace's #1, then each #2, and so on", async () => {

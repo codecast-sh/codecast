@@ -38,6 +38,14 @@ export const OWN_LINKED = 40;
  */
 export const OWN_DONE_LINKED = 20;
 export const TEAMMATE_DONE_LINKED = 10;
+/**
+ * The most of the viewer's own, and of teammates', most recently active
+ * stashed priorities (quiet or set aside) one list gives full items, so the
+ * Stashed fold shows the open and low-priority work still on each before
+ * anyone closes it. Judged after every active one, before the completed ones.
+ */
+export const OWN_STASHED_LINKED = 20;
+export const TEAMMATE_STASHED_LINKED = 10;
 /** The most teammates' priorities one list judges in one workspace, the most recently active first (with `all` or a status, TEAMMATE_ALL_CAP across every workspace); past that it says `teammates_truncated`. */
 export const TEAMMATE_PRIORITIES_CAP = 60;
 /**
@@ -98,6 +106,8 @@ export function cliWorkspace(viewer: Id<"users">, args: { team_id?: Id<"teams">;
 export const STATUS_ORDER: Record<PriorityStatus, number> = { active: 0, done: 1, quiet: 2, set_aside: 3, merged: 4 };
 /** What a list shows without a status: everything but merged, read status by status so merged rows are never read. */
 const LISTED_STATUSES: PriorityStatus[] = ["active", "done", "quiet", "set_aside"];
+/** The statuses the page folds under Stashed. */
+const STASHED: PriorityStatus[] = ["quiet", "set_aside"];
 
 /** Its critical path as settleStatus last wrote it (lib/priorityLinks). */
 export function criticalCounts(p: Priority): { critical_done: number; critical_total: number } {
@@ -282,9 +292,9 @@ export function linkReads(ctx: Ctx, r: Reader): LinkReads {
   });
   return {
     conv: convs,
-    task: memo((shortId) => ctx.db.query("tasks").withIndex("by_short_id", (q: any) => q.eq("short_id", shortId)).first()),
+    task: (shortId) => r.linkRow("task", shortId) as Promise<Doc<"tasks"> | null>,
     plan: memo(async (shortId): Promise<ItemPlan | null> => {
-      const plan: Doc<"plans"> | null = await ctx.db.query("plans").withIndex("by_short_id", (q: any) => q.eq("short_id", shortId)).first();
+      const plan = (await r.linkRow("plan", shortId)) as Doc<"plans"> | null;
       if (!plan || !authorizedFor(await accessStampFor(ctx, "plans", plan), String(r.viewer), r.held)) return null;
       return plan;
     }),
@@ -331,12 +341,38 @@ const isLive = (state: PrioritySessionState) => state !== "done" && state !== "k
  * `refs` (a list's rows past its link caps) no task or plan is read.
  */
 async function itemsFor(r: Reader, reads: LinkReads, p: Priority, refs: PriorityLinkRef[] | null, mapped: number, now: number): Promise<PriorityItem[]> {
+  type Through = Pick<PrioritySessionItem, "task" | "task_status" | "task_priority" | "plan">;
+  type Found = { session: Doc<"conversations">; mine: boolean; through?: Through } | { item: PriorityItem } | null;
+  const standsIn = (c: Doc<"conversations"> | null): c is Doc<"conversations"> => !!c && String(c.priority_id ?? "") === String(p._id) && isLive(linkedSessionState(c, now));
+  const asSession = async (c: Doc<"conversations">, through?: Through): Promise<Found> => ({ session: c, mine: await reads.mine(c), through });
+  // Every read starts at once (each is memoized per call); what they found is laid down below in the order this list names them.
+  const found: Found[] = await Promise.all([
+    ...(await r.sessionsOf(p, mapped)).map(async (c): Promise<Found> => ((await listable(reads, c)) ? asSession(c) : null)),
+    ...(refs ?? []).map(async (ref): Promise<Found> => {
+      if (ref.kind === "task") {
+        const t = await reads.task(ref.id);
+        if (t?.workspace !== p.workspace) return null;
+        const owner = await listable(reads, await reads.owner(t));
+        if (standsIn(owner)) return asSession(owner, { task: t.short_id, task_status: t.status, task_priority: t.priority });
+        return { item: { kind: "task", id: String(t._id), short_id: t.short_id, title: t.title, state: taskState(t), last_active_at: roundActive(t.updated_at), status: t.status, priority: t.priority, critical: isCriticalTask(t), created_at: t.created_at, closed_at: t.closed_at ?? null, by: ref.by } };
+      }
+      const plan = await reads.plan(ref.id);
+      if (plan?.workspace !== p.workspace) return null;
+      const current = await listable(reads, plan.current_session_id ? await reads.conv(String(plan.current_session_id)) : null);
+      if (standsIn(current)) return asSession(current, { plan: plan.short_id });
+      return { item: { kind: "plan", id: String(plan._id), short_id: plan.short_id, title: plan.title, state: planState(plan), last_active_at: roundActive(plan.updated_at), status: plan.status, done: plan.progress?.done ?? 0, total: plan.progress?.total ?? plan.task_ids?.length ?? 0, by: ref.by } };
+    }),
+  ]);
   const sessions = new Map<string, PrioritySessionItem>();
-  const addSession = async (c: Doc<"conversations">, through?: Pick<PrioritySessionItem, "task" | "task_status" | "task_priority" | "plan">) => {
+  const others: PriorityItem[] = [];
+  for (const f of found) {
+    if (!f) continue;
+    if ("item" in f) { others.push(f.item); continue; }
+    const c = f.session;
     const id = String(c._id);
     const had = sessions.get(id);
     // A session owns at most one task (conversations.active_task_id), so this only lays a plan onto a task's stand-in, or repeats one.
-    if (had) return void Object.assign(had, through ?? {});
+    if (had) { Object.assign(had, f.through ?? {}); continue; }
     const session_state = linkedSessionState(c, now);
     sessions.set(id, {
       kind: "session",
@@ -346,29 +382,11 @@ async function itemsFor(r: Reader, reads: LinkReads, p: Priority, refs: Priority
       state: itemStateOfSession(session_state),
       session_state,
       last_active_at: roundActive(c.updated_at),
-      mine: await reads.mine(c),
+      mine: f.mine,
       started_by_viewer: String(c.user_id) === String(r.viewer),
       ...(String(c.priority_id ?? "") === String(p._id) && c.priority_set_by === "person" ? { set_by_person: true } : {}),
-      ...through,
+      ...f.through,
     });
-  };
-  for (const c of await r.sessionsOf(p, mapped)) if (await listable(reads, c)) await addSession(c);
-  const standsIn = (c: Doc<"conversations"> | null): c is Doc<"conversations"> => !!c && String(c.priority_id ?? "") === String(p._id) && isLive(linkedSessionState(c, now));
-  const others: PriorityItem[] = [];
-  for (const ref of refs ?? []) {
-    if (ref.kind === "task") {
-      const t = await reads.task(ref.id);
-      if (t?.workspace !== p.workspace) continue;
-      const owner = await listable(reads, await reads.owner(t));
-      if (standsIn(owner)) await addSession(owner, { task: t.short_id, task_status: t.status, task_priority: t.priority });
-      else others.push({ kind: "task", id: String(t._id), short_id: t.short_id, title: t.title, state: taskState(t), last_active_at: roundActive(t.updated_at), status: t.status, priority: t.priority, critical: isCriticalTask(t), created_at: t.created_at, closed_at: t.closed_at ?? null, by: ref.by });
-      continue;
-    }
-    const plan = await reads.plan(ref.id);
-    if (plan?.workspace !== p.workspace) continue;
-    const current = await listable(reads, plan.current_session_id ? await reads.conv(String(plan.current_session_id)) : null);
-    if (standsIn(current)) await addSession(current, { plan: plan.short_id });
-    else others.push({ kind: "plan", id: String(plan._id), short_id: plan.short_id, title: plan.title, state: planState(plan), last_active_at: roundActive(plan.updated_at), status: plan.status, done: plan.progress?.done ?? 0, total: plan.progress?.total ?? plan.task_ids?.length ?? 0, by: ref.by });
   }
   return orderItems([...sessions.values(), ...others]);
 }
@@ -477,6 +495,7 @@ export async function visiblePriorities(ctx: Ctx, r: Reader, workspace: string |
   }
   const candidates = status || all ? newest(everyWorkspace, cap) : fairShare(perWorkspace, TEAMMATE_TOTAL_CAP);
   if (candidates.length < perWorkspace.reduce((n, g) => n + g.length, 0)) truncated = true;
+  r.prefetch(candidates);
   for (const p of candidates) if (await r.canRead(p)) judged.push(p);
   return { rows: [...own, ...judged], own_truncated: ownTruncated, teammates_truncated: truncated };
 }
@@ -507,23 +526,34 @@ export async function listFor(ctx: Ctx, viewer: Id<"users">, args: { workspace?:
     || b.last_active_at - a.last_active_at);
   const byRank = (a: Priority, b: Priority) => at(a) - at(b) || a.workspace.localeCompare(b.workspace) || String(a.user_id).localeCompare(String(b.user_id));
   const linkedOf = (own: boolean, most: number) => rows.filter((p) => isOwner(viewer, p) === own && p.status === "active").sort(byRank).slice(0, most).map((p) => String(p._id));
-  const doneOf = (own: boolean, most: number) => rows.filter((p) => isOwner(viewer, p) === own && p.status === "done").sort((a, b) => (b.done_at ?? b.last_active_at) - (a.done_at ?? a.last_active_at)).slice(0, most).map((p) => String(p._id));
-  const fullLinks = new Set([...linkedOf(true, OWN_LINKED), ...linkedOf(false, TEAMMATE_LINKED), ...doneOf(true, OWN_DONE_LINKED), ...doneOf(false, TEAMMATE_DONE_LINKED)]);
-  // Links judged in rank order (every #1, then each #2), so the ref budget (REF_JUDGE_BUDGET) runs out on the lowest-ranked teammates' priorities.
-  const refsOf = new Map<string, PriorityLinkRef[]>();
-  for (const p of [...rows].sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status] || byRank(a, b))) if (fullLinks.has(String(p._id))) refsOf.set(String(p._id), await r.refsFor(p));
-  const out: PriorityRow[] = [];
+  const newestOf = (own: boolean, statuses: PriorityStatus[], most: number, at: (p: Priority) => number) => rows.filter((p) => isOwner(viewer, p) === own && statuses.includes(p.status)).sort((a, b) => at(b) - at(a)).slice(0, most).map((p) => String(p._id));
+  const doneAt = (p: Priority) => p.done_at ?? p.last_active_at;
+  const activeAt = (p: Priority) => p.last_active_at;
+  const fullLinks = new Set([
+    ...linkedOf(true, OWN_LINKED), ...linkedOf(false, TEAMMATE_LINKED),
+    ...newestOf(true, STASHED, OWN_STASHED_LINKED, activeAt), ...newestOf(false, STASHED, TEAMMATE_STASHED_LINKED, activeAt),
+    ...newestOf(true, ["done"], OWN_DONE_LINKED, doneAt), ...newestOf(false, ["done"], TEAMMATE_DONE_LINKED, doneAt),
+  ]);
+  // Links judged in rank order (active, then stashed, then done; within each every #1, then each #2), so the ref budget (REF_JUDGE_BUDGET) runs out on the lowest-ranked teammates' priorities. refsFor spends the budget as each call starts, so starting them in that order and awaiting them together keeps it.
+  const judgeOrder = (p: Priority) => (p.status === "active" ? 0 : p.status === "done" ? 2 : 1);
+  const refsOf = new Map<string, Promise<PriorityLinkRef[]>>();
+  for (const p of [...rows].sort((a, b) => judgeOrder(a) - judgeOrder(b) || byRank(a, b))) if (fullLinks.has(String(p._id))) refsOf.set(String(p._id), r.refsFor(p));
   const reads = linkReads(ctx, r);
   const now = Date.now();
-  for (const p of rows) {
-    // Full items (its tasks and plans read) for OWN_LINKED of the viewer's own active priorities and TEAMMATE_LINKED teammates' (the read cap), and the newest completed ones (OWN_DONE_LINKED, TEAMMATE_DONE_LINKED); every other row lists the sessions it read already, marked partial so a client never takes them for full ones.
-    const refs = refsOf.get(String(p._id)) ?? null;
-    const items = await itemsFor(r, reads, p, refs, refs ? Math.max(LINK_MAPPED_READ, listRead(viewer, p)) : listRead(viewer, p), now);
-    const row = rowFor(viewer, p, ownerOf(people, p), positions.get(String(p._id)) ?? null, items, await mappedSessions(r, p, listRead(viewer, p)), await correctionPending(ctx, viewer, p), LIST_SESSIONS);
+  // Each row's reads go at once (every read is memoized per call), in the order the list draws them.
+  const out: PriorityRow[] = await Promise.all(rows.map(async (p) => {
+    // Full items (its tasks and plans read) for OWN_LINKED of the viewer's own active priorities and TEAMMATE_LINKED teammates' (the read cap), the newest stashed (OWN_STASHED_LINKED, TEAMMATE_STASHED_LINKED) and completed ones (OWN_DONE_LINKED, TEAMMATE_DONE_LINKED); every other row lists the sessions it read already, marked partial so a client never takes them for full ones.
+    const refs = (await refsOf.get(String(p._id))) ?? null;
+    const [items, mapped, pending] = await Promise.all([
+      itemsFor(r, reads, p, refs, refs ? Math.max(LINK_MAPPED_READ, listRead(viewer, p)) : listRead(viewer, p), now),
+      mappedSessions(r, p, listRead(viewer, p)),
+      correctionPending(ctx, viewer, p),
+    ]);
+    const row = rowFor(viewer, p, ownerOf(people, p), positions.get(String(p._id)) ?? null, items, mapped, pending, LIST_SESSIONS);
     if (!refs) row.items_partial = true;
     if (r.refsCut(p)) row.items_cut = true;
-    out.push(row);
-  }
+    return row;
+  }));
   return { priorities: out, own_truncated, teammates_truncated, ...(args.workspace ? await passTiming(ctx, viewer, args.workspace, Date.now()) : { behind_by_ms: null, next_pass_at: null }) };
 }
 
