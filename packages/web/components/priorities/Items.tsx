@@ -56,7 +56,7 @@ const SMALL = "inline-flex min-h-6 items-center gap-1 rounded px-1 -ml-1 text-me
  * Memoized: its model is the same object while the row has nothing new to
  * draw (hooks/usePriorityModels useRowModels).
  */
-export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, foldDone = true, page = false }: {
+export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, page = false }: {
   model: PriorityModel;
   /** The keyboard focus's key when it is on one of these items. */
   kbFocus?: string;
@@ -102,16 +102,16 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, f
     </button>
   );
   const parts: ReactNode[] = [];
-  if (foldDone && done.length > 0) parts.push(fold("done", doneOpen, () => setDoneOpen((o) => !o), `${done.length} done`, { "data-items-done": "" }));
-  if (foldDone && low.length > 0) parts.push(fold("low", lowOpen, () => setLowOpen((o) => !o), `${low.length} low priority`, { "data-items-low-fold": "" }));
+  if (done.length > 0) parts.push(fold("done", doneOpen, () => setDoneOpen((o) => !o), `${done.length} done`, { "data-items-done": "" }));
+  if (low.length > 0) parts.push(fold("low", lowOpen, () => setLowOpen((o) => !o), `${low.length} low priority`, { "data-items-low-fold": "" }));
   if (cut) parts.push(<Link key="more" data-items-more href={priorityHref(row.short_id)} className={SMALL}>More on its page</Link>);
   return (
     <div data-items>
-      <ul data-items-open>{open.map((i) => line(i))}{!foldDone && done.map((i) => line(i))}</ul>
+      <ul data-items-open>{open.map((i) => line(i))}</ul>
       {parts.length > 0 && <div data-items-fold className="flex flex-wrap items-center gap-x-2 text-meta text-sol-text-dim">{parts}</div>}
       {/* An opened fold's items sit under a rule, in the fold line's order, so they never read as open ones. */}
-      {foldDone && doneOpen && done.length > 0 && <ul data-items-done-list className={FOLDED_LIST}>{done.map((i) => line(i))}</ul>}
-      {foldDone && lowOpen && low.length > 0 && <ul data-items-low className={FOLDED_LIST}>{low.map(quietLine)}</ul>}
+      {doneOpen && done.length > 0 && <ul data-items-done-list className={FOLDED_LIST}>{done.map((i) => line(i))}</ul>}
+      {lowOpen && low.length > 0 && <ul data-items-low className={FOLDED_LIST}>{low.map(quietLine)}</ul>}
     </div>
   );
 });

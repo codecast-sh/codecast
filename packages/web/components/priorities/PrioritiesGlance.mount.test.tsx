@@ -147,9 +147,10 @@ test("ungrouped across workspaces, each line ends flush right in its numbers, wi
     // A row's head: its mark, then its day strip last.
     const end = c.querySelector('[data-priority="pri-3"] [data-head-end]')!;
     expect([...end.children].map((e) => e.hasAttribute("data-head-mark") ? "mark" : e.matches("[data-day-strip], :has([data-day-strip])") ? "strip" : "?")).toEqual(["mark", "strip"]);
-    // An item line: its age last, a session's ⋯ just before it.
-    const line = c.querySelector('li[data-item="jx7nap1"]')!;
-    expect(line.lastElementChild!.hasAttribute("data-item-meta")).toBe(true);
+    // An item line: its age ends the title's line, pushed flush right.
+    const meta = c.querySelector('li[data-item="jx7nap1"] [data-item-meta]')!;
+    expect(meta.parentElement!.lastElementChild).toBe(meta);
+    expect(meta.className).toContain("ml-auto");
     // A completed entry: its mark, then its days last.
     const tail = c.querySelector('[data-timeline-entry="pri-4"] [data-timeline-end]')!;
     expect([...tail.children].map((e) => e.hasAttribute("data-timeline-workspace") ? "mark" : e.hasAttribute("data-timeline-days") ? "days" : "?")).toEqual(["mark", "days"]);

@@ -359,7 +359,7 @@ test("the page draws closed sessions with the done items in its timeline, most r
     // One mark a row, as on the Completed timeline: the line draws none of its own, and under its day heading no age either.
     for (const tag of ["plain", "settled", "shipped"]) {
       expect(line(tag).querySelector("[data-status-mark]")).toBeNull();
-      expect(line(tag).querySelector("[data-item-meta]")).toBeNull();
+      expect(line(tag).querySelector("[data-item-meta]")!.textContent).toBe("");
     }
     // The spine's node says how each ended, never a word: a ✕ for one closed before its work shipped, a check for the others.
     const node = (tag: string) => line(tag).closest("ol > li")!.querySelector("[data-timeline-node]")!.getAttribute("data-timeline-node");
