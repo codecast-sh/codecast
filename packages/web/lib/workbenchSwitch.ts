@@ -1,6 +1,9 @@
 import { useInboxStore, type SavedViewRow } from "../store/inboxStore";
 import { surfaceForPath, type SurfaceKind } from "../store/workspace";
 import type { WorkbenchSnapshot } from "../store/workbench";
+import { countLeaves, leavesOf } from "../store/stageSplit";
+import { isInboxRoute } from "./inboxRouting";
+import { stageRepointLeaves } from "./stage";
 
 // The inbox canonicalizes its URL to /conversation/<id> while a session is
 // open; both are the same surface, and hopping between them would close the
@@ -37,6 +40,20 @@ export function switchToWorkbench(
   pathname?: string | null,
   id?: string,
 ) {
+  const st = useInboxStore.getState();
+  // A stage split into panes is an arrangement of its own (a pinned Priorities
+  // beside the inbox): the layout restores its views into every pane and moves
+  // none of them. Each pane on a view page reopens at its bare address, since
+  // a pane reads its view from its own address while that names one.
+  const layout = st.tabs.find((t) => t.id === st.activeTabId)?.layout;
+  if (countLeaves(layout) > 1) {
+    // The filter evicts against the inbox pane whichever pane has focus, so a
+    // focused Priorities never leaves the inbox on a session the layout hides.
+    const inboxPane = leavesOf(layout).find((l) => isInboxRoute(pathOnly(l.path)));
+    st.applyWorkbench(snap, id, inboxPane ? pathOnly(inboxPane.path) : pathname);
+    if (snap.views || snap.priorities) stageRepointLeaves((p) => (ADDRESS_VIEW_PAGES.has(pathOnly(p)) ? pathOnly(p) : null));
+    return;
+  }
   // Where we LAND is resolved first: the arrangement's filter is applied against
   // the destination's session list, so a layout that changes surface must evict
   // focus using the surface you are arriving on, not the one you are leaving.
@@ -52,3 +69,4 @@ export function switchToWorkbench(
 /** usePriorityFiltersState on /priorities, useTaskUrlState on /tasks, useDecisionView on /decisions,
  *  useActivityView on its two tabs, useRememberedFilters on /deploys and /prompts. */
 const ADDRESS_VIEW_PAGES = new Set(["/priorities", "/tasks", "/decisions", "/team/activity", "/feed", "/deploys", "/prompts"]);
+const pathOnly = (path: string) => path.split(/[?#]/)[0];
