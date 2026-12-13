@@ -173,8 +173,10 @@ test("a follower's change settles on the host: the host's mirrored lock retires 
 });
 
 test("a settle that reaches the host before the follower's mut settles that mut's lock when it lands", () => {
-  st().applyGestureBridge({ kind: "settle", locks: [{ key: `sessions:${S}:owned_by_me`, value: true }], lockIds: ["follower-lock"], sentAt: Date.now(), ts: Date.now() });
-  st().applyReplicatedFields("sessions", { [S]: { owned_by_me: true } }, Date.now() - 5);
+  // One clock reading: the mut was painted 5 ms before the settle was sent, however long the runner takes between the calls.
+  const now = Date.now();
+  st().applyGestureBridge({ kind: "settle", locks: [{ key: `sessions:${S}:owned_by_me`, value: true }], lockIds: ["follower-lock"], sentAt: now, ts: now });
+  st().applyReplicatedFields("sessions", { [S]: { owned_by_me: true } }, now - 5);
   expect(st().pending[`sessions:${S}:owned_by_me`]?.acked).toBe(true);
   push({ owned_by_me: false });
   expect(st().pending[`sessions:${S}:owned_by_me`]).toBeUndefined();
