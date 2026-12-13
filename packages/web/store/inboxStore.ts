@@ -5127,7 +5127,10 @@ export function isUnsentConversation(s: { message_count?: number; last_user_mess
  *  it draws). A role's session never draws under its role's card, so a match
  *  there stands in the card's place instead: a project's session that rides
  *  its role's standing session (which works elsewhere) shows under the project
- *  chip rather than vanishing with that card. */
+ *  chip rather than vanishing with that card. A role's session the person set
+ *  aside (closed, killed, stashed, snoozed) still rides the card, but never
+ *  stands in for it: it would file a closed session in the card's section,
+ *  Decisions included, with nothing waiting on the person. */
 export function chipFilterSection(
   items: readonly InboxSession[],
   subsByParent: ReadonlyMap<string, readonly InboxSession[]>,
@@ -5144,9 +5147,38 @@ export function chipFilterSection(
     if (seen.has(row._id)) return;
     seen.add(row._id);
     if (matches(row) || nestedMatch(row, new Set())) { out.push(row); return; }
-    for (const sub of subsByParent.get(row._id) ?? []) if (isUnderRole(sub)) visit(sub);
+    for (const sub of subsByParent.get(row._id) ?? []) if (isUnderRole(sub) && !sub.inbox_killed_at && !isSessionHidden(sub)) visit(sub);
   };
   for (const s of items) visit(s);
+  return out;
+}
+
+/** The placed active sections, each through chipFilterSection. Decisions
+ *  lists only what asks the person something, so a role session standing in
+ *  for an asking card the chip dropped files where its own placement puts it
+ *  (its own decisions still draw from the queue). The web rail, the keyboard
+ *  walk and the phone all read this, so they agree on every row's section. */
+export type ChipSections = Record<"questions" | "pinned" | "newSessions" | "needsInput" | "done" | "dormant" | "working", InboxSession[]>;
+const STAND_IN_SECTION: Partial<Record<InboxBucket, keyof ChipSections>> = {
+  pinned: "pinned", new: "newSessions", needs_input: "needsInput", done: "done", dormant: "dormant", working: "working",
+};
+export function chipFilterSections(
+  rows: Readonly<ChipSections>,
+  subsByParent: ReadonlyMap<string, readonly InboxSession[]>,
+  matches: (s: InboxSession) => boolean,
+  now = Date.now(),
+): ChipSections {
+  const keep = (items: readonly InboxSession[]) => chipFilterSection(items, subsByParent, matches);
+  const out: ChipSections = {
+    questions: [], pinned: keep(rows.pinned), newSessions: keep(rows.newSessions), needsInput: keep(rows.needsInput),
+    done: keep(rows.done), dormant: keep(rows.dormant), working: keep(rows.working),
+  };
+  const asking = new Set(rows.questions.map((s) => s._id));
+  for (const s of keep(rows.questions)) {
+    if (asking.has(s._id)) { out.questions.push(s); continue; }
+    const section = STAND_IN_SECTION[sessionPlacement(s, now).bucket];
+    if (section) out[section].push(s);
+  }
   return out;
 }
 
@@ -5204,16 +5236,17 @@ export function visualOrderSessions(
     priorityRankOf: opts.priorityRankOf,
   });
   const chipped = (rows: InboxSession[]) => (chipOn ? chipFilterSection(rows, placed.subsByParent, matches) : rows);
+  const f: Readonly<ChipSections> = chipOn ? chipFilterSections(placed, placed.subsByParent, matches) : placed;
   // Needs You splits as the panel draws it: the person's real turns, then the
   // hosted conversations that ended on a stop ("Couldn't finish").
-  const needs = splitHostedStops(chipped(placed.needsInput), (id) => opts.messagesOf?.(id));
+  const needs = splitHostedStops(f.needsInput, (id) => opts.messagesOf?.(id));
   // The status view's order (questions … working, shipping, dormant split as the rail
   // draws it): the chokepoint's own sections, so the walk and the render agree.
-  const [working, shipping, sleeping] = splitDormantWalk(chipped(placed.working), [...chipped(placed.dormant), ...chipped(placed.snoozed)], opts.dormantSplit);
-  const drawnQuestions = orderDrawnQuestions(chipped(placed.questions), opts.decisionOrder);
+  const [working, shipping, sleeping] = splitDormantWalk(f.working, [...f.dormant, ...chipped(placed.snoozed)], opts.dormantSplit);
+  const drawnQuestions = orderDrawnQuestions(f.questions, opts.decisionOrder);
   const sections: Array<[InboxSession[], string]> = [
-    [drawnQuestions ?? chipped(placed.questions), "questions"], [chipped(placed.pinned), "pinned"], [chipped(placed.newSessions), "new"],
-    [needs.asks, "needs_input"], [needs.stopped, "hosted_stopped"], [chipped(placed.done), "done"],
+    [drawnQuestions ?? f.questions, "questions"], [f.pinned, "pinned"], [f.newSessions, "new"],
+    [needs.asks, "needs_input"], [needs.stopped, "hosted_stopped"], [f.done, "done"],
     [working, "working"], [shipping, "shipping"], [sleeping, "dormant"],
   ];
   const result: InboxSession[] = [];
