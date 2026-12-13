@@ -40,6 +40,17 @@ describe("post", () => {
     expect(sent).toEqual([{ url: `https://api.github.com/repos/${REPO}/statuses/${SHA}`, body: { state: "success", description: "union-ci passed", context: "codecast/union-ci", target_url: `https://codecast.sh/ci/${REPO}/${SHA}` } }]);
   });
 
+  test("a cached token minted before the write permission was granted is replaced by a fresh one, and the post goes out", async () => {
+    const mints: any[] = [];
+    const ctx = {
+      runQuery: async (_fn: unknown, q: any) => ("user_id" in q ? { installation_id: 7 } : row()),
+      runAction: async (_fn: unknown, a: any) => { mints.push(a); return { token: "ghs_test", permissions: { statuses: a.fresh ? "write" : "read" } }; },
+    } as any;
+    globalThis.fetch = (async () => new Response("{}", { status: 201 })) as any;
+    expect(await (post as any)._handler(ctx, args)).toEqual({ posted: true, state: "success" });
+    expect(mints).toEqual([{ installation_id: 7 }, { installation_id: 7, fresh: true }]);
+  });
+
   test("an App without statuses: write posts nothing and says why", async () => {
     globalThis.fetch = (async () => { throw new Error("no request expected"); }) as any;
     const r = await (post as any)._handler(ctxWith(row(), { statuses: "read" }), args);

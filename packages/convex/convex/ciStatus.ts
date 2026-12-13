@@ -60,7 +60,10 @@ export const post = internalAction({
 
 /** Mint the installation's token and post `status` on the commit, linking the commit's CI page. */
 async function sendStatus(ctx: any, installationId: number, repository: string, sha: string, status: CommitStatus): Promise<{ posted: boolean; reason?: string; state?: string }> {
-  const minted: { token: string; permissions?: Record<string, string> } = await ctx.runAction(internal.githubApp.getInstallationToken, { installation_id: installationId });
+  let minted: { token: string; permissions?: Record<string, string> } = await ctx.runAction(internal.githubApp.getInstallationToken, { installation_id: installationId });
+  // A cached token keeps the permissions it was minted with: one refused on statuses asks GitHub once more, so a write
+  // permission granted since the mint posts now rather than when the cached token expires.
+  if (statusesRefusal(minted.permissions)) minted = await ctx.runAction(internal.githubApp.getInstallationToken, { installation_id: installationId, fresh: true });
   const refusal = statusesRefusal(minted.permissions);
   if (refusal) return { posted: false, reason: refusal };
   const target_url = `${siteUrl()}/ci/${repository}/${sha}`;

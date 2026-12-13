@@ -146,6 +146,11 @@ export const getInstallationToken = internalAction({
      * host asks for the repository git named, so that is all it gets.
      */
     repository: v.optional(v.string()),
+    /**
+     * Mint a new token even when a cached one is still good: a cached token keeps the permissions it was minted
+     * with, so a caller refused by those (a permission the installation was granted since) asks once for a fresh one.
+     */
+    fresh: v.optional(v.boolean()),
   },
   handler: async (ctx, args): Promise<{ token: string; expires_at: number; permissions?: Record<string, string> }> => {
     // Scoped tokens are cached apart from the installation-wide one: same
@@ -154,7 +159,7 @@ export const getInstallationToken = internalAction({
     const repository = parseOwnerRepo(args.repository) ?? undefined;
     const name = mintRepositoryName(args.repository);
     if (args.repository && !name) throw new Error(`Not an owner/name repository: ${args.repository}`);
-    const cachedToken = await ctx.runQuery(internal.githubApp.getCachedToken, {
+    const cachedToken = args.fresh ? null : await ctx.runQuery(internal.githubApp.getCachedToken, {
       installation_id: args.installation_id,
       ...(repository ? { repository } : {}),
     });
