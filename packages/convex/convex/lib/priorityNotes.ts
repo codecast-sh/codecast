@@ -17,13 +17,13 @@ export type PriorityNoteSource =
 export const PRIORITY_NOTE_TEXT_MAX = 4000;
 export const PRIORITY_NOTE_LINE_MAX = 1000;
 
-/** The owner's latest line typed into a session (user_sends), or undefined when they typed none there. */
+/** The owner's latest line typed into a session (user_sends; a decision option they clicked is not typed), or undefined when they typed none there. */
 async function latestLineFrom(ctx: { db: any }, conversationId: Id<"conversations">, owner: Id<"users">): Promise<string | undefined> {
   const send: Doc<"user_sends"> | null = await ctx.db
     .query("user_sends")
     .withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conversationId))
     .order("desc")
-    .filter((q: any) => q.eq(q.field("user_id"), owner))
+    .filter((q: any) => q.and(q.eq(q.field("user_id"), owner), q.neq(q.field("decision.picked"), true)))
     .first();
   return send?.text.slice(0, PRIORITY_NOTE_LINE_MAX);
 }
