@@ -55,7 +55,7 @@ import {
 import { afterCommit, freezeTable, rekeyUndoIds, sameShape, withoutUndo } from "@platform/engine";
 import { isAckSettledLockKey } from "./ackSettledLocks";
 import { adoptWorkspaceSnapshot, createWorkspace, serializeWorkspace, hydrateWorkspace, autoAllowed as wsAutoAllowedPure, isSessionRailOpen, isCommentRailOpen, SESSION_LIST_PANE, TERMINAL_PANE, type PersistedWorkspace, showPane, hidePane, togglePane, setPresentation as wsSetPresentationPure, setSize as wsSetSizePure, type WorkspaceState, type SlotId, type Pane, type Presentation } from "./workspace";
-import { applyWorkbench as applyWorkbenchPure, captureViews, captureWorkbench, chipFilterOf, resolveWorkbenchFilter, snapshotViews, type WorkbenchSnapshot } from "./workbench";
+import { applyWorkbench as applyWorkbenchPure, captureStage, captureViews, captureWorkbench, chipFilterOf, resolveWorkbenchFilter, snapshotViews, type WorkbenchSnapshot } from "./workbench";
 import { declareViewNav, freshHomeLaunchPending, hasViewNavigated, recordNavEvent, settleFreshHomeLaunch, type ViewNavSource } from "./viewNav";
 import { applySyncTable, applySyncRecord, applySyncPatch, applyShapeLocks, noteAckedLock, type PendingEntry } from "./syncProtocol";
 import { syncTransaction } from "./syncTransaction";
@@ -16238,6 +16238,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       filter: chipFilterOf(st),
       navSections: st.clientState.ui?.nav_sections,
       views: captureViews(st.clientState.ui),
+      stage: captureStage(st.tabs.find((t: AppTab) => t.id === st.activeTabId)?.layout),
     });
     return st.createSavedView({ name, page: "workspace", prefs: snap });
   },
@@ -16253,6 +16254,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       filter: chipFilterOf(st),
       navSections: st.clientState.ui?.nav_sections,
       views: captureViews(st.clientState.ui),
+      stage: captureStage(st.tabs.find((t: AppTab) => t.id === st.activeTabId)?.layout),
     });
     st.updateSavedView(id, { prefs: snap });
   },

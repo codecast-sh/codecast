@@ -227,6 +227,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/workbench.ts:MAY_FAIL_TO_MATERIALIZE": CONSTANT,
   "store/workspace.ts:PERSISTABLE_KINDS": CONSTANT,
   "store/workbench.ts:VIEW_KEYS": CONSTANT,
+  "store/workbench.ts:ADDRESS_VIEW_PAGES": CONSTANT,
 
   // hooks/
   "hooks/useSplitQuery.ts:held": { shared: "split-query transport cache, filled only by React feeders and recovery polls; the sim mounts neither" },

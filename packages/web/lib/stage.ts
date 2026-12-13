@@ -16,6 +16,8 @@ import {
   holdsPin,
   MAX_STAGE_LEAVES,
   leavesOf,
+  newLeafId,
+  sanitizeLayout,
   seedLeafId,
   type DropZone,
   type SplitEdge,
@@ -287,6 +289,50 @@ export function stageRepointLeaves(to: (path: string) => string | null) {
     const next = to(leaf.path);
     if (next && next !== leaf.path) useInboxStore.getState().stageSetLeafPath(leaf.id, next);
   }
+  syncUrl();
+}
+
+/** Lay the active tab's stage out as a layout saved it (store/workbench
+ *  captureStage): a split, each pane's page, place, width and pin; or null,
+ *  one pane, which keeps the focused one. A pane that sits where the saved one
+ *  does, on the same page, keeps its id and address, so it neither remounts
+ *  nor loses the conversation it shows. Focus stays on the page it was on
+ *  when the new stage still has it. */
+export function stageRestore(saved: StageNode | null) {
+  const st = useInboxStore.getState();
+  const tab = activeTab();
+  if (!tab) return;
+  if (!saved) {
+    if (!tab.layout) return;
+    for (const leaf of leavesOf(tab.layout)) if (leaf.id !== tab.focusedLeafId) useInboxStore.getState().stageCloseLeaf(leaf.id);
+    syncUrl();
+    return;
+  }
+  const clean = sanitizeLayout(saved, (p) => !isNonTabRoute(p));
+  if (!clean || countLeaves(clean) < 2) return;
+  // A plain tab is drawn as one leaf under its seed id. Each saved pane takes
+  // the first unused live pane on its page; a split keeps its id where the
+  // live one has the same shape at the same place.
+  const live: StageNode = tab.layout ?? { type: "leaf", id: seedLeafId(tab.id), path: tab.path };
+  const pool = leavesOf(live);
+  const fit = (n: StageNode, was: StageNode | undefined): StageNode => {
+    if (n.type === "split") {
+      const same = was?.type === "split" && was.dir === n.dir && was.children.length === n.children.length;
+      return { ...n, id: same ? was.id : newLeafId(), children: n.children.map((c, i) => fit(c, same ? was.children[i] : undefined)) };
+    }
+    const at = pool.findIndex((l) => pathnameOf(l.path) === pathnameOf(n.path));
+    if (at < 0) return { ...n, id: newLeafId() };
+    const [match] = pool.splice(at, 1);
+    return { ...n, id: match.id, path: match.path };
+  };
+  const layout = fit(clean, live);
+  const leaves = leavesOf(layout);
+  const wasFocused = tab.layout ? findLeaf(tab.layout, tab.focusedLeafId ?? "") : { path: tab.path };
+  const focused = (tab.focusedLeafId ? findLeaf(layout, tab.focusedLeafId) : null)
+    ?? (wasFocused && leaves.find((l) => pathnameOf(l.path) === pathnameOf(wasFocused.path)))
+    ?? leaves.find((l) => !holdsPin(l))
+    ?? leaves[0];
+  st.updateTab(tab.id, { layout, focusedLeafId: focused.id, path: focused.path });
   syncUrl();
 }
 

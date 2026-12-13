@@ -22,6 +22,7 @@
 
 import { sameFilterTerms } from "../lib/inboxViewHistory";
 import { chipBucketFilters, chipProjectFilters, type BucketFilterTerm, type ChipFilterFields, type ProjectFilterTerm } from "./filterTerms";
+import { countLeaves, type StageNode } from "./stageSplit";
 import {
   SLOT_IDS,
   NAV_PANE,
@@ -134,6 +135,10 @@ export type WorkbenchSnapshot = {
   views?: Record<string, unknown>;
   /** Saves from one day before `views`: the priorities view alone. */
   priorities?: Record<string, unknown>;
+  /** The stage's panes (captureStage): a split, each pane's page, place,
+   *  width and pin; null = one pane. Absent = a save from before panes rode,
+   *  which leaves the stage as it is. */
+  stage?: StageNode | null;
   slots: Partial<Record<SlotId, WorkbenchSlot>>;
 };
 
@@ -159,7 +164,7 @@ function occupantOf(pane: Pane | null): WorkbenchOccupant {
 /** The current chrome, in full — every slot, zen, the surface and the chip. */
 export function captureWorkbench(
   ws: WorkspaceState,
-  opts?: { zen?: boolean; path?: string; filter?: WorkbenchFilter; navSections?: Record<string, boolean>; views?: Record<string, unknown> },
+  opts?: { zen?: boolean; path?: string; filter?: WorkbenchFilter; navSections?: Record<string, boolean>; views?: Record<string, unknown>; stage?: StageNode | null },
 ): WorkbenchSnapshot {
   const slots: Partial<Record<SlotId, WorkbenchSlot>> = {};
   for (const id of SLOT_IDS) {
@@ -174,8 +179,29 @@ export function captureWorkbench(
     // An empty pin bag is the same as none — don't grow every snapshot a {}.
     navSections: navSections && Object.keys(navSections).length ? { ...navSections } : undefined,
     views: opts?.views ? { ...opts.views } : undefined,
+    ...(opts?.stage !== undefined ? { stage: opts.stage } : {}),
     slots,
   };
+}
+
+/** Pages that read their view from the address while it names one:
+ *  usePriorityFiltersState on /priorities, useTaskUrlState on /tasks,
+ *  useDecisionView on /decisions, useActivityView on its two tabs,
+ *  useRememberedFilters on /deploys and /prompts. */
+export const ADDRESS_VIEW_PAGES: ReadonlySet<string> = new Set(["/priorities", "/tasks", "/decisions", "/team/activity", "/feed", "/deploys", "/prompts"]);
+export const pathOnly = (path: string) => path.split(/[?#]/)[0];
+
+/** A split stage as a layout keeps it, or null for one pane. A view page and
+ *  the inbox are kept at their bare address: the view rides `views`, and the
+ *  conversation open in the inbox is the moment's, not the layout's. */
+export function captureStage(layout: StageNode | null | undefined): StageNode | null {
+  if (!layout || countLeaves(layout) <= 1) return null;
+  const keep = (n: StageNode): StageNode => {
+    if (n.type === "split") return { ...n, children: n.children.map(keep), sizes: [...n.sizes] };
+    const page = pathOnly(n.path);
+    return { ...n, path: ADDRESS_VIEW_PAGES.has(page) || page === "/inbox" ? page : n.path };
+  };
+  return keep(layout);
 }
 
 /** The panel's live filter in snapshot form, every term on both axes, or
