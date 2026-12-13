@@ -4,7 +4,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import { CHECKOUT_PATHS_MAX, levelAskClientId, LEVEL_STUCK_FILE_MS, type CheckoutLevel, type CheckoutTold } from "@codecast/shared/contracts/checkouts";
-import { conflictGroups, dirtyPaths, groupUncommitted, LEVEL_SEND_BACKOFF_MAX_MS, levelSendBackoffMs, loadCheckoutState, nextLevel, reportCheckouts, tellWriters } from "./checkoutReport.js";
+import { conflictGroups, dirtyPaths, groupUncommitted, LEVEL_OWNER_MS, LEVEL_SEND_BACKOFF_MAX_MS, levelSendBackoffMs, loadCheckoutState, nextLevel, reportCheckouts, tellWriters } from "./checkoutReport.js";
+import { parseRunCommand, RUN_OPTIONS } from "@codecast/shared/contracts/commandRun";
 import type { SessionEdits } from "./attribute.js";
 import type { LevelResult } from "./level.js";
 import { updateSyncRecord } from "../syncLedger.js";
@@ -277,6 +278,58 @@ describe("reporting a machine's checkouts", () => {
     await reportCheckouts([refused(root, ["a.ts"])], { ...deps, now: 1 });
     await reportCheckouts([refused(root, ["a.ts"])], { ...deps, now: 2 + LEVEL_STUCK_FILE_MS });
     expect(posts.filter((p) => p !== "/cli/checkouts/report")).toEqual([]);
+  });
+
+  test("held past an hour, the checkout's person gets one card whose Yes starts an agent there; a card that failed to post is asked again later", async () => {
+    const root = repo();
+    const head = sh(root, "rev-parse", "HEAD");
+    fs.writeFileSync(path.join(root, "a.ts"), "edited a.ts\n");
+    const transcript = path.join(configDir, "owner-writer.jsonl");
+    fs.writeFileSync(transcript, JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), cwd: root, message: { role: "assistant", content: [{ type: "tool_use", name: "Edit", input: { file_path: path.join(root, "a.ts") } }] } }) + "\n");
+    updateSyncRecord(transcript, { conversationId: "conv_owner_writer" });
+    const cards: any[] = [];
+    let refuse = true;
+    const deps = {
+      post: async (p: string, b: any) => {
+        if (p !== "/cli/decide") return {};
+        if (refuse) { refuse = false; throw new Error("the server is down"); }
+        cards.push(structuredClone(b));
+        return { id: "row1", short_id: "sd-1" };
+      },
+      sendBrief: async () => "sent" as const,
+      deviceId: "dev-9", repositoryOf: () => "acme/app", stateFile: path.join(configDir, "state-9.json"), host: "laptop", askDir: configDir,
+    };
+    const outcome = refused(root, ["a.ts"], undefined, head);
+    const t0 = Date.now() - LEVEL_OWNER_MS - 2 * MIN;
+    await reportCheckouts([outcome], { ...deps, now: t0 });
+    // Past the writers' grace but inside the hour: the writer hears, the person does not.
+    await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_STUCK_FILE_MS + MIN });
+    expect(cards).toEqual([]);
+
+    // Past the hour the first post fails, and it is not tried again inside its backoff.
+    await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_OWNER_MS });
+    await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_OWNER_MS + MIN / 2 });
+    expect(cards).toEqual([]);
+    await reportCheckouts([outcome], { ...deps, now: t0 + LEVEL_OWNER_MS + 2 * MIN });
+    expect(cards).toHaveLength(1);
+    const card = cards[0];
+    expect(card.session_id).toBe("owner-writer");
+    expect(card.question).toBe("Your app checkout on laptop has been stuck behind main for an hour. Start an agent there to clear the file holding it?");
+    expect(card.context_md).toContain("- `a.ts`");
+    expect(card.options.map((o: { label: string }) => o.label)).toEqual(RUN_OPTIONS.map((o) => o.label));
+    expect(card.blocking).toBe(true);
+    // The Yes runs one cast command: an agent started in the checkout, briefed with the held files' list.
+    const parsed = parseRunCommand(card.run);
+    expect("argv" in parsed && parsed.argv.slice(0, 4)).toEqual(["spawn", "-C", root, "--"]);
+    const brief = "argv" in parsed ? parsed.argv[4] : "";
+    expect(brief).toContain(`cast land level --checkout ${root}`);
+    expect(brief).toContain("save the edit first");
+    const list = brief.match(/all listed in (\S+)\)/)?.[1] ?? "";
+    expect(fs.readFileSync(list, "utf-8")).toBe("a.ts\n");
+
+    // Once an episode.
+    await reportCheckouts([outcome], { ...deps, now: t0 + 2 * LEVEL_OWNER_MS });
+    expect(cards).toHaveLength(1);
   });
 
   test("past the grace, each writer gets one machine-wake brief about its own files with their merge files, the rest one finding; a failed send is asked again with the same client id", async () => {
