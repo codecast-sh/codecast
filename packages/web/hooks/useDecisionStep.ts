@@ -16,9 +16,9 @@ function useQueueOrder(): string[] {
   return useMemo(() => queue.map((q) => (q.decisionId ? q.shortId ?? q.decisionId : `${SESSION_REF}${q.conversationId}`)), [queue]);
 }
 
-// Where this decision sits in the set the address names, else the queue the
-// sidebar counts, else the Decisions list's order (a team or answered one),
-// so the page always has a way through and its count is the badge's. A
+// Where this decision sits in the set the address names, else the Decisions
+// list beside it (so next is the row under it there), else the queue the
+// sidebar counts, so the page always has a way through. A
 // decision answered off its set keeps its slot, so next is the one that slid
 // into it. Call it once per page, from before the answer, so the slot is
 // known when the decision leaves the set.

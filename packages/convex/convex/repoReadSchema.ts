@@ -35,5 +35,8 @@ export const repoReadTables = {
     updated_at: v.number(),
   })
     .index("by_key", ["repository", "kind", "ref", "path"])
-    .index("by_repository", ["repository"]),
+    // Failed rows stay (the page reads their reason), so a repository can hold
+    // tens of thousands of them; the daemons' subscription reads only the
+    // pending ones for their own team.
+    .index("by_repository_status_team", ["repository", "status", "team_id"]),
 };

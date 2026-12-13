@@ -36,6 +36,16 @@ test("anything but one cast command is refused", () => {
   }
 });
 
+test("given the cast verbs, a line that is not a cast command is refused at ask time", () => {
+  const verbs = new Set(["role", "vault"]);
+  // jx72n07:1269: `gh pr merge 5202 --squash` ran on Yes as `cast gh …` and failed.
+  for (const line of ["gh pr merge 5202 --squash", "cast gh pr merge 5202", "git push"]) {
+    const r = parseRunCommand(line, verbs);
+    expect("error" in r && r.error).toContain("is not one");
+  }
+  expect(parseRunCommand("cast role ls", verbs)).toEqual({ argv: ["role", "ls"] });
+});
+
 test("only Run on a run card, or Approve on an Ask first card, is a person's act", () => {
   const run = { run: { argv: ["x"], state: "waiting" }, options: RUN_OPTIONS };
   expect(approvesCommandRun(run, 0)).toBe(true);

@@ -71,7 +71,22 @@ const targetValidator = v.object({
   workflow: v.optional(v.string()),
   rollback_inputs: v.optional(v.record(v.string(), v.string())),
   ci_workflow: v.optional(v.string()),
+  machine: v.optional(v.string()),
 });
+
+/**
+ * Where a published target runs. Every checkout's publish carries all of a repository's targets from its own machine,
+ * so a target pinned to one machine (`machine`, as a device id or its prefix) moves only with a publish from that
+ * machine. A publish from anywhere else keeps the pin, even one by an older cast that drops the key, and keeps the
+ * target where it is only when it already runs on its machine; otherwise nothing runs it until its machine publishes.
+ * A publish from the pinned machine sets the pin as its file says, so removing the key there unpins it.
+ */
+export function placeTarget(declared: string | undefined, row: { machine?: string; device_id?: string; root?: string } | undefined, publisher: { device_id?: string; root?: string }): { machine?: string; device_id?: string; root?: string } {
+  const pin = declared ?? row?.machine;
+  const on = (device: string | undefined) => !!pin && !!device && device.startsWith(pin);
+  if (!pin || on(publisher.device_id)) return { machine: declared, device_id: publisher.device_id, root: publisher.root };
+  return on(row?.device_id) ? { machine: pin, device_id: row!.device_id, root: row!.root } : { machine: pin };
+}
 
 /** The team a CLI call means: the one it names (a member), else the repository's (deployTeamFor). */
 export async function teamFor(ctx: any, userId: Id<"users">, repository: string, teamId?: Id<"teams">): Promise<Id<"teams">> {
@@ -121,6 +136,8 @@ export const publish = mutation({
       if (t.workflow && args.targets.some((o) => o !== t && o.workflow === t.workflow)) throw new Error(`target ${name}: workflow ${t.workflow} is named by another target; a run of it is one deploy of one target`);
       const readerRefusal = t.live.kind === "json" ? liveReaderUrlRefusal(t.live.url) : null;
       if (readerRefusal) throw new Error(`target ${name}: ${readerRefusal}`);
+      const row = existing.find((r) => r.name === name);
+      const placed = t.runs === "here" ? placeTarget(t.machine, row, { device_id: args.device_id, root: args.root }) : { device_id: args.device_id, root: args.root };
       const fields = {
         command: t.command,
         runs: t.runs,
@@ -133,10 +150,10 @@ export const publish = mutation({
         workflow: t.workflow,
         rollback_inputs: t.rollback_inputs,
         ci_workflow: t.ci_workflow,
-        device_id: args.device_id,
-        root: args.root,
+        machine: placed.machine,
+        device_id: placed.device_id,
+        root: placed.root,
       };
-      const row = existing.find((r) => r.name === name);
       if (row) {
         const changed = JSON.stringify(Object.entries(fields).map(([k, val]) => [k, (row as any)[k]])) !== JSON.stringify(Object.entries(fields).map(([k, val]) => [k, val])) || !!row.retired_at;
         // A changed reader reads afresh.
