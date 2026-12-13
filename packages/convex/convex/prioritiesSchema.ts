@@ -17,7 +17,8 @@ const _contractMatchesStatus: Infer<typeof threadStateStatus> = "" as ThreadStat
 void _statusMatchesContract;
 void _contractMatchesStatus;
 
-const setBy = v.union(v.literal("pass"), v.literal("person"));
+// "session": the priority's own session (shared/contracts/priorities PrioritySetBy), held like the person's.
+const setBy = v.union(v.literal("pass"), v.literal("person"), v.literal("session"));
 
 const priorityRef = v.object({
   kind: v.union(v.literal("task"), v.literal("session"), v.literal("pr"), v.literal("commit")),
@@ -69,7 +70,7 @@ export const priorityTables = {
     summary: v.string(),
     status: v.union(v.literal("active"), v.literal("done"), v.literal("quiet"), v.literal("set_aside"), v.literal("merged")),
     merged_into: v.optional(v.id("priorities")),
-    /** "person" when the person marked it done or merged it: the pass never changes its status. */
+    /** "person" when the person marked it done or merged it, "session" when its priority session marked it done: the pass and its path never change its status. */
     status_set_by: v.optional(setBy),
     /**
      * Rank is relative (shared/contracts/priorities effectivePriorityOrder):
@@ -99,8 +100,14 @@ export const priorityTables = {
     snoozed_until: v.optional(v.number()),
     /** The person hid it from the Completed timeline. */
     archived: v.optional(v.boolean()),
-    /** The last pass that wrote it; 0 for one a person created that no pass has written yet. */
-    pass_at: v.number(),
+    /** The last write of its words by the pass or its priority session; 0 for one a person created that neither has written yet. Read through priorityWrittenAt, which falls back to `pass_at`. */
+    written_at: v.optional(v.number()),
+    /** `written_at` under its old name, on rows written before the rename: read only as its fallback. */
+    pass_at: v.optional(v.number()),
+    /** Its priority session (a conversation): the long-running session that owns it. Unset until one is started. */
+    session_id: v.optional(v.id("conversations")),
+    /** Its spine plan: the plan whose goal is its done condition and whose steps are its critical path. */
+    plan_id: v.optional(v.id("plans")),
     /** How many sessions it holds (conversations.priority_id), kept by the pass as it maps them. */
     session_count: v.optional(v.number()),
     /** The count passed SESSION_COUNT_CAP: it is kept by the moves, not counted. */
@@ -236,6 +243,26 @@ export const priorityTables = {
   })
     // A team's deletion (lib/deletionPlans) reaches its rows by workspace.
     .index("by_workspace", ["workspace"]),
+
+  // A note to a priority's session (lib/priorityNotes), the one channel every
+  // caller uses to tell a priority something: the person's own sessions, the
+  // call listener, and settleStatus. The session reads them at its next look;
+  // `wake` asks it to look now. `owner` is the priority's owner, and notes are
+  // theirs alone. `source_line` is stamped by the server, never the caller:
+  // the source session's latest line from the person, or the call line.
+  priority_notes: defineTable({
+    priority_id: v.id("priorities"),
+    owner: v.id("users"),
+    text: v.string(),
+    wake: v.boolean(),
+    source_conversation_id: v.optional(v.id("conversations")),
+    source_line: v.optional(v.string()),
+    source_kind: v.union(v.literal("session"), v.literal("listener"), v.literal("settle")),
+    created_at: v.number(),
+  })
+    .index("by_priority_created", ["priority_id", "created_at"])
+    // An account's deletion reaches its notes by owner (accountDelete).
+    .index("by_owner_created", ["owner", "created_at"]),
 
   // What the person told the pass about one of their priorities, in their
   // words. Every later pass in its workspace reads
