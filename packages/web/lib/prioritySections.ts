@@ -181,6 +181,10 @@ export function pageControls(rows: readonly PriorityRow[], opts: SectionOptions 
   };
 }
 
+/** Faces only tell people apart: shown when a teammate's priority is on the page and the person filter does not pick one person. */
+export const showsFaces = (controls: Pick<PageControls, "showGroupBy">, filters: Pick<PriorityFilters, "people">): boolean =>
+  controls.showGroupBy && filters.people.length !== 1;
+
 /** The header count: everyone's open priorities in the sections shown. */
 export function visibleCount(rows: readonly PriorityRow[], hidden: readonly string[]): number {
   return shownRows(rows, hidden).filter(isOpen).length;
@@ -220,8 +224,9 @@ const personKey = (userId: string) => `person:${userId}`;
 /**
  * buildSections' layout as items: `headings` (more than one workspace shown,
  * pageControls showSectionHeadings) gives each workspace its heading,
- * `people` (a teammate is on the page, showGroupBy) labels each person inside
- * one. Person then workspace always draws both.
+ * `people` (more than one person on the page) labels each person inside one,
+ * and in Workspace or None grouping puts each row's owner face after its rank.
+ * Person then workspace always draws both.
  */
 export function sectionItems(sections: Sections, { headings, people }: { headings: boolean; people: boolean }): SectionItem[] {
   const out: SectionItem[] = [];
@@ -234,12 +239,12 @@ export function sectionItems(sections: Sections, { headings, people }: { heading
   };
   const faceOf = (rows: readonly PriorityRow[]): HeadingMark => (rows[0] ? { face: rows[0] } : null);
   if (sections.groupBy === "none") {
-    for (const s of sections.sections) group("all", [], s.active.map((x) => x.row), s.sleeping, s.past, true);
+    for (const s of sections.sections) group("all", [], s.active.map((x) => x.row), s.sleeping, s.past, people);
   } else if (sections.groupBy === "workspace") {
     for (const s of sections.sections) {
       const key = wsKey(s.key);
       if (headings) heading(key, "section", { workspace: s.key }, s.name, s.active.length);
-      group(key, headings ? [key] : [], s.active.map((x) => x.row), s.sleeping, s.past, true);
+      group(key, headings ? [key] : [], s.active.map((x) => x.row), s.sleeping, s.past, people);
     }
   } else if (sections.groupBy === "person_workspace") {
     for (const p of sections.sections) {

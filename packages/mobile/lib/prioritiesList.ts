@@ -2,14 +2,14 @@
 // screen, app/priority/[id].tsx) say and offer, as pure functions over web's
 // models (lib/priorityList), so they are tested without React Native: each
 // item line's native route and the words after its title, the "4 done, 6 low
-// priority" fold and "N more", the ten-day bars, the owner's ⋯ menus as sheet rows whose
+// priority" fold, the ten-day bars, the owner's ⋯ menus as sheet rows whose
 // presses are web's writes (lib/priorityWrites), what a row says under its
 // title (when a sleeping one wakes, where a past one stands), the list's
 // filters and sort (web lib/priorityFilters) as the pref keeps them and the
 // Filter and Sort sheets offer them, and the Completed timeline's bars (web
 // lib/priorityTimeline completedTimeline holds the rest).
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
-import { ageLabel, itemAgeAt, itemTitle, sessionRowStatus, shownItems, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
+import { ageLabel, itemAgeAt, itemTitle, sessionRowStatus, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { pastBadge, rankProvenance, snoozePresets, wakesLabel, type PriorityWrites } from '@codecast/web/lib/priorities';
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from '@codecast/web/lib/prioritySections';
 import {
@@ -60,19 +60,16 @@ export function itemLabel(item: ItemLine, title: string, now: number): string {
 }
 
 /**
- * What a priority's item list draws on the list (web Items ItemList): its
- * open sessions, plans and critical tasks (every session that needs you,
- * then the rest to LIST_ITEMS, web shownItems; then "N more" to its
- * screen), then one fold line, "4 done, 6 low priority", whose counts
+ * What a priority's item list draws on the list (web Items ItemList): every
+ * open session, plan and critical task (the critical path is never cut),
+ * then one fold line, "4 done, 6 low priority", whose counts
  * open the done items and the low-priority tasks in place; for a row whose
  * items the list read only in part (items_cut, items_partial) a way to
  * its screen; with nothing at all, "Its items are on its screen" for a cut
  * row, else "Nothing linked yet".
  */
 export type ItemFold = {
-  shown: readonly ItemLine[];
-  /** Open items past the limit: "N more", opening the priority's screen. */
-  more: number;
+  open: readonly ItemLine[];
   /** The list read only part of the row's items: its screen has the rest. */
   cut: boolean;
   /** Open low-priority tasks: the fold's "N low priority", drawn quiet. */
@@ -82,12 +79,11 @@ export type ItemFold = {
   empty: 'on_page' | 'nothing' | null;
 };
 
-export function itemFold(model: Pick<PriorityModel, 'row' | 'open' | 'low' | 'done'>, limit?: number): ItemFold {
+export function itemFold(model: Pick<PriorityModel, 'row' | 'open' | 'low' | 'done'>): ItemFold {
   const { row, open, low, done } = model;
-  const shown = limit != null ? shownItems(open, limit) : open;
   const cut = !!(row.items_cut || row.items_partial);
   const empty = open.length || low.length || done.length ? null : cut ? 'on_page' : 'nothing';
-  return { shown, more: open.length - shown.length, cut, low, done, empty };
+  return { open, cut, low, done, empty };
 }
 
 /** The fold line's two counts, each its own press: "4 done", "6 low priority"; a zero one is left out. */

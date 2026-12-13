@@ -222,24 +222,6 @@ export const TEXT_EDGE = { wide: "pl-[28px]", phone: "pl-[24px]" } as const;
 /** The title edge in Workspace grouping, past the face column (24px) and its gap: where its rows' titles start. */
 export const FACE_TEXT_EDGE = { wide: "pl-[60px]", phone: "pl-[56px]" } as const;
 
-/** The open items a priority's row on /priorities draws before "N more" (its page draws them all). */
-export const LIST_ITEMS = 5;
-
-/**
- * The open items a row draws before "N more": every session that needs you,
- * however many, then the rest in order until `limit` lines are drawn. The
- * order stays the model's.
- */
-export function shownItems(open: readonly ItemLine[], limit: number): readonly ItemLine[] {
-  if (open.length <= limit) return open;
-  const asks = (i: ItemLine) => i.kind === "session" && i.state === "needs_you";
-  let room = limit - open.filter(asks).length;
-  return open.filter((i) => asks(i) || room-- > 0);
-}
-
-/** The open items a list row draws (shownItems at LIST_ITEMS). */
-export const listedItems = (m: Pick<PriorityModel, "open">): readonly ItemLine[] => shownItems(m.open, LIST_ITEMS);
-
 /** An item on the critical path: a critical task, or a session standing for one. */
 export function onCriticalPath(item: PriorityItem): boolean {
   if (item.kind === "task") return item.critical;

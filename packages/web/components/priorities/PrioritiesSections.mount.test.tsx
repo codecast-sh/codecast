@@ -170,6 +170,24 @@ test("Group by: Workspace interleaves by rank with each owner's face; Person the
   }
 }, 60_000);
 
+test("a face only tells people apart: none on any row while one person is selected, or when every priority is the viewer's", async () => {
+  const everyone = { people: [], statuses: [], items: [], critical: false, plan: false };
+  for (const [v, rows] of [
+    [{ group_by: "workspace", filters: { ...everyone, people: [VIEWER_ID] } }, ROWS],
+    [{ group_by: "none", filters: { ...everyone, people: ["user-sam"] } }, ROWS],
+    [{ group_by: "none" }, ROWS.filter((r) => r.mine)],
+  ] as const) {
+    setView(v);
+    const page = await mount(view({ rows: [...rows] }));
+    try {
+      expect(page.container.querySelectorAll("[data-priority]").length).toBeGreaterThan(0);
+      expect(page.container.querySelector("[data-priority-face], [data-person-heading]")).toBeNull();
+    } finally {
+      await page.unmount();
+    }
+  }
+}, 60_000);
+
 test("Group by None: one list with no headings, every row its owner's face, interleaved by rank; the viewer's own ranks drag", async () => {
   const page = await mount(view({ rows: ROWS }));
   const c = page.container;

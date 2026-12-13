@@ -130,7 +130,7 @@ test("a priority's own page never links to itself: a cut row whose items have no
   } finally {
     await onPage.unmount();
   }
-  const onList = await inRouter(<ItemList model={model} limit={5} />, "/priorities");
+  const onList = await inRouter(<ItemList model={model} />, "/priorities");
   try {
     expect(onList.container.querySelector("[data-items-more]")!.getAttribute("href")).toBe("/priorities/pri-70");
   } finally {
