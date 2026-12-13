@@ -51,6 +51,7 @@ import { defaultExec, landedSha, mergePullRequest, sleepSync, undoneChanges, typ
 import { deploysFor, runShell, shipKeyRefusal, shipSpec, type Log } from "../land/shipCheckout.js";
 import type { ShipDeployStep } from "../workspace/types.js";
 import { keepEnds } from "./keepEnds";
+import { readFrozenChange } from "./flowChangeFile";
 import { handedWords, mergeOffRole } from "@codecast/shared/contracts/mergeOff";
 import { CI_APPROVAL_FILE } from "./changeVerdicts";
 import { LEASE_LINE_MS, LeaseLineWait, holdRepoLease, leaseAccessRefused, leaseHolder, leaseRouteMissing, type RepoLease } from "../land/repoLease.js";
@@ -764,6 +765,12 @@ export async function landCommand(opts: { head?: string; dir?: string; run?: str
   let repository: string | null = null;
   try { repository = (await import("../prCommand.js")).readLocalGitContext(opts.cwd).repository; } catch {}
   const r = await runMergeStation({ cwd: opts.cwd, pr: null, head: at.stdout.trim(), branch, runDir, runId, into, repository, post: opts.post, log: (l) => console.error(l) });
+  // Landed: the checkout the change came from moves onto it now, its copies of the change replaced by what landed.
+  if (r.code === 0) {
+    const { levelAfterLand } = await import("../land/levelSweep.js");
+    const levelled = await levelAfterLand(mainCheckout(opts.cwd), readFrozenChange(runDir), r.line.trim()).catch((err) => `the checkout was not levelled: ${message(err)}`);
+    if (levelled) console.error(levelled);
+  }
   return say(landExit(r));
 }
 

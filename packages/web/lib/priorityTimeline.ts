@@ -4,8 +4,7 @@
 // the filters leave and the person has not hidden (archived), across
 // workspaces and people, newest first, grouped by the viewer's local week
 // (Sunday to Saturday, numbered as the calendar does: week 1 holds Jan 1),
-// with the header's counts: this week, this month, and finishes per day over
-// the last seven.
+// with the header's finishes per day over the last seven.
 import type { PriorityRow } from "./priorities";
 import { completedRows, noKinds, type KindsOf, type PriorityFilters } from "./priorityFilters";
 
@@ -21,12 +20,6 @@ export type TimelineEntry = {
 
 /** The header's counts (components/priorities/timelineParts TimelineHeader). */
 export type TimelineCounts = {
-  /** Completed since Sunday, today included (the newest week heading's). */
-  thisWeek: number;
-  /** Completed this calendar month. */
-  thisMonth: number;
-  /** This month's name: "November". */
-  month: string;
   /** Completions per local day, the last seven, oldest first and today last. */
   last7: number[];
 };
@@ -50,7 +43,6 @@ export type CompletedTimeline = TimelineCounts & {
 const DAY = 86_400_000;
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 /** When a priority completed: its done_at (its last critical task's close), else its last activity. */
 export function completedAt(row: Pick<PriorityRow, "done_at" | "last_active_at">): number {
@@ -166,15 +158,11 @@ function byDay<E extends { key: string }>(entries: readonly E[], now: number, tz
     if (last?.key === key) last.entries.push(entry);
     else days.push({ key, label: dayLabel(key, today), entries: [entry] });
   }
-  const sunday = sundayOf(today);
   const week = Array.from({ length: 7 }, (_, i) => shiftKey(today, i - 6));
   const perDay = new Map(days.map((d) => [d.key, d.entries.length]));
   return {
     days,
     count: entries.length,
-    thisWeek: entries.filter((e) => e.key >= sunday && e.key <= today).length,
-    thisMonth: entries.filter((e) => e.key.slice(0, 7) === today.slice(0, 7)).length,
-    month: MONTH_NAMES[keyDate(today).getUTCMonth()],
     last7: week.map((k) => perDay.get(k) ?? 0),
   };
 }
