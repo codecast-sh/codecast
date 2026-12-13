@@ -2,8 +2,9 @@
 // Completed timeline that draws them), over host stand-ins for React Native
 // and web's real model (lib/priorityList buildModels). Proves: done items
 // and low-priority tasks fold into one "N done, M low priority" line whose
-// counts each open their own items in place, the low ones quiet; the list
-// draws the first five open items and "N more" to the priority's screen; a
+// counts each open their own items in place, the low ones quiet, an open
+// count drawn pressed and its items under a rule; the list draws every open
+// item; a
 // priority's screen folds nothing: open items, then quiet low-priority ones,
 // then the done ones on the Completed timeline; a line says only its age (a
 // plan its progress) on a one-line title; a task a session stands for is
@@ -111,28 +112,23 @@ describe('ItemList', () => {
     expect(lines(root)).toEqual(['w']);
   });
 
-  test('the list draws the first five open items, then "N more" to the priority\'s screen', () => {
-    pushed.length = 0;
+  test('the list draws every open item: the critical path is never cut; every count carries its chevron, an open one pressed', () => {
     const items = [1, 2, 3, 4, 5, 6, 7].map((n) => task(`ct-${n}`, 'open', { last_active_at: NOW - n * HOUR }));
-    const root = render(<ItemList model={modelOf(row(items))} now={NOW} own={own} limit={5} />);
-    expect(lines(root)).toEqual(['ct-1', 'ct-2', 'ct-3', 'ct-4', 'ct-5']);
-    const more = one(root, 'priorities-items-more-pri-1');
-    expect(textOf(more)).toBe('2 more');
-    TestRenderer.act(() => { more.props.onPress(); });
-    expect(pushed).toEqual(['/priority/pri-1']);
-    // "N more" leads the one fold line, the counts after it: "2 more, 1 done".
-    const withDone = render(<ItemList model={modelOf(row([...items, task('ct-9', 'done')]))} now={NOW} own={own} limit={5} />);
-    expect(textOf(one(withDone, 'priorities-items-fold-pri-1'))).toBe('2 more, 1 done');
-    // The chevron leads only a line a count leads: after "N more" it would read as a separator.
-    expect(one(withDone, 'priorities-items-fold-pri-1').findAll((n) => n.type === 'Feather')).toHaveLength(0);
-    const countLed = render(<ItemList model={modelOf(row([items[0], task('ct-9', 'done')]))} now={NOW} own={own} limit={5} />);
-    expect(one(countLed, 'priorities-items-fold-pri-1').findAll((n) => n.type === 'Feather')).toHaveLength(1);
-    expect(one(countLed, 'priorities-items-done-pri-1').props.accessibilityLabel).toBe('1 done');
+    const root = render(<ItemList model={modelOf(row([...items, task('ct-9', 'done'), low('ct-8')]))} now={NOW} own={own} />);
+    expect(lines(root)).toEqual(['ct-1', 'ct-2', 'ct-3', 'ct-4', 'ct-5', 'ct-6', 'ct-7']);
+    expect(byId(root, 'priorities-items-more-pri-1')).toHaveLength(0);
+    expect(one(root, 'priorities-items-fold-pri-1').findAll((n) => n.type === 'Feather')).toHaveLength(2);
+    const pressed = (key: string) => JSON.stringify(one(root, `priorities-items-${key}-pri-1`).props.style).includes('backgroundColor');
+    expect([pressed('done'), pressed('low')]).toEqual([false, false]);
+    TestRenderer.act(() => { one(root, 'priorities-items-low-pri-1').props.onPress(); });
+    expect([pressed('done'), pressed('low')]).toEqual([false, true]);
+    expect(JSON.stringify(one(root, 'priorities-items-low-list-pri-1').props.style)).toContain('borderLeftWidth');
+    expect(one(root, 'priorities-items-done-pri-1').props.accessibilityLabel).toBe('1 done');
   });
 
   test('a row the list read none of says its items are on its screen; an empty one says nothing is linked', () => {
-    expect(textOf(one(render(<ItemList model={modelOf(row([], { items_cut: true }))} now={NOW} own={own} limit={5} />), 'priorities-items-more-pri-1'))).toBe('Its items are on its screen');
-    expect(textOf(one(render(<ItemList model={modelOf(row([]))} now={NOW} own={own} limit={5} />), 'priorities-items-empty-pri-1'))).toBe('Nothing linked yet');
+    expect(textOf(one(render(<ItemList model={modelOf(row([], { items_cut: true }))} now={NOW} own={own} />), 'priorities-items-more-pri-1'))).toBe('Its items are on its screen');
+    expect(textOf(one(render(<ItemList model={modelOf(row([]))} now={NOW} own={own} />), 'priorities-items-empty-pri-1'))).toBe('Nothing linked yet');
     // On the priority's own screen a cut row is still loading: it draws nothing, never a way to the screen it is on.
     expect(render(<ItemList model={modelOf(row([], { items_cut: true }))} now={NOW} own={own} page />).findAll((n) => typeof n.type === 'string')).toEqual([]);
   });
@@ -170,9 +166,9 @@ describe('ItemList', () => {
   });
 
   test('low-priority tasks fold beside the done ones: "2 done, 3 low priority", each count opening its own items', () => {
-    const root = render(<ItemList model={modelOf(row([sess('w', 'working'), task('ct-1', 'open'), low('ct-5'), low('ct-6'), low('ct-7'), task('ct-2', 'done'), sess('d', 'done')]))} now={NOW} own={own} limit={5} />);
+    const root = render(<ItemList model={modelOf(row([sess('w', 'working'), task('ct-1', 'open'), low('ct-5'), low('ct-6'), low('ct-7'), task('ct-2', 'done'), sess('d', 'done')]))} now={NOW} own={own} />);
     expect(lines(root)).toEqual(['w', 'ct-1']);
-    expect(textOf(one(root, 'priorities-items-fold-pri-1'))).toBe('2 done, 3 low priority');
+    expect(textOf(one(root, 'priorities-items-fold-pri-1'))).toBe('2 done3 low priority');
     const lowFold = one(root, 'priorities-items-low-pri-1');
     TestRenderer.act(() => { lowFold.props.onPress(); });
     expect(one(root, 'priorities-items-low-pri-1').props.accessibilityState.expanded).toBe(true);
@@ -189,7 +185,7 @@ describe('ItemList', () => {
   });
 
   test('a session that needs you is never folded, whatever task it stands for', () => {
-    const root = render(<ItemList model={modelOf(row([sess('n', 'needs_you', { task: 'ct-9', task_priority: 'low', task_status: 'open' }), low('ct-5')]))} now={NOW} own={own} limit={5} />);
+    const root = render(<ItemList model={modelOf(row([sess('n', 'needs_you', { task: 'ct-9', task_priority: 'low', task_status: 'open' }), low('ct-5')]))} now={NOW} own={own} />);
     expect(lines(root)).toEqual(['n']);
     expect(textOf(one(root, 'priorities-items-fold-pri-1'))).toBe('1 low priority');
   });
@@ -200,7 +196,7 @@ describe('ItemList', () => {
       task('ct-2', 'done', { last_active_at: NOW - 2 * 60_000 }), sess('d', 'done', { last_active_at: NOW - 60_000 }),
       task('ct-3', 'done', { last_active_at: NOW - 3 * 24 * HOUR }), task('ct-4', 'dropped', { state: 'done', last_active_at: NOW - 3 * 24 * HOUR - 60_000 }),
     ];
-    const root = render(<ItemList model={modelOf(row(items))} now={NOW} own={own} limit={1} page />);
+    const root = render(<ItemList model={modelOf(row(items))} now={NOW} own={own} page />);
     expect(byId(root, 'priorities-items-fold-pri-1')).toHaveLength(0);
     expect(byId(root, 'priorities-items-more-pri-1')).toHaveLength(0);
     // Every group drawn, in order.

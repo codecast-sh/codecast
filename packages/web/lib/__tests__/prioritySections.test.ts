@@ -4,7 +4,7 @@
 // Run: bun test lib/__tests__/prioritySections.test.ts
 import { describe, expect, test } from "bun:test";
 import type { PriorityRow } from "../priorities";
-import { buildSections, effectiveGroupBy, itemRows, pageControls, rankDraggable, sectionItems, visibleCount, type RankedRow, type SectionItem, type SectionView } from "../prioritySections";
+import { buildSections, effectiveGroupBy, itemRows, pageControls, rankDraggable, sectionItems, showsFaces, visibleCount, type RankedRow, type SectionItem, type SectionView } from "../prioritySections";
 import { DEFAULT_FILTERS, type PriorityFilters } from "../priorityFilters";
 
 const ME = "u-me";
@@ -195,6 +195,18 @@ describe("hidden workspaces", () => {
 
   test("a teammate only in a hidden workspace hides Group by", () => {
     expect(pageControls(ROWS, opts({ hidden: ["team:codecast", "team:union"] })).showGroupBy).toBe(false);
+  });
+});
+
+describe("showsFaces", () => {
+  test("faces show only while the page holds more than one person: none for the viewer alone or one picked person", () => {
+    const everyone = pageControls(ROWS, opts());
+    expect(everyone.showGroupBy).toBe(true);
+    expect(showsFaces(everyone, { people: [] })).toBe(true);
+    expect(showsFaces(everyone, { people: [ME, "someone"] })).toBe(true);
+    expect(showsFaces(everyone, { people: [ME] })).toBe(false);
+    expect(showsFaces(everyone, { people: ["someone"] })).toBe(false);
+    expect(showsFaces(pageControls(ROWS, opts({ hidden: ["team:codecast", "team:union"] })), { people: [] })).toBe(false);
   });
 });
 

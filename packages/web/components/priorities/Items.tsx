@@ -6,15 +6,15 @@
 // title and an age (a session's last activity, a task's making), a plan its
 // progress; the icon carries the state. A session whose change is shipping
 // adds the Shipping folder's under-line beneath its title, the rail's own row
-// (inbox/ActivityLine ShippingStatus). On /priorities a row draws its first few open items
-// (`limit`, LIST_ITEMS: every session that needs you, however many, then the
-// rest to the limit; shownItems), then one fold line, "15 more, 4 done, 6 low
-// priority": "N more" opens its page, the counts open those items in place.
+// (inbox/ActivityLine ShippingStatus). On /priorities a row draws every open
+// item (the critical path is never cut), then one fold line, "4 done, 6 low
+// priority", whose counts open those items in place, each open count marked
+// on and its items drawn under a rule so they never read as open ones.
 // A priority's page (`page`) folds nothing: every open item, then its
 // low-priority tasks as quiet lines, then its completed items drawn as the
 // Completed timeline. A session's ⋯ holds "Not this priority" and "Move to…"
 // for whoever may move it.
-import { Fragment, memo, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { memo, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import Link from "next/link";
 import { ChevronRight, Map as MapIcon } from "lucide-react";
 import { SessionStatusMark } from "../inbox/SessionStatusMark";
@@ -26,7 +26,7 @@ import { HoverCardClose } from "../../lib/hoverCardsOff";
 import { Mark } from "../Mark";
 import { taskVisual } from "../TaskStatusBadge";
 import { taskStatusMarkId } from "../../lib/marks/work";
-import { RANK_COLUMN, ageLabel, itemAgeAt, itemTitle, localDayKey, sessionRowStatus, shownItems, type ItemLine, type PriorityModel } from "../../lib/priorityList";
+import { RANK_COLUMN, ageLabel, itemAgeAt, itemTitle, localDayKey, sessionRowStatus, type ItemLine, type PriorityModel } from "../../lib/priorityList";
 import { itemsTimeline } from "../../lib/priorityTimeline";
 import { rowActivity } from "../../lib/railActivity";
 import type { ShippingActivity } from "@codecast/shared/contracts/sessionActivity";
@@ -46,16 +46,18 @@ const agesSig = (lists: ReadonlyArray<readonly ItemLine[]>, now: number) => {
 };
 /** A line: 28px, 44px under a coarse pointer, taller when its title wraps; its mark, age and ⋯ sit on the first line. */
 const ROW = "group/item relative -mx-1.5 flex min-h-7 min-w-0 items-start gap-1 rounded-control px-1.5 hover:bg-sol-bg-alt/60 [@media(pointer:coarse)]:min-h-11";
+/** An open fold count: drawn pressed, so which fold is open reads at a glance. */
+const FOLD_ON = "bg-sol-bg-alt font-medium text-sol-text";
+/** An opened fold's items: indented under a rule. */
+const FOLDED_LIST = "mb-1 ml-1 border-l-2 border-sol-border pl-2";
 const SMALL = "inline-flex min-h-6 items-center gap-1 rounded px-1 -ml-1 text-meta text-sol-text-dim hover:bg-sol-bg-alt hover:text-sol-text [@media(pointer:coarse)]:min-h-11";
 
 /**
  * Memoized: its model is the same object while the row has nothing new to
  * draw (hooks/usePriorityModels useRowModels).
  */
-export const ItemList = memo(function ItemList({ model, limit, kbFocus, focusSession, foldDone = true, page = false }: {
+export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, foldDone = true, page = false }: {
   model: PriorityModel;
-  /** Draw at most this many open items, then "N more" to the priority's page (the list); none: all of them. */
-  limit?: number;
   /** The keyboard focus's key when it is on one of these items. */
   kbFocus?: string;
   /** The session a link opened the page at (`?session=`): its line is highlighted, and a fold holding it opens. */
@@ -71,8 +73,6 @@ export const ItemList = memo(function ItemList({ model, limit, kbFocus, focusSes
   const holds = (list: readonly ItemLine[]) => !!focusSession && list.some((d) => d.id === focusSession || d.short_id === focusSession);
   const [doneOpen, setDoneOpen] = useState(() => holds(done));
   const [lowOpen, setLowOpen] = useState(() => holds(low));
-  const shown = limit != null ? shownItems(open, limit) : open;
-  const more = open.length - shown.length;
   const line = (item: ItemLine, quiet?: boolean, dated?: boolean) => (
     <ItemRow key={`${item.kind}:${item.id}`} item={item} now={now} quiet={quiet} dated={dated} kbFocus={kbFocus === itemFocusKey(row.short_id, item.short_id) ? kbFocus : undefined} focused={!!focusSession && (item.id === focusSession || item.short_id === focusSession)} />
   );
@@ -96,42 +96,24 @@ export const ItemList = memo(function ItemList({ model, limit, kbFocus, focusSes
       </div>
     );
   }
-  // One fold line: "15 more" to the page, then the counts that open in place: "15 more, 59 done, 13 low priority".
-  const parts: Array<[string, ReactNode]> = [];
-  if (more > 0 || cut) parts.push(["more", <Link key="more" data-items-more href={priorityHref(row.short_id)} className={SMALL}>{more > 0 ? `${more} more` : "More on its page"}</Link>]);
-  // The chevron marks a count as opening in place; it leads the line only when a count does (after "N more" it reads as a separator).
-  const chevron = parts.length === 0;
-  if (foldDone && done.length > 0) {
-    parts.push(["done", (
-      <button key="done" type="button" data-items-done aria-expanded={doneOpen} onClick={() => setDoneOpen((o) => !o)} className={SMALL}>
-        {chevron && <ChevronRight aria-hidden className={cn("size-3 transition-transform", doneOpen && "rotate-90")} />}
-        {done.length} done
-      </button>
-    )]);
-  }
-  if (foldDone && low.length > 0) {
-    parts.push(["low", (
-      <button key="low" type="button" data-items-low-fold aria-expanded={lowOpen} onClick={() => setLowOpen((o) => !o)} className={SMALL}>
-        {chevron && done.length === 0 && <ChevronRight aria-hidden className={cn("size-3 transition-transform", lowOpen && "rotate-90")} />}
-        {low.length} low priority
-      </button>
-    )]);
-  }
+  // One fold line of counts that open in place: "59 done, 13 low priority"; a cut row adds "More on its page".
+  const fold = (key: string, open: boolean, toggle: () => void, label: string, attrs: Record<string, string>) => (
+    <button key={key} type="button" {...attrs} aria-expanded={open} onClick={toggle} className={cn(SMALL, open && FOLD_ON)}>
+      <ChevronRight aria-hidden className={cn("size-3 transition-transform", open && "rotate-90")} />
+      {label}
+    </button>
+  );
+  const parts: ReactNode[] = [];
+  if (foldDone && done.length > 0) parts.push(fold("done", doneOpen, () => setDoneOpen((o) => !o), `${done.length} done`, { "data-items-done": "" }));
+  if (foldDone && low.length > 0) parts.push(fold("low", lowOpen, () => setLowOpen((o) => !o), `${low.length} low priority`, { "data-items-low-fold": "" }));
+  if (cut) parts.push(<Link key="more" data-items-more href={priorityHref(row.short_id)} className={SMALL}>More on its page</Link>);
   return (
     <div data-items>
-      <ul data-items-open>{shown.map((i) => line(i))}{!foldDone && done.map((i) => line(i))}</ul>
-      {parts.length > 0 && (
-        <div data-items-fold className="flex flex-wrap items-center text-meta text-sol-text-dim">
-          {parts.map(([key, part], i) => (
-            <Fragment key={key}>
-              {i > 0 && <span aria-hidden className="-ml-1 mr-1">,</span>}
-              {part}
-            </Fragment>
-          ))}
-        </div>
-      )}
-      {foldDone && lowOpen && low.length > 0 && <ul data-items-low>{low.map(quietLine)}</ul>}
-      {foldDone && doneOpen && done.length > 0 && <ul data-items-done-list>{done.map((i) => line(i))}</ul>}
+      <ul data-items-open>{open.map((i) => line(i))}{!foldDone && done.map((i) => line(i))}</ul>
+      {parts.length > 0 && <div data-items-fold className="flex flex-wrap items-center gap-x-2 text-meta text-sol-text-dim">{parts}</div>}
+      {/* An opened fold's items sit under a rule, in the fold line's order, so they never read as open ones. */}
+      {foldDone && doneOpen && done.length > 0 && <ul data-items-done-list className={FOLDED_LIST}>{done.map((i) => line(i))}</ul>}
+      {foldDone && lowOpen && low.length > 0 && <ul data-items-low className={FOLDED_LIST}>{low.map(quietLine)}</ul>}
     </div>
   );
 });
