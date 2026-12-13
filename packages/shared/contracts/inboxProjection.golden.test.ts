@@ -134,6 +134,10 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   // v34: a pinned block holds over the daemon's waiting (the waiting_blocked
   // row in buckets.json). No older fixture moved.
   34: "aa69ec715659feeb",
+  // v35: a fire-and-forget session under its birth hide is in no list, running
+  // or retired, and one a block brought back files by its facts (the faf_ rows
+  // in buckets.json). No older fixture moved.
+  35: "d16c0c9a3eca109e",
 };
 
 type Expected = {

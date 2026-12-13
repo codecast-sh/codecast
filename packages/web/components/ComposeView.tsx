@@ -1,4 +1,5 @@
 import { EFFORT_SCOPE_ATTR, useEffortKeys } from "../hooks/useEffortKeys";
+import { useFireAndForgetOn, useFireAndForgetSend } from "./FireAndForget";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -273,6 +274,12 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
   const startsProject = useInboxStore((s) => (sessionId ? !!s.sessions[sessionId]?._newProject : false));
   const hostedRef = useRef(hosted);
   hostedRef.current = hosted;
+  // Ship it (FireAndForget): the send starts the request fire and forget, and
+  // this blank stub is never created, as on the role path.
+  const shipOn = useFireAndForgetOn(sessionId) && !hosted;
+  const shipOnRef = useRef(shipOn);
+  shipOnRef.current = shipOn;
+  const shipSend = useFireAndForgetSend(sessionId);
 
   // The hosted path of a send. MessageInput's gate hands over the text once it
   // has emptied the composer; the optimistic bubble goes on the stub and its
@@ -416,6 +423,19 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
   // the popup is already gone.
   const handleSubmit = useCallback((navigate: boolean) => {
     if (!sessionId) return;
+    // Started fire and forget (shipSend already has it): there is nothing to
+    // open, so both intents only close the composer.
+    if (shipOnRef.current && !recipientRef.current) {
+      if (onClose) { onClose(); return; }
+      if (isElectron()) {
+        const submit = bridge("composeSubmit");
+        if (submit) submit({ navigate: false });
+        else bridge("paletteHide")?.();
+        return;
+      }
+      router.back();
+      return;
+    }
     const r = recipientRef.current;
     if (r) {
       // Sent to a role (wakeRole already queued it). The blank stub stays
@@ -676,8 +696,8 @@ export function ComposeView({ initialQuery, context, shot, onClose, closeGuardRe
           acceptFiles
           onLightboxChange={setLightboxOpen}
           onPopulateInput={populateInputRef}
-          onGateSend={recipient ? async (text, images) => { await wakeRole(text, images); } : hosted ? startHosted : undefined}
-          composerPlaceholder={recipient ? `Ask ${recipient.name} for anything…` : hosted ? "Ask anything, or hand me a chore" : startsProject ? "What is the project for? Its first line names it" : undefined}
+          onGateSend={recipient ? async (text, images) => { await wakeRole(text, images); } : shipOn ? shipSend : hosted ? startHosted : undefined}
+          composerPlaceholder={recipient ? `Ask ${recipient.name} for anything…` : shipOn ? "What should change? It ships to production on its own" : hosted ? "Ask anything, or hand me a chore" : startsProject ? "What is the project for? Its first line names it" : undefined}
           onSubmitWithIntent={handleSubmit}
           onDidSend={(info) => { if (navIntentRef.current) broadcastComposeOptimistic(info); }}
           escapeOwnedRef={escapeOwnedRef}
