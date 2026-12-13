@@ -10,7 +10,7 @@ import { isCriticalTask, type PriorityItem, type PriorityItemState } from "@code
 import type { PriorityRow } from "../priorities";
 import {
   DEFAULT_FILTERS, facetCounts, filterParams, filterTerms, filterRows, hasFilters, hiddenByFilters, namesFilters, openCritical, parseFilterParams, peopleOf, rememberedFilters, sortRows,
-  storedFilters, storedSort, type KindsOf, type PriorityFilters,
+  ownByDefault, storedFilters, storedSort, type KindsOf, type PriorityFilters,
 } from "../priorityFilters";
 
 const ME = "u-me";
@@ -221,6 +221,18 @@ describe("address", () => {
     expect(storedSort("newest")).toBe("newest");
     expect(storedSort("bogus")).toBe("rank");
   });
+
+  test("filters never chosen show the viewer's own priorities; a chosen everyone stays everyone", () => {
+    expect(storedFilters(undefined, "me").people).toEqual(["me"]);
+    expect(storedFilters({ people: [] }, "me").people).toEqual([]);
+    expect(storedFilters({ people: ["u1"] }, "me").people).toEqual(["u1"]);
+  });
+
+  test("the default is the viewer only when they have an active priority to show", () => {
+    expect(ownByDefault([{ user_id: "me", status: "active" }], "me")).toBe("me");
+    expect(ownByDefault([{ user_id: "sam", status: "active" }, { user_id: "me", status: "done" }], "me")).toBeUndefined();
+    expect(ownByDefault([{ user_id: "me", status: "active" }], undefined)).toBeUndefined();
+  });
 });
 
 describe("filterTerms (the toolbar's Filter face)", () => {
@@ -236,6 +248,12 @@ describe("filterTerms (the toolbar's Filter face)", () => {
   test("in order: the search in curly quotes, each filter, then the workspaces", () => {
     expect(filterTerms({ ...base, q: " eval ", filters: f({ people: ["u-ashot"], statuses: ["active"], items: ["needs_you", "unstarted"], critical: true, plan: true }), off: ["team:b"] }))
       .toEqual(["‘eval’", "Ashot", "Active", "Needs you", "Not started", "Open critical", "Has a plan", "Codecast"]);
+  });
+
+  test("the viewer alone is the default person and goes unnamed; beside others, named", () => {
+    const withMe = [{ user_id: "u-me", name: "You", image: null, mine: true }, ...people];
+    expect(filterTerms({ ...base, people: withMe, filters: f({ people: ["u-me"] }), off: ["team:b"] })).toEqual(["Codecast"]);
+    expect(filterTerms({ ...base, people: withMe, filters: f({ people: ["u-me", "u-ashot"] }) })).toEqual(["You", "Ashot"]);
   });
 
   test("workspaces by the shorter side: the ones shown, else Not each hidden one", () => {
