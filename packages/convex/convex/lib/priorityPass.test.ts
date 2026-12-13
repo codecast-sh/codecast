@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { PriorityPassOutput } from "@codecast/shared/contracts/priorities";
 import { PRIORITY_NEW_TASKS_MAX, effectivePriorityOrder, lastPriorityKey, placePriority, rankSourceOf } from "@codecast/shared/contracts/priorities";
-import { PRIORITY_PASS_CAPS, PRIORITY_PASS_SCHEMA, buildPriorityPassPrompt, mergePriorities, type PassPriority } from "./priorityPass";
+import { PRIORITY_PASS_CAPS, PRIORITY_PASS_SCHEMA, PRIORITY_PASS_SYSTEM, buildPriorityPassPrompt, mergePriorities, type PassPriority } from "./priorityPass";
 import { parsePriorityPassOutput } from "./priorityPassParse";
 import { tierPriority } from "./priorityTaskTier";
 import { NOW, H, session, priority, linked, held, input, proposal, out, orderAfter } from "./priorityPass.testkit";
@@ -177,6 +177,8 @@ describe("parsing a pass reply", () => {
     const { output, dropped } = parsePriorityPassOutput({ priorities: [{ title: "T", summary: "x", status: "active", serves: null, rank: 1, sessions: [], tasks: [], plans: [], new_tasks }], unassigned: [] }, inp);
     expect(output!.priorities[0].new_tasks.map((t) => t.title)).toEqual(new_tasks.slice(0, PRIORITY_NEW_TASKS_MAX).map((t) => t.title));
     expect(dropped).toHaveLength(2);
+    // The prompt asks for no more than are kept.
+    expect(PRIORITY_PASS_SYSTEM).toContain(`At most ${PRIORITY_NEW_TASKS_MAX} per priority per pass`);
   });
 });
 
