@@ -154,6 +154,13 @@ describe("planJobs", () => {
     expect(cli.every((s) => s.argv.includes("--parallel=4"))).toBe(true);
   });
 
+  test("a web component change runs the perf budgets; a web test change alone leaves them to --full", () => {
+    const perf = (changed: string[]) => plan(changed)["test-web"].steps.some((s) => s.name.startsWith("Perf budgets (web)"));
+    expect(perf(["packages/web/components/priorities/Items.tsx"])).toBe(true);
+    expect(perf(["packages/web/components/priorities/Items.mount.test.tsx"])).toBe(false);
+    expect(perf(["packages/web/lib/__tests__/navTrail.test.ts"])).toBe(false);
+  });
+
   test("--no-typecheck leaves typechecking to CI and plans the rest as before", () => {
     const p = Object.fromEntries(planJobs(["packages/cli/src/index.ts"], { base: "BASE", full: false, temp: "/tmp/x", noTypecheck: true }).map((x) => [x.job, x]));
     expect(p.typecheck.skip).toBe("left to CI (--no-typecheck)");
@@ -180,7 +187,8 @@ describe("planJobs", () => {
 
   test("by default a sharded --parallel suite runs in CI's shard count, each shard on four workers", () => {
     const p = plan(["packages/web/store/inboxStore.ts", "packages/cli/src/daemon.ts"]);
-    const web = p["test-web"].steps;
+    // The store change also runs the perf budgets, one unsharded step beside the suite's shards.
+    const web = p["test-web"].steps.filter((s) => !s.name.startsWith("Perf budgets (web)"));
     expect(web.length).toBe(4);
     expect(web.every((s) => s.shard && s.argv.slice(0, 3).join(" ") === "bun test --parallel=4")).toBe(true);
     const cli = p["test-cli"].steps.filter((s) => s.cwd === join(ROOT, "packages/cli"));

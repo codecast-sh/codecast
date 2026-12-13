@@ -80,11 +80,18 @@ export const REACHED_STEPS: Record<string, Record<string, string>> = {
 /** The ci.yml steps only --full runs, with why the default run leaves them out. */
 export const DEFAULT_DROPS: Record<string, Record<string, string>> = {
   build: { Build: "builds every bundle: minutes, and a break shows in typecheck first" },
-  "test-web": { "Perf budgets (web)": "exact render and store counts; minutes, and only perf work moves them" },
+  "test-web": { "Perf budgets (web)": "exact render and store counts; minutes, and only a change to the web source they draw moves them" },
   "test-cli": {
     "E2E messaging pipeline (real tmux + fake-claude shim)": "the cli step already ran messaging.e2e when the change reaches it; three attempts absorb runner flake",
     "Injection suites (captured frames; real-client cells skip without agent binaries)": "the cli step already ran the inject suites the change reaches; three attempts absorb runner flake",
   },
+};
+/**
+ * A dropped step a default run keeps when a changed path matches: any web source the budgets draw moves an exact
+ * count (removing one menu button moved eight DOM totals and turned main red on 809ca2e).
+ */
+export const DROP_UNLESS: Record<string, Record<string, RegExp>> = {
+  "test-web": { "Perf budgets (web)": /^packages\/web\/(app|components|hooks|lib|perf|store)\/(?!.*(\.test\.|__tests__\/))/ },
 };
 /** CI's typecheck steps, which cast check stands in for in both modes: they run a bare tsc per program. */
 export const CAST_CHECK_REPLACES = ["Typecheck"];
@@ -370,7 +377,7 @@ function planJob(job: string, changed: string[], flags: Record<string, boolean>,
       plan.steps.push(...reached.steps);
       if (reached.narrowed) plan.narrowed.push(reached.narrowed);
       if (reached.wide) plan.wide.push(`${suite} (${reached.wide})`);
-    } else if (!o.full && DEFAULT_DROPS[job]?.[step.name]) {
+    } else if (!o.full && DEFAULT_DROPS[job]?.[step.name] && !changed.some((p) => DROP_UNLESS[job]?.[step.name]?.test(p))) {
       dropped.push(step.name);
     } else {
       for (const { matrix, i } of on) {
