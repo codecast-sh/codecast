@@ -368,7 +368,14 @@ person"). The station's clock stops meanwhile, the wait reads
 only the session's row and the run's status until its transcript moves, and
 the session's next turn that ends otherwise answers the station as any turn
 would. Only a cancel ends the wait (ct-101065: read as the station's stop,
-such pins ended 8 of 164 Land runs, each needing a person to Ship again). The session is never reported as a hand of the run,
+such pins ended 8 of 164 Land runs, each needing a person to Ship again). A
+dormant pin answers the station, unless the run's task is held back by an open
+wait or a blocking task not yet closed (`taskWaiting`, parkedClock.ts): its
+change is not ready, so the run holds the same way, clock stopped, its row's
+note naming what the task waits on, until the session's next turn, the one the
+blocker's clearing wakes it for (ct-110065). Only the run's own subject holds
+so; a writer does not hold the run's task, so no blocker wakes it, and its
+dormant pin answers as before. The session is never reported as a hand of the run,
 so the run's end does not stop it as it stops hands. The runner reads the
 subject's row with `include_killed` (`/cli/inbox`), so a killed subject is
 still read, and sent the brief all the same: the send restarts it, and the
@@ -499,7 +506,11 @@ checked commit onto the newest default branch, sends the change back to be
 checked again when the default branch's new changes overlap it and a model
 judges they interact (exit 3), runs the before-merge steps from the rebased
 tree, and pushes a fast forward; a push refused because the branch moved is
-another round. CI on the default branch runs again on whatever lands. Only a flow whose start routes on the ship mode reads these
+another round. Once landed it levels the main checkout onto the default
+branch, the frozen edits of a change from that checkout giving way to what
+landed (`levelAfterLand`; ship-checkout.md, The level sweep). A level that
+does not go through is a line in Land's log, never a refusal: the change is
+on main, and the sweep's asks reach whoever holds the checkout. CI on the default branch runs again on whatever lands. Only a flow whose start routes on the ship mode reads these
 files, and it reads only `[ship] mode` and `[line.commands]`, past any other
 key a newer cast wrote; when those cannot be read, that flow refuses to start
 rather than guess. A direct run checks and lands with the check and

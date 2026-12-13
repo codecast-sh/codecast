@@ -1,9 +1,8 @@
 // The Completed timeline's drawing, shared by /priorities' timeline of
 // completed priorities (CompletedTimeline) and a priority page's completed
-// items (Items ItemList, on its page): the header with this week's and this
-// month's counts and a bar per day for the last seven, the green spine down
-// the rank column, a day's heading and an entry's check node (an ✕ for one
-// closed unfinished).
+// items (Items ItemList, on its page): the header with a bar per day for the
+// last seven, the green spine down the rank column, a day's heading and an
+// entry's check node (an ✕ for one closed unfinished).
 import type { CSSProperties } from "react";
 import { Check, X } from "lucide-react";
 import type { ListLayout } from "../../lib/priorityList";
@@ -14,7 +13,11 @@ import { cn } from "../../lib/utils";
 const LABEL = "text-mark font-semibold uppercase tracking-wide tabular-nums text-sol-text-dim";
 const GREEN = "var(--sol-green)";
 
-/** "Completed", this week's and this month's counts, and a bar per day for the last seven (today last). */
+/**
+ * "Completed" and a bar per day for the last seven (today last). The bars
+ * show where the rows' day strips do (PriorityBlock): only in the wide
+ * layout, and gone at the width where a row's strip goes.
+ */
 export function TimelineHeader({ timeline, layout }: { timeline: TimelineCounts; layout: ListLayout }) {
   const peak = Math.max(1, ...timeline.last7);
   return (
@@ -22,24 +25,23 @@ export function TimelineHeader({ timeline, layout }: { timeline: TimelineCounts;
       <span className="flex justify-center"><Check aria-hidden className="size-3.5 text-sol-green" strokeWidth={3} /></span>
       <span className="flex min-w-0 items-center gap-2">
         <span className="text-ui font-semibold text-sol-text">Completed</span>
-        <span data-timeline-counts className="min-w-0 truncate text-meta tabular-nums text-sol-text-dim">
-          {timeline.thisWeek} this week · {timeline.thisMonth} in {timeline.month}
-        </span>
-        <span
-          data-timeline-bars
-          role="img"
-          aria-label={`Completed per day, the last seven days: ${timeline.last7.join(", ")}`}
-          className="ml-auto flex h-[18px] shrink-0 items-end gap-[3px]"
-        >
-          {timeline.last7.map((n, i) => (
-            <span
-              key={i}
-              data-count={n}
-              className="w-1.5 rounded-[1px]"
-              style={barStyle(n, peak)}
-            />
-          ))}
-        </span>
+        {layout === "wide" && (
+          <span
+            data-timeline-bars
+            role="img"
+            aria-label={`Completed per day, the last seven days: ${timeline.last7.join(", ")}`}
+            className="ml-auto flex h-[18px] shrink-0 items-end gap-[3px] [@container(max-width:16rem)]:hidden"
+          >
+            {timeline.last7.map((n, i) => (
+              <span
+                key={i}
+                data-count={n}
+                className="w-1.5 rounded-[1px]"
+                style={barStyle(n, peak)}
+              />
+            ))}
+          </span>
+        )}
       </span>
     </div>
   );

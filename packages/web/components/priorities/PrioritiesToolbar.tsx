@@ -9,13 +9,13 @@
 // The filters ride the address (hooks/usePriorities usePriorityFiltersState);
 // Group and Compact ride clientState.ui.priorities_view.
 import { memo, useState, type ReactNode } from "react";
-import { ArrowUpDown, Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, CircleDashed, Layers, ListFilter, Rows3, Search, SlidersHorizontal, User, X } from "lucide-react";
+import { ArrowUpDown, Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, CircleDashed, Flag, Layers, ListFilter, Map as MapIcon, Rows3, Search, SlidersHorizontal, User, X } from "lucide-react";
 import { useInboxStore } from "../../store/inboxStore";
 import { workspaceMarkOf } from "../../store/priorityOrder";
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from "../../lib/prioritySections";
 import {
-  GROUP_SHORT, ITEM_FACETS, ITEM_LABEL, SORTS, SORT_LABEL, SORT_SHORT, STATUS_FACETS, STATUS_LABEL, filterTerms,
-  type FacetCounts, type FilterPerson, type ItemFacet, type PrioritySort,
+  GROUP_SHORT, ITEM_FACETS, ITEM_LABEL, SORTS, SORT_LABEL, SORT_SHORT, STATUS_FACETS, STATUS_LABEL, filterTerms, ownOnly,
+  type FacetCounts, type FilterPerson, type ItemFacet, type PrioritySort, type StatusFacet,
 } from "../../lib/priorityFilters";
 import { CLEAR_ALL_FILTERS, type PrioritiesViewPatch, type PrioritiesViewPrefs, type PriorityFiltersState } from "../../hooks/usePriorities";
 import { COARSE_TALL, TOUCH_AREA } from "../../lib/priorityList";
@@ -60,8 +60,8 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   const { filters, hidden, set } = filtering;
   const toggleHidden = (key: string) => set({ hidden: hidden.includes(key) ? hidden.filter((k) => k !== key) : [...hidden, key] });
   const [searching, setSearching] = useState(false);
-  const terms = filterTerms({ q: filtering.text, filters, people, off, workspaces: controls.workspaces });
-  const clear = () => set(CLEAR_ALL_FILTERS);
+  const terms = filterTerms({ q: filtering.text, filters, people, off, workspaces: controls.workspaces, own: filtering.own });
+  const clear = () => set(ownOnly(filters, filtering.own) ? { ...CLEAR_ALL_FILTERS, people: filters.people } : CLEAR_ALL_FILTERS);
   return (
     <div data-priorities-toolbar className="flex min-w-0 items-center gap-1 py-2">
       {searching ? (
@@ -189,6 +189,17 @@ function Option({ id, checked, count, onToggle, mark, children }: { id: string; 
   );
 }
 
+/** An option's mark, centred in a 16px box so every section's names line up. */
+const MarkBox = ({ children }: { children: ReactNode }) => <span className="flex size-4 shrink-0 items-center justify-center">{children}</span>;
+
+/** Each status as the page draws it: an active priority's orange rank square, the timeline's check, the folds' session marks. */
+const STATUS_MARK: Record<StatusFacet, ReactNode> = {
+  active: <span aria-hidden className="size-2.5 rounded-[2px] bg-sol-orange" />,
+  completed: <Check className="size-3 text-sol-green" strokeWidth={3} aria-hidden />,
+  set_aside: <SessionStatusMark status="stashed" size={12} />,
+  quiet: <SessionStatusMark status="idle" size={12} />,
+};
+
 const ITEM_MARK: Record<ItemFacet, ReactNode> = {
   needs_you: <SessionStatusMark status="needs_you" size={12} />,
   working: <SessionStatusMark status="working" size={12} />,
@@ -252,19 +263,9 @@ function FilterMenu({ filtering, terms, onClear, counts, people, workspaces, sho
         )}
       </span>
       <DropdownMenuContent align="start" className="w-64 max-h-[min(70vh,var(--radix-dropdown-menu-content-available-height))] overflow-y-auto">
-        {listedPeople.length > 0 && (
-          <>
-            <DropdownMenuLabel className={SECTION_LABEL}>Person</DropdownMenuLabel>
-            {listedPeople.map((p) => (
-              <Option key={p.user_id} id={`person:${p.user_id}`} checked={filters.people.includes(p.user_id)} count={counts.people[p.user_id] ?? 0} onToggle={() => set({ people: toggled(filters.people, p.user_id) })} mark={<Face name={p.name} image={p.image} />}>
-                {p.name}
-              </Option>
-            ))}
-          </>
-        )}
+        {/* Person last: its length changes with the workspaces picked, and above them it would move every row below it. */}
         {showWorkspaces && (
           <>
-            <DropdownMenuSeparator />
             <DropdownMenuLabel className={SECTION_LABEL}>Workspace</DropdownMenuLabel>
             {workspaces.map((w) => (
               <Option key={w.key} id={`ws:${w.key}`} checked={!hidden.includes(w.key)} count={counts.workspaces[w.key] ?? 0} onToggle={() => onToggleWorkspace(w.key)} mark={<WorkspaceMark workspace={w.key} className="size-3.5 shrink-0" />}>
@@ -273,24 +274,35 @@ function FilterMenu({ filtering, terms, onClear, counts, people, workspaces, sho
             ))}
           </>
         )}
-        {(listedPeople.length > 0 || showWorkspaces) && <DropdownMenuSeparator />}
+        {showWorkspaces && <DropdownMenuSeparator />}
         <DropdownMenuLabel className={SECTION_LABEL}>Status</DropdownMenuLabel>
         {STATUS_FACETS.map((s) => (
-          <Option key={s} id={`status:${s}`} checked={filters.statuses.includes(s)} count={counts.statuses[s]} onToggle={() => set({ statuses: toggled(filters.statuses, s) })}>
+          <Option key={s} id={`status:${s}`} checked={filters.statuses.includes(s)} count={counts.statuses[s]} onToggle={() => set({ statuses: toggled(filters.statuses, s) })} mark={<MarkBox>{STATUS_MARK[s]}</MarkBox>}>
             {STATUS_LABEL[s]}
           </Option>
         ))}
         <DropdownMenuSeparator />
         <DropdownMenuLabel className={SECTION_LABEL}>Items</DropdownMenuLabel>
         {ITEM_FACETS.map((m) => (
-          <Option key={m} id={`item:${m}`} checked={filters.items.includes(m)} count={counts.items[m]} onToggle={() => set({ items: toggled(filters.items, m) })} mark={<span className="flex size-4 shrink-0 items-center justify-center">{ITEM_MARK[m]}</span>}>
+          <Option key={m} id={`item:${m}`} checked={filters.items.includes(m)} count={counts.items[m]} onToggle={() => set({ items: toggled(filters.items, m) })} mark={<MarkBox>{ITEM_MARK[m]}</MarkBox>}>
             {ITEM_LABEL[m]}
           </Option>
         ))}
         <DropdownMenuSeparator />
         <DropdownMenuLabel className={SECTION_LABEL}>More</DropdownMenuLabel>
-        <Option id="critical" checked={filters.critical} count={counts.critical} onToggle={() => set({ critical: !filters.critical })}>Open critical tasks</Option>
-        <Option id="plan" checked={filters.plan} count={counts.plan} onToggle={() => set({ plan: !filters.plan })}>Has a plan</Option>
+        <Option id="critical" checked={filters.critical} count={counts.critical} onToggle={() => set({ critical: !filters.critical })} mark={<MarkBox><Flag className="size-3 text-sol-orange" aria-hidden /></MarkBox>}>Open critical tasks</Option>
+        <Option id="plan" checked={filters.plan} count={counts.plan} onToggle={() => set({ plan: !filters.plan })} mark={<MarkBox><MapIcon className="size-3 text-sol-violet" aria-hidden /></MarkBox>}>Has a plan</Option>
+        {listedPeople.length > 0 && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel className={SECTION_LABEL}>Person</DropdownMenuLabel>
+            {listedPeople.map((p) => (
+              <Option key={p.user_id} id={`person:${p.user_id}`} checked={filters.people.includes(p.user_id)} count={counts.people[p.user_id] ?? 0} onToggle={() => set({ people: toggled(filters.people, p.user_id) })} mark={<Face name={p.name} image={p.image} />}>
+                {p.name}
+              </Option>
+            ))}
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
