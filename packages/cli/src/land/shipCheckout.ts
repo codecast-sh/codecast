@@ -22,7 +22,7 @@ import * as path from "node:path";
 import { execFileAsync, spawn, type ChildProcess } from "../proc.js";
 import { SESSION_TRAILER_KEY, sessionTrailerValue } from "@codecast/shared/blame";
 import { isCredentialFilePath, liveVendorToken, PRIVATE_KEY_RE } from "../secretPatterns.js";
-import { readSessionLinkCache } from "../localConversationMap.js";
+import type { SessionLinkIO } from "../sessionTrailer.js";
 import { git, gitTry } from "../wipSnapshot.js";
 import { MANIFEST_REL_PATH, parseManifest } from "../workspace/manifest.js";
 import type { ShipDeployStep, ShipSpec } from "../workspace/types.js";
@@ -436,12 +436,37 @@ export function runShell(command: string, cwd: string, log: Log, env: Record<str
 }
 
 /** The Codecast-Session trailer for a group's commit, when its session is team visible; else nothing. */
-export function trailerFor(group: { session: Pick<ShipSession, "conversation_id"> | null }): string {
+export async function trailerFor(
+  group: { session: Pick<ShipSession, "conversation_id"> | null },
+  visible: (conversationId: string) => Promise<boolean> = teamVisibleConversation,
+): Promise<string> {
   const conversationId = group.session?.conversation_id;
   if (!conversationId) return "";
-  const links = readSessionLinkCache();
-  const visible = Object.values(links).some((l) => l?.conversation_id === conversationId && l.team_visible);
-  return visible ? `\n\n${SESSION_TRAILER_KEY}: ${sessionTrailerValue(conversationId)}` : "";
+  return (await visible(conversationId)) ? `\n\n${SESSION_TRAILER_KEY}: ${sessionTrailerValue(conversationId)}` : "";
+}
+
+/**
+ * Whether a conversation's team can read it: the session link cache, which the
+ * trailer hook fills when a session runs `git commit`, else the server, asked
+ * through the session the daemon maps to it. A session whose edits only a flow
+ * committed never ran `git commit`, and its change landed with no trailer.
+ */
+export async function teamVisibleConversation(conversationId: string, io?: SessionLinkIO): Promise<boolean> {
+  const [{ sessionLinkIO, sessionLinkLookup }, { readAuthConfig }, { defaultConfigDir }] = await Promise.all([
+    import("../sessionTrailer.js"),
+    import("../config/readAuthConfig.js"),
+    import("../config/configDir.js"),
+  ]);
+  if (!io) {
+    let config: ReturnType<typeof readAuthConfig> = null;
+    try { config = readAuthConfig(defaultConfigDir()); } catch {}
+    io = await sessionLinkIO(config);
+  }
+  const links = Object.values(io.cached()).filter((l) => l?.conversation_id === conversationId);
+  if (links.length) return links.some((l) => l.team_visible);
+  const sessionId = Object.entries(io.local()).find(([, c]) => c === conversationId)?.[0];
+  if (!sessionId) return false;
+  return (await sessionLinkLookup(io).teamVisible(sessionId, conversationId)) === true;
 }
 
 /** Relative imports in a shipped file that resolve only to a file the commit lacks. */
@@ -544,7 +569,7 @@ export async function runPlan(plan: ShipPlan, opts: RunOptions = {}): Promise<Sh
     // 1. Commits from the frozen tree, on the frozen base.
     out.stage = "commit";
     const changes = await freezeChanges(root, plan);
-    const built = await buildCommits(root, { base: plan.base, tree: plan.tree, changes }, shipping.map((g) => ({ message: g.message.trim() + trailerFor(g), paths: g.paths })));
+    const built = await buildCommits(root, { base: plan.base, tree: plan.tree, changes }, await Promise.all(shipping.map(async (g) => ({ message: g.message.trim() + (await trailerFor(g)), paths: g.paths }))));
     built.commits.forEach((sha, i) => { if (sha) out.commits.push({ sha, message: shipping[i].message.split("\n")[0], group: shipping[i].id, files: shipping[i].paths.length }); });
     log(`committed ${out.commits.length} group(s) on ${plan.base.slice(0, 9)}`);
 

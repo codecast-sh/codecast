@@ -291,7 +291,7 @@ export async function previewCheckoutChange(root: string, opts: { roster?: Roste
 export async function freezeCheckoutChange(root: string, opts: { branch: string; worktree: string; title?: string | null; roster?: Roster; keep?: Keep; fetched?: boolean }): Promise<FrozenChange> {
   const { frozen, upstream, groups, held, landed } = await previewCheckoutChange(root, { ...opts, fetch: !opts.fetched });
   if (!groups.length) throw new NoCheckoutChange(root, held);
-  const cut = await cutChange(root, frozen, upstream, groups.map((g) => ({ message: g.message.trim() + trailerFor(g), paths: g.paths })), opts.branch);
+  const cut = await cutChange(root, frozen, upstream, await Promise.all(groups.map(async (g) => ({ message: g.message.trim() + (await trailerFor(g)), paths: g.paths }))), opts.branch);
   const writers: NonNullable<FrozenChange["writers"]> = {};
   for (const g of groups) {
     const conversation = g.session?.conversation_id;
@@ -552,7 +552,7 @@ async function treeCarry(tree: string, runDir: string, change: FrozenChange): Pr
     if (!held.has(c.path) && generated(c.path) && !madeByWriter(c.path, sources, workspaces)) held.set(c.path, "a lockfile or generated file that nothing the change or the session's other edits changed makes");
   }
   const paths = changes.map((c) => c.path).filter((p) => !held.has(p));
-  const trailer = change.conversation ? trailerFor({ session: { conversation_id: change.conversation } }) : "";
+  const trailer = change.conversation ? await trailerFor({ session: { conversation_id: change.conversation } }) : "";
   const { tip } = paths.length ? await buildCommits(tree, now, [{ message: `Edits left uncommitted in the run's worktree${trailer}`, paths }]) : { tip: now.base };
   return { seen: now.tree, carry: { head: now.base, commit: tip, held: [...held].map(([p, why]) => ({ path: p, why })) } };
 }

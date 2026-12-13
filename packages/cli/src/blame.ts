@@ -501,7 +501,7 @@ export async function runBlameCommand(
   }
 
   if (parsed.lines.length > 0) console.log(formatDefaultBlame(parsed, resolution, displayLen));
-  (await import("./historyPriorities.js")).printBlamePriorities(resolution);
+  (await import("./historyPriorities.js")).printBlamePriorities(parsed, resolution);
 }
 
 // ── vim-fugitive integration ────────────────────────────────────────────────

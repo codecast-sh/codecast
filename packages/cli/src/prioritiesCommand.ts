@@ -106,7 +106,7 @@ function itemNotes(item: PriorityItem): string[] {
   return notes;
 }
 
-/** One priority: its line of facts, its summary, its open items best first, and its done ones counted by id. */
+/** One priority: its line of facts, its summary, and its items best first, done ones last, each with its title. */
 export function formatPriorityDetail(p: PriorityDetail, now = Date.now()): string[] {
   const facts = [
     statusWord(p, now),
@@ -121,18 +121,15 @@ export function formatPriorityDetail(p: PriorityDetail, now = Date.now()): strin
   const out = [`${p.short_id}  ${p.title}`, facts.join(" · ")];
   if (p.summary) out.push(p.summary);
   // The server sends items best first (needs you, working, idle, unstarted, done).
-  const open = p.items.filter((i) => i.state !== "done");
-  const done = p.items.filter((i) => i.state === "done");
   out.push("");
   if (!p.items.length) out.push("Nothing on it yet.");
-  const stateWidth = Math.max(0, ...open.map((i) => STATE_WORD[i.state].length));
-  const kindWidth = Math.max(0, ...open.map((i) => i.kind.length));
-  const idWidth = Math.max(0, ...open.map((i) => i.short_id.length));
-  for (const i of open) {
+  const stateWidth = Math.max(0, ...p.items.map((i) => STATE_WORD[i.state].length));
+  const kindWidth = Math.max(0, ...p.items.map((i) => i.kind.length));
+  const idWidth = Math.max(0, ...p.items.map((i) => i.short_id.length));
+  for (const i of p.items) {
     const notes = itemNotes(i);
     out.push(`  ${STATE_WORD[i.state].padEnd(stateWidth)}  ${i.kind.padEnd(kindWidth)}  ${i.short_id.padEnd(idWidth)}  ${i.title}${notes.length ? `  ${notes.join(" · ")}` : ""}`);
   }
-  if (done.length) out.push(`  ${done.length} done  ${done.map((i) => i.short_id).join(" · ")}`);
   if (p.items_partial || p.items_cut) out.push("  Some of its tasks and plans are not listed.");
   if (p.corrections?.length) {
     out.push("", "Corrections");

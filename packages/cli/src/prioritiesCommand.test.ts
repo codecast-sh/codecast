@@ -72,7 +72,8 @@ describe("output", () => {
       "  idle       plan     pl-8     Judge window  2/5 tasks",
       "  unstarted  task     ct-14    Grader faults under 10%  critical",
       "  unstarted  task     ct-20    Docs",
-      "  2 done  ct-9 · jx7abc3",
+      "  done       task     ct-9     Old grader  critical",
+      "  done       session  jx7abc3  Spike",
       "",
       "Corrections",
       "  pending  The grader shipped already  c1",
@@ -86,7 +87,7 @@ describe("output", () => {
     expect(itemCritical({ ...base, task: undefined })).toBe(false);
     const detail = (over: Partial<PriorityRow>) => formatPriorityDetail({ ...row(over), other_sessions: [], corrections: [], shipped_sessions: [] }, NOW).slice(2);
     expect(detail({})).toEqual(["", "Nothing on it yet."]);
-    expect(detail({ items: [{ ...base, state: "done" }], items_partial: true })).toEqual(["", "  1 done  jx7abc1", "  Some of its tasks and plans are not listed."]);
+    expect(detail({ items: [{ ...base, state: "done" }], items_partial: true })).toEqual(["", "  done  session  jx7abc1  x  for ct-1 · critical","  Some of its tasks and plans are not listed."]);
   });
 
   test("history: a sparkline and a total per lane", () => {

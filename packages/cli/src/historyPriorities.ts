@@ -10,7 +10,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { readSessionTrailers, resolveSessions, type BlameResolution, type CommitDescriptor, type SessionRef } from "./blame.js";
+import { readSessionTrailers, resolveSessions, type BlameResolution, type CommitDescriptor, type ParsedBlame, type SessionRef } from "./blame.js";
 import { git } from "./code/codeGit.js";
 import { prioritiesRecentlyOn } from "./prioritiesOn.js";
 
@@ -24,7 +24,11 @@ const MAX_SESSIONS_SHOWN = 4;
 /** How long an agent's `git log` may wait on the hook. */
 const HOOK_BUDGET_MS = 4000;
 
-/** The sessions behind these refs, grouped by the priority each serves; the priority with the most sessions first. */
+/**
+ * The sessions behind these refs, grouped by the priority each serves; the
+ * priority with the most sessions first. Refs come newest commit first, so
+ * each group's sessions do too and the ones shown are the likeliest to matter.
+ */
 export function groupByPriority(refs: Iterable<SessionRef>): PriorityGroup[] {
   const groups = new Map<string, PriorityGroup>();
   const seen = new Set<string>();
@@ -42,7 +46,7 @@ export function groupByPriority(refs: Iterable<SessionRef>): PriorityGroup[] {
 export function formatPriorityGroups(groups: PriorityGroup[]): string[] {
   return groups.slice(0, MAX_GROUPS).map(({ priority, sessions }) => {
     const shown = sessions.slice(0, MAX_SESSIONS_SHOWN).map((s) => `${s.id} ${s.title}`).join(" · ");
-    const more = sessions.length > MAX_SESSIONS_SHOWN ? ` · +${sessions.length - MAX_SESSIONS_SHOWN} more` : "";
+    const more = sessions.length > MAX_SESSIONS_SHOWN ? ` · +${sessions.length - MAX_SESSIONS_SHOWN} more: \`cast priorities show ${priority.id}\`` : "";
     const n = sessions.length;
     return `${priority.id} ${priority.title ?? "(untitled)"} (${priority.status}) · ${n} session${n === 1 ? "" : "s"}: ${shown}${more}`;
   });
@@ -50,9 +54,19 @@ export function formatPriorityGroups(groups: PriorityGroup[]): string[] {
 
 export const PRIORITIES_FOOTER = "`cast priorities show <id>` lists a priority's steps with their tasks, sessions and PRs; `cast read <session> --ask \"…\"` asks a session what it found and decided.";
 
+/** The sessions behind blame's lines, newest commit first: the one that wrote each line and the one that committed it. */
+export function blameRefsNewestFirst(parsed: ParsedBlame, resolution: BlameResolution): SessionRef[] {
+  const timed: Array<{ ref: SessionRef; at: number }> = [];
+  for (const line of parsed.lines) {
+    const at = parsed.commits.get(line.sha)?.authorTime ?? 0;
+    for (const ref of [resolution.byLine.get(line.content.trim()), resolution.bySha.get(line.sha)]) if (ref) timed.push({ ref, at });
+  }
+  return timed.sort((a, b) => b.at - a.at).map((t) => t.ref);
+}
+
 /** `cast blame`'s footer: the priorities these lines served, on stderr so stdout stays git blame's own format for editors. */
-export function printBlamePriorities(resolution: BlameResolution): void {
-  const lines = formatPriorityGroups(groupByPriority([...resolution.byLine.values(), ...resolution.bySha.values()]));
+export function printBlamePriorities(parsed: ParsedBlame, resolution: BlameResolution): void {
+  const lines = formatPriorityGroups(groupByPriority(blameRefsNewestFirst(parsed, resolution)));
   if (lines.length) console.error(["", "Priorities these lines served:", ...lines.map((l) => `  ${l}`), PRIORITIES_FOOTER].join("\n"));
 }
 
@@ -63,7 +77,8 @@ export async function priorityGroupsForCommits(commits: CommitDescriptor[], conf
   if (!commits.length || !config.auth_token || !config.convex_url) return [];
   try {
     const resolution = await resolveSessions(config.convex_url.replace(".cloud", ".site"), config.auth_token, commits, undefined, []);
-    return groupByPriority(resolution.bySha.values());
+    // Commits come newest first (git log's order), and the server keys them by lowercase sha.
+    return groupByPriority(commits.flatMap((c) => resolution.bySha.get(c.sha.toLowerCase()) ?? []));
   } catch {
     return [];
   }

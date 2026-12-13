@@ -3,7 +3,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "./proc.js";
-import { formatPriorityGroups, groupByPriority, historyPathsOf, historyPrioritiesHookOutput, shellWords, type PriorityGroup } from "./historyPriorities.js";
+import type { BlameCommitMeta } from "./blame.js";
+import { blameRefsNewestFirst, formatPriorityGroups, groupByPriority, historyPathsOf, historyPrioritiesHookOutput, shellWords, type PriorityGroup } from "./historyPriorities.js";
 import { SESSION_TRAILER_HOOK } from "./sessionTrailerHook.js";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "hist-pri-"));
@@ -55,6 +56,31 @@ describe("grouping", () => {
       "pri-255 Inbox states for sleeping sessions (active) · 2 sessions: jx79znx Sidebar classification audit · jx7aezn Inbox sleep states design",
       "pri-180 One Close button for sidebar (quiet) · 1 session: jx71a1q Close warning, dormant",
     ]);
+  });
+
+  test("past four sessions, the line names the command that lists the rest", () => {
+    const sessions = ["a", "b", "c", "d", "e", "f"].map((c) => ({ id: `jx7${c}${c}${c}${c}`, title: c }));
+    expect(formatPriorityGroups([{ priority: pri255, sessions }])).toEqual([
+      "pri-255 Inbox states for sleeping sessions (active) · 6 sessions: jx7aaaa a · jx7bbbb b · jx7cccc c · jx7dddd d · +2 more: `cast priorities show pri-255`",
+    ]);
+  });
+
+  test("blame's sessions come newest commit first, the writer and committer of each line", () => {
+    const ref = (id: string) => ({ conversation_id: `${id}xxx`, title: id, priority: pri255 });
+    const parsed = {
+      lines: [
+        { sha: "old", finalLine: 1, content: "a" },
+        { sha: "new", finalLine: 2, content: "b" },
+        { sha: "mid", finalLine: 3, content: "c" },
+      ],
+      commits: new Map([["old", 100], ["new", 300], ["mid", 200]].map(([sha, t]) => [sha as string, { authorTime: t as number } as BlameCommitMeta])),
+    };
+    const resolution = {
+      bySha: new Map([["old", ref("jx7old1")], ["new", ref("jx7new1")], ["mid", ref("jx7mid1")]]),
+      byLine: new Map([["c", ref("jx7wrt1")]]),
+    };
+    expect(blameRefsNewestFirst(parsed, resolution).map((r) => r.title)).toEqual(["jx7new1", "jx7wrt1", "jx7mid1", "jx7old1"]);
+    expect(groupByPriority(blameRefsNewestFirst(parsed, resolution))[0].sessions.map((s) => s.id)).toEqual(["jx7new1", "jx7wrt1", "jx7mid1", "jx7old1"]);
   });
 });
 
