@@ -1,7 +1,7 @@
 // The Completed timeline at the foot of the phone's Priorities list, web's
 // CompletedTimeline from the same pure function (web lib/priorityTimeline
-// completedTimeline): a header with this week's and this month's counts and a
-// bar per day for the last seven, then a green spine down the rank column
+// completedTimeline): a header (no day bars: the list's rows draw no day
+// strip), then a green spine down the rank column
 // with a check node per completed priority (an ✕ and Closed for one the
 // person closed unfinished), newest first under its local week ("W50: Dec 6 – 12"); one the
 // person hid is left out. Each entry is its title (to its screen) and ⋯
