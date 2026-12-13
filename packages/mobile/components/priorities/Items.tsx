@@ -10,8 +10,8 @@
 // adds the inbox's Shipping under-line beneath its title (inbox/ActivityLine).
 // On the list a row draws every open item (the critical path is never cut),
 // then one fold line, "4 done, 6 low priority", whose counts open those items
-// in place, each open count drawn pressed and its items under a rule so they
-// never read as open ones. A priority's screen (`page`) folds
+// in place, each open count drawn pressed and its items in the open items'
+// column, told apart by their marks and dimmed titles. A priority's screen (`page`) folds
 // nothing: every open item, then its low-priority tasks as quiet lines, then
 // its completed items drawn as the Completed timeline (timelineParts). A
 // line's ⋯ holds its own actions (web's hover ones: a session's Snooze…,
@@ -237,7 +237,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   count: { paddingHorizontal: 4, marginLeft: -4, borderRadius: 4 },
   countOn: { backgroundColor: Theme.bgAlt },
   countOnText: { color: Theme.text, fontWeight: '600' },
-  /** An opened fold's items: indented under a rule. */
+  /** An opened fold's items: in the open items' column, so every mark lines up. */
   folded: { marginBottom: 4 },
   /** The under-line's ↳ centres on a 6pt mark 3pt in (inbox/ActivityLine); 5pt more puts it under this row's 16pt one. */
   shippingLine: { paddingLeft: 5, minWidth: 0 },

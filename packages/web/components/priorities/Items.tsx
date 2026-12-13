@@ -9,7 +9,8 @@
 // (inbox/ActivityLine ShippingStatus). On /priorities a row draws every open
 // item (the critical path is never cut), then one fold line, "4 done, 6 low
 // priority", whose counts open those items in place, each open count marked
-// on and its items drawn under a rule so they never read as open ones.
+// on and its items drawn in the open items' column, told apart by their marks
+// and dimmed titles.
 // A priority's page (`page`) folds nothing: every open item, then its
 // low-priority tasks as quiet lines, then its completed items drawn as the
 // Completed timeline. On a mouse, an open item's line shows its actions on
