@@ -14,6 +14,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { gitTry } from "../wipSnapshot.js";
 import { levelCheckout, unshippedPaths, type LevelResult } from "./level.js";
+import { basesMap, pruneLevelBases, readLevelBases } from "./levelBases.js";
 import { briefRacedStale, clearMerges, pruneStale, type BriefDeps } from "./levelConflicts.js";
 import { isAncestor } from "./replay.js";
 import { shipLockHeld, shipSpec, upstreamRef } from "./shipCheckout.js";
@@ -54,15 +55,25 @@ export async function levelOne(root: string, now = Date.now()): Promise<LevelSwe
   }
   const head = await gitTry(root, ["rev-parse", "HEAD"]);
   const up = await gitTry(root, ["rev-parse", upstream]);
-  if (head && head === up) return { root, gitDir, skipped: "level" };
+  if (head && head === up) {
+    await pruneLevelBases(root, gitDir, head);
+    return { root, gitDir, skipped: "level" };
+  }
   if (!head || !up) return { root, skipped: TRANSIENT_SKIPS.unread };
+  // A file a change froze here and landed elsewhere levels from the frozen blob (levelBases.ts), once the level's
+  // target holds what landed: before that, the target's version would drop the edit until the next level.
+  const worktreeBase = await basesMap(readLevelBases(gitDir), (landed) => isAncestor(root, landed, up).catch(() => false));
+  let result: LevelResult;
   if (!(await isAncestor(root, head, up))) {
     // Commits upstream already holds under other shas (pushed from a worktree, a cherry-pick, a squash-merged pull
     // request) leave the checkout diverged but holding nothing upstream lacks. Those level like any other.
     if ((await unshippedPaths(root, head, up)).length) return { root, skipped: "holds commits upstream lacks" };
-    return { root, gitDir, result: await levelCheckout(root, upstream, { rewritten: true }) };
+    result = await levelCheckout(root, upstream, { rewritten: true, worktreeBase });
+  } else {
+    result = await levelCheckout(root, upstream, { worktreeBase });
   }
-  return { root, gitDir, result: await levelCheckout(root, upstream) };
+  if (result.ok) await pruneLevelBases(root, gitDir, result.to);
+  return { root, gitDir, result };
 }
 
 /**

@@ -36,7 +36,7 @@ const { default: PriorityPage } = await import("./PriorityPage");
 const { PriorityCard } = await import("./PriorityRef");
 const { priorityInStore, withHomeItems } = await import("../../lib/priorityDetail");
 const { DAY, FEED, Live, NOW, VIEWER_ID, acts, block, calls, choose, counts, days, dispatched, fixtureId, item, itemLine, key, lastCompose, mount, openPast, openSub, press, priorityMenu, ranks, row, rowAct, rows, sess, setView, stored, task, tick, typeInto, resetPriorities } = await import("../../test-helpers/priorityControls");
-beforeEach(resetPriorities);
+beforeEach(() => { resetPriorities(); setView(undefined); });
 afterAll(() => (useInboxStore.getState() as any)._clearRuntimeBindings?.());
 
 
