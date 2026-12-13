@@ -7,11 +7,10 @@
 // pins, closes and drags before every task.
 //
 // A workbench is a snapshot of the ENTIRE chrome: every slot's occupant kind,
-// presentation and size, plus zen mode, the session panel's chip filter, the
-// sidebar sections pinned open or closed, the /priorities view (grouping,
-// filters, sort and the rest of its toolbar), and (optionally) the surface it
-// belongs on. Applying one restores all of it
-// atomically. Contents stay re-derived — the same rule the ambient workspace
+// presentation and size, plus zen mode, the session panel's whole filter, the
+// sidebar sections pinned open or closed, every page's view (WORKBENCH_VIEW_KEYS:
+// grouping, sort, filters and folds), and (optionally) the surface it belongs
+// on. Applying one restores all of it atomically. Contents stay re-derived — the same rule the ambient workspace
 // persistence follows: a snapshot records that the context edge shows comments,
 // never WHICH conversation's comments.
 //
@@ -21,6 +20,8 @@
 // There are no shipped presets: every workbench starts as "save what I have
 // now", and is adjusted the same way — arrange, then update it in place.
 
+import { sameFilterTerms } from "../lib/inboxViewHistory";
+import { chipBucketFilters, chipProjectFilters, type BucketFilterTerm, type ChipFilterFields, type ProjectFilterTerm } from "./filterTerms";
 import {
   SLOT_IDS,
   NAV_PANE,
@@ -52,17 +53,55 @@ export type WorkbenchSlot = {
 };
 
 /**
- * The session panel's ONE chip filter, as a snapshot records it. Triaging a
- * single label is a different activity from triaging everything, so the chip
- * belongs to the workbench alongside the panes.
+ * The session panel's filter, as a snapshot records it: every term on both
+ * axes (store/filterTerms), each with its polarity. Triaging a single label is
+ * a different activity from triaging everything, so the filter belongs to the
+ * workbench alongside the panes.
  */
 export type WorkbenchFilter = {
   /** id AND name: buckets are per-user today, so a shared layout resolves by
    *  id first, then by name against the applier's own labels. */
+  labels?: Array<{ id: string; name: string; exclude: boolean }>;
+  /** Workspace, project, machine, priority and folder terms (projectAxisNoun). */
+  projects?: ProjectFilterTerm[];
+  /** Saves from before the lists held one head term in these instead. */
   bucket?: { id: string; name: string };
   project?: { name: string; path: string | null };
   exclude?: boolean;
 };
+
+/**
+ * The view prefs a layout carries (clientState.ui keys): how each page's list
+ * is grouped, sorted, filtered and folded, and which of its own panels show.
+ * Left out on purpose: settings about the person rather than the view (theme,
+ * style, badges, sounds), and data a page owns (the inbox's manual order, the
+ * session map's piles, the org chart's placed cards).
+ */
+export const WORKBENCH_VIEW_KEYS = [
+  // The inbox session list: Group, Sort, folds, the filter menu's scope and
+  // old sessions, the view menu's card rows, and what an empty inbox shows.
+  "inbox_group", "inbox_sort", "inbox_sort_oldest_first", "inbox_view_mode", "inbox_flat_view",
+  "inbox_folds", "inbox_scope", "inbox_show_old", "card_bars", "subagent_rows", "subagent_filter", "inbox_home",
+  // Each page's own toolbar.
+  "priorities_view", "task_view", "doc_view", "plan_view", "decision_view", "session_map_view",
+  "org_view", "org_expand_all", "pages_view", "pages_sort", "people_view", "threads_include_sessions",
+  "calls_list_open",
+] as const;
+const VIEW_KEYS: ReadonlySet<string> = new Set(WORKBENCH_VIEW_KEYS);
+
+/** The view prefs as a snapshot records them: every key, null for one never
+ *  set, so applying resets it to its default rather than keeping what is up. */
+export function captureViews(ui: Record<string, unknown> | undefined): Record<string, unknown> {
+  return Object.fromEntries(WORKBENCH_VIEW_KEYS.map((k) => [k, ui?.[k] ?? null]));
+}
+
+/** The view prefs a snapshot sets: only keys still in WORKBENCH_VIEW_KEYS, and
+ *  none for a save from before views rode (beyond the priorities view, which
+ *  rode alone for a day). Absent keys are left as they are. */
+export function snapshotViews(snap: WorkbenchSnapshot): Record<string, unknown> {
+  const views = snap.views ?? (snap.priorities ? { priorities_view: snap.priorities } : {});
+  return Object.fromEntries(Object.entries(views).filter(([k]) => VIEW_KEYS.has(k)));
+}
 
 /** Just enough of the store's bucket map to resolve a snapshot's label by name. */
 export type BucketNames = Record<string, { name?: string } | undefined>;
@@ -73,9 +112,9 @@ export type WorkbenchSnapshot = {
   path?: string;
   /** Zen hides the whole chrome; it is part of the arrangement like any rail. */
   zen?: boolean;
-  /** Absent = no chip was live. A workbench is the WHOLE view, so applying one
-   *  without a filter clears whatever chip is up — including for the older
-   *  saves that predate this field. */
+  /** Absent = no filter was live. A workbench is the WHOLE view, so applying
+   *  one without a filter clears whatever filter is up — including for the
+   *  older saves that predate this field. */
   filter?: WorkbenchFilter;
   /** The sidebar sections the user pinned open or closed (the chevrons), by
    *  section key. A pin outranks the route default, so it is part of the
@@ -83,11 +122,12 @@ export type WorkbenchSnapshot = {
    *  snapshot drops the live pins and hands every section back to its route
    *  default, the same rule the chip follows. */
   navSections?: Record<string, boolean>;
-  /** /priorities' view as the user left it (clientState.ui.priorities_view:
-   *  grouping, Compact, folds, filters, sort, workspaces off, Done/Polish).
-   *  Every save carries it, {} when nothing was set; applying one replaces the
-   *  view whole. Absent only on saves from before this field, which leave the
-   *  view alone rather than wipe settings they never recorded. */
+  /** Every page's view as the user left it (captureViews over
+   *  WORKBENCH_VIEW_KEYS). Applying one replaces each key it names, a null
+   *  resetting it to the default; a key it never recorded (a save from before
+   *  the key joined) is left alone rather than wiped. */
+  views?: Record<string, unknown>;
+  /** Saves from one day before `views`: the priorities view alone. */
   priorities?: Record<string, unknown>;
   slots: Partial<Record<SlotId, WorkbenchSlot>>;
 };
@@ -114,7 +154,7 @@ function occupantOf(pane: Pane | null): WorkbenchOccupant {
 /** The current chrome, in full — every slot, zen, the surface and the chip. */
 export function captureWorkbench(
   ws: WorkspaceState,
-  opts?: { zen?: boolean; path?: string; filter?: WorkbenchFilter; navSections?: Record<string, boolean>; priorities?: Record<string, unknown> },
+  opts?: { zen?: boolean; path?: string; filter?: WorkbenchFilter; navSections?: Record<string, boolean>; views?: Record<string, unknown> },
 ): WorkbenchSnapshot {
   const slots: Partial<Record<SlotId, WorkbenchSlot>> = {};
   for (const id of SLOT_IDS) {
@@ -128,49 +168,40 @@ export function captureWorkbench(
     filter: opts?.filter,
     // An empty pin bag is the same as none — don't grow every snapshot a {}.
     navSections: navSections && Object.keys(navSections).length ? { ...navSections } : undefined,
-    priorities: opts?.priorities ? { ...opts.priorities } : undefined,
+    views: opts?.views ? { ...opts.views } : undefined,
     slots,
   };
 }
 
-/** The chip row's single live filter in snapshot form, or undefined when no
- *  chip is up — a layout saved with a clear chip carries no filter at all. */
-export function chipFilterOf(s: {
-  activeBucketFilter?: string | null;
-  activeProjectFilter?: string | null;
-  activeProjectPath?: string | null;
-  bucketFilterExclude?: boolean;
-  projectFilterExclude?: boolean;
-  buckets?: BucketNames;
-}): WorkbenchFilter | undefined {
-  if (s.activeBucketFilter) {
-    return { bucket: { id: s.activeBucketFilter, name: s.buckets?.[s.activeBucketFilter]?.name ?? "" }, exclude: !!s.bucketFilterExclude };
-  }
-  if (s.activeProjectFilter) {
-    return { project: { name: s.activeProjectFilter, path: s.activeProjectPath ?? null }, exclude: !!s.projectFilterExclude };
-  }
-  return undefined;
+/** The panel's live filter in snapshot form, every term on both axes, or
+ *  undefined when none is up — a layout saved unfiltered carries no filter. */
+export function chipFilterOf(s: ChipFilterFields & { buckets?: BucketNames }): WorkbenchFilter | undefined {
+  const labels = chipBucketFilters(s).map((t) => ({ id: t.id, name: s.buckets?.[t.id]?.name ?? "", exclude: !!t.exclude }));
+  const projects = chipProjectFilters(s).map((t) => ({ id: t.id, path: t.path ?? null, exclude: !!t.exclude }));
+  if (!labels.length && !projects.length) return undefined;
+  return { ...(labels.length ? { labels } : {}), ...(projects.length ? { projects } : {}) };
 }
 
 /**
- * A snapshot's filter as it applies HERE — the shape the store's three chip
- * fields take. The bucket resolves by id first, then by name (a shared layout
- * names a label this user has under a different id), and is DROPPED when
- * neither hits: filtering by a label you don't have would silently empty the
- * panel. Bucket wins over project; the chip row is one filter.
+ * A snapshot's filter as it applies HERE: the term lists the store writes
+ * (writeBucketTerms / writeProjectTerms). A label resolves by id first, then
+ * by name (a shared layout names a label this user has under a different id),
+ * and is DROPPED when neither hits: filtering by a label you don't have would
+ * silently empty the panel.
  */
 export function resolveWorkbenchFilter(
   filter: WorkbenchFilter | undefined,
   buckets: BucketNames,
-): { bucket: string | null; project: string | null; projectPath: string | null; exclude: boolean } {
-  const want = filter?.bucket;
-  const bucket = !want ? null
-    : buckets[want.id] ? want.id
-    : (Object.keys(buckets).find((id) => buckets[id]?.name === want.name) ?? null);
-  if (bucket) return { bucket, project: null, projectPath: null, exclude: !!filter?.exclude };
-  const project = filter?.project;
-  if (!project) return { bucket: null, project: null, projectPath: null, exclude: false };
-  return { bucket: null, project: project.name, projectPath: project.path ?? null, exclude: !!filter?.exclude };
+): { labels: BucketFilterTerm[]; projects: ProjectFilterTerm[] } {
+  const exclude = !!filter?.exclude;
+  const wantLabels = filter?.labels ?? (filter?.bucket ? [{ ...filter.bucket, exclude }] : []);
+  const wantProjects = filter?.projects ?? (filter?.project && !filter.bucket ? [{ id: filter.project.name, path: filter.project.path, exclude }] : []);
+  const labels: BucketFilterTerm[] = [];
+  for (const want of wantLabels) {
+    const id = buckets[want.id] ? want.id : Object.keys(buckets).find((b) => buckets[b]?.name === want.name);
+    if (id && !labels.some((t) => t.id === id)) labels.push({ id, exclude: !!want.exclude });
+  }
+  return { labels, projects: wantProjects.map((t) => ({ id: t.id, path: t.path ?? null, exclude: !!t.exclude })) };
 }
 
 export type ApplyContext = {
@@ -235,9 +266,10 @@ export function applyWorkbench(
 
 /**
  * Is the live chrome still arranged the way this snapshot says? Compares what
- * occupies each slot, how it presents, and the chip filter; sizes, sidebar
- * section pins and subjects are ignored — a pixel of drag, a chevron, or a
- * different conversation doesn't deselect the activity.
+ * occupies each slot, how it presents, and the filter; sizes, sidebar
+ * section pins, page views and subjects are ignored — a pixel of drag, a
+ * chevron, a folded heading or a different conversation doesn't deselect the
+ * activity.
  */
 export function matchesWorkbench(
   ws: WorkspaceState,
@@ -251,11 +283,7 @@ export function matchesWorkbench(
   const buckets = opts?.buckets ?? {};
   const wantFilter = resolveWorkbenchFilter(snap.filter, buckets);
   const haveFilter = resolveWorkbenchFilter(opts?.filter, buckets);
-  if (
-    wantFilter.bucket !== haveFilter.bucket ||
-    wantFilter.project !== haveFilter.project ||
-    wantFilter.exclude !== haveFilter.exclude
-  ) return false;
+  if (!sameFilterTerms(wantFilter.labels, haveFilter.labels) || !sameFilterTerms(wantFilter.projects, haveFilter.projects)) return false;
   for (const id of SLOT_IDS) {
     // Ignored on apply (see applyWorkbench), so ignored here too — an old
     // save's pinned companion must not keep a workbench from ever matching.
