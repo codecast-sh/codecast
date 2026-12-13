@@ -169,8 +169,11 @@ test("a closed priority's ✕ entry hides from the timeline through archivePrior
   try {
     expect(entry()!.querySelector("[data-timeline-node]")!.getAttribute("data-timeline-node")).toBe("closed");
     const hide = entry()!.querySelector('[data-row-act="hide"]') as HTMLElement;
-    // Right-aligned on hover, mouse only, as the row's actions are.
-    expect(hide.closest("[data-timeline-actions]")!.className).toContain("ml-auto");
+    // On hover beside its ⋯, mouse only; the days, not the actions, hold the right edge.
+    const actions = hide.closest("[data-timeline-actions]")!;
+    expect(actions.className).not.toContain("ml-auto");
+    expect(actions.className).toContain("[@media(pointer:coarse)]:hidden");
+    expect(actions.previousElementSibling!.querySelector('[data-priority-menu="pri-6"]') ?? actions.previousElementSibling!.matches('[data-priority-menu="pri-6"]')).toBeTruthy();
     await press(hide);
     expect(entry()).toBeNull();
     expect(stored("pri-6").archived).toBe(true);
