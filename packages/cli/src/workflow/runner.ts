@@ -1998,7 +1998,7 @@ async function returnTaskOnFailure(options: RunOptions, graph: WorkflowGraph, st
         why, taskId: options.taskId, projectPath: state.context["project_path"], ...(options.runId ? { runUrl: runPageUrl(options.runId) } : {}),
       })
       : null;
-    await runComment(options, "note", `${why}${owned ? `\n\nFiled for ${graph.machine_owner} as ${owned}; this problem waits on it.` : ""}${output}`, { toOwner: !subjectOf(state.context) });
+    await runComment(options, "note", `${why}${owned ? `\n\nFiled for ${graph.machine_owner} as ${owned}; this problem waits on it.` : graph.machine_owner ? `\n\nThe task for ${graph.machine_owner} could not be found or filed, so nothing waits on it yet.` : ""}${output}`, { toOwner: !subjectOf(state.context) });
     return;
   }
   // A run that stopped on purpose (a stop exit), or any failure on a graph

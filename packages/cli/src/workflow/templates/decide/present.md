@@ -27,9 +27,10 @@ to the session that made the change) and Drop (closes it without landing).
 Words that pick none of them, a question most often, come back to you: answer
 them on the card and the gate asks again.
 
-When you come back here with your card already posted (the flow refused an
-answer, or asks again after a fix), change that card with `cast decide edit`;
-never post a second one. Otherwise post the decision for $task_id as your own.
+When you come back here with your card still open (the person asked a
+question, or the run asks again after a fix), change that card with `cast
+decide edit`; never post a second one. Otherwise post the decision for
+$task_id as your own.
 
 Then pin your report with `cast state --status done -`: one plain line, then a
 fenced json block with `question` (as posted), `recommend` (`ship`, `revise`

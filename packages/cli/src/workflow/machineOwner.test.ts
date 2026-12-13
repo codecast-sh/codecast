@@ -36,6 +36,25 @@ describe("fileMachineStop", () => {
     expect(calls.find(([r]) => r === "/cli/work/comment")![1]).toMatchObject({ short_id: "ct-90", comment_type: "note" });
     expect(calls.at(-1)).toEqual(["/cli/work/dep", { short_id: "ct-7", blocked_by: "ct-90" }]);
   });
+  test("finds the open task whatever the case of the flow's name, as the server's label filter does", async () => {
+    const calls: Array<[string, any]> = [];
+    const owned = await fileMachineStop(async (route, body) => {
+      calls.push([route, body]);
+      return route === "/cli/work/list" ? [{ short_id: "ct-91", status: "open", labels: [machineStopLabel("land", "unread")] }] : { ok: true };
+    }, { ...stop, flow: "Land" });
+    expect(owned).toBe("ct-91");
+    expect(calls.some(([r]) => r === "/cli/work/create")).toBe(false);
+  });
+
+  test("a lookup with no answer writes nothing, so no duplicate task is filed", async () => {
+    const calls: Array<[string, any]> = [];
+    const owned = await fileMachineStop(async (route, body) => {
+      calls.push([route, body]);
+      return route === "/cli/work/list" ? null : { short_id: "ct-92" };
+    }, stop);
+    expect(owned).toBeNull();
+    expect(calls.map(([r]) => r)).toEqual(["/cli/work/list"]);
+  });
 });
 
 describe("a run that stops", () => {

@@ -19,14 +19,18 @@ export type MachineStop = {
 /** The label that names one flow's one stop, which a later run finds the open task by. */
 export const machineStopLabel = (flow: string, stopId: string): string => `machine-stop:${flow}:${stopId}`;
 
-/** Files (or comments on) the owner's task for this stop and blocks the problem on it; the task's id, or null when nothing was written. */
+/** Files (or comments on) the owner's task for this stop and blocks the problem on it; the task's id, or null when nothing was written (the lookup or the filing got no answer). */
 export async function fileMachineStop(call: Call, stop: MachineStop): Promise<string | null> {
   const label = machineStopLabel(stop.flow, stop.stopId);
   const where = stop.projectPath ? { project_path: stop.projectPath } : {};
   const said = `${stop.why}\n\nStopped ${stop.taskId}.${stop.runUrl ? ` Run: ${stop.runUrl}` : ""}`;
   const found = await call("/cli/work/list", { label, ...where });
-  const rows: any[] = Array.isArray(found) ? found : found?.tasks ?? [];
-  let owned: string | undefined = rows.find((t) => (t.labels ?? []).includes(label) && t.status !== "done" && t.status !== "dropped")?.short_id;
+  const rows: any[] | undefined = Array.isArray(found) ? found : found?.tasks;
+  // With no answer to the lookup, an open task for this stop may exist unseen: write nothing rather than file a duplicate.
+  if (!Array.isArray(rows)) return null;
+  // The server matches labels without case, so this does too: a flow named with capitals still finds its open task.
+  const named = (t: any) => (t.labels ?? []).some((l: string) => l.toLowerCase() === label.toLowerCase());
+  let owned: string | undefined = rows.find((t) => named(t) && t.status !== "done" && t.status !== "dropped")?.short_id;
   if (owned) {
     await call("/cli/work/comment", { short_id: owned, comment_type: "note", text: said });
   } else {
