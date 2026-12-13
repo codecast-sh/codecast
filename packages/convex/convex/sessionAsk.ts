@@ -24,7 +24,7 @@ import type { ActionCtx } from "./_generated/server";
 import { ConvexError, v } from "convex/values";
 import { explainAskFailure, type AskResult } from "@codecast/shared/contracts";
 import { internal } from "./_generated/api";
-import { readableConversation, readableConversationAs, streamMessageRows, isNonEmptyMessage } from "./conversations";
+import { readableConversation, readableConversationAs, sameShortIdPayload, streamMessageRows, isNonEmptyMessage } from "./conversations";
 import type { QueryCtx } from "./_generated/server";
 import { readFileChangeIndex } from "./fileChangeBodies";
 import { callModel, callModelMetered, cheapModelCost, CHEAP_MODEL } from "./lib/anthropic";
@@ -61,7 +61,7 @@ const readFor = (ctx: QueryCtx, a: Caller) =>
 
 type AskHead =
   | { error: string }
-  | { user_id: string; conversation: { id: string; short_id: string; title: string } };
+  | { user_id: string; conversation: Omit<AskResult["conversation"], "lines"> };
 
 /** Who is asking and whether they may read the session. Cheap: no message rows. */
 export const askHead = internalQuery({
@@ -76,6 +76,7 @@ export const askHead = internalQuery({
         id: conv._id,
         short_id: conv.short_id ?? conv._id.slice(0, 7),
         title: conv.title || "Untitled session",
+        ...(await sameShortIdPayload(ctx, user._id, args.conversation_id, conv)),
       },
     };
   },

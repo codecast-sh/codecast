@@ -8819,7 +8819,7 @@ program
           console.error(`Error: ${explainAskFailure(e.message, ref.length > 12 ? ref.slice(0, 7) : ref)}`);
           process.exit(1);
         });
-      const { formatAskResult } = await import("./formatter.js");
+      const { formatAskResult } = await import("./formatRead.js");
       console.log(options.json ? JSON.stringify(result, null, 2) : formatAskResult(result));
       return;
     }
