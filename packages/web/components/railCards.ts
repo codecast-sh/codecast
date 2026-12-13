@@ -6,7 +6,7 @@
 // blocker card, a decision group. Rows a card nests stay part of it; the
 // hidden buckets (Stashed, Closed) are not the list. No React here.
 import { groupSharedBlockers, isClosedSession } from "@codecast/shared/contracts";
-import { chipFilterSection, chipMatchesSession, useInboxStore, type ChipFilterOpts, type InboxSession } from "../store/inboxStore";
+import { chipFilterSection, chipFilterSections, chipMatchesSession, useInboxStore, type ChipFilterOpts, type InboxSession } from "../store/inboxStore";
 import type { ProjectFilterTerm } from "../store/filterTerms";
 import type { NestedRows } from "../store/filterPreview";
 import { splitHostedStops } from "../lib/hostedNotice";
@@ -52,21 +52,22 @@ const DISMISSED_VISIBLE_MS = 45 * 24 * 60 * 60 * 1000;
  *  hosted conversations that ended on a stop. */
 export function filterRail(rows: RailRows, chip: ChipMatch, messagesOf: Parameters<typeof splitHostedStops>[1], now: number) {
   const keep = (items: readonly InboxSession[]) => (chip ? chipFilterSection(items, rows.subsByParent, chip.match) : [...items]);
-  const { asks: needsInput, stopped } = splitHostedStops(keep(rows.needsInput), messagesOf);
+  const f = chip ? chipFilterSections(rows, rows.subsByParent, chip.match, now) : rows;
+  const { asks: needsInput, stopped } = splitHostedStops([...f.needsInput], messagesOf);
   const cutoff = now - DISMISSED_VISIBLE_MS;
   const retiredAt = (s: InboxSession) => s.inbox_dismissed_at || s.inbox_killed_at || s.dismissed_at || s.updated_at || 0;
   // A kill or a close is the person's own act, never bulk noise: the shelf pages old ones in on purpose.
   const dismissed = keep(rows.dismissed).filter((s) => !!s.inbox_killed_at || isClosedSession(s) || (s.updated_at ?? 0) >= cutoff).sort((a, b) => retiredAt(b) - retiredAt(a));
   const stashed = keep(rows.stashed).filter((s) => (s.updated_at ?? 0) >= cutoff).sort((a, b) => (b.inbox_stashed_at || b.updated_at || 0) - (a.inbox_stashed_at || a.updated_at || 0));
   return {
-    questions: keep(rows.questions),
-    pinned: keep(rows.pinned),
-    newSessions: keep(rows.newSessions),
+    questions: [...f.questions],
+    pinned: [...f.pinned],
+    newSessions: [...f.newSessions],
     needsInput,
     stopped,
-    done: keep(rows.done),
-    dormant: keep(rows.dormant),
-    working: keep(rows.working),
+    done: [...f.done],
+    dormant: [...f.dormant],
+    working: [...f.working],
     snoozed: keep(rows.snoozed),
     dismissed,
     stashed,
