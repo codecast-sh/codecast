@@ -61,7 +61,7 @@ const CLASSIFIED: Record<string, Kind> = {
 /** Named chokepoints that must still test the rule: [file under packages/, function or const]. */
 const CHOKEPOINTS: Array<[string, string]> = [
   ["convex/convex/sessionDecisions.ts", "answerRefusal"],
-  ["convex/convex/sessionDecisions.ts", "ownedDecision"],
+  ["convex/convex/lib/decisionAccess.ts", "ownedDecision"],
   ["convex/convex/sessionDecisions.ts", "decisionRowsForViewer"],
   // Every read path that gates on userMayRead (get, getWithDoc, getWithDocMany, showForCli, listForRole, the team list, threads, discussions) gets this.
   ["convex/convex/lib/decisionAccess.ts", "userMayRead"],
