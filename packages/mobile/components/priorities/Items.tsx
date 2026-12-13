@@ -26,13 +26,12 @@ import type { PriorityRow } from '@codecast/shared/contracts/priorities';
 import type { ShippingActivity } from '@codecast/shared/contracts/sessionActivity';
 import { sessionRowStatus, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { itemsTimeline } from '@codecast/web/lib/priorityTimeline';
-import { lookup } from '@codecast/web/lib/liveEntities';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { SessionStatusMark, TaskStatusMark } from '@/components/marks';
 import { ShippingStatus } from '@/components/inbox/ActivityLine';
 import { appAlert, showActionSheet } from '@/lib/popups';
 import { shippingOf } from '@/lib/inboxActivity';
-import { foldCounts, itemFold, itemLabel, itemMeta, itemRoute, itemTitle, sessionMenu, sessionTargets, workflowRef } from '@/lib/prioritiesList';
+import { foldCounts, itemFold, itemLabel, itemMeta, itemRoute, itemTitle, sessionMenu, sessionTargets } from '@/lib/prioritiesList';
 import { More, writes, type OwnOf } from './PriorityParts';
 import { GAP, TimelineDayLabel, TimelineHeader, TimelineNode, TimelineSpine, useTimelineGreen } from './timelineParts';
 
@@ -160,11 +159,8 @@ function Small({ label, onPress, testID }: { label: string; onPress: () => void;
 const ItemRow = memo(function ItemRow({ row, item, now, own, quiet, dated }: { row: PriorityRow; item: ItemLine; now: number; own: OwnOf; quiet?: boolean; dated?: boolean }) {
   const Theme = useTheme();
   const router = useRouter();
-  // A workflow step's title names its task or plan by id: read the store's title for it.
-  const ref = item.kind === 'session' ? workflowRef(item.title) : null;
-  const refTitle = useInboxStore((st) => (ref ? (lookup(ref.startsWith('pl-') ? (st as any).plans : st.tasks, ref)?.title as string | undefined) ?? '' : ''));
   const shipping = useShipping(item, now);
-  const title = itemTitle(item, () => refTitle || undefined);
+  const title = itemTitle(item);
   const meta = dated && item.kind !== 'plan' ? null : itemMeta(item, now);
   const dim = item.state === 'done' || quiet;
   const dropped = item.kind === 'task' && item.status === 'dropped';

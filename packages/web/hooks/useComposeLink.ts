@@ -107,12 +107,8 @@ export function useComposeLink(active: boolean): void {
     const startFolder = !taskPath && !link.project && link.priority ? startFolderInStore(st, link.priority) : null;
     const projectPath = taskPath || resolveLinkProject(link.project, known) || startFolder?.path;
     const draft = linked ? draftForTask(link.draft, linked.short_id) : link.draft;
-    // The priority and plan go to the create as written: the server links
-    // them only when they are the starter's (linkFromStart, bindStartPlan).
-    const start = {
-      ...(link.priority ? { priority: link.priority } : {}),
-      ...(link.plan ? { plan: link.plan } : {}),
-    };
+    // The priority goes to the create as written: the server links it only when it is the starter's (linkFromStart).
+    const start = link.priority ? { priority: link.priority } : {};
     st.openCompose(draft || undefined, {
       ...(projectPath ? { projectPath, gitRoot: projectPath } : {}),
       ...(link.agent ? { agentType: link.agent } : {}),
