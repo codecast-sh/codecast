@@ -341,7 +341,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       if (!named && !read.defaultFlow) { console.error("No flow here takes a session's change, so there is no default to run: name one (cast flow ls)"); process.exit(1); }
       // --library takes the library's default: `change`, never the personal Ship the workspace swaps in for it.
       const slug = named ?? (opts.library ? read.libraryDefault ?? read.defaultFlow! : read.defaultFlow!).slug;
-      if (!named && !opts.json) console.error(`${dim("No flow named:")} running ${bold(slug)}, the workspace's default`);
+      if (!named && !opts.json) console.error(`Running ${bold(slug)}, the workspace's default flow`);
       // --library names the library's flow of that name: `change` stays the shipped change, never the personal Ship.
       const listed = await findFlow(slug, deps, opts.library ? read.library : read.flows, { exact: !!opts.library });
       // A repo flow runs as the default branch has it; the shipped personal Ship is checked against the repo's own gate below.

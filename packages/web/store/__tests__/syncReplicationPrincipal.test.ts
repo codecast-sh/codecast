@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test";
 import { createReplicationFollower, createReplicationHost, type ReplicationChannel, type ReplicationMessage } from "@platform/engine";
 import { CACHE_SCHEMA_VERSION } from "../idbCache";
 import { replicationChannelName, replicationLockName, replicationTransport, startSyncReplication, stopSyncReplication } from "../syncReplication";
@@ -95,6 +95,42 @@ describe("startSyncReplication", () => {
     expect((window as any).__syncReplication().principalId).toBe("userA");
   });
 
+  // A window that becomes the host in place (elected, or alone after the solo
+  // wait) adopts the outbox a dead host left: it drains at once, as a page's
+  // boot does, so the adopted rows' locks protect their cells from the next
+  // push rather than from the next drain trigger (engine F43).
+  it("an elected host drains the outbox when it takes the role", async () => {
+    const state = useInboxStore.getState() as any;
+    const real = state._drainOutbox;
+    let drains = 0;
+    state._drainOutbox = () => { drains++; };
+    try {
+      startSyncReplication({ eligible: true, principalId: "userA" });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(useInboxStore.getState().syncRole).toBe("host");
+      expect(drains).toBe(1);
+    } finally {
+      state._drainOutbox = real;
+    }
+  });
+
+  it("a window alone after the solo wait drains the outbox when it takes the host role", async () => {
+    const state = useInboxStore.getState() as any;
+    const real = state._drainOutbox;
+    let drains = 0;
+    state._drainOutbox = () => { drains++; };
+    jest.useFakeTimers();
+    try {
+      startSyncReplication({ eligible: false, principalId: "userA" });
+      jest.advanceTimersByTime(9000);
+      expect(useInboxStore.getState().syncRole).toBe("host");
+      expect(drains).toBe(1);
+    } finally {
+      jest.useRealTimers();
+      state._drainOutbox = real;
+    }
+  });
+
   it("stopSyncReplication ends the old account's transport and leaves the window a host", async () => {
     startSyncReplication({ eligible: false, principalId: "userA" });
     stopSyncReplication();
@@ -144,6 +180,7 @@ describe("host and follower of different accounts", () => {
       replicatedKeys: ["sessions"],
       isCollectionKey: () => true,
       applyUpdates: (u) => appliedB.push(u),
+      getState: () => ({}),
       helloRetryMs: 1,
     });
     await settle();
@@ -159,6 +196,7 @@ describe("host and follower of different accounts", () => {
       replicatedKeys: ["sessions"],
       isCollectionKey: () => true,
       applyUpdates: (u) => appliedA.push(u),
+      getState: () => ({}),
       helloRetryMs: 1,
     });
     await settle();
@@ -209,7 +247,7 @@ describe("replicationTransport", () => {
       t.channel.onMessage((m) => seen[id].push(m));
       return { t, f: createReplicationFollower({
         selfId: id, channel: t.channel, replicatedKeys: ["sessions"],
-        isCollectionKey: () => true, applyUpdates: () => {}, helloRetryMs: 1000,
+        isCollectionKey: () => true, applyUpdates: () => {}, getState: () => ({}), helloRetryMs: 1000,
       }) };
     });
     await settle();

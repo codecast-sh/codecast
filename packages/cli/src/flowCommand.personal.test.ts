@@ -273,7 +273,7 @@ describe("a directory established as personal, whatever team is active", () => {
 describe("in a personal workspace", () => {
   test("a nameless run runs personal, the default", async () => {
     const r = await castFlow(repo(), ["run", "--branch", "feature", "--dry-run"], PERSONAL);
-    expect(r.err).toContain("No flow named: running personal, the workspace's default");
+    expect(r.err).toContain("Running personal, the workspace's default flow");
     expect(r.out).toMatch(/^Ship: /);
   });
 

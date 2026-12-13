@@ -15,6 +15,7 @@ import { PassDecision } from "./PassDecision";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
 import { useHeldOption } from "../../lib/agentTabGuard";
 import { useApproveGate } from "../../lib/passkeyPresence";
+import { approvalOptionsAsShown } from "@codecast/shared/contracts/assistant";
 
 // The answer footer, per kind (docs/architecture/decisions-as-documents.md
 // D1 / D4): single = one option (digits 1 to 9, or a typed answer); multi =
@@ -177,7 +178,8 @@ function GenericAnswerControls({
       return (
         <div className="space-y-2">
           <DecisionOptionList
-            options={decision.options}
+            // A permission ask (cast decide --run) stores Approve / Decline and reads as Yes / Not now everywhere.
+            options={decision.run ? approvalOptionsAsShown(decision.options) : decision.options}
             keys={keys}
             compact={compact}
             onPick={answerSingle}

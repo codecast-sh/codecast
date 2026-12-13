@@ -137,7 +137,8 @@ async function castFlow(cwd: string, args: string[], defaultFlow: string | null 
 describe("cast flow run with no flow named", () => {
   test("runs the workspace's default and says so (--dry-run)", async () => {
     const r = await castFlow(repo(), ["run", "--branch", "feature", "--dry-run"], "ship-now");
-    expect(r.err).toContain("No flow named: running ship-now, the workspace's default");
+    expect(r.err).toContain("Running ship-now, the workspace's default flow");
+    expect(r.err).not.toContain("No flow named");
     expect(r.out).toMatch(/^Ship now: Review\non branch feature, bound to a new task "Run feature through Ship now"/);
   });
 
@@ -193,7 +194,7 @@ describe("cast flow run with no flow named", () => {
     const r = await castFlow(repo(), ["run", "--branch", "feature", "--dry-run"], new Error("network down"));
     expect(r.code).toBe(1);
     expect(r.err).toContain("Could not read the workspace's flows, so its default flow is unknown (network down): name the flow to run (cast flow ls)");
-    expect(r.err).not.toContain("No flow named");
+    expect(r.err).not.toContain("the workspace's default flow");
     expect(r.out).toBe("");
   });
 
@@ -224,7 +225,7 @@ describe("cast flow run with no flow named", () => {
 
   test("a flow named still runs that flow, and says nothing of the default", async () => {
     const r = await castFlow(repo(), ["run", "change", "--branch", "feature", "--dry-run"], "ship-now");
-    expect(r.err).not.toContain("No flow named");
+    expect(r.err).not.toContain("the workspace's default flow");
     expect(r.out).not.toContain("Ship now");
     expect(r.out).toContain("on branch feature");
   });
