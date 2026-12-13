@@ -211,9 +211,9 @@ describe('ItemList', () => {
     expect(lines(root)).toEqual(['w', 'ct-1', 'ct-5', 'd', 'ct-2', 'ct-3', 'ct-4']);
     expect(lines(one(root, 'priorities-items-low-list-pri-1'))).toEqual(['ct-5']);
     expect(one(root, 'priorities-item-title-ct-5').props.style.flat().filter(Boolean)).toContainEqual({ color: THEME.textDim });
-    // The timeline: its header with the counts, a day per local day (newest first), a node per item, the newest haloed, a dropped one an ✕.
+    // The timeline: its header with the last seven days' bars (the screen draws a day strip), a day per local day (newest first), a node per item, the newest haloed, a dropped one an ✕.
     const t = one(root, 'priorities-items-done-list-pri-1');
-    expect(textOf(one(t, 'priorities-items-timeline-pri-1-counts'))).toMatch(/^\d+ this week · \d+ in [A-Z][a-z]+$/);
+    expect(byId(t, 'priorities-items-timeline-pri-1-bars')).toHaveLength(1);
     const days = t.findAll((n) => typeof n.type === 'string' && String(n.props.testID ?? '').startsWith('priorities-items-day-'));
     expect(days).toHaveLength(2);
     expect(lines(days[0])).toEqual(['d', 'ct-2']);
@@ -269,6 +269,11 @@ describe('the Completed timeline', () => {
     const left = one(root, 'priorities-completed-leftovers-pri-1');
     expect(lines(left)).toEqual(['o', 'ct-5']);
     for (const id of ['o', 'ct-5']) expect(one(left, `priorities-item-title-${id}`).props.style.flat().filter(Boolean)).toContainEqual({ color: THEME.textDim });
+  });
+
+  test('its header draws no bars: the list\'s rows draw no day strip', () => {
+    const root = draw([row([sess('o', 'done')], { status: 'done', rank: null, done_at: NOW - HOUR })]);
+    expect(byId(root, 'priorities-completed-bars')).toHaveLength(0);
   });
 
   test('one closed unfinished says Closed; compact draws the head alone; one that left nothing open draws no items', () => {

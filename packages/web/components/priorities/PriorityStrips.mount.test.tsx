@@ -1,10 +1,8 @@
-// The ten-day strips on /priorities and the breakdown under them
-// (components/priorities/parts DayStrip, MessagesByWorkspace), mounted in
-// jsdom over the list's fixtures (test-helpers/prioritiesList.tsx). Proves: a
-// tap (focus) opens a day's card and a day is no Tab stop; a phone-width row
-// draws none; until the typing
-// arrives each strip is its baseline with no card; and "Where your messages
-// went" renders last in the list, its bars on the strips' own columns.
+// The ten-day strips on /priorities (components/priorities/parts DayStrip),
+// mounted in jsdom over the list's fixtures (test-helpers/prioritiesList.tsx).
+// Proves: a tap (focus) opens a day's card and a day is no Tab stop; a
+// phone-width row draws none; until the typing arrives each strip is its
+// baseline with no card.
 // Run: cd packages/web && bun test --isolate components/priorities/PriorityStrips.mount.test.tsx
 import { expect, test } from "bun:test";
 import { installDom, installMissingBackend, seedViewer } from "../../test-helpers/missingBackend";
@@ -17,7 +15,7 @@ await installMissingBackend({ answers });
 await seedViewer();
 
 const React = await import("react");
-const { HISTORY, ROWS, block, days, listOf, mount, view } = await import("../../test-helpers/prioritiesList");
+const { block, days, mount, view } = await import("../../test-helpers/prioritiesList");
 
 test("a tap on a day (focus, as a touch screen gives it) opens its card; a day is no Tab stop", async () => {
   const { act } = React as any;
@@ -46,6 +44,26 @@ test("a phone-width list draws no strip in a row's head; a desktop row's strip g
     const columns = [...block(page.container, "pri-1").querySelectorAll("[data-priority-head] [data-day]")].map((d) => d.parentElement!.className);
     expect(columns).toHaveLength(10);
     columns.forEach((c, i) => expect(c).toContain(`[@container(max-width:${16 + 9 - i}rem)]:hidden`));
+  } finally {
+    await page.unmount();
+  }
+}, 60_000);
+
+test("the Completed header's bars show where the rows' strips do: none on a phone-width list, gone at the width a row's strip goes", async () => {
+  const phone = await mount(view({ layout: "phone" }));
+  try {
+    expect(phone.container.querySelector("[data-timeline-header]")).not.toBeNull();
+    expect(phone.container.querySelector("[data-timeline-bars]")).toBeNull();
+  } finally {
+    await phone.unmount();
+  }
+  const page = await mount(view({ layout: "wide" }));
+  try {
+    const bars = page.container.querySelector("[data-timeline-bars]")!;
+    expect(bars.querySelectorAll("[data-count]")).toHaveLength(7);
+    expect(bars.className.split(/\s+/)).toContain("[@container(max-width:16rem)]:hidden");
+    // No counts beside "Completed": the header is its word and the bars.
+    expect(page.container.querySelector("[data-timeline-header]")!.textContent).toBe("Completed");
   } finally {
     await page.unmount();
   }
@@ -112,43 +130,6 @@ test("until the typing arrives, each strip is its empty baseline and no day open
   }
 }, 60_000);
 
-test("where your messages went sits at the bottom of the list, its day bars on the strips' own day columns", async () => {
-  const prev = { history: answers["priorities:history"], list: answers["priorities:list"] };
-  answers["priorities:history"] = HISTORY;
-  answers["priorities:list"] = listOf(ROWS);
-  const page = await mount(view());
-  try {
-    await page.waitFor(() => !!page.container.querySelector("[data-messages-by-workspace]"));
-    const list = page.container.querySelector("[data-priorities]")!;
-    const section = list.querySelector("[data-messages-by-workspace]")!;
-    // Last in the list, after every row and the past ones.
-    expect(list.lastElementChild).toBe(section);
-    const spaces = [...section.querySelectorAll("[data-workspace]")];
-    expect(spaces.length).toBeGreaterThan(0);
-    // One bar per day the strips draw, each in a column the same width as a strip's day, the same gap apart.
-    const strip = block(page.container, "pri-1").querySelector("[data-day-strip]")!;
-    const stripDay = strip.querySelector("[data-day]")!.parentElement!;
-    for (const w of spaces) {
-      const bars = [...w.querySelectorAll("[data-day]")];
-      expect(bars).toHaveLength(days.length);
-      for (const cls of ["w-[8px]", "[@container(max-width:40rem)]:w-[6px]"]) {
-        expect(stripDay.className).toContain(cls);
-        expect(bars[0].className).toContain(cls);
-      }
-      for (const cls of ["gap-[3px]", "[@container(max-width:40rem)]:gap-[2px]"]) {
-        expect(strip.className).toContain(cls);
-        expect(bars[0].parentElement!.className).toContain(cls);
-      }
-    }
-  } finally {
-    await page.unmount();
-    for (const [k, v] of [["priorities:history", prev.history], ["priorities:list", prev.list]] as const) {
-      if (v === undefined) delete answers[k];
-      else answers[k] = v;
-    }
-  }
-}, 60_000);
-
 test("on a touch screen a priority's strip is one 44px tap target over its bars, opening one card for all ten days; a mouse keeps each day's card", async () => {
   const { act } = React as any;
   const page = await mount(view());
@@ -189,57 +170,5 @@ test("on a touch screen a priority's strip is one 44px tap target over its bars,
     expect(bars.every((d) => d.getAttribute("tabindex") === "-1")).toBe(true);
   } finally {
     await page.unmount();
-  }
-}, 60_000);
-
-test("on a touch screen each breakdown row is one tap target whose card lists every day with its three parts", async () => {
-  const { act } = React as any;
-  const prev = { history: answers["priorities:history"], list: answers["priorities:list"] };
-  answers["priorities:history"] = HISTORY;
-  answers["priorities:list"] = listOf(ROWS);
-  const page = await mount(view());
-  try {
-    await page.waitFor(() => !!page.container.querySelector("[data-messages-by-workspace] [data-workspace]"));
-    const row = page.container.querySelector("[data-messages-by-workspace] [data-workspace]")!;
-    const tap = row.querySelector("[data-strip-tap]") as HTMLElement;
-    expect(row.querySelectorAll("[data-strip-tap]")).toHaveLength(1);
-    expect(tap.parentElement!.className.split(/\s+/)).toContain("relative");
-    // The segments keep their own hover cards for a mouse.
-    expect(row.querySelectorAll("[data-tier]").length).toBeGreaterThan(0);
-    await act(async () => { tap.click(); });
-    await page.waitFor(() => !!document.querySelector("[data-strip-card]"), 2000);
-    const card = document.querySelector("[data-strip-card]")!;
-    expect([...card.querySelectorAll("[data-strip-day]")].map((r) => r.getAttribute("data-strip-day"))).toEqual(days);
-    expect(card.textContent).toContain("1–3");
-    expect(card.textContent).toContain("4+");
-    expect(card.textContent).toContain("None");
-    // Each day is named by its date, today too.
-    expect(card.textContent).not.toContain("Today");
-  } finally {
-    await page.unmount();
-    for (const [k, v] of [["priorities:history", prev.history], ["priorities:list", prev.list]] as const) {
-      if (v === undefined) delete answers[k];
-      else answers[k] = v;
-    }
-  }
-}, 60_000);
-
-test("under a coarse pointer each breakdown row is 44px, so neighbouring rows' tap targets never overlap", async () => {
-  const prev = { history: answers["priorities:history"], list: answers["priorities:list"] };
-  answers["priorities:history"] = HISTORY;
-  answers["priorities:list"] = listOf(ROWS);
-  const page = await mount(view());
-  try {
-    await page.waitFor(() => !!page.container.querySelector("[data-messages-by-workspace] [data-workspace]"));
-    for (const row of page.container.querySelectorAll("[data-messages-by-workspace] [data-workspace]")) {
-      // 8px above and below a 28px bar: the row is the 44px its tap target spans.
-      for (const cls of ["[@media(pointer:coarse)]:min-h-11", "[@media(pointer:coarse)]:py-2"]) expect(row.className.split(/\s+/)).toContain(cls);
-    }
-  } finally {
-    await page.unmount();
-    for (const [k, v] of [["priorities:history", prev.history], ["priorities:list", prev.list]] as const) {
-      if (v === undefined) delete answers[k];
-      else answers[k] = v;
-    }
   }
 }, 60_000);

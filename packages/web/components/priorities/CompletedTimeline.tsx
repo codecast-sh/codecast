@@ -1,6 +1,6 @@
 // The Completed timeline at the bottom of /priorities (lib/priorityTimeline
-// completedTimeline): one header with this week's and this month's counts and
-// a bar per day for the last seven, then a green spine down the rank column
+// completedTimeline): one header with a bar per day for the last seven
+// (where the rows draw their day strips), then a green spine down the rank column
 // with a check node per completed priority (an ✕ for one the person closed
 // unfinished), newest first under its local week ("W50: Dec 6 – 12"). Each
 // entry is one line: its title (to its page), ⋯ (Restore and Hide on hover for

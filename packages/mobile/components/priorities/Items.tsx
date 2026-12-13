@@ -113,7 +113,7 @@ function DoneTimeline({ row, done, now, line }: { row: PriorityRow; done: readon
   const newest = t.days[0]?.entries[0]?.item;
   return (
     <RNView style={styles.timeline} testID={`priorities-items-done-list-${row.short_id}`}>
-      <TimelineHeader timeline={t} green={green} testID={`priorities-items-timeline-${row.short_id}`} />
+      <TimelineHeader timeline={t} green={green} bars testID={`priorities-items-timeline-${row.short_id}`} />
       {t.days.map((day, i) => (
         <RNView key={day.key} testID={`priorities-items-day-${day.key}`}>
           <TimelineSpine index={i} days={t.days.length} green={green} />
