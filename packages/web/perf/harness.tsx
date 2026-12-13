@@ -447,6 +447,7 @@ let bench: Bench | null = null;
 // answer is on screen.
 async function setupSwitch(): Promise<Bench> {
   const { InboxConversation } = await import("../app/inbox/QueuePageClient");
+  const { RelativeTimeNow } = await import("../lib/conversationFormat");
   await seedStore(2000);
   const [a, b] = [convId(1), convId(2)];
   for (const id of [a, b]) useInboxStore.getState().setMessages(id, messages(id, 200), { hasMoreAbove: true, initialized: true });
@@ -454,7 +455,12 @@ async function setupSwitch(): Promise<Bench> {
   let current = a;
   const show = async (id: string) => {
     current = id;
-    await render(<InboxConversation sessionId={id} isIdle autoFocusInput={false} />);
+    // Both conversations carry the same stamps, so a switch reuses each row's
+    // "Nm ago" text node as it is. On the wall clock, a minute boundary that
+    // falls between two paints rewrites every visible age (21 records became
+    // 27 and 31 on a loaded CI host); measured from the fixtures' instant, the
+    // count is what the switch costs at any speed.
+    await render(<RelativeTimeNow.Provider value={now}><InboxConversation sessionId={id} isIdle autoFocusInput={false} /></RelativeTimeNow.Provider>);
     await until(() => host.textContent!.includes(`Last line of answer 199 in ${id.slice(-6)}`), `conversation ${id} to paint`);
   };
   await show(a);

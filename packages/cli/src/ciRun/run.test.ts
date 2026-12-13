@@ -279,7 +279,7 @@ jobs:
           test "\${{ github.event_name }}" = workflow_dispatch
           test "\${{ inputs.dry_run }}" = true
           test "$(git rev-parse HEAD)" = "\${{ inputs.source_commit }}"
-          test "$(git remote get-url origin)" = "$SOURCE_REPO"
+          test "$(git remote get-url origin)" = https://github.com/o/fixture.git
       - name: Publish
         if: \${{ !inputs.dry_run }}
         run: exit 7
@@ -292,7 +292,7 @@ jobs:
   const tip = g("rev-parse", "HEAD");
 
   const dispatch = async (inputs: Record<string, string>) => {
-    const cfg = parseCiConfig({ repository: "o/fixture", jobs: { build: { env: { SOURCE_REPO: path.join(f.dir, ".git") } } } });
+    const cfg = parseCiConfig({ repository: "o/fixture" });
     if ("problems" in cfg) throw new Error(cfg.problems.join("; "));
     const out = path.join(tmp, `out-dispatch-${Object.keys(inputs).join("-")}`);
     return runCommit({
@@ -302,7 +302,7 @@ jobs:
     });
   };
 
-  test("the workflow's own file runs on workflow_dispatch with typed inputs, its checkout step moving to the source", async () => {
+  test("the workflow's own file runs on workflow_dispatch with typed inputs, its checkout step moving to the source and GitHub as its origin", async () => {
     const r = await dispatch({ dry_run: "true", source_commit: f.head });
     if (!r.triggered) throw new Error(r.why);
     expect(r.verdict.jobs.map((j) => [j.name, j.conclusion])).toEqual([["build", "success"]]);
