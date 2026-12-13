@@ -13,6 +13,7 @@
 // is routed through the org as a race (people in decision_inbox, roles on a
 // ladder that may recommend, a holder that may answer under a grant), it is
 // bound to a task and station, and it may sit in a stack (decisionStacks.ts).
+import { lineFeedHoldsTask } from "./lib/lineFeed";
 import { fireRoleNeedsInput } from "./agentTasks";
 import { mutation, query, internalMutation } from "./functions";
 import { v } from "convex/values";
@@ -2676,7 +2677,6 @@ const SEVERITY_SIGNALS_CAP = 30;
 const PENDING_DECISIONS_CAP = 2000;
 /** Waiting trial cards one workspace's read covers. */
 const WAITING_TRIAL_CARDS_CAP = 1000;
-const OPEN_PROBLEM_STATUSES = ["backlog", "open", "in_progress", "in_review"] as const;
 
 /**
  * Decision rows as the web's one decision collection holds them, whichever
@@ -2809,7 +2809,7 @@ export const listOpenForLines = query({
       }
       for (const d of asked) {
         const task = askedTasks.get(String(d.task_id));
-        if (!task?.cause || task.workspace !== workspace || !(OPEN_PROBLEM_STATUSES as readonly string[]).includes(task.status)) continue;
+        if (!task || !lineFeedHoldsTask(task, workspace)) continue;
         if (task.project_id && trialProjects.has(String(task.project_id))) continue;
         take(d);
       }
