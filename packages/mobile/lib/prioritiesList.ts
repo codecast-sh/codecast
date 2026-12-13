@@ -14,7 +14,7 @@ import { pastBadge, rankProvenance, snoozePresets, wakesLabel, type PriorityWrit
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from '@codecast/web/lib/prioritySections';
 import {
   DEFAULT_FILTERS, ITEM_FACETS, ITEM_LABEL, SORTS, SORT_LABEL, STATUS_FACETS, STATUS_LABEL, isSleeping, rememberedFilters, storedFilters, storedSort,
-  type FacetCounts, type FilterPerson, type FilterState, type ItemFacet, type PriorityFilters, type PrioritySort,
+  type FacetCounts, type FilterPerson, type FilterState, type ItemFacet, type PriorityFilters, type PrioritySort, type StatusFacet,
 } from '@codecast/web/lib/priorityFilters';
 import { SESSION_STATUS } from '@codecast/web/lib/sessionStatus';
 import { taskVisual } from '@codecast/web/components/TaskStatusBadge';
@@ -247,9 +247,9 @@ type ViewPref = { [key: string]: unknown; filters?: Record<string, unknown>; sor
 
 const NO_HIDDEN: string[] = [];
 
-/** The view the pref holds, read with defaults: unknown values dropped, never a search text (the phone has no address; the pref is the truth). */
-export function viewOfPref(stored: ViewPref | null | undefined): FilterState {
-  return { filters: storedFilters(stored?.filters), sort: storedSort(stored?.sort), hidden: Array.isArray(stored?.hidden) ? stored.hidden : NO_HIDDEN };
+/** The view the pref holds, read with defaults: unknown values dropped, never a search text (the phone has no address; the pref is the truth). Filters never chosen show `own` (web lib/priorityFilters ownByDefault). */
+export function viewOfPref(stored: ViewPref | null | undefined, own?: string): FilterState {
+  return { filters: storedFilters(stored?.filters, own), sort: storedSort(stored?.sort), hidden: Array.isArray(stored?.hidden) ? stored.hidden : NO_HIDDEN };
 }
 
 /**
@@ -271,16 +271,17 @@ export type FilterSheetRow = {
   checked: boolean;
   count: number;
   patch: PriorityFiltersPatch;
-  mark?: { person: FilterPerson } | { workspace: string } | { item: ItemFacet };
+  mark?: { person: FilterPerson } | { workspace: string } | { status: StatusFacet } | { item: ItemFacet } | { more: 'critical' | 'plan' };
 };
 export type FilterSheetSection = { title: string; rows: FilterSheetRow[] };
 
 const toggled = <T,>(list: readonly T[], v: T): T[] => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
 /**
- * The Filter sheet (web's FilterMenu): Person, Workspace, Status, Items and
- * More, each option with its faceted count. A person whose count is 0 is left
- * out unless picked; every workspace is listed (hiding one is done here),
+ * The Filter sheet (web's FilterMenu): Workspace, Status, Items, More and
+ * Person, each option with its faceted count. A person whose count is 0 is left
+ * out unless picked, so Person goes last: its length changes with the
+ * workspaces picked. Every workspace is listed (hiding one is done here),
  * while the page holds more than one.
  */
 export function filterSheetSections({ counts, filters, hidden, people, workspaces, showWorkspaces }: {
@@ -292,13 +293,6 @@ export function filterSheetSections({ counts, filters, hidden, people, workspace
   showWorkspaces: boolean;
 }): FilterSheetSection[] {
   const out: FilterSheetSection[] = [];
-  const listed = people.filter((p) => (counts.people[p.user_id] ?? 0) > 0 || filters.people.includes(p.user_id));
-  if (listed.length) {
-    out.push({
-      title: 'Person',
-      rows: listed.map((p) => ({ id: `person:${p.user_id}`, label: p.name, checked: filters.people.includes(p.user_id), count: counts.people[p.user_id] ?? 0, patch: { people: toggled(filters.people, p.user_id) }, mark: { person: p } })),
-    });
-  }
   if (showWorkspaces) {
     out.push({
       title: 'Workspace',
@@ -307,7 +301,7 @@ export function filterSheetSections({ counts, filters, hidden, people, workspace
   }
   out.push({
     title: 'Status',
-    rows: STATUS_FACETS.map((s) => ({ id: `status:${s}`, label: STATUS_LABEL[s], checked: filters.statuses.includes(s), count: counts.statuses[s], patch: { statuses: toggled(filters.statuses, s) } })),
+    rows: STATUS_FACETS.map((s) => ({ id: `status:${s}`, label: STATUS_LABEL[s], checked: filters.statuses.includes(s), count: counts.statuses[s], patch: { statuses: toggled(filters.statuses, s) }, mark: { status: s } })),
   });
   out.push({
     title: 'Items',
@@ -316,10 +310,17 @@ export function filterSheetSections({ counts, filters, hidden, people, workspace
   out.push({
     title: 'More',
     rows: [
-      { id: 'critical', label: 'Open critical tasks', checked: filters.critical, count: counts.critical, patch: { critical: !filters.critical } },
-      { id: 'plan', label: 'Has a plan', checked: filters.plan, count: counts.plan, patch: { plan: !filters.plan } },
+      { id: 'critical', label: 'Open critical tasks', checked: filters.critical, count: counts.critical, patch: { critical: !filters.critical }, mark: { more: 'critical' } },
+      { id: 'plan', label: 'Has a plan', checked: filters.plan, count: counts.plan, patch: { plan: !filters.plan }, mark: { more: 'plan' } },
     ],
   });
+  const listed = people.filter((p) => (counts.people[p.user_id] ?? 0) > 0 || filters.people.includes(p.user_id));
+  if (listed.length) {
+    out.push({
+      title: 'Person',
+      rows: listed.map((p) => ({ id: `person:${p.user_id}`, label: p.name, checked: filters.people.includes(p.user_id), count: counts.people[p.user_id] ?? 0, patch: { people: toggled(filters.people, p.user_id) }, mark: { person: p } })),
+    });
+  }
   return out;
 }
 
