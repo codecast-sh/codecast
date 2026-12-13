@@ -26,7 +26,6 @@ import { noticeCardWaiting, noticeChangeShipped } from "./lineNotices";
 import { createDataContext } from "./data";
 import { askTrialGate, trialProjectOf } from "./lineTrial";
 import { gateMirror, gateResponseOf, standingCard } from "./lib/gateChoices";
-import { GATE_COMPOSES_CARDS } from "./lib/workflowGraphValidators";
 import { adoptedReask, gateReaskNote } from "./lib/gateReask";
 import { newLineMemo, runSuperseded, type LineMemo } from "./lib/superseded";
 import { resolveOwnerDevice } from "./devices";
@@ -34,7 +33,7 @@ import { openRunPrice } from "./lib/trialRunPrices";
 import { isLineRunSlug, lineRouteFor } from "./workflows";
 import { recordRoutineRunGraph, recordScriptRunGraph } from "./flowLibrary";
 import { libraryOfRun, runFlowVersions } from "./flowVersions";
-import { ingestSnapshotArgs } from "./lib/workflowGraphValidators";
+import { GATE_COMPOSES_CARDS, ingestSnapshotArgs } from "./lib/workflowGraphValidators";
 import { admitRoleRun, requeueForSweep } from "./orgLine";
 import { flowAgents, missingAgentOn } from "./lib/linePlacement";
 import { agentDisplayName, deviceDisplayName } from "@codecast/shared/contracts";
@@ -210,8 +209,7 @@ export async function stationSession(
 }
 
 export async function openDecisionOf(ctx: Ctx, conversationId: Id<"conversations">) {
-  const rows = (await Promise.all((["pending", "checking"] as const).map((status) =>
-    ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversationId).eq("status", status)).collect()))).flat();
+  const rows = (await Promise.all((["pending", "checking"] as const).map((status) => ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversationId).eq("status", status)).collect()))).flat();
   // A priority card sitting in the session is not its question (lib/priorityCardAccess).
   return rows.filter((d: any) => !d.workflow_run_id && !isPriorityCard(d)).sort((a: any, b: any) => b.created_at - a.created_at)[0] ?? null;
 }

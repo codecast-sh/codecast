@@ -23,6 +23,7 @@ import { registerCliPreflight, registerCliRoute, type CliRouteOptions } from "./
 import { registerPriorityRoutes } from "./lib/priorityRoutes";
 import { registerDeployPauseRoutes } from "./lib/deployPauseRoutes";
 import { registerCiRoutes } from "./lib/ciRoutes";
+import { registerDecisionReaderRoutes } from "./lib/decisionReaderRoutes";
 import { registerSessionOwnerRoutes } from "./lib/sessionOwnerRoutes";
 import { registerPersonalRoutes } from "./lib/personalRoutes";
 import { INGEST_PREFIXES, ingestPreflight, ingestServe } from "./ingestHttp";
@@ -1485,13 +1486,6 @@ cliRoute("/cli/team/focus", (ctx, body) =>
 // A comment in a decision's team thread (decisionThread.ts); from the session the thread talks to, the agent's.
 cliRoute("/cli/decide/comment", (ctx, body) =>
   ctx.runMutation(api.decisionThread.commentForCli, { api_token: body.api_token, decision_id: body.decision_id, text: body.text, client_id: body.client_id, parent_id: body.parent_id, session_id: body.session_id }),
-);
-// The card's independent read (sessionDecisions.readVerdictCore): the asker names the readers it started, each reader records its verdict.
-cliRoute("/cli/decide/readers", (ctx, body) =>
-  ctx.runMutation(api.sessionDecisions.registerReaders, { api_token: body.api_token, decision_id: body.decision_id, session_id: body.session_id, version: body.version, readers: body.readers }),
-);
-cliRoute("/cli/decide/read", (ctx, body) =>
-  ctx.runMutation(api.sessionDecisions.readVerdict, { api_token: body.api_token, decision_id: body.decision_id, session_id: body.session_id, verdict: body.verdict, findings: body.findings ?? "", ...(typeof body.version === "number" ? { version: body.version } : {}) }),
 );
 cliRoute("/cli/decide/show", (ctx, body) =>
   ctx.runQuery(api.sessionDecisions.showForCli, { api_token: body.api_token, decision_id: body.decision_id }),
@@ -3510,7 +3504,7 @@ cliRoute("/cli/pipelines", async (ctx, body) => ctx.runQuery(api.pipelines.forTe
 cliRoute("/cli/checkouts/report", async (ctx, body) => ctx.runMutation(api.checkouts.report, body), { forwardDeviceId: true });
 cliRoute("/cli/checkouts", async (ctx, body) => ctx.runQuery(api.checkouts.forTeam, body));
 cliRoute("/cli/deploys/target/request", async (ctx, body) => ctx.runMutation(api.deployTargets.request, body));
-registerDeployPauseRoutes(http); registerCiRoutes(http);
+registerDeployPauseRoutes(http); registerCiRoutes(http); registerDecisionReaderRoutes(http);
 cliRoute("/cli/deploys/target/for-deploy", async (ctx, body) => ctx.runQuery(api.deployTargets.forDeploy, body));
 cliRoute("/cli/deploys/main-commits", async (ctx, body) => ctx.runMutation(api.deployTargets.reportMainCommits, body));
 cliRoute("/cli/deploys/ship-pass", async (ctx, body) => ctx.runMutation(api.deployTargets.recordShipPass, body), { forwardDeviceId: true });

@@ -24,6 +24,7 @@ import { chatRoundValidator } from "./lib/chatRoundValidator";
 import { codeAnchorValidator } from "./lib/codeAnchorValidator";
 import { lineSlotsValidator } from "./lib/lineSlotsValidator";
 import { workflowEdgeValidator, workflowNodeValidator, workflowSnapshotValidator } from "./lib/workflowGraphValidators";
+import { cardReadFields } from "./lib/cardReaders";
 import { ccAccountsValidator, ccAutoSwitchStateValidator, ccLoginFlowValidator, ccMintFlowValidator } from "./ccAccountsShared";
 import { mcpLoginFlowValidator } from "./lib/mcpLoginFlow";
 import { cloudAgentBlocksValidator, cloudSessionSyncFields, deviceSettingsValidator, modelInventoryValidator } from "./deviceSettingsShared";
@@ -5791,16 +5792,8 @@ export default defineSchema({
       v.literal("withdrawn"),
       v.literal("checking")
     ),
-    // The independent read (lib/cardReaders.ts). check_version counts content versions; readers are the sessions
-    // started for the current one, checks their verdicts on it. prior_checks and check_reply are the last round's
-    // findings and the presenter's answer to them, handed to the next readers. held_delivery is who hears the card
-    // once it passes, computed when it was asked.
-    check_version: v.optional(v.number()),
-    readers: v.optional(v.array(v.object({ angle: v.string(), conversation_id: v.id("conversations") }))),
-    checks: v.optional(v.array(v.object({ angle: v.string(), conversation_id: v.id("conversations"), verdict: v.string(), findings: v.string(), at: v.number() }))),
-    prior_checks: v.optional(v.array(v.object({ angle: v.string(), verdict: v.string(), findings: v.string(), version: v.number() }))),
-    check_reply: v.optional(v.string()),
-    held_delivery: v.optional(v.object({ hears_role_id: v.optional(v.id("org_roles")), area_owner: v.optional(v.id("users")), queue: v.boolean(), announce: v.boolean(), carried: v.boolean() })),
+    // The independent read: its versions, readers, verdicts and held delivery (lib/cardReaders.ts cardReadFields).
+    ...cardReadFields,
     // Why it was withdrawn, when the withdrawing path knows (a problem closing takes its open questions with it).
     withdrawn_reason: v.optional(v.string()),
     answer_index: v.optional(v.number()),

@@ -1,7 +1,9 @@
-// The independent read of a card (sessionDecisions READER_ANGLES): a card asked with readers waits in `checking`,
+// The independent read of a card (lib/cardReaders READER_ANGLES): a card asked with readers waits in `checking`,
 // reaches nobody until both of its current version's readers pass it, and is read again whenever its words change.
 import { describe, expect, test } from "bun:test";
-import { askCore, edit, listForSessionCore, pagelessCardRefusal, readCheckApplies, readVerdictCore, registerReadersCore } from "./sessionDecisions";
+import { askCore, edit, listForSessionCore } from "./sessionDecisions";
+import { pagelessCardRefusal, readCheckApplies } from "./lib/cardReaders";
+import { readVerdictCore, registerReadersCore } from "./decisionReaders";
 import { pendingQueueDecisions } from "./lib/decisionInbox";
 import { standingCard } from "./lib/gateChoices";
 import { gateProblems } from "./lib/workflowGraphValidators";

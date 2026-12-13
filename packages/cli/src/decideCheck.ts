@@ -1,4 +1,4 @@
-// The independent read of a decision card (convex sessionDecisions.readVerdictCore).
+// The independent read of a decision card (convex decisionReaders.readVerdictCore).
 //
 // A card a session posts with a page waits in `checking` until two fresh
 // reader sessions have passed its current version: the cold reader sees only
