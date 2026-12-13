@@ -168,6 +168,8 @@ is_read() {
     link|links|search|feed|sessions|diff|summary|calls|goals|overview|ov|context|similar|owners|timeline|agent-context) return 0 ;;
     # git blame with sessions; --install-fugitive writes vim config, --open opens a browser.
     blame) ! has_flag --install-fugitive "$@" && ! has_flag --open "$@" ;;
+    # The git-history hook's answer: the priorities a file's commits served (historyPriorities.ts).
+    _history-priorities) return 0 ;;
     # Recorded decisions and saved patterns, listed or looked up; add and delete write.
     decisions) case "${2:-}" in add|delete) return 1 ;; *) return 0 ;; esac ;;
     learn) case "${2:-}" in add|delete) return 1 ;; *) return 0 ;; esac ;;

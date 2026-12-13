@@ -36,3 +36,32 @@ export async function sessionPriorityReader(ctx: Ctx, viewer: Id<"users">, teamI
     return seen.get(key)!;
   };
 }
+
+/** A priority as a line's history names it (blame, `cast decisions --touching`, the git-history hook): no rank, any status, done ones included. */
+export type SessionPriorityBrief = { id: string; title: string | null; status: string };
+
+/**
+ * A reader of the priority each session serves (its priority_id), for one viewer, memoized per priority: only a
+ * priority the viewer may read, in a workspace with the priorities feature on. Unlike sessionPriorityReader it
+ * spans workspaces and reads no rank, since a file's history crosses teams and reads done priorities too.
+ */
+export function sessionPriorityBriefs(ctx: Ctx, viewer: Id<"users">): (conv: Pick<Doc<"conversations">, "priority_id"> | null | undefined) => Promise<SessionPriorityBrief | null> {
+  const featureOn = featureCheck(ctx);
+  let reader: Promise<Reader> | null = null;
+  const seen = new Map<string, Promise<SessionPriorityBrief | null>>();
+  return (conv) => {
+    const id = conv?.priority_id;
+    if (!id) return Promise.resolve(null);
+    const key = String(id);
+    if (!seen.has(key)) {
+      seen.set(key, (async () => {
+        const p: Doc<"priorities"> | null = await ctx.db.get(id);
+        if (!p?.short_id || !(await featureOn(p.workspace))) return null;
+        reader ??= readerFor(ctx, viewer);
+        if (!(await (await reader).canRead(p))) return null;
+        return { id: p.short_id, title: p.title ?? null, status: p.status };
+      })());
+    }
+    return seen.get(key)!;
+  };
+}

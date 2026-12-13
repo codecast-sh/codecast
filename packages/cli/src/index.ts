@@ -11665,11 +11665,13 @@ program
     const tags = options.tags ? options.tags.split(",").map((t: string) => t.trim()) : undefined;
     const projectPath = options.project === "." ? process.cwd() : options.project;
     let touching: { git_remote?: string; files: string[]; conversation_ids: string[] } | undefined;
+    let touchingCommits: Array<{ sha: string; session?: string }> = [];
     if (options.touching !== undefined) {
       const { changeEvidence } = await import("./decisionsTouching.js");
       try {
         const ev = changeEvidence(getRealCwd(), options.touching === true ? undefined : String(options.touching));
         touching = { git_remote: ev.gitRemote ?? undefined, files: ev.files, conversation_ids: ev.conversationIds };
+        touchingCommits = ev.commits;
       } catch (error) {
         console.error(`Error: --touching needs a git repository and a valid range: ${error instanceof Error ? error.message : error}`);
         process.exit(1);
@@ -11700,7 +11702,9 @@ program
 
       if (options.json) { console.log(JSON.stringify(result)); return; }
       const { formatDecisionsResults, formatTouchingResults } = await import("./formatKnowledge.js");
-      console.log(touching ? formatTouchingResults(result) : formatDecisionsResults(result));
+      if (!touching) { console.log(formatDecisionsResults(result)); return; }
+      const { touchingPriorityLines } = await import("./historyPriorities.js");
+      console.log(formatTouchingResults(result, await touchingPriorityLines(touchingCommits, config)));
     } catch (error) {
       console.error("Decisions failed:", error instanceof Error ? error.message : error);
       process.exit(1);

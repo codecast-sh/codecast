@@ -73,7 +73,7 @@ export function formatDecisionsResults(result: DecisionsResult): string {
  * most have nothing to do with a given hunk, so those are leads to open
  * (`cast decisions --search`, `cast read <session> --ask`), not rules.
  */
-export function formatTouchingResults(result: DecisionsResult): string {
+export function formatTouchingResults(result: DecisionsResult, priorityLines: string[] = []): string {
   const governing = result.decisions.filter((d) => d.touches?.files.length);
   const bySession = result.decisions.filter((d) => !d.touches?.files.length);
   const lines: string[] = [];
@@ -94,6 +94,11 @@ export function formatTouchingResults(result: DecisionsResult): string {
       lines.push(`  session ${session}:`);
       for (const d of ds) lines.push(`    [decision ${truncateId(d.id)}] ${d.created_at.slice(0, 10)} ${d.title}`);
     }
+  }
+  if (priorityLines.length) {
+    // historyPriorities.ts: what those sessions were driving at, where the rest of their work is.
+    lines.push("Priorities the lines this change rewrites served (`cast priorities show <id>` for their tasks, sessions and PRs):");
+    for (const l of priorityLines) lines.push(`  ${l}`);
   }
   lines.push("</DECISIONS_TOUCHING>");
   return lines.join("\n");

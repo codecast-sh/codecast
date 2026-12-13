@@ -10,6 +10,7 @@ import { Doc, Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
 import { BLAME_ALGORITHM_VERSION, contentLinesToMatch, MAX_CONTENT_LINES } from "@codecast/shared/blame";
 import { checkConversationAccess } from "./privacy";
+import { sessionPriorityBriefs, type SessionPriorityBrief } from "./lib/sessionPriority";
 import { bodyBytes, readFileChangeBody, writeFileChange } from "./fileChangeBodies";
 import {
   extractCommitHashFromContent,
@@ -48,6 +49,8 @@ export type SessionRef = {
   run_id?: Id<"workflow_runs">;
   role_id?: Id<"org_roles">;
   role_handle?: string;
+  // The priority the session serves (its priority_id), when the viewer may read it: CLI resolves only (resolveBlame).
+  priority?: SessionPriorityBrief;
 };
 
 // How a line reached its session. `trailer`: the commit's own
@@ -404,6 +407,13 @@ export const resolveBlame = query({
     const lineMatches = args.file_path
       ? await matchFileLines(ctx, userId, [args.file_path], lines, caches)
       : [];
+
+    // Each session's priority, so a file's history names the priorities its lines served (cli historyPriorities).
+    const priorityOf = sessionPriorityBriefs(ctx, userId);
+    for (const ref of [...Object.values(resolved), ...lineMatches]) {
+      const priority = await priorityOf(caches.conversations.get(String(ref.conversation_id)));
+      if (priority) ref.priority = priority;
+    }
 
     return { resolved, line_matches: lineMatches, algorithm_version: BLAME_ALGORITHM_VERSION };
   },

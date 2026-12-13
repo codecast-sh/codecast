@@ -413,6 +413,7 @@ export async function buildStableContext(
     // What agents must act on (the org, the person's priorities, the mods' objects and blocks) leads;
     // the feed is background and gives up its oldest conversations to fit.
     const orgBlock = `${reads.where?.roles?.length ? `\n\n${orgContextBlock(reads.where)}` : ""}${reads.where?.priorities ? `\n\n${PRIORITIES_CONTEXT}` : ""}`;
+    if (reads.where?.priorities) (await import("./prioritiesOn.js")).notePrioritiesOn();
     // The session's project (session-projects.md SP6). After compaction or a
     // resume the task context hook brings it back, so it is not printed twice.
     // Its instructions give way to fit the budget beside the org, mods and

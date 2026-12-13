@@ -61,6 +61,7 @@ export interface SessionRef {
   role_handle?: string;
   // How the session was found: trailer, commit, hash, subject, overlap, edit.
   via?: string;
+  priority?: { id: string; title: string | null; status: string }; // the session's priority, when readable (historyPriorities.ts)
 }
 
 export interface BlameResolution {
@@ -339,11 +340,11 @@ export async function readSessionTrailers(shas: string[], cwd: string, sweeps?: 
   return found;
 }
 
-async function resolveSessions(
+export async function resolveSessions(
   siteUrl: string,
   apiToken: string,
   commits: CommitDescriptor[],
-  filePath: string,
+  filePath: string | undefined,
   contentLines: ContentLine[],
 ): Promise<BlameResolution> {
   if (commits.length === 0 && contentLines.length === 0) return EMPTY_RESOLUTION;
@@ -361,7 +362,7 @@ async function postResolve(
   siteUrl: string,
   apiToken: string,
   commits: CommitDescriptor[],
-  filePath: string,
+  filePath: string | undefined,
   contentLines: ContentLine[],
 ): Promise<BlameResolution> {
   const controller = new AbortController();
@@ -499,9 +500,8 @@ export async function runBlameCommand(
     }
   }
 
-  if (parsed.lines.length > 0) {
-    console.log(formatDefaultBlame(parsed, resolution, displayLen));
-  }
+  if (parsed.lines.length > 0) console.log(formatDefaultBlame(parsed, resolution, displayLen));
+  (await import("./historyPriorities.js")).printBlamePriorities(resolution);
 }
 
 // ── vim-fugitive integration ────────────────────────────────────────────────

@@ -11,6 +11,8 @@ export type ChangeEvidence = {
   gitRemote: string | null;
   files: string[];
   conversationIds: string[];
+  /** The commits that last wrote the lines the change rewrites, each with the session its trailer names. */
+  commits: Array<{ sha: string; session?: string }>;
 };
 
 /** Old-side line spans per file from a `git diff -U0` patch. A pure insertion
@@ -87,7 +89,13 @@ export function changeEvidence(cwd: string, range?: string): ChangeEvidence {
   }
   let trailers = "";
   if (shas.size) {
-    try { trailers = git(["log", "--no-walk", "--format=%(trailers:key=Codecast-Session,valueonly)", ...shas]); } catch {}
+    try { trailers = git(["log", "--no-walk", "--format=%H%x1f%(trailers:key=Codecast-Session,valueonly)%x1e", ...shas]); } catch {}
   }
-  return { root, gitRemote, files, conversationIds: conversationIdsFromTrailers(trailers) };
+  const commits = trailers.split("\x1e").map((rec) => rec.trim()).filter(Boolean).map((rec) => {
+    const [sha, value = ""] = rec.split("\x1f");
+    const ids = conversationIdsFromTrailers(value);
+    // A sweep commit names several sessions and wrote none of them in particular.
+    return { sha, ...(ids.length === 1 ? { session: ids[0] } : {}) };
+  });
+  return { root, gitRemote, files, conversationIds: conversationIdsFromTrailers(trailers), commits };
 }
