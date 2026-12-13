@@ -2041,8 +2041,8 @@ function SessionListPanelImpl({
   const stopsSig = hostedStopsSig(s.sessions, s.messages);
   const messagesOf = useCallback((id: string) => useInboxStore.getState().messages[id], []);
   const railRows = useMemo<RailRows>(
-    () => ({ questions: placedQuestions, pinned, newSessions, needsInput, done, dormant, working, snoozed: snoozedList, stashed: stashedList, dismissed: dismissedList, subsByParent: globalSubByParent }),
-    [placedQuestions, pinned, newSessions, needsInput, done, dormant, working, snoozedList, stashedList, dismissedList, globalSubByParent],
+    () => ({ questions: placedQuestions, pinned, newSessions, needsInput, done, dormant, working, snoozed: snoozedList, stashed: stashedList, dismissed: dismissedList, subsByParent: globalSubByParent, ownBucketOf: placed.ownBucketOf }),
+    [placedQuestions, pinned, newSessions, needsInput, done, dormant, working, snoozedList, stashedList, dismissedList, globalSubByParent, placed.ownBucketOf],
   );
   const filtered = useMemo(
     () => filterRail(railRows, chipMatch, messagesOf, Date.now()),

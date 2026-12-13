@@ -17,7 +17,7 @@ import {
 } from '@/components/SessionItem';
 import {
   useInboxStore, type InboxSession, type BucketItem,
-  chipMatchesSession, chipFilterOpts, chipFilterSection, resolveInboxViewMode, subagentKeepOf, flatViewSessions, convBucketMap,
+  chipMatchesSession, chipFilterOpts, chipFilterSection, chipFilterSections, resolveInboxViewMode, subagentKeepOf, flatViewSessions, convBucketMap,
   groupSessionsForLabelView, sortLabels,
   sessionUnreadMap, sessionUnreadWakeSig, sectionHeaderCount,
 } from '@codecast/web/store/inboxStore';
@@ -95,6 +95,8 @@ export default function InboxScreen() {
 const FIRST_PAINT_ROWS = 14;
 
 const inboxItemKey = (item: InboxListItem) => item.key;
+// The dormant split's rows come through chipFilterSections already.
+const alreadyChipped = (rows: InboxSession[]) => rows;
 
 /** The inbox list. The tab shows it whole; a conversation's slide-out panel
  *  shows it as `panel`, where a row opens in place of the conversation
@@ -230,6 +232,11 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     // A card stays when a session nested under it matches, as on the desktop.
     return chipFilterSection(items, subsByParent, chipMatches);
   }, [activeProjectFilter, activeBucketFilter, chipMatches, subsByParent]);
+  // The active sections as the desktop files them under a chip (a stand-in for a dropped asking card leaves Decisions).
+  const chipped = useMemo(() => {
+    const rows = { questions, pinned, newSessions, needsInput, done, dormant, working };
+    return activeProjectFilter || activeBucketFilter ? chipFilterSections(rows, subsByParent, chipMatches, placed.ownBucketOf) : rows;
+  }, [activeProjectFilter, activeBucketFilter, chipMatches, subsByParent, placed.ownBucketOf, questions, pinned, newSessions, needsInput, done, dormant, working]);
 
   const handleSearchChange = useCallback((text: string) => {
     setSearchQuery(text);
@@ -382,7 +389,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   // minute; placement itself re-runs on the finer clock.
   const rowMinute = Math.floor(coarseNow / 60_000);
 
-  const dormantSplit = useDormantSplit(dormant, coarseNow, chipFilter);
+  const dormantSplit = useDormantSplit(chipped.dormant, coarseNow, alreadyChipped);
   // The split's under-lines belong to the status sections; other groupings draw rows as before.
   const statusLens = !showFavorites && (viewMode === 'grouped' || viewMode === 'priorities');
 
@@ -506,12 +513,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
     // eslint-disable-next-line react-hooks/exhaustive-deps -- appearance re-reads the palette baked into the heading
   }, [renderSessionItem, toggleCollapsedSection, appearance, coarseNow, openDecision, openDecisions, yoursColor]);
 
-  const filteredPinned = useMemo(() => chipFilter(pinned), [chipFilter, pinned]);
-  const filteredNew = useMemo(() => chipFilter(newSessions), [chipFilter, newSessions]);
-  const filteredNeedsInput = useMemo(() => chipFilter(needsInput), [chipFilter, needsInput]);
-  const filteredDone = useMemo(() => chipFilter(done), [chipFilter, done]);
-  const filteredDormant = useMemo(() => chipFilter(dormant), [chipFilter, dormant]);
-  const filteredWorking = useMemo(() => chipFilter(working), [chipFilter, working]);
+  const { pinned: filteredPinned, newSessions: filteredNew, needsInput: filteredNeedsInput, done: filteredDone, dormant: filteredDormant, working: filteredWorking } = chipped;
   const { working: filteredDormantWorking, shipping: filteredShipping, sleeping: filteredSleeping } = dormantSplit;
   const railWorking = useMemo(() => (filteredDormantWorking.length ? [...filteredWorking, ...filteredDormantWorking] : filteredWorking), [filteredWorking, filteredDormantWorking]);
   const filteredStashed = useMemo(() => chipFilter(stashedSessions), [chipFilter, stashedSessions]);
@@ -526,7 +528,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   // chokepoint), identically on web, mobile and the server. QUESTIONS renders
   // ahead of Needs You — same lift web ships; it was missing here.
   // Each status section in the chosen sort; Pinned keeps the person's own order in every view.
-  const filteredQuestions = useMemo(() => chipFilter(questions), [chipFilter, questions]);
+  const filteredQuestions = chipped.questions;
   const statusQuestions = useMemo(() => arranged(filteredQuestions), [arranged, filteredQuestions]);
   const statusNew = useMemo(() => arranged(filteredNew), [arranged, filteredNew]);
   const statusNeedsInput = useMemo(() => arranged(filteredNeedsInput), [arranged, filteredNeedsInput]);
