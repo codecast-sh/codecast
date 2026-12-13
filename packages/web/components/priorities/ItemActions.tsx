@@ -8,7 +8,7 @@
 // priority. Mouse only, as the row's: a touch screen opens the item. The
 // priority row's Clear finished closes every session it holds that is done.
 import { Check, ChevronsDown, ListX, X } from "lucide-react";
-import { itemTitle, sessionRowStatus, type ItemLine, type PriorityModel } from "../../lib/priorityList";
+import { finishedSessions, itemTitle, sessionRowStatus, type ItemLine, type PriorityModel } from "../../lib/priorityList";
 import { useInboxStore } from "../../store/inboxStore";
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from "../ui/dropdown-menu";
 import { LazyMenu, RowAct, SnoozeButton, StashGlyph } from "./controls";
@@ -56,21 +56,13 @@ export function ItemActions({ item }: { item: ItemLine }) {
   );
 }
 
-/** A session the person is done with: its inbox reads it Done or idle (not working, asking, asleep or stashed). */
-type SessionLine = Extract<ItemLine, { kind: "session" }>;
-const finished = (item: ItemLine): item is SessionLine => {
-  if (item.kind !== "session" || !item.mine) return false;
-  const { mark } = sessionRowStatus(item);
-  return mark === "done" || mark === "idle";
-};
-
 /**
  * The priority row's Clear finished: a menu naming every session of the
  * priority the person is done with, and one press that closes them all
  * (closeSessions, one ⌘Z). Shown only when there is one.
  */
 export function ClearFinished({ model }: { model: PriorityModel }) {
-  const ids = [...model.open, ...model.low].filter(finished);
+  const ids = finishedSessions(model);
   if (!ids.length) return null;
   const close = () => useInboxStore.getState().closeSessions(ids.map((i) => i.id));
   const n = ids.length;

@@ -14,7 +14,9 @@
 // never read as open ones. A priority's screen (`page`) folds
 // nothing: every open item, then its low-priority tasks as quiet lines, then
 // its completed items drawn as the Completed timeline (timelineParts). A
-// session's ⋯ holds Not this priority and Move to… for whoever may move it.
+// line's ⋯ holds its own actions (web's hover ones: a session's Snooze…,
+// Stash and Close, a task's Done, Drop and Low priority, a plan's Done and
+// Drop) and, for a session, Not this priority and Move to… for whoever may move it.
 // The words are lib/prioritiesList's (itemMeta, itemFold, itemRoute).
 import { memo, useMemo, useState, type ReactNode } from 'react';
 import { StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
@@ -31,8 +33,8 @@ import { SessionStatusMark, TaskStatusMark } from '@/components/marks';
 import { ActivityLine } from '@/components/inbox/ActivityLine';
 import { appAlert, showActionSheet } from '@/lib/popups';
 import { shippingOf } from '@/lib/inboxActivity';
-import { foldCounts, itemFold, itemLabel, itemMeta, itemRoute, itemTitle, sessionMenu, sessionTargets } from '@/lib/prioritiesList';
-import { More, writes, type OwnOf } from './PriorityParts';
+import { foldCounts, itemActions, itemFold, itemLabel, itemMeta, itemRoute, itemTitle, sessionMenu, sessionSnoozeItems, sessionTargets } from '@/lib/prioritiesList';
+import { More, itemStore, writes, type OwnOf } from './PriorityParts';
 import { GAP, TimelineDayLabel, TimelineHeader, TimelineNode, TimelineSpine, useTimelineGreen } from './timelineParts';
 
 export const ItemList = memo(function ItemList({ model, now, own, foldDone = true, page = false }: {
@@ -140,7 +142,7 @@ function Small({ label, onPress, testID }: { label: string; onPress: () => void;
   );
 }
 
-/** One item: its mark, its whole title (wrapping) and under it what it says of itself, the whole line opening it; a session's ⋯ after it. A quiet line (low priority) dims its title, its mark at full strength. */
+/** One item: its mark, its whole title (wrapping) and under it what it says of itself, the whole line opening it; its ⋯ after it. A quiet line (low priority) dims its title, its mark at full strength. */
 /** `dated`: under a timeline's day heading, which says when, so no age of its own (a plan keeps its progress), as on web. */
 const ItemRow = memo(function ItemRow({ row, item, now, own, quiet, dated }: { row: PriorityRow; item: ItemLine; now: number; own: OwnOf; quiet?: boolean; dated?: boolean }) {
   const Theme = useTheme();
@@ -151,7 +153,11 @@ const ItemRow = memo(function ItemRow({ row, item, now, own, quiet, dated }: { r
   const dim = item.state === 'done' || quiet;
   const dropped = item.kind === 'task' && item.status === 'dropped';
   const route = itemRoute(item);
-  const actions = item.kind === 'session'
+  // Its own actions first (web's hover cluster: lib/prioritiesList itemActions), then a session's place on the priority.
+  const acts = itemActions(row, item, itemStore, {
+    snooze: () => showActionSheet('Snooze until', sessionSnoozeItems(item.id, itemStore, Date.now())),
+  });
+  const place = item.kind === 'session'
     ? sessionMenu(row, item, writes, {
       moveTo: () => {
         const targets = sessionTargets(row, own(row));
@@ -163,6 +169,7 @@ const ItemRow = memo(function ItemRow({ row, item, now, own, quiet, dated }: { r
       },
     })
     : null;
+  const actions = acts.length || place ? [...acts, ...(place ?? [])] : null;
   return (
     <RNView style={styles.row} testID={`priorities-item-${item.short_id}`}>
       <TouchableOpacity

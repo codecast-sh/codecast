@@ -9,7 +9,7 @@
 // Filter and Sort sheets offer them, and the Completed timeline's bars (web
 // lib/priorityTimeline completedTimeline holds the rest).
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
-import { ageLabel, itemAgeAt, itemTitle, sessionRowStatus, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
+import { ageLabel, itemActionable, itemAgeAt, itemTitle, sessionRowStatus, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { pastBadge, rankProvenance, snoozePresets, wakesLabel, type PriorityWrites } from '@codecast/web/lib/priorities';
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from '@codecast/web/lib/prioritySections';
 import {
@@ -127,6 +127,8 @@ export type MenuUi = {
   hide: () => void;
   brainstorm: () => void;
   copyLink: () => void;
+  /** Clear finished…, only when the priority holds a finished session of the viewer's (web lib/priorityList finishedSessions): how many, and the confirm it opens. */
+  clearFinished?: { count: number; press: () => void };
 };
 
 /** Where a priority stands for its controls (web components/priorities/controls): open (ranked), sleeping, stashed (or quiet), done (or closed). */
@@ -141,7 +143,8 @@ export function standingOf(row: Pick<PriorityRow, 'status' | 'snoozed_until'>, n
  * The priority's ⋯ (web's PriorityMenu): who placed it, then for the owner
  * Rename and the verbs for where it stands (open: the moves, which stand in
  * for web's drag, Snooze…, Defer, Stash, Mark done, Close, Merge into…; sleeping: Wake now, Close; stashed or
- * quiet: Restore, Close; done or closed: Restore, Hide from timeline) and
+ * quiet: Restore, Close; done or closed: Restore, Hide from timeline), Clear
+ * finished… when `ui` offers it (never on a stashed one, as on web) and
  * Brainstorm; Open and Copy link for anyone. `own` is the owner's active
  * priorities in order.
  */
@@ -176,6 +179,10 @@ export function priorityMenu(row: PriorityRow, own: readonly PriorityRow[], writ
       );
     } else {
       items.push({ label: standing === 'sleeping' ? 'Wake now' : 'Restore', icon: 'corner-up-left', onPress: () => writes.restore(id) }, close);
+    }
+    if (ui.clearFinished && ui.clearFinished.count > 0 && standing !== 'stashed') {
+      const n = ui.clearFinished.count;
+      items.push({ label: 'Clear finished…', detail: n === 1 ? '1 finished session' : `${n} finished sessions`, icon: 'x-square', onPress: ui.clearFinished.press });
     }
     items.push({ label: 'Brainstorm', icon: 'edit', onPress: ui.brainstorm });
   }
@@ -218,6 +225,64 @@ export function sessionMenu(row: Pick<PriorityRow, 'short_id' | 'mine'>, s: Pick
   const notThis: SheetItem = { label: 'Not this priority', icon: 'x-circle', onPress: () => writes.sessionNotThis(s.short_id, row.short_id) };
   if (!(row.mine && started)) return [notThis];
   return [notThis, { label: 'Move to…', icon: 'corner-down-right', onPress: ui.moveTo }];
+}
+
+/** The store actions an item's ⋯ presses (web ItemActions): the inbox's own session verbs, a task's and a plan's update. Each is undoable and paints at once. */
+export type ItemStore = {
+  snoozeSession: (id: string, until: number) => void;
+  stashSession: (id: string) => void;
+  closeSession: (id: string) => unknown;
+  closeSessions: (ids: string[]) => unknown;
+  updateTask: (shortId: string, fields: { status?: string; priority?: string }) => unknown;
+  updatePlan: (shortId: string, fields: { status?: string }) => void;
+};
+
+/**
+ * An item's own actions (web's hover cluster, ItemActions), for a line
+ * itemActionable allows, else none: a session Snooze… (`ui.snooze` opens
+ * sessionSnoozeItems), Stash (unless stashed) and Close; a task Done, Drop
+ * and, while critical, Low priority; a plan Done and Drop.
+ */
+export function itemActions(row: Pick<PriorityRow, 'mine'>, item: ItemLine, store: ItemStore, ui: { snooze: () => void }): SheetItem[] {
+  if (!itemActionable(item, row.mine)) return [];
+  if (item.kind === 'session') {
+    const id = item.id;
+    return [
+      { label: 'Snooze…', icon: 'clock', onPress: ui.snooze },
+      ...(item.mark !== 'stashed' ? [{ label: 'Stash', icon: 'archive' as const, onPress: () => store.stashSession(id) }] : []),
+      { label: 'Close', icon: 'x', onPress: () => { store.closeSession(id); } },
+    ];
+  }
+  const ref = item.short_id;
+  if (item.kind === 'plan') {
+    return [
+      { label: 'Done', icon: 'check', onPress: () => store.updatePlan(ref, { status: 'done' }) },
+      { label: 'Drop', icon: 'slash', onPress: () => store.updatePlan(ref, { status: 'abandoned' }) },
+    ];
+  }
+  return [
+    { label: 'Done', icon: 'check', onPress: () => { void store.updateTask(ref, { status: 'done' }); } },
+    { label: 'Drop', icon: 'slash', onPress: () => { void store.updateTask(ref, { status: 'dropped' }); } },
+    ...(item.critical ? [{ label: 'Low priority', icon: 'chevrons-down' as const, onPress: () => { void store.updateTask(ref, { priority: 'medium' }); } }] : []),
+  ];
+}
+
+/** A session's Snooze…: web's presets, each a wake time counted from when the sheet opens. */
+export function sessionSnoozeItems(id: string, store: Pick<ItemStore, 'snoozeSession'>, now: number): SheetItem[] {
+  return snoozePresets(now).map((p) => ({ label: p.label, icon: 'clock', onPress: () => store.snoozeSession(id, p.until) }));
+}
+
+/** Clear finished's confirm: the sessions it closes by name, and one press that closes them all (closeSessions, one undo). */
+export function clearFinishedAlert(sessions: readonly ItemLine[], store: Pick<ItemStore, 'closeSessions'>): { title: string; message: string; buttons: Array<{ text: string; style?: 'cancel'; onPress?: () => void }> } {
+  const n = sessions.length;
+  return {
+    title: n === 1 ? 'Close 1 finished session?' : `Close ${n} finished sessions?`,
+    message: sessions.map((s) => itemTitle(s)).join('\n'),
+    buttons: [
+      { text: 'Cancel', style: 'cancel' },
+      { text: `Close ${n}`, onPress: () => { store.closeSessions(sessions.map((s) => s.id)); } },
+    ],
+  };
 }
 
 /** Where a session can move: each of the owner's other active priorities, in their order. */

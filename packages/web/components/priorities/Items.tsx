@@ -27,7 +27,7 @@ import { HoverCardClose } from "../../lib/hoverCardsOff";
 import { Mark } from "../Mark";
 import { taskVisual } from "../TaskStatusBadge";
 import { taskStatusMarkId } from "../../lib/marks/work";
-import { RANK_COLUMN, ageLabel, itemAgeAt, itemTitle, localDayKey, onCriticalPath, sessionRowStatus, type ItemLine, type PriorityModel } from "../../lib/priorityList";
+import { RANK_COLUMN, ageLabel, itemActionable, itemAgeAt, itemTitle, localDayKey, onCriticalPath, sessionRowStatus, type ItemLine, type PriorityModel } from "../../lib/priorityList";
 import { itemsTimeline } from "../../lib/priorityTimeline";
 import { rowActivity } from "../../lib/railActivity";
 import type { ShippingActivity } from "@codecast/shared/contracts/sessionActivity";
@@ -40,7 +40,7 @@ import { useNowWhen } from "../../hooks/useCoarseNow";
 import { useInboxStore, type InboxSession } from "../../store/inboxStore";
 import { KB_FOCUS } from "./glance";
 import { ItemActions } from "./ItemActions";
-import { ITEM_ACTIONS, itemActionable } from "./hoverActions";
+import { ITEM_ACTIONS } from "./hoverActions";
 
 const agesSig = (lists: ReadonlyArray<readonly ItemLine[]>, now: number) => {
   let sig = "";

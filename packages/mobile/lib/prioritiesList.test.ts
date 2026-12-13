@@ -4,7 +4,7 @@
 // lib/priorityList buildModels).
 import { describe, expect, it } from 'bun:test';
 import type { PriorityItem } from '@codecast/shared/contracts/priorities';
-import { buildModels, criticalModel, lastDays } from '@codecast/web/lib/priorityList';
+import { buildModels, criticalModel, finishedSessions, lastDays, leftoverModel, type ItemLine } from '@codecast/web/lib/priorityList';
 import { withLiveTasks } from '@codecast/web/lib/priorityLive';
 import type { PriorityWrites } from '@codecast/web/lib/priorities';
 import { buildSections, itemRows, pageControls, sectionItems } from '@codecast/web/lib/prioritySections';
@@ -14,6 +14,7 @@ import {
   CLEAR_ALL_FILTERS, completedBar, filterSheetSections, faceWords, hiddenByFiltersText, prefAfter, sortSheet, viewOfPref,
   dayBar, dayLabel, foldCounts, groupBySheet, itemFold, itemLabel, itemMeta, itemRoute, itemTitle, toggleHidden, viewOptionsSheet,
   moveToItems, priorityMenu, rowBadge, sessionMenu, sessionTargets, snoozeItems, standingOf,
+  clearFinishedAlert, itemActions, sessionSnoozeItems, type ItemStore,
 } from './prioritiesList';
 
 const NOW = Date.now();
@@ -533,5 +534,100 @@ describe('the Completed timeline (web lib/priorityTimeline, drawn by components/
     expect(completedBar(0, 3)).toEqual({ height: 2, green: null });
     expect(completedBar(3, 3)).toEqual({ height: 18, green: 100 });
     expect(completedBar(1, 4)).toEqual({ height: 5, green: 51 });
+  });
+});
+
+describe("an item's own actions (web's hover cluster) and Clear finished", () => {
+  /** Every store action a press makes, by name and arguments. */
+  function store() {
+    const calls: Array<[string, ...unknown[]]> = [];
+    const s = new Proxy({}, { get: (_t, name: string) => (...args: unknown[]) => { calls.push([name, ...args]); } }) as ItemStore;
+    return { calls, store: s };
+  }
+  const line = (item: PriorityItem, over: Over = {}) => ({ ...item, href: '/x', ...over }) as ItemLine;
+  const labels = (r: any, item: ItemLine) => itemActions(r, item, store().store, { snooze: () => {} }).map((i) => i.label);
+
+  it("the viewer's session snoozes, stashes or closes, each pressing the inbox's own action on its conversation", () => {
+    const { calls, store: st } = store();
+    let snoozing = false;
+    const items = itemActions(row(), line(sess('b', 'idle')), st, { snooze: () => { snoozing = true; } });
+    expect(items.map((i) => i.label)).toEqual(['Snooze…', 'Stash', 'Close']);
+    for (const i of items) i.onPress();
+    expect(snoozing).toBe(true);
+    expect(calls).toEqual([['stashSession', 'conv-b'], ['closeSession', 'conv-b']]);
+    const at = new Date(2026, 11, 12, 15, 0).getTime();
+    const presets = sessionSnoozeItems('conv-b', st, at);
+    expect(presets.map((i) => i.label)).toEqual(['Tomorrow', 'Next Monday', 'In 2 weeks', 'Next month']);
+    presets[0].onPress();
+    expect(calls.at(-1)).toEqual(['snoozeSession', 'conv-b', new Date(2026, 11, 13, 9, 0).getTime()]);
+  });
+
+  it("a stashed session has no Stash; a teammate's session has no actions, even on the viewer's priority", () => {
+    expect(labels(row(), line(sess('b', 'idle'), { mark: 'stashed' }))).toEqual(['Snooze…', 'Close']);
+    expect(labels(row(), line(sess('b', 'idle', { mine: false })))).toEqual([]);
+    // The viewer's own session on a teammate's priority still takes its actions.
+    expect(labels(row({ mine: false }), line(sess('b', 'idle')))).toEqual(['Snooze…', 'Stash', 'Close']);
+  });
+
+  it("a task on the viewer's priority is done, dropped, or (critical only) lowered; a plan is done or dropped", () => {
+    const { calls, store: st } = store();
+    const t = itemActions(row(), line(task('ct-1', 'open')), st, { snooze: () => {} });
+    expect(t.map((i) => i.label)).toEqual(['Done', 'Drop', 'Low priority']);
+    for (const i of t) i.onPress();
+    expect(labels(row(), line(task('ct-2', 'open', { priority: 'medium', critical: false })))).toEqual(['Done', 'Drop']);
+    const p = itemActions(row(), line(plan('pl-60')), st, { snooze: () => {} });
+    expect(p.map((i) => i.label)).toEqual(['Done', 'Drop']);
+    for (const i of p) i.onPress();
+    expect(calls).toEqual([
+      ['updateTask', 'ct-1', { status: 'done' }], ['updateTask', 'ct-1', { status: 'dropped' }], ['updateTask', 'ct-1', { priority: 'medium' }],
+      ['updatePlan', 'pl-60', { status: 'done' }], ['updatePlan', 'pl-60', { status: 'abandoned' }],
+    ]);
+  });
+
+  it("a teammate's priority's tasks and plans take no actions, and no done item does", () => {
+    expect(labels(row({ mine: false }), line(task('ct-1', 'open')))).toEqual([]);
+    expect(labels(row({ mine: false }), line(plan('pl-60')))).toEqual([]);
+    expect(labels(row(), line(task('ct-3', 'done')))).toEqual([]);
+    expect(labels(row(), line(plan('pl-61', { state: 'done', status: 'done' })))).toEqual([]);
+    expect(labels(row(), line(sess('d', 'done', { state: 'done' })))).toEqual([]);
+  });
+
+  it("Clear finished picks the viewer's done and idle sessions, never working, dormant, stashed, asking or a teammate's, nor a task", () => {
+    const items = [
+      sess('idle', 'idle'), sess('fin', 'idle', { session_state: 'done' }), sess('work', 'working'), sess('dorm', 'idle', { session_state: 'dormant' }),
+      sess('stash', 'idle', { session_state: 'stashed' }), sess('ask', 'needs_you'), sess('mate', 'idle', { mine: false }), task('ct-1', 'open'),
+      sess('gone', 'done'),
+    ];
+    const m = model(row({ items }), ['conv-ask']);
+    expect(finishedSessions(m).map((i) => i.short_id).sort()).toEqual(['fin', 'idle']);
+    // A Completed entry clears only what it left open: a session on its critical path is not a leftover.
+    const crit = sess('crit', 'idle', { task_priority: 'urgent', task_status: 'open' });
+    expect(finishedSessions(leftoverModel(model(row({ items: [crit, sess('idle', 'idle')] })))).map((i) => i.short_id)).toEqual(['idle']);
+  });
+
+  it("Clear finished… sits in the owner's menu with its count when there is one, and its confirm closes them all at once", () => {
+    const { calls, store: st } = store();
+    let asked = false;
+    const clear = { count: 2, press: () => { asked = true; } };
+    const items = priorityMenu(row(), [row()], recorder().writes, { ...noUi, clearFinished: clear }, NOW).items;
+    const item = items.find((i) => i.label === 'Clear finished…')!;
+    expect(item.detail).toBe('2 finished sessions');
+    item.onPress();
+    expect(asked).toBe(true);
+    // Absent without one, on a stashed priority, and on a teammate's.
+    expect(priorityMenu(row(), [row()], recorder().writes, noUi, NOW).items.map((i) => i.label)).not.toContain('Clear finished…');
+    expect(priorityMenu(row(), [row()], recorder().writes, { ...noUi, clearFinished: { count: 0, press: () => {} } }, NOW).items.map((i) => i.label)).not.toContain('Clear finished…');
+    expect(priorityMenu(row({ status: 'set_aside', rank: null }), [], recorder().writes, { ...noUi, clearFinished: clear }, NOW).items.map((i) => i.label)).not.toContain('Clear finished…');
+    expect(priorityMenu(row({ mine: false }), [], recorder().writes, { ...noUi, clearFinished: clear }, NOW).items.map((i) => i.label)).not.toContain('Clear finished…');
+    // A done priority (a Completed entry) offers it for its leftovers.
+    expect(priorityMenu(row({ status: 'done', rank: null }), [], recorder().writes, { ...noUi, clearFinished: clear }, NOW).items.map((i) => i.label)).toContain('Clear finished…');
+
+    const sessions = [line(sess('a', 'idle')), line(sess('b', 'idle', { title: '' }))];
+    const alert = clearFinishedAlert(sessions, st);
+    expect(alert.title).toBe('Close 2 finished sessions?');
+    expect(alert.message).toBe('Session a\nUntitled session');
+    expect(alert.buttons.map((b) => b.text)).toEqual(['Cancel', 'Close 2']);
+    alert.buttons[1].onPress!();
+    expect(calls).toEqual([['closeSessions', ['conv-a', 'conv-b']]]);
   });
 });
