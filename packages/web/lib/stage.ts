@@ -277,6 +277,19 @@ export function stageNavigateLeaf(leafId: string, path: string, mode: "push" | "
   }
 }
 
+/** Re-point each pane of the active tab that `to` maps to a new path, then
+ *  mirror the focused one into the address bar. Arrangement, not navigation:
+ *  no history, no pin routing. */
+export function stageRepointLeaves(to: (path: string) => string | null) {
+  const tab = activeTab();
+  if (!tab?.layout) return;
+  for (const leaf of leavesOf(tab.layout)) {
+    const next = to(leaf.path);
+    if (next && next !== leaf.path) useInboxStore.getState().stageSetLeafPath(leaf.id, next);
+  }
+  syncUrl();
+}
+
 /** Pop a pane out into its own top-level tab. */
 export function stageMoveLeafToTab(leafId: string) {
   const st = useInboxStore.getState();
