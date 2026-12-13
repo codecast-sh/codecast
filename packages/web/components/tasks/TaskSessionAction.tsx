@@ -7,18 +7,20 @@
 // task can be started from the same place (the end of a session that filed
 // several follow-ups).
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { ChevronDown, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { useInboxStore } from "../../store/inboxStore";
 import { useDefaultAgentType } from "../../hooks/usePinnedAgents";
+import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { AGENT_LAUNCH_OPTIONS } from "@codecast/shared/contracts";
 import { AgentTypeIcon } from "../AgentTypeIcon";
 import { EntityIdPill } from "../EntityIdPill";
 import { RevealHostCtx } from "../../lib/revealHost";
 import { useEntityResolution } from "../../lib/entityDisplay";
+import { taskSessionAction, type TaskSessionRead } from "../../lib/taskSessionAction";
 
-export function agentLabelOf(agentType: string): string {
+function agentLabelOf(agentType: string): string {
   return AGENT_LAUNCH_OPTIONS.find((a: { convexType: string }) => a.convexType === agentType)?.label ?? "Agent";
 }
 
@@ -34,25 +36,6 @@ export function SessionChip({ id }: { id: string }) {
   );
 }
 
-/** What one press does for a task: nothing while a session is live (it holds
- *  the task), Resume when the last session finished and the viewer runs it,
- *  else Start. Done, dropped and line-problem tasks take neither: a line
- *  problem is run by its line (learning-loop.md LL5). */
-export type TaskSessionAction = "start" | "resume" | null;
-
-export type TaskSessionRead = { _id: string; live: boolean; updated: number; own: boolean; messages: number; agentType?: string };
-
-export function taskSessionAction(
-  task: { status?: string | null; cause?: unknown } | null | undefined,
-  top: TaskSessionRead | null | undefined,
-): TaskSessionAction {
-  if (!task || task.status === "done" || task.status === "dropped" || task.cause) return null;
-  if (top?.live) return null;
-  // A session with no messages never started an agent, so there is nothing to resume.
-  if (top && top.own && top.messages > 0) return "resume";
-  return "start";
-}
-
 /** Reports one session as its own pill reads it, so a session this window
  *  has not cached still counts. Only once the row is in hand: an unresolved
  *  session is unknown, not finished. */
@@ -64,7 +47,7 @@ function SessionProbe({ id, onRead }: { id: string; onRead: (read: TaskSessionRe
   const messages = entity?.message_count ?? 0;
   const agentType: string | undefined = entity?.agent_type;
   const ready = !!entity || !!served;
-  useEffect(() => {
+  useWatchEffect(() => {
     if (ready) onRead({ _id: id, live, updated, own, messages, agentType });
   }, [ready, id, live, updated, own, messages, agentType, onRead]);
   return null;
@@ -73,7 +56,7 @@ function SessionProbe({ id, onRead }: { id: string; onRead: (read: TaskSessionRe
 /** The task's linked sessions (live first, then most recent) and what one
  *  press does. `conversation_ids` are the sessions that worked the task; the
  *  session that filed it is not one of them. */
-export function useTaskSessionAction(task: { conversation_ids?: string[] | null; status?: string | null; cause?: unknown } | null | undefined) {
+function useTaskSessionAction(task: { conversation_ids?: string[] | null; status?: string | null; cause?: unknown } | null | undefined) {
   // The session this surface just started or resumed leads, live, before its row says so.
   const [pressedId, setPressedId] = useState<string | null>(null);
   const [reads, setReads] = useState<Record<string, TaskSessionRead>>({});
