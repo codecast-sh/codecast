@@ -80,7 +80,7 @@ test("Done, Drop and Low priority move a task at once and write the task", async
     await press(act_("pri-1", "ct-101", "done"));
     await tick();
     expect(block("pri-1").querySelector("[data-items-done]")!.textContent).toContain("2 done");
-    expect((await dispatched("updateTask")).slice(1)).toEqual([["ct-102", { status: "dropped" }], ["ct-101", { status: "done" }]]);
+    expect((await dispatched("updateTask")).slice(1)).toEqual([["ct-102", { status: "dropped", subtask_resolution: "only_parent" }], ["ct-101", { status: "done", subtask_resolution: "only_parent" }]]);
   } finally { await page.unmount(); }
 });
 
