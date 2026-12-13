@@ -5,9 +5,8 @@
 // Filter, Group and Sort faces, Search and View options
 // (components/priorities/PrioritiesToolbar). Each priority has its
 // whole title, wrapping when it does not fit (no day strip: a phone's width goes to the title), and
-// its ⋯, then its first few open items (its sessions, plans and critical
-// tasks, best first: components/priorities/Items), "N more" to its screen,
-// and one fold line, "4 done, 6 low priority". Each item line opens its
+// its ⋯, then every open item (its sessions, plans and critical tasks, best
+// first: components/priorities/Items), and one fold line, "4 done, 6 low priority". Each item line opens its
 // native screen.
 // Each group ends in its "Sleeping n" fold (snoozed, each saying when it
 // wakes; it wakes on time, hooks/usePriorityList) and its "Stashed n" fold
@@ -40,7 +39,7 @@ import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { useActiveWorkspaceKey } from '@codecast/web/hooks/useWorkspaceCollection';
 import { linkedSessionIds, usePriorityLiveStates } from '@codecast/web/hooks/usePriorityModels';
-import { LIST_DAYS, LIST_ITEMS, buildModels, lastDays, type PriorityModel } from '@codecast/web/lib/priorityList';
+import { LIST_DAYS, buildModels, lastDays, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { nextPassLabel } from '@codecast/web/lib/priorities';
 import { buildSections, pageControls, sectionItems, visibleCount, type SectionItem } from '@codecast/web/lib/prioritySections';
 import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, kindsOfModels, pageRows, peopleOf } from '@codecast/web/lib/priorityFilters';
@@ -316,7 +315,7 @@ const PriorityBlock = memo(function PriorityBlock({ model, now, own, compact, fa
       )}
       {!compact && (
         <RNView style={styles.items}>
-          <ItemList model={model} now={now} own={own} limit={LIST_ITEMS} />
+          <ItemList model={model} now={now} own={own} />
         </RNView>
       )}
     </RNView>

@@ -8,10 +8,10 @@
 // only an age (a session's last activity, a task's making), a plan its
 // progress: the mark carries the state. A session whose change is shipping
 // adds the inbox's Shipping under-line beneath its title (inbox/ActivityLine).
-// On the list a row draws its first few open items (`limit`, LIST_ITEMS: every session that
-// needs you, however many, then the rest to the limit; web shownItems), then
-// one fold line, "15 more, 4 done, 6 low priority": "N more" opens its
-// screen, the counts open those items in place. A priority's screen (`page`) folds
+// On the list a row draws every open item (the critical path is never cut),
+// then one fold line, "4 done, 6 low priority", whose counts open those items
+// in place, each open count drawn pressed and its items under a rule so they
+// never read as open ones. A priority's screen (`page`) folds
 // nothing: every open item, then its low-priority tasks as quiet lines, then
 // its completed items drawn as the Completed timeline (timelineParts). A
 // session's ⋯ holds Not this priority and Move to… for whoever may move it.
@@ -35,12 +35,10 @@ import { foldCounts, itemFold, itemLabel, itemMeta, itemRoute, itemTitle, sessio
 import { More, writes, type OwnOf } from './PriorityParts';
 import { GAP, TimelineDayLabel, TimelineHeader, TimelineNode, TimelineSpine, useTimelineGreen } from './timelineParts';
 
-export const ItemList = memo(function ItemList({ model, now, own, limit, foldDone = true, page = false }: {
+export const ItemList = memo(function ItemList({ model, now, own, foldDone = true, page = false }: {
   model: PriorityModel;
   now: number;
   own: OwnOf;
-  /** Draw at most this many open items, then "N more" to the priority's screen (the list); none: all of them. */
-  limit?: number;
   /** Done and low-priority items fold under one line (the list); off, the done ones follow the open ones (a timeline entry, finished whole). */
   foldDone?: boolean;
   /** A priority's own screen: nothing folds; low-priority tasks follow the open items quiet, and the completed ones draw as a timeline. */
@@ -51,7 +49,7 @@ export const ItemList = memo(function ItemList({ model, now, own, limit, foldDon
   const [doneOpen, setDoneOpen] = useState(false);
   const [lowOpen, setLowOpen] = useState(false);
   const { row } = model;
-  const fold = itemFold(model, page ? undefined : limit);
+  const fold = itemFold(model);
   const openPriority = () => router.push(`/priority/${row.short_id}` as never);
   const line = (item: ItemLine, quiet?: boolean, dated?: boolean) => <ItemRow key={`${item.kind}:${item.id}`} row={row} item={item} now={now} own={own} quiet={quiet} dated={dated} />;
   const quietLine = (item: ItemLine) => line(item, true);
@@ -65,7 +63,7 @@ export const ItemList = memo(function ItemList({ model, now, own, limit, foldDon
   if (page) {
     return (
       <RNView testID={`priorities-items-${row.short_id}`}>
-        {fold.shown.map((i) => line(i))}
+        {fold.open.map((i) => line(i))}
         {fold.low.length > 0 && <RNView testID={`priorities-items-low-list-${row.short_id}`}>{fold.low.map(quietLine)}</RNView>}
         {fold.done.length > 0 && <DoneTimeline row={row} done={fold.done} now={now} line={(i) => line(i, false, true)} />}
       </RNView>
@@ -73,47 +71,35 @@ export const ItemList = memo(function ItemList({ model, now, own, limit, foldDon
   }
   const counts = foldDone ? foldCounts(fold) : [];
   const toggles = { done: [doneOpen, setDoneOpen], low: [lowOpen, setLowOpen] } as const;
-  // One fold line: "15 more" to the screen, then the counts that open in place: "15 more, 59 done, 13 low priority".
-  // The chevron marks the counts as opening in place, so it leads the line only when a count does: after
-  // "N more" it would read as a separator. A count's button names itself, so VoiceOver reads its words, never the
-  // chevron's icon-font glyph.
-  const parts: Array<[string, ReactNode]> = [];
-  if (fold.more > 0 || (fold.cut && limit != null)) {
-    parts.push(['more', <Small key="more" label={fold.more > 0 ? `${fold.more} more` : 'More on its screen'} onPress={openPriority} testID={`priorities-items-more-${row.short_id}`} />]);
-  }
-  counts.forEach(({ key, label }, i) => {
+  // One fold line of counts that open in place: "59 done, 13 low priority"; a cut row adds "More on its screen".
+  // Every count carries its chevron, and an open one is drawn pressed. A count's button names itself, so VoiceOver
+  // reads its words, never the chevron's icon-font glyph.
+  const parts: ReactNode[] = counts.map(({ key, label }) => {
     const [open, setOpen] = toggles[key];
-    parts.push([key, (
+    return (
       <TouchableOpacity
         key={key}
         onPress={() => setOpen((o) => !o)}
-        style={styles.small}
+        style={[styles.small, styles.count, open && styles.countOn]}
         accessibilityRole="button"
         accessibilityLabel={label}
         accessibilityState={{ expanded: open }}
         testID={`priorities-items-${key}-${row.short_id}`}
       >
-        {i === 0 && parts.length === 0 && <Feather name={open ? 'chevron-down' : 'chevron-right'} size={12} color={Theme.textDim} />}
-        <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.meta}>{label}</RNText>
+        <Feather name={open ? 'chevron-down' : 'chevron-right'} size={12} color={open ? Theme.text : Theme.textDim} />
+        <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.meta, open && styles.countOnText]}>{label}</RNText>
       </TouchableOpacity>
-    )]);
+    );
   });
+  if (fold.cut && foldDone) parts.push(<Small key="more" label="More on its screen" onPress={openPriority} testID={`priorities-items-more-${row.short_id}`} />);
   return (
     <RNView testID={`priorities-items-${row.short_id}`}>
-      {fold.shown.map((i) => line(i))}
+      {fold.open.map((i) => line(i))}
       {!foldDone && fold.done.map((i) => line(i))}
-      {parts.length > 0 && (
-        <RNView style={styles.fold} testID={`priorities-items-fold-${row.short_id}`}>
-          {parts.map(([key, part], i) => (
-            <RNView key={key} style={styles.foldPart}>
-              {i > 0 && <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={styles.meta} accessibilityElementsHidden importantForAccessibility="no">, </RNText>}
-              {part}
-            </RNView>
-          ))}
-        </RNView>
-      )}
-      {foldDone && lowOpen && fold.low.length > 0 && <RNView testID={`priorities-items-low-list-${row.short_id}`}>{fold.low.map(quietLine)}</RNView>}
-      {foldDone && doneOpen && fold.done.length > 0 && <RNView testID={`priorities-items-done-list-${row.short_id}`}>{fold.done.map((i) => line(i))}</RNView>}
+      {parts.length > 0 && <RNView style={styles.fold} testID={`priorities-items-fold-${row.short_id}`}>{parts}</RNView>}
+      {/* An opened fold's items sit under a rule, in the fold line's order, so they never read as open ones. */}
+      {foldDone && doneOpen && fold.done.length > 0 && <RNView style={styles.folded} testID={`priorities-items-done-list-${row.short_id}`}>{fold.done.map((i) => line(i))}</RNView>}
+      {foldDone && lowOpen && fold.low.length > 0 && <RNView style={styles.folded} testID={`priorities-items-low-list-${row.short_id}`}>{fold.low.map(quietLine)}</RNView>}
     </RNView>
   );
 });
@@ -145,7 +131,7 @@ function DoneTimeline({ row, done, now, line }: { row: PriorityRow; done: readon
   );
 }
 
-/** A quiet 44pt press at the items' edge: "N more", "N done"'s twin. */
+/** A quiet 44pt press at the items' edge: "More on its screen", "N done"'s twin. */
 function Small({ label, onPress, testID }: { label: string; onPress: () => void; testID: string }) {
   return (
     <TouchableOpacity onPress={onPress} style={styles.small} accessibilityRole="link" testID={testID}>
@@ -242,8 +228,13 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   struck: { textDecorationLine: 'line-through' },
   meta: { fontSize: 12, color: Theme.textMuted, fontVariant: ['tabular-nums'] },
   small: { flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start', minHeight: 44 },
-  fold: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' },
-  foldPart: { flexDirection: 'row', alignItems: 'center' },
+  fold: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: 8 },
+  /** A fold count: an open one is drawn pressed, so which fold is open reads at a glance. */
+  count: { paddingHorizontal: 4, marginLeft: -4, borderRadius: 4 },
+  countOn: { backgroundColor: Theme.bgAlt },
+  countOnText: { color: Theme.text, fontWeight: '600' },
+  /** An opened fold's items: indented under a rule. */
+  folded: { marginLeft: 4, paddingLeft: 8, borderLeftWidth: 2, borderLeftColor: Theme.border, marginBottom: 4 },
   /** The under-line's ↳ centres on a 6pt mark 3pt in (inbox/ActivityLine); 5pt more puts it under this row's 16pt one. */
   shippingLine: { paddingLeft: 5, minWidth: 0 },
   age: { marginLeft: 8, flexShrink: 0 },

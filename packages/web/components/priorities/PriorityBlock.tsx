@@ -1,7 +1,7 @@
 // One priority on /priorities: its rank, its title, and its ten days of
 // typing, with its actions (Snooze, Defer, Stash, Close, ⋯) over the strip's
-// end on hover (the ⋯ alone after the title on touch); then its first few
-// open items and its done ones folded (Items). On a desktop list the owner's
+// end on hover (the ⋯ alone after the title on touch); then every open item
+// and its done ones folded (Items). On a desktop list the owner's
 // rank is a drag handle (arrow keys step it); the owner double-clicks the
 // title to rename it. A sleeping one says when it wakes.
 import { memo, useLayoutEffect, useRef, useState, type DragEvent } from "react";
@@ -9,7 +9,7 @@ import Link from "next/link";
 import { pastBadge, priorityHref, rankProvenance, wakesLabel, type PriorityRow } from "../../lib/priorities";
 import { isSleeping } from "../../lib/priorityFilters";
 import type { ListLayout, PriorityModel } from "../../lib/priorityList";
-import { LIST_ITEMS, TOUCH_AREA } from "../../lib/priorityList";
+import { TOUCH_AREA } from "../../lib/priorityList";
 import { cn } from "../../lib/utils";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { usePriorityWrites } from "../../hooks/usePriorities";
@@ -162,7 +162,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
       </div>
       {drawn && (
         <div data-items-wrap hidden={compact || undefined} className={cn(wide ? "ml-[28px] mt-1 pb-1" : "ml-[24px] mt-1 pb-1", "empty:hidden")}>
-          <ItemList model={model} limit={LIST_ITEMS} kbFocus={headFocus ? undefined : focus} />
+          <ItemList model={model} kbFocus={headFocus ? undefined : focus} />
         </div>
       )}
     </li>
