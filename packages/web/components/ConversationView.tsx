@@ -4476,8 +4476,7 @@ const ConversationViewInner = (
     roleSend.setRecipient(null);
     toast.success(`Sent to ${r.name} · ${r.title}`, { action: { label: "Open", onClick: () => codeRouter.push(`/org/${r.role.short_id}`) } });
   }, [roleSend.wakeRole, roleSend.setRecipient]);
-  // Ship it (FireAndForget): the request starts fire and forget and this blank
-  // session stays unstarted for the next one, as on the role path.
+  // Ship it (hooks/useFireAndForget): this blank session stays unstarted, as on the role path.
   const shipOn = useFireAndForgetOn(newSessionPage ? conversation?._id : null);
   const shipSend = useFireAndForgetSend(conversation?._id);
   const ownerComposerMounted = !!(showMessageInput && conversation && !runLogEnded && !permissionsHoldComposer && effectiveIsOwner);

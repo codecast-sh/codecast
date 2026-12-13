@@ -7,7 +7,7 @@ A person hands a session a change and never sees that session again unless it ne
 - **The app.** The new-session composer (the Ctrl+N popup, a docked composer, the new-session page) has a **ship it** switch beside **new project**. With it on, the send starts the request fire and forget, the composer closes (the page clears), and a toast says it is shipping, with Watch for anyone who wants to look. Pictures in the composer ride the first turn. A refused start reopens a composer on the same words.
 - **The CLI.** `cast spawn --ship "<request>"` makes the same start.
 
-Both reach one server path, `spawn.ts` (`startFireAndForget` for the composer, `createSessionFromCli` with `fire_and_forget` for the CLI). The request is followed by the fire-and-forget brief (`@codecast/shared/contracts/fireAndForget.ts` `fireAndForgetGuidance`), which ends with the brief every unattended session gets. The row is stamped `fire_and_forget` and `unattended`.
+Both reach one server path, `spawn.ts` (`startFireAndForget` for the composer, `createSessionFromCli` with `fire_and_forget` for the CLI). The request is followed by the fire-and-forget brief (`@codecast/shared/contracts/fireAndForget.ts`), which ends with the brief every unattended session gets. The row is stamped `fire_and_forget` and `unattended`.
 
 ## Out of sight
 
@@ -22,7 +22,7 @@ The row is born with the hide a Close leaves when a machine wakes a closed sessi
 | Ends a turn with no pin | comes back at the settle | comes back only when the settle classifier reads the turn as asking |
 | A person writes to it | comes back | comes back |
 
-While the birth hide holds (`isFireAndForgetHidden`), the inbox projection files the row in the `hidden` bucket, so it is in no list, the stashed and retired lists included, running or retired. Anything that brings it back clears the stash, and from then on it lists like any session. A person's own stash or close stamps anew, so it never reads as the birth hide.
+While the birth hide holds (closedSession `isFireAndForgetHidden`), the inbox projection files the row in the `hidden` bucket, so it is in no list, the stashed and retired lists included, running or retired. Anything that brings it back clears the stash, and from then on it lists like any session. A person's own stash or close stamps anew, so it never reads as the birth hide.
 
 ## Shipping
 
