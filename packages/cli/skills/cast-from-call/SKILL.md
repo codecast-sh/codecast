@@ -24,7 +24,7 @@ items that were floated and not agreed. Add ones the summary missed.
 ## File
 
 ```bash
-cast task create "<what, in the owner's words>" --from-call <call id> --assignee <member> [-p high] -d - <<'DESC'
+cast task create "<what, in the owner's words>" --from-call <call id> --assignee <member> -p <priority> -d - <<'DESC'
 Agreed on the call <title> (<date>).
 <speaker>: "<the line, quoted>"
 Due: <if said>
@@ -34,9 +34,7 @@ DESC
 `--from-call` links the task to the call, so it shows on the call's page and
 in `cast call <id>`, and marks it as decided in a meeting, which puts it on
 the human's board because a person agreed to it; never use it for work you
-decided on your own. Priority: `-p high` for work the call weighed and
-agreed to, since what people decided waits on it; a passing ask or a nit
-keeps the default, medium, or `low`. A task filed earlier joins the call with `cast task
+decided on your own. A task filed earlier joins the call with `cast task
 update <task> --from-call <call id>`. When the call named a
 project or plan, file under it with `--project` or `--plan`. Decisions made
 on the call that are not tasks: `cast decisions add "<title>" --reason
