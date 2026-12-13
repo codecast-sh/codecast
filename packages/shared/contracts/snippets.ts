@@ -1863,13 +1863,18 @@ export function guideTopics(): SnippetDescriptor[] {
  * moment a Pinterest setup run needed a new account's email and password, 0 of
  * 10 Opus 5.5 replies without it asked through a card and 7 of 10 with it did;
  * replies offering to generate the password themselves went from 3 to 10.
- * 38.7k: the tasks section's priority line, which took agent-filed polish
- * kept below high from 67% to 99% on held-out labeled tasks, separated
- * (packages/evals/scripts/task-priority-create.ts, ct-109728).
  */
-export const GUIDANCE_MAX_CHARS = 38_700;
-/** Each section body's budget, so detail stays in the reference `cast guide` serves. 4.35k: the tasks section's priority line (above). */
-export const GUIDANCE_SECTION_MAX_CHARS = 4_350;
+export const GUIDANCE_MAX_CHARS = 38_600;
+/**
+ * Each section body's budget, so detail stays in the reference `cast guide` serves.
+ * 4.25k: the tasks section's line handing task priority to the priorities pass. On
+ * 174 agent-filed tasks labeled critical or polish (5 reps, Sonnet and Opus 5.5, ct-109728)
+ * an agent's high was right 37-42% of the time; with the line agents file at medium,
+ * so polish kept below high went from 0.67 (Opus 0.39) to 0.99 and critical-to-high
+ * from 0.56 (Opus 0.93) to 0, both separated. The pass sets every linked task's
+ * tier itself (0.75 held recall, priority-tiers c3), so the critical path comes from it.
+ */
+export const GUIDANCE_SECTION_MAX_CHARS = 4_250;
 
 export function renderGuidanceFile(mode: GuidanceMode, version: string): string {
   const parts: string[] = [];
