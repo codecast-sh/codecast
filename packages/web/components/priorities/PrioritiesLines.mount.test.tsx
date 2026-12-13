@@ -141,7 +141,7 @@ test("one fold line: \"2 done, 3 low priority\"; each count opens its own list, 
     expect(low.getAttribute("aria-expanded")).toBe("true");
     expect(low.className).toContain("font-medium");
     expect(done.className).not.toContain("font-medium");
-    expect(b.querySelector("[data-items-low]")!.className).toContain("border-l-2");
+    expect(b.querySelector("[data-items-low]")!.className).not.toContain("border-l");
     expect(lowIds(b).sort()).toEqual(["ct-5802", "ct-5803", "ct-5804"]);
     for (const id of lowIds(b)) {
       expect(line(b, id!).hasAttribute("data-quiet")).toBe(true);

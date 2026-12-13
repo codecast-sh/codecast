@@ -127,7 +127,7 @@ describe('ItemList', () => {
     expect([pressed('done'), pressed('low')]).toEqual([false, false]);
     TestRenderer.act(() => { one(root, 'priorities-items-low-pri-1').props.onPress(); });
     expect([pressed('done'), pressed('low')]).toEqual([false, true]);
-    expect(JSON.stringify(one(root, 'priorities-items-low-list-pri-1').props.style)).toContain('borderLeftWidth');
+    expect(JSON.stringify(one(root, 'priorities-items-low-list-pri-1').props.style)).not.toContain('borderLeftWidth');
     expect(one(root, 'priorities-items-done-pri-1').props.accessibilityLabel).toBe('1 done');
   });
 

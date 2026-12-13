@@ -51,8 +51,8 @@ const agesSig = (lists: ReadonlyArray<readonly ItemLine[]>, now: number) => {
 const ROW = "group/item relative -mx-1.5 flex min-h-7 min-w-0 items-start gap-1 rounded-control px-1.5 hover:bg-sol-bg-alt/60 [@media(pointer:coarse)]:min-h-11";
 /** An open fold count: drawn pressed, so which fold is open reads at a glance. */
 const FOLD_ON = "bg-sol-bg-alt font-medium text-sol-text";
-/** An opened fold's items: indented under a rule. */
-const FOLDED_LIST = "mb-1 ml-1 border-l-2 border-sol-border pl-2";
+/** An opened fold's items: in the open items' column, so every mark lines up. */
+const FOLDED_LIST = "mb-1";
 const SMALL = "inline-flex min-h-6 items-center gap-1 rounded px-1 -ml-1 text-meta text-sol-text-dim hover:bg-sol-bg-alt hover:text-sol-text [@media(pointer:coarse)]:min-h-11";
 
 /**
@@ -112,7 +112,7 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, p
     <div data-items>
       <ul data-items-open>{open.map((i) => line(i))}</ul>
       {parts.length > 0 && <div data-items-fold className="flex flex-wrap items-center gap-x-2 text-meta text-sol-text-dim">{parts}</div>}
-      {/* An opened fold's items sit under a rule, in the fold line's order, so they never read as open ones. */}
+      {/* An opened fold's items follow the fold line, in its order; their marks and dimmed titles say they are not open. */}
       {doneOpen && done.length > 0 && <ul data-items-done-list className={FOLDED_LIST}>{done.map((i) => line(i))}</ul>}
       {lowOpen && low.length > 0 && <ul data-items-low className={FOLDED_LIST}>{low.map(quietLine)}</ul>}
     </div>

@@ -96,7 +96,7 @@ export const ItemList = memo(function ItemList({ model, now, own, page = false }
     <RNView testID={`priorities-items-${row.short_id}`}>
       {fold.open.map((i) => line(i))}
       {parts.length > 0 && <RNView style={styles.fold} testID={`priorities-items-fold-${row.short_id}`}>{parts}</RNView>}
-      {/* An opened fold's items sit under a rule, in the fold line's order, so they never read as open ones. */}
+      {/* An opened fold's items follow the fold line, in its order; their marks and dimmed titles say they are not open. */}
       {doneOpen && fold.done.length > 0 && <RNView style={styles.folded} testID={`priorities-items-done-list-${row.short_id}`}>{fold.done.map((i) => line(i))}</RNView>}
       {lowOpen && fold.low.length > 0 && <RNView style={styles.folded} testID={`priorities-items-low-list-${row.short_id}`}>{fold.low.map(quietLine)}</RNView>}
     </RNView>
@@ -238,7 +238,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   countOn: { backgroundColor: Theme.bgAlt },
   countOnText: { color: Theme.text, fontWeight: '600' },
   /** An opened fold's items: indented under a rule. */
-  folded: { marginLeft: 4, paddingLeft: 8, borderLeftWidth: 2, borderLeftColor: Theme.border, marginBottom: 4 },
+  folded: { marginBottom: 4 },
   /** The under-line's ↳ centres on a 6pt mark 3pt in (inbox/ActivityLine); 5pt more puts it under this row's 16pt one. */
   shippingLine: { paddingLeft: 5, minWidth: 0 },
   age: { marginLeft: 8, flexShrink: 0 },
