@@ -247,3 +247,9 @@ export async function putAheadOfMachineRows(ctx: { db: any }, conversationId: Id
   const at = queueAtBefore(others, String(firstMachine._id));
   if (at !== null) await ctx.db.patch(messageId, { queue_at: at });
 }
+
+/** A pending row a repend (retry count 0, no hold) would write back unchanged. */
+export function isAlreadyRepended(msg: { status: string; retry_count?: number; delivered_at?: number; paste_verified_at?: number; delivery_disposition_reason?: string; delivery_hold_screen?: string }): boolean {
+  return msg.status === "pending" && (msg.retry_count ?? 0) === 0 && msg.delivered_at === undefined
+    && msg.paste_verified_at === undefined && msg.delivery_disposition_reason === undefined && msg.delivery_hold_screen === undefined;
+}
