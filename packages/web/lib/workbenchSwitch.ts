@@ -43,8 +43,12 @@ export function switchToWorkbench(
   const goes = !!snap.path && !sameSurface(surfaceForPath(snap.path), surfaceForPath(pathname ?? ""));
   useInboxStore.getState().applyWorkbench(snap, id, goes ? snap.path! : pathname);
   if (goes) nav.push(snap.path!);
-  // The priorities list reads its filters from the address while the address
-  // names any (usePriorityFiltersState), so staying on it would keep the old
-  // ones. The bare address reopens the view the layout just restored.
-  else if (snap.priorities && pathname === "/priorities") nav.push("/priorities");
+  // These lists read their view from the address while it names one, so
+  // staying on one would keep the old view over the one the layout just
+  // restored. The bare address reopens the restored view.
+  else if ((snap.views || snap.priorities) && pathname && ADDRESS_VIEW_PAGES.has(pathname)) nav.push(pathname);
 }
+
+/** usePriorityFiltersState on /priorities, useTaskUrlState on /tasks, useDecisionView on /decisions,
+ *  useActivityView on its two tabs, useRememberedFilters on /deploys and /prompts. */
+const ADDRESS_VIEW_PAGES = new Set(["/priorities", "/tasks", "/decisions", "/team/activity", "/feed", "/deploys", "/prompts"]);

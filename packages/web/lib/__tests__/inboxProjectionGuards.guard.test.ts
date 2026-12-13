@@ -55,6 +55,7 @@ describe("the chokepoint is the only counting reader of the synced view keys", (
     // resolveShowOld / computeInboxVisible, both in the store.
     const allowed = new Map<string, string>([
       ["store/inboxStore.ts", "resolveShowOld + computeInboxVisible + the LWW key registry"],
+      ["store/workbench.ts", "WORKBENCH_VIEW_KEYS: a layout copies the value whole, counts nothing"],
     ]);
     expect(offendersFor(ALL_DIRS, /\binbox_show_old\b/, allowed)).toEqual([]);
   }, 120_000);
@@ -67,6 +68,7 @@ describe("the chokepoint is the only counting reader of the synced view keys", (
       ["components/FleetBoard.tsx", "chokepoint memo dep"],
       ["hooks/usePriorityModels.ts", "chokepoint memo dep: placement re-runs when the scope moves"],
       ["lib/instantSessionSearch.ts", "chokepoint memo dep: scope only re-runs the memo, the rows come from instantSessionRows"],
+      ["store/workbench.ts", "WORKBENCH_VIEW_KEYS: a layout copies the value whole, counts nothing"],
     ]);
     expect(offendersFor(ALL_DIRS, /\binbox_scope\b/, allowed)).toEqual([]);
   }, 120_000);

@@ -55,7 +55,7 @@ import {
 import { afterCommit, freezeTable, rekeyUndoIds, sameShape, withoutUndo } from "@platform/engine";
 import { isAckSettledLockKey } from "./ackSettledLocks";
 import { adoptWorkspaceSnapshot, createWorkspace, serializeWorkspace, hydrateWorkspace, autoAllowed as wsAutoAllowedPure, isSessionRailOpen, isCommentRailOpen, SESSION_LIST_PANE, TERMINAL_PANE, type PersistedWorkspace, showPane, hidePane, togglePane, setPresentation as wsSetPresentationPure, setSize as wsSetSizePure, type WorkspaceState, type SlotId, type Pane, type Presentation } from "./workspace";
-import { applyWorkbench as applyWorkbenchPure, captureWorkbench, chipFilterOf, resolveWorkbenchFilter, type WorkbenchSnapshot } from "./workbench";
+import { applyWorkbench as applyWorkbenchPure, captureViews, captureWorkbench, chipFilterOf, resolveWorkbenchFilter, snapshotViews, type WorkbenchSnapshot } from "./workbench";
 import { declareViewNav, freshHomeLaunchPending, hasViewNavigated, recordNavEvent, settleFreshHomeLaunch, type ViewNavSource } from "./viewNav";
 import { applySyncTable, applySyncRecord, applySyncPatch, applyShapeLocks, noteAckedLock, type PendingEntry } from "./syncProtocol";
 import { syncTransaction } from "./syncTransaction";
@@ -16255,6 +16255,9 @@ const inboxStoreConfig = (set: any, get: any) => ({
     persistWorkspace(this);
     const zen = snap.zen ?? false;
     if (!this.clientState.ui) this.clientState.ui = {} as ClientUI;
+    // Taken before any view pref moves, so the inbox's Group and Sort count as
+    // part of the view change below (history, focus) along with its filter.
+    const prev = snapshotInboxViewFromDraft(this);
     if ((this.clientState.ui.zen_mode ?? false) !== zen) {
       this.clientState.ui.zen_mode = zen;
       writeCriticalUiPrefs({ zen_mode: zen });
@@ -16268,23 +16271,29 @@ const inboxStoreConfig = (set: any, get: any) => ({
       this.clientState.ui.nav_sections = { ...sections };
       writeCriticalUiPrefs({ nav_sections: this.clientState.ui.nav_sections });
     }
-    // The priorities view rides along, replaced whole. It is a stamped
-    // cross-device pref, so the write carries a fresh stamp the way
-    // updateClientUI's does. A save from before the field leaves it alone.
-    if (snap.priorities && JSON.stringify(this.clientState.ui.priorities_view ?? {}) !== JSON.stringify(snap.priorities)) {
-      this.clientState.ui.priorities_view = { ...snap.priorities };
-      (this.clientState.ui as Record<string, unknown>)["priorities_view:ts"] = Date.now();
+    // Every page's view rides along, each key replaced whole and a null
+    // cleared back to its default. A stamped key gets a fresh stamp the way
+    // updateClientUI's writes do, so the newest choice wins on every device.
+    const ui = this.clientState.ui as Record<string, unknown>;
+    const viewWrites: Record<string, unknown> = {};
+    for (const [key, want] of Object.entries(snapshotViews(snap))) {
+      if (JSON.stringify(ui[key] ?? null) === JSON.stringify(want ?? null)) continue;
+      if (want == null) delete ui[key];
+      else ui[key] = want;
+      viewWrites[key] = want ?? undefined;
+      if (isStampedUiKey(key)) ui[`${key}:ts`] = Date.now();
     }
+    writeCriticalUiPrefs(viewWrites);
     // The filter rides along with the panes, replaced whole — including with
     // nothing, which is what a layout saved with no filter (or an older save,
     // from before this field) means.
-    const prev = snapshotInboxViewFromDraft(this);
     const want = resolveWorkbenchFilter(snap.filter, this.buckets);
-    // Layouts capture one term only — a ⇧-built list doesn't ride.
-    writeBucketTerms(this, want.bucket ? [{ id: want.bucket, exclude: want.exclude }] : []);
-    writeProjectTerms(this, want.project ? [{ id: want.project, path: want.projectPath, exclude: want.exclude }] : []);
+    writeBucketTerms(this, want.labels);
+    writeProjectTerms(this, want.projects);
     const next = snapshotInboxViewFromDraft(this);
     if (sameInboxView(prev, next)) return;
+    // A new Group or Sort starts live, as picking one by hand does.
+    if (prev.group !== next.group || prev.sort !== next.sort) this.recentFreezeOrder = null;
     pushInboxViewHistory(prev, next);
     // The landing surface is passed in: a layout can change surface, and the
     // active tab still shows the one being left.
@@ -16301,7 +16310,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       path,
       filter: chipFilterOf(st),
       navSections: st.clientState.ui?.nav_sections,
-      priorities: st.clientState.ui?.priorities_view ?? {},
+      views: captureViews(st.clientState.ui),
     });
     return st.createSavedView({ name, page: "workspace", prefs: snap });
   },
@@ -16316,7 +16325,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       path: path ?? prev?.path,
       filter: chipFilterOf(st),
       navSections: st.clientState.ui?.nav_sections,
-      priorities: st.clientState.ui?.priorities_view ?? {},
+      views: captureViews(st.clientState.ui),
     });
     st.updateSavedView(id, { prefs: snap });
   },
