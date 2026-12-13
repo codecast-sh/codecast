@@ -32,7 +32,7 @@ describe("the session is the run's subject", () => {
     expect(brief.from).toBe("conv_run");
     expect(brief.body).toContain("Check failed on ct-9");
     expect(brief.body).toContain("error: a.txt says bad, expected good");
-    expect(answer.body).toMatch(/^Decide: Ship\./);
+    expect(answer.body).toMatch(/^Decide: Ship on ct-9\./);
     // The gate's answer is news: quiet, so a subject out of sight stays there.
     expect(answer.quiet).toBe(true);
     expect(end.quiet).toBeUndefined();
@@ -405,7 +405,7 @@ describe("the subject between its turns: restarted, parked, retired", () => {
     expect(briefs.map((b) => b.quiet)).toEqual([true, undefined]);
     expect(briefs[0].client_id).toMatch(/^run:run-9:fix_check:[0-9a-f]{8}$/);
     expect(briefs[1].client_id).toBe(briefs[0].client_id);
-    const answers = s.sent().filter((m) => /^Decide: Ship\./.test(m.body));
+    const answers = s.sent().filter((m) => /^Decide: Ship on ct-9\./.test(m.body));
     expect(answers.map((a) => a.quiet)).toEqual([true, undefined]);
     expect(answers[0].client_id).toMatch(/^run:run-9:decide\.answer:[0-9a-f]{8}$/);
     expect(answers[1].client_id).toBe(answers[0].client_id);
@@ -435,7 +435,7 @@ describe("the subject between its turns: restarted, parked, retired", () => {
     expect((await start(root, graph)).outcome).toBe("completed");
     const delivered = s.delivered();
     expect(delivered.filter((m) => /^Revise on ct-9/.test(m.body))).toHaveLength(2);
-    expect(delivered.filter((m) => /^Decide: /.test(m.body)).map((m) => m.body.split(".")[0])).toEqual(["Decide: Wait", "Decide: Ship"]);
+    expect(delivered.filter((m) => /^Decide: /.test(m.body)).map((m) => m.body.split(".")[0])).toEqual(["Decide: Wait on ct-9", "Decide: Ship on ct-9"]);
     const ids = s.sent().map((m) => m.client_id);
     expect(new Set(ids).size).toBe(ids.length);
   }, 60_000);
@@ -771,6 +771,10 @@ describe("gateAnswerMessage", () => {
   test("a note that only repeats the choice is left out; a real one reads as a sentence", () => {
     expect(gateAnswerMessage("Decide", "[S] Approve merge :: Merges it", "Approve merge")).toBe("Decide: Approve merge. The run goes on; this session will hear how it ends.");
     expect(gateAnswerMessage("Decide", "[R] Revise :: x", "rename the job")).toBe("Decide: Revise. Their note: rename the job. The run goes on; this session will hear how it ends.");
+  });
+  test("it names the change, so a session with several runs in flight can tell their answers apart", () => {
+    expect(gateAnswerMessage("Land", "[S] Approve merge :: Merges it", undefined, { taskId: "ct-102131", branch: "broker-tools-cut-proof" })).toBe("Land: Approve merge on ct-102131. The run goes on; this session will hear how it ends.");
+    expect(gateAnswerMessage("Land", "[S] Approve merge :: Merges it", undefined, { branch: "fix-x" })).toBe("Land: Approve merge on fix-x. The run goes on; this session will hear how it ends.");
   });
 });
 

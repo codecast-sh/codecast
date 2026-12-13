@@ -98,6 +98,7 @@ import { api as _typedApi } from "@codecast/convex/convex/_generated/api";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { ConversationAssignmentBadge } from "./AssignmentBadge";
 import { LocalMirrorChip } from "./LocalMirror";
+import { PreviousRoleSeats } from "./conversation/PreviousRoleSeats";
 import { AssignedToYouBanner, useOwnersFromStore, type HandoffInfo } from "./OwnersBadge";
 import { useSyncSessionOwners } from "../hooks/useSyncSessionOwners";
 import { OwnersMenuItem, OwnersSheet } from "./OwnersMenu";
@@ -5395,6 +5396,9 @@ const ConversationViewInner = (
                 Spawned from parent session
               </Link>
             </div>
+          )}
+          {(conversation as any)?.standing_role_id && !hasMoreAbove && !guest && !foldWorkingTurns && (
+            <PreviousRoleSeats conversationId={String(conversation!._id)} convLink={convLink} />
           )}
           {conversation?.fork_status === "copying" && (
             <div className="conv-col mx-auto px-2 sm:px-3 md:px-4 pt-2 pb-1">

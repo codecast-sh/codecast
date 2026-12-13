@@ -5,7 +5,7 @@
 // line-chat reply are fleet rows that start as soon as the fleet admits them.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api } from "./_generated/api";
-import { admitSubagent } from "./subagentFleet";
+import { admitSubagent, fleetSlotOf } from "./subagentFleet";
 import { spawnSessionCore } from "./spawn";
 import { normalizeSubagentCaps } from "@codecast/shared/contracts";
 import type { Id } from "./_generated/dataModel";
@@ -57,7 +57,7 @@ describe("a fleet row on a full machine", () => {
     });
     expect(res.start_queue_place).toBe(1);
     const row = await w.row(res.conversation_id as Id<"conversations">);
-    expect(row.subagent_slot).toBe("running");
+    expect(await w.t.run((ctx) => fleetSlotOf(ctx, row))).toBe("running");
     expect(row.start_queue_key).toBeDefined();
     expect(await w.starts()).toEqual([]);
   });

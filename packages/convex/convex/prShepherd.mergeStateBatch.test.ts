@@ -70,8 +70,8 @@ async function setup(openOnMain: number) {
 }
 
 describe("merge state refresh after a push to a base branch", () => {
-  test("goes out in batches of 100, never one job per PR", async () => {
-    const { t, ids, pending } = await setup(250);
+  test("the push handler reads no PR rows: it schedules one sweep naming the repository and the push", async () => {
+    const { t, pending } = await setup(250);
     const event_id = await t.run(async (ctx) => ctx.db.insert("github_webhook_events", {
       delivery_id: "d-1", event_type: "push", processed: false, created_at: 0,
       payload: JSON.stringify({
@@ -82,13 +82,33 @@ describe("merge state refresh after a push to a base branch", () => {
     await t.mutation(internal.githubWebhooks.processPushEvent, { event_id });
 
     const jobs = await pending();
+    expect(jobs.filter((j) => j.name.endsWith(":refreshMergeStates"))).toHaveLength(0);
+    const sweeps = jobs.filter((j) => j.name.endsWith(":sweepBasePush"));
+    expect(sweeps.map((j) => j.args[0])).toEqual([{ repository: REPO, base: { branch: "main", sha: "abc" } }]);
+  });
+
+  test("a sweep goes out in batches of 100, never one job per PR", async () => {
+    const { t, ids, pending } = await setup(250);
+    stubGitHub("abc");
+    const result = await t.action(internal.prShepherd.sweepBasePush, { repository: REPO, base: { branch: "main", sha: "abc" } });
+    expect(result).toEqual({ swept: 250, stood_down: false });
+
+    const jobs = await pending();
     expect(jobs.filter((j) => j.name.endsWith(":refreshMergeState"))).toHaveLength(0);
     const batches = jobs.filter((j) => j.name.endsWith(":refreshMergeStates"));
     expect(batches.map((j) => (j.args[0] as any).pr_ids.length)).toEqual([100, 100, 50]);
     const scheduled = batches.flatMap((j) => (j.args[0] as any).pr_ids as string[]);
     expect(new Set(scheduled)).toEqual(new Set(ids.onMain as string[]));
     expect(scheduled).not.toContain(ids.elsewhere);
-    expect(batches.every((j) => (j.args[0] as any).base?.sha === "abc" && (j.args[0] as any).base?.branch === "main")).toBe(true);
+  });
+
+  test("a sweep whose push is no longer the branch head stands down before reading past the first page", async () => {
+    const { t, pending } = await setup(250);
+    const calls = stubGitHub("newer");
+    const result = await t.action(internal.prShepherd.sweepBasePush, { repository: REPO, base: { branch: "main", sha: "abc" } });
+    expect(result).toEqual({ swept: 0, stood_down: true });
+    expect(calls.filter((u) => !u.endsWith("/branches/main"))).toHaveLength(0);
+    expect((await pending()).filter((j) => j.name.endsWith(":refreshMergeStates"))).toHaveLength(0);
   });
 
   test("pushes inside one window schedule their sweeps for the same instant, the window's end", async () => {
@@ -105,7 +125,7 @@ describe("merge state refresh after a push to a base branch", () => {
     };
     await push(1, "first");
     await push(2, "second");
-    const batches = (await pending()).filter((j) => j.name.endsWith(":refreshMergeStates"));
+    const batches = (await pending()).filter((j) => j.name.endsWith(":sweepBasePush"));
     expect(batches.map((j) => (j.args[0] as any).base.sha).sort()).toEqual(["first", "second"]);
     const at = new Set(batches.map((j) => j.scheduledTime));
     expect(at.size).toBe(1);
