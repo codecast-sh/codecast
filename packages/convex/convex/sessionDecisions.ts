@@ -67,7 +67,7 @@ import { settlePersonWaitCard } from "./lib/personWait";
 import { currentDecisions, decisionSuperseded, newLineMemo, type LineMemo } from "./lib/superseded";
 import { endRunFields } from "./lib/runEnd";
 import { escalateIfWaitedOn } from "./lib/cardWaiters";
-import { heldDeliveryOf, nextReadFields, openDecisions, pagelessCardRefusal, readCheckApplies, readDetail, readState, rereadOnEdit } from "./lib/cardReaders";
+import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, pagelessCardRefusal, readCheckApplies, readDetail, readState, rereadOnEdit } from "./lib/cardReaders";
 import { deliverCard } from "./decisionReaders";
 import { CARD_GATE_NODE_ID, validateChangeCard, type ChangeCard } from "@codecast/shared/contracts/changeCard";
 import { approvalCardRefusal, approvalStampFor, settleCardApproval } from "./lib/changeApprovalRows";
@@ -1230,7 +1230,9 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   // instead of stacking duplicates (an agent may retry after a crash). A
   // priority card only sits in the session: it is its person's, never the session's own ask.
   // A card still with its readers is open too: asking it again rewrites it.
-  const openRows: DecisionRow[] = (await openDecisions(ctx, "by_conversation_status", "conversation_id", conversation._id)).filter((r: DecisionRow) => !isPriorityCard(r));
+  const openRows: DecisionRow[] = (await Promise.all(OPEN_DECISION_STATUSES.map((status) => ctx.db.query("session_decisions")
+    .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversation._id).eq("status", status)).collect())))
+    .flat().filter((r: DecisionRow) => !isPriorityCard(r));
   // Earlier asks still open in this session: the poster is the one party who
   // can withdraw the ones the work has moved past, so the response names them.
   const staleOpen = (excludeId?: string) =>
