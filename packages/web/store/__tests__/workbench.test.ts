@@ -554,6 +554,24 @@ describe("focus eviction after the chip changes", () => {
       expect(nav.pushed).toEqual([]);
       expect(useInboxStore.getState().currentSessionId).toBe(S2);
     });
+
+    // Split [Priorities pinned, Inbox]: the inbox pane is on screen whichever
+    // pane has focus, so the switch evicts against it either way.
+    it("on a split stage, the inbox pane's selection moves even while another pane has focus", () => {
+      for (const focused of ["left", "right"]) {
+        const layout = {
+          type: "split", id: "b", dir: "row", sizes: [50, 50],
+          children: [{ type: "leaf", id: "left", path: "/priorities", pinned: true }, { type: "leaf", id: "right", path: `/inbox?s=${S1}` }],
+        };
+        const path = focused === "left" ? "/priorities" : `/inbox?s=${S1}`;
+        useInboxStore.setState({ tabs: [{ id: "t", title: "", path, createdAt: 0, layout, focusedLeafId: focused }], activeTabId: "t", activeBucketFilter: null } as any);
+        focus({ currentSessionId: S1 });
+        switchToWorkbench(triage, fakeNav(), path.split("?")[0]);
+        expect([focused, useInboxStore.getState().currentSessionId]).toEqual([focused, S2]);
+        // The inbox pane's own address follows too, or taking focus would snap it back to S1.
+        expect([focused, (useInboxStore.getState().tabs[0] as any).layout.children[1].path]).toEqual([focused, `/inbox?s=${S2}`]);
+      }
+    });
   });
 });
 
@@ -686,5 +704,27 @@ describe("each page's view", () => {
     pushed.length = 0;
     switchToWorkbench(captureWorkbench(createWorkspace(), { path: "/priorities" }), nav, "/priorities");
     expect(pushed).toEqual([]);
+  });
+
+  // A pinned Priorities pane beside the inbox: the layout's view must reach the
+  // pane, which reads its own address, and the split must survive the switch.
+  it("on a split stage, a switch keeps every pane and reopens each view page's pane at its bare address", () => {
+    const layout = {
+      type: "split", id: "b", dir: "row", sizes: [50, 50],
+      children: [
+        { type: "leaf", id: "left", path: "/priorities?person=me&hide=team%3Acodecast", pinned: true },
+        { type: "leaf", id: "right", path: "/inbox" },
+      ],
+    };
+    useInboxStore.setState({ tabs: [{ id: "t", title: "", path: "/inbox", createdAt: 0, layout, focusedLeafId: "right" }], activeTabId: "t" } as any);
+    const pushed: string[] = [];
+    const snap = captureWorkbench(createWorkspace(), { path: "/priorities", views: captureViews({ priorities_view: PLANNING }) });
+    switchToWorkbench(snap, { push: (p) => { pushed.push(p); } }, "/inbox");
+
+    expect(pushed).toEqual([]);
+    const tab = useInboxStore.getState().tabs[0] as any;
+    expect(tab.layout.children.map((l: any) => [l.id, l.path, !!l.pinned])).toEqual([["left", "/priorities", true], ["right", "/inbox", false]]);
+    expect(useInboxStore.getState().clientState.ui?.priorities_view).toEqual(PLANNING);
+    useInboxStore.setState({ tabs: [], activeTabId: null } as any);
   });
 });
