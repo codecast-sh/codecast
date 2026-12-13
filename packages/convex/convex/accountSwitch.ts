@@ -146,7 +146,7 @@ async function listBlockedConversations(
 // permanent "don't restart this" decision, whether the user made it with the
 // dismiss button (acknowledgeBlocked) or by leaving workers out of a revive
 // (dismissSkippedWorkers). Only a NEW banner re-flags a cleared row.
-const BLOCKED_FLAG_CLEAR = { pending_api_error: false, pending_api_error_kind: undefined, pending_api_error_at: undefined } as const;
+const BLOCKED_FLAG_CLEAR = { pending_api_error: false, pending_api_error_kind: undefined, pending_api_error_at: undefined, limit_resets: undefined } as const;
 
 // A revive that leaves the workers out dismisses them in the same gesture:
 // the user chose not to continue them, and nothing else ever will, so
@@ -2326,6 +2326,7 @@ export const sweepStaleApiErrorFlags = internalMutation({
         pending_api_error: false,
         pending_api_error_kind: undefined,
         pending_api_error_at: undefined,
+        limit_resets: undefined,
       });
       swept++;
     }
