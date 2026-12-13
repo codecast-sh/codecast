@@ -10,7 +10,7 @@ import { policyWorkspaceOf, requireTeamPolicyAllows } from "./lib/teamPolicyGuar
 import { inheritedChildPrivacy, resolveCreationPrivacy } from "./privacy";
 import { admitSubagent, startSpawnedSession, type QueuedStart } from "./subagentFleet";
 import { startQueuePlace } from "./workQueue";
-import { checkoutInUseMessage, deviceDisplayName, fromConvexAgentType, isHostedAgentType, isReservedDevice, normalizeSubagentCaps, resolveAgentLaunch, toConvexAgentType, worktreeOfPath, type AgentDefinitionSpec, type CloudWorkspaceMode, type SubagentCaps } from "@codecast/shared/contracts";
+import { applyFireAndForget, checkoutInUseMessage, deviceDisplayName, fireAndForgetBirthFields, fromConvexAgentType, isHostedAgentType, isReservedDevice, normalizeSubagentCaps, resolveAgentLaunch, toConvexAgentType, worktreeOfPath, type AgentDefinitionSpec, type CloudWorkspaceMode, type SubagentCaps } from "@codecast/shared/contracts";
 import { resolveDefinitionFor } from "./agentDefinitions";
 import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant, resolveCloudDevice } from "./cloudPlacement";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
@@ -208,6 +208,8 @@ export async function spawnSessionCore(
     // patched to point forward and its state pinned done (handoff.applyHandoffLink).
     handoffFrom?: any;
     prompt?: string;
+    /** Pictures the first turn carries. */
+    promptImageIds?: string[];
     // A resolved agent definition (`cast spawn --as`): the daemon applies its
     // tool policy and system prompt at launch; agent/model/effort were folded
     // into the fields above by resolveSpawnDefinition.
@@ -323,6 +325,7 @@ export async function spawnSessionCore(
     // (runnerUserId === userId); a team agent box target keeps a plain start.
     callerUserId: String(userId),
     prompt: opts.prompt,
+    ...(opts.promptImageIds?.length ? { promptImageIds: opts.promptImageIds } : {}),
     ...(briefFrom !== userId ? { briefFromUserId: String(briefFrom) } : {}),
   };
   // A worker under a parent counts against the fleet's limits and may wait
@@ -441,9 +444,11 @@ export const createSessionFromCli = mutation({
     spawner_session: v.optional(v.string()),
     // `cast spawn --unattended`: nobody watches this run (isUnattendedConversation).
     unattended: v.optional(v.boolean()),
-    // `cast spawn --stash`: fire and forget. Born stashed (a stash survives
-    // trigger wakes, isStashHidden), so it never shows in the inbox until it asks.
+    // `cast spawn --stash`: born stashed (a stash survives trigger wakes,
+    // isStashHidden), so it never shows in the inbox until it asks.
     stashed: v.optional(v.boolean()),
+    // `cast spawn --ship`: fire and forget a change (startFireAndForget).
+    fire_and_forget: v.optional(v.boolean()),
     // `cast spawn --as <name>`: a definition in the caller's workspace.
     definition: v.optional(v.string()),
     // A flow station's subagents (`subagent_of=`): helpers its session may start, folded into the definition the
@@ -578,7 +583,7 @@ export const createSessionFromCli = mutation({
       subagentFields,
       spawnerConversationId: spawner?._id,
       handoffFrom,
-      prompt: asDef.prompt,
+      prompt: args.fire_and_forget ? applyFireAndForget(asDef.prompt ?? "", await personWords(ctx, userId)) : asDef.prompt,
       // A worker joins the fleet when its spawner declares the fleet's limits
       // (`cast spawn --subagent` always does). A workflow station's hand is
       // nested under its run but paced by it, one station at a time, so it
@@ -598,8 +603,9 @@ export const createSessionFromCli = mutation({
     if (subagentFields && !(roleStarted && await ownersModelOn(ctx, await ctx.db.get(conversationId)))) await inheritRunOwners(ctx, subagentFields.parent_conversation_id, conversationId);
     if (roleGate) await recordHandStart(ctx, roleGate, conversationId, roleStarted);
     if (roleGate || args.unattended) await ctx.db.patch(conversationId, { unattended: true });
+    if (args.fire_and_forget) await markFireAndForget(ctx, userId, conversationId);
     // A team-owned session keeps each person's stash on their own triage row, as `cast stash` writes it.
-    if (args.stashed) {
+    else if (args.stashed) {
       const stash = { inbox_stashed_at: Date.now(), inbox_stash_hidden: true };
       if (await isTeamOwnedConversation(ctx, conversationId)) await recordViewerTriage(ctx, userId, conversationId, stash);
       else await ctx.db.patch(conversationId, stash);
@@ -621,6 +627,72 @@ export const createSessionFromCli = mutation({
     };
   },
 });
+
+// ── Fire and forget (docs/architecture/fire-and-forget.md) ─────────────────
+//
+// A person hands a session a change and never sees it again unless it needs
+// them. The row is born out of sight with the hide a Close the machine made
+// leaves (shared fireAndForget.ts): every way a closed session comes back
+// applies, done excepted, and while that hide holds it is in no list.
+
+/** The person a brief names as having started the work. */
+async function personWords(ctx: { db: any }, userId: Id<"users">): Promise<string> {
+  const user = await ctx.db.get(userId);
+  return user?.name?.trim() || "A person";
+}
+
+/** Mark a new session fire and forget: nobody watches it, and it is born out of sight. */
+export async function markFireAndForget(ctx: { db: any }, userId: Id<"users">, conversationId: Id<"conversations">): Promise<void> {
+  const hide = fireAndForgetBirthFields(Date.now());
+  // A team-owned session keeps each person's hide on their own triage row, as Close writes it.
+  if (await isTeamOwnedConversation(ctx, conversationId)) {
+    await recordViewerTriage(ctx, userId, conversationId, hide);
+    await ctx.db.patch(conversationId, { fire_and_forget: true, unattended: true });
+  } else {
+    await ctx.db.patch(conversationId, { fire_and_forget: true, unattended: true, ...hide });
+  }
+}
+
+export type FireAndForgetStart = {
+  prompt: string;
+  agentType?: "claude_code" | "codex" | "cursor" | "gemini" | "opencode" | "pi" | "grok" | "muse" | "antigravity";
+  projectPath?: string;
+  gitRoot?: string;
+  model?: string;
+  effort?: string;
+  /** The machine the composer shows: picked by the person, or its default (`targetPicked` false). */
+  targetDeviceId?: string | null;
+  targetPicked?: boolean;
+  /** Pictures attached to the request, already uploaded. */
+  imageStorageIds?: string[];
+};
+
+/**
+ * Start a fire-and-forget session from a composer (the store's fireAndForget side effect). The same start `cast
+ * spawn --ship` makes: the request with the fire-and-forget brief, out of sight from its first frame.
+ */
+export async function startFireAndForget(ctx: any, userId: Id<"users">, start: FireAndForgetStart): Promise<{ conversation_id: Id<"conversations">; short_id: string }> {
+  const prompt = start.prompt.trim() || (start.imageStorageIds?.length ? "Make the change the attached picture shows." : "");
+  if (!prompt) throw new Error("Say what to change");
+  const projectPath = start.projectPath || start.gitRoot;
+  if (!projectPath) throw new Error("Pick the project the change goes into");
+  const paths = [start.gitRoot, start.projectPath].filter((p): p is string => !!p);
+  const targetDeviceId = start.targetDeviceId ?? (await defaultDeviceFor(ctx, userId, paths));
+  const { conversationId, shortId } = await spawnSessionCore(ctx, userId, {
+    agentType: start.agentType,
+    projectPath,
+    gitRoot: start.gitRoot || projectPath,
+    model: start.model,
+    effort: start.effort,
+    targetDeviceId,
+    targetIsDefault: !!targetDeviceId && !start.targetPicked && !worktreeOfPath(projectPath),
+    prompt: applyFireAndForget(prompt, await personWords(ctx, userId)),
+    promptImageIds: start.imageStorageIds,
+    queueable: true,
+  });
+  await markFireAndForget(ctx, userId, conversationId);
+  return { conversation_id: conversationId, short_id: shortId };
+}
 
 // ── Hands under a role (org-roles-standing.md T4) ────────────────────────────
 //

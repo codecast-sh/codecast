@@ -1,0 +1,31 @@
+# Fire and forget
+
+A person hands a session a change and never sees that session again unless it needs them. The session makes the change, proves it, ships it through the repository's default flow, stays with it until production carries it, and the flow retires it.
+
+## Starting one
+
+- **The app.** The new-session composer (the Ctrl+N popup, a docked composer, the new-session page) has a **ship it** switch beside **new project**. With it on, the send starts the request fire and forget, the composer closes (the page clears), and a toast says it is shipping, with Watch for anyone who wants to look. Pictures in the composer ride the first turn. A refused start reopens a composer on the same words.
+- **The CLI.** `cast spawn --ship "<request>"` makes the same start.
+
+Both reach one server path, `spawn.ts` (`startFireAndForget` for the composer, `createSessionFromCli` with `fire_and_forget` for the CLI). The request is followed by the fire-and-forget brief (`@codecast/shared/contracts/fireAndForget.ts` `fireAndForgetGuidance`), which ends with the brief every unattended session gets. The row is stamped `fire_and_forget` and `unattended`.
+
+## Out of sight
+
+The row is born with the hide a Close leaves when a machine wakes a closed session: `inbox_closed_at` equal to `inbox_stashed_at`, with `inbox_stash_hidden` (closedSession `isClosedHidden`). Every rule that already governs a closed session applies, with one difference:
+
+| Event | An ordinary closed session | A fire-and-forget session |
+| --- | --- | --- |
+| Trigger, flow run or another session writes to it | stays hidden | stays hidden |
+| Pins `done` | comes back | **stays hidden** (`closeReturnsOnDone`) |
+| Pins `blocked` | comes back | comes back |
+| Stalls: a permission prompt, an open question, a dead process | comes back | comes back |
+| Ends a turn with no pin | comes back at the settle | comes back only when the settle classifier reads the turn as asking |
+| A person writes to it | comes back | comes back |
+
+While the birth hide holds (`isFireAndForgetHidden`), the inbox projection files the row in the `hidden` bucket, so it is in no list, the stashed and retired lists included, running or retired. Anything that brings it back clears the stash, and from then on it lists like any session. A person's own stash or close stamps anew, so it never reads as the birth hide.
+
+## Shipping
+
+The session runs `cast flow run`. In codecast the default change flow lands on main, deploys Convex at Land and waits at Deploy until every touched target is live; the run then retires its subject (`workflow/runner.ts` `retireSubject`), and the server's retire-on-live pass (`retireOnLive.ts`) covers a change that shipped another way. A failed run's end message wakes the session; if it cannot fix the cause it pins blocked and comes back to its person.
+
+Where a repository's flow stops before production, the brief tells the session to take the change the rest of the way the repository's instructions describe, or, where they reserve production for a person, to end once merged and say so.

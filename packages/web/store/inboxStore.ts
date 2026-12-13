@@ -669,6 +669,8 @@ export type InboxSession = ToolBlockerRow & {
   // canonical one (session-projects.md SP4).
   _newProject?: boolean;
   // Local-only recovery metadata for a cross-agent continuation. The server
+  // Local only: the composer's Ship it switch (components/FireAndForget).
+  _fireAndForget?: boolean;
   // represents it as parent_conversation_id (not forked_from), but a stranded
   // stub must still reissue forkFromMessage with target_agent_type rather than
   // degrade into a blank createSession.

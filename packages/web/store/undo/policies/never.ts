@@ -115,6 +115,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   trialReaskRefused: never("bookkeeping: a refused re-ask takes its own stamp back"),
   reaskDecision: never("machine control: it stops the run's runner and asks its decision again; the new decision is the way on"),
   trialReask: never("machine control: it stops the run's runner and asks its card again; the new decision is the way on"),
+  fireAndForget: never("send: fire and forget starts a session that ships to production; stopping that session is the way back"),
   startShip: never("send: Ship starts a session that commits, pushes and opens a pull request; stopping it is the way back"),
   resolvePermission: never("send: the agent acts on an approved or denied tool call the moment it lands"),
   sendGuestSuggestion: never("send: the message is in the session the moment it lands"),
@@ -154,6 +155,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   setStubVisibility: DRAFT,
   stampStubStart: DRAFT,
   setSessionNewProject: DRAFT,
+  setStubFireAndForget: DRAFT,
 
   // Creates
   createBucket: CREATE,
