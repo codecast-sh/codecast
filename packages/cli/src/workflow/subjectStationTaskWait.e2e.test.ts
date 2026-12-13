@@ -1,0 +1,75 @@
+// End to end (flows.md FL4): a subject that pins dormant at its own station while its task waits on another task
+// (ct-110065). Its change is not ready, so the run holds until the session's next turn instead of re-checking it now;
+// a dormant pin with nothing to wait on is the answer, as before. Same sandbox and fake server as
+// subjectStation.e2e.test.ts.
+import { describe, expect, test } from "bun:test";
+import { git, server, start, useSandbox, world } from "./subjectStation.testkit";
+
+useSandbox();
+
+describe("a subject that pins dormant while its task waits: the run holds for its next turn (ct-110065)", () => {
+  const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
+  /**
+   * ct-9 is blocked by ct-8. The session pins dormant when the brief reaches it and goes quiet. ct-8 closes after
+   * `closesAfter` quiet reads of its row, and two reads later the session works, fixes a.txt and pins dormant again.
+   * With `closesAfter` 0, ct-8 is closed from the start and the session fixes a.txt with the brief.
+   */
+  function waitsOnATask(edit: (t: string) => void, closesAfter: number) {
+    let phase: "brief" | "waiting" | "working" | "answered" = "brief";
+    let quietReads = 0;
+    let pinnedAt = 0;
+    const s = server(() => { if (closesAfter === 0) edit("good\n"); }, {
+      row: (briefed) => {
+        if (!briefed) return {};
+        if (phase === "brief") phase = closesAfter === 0 ? "answered" : "waiting";
+        if (phase === "waiting" && pinnedAt && ++quietReads >= closesAfter + 2) {
+          phase = "working";
+          return { work_state: "working", agent_status: "working", message_count: 20 };
+        }
+        if (phase === "working") {
+          edit("good\n");
+          phase = "answered";
+          pinnedAt = Date.now();
+        }
+        return { work_state: "dormant", ...(phase === "answered" && closesAfter > 0 ? { message_count: 25 } : {}) };
+      },
+    });
+    const serve = globalThis.fetch;
+    globalThis.fetch = (async (url: any, init: any) => {
+      const route = String(url).replace(/^https?:\/\/[^/]+/, "");
+      const body = JSON.parse(init?.body || "{}");
+      if (route === "/cli/work/get") {
+        s.calls.push({ route, body });
+        if (body.short_id === "ct-8") return json({ short_id: "ct-8", status: quietReads >= closesAfter ? "done" : "in_progress" });
+        return json({ short_id: "ct-9", title: "Make a.txt good", status: "in_progress", blocked_by: ["ct-8"] });
+      }
+      if (route !== "/cli/sessions/state/get" || phase === "brief") return serve(url, init);
+      s.calls.push({ route, body });
+      pinnedAt ||= Date.now();
+      return json({ state: phase === "answered" ? "Fixed a.txt; the run re-checks" : "Waiting on ct-8 to land", status: "dormant", at: pinnedAt });
+    }) as typeof fetch;
+    return { s, quietReads: () => quietReads };
+  }
+  const briefs = (s: ReturnType<typeof server>) => s.sent().filter((m) => /^Check failed/.test(m.body));
+
+  test("the run waits through the blocker, and the turn after it clears answers the station", async () => {
+    const { root, edit } = world("bad\n");
+    const p = waitsOnATask(edit, 6);
+    const { outcome } = await start(root);
+    expect(outcome).toBe("completed");
+    // One brief: the dormant pin while ct-8 was open was never read as the answer, so the check never ran on "bad" twice.
+    expect(briefs(p.s)).toHaveLength(1);
+    expect(p.quietReads()).toBeGreaterThanOrEqual(8);
+    expect(p.s.calls.some((c) => c.route === "/cli/work/get" && c.body.short_id === "ct-8")).toBe(true);
+    expect(git(root, "show", "codecast/change-ct-9:a.txt")).toBe("good");
+  }, 60_000);
+
+  test("a dormant pin whose blocking task has closed is the answer, as before", async () => {
+    const { root, edit } = world("bad\n");
+    const p = waitsOnATask(edit, 0);
+    const { outcome } = await start(root);
+    expect(outcome).toBe("completed");
+    expect(briefs(p.s)).toHaveLength(1);
+    expect(git(root, "show", "codecast/change-ct-9:a.txt")).toBe("good");
+  }, 60_000);
+});
