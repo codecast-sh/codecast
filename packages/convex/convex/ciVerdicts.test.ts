@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { hashToken } from "./apiTokens";
-import { log, record, show } from "./ciVerdicts";
+import { log, record, runnerMainCiRun, show } from "./ciVerdicts";
 import { ciOf, recordCommitCi } from "./deployTargetsCi";
 import { logTail, parseRunnerVerdict } from "@codecast/shared/contracts/ciVerdict";
 
@@ -31,6 +31,9 @@ async function world() {
     artifact_uploads: ["log_a", "log_b", "log_c"].map((id) => ({ _id: `up_${id}`, user_id: ME, storage_id: id, created_at: NOW }))
       .concat([{ _id: "up_oz", user_id: OUT, storage_id: "log_oz", created_at: NOW }]),
     commit_ci: [],
+    ci_pools: [],
+    // The team's github-ci source, there already: a first run would create it and schedule its backfill.
+    event_sources: [{ _id: "src1", workspace: `team:${TEAM}`, team_id: TEAM, provider: "github", name: "github-ci", status: "active", promote: [], created_at: NOW, updated_at: NOW }],
   };
   const deleted: string[] = [];
   const scheduled: Array<{ args: any }> = [];
@@ -187,5 +190,26 @@ describe("the verdict as the commit's GitHub status", () => {
     // An older run arriving after the completed one stands nowhere, so GitHub keeps the newer verdict.
     expect((await put(ctx, { run_id: "run-0", started_at: NOW - 60_000 })).written).toBe(false);
     expect(scheduled).toHaveLength(2);
+  });
+});
+
+describe("a main verdict feeds the red-main alert, as GitHub's CI runs do", () => {
+  const v = { sha: SHA.toUpperCase(), name: "codecast-ci", run_kind: "main", run_id: "run-1", started_at: NOW - 200_000, status: "completed", conclusion: "failure" };
+  test("a finished main run files as a check on the pool's branch, red or green", () => {
+    expect(runnerMainCiRun(v, REPO, "main", NOW)).toEqual({
+      repository: REPO, workflow: "codecast-ci", ok: false, conclusion: "failure", at: NOW - 200_000, sha: SHA, branch: "main", run_id: "run-1", duration_ms: 200_000,
+    });
+    expect(runnerMainCiRun({ ...v, conclusion: "success" }, REPO, "main", NOW)).toMatchObject({ ok: true, conclusion: "success" });
+  });
+  test("a landing candidate, a run still going and an infra verdict say nothing about the branch", () => {
+    expect(runnerMainCiRun({ ...v, run_kind: "landing" }, REPO, "main", NOW)).toBeNull();
+    expect(runnerMainCiRun({ ...v, status: "in_progress", conclusion: undefined }, REPO, "main", NOW)).toBeNull();
+    expect(runnerMainCiRun({ ...v, conclusion: "infra" }, REPO, "main", NOW)).toBeNull();
+  });
+  test("recording a red main verdict files it on the team's github-ci source", async () => {
+    const { t, ctx } = await world();
+    await put(ctx, { name: "codecast-ci", conclusion: "failure", jobs: [] });
+    const groups = (t.event_groups ?? []) as any[];
+    expect(groups.map((g) => g.title)).toContain("codecast-ci on acme/app main");
   });
 });
