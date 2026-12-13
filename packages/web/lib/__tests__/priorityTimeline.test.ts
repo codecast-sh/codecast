@@ -101,7 +101,10 @@ describe("local days", () => {
   });
 
   test("week headings: the calendar's week number (week 1 holds Jan 1, weeks start Sunday), its dates, another year's named", () => {
-    expect([weekNumber("2026-12-06"), weekNumber("2025-12-28"), weekNumber("2026-01-04")]).toEqual([50, 53, 2]);
+    expect([weekNumber("2026-12-06"), weekNumber("2026-11-29"), weekNumber("2023-01-01"), weekNumber("2023-12-24")]).toEqual([50, 49, 1, 52]);
+    // A week spanning New Year is the new year's W1, and the next is W2.
+    expect([weekNumber("2025-12-28"), weekNumber("2026-01-04"), weekNumber("2026-12-27"), weekNumber("2027-01-03")]).toEqual([1, 2, 1, 2]);
+    expect(weekLabel("2025-12-28", "2026-01-02")).toBe("W1: Dec 28 – Jan 3");
     expect(weekLabel("2026-12-06", "2026-12-12")).toBe("W50: Dec 6 – 12");
     expect(weekLabel("2026-11-29", "2026-12-12")).toBe("W49: Nov 29 – Dec 5");
     expect(weekLabel("2025-12-07", "2026-01-02")).toBe("W50, 2025: Dec 7 – 13");

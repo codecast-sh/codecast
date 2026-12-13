@@ -221,7 +221,7 @@ export function PriorityRowActions({ row }: { row: PriorityRow }) {
 export function TimelineEntryActions({ row }: { row: PriorityRow }) {
   const writes = usePriorityWrites();
   return (
-    <span data-timeline-actions className="ml-auto flex shrink-0 items-center opacity-0 focus-within:opacity-100 group-hover/head:opacity-100 [@media(hover:none)]:hidden [@media(pointer:coarse)]:hidden">
+    <span data-timeline-actions className="flex shrink-0 items-center opacity-0 focus-within:opacity-100 group-hover/head:opacity-100 [@media(hover:none)]:hidden [@media(pointer:coarse)]:hidden">
       <RowAct label="Restore" act="restore" icon={<ArrowUpLeft className={ICON} />} onClick={() => writes.restore(row.short_id)} />
       <RowAct label="Hide from timeline" act="hide" icon={<EyeOff className={ICON} />} onClick={() => hideFromTimeline(writes, row)} />
     </span>

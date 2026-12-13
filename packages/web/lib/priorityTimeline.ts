@@ -43,7 +43,7 @@ export type TimelineCounts = {
 export type TimelineWeek = {
   /** Its Sunday, `YYYY-MM-DD`. */
   key: string;
-  /** "W50: Dec 6 – 12", "W49: Nov 29 – Dec 5" ("W50, 2025: Dec 7 – 13" in another year). */
+  /** "W50: Dec 6 – 12", "W49: Nov 29 – Dec 5", "W1: Dec 27 – Jan 2" ("W50, 2025: Dec 7 – 13" in another year). */
   label: string;
   entries: TimelineEntry[];
 };
@@ -97,21 +97,26 @@ export function dayLabel(key: string, today: string): string {
 /** A day key's Sunday. */
 const sundayOf = (key: string) => shiftKey(key, -keyDate(key).getUTCDay());
 
-/** The calendar's week number of a Sunday: week 1 holds Jan 1, and weeks start on Sunday. */
+/**
+ * The calendar's number for the week starting on a Sunday: weeks start on
+ * Sunday and week 1 holds Jan 1, so a week that spans New Year is the new
+ * year's W1. Counted from its Saturday, which is always in the week's own year.
+ */
 export function weekNumber(sunday: string): number {
-  const d = keyDate(sunday);
+  const d = keyDate(shiftKey(sunday, 6));
   const jan1 = new Date(Date.UTC(d.getUTCFullYear(), 0, 1, 12));
   const dayOfYear = Math.round((d.getTime() - jan1.getTime()) / DAY);
   return Math.floor((dayOfYear + jan1.getUTCDay()) / 7) + 1;
 }
 
-/** A week's heading from its Sunday, against today's key: "W50: Dec 6 – 12", across months "W49: Nov 29 – Dec 5". */
+/** A week's heading from its Sunday, against today's key: "W50: Dec 6 – 12", across months "W49: Nov 29 – Dec 5"; another year's names it. */
 export function weekLabel(sunday: string, today: string): string {
   const start = keyDate(sunday);
   const end = keyDate(shiftKey(sunday, 6));
   const from = `${MONTHS[start.getUTCMonth()]} ${start.getUTCDate()}`;
   const to = end.getUTCMonth() === start.getUTCMonth() ? `${end.getUTCDate()}` : `${MONTHS[end.getUTCMonth()]} ${end.getUTCDate()}`;
-  const year = sunday.slice(0, 4) === today.slice(0, 4) ? "" : `, ${sunday.slice(0, 4)}`;
+  const weekYear = shiftKey(sunday, 6).slice(0, 4);
+  const year = weekYear === today.slice(0, 4) ? "" : `, ${weekYear}`;
   return `W${weekNumber(sunday)}${year}: ${from} – ${to}`;
 }
 

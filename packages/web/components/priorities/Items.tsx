@@ -56,7 +56,7 @@ const SMALL = "inline-flex min-h-6 items-center gap-1 rounded px-1 -ml-1 text-me
  * Memoized: its model is the same object while the row has nothing new to
  * draw (hooks/usePriorityModels useRowModels).
  */
-export const ItemList = memo(function ItemList({ model, limit, kbFocus, focusSession, foldDone = true, page = false }: {
+export const ItemList = memo(function ItemList({ model, limit, kbFocus, focusSession, page = false }: {
   model: PriorityModel;
   /** Draw at most this many open items, then "N more" to the priority's page (the list); none: all of them. */
   limit?: number;
@@ -64,8 +64,6 @@ export const ItemList = memo(function ItemList({ model, limit, kbFocus, focusSes
   kbFocus?: string;
   /** The session a link opened the page at (`?session=`): its line is highlighted, and a fold holding it opens. */
   focusSession?: string | null;
-  /** Done and low-priority items fold under one line (the list); off, the done ones follow the open ones (a timeline entry, finished whole). */
-  foldDone?: boolean;
   /** A priority's own page: nothing folds; low-priority tasks follow the open items quiet, and the completed ones draw as a timeline. */
   page?: boolean;
 }) {
@@ -105,7 +103,7 @@ export const ItemList = memo(function ItemList({ model, limit, kbFocus, focusSes
   if (more > 0 || cut) parts.push(["more", <Link key="more" data-items-more href={priorityHref(row.short_id)} className={SMALL}>{more > 0 ? `${more} more` : "More on its page"}</Link>]);
   // The chevron marks a count as opening in place; it leads the line only when a count does (after "N more" it reads as a separator).
   const chevron = parts.length === 0;
-  if (foldDone && done.length > 0) {
+  if (done.length > 0) {
     parts.push(["done", (
       <button key="done" type="button" data-items-done aria-expanded={doneOpen} onClick={() => setDoneOpen((o) => !o)} className={SMALL}>
         {chevron && <ChevronRight aria-hidden className={cn("size-3 transition-transform", doneOpen && "rotate-90")} />}
@@ -113,7 +111,7 @@ export const ItemList = memo(function ItemList({ model, limit, kbFocus, focusSes
       </button>
     )]);
   }
-  if (foldDone && low.length > 0) {
+  if (low.length > 0) {
     parts.push(["low", (
       <button key="low" type="button" data-items-low-fold aria-expanded={lowOpen} onClick={() => setLowOpen((o) => !o)} className={SMALL}>
         {chevron && done.length === 0 && <ChevronRight aria-hidden className={cn("size-3 transition-transform", lowOpen && "rotate-90")} />}
@@ -123,7 +121,7 @@ export const ItemList = memo(function ItemList({ model, limit, kbFocus, focusSes
   }
   return (
     <div data-items>
-      <ul data-items-open>{shown.map((i) => line(i))}{!foldDone && done.map((i) => line(i))}</ul>
+      <ul data-items-open>{shown.map((i) => line(i))}</ul>
       {parts.length > 0 && (
         <div data-items-fold className="flex flex-wrap items-center text-meta text-sol-text-dim">
           {parts.map(([key, part], i) => (
@@ -134,8 +132,8 @@ export const ItemList = memo(function ItemList({ model, limit, kbFocus, focusSes
           ))}
         </div>
       )}
-      {foldDone && lowOpen && low.length > 0 && <ul data-items-low>{low.map(quietLine)}</ul>}
-      {foldDone && doneOpen && done.length > 0 && <ul data-items-done-list>{done.map((i) => line(i))}</ul>}
+      {lowOpen && low.length > 0 && <ul data-items-low>{low.map(quietLine)}</ul>}
+      {doneOpen && done.length > 0 && <ul data-items-done-list>{done.map((i) => line(i))}</ul>}
     </div>
   );
 });
