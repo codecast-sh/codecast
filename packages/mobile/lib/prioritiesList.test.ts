@@ -434,6 +434,12 @@ describe('filters and sort (the pref is the truth on the phone)', () => {
     });
   });
 
+  it('Person goes last, since its length changes with the workspaces picked; Status and More rows carry marks like Items', () => {
+    const s = sheet();
+    expect(s.map((x) => x.title)).toEqual(['Workspace', 'Status', 'Items', 'More', 'Person']);
+    for (const title of ['Status', 'More']) expect(s.find((x) => x.title === title)!.rows.every((r) => r.mark)).toBe(true);
+  });
+
   it("an option's count ignores its own facet, follows the others, and a person with none is left out unless picked", () => {
     const union = sheet({ ...DEFAULT_FILTERS, plan: true }, ['team:union']);
     expect(said(union).Person).toEqual(['You 1']);
