@@ -164,3 +164,17 @@ describe("a release's own version bump (isLiveVersionBump)", () => {
     expect(isLiveVersionBump(cli, { subject: "chore: bump version to 1.1.323", files: ["packages/cli/package.json"] }, "1.1.323")).toBe(false);
   });
 });
+
+describe("a target pinned to one machine (machine)", () => {
+  const parse = (t: Record<string, unknown>) => parseDeployTargets({ target: [{ name: "cli", run: "./release.sh", ...t }] }, []);
+  test("a device id, or its first eight characters, rides to the server", () => {
+    expect(parse({ machine: "76E7D3D6" })[0]!.machine).toBe("76e7d3d6");
+    expect(publishableTarget(parse({ machine: "76e7d3d6801fca2b" })[0]!).machine).toBe("76e7d3d6801fca2b");
+    expect(parse({})[0]!.machine).toBeUndefined();
+  });
+  test("a name or a short prefix is refused, and so is a push target, which runs on no machine of ours", () => {
+    expect(() => parse({ machine: "Ashot Main Mac" })).toThrow(/not a device id/);
+    expect(() => parse({ machine: "76e7d3" })).toThrow(/not a device id/);
+    expect(() => parseDeployTargets({ target: [{ name: "web", runs: "push", machine: "76e7d3d6" }] }, [])).toThrow(/runs on no machine/);
+  });
+});

@@ -69,15 +69,14 @@ Run any headless `claude -p` that grades a prompt through `packages/cli/scripts/
 
 ## CLI releases
 
-Cut CLI releases from CI. No laptop needs the signing certificate.
+Codecast's own machines cut CLI releases; GitHub Actions is not in the path. The `cli` target in `.codecast/deploy.toml` sends one when main has a commit with a green `codecast-ci` verdict, through `scripts/cut-cli-release.sh --runner codecast`, which runs `scripts/cli-release-codecast.ts`. That driver runs the same two release workflows with codecast's runner (`cast ci run --workflow`):
 
-```bash
-gh workflow run cut-cli-release.yml -R codecast-sh/codecast
-```
+- **Cut, on Ashot's Main Mac.** `cut-cli-release.yml` with `.codecast/release/cut.toml` builds all five binaries, signs the darwin ones with the Developer ID identity in that Mac's login keychain, verifies them and uploads the staging objects to R2. The certificate never leaves that keychain (sd-5228), so a release waits until that laptop is on. The target's `machine` key pins the send to it.
+- **Finalize, on the codecast Linux host i-06f5c4ea313ff3584** (reached with `cast run --host`). `finalize-cli-release.yml` with `.codecast/release/finalize.toml` gates on the codecast CI verdict, then verifies hashes, writes the immutable objects, commits the version bump, tags, creates the GitHub release and publishes `latest.json`, signed with the key in the Codecast vault (`cli-release-manifest-signing-key`).
 
-The workflow builds all five binaries on a macOS runner, signs the darwin ones with the Developer ID certificate, uploads staging objects to R2, and dispatches "Finalize pre-uploaded CLI release". Finalize verifies hashes, publishes `latest.json`, commits the version bump, tags, and creates the GitHub release. Pass `-f dry_run=true` to build, sign, and verify without publishing anything.
+`bun scripts/cli-release-codecast.ts --dry-run --mac local --linux host:i-06f5c4ea313ff3584` builds, signs and verifies everything and publishes nothing. The browser-branding test does not run on the Main Mac, because it swaps the account's default keychain for about a minute.
 
-The certificate and its passphrase live in the repo secrets `MACOS_SIGN_CERT_P12` and `MACOS_SIGN_CERT_PASSPHRASE`. To rotate: export a fresh `.p12` from Keychain Access on Ashot's machine (the escrow copy) and replace both secrets.
+GitHub's workflows still work as the fallback, `gh workflow run cut-cli-release.yml -R codecast-sh/codecast` (`-f dry_run=true` to publish nothing), with the certificate and its passphrase in the repo secrets `MACOS_SIGN_CERT_P12` and `MACOS_SIGN_CERT_PASSPHRASE`. To rotate the certificate: export a fresh `.p12` from Keychain Access on Ashot's machine (the escrow copy), replace both secrets, and import it into the Main Mac's login keychain.
 
 `packages/cli/scripts/deploy.sh` is the laptop path. It is also the only path that publishes the npm package and the Homebrew tap; both are mirrors, and R2 plus `latest.json` are the real release. Details in `docs/GETTING-STARTED.md` under "Cut a release from CI".
 
