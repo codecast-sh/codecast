@@ -66,7 +66,7 @@ Work happens in the main checkout, with no branch, pull request or worktree unle
 
 Why: mandatory overhead on every task and inherited gates slowed the owner's main-branch workflow and buried the board in noise.
 
-Evidence: 14 corrections across 11 sessions: codecast/b8189b1a, codecast/e277f266, codecast/30f7f14e, codecast/af185144, codecast/26a56b6e, codecast/jx7b0e1, codecast/jx780bb, codecast/5ae87b50, codecast/c99d7064, codecast/bcbabf5f, codecast/054090d4. Recorded in CLAUDE.md (Working directory; Git history).
+Evidence: 15 corrections across 12 sessions: codecast/b8189b1a, codecast/e277f266, codecast/30f7f14e, codecast/af185144, codecast/26a56b6e, codecast/jx7b0e1, codecast/jx780bb, codecast/5ae87b50, codecast/c99d7064, codecast/bcbabf5f, codecast/054090d4, codecast/8aa11623. Recorded in CLAUDE.md (Working directory; Git history).
 
 ### CC-ship-3 Finish the work instead of filing it
 
@@ -100,7 +100,7 @@ A green `cast check` or a passing test shows that code runs, not that the featur
 
 Why: the owner caught done claims that rested on scores and typechecks while the real outcome was absent.
 
-Evidence [PR-verify-2]: codecast/e2738e6f, codecast/790a2342, codecast/6daad809, codecast/0d9ef32a, codecast/888615d7, codecast/755cd934, codecast/581cec6f, codecast/a8b245ca, codecast/725d13c6, codecast/d705a0c6, codecast/ebce6af8, codecast/0e3c08b1, codecast/b75f8546, codecast/67aaee4b, codecast/82008f00, codecast/7865e28e, codecast/45f858c2.
+Evidence [PR-verify-2]: codecast/e2738e6f, codecast/790a2342, codecast/6daad809, codecast/0d9ef32a, codecast/888615d7, codecast/755cd934, codecast/581cec6f, codecast/a8b245ca, codecast/725d13c6, codecast/d705a0c6, codecast/ebce6af8, codecast/0e3c08b1, codecast/b75f8546, codecast/67aaee4b, codecast/82008f00, codecast/7865e28e, codecast/45f858c2, codecast/ae2b94e4.
 
 ## Design
 
@@ -144,7 +144,7 @@ Defaults make a feature work the first time and never lose what the user already
 
 Why: a feature that fails quietly or forgets the user's state looks broken, even when the code behind it is correct.
 
-Evidence: 12 corrections across 11 sessions: codecast/5cd65a63, codecast/c64919c4, codecast/106d22b7, codecast/f8e404e4, codecast/c8c6771d, codecast/36878dea, -Users-ashot/b22e7a56, codecast/2ec12812, codecast/c91f47c0, codecast/ec16e62c, codecast/b3c70aa8.
+Evidence: 13 corrections across 12 sessions: codecast/5cd65a63, codecast/c64919c4, codecast/106d22b7, codecast/f8e404e4, codecast/c8c6771d, codecast/36878dea, -Users-ashot/b22e7a56, codecast/2ec12812, codecast/c91f47c0, codecast/ec16e62c, codecast/b3c70aa8, codecast/40012324.
 
 ### CC-product-2 A message reaches the people it is for, once, and gets noticed
 
