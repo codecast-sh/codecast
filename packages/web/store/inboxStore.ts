@@ -3873,8 +3873,8 @@ export interface PlacedInbox {
   forksByParent: Map<string, InboxSession[]>;
   /** Membership of the QUESTIONS section (the ask outranks placement). */
   isQuestion: (s: InboxSession) => boolean;
-  /** The bucket a row files in on its own facts (its asks and the local overlays included), before it rides a lead. */
-  ownBucketOf: (s: InboxSession) => InboxBucket;
+  /** The bucket a role session nested on a card files in on its own facts (its asks and the local overlays included), before it rides the card. */
+  ownBucketOf: (s: InboxSession) => InboxBucket | undefined;
   /** Rows placed in each section: flat cards plus members nested under a same-bucket lead — the header number. A role's nested sessions add to none. */
   counts: Record<InboxSectionKey, number>;
   /** Each nested row `counts` holds → the section it counts in. A surface that draws only some nested rows (Full rows under a filter) takes the rest off the header. */
@@ -4451,6 +4451,13 @@ function questionPredicate(ids: ReadonlySet<string>): (session: InboxSession) =>
   return (session) => ids.has(session._id);
 }
 
+// Built outside placeInboxRows for the same reason as questionPredicate: a
+// closure made inside it holds its whole scope, the input state included, and
+// every memoized placement would keep that state alive.
+function bucketLookup(buckets: ReadonlyMap<string, InboxBucket>): (session: InboxSession) => InboxBucket | undefined {
+  return (session) => buckets.get(session._id);
+}
+
 // Tests build value-equal fixtures whose wake signatures collide with the
 // previous call's; clearing the slot memo keeps assertions on fresh refs.
 export function __resetInboxPlacementCacheForTests(): void {
@@ -4819,6 +4826,12 @@ export function placeInboxRows(
   for (const subs of subsByParent.values()) {
     subs.sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
   }
+  // Where each role session on a card files on its own facts: the section it
+  // takes when a chip drops the card and it stands in (chipFilterSections).
+  const ownBuckets = new Map<string, InboxBucket>();
+  for (const subs of subsByParent.values()) {
+    for (const sub of subs) if (isUnderRole(sub)) ownBuckets.set(sub._id, placeRowWithOverlays(sub).bucket);
+  }
   const forksByParent = new Map<string, InboxSession[]>();
   for (const s of sorted) {
     if (s.forked_from && allIds.has(s.forked_from)) {
@@ -5020,7 +5033,7 @@ export function placeInboxRows(
     subsByParent: reuseArrayMap(prev?.subsByParent, subsByParent),
     forksByParent: reuseArrayMap(prev?.forksByParent, forksByParent),
     isQuestion,
-    ownBucketOf: (s: InboxSession) => placeRowWithOverlays(s).bucket,
+    ownBucketOf: bucketLookup(ownBuckets),
     counts,
     nestedSectionOf: prev && sameCounts(prev.nestedSectionOf, nestedSectionOf) ? prev.nestedSectionOf : nestedSectionOf,
     roleSessionsByLead: prev && sameCounts(prev.roleSessionsByLead, roleSessionsByLead) ? prev.roleSessionsByLead : roleSessionsByLead,
@@ -5169,7 +5182,7 @@ export function chipFilterSections(
   rows: Readonly<ChipSections>,
   subsByParent: ReadonlyMap<string, readonly InboxSession[]>,
   matches: (s: InboxSession) => boolean,
-  ownBucketOf: (s: InboxSession) => InboxBucket,
+  ownBucketOf: (s: InboxSession) => InboxBucket | undefined,
 ): ChipSections {
   const keep = (items: readonly InboxSession[]) => chipFilterSection(items, subsByParent, matches);
   const out: ChipSections = {
@@ -5179,7 +5192,8 @@ export function chipFilterSections(
   const asking = new Set(rows.questions.map((s) => s._id));
   for (const s of keep(rows.questions)) {
     if (asking.has(s._id)) { out.questions.push(s); continue; }
-    const section = STAND_IN_SECTION[ownBucketOf(s)];
+    const own = ownBucketOf(s);
+    const section = own && STAND_IN_SECTION[own];
     if (section) out[section].push(s);
   }
   return out;
