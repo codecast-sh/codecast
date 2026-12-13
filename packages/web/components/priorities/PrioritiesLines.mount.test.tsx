@@ -59,8 +59,8 @@ test("a priority's items are one list ordered by state, each line its kind's mar
     expect(line(b, "ct-5002").querySelector('[data-task-status="open"]')).not.toBeNull();
     expect(line(b, "pl-501").querySelector('[data-mark="entity.plan"]')).not.toBeNull();
     // What each says of itself: a session and a task their age, a plan its progress; the mark carries the state.
-    expect(meta(b, "jx7ask5")).toBe("3h ago");
-    expect(meta(b, "ct-5002")).toBe("1d ago");
+    expect(meta(b, "jx7ask5")).toBe("3h");
+    expect(meta(b, "ct-5002")).toBe("1d");
     expect(meta(b, "pl-501")).toBe("2/5");
     expect(line(b, "jx7wrk5").querySelector("[data-item-title]")!.textContent).toBe("Working session");
   } finally {
@@ -92,8 +92,8 @@ test("done items fold under \"N done\", closed by default; a press opens them in
     expect(doneIds(b)).toEqual(["jx7file", "ct-5102", "jx7gone"]);
     expect(line(b, "jx7file").getAttribute("data-state")).toBe("done");
     expect(line(b, "jx7file").querySelector('[data-status-mark="killed"]')).not.toBeNull();
-    // The mark says it is closed; the line says only how long ago it was last active.
-    expect(meta(b, "jx7file")).toBe("1h ago");
+    // The mark says it is closed; the line says only how long since it was last active ("1h", no "ago").
+    expect(meta(b, "jx7file")).toBe("1h");
     // No low-priority tasks: the fold line holds "N done" alone.
     expect(lowToggle(b)).toBeNull();
     await press(toggle);
@@ -195,11 +195,11 @@ test("a line says only its age (a session's last activity, a task's making) or a
   const page = await mount(view({ rows: [r] }));
   try {
     const b = block(page.container, "pri-60");
-    expect(meta(b, "jx7idle")).toBe("5h ago");
-    expect(meta(b, "jx7ask6")).toBe("2h ago");
+    expect(meta(b, "jx7idle")).toBe("5h");
+    expect(meta(b, "jx7ask6")).toBe("2h");
     // A task's age counts from its making, not its last activity.
-    expect(meta(b, "ct-6001")).toBe("3d ago");
-    expect(meta(b, "ct-6002")).toBe("2h ago");
+    expect(meta(b, "ct-6001")).toBe("3d");
+    expect(meta(b, "ct-6002")).toBe("2h");
     expect(meta(b, "pl-601")).toBe("5/6");
     const all = [...b.querySelectorAll("[data-item-meta]")].map((m) => m.textContent).join("|");
     for (const word of ["Needs you", "Working", "Idle", "Shipped", "Critical", "Open", "In progress", "Dormant"]) expect(all).not.toContain(word);
@@ -232,7 +232,7 @@ test("a session whose change is shipping draws the Shipping folder's line (words
     expect(status.textContent).toContain("CI running · #261");
     expect(status.querySelector("[data-ship-bar]")!.getAttribute("data-ship-bar")).toBe("ci");
     // Its age stays after it.
-    expect(meta(b, "jx7ship")).toMatch(/ago$|^just now$/);
+    expect(meta(b, "jx7ship")).toMatch(/^(\d+[mhd]|now)$/);
     expect(line(b, "jx7idle").querySelector("[data-item-shipping]")).toBeNull();
   } finally {
     await page.unmount();
@@ -278,7 +278,7 @@ test("a task a session stands for is that session's line, which says only its ag
     expect(b.querySelector('li[data-item="ct-6001"]')).toBeNull();
     // The session's line no longer names the task it stands for: its meta is its age alone.
     expect(b.querySelector("[data-stands-for]")).toBeNull();
-    expect(meta(b, "jx7stan")).toBe("just now");
+    expect(meta(b, "jx7stan")).toBe("now");
     // The line still opens the session.
     expect(href(b, "jx7stan")).toBe(`/conversation/${fixtureId("stand1")}`);
   } finally {
@@ -317,7 +317,7 @@ test("a session line draws its inbox's mark, an error in Needs You included", as
     expect(item.getAttribute("data-state")).toBe("needs_you");
     expect(item.querySelector('[data-status-mark="error"]')).not.toBeNull();
     // The mark says it errored; the line says only its age.
-    expect(item.querySelector("[data-item-meta]")!.textContent).toBe("1h ago");
+    expect(item.querySelector("[data-item-meta]")!.textContent).toBe("1h");
   } finally {
     await page.unmount();
     useInboxStore.setState((s: any) => {

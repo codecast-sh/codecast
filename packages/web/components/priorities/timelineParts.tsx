@@ -64,12 +64,13 @@ export function TimelineSpine({ layout }: { layout: ListLayout }) {
   );
 }
 
-/** A day's heading, in the text column. */
-export function TimelineDayLabel({ label, layout }: { label: string; layout: ListLayout }) {
+/** A week's heading ("W50: Dec 6 – 12"), in the text column. */
+export function TimelineDayLabel({ label, layout, face }: { label: string; layout: ListLayout; face?: boolean }) {
   return (
     <div className={cn(RANK_COLUMN[layout], "pb-1.5 pt-1")}>
       <span aria-hidden />
-      <h3 data-timeline-day-label className={LABEL}>{label}</h3>
+      {/* At the titles' text edge: past the owner's face when the entries draw one. */}
+      <h3 data-timeline-day-label className={cn(LABEL, face && "pl-[22px]")}>{label}</h3>
     </div>
   );
 }

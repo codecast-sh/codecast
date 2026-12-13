@@ -38,7 +38,7 @@ export function itemRoute(item: ItemLine): string | null {
 /**
  * What a line says after its title (web Items itemMeta): a plan its progress
  * ("3/22"), a session its age since its last activity, a task its age since
- * it was made ("7d ago"). Its state is its icon's: no word for it.
+ * it was made ("7d"). Its state is its icon's: no word for it.
  */
 export function itemMeta(item: ItemLine, now: number): string | null {
   if (item.kind === 'plan') return `${item.done}/${item.total}`;
@@ -54,7 +54,7 @@ export function itemStateWord(item: ItemLine): string | null {
   return shipped ? 'Shipped' : SESSION_STATUS[mark].word;
 }
 
-/** A line's words as one sentence, for VoiceOver and tests: "Fix login · Working · 3m ago". */
+/** A line's words as one sentence, for VoiceOver and tests: "Fix login · Working · 3m". */
 export function itemLabel(item: ItemLine, title: string, now: number): string {
   return [title, itemStateWord(item), itemMeta(item, now)].filter(Boolean).join(' · ');
 }

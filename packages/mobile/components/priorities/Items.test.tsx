@@ -137,11 +137,11 @@ describe('ItemList', () => {
     const root = render(<ItemList model={modelOf(row([sess('s9', 'working', { task: 'ct-9', task_status: 'in_progress', task_priority: 'high' }), task('ct-1', 'open')]))} now={NOW} own={own} />);
     expect(lines(root)).toEqual(['s9', 'ct-1']);
     expect(byId(root, 'priorities-item-ct-9')).toHaveLength(0);
-    expect(textOf(one(root, 'priorities-item-meta-s9'))).toBe('1h ago');
+    expect(textOf(one(root, 'priorities-item-meta-s9'))).toBe('1h');
     expect(one(root, 'priorities-item-s9').findByType('SessionStatusMark' as any).props.status).toBe('working');
     // A task says when it was made: no status, no "Critical". VoiceOver hears the status its disc draws.
-    expect(textOf(one(root, 'priorities-item-meta-ct-1'))).toBe('3d ago');
-    expect(one(root, 'priorities-item-open-ct-1').props.accessibilityLabel).toBe('Task ct-1 · Open · 3d ago');
+    expect(textOf(one(root, 'priorities-item-meta-ct-1'))).toBe('3d');
+    expect(one(root, 'priorities-item-open-ct-1').props.accessibilityLabel).toBe('Task ct-1 · Open · 3d');
     // Titles are whole: never cut to a line count, so a long one wraps.
     expect(one(root, 'priorities-item-title-s9').props.numberOfLines).toBeUndefined();
     expect(one(root, 'priorities-item-title-ct-1').props.numberOfLines).toBeUndefined();
@@ -158,7 +158,7 @@ describe('ItemList', () => {
       const line = one(root, 'priorities-item-shipping-sh');
       expect(line.findByType('ActivityLine' as any).props.activity).toEqual(activity);
       // Its age stays at the right of the title's first line; the shipping line sits under the title.
-      expect(textOf(one(root, 'priorities-item-meta-sh'))).toBe('1h ago');
+      expect(textOf(one(root, 'priorities-item-meta-sh'))).toBe('1h');
       expect(byId(root, 'priorities-item-shipping-w')).toHaveLength(0);
     } finally {
       delete shipping['conv-sh'];

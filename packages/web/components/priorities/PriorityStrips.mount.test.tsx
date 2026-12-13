@@ -90,7 +90,7 @@ test("until the typing arrives, each strip is its empty baseline and no day open
     // No count is claimed, each bar is the 2px baseline, and the columns keep the strip's widths.
     expect(bars.every((d) => !d.hasAttribute("data-count"))).toBe(true);
     expect(bars.every((d) => (d.firstElementChild as HTMLElement).style.height === "2px")).toBe(true);
-    expect(bars[0].parentElement!.className).toContain("w-[20px]");
+    expect(bars[0].parentElement!.className).toContain("w-[8px]");
     await act(async () => {
       const trigger = bars[9].parentElement!;
       trigger.dispatchEvent(new (window as any).MouseEvent("mouseover", { bubbles: true }));
@@ -131,11 +131,11 @@ test("where your messages went sits at the bottom of the list, its day bars on t
     for (const w of spaces) {
       const bars = [...w.querySelectorAll("[data-day]")];
       expect(bars).toHaveLength(days.length);
-      for (const cls of ["w-[20px]", "[@container(max-width:40rem)]:w-[7px]"]) {
+      for (const cls of ["w-[8px]", "[@container(max-width:40rem)]:w-[6px]"]) {
         expect(stripDay.className).toContain(cls);
         expect(bars[0].className).toContain(cls);
       }
-      for (const cls of ["gap-1", "[@container(max-width:40rem)]:gap-[2px]"]) {
+      for (const cls of ["gap-[3px]", "[@container(max-width:40rem)]:gap-[2px]"]) {
         expect(strip.className).toContain(cls);
         expect(bars[0].parentElement!.className).toContain(cls);
       }

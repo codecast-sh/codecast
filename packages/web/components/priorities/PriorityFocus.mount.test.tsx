@@ -44,7 +44,7 @@ const P1 = row("p1", 1, [task("ct-12", "Open task", "open", "high"), LIVE, task(
 const P2 = row("p2", 2, [task("ct-21", "Finished", "done", "high")]);
 const P3 = row("p3", 3, [task("ct-31", "Their task", "open", "high")], { user_id: "u2", owner: "Ashot", mine: false });
 // A finished priority on the Completed timeline, with a plan and a done task.
-const P6 = row("p6", null, [{ kind: "plan", id: "pl6", short_id: "pl-6", title: "The plan", status: "done", done: 2, total: 2, state: "done", last_active_at: NOW, by: "pass" }, task("ct-61", "Landed", "done", "high")], { status: "done", done_at: NOW - 60_000 });
+const P6 = row("p6", null, [{ kind: "plan", id: "pl6", short_id: "pl-6", title: "The plan", status: "done", done: 2, total: 2, state: "done", last_active_at: NOW, by: "pass" }, task("ct-61", "Landed", "done", "high"), task("ct-62", "Left over", "open", "low")], { status: "done", done_at: NOW - 60_000 });
 const heading = (key: string, level: "section" | "group"): SectionItem => ({ kind: "heading", key, level, mark: null, name: key });
 const rowItem = (r: PriorityRow, under: string[]): SectionItem => ({ kind: "row", key: r.short_id, row: r, under });
 const MINE = ["ws:a", "ws:a/person:me"];
@@ -59,7 +59,7 @@ const ALL_STOPS = ["row:p1", LIVE_STOP, "it:p1/ct-12", "row:p2", "row:p3", "it:p
 type Props = {
   items: SectionItem[]; folded: ReadonlySet<string>; compact: boolean; active: boolean; search: boolean;
   /** The Completed timeline's entries, and which have their item list open. */
-  timeline?: PriorityRow[]; timelineFolds?: ReadonlySet<string>;
+  timeline?: PriorityRow[];
   /** A fresh openPast and models every render, as an unmemoized caller passes them. */
   unstable?: boolean;
   /** No page root (the ref not yet attached). */
@@ -77,7 +77,6 @@ const modelsOf = (items: readonly SectionItem[], timeline: readonly PriorityRow[
   new Map(buildModels([...items.flatMap((i) => (i.kind === "row" ? [i.row] : [])), ...timeline], undefined, () => undefined, DAYS).map((m) => [m.row.short_id, m]));
 
 const NO_ROWS: PriorityRow[] = [];
-const NO_TIMELINE_FOLDS: ReadonlySet<string> = new Set();
 
 function Harness(initial: Props) {
   const [p, set] = React.useState(initial);
@@ -89,7 +88,7 @@ function Harness(initial: Props) {
   const noRoot = React.useRef<HTMLElement | null>(null);
   renders++;
   const focus = usePriorityFocus({
-    items: p.items, folded: p.folded, compact: p.compact, models, openPast: p.unstable ? new Set<string>() : NONE, timeline, timelineFolds: p.timelineFolds ?? NO_TIMELINE_FOLDS, active: p.active,
+    items: p.items, folded: p.folded, compact: p.compact, models, openPast: p.unstable ? new Set<string>() : NONE, timeline, active: p.active,
     root: p.noRoot ? noRoot : root,
     onUnfold: (k) => calls.push(["unfold", k]),
     navigate: (href) => calls.push(["navigate", href]),
@@ -224,20 +223,15 @@ describe("Enter", () => {
 });
 
 describe("the Completed timeline", () => {
-  test("its entries follow the sections; an open entry's critical tasks are stops (its plan is not one), and Enter opens one", async () => {
-    const closed = await page({ timeline: [P6] });
-    try {
-      for (let i = 0; i < ALL_STOPS.length + 2; i++) await press("j");
-      expect(focused).toBe("row:p6");
-    } finally { await closed.unmount(); }
-    const open = await page({ timeline: [P6], timelineFolds: new Set(["p6"]) });
+  test("its entries follow the sections; what an entry left open is a stop (its plan and done critical task are not), and Enter opens one", async () => {
+    const p = await page({ timeline: [P6] });
     try {
       const seen: Array<string | null> = [];
       for (let i = 0; i < ALL_STOPS.length + 3; i++) { await press("j"); seen.push(focused); }
-      expect(seen.slice(ALL_STOPS.length)).toEqual(["row:p6", "it:p6/ct-61", "it:p6/ct-61"]);
+      expect(seen.slice(ALL_STOPS.length)).toEqual(["row:p6", "it:p6/ct-62", "it:p6/ct-62"]);
       await press("Enter");
-      expect(calls).toEqual([["navigate", "/tasks/ct-61"]]);
-    } finally { await open.unmount(); }
+      expect(calls).toEqual([["navigate", "/tasks/ct-62"]]);
+    } finally { await p.unmount(); }
   });
 });
 

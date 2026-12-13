@@ -7,7 +7,7 @@ import { describe, expect, test } from "bun:test";
 import { effectivePriorityOrder, type PriorityItem, type PriorityItemState } from "@codecast/shared/contracts/priorities";
 import { ownerGroups, paintMove, storedMove, withLiveRanks, type PriorityRow } from "../priorities";
 import { DEFAULT_FILTERS, completedRows, facetCounts, isCompleted, isOpen, parseFilterParams, statusOf, storedFilters, type KindsOf, type PriorityFilters } from "../priorityFilters";
-import { completedAt, completedTimeline, criticalLabel, dayKeyIn, dayLabel, durationLabel, itemsTimeline } from "../priorityTimeline";
+import { completedAt, completedTimeline, criticalLabel, dayKeyIn, dayLabel, durationLabel, itemsTimeline, weekLabel, weekNumber } from "../priorityTimeline";
 import { withLiveTasks } from "../priorityLive";
 import { buildSections } from "../prioritySections";
 
@@ -33,7 +33,7 @@ function row(over: Partial<PriorityRow> & { user_id?: string }): PriorityRow {
 const path = (done: number, total: number) => ({ counts: { critical_done: done, critical_total: total } });
 const f = (over: Partial<PriorityFilters> = {}): PriorityFilters => ({ ...DEFAULT_FILTERS, ...over });
 const ids = (rows: readonly { short_id: string }[]) => rows.map((r) => r.short_id);
-const entryIds = (t: ReturnType<typeof completedTimeline>) => t.days.flatMap((d) => d.entries.map((e) => e.row.short_id));
+const entryIds = (t: ReturnType<typeof completedTimeline>) => t.weeks.flatMap((w) => w.entries.map((e) => e.row.short_id));
 
 test("a priority the person hid from the timeline (archived) is left out; a closed one stays, abandoned", () => {
   const t = completedTimeline([
@@ -100,8 +100,15 @@ describe("local days", () => {
     expect(dayLabel("2025-12-31", "2026-01-01")).toBe("Yesterday");
   });
 
+  test("week headings: the calendar's week number (week 1 holds Jan 1, weeks start Sunday), its dates, another year's named", () => {
+    expect([weekNumber("2026-12-06"), weekNumber("2025-12-28"), weekNumber("2026-01-04")]).toEqual([50, 53, 2]);
+    expect(weekLabel("2026-12-06", "2026-12-12")).toBe("W50: Dec 6 – 12");
+    expect(weekLabel("2026-11-29", "2026-12-12")).toBe("W49: Nov 29 – Dec 5");
+    expect(weekLabel("2025-12-07", "2026-01-02")).toBe("W50, 2025: Dec 7 – 13");
+  });
+
   test("words for the meta line", () => {
-    expect([durationLabel(0), durationLabel(1), durationLabel(6)]).toEqual(["under a day", "1 day", "6 days"]);
+    expect([durationLabel(0), durationLabel(1), durationLabel(6)]).toEqual(["<1 day", "1 day", "6 days"]);
     expect([criticalLabel(1), criticalLabel(4)]).toEqual(["1 critical task", "4 critical tasks"]);
   });
 });
@@ -130,29 +137,27 @@ describe("completedTimeline", () => {
     expect(t.count).toBe(5);
   });
 
-  test("grouped by local day, each labelled", () => {
-    expect(t.days.map((d) => [d.key, d.label, d.entries.length])).toEqual([
-      ["2026-11-28", "Today · Sat Nov 28", 2],
-      ["2026-11-27", "Yesterday", 1],
-      ["2026-11-25", "Wed Nov 25", 1],
-      ["2026-10-20", "Tue Oct 20", 1],
+  test("grouped by local week, Sunday to Saturday, each labelled with its week of the year", () => {
+    expect(t.weeks.map((w) => [w.key, w.label, w.entries.length])).toEqual([
+      ["2026-11-22", "W48: Nov 22 – 28", 4],
+      ["2026-10-18", "W43: Oct 18 – 24", 1],
     ]);
   });
 
   test("each entry: when, how many days from first seen, its critical tasks", () => {
-    const e = t.days[0].entries[0];
+    const e = t.weeks[0].entries[0];
     expect([e.at, e.days, e.critical]).toEqual([NOW - HOUR, 6, 2]);
-    expect(t.days[2].entries[0].critical).toBe(1);
+    expect(t.weeks[0].entries[3].critical).toBe(1);
   });
 
-  test("this week (from Monday Nov 23), this month and the last seven days' bars, today last", () => {
+  test("this week (from Sunday Nov 22, the newest heading's), this month and the last seven days' bars, today last", () => {
     expect([t.thisWeek, t.thisMonth, t.month]).toEqual([4, 4, "November"]);
     expect(t.last7).toEqual([0, 0, 0, 1, 0, 1, 2]);
   });
 
   test("nothing completed: empty", () => {
     const none = completedTimeline([row({})], f(), [], undefined, NOW, TZ);
-    expect([none.days, none.count, none.thisWeek, none.last7]).toEqual([[], 0, 0, [0, 0, 0, 0, 0, 0, 0]]);
+    expect([none.weeks, none.count, none.thisWeek, none.last7]).toEqual([[], 0, 0, [0, 0, 0, 0, 0, 0, 0]]);
   });
 });
 

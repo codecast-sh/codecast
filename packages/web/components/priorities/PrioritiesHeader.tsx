@@ -8,7 +8,7 @@ import type { ReactNode } from "react";
 import { Target } from "lucide-react";
 import { BackControl } from "../nav/BackControl";
 import { PageHeader } from "../ui/page-header";
-import { LegendButton, Mark } from "../Mark";
+import { Mark } from "../Mark";
 import { cn } from "../../lib/utils";
 import type { ListLayout } from "../../lib/priorityList";
 
@@ -25,7 +25,7 @@ export function PrioritiesHeader({ legacy, count, status, layout }: { legacy: Re
       glyph={<span data-priorities-glyph className={cn("flex justify-center", layout === "phone" ? "w-4" : "w-5")}><Mark id="entity.priority" labeled><Target className="size-4 shrink-0 text-sol-text-muted" aria-hidden /></Mark></span>}
       count={count}
       status={status}
-      actions={<><BackControl /><LegendButton lead="Priorities" /></>}
+      actions={<BackControl />}
       className={HEAD_IN_COLUMN}
     />
   );

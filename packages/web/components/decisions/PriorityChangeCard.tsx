@@ -19,7 +19,7 @@ import { DecisionOptionList } from "./DecisionOptionList";
 import { acceptLabel, toggleTicked } from "../../lib/priorityCardTicks";
 import { priorityCardHeadline } from "../../lib/priorityCardDecision";
 import { TooltipProvider } from "../ui/tooltip";
-import { LegendButton, Mark } from "../Mark";
+import { Mark } from "../Mark";
 import { MARK_BY_ID } from "../../lib/marks";
 import { changeMarkId } from "../../lib/marks/changes";
 import { Button } from "../ui/button";
@@ -339,7 +339,6 @@ export function PriorityChangeCard({ card, ticked, onToggle, answered, onAnswer,
                   <Quote aria-hidden />Quotes
                 </button>
               )}
-              <LegendButton lead="Priorities pass" />
             </div>
             {answered ? (
               <>

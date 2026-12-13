@@ -67,10 +67,10 @@ for (const arrived of [false, true]) {
       expect(back).toBeNull();
       return;
     }
-    // The way back is on the right, with the legend.
+    // The way back is on the right, alone: no "?" beside it.
     expect(back?.textContent).toBe("Inbox");
     expect(back!.closest(".ml-auto")).not.toBeNull();
-    expect(back!.closest(".ml-auto")!.querySelector("[data-legend-button]")).not.toBeNull();
+    expect(host.querySelector("[data-legend-button]")).toBeNull();
   });
 }
 

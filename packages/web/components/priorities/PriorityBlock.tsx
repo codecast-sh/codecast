@@ -14,6 +14,7 @@ import { cn } from "../../lib/utils";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { usePriorityWrites } from "../../hooks/usePriorities";
 import { DayStrip } from "./parts";
+import { WorkspaceMark } from "./PrioritiesToolbar";
 import { ItemList } from "./Items";
 import { PriorityMenu, PriorityRowActions, TitleInput } from "./controls";
 import { KB_FOCUS } from "./glance";
@@ -74,7 +75,9 @@ const HEAD_ACTIONS = [
  * (PrioritiesView keeps each row's model, the days, the lookups and the drag
  * parts), so a render of the page re-renders only the rows that changed.
  */
-export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, todayIndex, peak, typingPending, drag, compact, face, focus }: {
+export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, todayIndex, peak, typingPending, drag, compact, face, focus, mark }: {
+  /** Rows from several workspaces share the list with no workspace heading: its workspace's mark ends the head, the last thing a narrow row keeps. */
+  mark?: boolean;
   model: PriorityModel;
   layout: ListLayout;
   days: readonly string[];
@@ -131,8 +134,8 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
       <div aria-hidden data-row-spacer hidden={compact || undefined} className="h-2" />
       {/* A phone-width list draws no day strip: its title takes the room, wrapping when it does not fit. */}
       <div data-priority-head data-kb-focus={headFocus} className={cn("group/head relative grid items-center gap-x-2", headFocus && KB_FOCUS, face
-        ? (wide ? "grid-cols-[20px_24px_minmax(0,1fr)_auto]" : "grid-cols-[16px_24px_minmax(0,1fr)]")
-        : (wide ? "grid-cols-[20px_minmax(0,1fr)_auto]" : "grid-cols-[16px_minmax(0,1fr)]"))}>
+        ? (wide ? "grid-cols-[20px_24px_minmax(0,1fr)_auto]" : mark ? "grid-cols-[16px_24px_minmax(0,1fr)_auto]" : "grid-cols-[16px_24px_minmax(0,1fr)]")
+        : (wide ? "grid-cols-[20px_minmax(0,1fr)_auto]" : mark ? "grid-cols-[16px_minmax(0,1fr)_auto]" : "grid-cols-[16px_minmax(0,1fr)]"))}>
         <Rank row={row} drag={drag} />
         {face && <span data-priority-face className="flex justify-center"><OwnerFace row={row} /></span>}
         <span className="flex min-w-0 items-center gap-1">
@@ -158,7 +161,13 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
             </span>
           )}
         </span>
-        {wide && <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={peak} pending={typingPending} className="[@container(max-width:16rem)]:hidden" />}
+        {(wide || mark) && (
+          // The strip flush right, where the items' ages end; the workspace's mark before it, the last thing a narrow row keeps.
+          <span data-head-end className="flex items-center gap-1">
+            {mark && <span data-head-mark className="flex w-6 shrink-0 justify-center"><WorkspaceMark workspace={row.workspace} className="size-3.5" /></span>}
+            {wide && <DayStrip counts={model.counts} days={days} todayIndex={todayIndex} peak={peak} pending={typingPending} className="[@container(max-width:16rem)]:hidden" />}
+          </span>
+        )}
       </div>
       {drawn && (
         <div data-items-wrap hidden={compact || undefined} className={cn(wide ? "ml-[28px] mt-1 pb-1" : "ml-[24px] mt-1 pb-1", "empty:hidden")}>

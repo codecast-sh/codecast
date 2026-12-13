@@ -187,7 +187,7 @@ test("a check-off leaves the active list, and its receipt's Undo (or ⌘Z) bring
   }
 }, 60_000);
 
-test("a priority marked done moves into the Completed timeline, where it stays actionable: its critical tasks open in place, and Restore brings it back to the list", async () => {
+test("a priority marked done moves into the Completed timeline, where it stays actionable: its ⋯ and its page, and Restore brings it back to the list", async () => {
   const page = await mount(<Live />);
   const entry = () => document.querySelector('[data-timeline-entry="pri-3"]') as HTMLElement | null;
   try {
@@ -196,16 +196,11 @@ test("a priority marked done moves into the Completed timeline, where it stays a
     expect(block("pri-3")).toBeNull();
     expect(entry()).not.toBeNull();
     expect(ranks().slice(0, 3)).toEqual(["pri-1#1", "pri-2#2", "pri-4#1"]);
-    expect(entry()!.querySelector("[data-timeline-meta]")!.textContent).toContain("1 critical task");
-    // Its ⋯ and its page are there; its items fold behind the meta line.
+    // One line: its ⋯, its page, its days. Its one item is on the critical path, so nothing is left over under it.
     expect(entry()!.querySelector('[data-priority-menu="pri-3"]')).not.toBeNull();
     expect(entry()!.querySelector("a[data-priority-title]")!.getAttribute("href")).toBe("/priorities/pri-3");
-    expect(entry()!.querySelector("[data-timeline-items]")).toBeNull();
-    const toggle = entry()!.querySelector("[data-timeline-critical]") as HTMLElement;
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    await press(toggle);
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(entry()!.querySelector('[data-timeline-items] li[data-item="ct-301"]')).not.toBeNull();
+    expect(entry()!.querySelector("[data-timeline-days]")).not.toBeNull();
+    expect(entry()!.querySelector("[data-timeline-meta], [data-timeline-critical], [data-timeline-leftovers]")).toBeNull();
     // Restored from its own ⋯: back in the list, gone from the timeline.
     await choose(entry()!.querySelector('[data-priority-menu="pri-3"]')!, '[data-act="restore"]');
     expect(entry()).toBeNull();

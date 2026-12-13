@@ -26,7 +26,6 @@ import { SwitchReview, type SwitchLedger } from "../consequential/ConsequentialS
 import { EmptyState } from "../ui/empty-state";
 import { SkeletonRows } from "../ui/skeleton";
 import { PageFrame } from "../ui/page-header";
-import { LegendButton } from "../Mark";
 import { PrioritiesHeader } from "./PrioritiesHeader";
 import { effectivePriorityOrder } from "@codecast/shared/contracts/priorities";
 import { useServerAuthSettled } from "../../hooks/useServerAuthSettled";
@@ -35,7 +34,6 @@ import { behindLabel, nextPassLabel, passDue, type PriorityRow } from "../../lib
 import { buildSections, pageControls, rankDraggable, sectionItems, showsFaces, visibleCount, type SectionItem, type Sections } from "../../lib/prioritySections";
 import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, isOpen, kindsOfModels, pageRows, peopleOf, type KindsOf } from "../../lib/priorityFilters";
 import { completedTimeline } from "../../lib/priorityTimeline";
-import type { TimelineFolds } from "../../lib/priorityNav";
 import { CompletedTimeline } from "./CompletedTimeline";
 import { activeUnder, helpingOn, visibleItems } from "../../lib/priorityGlance";
 import { itemFocusKey, rowFocusKey } from "../../lib/priorityNav";
@@ -78,7 +76,6 @@ export default function PrioritiesPage() {
   const legacy = (
     <header className="flex items-center gap-2 px-4 pt-6">
       <h1 className="flex items-center gap-2 text-title font-semibold text-sol-text">Priorities{behindChip}</h1>
-      <span className="ml-auto"><LegendButton lead="Priorities" /></span>
     </header>
   );
   // The count beside the title: everyone's active priorities, until the list says what its filters leave ("n of m").
@@ -267,10 +264,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const togglePast = useCallback((key: string) => setOpenPast((o) => toggled(o, key)), []);
   // The Completed timeline under the sections: every facet but status applies, and a status filter shows it only with Completed.
   const timeline = useMemo(() => completedTimeline(rows, filters, hidden, sectionKinds, now), [rows, filters, hidden, sectionKinds, now]);
-  const timelineRows = useMemo(() => timeline.days.flatMap((d) => d.entries.map((e) => e.row)), [timeline]);
-  // The entries whose items are open (folded by default), by short id: their items are focus stops.
-  const [timelineFolds, setTimelineFolds] = useState<TimelineFolds>(NO_KEYS);
-  const toggleEntry = useCallback((id: string) => setTimelineFolds((o) => toggled(o, id)), []);
+  const timelineRows = useMemo(() => timeline.weeks.flatMap((w) => w.entries.map((e) => e.row)), [timeline]);
   const byId = useMemo(() => new Map(models.map((m) => [m.row.short_id, m])), [models]);
   const activeCounts = useMemo(() => activeUnder(items), [items]);
   // Helping on reads the hidden workspaces the sections apply, and no other filter.
@@ -284,7 +278,6 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
     models: byId,
     openPast,
     timeline: timelineRows,
-    timelineFolds,
     active: useTabActive(),
     root,
     onUnfold: folds.toggle,
@@ -339,6 +332,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
         peak={peak}
         typingPending={!history}
         drag={dragOf(r)}
+        mark={controls.showSectionHeadings && sections.groupBy === "none"}
         compact={view.compact}
         face={o?.face}
         focus={focusOf(r.short_id, focused)}
@@ -395,8 +389,6 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
               faces={faces}
               workspaces={controls.showSectionHeadings}
               workspaceNames={workspaceNames}
-              folds={timelineFolds}
-              onToggle={toggleEntry}
               focused={focused}
               compact={view.compact}
             />

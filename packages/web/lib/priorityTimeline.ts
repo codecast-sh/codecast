@@ -2,9 +2,10 @@
 // apps draw (the phone's Metro bundle reads this file: relative imports
 // only). It holds every completed priority (lib/priorityFilters isCompleted)
 // the filters leave and the person has not hidden (archived), across
-// workspaces and people, newest first, grouped by the viewer's local day,
-// with the header's counts: this week (from Monday), this month, and
-// finishes per day over the last seven.
+// workspaces and people, newest first, grouped by the viewer's local week
+// (Sunday to Saturday, numbered as the calendar does: week 1 holds Jan 1),
+// with the header's counts: this week, this month, and finishes per day over
+// the last seven.
 import type { PriorityRow } from "./priorities";
 import { completedRows, noKinds, type KindsOf, type PriorityFilters } from "./priorityFilters";
 
@@ -28,7 +29,7 @@ export type TimelineDay = {
 
 /** The header's counts (components/priorities/timelineParts TimelineHeader). */
 export type TimelineCounts = {
-  /** Completed since Monday, today included. */
+  /** Completed since Sunday, today included (the newest week heading's). */
   thisWeek: number;
   /** Completed this calendar month. */
   thisMonth: number;
@@ -38,9 +39,18 @@ export type TimelineCounts = {
   last7: number[];
 };
 
+/** A local week, Sunday to Saturday. */
+export type TimelineWeek = {
+  /** Its Sunday, `YYYY-MM-DD`. */
+  key: string;
+  /** "W50: Dec 6 – 12", "W49: Nov 29 – Dec 5" ("W50, 2025: Dec 7 – 13" in another year). */
+  label: string;
+  entries: TimelineEntry[];
+};
+
 export type CompletedTimeline = TimelineCounts & {
-  /** Newest day first, each day's entries newest first. */
-  days: TimelineDay[];
+  /** Newest week first, each week's entries newest first. */
+  weeks: TimelineWeek[];
   /** Every entry drawn. */
   count: number;
 };
@@ -84,9 +94,30 @@ export function dayLabel(key: string, today: string): string {
   return key.slice(0, 4) === today.slice(0, 4) ? date : `${date}, ${key.slice(0, 4)}`;
 }
 
-/** "under a day", "1 day", "6 days". */
+/** A day key's Sunday. */
+const sundayOf = (key: string) => shiftKey(key, -keyDate(key).getUTCDay());
+
+/** The calendar's week number of a Sunday: week 1 holds Jan 1, and weeks start on Sunday. */
+export function weekNumber(sunday: string): number {
+  const d = keyDate(sunday);
+  const jan1 = new Date(Date.UTC(d.getUTCFullYear(), 0, 1, 12));
+  const dayOfYear = Math.round((d.getTime() - jan1.getTime()) / DAY);
+  return Math.floor((dayOfYear + jan1.getUTCDay()) / 7) + 1;
+}
+
+/** A week's heading from its Sunday, against today's key: "W50: Dec 6 – 12", across months "W49: Nov 29 – Dec 5". */
+export function weekLabel(sunday: string, today: string): string {
+  const start = keyDate(sunday);
+  const end = keyDate(shiftKey(sunday, 6));
+  const from = `${MONTHS[start.getUTCMonth()]} ${start.getUTCDate()}`;
+  const to = end.getUTCMonth() === start.getUTCMonth() ? `${end.getUTCDate()}` : `${MONTHS[end.getUTCMonth()]} ${end.getUTCDate()}`;
+  const year = sunday.slice(0, 4) === today.slice(0, 4) ? "" : `, ${sunday.slice(0, 4)}`;
+  return `W${weekNumber(sunday)}${year}: ${from} – ${to}`;
+}
+
+/** "<1 day", "1 day", "6 days". */
 export function durationLabel(days: number): string {
-  return days < 1 ? "under a day" : days === 1 ? "1 day" : `${days} days`;
+  return days < 1 ? "<1 day" : days === 1 ? "1 day" : `${days} days`;
 }
 
 /** "1 critical task", "4 critical tasks". */
@@ -117,7 +148,17 @@ export function completedTimeline(
     };
   });
   entries.sort((a, b) => b.at - a.at || a.row.title.localeCompare(b.row.title));
-  return byDay(entries, now, tz);
+  const { days, ...counts } = byDay(entries, now, tz);
+  const today = dayKeyIn(now, tz);
+  const weeks: TimelineWeek[] = [];
+  for (const day of days) {
+    const key = sundayOf(day.key);
+    const last = weeks[weeks.length - 1];
+    if (last?.key === key) last.entries.push(...day.entries);
+    else weeks.push({ key, label: weekLabel(key, today), entries: [...day.entries] });
+  }
+  const sunday = sundayOf(today);
+  return { ...counts, weeks, thisWeek: entries.filter((e) => e.key >= sunday && e.key <= today).length };
 }
 
 /** Entries (newest first, each with its local day `key`) grouped under their days, with the header's counts. */

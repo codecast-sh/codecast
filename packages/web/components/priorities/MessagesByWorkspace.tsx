@@ -44,7 +44,7 @@ export const MessagesByWorkspace = memo(function MessagesByWorkspace({ days, tod
           <span className="truncate pb-0.5 text-ui text-sol-text">
             {s.name} <span data-workspace-total className="text-meta tabular-nums text-sol-text-dim">{s.total}</span>
           </span>
-          <span className="relative flex items-end gap-1 [@container(max-width:40rem)]:gap-[2px]">
+          <span className="relative flex items-end gap-[3px] [@container(max-width:40rem)]:gap-[2px]">
             <StripTap label={`Where your messages went in ${s.name}, last ten days`} card={<WorkspaceDaysCard space={s} days={days} todayIndex={todayIndex} />} />
             {s.days.map((d, i) => (
               <DayBar key={days[i]} space={s} day={d} label={dayDate(days[i])} age={todayIndex - i} allThatDay={totals[i]} peak={peak} />
@@ -62,7 +62,7 @@ function DayBar({ space, day, label, age, allThatDay, peak }: { space: Workspace
   const today = age === 0;
   const heights = segmentHeights(day, barHeight(day, peak, BAR));
   return (
-    <span data-day role="img" aria-label={dayAriaLabel(label, day)} className={cn("flex w-[20px] flex-col justify-end [@container(max-width:40rem)]:w-[7px]", rowDayHide(age))} style={{ height: BAR }}>
+    <span data-day role="img" aria-label={dayAriaLabel(label, day)} className={cn("flex w-[8px] flex-col justify-end [@container(max-width:40rem)]:w-[6px]", rowDayHide(age))} style={{ height: BAR }}>
       {day.total <= 0 ? (
         <i className={cn("block h-[2px] w-full rounded-[1px]", today ? "bg-sol-green/60" : "bg-sol-text/10")} />
       ) : (

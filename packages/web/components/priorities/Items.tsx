@@ -26,7 +26,7 @@ import { HoverCardClose } from "../../lib/hoverCardsOff";
 import { Mark } from "../Mark";
 import { taskVisual } from "../TaskStatusBadge";
 import { taskStatusMarkId } from "../../lib/marks/work";
-import { RANK_COLUMN, ageLabel, itemAgeAt, itemTitle, localDayKey, sessionRowStatus, type ItemLine, type PriorityModel } from "../../lib/priorityList";
+import { RANK_COLUMN, ageLabel, itemAgeAt, itemTitle, localDayKey, onCriticalPath, sessionRowStatus, type ItemLine, type PriorityModel } from "../../lib/priorityList";
 import { itemsTimeline } from "../../lib/priorityTimeline";
 import { rowActivity } from "../../lib/railActivity";
 import type { ShippingActivity } from "@codecast/shared/contracts/sessionActivity";
@@ -74,7 +74,7 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, f
   const [doneOpen, setDoneOpen] = useState(() => holds(done));
   const [lowOpen, setLowOpen] = useState(() => holds(low));
   const line = (item: ItemLine, quiet?: boolean, dated?: boolean) => (
-    <ItemRow key={`${item.kind}:${item.id}`} item={item} now={now} quiet={quiet} dated={dated} kbFocus={kbFocus === itemFocusKey(row.short_id, item.short_id) ? kbFocus : undefined} focused={!!focusSession && (item.id === focusSession || item.short_id === focusSession)} />
+    <ItemRow key={`${item.kind}:${item.id}`} item={item} now={now} quiet={quiet || (item.kind === "session" && !onCriticalPath(item))} dated={dated} kbFocus={kbFocus === itemFocusKey(row.short_id, item.short_id) ? kbFocus : undefined} focused={!!focusSession && (item.id === focusSession || item.short_id === focusSession)} />
   );
   const quietLine = (item: ItemLine) => line(item, true);
   const cut = !!(row.items_cut || row.items_partial);
