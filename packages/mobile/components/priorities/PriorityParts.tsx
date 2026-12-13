@@ -14,6 +14,7 @@ import type { PriorityRow } from '@codecast/shared/contracts/priorities';
 import { itemsOf, type ItemLine } from '@codecast/web/lib/priorityList';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { holdSessions } from '@codecast/web/lib/holdSessions';
+import { openSubtasksOf } from '@codecast/web/lib/taskActions';
 import { convex } from '@/lib/convex';
 import { priorityHref } from '@codecast/web/lib/priorities';
 import { priorityWrites } from '@codecast/web/lib/priorityWrites';
@@ -38,6 +39,18 @@ export const itemStore: ItemStore = {
   closeSession: (id) => held([id], () => useInboxStore.getState().closeSession(id)),
   closeSessions: (ids) => held(ids, (h) => useInboxStore.getState().closeSessions(h)),
   updateTask: (ref, fields) => useInboxStore.getState().updateTask(ref, fields),
+  closeTask: (ref, status) => {
+    // The phone's close guard (app/task/[id] closeWithGuard): a parent with open subtasks asks which to close.
+    const st = useInboxStore.getState();
+    const task = (Object.values(st.tasks) as Array<{ _id: string; short_id: string }>).find((t) => t.short_id === ref);
+    const open = task ? openSubtasksOf(task._id) : [];
+    if (!open.length) { void st.updateTask(ref, { status }); return; }
+    const verb = status === 'done' ? 'Close' : 'Drop';
+    showActionSheet(`${open.length} open subtask${open.length === 1 ? '' : 's'}`, [
+      { label: `${verb} subtasks too`, onPress: () => { void useInboxStore.getState().updateTask(ref, { status, subtask_resolution: 'cascade' }); } },
+      { label: `${verb} only this`, onPress: () => { void useInboxStore.getState().updateTask(ref, { status, subtask_resolution: 'only_parent' }); } },
+    ]);
+  },
   updatePlan: (ref, fields) => useInboxStore.getState().updatePlan(ref, fields),
 };
 

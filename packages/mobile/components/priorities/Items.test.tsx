@@ -243,7 +243,7 @@ describe('ItemList', () => {
     expect(sheets[3].labels).toEqual(['Tomorrow', 'Next Monday', 'In 2 weeks', 'Next month']);
     sheetItems[3][0].onPress();
     sheetItems[1][0].onPress();
-    expect(stored.map((c) => c.slice(0, 2))).toEqual([['snoozeSession', 'conv-w'], ['updateTask', 'ct-1']]);
+    expect(stored.map((c) => c.slice(0, 2))).toEqual([['snoozeSession', 'conv-w'], ['closeTask', 'ct-1']]);
   });
 });
 
