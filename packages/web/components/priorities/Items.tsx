@@ -12,8 +12,9 @@
 // on and its items drawn under a rule so they never read as open ones.
 // A priority's page (`page`) folds nothing: every open item, then its
 // low-priority tasks as quiet lines, then its completed items drawn as the
-// Completed timeline. A session's ⋯ holds "Not this priority" and "Move to…"
-// for whoever may move it.
+// Completed timeline. On a mouse, an open item's line shows its actions on
+// hover (ItemActions), mounted the first time a pointer or the focus comes to
+// it: a list draws hundreds of lines and most are never hovered.
 import { memo, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import Link from "next/link";
 import { ChevronRight, Map as MapIcon } from "lucide-react";
@@ -38,6 +39,8 @@ import { cn } from "../../lib/utils";
 import { useNowWhen } from "../../hooks/useCoarseNow";
 import { useInboxStore, type InboxSession } from "../../store/inboxStore";
 import { KB_FOCUS } from "./glance";
+import { ItemActions } from "./ItemActions";
+import { ITEM_ACTIONS, itemActionable } from "./hoverActions";
 
 const agesSig = (lists: ReadonlyArray<readonly ItemLine[]>, now: number) => {
   let sig = "";
@@ -72,7 +75,7 @@ export const ItemList = memo(function ItemList({ model, kbFocus, focusSession, p
   const [doneOpen, setDoneOpen] = useState(() => holds(done));
   const [lowOpen, setLowOpen] = useState(() => holds(low));
   const line = (item: ItemLine, quiet?: boolean, dated?: boolean) => (
-    <ItemRow key={`${item.kind}:${item.id}`} item={item} now={now} quiet={quiet || (item.kind === "session" && !onCriticalPath(item))} dated={dated} kbFocus={kbFocus === itemFocusKey(row.short_id, item.short_id) ? kbFocus : undefined} focused={!!focusSession && (item.id === focusSession || item.short_id === focusSession)} />
+    <ItemRow key={`${item.kind}:${item.id}`} item={item} now={now} owner={row.mine} quiet={quiet || (item.kind === "session" && !onCriticalPath(item))} dated={dated} kbFocus={kbFocus === itemFocusKey(row.short_id, item.short_id) ? kbFocus : undefined} focused={!!focusSession && (item.id === focusSession || item.short_id === focusSession)} />
   );
   const quietLine = (item: ItemLine) => line(item, true);
   const cut = !!(row.items_cut || row.items_partial);
@@ -151,9 +154,11 @@ function DoneTimeline({ done, line }: { done: readonly ItemLine[]; line: (item: 
 }
 
 /** One item: its mark, its title and what it says of itself, the whole line opening it, its hover card the reference's. */
-const ItemRow = memo(function ItemRow({ item, now, kbFocus, focused, quiet, dated }: {
+const ItemRow = memo(function ItemRow({ item, now, owner, kbFocus, focused, quiet, dated }: {
   item: ItemLine;
   now: number;
+  /** The priority is the viewer's: its tasks and plans take their actions. */
+  owner: boolean;
   kbFocus?: string;
   focused?: boolean;
   /** A low-priority line: its title dim, its icon at full strength. */
@@ -162,8 +167,13 @@ const ItemRow = memo(function ItemRow({ item, now, kbFocus, focused, quiet, date
   dated?: boolean;
 }) {
   const shipping = useShipping(item, now);
+  const actionable = itemActionable(item, owner);
+  const [armed, setArmed] = useState(false);
+  const arm = actionable && !armed ? () => setArmed(true) : undefined;
   return (
     <li
+      onPointerEnter={arm && ((e) => { if (e.pointerType !== "touch") arm(); })}
+      onFocus={arm}
       data-item={item.short_id}
       data-kind={item.kind}
       data-state={item.state}
@@ -186,6 +196,7 @@ const ItemRow = memo(function ItemRow({ item, now, kbFocus, focused, quiet, date
           {shipping && item.kind === "session" && <span data-item-shipping className="-ml-0.5 flex min-w-0 basis-full"><ShippingStatus activity={shipping} /></span>}
         </Link>
       </ItemHover>
+      {armed && actionable && <span data-item-actions className={ITEM_ACTIONS}><ItemActions item={item} /></span>}
     </li>
   );
 });

@@ -17,6 +17,8 @@ import { DayStrip } from "./parts";
 import { WorkspaceMark } from "./PrioritiesToolbar";
 import { ItemList } from "./Items";
 import { PriorityMenu, PriorityRowActions, TitleInput } from "./controls";
+import { ClearFinished } from "./ItemActions";
+import { HEAD_ACTIONS } from "./hoverActions";
 import { KB_FOCUS } from "./glance";
 import { OwnerFace } from "./PrioritySections";
 import { rowFocusKey } from "../../lib/priorityNav";
@@ -47,28 +49,6 @@ const lowerHalf = (e: DragEvent<HTMLElement>) => {
 const C_RANK = "text-center text-ui tabular-nums text-sol-text-dim";
 
 
-/*
- * On a mouse the head's actions show on hover, right-justified over the day strip's end (the session card's
- * CardHoverToolbar): a ground that fades in from transparent hides the strip and any title under them, so nothing
- * readable sits beneath a button. A touch screen shows the ⋯ alone, always, in its own room after the title.
- */
-// Whole class names, so Tailwind finds each one in the source.
-const HEAD_ACTIONS = [
-  "flex shrink-0 items-center gap-0.5",
-  "[@media(hover:hover)_and_(pointer:fine)]:absolute",
-  "[@media(hover:hover)_and_(pointer:fine)]:inset-y-0",
-  "[@media(hover:hover)_and_(pointer:fine)]:right-0",
-  // Over the strip, which is positioned too and comes after it.
-  "[@media(hover:hover)_and_(pointer:fine)]:z-10",
-  "[@media(hover:hover)_and_(pointer:fine)]:pl-10",
-  "[@media(hover:hover)_and_(pointer:fine)]:pointer-events-none",
-  "[@media(hover:hover)_and_(pointer:fine)]:[&_button]:pointer-events-auto",
-  "[@media(hover:hover)_and_(pointer:fine)]:bg-[linear-gradient(to_right,transparent,var(--sol-bg)_2.5rem)]",
-  "[@media(hover:hover)_and_(pointer:fine)]:opacity-0",
-  "[@media(hover:hover)_and_(pointer:fine)]:group-hover/head:opacity-100",
-  "[@media(hover:hover)_and_(pointer:fine)]:focus-within:opacity-100",
-  "[@media(hover:hover)_and_(pointer:fine)]:has-[[data-state=open]]:opacity-100",
-].join(" ");
 
 /**
  * Memoized: every prop is stable while its row has nothing new to draw
@@ -156,6 +136,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
           </span>
           {!renaming && (
             <span data-head-actions className={HEAD_ACTIONS}>
+              {row.mine && row.status === "active" && <ClearFinished model={model} />}
               <PriorityRowActions row={row} />
               <PriorityMenu row={row} onRename={() => setRenaming(true)} />
             </span>

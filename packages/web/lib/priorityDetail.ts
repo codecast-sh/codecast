@@ -72,15 +72,15 @@ export function priorityView(base: PriorityRow | undefined, detail: PriorityDeta
 }
 
 type TaskRows = Record<string, any> | undefined;
-const liveIndex = new WeakMap<object, { tasks: TaskRows; rows: Record<string, PriorityRow> }>();
+const liveIndex = new WeakMap<object, { tasks: TaskRows; plans: TaskRows; rows: Record<string, PriorityRow> }>();
 /** The list's rows by _id with their tasks and ranks read live, the same objects until the collection or the task rows change. */
-function liveRows(coll: Record<string, PriorityRow> | undefined, tasks: TaskRows): Record<string, PriorityRow> | undefined {
+function liveRows(coll: Record<string, PriorityRow> | undefined, tasks: TaskRows, plans: TaskRows): Record<string, PriorityRow> | undefined {
   if (!coll) return undefined;
   const kept = liveIndex.get(coll);
-  if (kept && kept.tasks === tasks) return kept.rows;
+  if (kept && kept.tasks === tasks && kept.plans === plans) return kept.rows;
   const rows: Record<string, PriorityRow> = {};
-  for (const r of withLiveRanks(Object.values(coll).map((x) => withLiveTasks(x, tasks)))) rows[String(r._id)] = r;
-  liveIndex.set(coll, { tasks, rows });
+  for (const r of withLiveRanks(Object.values(coll).map((x) => withLiveTasks(x, tasks, plans)))) rows[String(r._id)] = r;
+  liveIndex.set(coll, { tasks, plans, rows });
   return rows;
 }
 
@@ -91,27 +91,27 @@ const fulls = new WeakMap<PriorityRow, { items: PriorityItem[]; ranked: Priority
  * laying counted only its partial items), its rank the live one. The same
  * object while none of them changes.
  */
-function withFullItems(raw: PriorityRow, items: PriorityItem[], ranked: PriorityRow | undefined, tasks: TaskRows): PriorityRow {
+function withFullItems(raw: PriorityRow, items: PriorityItem[], ranked: PriorityRow | undefined, tasks: TaskRows, plans?: TaskRows): PriorityRow {
   let kept = fulls.get(raw);
   if (!kept || kept.items !== items || kept.ranked !== ranked) {
     const rank = ranked ? { rank: ranked.rank, rank_source: ranked.rank_source } : {};
     kept = { items, ranked, out: { ...raw, ...rank, items, items_partial: false, items_cut: false } };
     fulls.set(raw, kept);
   }
-  return withLiveTasks(kept.out, tasks);
+  return withLiveTasks(kept.out, tasks, plans);
 }
 
 /** A list row as the list draws it: its items read from their home (the detail's full ones while a page holds them, else its own), the store's task rows laid over. */
-export function withHomeItems(raw: PriorityRow, details: Record<string, PriorityDetailRow> | undefined, tasks: TaskRows): PriorityRow {
+export function withHomeItems(raw: PriorityRow, details: Record<string, PriorityDetailRow> | undefined, tasks: TaskRows, plans?: TaskRows): PriorityRow {
   const items = details?.[String(raw._id)]?.items;
-  return items ? withFullItems(raw, items, undefined, tasks) : withLiveTasks(raw, tasks);
+  return items ? withFullItems(raw, items, undefined, tasks, plans) : withLiveTasks(raw, tasks, plans);
 }
 
 /** A priority by `pri-N` or _id from the store's state, as every surface reads it. */
-export function priorityInStore(state: { priorities?: Record<string, PriorityRow>; priorityDetails?: Record<string, PriorityDetailRow>; tasks?: TaskRows }, ref: string): PriorityView | undefined {
+export function priorityInStore(state: { priorities?: Record<string, PriorityRow>; priorityDetails?: Record<string, PriorityDetailRow>; tasks?: TaskRows; plans?: TaskRows }, ref: string): PriorityView | undefined {
   const detail = lookup(state.priorityDetails, ref) as PriorityDetailRow | undefined;
-  const listed = lookup(liveRows(state.priorities, state.tasks), ref) as PriorityRow | undefined;
+  const listed = lookup(liveRows(state.priorities, state.tasks, state.plans), ref) as PriorityRow | undefined;
   const raw = (lookup(state.priorities, ref) as PriorityRow | undefined) ?? detail?.base;
-  if (raw && detail?.items) return priorityView(withFullItems(raw, detail.items, listed, state.tasks), detail);
-  return priorityView(listed ?? (raw && withLiveTasks(raw, state.tasks)), detail);
+  if (raw && detail?.items) return priorityView(withFullItems(raw, detail.items, listed, state.tasks, state.plans), detail);
+  return priorityView(listed ?? (raw && withLiveTasks(raw, state.tasks, state.plans)), detail);
 }

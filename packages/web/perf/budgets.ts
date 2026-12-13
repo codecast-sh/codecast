@@ -258,7 +258,8 @@ await test("priorities-load", "/priorities mounts 112 active priorities with one
       // "N more" sits on the fold line: the 16 rows whose only fold part is "N more" draw the line's box around it (was 13,626).
       // ct-109787: a session line's ⋯ and the spacer that kept its width are gone (was 13,642).
       // ct-109737: each Completed entry draws what it left open under its head instead of a meta line, and the "?" legend is gone (was 12,106).
-      domNodes: 12194,
+      // Clear finished on the 7 rows holding a done or idle session of the viewer's; an item's own actions mount on first hover (was 12,194).
+      domNodes: 12208,
       // Radix roots mounted: the 66 day parts of "Where your messages went"
       // and the toolbar's four (Filter, Sort and Group by are three; was two
       // before Filter and Sort). Every strip shares one day card (parts
@@ -286,7 +287,7 @@ await test("priorities-chip", "turning one workspace chip off re-renders none of
       // pl-1199: flat item lines with their "N done" folds (was 9,579).
       // ct-109787: a session line's ⋯ and its spacer are gone (was 9,823).
       // ct-109737: Completed entries draw what they left open; the "?" legend is gone (was 8,717).
-      priorities: 80, domNodes: 8777,
+      priorities: 80, domNodes: 8787,
       // The 80 rows still shown keep every prop (was 80 renders: the link
       // lookups changed whenever the set of shown sessions did). The list
       // renders for the pref write and again for the address (the hidden
@@ -310,7 +311,7 @@ await test("priorities-groupby", "switching Group by to person moves every prior
       // pl-1199: flat item lines with their "N done" folds (was 13,094).
       // ct-109787: a session line's ⋯ and its spacer are gone (was 13,676).
       // ct-109737: Completed entries draw what they left open; the "?" legend is gone (was 12,140).
-      priorities: 112, domNodes: 12228,
+      priorities: 112, domNodes: 12242,
       // The sections are one flat keyed list (PrioritySections), so each
       // block keeps its identity and only moves; only headings mount (was
       // 112 PriorityBlock, 299 MilestoneRow and 112 DayStrip mounts).
@@ -338,7 +339,7 @@ for (const [workload, what] of [["priorities-compact", "Compact hides every prio
         // pl-1199: flat item lines with their "N done" folds (was 13,061 and 13,060).
         // ct-109787: a session line's ⋯ and its spacer are gone (was 13,643 and 13,642).
         // ct-109737: Completed entries draw what they left open; the "?" legend is gone (was 12,107 and 12,106).
-        priorities: 112, domNodes: workload === "priorities-compact" ? 12195 : 12194,
+        priorities: 112, domNodes: workload === "priorities-compact" ? 12209 : 12208,
         // Every block's shape changes; its items and strip are memoized and keep (was 112 DayStrip).
         rendered: { PrioritiesView: 1, PriorityBlock: 112, ItemRow: 0, DayStrip: 0 },
         mounted: { PrioritiesView: 0, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
@@ -424,7 +425,7 @@ await test("priorities-filter", "picking a person in the Filter menu renders and
       // pl-1199: flat item lines with their "N done" folds (was 1,181).
       // ct-109787: a session line's ⋯ and its spacer are gone (was 1,297).
       // ct-109788: no face on a row while one person is picked (was 1,195).
-      priorities: 8, domNodes: 1183,
+      priorities: 8, domNodes: 1184,
       // The list renders for the pref and again for the address (as for a
       // chip); the eight rows that stay keep every prop.
       rendered: { PrioritiesView: 2, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },
@@ -446,7 +447,7 @@ await test("priorities-sort", "a sort change moves every priority without mounti
       // pl-1199: flat item lines with their "N done" folds (was 13,060).
       // ct-109787: a session line's ⋯ and its spacer are gone (was 13,642).
       // ct-109737: Completed entries draw what they left open; the "?" legend is gone (was 12,106).
-      priorities: 112, domNodes: 12194,
+      priorities: 112, domNodes: 12208,
       // Only the viewer's 48 active rows render: their rank stops being a
       // drag handle (drag needs rank order). Their item lines are memoized
       // and keep (was 128 MilestoneRow renders, 14.6 ms of React).

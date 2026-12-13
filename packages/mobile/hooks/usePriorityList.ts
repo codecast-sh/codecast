@@ -21,7 +21,7 @@ import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
 import { useNowWhen } from '@codecast/web/hooks/useCoarseNow';
 import { useActiveWorkspaceKey, useWorkspacesCollection } from '@codecast/web/hooks/useWorkspaceCollection';
 import { listMeta, prioritySig, withLiveRanks, type PriorityListMeta } from '@codecast/web/lib/priorities';
-import { liveTasksSig } from '@codecast/web/lib/priorityLive';
+import { livePlansSig, liveTasksSig } from '@codecast/web/lib/priorityLive';
 import { withHomeItems, type PriorityDetailRow } from '@codecast/web/lib/priorityDetail';
 import { DEFAULT_GROUP_BY, type GroupBy } from '@codecast/web/lib/prioritySections';
 import { DEFAULT_FILTERS, DEFAULT_SORT, isSleeping, type PriorityFilters, type PrioritySort } from '@codecast/web/lib/priorityFilters';
@@ -45,10 +45,11 @@ export function usePriorityList(): { feed: ReturnType<typeof useSyncCollection>;
   const now = useNowWhen((t) => stored.filter((r) => isSleeping(r, t)).map((r) => r.short_id).join(','), 30_000);
   // The store's task rows laid over each row's items: a task closed here paints its critical count and done state at once.
   const tasks = useInboxStore((s) => liveTasksSig(s.tasks as Record<string, any>));
+  const plans = useInboxStore((s) => livePlansSig(s.plans as Record<string, any>));
   // A priority's items live on its detail while its screen holds them (web lib/priorities itemsHome).
   const details = useInboxStore((s) => (s as any).priorityDetails as Record<string, PriorityDetailRow> | undefined);
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- `now` moves only when a row wakes; `tasks` is the digest of what withLiveTasks reads
-  const rows = useMemo(() => withLiveRanks(stored.map((r) => withHomeItems(r, details, useInboxStore.getState().tasks))), [stored, now, tasks, details]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `now` moves only when a row wakes; `tasks` and `plans` are the digests of what withLiveTasks reads
+  const rows = useMemo(() => withLiveRanks(stored.map((r) => withHomeItems(r, details, useInboxStore.getState().tasks, useInboxStore.getState().plans as Record<string, any>))), [stored, now, tasks, plans, details]);
   // When the active workspace's pass runs: its own query, so a workspace switch never re-runs the list.
   const meta = listMeta(useQueryNoThrow(api.priorities.timing, workspace ? { workspace } : 'skip', { remember: true }).data as PriorityListMeta | null | undefined);
   return { feed, rows, meta };

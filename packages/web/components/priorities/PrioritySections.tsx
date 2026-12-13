@@ -106,7 +106,7 @@ function PastFold({ rows, fold, block, layout, face, group, open, onToggle }: { 
         {...(sleeping ? { "data-sleeping-toggle": "" } : { "data-past-toggle": "" })}
         aria-expanded={open}
         onClick={onToggle}
-        className={cn(RANK_COLUMN[layout], "mt-1 min-h-8 w-full items-center rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-sol-text-dim/60 [@media(pointer:coarse)]:min-h-11")}
+        className={cn(RANK_COLUMN[layout], "mt-3 min-h-8 w-full items-center rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-sol-text-dim/60 [@media(pointer:coarse)]:min-h-11")}
       >
         <span className="flex justify-center"><SessionStatusMark status={sleeping ? "dormant" : "stashed"} /></span>
         <span className="flex min-w-0 items-center gap-2">

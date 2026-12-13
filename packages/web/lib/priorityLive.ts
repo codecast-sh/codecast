@@ -14,6 +14,9 @@ import { lookup } from "./liveEntities";
 /** What the overlay reads of a store task row. */
 type TaskFacts = { title?: string; status?: string; priority?: string; updated_at?: number; closed_at?: number | null };
 type Tasks = Record<string, TaskFacts | undefined> | undefined | null;
+/** What the overlay reads of a store plan row: its status, which a Done or Drop on the list sets here first. */
+type PlanFacts = { status?: string };
+type Plans = Record<string, PlanFacts | undefined> | undefined | null;
 
 /** A task as its item sorts (convex priorityRead taskState): done or dropped is done; started is idle; else not started. */
 export function taskItemState(status: string): PriorityItemState {
@@ -45,11 +48,23 @@ export const liveTasksSig: (tasks: Record<string, TaskFacts>) => string = makeCo
   (t) => `${t.status ?? ""}:${t.priority ?? ""}:${t.title ?? ""}:${t.closed_at ?? ""}`,
 );
 
+/** The same for the store's plan rows: their statuses alone. */
+export const livePlansSig: (plans: Record<string, PlanFacts>) => string = makeCollectionSig<PlanFacts>((p) => p.status ?? "");
+
+/** A plan item as its store row says it stands: done or abandoned is done (convex priorityRead planState), a reopened one idle. */
+function livePlan(i: PriorityItem, plans: Plans): PriorityItem | null {
+  if (i.kind !== "plan") return null;
+  const status = (lookup(plans as Record<string, any>, i.short_id) as PlanFacts | undefined)?.status;
+  if (!status || status === i.status) return null;
+  const closed = status === "done" || status === "abandoned";
+  return { ...i, status, state: closed ? "done" : i.state === "done" ? "idle" : i.state };
+}
+
 const laid = new WeakMap<PriorityRow, { sig: string; row: PriorityRow }>();
 
 /**
- * The row with the store's task rows laid on, or the row itself when none of
- * the tasks its items name says anything new. The critical path moves by the
+ * The row with the store's task rows laid on (and its plans' statuses), or the
+ * row itself when none of the tasks or plans its items name says anything new. The critical path moves by the
  * difference each changed task makes against what the server counted (its
  * item's status and priority), so a row whose items leave some tasks out
  * (items_partial, items_cut) still counts right. The status follows
@@ -57,10 +72,12 @@ const laid = new WeakMap<PriorityRow, { sig: string; row: PriorityRow }>();
  * one reopens, the person's own and a set aside standing. The same object
  * while the tasks it reads are unchanged.
  */
-export function withLiveTasks(row: PriorityRow, tasks: Tasks): PriorityRow {
+export function withLiveTasks(row: PriorityRow, tasks: Tasks, plans?: Plans): PriorityRow {
   const items = row.items ?? NO_ITEMS;
   let sig = "";
   for (const i of items) {
+    const p = livePlan(i, plans);
+    if (p) sig += `${i.short_id}:${(p as { status: string }).status};`;
     const n = namedTask(i);
     const t = n ? (lookup(tasks as Record<string, any>, n.id) as TaskFacts | undefined) : undefined;
     if (n && differs(t, n, i.kind === "task" ? i.title : undefined)) sig += `${n.id}:${t.status}:${t.priority}:${t.title ?? ""}:${t.closed_at ?? ""};`;
@@ -73,6 +90,8 @@ export function withLiveTasks(row: PriorityRow, tasks: Tasks): PriorityRow {
   let total = row.counts.critical_total;
   let closedAt = 0;
   const next = items.map((i): PriorityItem => {
+    const p = livePlan(i, plans);
+    if (p) return p;
     const n = namedTask(i);
     const t = n ? (lookup(tasks as Record<string, any>, n.id) as TaskFacts | undefined) : undefined;
     if (!n || !differs(t, n, i.kind === "task" ? i.title : undefined)) return i;

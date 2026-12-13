@@ -1,0 +1,122 @@
+// An item's hover actions on /priorities, mounted over the store with its
+// dispatch captured (harness: test-helpers/priorityControls): a task's Done,
+// Drop and Low priority, a plan's Done and Drop, a session's Snooze, Stash and
+// Close, who gets them, and the priority row's Clear finished. Each press must
+// move the line at once (the store's own rows laid over the list) and ride the
+// app's own write.
+// Run: cd packages/web && bun test --isolate components/priorities/PriorityItemActions.mount.test.tsx
+import { afterAll, beforeEach, expect, test } from "bun:test";
+import { installDom, installMissingBackend, seedCachedSession, seedViewer } from "../../test-helpers/missingBackend";
+
+installDom("https://app.test/priorities");
+(globalThis as any).NodeFilter ??= (window as any).NodeFilter;
+await installMissingBackend({ answers: {} });
+await seedViewer();
+
+const { act } = (await import("react")) as any;
+const { useInboxStore } = await import("../../store/inboxStore");
+const { plan } = await import("../../test-helpers/prioritiesList");
+const { Live, MATE, NOW, block, dispatched, item, key, mount, press, row, sess, task, tick, resetPriorities } = await import("../../test-helpers/priorityControls");
+
+const IDLE = sess("idle01", "Polished and idle", "idle", 3);
+const WORKING = sess("work01", "Still running", "working", 1);
+
+function seed() {
+  resetPriorities();
+  const st = useInboxStore.getState() as any;
+  st.syncTable("priorities", [
+    row(1, "Ship the lifecycle", 1, [IDLE, WORKING, task("ct-101", "Critical work", "open", "high"), task("ct-102", "Side work", "open", "low"), plan("pl-7", "The plan", 1, 3)]),
+    row(2, "Sam's own priority", 1, [task("ct-201", "Sam's task", "open", "high")], { user_id: MATE, owner: "Sam Teammate", mine: false }),
+  ]);
+  const t = (short_id: string, priority: string) => ({ _id: `tk${short_id.replace(/\D/g, "")}`, short_id, title: short_id, status: "open", priority, updated_at: NOW - 3_600_000 });
+  st.syncTable("tasks", [t("ct-101", "high"), t("ct-102", "low"), t("ct-201", "high")]);
+  st.syncTable("plans", [{ _id: "pl7", short_id: "pl-7", title: "The plan", status: "active", updated_at: NOW - 3_600_000 }]);
+}
+
+beforeEach(async () => {
+  seed();
+  await seedCachedSession(IDLE.id, IDLE.title, []);
+  await seedCachedSession(WORKING.id, WORKING.title, []);
+});
+afterAll(() => (useInboxStore.getState() as any)._clearRuntimeBindings?.());
+
+const line = (id: string, it: string) => block(id).querySelector(`li[data-item="${it}"]`) as HTMLElement | null;
+/** Brings the pointer (here: the focus) to a line, which mounts its actions, and reads them. */
+async function hover(id: string, it: string): Promise<string[]> {
+  await act(async () => { line(id, it)!.querySelector<HTMLElement>("[data-item-link]")!.focus(); });
+  return [...line(id, it)!.querySelectorAll("[data-item-actions] [data-row-act]")].map((b) => b.getAttribute("data-row-act")!);
+}
+const act_ = (id: string, it: string, a: string) => line(id, it)!.querySelector(`[data-item-actions] [data-row-act="${a}"]`) as HTMLElement;
+const openIds = (id: string) => [...block(id).querySelectorAll("[data-items-open] > li[data-item]")].map((l) => l.getAttribute("data-item"));
+
+test("each kind of line offers its own actions, mounted only once a pointer or the focus reaches it", async () => {
+  const page = await mount(<Live />);
+  try {
+    // Nothing is drawn for a line nobody came to.
+    expect(document.querySelector("[data-item-actions]")).toBeNull();
+    expect(await hover("pri-1", "ct-101")).toEqual(["done", "drop", "low"]);
+    // Already off the critical path: no Low priority.
+    await press(block("pri-1").querySelector("[data-items-low-fold]")!);
+    expect(await hover("pri-1", "ct-102")).toEqual(["done", "drop"]);
+    expect(await hover("pri-1", "pl-7")).toEqual(["done", "drop"]);
+    expect(await hover("pri-1", IDLE.short_id)).toEqual(["snooze", "stash", "close"]);
+    // A teammate's priority: its tasks are theirs to close.
+    expect(await hover("pri-2", "ct-201")).toEqual([]);
+  } finally { await page.unmount(); }
+});
+
+test("Done, Drop and Low priority move a task at once and write the task", async () => {
+  const page = await mount(<Live />);
+  try {
+    await hover("pri-1", "ct-101");
+    await press(act_("pri-1", "ct-101", "low"));
+    expect(openIds("pri-1")).not.toContain("ct-101");
+    expect(block("pri-1").querySelector("[data-items-low-fold]")!.textContent).toContain("2 low priority");
+    expect(await dispatched("updateTask")).toEqual([["ct-101", { priority: "medium" }]]);
+    await press(block("pri-1").querySelector("[data-items-low-fold]")!);
+    await hover("pri-1", "ct-102");
+    await press(act_("pri-1", "ct-102", "drop"));
+    await hover("pri-1", "ct-101");
+    await press(act_("pri-1", "ct-101", "done"));
+    await tick();
+    expect(block("pri-1").querySelector("[data-items-done]")!.textContent).toContain("2 done");
+    expect((await dispatched("updateTask")).slice(1)).toEqual([["ct-102", { status: "dropped" }], ["ct-101", { status: "done" }]]);
+  } finally { await page.unmount(); }
+});
+
+test("a plan's Done and Drop close it on the list at once", async () => {
+  const page = await mount(<Live />);
+  try {
+    await hover("pri-1", "pl-7");
+    await press(act_("pri-1", "pl-7", "drop"));
+    expect(openIds("pri-1")).not.toContain("pl-7");
+    expect(await dispatched("updatePlan")).toEqual([["pl-7", { status: "abandoned" }]]);
+  } finally { await page.unmount(); }
+});
+
+test("a session's Stash and Close are the inbox's own", async () => {
+  const page = await mount(<Live />);
+  try {
+    await hover("pri-1", WORKING.short_id);
+    await press(act_("pri-1", WORKING.short_id, "stash"));
+    expect(await dispatched("stashSession")).toEqual([[WORKING.id]]);
+    await hover("pri-1", IDLE.short_id);
+    await press(act_("pri-1", IDLE.short_id, "close"));
+    expect(await dispatched("closeSession")).toEqual([[IDLE.id]]);
+  } finally { await page.unmount(); }
+});
+
+test("Clear finished names the finished sessions and closes them in one press", async () => {
+  const page = await mount(<Live />);
+  try {
+    const clear = block("pri-1").querySelector('[data-row-act="clear"]')!;
+    expect(block("pri-2").querySelector('[data-row-act="clear"]')).toBeNull();
+    await key(clear, "Enter");
+    const menu = document.querySelector("[data-clear-menu]")!;
+    // The idle one, never the one still running.
+    expect([...menu.querySelectorAll("[data-clear-list] li")].map((l) => l.textContent)).toEqual(["Polished and idle"]);
+    await press(item('[data-act="clear-confirm"]'));
+    await tick();
+    expect(await dispatched("closeSessions")).toEqual([[[IDLE.id]]]);
+  } finally { await page.unmount(); }
+});
