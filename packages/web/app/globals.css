@@ -3051,11 +3051,11 @@ diffs-container {
    the composer's px-4/py-2 padding; top radius hugs its rounded-2xl corners) — a
    zone of the same block, not a box inside a box. Quotes are plain rail-indented
    lines on the band; the input sits below on the untinted composer surface.
-   A style that repads the box declares --cc-field-* so the band still bleeds
-   exactly to its edges. */
+   A style that repads the box declares --cc-field-* (pt, px, or pl and pr when
+   the sides differ, and r) so the band still bleeds exactly to its edges. */
 .cc-review-tray {
-  margin: calc(-1 * var(--cc-field-pt, 0.5rem)) calc(-1 * var(--cc-field-px, 1rem)) 0.55rem;
-  padding: 0.4rem var(--cc-field-px, 1rem) 0.6rem;
+  margin: calc(-1 * var(--cc-field-pt, 0.5rem)) calc(-1 * var(--cc-field-pr, var(--cc-field-px, 1rem))) 0.55rem calc(-1 * var(--cc-field-pl, var(--cc-field-px, 1rem)));
+  padding: 0.4rem var(--cc-field-pr, var(--cc-field-px, 1rem)) 0.6rem var(--cc-field-pl, var(--cc-field-px, 1rem));
   background: color-mix(in srgb, var(--sol-cyan) 5%, var(--sol-bg));
   border-bottom: 1px solid color-mix(in srgb, var(--sol-cyan) 22%, var(--sol-border) 60%);
   border-radius: calc(var(--cc-field-r, 1rem) - 1px) calc(var(--cc-field-r, 1rem) - 1px) 0 0;
@@ -8030,7 +8030,11 @@ html.light .chg-root { --chg-risk-hatch: repeating-linear-gradient(135deg, color
   box-shadow: var(--cc-m-field-shadow);
 }
 .modern-style [data-cc-composer-box="dock"] {
-  padding: 10px 12px 44px 14px;
+  --cc-field-pt: 10px;
+  --cc-field-pr: 12px;
+  --cc-field-pl: 14px;
+  --cc-field-r: var(--radius-dialog, 14px);
+  padding: var(--cc-field-pt) var(--cc-field-pr) 44px var(--cc-field-pl);
 }
 .modern-style :is([data-cc-composer-box="dock"], [data-cc-composer-box="hero"]):focus-within {
   border-color: color-mix(in srgb, var(--sol-cyan) 40%, var(--sol-border));
