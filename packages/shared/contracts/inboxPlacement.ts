@@ -17,6 +17,7 @@ import { isLoopFresh, LOOP_OVERDUE_GRACE_MS } from "./loopState";
 import { openTasksVouchForWaiting } from "./openTasks";
 import { isHostedAgentType } from "./agentClients";
 import { isClosedRow } from "./closedSession";
+import { isFireAndForgetHidden } from "./fireAndForget";
 import {
   agentAnswersRow,
   childProducingAt,
@@ -232,6 +233,7 @@ export function placeProjectableRow(
     stashed: !!row.inbox_stashed_at,
     pinned: !!row.inbox_pinned_at,
     closed: isClosedRow(row),
+    launchHidden: isFireAndForgetHidden(row),
     isAnchor: !!row.anchor_id,
     personTurn: row.last_turn_origin === "person",
     asking,

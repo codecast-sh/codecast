@@ -51,6 +51,9 @@ export const CONVERSATION_FIELDS = {
   inbox_dismissed_at: { send: true, dispatch: true, patch: true, triage: true, visibility: true },
   inbox_stashed_at: { send: true, dispatch: true, triage: true, visibility: true },
   inbox_stash_hidden: { send: true, dispatch: true, visibility: true },
+  // Started fire and forget (fireAndForget.ts): with the birth hide, in no
+  // list. Written by the server at the start, never by a client.
+  fire_and_forget: { send: true, visibility: true },
   // Dim (inboxProjection isDimmed): the row stays where it is, quieted until
   // its next turn or pin. Not a hide, so it is no triage stamp: placement
   // never moves on it.

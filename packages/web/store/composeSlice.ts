@@ -20,7 +20,7 @@ import { flushDraftWrite } from "../lib/pendingDraftWrites";
 import { isConvexId } from "../lib/entityLinks";
 import type { StartStamp } from "../lib/sessionStarts";
 import { withoutUndo } from "@platform/engine";
-import { sync } from "./mutativeMiddleware";
+import { asyncAction, sync } from "./mutativeMiddleware";
 
 /** `agentType` starts the composer on that agent rather than the default
  *  (the empty inbox's "Ask the assistant" start). `linkedTask` binds the
@@ -69,6 +69,24 @@ export type ComposeSliceState = {
   /** Write a workspace start's stamp on a new-session stub (local only; the
    *  fields and what each means: StartStamp, lib/sessionStarts). */
   stampStubStart: (id: string, stamp: StartStamp) => void;
+  /** The composer's Ship it switch on a new-session stub (local only). */
+  setStubFireAndForget: (id: string, on: boolean) => void;
+  /** Start a fire-and-forget session (convex spawn.ts startFireAndForget):
+   *  nothing paints for it, it is born out of sight. */
+  fireAndForget: (start: FireAndForgetStart) => Promise<unknown>;
+};
+
+/** What a composer hands the fire-and-forget start: the request and the launch the pickers show. */
+export type FireAndForgetStart = {
+  prompt: string;
+  agentType?: string;
+  projectPath?: string;
+  gitRoot?: string;
+  model?: string;
+  effort?: string;
+  targetDeviceId?: string | null;
+  targetPicked?: boolean;
+  imageStorageIds?: string[];
 };
 
 type StubDraft = { sessions: Record<string, any>; conversations: Record<string, any> };
@@ -205,5 +223,15 @@ export function createComposeSlice(set: any, get: any): ComposeSliceState {
         if (stamp.hint !== undefined) row._start_hint = stamp.hint;
       }
     }),
+    setStubFireAndForget: sync(function (this: StubDraft, id: string, on: boolean) {
+      const row = this.sessions[id];
+      if (!row || isConvexId(id)) return;
+      if (on) row._fireAndForget = true;
+      else delete row._fireAndForget;
+    }),
+    // The session starts on the server and is born out of sight: there is no
+    // row to paint, and the composer closes on the send.
+    // asyncAction: the promise the middleware hands back settles with the server's answer.
+    fireAndForget: asyncAction(function (_start: FireAndForgetStart) {}) as unknown as ComposeSliceState["fireAndForget"],
   };
 }

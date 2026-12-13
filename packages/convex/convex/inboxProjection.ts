@@ -9,7 +9,7 @@ import type { Id } from "./_generated/dataModel";
 // then renders as a needs-input card on every boot until a full row re-delivers
 // the stamps (the "forks flash in the inbox on reload" bug, ct-42666).
 //
-// All five are free fields already on the doc in hand — no extra reads.
+// All of them are free fields already on the doc in hand — no extra reads.
 export function inboxVisibilityFields(conv: {
   inbox_dismissed_at?: number | null;
   inbox_stashed_at?: number | null;
@@ -19,6 +19,7 @@ export function inboxVisibilityFields(conv: {
   inbox_pinned_at?: number | null;
   inbox_adopted_at?: number | null;
   inbox_dimmed_at?: number | null;
+  fire_and_forget?: boolean | null;
 }) {
   return {
     inbox_dismissed_at: conv.inbox_dismissed_at ?? null,
@@ -29,6 +30,8 @@ export function inboxVisibilityFields(conv: {
     inbox_pinned_at: conv.inbox_pinned_at ?? null,
     inbox_adopted_at: conv.inbox_adopted_at ?? null,
     inbox_dimmed_at: conv.inbox_dimmed_at ?? null,
+    // A fire-and-forget session under its birth hide is in no list (shared fireAndForget.ts).
+    fire_and_forget: conv.fire_and_forget ?? null,
   };
 }
 

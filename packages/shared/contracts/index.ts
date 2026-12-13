@@ -34,6 +34,7 @@ export * from "./liveActivity";
 export * from "./sessionRead";
 export * from "./loopState";
 export * from "./closedSession";
+export * from "./fireAndForget";
 export * from "./taskStats";
 export * from "./threadState";
 export * from "./subagentFleet";

@@ -12575,6 +12575,7 @@ program
     "  cast spawn --subagent --device nose \"run the nightly backfill\"\n" +
     "  cast spawn --subagent --agent codex \"review the diff\"   # codex subagent under THIS session\n" +
     "  cast spawn --cloud --shared \"run the migration\"   # in the host's main checkout, not a worktree\n" +
+    "  cast spawn --ship \"make the inbox badge count stashed sessions\"   # fire and forget: made, shipped, deployed\n" +
     "  cast spawn \"independent thread the human asked to steer\"\n" +
     "  cast spawn --subagent -- - <<'EOF'\n" +
     "  Multi-line briefing with headings and code blocks,\n" +
@@ -12602,7 +12603,8 @@ program
   .option("--from <source>", "With --cloud: what each worktree starts from: checkout (this machine's branch, HEAD and uncommitted changes; default) or origin-main")
   .option("--label <name>", "File the spawned sessions under a label (created if new). Only when the human asks, or to group two or more independent sessions; never for --subagent workers")
   .option("--local", "Start on this machine even when the load governor would send unattended work to the cloud host")
-  .option("--stash", "Fire and forget: each session starts already stashed, out of the inbox. It runs through trigger wakes out of sight and comes back when it asks for you")
+  .option("--stash", "Each session starts already stashed, out of the inbox. It runs through trigger wakes out of sight and comes back when it asks for you")
+  .option("--ship", "Fire and forget a change: the session makes it, ships it through the project's default flow to production and is in no list of yours unless it needs you")
   .option("--unattended", "Run as an unattended principal: reversible actions proceed, protected decisions go through cast decide, no inline questions (the briefing every line hand gets)")
   .option("--json", "Machine-readable output")
   .action(async (rawPrompts: string[], options: any) => {
@@ -12623,7 +12625,7 @@ program
     }
     const { applyUnattended } = await import("./unattended.js");
     const prompts = (rawPrompts ?? []).map((p) => p.trim()).filter(Boolean)
-      .map((p) => (options.unattended ? applyUnattended(p) : p));
+      .map((p) => (options.unattended && !options.ship ? applyUnattended(p) : p));
     if (prompts.length === 0) {
       console.error("Give at least one task: cast spawn --subagent -- \"<task>\" [\"<task>\" ...] (see cast spawn --help)");
       process.exit(1);
@@ -12668,6 +12670,10 @@ program
       }
     }
 
+    if (options.ship && options.subagent) {
+      console.error("--ship hands the change off for good; a worker reports back to its parent instead. Drop --subagent or --ship");
+      process.exit(1);
+    }
     if (options.worktree && prompts.length > 1) {
       console.error("--worktree names ONE worktree; spawn a single task with it, or drop it and let each task get its own");
       process.exit(1);
@@ -12799,7 +12805,7 @@ program
           parent_session: parentSession,
           spawner_session: spawnerSession,
           unattended: options.unattended || undefined,
-          ...(options.stash ? { stashed: true } : {}),
+          ...(options.ship ? { fire_and_forget: true } : options.stash ? { stashed: true } : {}),
           cloud_device_id: cloud.prepared.deviceId,
           cloud_workspace: "shared",
           cloud_checkout_path: cloud.prepared.repoPath,
@@ -12930,7 +12936,7 @@ program
           parent_session: parentSession,
           spawner_session: spawnerSession,
           unattended: options.unattended || undefined,
-          ...(options.stash ? { stashed: true } : {}),
+          ...(options.ship ? { fire_and_forget: true } : options.stash ? { stashed: true } : {}),
           ...(parentSession ? { subagent_caps: fleetCaps, spawn_device_id: fleetDevice } : {}),
           ...(options.mergeBack !== undefined ? { merge_back: options.mergeBack === true } : {}),
           ...placement,
@@ -12967,7 +12973,7 @@ program
       : "";
     const placement = roster[0]?.parent_short_id
       ? `nested under ${c.cyan}${roster[0].parent_short_id}${c.reset} as subagent row${roster.length === 1 ? "" : "s"}:`
-      : options.stash ? "stashed, running out of sight:" : "all in your inbox:";
+      : options.ship ? "shipping out of sight, back only if one needs you:" : options.stash ? "stashed, running out of sight:" : "all in your inbox:";
     console.log(
       `${c.green}✓${c.reset} spawned ${c.bold}${roster.length}${c.reset} session${roster.length === 1 ? "" : "s"} in ` +
       `${c.dim}${dirNote}${c.reset} — ${placement}${labelNote}`
