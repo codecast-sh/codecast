@@ -61,8 +61,11 @@ export function askToRun(question: string, command: string, on?: string): string
   return `cast decide ${shellArg(question)} --run ${shellArg(command)}${on ? ` --on ${on}` : ""}`;
 }
 
-/** The words of `line` as a run's argv, or why it cannot be one. Takes the line an agent would have pasted for the person (`cast …`, `! cast …`). */
-export function parseRunCommand(line: string): { argv: string[] } | { error: string } {
+/**
+ * The words of `line` as a run's argv, or why it cannot be one. Takes the line an agent would have pasted for the person (`cast …`, `! cast …`).
+ * `commands`, the top-level cast verbs, refuses a line that is not a cast command at ask time: `gh pr merge 5202` otherwise became `cast gh …` and failed only after the person said Yes.
+ */
+export function parseRunCommand(line: string, commands?: ReadonlySet<string>): { argv: string[] } | { error: string } {
   const words = shellWords(line.trim());
   while (words[0] === "!") words.shift();
   if (words[0] === "cast" || words[0] === "codecast") words.shift();
@@ -70,6 +73,7 @@ export function parseRunCommand(line: string): { argv: string[] } | { error: str
   if (words.some((w) => w === "|" || w === ";" || w === "&" || /^\d*[<>]/.test(w))) return { error: "--run is one cast command: no pipes, chains or redirects" };
   if (words.includes("-")) return { error: "--run has no stdin: write the value inline instead of '-'" };
   if (words[0] === "decide") return { error: "--run cannot ask for another cast decide" };
+  if (commands && !commands.has(words[0])) return { error: `--run runs a cast command, and "${words[0]}" is not one (cast --help lists them). A step outside cast, like gh or git, is yours to take: ask with -o options and run it when they answer.` };
   if (words.length > MAX_ARGS || words.join(" ").length > MAX_CHARS) return { error: `--run is at most ${MAX_ARGS} words and ${MAX_CHARS} characters` };
   return { argv: words };
 }
