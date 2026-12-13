@@ -1,6 +1,7 @@
 // QUARANTINE.md's rule, enforced: a quarantined test is fixed or deleted
 // within 14 days, so a row past its deadline fails CI and names the test.
 import { expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -28,14 +29,16 @@ export function expired(rows: Array<{ test: string; date: string }>, now: number
 const MARKER = "quarantined: see QUARANTINE.md";
 
 /** Files under packages/ that carry the quarantine marker, relative to the repo root. */
+// git grep, not a glob and a read of every file: a fresh checkout reads its
+// 14k files cold, which took 8s and timed the test out.
 function markedFiles(root: string): string[] {
-  const glob = new Bun.Glob("packages/**/*.{ts,tsx,js,jsx,mjs,cjs}");
-  const out: string[] = [];
-  for (const file of glob.scanSync({ cwd: root })) {
-    if (file.includes("node_modules/")) continue;
-    if (readFileSync(join(root, file), "utf8").includes(MARKER)) out.push(file);
+  try {
+    const out = execFileSync("git", ["grep", "-l", "-z", "-F", MARKER, "--", ...["ts", "tsx", "js", "jsx", "mjs", "cjs"].map((ext) => `packages/*.${ext}`)], { cwd: root, encoding: "utf8" });
+    return out.split("\0").filter(Boolean);
+  } catch (err: any) {
+    if (err?.status === 1) return []; // no match
+    throw err;
   }
-  return out;
 }
 
 const ROOT = join(import.meta.dir, "..", "..");
