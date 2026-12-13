@@ -195,17 +195,18 @@ describe("the Completed timeline's stops", () => {
   const [m] = buildModels([done], undefined, () => undefined, lastDays(10, NOW));
   const NONE = new Set<string>();
 
-  test("an entry draws nothing until its list is opened, then its critical tasks, open before done (a plain session is not one)", () => {
-    expect(timelineItems(m, NONE)).toEqual([]);
-    expect(timelineItems(m, new Set(["pri-9"]))).toEqual(["ct-2", "ct-1"]);
-    expect(timelineItems(m, new Set(["pri-other"]))).toEqual([]);
+  test("an entry's items are what it left open off the critical path: a loose session and open low tasks, never a critical or done one", () => {
+    const low = { ...task("ct-3"), priority: "medium", critical: false } as PriorityItem;
+    const r = row("pri-7", { status: "done", items: [task("ct-1", "done"), task("ct-2"), session("a", "dormant"), low, { ...low, short_id: "ct-4", id: "t-ct-4", status: "done", state: "done" } as PriorityItem] });
+    const [model] = buildModels([r], undefined, () => undefined, lastDays(10, NOW));
+    expect(timelineItems(model)).toEqual(["a", "ct-3"]);
   });
 
-  test("a session standing for a critical task is on the path; one standing for a low task, or a dropped one, is not", () => {
+  test("a session standing for a critical task is on the path, so not left over; one standing for a low task is", () => {
     const stand = (id: string, task_priority: string, task_status: string) => ({ ...session(id, "dormant"), task: `ct-${id}`, task_priority, task_status }) as PriorityItem;
-    const r = row("pri-8", { status: "done", items: [stand("s1", "urgent", "done"), stand("s2", "low", "done"), stand("s3", "high", "dropped")] });
+    const r = row("pri-8", { status: "done", items: [stand("s1", "urgent", "open"), stand("s2", "low", "open")] });
     const [model] = buildModels([r], undefined, () => undefined, lastDays(10, NOW));
-    expect(timelineItems(model, new Set(["pri-8"]))).toEqual(["s1"]);
+    expect(timelineItems(model)).toEqual(["s2"]);
   });
 
   test("each entry, then what it draws; Compact keeps the entries alone; they follow the sections' stops", () => {

@@ -121,7 +121,7 @@ test("a session that stands for a task moves alone: the task stays behind on its
     // The task left behind has an age to show: when it was made (else the session's last activity).
     expect(typeof stored("pri-1").items.find((i: any) => i.short_id === "ct-101").created_at).toBe("number");
     await page.waitFor(() => !!itemLine("pri-1", "ct-101"));
-    expect(itemLine("pri-1", "ct-101").querySelector("[data-item-meta]")!.textContent).toMatch(/ago$|^just now$/);
+    expect(itemLine("pri-1", "ct-101").querySelector("[data-item-meta]")!.textContent).toMatch(/^(\d+[mhd]|now)$/);
     expect(itemsOf("pri-1")).not.toContain(`session:${STANDS.short_id}`);
     const moved = stored("pri-2").items.find((i: any) => i.short_id === STANDS.short_id);
     expect(moved.task).toBeUndefined();

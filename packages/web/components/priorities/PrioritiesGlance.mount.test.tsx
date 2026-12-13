@@ -103,8 +103,8 @@ test("j/k walk priorities and their drawn items in page order; Enter opens a pri
   }
 }, 60_000);
 
-test("after the sections, j walks the Completed timeline: each entry, then its items once its list is opened; Enter opens what it is on", async () => {
-  // Completed: its one critical task done; a done one from days ago and an open low one beside it.
+test("after the sections, j walks the Completed timeline: each entry, then what it left open; Enter opens what it is on", async () => {
+  // Completed: its one critical task done; a done low one from days ago, and an open low one it left behind.
   const done = row(4, "Fix laptop load", null, [
     task("ct-41", "Crash fix", "done", "high", { last_active_at: Date.now() - 3_600_000 }),
     task("ct-42", "Old polish", "done", "low", { last_active_at: Date.now() - 2 * 86_400_000 }),
@@ -115,29 +115,54 @@ test("after the sections, j walks the Completed timeline: each entry, then its i
   try {
     expect(order(c)).toEqual(["pri-1", "pri-2", "pri-5", "pri-3"]);
     expect(c.querySelector('[data-timeline-entry="pri-4"]')).not.toBeNull();
+    // Only the open low task is drawn under it, quiet: no toggle, and nothing done or critical.
+    expect([...c.querySelectorAll('[data-timeline-entry="pri-4"] [data-item]')].map((e) => [e.getAttribute("data-item"), e.hasAttribute("data-quiet")])).toEqual([["ct-43", true]]);
+    expect(c.querySelector("[data-timeline-critical]")).toBeNull();
     for (let i = 0; i < 10; i++) await press("j");
     expect(focusedKeys(c)).toEqual(["it:pri-3/jx7nap1"]);
-    // Closed, the entry is one stop.
-    await press("j"); await press("j");
+    await press("j");
     expect(focusedKeys(c)).toEqual(["row:pri-4"]);
     // The entry's head carries the focus, inside the timeline.
     expect(c.querySelector('[data-kb-focus="row:pri-4"]')!.closest("[data-timeline-entry]")).not.toBeNull();
-    // Opening its list ("1 critical task") makes its critical tasks stops; the low ones are not drawn.
-    await click(c.querySelector('[data-timeline-entry="pri-4"] [data-timeline-critical]'));
-    expect([...c.querySelectorAll('[data-timeline-entry="pri-4"] [data-item]')].map((e) => e.getAttribute("data-item"))).toEqual(["ct-41"]);
     const walk: string[] = [];
     for (let i = 0; i < 2; i++) { await press("j"); walk.push(focusedKeys(c)[0]!); }
-    expect(walk).toEqual(["it:pri-4/ct-41", "it:pri-4/ct-41"]);
+    expect(walk).toEqual(["it:pri-4/ct-43", "it:pri-4/ct-43"]);
     await press("Enter");
-    expect(location).toBe("/tasks/ct-41");
+    expect(location).toBe("/tasks/ct-43");
     await press("k");
     expect(focusedKeys(c)).toEqual(["row:pri-4"]);
     await press("Enter");
     expect(location).toBe("/priorities/pri-4");
-    // Closing it takes its items out of the walk.
-    await click(c.querySelector('[data-timeline-entry="pri-4"] [data-timeline-critical]'));
-    await press("j");
-    expect(focusedKeys(c)).toEqual(["row:pri-4"]);
+  } finally {
+    await p.unmount();
+  }
+}, 60_000);
+
+test("ungrouped across workspaces, each line ends flush right in its numbers, with its workspace's mark just left of them", async () => {
+  setPref({ group_by: "none" });
+  const done = row(4, "Fix laptop load", null, [task("ct-43", "Faster boot", "open", "low")], { status: "done", done_at: Date.now() - 3_600_000, workspace: AARD });
+  const p = await page([...ROWS, done]);
+  const c = p.container;
+  try {
+    // A row's head: its mark, then its day strip last.
+    const end = c.querySelector('[data-priority="pri-3"] [data-head-end]')!;
+    expect([...end.children].map((e) => e.hasAttribute("data-head-mark") ? "mark" : e.matches("[data-day-strip], :has([data-day-strip])") ? "strip" : "?")).toEqual(["mark", "strip"]);
+    // An item line: its age last, a session's ⋯ just before it.
+    const line = c.querySelector('li[data-item="jx7nap1"]')!;
+    expect(line.lastElementChild!.hasAttribute("data-item-meta")).toBe(true);
+    // A completed entry: its mark, then its days last.
+    const tail = c.querySelector('[data-timeline-entry="pri-4"] [data-timeline-end]')!;
+    expect([...tail.children].map((e) => e.hasAttribute("data-timeline-workspace") ? "mark" : e.hasAttribute("data-timeline-days") ? "days" : "?")).toEqual(["mark", "days"]);
+    expect(tail.querySelector("[data-timeline-workspace]")!.getAttribute("title")).toBe("Aardvark");
+  } finally {
+    await p.unmount();
+  }
+}, 60_000);
+
+test("one workspace shown: no workspace marks anywhere", async () => {
+  const p = await page([MINE_1, MINE_2]);
+  try {
+    expect(p.container.querySelector("[data-head-mark], [data-timeline-workspace]")).toBeNull();
   } finally {
     await p.unmount();
   }

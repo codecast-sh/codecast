@@ -3,7 +3,7 @@
 // completedTimeline): a header with this week's and this month's counts and a
 // bar per day for the last seven, then a green spine down the rank column
 // with a check node per completed priority (an ✕ and Closed for one the
-// person closed unfinished), newest first under its local day; one the
+// person closed unfinished), newest first under its local week ("W50: Dec 6 – 12"); one the
 // person hid is left out. Each entry is its title (to its screen) and ⋯
 // (the owner's Restore and Hide from timeline), and a meta line whose
 // "N critical tasks" opens those tasks in place (web lib/priorityList
@@ -42,15 +42,15 @@ export function CompletedTimeline({ timeline, models, now, own, compact, faces, 
 }) {
   const green = useTimelineGreen();
   if (timeline.count === 0) return null;
-  const newest = timeline.days[0].entries[0].row.short_id;
+  const newest = timeline.weeks[0].entries[0].row.short_id;
   return (
     <RNView style={styles.section} testID="priorities-completed">
       <TimelineHeader timeline={timeline} green={green} />
-      {timeline.days.map((day, i) => (
-        <RNView key={day.key} testID={`priorities-completed-day-${day.key}`}>
-          <TimelineSpine index={i} days={timeline.days.length} green={green} />
-          <TimelineDayLabel label={day.label} />
-          {day.entries.map((e) => {
+      {timeline.weeks.map((week, i) => (
+        <RNView key={week.key} testID={`priorities-completed-week-${week.key}`}>
+          <TimelineSpine index={i} days={timeline.weeks.length} green={green} />
+          <TimelineDayLabel label={week.label} />
+          {week.entries.map((e) => {
             const m = models.get(e.row.short_id);
             return m ? (
               <Entry

@@ -154,27 +154,30 @@ export const DayStrip = memo(function DayStrip(props: { counts: number[]; days: 
   const cards = useContext(DayCardsContext);
   if (!cards && !props.pending) return <DayCardHost><DayStrip {...props} /></DayCardHost>;
   const { counts, days, todayIndex, peak, page, pending, className } = props;
-  const max = page ? 56 : 24;
+  // A list's strip is as tall as the row's icons (14px), centred on the title line; a page's has room for 56.
+  const max = page ? 56 : 14;
+  const floor = page ? 12 : 8;
   const top = Math.max(1, peak);
-  const column = (age: number) => cn("flex flex-col items-center justify-end", page ? "min-w-0 flex-1" : cn("w-[20px] [@container(max-width:40rem)]:w-[7px]", rowDayHide(age)));
+  const column = (age: number) => cn("flex flex-col items-center justify-end", page ? "min-w-0 flex-1" : cn("w-[8px] [@container(max-width:40rem)]:w-[6px]", rowDayHide(age)));
   const strip = (
-    <span data-day-strip data-pending={pending || undefined} className={cn("relative flex items-end", page ? "w-full gap-1.5" : "gap-1 [@container(max-width:40rem)]:gap-[2px]", pending && className)}>
+    <span data-day-strip data-pending={pending || undefined} className={cn("relative flex items-end", page ? "w-full gap-1.5" : "gap-[3px] [@container(max-width:40rem)]:gap-[2px]", pending && className)}>
       {!pending && (
         <StripTap label="Messages typed, last ten days" card={<StripDaysCard counts={counts} days={days} todayIndex={todayIndex} />} />
       )}
       {counts.map((n, i) => {
         const c = pending ? 0 : n;
-        const share = Math.sqrt(Math.min(c, top) / top);
-        const h = c <= 0 ? 2 : Math.max(5, Math.round(share * max));
+        // Log scale over the busiest day anywhere, from a floor a single message already reaches: a quiet day still reads as a day worked.
+        const share = Math.log1p(Math.min(c, top)) / Math.log1p(top);
+        const h = c <= 0 ? 2 : Math.round(floor + share * (max - floor));
         const today = i === todayIndex;
         const date = dayDate(days[i]);
         const day = (
           <>
             {/* Focusable by a tap (never a Tab stop), so a touch screen opens the day's card. */}
-            <span data-day={days[i]} data-count={pending ? undefined : c} tabIndex={pending ? undefined : -1} className="flex w-full flex-col justify-end outline-none" style={{ height: max + 2 }}>
+            <span data-day={days[i]} data-count={pending ? undefined : c} tabIndex={pending ? undefined : -1} className="flex w-full flex-col justify-end outline-none" style={{ height: page ? max + 2 : max }}>
               <i
                 className={cn("block w-full rounded-[2px]", today && "border border-sol-green/80", c > 0 ? "bg-sol-green" : "bg-sol-text/10")}
-                style={{ height: h, opacity: c > 0 ? 0.45 + 0.55 * share : 1 }}
+                style={{ height: h, opacity: c > 0 ? 0.7 + 0.3 * share : 1 }}
               />
             </span>
             {page && (

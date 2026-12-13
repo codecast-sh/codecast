@@ -41,10 +41,10 @@ export function ago(ts: number, now: number): string {
   return h < 24 ? `${h}h` : `${Math.round(h / 24)}d`;
 }
 
-/** "7d ago", "just now": a line's age (itemAgeAt). */
+/** "7d", "now": a line's age (itemAgeAt), with no "ago". */
 export function ageLabel(ts: number, now: number): string {
   const a = ago(ts, now);
-  return a === "just now" ? a : `${a} ago`;
+  return a === "just now" ? "now" : a;
 }
 
 /** What a line's age counts from: a session's last activity, a task's making. A plan shows its progress instead (null). */
@@ -143,6 +143,7 @@ const NO_IDS: string[] = [];
 /** A row's items: a row cached before items existed has none. */
 export const itemsOf = (row: Pick<PriorityRow, "items">): PriorityItem[] => row.items ?? NO_ITEMS;
 
+
 /**
  * Every priority's model. `live` answers what its inbox draws for a session
  * (by conversation id); the server's state stands for the rest.
@@ -240,6 +241,17 @@ export const listedItems = (m: Pick<PriorityModel, "open">): readonly ItemLine[]
 export function onCriticalPath(item: PriorityItem): boolean {
   if (item.kind === "task") return item.critical;
   return item.kind === "session" && !!item.task_priority && isCriticalTask({ priority: item.task_priority, status: item.task_status ?? "" });
+}
+
+const leftoverMemo = new WeakMap<PriorityModel, PriorityModel>();
+/** What a finished priority left open: its sessions and plans off the critical path, then its open low-priority tasks. A Completed timeline entry draws them under its head. */
+export function leftoverModel(m: PriorityModel): PriorityModel {
+  let out = leftoverMemo.get(m);
+  if (!out) {
+    out = { ...m, open: m.open.filter((i) => !onCriticalPath(i)), done: [] };
+    leftoverMemo.set(m, out);
+  }
+  return out;
 }
 
 const criticalMemo = new WeakMap<PriorityModel, PriorityModel>();

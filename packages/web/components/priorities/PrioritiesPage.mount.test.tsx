@@ -48,7 +48,7 @@ test("each open item shows one state in the session language; a session's line o
     expect(ask.getAttribute("href")).toBe(`/conversation/${fixtureId("crflow")}`);
     // Each session draws its inbox mark, which carries its state; the line's words are only its age.
     expect(b("pri-3").querySelector('li[data-item="jx7eval"] [data-status-mark="working"]')).not.toBeNull();
-    expect(b("pri-1").querySelector('li[data-item="jx7crfl"] [data-item-meta]')!.textContent).toBe("1h ago");
+    expect(b("pri-1").querySelector('li[data-item="jx7crfl"] [data-item-meta]')!.textContent).toBe("1h");
     // No Start, Open, Resume or Answer buttons.
     expect(page.container.querySelector("[data-action], [data-state-action], [data-in-session], [data-line-chips]")).toBeNull();
     expect(page.text()).not.toMatch(/\b(Resume|Answer)\b/);
@@ -225,9 +225,9 @@ test("a teammate's priorities follow the viewer's own under their name; each per
     expect(block(page.container, "pri-7").querySelector("[data-past]")!.textContent).toBe("Stashed");
     // A past priority still lists its items.
     expect(states(block(page.container, "pri-7"))).toEqual({ "ct-701": "unstarted" });
-    // The done one is in the Completed timeline, with its Done pill and its owner's face (a teammate is on the page).
+    // The done one is in the Completed timeline (its green node says done: no pill), with its owner's face (a teammate is on the page).
     const done = page.container.querySelector('[data-timeline-entry="pri-6"]')!;
-    expect(done.querySelector("[data-done-pill]")!.textContent).toBe("Done");
+    expect(done.querySelector("[data-done-pill]")).toBeNull();
     expect(done.querySelector("[data-face]")!.getAttribute("data-face")).toBe("You");
     // No filter bar, Waiting on you, stats line or column heads.
     expect(page.container.querySelector("[data-filters], [data-waiting], [data-stats], h2")).toBeNull();
@@ -267,26 +267,15 @@ test("each priority's ten days are bars on one scale; a day's hover card says on
   }
 }, 60_000);
 
-test("the ? in the page header opens the shared icon legend with Priorities first", async () => {
+test("the page carries no ? legend button: the icon legend opens from the shortcuts panel", async () => {
   answers["priorities:list"] = listOf(ROWS);
   answers["priorities:history"] = HISTORY;
-  const { useLegendState } = await import("../../lib/iconLegend");
-  let legend: { tab: string; lead?: string } = { tab: "" };
-  function Probe() { legend = useLegendState(); return null; }
-  const page = await mount(<><PrioritiesPage /><Probe /></>);
-  const { act } = React as any;
+  const page = await mount(<PrioritiesPage />);
   try {
     await page.waitFor(() => !!page.container.querySelector("li[data-priority]"));
-    // In the header's actions, never a row of its own above the list.
-    expect(page.container.querySelector("[data-priorities] [data-legend-button]")).toBeNull();
-    const button = page.container.querySelector("header [data-legend-button]") as HTMLElement;
-    expect(button).not.toBeNull();
-    await act(async () => { button.click(); });
-    expect(legend).toEqual({ tab: "icons", lead: "Priorities" });
-    expect(useInboxStore.getState().shortcutsPanelOpen).toBe(true);
+    expect(page.container.querySelector("[data-legend-button]")).toBeNull();
   } finally {
     await page.unmount();
-    if (useInboxStore.getState().shortcutsPanelOpen) useInboxStore.getState().toggleShortcutsPanel();
   }
 }, 60_000);
 

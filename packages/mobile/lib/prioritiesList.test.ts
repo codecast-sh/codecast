@@ -110,26 +110,26 @@ describe("a priority's items", () => {
     const standIn = sess('s9', 'working', { task: 'ct-9', task_status: 'in_progress', task_priority: 'urgent' });
     const m = model(row({ items: [standIn, task('ct-1', 'open')] }));
     expect(m.open.map((i) => `${i.kind}:${i.short_id}`)).toEqual(['session:s9', 'task:ct-1']);
-    expect(itemMeta(m.open[0], NOW)).toBe('1h ago');
+    expect(itemMeta(m.open[0], NOW)).toBe('1h');
     // VoiceOver still hears the state the mark draws.
-    expect(itemLabel(m.open[0], 'Session s9', NOW)).toBe('Session s9 · Working · 1h ago');
+    expect(itemLabel(m.open[0], 'Session s9', NOW)).toBe('Session s9 · Working · 1h');
   });
 
   it('a session line says no state word, only its age; the mark carries Needs you', () => {
     const asked = model(row(), ['conv-a']).open[0];
-    expect(itemMeta(asked, NOW)).toBe('1h ago');
-    expect(itemLabel(asked, 'Session a', NOW)).toBe('Session a · Needs you · 1h ago');
-    expect(itemMeta(model(row()).open.find((i) => i.short_id === 'w')!, NOW)).toBe('just now');
+    expect(itemMeta(asked, NOW)).toBe('1h');
+    expect(itemLabel(asked, 'Session a', NOW)).toBe('Session a · Needs you · 1h');
+    expect(itemMeta(model(row()).open.find((i) => i.short_id === 'w')!, NOW)).toBe('now');
   });
 
   it('a task line says when it was made, never its status or Critical; a plan its progress', () => {
     const m = model(row());
     const line = (id: string) => [...m.open, ...m.low, ...m.done].find((i) => i.short_id === id)!;
-    expect(itemMeta(line('ct-1'), NOW)).toBe('7d ago');
-    expect(itemMeta(line('ct-2'), NOW)).toBe('7d ago');
-    expect(itemMeta(line('ct-3'), NOW)).toBe('7d ago');
+    expect(itemMeta(line('ct-1'), NOW)).toBe('7d');
+    expect(itemMeta(line('ct-2'), NOW)).toBe('7d');
+    expect(itemMeta(line('ct-3'), NOW)).toBe('7d');
     expect(itemMeta(line('pl-60'), NOW)).toBe('1/4');
-    expect(itemLabel(line('ct-1'), 'Task ct-1', NOW)).toBe('Task ct-1 · Open · 7d ago');
+    expect(itemLabel(line('ct-1'), 'Task ct-1', NOW)).toBe('Task ct-1 · Open · 7d');
     // A task from before created_at existed says nothing after its title.
     expect(itemMeta(model(row({ items: [task('ct-4', 'open', { created_at: undefined })] })).open[0], NOW)).toBeNull();
   });
@@ -526,7 +526,7 @@ describe('the Completed timeline (web lib/priorityTimeline, drawn by components/
 
   it('holds the completed priorities newest first, and every entry has a model the phone draws it from', () => {
     const t = completedTimeline(rows, DEFAULT_FILTERS, [], undefined, NOW);
-    const entries = t.days.flatMap((d) => d.entries);
+    const entries = t.weeks.flatMap((w) => w.entries);
     expect(entries.map((e) => e.row.short_id)).toEqual(['pri-a', 'pri-b']);
     expect(entries.map((e) => e.critical)).toEqual([3, 0]);
     const models = new Map(buildModels(pageRows(rows), undefined, () => undefined, lastDays(10, NOW)).map((m) => [m.row.short_id, m]));
@@ -540,7 +540,7 @@ describe('the Completed timeline (web lib/priorityTimeline, drawn by components/
 
   it('"N critical tasks" opens to its critical tasks alone, a session standing for one included; none: no toggle', () => {
     const t = completedTimeline(rows, DEFAULT_FILTERS, [], undefined, NOW);
-    const [a, b] = t.days.flatMap((d) => d.entries);
+    const [a, b] = t.weeks.flatMap((w) => w.entries);
     expect(criticalLabel(a.critical)).toBe('3 critical tasks');
     const critical = criticalModel(model(a.row));
     expect([...critical.open, ...critical.done].map((i) => i.short_id).sort()).toEqual(['ct-1', 'ct-2', 's']);

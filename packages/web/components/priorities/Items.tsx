@@ -28,7 +28,7 @@ import { Mark } from "../Mark";
 import { taskVisual } from "../TaskStatusBadge";
 import { taskStatusMarkId } from "../../lib/marks/work";
 import { useSessionLabel } from "../../hooks/useSessionLabel";
-import { RANK_COLUMN, ageLabel, itemAgeAt, localDayKey, sessionRowStatus, shownItems, type ItemLine, type PriorityModel } from "../../lib/priorityList";
+import { RANK_COLUMN, ageLabel, itemAgeAt, localDayKey, onCriticalPath, sessionRowStatus, shownItems, type ItemLine, type PriorityModel } from "../../lib/priorityList";
 import { itemsTimeline } from "../../lib/priorityTimeline";
 import { rowActivity } from "../../lib/railActivity";
 import type { ShippingActivity } from "@codecast/shared/contracts/sessionActivity";
@@ -78,7 +78,7 @@ export const ItemList = memo(function ItemList({ model, limit, kbFocus, focusSes
   const shown = limit != null ? shownItems(open, limit) : open;
   const more = open.length - shown.length;
   const line = (item: ItemLine, quiet?: boolean, dated?: boolean) => (
-    <ItemRow key={`${item.kind}:${item.id}`} row={row} item={item} now={now} quiet={quiet} dated={dated} kbFocus={kbFocus === itemFocusKey(row.short_id, item.short_id) ? kbFocus : undefined} focused={!!focusSession && (item.id === focusSession || item.short_id === focusSession)} />
+    <ItemRow key={`${item.kind}:${item.id}`} row={row} item={item} now={now} quiet={quiet || (item.kind === "session" && !onCriticalPath(item))} dated={dated} kbFocus={kbFocus === itemFocusKey(row.short_id, item.short_id) ? kbFocus : undefined} focused={!!focusSession && (item.id === focusSession || item.short_id === focusSession)} />
   );
   const quietLine = (item: ItemLine) => line(item, true);
   const cut = !!(row.items_cut || row.items_partial);
@@ -187,6 +187,7 @@ const ItemRow = memo(function ItemRow({ row, item, now, kbFocus, focused, quiet,
   dated?: boolean;
 }) {
   const shipping = useShipping(item, now);
+  const meta = dated && item.kind !== "plan" ? null : itemMeta(item, now);
   const menu = item.kind === "session" && (row.mine || (item.started_by_viewer ?? item.mine))
     // As the server takes it (doSessionNotThis, doSessionMove): its starter or the priority's owner may unlink it; moving it needs both to be the viewer's.
     ? <SessionMenu row={row} s={item} unlinkOnly={!(row.mine && (item.started_by_viewer ?? item.mine))} />
@@ -208,12 +209,15 @@ const ItemRow = memo(function ItemRow({ row, item, now, kbFocus, focused, quiet,
           <span className="flex min-w-0 flex-1 items-baseline gap-x-2">
             <ItemTitle item={item} quiet={quiet} />
             {shipping && item.kind === "session" && <span data-item-shipping className="flex min-w-0 shrink items-center"><ShippingStatus activity={shipping} /></span>}
-            <span data-item-meta className="ml-auto shrink-0 whitespace-nowrap text-meta tabular-nums text-sol-text-dim">{dated && item.kind !== "plan" ? null : itemMeta(item, now)}</span>
           </span>
         </Link>
       </ItemHover>
-      {/* A line without a ⋯ keeps its width empty, so every line's age ends at one edge. */}
-      {menu ? <span className="flex h-7 shrink-0 items-center [@media(pointer:coarse)]:h-11" onClick={stop}>{menu}</span> : <span aria-hidden className="w-6 shrink-0" />}
+      {/* Its ⋯ sits left of the age (shown on hover, always under a finger), so every line's age is flush right. */}
+      {menu && <span data-item-menu className="flex h-7 shrink-0 items-center [@media(pointer:coarse)]:h-11" onClick={stop}>{menu}</span>}
+      {meta != null && (
+        // The age opens the line too (the whole line is one target); the title's link is the one in the tab order.
+        <Link href={item.href} tabIndex={-1} aria-hidden data-item-meta className="flex h-7 shrink-0 items-center whitespace-nowrap text-meta tabular-nums text-sol-text-dim [@media(pointer:coarse)]:h-11">{meta}</Link>
+      )}
     </li>
   );
 });
