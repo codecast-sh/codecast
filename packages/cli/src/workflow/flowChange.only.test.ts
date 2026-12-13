@@ -7,6 +7,7 @@ import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import { recordSessionWrites } from "../land/writeLedger";
 import { previewSessionChange } from "./flowChange";
+import { freezeAndAttribute } from "../land/shipCheckout";
 import { isolateCodecastDirEachTest } from "../test-helpers/codecastDir";
 isolateCodecastDirEachTest("cast-flow-only-");
 
@@ -57,5 +58,23 @@ describe("--only", () => {
     expect(before.paths).toEqual(["app/task/[id].tsx"]);
     const after = await previewSessionChange(root, SESSION, ["app/task/[id].tsx"], { fetch: false, wroteSince: brief });
     expect(after.paths).toEqual(["app/task/[id].tsx", "hooks/useNew.ts"]);
+  });
+
+  // The stale-copy walk reads each file's recent history with its patches: over a busy shared checkout's every dirty
+  // file it ran past 5 minutes, and `cast flow run --session <id> --only <file>` sat there with no run made.
+  test("a session's change checks only its own files for stale copies", async () => {
+    fs.writeFileSync(path.join(root, "theirs.ts"), "export const v = 1;\n");
+    git("add", "theirs.ts");
+    git("commit", "-q", "-m", "theirs v1");
+    fs.writeFileSync(path.join(root, "theirs.ts"), "export const v = 2;\n");
+    git("commit", "-q", "-am", "theirs v2");
+    // Nobody's write put the older version back: a stale copy, in no session's change.
+    fs.writeFileSync(path.join(root, "theirs.ts"), "export const v = 1;\n");
+    const whole = await freezeAndAttribute(root, "HEAD");
+    expect([...whole.stale.keys()]).toEqual(["theirs.ts"]);
+    const scoped = await freezeAndAttribute(root, "HEAD", undefined, { staleScope: () => new Set(["lib/other.ts"]) });
+    expect([...scoped.stale.keys()]).toEqual([]);
+    const change = await previewSessionChange(root, SESSION, ["lib/other.ts"], { fetch: false });
+    expect(change.paths).toEqual(["lib/other.ts"]);
   });
 });

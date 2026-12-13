@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { autostartDisabledByEnv, daemonUnitFor, isTemplateInstance, supervisedBySystemdUnit } from "./systemdDaemonUnit";
+import { autostartDisabledByEnv, daemonUnitFor, isTemplateInstance, supervisedBySystemdUnit, systemdRestartArgs } from "./systemdDaemonUnit";
 import { ownDaemonPids, type ProcRow } from "./processTable";
 
 const unit = (user: string, exec = "/usr/local/bin/cast _daemon") => `[Service]\nUser=${user}\nExecStart=${exec}\nRestart=always\n`;
@@ -73,5 +73,14 @@ describe("the wanted file a shared box's user starts and stops their daemon with
     setDaemonWanted(false, home);
     expect(fsm.existsSync(daemonWantedPath(home))).toBe(false);
     fsm.rmSync(home, { recursive: true, force: true });
+  });
+});
+
+describe("systemdRestartArgs: a bounce from inside the unit still comes back up", () => {
+  test("a sudo-managed unit restarts in one non-blocking systemctl call, so systemd owns the start", () => {
+    expect(systemdRestartArgs("codecast-daemon.service", false)).toEqual(["-n", "systemctl", "--no-block", "restart", "codecast-daemon.service"]);
+  });
+  test("a wanted-file unit has no sudo verb and keeps the stop-then-start path", () => {
+    expect(systemdRestartArgs("codecast-daemon-user@jb.service", true)).toBeNull();
   });
 });
