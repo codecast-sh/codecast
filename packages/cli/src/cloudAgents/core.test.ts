@@ -297,10 +297,22 @@ describe("CloudAgentRegistry", () => {
     const waits: number[] = [];
     for (let i = 0; i < 7; i++) waits.push((await reg.deliver("conv-6", "no-repo").catch((e) => e)).recheckMs);
     expect(waits).toEqual([30_000, 60_000, 120_000, 240_000, 480_000, 600_000, 600_000]);
-    // Credentials are read on this machine: always soon.
-    expect((await reg.deliver("conv-6", "denied").catch((e) => e)).recheckMs).toBe(5_000);
+    // A sign-in counts the same tries: this hold was asked about 7 times already.
+    expect((await reg.deliver("conv-6", "denied").catch((e) => e)).recheckMs).toBe(60_000);
     await reg.deliver("conv-6", "ok");
     expect((await reg.deliver("conv-6", "no-repo").catch((e) => e)).recheckMs).toBe(30_000);
+  });
+
+  test("a sign-in nobody makes is tried soon, then half as often each try down to once a minute, and starts over once a message goes out", async () => {
+    const { reg } = registry({});
+    await reg.start("cursor", "conv-7", undefined, "cloud", "");
+    (reg.runtimes[0].sessions as any).sessions["conv-7"].agentId = "bc-7";
+    const waits: number[] = [];
+    for (let i = 0; i < 6; i++) waits.push((await reg.deliver("conv-7", "denied").catch((e) => e)).recheckMs);
+    expect(waits).toEqual([5_000, 10_000, 20_000, 40_000, 60_000, 60_000]);
+    reg.runtimes[0].watcher?.signInPassed();
+    await reg.deliver("conv-7", "ok");
+    expect((await reg.deliver("conv-7", "denied").catch((e) => e)).recheckMs).toBe(5_000);
   });
 
   test("a launch prompt that cannot be queued is the start's error, not a silent loss", async () => {
