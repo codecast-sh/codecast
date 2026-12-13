@@ -19,6 +19,8 @@ import { completedAt, durationLabel, type CompletedTimeline as Timeline } from "
 import { workspaceLabel } from "../../lib/prioritySections";
 import { cn } from "../../lib/utils";
 import { PriorityMenu, TimelineEntryActions } from "./controls";
+import { ClearFinished } from "./ItemActions";
+import { HEAD_ACTIONS } from "./hoverActions";
 import { KB_FOCUS } from "./glance";
 import { ItemList } from "./Items";
 import { OwnerFace } from "./PrioritySections";
@@ -42,7 +44,8 @@ export function CompletedTimeline({ timeline, models, layout, faces, workspaces,
   if (timeline.count === 0) return null;
   const newest = timeline.weeks[0].entries[0].row.short_id;
   return (
-    <section data-completed-timeline aria-label="Completed" className="mt-8">
+    // The same ~35px from the text above as a Stashed or Sleeping fold keeps from the list (PrioritySections PastFold).
+    <section data-completed-timeline aria-label="Completed" className="mt-5">
       <TimelineHeader timeline={timeline} layout={layout} />
       <div className="relative pt-3">
         <TimelineSpine layout={layout} />
@@ -110,7 +113,7 @@ const Entry = memo(function Entry({ model, days, layout, newest, face, workspace
         <TimelineNode closed={closed} newest={newest} layout={layout} />
       </span>
       <div className="min-w-0">
-        <div data-timeline-head data-kb-focus={headFocus} className={cn("group/head flex min-w-0 items-center gap-1.5", headFocus && KB_FOCUS)}>
+        <div data-timeline-head data-kb-focus={headFocus} className={cn("group/head relative flex min-w-0 items-center gap-1.5", headFocus && KB_FOCUS)}>
           {face && <OwnerFace row={row} />}
           <Link
             href={priorityHref(row.short_id)}
@@ -121,8 +124,12 @@ const Entry = memo(function Entry({ model, days, layout, newest, face, workspace
             {row.title}
           </Link>
           {closed && <span data-closed-pill className="shrink-0 rounded-full border border-sol-border px-1.5 text-mark font-medium leading-4 text-sol-text-dim">Closed</span>}
-          <PriorityMenu row={row} reveal="group-hover/head:opacity-100" />
-          {row.mine && row.status === "done" && <TimelineEntryActions row={row} />}
+          {/* On a mouse, over the days at the right edge (the list row's cluster over its strip); on a touch screen the ⋯ alone, after the title. */}
+          <span data-head-actions className={HEAD_ACTIONS}>
+            {row.mine && <ClearFinished model={leftovers} />}
+            {row.mine && row.status === "done" && <TimelineEntryActions row={row} />}
+            <PriorityMenu row={row} />
+          </span>
           {/* At the right edge, as the items' lines end: the workspace's mark (several shown), then the days, flush right. */}
           <span data-timeline-end className="ml-auto flex shrink-0 items-center gap-1 pl-3">
             {workspace && <span data-timeline-workspace title={workspace} className="flex w-6 justify-center"><WorkspaceMark workspace={row.workspace} className="size-3.5" /></span>}

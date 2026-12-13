@@ -24,6 +24,7 @@ import { isSleeping } from "../../lib/priorityFilters";
 import { openBrainstorm } from "../../lib/openBrainstorm";
 import { cn } from "../../lib/utils";
 import { useMountEffect } from "../../hooks/useMountEffect";
+import { ICON, ROW_ACT, TOUCH_ITEMS } from "./hoverActions";
 
 const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
 /** Opens a popover after the menu that asked for it has closed, so the menu's own close does not take its focus. */
@@ -35,8 +36,6 @@ const afterMenu = (open: () => void) => () => { setTimeout(open, 0); };
 const SUB_LIST = "max-h-[60vh] max-w-[min(20rem,var(--radix-dropdown-menu-content-available-width))] overflow-y-auto";
 const SUB_PROPS = { collisionPadding: 8 } as const;
 const WRAP = "min-w-0 whitespace-normal break-words";
-/** On a touch screen every menu row is a 44px target. */
-const TOUCH_ITEMS = "[@media(pointer:coarse)]:[&_[role=menuitem]]:min-h-11";
 
 /** The owner's active priorities in the row's workspace, in order: the places a merge can go. */
 function useOwnActive(row: PriorityRow): PriorityRow[] {
@@ -68,7 +67,7 @@ function menuButtonClass(reveal?: string) {
  * trigger, so arming the one never remounts the other; it shows at once when
  * the pointer armed it, and stays shut while the menu is open.
  */
-function LazyMenu({ button, label, children, onOpenChange }: { button: ReactElement<ButtonHTMLAttributes<HTMLButtonElement> & { ref?: Ref<HTMLButtonElement> }>; label?: string; children: ReactNode; onOpenChange?: (open: boolean) => void }) {
+export function LazyMenu({ button, label, children, onOpenChange }: { button: ReactElement<ButtonHTMLAttributes<HTMLButtonElement> & { ref?: Ref<HTMLButtonElement> }>; label?: string; children: ReactNode; onOpenChange?: (open: boolean) => void }) {
   const [armed, setArmed] = useState<false | "pointer" | "other">(false);
   const [open, setOpenState] = useState(false);
   const setOpen = (next: boolean) => { setOpenState(next); onOpenChange?.(next); };
@@ -129,11 +128,8 @@ function mergeLedger(from: PriorityRow, into: PriorityRow): SwitchLedger {
   };
 }
 
-const ICON = "size-3.5 shrink-0";
 const ITEM_ICON = "mr-2 size-3.5 shrink-0 text-sol-text-dim";
-/** A row action: the session card's toolbar buttons. */
-const ROW_ACT = "rounded p-1 text-sol-text-dim transition-colors hover:bg-sol-bg-highlight hover:text-sol-text";
-const StashGlyph = () => <span className="flex size-3.5 shrink-0 items-center justify-center"><SessionStatusMark status="stashed" size={12} /></span>;
+export const StashGlyph = () => <span className="flex size-3.5 shrink-0 items-center justify-center"><SessionStatusMark status="stashed" size={12} /></span>;
 const ItemStashGlyph = () => <span className="mr-2 flex size-3.5 shrink-0 items-center justify-center text-sol-text-dim"><SessionStatusMark status="stashed" size={12} /></span>;
 
 /** Where a priority stands for its controls: open (ranked), sleeping, stashed or quiet, done (or closed). */
@@ -151,7 +147,7 @@ function hideFromTimeline(writes: PriorityWrites, row: Pick<PriorityRow, "short_
 }
 
 /** One hover action, with its name as a tooltip. */
-function RowAct({ label, act, icon, onClick }: { label: string; act: string; icon: ReactNode; onClick: () => void }) {
+export function RowAct({ label, act, icon, onClick }: { label: string; act: string; icon: ReactNode; onClick: () => void }) {
   return (
     <ShortcutTooltip label={label} side="bottom">
       <button type="button" data-row-act={act} aria-label={label} onClick={(e) => { e.stopPropagation(); onClick(); }} className={ROW_ACT}>{icon}</button>
@@ -160,27 +156,26 @@ function RowAct({ label, act, icon, onClick }: { label: string; act: string; ico
 }
 
 /** Snooze's presets, each a wake time from the moment the menu opens. */
-function SnoozeItems({ row }: { row: PriorityRow }) {
-  const writes = usePriorityWrites();
+function SnoozeItems({ onPick }: { onPick: (until: number) => void }) {
   // The menu's content mounts when it opens: the presets count from then.
   const [now] = useState(() => Date.now());
   return (
     <>
       {snoozePresets(now).map((p) => (
-        <DropdownMenuItem key={p.key} data-snooze={p.key} onSelect={() => writes.snooze(row.short_id, p.until)}>{p.label}</DropdownMenuItem>
+        <DropdownMenuItem key={p.key} data-snooze={p.key} onSelect={() => onPick(p.until)}>{p.label}</DropdownMenuItem>
       ))}
     </>
   );
 }
 
-/** The hover Snooze: a small menu of presets, its label mounted with the menu on first hover (LazyMenu `label`). */
-function SnoozeButton({ row }: { row: PriorityRow }) {
+/** The hover Snooze: a small menu of presets, its label mounted with the menu on first hover (LazyMenu `label`). A priority's or a session's. */
+export function SnoozeButton({ onPick }: { onPick: (until: number) => void }) {
   return (
     <span className="inline-flex" onClick={stop} onKeyDown={stop}>
       <LazyMenu label="Snooze…" button={<button type="button" data-row-act="snooze" aria-label="Snooze…" onClick={stop} className={cn(ROW_ACT, "data-[state=open]:bg-sol-bg-highlight data-[state=open]:text-sol-text")}><Clock className={ICON} /></button>}>
         <DropdownMenuContent align="end" data-snooze-menu className={cn("min-w-[10rem]", TOUCH_ITEMS)} onClick={stop} onCloseAutoFocus={(e) => e.preventDefault()}>
           <DropdownMenuLabel className="text-meta font-normal text-sol-text-dim">Snooze until</DropdownMenuLabel>
-          <SnoozeItems row={row} />
+          <SnoozeItems onPick={onPick} />
         </DropdownMenuContent>
       </LazyMenu>
     </span>
@@ -203,7 +198,7 @@ export function PriorityRowActions({ row }: { row: PriorityRow }) {
   return (
     <span data-row-actions className="flex shrink-0 items-center [@media(hover:none)]:hidden [@media(pointer:coarse)]:hidden">
       {standing === "open" ? [
-        <SnoozeButton key="snooze" row={row} />,
+        <SnoozeButton key="snooze" onPick={(until) => writes.snooze(id, until)} />,
         <RowAct key="defer" label="Defer to the bottom" act="defer" icon={<ChevronsDown className={ICON} />} onClick={() => writes.defer(id)} />,
         <RowAct key="stash" label="Stash" act="stash" icon={<StashGlyph />} onClick={() => writes.setAside(id)} />,
         close,
@@ -219,7 +214,7 @@ export function PriorityRowActions({ row }: { row: PriorityRow }) {
 export function TimelineEntryActions({ row }: { row: PriorityRow }) {
   const writes = usePriorityWrites();
   return (
-    <span data-timeline-actions className="flex shrink-0 items-center opacity-0 focus-within:opacity-100 group-hover/head:opacity-100 [@media(hover:none)]:hidden [@media(pointer:coarse)]:hidden">
+    <span data-timeline-actions className="flex shrink-0 items-center [@media(hover:none)]:hidden [@media(pointer:coarse)]:hidden">
       <RowAct label="Restore" act="restore" icon={<ArrowUpLeft className={ICON} />} onClick={() => writes.restore(row.short_id)} />
       <RowAct label="Hide from timeline" act="hide" icon={<EyeOff className={ICON} />} onClick={() => hideFromTimeline(writes, row)} />
     </span>
@@ -286,7 +281,7 @@ function OwnerPriorityItems({ row, onMerge }: { row: PriorityRow; onMerge: (into
           <DropdownMenuSub>
             <DropdownMenuSubTrigger data-act="snooze"><Clock className={ITEM_ICON} />Snooze…</DropdownMenuSubTrigger>
             <DropdownMenuSubContent {...SUB_PROPS} data-sub-list="snooze" className={cn("min-w-[10rem]", TOUCH_ITEMS)} onClick={stop}>
-              <SnoozeItems row={row} />
+              <SnoozeItems onPick={(until) => writes.snooze(id, until)} />
             </DropdownMenuSubContent>
           </DropdownMenuSub>
           <DropdownMenuItem data-act="defer" onSelect={() => writes.defer(id)}><ChevronsDown className={ITEM_ICON} />Defer</DropdownMenuItem>
