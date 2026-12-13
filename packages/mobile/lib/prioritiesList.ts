@@ -9,7 +9,7 @@
 // Filter and Sort sheets offer them, and the Completed timeline's bars (web
 // lib/priorityTimeline completedTimeline holds the rest).
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
-import { ageLabel, itemActionable, itemAgeAt, itemTitle, sessionRowStatus, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
+import { CLOSE_DONE, CLOSE_DROPPED, ageLabel, itemActionable, itemAgeAt, itemTitle, sessionRowStatus, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { pastBadge, rankProvenance, snoozePresets, wakesLabel, type PriorityWrites } from '@codecast/web/lib/priorities';
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from '@codecast/web/lib/prioritySections';
 import {
@@ -233,7 +233,7 @@ export type ItemStore = {
   stashSession: (id: string) => void;
   closeSession: (id: string) => unknown;
   closeSessions: (ids: string[]) => unknown;
-  updateTask: (shortId: string, fields: { status?: string; priority?: string }) => unknown;
+  updateTask: (shortId: string, fields: { status?: string; priority?: string; subtask_resolution?: 'only_parent' }) => unknown;
   updatePlan: (shortId: string, fields: { status?: string }) => void;
 };
 
@@ -249,7 +249,7 @@ export function itemActions(row: Pick<PriorityRow, 'mine'>, item: ItemLine, stor
     const id = item.id;
     return [
       { label: 'Snooze…', icon: 'clock', onPress: ui.snooze },
-      ...(item.mark !== 'stashed' ? [{ label: 'Stash', icon: 'archive' as const, onPress: () => store.stashSession(id) }] : []),
+      ...(sessionRowStatus(item).mark !== 'stashed' ? [{ label: 'Stash', icon: 'archive' as const, onPress: () => store.stashSession(id) }] : []),
       { label: 'Close', icon: 'x', onPress: () => { store.closeSession(id); } },
     ];
   }
@@ -261,8 +261,8 @@ export function itemActions(row: Pick<PriorityRow, 'mine'>, item: ItemLine, stor
     ];
   }
   return [
-    { label: 'Done', icon: 'check', onPress: () => { void store.updateTask(ref, { status: 'done' }); } },
-    { label: 'Drop', icon: 'slash', onPress: () => { void store.updateTask(ref, { status: 'dropped' }); } },
+    { label: 'Done', icon: 'check', onPress: () => { void store.updateTask(ref, CLOSE_DONE); } },
+    { label: 'Drop', icon: 'slash', onPress: () => { void store.updateTask(ref, CLOSE_DROPPED); } },
     ...(item.critical ? [{ label: 'Low priority', icon: 'chevrons-down' as const, onPress: () => { void store.updateTask(ref, { priority: 'medium' }); } }] : []),
   ];
 }

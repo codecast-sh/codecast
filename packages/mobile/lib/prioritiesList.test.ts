@@ -564,6 +564,8 @@ describe("an item's own actions (web's hover cluster) and Clear finished", () =>
 
   it("a stashed session has no Stash; a teammate's session has no actions, even on the viewer's priority", () => {
     expect(labels(row(), line(sess('b', 'idle'), { mark: 'stashed' }))).toEqual(['Snooze…', 'Close']);
+    // One the inbox does not draw reads stashed from its own server state.
+    expect(labels(row(), line(sess('b', 'stashed')))).toEqual(['Snooze…', 'Close']);
     expect(labels(row(), line(sess('b', 'idle', { mine: false })))).toEqual([]);
     // The viewer's own session on a teammate's priority still takes its actions.
     expect(labels(row({ mine: false }), line(sess('b', 'idle')))).toEqual(['Snooze…', 'Stash', 'Close']);
@@ -579,7 +581,7 @@ describe("an item's own actions (web's hover cluster) and Clear finished", () =>
     expect(p.map((i) => i.label)).toEqual(['Done', 'Drop']);
     for (const i of p) i.onPress();
     expect(calls).toEqual([
-      ['updateTask', 'ct-1', { status: 'done' }], ['updateTask', 'ct-1', { status: 'dropped' }], ['updateTask', 'ct-1', { priority: 'medium' }],
+      ['updateTask', 'ct-1', { status: 'done', subtask_resolution: 'only_parent' }], ['updateTask', 'ct-1', { status: 'dropped', subtask_resolution: 'only_parent' }], ['updateTask', 'ct-1', { priority: 'medium' }],
       ['updatePlan', 'pl-60', { status: 'done' }], ['updatePlan', 'pl-60', { status: 'abandoned' }],
     ]);
   });

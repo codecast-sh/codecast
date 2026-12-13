@@ -8,7 +8,7 @@
 // priority. Mouse only, as the row's: a touch screen opens the item. The
 // priority row's Clear finished closes every session it holds that is done.
 import { Check, ChevronsDown, ListX, X } from "lucide-react";
-import { finishedSessions, itemTitle, sessionRowStatus, type ItemLine, type PriorityModel } from "../../lib/priorityList";
+import { CLOSE_DONE, CLOSE_DROPPED, finishedSessions, itemTitle, sessionRowStatus, type ItemLine, type PriorityModel } from "../../lib/priorityList";
 import { useInboxStore } from "../../store/inboxStore";
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from "../ui/dropdown-menu";
 import { LazyMenu, RowAct, SnoozeButton, StashGlyph } from "./controls";
@@ -33,7 +33,7 @@ export function ItemActions({ item }: { item: ItemLine }) {
     return (
       <>
         <SnoozeButton onPick={(until) => s().snoozeSession(id, until)} />
-        {item.mark !== "stashed" && <RowAct label="Stash" act="stash" icon={<StashGlyph />} onClick={() => s().stashSession(id)} />}
+        {sessionRowStatus(item).mark !== "stashed" && <RowAct label="Stash" act="stash" icon={<StashGlyph />} onClick={() => s().stashSession(id)} />}
         <RowAct label="Close" act="close" icon={<X className={ICON} />} onClick={() => s().closeSession(id)} />
       </>
     );
@@ -49,8 +49,8 @@ export function ItemActions({ item }: { item: ItemLine }) {
   }
   return (
     <>
-      <RowAct label="Done" act="done" icon={<Check className={ICON} />} onClick={() => void s().updateTask(ref, { status: "done" })} />
-      <RowAct label="Drop" act="drop" icon={<DropGlyph />} onClick={() => void s().updateTask(ref, { status: "dropped" })} />
+      <RowAct label="Done" act="done" icon={<Check className={ICON} />} onClick={() => void s().updateTask(ref, CLOSE_DONE)} />
+      <RowAct label="Drop" act="drop" icon={<DropGlyph />} onClick={() => void s().updateTask(ref, CLOSE_DROPPED)} />
       {item.critical && <RowAct label="Low priority" act="low" icon={<ChevronsDown className={ICON} />} onClick={() => void s().updateTask(ref, { priority: "medium" })} />}
     </>
   );
