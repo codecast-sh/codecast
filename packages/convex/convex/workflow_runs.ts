@@ -26,6 +26,7 @@ import { noticeCardWaiting, noticeChangeShipped } from "./lineNotices";
 import { createDataContext } from "./data";
 import { askTrialGate, trialProjectOf } from "./lineTrial";
 import { gateMirror, gateResponseOf, standingCard } from "./lib/gateChoices";
+import { GATE_COMPOSES_CARDS } from "./lib/workflowGraphValidators";
 import { adoptedReask, gateReaskNote } from "./lib/gateReask";
 import { newLineMemo, runSuperseded, type LineMemo } from "./lib/superseded";
 import { resolveOwnerDevice } from "./devices";
@@ -209,7 +210,8 @@ export async function stationSession(
 }
 
 export async function openDecisionOf(ctx: Ctx, conversationId: Id<"conversations">) {
-  const rows = await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversationId).eq("status", "pending")).collect();
+  const rows = (await Promise.all((["pending", "checking"] as const).map((status) =>
+    ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversationId).eq("status", status)).collect()))).flat();
   // A priority card sitting in the session is not its question (lib/priorityCardAccess).
   return rows.filter((d: any) => !d.workflow_run_id && !isPriorityCard(d)).sort((a: any, b: any) => b.created_at - a.created_at)[0] ?? null;
 }
@@ -287,10 +289,10 @@ export async function pauseAtGateCore(
   // and the run goes back to the station to present one.
   const station = await stationSession(ctx, args.asker_session_id, run);
   const own = station ? await standingCard(ctx, run, station._id, args.node_id, args.asker_session_id) : null;
-  if (!own && (station || args.asker)) return { error: `${args.asker ?? "the presenting station"} posted no card for this gate`, present_again: true };
+  if (!own && (station || args.asker || !GATE_COMPOSES_CARDS)) return { error: `${args.asker ?? "the presenting station"} posted no card for this gate`, present_again: true };
   if (own) {
-    // A card still waiting joins the gate's stack (a trial's runs gather in one the person opens when they review).
-    const stackRow = stackRef && own.status === "pending" ? await ctx.db.query("decision_stacks").withIndex("by_short_id", (q: any) => q.eq("short_id", stackRef)).first() : null;
+    // A card still waiting (or still with its readers) joins the gate's stack (a trial's runs gather in one the person opens when they review).
+    const stackRow = stackRef && own.status !== "answered" ? await ctx.db.query("decision_stacks").withIndex("by_short_id", (q: any) => q.eq("short_id", stackRef)).first() : null;
     await ctx.db.patch(own._id, {
       workflow_run_id: args.run_id,
       gate_node_id: args.node_id,

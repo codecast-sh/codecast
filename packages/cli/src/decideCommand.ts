@@ -43,6 +43,7 @@ import { buildPublishPayload } from "./publish.js";
 import { commentOnDecision } from "./decideComment.js";
 import { stdinText } from "./sendBody.js";
 import { DECISION_KIT_GUIDE, DECISION_KIT_LINE, previewDecisionPage, usesDecisionKit } from "./decisionKit.js";
+import { READER_VERDICTS, repoAddendum, startReaders, withAddendum } from "./decideCheck.js";
 // What a decision put to a person is, on any line: the brief a presenting station reads first.
 import presenterBrief from "./workflow/presenter.md" with { type: "text" };
 import { cliFetch, cliFetchRead } from "./cliHttp.js";
@@ -277,7 +278,11 @@ export interface DecisionRow {
   impact_reason?: string;
   /** The card's context, on `cast decide show` only (the list rows leave it out). */
   context_md?: string;
-  status: "pending" | "answered" | "dismissed" | "withdrawn";
+  status: "pending" | "answered" | "dismissed" | "withdrawn" | "checking";
+  /** The card's page, and where its independent read stands (sessionDecisions.readState). */
+  report_slug?: string;
+  report_url?: string;
+  read?: { version: number; passed: number; of: number; started: number; verdicts: Array<{ angle: string; verdict: string }> };
   answer_index?: number;
   answer_text?: string;
   answer_label?: string;
@@ -317,7 +322,7 @@ export function isStaleDecision(row: DecisionRow, now: number = Date.now()): boo
   return now - row.created_at >= STALE_AGE_MS || (row.messages_since ?? 0) >= STALE_MESSAGES_SINCE;
 }
 
-const DECIDE_SUBCOMMANDS = new Set(["edit", "cancel", "rm", "withdraw", "ls", "list", "show", "recommend", "pass", "escalate", "answer", "comment"]);
+const DECIDE_SUBCOMMANDS = new Set(["edit", "cancel", "rm", "withdraw", "ls", "list", "show", "recommend", "pass", "escalate", "answer", "comment", "read", "check"]);
 
 // An `sd-N` short id, or a raw Convex id (opaque lowercase alphanumerics of
 // 20+ chars); nothing else an agent types here (a question, a subcommand)
@@ -341,7 +346,7 @@ export function pickDecisionTarget(
   explicitId?: string
 ): { id: string } | { error: string } {
   if (explicitId) return { id: explicitId };
-  const open = rows.filter((r) => r.status === "pending");
+  const open = rows.filter((r) => r.status === "pending" || r.status === "checking");
   if (open.length === 1) return { id: decisionHandle(open[0]) };
   if (open.length === 0) {
     const last = rows[0];
@@ -360,6 +365,7 @@ export function pickDecisionTarget(
 
 export function describeResolution(row: DecisionRow): string {
   if (row.status === "pending") return "still open";
+  if (row.status === "checking") return `with its readers, nobody asked yet (${describeRead(row)})`;
   if (row.status === "answered") {
     const answer =
       row.answer_label ??
@@ -372,6 +378,14 @@ export function describeResolution(row: DecisionRow): string {
   return "withdrawn";
 }
 
+/** Where a card's independent read stands: "read: 1 of 2 passed (version 2; cold pass, record revise)". */
+export function describeRead(row: Pick<DecisionRow, "read">): string {
+  const r = row.read;
+  if (!r) return "not read";
+  const verdicts = r.verdicts.length ? `; ${r.verdicts.map((v) => `${v.angle} ${v.verdict}`).join(", ")}` : r.started ? "; reading" : "; no readers started";
+  return `read: ${r.passed} of ${r.of} passed (version ${r.version}${verdicts})`;
+}
+
 export function formatDecisionList(rows: DecisionRow[], now: number = Date.now(), empty = "No decisions posted from this session."): string {
   if (rows.length === 0) return empty;
   const body = rows
@@ -382,6 +396,8 @@ export function formatDecisionList(rows: DecisionRow[], now: number = Date.now()
           ? `, asked ${formatAge(now - r.created_at)}${r.messages_since !== undefined ? `, ${r.messages_since} message${r.messages_since === 1 ? "" : "s"} since` : ""}`
           : "";
       const lines = [head, `    ${describeResolution(r)}${age}${r.blocking ? "" : "  (advisory)"}`];
+      if (r.report_url) lines.push(`    page: ${r.report_url}`);
+      if (r.read && r.status !== "checking") lines.push(`    ${describeRead(r)}`);
       if (r.holder?.kind === "role") lines.push(`    held by role ${r.holder.id}`);
       const picked = new Set<number>(Array.isArray(r.answer_json) ? r.answer_json : r.answer_index !== undefined ? [r.answer_index] : []);
       r.options.forEach((o, i) => {
@@ -629,6 +645,14 @@ async function publishReport(deps: PublishDeps, file: string, sessionId: string)
   return { slug: result?.slug, url: result?.url };
 }
 
+/** What posting or editing a read card started, and what the writer does next. */
+function readersLine(readers: Array<{ angle: string; session: string }> | { error: string } | null, handle: string, version: number | undefined): string {
+  if (!readers || "error" in readers) {
+    return fmt.warning(`\nThe card waits on its readers (version ${version ?? "?"}), but they did not start: ${readers && "error" in readers ? readers.error : "unknown"}.\nStart them: cast decide check ${handle}. Nobody is asked until both pass it.`);
+  }
+  return fmt.muted(`\nNobody is asked yet. Two fresh readers read version ${version ?? "?"} first: ${readers.map((r) => `${r.angle} (${r.session})`).join(", ")}.\nWhen both pass, it goes to its people; when either does not, you get their findings. Either way you hear: end your turn now.`);
+}
+
 // What the human will see, printed back to the one party that can still fix a
 // thin payload. Shared by ask and edit.
 export function printPreview(question: string | undefined, optionList: DecideOption[], defaultOption: number | undefined, contextMd: string | undefined, reportUrl: string | undefined, reportSlug: string | undefined, pageUrls: Record<number, string | undefined> = {}, runCard = false) {
@@ -653,10 +677,10 @@ export function printPreview(question: string | undefined, optionList: DecideOpt
   // The question is the one line a person reads in a queue of dozens before
   // deciding whether to open the card, so it is read back whenever it is set.
   if (question) console.log(fmt.muted(`\n  They see this line first, alone, among dozens: "${question}"\n  Could someone busy who never saw this session answer it cold? If it names anything this work coined (a test, a check, a run, a file), rewrite it in terms of the product and its people: cast decide edit --question.`));
-  if (!reportSlug && contextChars < 200) {
+  if (!reportSlug) {
     console.log(
       fmt.muted(
-        `\n  Note: ${contextChars} characters of context. They will probably have to open the session to answer this.\n  Say what happened, why it needs them, and what you would pick and why, in words someone who never saw this session follows, or attach --report.`
+        `\n  Note: no page. A card that waits on a person carries one they can decide from alone (${contextChars} characters of context here).\n  Read cast decide brief, build it with cast decide kit, and attach it: cast decide edit --report page.html.`
       )
     );
   }
@@ -704,7 +728,7 @@ function runDecisionKit(args: string[], serve = false): void {
 export const DECIDE_VERB_HELP: Record<string, VerbHelpSpec> = {
   ls: { usage: "cast decide ls [--mine | --stack <ds-N> | --answered-since <time>] [--json]", summary: "This session's decisions with their answers; --mine every pending one you hold; --answered-since a team's answered cards", flags: ["--mine", "--stack", "--answered-since", "--team", "--limit", "--calibration", "--session", "--json"] },
   show: { usage: "cast decide show <sd-N> [--json]", summary: "One decision with its document, ladder and answer", flags: ["--json"] },
-  edit: { usage: "cast decide edit [sd-N] [--question …] [--context …] [-o … ]", summary: "Rewrite this session's open decision in place, keeping its spot in the queue (default: the open one)", flags: ["--question", "--context", "--option", "--option-body", "--option-page", "--report", "--doc", "--category", "--kind", "--impact", "--advisory", "--default", "--blocking", "--session", "--json"] },
+  edit: { usage: "cast decide edit [sd-N] [--question …] [--context …] [-o … ] [--reply -]", summary: "Rewrite this session's open decision in place, keeping its spot in the queue (default: the open one); a read card is read again", flags: ["--question", "--context", "--option", "--option-body", "--option-page", "--report", "--doc", "--category", "--kind", "--impact", "--advisory", "--default", "--blocking", "--reply", "--session", "--json"] },
   cancel: { usage: "cast decide cancel [sd-N] [--note -]", summary: "Withdraw this session's open decision when it no longer applies (default: the open one); another session's, with --note saying why, and that session is told", flags: ["--note", "--session", "--json"] },
   answer: { usage: 'cast decide answer <sd-N> <n | "1,3" | "2>1>3"> [--note -] [--form k=v]', summary: "Answer a decision: as a person at a plain shell, as the holder role under a grant, or for your human at their explicit word", flags: ["--note", "--form", "--for-human", "--json"] },
   recommend: { usage: "cast decide recommend <sd-N> <n> [--note -]", summary: "As a role on the decision's ladder, recommend an option to the people who decide", flags: ["--note", "--session", "--json"] },
@@ -712,7 +736,9 @@ export const DECIDE_VERB_HELP: Record<string, VerbHelpSpec> = {
   escalate: { usage: "cast decide escalate <sd-N> --note -", summary: "Hand a decision up to the owner's manager, saying why", flags: ["--note", "--json"] },
   comment: { usage: 'cast decide comment <sd-N> "<words>"', summary: "Comment in a decision's team thread (- reads the words from stdin)", flags: ["--session"] },
   kit: { usage: "cast decide kit [page.html [out.html]] [--serve]", summary: "The decision page kit: its guide, or a page rendered the way the card serves it", flags: ["--serve"] },
-  brief: { usage: "cast decide brief", summary: "The presenter brief: how to write a decision a person answers without opening the session" },
+  brief: { usage: "cast decide brief", summary: "The presenter brief: how to write a decision a person answers without opening the session, with this repository's addendum" },
+  read: { usage: "cast decide read <sd-N> --version <n> --verdict pass|revise|stand_down --findings -", summary: "As a card's reader, record your verdict on the version you read", flags: ["--version", "--verdict", "--findings", "--session", "--json"] },
+  check: { usage: "cast decide check [sd-N]", summary: "Start fresh readers on your card's current version (when they failed to start or died)", flags: ["--session", "--json"] },
 };
 
 /** Every top-level verb and alias the root knows, lazy groups included (their stubs carry the names). */
@@ -732,8 +758,8 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
       [] as string[]
     )
     .option("--question <text>", stdinText("edit: replace the question"))
-    .option("--context <text>", stdinText("Markdown context for someone who never saw this session, read alone in about 30 seconds: what happened (one real case, its people and their words), why it needs them (what the answer changes, what waits on it), and the choice (the trade-off, what you would pick and why). Explain everything where you mention it, with no ids, file paths or rule numbers; never repeat the question or options. A cast-canvas block renders inline, so options worth comparing can sit side by side"))
-    .option("--report <file|slug|url>", "HTML/markdown report published as the decision's body (reuses cast publish); a slug or codecast url attaches an existing page")
+    .option("--context <text>", stdinText("Markdown context for someone who never saw this session, read alone on a phone: what happened (one real case, its people and their words), why it needs them (what the answer changes, what waits on it), and the choice (the trade-off, what you would pick and why). Explain everything where you mention it, with no ids, file paths or rule numbers; never repeat the question or options. A cast-canvas block renders inline, so options worth comparing can sit side by side"))
+    .option("--report <file|slug|url>", "The decision's page, built with cast decide kit (cast decide brief says what it holds), published as its body; a slug or codecast url attaches an existing page. Every card that waits on a person needs one: two fresh readers read the card and page before anyone is asked")
     .option("--proposal <xp-N>", "The expectations proposal this decision settles: an answer opening with Apply lands it, one opening with Keep closes it, any other course leaves it open for you")
     .option("--run <command>", "Ask permission for any cast command only your person may run (a grant, a spend, a publish, a pairing, a setting on their laptop): the question says in plain words what will happen, the card asks Yes or Not now with the command only as a small terminal line at its foot, and Yes runs it as theirs; its output comes back as the answer. Never ask them to type a cast command instead")
     .option("--on <machine>", "With --run: where it runs. laptop is their own computer (from a cloud host, the laptop that manages it); or a machine's label or id. Default: this session's machine")
@@ -776,6 +802,10 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
     .option("--for-human", "answer: from a session, answer as your human. Only when they explicitly told you in this conversation to answer this decision, or agreed to this choice; never on your own judgment")
     .option("--json", "Machine-readable output. ls: {decisions: [...], cursor?} (every ls); show: {decision, doc, task, ladder, ...}; ask, edit, answer: the row as the server returns it")
     .option("--serve", "kit: serve the page as it will be published on a local http address, until stopped")
+    .option("--reply <text>", stdinText("edit: your answer to each of the last readers' findings, handed to the next readers with the new version"))
+    .option("--verdict <v>", `read: ${READER_VERDICTS.join(" | ")}`)
+    .option("--findings <text>", stdinText("read: your restatement and numbered findings"))
+    .option("--version <n>", "read: the card version you read (a verdict on an older version is refused)")
     .action(async (question: string | undefined, rest: string[], options: any) => {
       if (options.reason !== undefined) {
         if (options.note !== undefined) fail("--reason is the same as --note; give one");
@@ -787,7 +817,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
       // their explicit word (--for-human).
       // The decision page kit needs no session: it prints its guide, or writes a page as it will be served.
       if (question === "kit") return runDecisionKit(rest, !!options.serve);
-      if (question === "brief") return void console.log(presenterBrief.trim());
+      if (question === "brief") return void console.log(withAddendum(presenterBrief, repoAddendum()));
       if ((question === "ls" || question === "list") && options.answeredSince !== undefined) return listAnsweredSince(deps, options);
       // A one-word lowercase "question" near a verb is a typo of the verb
       // (`cast decide shwo sd-1`), never a question a person could answer.
@@ -795,7 +825,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         const verbs = [...DECIDE_SUBCOMMANDS, "kit", "brief"];
         if (verbTypoNextStep(["decide"], verbs, question)) {
           fail(unknownVerbError("decide", question, verbs, {
-            shown: ["ls", "edit", "cancel", "show", "recommend", "pass", "escalate", "answer", "comment", "kit", "brief"],
+            shown: ["ls", "edit", "cancel", "show", "recommend", "pass", "escalate", "answer", "comment", "read", "check", "kit", "brief"],
             bare: "or a question in quotes to ask one",
           }));
         }
@@ -852,6 +882,22 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         return;
       }
 
+      // ── read: a reader's verdict on the card version it read ──
+      if (sub === "read") {
+        const target = rest[0];
+        if (!looksLikeDecisionId(target)) fail("Usage: cast decide read <sd-N> --version <n> --verdict pass|revise|stand_down --findings -");
+        if (!(READER_VERDICTS as readonly string[]).includes(options.verdict)) fail(`--verdict is one of ${READER_VERDICTS.join(", ")}.`);
+        const findings: string = options.findings?.trim() ?? "";
+        if (options.verdict !== "pass" && !findings) fail("A verdict other than pass says why: --findings - with your numbered findings.");
+        const version = options.version !== undefined ? parseInt(options.version, 10) : undefined;
+        if (version !== undefined && (isNaN(version) || version < 1)) fail("--version is the card version you read, a whole number.");
+        const result = await decideApi(deps, { decision_id: target, session_id: sessionId, verdict: options.verdict, findings, ...(version !== undefined ? { version } : {}) }, "/cli/decide/read");
+        if (options.json) return void console.log(JSON.stringify(result, null, 2));
+        console.log(`${fmt.success("Recorded:")} ${options.verdict} on ${decisionHandle(result)} version ${result.check_version} as its ${result.recorded} reader.`);
+        console.log(fmt.muted(result.passed ? "  Both readers passed it: it is with its people now. You are done; end." : "  The writer hears when both readers are in. You are done; end."));
+        return;
+      }
+
       // ── show / recommend / answer: the race verbs, by sd-N ──
       if (sub === "show" || sub === "recommend" || sub === "pass" || sub === "escalate" || sub === "answer" || sub === "comment") {
         const target = rest[0];
@@ -864,8 +910,12 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
             console.log(JSON.stringify(result, null, 2));
             return;
           }
-          const d: DecisionRow = result.decision;
+          const d: DecisionRow & { checks?: Array<{ angle: string; verdict: string; findings: string }> } = result.decision;
           console.log(formatDecisionList([d]));
+          if (d.read && d.status === "checking") for (const c of d.checks ?? []) {
+            console.log(fmt.muted(`  ── ${c.angle} reader: ${c.verdict} ──`));
+            for (const line of (c.findings || "(no findings)").split("\n")) console.log(fmt.muted(`  ${line}`));
+          }
           if (d.context_md?.trim()) for (const line of d.context_md.trim().split("\n")) console.log(`  ${line}`);
           if (result.decision.asked_in) console.log(fmt.muted(`  asked in session ${result.decision.asked_in}: only it can edit this card${result.decision.yours && d.status === "pending" ? `; any of your sessions can withdraw it: cast decide cancel ${d.short_id} --note "<why>"` : ""}`));
           if (result.task) console.log(fmt.muted(`  task: ${result.task.short_id} ${result.task.title} (${result.task.status})`));
@@ -951,6 +1001,14 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
           target = picked.id;
         }
 
+        if (sub === "check") {
+          const readers = await startReaders((body, route) => decideApi(deps, body, route), target, sessionId).catch((err) => fail(`Could not start the readers: ${err instanceof Error ? err.message : err}`));
+          if (options.json) return void console.log(JSON.stringify({ decision: target, readers }, null, 2));
+          console.log(`${fmt.success("Readers started:")} ${readers.map((r) => `${r.angle} ${r.session}`).join(", ")} on ${target}.`);
+          console.log(fmt.muted("  Nobody is asked until both pass it. You hear when both are in: end your turn."));
+          return;
+        }
+
         if (sub === "cancel" || sub === "rm" || sub === "withdraw") {
           const reason: string | undefined = options.note?.trim() || undefined;
           const result = await decideApi(deps, { action: "cancel", session_id: sessionId, decision_id: target, ...(reason ? { reason } : {}) });
@@ -962,6 +1020,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         // edit: every ask field (the-line.md L10), each passed only when given.
         const changes: Record<string, unknown> = {};
         if (options.question) changes.question = options.question;
+        if (typeof options.reply === "string" && options.reply.trim()) changes.check_reply = options.reply.trim();
         let pageUrls: Record<number, string | undefined> = {};
         if (optionList) {
           pageUrls = await attachOptionPages(optionList, options.optionPage as string[], (file) => publishReport(deps, file, sessionId)).catch((err) => fail(err instanceof Error ? err.message : String(err)));
@@ -1003,8 +1062,10 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
           fail("Nothing to change. Pass --question, -o, --context, --report, --card, --doc, --kind, --task, --station, --stack, --category, --impact, --option-page, --advisory --default <n>, or --blocking.");
         }
         const result = await decideApi(deps, { action: "edit", session_id: sessionId, decision_id: target, ...payload });
+        // A read card that changed is a new version: fresh readers read it before anyone is asked.
+        const readers = result.reread ? await startReaders((body, route) => decideApi(deps, body, route), target, sessionId).catch((err) => ({ error: err instanceof Error ? err.message : String(err) })) : null;
         if (options.json) {
-          console.log(JSON.stringify({ ...result, ...(reportUrl ? { report_url: reportUrl } : {}) }, null, 2));
+          console.log(JSON.stringify({ ...result, ...(reportUrl ? { report_url: reportUrl } : {}), ...(readers ? { readers } : {}) }, null, 2));
           return;
         }
         console.log(`${fmt.success("Decision updated:")} ${target}`);
@@ -1014,6 +1075,10 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         if (result.stack) console.log(fmt.muted(`  stack: ${result.stack.short_id}`));
         if (optionList || contextMd !== undefined) {
           printPreview(options.question, optionList ?? [], payload.default_option, contextMd, reportUrl, payload.report_slug ?? "kept", pageUrls);
+        }
+        if (result.reread) {
+          console.log(readersLine(readers, target, result.check_version));
+          return;
         }
         console.log(fmt.muted("The card in the conversation and the queue now show the new text. Do not restate it in prose."));
         return;
@@ -1073,10 +1138,13 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         stack: options.stack ?? spec?.stack,
         ...(options.to?.length ? { to: options.to } : {}),
         ...(options.proposal ? { proposal: options.proposal } : {}),
+        // A card with a page is read by two fresh readers before anyone is asked; this CLI starts them below.
+        ...(reportSlug && runLine === undefined && kind !== "form" ? { check: true } : {}),
       });
+      const readers = result.checking ? await startReaders((body, route) => decideApi(deps, body, route), decisionHandle(result), sessionId).catch((err) => ({ error: err instanceof Error ? err.message : String(err) })) : null;
 
       if (options.json) {
-        console.log(JSON.stringify({ ...result, report_slug: reportSlug, report_url: reportUrl, option_pages: optionList.map((o, i) => (o.page_slug ? { index: i, slug: o.page_slug, url: pageUrls[i] } : null)).filter(Boolean) }, null, 2));
+        console.log(JSON.stringify({ ...result, ...(readers ? { readers } : {}), report_slug: reportSlug, report_url: reportUrl, option_pages: optionList.map((o, i) => (o.page_slug ? { index: i, slug: o.page_slug, url: pageUrls[i] } : null)).filter(Boolean) }, null, 2));
         return;
       }
 
@@ -1102,7 +1170,8 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
         console.log(fmt.muted(`\nThe card asks your question with Yes and Not now. Do not run it yourself and do not paste it for them: end your turn. Yes runs it ${options.on ? `on ${options.on}` : "on this machine"} as theirs, and the answer arrives with its output.`));
         return;
       }
-      console.log(fmt.muted("\nThis renders as a card in the conversation and in their queue. Do not repeat the question, options, or reasoning in prose."));
+      if (result.checking) console.log(readersLine(readers, decisionHandle(result), result.check_version));
+      else console.log(fmt.muted("\nThis renders as a card in the conversation and in their queue. Do not repeat the question, options, or reasoning in prose."));
       console.log(fmt.muted("If the facts change: cast decide edit, never a second decision. If it no longer applies: cast decide cancel."));
 
       // Earlier asks still open in this session: only the poster can tell

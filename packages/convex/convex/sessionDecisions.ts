@@ -1055,9 +1055,90 @@ async function closeStackIfDone(ctx: Ctx, stackId: Id<"decision_stacks"> | undef
   for (const id of stack.decision_ids) {
     if (id === resolvingId) continue;
     const d = await ctx.db.get(id);
-    if (d && d.status === "pending") return;
+    if (d && (d.status === "pending" || d.status === "checking")) return;
   }
   await ctx.db.patch(stackId, { status: "done", updated_at: now });
+}
+
+// ── The independent read ─────────────────────────────────────────────────────
+//
+// A card a session writes reaches a person only once two fresh reader
+// sessions, started by the asker (cli decideCheck.ts), have each passed its
+// current version: the cold reader sees only the card and its page, as the
+// person will; the record reader checks every claim against the record and
+// whether a person is needed at all. Until then the card is `checking`: no
+// queue, inbox, ladder or notification sees it, and a gate that adopted it
+// stays paused. A content edit is a new version that is read again.
+
+/** The readers a checked card passes, in the order their briefs are spawned (cli workflow/readers/<angle>.md). */
+export const READER_ANGLES = ["cold", "record"] as const;
+export const READER_VERDICTS = ["pass", "revise", "stand_down"] as const;
+export type ReaderVerdict = (typeof READER_VERDICTS)[number];
+
+/** Whether an ask is held for its readers: the asker said it starts them, and the card is one a person reads whole
+ *  (a page, a choice). A --run permission, a one-line value ask and a trial's card go straight through. */
+export function readCheckApplies(a: { check?: boolean; report_slug?: string; run?: boolean; kind?: string; trial?: boolean }): boolean {
+  return !!a.check && !!a.report_slug && !a.run && (a.kind ?? "single") !== "form" && !a.trial;
+}
+
+/** Refusing a blocking card that carries no page. Off while posters still send cards without one; C1b turns it on. */
+export const REFUSE_PAGELESS_CARDS = false;
+
+/** Why a session's blocking card is refused for having no page, or null. The server's own cards (askCore callers)
+ *  never pass here; the exempt asks are a --run permission (the sign-in handoff included), a one-line or form value,
+ *  an advisory card, and a run's own failure gate. */
+export function pagelessCardRefusal(
+  a: { report_slug?: string; blocking?: boolean; run?: string; kind?: string; workflow_run_id?: unknown },
+  enabled: boolean = REFUSE_PAGELESS_CARDS,
+): string | null {
+  if (!enabled || a.report_slug || a.blocking === false || a.run !== undefined || (a.kind ?? "single") === "form" || a.workflow_run_id) return null;
+  return "A card that waits on a person carries a page they can decide from. Read `cast decide brief`, build the page with `cast decide kit`, and post again with --report <page.html>. Nothing was posted.";
+}
+
+type HeldDelivery = NonNullable<DecisionRow["held_delivery"]>;
+
+// Who hears a card, the moment it reaches people: the role on its ladder that hears first, else its people's queue
+// (announced unless an area owner is told instead), and the tasks already waiting on it. A checked card runs this when
+// it passes, with what was worked out when it was asked (held_delivery).
+async function deliverCard(
+  ctx: Ctx,
+  row: { _id: Id<"session_decisions">; short_id?: string; question: string; conversation_id: Id<"conversations">; user_id: Id<"users">; task_id?: Id<"tasks"> },
+  people: Id<"users">[],
+  d: HeldDelivery,
+  now: number,
+): Promise<Id<"org_roles">[]> {
+  const hears = d.hears_role_id ? await ctx.db.get(d.hears_role_id) : null;
+  const woken = await tellHearingRole(ctx, hears, row, now);
+  await syncDecisionInbox(ctx, row._id, people, now, woken.length === 0 && d.queue, { announce: d.announce });
+  if (d.area_owner && woken.length === 0) await noticeAreaOwner(ctx, d.area_owner, row, row.user_id);
+  if (row.task_id) await escalateIfWaitedOn(ctx, row._id, now);
+  return woken;
+}
+
+/** Where a card's read stands, for `cast decide show` and ls: its version and how many of its readers passed it. */
+export function readState(r: Pick<DecisionRow, "check_version" | "checks" | "readers">): { version: number; passed: number; of: number; verdicts: Array<{ angle: string; verdict: string }>; started: number } | undefined {
+  if (r.check_version === undefined) return undefined;
+  const checks = r.checks ?? [];
+  return {
+    version: r.check_version,
+    passed: READER_ANGLES.filter((a) => checks.some((c) => c.angle === a && c.verdict === "pass")).length,
+    of: READER_ANGLES.length,
+    verdicts: checks.map((c) => ({ angle: c.angle, verdict: c.verdict })),
+    started: r.readers?.length ?? 0,
+  };
+}
+
+// A new version of a checked card: the last round's verdicts become what the next readers are handed, with the
+// presenter's answer to them, and the card waits for its readers again.
+function nextReadFields(row: DecisionRow, reply: string | undefined) {
+  return {
+    status: "checking" as const,
+    check_version: (row.check_version ?? 0) + 1,
+    readers: [],
+    checks: [],
+    prior_checks: (row.checks ?? []).map((c) => ({ angle: c.angle, verdict: c.verdict, findings: c.findings, version: row.check_version ?? 0 })),
+    check_reply: reply?.trim() || undefined,
+  };
 }
 
 // ── Ask ───────────────────────────────────────────────────────────────────────
@@ -1098,6 +1179,9 @@ export type AskArgs = {
   to?: string[];
   /** A trial project's question asked by a run's own conversation rather than a station (lineTrial.askTrialGate). A station of a trial run is noticed without it. */
   trial?: boolean;
+  /** The asker starts the card's independent readers (`cast decide` does, cli decideCheck.ts): the card waits in
+   *  `checking` until both pass it (READER_ANGLES). Honoured only for a card with a page (readCheckApplies). */
+  check?: boolean;
   /** The station whose work this decision is about, when another session asks it (a proposal's decision re-asked): it routes as that station's. Set by the server, never by a caller. */
   as_station?: any;
 };
@@ -1224,10 +1308,13 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   // Re-asking the same question from the same session updates the open row
   // instead of stacking duplicates (an agent may retry after a crash). A
   // priority card only sits in the session: it is its person's, never the session's own ask.
-  const openRows: DecisionRow[] = (await ctx.db
+  // A card still with its readers is open too: asking it again rewrites it.
+  const openRows: DecisionRow[] = (await Promise.all((["pending", "checking"] as const).map((status) => ctx.db
     .query("session_decisions")
-    .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversation._id).eq("status", "pending"))
-    .collect()).filter((r: DecisionRow) => !isPriorityCard(r));
+    .withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversation._id).eq("status", status))
+    .collect())))
+    .flat()
+    .filter((r: DecisionRow) => !isPriorityCard(r));
   // Earlier asks still open in this session: the poster is the one party who
   // can withdraw the ones the work has moved past, so the response names them.
   const staleOpen = (excludeId?: string) =>
@@ -1277,6 +1364,8 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   // Shared out by area (decisionRouting.ts): the member covering its project owns it; no match keeps the chain's people.
   const areaOwner = await routeByArea(ctx, { conversation, task, category, team_id, addressed: !!addressed, trial: routed.trial, charted: !!routed.role || routed.ladder.hops.length > 0, workflow_run_id: args.workflow_run_id, keep: existing?.asked_user_ids?.[0], now });
   const people = areaOwner ? [areaOwner] : routedPeople;
+  // Held for its readers: a card asked with them, or a re-ask of a card already in their hands or read before.
+  const checked = readCheckApplies({ check: args.check || existing?.check_version !== undefined, report_slug: args.report_slug, run: !!parsedRun, kind, trial: !!trialProject }) || existing?.status === "checking";
   if (existing) {
     // A question a person gave to a teammate or escalated (decisionHandoff.ts) stays theirs when it is asked again.
     const given = existing.passed_to?.kind === "user" ? existing.asked_user_ids ?? [existing.passed_to.id as Id<"users">] : null;
@@ -1285,8 +1374,11 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     // category or the stack's delegate may have changed who may answer.
     const joined = stack ? await joinStack(ctx, stack, existing as any, now) : {};
     const followed = await followOptions(ctx, existing as DecisionRow, args.options, now);
+    const queue = !!given || (!hears && routed.trial !== "owner");
     await ctx.db.patch(existing._id, {
       ...followed,
+      // Asked again with readers: a new version, read again before anyone is asked.
+      ...(checked ? { ...nextReadFields(existing, undefined), held_delivery: { queue, announce: true, carried: false } } : {}),
       options: args.options,
       context_md: args.context_md,
       report_slug: args.report_slug,
@@ -1312,14 +1404,15 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
       session_title: conversation.title,
       project_path: conversation.project_path,
     });
-    await syncDecisionInbox(ctx, existing._id, given ?? people, now, !!given || (!hears && routed.trial !== "owner"));
+    if (!checked) await syncDecisionInbox(ctx, existing._id, given ?? people, now, queue);
     const updated = await ctx.db.get(existing._id);
     if (updated) await refreshHolder(ctx, updated, now);
-    await escalateIfWaitedOn(ctx, existing._id, now);
+    if (!checked) await escalateIfWaitedOn(ctx, existing._id, now);
     return {
       id: existing._id,
       short_id: existing.short_id,
       updated: true,
+      ...(checked ? { checking: true, check_version: updated?.check_version } : {}),
       category,
       holder: updated?.holder,
       stack: stack ? { id: stack._id, short_id: stack.short_id } : undefined,
@@ -1356,7 +1449,8 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     ...(trialProject ? { trial: true } : {}),
     default_option: args.default_option,
     ...(args.impact !== undefined ? { impact: args.impact, impact_reason: args.impact_reason } : {}),
-    status: "pending",
+    status: checked ? "checking" : "pending",
+    ...(checked ? { check_version: 1, readers: [], checks: [] } : {}),
     task_id: task?._id,
     station: task ? args.station ?? task.status_id ?? task.status : args.station,
     stack_id: stack?._id,
@@ -1379,14 +1473,21 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
   // The role hears first; when it cannot, the decision is the people's.
   // A role whose recommendation carried over from the card this one replaces has said its piece: the people see it now.
   const carried = !!hears && hops.some((h) => String(h.role_id) === String(hears._id) && h.recommendation !== undefined);
-  const woken = carried ? [] : await tellHearingRole(ctx, hears, { _id: id, short_id, question: args.question, conversation_id: conversation._id }, now);
-  // A card shared out by area rings through noticeAreaOwner just below, which never tells the asker's own person.
-  await syncDecisionInbox(ctx, id, people, now, woken.length === 0 && routed.trial !== "owner", { announce: !areaOwner || String(areaOwner) === String(conversation.user_id) });
-  if (areaOwner && woken.length === 0) await noticeAreaOwner(ctx, areaOwner, { _id: id, question: args.question, short_id, conversation_id: conversation._id }, conversation.user_id);
+  // A card shared out by area rings through noticeAreaOwner, which never tells the asker's own person.
+  const delivery: HeldDelivery = {
+    ...(hears && !carried ? { hears_role_id: hears._id } : {}),
+    ...(areaOwner ? { area_owner: areaOwner } : {}),
+    queue: routed.trial !== "owner",
+    announce: !areaOwner || String(areaOwner) === String(conversation.user_id),
+    carried,
+  };
   if (stack) await joinStack(ctx, stack, { _id: id, stack_id: stack._id, scope_keys: scopeKeys }, now);
   if (!args.workflow_run_id) await followStationCard(ctx, conversation, id, now);
-  // A card on a task others already wait on is escalated as it is asked.
-  if (task) await escalateIfWaitedOn(ctx, id, now);
+  // A card with its readers is told to nobody yet: what would be told waits on it until it passes (readVerdictCore).
+  // A card on a task others already wait on is escalated as it reaches people.
+  const asked = { _id: id, short_id, question: args.question, conversation_id: conversation._id, user_id: conversation.user_id, task_id: task?._id };
+  const woken = checked ? [] : await deliverCard(ctx, asked, people, delivery, now);
+  if (checked) await ctx.db.patch(id, { held_delivery: delivery });
 
   return {
     id,
@@ -1401,6 +1502,7 @@ export async function askCore(ctx: Ctx, auth: { userId: Id<"users"> }, args: Ask
     stack: stack ? { id: stack._id, short_id: stack.short_id } : undefined,
     doc_id: docId,
     other_open: staleOpen(),
+    ...(checked ? { checking: true, check_version: 1 } : {}),
   };
 }
 
@@ -1432,10 +1534,14 @@ export const ask = mutation({
     // An expectations proposal (`cast decide --proposal xp-N`): the session's
     // own decision about it, whose answer applies or closes it.
     proposal: v.optional(v.string()),
+    // The asker starts the card's readers (cli decideCheck.ts): it waits in `checking` until they pass it.
+    check: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) return { error: "Unauthorized" };
+    const pageless = pagelessCardRefusal(args);
+    if (pageless) return { error: pageless };
     const { api_token: _t, proposal: proposalRef, ...rest } = args;
     const target = proposalRef ? await proposalToAsk(ctx, auth.userId, proposalRef, rest.options) : null;
     if (target && "error" in target) return target;
@@ -1521,6 +1627,8 @@ export const edit = mutation({
     category: v.optional(v.string()),
     impact: v.optional(v.number()),
     impact_reason: v.optional(v.string()),
+    // `cast decide edit --reply -`: the presenter's answer to the last readers' findings, handed to the next ones.
+    check_reply: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
@@ -1528,7 +1636,7 @@ export const edit = mutation({
     const found = await ownedDecision(ctx, auth, args.decision_id, args.session_id);
     if ("error" in found) return found;
     const { row } = found;
-    if (row.status !== "pending") {
+    if (row.status !== "pending" && row.status !== "checking") {
       return { error: `Decision is already ${row.status}`, ...resolvedSummary(row) };
     }
     // The person confirms an Ask first read with Touch ID on the words of this decision, so its asker may not rewrite them.
@@ -1569,8 +1677,18 @@ export const edit = mutation({
     const trialProject = row.trial ? await trialProjectOf(ctx, task ?? (row.task_id ? await ctx.db.get(row.task_id) : null)) : null;
     if (trialProject) await gateTrialPages(ctx, trialProject, [args.report_slug ?? row.report_slug, ...options.map((o) => o.page_slug)], now);
     const followed = await followOptions(ctx, row, options, now);
+    // A read card whose words change (or whose presenter answers its readers) is a new version, read again before
+    // anyone is asked; a card already with people leaves their queue until it passes, and is not announced twice.
+    const same = (a: unknown, b: unknown) => a === undefined || JSON.stringify(a) === JSON.stringify(b);
+    const reworded = !same(args.question, row.question) || !same(args.options, row.options) || !same(args.context_md, row.context_md)
+      || !same(args.report_slug, row.report_slug) || !same(args.card, row.card) || !same(args.kind, row.kind ?? "single") || !same(args.form, row.form) || args.doc_md !== undefined;
+    const reread = row.check_version !== undefined && (reworded || args.check_reply !== undefined);
+    const readFields = reread
+      ? { ...nextReadFields(row, args.check_reply), ...(row.status === "pending" ? { held_delivery: { queue: true, announce: false, carried: false } } : {}) }
+      : {};
     await ctx.db.patch(row._id, {
       ...followed,
+      ...readFields,
       question,
       options,
       context_md: args.context_md ?? row.context_md,
@@ -1597,7 +1715,8 @@ export const edit = mutation({
     return {
       id: row._id,
       short_id: row.short_id,
-      status: "pending",
+      status: reread ? "checking" : row.status,
+      ...(reread || row.status === "checking" ? { checking: true, check_version: reread ? (row.check_version ?? 0) + 1 : row.check_version, reread } : {}),
       category,
       task: task ? { id: task._id, short_id: task.short_id, station: args.station ?? task.status_id ?? task.status } : undefined,
       stack: stack ? { id: stack._id, short_id: stack.short_id } : undefined,
@@ -1624,7 +1743,7 @@ export const withdraw = mutation({
     const found = await ownedDecision(ctx, auth, args.decision_id, reason ? undefined : args.session_id);
     if ("error" in found) return found;
     const { row } = found;
-    if (row.status !== "pending") {
+    if (row.status !== "pending" && row.status !== "checking") {
       return { error: `Decision is already ${row.status}`, ...resolvedSummary(row) };
     }
     const now = Date.now();
@@ -1646,6 +1765,116 @@ export const withdraw = mutation({
       });
     }
     return result;
+  },
+});
+
+// `cast decide check` (cli decideCheck.ts): the asker names the reader sessions it started for the card's current
+// version. Each must be a fresh session nested under the asker, never the asker itself; naming them again for the same
+// version starts the round over (a reader that died).
+export async function registerReadersCore(
+  ctx: Ctx,
+  auth: { userId: Id<"users"> },
+  args: { decision_id: string; session_id: string; version: number; readers: Array<{ angle: string; session: string }> },
+): Promise<any> {
+  const found = await ownedDecision(ctx, auth, args.decision_id, args.session_id);
+  if ("error" in found) return found;
+  const { row } = found;
+  if (row.status !== "checking") return { error: `${row.short_id} is ${row.status}, not waiting on its readers`, ...resolvedSummary(row) };
+  if (args.version !== row.check_version) return { error: `${row.short_id} is at version ${row.check_version}; start readers for that version` };
+  const angles = args.readers.map((r) => r.angle).sort();
+  if (JSON.stringify(angles) !== JSON.stringify([...READER_ANGLES].sort())) return { error: `Name one reader for each of: ${READER_ANGLES.join(", ")}` };
+  const readers: Array<{ angle: string; conversation_id: Id<"conversations"> }> = [];
+  for (const r of args.readers) {
+    const conv = await conversationOfSessionRef(ctx, r.session, auth.userId);
+    if (!conv) return { error: `No session ${r.session}` };
+    if (String(conv._id) === String(row.conversation_id)) return { error: "The asking session cannot read its own card" };
+    if (String((conv as any).parent_conversation_id ?? "") !== String(row.conversation_id)) return { error: `${r.session} is not a reader this session started (cast spawn --subagent)` };
+    readers.push({ angle: r.angle, conversation_id: conv._id });
+  }
+  await ctx.db.patch(row._id, { readers, checks: [], updated_at: Date.now() });
+  return { id: row._id, short_id: row.short_id, check_version: row.check_version, readers: readers.length };
+}
+
+export const registerReaders = mutation({
+  args: {
+    api_token: v.string(),
+    decision_id: v.string(),
+    session_id: v.string(),
+    version: v.number(),
+    readers: v.array(v.object({ angle: v.string(), session: v.string() })),
+  },
+  handler: async (ctx, args) => {
+    const auth = await verifyApiToken(ctx, args.api_token);
+    if (!auth) return { error: "Unauthorized" };
+    const { api_token: _t, ...rest } = args;
+    return registerReadersCore(ctx, auth, rest);
+  },
+});
+
+// `cast decide read`: a reader records its verdict on the version it read. Only that version's readers may. When every
+// angle has passed, the card reaches people (deliverCard, with what was held at ask time); when every angle has
+// answered and one did not pass, the asker is told once, with all the findings, and fixes the card with
+// `cast decide edit` (a new version) or takes it back with `cast decide cancel`.
+export async function readVerdictCore(
+  ctx: Ctx,
+  auth: { userId: Id<"users"> },
+  args: { decision_id: string; session_id: string; verdict: string; findings: string; version?: number },
+): Promise<any> {
+  if (!(READER_VERDICTS as readonly string[]).includes(args.verdict)) return { error: `A verdict is one of ${READER_VERDICTS.join(", ")}` };
+  const row: DecisionRow | null = await findDecision(ctx, args.decision_id);
+  if (!row) return { error: "Decision not found" };
+  if (row.status !== "checking") return { error: `${row.short_id} is ${row.status}: there is nothing to read`, ...resolvedSummary(row) };
+  if (args.version !== undefined && args.version !== row.check_version) return { error: `${row.short_id} changed since you read it (now version ${row.check_version}); your verdict is not recorded` };
+  const reader = await conversationOfSessionRef(ctx, args.session_id, auth.userId);
+  const seat = reader ? (row.readers ?? []).find((r) => String(r.conversation_id) === String(reader._id)) : undefined;
+  if (!reader || !seat) return { error: `Only the readers started for version ${row.check_version} of ${row.short_id} record a verdict on it` };
+  const now = Date.now();
+  const checks = [...(row.checks ?? []).filter((c) => c.angle !== seat.angle), { angle: seat.angle, conversation_id: reader._id, verdict: args.verdict, findings: args.findings.trim().slice(0, 20_000), at: now }];
+  const passed = READER_ANGLES.every((a) => checks.some((c) => c.angle === a && c.verdict === "pass"));
+  const complete = READER_ANGLES.every((a) => checks.some((c) => c.angle === a));
+  await ctx.db.patch(row._id, { checks, updated_at: now, ...(passed ? { status: "pending" as const, held_delivery: undefined } : {}) });
+  const asker = await ctx.db.get(row.conversation_id);
+  const handle = row.short_id ?? String(row._id);
+  if (passed) {
+    const promoted = (await ctx.db.get(row._id)) as DecisionRow;
+    await refreshHolder(ctx, promoted, now);
+    await deliverCard(ctx, promoted, promoted.asked_user_ids ?? [promoted.user_id], row.held_delivery ?? { queue: true, announce: true, carried: false }, now);
+    if (asker) {
+      await enqueuePendingMessage(ctx, asker, row.user_id, {
+        content: formatSessionMessage(reader.short_id ?? args.session_id, `${handle} ("${row.question}") passed both readers on version ${row.check_version} and is now with the people it asks. Wait for the answer.`, { intent: "inform" }),
+        client_id: `decision-read:${row._id}:${row.check_version}`,
+        human: false,
+      });
+    }
+  } else if (complete && asker) {
+    const lines = checks.map((c) => `## ${c.angle} reader: ${c.verdict}\n${c.findings || "(no findings written)"}`).join("\n\n");
+    const standDown = checks.some((c) => c.verdict === "stand_down");
+    const next = standDown
+      ? `A reader says no person needs to be asked. If you agree, take it back (cast decide cancel ${handle} --note "<why>"), settle it yourself and say what you chose on the task. If the record shows otherwise, make the page show it and edit the card.`
+      : `Fix the card and its page, then cast decide edit ${handle} with the changes and --reply - answering each finding; that is a new version and fresh readers read it.`;
+    await enqueuePendingMessage(ctx, asker, row.user_id, {
+      content: formatSessionMessage(reader.short_id ?? args.session_id, `Your card ${handle} ("${row.question}") did not pass its readers on version ${row.check_version}. Nobody has been asked.\n\n${lines}\n\n${next}`),
+      client_id: `decision-read:${row._id}:${row.check_version}`,
+      human: false,
+    });
+  }
+  return { id: row._id, short_id: row.short_id, check_version: row.check_version, recorded: seat.angle, passed, complete };
+}
+
+export const readVerdict = mutation({
+  args: {
+    api_token: v.string(),
+    decision_id: v.string(),
+    session_id: v.string(),
+    verdict: v.string(),
+    findings: v.string(),
+    version: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const auth = await verifyApiToken(ctx, args.api_token);
+    if (!auth) return { error: "Unauthorized" };
+    const { api_token: _t, ...rest } = args;
+    return readVerdictCore(ctx, auth, rest);
   },
 });
 
@@ -1682,7 +1911,8 @@ export async function withdrawCore(ctx: Ctx, row: DecisionRow, now: number, via?
  * closes it.
  */
 export async function withdrawClosedProblemAsks(ctx: Ctx, task: { _id: Id<"tasks"> }, reason: string, now: number): Promise<string[]> {
-  const pending: DecisionRow[] = await ctx.db.query("session_decisions").withIndex("by_task", (q: any) => q.eq("task_id", task._id).eq("status", "pending")).collect();
+  const pending: DecisionRow[] = (await Promise.all((["pending", "checking"] as const).map((status) =>
+    ctx.db.query("session_decisions").withIndex("by_task", (q: any) => q.eq("task_id", task._id).eq("status", status)).collect()))).flat();
   for (const row of pending) await withdrawWithCard(ctx, row, reason, now);
   return pending.map((r) => r.short_id ?? String(r._id));
 }
@@ -1716,7 +1946,7 @@ export const withdrawNamed = internalMutation({
     for (const ref of args.decisions) {
       const row: DecisionRow | null = await ctx.db.query("session_decisions").withIndex("by_short_id", (q: any) => q.eq("short_id", ref)).first();
       out.push({ decision: ref, was: row?.status ?? "missing" });
-      if (!args.dry && row?.status === "pending") await withdrawWithCard(ctx, row, args.reason, now);
+      if (!args.dry && (row?.status === "pending" || row?.status === "checking")) await withdrawWithCard(ctx, row, args.reason, now);
     }
     return out;
   },
@@ -1743,6 +1973,10 @@ function cliRowShape(r: DecisionRow, conversation?: any) {
     // a flow reads a task's own gate cards by it, as Land's personAuthorized does.
     workflow_run_id: r.workflow_run_id,
     stack_id: r.stack_id,
+    // The card's page, which `cast decide show` prints (sd-5588's was invisible there).
+    report_slug: r.report_slug,
+    report_url: r.report_slug ? artifactUrl(r.report_slug) : undefined,
+    read: readState(r),
     holder: r.holder,
     hops: r.hops,
     answered_by: r.answered_by,
@@ -1805,7 +2039,7 @@ export async function listForSessionCore(
     const bound = await resolveDecisionBindings(ctx, auth.userId, { task: args.task });
     if ("error" in bound) return bound;
     const task = bound.task;
-    for (const status of ["pending", "answered", "dismissed", "withdrawn"] as const) {
+    for (const status of ["checking", "pending", "answered", "dismissed", "withdrawn"] as const) {
       rows.push(
         ...(await ctx.db
           .query("session_decisions")
@@ -1814,7 +2048,7 @@ export async function listForSessionCore(
       );
     }
   } else {
-    for (const status of ["pending", "answered", "dismissed", "withdrawn"] as const) {
+    for (const status of ["checking", "pending", "answered", "dismissed", "withdrawn"] as const) {
       rows.push(
         ...(await ctx.db
           .query("session_decisions")
@@ -2140,7 +2374,9 @@ export const showForCli = query({
     // The card's context (what it turns on, a CI-edit card's files) is the card itself: one card read in full here.
     // Only the card's own person may withdraw it (ownedDecision), so the CLI offers that only to them.
     const yours = String(row.user_id) === String(auth.userId);
-    return { decision: { ...cliRowShape(row), context_md: row.context_md, asked_in, yours }, ...(await decisionContext(ctx, row, auth.userId)) };
+    // Its person also gets what its readers wrote, and the presenter's answer to the last round: what the next readers are handed.
+    const read = yours && row.check_version !== undefined ? { checks: (row.checks ?? []).map(({ angle, verdict, findings }) => ({ angle, verdict, findings })), prior_checks: row.prior_checks, check_reply: row.check_reply } : {};
+    return { decision: { ...cliRowShape(row), context_md: row.context_md, asked_in, yours, ...read }, ...(await decisionContext(ctx, row, auth.userId)) };
   },
 });
 

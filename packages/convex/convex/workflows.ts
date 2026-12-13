@@ -11,7 +11,7 @@ import { LINE_SLUG_RE } from "@codecast/shared/contracts/orgProposal";
 import { publishableFlowSource } from "@codecast/shared/contracts/flowPool";
 import { createDataContext } from "./data";
 import { computeWorkspaceKey, isTeamMember } from "./lib/access";
-import { workflowEdgeValidator, workflowNodeValidator } from "./lib/workflowGraphValidators";
+import { gateProblems, workflowEdgeValidator, workflowNodeValidator } from "./lib/workflowGraphValidators";
 import { libraryOfFlow, recordWorkflowVersion } from "./flowVersions";
 import { flowRouteFor, type FlowRoute } from "./lib/flowRoute";
 import { isJudgeProblem } from "@codecast/shared/contracts/judgeReview";
@@ -130,6 +130,8 @@ export async function upsertWorkflowFor(ctx: any, userId: Id<"users">, { create_
   const existing = await workflowBySlug(ctx, userId, args.slug);
 
   if (existing && create_only) throw new ConvexError(`${args.slug} already exists: reload to see its stations`);
+  const gates = gateProblems(args.nodes);
+  if (gates.length) throw new ConvexError(`${args.slug}: ${gates.join("; ")}`);
   // A library flow changes only on a save (flowVersions.ts).
   if (existing?.runs_from === "library" && !save && !publish) return { id: existing._id, updated: false, held: true };
   const axes = await workflowAxes(ctx, userId, args.source, publish, existing);
