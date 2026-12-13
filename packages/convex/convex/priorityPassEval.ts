@@ -125,7 +125,7 @@ export function applyPlanInMemory(state: EvalState, plan: MergePlan, input: Prio
   for (const u of plan.updates) {
     const p = byId.get(u.short_id);
     if (!p) continue;
-    const { done_at: _d, pass_at: _p, ...patch } = u.patch;
+    const { done_at: _d, written_at: _w, ...patch } = u.patch;
     Object.assign(p, patch);
   }
   for (const m of plan.merges) {

@@ -31,8 +31,18 @@ export const PRIORITY_STATUSES: PriorityStatus[] = ["active", "done", "quiet", "
 /** A milestone's tier, from before milestones went (pl-1199): read only by the priorityStepsToRefs backfill. */
 export type PriorityStepTier = "critical" | "polish";
 
-/** Who last decided a field the person can also set. The pass never overwrites "person". */
-export type PrioritySetBy = "pass" | "person";
+/**
+ * Who last decided a field the person can also set. The pass never overwrites
+ * "person"; "session" is the priority's own session (a done it marked), held
+ * the same way: neither the pass nor the path moves it (personHeld, pathStatus).
+ */
+export type PrioritySetBy = "pass" | "person" | "session";
+
+/** A status the pass and the path leave alone: set by the person or by the priority's own session. */
+export const heldSetBy = (by: string | null | undefined): boolean => by === "person" || by === "session";
+
+/** The experiment that gives one person priority sessions (users.experiments): one long-running session owns each of their priorities. */
+export const PRIORITY_SESSIONS_EXPERIMENT = "priority_sessions";
 
 /**
  * What the person's own done replaced, which its undo puts back: a
@@ -153,9 +163,9 @@ export function criticalPath(tasks: readonly PathTask[]): CriticalPath {
   return { done: done.length, total: critical.length, done_at: finished ? Math.max(...done.map((t) => t.closed_at ?? t.updated_at)) : null };
 }
 
-/** A priority the person set aside, marked done or closed themselves, or hid from the timeline once done: the pass links nothing new to it, merges nothing into it, makes no task for it and re-tiers none of its tasks. One they reopened is theirs to have worked on: not held. */
+/** A priority the person set aside, marked done or closed themselves (or its priority session marked done), or hid from the timeline once done: the pass links nothing new to it, merges nothing into it, makes no task for it and re-tiers none of its tasks. One they reopened is theirs to have worked on: not held. */
 export const personHeld = (p: { status: string; status_set_by?: string | null; archived?: boolean | null }): boolean =>
-  p.status === "set_aside" || (p.status === "done" && (p.status_set_by === "person" || !!p.archived));
+  p.status === "set_aside" || (p.status === "done" && (heldSetBy(p.status_set_by) || !!p.archived));
 
 /**
  * The status a priority's critical path gives it: done once it has a critical
@@ -174,14 +184,19 @@ export const personHeld = (p: { status: string; status_set_by?: string | null; a
  * finishes it, its path complete with more critical tasks than it had when
  * they restored it (`reopened_total`). The reopening alone never finishes it.
  * A person's active one with no `reopened_total` (a restore of a quiet or
- * pass-done priority before restores kept one) is the path's. The server
- * writes it (convex lib/priorityLinks settleStatus).
+ * pass-done priority before restores kept one) is the path's. A status its
+ * priority session set stands always. `sessionRun` (its owner has priority
+ * sessions and it has its session) leaves every status as stored: its session
+ * judges done, and the path only counts. The server writes it (convex
+ * lib/priorityLinks settleStatus).
  */
 export function pathStatus(
   p: { status: string; status_set_by?: string | null; archived?: boolean | null; critical_done?: number | null; critical_total?: number | null; reopened_total?: number | null },
   path: Pick<CriticalPath, "done" | "total">,
+  opts: { sessionRun?: boolean } = {},
 ): "done" | "active" | null {
   if (p.status === "set_aside" || p.status === "merged" || p.archived) return null;
+  if (opts.sessionRun || p.status_set_by === "session") return null;
   const complete = path.total > 0 && path.done === path.total;
   // Critical tasks open when it last settled; null when it never stored its counts.
   const wasOpen = p.critical_total == null ? null : p.critical_total - (p.critical_done ?? 0);
@@ -286,7 +301,7 @@ export type PriorityRow = {
   ai_rank: number | null;
   /** "person": its owner placed it; "ai": the pass did ("ranked by AI"); null for a teammate, who is not told who placed it. */
   rank_source: PriorityRankSource | null;
-  /** "person" when the person marked it done or merged it: the pass leaves its status alone. */
+  /** "person" when the person marked it done or merged it, "session" when its priority session marked it done: the pass leaves its status alone. */
   status_set_by: PrioritySetBy;
   serves: string | null;
   /**

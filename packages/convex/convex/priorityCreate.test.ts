@@ -60,7 +60,7 @@ describe("cast priorities create", () => {
     const first = await create({ title: "  Ship the board  ", summary: "Scribe titles frames", from_call: "cl-7" });
     expect(first).toEqual({ short_id: "pri-1", title: "Ship the board", owner_id: ben });
     const row = await priority("pri-1");
-    expect(row).toMatchObject({ user_id: ben, workspace: ws, status: "active", summary: "Scribe titles frames", refs: [], session_count: 0, from_call: call, ai_rank: 1, pass_at: 0 });
+    expect(row).toMatchObject({ user_id: ben, workspace: ws, status: "active", summary: "Scribe titles frames", refs: [], session_count: 0, from_call: call, ai_rank: 1, written_at: 0 });
     expect(row.person_pos).toBeUndefined();
     expect(row.steps).toBeUndefined();
     await create({ title: "Second" });
@@ -209,7 +209,7 @@ describe("a priority made for a teammate from a call", () => {
 
     const id = await t.run(async (ctx: any) => {
       const p = await ctx.db.query("priorities").withIndex("by_short_id", (q: any) => q.eq("short_id", "pri-1")).first();
-      await ctx.db.patch(p._id, { pass_at: NOW, summary: "Written from Ana's private sessions" });
+      await ctx.db.patch(p._id, { written_at: NOW, summary: "Written from Ana's private sessions" });
       return p._id;
     });
     expect(await show()).toBeNull();
@@ -219,6 +219,20 @@ describe("a priority made for a teammate from a call", () => {
       started_at: NOW, updated_at: NOW, message_count: 3, is_private: false, team_visibility: "full", status: "active", priority_id: id,
     }));
     expect((await show())?.summary).toBe("Written from Ana's private sessions");
+  });
+
+  test("a row written before written_at was named reads its old pass_at the same way", async () => {
+    const { t, create, as, ben } = await world();
+    await create({ title: "Ana's launch", owner: "@ana", from_call: "cl-7" });
+    const show = () => as(String(ben)).query(pri.show, { short_id: "pri-1" });
+    const patch = (fields: Record<string, unknown>) => t.run(async (ctx: any) => {
+      const p = await ctx.db.query("priorities").withIndex("by_short_id", (q: any) => q.eq("short_id", "pri-1")).first();
+      await ctx.db.patch(p._id, fields);
+    });
+    await patch({ written_at: undefined, pass_at: 0 });
+    expect((await show())?.title).toBe("Ana's launch");
+    await patch({ pass_at: NOW });
+    expect(await show()).toBeNull();
   });
 
   test("a critical task filed from a call under a teammate's priority finishes it when it closes", async () => {
