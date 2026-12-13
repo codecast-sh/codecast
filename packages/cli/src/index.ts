@@ -17745,6 +17745,7 @@ work
   .option("-d, --description <text>", stdinText("Description"))
   .option("-t, --type <type>", "Type: task, feature, bug, chore", choiceOption(["task", "feature", "bug", "chore"]), "task")
   .option("-p, --priority <level>", "Priority: urgent, high, medium, low, none (p0 to p3 map to urgent to low)", taskPriorityArg, "medium")
+  .option("--because <words>", "Why it is high or urgent, which an agent must say: for high, the person's words that put it first; for urgent, who is broken in production now")
   .option("--project <ref>", "Project ID, short ID, or title substring")
   .option("--blocked-by <refs>", BLOCKER_REFS_HELP)
   .option("--found-during <task_id>", "The task this was found while working on (default: the task this session is bound to); none to leave it unlinked")
@@ -17805,6 +17806,8 @@ work
         priority: options.priority,
       };
       if (options.description && titles.length === 1) body.description = options.description;
+      // An agent's high or urgent is refused without its why (convex lib/agentPriority).
+      if (options.because) body.priority_reason = options.because;
       if (options.human) body.promoted = true;
       if (projectId) body.project_id = projectId;
       Object.assign(body, scope);
@@ -18338,6 +18341,7 @@ work
   .argument("<short_id>", "Task short ID")
   .option("-s, --status <status>", "New status: a category (backlog, open, in_progress, in_review, done, dropped) or one of your team's statuses by name, e.g. today. cancelled means dropped; what a task waits on is cast task dep")
   .option("-p, --priority <level>", "New priority: urgent, high, medium, low, none (p0 to p3 map to urgent to low)", taskPriorityArg)
+  .option("--because <words>", "Why it is high or urgent, which an agent must say: for high, the person's words that put it first; for urgent, who is broken in production now")
   .option("-t, --title <title>", stdinText("New title"))
   .option("-d, --description <text>", stdinText("New description"))
   .option("--assignee <name>", "New assignee")
@@ -18390,6 +18394,7 @@ work
     else if (options.onlyParent) body.subtask_resolution = "only_parent";
     if (options.status) body.status = options.status;
     if (options.priority) body.priority = options.priority;
+    if (options.because) body.priority_reason = options.because;
     if (options.title) body.title = options.title;
     if (options.description !== undefined) body.description = options.description;
     if (options.assignee !== undefined) body.assignee = options.assignee;
@@ -20167,7 +20172,8 @@ plan
       const deps = taskGraphDeps();
       try {
         const base = planStepBase(deps, { human: options.human, sessionId, plan: { project_id: body.project_id } });
-        createdTasks.push(...(await createPlanSteps(deps, result.short_id, steps, { base, say })));
+        const because = options.template ? `the saved plan template "${options.template}" sets it` : undefined;
+        createdTasks.push(...(await createPlanSteps(deps, result.short_id, steps, { base, say, because })));
       } catch (err) {
         console.error((err as Error).message);
         process.exit(1);
@@ -20761,7 +20767,6 @@ Each task must have:
 - title: Clear, actionable (starts with verb), references specific files/modules
 - description: What specifically to implement, which files to modify, which functions to add/change
 - task_type: "feature", "bug", "task", or "chore"
-- priority: "high", "medium", or "low"
 - acceptance_criteria: Array of verifiable criteria (e.g. "X query returns Y", "Z component renders W")
 - steps: Array of ordered steps with title and verification string
 - estimated_minutes: How long this should take
@@ -20857,13 +20862,11 @@ Output valid JSON array of task objects. Nothing else.`;
       const tasks = JSON.parse(jsonStr);
       console.log(`\n  Generated ${tasks.length} tasks:\n`);
 
-      const priorityColor: Record<string, string> = { high: c.red, medium: c.yellow, low: c.dim };
       for (let i = 0; i < tasks.length; i++) {
         const t = tasks[i];
-        const pc = priorityColor[t.priority] || c.dim;
         const mins = t.estimated_minutes ? ` ${c.dim}(~${t.estimated_minutes}m)${c.reset}` : "";
         const deps = t.blocked_by?.length ? ` ${c.dim}← ${t.blocked_by.join(", ")}${c.reset}` : "";
-        console.log(`  ${c.dim}${String(i + 1).padStart(3)}.${c.reset} ${pc}${t.priority?.slice(0, 1).toUpperCase()}${c.reset} ${inlineForeignText(t.title)}${mins}${deps}`);
+        console.log(`  ${c.dim}${String(i + 1).padStart(3)}.${c.reset} ${inlineForeignText(t.title)}${mins}${deps}`);
       }
 
       const totalMinutes = tasks.reduce((sum: number, t: any) => sum + (t.estimated_minutes || 0), 0);
@@ -20883,7 +20886,7 @@ Output valid JSON array of task objects. Nothing else.`;
           title: t.title,
           description: t.description,
           task_type: t.task_type || "task",
-          priority: t.priority || "medium",
+          // No priority: a model's guess is no person asking, so they file at medium.
           blocked_by: Array.isArray(t.blocked_by) ? t.blocked_by : [],
           ...(t.estimated_minutes && { estimated_minutes: t.estimated_minutes }),
           ...(t.acceptance_criteria?.length && { acceptance_criteria: t.acceptance_criteria }),
@@ -22196,6 +22199,7 @@ plan
   .description("Import a plan from a YAML file")
   .argument("<file>", "YAML file path")
   .option("--project <ref>", "Project ID, short ID, or title substring")
+  .option("--because <words>", "Why its high or urgent steps are, which an agent must say: the person's words that put them first, or who is broken in production now")
   .action(async (file: string, options: any) => {
     const filePath = path.resolve(getRealCwd(), file);
     if (!fs.existsSync(filePath)) {
@@ -22258,13 +22262,21 @@ plan
     if (goal) planBody.goal = goal;
     if (options.project) planBody.project_id = await resolveProjectId(options.project);
 
+    // An agent's file is its own choice of priority: a step at high or urgent
+    // needs the caller's --because, refused here before the plan is filed.
+    const deps = taskGraphDeps();
+    const base = planStepBase(deps, { plan: { project_id: planBody.project_id } });
+    const raised = steps.filter((s) => s.priority === "high" || s.priority === "urgent");
+    if (raised.length && base.source !== "human" && !options.because?.trim()) {
+      console.error(`${raised.length} step${raised.length === 1 ? " is" : "s are"} high or urgent (${raised.map((s) => `"${s.title}"`).join(", ")}). An agent sets that only with a reason: pass --because "<the person's words>" or "<who is broken>", or set them to medium.`);
+      process.exit(1);
+    }
+
     const planResult = await cliPost("/cli/plans/create", planBody);
     console.log(`${c.green}ok${c.reset} Created plan ${c.cyan}${planResult.short_id}${c.reset}: ${title}`);
 
-    const deps = taskGraphDeps();
     try {
-      const base = planStepBase(deps, { plan: { project_id: planBody.project_id } });
-      await createPlanSteps(deps, planResult.short_id, steps, { base, say: (line) => console.log(line) });
+      await createPlanSteps(deps, planResult.short_id, steps, { base, say: (line) => console.log(line), because: options.because });
     } catch (err) {
       console.error((err as Error).message);
       process.exit(1);

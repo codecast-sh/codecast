@@ -252,7 +252,10 @@ export async function createPlanSteps(
   deps: GraphDeps,
   planId: string,
   steps: FiledStep[],
-  opts: { roots?: string[]; base?: Record<string, any>; say?: (line: string) => void } = {},
+  // `because`: where the steps' own priorities came from (a saved template, a
+  // plan file), sent with a step at high or urgent, which an agent's create
+  // refuses without a reason.
+  opts: { roots?: string[]; base?: Record<string, any>; say?: (line: string) => void; because?: string } = {},
 ): Promise<Array<{ short_id: string; title: string; blocked_by: string[] }>> {
   const created: Array<{ short_id: string; title: string; blocked_by: string[] }> = [];
   for (const step of steps) {
@@ -263,12 +266,13 @@ export async function createPlanSteps(
       result = await deps.cliPost("/cli/work/create", {
         ...opts.base,
         ...fields,
+        ...(raisedPriority(step.priority) && opts.because ? { priority_reason: opts.because } : {}),
         plan_id: planId,
         found_during: "none",
         ...(blocked_by.length ? { blocked_by } : {}),
       }, { throwOnError: true });
     } catch (err) {
-      throw new Error(`${(err as Error).message}\n${unfiledStepsAdvice(planId, steps, created, opts.roots ?? [], opts.base)}`);
+      throw new Error(`${(err as Error).message}\n${unfiledStepsAdvice(planId, steps, created, opts.roots ?? [], opts.base, opts.because)}`);
     }
     created.push({ short_id: result.short_id, title: step.title, blocked_by });
     const needs = blocked_by.length ? fmt.muted(`  needs ${blocked_by.join(", ")}`) : "";
@@ -286,7 +290,9 @@ export async function createPlanSteps(
  * steps just created. Appending the whole remainder that way would make the
  * rest of a half-filed wave wait on its own filed siblings.
  */
-function unfiledStepsAdvice(planId: string, steps: FiledStep[], created: Array<{ short_id: string }>, roots: string[], base: Record<string, any> = {}): string {
+const raisedPriority = (priority?: string) => priority === "high" || priority === "urgent";
+
+function unfiledStepsAdvice(planId: string, steps: FiledStep[], created: Array<{ short_id: string }>, roots: string[], base: Record<string, any> = {}, because?: string): string {
   const filed = created.length ? `${created.length} of ${steps.length} steps filed (${created.map((s) => s.short_id).join(", ")}); ` : "";
   const rest = steps.slice(created.length);
   const now = rest.filter((s) => s.after.every((i) => i < created.length));
@@ -303,6 +309,7 @@ function unfiledStepsAdvice(planId: string, steps: FiledStep[], created: Array<{
       s.description ? ` -d ${shq(s.description)}` : "",
       s.task_type ? ` -t ${s.task_type}` : "",
       s.priority ? ` -p ${s.priority}` : "",
+      raisedPriority(s.priority) && because ? ` --because ${shq(because)}` : "",
       s.labels?.length ? ` --labels ${shq(s.labels.join(","))}` : "",
       blockers.length ? ` --blocked-by ${blockers.join(",")}` : "",
     ].join("");
