@@ -5,8 +5,8 @@
 // it and its hover card the one every reference shows. A line says only its
 // title and an age (a session's last activity, a task's making), a plan its
 // progress; the icon carries the state. A session whose change is shipping
-// shows the Shipping folder's line instead (inbox/ActivityLine
-// ShippingStatus). On /priorities a row draws its first few open items
+// adds the Shipping folder's under-line beneath its title, the rail's own row
+// (inbox/ActivityLine ShippingStatus). On /priorities a row draws its first few open items
 // (`limit`, LIST_ITEMS: every session that needs you, however many, then the
 // rest to the limit; shownItems), then one fold line, "15 more, 4 done, 6 low
 // priority": "N more" opens its page, the counts open those items in place.
@@ -27,8 +27,7 @@ import { HoverCardClose } from "../../lib/hoverCardsOff";
 import { Mark } from "../Mark";
 import { taskVisual } from "../TaskStatusBadge";
 import { taskStatusMarkId } from "../../lib/marks/work";
-import { useSessionLabel } from "../../hooks/useSessionLabel";
-import { RANK_COLUMN, ageLabel, itemAgeAt, localDayKey, sessionRowStatus, shownItems, type ItemLine, type PriorityModel } from "../../lib/priorityList";
+import { RANK_COLUMN, ageLabel, itemAgeAt, itemTitle, localDayKey, sessionRowStatus, shownItems, type ItemLine, type PriorityModel } from "../../lib/priorityList";
 import { itemsTimeline } from "../../lib/priorityTimeline";
 import { rowActivity } from "../../lib/railActivity";
 import type { ShippingActivity } from "@codecast/shared/contracts/sessionActivity";
@@ -202,14 +201,17 @@ const ItemRow = memo(function ItemRow({ row, item, now, kbFocus, focused, quiet,
       className={cn(ROW, kbFocus && KB_FOCUS, focused && "scroll-mt-16 bg-sol-yellow/15 ring-1 ring-inset ring-sol-yellow/60")}
     >
       <ItemHover item={item}>
-        <Link href={item.href} data-item-link className="flex min-w-0 flex-1 items-start gap-2 self-stretch py-1 outline-none focus-visible:underline [@media(pointer:coarse)]:py-3">
-          {/* A timeline row's mark is its spine node (done or closed), as on the Completed timeline: one mark a row. */}
-          {!dated && <span className="flex h-5 w-4 shrink-0 items-center justify-center"><ItemMark item={item} /></span>}
-          <span className="flex min-w-0 flex-1 items-baseline gap-x-2">
-            <ItemTitle item={item} quiet={quiet} />
-            {shipping && item.kind === "session" && <span data-item-shipping className="flex min-w-0 shrink items-center"><ShippingStatus activity={shipping} /></span>}
-            <span data-item-meta className="ml-auto shrink-0 whitespace-nowrap text-meta tabular-nums text-sol-text-dim">{dated && item.kind !== "plan" ? null : itemMeta(item, now)}</span>
+        <Link href={item.href} data-item-link className="flex min-w-0 flex-1 flex-col self-stretch py-1 outline-none focus-visible:underline [@media(pointer:coarse)]:py-3">
+          <span className="flex min-w-0 items-start gap-2">
+            {/* A timeline row's mark is its spine node (done or closed), as on the Completed timeline: one mark a row. */}
+            {!dated && <span className="flex h-5 w-4 shrink-0 items-center justify-center"><ItemMark item={item} /></span>}
+            <span className="flex min-w-0 flex-1 items-baseline gap-x-2">
+              <ItemTitle item={item} quiet={quiet} />
+              <span data-item-meta className="ml-auto shrink-0 whitespace-nowrap text-meta tabular-nums text-sol-text-dim">{dated && item.kind !== "plan" ? null : itemMeta(item, now)}</span>
+            </span>
           </span>
+          {/* A shipping change's line under the title, the rail's own under-line, its ↳ centred under the mark. */}
+          {shipping && item.kind === "session" && <span data-item-shipping className="-ml-0.5 flex min-w-0"><ShippingStatus activity={shipping} /></span>}
         </Link>
       </ItemHover>
       {/* A line without a ⋯ keeps its width empty, so every line's age ends at one edge. */}
@@ -263,7 +265,7 @@ export function ItemMark({ item }: { item: ItemLine }) {
 
 /** Whole, never cut: the meta beside it is short, so most titles fit one line, and a long one wraps under itself. A quiet line (low priority) and a done one dim it; the icon keeps its strength. */
 function ItemTitle({ item, quiet }: { item: ItemLine; quiet?: boolean }) {
-  const label = useSessionLabel(item);
+  const label = itemTitle(item);
   const dropped = item.kind === "task" && item.status === "dropped";
   return (
     <span data-item-title className={cn("min-w-0 break-words text-ui leading-5", item.state === "done" || quiet ? "text-sol-text-dim" : "text-sol-text", dropped && "line-through decoration-sol-text-dim/60")}>

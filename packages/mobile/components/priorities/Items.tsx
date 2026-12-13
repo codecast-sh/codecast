@@ -3,11 +3,11 @@
 // PriorityModel): its sessions, plans and critical tasks, best first (needs
 // you, working, idle, not started), each one 44pt line in the app's own marks
 // (a session's inbox mark, a task's status disc, the plan glyph), the whole
-// line opening the native session, task or plan screen. A line says its title
-// on one line and under it only an age (a session's last activity, a task's
-// making), a plan its progress: the mark carries the state. A session whose
-// change is shipping says where the change is instead, as the inbox's
-// Shipping section does (inbox/ActivityLine ShippingStatus). On the list a
+// line opening the native session, task or plan screen. A line says its whole
+// title, wrapping when it does not fit, and at the right of its first line
+// only an age (a session's last activity, a task's making), a plan its progress: the mark carries the state. A session whose
+// change is shipping adds the inbox's Shipping under-line beneath its title
+// (inbox/ActivityLine). On the list a
 // row draws its first few open items (`limit`, LIST_ITEMS: every session that
 // needs you, however many, then the rest to the limit; web shownItems), then
 // one fold line, "15 more, 4 done, 6 low priority": "N more" opens its
@@ -26,13 +26,12 @@ import type { PriorityRow } from '@codecast/shared/contracts/priorities';
 import type { ShippingActivity } from '@codecast/shared/contracts/sessionActivity';
 import { sessionRowStatus, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { itemsTimeline } from '@codecast/web/lib/priorityTimeline';
-import { lookup } from '@codecast/web/lib/liveEntities';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { SessionStatusMark, TaskStatusMark } from '@/components/marks';
-import { ShippingStatus } from '@/components/inbox/ActivityLine';
+import { ActivityLine } from '@/components/inbox/ActivityLine';
 import { appAlert, showActionSheet } from '@/lib/popups';
 import { shippingOf } from '@/lib/inboxActivity';
-import { foldCounts, itemFold, itemLabel, itemMeta, itemRoute, itemTitle, sessionMenu, sessionTargets, workflowRef } from '@/lib/prioritiesList';
+import { foldCounts, itemFold, itemLabel, itemMeta, itemRoute, itemTitle, sessionMenu, sessionTargets } from '@/lib/prioritiesList';
 import { More, writes, type OwnOf } from './PriorityParts';
 import { GAP, TimelineDayLabel, TimelineHeader, TimelineNode, TimelineSpine, useTimelineGreen } from './timelineParts';
 
@@ -155,16 +154,13 @@ function Small({ label, onPress, testID }: { label: string; onPress: () => void;
   );
 }
 
-/** One item: its mark, its title on one line and under it what it says of itself, the whole line opening it; a session's ⋯ after it. A quiet line (low priority) dims its title, its mark at full strength. */
+/** One item: its mark, its whole title (wrapping) and under it what it says of itself, the whole line opening it; a session's ⋯ after it. A quiet line (low priority) dims its title, its mark at full strength. */
 /** `dated`: under a timeline's day heading, which says when, so no age of its own (a plan keeps its progress), as on web. */
 const ItemRow = memo(function ItemRow({ row, item, now, own, quiet, dated }: { row: PriorityRow; item: ItemLine; now: number; own: OwnOf; quiet?: boolean; dated?: boolean }) {
   const Theme = useTheme();
   const router = useRouter();
-  // A workflow step's title names its task or plan by id: read the store's title for it.
-  const ref = item.kind === 'session' ? workflowRef(item.title) : null;
-  const refTitle = useInboxStore((st) => (ref ? (lookup(ref.startsWith('pl-') ? (st as any).plans : st.tasks, ref)?.title as string | undefined) ?? '' : ''));
   const shipping = useShipping(item, now);
-  const title = itemTitle(item, () => refTitle || undefined);
+  const title = itemTitle(item);
   const meta = dated && item.kind !== 'plan' ? null : itemMeta(item, now);
   const dim = item.state === 'done' || quiet;
   const dropped = item.kind === 'task' && item.status === 'dropped';
@@ -192,20 +188,23 @@ const ItemRow = memo(function ItemRow({ row, item, now, own, quiet, dated }: { r
         accessibilityLabel={itemLabel(item, title, now)}
         testID={`priorities-item-open-${item.short_id}`}
       >
-        {/* A timeline row's mark is its spine node (done or closed), as on the Completed timeline: one mark a row. */}
-        {!dated && <RNView style={styles.mark}><ItemMark item={item} /></RNView>}
-        {/* The title is whole, wrapping when it does not fit; its age sits at the right of its first line, and a shipping change's line under it. */}
-        <RNView style={styles.text}>
-          <RNView style={styles.firstLine}>
-            <RNText style={[styles.title, dim && { color: Theme.textDim }, dropped && styles.struck]} testID={`priorities-item-title-${item.short_id}`}>{title}</RNText>
-            {meta ? <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.meta, styles.age]} numberOfLines={1} testID={`priorities-item-meta-${item.short_id}`}>{meta}</RNText> : null}
-          </RNView>
-          {shipping ? (
-            <RNView style={styles.shippingLine} testID={`priorities-item-shipping-${item.short_id}`}>
-              <ShippingStatus activity={shipping} />
+        <RNView style={styles.head}>
+          {/* A timeline row's mark is its spine node (done or closed), as on the Completed timeline: one mark a row. */}
+          {!dated && <RNView style={styles.mark}><ItemMark item={item} /></RNView>}
+          {/* The title is whole, wrapping when it does not fit; its age sits at the right of its first line. */}
+          <RNView style={styles.text}>
+            <RNView style={styles.firstLine}>
+              <RNText style={[styles.title, dim && { color: Theme.textDim }, dropped && styles.struck]} testID={`priorities-item-title-${item.short_id}`}>{title}</RNText>
+              {meta ? <RNText maxFontSizeMultiplier={CHROME_FONT_CAP} style={[styles.meta, styles.age]} numberOfLines={1} testID={`priorities-item-meta-${item.short_id}`}>{meta}</RNText> : null}
             </RNView>
-          ) : null}
+          </RNView>
         </RNView>
+        {/* A shipping change's line under the title: the inbox's own under-line, its ↳ centred under the mark. */}
+        {shipping ? (
+          <RNView style={styles.shippingLine} testID={`priorities-item-shipping-${item.short_id}`}>
+            <ActivityLine activity={shipping} now={now} />
+          </RNView>
+        ) : null}
       </TouchableOpacity>
       {/* A line without a ⋯ keeps its width empty, so every line's age ends at one edge. */}
       {actions ? <More label={`More for ${title}`} onPress={() => showActionSheet(title, actions)} testID={`priorities-item-menu-${item.short_id}`} /> : <RNView style={styles.menuSpace} testID={`priorities-item-menu-space-${item.short_id}`} />}
@@ -234,7 +233,8 @@ export function ItemMark({ item }: { item: ItemLine }) {
 const styles = themedStyles((Theme) => StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'flex-start' },
   // 13pt above and below an 18pt first line make a one-line row 44pt, its mark, age and ⋯ centred on that line; a wrapped title grows the row downward.
-  press: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: 8, minHeight: 44, paddingVertical: 13 },
+  press: { flex: 1, minWidth: 0, minHeight: 44, paddingVertical: 13 },
+  head: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   mark: { width: 16, height: 18, alignItems: 'center', justifyContent: 'center' },
   text: { flex: 1, minWidth: 0, gap: 2 },
   firstLine: { flexDirection: 'row', alignItems: 'baseline' },
@@ -244,7 +244,8 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   small: { flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start', minHeight: 44 },
   fold: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' },
   foldPart: { flexDirection: 'row', alignItems: 'center' },
-  shippingLine: { flexDirection: 'row', alignItems: 'center', minWidth: 0 },
+  /** The under-line's ↳ centres on a 6pt mark 3pt in (inbox/ActivityLine); 5pt more puts it under this row's 16pt one. */
+  shippingLine: { paddingLeft: 5, minWidth: 0 },
   age: { marginLeft: 8, flexShrink: 0 },
   /** The ⋯'s 44pt (PriorityParts More), held empty on a line without one. */
   menuSpace: { width: 44 },

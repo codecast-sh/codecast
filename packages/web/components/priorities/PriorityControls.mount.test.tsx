@@ -35,6 +35,7 @@ const { MemoryRouter } = await import("react-router");
 const { useInboxStore } = await import("../../store/inboxStore");
 const { default: PriorityPage } = await import("./PriorityPage");
 const { PriorityCard } = await import("./PriorityRef");
+const { priorityInStore, withHomeItems } = await import("../../lib/priorityDetail");
 const { DAY, FEED, Live, NOW, VIEWER_ID, acts, block, calls, choose, counts, days, dispatched, fixtureId, item, itemLine, key, lastCompose, mount, openPast, openSub, press, priorityMenu, ranks, row, rowAct, rows, sess, setView, stored, task, tick, typeInto, resetPriorities } = await import("../../test-helpers/priorityControls");
 beforeEach(resetPriorities);
 afterAll(() => (useInboxStore.getState() as any)._clearRuntimeBindings?.());
@@ -239,6 +240,28 @@ test("Merge into… picks one of the person's other active priorities, asks firs
     await page.unmount();
   }
 }, 60_000);
+
+test("a merge paints at once on a page whose items live on its detail, and the list reads that same home", async () => {
+  const st = useInboxStore.getState() as any;
+  const two = stored("pri-2");
+  // pri-2 is past the list's link caps: its row lists none of its tasks, and its open page holds them all.
+  st.syncTable("priorities", rows().map((r) => (r.short_id === "pri-2" ? { ...r, items: [], items_partial: true } : r)));
+  st.syncTable("priorityDetails", [{ _id: two._id, short_id: "pri-2", corrections: [], shipped_sessions: [], items: two.items }]);
+  try {
+    void st.mergePriority("pri-3", "pri-2");
+    // Before the dispatch settles: the page and the list read one home, painted.
+    const now = useInboxStore.getState() as any;
+    expect(priorityInStore(now, "pri-2")!.items.map((i) => i.short_id)).toEqual(["ct-201", "ct-202", "ct-301"]);
+    expect(withHomeItems(stored("pri-2"), now.priorityDetails, now.tasks).items.map((i) => i.short_id)).toEqual(["ct-201", "ct-202", "ct-301"]);
+    // The row's partial items are not a second copy written in step.
+    expect(stored("pri-2").items).toEqual([]);
+    // The page closes: its items go back to the list row, which the list's own feed keeps fresh.
+    st.releasePriorityItems("pri-2");
+    expect(useInboxStore.getState().priorityDetails[two._id].items).toBeUndefined();
+  } finally {
+    st.dropRows("priorityDetails", [two._id]);
+  }
+});
 
 test("Merge's review counts the items and sessions that move; its buttons are 44px under a coarse pointer", async () => {
   const page = await mount(<Live />);
