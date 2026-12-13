@@ -17,6 +17,8 @@ mock.module('react-native', () => ({
 }));
 mock.module('expo-router', () => ({ useRouter: () => ({ push: () => {} }) }));
 mock.module('expo-haptics', () => ({ notificationAsync: () => {}, NotificationFeedbackType: {} }));
+// The item actions fetch a session the store lacks through the app's client (web lib/holdSessions); none is fetched here.
+mock.module('@/lib/convex', () => ({ convex: { query: async () => null } }));
 mock.module('@expo/vector-icons/Feather', () => ({ default: host('Feather') }));
 mock.module('@/components/Themed', () => ({ Text: host('Text') }));
 const palette = new Proxy({}, { get: (_t, k) => (k === 'green' ? '#859900' : `color:${String(k)}`) });
