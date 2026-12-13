@@ -5788,15 +5788,8 @@ export default defineSchema({
     // answered / dismissed are the human's verdicts; withdrawn is the agent
     // taking its own question back (`cast decide cancel`) — the facts changed
     // and there is nothing left to decide.
-    // checking: written by a session and not yet read by its independent readers (lib/cardReaders.ts); nobody is
-    // asked until both pass the current version, when it becomes pending.
-    status: v.union(
-      v.literal("pending"),
-      v.literal("answered"),
-      v.literal("dismissed"),
-      v.literal("withdrawn"),
-      v.literal("checking")
-    ),
+    // checking: awaiting its independent readers (lib/cardReaders.ts); it becomes pending once both pass it.
+    status: v.union(v.literal("pending"), v.literal("answered"), v.literal("dismissed"), v.literal("withdrawn"), v.literal("checking")),
     // The independent read: its versions, readers, verdicts and held delivery (lib/cardReaders.ts cardReadFields).
     ...cardReadFields,
     // Why it was withdrawn, when the withdrawing path knows (a problem closing takes its open questions with it).

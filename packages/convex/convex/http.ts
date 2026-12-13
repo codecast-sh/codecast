@@ -1377,9 +1377,7 @@ http.route({
                 station: body.station,
                 stack: body.stack,
                 category: body.category,
-                card: body.card, ...decisionImpactOf(body),
-                // The presenter's answer to the last readers' findings (cast decide edit --reply).
-                ...(typeof body.check_reply === "string" ? { check_reply: body.check_reply } : {}),
+                card: body.card, ...decisionImpactOf(body), ...(typeof body.check_reply === "string" ? { check_reply: body.check_reply } : {}),
               });
       } else {
         if (!session_id || !question || !Array.isArray(options)) {
@@ -1416,8 +1414,7 @@ http.route({
           run: typeof body.run === "string" ? body.run : undefined,
           // LM5: the expectations proposal the decision settles.
           proposal: body.proposal, ...decisionImpactOf(body),
-          // The CLI starts the card's readers (decideCheck.ts), so the card waits for them.
-          ...(body.check === true ? { check: true } : {}),
+          ...(body.check === true ? { check: true } : {}), // the CLI starts the card's readers (decideCheck.ts)
         });
       }
 
