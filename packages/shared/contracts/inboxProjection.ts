@@ -152,7 +152,8 @@ export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
 // v32: a classifier machine_wait files dormant behind a verified wake, else needs_input.
 // v33: a refuted done claim needs input (doneClaimRefuted); an agent-held wait files dormant, a handed one done.
 // v34: a pinned block holds over the daemon's waiting (open background work), as over every structural park.
-export const INBOX_PROJECTION_VERSION = 34 as const;
+// v35: a fire-and-forget session under the hide it was born with is in no list (isFireAndForgetHidden).
+export const INBOX_PROJECTION_VERSION = 35 as const;
 
 export type InboxProjection = {
   v: typeof INBOX_PROJECTION_VERSION;
@@ -424,6 +425,8 @@ export interface InboxPlacementInput extends WorkStateInput {
   pinned: boolean;
   /** The hide is a Close (closedSession isClosedRow). */
   closed?: boolean;
+  /** A fire-and-forget session still under the hide it was born with (isFireAndForgetHidden): in no list. */
+  launchHidden?: boolean;
   /** The row is an anchor (a standing agent member); hidden unless hard blocked. */
   isAnchor: boolean;
   /** A person started the latest turn (conversations.last_turn_origin). */
@@ -507,7 +510,10 @@ export function placeInboxRow(input: InboxPlacementInput): InboxPlacement {
   // a prompt needs you now: it files by its own facts while the ask stands.
   const hides = !(input.closed && closeHeldByAsk(input));
   let bucket: InboxBucket;
-  if (input.dismissed && hides) bucket = "dismissed";
+  // Fire and forget: out of every list, the stashed and retired ones included,
+  // until something brings it back (fireAndForget.ts).
+  if (input.launchHidden && hides) bucket = "hidden";
+  else if (input.dismissed && hides) bucket = "dismissed";
   else if (input.stashed && hides) bucket = "stashed";
   else if (input.snoozed) bucket = "snoozed";
   else if (input.snoozeDue && !input.killed) bucket = "needs_input";
@@ -1354,6 +1360,8 @@ export interface ProjectableInboxRow extends WorkingSetRow, Omit<OwnersModelRow,
   /** The Close marker (closedSession isClosedRow). */
   inbox_closed_at?: number | null;
   inbox_stash_hidden?: boolean | null;
+  /** Started fire and forget (fireAndForget.ts). */
+  fire_and_forget?: boolean | null;
   inbox_dimmed_at?: number | null; // Dim (inboxDim isDimmed)
   /** Legacy dormant-only stamp; userRestOf still honors it. */
   inbox_dormant_at?: number | null;

@@ -41,13 +41,16 @@ export function closeHeldByAsk(input: { awaitingInput: boolean; agentStatus?: st
  *  closed session comes back when it pins blocked, a trigger run completes
  *  --needs-attention, or a person writes. An ordinary one also comes back on
  *  done: it delivered something. A role's own session, a standing anchor or a
- *  standing trigger's home does not, since its routine runs end done. */
+ *  standing trigger's home does not, since its routine runs end done, and
+ *  neither does a fire-and-forget session, whose done is the quiet success it
+ *  was started for (fireAndForget.ts). */
 export function closeReturnsOnDone(row: {
   persistent?: boolean | null;
   standing_role_id?: unknown;
   armed_trigger_kind?: string | null;
+  fire_and_forget?: boolean | null;
 }): boolean {
-  return !row.persistent && !row.standing_role_id && row.armed_trigger_kind !== "standing";
+  return !row.persistent && !row.standing_role_id && row.armed_trigger_kind !== "standing" && !row.fire_and_forget;
 }
 
 type HideFields = ClosedFields & { inbox_stashed_at?: number | null; inbox_stash_hidden?: boolean | null };
