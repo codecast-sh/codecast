@@ -17738,7 +17738,7 @@ work
   .option("--team <name|id|personal>", "Workspace to file it in: a team, or personal (default: the session's team, else the directory's mapping)")
   .option("-d, --description <text>", stdinText("Description"))
   .option("-t, --type <type>", "Type: task, feature, bug, chore", choiceOption(["task", "feature", "bug", "chore"]), "task")
-  .option("-p, --priority <level>", "Priority: urgent, high, medium, low, none (p0 to p3 map to urgent to low)", taskPriorityArg, "medium")
+  .option("-p, --priority <level>", "Priority: leave the default, medium, which the priorities pass raises when a priority needs the task; high only when a person said it comes first or a call agreed to it; urgent when people are broken in production now; low for follow-ups found along the way. Also none; p0 to p3 map to urgent to low", taskPriorityArg, "medium")
   .option("--project <ref>", "Project ID, short ID, or title substring")
   .option("--blocked-by <refs>", BLOCKER_REFS_HELP)
   .option("--found-during <task_id>", "The task this was found while working on (default: the task this session is bound to); none to leave it unlinked")

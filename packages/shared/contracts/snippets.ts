@@ -307,6 +307,8 @@ A human tracks your work through a dashboard: report status through tasks and pl
 
 **Finishing files nothing.** Follow-up work and bugs you find along the way are not tasks. Fix what you can within the work you were given; name the rest as suggested next steps in your reply, and the human decides what to pursue.
 
+**Leave priority to the person and the priorities pass.** File at the default, medium, which the pass raises when a priority needs the task. \`-p high\` only when a person said it comes first or a call weighed it and agreed; \`urgent\` when people are broken in production now; \`low\` for follow-ups found along the way.
+
 **Plans are for coordination** across several tasks or sessions; many steps alone do not warrant one. Split one task's real steps into subtasks with \`--parent\`, shallow and small, and never mirror a plan as a subtask tree. Check for existing work before creating (\`cast task ls -q "<topic>"\`, \`cast plan ls -q\`, \`cast task ready\`), and file under a project when one fits (\`cast project ls\`).
 
 **Record what work waits on.** Work waiting on a task, a PR to merge (\`#42:checks\`: green CI), a decision or time gets a blocker, not a comment: \`cast task dep ct-200 --blocked-by "#42"\` keeps it off the ready list. To park, block the task you hold, go \`dormant\` naming the blocker, end your turn: its clearing wakes you.
@@ -353,7 +355,7 @@ cast task show ct-1 ct-2 --json             # several ids; .sessions = linked se
 cast task context <id>                      # full context (--current for this session's task)
 cast task start|done|comment <id>           # lifecycle
 cast task start <id> --spawn                # claim it AND hand it to a fresh agent session
-cast task create "Title" -t bug             # -t task|feature|bug|chore; -p urgent|high|medium|low (default medium); also --blocked-by <refs>, --human, --plan, --parent, --project, --from-meeting
+cast task create "Title" -t bug -p low      # -t task|feature|bug|chore; -p urgent|high|medium|low (default medium); also --blocked-by <refs>, --human, --plan, --parent, --project, --from-meeting
 cast task create "Title" --from-call cl-42  # decided on that call: links the task to it, so it shows on the call's page
 cast task create --parent <task_id> - <<'EOF'   # bulk subtasks, one per line
 First step
@@ -1861,10 +1863,13 @@ export function guideTopics(): SnippetDescriptor[] {
  * moment a Pinterest setup run needed a new account's email and password, 0 of
  * 10 Opus 5.5 replies without it asked through a card and 7 of 10 with it did;
  * replies offering to generate the password themselves went from 3 to 10.
+ * 38.7k: the tasks section's priority line, which took agent-filed polish
+ * kept below high from 67% to 99% on held-out labeled tasks, separated
+ * (packages/evals/scripts/task-priority-create.ts, ct-109728).
  */
-export const GUIDANCE_MAX_CHARS = 38_600;
-/** Each section body's budget, so detail stays in the reference `cast guide` serves. */
-export const GUIDANCE_SECTION_MAX_CHARS = 4_000;
+export const GUIDANCE_MAX_CHARS = 38_700;
+/** Each section body's budget, so detail stays in the reference `cast guide` serves. 4.35k: the tasks section's priority line (above). */
+export const GUIDANCE_SECTION_MAX_CHARS = 4_350;
 
 export function renderGuidanceFile(mode: GuidanceMode, version: string): string {
   const parts: string[] = [];
