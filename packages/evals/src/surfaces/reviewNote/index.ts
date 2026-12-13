@@ -17,8 +17,8 @@ import { describeTurn } from '../roleWake/world';
 import { meta } from './meta';
 
 // review-note: the note the change flow's independent reviewer writes with
-// `cast task verdict`. On approve, decide.cast shows that note as the Ship
-// card's document, so it is the whole of what the person answering reads. A
+// `cast task verdict`. On approve, decide.cast's presenter writes the Ship card
+// from that note, so it is what the person answering's card is built on. A
 // freeze is a real review session cut just before the line that ran the
 // verdict; the replay hands the model that session with its brief rendered
 // from this tree's review.md (same task, branch and criteria), and asks for
@@ -114,11 +114,16 @@ export function verdictOfCommand(text: string): Verdict | null {
 
 // ── the card as the person meets it ───────────────────────────────────────
 
-/** decide.cast's approval card with the note as its document, read from this tree's decide.cast. */
+/**
+ * decide.cast's approval card, read from this tree's decide.cast. In a run its presenter writes the card from the
+ * review (its question in `present.json.question`, its page as the document); no presenter runs here, so the note's
+ * question stands in for the presenter's and the note's body for its page.
+ */
 export function renderCard(snap: Pick<ReviewNoteSnap, 'task_title' | 'branch'>, note: string): string {
   const graph = parseWorkflowFile(join(REPO_ROOT, DECIDE));
   const { question: review_question, body: review_body } = splitReviewNote(note);
-  const [question, ...context] = renderBrief(graph.nodes.get('decide')?.prompt ?? '', { task_title: snap.task_title, branch: snap.branch, review_question }).split('\n');
+  const vars = { task_title: snap.task_title, branch: snap.branch, review_question, why: review_question, 'present.json.question': review_question };
+  const [question, ...context] = renderBrief(graph.nodes.get('decide')?.prompt ?? '', vars).split('\n');
   const answers = graph.edges.filter((e) => e.from === 'decide' && e.label).map((e, i) => {
     const [head, what] = e.label!.split('::').map((x) => x.trim());
     return `${i + 1}. ${head!.replace(/^\[\w\]\s*/, '')} (${what})`;
