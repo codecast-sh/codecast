@@ -16,6 +16,9 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { canReadCall } from "../callReads";
 
 export const FEATURE = "priorities" as const;
+
+/** When the pass or its priority session last wrote its words (`written_at`, on older rows `pass_at`); 0 while neither has, undefined on a row that never kept either. */
+export const priorityWrittenAt = (p: Pick<Priority, "written_at" | "pass_at">): number | undefined => p.written_at ?? p.pass_at;
 /**
  * A teammate's priority: the newest sessions read to decide whether they may
  * read it (none of these listed to the team: hidden, failing closed) and the
@@ -100,8 +103,8 @@ export type Reader = {
    * Who may read a priority (the feature check is the caller's): its owner;
    * else someone holding its workspace key, while it needs no rewrite, who
    * can read the call it was pulled from (`from_call`: the people in the
-   * meeting saw it made) while it is still as created there (`pass_at` 0: no
-   * pass has written it, so its title and summary hold nothing
+   * meeting saw it made) while it is still as created there (priorityWrittenAt
+   * 0: neither a pass nor its session has written it, so its title and summary hold nothing
    * from the owner's sessions), or, in a team, sees at least one of the
    * owner's own newest TEAMMATE_SESSIONS sessions on it listed to that team
    * (a teammate's session on it never counts). Judged once a call per priority, looking further back within the call's ACCESS_WIDEN_BUDGET.
@@ -171,7 +174,7 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget
   const judge = async (p: Priority, first: number) => {
     if (String(p.user_id) === String(viewer)) return true;
     if (p.needs_rewrite || !authorizedFor(accessStampFromDoc("priorities", p), String(viewer), held)) return false;
-    if (p.from_call && p.pass_at === 0) {
+    if (p.from_call && priorityWrittenAt(p) === 0) {
       const call: Doc<"transcripts"> | null = await ctx.db.get(p.from_call);
       if (call && (await canReadCall(ctx, viewer, call))) return true;
     }
