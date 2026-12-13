@@ -170,13 +170,14 @@ export function usePriorityFiltersState(): PriorityFiltersState {
   const pathname = usePathname();
   const address = search.toString();
   const stored = useInboxStore((s) => s.clientState.ui?.priorities_view);
+  const viewer = useInboxStore((s) => s.currentUser?._id) as string | undefined;
   // Keyed on what each source says, so a pref write that changes none of it (Compact) keeps the same objects.
   const fromAddress = namesFilters(new URLSearchParams(address));
-  const sourceKey = fromAddress ? `a|${address}` : `p|${JSON.stringify([stored?.filters ?? null, stored?.sort ?? null, stored?.hidden ?? null])}`;
+  const sourceKey = fromAddress ? `a|${address}` : `p|${JSON.stringify([stored?.filters ?? null, stored?.sort ?? null, stored?.hidden ?? null, viewer ?? null])}`;
   // eslint-disable-next-line react-hooks/exhaustive-deps -- sourceKey spells out what the view is read from
   const opened = useMemo(() => (fromAddress
     ? parseFilterParams(new URLSearchParams(address))
-    : { filters: storedFilters(stored?.filters), sort: storedSort(stored?.sort), hidden: stored?.hidden ?? NO_HIDDEN }), [sourceKey]);
+    : { filters: storedFilters(stored?.filters, viewer), sort: storedSort(stored?.sort), hidden: stored?.hidden ?? NO_HIDDEN }), [sourceKey]);
 
   // The box's text: the address's q on arrival, and again whenever the address's q moves under the page.
   const [text, setText] = useState(opened.filters.q);
@@ -227,7 +228,8 @@ export function usePriorityFiltersState(): PriorityFiltersState {
 
   // A bare address names the remembered view.
   useWatchEffect(() => {
-    if (fromAddress) return;
+    // Without a viewer yet, unchosen filters would name everyone in the address and keep the viewer's own default away.
+    if (fromAddress || (!viewer && stored?.filters == null)) return;
     writeAddress({ ...opened.filters, q: latest.current.text }, opened.sort, opened.hidden);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opened]);

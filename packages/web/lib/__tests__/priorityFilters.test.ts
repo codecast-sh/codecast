@@ -221,6 +221,12 @@ describe("address", () => {
     expect(storedSort("newest")).toBe("newest");
     expect(storedSort("bogus")).toBe("rank");
   });
+
+  test("filters never chosen show the viewer's own priorities; a chosen everyone stays everyone", () => {
+    expect(storedFilters(undefined, "me").people).toEqual(["me"]);
+    expect(storedFilters({ people: [] }, "me").people).toEqual([]);
+    expect(storedFilters({ people: ["u1"] }, "me").people).toEqual(["u1"]);
+  });
 });
 
 describe("filterTerms (the toolbar's Filter face)", () => {
