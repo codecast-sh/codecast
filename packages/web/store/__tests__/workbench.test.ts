@@ -16,6 +16,8 @@ import {
   chipFilterOf,
   matchesWorkbench,
   resolveWorkbenchFilter,
+  captureViews,
+  WORKBENCH_VIEW_KEYS,
   type WorkbenchFilter,
 } from "../workbench";
 import { useInboxStore, type BucketItem, type InboxSession } from "../inboxStore";
@@ -197,17 +199,31 @@ describe("capturing the chip", () => {
       bucketFilterExclude: true,
       buckets: bucketMap({ b1: "triage" }),
     });
-    expect(filter).toEqual({ bucket: { id: "b1", name: "triage" }, exclude: true });
+    expect(filter).toEqual({ labels: [{ id: "b1", name: "triage", exclude: true }] });
     expect(captureWorkbench(createWorkspace(), { filter }).filter).toEqual(filter);
   });
 
   it("records a project chip with its path, and nothing at all when no chip is up", () => {
     expect(chipFilterOf({ activeProjectFilter: "web", activeProjectPath: "/x/web" })).toEqual({
-      project: { name: "web", path: "/x/web" },
-      exclude: false,
+      projects: [{ id: "web", path: "/x/web", exclude: false }],
     });
     expect(chipFilterOf({})).toBeUndefined();
     expect(captureWorkbench(createWorkspace()).filter).toBeUndefined();
+  });
+
+  it("records every ⇧-added term on both axes, each with its polarity", () => {
+    const filter = chipFilterOf({
+      activeBucketFilter: "b1",
+      extraBucketFilters: [{ id: "b2", exclude: true }],
+      activeProjectFilter: "ws:team",
+      projectFilterExclude: false,
+      extraProjectFilters: [{ id: "mc:laptop", path: null, exclude: true }],
+      buckets: bucketMap({ b1: "triage", b2: "parked" }),
+    });
+    expect(filter).toEqual({
+      labels: [{ id: "b1", name: "triage", exclude: false }, { id: "b2", name: "parked", exclude: true }],
+      projects: [{ id: "ws:team", path: null, exclude: false }, { id: "mc:laptop", path: null, exclude: true }],
+    });
   });
 });
 
@@ -215,28 +231,33 @@ describe("resolving a snapshot's chip against the applier's own labels", () => {
   const buckets = bucketMap({ mine: "triage" });
 
   it("uses the id when this user has that label", () => {
-    const f: WorkbenchFilter = { bucket: { id: "mine", name: "triage" }, exclude: true };
-    expect(resolveWorkbenchFilter(f, buckets)).toEqual({ bucket: "mine", project: null, projectPath: null, exclude: true });
+    const f: WorkbenchFilter = { labels: [{ id: "mine", name: "triage", exclude: true }] };
+    expect(resolveWorkbenchFilter(f, buckets)).toEqual({ labels: [{ id: "mine", exclude: true }], projects: [] });
   });
 
   it("falls back to the name when the id belongs to whoever shared the layout", () => {
-    const f: WorkbenchFilter = { bucket: { id: "theirs", name: "triage" } };
-    expect(resolveWorkbenchFilter(f, buckets).bucket).toBe("mine");
+    const f: WorkbenchFilter = { labels: [{ id: "theirs", name: "triage", exclude: false }] };
+    expect(resolveWorkbenchFilter(f, buckets).labels).toEqual([{ id: "mine", exclude: false }]);
   });
 
   it("drops a label neither key resolves — filtering by one you don't have would empty the panel", () => {
-    const f: WorkbenchFilter = { bucket: { id: "theirs", name: "shipping" }, exclude: true };
-    expect(resolveWorkbenchFilter(f, buckets)).toEqual({ bucket: null, project: null, projectPath: null, exclude: false });
+    const f: WorkbenchFilter = { labels: [{ id: "theirs", name: "shipping", exclude: true }, { id: "mine", name: "triage", exclude: false }] };
+    expect(resolveWorkbenchFilter(f, buckets)).toEqual({ labels: [{ id: "mine", exclude: false }], projects: [] });
   });
 
-  it("no filter is no filter, exclude included", () => {
-    expect(resolveWorkbenchFilter(undefined, buckets)).toEqual({ bucket: null, project: null, projectPath: null, exclude: false });
+  it("no filter is no filter", () => {
+    expect(resolveWorkbenchFilter(undefined, buckets)).toEqual({ labels: [], projects: [] });
+  });
+
+  it("reads a save from before the lists: its one head term, the bucket winning", () => {
+    expect(resolveWorkbenchFilter({ bucket: { id: "theirs", name: "triage" }, exclude: true }, buckets)).toEqual({ labels: [{ id: "mine", exclude: true }], projects: [] });
+    expect(resolveWorkbenchFilter({ project: { name: "web", path: "/x/web" } }, buckets)).toEqual({ labels: [], projects: [{ id: "web", path: "/x/web", exclude: false }] });
   });
 });
 
 describe("matching the chip (the active highlight)", () => {
   const buckets = bucketMap({ mine: "triage" });
-  const snap = captureWorkbench(createWorkspace(), { filter: { bucket: { id: "mine", name: "triage" }, exclude: false } });
+  const snap = captureWorkbench(createWorkspace(), { filter: { labels: [{ id: "mine", name: "triage", exclude: false }] } });
   const noFilter = captureWorkbench(createWorkspace());
 
   it("a snapshot with no filter matches only while no chip is live", () => {
@@ -246,7 +267,7 @@ describe("matching the chip (the active highlight)", () => {
   });
 
   it("the same label through a teammate's id still matches — resolution runs on both sides", () => {
-    const shared = captureWorkbench(createWorkspace(), { filter: { bucket: { id: "theirs", name: "triage" } } });
+    const shared = captureWorkbench(createWorkspace(), { filter: { labels: [{ id: "theirs", name: "triage", exclude: false }] } });
     const live = chipFilterOf({ activeBucketFilter: "mine", buckets });
     expect(matchesWorkbench(createWorkspace(), shared, { buckets, filter: live })).toBe(true);
   });
@@ -257,6 +278,14 @@ describe("matching the chip (the active highlight)", () => {
     expect(matchesWorkbench(createWorkspace(), snap, { buckets, filter: live({ activeBucketFilter: "other" }) })).toBe(false);
     expect(matchesWorkbench(createWorkspace(), snap, { buckets, filter: live({ activeProjectFilter: "web" }) })).toBe(false);
     expect(matchesWorkbench(createWorkspace(), snap, { buckets, filter: live({ activeBucketFilter: "mine", bucketFilterExclude: true }) })).toBe(false);
+    expect(matchesWorkbench(createWorkspace(), snap, { buckets, filter: live({ activeBucketFilter: "mine", activeProjectFilter: "web" }) })).toBe(false);
+  });
+
+  it("a ⇧-added term the layout lacks is drift too", () => {
+    const both = captureWorkbench(createWorkspace(), { filter: chipFilterOf({ activeBucketFilter: "mine", activeProjectFilter: "web", buckets }) });
+    const live = (extra: Parameters<typeof chipFilterOf>[0]) => chipFilterOf({ activeBucketFilter: "mine", activeProjectFilter: "web", ...extra, buckets });
+    expect(matchesWorkbench(createWorkspace(), both, { buckets, filter: live({}) })).toBe(true);
+    expect(matchesWorkbench(createWorkspace(), both, { buckets, filter: live({ extraProjectFilters: [{ id: "mc:laptop", path: null, exclude: true }] }) })).toBe(false);
   });
 
   it("an identical arrangement still drifts when the chip is gone", () => {
@@ -342,29 +371,41 @@ describe("applying a workbench's chip filter", () => {
   afterEach(resetChipStore);
 
   it("sets the bucket chip by id", () => {
-    useInboxStore.getState().applyWorkbench(withFilter({ bucket: { id: "mine", name: "triage" }, exclude: true }));
+    useInboxStore.getState().applyWorkbench(withFilter({ labels: [{ id: "mine", name: "triage", exclude: true }] }));
     const s = useInboxStore.getState();
     expect(s.activeBucketFilter).toBe("mine");
     expect(s.bucketFilterExclude).toBe(true);
   });
 
   it("resolves a shared layout's label by name", () => {
-    useInboxStore.getState().applyWorkbench(withFilter({ bucket: { id: "theirs", name: "triage" } }));
+    useInboxStore.getState().applyWorkbench(withFilter({ labels: [{ id: "theirs", name: "triage", exclude: false }] }));
     expect(useInboxStore.getState().activeBucketFilter).toBe("mine");
   });
 
   it("drops a label this user does not have, leaving the panel unfiltered", () => {
-    useInboxStore.getState().applyWorkbench(withFilter({ bucket: { id: "theirs", name: "nope" } }));
+    useInboxStore.getState().applyWorkbench(withFilter({ labels: [{ id: "theirs", name: "nope", exclude: false }] }));
     expect(useInboxStore.getState().activeBucketFilter).toBeNull();
   });
 
-  it("sets a project chip, clearing the bucket — the chip row is ONE filter", () => {
+  it("sets a project chip, clearing a label the layout does not name", () => {
     useInboxStore.setState({ activeBucketFilter: "mine" } as any);
-    useInboxStore.getState().applyWorkbench(withFilter({ project: { name: "web", path: "/x/web" } }));
+    useInboxStore.getState().applyWorkbench(withFilter({ projects: [{ id: "web", path: "/x/web", exclude: false }] }));
     const s = useInboxStore.getState();
     expect(s.activeBucketFilter).toBeNull();
     expect(s.activeProjectFilter).toBe("web");
     expect(s.activeProjectPath).toBe("/x/web");
+  });
+
+  it("restores every term on both axes — a ⇧-built filter rides whole", () => {
+    useInboxStore.getState().applyWorkbench(withFilter({
+      labels: [{ id: "mine", name: "triage", exclude: false }, { id: "empty", name: "shipping", exclude: true }],
+      projects: [{ id: "ws:team", path: null, exclude: false }, { id: "mc:laptop", path: null, exclude: true }],
+    }));
+    const s = useInboxStore.getState();
+    expect(s.activeBucketFilter).toBe("mine");
+    expect(s.extraBucketFilters).toEqual([{ id: "empty", exclude: true }]);
+    expect(s.activeProjectFilter).toBe("ws:team");
+    expect(s.extraProjectFilters).toEqual([{ id: "mc:laptop", path: null, exclude: true }]);
   });
 
   it("a layout saved with no chip clears the live one — a layout is the whole view", () => {
@@ -551,51 +592,90 @@ describe("the sidebar's pinned sections", () => {
   });
 });
 
-describe("the priorities view", () => {
+describe("each page's view", () => {
   afterEach(resetChipStore);
   const PLANNING = { group_by: "workspace", compact: true, collapsed: ["done"], filters: { people: ["u1"] }, sort: "updated", hidden: ["team:x"], show_done: true };
-
-  it("is captured by save and update, {} when nothing was set", () => {
-    useInboxStore.setState({ clientState: { ui: { priorities_view: PLANNING } }, workspace: createWorkspace() } as any);
+  const TASKS = { view: "kanban", group: "assignee", sort: "updated", status: "open" };
+  const saving = () => {
     let created: any;
     useInboxStore.setState({ createSavedView: (v: any) => { created = v; } } as any);
-    useInboxStore.getState().saveWorkbench("Planning", "/priorities");
-    expect(created.prefs.priorities).toEqual(PLANNING);
+    return { prefs: () => created.prefs, done: () => useInboxStore.setState({ createSavedView: useInboxStore.getInitialState().createSavedView } as any) };
+  };
 
-    useInboxStore.setState({ clientState: { ui: {} } } as any);
-    useInboxStore.getState().saveWorkbench("Bare", "/inbox");
-    expect(created.prefs.priorities).toEqual({});
-    useInboxStore.setState({ createSavedView: useInboxStore.getInitialState().createSavedView } as any);
+  it("are captured by save and update: every view key, null for one never set", () => {
+    useInboxStore.setState({ clientState: { ui: { priorities_view: PLANNING, task_view: TASKS, inbox_group: "project", inbox_sort: "created", inbox_folds: ["done"], inbox_scope: "team", theme: "dark" } }, workspace: createWorkspace() } as any);
+    const save = saving();
+    useInboxStore.getState().saveWorkbench("Planning", "/priorities");
+    const views = save.prefs().views;
+    expect(Object.keys(views).sort()).toEqual([...WORKBENCH_VIEW_KEYS].sort());
+    expect(views).toMatchObject({ priorities_view: PLANNING, task_view: TASKS, inbox_group: "project", inbox_sort: "created", inbox_folds: ["done"], inbox_scope: "team", doc_view: null });
+    // A setting about the person is not part of a view.
+    expect(views.theme).toBeUndefined();
+    save.done();
   });
 
-  it("is restored whole, with a fresh cross-device stamp", () => {
-    useInboxStore.setState({ clientState: { ui: { priorities_view: { compact: false, sort: "rank" }, "priorities_view:ts": 1 } } } as any);
-    useInboxStore.getState().applyWorkbench(captureWorkbench(createWorkspace(), { path: "/priorities", priorities: PLANNING }));
+  it("are restored whole, each stamped key with a fresh cross-device stamp", () => {
+    useInboxStore.setState({ clientState: { ui: { priorities_view: { compact: false, sort: "rank" }, "priorities_view:ts": 1, inbox_group: "status" } } } as any);
+    useInboxStore.getState().applyWorkbench(captureWorkbench(createWorkspace(), { path: "/priorities", views: { priorities_view: PLANNING, task_view: TASKS, inbox_group: "project", people_view: "list" } }));
     const ui = useInboxStore.getState().clientState.ui as any;
     expect(ui.priorities_view).toEqual(PLANNING);
     expect(ui["priorities_view:ts"]).toBeGreaterThan(1);
+    expect(ui.task_view).toEqual(TASKS);
+    expect(ui.inbox_group).toBe("project");
+    expect(ui["inbox_group:ts"]).toBeGreaterThan(1);
+    // A per-device key is written without a stamp.
+    expect(ui.people_view).toBe("list");
+    expect(ui["people_view:ts"]).toBeUndefined();
   });
 
-  it("a layout saved with nothing set resets the view to its defaults", () => {
-    useInboxStore.setState({ clientState: { ui: { priorities_view: PLANNING } } } as any);
-    useInboxStore.getState().applyWorkbench(captureWorkbench(createWorkspace(), { path: "/inbox", priorities: {} }));
-    expect(useInboxStore.getState().clientState.ui?.priorities_view).toEqual({});
+  it("a view never set when the layout was saved resets to its default", () => {
+    useInboxStore.setState({ clientState: { ui: { priorities_view: PLANNING, inbox_folds: ["done"] } } } as any);
+    useInboxStore.getState().applyWorkbench(captureWorkbench(createWorkspace(), { path: "/inbox", views: captureViews({}) }));
+    const ui = useInboxStore.getState().clientState.ui as any;
+    expect(ui.priorities_view).toBeUndefined();
+    expect(ui.inbox_folds).toBeUndefined();
+    expect(ui["inbox_folds:ts"]).toBeGreaterThan(0);
   });
 
-  it("a save from before the field leaves the view alone", () => {
+  it("a key the save never recorded, or one no longer a view key, is left alone", () => {
+    useInboxStore.setState({ clientState: { ui: { priorities_view: PLANNING, task_view: TASKS, theme: "dark" } } } as any);
+    useInboxStore.getState().applyWorkbench(captureWorkbench(createWorkspace(), { path: "/inbox", views: { inbox_group: "project", theme: "light" } }));
+    const ui = useInboxStore.getState().clientState.ui as any;
+    expect(ui.priorities_view).toEqual(PLANNING);
+    expect(ui.task_view).toEqual(TASKS);
+    expect(ui.theme).toBe("dark");
+  });
+
+  it("a save from the day only the priorities view rode restores it", () => {
+    useInboxStore.setState({ clientState: { ui: { priorities_view: { sort: "rank" }, task_view: TASKS } } } as any);
+    useInboxStore.getState().applyWorkbench({ ...captureWorkbench(createWorkspace(), { path: "/inbox" }), priorities: PLANNING });
+    const ui = useInboxStore.getState().clientState.ui as any;
+    expect(ui.priorities_view).toEqual(PLANNING);
+    expect(ui.task_view).toEqual(TASKS);
+  });
+
+  it("a save from before views rode leaves every view alone", () => {
     useInboxStore.setState({ clientState: { ui: { priorities_view: PLANNING } } } as any);
     useInboxStore.getState().applyWorkbench(captureWorkbench(createWorkspace(), { path: "/inbox" }));
     expect(useInboxStore.getState().clientState.ui?.priorities_view).toEqual(PLANNING);
   });
 
-  // The list reads filters from the address while it names any, so staying
-  // on /priorities would keep showing the old filters over the restored pref.
-  it("switching on /priorities drops the address's filters so the restored view shows", () => {
+  // These lists read their view from the address while it names one, so
+  // staying on one would keep showing the old view over the restored pref.
+  it("switching on /priorities, /tasks or /decisions drops the address's view so the restored one shows", () => {
     const pushed: string[] = [];
     const nav = { push: (p: string) => { pushed.push(p); } };
-    const snap = captureWorkbench(createWorkspace(), { path: "/priorities", priorities: PLANNING });
+    const snap = captureWorkbench(createWorkspace(), { path: "/priorities", views: captureViews({ priorities_view: PLANNING }) });
     switchToWorkbench(snap, nav, "/priorities");
     expect(pushed).toEqual(["/priorities"]);
+
+    pushed.length = 0;
+    switchToWorkbench(captureWorkbench(createWorkspace(), { path: "/tasks", views: captureViews({ task_view: TASKS }) }), nav, "/tasks");
+    expect(pushed).toEqual(["/tasks"]);
+
+    pushed.length = 0;
+    switchToWorkbench(captureWorkbench(createWorkspace(), { path: "/decisions", views: captureViews({ decision_view: { tab: "open" } }) }), nav, "/decisions");
+    expect(pushed).toEqual(["/decisions"]);
 
     pushed.length = 0;
     switchToWorkbench(captureWorkbench(createWorkspace(), { path: "/priorities" }), nav, "/priorities");
