@@ -17,11 +17,12 @@ const graph = () => parseWorkflowSource(`digraph line {
   start [shape=Mdiamond]
   ground [label="Ground", backend=session, agent=claude, prompt="ground it"]
   build [label="Build", backend=session, agent=claude, prompt="build it"]
-  decide [label="Decide", shape=hexagon]
+  present [label="Present", shape=parallelogram, script="true"]
+  decide [label="Decide", shape=hexagon, asker=present]
   ship [label="Ship", shape=parallelogram, script="mkdir -p $run_dir && echo shipped >> $run_dir/ship.log"]
   reopen [shape=parallelogram, script="true"]
   exit [shape=Msquare]
-  start -> ground -> build -> decide
+  start -> ground -> build -> present -> decide
   decide -> ship [label="[S] Ship"]
   decide -> reopen [label="[R] Revise"]
   reopen -> build
@@ -206,10 +207,11 @@ describe("workflow/runResume (a run outlives its runner)", () => {
   describe("a line profile changed while a run waits", () => {
     const evalGraph = () => parseWorkflowSource(`digraph line {
       start [shape=Mdiamond]
-      decide [label="Decide", shape=hexagon]
+      present [label="Present", shape=parallelogram, script="true"]
+      decide [label="Decide", shape=hexagon, asker=present]
       eval [label="Eval", shape=parallelogram, script="bash -c $line.commands.eval"]
       exit [shape=Msquare]
-      start -> decide
+      start -> present -> decide
       decide -> eval [label="[S] Ship"]
       eval -> exit
     }`);
@@ -260,7 +262,7 @@ describe("workflow/runResume (a run outlives its runner)", () => {
       start [shape=Mdiamond]
       build [label="Build", backend=session, agent=claude, prompt="build it"]
       words [label="Words", backend=session, agent=claude, prompt="word it"]
-      decide [label="Decide", shape=hexagon]
+      decide [label="Decide", shape=hexagon, asker=words]
       exit [shape=Msquare]
       start -> build -> words -> decide
       decide -> exit [label="[S] Ship"]
@@ -662,12 +664,12 @@ describe("workflow/runResume resumePoint", () => {
   });
 
   test("a runner that died between finishing a node and reporting the next keeps its route", () => {
-    const p = resumePoint(graph(), { status: "running", current_node_id: "build", node_statuses: [{ node_id: "build", status: "completed", outcome: "success" }] }, {
-      run_id: "r", node_id: "decide", started: false, visit_counts: { build: 1 }, completed: ["start", "ground", "build"],
-      node_outcomes: { build: "success" }, context: { "build.outcome": "success" }, at: 1,
+    const p = resumePoint(graph(), { status: "running", current_node_id: "present", node_statuses: [{ node_id: "present", status: "completed", outcome: "success" }] }, {
+      run_id: "r", node_id: "decide", started: false, visit_counts: { build: 1, present: 1 }, completed: ["start", "ground", "build", "present"],
+      node_outcomes: { build: "success", present: "success" }, context: { "build.outcome": "success", "present.outcome": "success" }, at: 1,
     })!;
     expect(p.node_id).toBe("decide");
-    expect(p.visit_counts).toEqual({ build: 1 });
+    expect(p.visit_counts).toEqual({ build: 1, present: 1 });
     // The gate was never asked: the resume asks it.
     expect(p.gate).toEqual({ node_id: "decide", response: null, open: false });
   });

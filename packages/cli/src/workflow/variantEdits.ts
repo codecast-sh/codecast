@@ -206,6 +206,16 @@ export function variantEdits(raw: RawGraph, own: Map<string, Record<string, Attr
     else edges.push({ from: id, to: on, condition: "outcome = success" });
     if (fix && gate) edges.push({ from: id, to: fix, label: `[N] Send back :: ${labelOf(fix)}` });
     else if (fix) edges.push({ from: id, to: fix, condition: "outcome = failure", label: `${name.toLowerCase()} failed` });
+    // A gate composes no card of its own (parser.ts): a placed one is asked through a presenting station before it,
+    // a session that puts the question to the person under the base presenter and posts the card the gate adopts.
+    if (gate && a.asker === undefined) {
+      const by = `${id}_present`;
+      const question = String(a.prompt ?? name);
+      nodes.set(by, { label: `Present: ${name}`, shape: "tab", backend: "session", agent: "claude", prompt: `This flow asks a person, at its ${name} step: ${question}\n\nPut that to the person who answers for this work, under the presenting brief that follows, and post it with cast decide as your own. An answer opening with Go on lets the work go on${fix ? "; one opening with Send back sends it back" : ""}. Then pin your report with cast state --status done.` });
+      nodes.set(id, { ...nodes.get(id), asker: by });
+      edges = edges.map((e) => (e.to === id ? { ...e, to: by } : e));
+      edges.push({ from: by, to: id, condition: "outcome = success" });
+    }
     edits.push({ op: "add", station: id, label: name, [anchorKey]: anchor, ...(fix && (a.fix !== undefined || flowFix) ? { fix } : {}), ...(!fix ? { ends_on_failure: true as const } : {}) });
   }
 

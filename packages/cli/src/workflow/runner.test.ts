@@ -326,7 +326,7 @@ describe("workflow/runner (goal-gate retry)", () => {
     const g = parseWorkflowSource(`digraph g {
       start  [shape=Mdiamond]
       check  [shape=parallelogram, script="test -f marker && exit 0; touch marker; exit 1", goal_gate=true, retry_target="review"]
-      review [shape=hexagon, label="Review"]
+      review [shape=hexagon, label="Review", asker=check]
       exit   [shape=Msquare]
       start  -> check -> exit
       review -> check
@@ -394,12 +394,12 @@ describe("workflow/runner (gate payload)", () => {
     expect(parseGateEdgeLabel("[R] Revise")).toEqual({ key: "R", label: "[R] Revise" });
   });
 
-  test("the gate route receives the choice descriptions, the expanded doc, the category and the graph stack", async () => {
+  test("the gate route receives the choice descriptions, the expanded question, its presenter, the category and the graph stack", async () => {
     const g = parseWorkflowSource(`digraph g {
       graph [stack="Launch checklist"]
       start  [shape=Mdiamond]
       plan   [shape=parallelogram, script="echo the plan"]
-      review [shape=hexagon, label="Review", prompt="Ship it?\nPlan: $plan.output", doc="# Plan\n\n$plan.output", category="review"]
+      review [shape=hexagon, label="Review", asker=plan, prompt="Ship it?\nPlan: $plan.output", category="review"]
       fix    [shape=parallelogram, script="true"]
       exit   [shape=Msquare]
       start  -> plan -> review
@@ -414,7 +414,7 @@ describe("workflow/runner (gate payload)", () => {
       run_id: "run-1",
       node_id: "review",
       prompt: "Ship it?\nPlan: the plan",
-      doc_md: "# Plan\n\nthe plan",
+      asker: "plan",
       category: "review",
       stack: "Launch checklist",
       choices: [
@@ -435,7 +435,7 @@ describe("workflow/graphToPushPayload", () => {
       start  [shape=Mdiamond]
       impl   [label="Implement", prompt="do it", definition="coder", timeout=30, temperature=0.2, max_visits=2]
       review [label="Review", prompt="check it", reviewer=true]
-      gate   [shape=hexagon, prompt="Ship?", doc="$review.output", category="review"]
+      gate   [shape=hexagon, asker=review, prompt="Ship?", category="review"]
       exit   [shape=Msquare]
       start -> impl -> review -> gate
       gate -> exit [label="[A] Approve :: ships"]
@@ -444,7 +444,7 @@ describe("workflow/graphToPushPayload", () => {
     const byId = Object.fromEntries(nodes.map((n) => [n.id, n]));
     expect(byId.impl).toMatchObject({ definition: "coder", timeout: 30, temperature: 0.2, max_visits: 2, prompt: "do it" });
     expect(byId.review).toMatchObject({ reviewer: true });
-    expect(byId.gate).toMatchObject({ doc: "$review.output", category: "review" });
+    expect(byId.gate).toMatchObject({ asker: "review", category: "review" });
     expect(byId.start.definition).toBeUndefined();
     expect(edges.find((e) => e.from === "gate")).toEqual({ from: "gate", to: "exit", label: "[A] Approve :: ships" });
   });
@@ -803,11 +803,13 @@ describe("workflow/runner (LE14: json vars, graph hash, plan ready_tasks)", () =
     // Stub the scripts: the routing under test is the check node's.
     g.nodes.get("dispatch")!.script = "echo dispatched";
     g.nodes.get("monitor")!.script = "true";
+    const present = g.nodes.get("present")!;
+    Object.assign(present, { type: "command", backend: undefined, script: "true" });
     const open = { status: "open", short_id: "ct-1" };
     const done = { status: "done", short_id: "ct-1" };
     // Initial load, then one refresh per node: the first wave still has a
     // ready task when check runs, the second does not.
-    planTasks = [[open], [open], [open], [open], [open], [done]];
+    planTasks = [[open], [open], [open], [open], [open], [open], [done]];
     const outcome = await runWorkflow(g, { cwd: tmpDir, planId: "pl-1", runId: "run-1", apiToken: "tok", convexSiteUrl: "https://convex.test" });
     expect(outcome).toBe("completed");
     const dispatched = calls.filter(c => c.route === "/cli/workflow-runs/progress" && c.body.node_id === "dispatch" && c.body.node_status === "running");
@@ -863,10 +865,11 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
   const graph = () => parseWorkflowSource(`digraph line {
     start [shape=Mdiamond]
     ground [label="Ground", backend=session, agent=claude, prompt="ground it"]
-    decide [label="Decide", shape=hexagon]
+    present [shape=parallelogram, script="true"]
+    decide [label="Decide", shape=hexagon, asker=present]
     ship [shape=parallelogram, script="true"]
     exit [shape=Msquare]
-    start -> ground -> decide
+    start -> ground -> present -> decide
     decide -> ship [label="[S] Ship"]
     ship -> exit
   }`);
@@ -1197,16 +1200,18 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     expect(park.body).toMatchObject({ short_id: "ct-9", status: "in_review", execution_status: "blocked" });
   }, 30000);
 
-  test("a builder that pinned blocked routes to the line's ask gate with its own words, and the answer goes back to it", async () => {
+  test("a builder that pinned blocked routes to the line's ask gate, and the answer goes back to it", async () => {
     const g = parseWorkflowSource(`digraph line {
       start [shape=Mdiamond]
       implement [label="Implement", backend=session, agent=claude, prompt="build it", max_visits=2]
-      ask [label="Builder asks", shape=hexagon, prompt="The builder stopped ($handoff).", doc="$handoff_note"]
+      present [shape=parallelogram, script="true"]
+      ask [label="Builder asks", shape=hexagon, asker=present, prompt="The builder stopped ($handoff)."]
       reopen [shape=parallelogram, script="true"]
       exit [shape=Msquare]
       start -> implement
       implement -> exit [condition="outcome = success"]
-      implement -> ask [condition="handoff = blocked"]
+      implement -> present [condition="handoff = blocked"]
+      present -> ask
       ask -> reopen [label="[A] Answer :: back to the builder"]
       reopen -> implement
     }`);
@@ -1222,7 +1227,9 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     expect(outcome).toBe("completed");
     expect(spawns).toBe(2);
     const gate = calls.find(c => c.route === "/cli/workflow-runs/gate")!.body;
-    expect(gate).toMatchObject({ node_id: "ask", prompt: "The builder stopped (blocked).", doc_md: "Which schema version should the migration target?" });
+    // The builder's own words reach the person through the presenting station's card, not a document on the gate.
+    expect(gate).toMatchObject({ node_id: "ask", prompt: "The builder stopped (blocked).", asker: "present" });
+    expect("doc_md" in gate).toBe(false);
     const second = calls.filter(c => c.route === "/cli/spawn")[1].body;
     expect(second.prompt).toContain("# Human Instructions\nversion 3");
   }, 30000);
@@ -1397,7 +1404,7 @@ describe("workflow/runner (a station whose edges route on the handoff)", () => {
 describe("gatePayload card", () => {
   const fixture = path.join(__dirname, "../../../shared/contracts/__fixtures__/changeCard/card.json");
   const gate = (attr: string) => {
-    const g = parseWorkflowSource(`digraph g { start [shape=Mdiamond] decide [shape=hexagon, prompt="Ship it?", card="${attr}"] exit [shape=Msquare] start -> decide decide -> exit [label="[S] Ship"] }`);
+    const g = parseWorkflowSource(`digraph g { start [shape=Mdiamond] present decide [shape=hexagon, asker=present, prompt="Ship it?", card="${attr}"] exit [shape=Msquare] start -> decide decide -> exit [label="[S] Ship"] }`);
     return { g, node: g.nodes.get("decide")! };
   };
 
@@ -1465,7 +1472,7 @@ describe("gatePayload asker", () => {
   });
   // Polish round 3: the change flow's CI-edit card is a segment's gate; cards from cast 1.1.316 named no repository, and
   // its reviewer's note opened with an answer ("Yes, and nothing new is in the way") to a question the card dropped.
-  test("the change flow's CI-edit card names the repository, then Verdicts' card, then the reviewer's own question", () => {
+  test("the change flow hands its presenter why it asks: Verdicts' card, then the reviewer's own question", () => {
     const g = parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES.change);
     const bin = fs.mkdtempSync(path.join(os.tmpdir(), "ci-card-"));
     fs.writeFileSync(path.join(bin, "cast"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
@@ -1474,7 +1481,9 @@ describe("gatePayload asker", () => {
     const said = Bun.spawnSync(["bash", "-c", expandScriptVars(g.nodes.get("ci_card")!.script!, context)], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
     fs.rmSync(bin, { recursive: true, force: true });
     context["ci_card.output"] = said.stdout.toString().trim();
-    expect(gatePayload(g.nodes.get("decide__decide")!, g, context).prompt).toBe(`In acme-app: ${card}\n**The reviewer's question:** Can a release go out from any machine?`);
+    expect(context["ci_card.output"]).toBe(`${card}\n**The reviewer's question:** Can a release go out from any machine?`);
+    expect(g.nodes.get("decide__present")!.prompt).toContain("The flow's reason for asking: $ci_card.output");
+    expect(gatePayload(g.nodes.get("decide__decide")!, g, { ...context, "decide__present.json": JSON.stringify({ question: "Let this CI change merge?" }) }).prompt).toBe("In acme-app: Let this CI change merge?");
   });
 });
 
@@ -1614,7 +1623,7 @@ describe("workflow/runner (typed text at a ship gate)", () => {
   const run = (presenter: boolean) => runWorkflow(parseWorkflowSource(`digraph change {
     start [shape=Mdiamond]
     ${presenter ? `present [shape=parallelogram, ${mark("present")}]` : ""}
-    decide [label="Decide", shape=hexagon, ${presenter ? "asker=present, " : ""}prompt="Ship it?", doc="the review"]
+    decide [label="Decide", shape=hexagon, ${presenter ? "asker=present, " : ""}prompt="Ship it?"]
     ship [shape=parallelogram, ${mark("ship")}]
     revise [shape=Msquare, label="Revise"]
     dropped [shape=Msquare, label="Dropped"]
@@ -1626,15 +1635,6 @@ describe("workflow/runner (typed text at a ship gate)", () => {
     ship -> exit
   }`), { cwd: tmpDir, runId: "run-1", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 } as RunOptions);
 
-  test("a typed question does not reach Ship: the gate asks again with the question on top", async () => {
-    replies = ["can ou explain plainly", "D"];
-    await run(false);
-    expect(ran()).not.toContain("ship");
-    expect(gates).toHaveLength(2);
-    expect(gates[1].doc_md).toStartWith("**You asked:** can ou explain plainly");
-    expect(gates[1].doc_md).toContain("the review");
-  }, 20000);
-
   test("a typed question goes back to the presenting station, which runs again before the gate asks again", async () => {
     replies = ["what does this change for callers?", "S"];
     expect(await run(true)).toBe("completed");
@@ -1642,42 +1642,17 @@ describe("workflow/runner (typed text at a ship gate)", () => {
     expect(gates).toHaveLength(2);
   }, 20000);
 
-  test("a typed question goes back to the answering station, which is not a presenter, and the gate asks again", async () => {
-    replies = ["does this touch billing?", "S"];
-    const g = parseWorkflowSource(`digraph change {
-      start [shape=Mdiamond]
-      review [shape=parallelogram, ${mark("review")}]
-      decide [label="Decide", shape=hexagon, answerer=review, prompt="Ship it?", doc="the review"]
-      ship [shape=parallelogram, ${mark("ship")}]
-      revise [shape=Msquare, label="Revise"]
-      exit [shape=Msquare]
-      start -> review -> decide
-      decide -> ship   [label="[S] Ship :: Land the change"]
-      decide -> revise [label="[R] Revise :: Your note goes back"]
-      ship -> exit
-    }`);
-    expect(await runWorkflow(g, { cwd: tmpDir, runId: "run-1", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 } as RunOptions)).toBe("completed");
-    expect(ran()).toEqual(["review", "review", "ship"]);
-    expect(gates).toHaveLength(2);
-    // The answering station reads the question, and no presenter brief.
-    const brief = buildNodePrompt({ ...g.nodes.get("review")!, prompt: "Review it." }, g, { "human.gate.question": "does this touch billing?" });
-    expect(brief).toContain("# The person's question at the card\ndoes this touch billing?");
-    expect(brief).not.toContain(PRESENTER_BASE);
-  }, 20000);
-
-  test("the change flow names its reviewer as the answerer of the decide segment's gate", () => {
+  test("the change flow's decide segment is asked through its own presenter, which a question at the card goes back to", () => {
     const g = parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES.change);
     const gate = g.nodes.get("decide__decide")!;
-    expect(gate.answerer).toBe("review");
-    expect(g.nodes.get("review")?.backend).toBe("session");
-    expect(gate.asker).toBeUndefined();
-    // Decide alone names nobody: a question there is asked again with the question on top.
-    expect(parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES.decide).nodes.get("decide")!.answerer).toBeUndefined();
+    expect(gate.asker).toBe("decide__present");
+    expect(g.nodes.get("decide__present")?.backend).toBe("session");
+    expect(parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES.decide).nodes.get("decide")!.asker).toBe("present");
   });
 
   test("a chosen option still routes, a note beside it included", async () => {
     replies = ["S: looks right"];
-    expect(await run(false)).toBe("completed");
-    expect(ran()).toEqual(["ship"]);
+    expect(await run(true)).toBe("completed");
+    expect(ran()).toEqual(["present", "ship"]);
   }, 20000);
 });

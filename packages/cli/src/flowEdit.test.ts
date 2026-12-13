@@ -73,7 +73,7 @@ describe("cast flow edit change", () => {
 
   test("skip and when read as what they do; skipping a station the project added takes it out", () => {
     const root = repo();
-    edit(root, { op: "prompt", station: "decide", text: "Ask about X." });
+    edit(root, { op: "prompt", station: "decide__present", text: "Ask about X." });
     expect(edit(root, { op: "skip", station: "decide" }).words).toEqual(["Decide skipped"]);
     expect(flowFile(root)).toContain(`decide [skip=true]`);
     expect(flowFile(root)).not.toContain("prompt=");

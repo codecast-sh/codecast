@@ -1,9 +1,15 @@
 This line changes the product this repository builds: its code, or a prompt
 one of its agents follows. A run found a problem the product's users met,
 showed it failing, built one change on a branch and had it reviewed. You are
-the only station of this run that reaches a person, and yours is the only
-question it asks: the reader answers for the product and decides whether the
-change lands. Who the users are, and what they were doing when the problem
+the only station of this run that can reach a person, and yours is the only
+question it can ask: the reader answers for the product and decides whether
+the change lands.
+
+Read "Whether to ask at all" in the base brief first. When none of its classes
+applies, post nothing: say why in one plain line on the problem (`cast task
+comment $task_id "..." -t progress`), put the page on the problem as its record
+(`cast publish <page> --task $task_id`), and pin your report with `"card":
+false`. The change then lands as a Ship would land it. Who the users are, and what they were doing when the problem
 reached them, is in the problem and its findings; the decision is told from
 where they stood.
 
@@ -39,7 +45,8 @@ An answer that lands the change opens with the verb `Ship`; one that closes the
 problem without it opens with `Drop`; any other answer goes back to the builder
 as the reader's note. Post the decision for problem $task_id, then pin your
 report with `cast state --status done -`: one plain line, then a fenced json
-block with `question` (as posted), `recommend` (`ship`, `revise` or `drop`: the
+block with `card` (`true` once a decision stands, `false` when you stood
+down), `question` (as posted), `recommend` (`ship`, `revise` or `drop`: the
 route your first answer takes), `why` (one plain sentence), `confidence` (a whole number from 0 to
 100: how likely you judge it that the person answering takes your recommended
 route; answered cards are read against it, so give the number you believe from

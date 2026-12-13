@@ -44,6 +44,7 @@ import judgeCast from "./templates/judge.cast" with { type: "text" };
 import judgeRisk from "./templates/judge/risk.md" with { type: "text" };
 import intentCast from "./templates/intent.cast" with { type: "text" };
 import intentAsker from "./templates/intent/asker.md" with { type: "text" };
+import decidePresent from "./templates/decide/present.md" with { type: "text" };
 import climbCast from "./templates/climb.cast" with { type: "text" };
 import climbFrame from "./templates/climb/frame.md" with { type: "text" };
 import climbPropose from "./templates/climb/propose.md" with { type: "text" };
@@ -142,6 +143,8 @@ export const LINE_TEMPLATE_FILES: Readonly<Record<string, string>> = {
   "judge/risk.md": judgeRisk,
   // What the intent segment's model reads (intent.cast).
   "intent/asker.md": intentAsker,
+  // The presenter the decide segment's gate adopts the card of (decide.cast).
+  "decide/present.md": decidePresent,
   // The climb's stations (climb.cast, flows.md FL10).
   "climb/frame.md": climbFrame,
   "climb/propose.md": climbPropose,
@@ -185,7 +188,7 @@ export const BUILTIN_WORKFLOW_TEMPLATES: Readonly<Record<string, string>> = {
   judge: inlineTemplateFiles(judgeCast, LINE_TEMPLATE_FILES),
   intent: inlineTemplateFiles(intentCast, LINE_TEMPLATE_FILES),
   eval: inlineTemplateFiles(evalCast, LINE_TEMPLATE_FILES),
-  decide: decideCast,
+  decide: inlineTemplateFiles(decideCast, LINE_TEMPLATE_FILES),
   ship: inlineTemplateFiles(shipCast, LINE_TEMPLATE_FILES),
   deploy: deployCast,
   "prove-implement": inlineTemplateFiles(proveImplementCast, LINE_TEMPLATE_FILES),

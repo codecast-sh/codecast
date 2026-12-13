@@ -41,7 +41,7 @@ const graph = () => parseWorkflowSource(`digraph line {
   start [shape=Mdiamond]
   build [shape=parallelogram, max_visits=2, script="echo \\"$human_message|$sent_back\\" >> builds.log"]
   check [shape=parallelogram, script="n=$(cat n 2>/dev/null || echo 0); n=$((n+1)); echo $n > n; [ $n -ge 2 ]"]
-  decide [label="Decide", shape=hexagon]
+  decide [label="Decide", shape=hexagon, asker=check]
   exit [shape=Msquare]
   start -> build -> check
   check -> build [condition="outcome = failure"]

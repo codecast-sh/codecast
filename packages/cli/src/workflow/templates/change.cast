@@ -82,10 +82,10 @@ digraph change {
   // on a second ask what changed in them since the approval), then the reviewer's own question, which its note answers.
   ci_card [label="Why a person", shape=parallelogram, timeout=120,
     script="cast task comment \"$task_id\" \"This change edits CI, so CI can't vouch for it: a person decides whether it ships.\" -t review >/dev/null; printf '%s\\n' \"$verdicts.json.card\" \"**The reviewer's question:** $review_question\""]
-  // A question typed at the approval card goes to the reviewer, who has read the change. A person's Ship holds for the
-  // task's later rounds and runs until a person answers otherwise, a change of the task merges, or the change edits a
-  // CI file the approved one did not (Verdicts, from the server's record: convex lib/ciApproval.ts).
-  decide [flow="decide", answerer="review", asks_if="it edits CI", question="$ci_card.output"]
+  // A question typed at the approval card goes to its presenter, which carries the reviewer's note. A person's Ship holds
+  // for the task's later rounds and runs until a person answers otherwise, a change of the task merges, or the change
+  // edits a CI file the approved one did not (Verdicts, from the server's record: convex lib/ciApproval.ts).
+  decide [flow="decide", asks_if="it edits CI", why="$ci_card.output"]
   // Named for the runner (runner.ts, the run's end): a stop past here tells the session its change is on main.
   landed [label="Merged", shape=parallelogram, timeout=60, fold=true, script="echo \"$merge.json.sha\""]
   deploy [flow="deploy"]
@@ -123,6 +123,9 @@ digraph change {
   unrebased [shape=Msquare, label="Not onto main", stop="$onto_main.output"]
   nobody    [shape=Msquare, label="Needs a person", stop="This change edits CI, so CI can't vouch for it, and no session is behind the run to take it to a person."]
   dropped   [shape=Msquare, label="Dropped", stop="$stop_reason"]
+  // The decide segment's presenter posted no card (it failed, or found nothing a person must decide): the flow's own
+  // asking is at fault, not the change, so it goes to the flow's machine owner.
+  unasked   [shape=Msquare, label="Nobody asked", machine=true, whole_stop=true, stop="$stop_reason"]
   unshipped [shape=Msquare, label="Not merged", stop="$merge.output"]
   // A role's hand whose role keeps its merge off (a Release Captain's, by design): the role merges the change itself.
   // Not a stop: the server records that merge and completes the run at Live once deploys carry it (deployCarries.ts).
@@ -197,6 +200,7 @@ digraph change {
   decide -> merge
   decide -> brief   [condition="outcome = failure and decide.exit = revise", label="revise"]
   decide -> dropped [condition="outcome = failure and decide.exit = dropped", label="dropped"]
+  decide -> unasked [condition="outcome = failure and decide.exit != revise and decide.exit != dropped", label="nobody asked"]
   landed -> deploy
   deploy -> exit
   // A repository that ships straight to main: its check, the review, its ship command, then Deploy.

@@ -43,7 +43,7 @@ describe("a variant line", () => {
           graph [extends="live.cast", goal="Trial: $task_title"]
           investigate [max_visits=3]
           review [prompt="@trial/review.md"]
-          card [shape=hexagon]
+          card [shape=hexagon, asker=review]
           push [removed]
           review -> card [condition="outcome = success"]
           review -> build
@@ -275,8 +275,9 @@ describe("variant edits on the shipped change flow", () => {
     expect(g.nodes.get("review")!.prompt).toBe(`${reviewPrompt.replace(/\s+$/, "")}\n\nAlso check X.`);
     const t = 'change_files touches \\"landing/**, backend/src/routes/**\\"';
     const written = handWritten((s) => {
-      s = swap(s, `  decide [flow="decide", answerer="review", asks_if="it edits CI", question="$ci_card.output"]\n`, `  lint [label="Lint", shape=parallelogram, script="bun run lint"]\n  e2e [label="E2E", shape=parallelogram, script="bun run e2e"]\n`);
+      s = swap(s, `  decide [flow="decide", asks_if="it edits CI", why="$ci_card.output"]\n`, `  lint [label="Lint", shape=parallelogram, script="bun run lint"]\n  e2e [label="E2E", shape=parallelogram, script="bun run e2e"]\n`);
       s = swap(s, `  dropped   [shape=Msquare, label="Dropped", stop="$stop_reason"]\n`, "");
+      s = swap(s, `  unasked   [shape=Msquare, label="Nobody asked", machine=true, whole_stop=true, stop="$stop_reason"]\n`, "");
       s = swap(s, `  pr -> checks [condition="outcome = success"]\n`, `  pr -> lint [condition="outcome = success"]\n`);
       // PR has no way back of its own, so a failed lint or e2e goes where the backbone's graph [fix="brief"] names.
       s = swap(s, "  moved -> pr\n", `  moved -> pr
@@ -294,7 +295,7 @@ describe("variant edits on the shipped change flow", () => {
     // By hand, Review's prompt is its own text with the guidance after it.
     expect(graphHash(g)).toBe(graphHash(withStationPrompt(written, "review", `${reviewPrompt.replace(/\s+$/, "")}\n\nAlso check X.`)));
     expect(g.nodes.has("decide")).toBe(false);
-    expect(g.pruned).toEqual(["decide", "dropped"]);
+    expect(g.pruned).toEqual(["decide", "dropped", "unasked"]);
     expect(g.edits).toEqual([
       { op: "guide", station: "review", node: "review", text: "Also check X." },
       { op: "skip", station: "decide" },
@@ -334,22 +335,22 @@ describe("variant edits on a flow built from segments", () => {
   });
 });
 
-// A gate's answerer must still run: gating or skipping the station a person's question goes to is refused.
-describe("a gate's answerer", () => {
+// A gate's presenter must still run: gating or skipping the station a person's question goes to is refused.
+describe("a gate's presenter", () => {
   const read = files({
-    "/l/gated.cast": `digraph gated {\n  graph [takes="task,branch"]\n  start [shape=Mdiamond]\n  review [prompt="Review it."]\n  decide [shape=hexagon, answerer="review", prompt="Ship?"]\n  exit [shape=Msquare]\n  start -> review -> decide\n  decide -> exit [label="[S] Ship"]\n}`,
+    "/l/gated.cast": `digraph gated {\n  graph [takes="task,branch"]\n  start [shape=Mdiamond]\n  review [prompt="Review it."]\n  decide [shape=hexagon, asker="review", prompt="Ship?"]\n  exit [shape=Msquare]\n  start -> review -> decide\n  decide -> exit [label="[S] Ship"]\n}`,
   });
   const variantOf = (body: string) => parseWorkflowFile("/l/v.cast", { read: (p: string) => (p === "/l/v.cast" ? `digraph v {\n  graph [extends="gated.cast"]\n${body}\n}` : read(p)) });
 
-  test("a station another one names (Decide's answerer) cannot be gated on paths either", () => {
+  test("a station another one names (Decide's presenter) cannot be gated on paths either", () => {
     const g = variantOf(`  review [when="src/**"]`);
-    expect(validateWorkflow(g)).toEqual(['decide [answerer="review"] names review, and review runs only when the change touches src/**: point answerer at a station that always runs, or drop review\'s when=']);
+    expect(validateWorkflow(g)).toEqual(['decide [asker="review"] names review, and review runs only when the change touches src/**: point asker at a station that always runs, or drop review\'s when=']);
     expect(g.gated).toEqual({ review: ["src/**"] });
   });
 
-  test("skipping review leaves decide's answerer dangling, and validation says so", () => {
+  test("skipping review leaves decide's presenter dangling, and validation says so", () => {
     const g = variantOf(`  review [skip=true]`);
-    expect(validateWorkflow(g)).toContain('decide [answerer="review"] names review, and this flow skips review: point answerer at a station that stays, or stop skipping review');
+    expect(validateWorkflow(g)).toContain('decide [asker="review"] names review, and this flow skips review: point asker at a station that stays, or stop skipping review');
   });
 });
 
@@ -384,7 +385,7 @@ test("a variant of a variant keeps what the middle file gated and skipped; its e
   const g = parseWorkflowFile("/r/.codecast/flows/outer.cast", { read });
   expect(validateWorkflow(g)).toEqual([]);
   expect(g.gated).toEqual({ e2e: ["docs/"] });
-  expect(g.pruned).toEqual(["decide", "dropped"]);
+  expect(g.pruned).toEqual(["decide", "dropped", "unasked"]);
   expect(g.edits ?? []).toEqual([]);
   expect(g.nodes.get("e2e")!.script).toBe("bun run e2e --ci");
 });

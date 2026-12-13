@@ -116,16 +116,29 @@ describe("a person's gate placed after a station", () => {
   afterEach(() => { globalThis.fetch = origFetch; });
 
   test("offers going on and sending back, and each choice goes where it says", async () => {
-    const g = flow(GATE(), `ask [after="a", label="Ask", shape=hexagon, prompt="Ship it?"]`)();
+    // The station that presents the card stands in as a command here; a placed gate names it with asker=.
+    const g = flow(GATE(), `${step("ask_by")}\n  ask_by [after="a"]\n  ask [after="ask_by", label="Ask", shape=hexagon, asker="ask_by", prompt="Ship it?"]`)();
     expect(validateWorkflow(g)).toEqual([]);
     answers = ["N", "Y"];
     const opts = { cwd: dir, runId: `run-gate-${Date.now()}`, runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 } as RunOptions;
     expect(await runWorkflow(g, opts)).toBe("completed");
     expect(asked[0].map((c) => [c.key, c.target])).toEqual([["Y", "done"], ["N", "fix"]]);
     expect(g.edges.filter((e) => e.from === "ask").map((e) => e.label)).toEqual(["[Y] Go on :: Done", "[N] Send back :: Fix"]);
-    // Send back went to Fix, which went back to a, which asked again; Go on went to done.
-    expect(ran()).toEqual(["a", "fix", "a", "done"]);
+    // Send back went to Fix, which went back to a, which presented and asked again; Go on went to done.
+    expect(ran()).toEqual(["a", "ask_by", "fix", "a", "ask_by", "done"]);
   }, 30_000);
+
+  test("a placed gate that names no presenter is asked through one placed before it", () => {
+    const g = flow(GATE(), `ask [after="a", label="Ask", shape=hexagon, prompt="Ship it?"]`)();
+    expect(validateWorkflow(g)).toEqual([]);
+    const by = g.nodes.get("ask_present")!;
+    expect(g.nodes.get("ask")!.asker).toBe("ask_present");
+    expect(by.backend).toBe("session");
+    expect(by.prompt).toContain("Ship it?");
+    expect(g.edges.filter((e) => e.to === "ask_present").map((e) => e.from)).toEqual(["a"]);
+    expect(g.edges.filter((e) => e.from === "ask_present").map((e) => e.to)).toEqual(["ask"]);
+    expect(g.edges.filter((e) => e.from === "ask").map((e) => e.label)).toEqual(["[Y] Go on :: Done", "[N] Send back :: Fix"]);
+  });
 });
 
 describe("a station after one that routes on exit codes", () => {

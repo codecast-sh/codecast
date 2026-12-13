@@ -63,16 +63,19 @@ describe("line.cast template", () => {
       expect(fs.readFileSync(path.join(TEMPLATE_DIR, ref), "utf-8")).toBe(text);
     }
     // Every file under line/, change/, personal/, judge/, intent/, climb/ and prototype/ is shipped, and every shipped file is used.
-    for (const dir of ["line", "change", "personal", "judge", "intent", "climb", "prototype"]) {
+    for (const dir of ["line", "change", "personal", "judge", "intent", "climb", "prototype", "decide"]) {
       expect(fs.readdirSync(path.join(TEMPLATE_DIR, dir)).sort()).toEqual(Object.keys(LINE_TEMPLATE_FILES).filter((r) => r.startsWith(`${dir}/`)).map((r) => r.slice(dir.length + 1)).sort());
     }
     // The line's own files, the diagnosis graph it runs beside its causes (LL11), the change flows' briefs (flows.md FL4)
     // the blind judge's and the intent read's prompts, read as each segment run alone writes them, and the climb's stations (FL10).
-    const shipped = [graph, ...[JUDGE_REVIEW_GRAPH, "change", "personal", "judge", "intent", "climb", "prototype"].map((t) => parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES[t]))];
+    const shipped = [graph, ...[JUDGE_REVIEW_GRAPH, "change", "personal", "judge", "intent", "climb", "prototype", "decide"].map((t) => parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES[t]))];
     // A variant's guide is appended to the station it inherits, so a guide file is used where its words end the prompt.
     const guides = shipped.flatMap((g) => [...g.nodes.values()].map((n) => n.prompt ?? ""));
     const used = new Set(shipped.flatMap((g) => [...g.nodes.values()].flatMap((n) => [n.prompt, n.script])));
     for (const [ref, text] of Object.entries(LINE_TEMPLATE_FILES)) if (guides.some((p) => p.trimEnd().endsWith(text.trimEnd()))) used.add(text);
+    // The decide segment's presenter reads its `why` param, filled with the default when the segment runs alone.
+    const present = LINE_TEMPLATE_FILES["decide/present.md"];
+    if (guides.some((p) => p.trimEnd() === present.replace(/\$why\b/g, "$review_question").trimEnd())) used.add(present);
     // A partial (change/direct_return.md) is used where a used file takes it in with `@include`.
     const included = new Set(Object.entries(LINE_TEMPLATE_FILES).flatMap(([ref, text]) => [...text.matchAll(/^@include[ \t]+(\S+)[ \t]*$/gm)].map((m) => path.posix.normalize(path.posix.join(path.posix.dirname(ref), m[1])))));
     for (const [ref, text] of Object.entries(LINE_TEMPLATE_FILES)) expect({ ref, used: used.has(withTemplateIncludes(text, ref, LINE_TEMPLATE_FILES)) || included.has(ref) }).toEqual({ ref, used: true });
@@ -207,7 +210,7 @@ describe("line.cast template", () => {
     expect("stack" in payload).toBe(false);
     expect(payload.asker_session_id).toBe("sess-present");
     expect(payload.prompt).toBe("Should a session's title say what it worked on?");
-    expect(payload.doc_md).toBe("Every title the change wrote named the work.");
+    expect("doc_md" in payload).toBe(false);
     expect(payload.category).toBe("review");
     expect("card" in payload).toBe(false);
   });

@@ -419,16 +419,18 @@ describe("a change that edits CI", () => {
     expect(count(w.calls(), "flow pr")).toBe(2);
   }, 120_000);
 
-  test("a question typed at the approval card goes to the reviewer, and the card asks again", async () => {
-    const w = world({ ci: [CI_CHANGED], review: [SHIP, SHIP], gate: ["does this rename the deploy job?", "S"], merge: ["merged"] });
+  test("a question typed at the approval card goes to the presenter, and the card asks again", async () => {
+    // The reviewer pins ship; the presenter pins its report, once for the card and once after the question.
+    const PRESENTED = { question: "Ship the CI rename?", recommend: "ship", why: "it renames a job", card: true };
+    const w = world({ ci: [CI_CHANGED], review: [SHIP, PRESENTED, PRESENTED], gate: ["does this rename the deploy job?", "S"], merge: ["merged"] });
     const s = server(w);
     expect(await run(w)).toBe("completed");
-    // The reviewer's session hears the question, not the subject session, and no brief goes out.
-    expect(s.sent().filter((m) => String(m.body).includes("does this rename the deploy job?"))).toEqual([]);
-    const asked = s.spawned.filter((x) => String(x.prompt).includes("does this rename the deploy job?"));
-    expect(asked).toHaveLength(1);
-    expect(asked[0]).toMatchObject({ title: "Review · ct-9", review_for_task: "ct-9" });
-    expect(asked[0].prompt).toContain("The person's question at the card");
+    // The presenting session hears the question, not the subject session, and no brief goes out.
+    const presenter = s.spawned.find((x) => String(x.prompt).includes("The flow's reason for asking"));
+    expect(presenter).toBeDefined();
+    const asked = s.sent().filter((m) => String(m.body).includes("does this rename the deploy job?"));
+    expect(asked.map((m) => m.to)).toEqual(["conv_review_2"]);
+    expect(String(asked[0].body)).toContain("The person's question about your decision");
     expect(s.briefs()).toEqual([]);
     expect(w.calls()).toContain("flow merge");
   }, 120_000);

@@ -226,6 +226,7 @@ function buildGraph(raw: RawGraph): WorkflowGraph {
   if (a.join_policy) graph.join_policy = a.join_policy as string;
   if (a.stack) graph.stack = String(a.stack);
   if (a.on_failure === "stop") graph.on_failure = "stop";
+  if (a.machine_owner) graph.machine_owner = String(a.machine_owner).trim();
   if (a.serves) graph.serves = [...new Set(String(a.serves).split(/[\s,]+/).map((s) => s.trim().toLowerCase()).filter(Boolean))];
   if (a.kind === "segment" || a.kind === "line") graph.kind = a.kind;
   if (a.label) graph.label = String(a.label);
@@ -543,6 +544,13 @@ export function validateWorkflow(graph: WorkflowGraph): string[] {
     if (parent && parent.type !== "agent" && parent.type !== "prompt") errors.push(`${node.id} [subagent_of="${node.subagent_of}"]: only a session station's session starts subagents`);
     if (!node.prompt?.trim() && subagentName(node.id) !== PRESENTER_SUBAGENT) errors.push(`${node.id} [subagent_of="${node.subagent_of}"] has no prompt: write what the subagent does`);
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(subagentName(node.id).replace(/_/g, "-"))) errors.push(`${node.id}: a subagent's id is its name, in lowercase letters, digits and - or _`);
+  }
+
+  // A gate composes no card of its own: a session station presents it (presenter.md) and the gate adopts that card.
+  // (An asker= naming no station is refused with the other station references above.)
+  for (const node of graph.nodes.values()) {
+    if (node.type !== "human") continue;
+    if (!node.asker) errors.push(`gate ${node.id} names no asker=: a gate is asked through a presenting station, the session that writes and posts its card`);
   }
 
   // Check command nodes have scripts

@@ -17,10 +17,13 @@ describe("the change card's words come from the approving note", () => {
     expect(splitReviewNote("Q?\na --- b").body).toBe("a --- b");
   });
 
-  test("decide.cast asks the note's question and shows the rest", () => {
+  test("decide.cast hands the reviewer's question to its presenter and asks through that presenter's card", () => {
     const graph = parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES.decide);
-    const payload = gatePayload(graph.nodes.get("decide")!, graph, { review_question: "Ship the fix that tags Sam again?", review_body: "His reminders tag him again." });
-    expect(payload.prompt.split("\n")[0]).toBe("Ship the fix that tags Sam again?");
-    expect(payload.doc_md).toBe("His reminders tag him again.");
+    expect(graph.nodes.get("decide")!.asker).toBe("present");
+    const payload = gatePayload(graph.nodes.get("decide")!, graph, { "present.json": JSON.stringify({ question: "Ship the fix that tags Sam again?" }), "present.session_id": "sess-present" });
+    expect(payload.prompt).toBe("Ship the fix that tags Sam again?");
+    expect(payload.asker).toBe("present");
+    expect(payload.asker_session_id).toBe("sess-present");
+    expect("doc_md" in payload).toBe(false);
   });
 });

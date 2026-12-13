@@ -85,7 +85,7 @@ export const graphIn = (root: string) => parseWorkflowSource(`digraph change {
   start [shape=Mdiamond]
   check [flow="tcheck"]
   fix_check [label="Fix check", backend=subject, max_visits=3, prompt="Check failed on $task_id.\\n\\n$stop_reason"]
-  decide [label="Decide", shape=hexagon, prompt="Ship it?"]
+  decide [label="Decide", shape=hexagon, asker=check, prompt="Ship it?"]
   exit [shape=Msquare, label="Done"]
   start -> check
   check -> decide
