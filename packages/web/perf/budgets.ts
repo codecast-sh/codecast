@@ -418,7 +418,8 @@ await test("priorities-filter", "picking a person in the Filter menu renders and
       // The owner's hover actions on the rows that stay (was 1,176).
       // pl-1199: flat item lines with their "N done" folds (was 1,181).
       // ct-109787: a session line's ⋯ and its spacer are gone (was 1,297).
-      priorities: 8, domNodes: 1195,
+      // ct-109788: no face on a row while one person is picked (was 1,195).
+      priorities: 8, domNodes: 1183,
       // The list renders for the pref and again for the address (as for a
       // chip); the eight rows that stay keep every prop.
       rendered: { PrioritiesView: 2, PriorityBlock: 0, ItemRow: 0, DayStrip: 0 },

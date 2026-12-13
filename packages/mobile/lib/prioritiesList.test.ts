@@ -66,29 +66,19 @@ describe("a priority's items", () => {
     expect(m.done.map((i) => i.short_id)).toEqual(['d', 'ct-3']);
   });
 
-  it('the list draws the first five open ones and "N more"; the screen draws them all; low and done ones fold apart', () => {
+  it('the list draws every open one, best first: the critical path is never cut; low and done ones fold apart', () => {
     const extra = [sess('x', 'working'), task('ct-8', 'open', { priority: 'low', critical: false })];
     const m = model(row({ items: [...ITEMS, ...extra] }), ['conv-a']);
-    const listed = itemFold(m, 5);
-    expect(listed.shown.map((i) => i.short_id)).toEqual(['a', 'w', 'x', 'b', 'pl-60']);
-    expect([listed.more, listed.low.length, listed.done.length, listed.cut, listed.empty]).toEqual([1, 2, 2, false, null]);
-    const screen = itemFold(m);
-    expect([screen.shown.length, screen.more, screen.low.length, screen.done.length]).toEqual([6, 0, 2, 2]);
-  });
-
-  it('the list never cuts a session that needs you: every one shows, then the rest fill to five', () => {
-    const asking = Array.from({ length: 6 }, (_, i) => `conv-n${i}`);
-    const items = [...asking.map((_, i) => sess(`n${i}`, 'needs_you')), sess('x', 'working'), task('ct-8', 'open')];
-    const listed = itemFold(model(row({ items }), asking), 5);
-    expect(listed.shown.map((i) => i.short_id).sort()).toEqual(asking.map((c) => c.slice(5)).sort());
-    expect(listed.more).toBe(2);
+    const listed = itemFold(m);
+    expect(listed.open.map((i) => i.short_id)).toEqual(['a', 'w', 'x', 'b', 'pl-60', 'ct-1']);
+    expect([listed.low.length, listed.done.length, listed.cut, listed.empty]).toEqual([2, 2, false, null]);
   });
 
   it('the fold line reads "N done, M low priority", each count its own press; a zero one is left out', () => {
     const m = model(row({ items: [...ITEMS, task('ct-8', 'open', { priority: 'low', critical: false })] }));
-    expect(foldCounts(itemFold(m, 5))).toEqual([{ key: 'done', label: '2 done' }, { key: 'low', label: '2 low priority' }]);
-    expect(foldCounts(itemFold(model(row({ items: [sess('w', 'working'), task('ct-3', 'done')] })), 5))).toEqual([{ key: 'done', label: '1 done' }]);
-    expect(foldCounts(itemFold(model(row({ items: [task('ct-2', 'open', { priority: 'medium', critical: false })] })), 5))).toEqual([{ key: 'low', label: '1 low priority' }]);
+    expect(foldCounts(itemFold(m))).toEqual([{ key: 'done', label: '2 done' }, { key: 'low', label: '2 low priority' }]);
+    expect(foldCounts(itemFold(model(row({ items: [sess('w', 'working'), task('ct-3', 'done')] }))))).toEqual([{ key: 'done', label: '1 done' }]);
+    expect(foldCounts(itemFold(model(row({ items: [task('ct-2', 'open', { priority: 'medium', critical: false })] }))))).toEqual([{ key: 'low', label: '1 low priority' }]);
   });
 
   it('a session is never folded as low priority, even standing for a non-critical task', () => {
@@ -97,13 +87,13 @@ describe("a priority's items", () => {
   });
 
   it('a row with only low-priority tasks is not empty', () => {
-    expect(itemFold(model(row({ items: [task('ct-2', 'open', { priority: 'medium', critical: false })] })), 5).empty).toBeNull();
+    expect(itemFold(model(row({ items: [task('ct-2', 'open', { priority: 'medium', critical: false })] }))).empty).toBeNull();
   });
 
   it('a row the list read only in part says its screen has the rest; with nothing read, that its items are there', () => {
-    expect(itemFold(model(row({ items_cut: true })), 5).cut).toBe(true);
-    expect(itemFold(model(row({ items: [], items_partial: true })), 5).empty).toBe('on_page');
-    expect(itemFold(model(row({ items: [] })), 5).empty).toBe('nothing');
+    expect(itemFold(model(row({ items_cut: true }))).cut).toBe(true);
+    expect(itemFold(model(row({ items: [], items_partial: true }))).empty).toBe('on_page');
+    expect(itemFold(model(row({ items: [] }))).empty).toBe('nothing');
   });
 
   it('a task a session stands for is that session\'s line, with no task id: only its age', () => {

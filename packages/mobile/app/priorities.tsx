@@ -5,9 +5,8 @@
 // Filter, Group and Sort faces, Search and View options
 // (components/priorities/PrioritiesToolbar). Each priority has its
 // whole title, wrapping when it does not fit (no day strip: a phone's width goes to the title), and
-// its ⋯, then its first few open items (its sessions, plans and critical
-// tasks, best first: components/priorities/Items), "N more" to its screen,
-// and one fold line, "4 done, 6 low priority". Each item line opens its
+// its ⋯, then every open item (its sessions, plans and critical tasks, best
+// first: components/priorities/Items), and one fold line, "4 done, 6 low priority". Each item line opens its
 // native screen.
 // Each group ends in its "Sleeping n" fold (snoozed, each saying when it
 // wakes; it wakes on time, hooks/usePriorityList) and its "Stashed n" fold
@@ -40,9 +39,9 @@ import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { useActiveWorkspaceKey } from '@codecast/web/hooks/useWorkspaceCollection';
 import { linkedSessionIds, usePriorityLiveStates } from '@codecast/web/hooks/usePriorityModels';
-import { LIST_DAYS, LIST_ITEMS, buildModels, lastDays, type PriorityModel } from '@codecast/web/lib/priorityList';
+import { LIST_DAYS, buildModels, lastDays, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { nextPassLabel } from '@codecast/web/lib/priorities';
-import { buildSections, pageControls, sectionItems, visibleCount, type SectionItem } from '@codecast/web/lib/prioritySections';
+import { buildSections, pageControls, sectionItems, showsFaces, visibleCount, type SectionItem } from '@codecast/web/lib/prioritySections';
 import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, kindsOfModels, pageRows, peopleOf } from '@codecast/web/lib/priorityFilters';
 import { completedTimeline } from '@codecast/web/lib/priorityTimeline';
 import { activeUnder, helpingOn, visibleItems } from '@codecast/web/lib/priorityGlance';
@@ -142,7 +141,8 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
   const narrowed = hasFilters(filters) || pageWorkspaces.some((w) => off.includes(w));
   const controls = useMemo(() => pageControls(rows, { ...opts, workspaceCounts: narrowed ? counts.workspaces : undefined }), [rows, opts, narrowed, counts.workspaces]);
   const sections = useMemo(() => buildSections(rows, { ...opts, groupBy: view.groupBy, filters, sort, kindsOf: sectionKinds }), [rows, opts, view.groupBy, filters, sort, sectionKinds]);
-  const items = useMemo(() => sectionItems(sections, { headings: controls.showSectionHeadings, people: controls.showGroupBy }), [sections, controls]);
+  const faces = showsFaces(controls, filters);
+  const items = useMemo(() => sectionItems(sections, { headings: controls.showSectionHeadings, people: faces }), [sections, controls.showSectionHeadings, faces]);
   // The Completed timeline under the sections: every facet but status applies, and a status filter shows it only with Completed.
   const timeline = useMemo(() => completedTimeline(rows, filters, hidden, sectionKinds, now), [rows, filters, hidden, sectionKinds, now]);
   const folds = usePriorityFolds(view.collapsed, useCallback((collapsed: string[]) => setView({ collapsed }), [setView]), items);
@@ -166,8 +166,8 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
     if (!next.delete(key)) next.add(key);
     return next;
   });
-  // Workspace grouping puts the owner's face after each rank, folded rows' too.
-  const foldFace = sections.groupBy === 'workspace' || sections.groupBy === 'none';
+  // Workspace grouping puts the owner's face after each rank, folded rows' too, when the page shows more than one person.
+  const foldFace = faces && (sections.groupBy === 'workspace' || sections.groupBy === 'none');
   const item = (i: SectionItem, index: number) => {
     if (i.kind === 'row') return block(i.row, !!i.face);
     if (i.kind === 'heading') {
@@ -231,7 +231,7 @@ function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: 
               now={now}
               own={ownOf}
               compact={view.compact}
-              faces={controls.showGroupBy}
+              faces={faces}
               workspaces={controls.showSectionHeadings}
               workspaceNames={workspaceNames}
             />
@@ -316,7 +316,7 @@ const PriorityBlock = memo(function PriorityBlock({ model, now, own, compact, fa
       )}
       {!compact && (
         <RNView style={styles.items}>
-          <ItemList model={model} now={now} own={own} limit={LIST_ITEMS} />
+          <ItemList model={model} now={now} own={own} />
         </RNView>
       )}
     </RNView>
