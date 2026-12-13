@@ -25,7 +25,7 @@ import { Text as RNText, TextInput } from '@/components/Themed';
 import { CHROME_FONT_CAP, mixHex, themedStyles, useTheme } from '@/constants/Theme';
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from '@codecast/web/lib/prioritySections';
-import { GROUP_SHORT, SORT_LABEL, SORT_SHORT, filterTerms, type FacetCounts, type FilterPerson, type ItemFacet, type PrioritySort } from '@codecast/web/lib/priorityFilters';
+import { GROUP_SHORT, SORT_LABEL, SORT_SHORT, filterTerms, ownOnly, type FacetCounts, type FilterPerson, type ItemFacet, type PrioritySort, type StatusFacet } from '@codecast/web/lib/priorityFilters';
 import { workspaceMarkOf } from '@codecast/web/store/priorityOrder';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import type { PrioritiesViewPatch, PrioritiesViewPrefs, PriorityFiltersState } from '@/hooks/usePriorityList';
@@ -115,8 +115,8 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   const closeSearch = useCallback(() => setSearching(false), []);
   // The picker sheet up now, so its face reads as open beneath it.
   const sheet = usePopups((s) => shownPopup(s)?.title);
-  const terms = filterTerms({ q: filtering.text, filters, people, off, workspaces: controls.workspaces });
-  const clear = () => set(CLEAR_ALL_FILTERS);
+  const terms = filterTerms({ q: filtering.text, filters, people, off, workspaces: controls.workspaces, own: filtering.own });
+  const clear = () => set(ownOnly(filters, filtering.own) ? { ...CLEAR_ALL_FILTERS, people: filters.people } : CLEAR_ALL_FILTERS);
   const words = useFaceWords(terms, groupBy, sort, controls.showGroupBy);
   const pickGroupBy = () => showActionSheet('Group by', groupBySheet(controls.groupByOptions, groupBy, (g) => onChange({ group_by: g })));
   const pickSort = () => showActionSheet('Sort', sortSheet(sort, (s) => set({ sort: s })));
@@ -323,9 +323,17 @@ const ITEM_MARK: Record<ItemFacet, ReactNode> = {
   unstarted: <TaskStatusMark status="open" size={13} />,
 };
 
+/** Each status as the page draws it (web's STATUS_MARK): an active priority's orange rank square, the timeline's check, the folds' session marks. */
+function StatusMark({ status }: { status: StatusFacet }) {
+  const Theme = useTheme();
+  if (status === 'active') return <RNView style={{ width: 10, height: 10, borderRadius: 2, backgroundColor: Theme.orange }} />;
+  if (status === 'completed') return <Feather name="check" size={13} color={Theme.green} />;
+  return <SessionStatusMark status={status === 'set_aside' ? 'stashed' : 'idle'} size={13} />;
+}
+
 /**
- * Filter (web's FilterMenu) as a sheet: Person, Workspace, Status, Items
- * and More, checkbox rows with each option's count on the right
+ * Filter (web's FilterMenu) as a sheet: Workspace, Status, Items, More
+ * and Person, checkbox rows with each option's count on the right
  * (lib/prioritiesList filterSheetSections). It stays up while several are
  * picked; Clear all and Done at its head.
  */
@@ -369,6 +377,8 @@ function FilterRow({ row, onPress }: { row: FilterSheetRow; onPress: () => void 
   const mark = !m ? null
     : 'person' in m ? <OwnerFace row={{ owner: m.person.name, owner_image: m.person.image, mine: m.person.mine }} size={18} />
     : 'workspace' in m ? <WorkspaceMark workspace={m.workspace} size={14} />
+    : 'status' in m ? <StatusMark status={m.status} />
+    : 'more' in m ? <Feather name={m.more === 'plan' ? 'map' : 'flag'} size={13} color={m.more === 'plan' ? Theme.violet : Theme.orange} />
     : ITEM_MARK[m.item];
   return (
     <TouchableOpacity

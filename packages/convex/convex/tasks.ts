@@ -6,6 +6,7 @@ import { verifyApiToken } from "./apiTokens";
 import { patchTask } from "./lib/taskWrite";
 import { projectFromPlan } from "./lib/planFiling";
 import { resolveActor, roleOfConversation } from "./lib/actor";
+import { agentPriorityNote } from "./lib/agentPriority";
 import { allRolesInBoundary, liveRoleByHandle, roleByHandleForRead } from "./lib/orgAccess";
 import { taskWork } from "./lib/orgOwnership";
 import { ownerOf } from "@codecast/shared/contracts/orgLead";
@@ -1158,6 +1159,8 @@ export const create = mutation({
     task_type: v.optional(v.string()),
     status: v.optional(v.string()),
     priority: v.optional(v.string()),
+    // `--because`: why an agent files it high or urgent (lib/agentPriority).
+    priority_reason: v.optional(v.string()),
     project_id: v.optional(v.string()),
     parent_id: v.optional(v.string()),
     assignee: v.optional(v.string()),
@@ -1283,6 +1286,8 @@ export const create = mutation({
     // or meeting origin, or an explicit promotion to the human board. An
     // agent's own work task enrolls its owner as an agent act.
     const createdHuman = isHumanOrigin({ source: args.source || "human" }) || !!args.promoted;
+    // Refused before anything is written: an agent's high or urgent needs its why.
+    const priorityNote = agentPriorityNote({ agent: !isHumanOrigin({ source: args.source || "human" }), to: args.priority || "medium", reason: args.priority_reason });
     const boundary = boundaryOfWorkspace(db.workspace);
     const resolvedAssignee = args.assignee
       ? await resolveAssigneeStr(ctx, args.assignee, auth.userId, boundary)
@@ -1361,6 +1366,10 @@ export const create = mutation({
       await patchDepMirror(ctx, auth.userId, { short_id, workspace: db.workspace }, dep, "blocks", "add");
     }
     if (found_during) await recordTaskChange(ctx, id, { user_id: auth.userId, actor_type: originConv ? "agent" : "user", conversation_id: created_from_conversation }, [["found_during", "", found_during]], now);
+    if (priorityNote) {
+      const actor = await resolveActor(ctx, auth.userId, originConv);
+      await insertTaskComment(ctx, id, { author: actor.name || "unknown", text: priorityNote, comment_type: "note", conversation_id: created_from_conversation }, auth.userId);
+    }
     const waits = await addWaitsAtCreate(ctx, auth.userId, short_id, args);
     if (underPriority) await linkTaskUnder(ctx, underPriority, { short_id });
 
@@ -2110,6 +2119,8 @@ export const update = mutation({
     // Team status id refining the category; "" clears back to the default.
     status_id: v.optional(v.string()),
     priority: v.optional(v.string()),
+    // `--because`: why an agent raises it to high or urgent (lib/agentPriority).
+    priority_reason: v.optional(v.string()),
     title: v.optional(v.string()),
     description: v.optional(v.string()),
     assignee: v.optional(v.string()),
@@ -2180,6 +2191,10 @@ export const update = mutation({
     // resolveSessionConversation).
     const conv = args.conversation_id
       ? await resolveSessionConversation(ctx, auth.userId, args.conversation_id)
+      : null;
+    // A session raising it to high or urgent says why (lib/agentPriority), before anything is written.
+    const priorityNote = args.priority
+      ? agentPriorityNote({ agent: !!args.conversation_id, from: task.priority, to: args.priority, reason: args.priority_reason })
       : null;
     // A session handing off a task held by a decision (L5): the evidence is
     // recorded and the task stays at its station, where the person's answer
@@ -2449,6 +2464,7 @@ export const update = mutation({
     await recordTaskChange(ctx, task._id, changedBy, trackFields, now);
 
     await patchTask(ctx, task, updates);
+    if (priorityNote) await insertTaskComment(ctx, task._id, { author: actor.name || "unknown", text: priorityNote, comment_type: "note", conversation_id: conv?._id }, auth.userId);
     await schedulePushKeptTask(ctx, task, updates);
     if (hold) await noteMovedPastHold(ctx, task, hold, nextStatus ?? task.status, actor.name || "unknown", auth.userId);
     if (conv && releasedOwners.length) {

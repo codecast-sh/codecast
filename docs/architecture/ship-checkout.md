@@ -141,7 +141,24 @@ them, and that state used to block every Convex deploy from the tree.
 A level is all or nothing: one file changed here and upstream without a
 clean three-way merge holds the whole checkout where it is, because moving
 HEAD past a file still at its old base's content is the stale copy above.
-The writer of that file is the one who can unblock it. Once the level has
+The writer of that file is the one who can unblock it.
+
+A change the change flow froze from this checkout's edits lands from its own
+worktree and leaves those edits here. So Land levels the checkout right after
+its push (`levelAfterLand`, `cast ship land`), while the session that wrote
+them is still awake. Before it does, each file of the change whose disk still
+holds exactly the frozen blob gets that blob recorded as its base in
+`.git/codecast/level-bases.json` (`land/levelBases.ts`). A level then merges
+the file from the frozen blob rather than HEAD's: the disk equals the base,
+so main's rebased copy of the edit is written, where a merge from HEAD's
+content conflicted whenever main had also moved nearby (the Nov 26 freeze
+that held a checkout 723 commits behind for 16 days). A file whose disk is
+anything else keeps HEAD's base, so a base is never a guess, and a file put
+back to HEAD's content takes main's version whatever its base. A base applies
+only once the level's target holds the commit that landed, and is dropped
+when the checkout reaches it. When another file holds the level at Land, Land
+logs it and the record waits for the sweep, which uses it once that file is
+settled; the writers of the holding file hear through the asks below. Once the level has
 refused on the same files for 30 minutes (`LEVEL_STUCK_FILE_MS`), the
 checkout report asks for help (`land/checkoutReport.ts`, `tellWriters`). It
 groups the conflicting files by the session that wrote each last, as the
@@ -184,6 +201,20 @@ deliver to are kept in the daemon's `checkout-state.json`, so a
 restart neither forgets nor asks again. Merge files already made against the
 same upstream commit are left as they are, since the writer may be resolving
 one.
+
+Writers are often finished sessions, and a finding can sit unread, so a level
+held for an hour (`LEVEL_OWNER_MS`) also reaches the checkout's person: one
+card per episode (`askOwner` in `land/checkoutReport.ts`), posted through
+`/cli/decide` on the session that last wrote a held file, else the newest
+session with work in the checkout. It says only what the episode's record
+shows: the held files, and which of them their writers were asked about. Its
+Yes runs `cast spawn -C <checkout>` on that session's machine, an agent
+briefed (`ownerBrief`) to take main's version of an edit already on main, ask
+a writer still working to settle its own file, and save any other edit as a
+patch under `<git common dir>/codecast/saved/` before writing main's version
+over it, never moving the checkout (no switch, checkout, stash, reset, commit
+or add), then to run `cast land level` until it levels. A post that fails is
+tried again after 1, 2, 4 ... minutes.
 
 Known limit: a teammate's session gets no brief. The server delivers this
 machine's messages only to its own user's conversations, so such a writer
