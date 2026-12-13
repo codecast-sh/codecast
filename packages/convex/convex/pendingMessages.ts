@@ -27,7 +27,7 @@ import { clearViewerTriageOnSend, hideViewerClosesOnWake, isTeamOwnedConversatio
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
 import { runLocalCommand } from "./localFirstCommands";
-import { composerChannel, insertEnqueuedPendingMessage, putAheadOfMachineRows, releaseQueuedRows, reviveConversationOnDelivery, UNOWNED_TARGET_DEVICE } from "./pendingMessageWrites";
+import { composerChannel, insertEnqueuedPendingMessage, putAheadOfMachineRows, isAlreadyRepended, releaseQueuedRows, reviveConversationOnDelivery, UNOWNED_TARGET_DEVICE } from "./pendingMessageWrites";
 import { answeredThreadStateFields, formatUserMessage, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, sessionMessageIntentOf, trustedAgentStatus, restoreFrameTags, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
 import { autoRecoveryEnabled, listOnlineDevices } from "./ccAccountsShared";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
@@ -2244,12 +2244,6 @@ export function planStuckMessageHeal(
   return { kind: "skip" };
 }
 
-/** A pending row a repend (retry count 0, no hold) would write back unchanged. */
-function isAlreadyRepended(msg: { status: string; retry_count?: number; delivered_at?: number; paste_verified_at?: number; delivery_disposition_reason?: string; delivery_hold_screen?: string }): boolean {
-  return msg.status === "pending" && (msg.retry_count ?? 0) === 0 && msg.delivered_at === undefined
-    && msg.paste_verified_at === undefined && msg.delivery_disposition_reason === undefined && msg.delivery_hold_screen === undefined;
-}
-
 async function failUnconfirmed(ctx: { db: any }, msg: any): Promise<void> {
   await ctx.db.patch(msg._id, { status: "failed" as const, delivery_disposition_reason: UNCONFIRMED_DELIVERY_REASON });
   await clearHasPendingIfQuiet(ctx, msg.conversation_id);
@@ -2709,16 +2703,9 @@ export async function healAndNotifyStuckMessages(ctx: { db: any; scheduler?: Wak
       }
       const action = planStuckMessageHeal(msg, now);
       if (action.kind === "skip") continue;
-      // A row already in the state a repend writes gains nothing from the
-      // write: the daemon's query answers the same, so it is not woken. The
-      // write only bumped the row and fanned a sync row out to every reader,
-      // about 240 rows a minute on prod, racing syncOutbox:drain (2026-12-09).
-      // The conversation flag is the part that can still be wrong.
+      // Rewriting an already-repended row only fans out a sync row (~240/min on prod, 2026-12-09); fix its flag.
       if (action.kind === "repend" && isAlreadyRepended(msg)) {
-        if (!pendingFlag.get(conversationId)) {
-          acted.add(msg._id);
-          reflag.add(msg.conversation_id);
-        }
+        if (!pendingFlag.get(conversationId)) { acted.add(msg._id); reflag.add(msg.conversation_id); }
         continue;
       }
       acted.add(msg._id);
