@@ -42,6 +42,7 @@ import {
   wakeShepherd,
   ensureShepherdTask,
   scheduleMergeStateRefreshes,
+  scheduleBaseSweep,
 } from "./prShepherd";
 import {
   type CheckEntry,
@@ -207,19 +208,6 @@ async function prsForSha(
     .withIndex("by_repository_head", (q: any) => q.eq("repository", repository).eq("head_sha", headSha))
     .collect();
   return atHead.filter((pr) => pr.state === "open");
-}
-
-/**
- * The open pull requests of a repository. A busy repository has thousands of
- * closed PRs with their files and commits on the row: reading all of them cost
- * every check_run delivery ~20 MB, and the wide read set made concurrent
- * deliveries conflict with each other and with any PR write in the repository.
- */
-async function openPRsInRepository(ctx: { db: any }, repository: string): Promise<Doc<"pull_requests">[]> {
-  return await ctx.db
-    .query("pull_requests")
-    .withIndex("by_repository_state", (q: any) => q.eq("repository", repository).eq("state", "open"))
-    .collect();
 }
 
 /**
@@ -1371,10 +1359,21 @@ const CI_DRAIN_BATCH = 50;
 // schedules another.
 const CI_DRAIN_STALE_MS = 2 * 60 * 1000;
 
-function pendingCiEvents(ctx: { db: any }, repository: string) {
+/**
+ * A repository's undrained CI deliveries, optionally only those created before
+ * `before`. A read range that runs to the end of the queue takes in every
+ * delivery inserted while the drain runs, so in a CI storm most drains
+ * conflicted with storeWebhookEvent and retried up to five times (~10k
+ * retries in 6h, 2026-12-11). A pass that reads only what existed when it
+ * began leaves later deliveries to the next pass.
+ */
+function pendingCiEvents(ctx: { db: any }, repository: string, before?: number) {
   return ctx.db
     .query("github_webhook_events")
-    .withIndex("by_ci_pending", (q: any) => q.eq("ci_repository", repository).eq("processed", false));
+    .withIndex("by_ci_pending", (q: any) => {
+      const pending = q.eq("ci_repository", repository).eq("processed", false);
+      return before === undefined ? pending : pending.lt("_creationTime", before);
+    });
 }
 
 const ciDrainKey = (repository: string) => `ci:${repository}`;
@@ -1390,7 +1389,21 @@ function parsePayload(event: Doc<"github_webhook_events">): any {
 export const drainCiEvents = internalMutation({
   args: { repository: v.string() },
   handler: async (ctx, args) => {
-    const events: Doc<"github_webhook_events">[] = await pendingCiEvents(ctx, args.repository).take(CI_DRAIN_BATCH);
+    // The 1 ms covers deliveries stamped in the same millisecond as this pass.
+    const events: Doc<"github_webhook_events">[] = await pendingCiEvents(ctx, args.repository, Date.now() + 1).take(CI_DRAIN_BATCH);
+    if (events.length === 0) {
+      // Release only after reading the whole queue: a delivery that arrived
+      // during the last pass saw the claim and scheduled nothing, so it is
+      // drained here, and one inserted while this pass runs conflicts with
+      // this read and retries it.
+      if (await pendingCiEvents(ctx, args.repository).first()) {
+        await ctx.scheduler.runAfter(0, internal.githubWebhooks.drainCiEvents, { repository: args.repository });
+        await renewDrain(ctx, ciDrainKey(args.repository));
+      } else {
+        await releaseDrain(ctx, ciDrainKey(args.repository));
+      }
+      return { events: 0, prs: 0, settled: 0, failed: [] as string[] };
+    }
     // A patch rewrites the whole row, and the row is mostly its payload (~16 KB
     // a delivery). Nothing reads a drained payload again (the row stays for
     // delivery_id dedupe until the prune), so it goes in the same write. Keeping
@@ -1431,12 +1444,12 @@ export const drainCiEvents = internalMutation({
     for (const payload of of("check_suite")) await attempt("check_suite", () => applyCheckSuite(ctx, payload, settled));
 
     await scheduleMergeStateRefreshes(ctx, [...settled], CHECK_MERGE_STATE_DELAY_MS);
-    if (events.length === CI_DRAIN_BATCH) {
-      await ctx.scheduler.runAfter(0, internal.githubWebhooks.drainCiEvents, { repository: args.repository });
-      await renewDrain(ctx, ciDrainKey(args.repository));
-    } else {
-      await releaseDrain(ctx, ciDrainKey(args.repository));
-    }
+    // A pass that drained anything keeps the claim and looks again: right away
+    // after a full batch, else after the burst window so later deliveries fold
+    // into one more pass. Only an empty pass releases (above).
+    const next = events.length === CI_DRAIN_BATCH ? 0 : CI_DRAIN_DELAY_MS;
+    await ctx.scheduler.runAfter(next, internal.githubWebhooks.drainCiEvents, { repository: args.repository });
+    await renewDrain(ctx, ciDrainKey(args.repository));
     return { events: events.length, prs: byPr.size, settled: settled.size, failed };
   },
 });
@@ -1775,9 +1788,8 @@ export const processPushEvent = internalMutation({
     // behind, and GitHub says nothing about that. Ask again shortly.
     // A sweep stands down when a later push has moved the branch by the time it
     // runs (prShepherd SweepBase), so pushes inside the delay share one sweep.
-    const behind = (await openPRsInRepository(ctx, repository)).filter((pr) => pr.base_ref === branch);
-    const pushed: string | undefined = payload.after ?? commits[commits.length - 1]?.id;
-    await scheduleMergeStateRefreshes(ctx, behind.map((pr) => pr._id), BASE_PUSH_SWEEP_DELAY_MS, pushed ? { branch, sha: pushed } : undefined);
+    const pushed: string = payload.after ?? commits[commits.length - 1].id;
+    await scheduleBaseSweep(ctx, repository, { branch, sha: pushed }, BASE_PUSH_SWEEP_DELAY_MS);
 
     return { success: true, commits_created: created };
   },
