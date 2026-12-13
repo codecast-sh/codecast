@@ -489,7 +489,7 @@ function redactionChunks(v: string): string[] {
  *  that may hold its token (storagePieces). A key or a file piece too long to
  *  match whole goes in as redactionChunks. Usernames and urls are not secret. */
 /** Bump whenever redactionValuesOf would return different values for the same secret: it is part of the redaction feed's version, so every daemon refetches instead of keeping values the old rules produced. */
-export const REDACTION_RULES_VERSION = 2;
+export const REDACTION_RULES_VERSION = 3;
 
 export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): string[] {
   const out: string[] = [];
@@ -538,6 +538,25 @@ const FILE_PIECE_MIN = 16;
 /** A dotenv value is a credential at any length the daemon's floors accept (knownValueRedaction MIN_LENGTH). */
 const DOTENV_VALUE_MIN = 8;
 
+/** Each word of a name for a personal detail, not a credential: whose card, where they live, a note about it. */
+const PERSONAL_DETAIL_WORD_RE = /^(?:(?:first|last|full|holder|card(?:holder)?)?name|holder|address\d*|street|city|state|zip(?:code)?|postal(?:code)?|country|note|notes|memo|comment|description|label|title|limit|email|phone)$/i;
+
+/**
+ * Words separated by spaces under a name for a personal detail: a
+ * cardholder's name, a street address, a note. Such a value is printed in
+ * ordinary text everywhere (a card file's `name=` blanked its owner's name
+ * out of every transcript), so it is no redaction target. Any other name
+ * keeps a spaced value, since a recovery phrase or a passphrase is spaced
+ * too (MNEMONIC=, SEED_PHRASE=); so do digit groups (a spaced card number).
+ */
+const isPersonalProse = (name: string, value: string) => {
+  const v = value.trim();
+  if (!/\s/.test(v) || /^[\d\s-]+$/.test(v)) return false;
+  const words = name.replace(/([a-z])([A-Z])/g, "$1_$2").split(/[_.\-]+/).filter(Boolean);
+  const qualifier = (w: string) => /^(?:card|cardholder|billing|shipping|home|mailing|work|line\d*)$/i.test(w);
+  return words.some((w) => PERSONAL_DETAIL_WORD_RE.test(w)) && words.every((w) => PERSONAL_DETAIL_WORD_RE.test(w) || qualifier(w));
+};
+
 /** A YAML `key: value` line (a list item's too). */
 const YAML_PAIR_RE = /^\s*(?:-\s+)?([\w.-]+)\s*:\s+(.+)$/;
 /** The value after a .netrc `password` or `account` keyword, wherever it sits on the line. */
@@ -578,7 +597,8 @@ function filePieces(content: string): string[] {
     for (const line of text.split(/\r?\n/)) {
       const env = parseDotenvLine(line);
       if (env) {
-        keep(env[1], isCredentialName(env[0]) ? SECRET_REDACTION_MIN : DOTENV_VALUE_MIN);
+        if (isCredentialName(env[0])) keep(env[1], SECRET_REDACTION_MIN);
+        else if (!isPersonalProse(env[0], env[1])) keep(env[1], DOTENV_VALUE_MIN);
         continue;
       }
       const yaml = YAML_PAIR_RE.exec(line);
