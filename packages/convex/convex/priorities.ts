@@ -42,7 +42,7 @@ function orThrow<T>(res: Result<T>): T {
 }
 
 const statusArg = v.optional(v.union(v.literal("active"), v.literal("done"), v.literal("quiet"), v.literal("set_aside"), v.literal("merged")));
-const setByArg = v.union(v.literal("pass"), v.literal("person"));
+const setByArg = v.union(v.literal("pass"), v.literal("person"), v.literal("session"));
 /** What a person's done replaced (shared/contracts/priorities PriorDone). */
 const priorDoneArg = v.object({
   status: v.union(v.literal("active"), v.literal("quiet"), v.literal("set_aside")),
