@@ -532,7 +532,7 @@ export function TaskDetailContent({ taskId, variant = "page", onClose, onOpen, c
   const status = statusVisual(taskStatusOf(data as any, taskStatuses), taskStatuses);
   // A line problem (learning-loop.md LL6) leads with its summary, its record folded.
   const isProblem = !!(data as any).cause;
-  const head = { data, teamInfo, taskProject, taskTeamId, isInline, onOpen, close: () => { if (isInline && onClose) onClose(); else navClose(); } };
+  const head = { data, teamInfo, taskProject, taskTeamId, isInline, onOpen, close: () => { if (isInline && onClose) onClose(); else navClose(); }, onPickAgent: () => openCmd("agent_run") };
   const titleEdit: TaskTitleEdit = { editing: editingTitle, draft: titleDraft, setDraft: setTitleDraft, commit: commitTitle, cancel: () => setEditingTitle(false), start: startEditTitle, inputRef: titleRef };
 
   return (
@@ -548,7 +548,7 @@ export function TaskDetailContent({ taskId, variant = "page", onClose, onOpen, c
             <p className="text-sol-cyan text-sm font-medium">Drop images to attach</p>
           </div>
         )}
-        {modern && <TaskModernHeader {...head} status={status} edit={titleEdit} onPickAgent={() => openCmd("agent_run")} />}
+        {modern && <TaskModernHeader {...head} status={status} edit={titleEdit} />}
         <div ref={bodyScrollRef} className="flex-1 overflow-y-auto">
         <div className="flex flex-col min-h-full">
         <div className={isInline ? "flex-1 px-4 py-4 w-full" : "flex-1 max-w-4xl mx-auto px-6 py-6 w-full"}>
