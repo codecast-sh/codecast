@@ -274,6 +274,9 @@ http.route({
         await ctx.runMutation(internal.githubApp.unsuspendInstallation, {
           installation_id: installationId,
         });
+      } else if (action === "new_permissions_accepted" && installationId) {
+        // Tokens cached before the grant still carry the old permissions: the next mint gets the new ones.
+        await ctx.runMutation(internal.githubApp.forgetCachedTokens, { installation_id: installationId });
       }
 
       return new Response(JSON.stringify({ success: true }), {
