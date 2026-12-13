@@ -9522,50 +9522,8 @@ async function executeRemoteCommand(
             }
             const blankAgentType = resumeAgentType || "claude";
             log(`[REMOTE] Starting blank ${blankAgentType} session in ${cwd}`);
-            const shortId = Math.random().toString(36).slice(2, 8);
-            const tmuxSession = `cc-${blankAgentType}-${shortId}`;
-            // Registry-sourced binary (adds pi; cursor -> cursor-agent) — the same
-            // launchBinary the fresh-start path uses, so no client is silently dropped
-            // to claude here.
-            const blankBinary = launchBinary(blankAgentType, { warn: log });
-            // Inject the default permission flags exactly like start_session and
-            // auto-resume. Building from config args alone here launched a bare
-            // `claude` that fell into the project's dontAsk default — the agent
-            // came back stranded with every tool denied.
-            // Without an assigned id, discovery waits for a transcript the
-            // pane never writes until someone types into it: a restart with
-            // nothing to redeliver left the pane unlinked and the conversation
-            // stuck on its old session id.
-            const blankSessionId = blankAgentType === "claude" ? randomUUID() : undefined;
-            const safeBlankArgs = sanitizeBinaryArgs(buildBlankLaunchArgs(blankAgentType, config, blankSessionId));
-            // Same account rule as every other Claude launch (blankLaunchAccount).
-            const blankAccount = blankAgentType === "claude" ? await blankLaunchAccount(conversationId) : { prefix: "" as string, account: undefined as string | undefined };
-            const blankCmdText = `${blankAccount.prefix}${AGENT_ENV_SCRUB}${launchTokenEnv(launchTokenLedger().issue(tmuxSession, blankSessionId))} ${[blankBinary, ...safeBlankArgs].join(" ")}${await replyStreamFragment(blankAgentType, getAgentArgs(config, "claude") ?? "")}`;
             try {
-              await tmuxExec(["new-session", "-d", ...TMUX_SIZE_ARGS, "-s", tmuxSession, "-c", cwd], { timeout: 5000 });
-              // Tag like the other creation paths so this session is discoverable
-              // by conversation (findLiveTmuxForConversation / warm-restart). Without
-              // the tag it is orphaned: a later fresh-start can't see it and spawns
-              // a duplicate.
-              await setTmuxSessionOption(tmuxSession, "@codecast_conversation_id", conversationId).catch(() => {});
-              await setTmuxSessionOption(tmuxSession, "@codecast_agent_type", blankAgentType).catch(() => {});
-              await setTmuxSessionOption(tmuxSession, "@codecast_project_path", cwd).catch(() => {});
-              if (blankAgentType === "claude") {
-                if (blankAccount.account) await setTmuxSessionOption(tmuxSession, "@codecast_cc_account", blankAccount.account).catch(() => {});
-                markClaudeSessionLive(tmuxSession, blankAccount.account);
-              }
-              await stampCodexPaneAccount(blankAgentType, tmuxSession, conversationId);
-              await typeIntoPane(tmuxSession, blankCmdText);
-              startedSessionTmux.set(conversationId, {
-                tmuxSession,
-                projectPath: cwd,
-                startedAt: Date.now(),
-                agentType: blankAgentType,
-                sessionId: blankSessionId,
-              });
-              discoverAndLinkSession(conversationId, tmuxSession, cwd).catch(err => {
-                log(`Session discovery failed for ${conversationId.slice(0, 12)}: ${err}`);
-              });
+              const { entry: { tmuxSession, sessionId: blankSessionId } } = await launchBlankAgentPane({ conversationId, agentType: blankAgentType, cwd, config });
               // Same redelivery contract as the resume branches above: a first
               // message that exhausted its budget against the old pane, or on
               // the previous owner, has to reach this one.
@@ -27726,6 +27684,60 @@ export async function freshDeliveryStartVerdict(
   return settled() ?? { kind: "start" };
 }
 
+/**
+ * Start a blank agent pane for a conversation, in its tmux session tagged with
+ * the conversation, agent and path. The one launcher behind a resume that found
+ * nothing to resume and a delivery to a conversation with no session yet, so
+ * both start the conversation's own agent with the same permission flags and
+ * account. `beforeSpawn` runs after the slow lookups and just before tmux: it
+ * returns a session that won the race (the launch is skipped) or throws.
+ */
+async function launchBlankAgentPane(opts: {
+  conversationId: string;
+  agentType: AgentClientId;
+  cwd: string;
+  config: Config | null | undefined;
+  beforeSpawn?: () => StartedSessionInfo | undefined;
+}): Promise<{ entry: StartedSessionInfo; started: boolean }> {
+  const { conversationId, agentType, cwd, config } = opts;
+  const tmuxSession = `cc-${agentType}-${Math.random().toString(36).slice(2, 8)}`;
+  // Registry-sourced binary (pi; cursor -> cursor-agent), so no client is
+  // silently dropped to claude.
+  const binary = launchBinary(agentType, { warn: log });
+  // Without an assigned id, discovery waits for a transcript the pane never
+  // writes until someone types into it, and the pane stays unlinked.
+  const sessionId = agentType === "claude" ? randomUUID() : undefined;
+  // Default permission flags exactly like start_session and auto-resume: a bare
+  // launch falls into the project's dontAsk default with every tool denied.
+  const args = sanitizeBinaryArgs(buildBlankLaunchArgs(agentType, config, sessionId));
+  // Same account rule as every other Claude launch (blankLaunchAccount).
+  const account = agentType === "claude"
+    ? await blankLaunchAccount(conversationId)
+    : { prefix: "", account: undefined as string | undefined };
+  const cmdText = `${account.prefix}${AGENT_ENV_SCRUB}${launchTokenEnv(launchTokenLedger().issue(tmuxSession, sessionId))} ${[binary, ...args].join(" ")}${await replyStreamFragment(agentType, getAgentArgs(config, "claude") ?? "")}`;
+  const raced = opts.beforeSpawn?.();
+  if (raced) return { entry: raced, started: false };
+
+  await tmuxExec(["new-session", "-d", ...TMUX_SIZE_ARGS, "-s", tmuxSession, "-c", cwd], { timeout: 5000 });
+  // Tagged so findLiveTmuxForConversation and warm restarts find it; an
+  // untagged pane is orphaned and a later fresh start spawns a duplicate.
+  await setTmuxSessionOption(tmuxSession, "@codecast_conversation_id", conversationId).catch(() => {});
+  await setTmuxSessionOption(tmuxSession, "@codecast_agent_type", agentType).catch(() => {});
+  await setTmuxSessionOption(tmuxSession, "@codecast_project_path", cwd).catch(() => {});
+  if (agentType === "claude") {
+    if (account.account) await setTmuxSessionOption(tmuxSession, "@codecast_cc_account", account.account).catch(() => {});
+    markClaudeSessionLive(tmuxSession, account.account);
+  }
+  await stampCodexPaneAccount(agentType, tmuxSession, conversationId);
+  await typeIntoPane(tmuxSession, cmdText);
+  const entry: StartedSessionInfo = { tmuxSession, projectPath: cwd, startedAt: Date.now(), agentType, sessionId };
+  startedSessionTmux.set(conversationId, entry);
+  discoverAndLinkSession(conversationId, tmuxSession, cwd).catch(err => {
+    log(`Session discovery failed for ${conversationId.slice(0, 12)}: ${err}`);
+  });
+  return { entry, started: true };
+}
+
 async function startFreshSessionForDelivery(
   conversationId: string,
 ): Promise<StartedSessionInfo | null> {
@@ -27787,13 +27799,20 @@ async function startFreshSessionForDelivery(
     return null;
   }
 
-  // This legacy escape hatch predates multiple agent clients and can only
-  // construct Claude sessions. It must not cross the conversation's durable
-  // agent boundary when another runtime is merely late to register.
-  if (declaredAgentType !== "claude") {
-    logDelivery(`Refusing cross-agent delivery fallback for conv=${conversationId.slice(0, 12)} — requested ${declaredAgentType ?? "unknown"}, fallback is claude`);
+  // The pane runs the conversation's own agent, never another. Without a known
+  // agent there is nothing safe to start. Codex belongs to the app-server
+  // (recovered above); when that is down the message waits for it.
+  if (!declaredAgentType || declaredAgentType === "codex") {
+    logDelivery(`Refusing fresh delivery fallback for conv=${conversationId.slice(0, 12)} — agent ${declaredAgentType ?? "unknown"} has no blank pane to start here`);
     if (declaredAgentType) throw new BlankStartHoldError(declaredAgentType);
     return null;
+  }
+  const agentType = declaredAgentType;
+  // A missing CLI would leave a bare shell in the pane, and the message would
+  // be typed into it as commands.
+  if (agentType !== "claude" && !whichBin(launchBinary(agentType, { warn: log }), agentSpawnPath())) {
+    logDelivery(`Refusing fresh ${agentType} session for conv=${conversationId.slice(0, 12)} — ${agentType} is not installed on this machine`);
+    throw new BlankStartHoldError(agentType, `${agentType} is not installed on this machine`);
   }
 
   const placement = placeFreshDeliverySession({
@@ -27817,49 +27836,26 @@ async function startFreshSessionForDelivery(
   }
   projectPath = placement.cwd;
 
-  const shortId = Math.random().toString(36).slice(2, 8);
-  const tmuxSession = `cc-claude-${shortId}`;
-  // Same permission-flag injection as start_session / auto-resume — a delivery
-  // that spawns a fresh agent must enter bypass, not the project's dontAsk
-  // default (which silently denies every tool until the user manually opens
-  // permissions). This is the path that strands "started without bypass" threads.
-  const blankSessionId = randomUUID();
-  const safeBlankArgs = sanitizeBinaryArgs(buildBlankLaunchArgs("claude", config, blankSessionId));
-  // Same account rule as every other Claude launch (blankLaunchAccount).
-  const blankAccount = await blankLaunchAccount(conversationId);
-  const blankCmdText = `${blankAccount.prefix}${AGENT_ENV_SCRUB}${launchTokenEnv(launchTokenLedger().issue(tmuxSession, blankSessionId))} ${["claude", ...safeBlankArgs].join(" ")}${await replyStreamFragment("claude", getAgentArgs(config, "claude") ?? "")}`;
-
-  // The lookups above took time; a start_session that arrived during them owns the launch.
-  const raced = startedSessionTmux.get(conversationId);
-  if (raced) return raced;
-  if (pendingSessionStarts.has(conversationId)) throw new PendingDeliveryHeldError();
-
   try {
-    await tmuxExec(["new-session", "-d", ...TMUX_SIZE_ARGS, "-s", tmuxSession, "-c", projectPath], { timeout: 5000 });
-    await setTmuxSessionOption(tmuxSession, "@codecast_conversation_id", conversationId).catch(() => {});
-    await setTmuxSessionOption(tmuxSession, "@codecast_agent_type", "claude").catch(() => {});
-    await setTmuxSessionOption(tmuxSession, "@codecast_project_path", projectPath).catch(() => {});
-    if (blankAccount.account) await setTmuxSessionOption(tmuxSession, "@codecast_cc_account", blankAccount.account).catch(() => {});
-    markClaudeSessionLive(tmuxSession, blankAccount.account);
-    await typeIntoPane(tmuxSession, blankCmdText);
-    const entry: StartedSessionInfo = {
-      tmuxSession,
-      projectPath,
-      startedAt: Date.now(),
-      agentType: "claude",
-      sessionId: blankSessionId,
-    };
-    startedSessionTmux.set(conversationId, entry);
-    if (syncServiceRef) {
-      syncServiceRef.registerManagedSession(tmuxSession, process.pid, tmuxSession, conversationId as any).catch(logConvexFailure);
-      ensureManagedSessionHeartbeat(tmuxSession);
-    }
-    discoverAndLinkSession(conversationId, tmuxSession, projectPath).catch(err => {
-      log(`Session discovery failed for ${conversationId.slice(0, 12)}: ${err}`);
+    const { entry, started } = await launchBlankAgentPane({
+      conversationId, agentType, cwd: projectPath, config,
+      // The lookups took time; a start_session that arrived during them owns the launch.
+      beforeSpawn: () => {
+        const raced = startedSessionTmux.get(conversationId);
+        if (raced) return raced;
+        if (pendingSessionStarts.has(conversationId)) throw new PendingDeliveryHeldError();
+        return undefined;
+      },
     });
-    logDelivery(`Started fresh session ${tmuxSession} for conv=${conversationId.slice(0, 12)} in ${projectPath}`);
+    if (!started) return entry;
+    if (syncServiceRef) {
+      syncServiceRef.registerManagedSession(entry.tmuxSession, process.pid, entry.tmuxSession, conversationId as any).catch(logConvexFailure);
+      ensureManagedSessionHeartbeat(entry.tmuxSession);
+    }
+    logDelivery(`Started fresh ${agentType} session ${entry.tmuxSession} for conv=${conversationId.slice(0, 12)} in ${projectPath}`);
     return entry;
   } catch (err) {
+    if (err instanceof PendingDeliveryHeldError) throw err;
     logDelivery(`Failed to start fresh session for conv=${conversationId.slice(0, 12)}: ${err instanceof Error ? err.message : String(err)}`);
     return null;
   }
@@ -32388,7 +32384,8 @@ async function main(): Promise<void> {
         project_path: projectPath,
         workflow_name: snap.workflowName || "workflow",
         status: snap.status || "running",
-        phases: snap.phases || [],
+        // Only the fields the server stores: the runtime adds more per phase over time.
+        phases: (snap.phases || []).map(({ title, detail }) => (detail === undefined ? { title } : { title, detail })),
         agents,
         total_tokens: snap.totalTokens,
         agent_count: snap.agentCount ?? agents.length,
