@@ -51,11 +51,13 @@ import { defaultExec, landedSha, mergePullRequest, sleepSync, undoneChanges, typ
 import { deploysFor, runShell, shipKeyRefusal, shipSpec, type Log } from "../land/shipCheckout.js";
 import type { ShipDeployStep } from "../workspace/types.js";
 import { keepEnds } from "./keepEnds";
+import { readFrozenChange } from "./flowChangeFile";
 import { handedWords, mergeOffRole } from "@codecast/shared/contracts/mergeOff";
 import { CI_APPROVAL_FILE } from "./changeVerdicts";
 import { LEASE_LINE_MS, LeaseLineWait, holdRepoLease, leaseAccessRefused, leaseHolder, leaseRouteMissing, type RepoLease } from "../land/repoLease.js";
 import { acquiredTree, holdExit, landedAs, mainCheckout, noteLanded, treeOwnsExit, noteRestoring, stopSteps, sweepScratchTrees, takeMergeLock, trackStep, type ScratchTree } from "./mergeScratch";
 import { chainBetween, recordRebase, verifyRebaseChain, type RebaseLink, type RegeneratedRebase } from "./rebaseRecord";
+import { pushDefaultBranch } from "./landPush";
 import { GENERATED_FILE, generatorsFor, readGenerators, writtenBy, type Generator } from "./generatedFiles";
 
 export type MergeStationResult = { code: 0 | 1 | 2 | 3 | 4 | 5; line: string };
@@ -67,6 +69,8 @@ export type MergeStationArgs = {
   pr: number | null;
   /** With no pull request: the commit the run checked and its reviewer passed. */
   head?: string;
+  /** With no pull request: a command printing the GitHub App token that pushes the default branch (landPush.ts). */
+  pushTokenCommand?: string | null;
   branch: string;
   runDir: string;
   runId: string;
@@ -418,7 +422,7 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
         // because the default branch moved is another round onto it.
         if (!(await leaseHeld())) return await fail(2, lostLease("the landing"));
         if (unleased) log(`warning: landing without the repository's turn: ${unleased}`);
-        const push = exec("git", ["push", "origin", `${tip}:refs/heads/${into}`], at, { CODECAST_SHIP_PUSH: "1" });
+        const push = pushDefaultBranch(exec, at, { tip, into, repository: args.repository, tokenCommand: args.pushTokenCommand });
         if (push.status !== 0) {
           const said = tail(push.stderr || push.stdout);
           if (/\[rejected\]|non-fast-forward|fetch first|stale info/i.test(said)) { log(`${into} moved before the push (${said}); onto it again`); continue; }
@@ -714,6 +718,10 @@ async function recordLanded(args: MergeStationArgs, url: string, sha: string, st
     log(`merged, but the merge could not be recorded on the run: ${message(err)}`);
   }
   await recordDeploys(args, url, steps, log);
+  // The checkout the change came from moves onto what landed now, its copies of the change replaced by it.
+  const { levelAfterLand } = await import("../land/levelSweep.js");
+  const levelled = await levelAfterLand(mainCheckout(args.cwd), readFrozenChange(args.runDir), sha).catch((err) => `the checkout was not levelled: ${message(err)}`);
+  if (levelled) log(levelled);
   return { code: 0, line: sha };
 }
 
@@ -751,7 +759,7 @@ Answer with JSON only:
 
 /** `cast ship land`: a direct repository's ship command (line.toml `[line.commands] ship`), run by the change flow's
  *  Land in the run's worktree: it lands that worktree's HEAD, which the run checked and its reviewer passed. */
-export async function landCommand(opts: { head?: string; dir?: string; run?: string; cwd: string; post: MergeStationArgs["post"] }): Promise<number> {
+export async function landCommand(opts: { head?: string; dir?: string; run?: string; pushTokenCommand?: string; cwd: string; post: MergeStationArgs["post"] }): Promise<number> {
   const say = (r: MergeStationResult) => { console.log(r.line); return r.code; };
   const runId = opts.run || process.env.run_id || "";
   const runDir = opts.dir || process.env.run_dir || "";
@@ -763,7 +771,7 @@ export async function landCommand(opts: { head?: string; dir?: string; run?: str
   const branch = process.env.branch || defaultExec("git", ["symbolic-ref", "-q", "--short", "HEAD"], opts.cwd).stdout.trim() || "HEAD";
   let repository: string | null = null;
   try { repository = (await import("../prCommand.js")).readLocalGitContext(opts.cwd).repository; } catch {}
-  const r = await runMergeStation({ cwd: opts.cwd, pr: null, head: at.stdout.trim(), branch, runDir, runId, into, repository, post: opts.post, log: (l) => console.error(l) });
+  const r = await runMergeStation({ cwd: opts.cwd, pr: null, head: at.stdout.trim(), pushTokenCommand: opts.pushTokenCommand ?? null, branch, runDir, runId, into, repository, post: opts.post, log: (l) => console.error(l) });
   return say(landExit(r));
 }
 
