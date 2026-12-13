@@ -200,7 +200,7 @@ What a priority holds:
 - sessions: each session that belongs to the priority, by session id. A session belongs to at most one priority.
 - tasks: each task that is part of the result, by task short id, with critical true or false. Critical tasks are the 80/20 that makes the result land, usually 2 to 6 of them; every other task is polish. A task's priority shown as "set by a person" keeps its tier whatever you return. A canceled task is gone: never link or propose it again under its own name or a similar one.
 - plans: each plan whose work is part of the result, by plan short id. A plan's tasks count toward the priority, and its open critical tasks are listed under it so you can mark its leftovers not critical in tasks.
-- new_tasks: work toward the result that the input shows remains and that no task holds yet, each with a short title in the person's terms and critical true or false. At most 3 per priority per pass, and only for work the input says is still to do; never for work already done or held by a session.
+- new_tasks: work toward the result that the input shows remains and that no task holds yet, each with a short title in the person's terms and critical true or false. At most ${PRIORITY_NEW_TASKS_MAX} per priority per pass, and only for work the input says is still to do; never for work already done or held by a session.
 - Use only ids that appear in the input.
 
 The person's own settings are fixed facts; anything you return that changes one is thrown away:
