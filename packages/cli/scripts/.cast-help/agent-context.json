@@ -24940,7 +24940,7 @@
           "description": "Existing project checkout",
           "type": "value",
           "long": "--dir",
-          "default": "/Users/ashot/src/codecast/packages/cli/scripts"
+          "default": "/Users/codecast/src/codecast/packages/cli/scripts"
         },
         {
           "flags": "--team <name|id>",
@@ -25016,7 +25016,7 @@
           "description": "Existing project checkout",
           "type": "value",
           "long": "--dir",
-          "default": "/Users/ashot/src/codecast/packages/cli/scripts"
+          "default": "/Users/codecast/src/codecast/packages/cli/scripts"
         },
         {
           "flags": "--team <name|id>",
@@ -25146,7 +25146,7 @@
           "description": "Existing project checkout",
           "type": "value",
           "long": "--dir",
-          "default": "/Users/ashot/src/codecast/packages/cli/scripts"
+          "default": "/Users/codecast/src/codecast/packages/cli/scripts"
         },
         {
           "flags": "--team <name|id>",
@@ -25283,7 +25283,7 @@
           "description": "Existing project checkout",
           "type": "value",
           "long": "--dir",
-          "default": "/Users/ashot/src/codecast/packages/cli/scripts"
+          "default": "/Users/codecast/src/codecast/packages/cli/scripts"
         },
         {
           "flags": "--team <name|id>",
@@ -25394,7 +25394,7 @@
           "description": "Existing project checkout",
           "type": "value",
           "long": "--dir",
-          "default": "/Users/ashot/src/codecast/packages/cli/scripts"
+          "default": "/Users/codecast/src/codecast/packages/cli/scripts"
         },
         {
           "flags": "--team <name|id>",
@@ -25749,7 +25749,7 @@
           "description": "Existing project checkout",
           "type": "value",
           "long": "--dir",
-          "default": "/Users/ashot/src/codecast/packages/cli/scripts"
+          "default": "/Users/codecast/src/codecast/packages/cli/scripts"
         },
         {
           "flags": "--team <name|id>",
@@ -25890,7 +25890,7 @@
           "description": "Existing project checkout",
           "type": "value",
           "long": "--dir",
-          "default": "/Users/ashot/src/codecast/packages/cli/scripts"
+          "default": "/Users/codecast/src/codecast/packages/cli/scripts"
         },
         {
           "flags": "--team <name|id>",
@@ -26062,7 +26062,7 @@
           "description": "Existing project checkout",
           "type": "value",
           "long": "--dir",
-          "default": "/Users/ashot/src/codecast/packages/cli/scripts"
+          "default": "/Users/codecast/src/codecast/packages/cli/scripts"
         },
         {
           "flags": "--team <name|id>",
@@ -26134,7 +26134,7 @@
           "description": "Existing project checkout",
           "type": "value",
           "long": "--dir",
-          "default": "/Users/ashot/src/codecast/packages/cli/scripts"
+          "default": "/Users/codecast/src/codecast/packages/cli/scripts"
         },
         {
           "flags": "--team <name|id>",
@@ -26293,7 +26293,7 @@
           "description": "Existing project checkout",
           "type": "value",
           "long": "--dir",
-          "default": "/Users/ashot/src/codecast/packages/cli/scripts"
+          "default": "/Users/codecast/src/codecast/packages/cli/scripts"
         },
         {
           "flags": "--team <name|id>",
@@ -26387,7 +26387,7 @@
           "description": "Existing project checkout",
           "type": "value",
           "long": "--dir",
-          "default": "/Users/ashot/src/codecast/packages/cli/scripts"
+          "default": "/Users/codecast/src/codecast/packages/cli/scripts"
         },
         {
           "flags": "--team <name|id>",
@@ -26452,7 +26452,7 @@
           "description": "Existing project checkout",
           "type": "value",
           "long": "--dir",
-          "default": "/Users/ashot/src/codecast/packages/cli/scripts"
+          "default": "/Users/codecast/src/codecast/packages/cli/scripts"
         },
         {
           "flags": "--team <name|id>",
