@@ -8,7 +8,7 @@
 // so Enter then acts on the stop the walk reached, not on that control.
 import { useLayoutEffect, useMemo, useState, type RefObject } from "react";
 import type { PriorityRow } from "../../lib/priorities";
-import { listedItems, type PriorityModel } from "../../lib/priorityList";
+import { type PriorityModel } from "../../lib/priorityList";
 import { focusAction, focusStops, moveFocus, resolveFocus, timelineItems, timelineStops, type FocusAction, type FocusStop, type TimelineFolds } from "../../lib/priorityNav";
 import type { SectionItem } from "../../lib/prioritySections";
 import { usePriorityKeys } from "./usePriorityKeys";
@@ -51,7 +51,7 @@ export function usePriorityFocus(opts: PriorityFocusOptions): { focused: string 
   const { items, folded, compact, models, openPast, timeline, timelineFolds } = opts;
   const stops = useMemo(
     () => [
-      ...focusStops(items, { folded, compact, itemsOf: (row) => { const m = models.get(row.short_id); return m ? listedItems(m).map((x) => x.short_id) : []; }, openPast }),
+      ...focusStops(items, { folded, compact, itemsOf: (row) => { const m = models.get(row.short_id); return m ? m.open.map((x) => x.short_id) : []; }, openPast }),
       ...timelineStops(timeline, { compact, itemsOf: (row) => { const m = models.get(row.short_id); return m ? timelineItems(m, timelineFolds) : []; } }),
     ],
     [items, folded, compact, models, openPast, timeline, timelineFolds],
