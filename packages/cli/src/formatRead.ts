@@ -1,6 +1,7 @@
 // What `cast read` prints: a page of numbered messages, its footer, and the
 // ref a shared short id needs. Loaded by the read commands only.
 
+import type { AskResult } from "@codecast/shared/contracts";
 import { fmt } from "./colors.js";
 import { formatDate, formatRole, READ_BACK_MAX, summarizeToolCall, truncateId, truncatePath } from "./formatter.js";
 
@@ -50,6 +51,20 @@ export function readRefFor(conv: { id: string; same_short_id?: Array<{ id: strin
   return distinctIdPrefix(conv.id, (conv.same_short_id ?? []).map((o) => o.id));
 }
 
+type SharedShortId = { id: string; same_short_id?: Array<{ id: string; title: string; updated_at: string }> };
+
+/** The warning a read (or an ask) prints when other sessions share its short
+ *  id: which one this is, and the longer prefix that reads each of the others. */
+function sameShortIdLines(conv: SharedShortId): string[] {
+  const others = conv.same_short_id ?? [];
+  if (others.length === 0) return [];
+  const allIds = [conv.id, ...others.map((o) => o.id)];
+  return [
+    `   ${fmt.accent(`! ${others.length + 1} sessions share the short id ${truncateId(conv.id)}. This is ${readRefFor(conv)}; to read the other${others.length === 1 ? "" : "s"}:`)}`,
+    ...others.map((o) => `     cast read ${distinctIdPrefix(o.id, allIds.filter((x) => x !== o.id))}   ${o.title} (${formatDate(o.updated_at)})`),
+  ];
+}
+
 export interface FormatOptions {
   full?: boolean;
   targetLine?: number;
@@ -79,14 +94,7 @@ export function formatReadResult(result: ReadResult, options: FormatOptions = {}
     truncatePath(conv.project_path),
   ].filter(Boolean).join(" | ");
   lines.push(`   ${meta}`);
-  const others = conv.same_short_id ?? [];
-  if (others.length > 0) {
-    const allIds = [conv.id, ...others.map((o) => o.id)];
-    lines.push(`   ${fmt.accent(`! ${others.length + 1} sessions share the short id ${truncateId(conv.id)}. This is ${ref}; to read the other${others.length === 1 ? "" : "s"}:`)}`);
-    for (const o of others) {
-      lines.push(`     cast read ${distinctIdPrefix(o.id, allIds.filter((x) => x !== o.id))}   ${o.title} (${formatDate(o.updated_at)})`);
-    }
-  }
+  lines.push(...sameShortIdLines(conv));
 
   const targetLine = options.targetLine ?? result.target_line;
   if (targetLine !== undefined) {
@@ -284,4 +292,43 @@ export function fitReadPage(blocks: Array<{ line: number; text: string }>, maxCh
   const next = blocks[kept.length].line;
   const last = blocks[blocks.length - 1].line;
   return { texts: [...kept.map((b) => b.text), fmt.muted(`… page ends here (${limit}); continue: cast read ${id} ${next}:${last}`)], cut: true };
+}
+
+/** The part of `cast read <id> --ask`'s answer the formatter reads (the shared AskResult contract). */
+export type ReadAskResult = Omit<AskResult, "citations" | "terms" | "prompt">;
+
+/** 3,4,5,9 → "3:5 9", in the range syntax `cast read` takes. */
+export function lineRanges(lines: number[]): string[] {
+  const sorted = [...new Set(lines)].sort((a, b) => a - b);
+  const out: string[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    let j = i;
+    while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 1) j++;
+    out.push(j > i ? `${sorted[i]}:${sorted[j]}` : String(sorted[i]));
+    i = j;
+  }
+  return out;
+}
+
+/** The answer first, then where to read it, then what it cost. */
+export function formatAskResult(result: ReadAskResult): string {
+  const conv = result.conversation;
+  const header = `── ${conv.title} `;
+  const out = [header + "─".repeat(Math.max(0, 60 - header.length))];
+  // A shared short id answers from whichever session it resolved to, so say so
+  // and cite lines by the prefix that reads this one.
+  const ref = conv.same_short_id?.length ? readRefFor(conv) : conv.short_id;
+  out.push(`   ${fmt.id(ref)} | ${conv.lines}${result.scan_complete ? "" : "+"} lines | ${fmt.muted(result.question)}`, ...sameShortIdLines(conv), "");
+  out.push(result.answer.trim(), "");
+  // Lines counted from the end read back the same way: `cast read <id> -12:-10`.
+  const reads = lineRanges(result.cited_lines).map((r) => `cast read ${ref} ${r}`);
+  if (reads.length) out.push(`${fmt.label("read:")} ${reads.map((r) => fmt.cmd(r)).join("  ")}`);
+  const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+  out.push(fmt.muted([
+    `${result.model.replace(/-\d{8}$/, "")}`,
+    `read ${result.scanned_lines} lines${result.scan_complete ? "" : ` (too long to read whole: msg ${result.unread?.after ?? "?"} to ${result.unread?.before ?? "?"} not read)`}, ${result.matched_lines} matched, showed ${result.shown_lines}`,
+    `${k(result.usage.input_tokens)} in / ${k(result.usage.output_tokens)} out, $${result.usage.cost_usd.toFixed(3)}`,
+    `${(result.took_ms / 1000).toFixed(1)}s`,
+  ].join(" · ")));
+  return out.join("\n");
 }

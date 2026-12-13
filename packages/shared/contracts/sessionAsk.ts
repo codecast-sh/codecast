@@ -4,7 +4,14 @@
 // functions.
 
 export interface AskResult {
-  conversation: { id: string; short_id: string; title: string; lines: number };
+  conversation: {
+    id: string;
+    short_id: string;
+    title: string;
+    lines: number;
+    /** Other sessions the asker can read that share this short id, so the answer can say which one it read. */
+    same_short_id?: Array<{ id: string; title: string; updated_at: string }>;
+  };
   question: string;
   answer: string;
   /** `cast read` numbers; negative ones count back from the end (-1 is the last). */

@@ -2,7 +2,7 @@ import { c, fmt, UNVERIFIABLE_MARK } from "./colors.js";
 import { computeCumulativeFiles, type CumulativeChange } from "@codecast/shared/diff";
 import { structuredPayloadSummary, structuredPayloadKeysFromRaw, toolSummary } from "@codecast/shared/render";
 import { agentDisplayName, threadStateHeadline, parseThreadStateStatus, sessionLivenessVerdict } from "@codecast/shared/contracts";
-import type { AskResult, LivenessVerdict } from "@codecast/shared/contracts";
+import type { LivenessVerdict } from "@codecast/shared/contracts";
 import {
   parseToolInput,
   extractFileChanges,
@@ -567,42 +567,6 @@ export const READ_BACK_MAX = 500;
 
 /** A page `cast read` hands an agent: under the ~30K characters an agent's shell tool shows whole. */
 export const READ_PAGE_CHARS = 24_000;
-
-/** The part of `cast read <id> --ask`'s answer the formatter reads (the shared AskResult contract). */
-export type ReadAskResult = Omit<AskResult, "citations" | "terms" | "prompt">;
-
-/** 3,4,5,9 → "3:5 9", in the range syntax `cast read` takes. */
-export function lineRanges(lines: number[]): string[] {
-  const sorted = [...new Set(lines)].sort((a, b) => a - b);
-  const out: string[] = [];
-  for (let i = 0; i < sorted.length; i++) {
-    let j = i;
-    while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 1) j++;
-    out.push(j > i ? `${sorted[i]}:${sorted[j]}` : String(sorted[i]));
-    i = j;
-  }
-  return out;
-}
-
-/** The answer first, then where to read it, then what it cost. */
-export function formatAskResult(result: ReadAskResult): string {
-  const conv = result.conversation;
-  const header = `── ${conv.title} `;
-  const out = [header + "─".repeat(Math.max(0, 60 - header.length))];
-  out.push(`   ${fmt.id(conv.short_id)} | ${conv.lines}${result.scan_complete ? "" : "+"} lines | ${fmt.muted(result.question)}`, "");
-  out.push(result.answer.trim(), "");
-  // Lines counted from the end read back the same way: `cast read <id> -12:-10`.
-  const reads = lineRanges(result.cited_lines).map((r) => `cast read ${conv.short_id} ${r}`);
-  if (reads.length) out.push(`${fmt.label("read:")} ${reads.map((r) => fmt.cmd(r)).join("  ")}`);
-  const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
-  out.push(fmt.muted([
-    `${result.model.replace(/-\d{8}$/, "")}`,
-    `read ${result.scanned_lines} lines${result.scan_complete ? "" : ` (too long to read whole: msg ${result.unread?.after ?? "?"} to ${result.unread?.before ?? "?"} not read)`}, ${result.matched_lines} matched, showed ${result.shown_lines}`,
-    `${k(result.usage.input_tokens)} in / ${k(result.usage.output_tokens)} out, $${result.usage.cost_usd.toFixed(3)}`,
-    `${(result.took_ms / 1000).toFixed(1)}s`,
-  ].join(" · ")));
-  return out.join("\n");
-}
 
 // One message rendered for the `cast sessions <id> -w` live follow: a timestamped
 // role header + content, with tool calls summarized. Distinct from formatReadResult

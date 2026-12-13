@@ -434,13 +434,13 @@ describe("session presence on search, context, and feed", () => {
 
 describe("cast read --ask output", () => {
   test("cited lines collapse to the ranges cast read takes", async () => {
-    const { lineRanges } = await import("./formatter");
+    const { lineRanges } = await import("./formatRead");
     expect(lineRanges([9, 3, 4, 5, 5, 12])).toEqual(["3:5", "9", "12"]);
     expect(lineRanges([])).toEqual([]);
   });
 
   test("the answer leads, then the read commands, then the cost line", async () => {
-    const { formatAskResult } = await import("./formatter");
+    const { formatAskResult } = await import("./formatRead");
     const out = strip(formatAskResult({
       conversation: { id: "x", short_id: "jx77tbn", title: "Study", lines: 118 },
       question: "is idea 4 a gap?",
@@ -461,7 +461,7 @@ describe("cast read --ask output", () => {
   });
 
   test("an incomplete read says which stretch it skipped, and tail citations read back from the end", async () => {
-    const { formatAskResult } = await import("./formatter");
+    const { formatAskResult } = await import("./formatRead");
     const out = strip(formatAskResult({
       conversation: { id: "x", short_id: "jx7csbd", title: "Whale", lines: 3000 },
       question: "where did it end up?",
@@ -479,6 +479,33 @@ describe("cast read --ask output", () => {
     expect(out).toContain("3000+ lines");
     expect(out).toContain("read: cast read jx7csbd -40  cast read jx7csbd -4  cast read jx7csbd 12");
     expect(out).toContain("read 3000 lines (too long to read whole: msg 1500 to -1500 not read)");
+  });
+
+  test("a shared short id says which session answered and cites lines by the prefix that reads it", async () => {
+    const { formatAskResult } = await import("./formatRead");
+    const out = strip(formatAskResult({
+      conversation: {
+        id: "jx7998sqaaaa",
+        short_id: "jx7998s",
+        title: "India market simulation",
+        lines: 66,
+        same_short_id: [{ id: "jx7998seaaaa", title: "Prompt backlog consolidation", updated_at: "2026-12-13T01:34:00Z" }],
+      },
+      question: "how should feedback flow?",
+      answer: "The excerpts do not answer this (msg 1).",
+      cited_lines: [1],
+      scanned_lines: 66,
+      scan_complete: true,
+      shown_lines: 66,
+      matched_lines: 30,
+      model: "claude-haiku-5-5",
+      usage: { input_tokens: 12_600, output_tokens: 360, cost_usd: 0.001 },
+      took_ms: 3100,
+    }));
+    expect(out).toContain("! 2 sessions share the short id jx7998s. This is jx7998sq; to read the other:");
+    expect(out).toContain("cast read jx7998se   Prompt backlog consolidation");
+    expect(out).toContain("read: cast read jx7998sq 1");
+    expect(out).not.toContain("cast read jx7998s 1");
   });
 });
 
