@@ -3,11 +3,15 @@
 // stashes or closes (the inbox's own verbs); a task is done, dropped or moved
 // off the critical path ("Low priority": medium, the pass's own lowering); a
 // plan is done or dropped. Each press is the store action the rest of the app
-// uses, so it paints at once, rides dispatch, and ⌘Z takes it back. Only the
+// uses, so it paints at once, rides dispatch, and ⌘Z takes it back; a session
+// the inbox no longer holds is fetched into the store first (lib/holdSessions),
+// since those actions write by patching its row. Only the
 // viewer's own: their sessions, and the tasks and plans on their own
 // priority. Mouse only, as the row's: a touch screen opens the item. The
 // priority row's Clear finished closes every session it holds that is done.
 import { Check, ChevronsDown, ListX, X } from "lucide-react";
+import { useConvex } from "convex/react";
+import { holdSessions } from "../../lib/holdSessions";
 import { CLOSE_DONE, CLOSE_DROPPED, finishedSessions, itemTitle, sessionRowStatus, type ItemLine, type PriorityModel } from "../../lib/priorityList";
 import { useInboxStore } from "../../store/inboxStore";
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from "../ui/dropdown-menu";
@@ -28,13 +32,15 @@ const DropGlyph = () => (
 
 export function ItemActions({ item }: { item: ItemLine }) {
   const s = useInboxStore.getState;
+  const convex = useConvex();
   if (item.kind === "session") {
     const id = item.id;
+    const then = (write: () => void) => { void holdSessions(convex, [id]).then((ids) => { if (ids.length) write(); }); };
     return (
       <>
-        <SnoozeButton onPick={(until) => s().snoozeSession(id, until)} />
-        {sessionRowStatus(item).mark !== "stashed" && <RowAct label="Stash" act="stash" icon={<StashGlyph />} onClick={() => s().stashSession(id)} />}
-        <RowAct label="Close" act="close" icon={<X className={ICON} />} onClick={() => s().closeSession(id)} />
+        <SnoozeButton onPick={(until) => then(() => s().snoozeSession(id, until))} />
+        {sessionRowStatus(item).mark !== "stashed" && <RowAct label="Stash" act="stash" icon={<StashGlyph />} onClick={() => then(() => s().stashSession(id))} />}
+        <RowAct label="Close" act="close" icon={<X className={ICON} />} onClick={() => then(() => s().closeSession(id))} />
       </>
     );
   }
@@ -62,9 +68,10 @@ export function ItemActions({ item }: { item: ItemLine }) {
  * (closeSessions, one ⌘Z). Shown only when there is one.
  */
 export function ClearFinished({ model }: { model: PriorityModel }) {
+  const convex = useConvex();
   const ids = finishedSessions(model);
   if (!ids.length) return null;
-  const close = () => useInboxStore.getState().closeSessions(ids.map((i) => i.id));
+  const close = () => { void holdSessions(convex, ids.map((i) => i.id)).then((held) => useInboxStore.getState().closeSessions(held)); };
   const n = ids.length;
   return (
     <span data-row-actions className="inline-flex [@media(hover:none)]:hidden [@media(pointer:coarse)]:hidden" onClick={stop} onKeyDown={stop}>

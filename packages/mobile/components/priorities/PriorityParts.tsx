@@ -13,6 +13,8 @@ import { CODECAST_BASE_URL } from '@codecast/shared/entities';
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
 import { itemsOf, type ItemLine } from '@codecast/web/lib/priorityList';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
+import { holdSessions } from '@codecast/web/lib/holdSessions';
+import { convex } from '@/lib/convex';
 import { priorityHref } from '@codecast/web/lib/priorities';
 import { priorityWrites } from '@codecast/web/lib/priorityWrites';
 import { brainstormPrompt } from '@codecast/web/lib/priorityBrainstorm';
@@ -25,12 +27,16 @@ import { openCompose } from '@/lib/compose';
 /** The owner's writes; a refusal puts the paint back and says the server's reason. */
 export const writes = priorityWrites((message) => appAlert("Couldn't save that", message));
 
-/** The store's own undoable actions an item's ⋯ presses (web ItemActions), read when pressed. */
+/**
+ * The store's own undoable actions an item's ⋯ presses (web ItemActions), read when pressed. A session's write
+ * patches its inbox row, so one the store does not hold is fetched in first (web lib/holdSessions).
+ */
+const held = (ids: string[], write: (ids: string[]) => void) => { void holdSessions(convex, ids).then((h) => { if (h.length) write(h); }); };
 export const itemStore: ItemStore = {
-  snoozeSession: (id, until) => useInboxStore.getState().snoozeSession(id, until),
-  stashSession: (id) => useInboxStore.getState().stashSession(id),
-  closeSession: (id) => useInboxStore.getState().closeSession(id),
-  closeSessions: (ids) => useInboxStore.getState().closeSessions(ids),
+  snoozeSession: (id, until) => held([id], () => useInboxStore.getState().snoozeSession(id, until)),
+  stashSession: (id) => held([id], () => useInboxStore.getState().stashSession(id)),
+  closeSession: (id) => held([id], () => useInboxStore.getState().closeSession(id)),
+  closeSessions: (ids) => held(ids, (h) => useInboxStore.getState().closeSessions(h)),
   updateTask: (ref, fields) => useInboxStore.getState().updateTask(ref, fields),
   updatePlan: (ref, fields) => useInboxStore.getState().updatePlan(ref, fields),
 };

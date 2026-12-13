@@ -3,14 +3,15 @@
 // Drop and Low priority, a plan's Done and Drop, a session's Snooze, Stash and
 // Close, who gets them, and the priority row's Clear finished. Each press must
 // move the line at once (the store's own rows laid over the list) and ride the
-// app's own write.
+// app's own write; a session the store does not hold is fetched in first.
 // Run: cd packages/web && bun test --isolate components/priorities/PriorityItemActions.mount.test.tsx
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { installDom, installMissingBackend, seedCachedSession, seedViewer } from "../../test-helpers/missingBackend";
 
 installDom("https://app.test/priorities");
 (globalThis as any).NodeFilter ??= (window as any).NodeFilter;
-await installMissingBackend({ answers: {} });
+const answers: Record<string, unknown> = {};
+await installMissingBackend({ answers });
 await seedViewer();
 
 const { act } = (await import("react")) as any;
@@ -20,12 +21,14 @@ const { Live, MATE, NOW, block, dispatched, item, key, mount, press, row, sess, 
 
 const IDLE = sess("idle01", "Polished and idle", "idle", 3);
 const WORKING = sess("work01", "Still running", "working", 1);
+/** An old one of the viewer's the inbox window no longer holds: the server hands its row over when asked. */
+const OLD = sess("old001", "Old and idle", "idle", 48);
 
 function seed() {
   resetPriorities();
   const st = useInboxStore.getState() as any;
   st.syncTable("priorities", [
-    row(1, "Ship the lifecycle", 1, [IDLE, WORKING, task("ct-101", "Critical work", "open", "high"), task("ct-102", "Side work", "open", "low"), plan("pl-7", "The plan", 1, 3)]),
+    row(1, "Ship the lifecycle", 1, [IDLE, WORKING, OLD, task("ct-101", "Critical work", "open", "high"), task("ct-102", "Side work", "open", "low"), plan("pl-7", "The plan", 1, 3)]),
     row(2, "Sam's own priority", 1, [task("ct-201", "Sam's task", "open", "high")], { user_id: MATE, owner: "Sam Teammate", mine: false }),
   ]);
   const t = (short_id: string, priority: string) => ({ _id: `tk${short_id.replace(/\D/g, "")}`, short_id, title: short_id, status: "open", priority, updated_at: NOW - 3_600_000 });
@@ -35,6 +38,13 @@ function seed() {
 
 beforeEach(async () => {
   seed();
+  // The store is shared across tests: the old session starts unheld each time.
+  useInboxStore.setState((st: any) => {
+    const { [OLD.id]: _s, ...sessions } = st.sessions;
+    const { [OLD.id]: _c, ...conversations } = st.conversations;
+    return { sessions, conversations };
+  });
+  answers["conversations:getConversation"] = { _id: OLD.id, title: OLD.title, user_id: (useInboxStore.getState() as any).currentUser?._id, updated_at: NOW - 48 * 3_600_000, message_count: 3, is_idle: true };
   await seedCachedSession(IDLE.id, IDLE.title, []);
   await seedCachedSession(WORKING.id, WORKING.title, []);
 });
@@ -106,6 +116,18 @@ test("a session's Stash and Close are the inbox's own", async () => {
   } finally { await page.unmount(); }
 });
 
+test("Close on a session the store does not hold fetches its row first, then closes it for real", async () => {
+  const page = await mount(<Live />);
+  try {
+    expect((useInboxStore.getState() as any).sessions[OLD.id]).toBeUndefined();
+    await hover("pri-1", OLD.short_id);
+    await press(act_("pri-1", OLD.short_id, "close"));
+    expect(await dispatched("closeSession")).toEqual([[OLD.id]]);
+    // The write patched a real row (the close's stamp is on it), so it reaches the server.
+    expect((useInboxStore.getState() as any).sessions[OLD.id]?.inbox_closed_at).toBeGreaterThan(0);
+  } finally { await page.unmount(); }
+});
+
 test("Clear finished names the finished sessions and closes them in one press", async () => {
   const page = await mount(<Live />);
   try {
@@ -114,9 +136,10 @@ test("Clear finished names the finished sessions and closes them in one press", 
     await key(clear, "Enter");
     const menu = document.querySelector("[data-clear-menu]")!;
     // The idle one, never the one still running.
-    expect([...menu.querySelectorAll("[data-clear-list] li")].map((l) => l.textContent)).toEqual(["Polished and idle"]);
+    expect([...menu.querySelectorAll("[data-clear-list] li")].map((l) => l.textContent).sort()).toEqual(["Old and idle", "Polished and idle"]);
     await press(item('[data-act="clear-confirm"]'));
     await tick();
-    expect(await dispatched("closeSessions")).toEqual([[[IDLE.id]]]);
+    const [[closed]] = (await dispatched("closeSessions")) as string[][][];
+    expect([...closed].sort()).toEqual([IDLE.id, OLD.id].sort());
   } finally { await page.unmount(); }
 });

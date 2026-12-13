@@ -231,7 +231,7 @@ export function onCriticalPath(item: PriorityItem): boolean {
 /** Whether a line takes actions (web's hover cluster, the phone's ⋯): an open item the viewer may act on (their own session; a task or plan on their own priority). */
 export function itemActionable(item: ItemLine, owner: boolean): boolean {
   if (item.state === "done") return false;
-  // A session the inbox does not hold still takes them (an old idle one is what a person most wants closed): its line moves on the server's answer.
+  // A session the inbox does not hold still takes them (an old idle one is what a person most wants closed): lib/holdSessions fetches its row first.
   return item.kind === "session" ? item.mine : owner;
 }
 
@@ -244,7 +244,8 @@ type SessionLine = Extract<ItemLine, { kind: "session" }>;
 export function finishedSessions(m: Pick<PriorityModel, "open" | "low">): SessionLine[] {
   return [...m.open, ...m.low].filter((item): item is SessionLine => {
     if (item.kind !== "session" || !item.mine) return false;
-    const { mark } = sessionRowStatus(item);
+    // Its own mark, not the line's: a session marked Needs you reads idle on a line that asks no one the viewer answers for, but it is not finished.
+    const mark = item.mark ?? item.session_state;
     return mark === "done" || mark === "idle";
   });
 }
