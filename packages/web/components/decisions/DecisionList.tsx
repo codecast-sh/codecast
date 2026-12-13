@@ -100,7 +100,9 @@ export function DecisionList({ title, page, state, rows, tabs = ["mine", "team",
 
   const order = useMemo(() => (arranged.groups ? arranged.groups.flatMap((g) => g.items) : arranged.items).map((d) => d.short_id ?? d._id).join(","), [arranged]);
   useWatchEffect(() => {
-    if (publishOrder) publishDecisionOrder(order ? order.split(",") : []);
+    if (!publishOrder) return;
+    publishDecisionOrder(order ? order.split(",") : []);
+    return () => publishDecisionOrder([]);
   }, [publishOrder, order]);
 
   const axes = DECISION_AXES.filter((a) => !hideAxes.includes(a));

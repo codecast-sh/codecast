@@ -23,7 +23,7 @@ import { cloudPlacementFor,
 import { enqueueCloudSpawn } from "./cloudPlacement";
 import { isConversationSafetyBlocked, safetyBlockPatch } from "./conversationSafety";
 import { onFreshApiErrorPark } from "./accountSwitch";
-import { callerFirst, findConversationBySessionReference, resolveConversationRefRanked, findConversationByAnyRefWhere, findConversationByAnyRef, otherShortIdMatches } from "./conversationSessionLookup";
+import { callerFirst, findConversationBySessionReference, resolveConversationRefRanked, findConversationByAnyRefWhere, findConversationByAnyRef, otherShortIdMatches, distinctShortRef } from "./conversationSessionLookup";
 import { applyHideTransition, cascadeHideToNestedChildren } from "./cleanup";
 import { paginationOptsValidator } from "convex/server";
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -12104,7 +12104,10 @@ export const cliSetSessionVisibility = mutation({
           `No session found for "${args.session}" (you can only manage sessions you run or own)`
         );
       }
-      const seenShortId = seen.short_id ?? seen._id.toString().slice(0, 7);
+      // The reply names the session the way the caller can come back to it:
+      // a bare short id shared with another session would send the printed
+      // `cast restore <id>` (or the reader) to that other one.
+      const seenShortId = await distinctShortRef(ctx, seen);
       if (args.action === "undismiss") {
         const wasHidden = await unhideConversationForViewer(ctx, userId, seen._id);
         return { ok: true as const, short_id: seenShortId, action: args.action, was_hidden: wasHidden, rearmed_schedules: 0, outcome: "viewer_hide" as const };
@@ -12118,7 +12121,7 @@ export const cliSetSessionVisibility = mutation({
       }
       return { ok: true as const, short_id: seenShortId, action: args.action, outcome: "viewer_hide" as const, was_hidden: false };
     }
-    const shortId = conv.short_id ?? conv._id.toString().slice(0, 7);
+    const shortId = await distinctShortRef(ctx, conv);
 
     if (args.action === "dim") {
       // A team session's dim is this person's own, like its stash.

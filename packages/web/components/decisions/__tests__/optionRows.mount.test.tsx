@@ -100,6 +100,19 @@ test("a run's gate takes only its options: no typed answer line, and t opens no 
   unmount();
 });
 
+test("a permission ask (decide --run) reads Yes and Not now, and answers by the stored option", async () => {
+  const answers: any[] = [];
+  const decision: any = { _id: "d-run", options: [{ label: "Approve" }, { label: "Decline" }], kind: "single", status: "pending", blocking: true, run: { argv: ["role", "grant"], state: "waiting" } };
+  const { container, unmount } = await mount(<DecisionAnswerControls decision={decision} onAnswer={(a) => answers.push(a)} />);
+  const rows = Array.from(container.querySelectorAll("[data-option]"));
+  expect(rows.map((r) => r.textContent)).toEqual([expect.stringContaining("Yes"), expect.stringContaining("Not now")]);
+  expect(container.textContent).not.toContain("Approve");
+  expect(container.textContent).not.toContain("Decline");
+  await act(() => { (rows[1] as HTMLElement).click(); });
+  expect(answers).toEqual([{ index: 1 }]);
+  unmount();
+});
+
 test("the queue card and the document page have no option list of their own", () => {
   const web = join(import.meta.dir, "..", "..");
   const card = readFileSync(join(web, "SessionDecisionCard.tsx"), "utf8");
