@@ -15,6 +15,28 @@ import { recordCommitCi, teamKey } from "./deployTargetsCi";
 import { resolveTeamForRepository } from "./githubWebhooks";
 import { runnerJob } from "./deploySchema";
 import { requestStatus } from "@codecast/shared/contracts/ciQueue";
+import { recordCiRun, type CiRun } from "./ingest";
+import { poolOf } from "./ciLeases";
+
+/**
+ * A finished runner verdict on the pool's branch, as the github-ci source takes it: the same red-main alert and
+ * check_failed triggers GitHub's own CI runs feed (recordCiRun), so main is watched when the pool is the CI that
+ * decides. A landing candidate, a run still going, and an infra verdict (the host failed, not the code) say nothing
+ * about whether the branch is green.
+ */
+export function runnerMainCiRun(
+  v: { sha: string; name: string; run_kind: string; run_id: string; started_at: number; status: string; conclusion?: string },
+  repository: string,
+  branch: string,
+  now: number,
+): Omit<CiRun, "team_id"> | null {
+  if (v.run_kind !== "main" || v.status !== "completed") return null;
+  if (v.conclusion !== "success" && v.conclusion !== "failure") return null;
+  return {
+    repository, workflow: v.name, ok: v.conclusion === "success", conclusion: v.conclusion, at: v.started_at,
+    sha: v.sha.toLowerCase(), branch, run_id: v.run_id, ...(now >= v.started_at ? { duration_ms: now - v.started_at } : {}),
+  };
+}
 
 /** The team whose rows the caller reads and writes for a repository: the one recordCommitCi routes it to. */
 async function teamFor(ctx: any, args: { api_token?: string; team_id?: Id<"teams">; repository: string }) {
@@ -84,6 +106,8 @@ export const record = mutation({
     if (outcome !== "written") for (const id of claimed) await ctx.storage.delete(id);
     // GitHub's readers (a deploy workflow, a branch ruleset) see the verdict as the commit's `codecast/<name>` status.
     if (outcome === "written") await ctx.scheduler.runAfter(0, internal.ciStatus.post, { team_id: team, user_id: userId, repository, sha: args.sha.toLowerCase(), name: args.name });
+    const mainRun = outcome === "written" ? runnerMainCiRun(args, repository, (await poolOf(ctx, team, repository))?.branch ?? "main", Date.now()) : null;
+    if (mainRun) await recordCiRun(ctx, { ...mainRun, team_id: team });
     const [stored] = await rowsAt(ctx, team, repository, args.sha, args.name, "runner");
     return { sha: args.sha.toLowerCase(), run_id: stored?.run_id ?? null, status: stored?.status ?? null, conclusion: stored?.conclusion ?? null, written: outcome === "written" };
   },

@@ -212,9 +212,12 @@ function shipSession(s: SessionEdits, roster: Map<string, RosterRow>): ShipSessi
  * from the transcripts, the files held as credentials (with why), and the
  * files that are stale copies of older versions rather than edits
  * (staleCopy.ts). The first half of a ship plan, and what a flow's session
- * freeze reads (workflow/flowChange.ts).
+ * freeze reads (workflow/flowChange.ts). `staleScope` names the only files the
+ * caller can ship: the stale-copy walk reads each file's recent history with
+ * its patches, minutes for a busy checkout's every dirty file, so a session's
+ * change checks just its own (stale is empty for the rest).
  */
-export async function freezeAndAttribute(root: string, upstream: string, log: Log = () => {}): Promise<{ frozen: Frozen; paths: string[]; attribution: Attribution; credentials: Map<string, string>; stale: Map<string, StaleFile> }> {
+export async function freezeAndAttribute(root: string, upstream: string, log: Log = () => {}, opts: { staleScope?: (attribution: Attribution) => ReadonlySet<string> } = {}): Promise<{ frozen: Frozen; paths: string[]; attribution: Attribution; credentials: Map<string, string>; stale: Map<string, StaleFile> }> {
   const frozen = await freezeWorktree(root);
   const paths = frozen.changes.map((c) => c.path);
   log(`froze ${paths.length} changed file(s) at ${frozen.tree.slice(0, 9)}`);
@@ -227,7 +230,8 @@ export async function freezeAndAttribute(root: string, upstream: string, log: Lo
     const reason = credentialReason(change.path, change.blob ? texts.get(change.blob) ?? null : null);
     if (reason) credentials.set(change.path, reason);
   }
-  const stale = await findStaleCopies(root, { base: frozen.base, tree: frozen.tree, upstream, changes: frozen.changes.filter((c) => !credentials.has(c.path)), wroteAt: (p) => attribution.owners.get(p)?.edits.get(p) });
+  const scope = opts.staleScope?.(attribution);
+  const stale = await findStaleCopies(root, { base: frozen.base, tree: frozen.tree, upstream, changes: frozen.changes.filter((c) => !credentials.has(c.path) && (!scope || scope.has(c.path))), wroteAt: (p) => attribution.owners.get(p)?.edits.get(p) });
   if (stale.size) log(`holding ${stale.size} stale cop${stale.size === 1 ? "y" : "ies"} of older versions`);
   return { frozen, paths, attribution, credentials, stale };
 }
