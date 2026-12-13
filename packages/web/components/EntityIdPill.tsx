@@ -70,14 +70,13 @@ import {
 } from "../lib/entityLinks";
 import { isOnThreadRoute, openSessionAtMessage } from "../lib/openSessionAtMessage";
 import { SharedMessageCard, SharedMessagePill } from "./SharedMessageCard";
-import { AuthorAvatar, DottedRow, TaskPeople, type DottedPart } from "./entityDisplay";
+import { AuthorAvatar } from "./entityDisplay";
 import { taskPriorityBadge } from "../lib/taskPriority";
 import {
   STATUS_COLOR,
   STATUS_LABEL,
   TYPE_LABEL,
   relativeTime,
-  taskProject,
   useEntityResolution,
 } from "../lib/entityDisplay";
 import { repoObjectRefOf } from "../lib/repoObjects";
@@ -107,7 +106,6 @@ import { useInboxStore, type SessionDecisionItem } from "../store/inboxStore";
 import { useWorkspaceFeature } from "../lib/teamFeatures";
 import { SessionHoverContent } from "./SessionHoverContent";
 import { DocDates } from "./DocDates";
-import { TimeAgo } from "./tasks/TaskCommentStream";
 import { useRevealRef } from "../lib/revealHost";
 import { RevealOpenLink } from "./ObjectReveal";
 import { TaskCardBand } from "./tasks/TaskSessionAction";

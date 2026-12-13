@@ -72,6 +72,8 @@ type HeadFacts = {
   onOpen?: () => void;
   /** The ✕: the peek's own close, or the page's (hooks/useNavTrail useNavClose). */
   close: () => void;
+  /** Opens the agent picker: the Start button's caret. */
+  onPickAgent?: () => void;
 };
 
 export type TaskTitleEdit = {
@@ -85,7 +87,7 @@ export type TaskTitleEdit = {
 };
 
 /** Classic: the card header, id + badges + watch, with actions. */
-export function TaskHeadIdRow({ data, teamInfo, taskProject, taskTeamId, isInline, onOpen, close }: HeadFacts) {
+export function TaskHeadIdRow({ data, teamInfo, taskProject, taskTeamId, isInline, onOpen, close, onPickAgent }: HeadFacts) {
   const cost = useTaskCost(data.short_id, data.workspace);
   return (
           <div data-page-head className="flex items-center justify-between mb-3 gap-2">
@@ -125,6 +127,7 @@ export function TaskHeadIdRow({ data, teamInfo, taskProject, taskTeamId, isInlin
               {cost && <TaskCostFact cost={cost} className="px-1.5 py-0.5 rounded bg-sol-bg-alt border border-sol-border/30 text-meta text-sol-text-muted whitespace-nowrap flex-shrink-0" />}
             </div>
             <div className="flex items-center gap-1 flex-shrink-0">
+              <TaskHeadSessionControl task={data} onPick={onPickAgent} />
               {isInline && onOpen && (
                 <button onClick={onOpen} className="text-xs px-2 py-1 rounded-md text-sol-text-dim hover:text-sol-cyan hover:bg-sol-bg-alt transition-colors" title="Open full page">Open</button>
               )}
@@ -197,7 +200,7 @@ export function TaskHeadTitle({ title, status, edit }: { title: string; status: 
 const FACT = "inline-flex items-center gap-1 rounded-control px-1.5 py-0.5 text-meta";
 
 /** Modern: the shared page header, pinned above the task's body. */
-export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isInline, onOpen, close, status, edit, onPickAgent }: HeadFacts & { status: TaskStatusLook; edit: TaskTitleEdit; onPickAgent?: () => void }) {
+export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isInline, onOpen, close, status, edit, onPickAgent }: HeadFacts & { status: TaskStatusLook; edit: TaskTitleEdit }) {
   const StatusIcon = status.icon;
   const cost = useTaskCost(data.short_id, data.workspace);
   const facts = data.external || teamInfo || taskProject || data.from_call || !taskTeamId || data.source === "insight" || cost;
