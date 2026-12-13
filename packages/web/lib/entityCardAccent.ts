@@ -1,8 +1,9 @@
 import {
-  BellRing, Bug, CircleCheck, CircleMinus, CircleQuestionMark, FileText, Film, Flag, Folder, GitCommitHorizontal, GitPullRequest,
+  BellRing, Bug, CircleCheck, CircleDashed, CircleMinus, CircleQuestionMark, FileText, Film, Flag, Folder, GitCommitHorizontal, GitPullRequest,
   Hexagon, KeyRound, Map as MapIcon, MessageSquare, Network, Phone, Radio, Rocket, Signpost, Target, UserRound, Workflow, Zap,
   type LucideIcon,
 } from "lucide-react";
+import { CHECKING_LABEL } from "@codecast/shared/contracts";
 import type { EntityType } from "./entityLinks";
 
 /** Each kind's glyph, drawn in its accent (ACCENT[type].text): the card, every
@@ -40,6 +41,7 @@ export const DECISION_STATE: Record<string, { label: string; color: string; icon
   answered: { label: "Answered", color: "text-sol-green", icon: CircleCheck },
   dismissed: { label: "Dismissed", color: "text-sol-text-dim", icon: CircleMinus },
   withdrawn: { label: "Withdrawn", color: "text-sol-text-dim", icon: CircleMinus },
+  checking: { label: CHECKING_LABEL, color: "text-sol-blue", icon: CircleDashed },
 };
 
 // Every class literal in full — Tailwind's scanner never sees a composed

@@ -28,15 +28,16 @@ import { useDecisionDraft } from '@codecast/web/hooks/useDecisionDraft';
 import { useSyncDecisionDetail, useDecisionDetail } from '@codecast/web/hooks/useSyncDecisionDetail';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import type { AnswerDraft } from '@codecast/web/lib/decisionAnswer';
-import { decisionAnswerLabel } from '@codecast/shared/contracts';
+import { CHECKING_LABEL, CHECKING_NEXT, decisionAnswerLabel, isCheckingDecision } from '@codecast/shared/contracts';
 import { appAlert } from '@/lib/popups';
 
 
-/** How a decision that no longer waits reads, or null while it waits. */
+/** How a decision that is not open for an answer reads (settled, or still with its readers), or null while it waits. */
 function settledOf(row: SessionDecisionItem): string | null {
   return row.status === 'answered' ? `Answered: ${decisionAnswerLabel(row, row) ?? ''}`
     : row.status === 'withdrawn' ? 'Withdrawn by the agent'
     : row.status === 'dismissed' ? 'Dismissed'
+    : isCheckingDecision(row) ? `${CHECKING_LABEL}. ${CHECKING_NEXT}`
     : null;
 }
 
@@ -185,7 +186,7 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
       </Pressable>
       {settled ? (
         <View style={styles.settled}>
-          <Feather name={row.status === 'answered' ? 'check' : 'minus'} size={13} color={row.status === 'answered' ? Theme.green : Theme.textDim} />
+          <Feather name={row.status === 'answered' ? 'check' : isCheckingDecision(row) ? 'clock' : 'minus'} size={13} color={row.status === 'answered' ? Theme.green : isCheckingDecision(row) ? Theme.blue : Theme.textDim} />
           <Text style={styles.muted}>{settled}</Text>
         </View>
       ) : (

@@ -27,6 +27,7 @@ import { MarkdownRenderer } from "../tools/MarkdownRenderer";
 import { hasCanvasFence } from "../HtmlSnippet";
 import { plainParagraphs } from "@codecast/shared/contracts/plainText";
 import { decisionWords } from "@codecast/shared/contracts/changeCard";
+import { CHECKING_LABEL } from "@codecast/shared/contracts";
 import { TOUCH_HEIGHT } from "../../lib/narrowTouch";
 import { priorityCardAnswerWord, priorityCardAsk } from "../../lib/priorityCardDecision";
 import "./decisions.css";
@@ -116,6 +117,7 @@ const SETTLED_STATE: Record<string, { label: string; className: string }> = {
   answered: { label: "answered", className: "text-sol-green" },
   dismissed: { label: "dismissed", className: "text-sol-text-dim" },
   withdrawn: { label: "withdrawn", className: "text-sol-text-dim" },
+  checking: { label: CHECKING_LABEL.toLowerCase(), className: "text-sol-blue" },
 };
 
 /** The compact card drawn from props: the decision, the asking session's row,

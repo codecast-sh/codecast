@@ -2,7 +2,7 @@
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { ArrowUpRight, ChevronDown, ChevronRight } from "lucide-react";
-import { decisionAnswerLabel } from "@codecast/shared/contracts";
+import { CHECKING_LABEL, decisionAnswerLabel } from "@codecast/shared/contracts";
 import { useCollectionRows } from "../../hooks/useCollectionRows";
 import { useTrackedStore, type SessionDecisionItem } from "../../store/inboxStore";
 import { decisionHref } from "../../lib/decisionLinks";
@@ -11,7 +11,7 @@ import { sig } from "../../hooks/useTaskDecisions";
 const byUrgency = (a: SessionDecisionItem, b: SessionDecisionItem) => Number(b.blocking) - Number(a.blocking) || a.created_at - b.created_at;
 const newestResolved = (a: SessionDecisionItem, b: SessionDecisionItem) => (b.resolved_at ?? b.created_at) - (a.resolved_at ?? a.created_at);
 
-const RESOLVED_WORD: Record<string, string> = { answered: "answered", dismissed: "dismissed", withdrawn: "withdrawn" };
+const RESOLVED_WORD: Record<string, string> = { answered: "answered", dismissed: "dismissed", withdrawn: "withdrawn", checking: CHECKING_LABEL.toLowerCase() };
 
 function ResolvedRow({ d }: { d: SessionDecisionItem }) {
   const answer = d.status === "answered" ? decisionAnswerLabel(d, d) : undefined;

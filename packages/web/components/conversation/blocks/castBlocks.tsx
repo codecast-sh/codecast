@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState, useMemo, useContext } from "react";
 import { useChatMessageRow, useEnsureChatMessage } from "../../../hooks/useChatSync";
 import { BrowserTabPill } from "../../browser/BrowserTabPill";
-import { parseThreadStateStatus } from "@codecast/shared/contracts";
+import { CHECKING_LABEL, CHECKING_NEXT, parseThreadStateStatus } from "@codecast/shared/contracts";
 import { truncateStr } from "@codecast/shared/render";
 import { entityRoute } from "../../../lib/entityLinks";
 import { parseTriggerCadence } from "../../triggerCadence";
@@ -383,6 +383,7 @@ const DECIDE_STATUS_META: Record<string, { label: string; chip: string; accent: 
   dismissed: { label: "dismissed", chip: "border-sol-border text-sol-text-dim", accent: "border-sol-border" },
   withdrawn: { label: "withdrawn", chip: "border-sol-border text-sol-text-dim", accent: "border-sol-border" },
   posted: { label: "posted", chip: "border-sol-border text-sol-text-dim", accent: "border-sol-yellow/30" },
+  checking: { label: CHECKING_LABEL, chip: "border-sol-blue/40 text-sol-blue", accent: "border-sol-blue/40" },
 };
 
 // `cast decide show|answer|recommend sd-N`: one decision named by reference.
@@ -488,7 +489,7 @@ function CastDecideBlock({ decide, rawCmd, output, isError, conversationId }: { 
   const statusKey = row
     ? row.status === "pending" ? (blocking ? "waiting" : "advisory") : row.status
     : withdrawnHere ? "withdrawn" : "posted";
-  const meta = DECIDE_STATUS_META[statusKey];
+  const meta = DECIDE_STATUS_META[statusKey] ?? DECIDE_STATUS_META.posted;
   const answerLabel = row?.status === "answered"
     ? row.answer_text ?? (row.answer_index !== undefined ? row.options[row.answer_index]?.label : undefined)
     : undefined;
@@ -527,6 +528,7 @@ function CastDecideBlock({ decide, rawCmd, output, isError, conversationId }: { 
               {question}
             </div>
           )}
+          {statusKey === "checking" && <div className="text-[12px] text-sol-text-dim" data-decision-checking>{CHECKING_NEXT}</div>}
           {!withdrawnHere && context && (
             <CollapsibleBody collapsedHeight={96} toggleClassName="mt-1">
               {(isOpen) => (

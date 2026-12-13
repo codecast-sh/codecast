@@ -274,7 +274,7 @@ export function ScopeSessionsTab({ tree, role, scope, hands }: { tree: OrgTree; 
 
 // ---------------------------------------------------------------- decisions
 
-const DECISION_TONE: Record<string, string> = { pending: "var(--sol-yellow)", answered: "var(--sol-cyan)", dismissed: "var(--sol-text-dim)", withdrawn: "var(--sol-text-dim)" };
+const DECISION_TONE: Record<string, string> = { pending: "var(--sol-yellow)", answered: "var(--sol-cyan)", dismissed: "var(--sol-text-dim)", withdrawn: "var(--sol-text-dim)", checking: "var(--sol-blue)" };
 
 const stackSig = (st: DecisionStackItem) => `${st.status}|${st.title}|${st.decision_ids.join(",")}|${(st as any).policy?.due_at ?? ""}`;
 
