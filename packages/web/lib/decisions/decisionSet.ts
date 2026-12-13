@@ -3,7 +3,8 @@ import { useSyncExternalStore } from "react";
 // The decisions a decision page flips through with ‹ › and the arrow keys.
 // A set the address names (`?set=sd-1,sd-2`, written by a message that names
 // several) wins, so a shared link flips through the same ones; otherwise the
-// Decisions list the page was opened from publishes its order here.
+// Decisions list beside the page publishes its order here while it is drawn
+// as a list, and takes it back when it goes.
 
 export const DECISION_SET_PARAM = "set";
 
@@ -62,9 +63,9 @@ export function flowDecisionsHref(sel: { who?: string | null; need?: string | nu
 export type DecisionSetSource = "named" | "queue" | "list";
 export type DecisionSlot = { key: string; at: number; src: DecisionSetSource };
 
-/** Which set a decision page flips through, and where in it: the named set, else the viewer's queue (the sidebar's
- *  count) when it holds the decision, else the list's order when that does, else the queue; a decision that left its
- *  set (answered) keeps the slot it had. */
+/** Which set a decision page flips through, and where in it: the named set, else the Decisions list beside the page
+ *  when it holds the decision (the rows the person is looking at, in their order), else the viewer's queue (the
+ *  sidebar's count) when that does, else the queue; a decision that left its set (answered) keeps the slot it had. */
 export function decisionNav(
   sets: Record<DecisionSetSource, readonly string[]>,
   ids: readonly (string | undefined)[],
@@ -73,8 +74,8 @@ export function decisionNav(
   const key = ids.filter(Boolean).join("|");
   const kept = last?.key === key ? last : null;
   const src: DecisionSetSource = sets.named.length > 1 ? "named"
-    : setPosition(sets.queue, ids) ? "queue"
     : setPosition(sets.list, ids) ? "list"
+    : setPosition(sets.queue, ids) ? "queue"
     : kept?.src ?? "queue";
   const set = sets[src];
   const pos = setPosition(set, ids);
