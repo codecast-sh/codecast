@@ -10,7 +10,7 @@ import { isCriticalTask, type PriorityItem, type PriorityItemState } from "@code
 import type { PriorityRow } from "../priorities";
 import {
   DEFAULT_FILTERS, facetCounts, filterParams, filterTerms, filterRows, hasFilters, hiddenByFilters, namesFilters, openCritical, parseFilterParams, peopleOf, rememberedFilters, sortRows,
-  storedFilters, storedSort, type KindsOf, type PriorityFilters,
+  ownByDefault, storedFilters, storedSort, type KindsOf, type PriorityFilters,
 } from "../priorityFilters";
 
 const ME = "u-me";
@@ -220,6 +220,18 @@ describe("address", () => {
     expect(storedFilters(undefined)).toEqual(DEFAULT_FILTERS);
     expect(storedSort("newest")).toBe("newest");
     expect(storedSort("bogus")).toBe("rank");
+  });
+
+  test("filters never chosen show the viewer's own priorities; a chosen everyone stays everyone", () => {
+    expect(storedFilters(undefined, "me").people).toEqual(["me"]);
+    expect(storedFilters({ people: [] }, "me").people).toEqual([]);
+    expect(storedFilters({ people: ["u1"] }, "me").people).toEqual(["u1"]);
+  });
+
+  test("the default is the viewer only when they have an active priority to show", () => {
+    expect(ownByDefault([{ user_id: "me", status: "active" }], "me")).toBe("me");
+    expect(ownByDefault([{ user_id: "sam", status: "active" }, { user_id: "me", status: "done" }], "me")).toBeUndefined();
+    expect(ownByDefault([{ user_id: "me", status: "active" }], undefined)).toBeUndefined();
   });
 });
 

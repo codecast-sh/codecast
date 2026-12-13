@@ -240,8 +240,8 @@ await test("priorities-load", "/priorities mounts 112 active priorities with one
       rendered: { PrioritiesView: 1, PriorityBlock: 112, ItemRow: 384, DayStrip: 112 },
       storeWrites: 0,
       // priorities.list, priorities.timing and priorities.history: one
-      // history answer over every workspace serves the strips and "Where
-      // your messages went" (was 7: a history read per workspace besides).
+      // history answer over every workspace serves the strips (was 7: a
+      // history read per workspace besides).
       convexSubscribes: 3, convexQueries: 0, convexMutations: 0,
       priorities: 112,
       // wave 1: about 100 nodes per expanded priority, nothing windowed.
@@ -258,15 +258,16 @@ await test("priorities-load", "/priorities mounts 112 active priorities with one
       // "N more" sits on the fold line: the 16 rows whose only fold part is "N more" draw the line's box around it (was 13,626).
       // ct-109787: a session line's ⋯ and the spacer that kept its width are gone (was 13,642).
       // ct-109737: each Completed entry draws what it left open under its head instead of a meta line, and the "?" legend is gone (was 12,106).
-      domNodes: 12194,
-      // Radix roots mounted: the 66 day parts of "Where your messages went"
-      // and the toolbar's four (Filter, Sort and Group by are three; was two
-      // before Filter and Sort). Every strip shares one day card (parts
-      // DayCardHost) and each ⋯, its Correct… and the strip's tap card mount
-      // theirs when first used (was 1,758 Poppers: 1,120 day cards, 241
-      // menus, 240 Correct… popovers, 116 strip cards).
+      // "Where your messages went" and the Completed header's counts are gone (was 12,194).
+      domNodes: 11959,
+      // Radix roots mounted: the toolbar's four (Filter, Sort and Group by
+      // are three; was two before Filter and Sort). Every strip shares one
+      // day card (parts DayCardHost) and each ⋯, its Correct… and the
+      // strip's tap card mount theirs when first used (was 1,758 Poppers:
+      // 1,120 day cards, 241 menus, 240 Correct… popovers, 116 strip cards).
       // ct-109737: the "?" legend's tooltip is gone (was 71 Poppers).
-      radix: { Popper: 70, HoverCard: 66, DropdownMenu: 4 },
+      // "Where your messages went" and its 66 day parts are gone (was 70 Poppers).
+      radix: { Popper: 4, HoverCard: 0, DropdownMenu: 4 },
     });
   }
 });
@@ -286,7 +287,8 @@ await test("priorities-chip", "turning one workspace chip off re-renders none of
       // pl-1199: flat item lines with their "N done" folds (was 9,579).
       // ct-109787: a session line's ⋯ and its spacer are gone (was 9,823).
       // ct-109737: Completed entries draw what they left open; the "?" legend is gone (was 8,717).
-      priorities: 80, domNodes: 8777,
+      // "Where your messages went" and the Completed header's counts are gone (was 8,777).
+      priorities: 80, domNodes: 8601,
       // The 80 rows still shown keep every prop (was 80 renders: the link
       // lookups changed whenever the set of shown sessions did). The list
       // renders for the pref write and again for the address (the hidden
