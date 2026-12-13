@@ -19,14 +19,6 @@ export type TimelineEntry = {
   critical: number;
 };
 
-export type TimelineDay = {
-  /** The local day, `YYYY-MM-DD`. */
-  key: string;
-  /** "Today · Fri Nov 28", "Yesterday", "Tue Nov 25" ("Tue Nov 25, 2025" in another year). */
-  label: string;
-  entries: TimelineEntry[];
-};
-
 /** The header's counts (components/priorities/timelineParts TimelineHeader). */
 export type TimelineCounts = {
   /** Completed since Sunday, today included (the newest week heading's). */
@@ -162,8 +154,7 @@ export function completedTimeline(
     if (last?.key === key) last.entries.push(...day.entries);
     else weeks.push({ key, label: weekLabel(key, today), entries: [...day.entries] });
   }
-  const sunday = sundayOf(today);
-  return { ...counts, weeks, thisWeek: entries.filter((e) => e.key >= sunday && e.key <= today).length };
+  return { ...counts, weeks };
 }
 
 /** Entries (newest first, each with its local day `key`) grouped under their days, with the header's counts. */
@@ -175,13 +166,13 @@ function byDay<E extends { key: string }>(entries: readonly E[], now: number, tz
     if (last?.key === key) last.entries.push(entry);
     else days.push({ key, label: dayLabel(key, today), entries: [entry] });
   }
-  const monday = shiftKey(today, -((keyDate(today).getUTCDay() + 6) % 7));
+  const sunday = sundayOf(today);
   const week = Array.from({ length: 7 }, (_, i) => shiftKey(today, i - 6));
   const perDay = new Map(days.map((d) => [d.key, d.entries.length]));
   return {
     days,
     count: entries.length,
-    thisWeek: entries.filter((e) => e.key >= monday && e.key <= today).length,
+    thisWeek: entries.filter((e) => e.key >= sunday && e.key <= today).length,
     thisMonth: entries.filter((e) => e.key.slice(0, 7) === today.slice(0, 7)).length,
     month: MONTH_NAMES[keyDate(today).getUTCMonth()],
     last7: week.map((k) => perDay.get(k) ?? 0),
