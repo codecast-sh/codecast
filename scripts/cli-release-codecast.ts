@@ -17,8 +17,11 @@
 // three against the manifest and check the verdict, uploading, tagging and publishing nothing. Each phase's time is
 // printed and written to <out>/timings.json.
 //
-// Where each half runs: --mac and --linux take `local` (this machine) or an ssh host that has cast and a login
-// (CLI_RELEASE_MAC, CLI_RELEASE_LINUX). A Linux CI pool host runs finalize sandboxed; `local` and a Mac run unsandboxed.
+// Where each half runs: --mac and --linux take `local` (this machine), `host:<id>` (a codecast cloud host, reached with
+// `cast run --host <id>`, which runs the half unsandboxed in a fresh clone with the host's own cast and login), or an
+// ssh host that has cast and a login (CLI_RELEASE_MAC, CLI_RELEASE_LINUX). Over ssh a Linux CI pool host runs finalize
+// sandboxed; `local`, `host:` and a Mac run unsandboxed. A half's secrets come from the vault, read by the login of
+// the machine it runs on.
 //
 //   bun scripts/cli-release-codecast.ts [--dry-run] [--mac <local|host>] [--linux <local|host>] [--repo <dir>]
 //                                       [--source <sha>] [--workflow-ref <sha>] [--out <dir>]
@@ -45,6 +48,10 @@ const deploySha = process.env.CAST_DEPLOY_SHA;
 const waitSeconds = Number(process.env.CUT_WAIT_SECONDS ?? 4800);
 const pollSeconds = Number(process.env.CUT_POLL_SECONDS ?? 60);
 
+if (mac.startsWith("host:")) {
+  console.error("The cut runs on the signing Mac, whose kept manifest the driver reads: --mac takes local or an ssh host.");
+  process.exit(2);
+}
 if (!mac || !linux) {
   console.error("Name where each half runs: --mac <local|ssh host> and --linux <local|ssh host> (or CLI_RELEASE_MAC, CLI_RELEASE_LINUX).");
   process.exit(2);
@@ -70,15 +77,44 @@ const git = (a: string[]) => {
   return { code: r.status ?? 1, out: (r.stdout ?? "").trim(), err: (r.stderr ?? "").trim() };
 };
 
+/**
+ * What runs a half on a codecast cloud host (`host:<id>`): `cast run` sends this checkout as the working directory and
+ * forwards no stdin, so the arguments ride in an env var, and the run gets a fresh clone of the public repository to
+ * check out from. The host's own cast runs it, never the snapshot's, which may hold someone's uncommitted work.
+ */
+const HOST_RUN_SCRIPT = [
+  "set -euo pipefail",
+  'work=$(mktemp -d /tmp/cli-release.XXXXXX)',
+  'trap \'rm -rf "$work"\' EXIT',
+  'config="$PWD/$CLI_RELEASE_CONFIG"',
+  'git clone -q --no-checkout "https://github.com/$CLI_RELEASE_REPOSITORY.git" "$work/repo"',
+  'mapfile -t args < <(printf \'%s\' "$CLI_RELEASE_ARGS" | base64 -d | jq -r \'.[]\')',
+  'cast "${args[@]}" --repo "$work/repo" --config "$config" --unsandboxed --out "$work/out"',
+].join("\n");
+
+/** `cast run`'s argv for one half on a cloud host. */
+function hostRunArgs(host: string, runArgs: string[], config: string, repository = "codecast-sh/codecast"): string[] {
+  return [
+    "run", "--host", host, "-q", "--queue-wait", "1800",
+    "--env", `CLI_RELEASE_ARGS=${Buffer.from(JSON.stringify(runArgs)).toString("base64")}`,
+    "--env", `CLI_RELEASE_CONFIG=${config}`,
+    "--env", `CLI_RELEASE_REPOSITORY=${repository}`,
+    "--", "bash", "-c", HOST_RUN_SCRIPT,
+  ];
+}
+
 /** One `cast ci run --workflow` on a machine, its output streamed with a prefix; resolves to its exit code. */
 function runWorkflow(where: string, label: string, sha: string, workflow: string, config: string, extra: string[], dir: string): Promise<number> {
   const local = where === "local";
-  const runArgs = ["ci", "run", sha, "--workflow", workflow, ...extra, ...(local ? ["--repo", repo, "--config", path.join(repo, config)] : ["--config", "/dev/stdin"]), "--out", dir];
+  const host = where.startsWith("host:") ? where.slice("host:".length) : null;
+  const runArgs = ["ci", "run", sha, "--workflow", workflow, ...extra, ...(local ? ["--repo", repo, "--config", path.join(repo, config)] : host ? [] : ["--config", "/dev/stdin"]), ...(host ? [] : ["--out", dir])];
   const quoted = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
   const child = local
     ? spawn(cast, [...castPre, ...runArgs], { stdio: ["ignore", "pipe", "pipe"] })
-    : spawn("ssh", ["-o", "BatchMode=yes", where, `bash -lc ${quoted(["cast", ...runArgs].map(quoted).join(" "))}`], { stdio: ["pipe", "pipe", "pipe"] });
-  if (!local) {
+    : host
+      ? spawn(cast, [...castPre, ...hostRunArgs(host, runArgs, config)], { cwd: repo, stdio: ["ignore", "pipe", "pipe"] })
+      : spawn("ssh", ["-o", "BatchMode=yes", where, `bash -lc ${quoted(["cast", ...runArgs].map(quoted).join(" "))}`], { stdio: ["pipe", "pipe", "pipe"] });
+  if (!local && !host) {
     child.stdin!.end(readFileSync(path.join(repo, config)));
   }
   const log = openSync(path.join(out, `${label}.log`), "a");
@@ -174,7 +210,7 @@ try {
   const finDir = linux === "local" ? path.join(out, "finalize") : `/tmp/cli-release-runs/${Date.now().toString(36)}-finalize`;
   const finCode = await phase(dryRun ? "finalize dry run on Linux (identity, rebuilds, CI gate)" : "finalize on Linux (gate, immutable objects, tag, release, latest.json)", () =>
     runWorkflow(linux, "finalize", workflowRef, ".github/workflows/finalize-cli-release.yml", ".codecast/release/finalize.toml", [
-      ...(linux === "local" ? ["--unsandboxed"] : []),
+      ...(linux === "local" ? ["--unsandboxed"] : []),  // host: adds it in HOST_RUN_SCRIPT
       "--input", `version=${manifest.version}`,
       "--input", `previous_version=${previous}`,
       "--input", `source_commit=${manifest.source_commit}`,

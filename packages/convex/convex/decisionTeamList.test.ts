@@ -8,7 +8,9 @@ import { backfillPage } from "./decisionTeamBackfill";
 
 // The Decisions page's Team view reads every decision of one workspace the
 // viewer may read: its open ones whoever owns them, and the last week's
-// answered ones. Line decisions stay with listOpenForLines; trial asks reach
+// answered ones. A flow decision on an open problem stays with
+// listOpenForLines, and a change flow's gate on a plain task is listed here
+// (the two feeds split every open row between them); trial asks reach
 // nobody; another team's and a private session's stay out.
 
 const ME = "users_me" as any;
@@ -42,7 +44,10 @@ function fixture({ stamped = true } = {}) {
       { _id: "conversations_other", session_id: "s3", user_id: OUTSIDER, team_id: OTHER_TEAM, team_visibility: "full" },
       { _id: "conversations_mine", session_id: "s4", user_id: ME },
     ],
-    tasks: [{ _id: "tasks_t", short_id: "ct-1", user_id: MATE, team_id: TEAM, workspace: `team:${TEAM}`, title: "t", status: "open", project_id: "projects_p", task_type: "task", priority: "medium" }],
+    tasks: [
+      { _id: "tasks_t", short_id: "ct-1", user_id: MATE, team_id: TEAM, workspace: `team:${TEAM}`, title: "t", status: "open", project_id: "projects_p", task_type: "task", priority: "medium" },
+      { _id: "tasks_problem", short_id: "ct-2", user_id: MATE, team_id: TEAM, workspace: `team:${TEAM}`, title: "p", status: "open", project_id: "projects_p", task_type: "task", priority: "medium", cause: { signal_count: 1, first_seen: NOW, last_seen: NOW, fingerprints: ["x"] } },
+    ],
     workflows: [{ _id: "workflows_w", user_id: MATE, name: "feedback", slug: "feedback", label: "Feedback", nodes: [], edges: [] }],
     workflow_runs: [{ _id: "workflow_runs_r", user_id: MATE, workflow_id: "workflows_w", status: "paused", node_statuses: [], created_at: NOW, updated_at: NOW }],
     session_decisions: [
@@ -50,7 +55,8 @@ function fixture({ stamped = true } = {}) {
       decision("session_decisions_unowned", "conversations_team", { asked_user_ids: [] }),
       decision("session_decisions_answered", "conversations_team", { status: "answered", resolved_at: NOW - DAY }),
       decision("session_decisions_old_answer", "conversations_team", { status: "answered", created_at: NOW - 12 * DAY, resolved_at: NOW - ANSWERED_WINDOW_MS - DAY }),
-      decision("session_decisions_line", "conversations_team", { workflow_run_id: "workflow_runs_r", task_id: "tasks_t" }),
+      decision("session_decisions_line", "conversations_team", { workflow_run_id: "workflow_runs_r", task_id: "tasks_problem" }),
+      decision("session_decisions_gate", "conversations_team", { workflow_run_id: "workflow_runs_r", task_id: "tasks_t" }),
       decision("session_decisions_trial", "conversations_team", { trial: true }),
       decision("session_decisions_private", "conversations_private", { asked_user_ids: [MATE] }),
       decision("session_decisions_other", "conversations_other", { user_id: OUTSIDER }),
@@ -67,7 +73,13 @@ const ids = (rows: { _id: string }[]) => rows.map((r) => r._id).sort();
 describe("teamDecisionsCore", () => {
   test("a team's open and recently answered decisions, whoever owns them", async () => {
     const rows = await teamDecisionsCore(ctx(), ME, `team:${TEAM}`, NOW);
-    expect(ids(rows)).toEqual(["session_decisions_answered", "session_decisions_open", "session_decisions_unowned"]);
+    expect(ids(rows)).toEqual(["session_decisions_answered", "session_decisions_gate", "session_decisions_open", "session_decisions_unowned"]);
+  });
+
+  test("a change flow's gate on a plain task is listed; a flow decision on an open problem is the line feed's", async () => {
+    const rows = ids(await teamDecisionsCore(ctx(), ME, `team:${TEAM}`, NOW));
+    expect(rows).toContain("session_decisions_gate");
+    expect(rows).not.toContain("session_decisions_line");
   });
 
   test("the personal workspace is the viewer's own sessions outside a team", async () => {
@@ -102,11 +114,11 @@ describe("the team stamp", () => {
     const c = ctx({ stamped: false });
     const page = (dryRun: boolean, status: "pending" | "answered") => backfillPage(c, { dryRun, status, since: NOW - 14 * DAY, cursor: null, numItems: 100 });
     const dry = await page(true, "pending");
-    expect([dry.scanned, dry.stamped, dry.team, dry.personal, dry.done]).toEqual([7, 6, 6, 1, true]);
+    expect([dry.scanned, dry.stamped, dry.team, dry.personal, dry.done]).toEqual([8, 7, 7, 1, true]);
     expect(await teamDecisionsCore(c, ME, `team:${TEAM}`, NOW)).toEqual([]);
     await page(false, "pending");
     expect((await page(false, "answered")).stamped).toBe(2);
-    expect(ids(await teamDecisionsCore(c, ME, `team:${TEAM}`, NOW))).toEqual(["session_decisions_answered", "session_decisions_open", "session_decisions_unowned"]);
+    expect(ids(await teamDecisionsCore(c, ME, `team:${TEAM}`, NOW))).toEqual(["session_decisions_answered", "session_decisions_gate", "session_decisions_open", "session_decisions_unowned"]);
     // A second pass finds nothing left to stamp.
     expect((await page(false, "pending")).stamped).toBe(0);
   });
