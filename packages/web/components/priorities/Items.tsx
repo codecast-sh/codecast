@@ -201,17 +201,16 @@ const ItemRow = memo(function ItemRow({ row, item, now, kbFocus, focused, quiet,
       className={cn(ROW, kbFocus && KB_FOCUS, focused && "scroll-mt-16 bg-sol-yellow/15 ring-1 ring-inset ring-sol-yellow/60")}
     >
       <ItemHover item={item}>
-        <Link href={item.href} data-item-link className="flex min-w-0 flex-1 flex-col self-stretch py-1 outline-none focus-visible:underline [@media(pointer:coarse)]:py-3">
-          <span className="flex min-w-0 items-start gap-2">
-            {/* A timeline row's mark is its spine node (done or closed), as on the Completed timeline: one mark a row. */}
-            {!dated && <span className="flex h-5 w-4 shrink-0 items-center justify-center"><ItemMark item={item} /></span>}
-            <span className="flex min-w-0 flex-1 items-baseline gap-x-2">
-              <ItemTitle item={item} quiet={quiet} />
-              <span data-item-meta className="ml-auto shrink-0 whitespace-nowrap text-meta tabular-nums text-sol-text-dim">{dated && item.kind !== "plan" ? null : itemMeta(item, now)}</span>
-            </span>
+        {/* Wraps only for a shipping change's line, which takes a line of its own under the title (no wrapper per row: a list draws hundreds). */}
+        <Link href={item.href} data-item-link className="flex min-w-0 flex-1 flex-wrap items-start gap-x-2 self-stretch py-1 outline-none focus-visible:underline [@media(pointer:coarse)]:py-3">
+          {/* A timeline row's mark is its spine node (done or closed), as on the Completed timeline: one mark a row. */}
+          {!dated && <span className="flex h-5 w-4 shrink-0 items-center justify-center"><ItemMark item={item} /></span>}
+          <span className="flex min-w-0 flex-1 items-baseline gap-x-2">
+            <ItemTitle item={item} quiet={quiet} />
+            <span data-item-meta className="ml-auto shrink-0 whitespace-nowrap text-meta tabular-nums text-sol-text-dim">{dated && item.kind !== "plan" ? null : itemMeta(item, now)}</span>
           </span>
           {/* A shipping change's line under the title, the rail's own under-line, its ↳ centred under the mark. */}
-          {shipping && item.kind === "session" && <span data-item-shipping className="-ml-0.5 flex min-w-0"><ShippingStatus activity={shipping} /></span>}
+          {shipping && item.kind === "session" && <span data-item-shipping className="-ml-0.5 flex min-w-0 basis-full"><ShippingStatus activity={shipping} /></span>}
         </Link>
       </ItemHover>
       {/* A line without a ⋯ keeps its width empty, so every line's age ends at one edge. */}
