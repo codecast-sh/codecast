@@ -883,6 +883,8 @@ async function waitOnStation(
   // The blocked pin a subject's station waits under for a person (below): when it was pinned, the transcript length
   // it was last read at, and whether the run's row says so now.
   let person: { at: unknown; count: number; shown: boolean } | null = null;
+  // The transcript length at which the subject pinned dormant while its task waited (below).
+  let heldOnTask: number | null = null;
   const endIfCancelled = async () => {
     if (await stationWatch(options).ended?.()) throw new RunEndedOnServer(options.endedOnServer!);
   };
@@ -942,6 +944,17 @@ async function waitOnStation(
         await endIfCancelled();
         continue;
       }
+    }
+    // A subject held on its task's wait stays held until its transcript moves: the blocker clearing wakes it, and
+    // only the turn that wake starts answers, never the dormant pin read in the moment between the two.
+    if (heldOnTask !== null && !row.is_killed) {
+      if (state !== "working" && !AGENT_AT_WORK.has(row.agent_status ?? "") && (row.message_count ?? 0) === heldOnTask) {
+        clock.park();
+        watch.active();
+        await endIfCancelled();
+        continue;
+      }
+      heldOnTask = null;
     }
     // A hand whose start failed (its machine refused it, or a cloud host's
     // preparation failed) reads idle, never live and never killed: nothing
