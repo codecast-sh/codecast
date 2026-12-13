@@ -1254,6 +1254,10 @@ export default defineSchema({
     // Read through isUnattendedConversation (@codecast/shared), which also
     // counts workers, workflow stations, trigger runs and standing sessions.
     unattended: v.optional(v.boolean()),
+    // Started fire and forget (`cast spawn --ship`, the composer's Ship it):
+    // born out of sight and in no list until it needs its person
+    // (@codecast/shared fireAndForget.ts).
+    fire_and_forget: v.optional(v.boolean()),
     cli_flags: v.optional(v.string()),
     // LEGACY: now written to conversation_context.stable_context (off the hot
     // doc). Still declared so pre-diet rows validate; readers fall back to it
