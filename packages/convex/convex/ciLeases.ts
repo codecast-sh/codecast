@@ -66,7 +66,7 @@ async function enqueueCommits(ctx: any, team: Id<"teams">, repository: string, l
   return added;
 }
 
-async function poolOf(ctx: any, team: Id<"teams">, repository: string): Promise<Doc<"ci_pools"> | null> {
+export async function poolOf(ctx: any, team: Id<"teams">, repository: string): Promise<Doc<"ci_pools"> | null> {
   const rows: Doc<"ci_pools">[] = await ctx.db.query("ci_pools").withIndex("by_repository", (q: any) => q.eq("repository", repository)).take(10);
   return rows.find((r) => r.workspace === teamKey(team)) ?? null;
 }

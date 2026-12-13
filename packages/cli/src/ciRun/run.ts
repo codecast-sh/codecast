@@ -578,9 +578,10 @@ async function runRunner(input: RunInput, workflow: Workflow, id: string, job: W
       // A dispatched workflow (a release) and any job granted a GITHUB_TOKEN get the origin GitHub's checkout leaves:
       // the repository on GitHub, and with a token, the token in an http header of this checkout's own config
       // (persist-credentials), so `git fetch`, `ls-remote` and `push` see GitHub's main and tags and push as the
-      // token's app. CI's push and pull_request runs keep the host's mirror as origin (they never push).
-      // An unsandboxed run (a person trying a workflow against their own checkout) keeps that checkout as origin.
-      if ((input.event === "workflow_dispatch" && input.executor.sandboxed) || granted.GITHUB_TOKEN) {
+      // token's app. That holds for an unsandboxed dispatch too (a release cut on the signing Mac): its checkout's own
+      // main branch may be behind GitHub's, and a release asks whether its source is on main and whether its tag
+      // exists. CI's push and pull_request runs keep the host's mirror as origin (they never push).
+      if (input.event === "workflow_dispatch" || granted.GITHUB_TOKEN) {
         const remote = `https://github.com/${input.repository}.git`;
         const r = ex.git(["remote", "set-url", "origin", remote], root);
         if (r.code !== 0) throw new Infra(`checkout's origin: ${r.err}`);

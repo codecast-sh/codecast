@@ -276,6 +276,11 @@ export function approvalButtonLabel(label: string): string {
   return APPROVAL_BUTTONS[label] ?? label;
 }
 
+/** An approval's options as its card shows them (Yes, Not now), each keeping its index and meaning; the stored label stays the answer. */
+export function approvalOptionsAsShown<T extends { label: string }>(options: readonly T[]): T[] {
+  return options.map((o) => ({ ...o, label: approvalButtonLabel(o.label) }));
+}
+
 /** What one everyday request costs the assistant, in US dollars. A turn is
  *  one ask with every model call and tool it took. Prod's assistant_turns on
  *  2026-10-07 (76 charged turns): median $0.0039, mean $0.0048, p75 $0.0047,

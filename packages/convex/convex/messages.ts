@@ -59,6 +59,7 @@ import type { SessionActivity } from "@codecast/shared/contracts";
 import { attachmentViews, extractSessionImages, type SessionImageEntry } from "./sessionImages";
 import { trustedImageOrigin, latestImagePreviewUrl, listConversationFileChanges } from "./lib/messageReads";
 import { noteWatchedActivity } from "./sessionWatch";
+import { limitResetsPatch } from "./lib/spendCaps";
 export { latestImagePreviewUrl, listConversationFileChanges };
 
 /** Bound demand-scoped coverage checks independently of transcript size. */
@@ -1282,6 +1283,11 @@ export const addMessage = mutation({
     if ((conversation.pending_api_error_at ?? undefined) !== nextBannerAt) {
       convPatch.pending_api_error_at = nextBannerAt;
     }
+    Object.assign(convPatch, limitResetsPatch(
+      conversation,
+      [{ role: args.role, content: contentToStore, timestamp: msgTimestamp }],
+      { pending: nextPending, liftedAt: msgIsRealTurn ? msgTimestamp : 0, now },
+    ));
     // A fresh park on a blocked-kind banner triggers the debounced reactions:
     // the auto-switch check (limit only) and the aggregated incident
     // notification (any blocked kind). Kind "error" (marked client errors)
@@ -2025,6 +2031,11 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     if ((conversation.pending_api_error_at ?? undefined) !== nextBannerAt) {
       convPatch.pending_api_error_at = nextBannerAt;
     }
+    Object.assign(convPatch, limitResetsPatch(conversation, args.messages, {
+      pending: nextPending,
+      liftedAt: maxRealTurnTs,
+      now: Date.now(),
+    }));
     // A fresh blocked-kind park triggers the debounced reactions (see
     // addMessage): auto-switch check + aggregated incident notification.
     if (

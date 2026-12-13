@@ -72,6 +72,14 @@ jobs:
         with:
           deps: none
 
+      # On the signing Mac the checkout's origin can be that Mac's own clone, whose
+      # main branch may be behind GitHub's (casts before 1.1.415 leave it so). The
+      # release asks GitHub whether its source is on main and its tag is free.
+      - name: Read main and tags from GitHub
+        if: vars.CLI_RELEASE_RUNNER == 'codecast'
+        shell: bash
+        run: git remote set-url origin "https://github.com/$GITHUB_REPOSITORY.git"
+
       - name: Resolve the release identity
         shell: bash
         env:
