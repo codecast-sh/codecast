@@ -42,7 +42,7 @@ import { linkedSessionIds, usePriorityLiveStates } from '@codecast/web/hooks/use
 import { LIST_DAYS, buildModels, lastDays, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { nextPassLabel } from '@codecast/web/lib/priorities';
 import { buildSections, pageControls, sectionItems, showsFaces, visibleCount, type SectionItem } from '@codecast/web/lib/prioritySections';
-import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, kindsOfModels, pageRows, peopleOf } from '@codecast/web/lib/priorityFilters';
+import { effectiveHidden, facetCounts, hasFilters, hiddenByFilters, kindsOfModels, ownByDefault, pageRows, peopleOf } from '@codecast/web/lib/priorityFilters';
 import { completedTimeline } from '@codecast/web/lib/priorityTimeline';
 import { activeUnder, helpingOn, visibleItems } from '@codecast/web/lib/priorityGlance';
 import { usePriorityFolds } from '@codecast/web/hooks/usePriorityFolds';
@@ -116,10 +116,11 @@ function PrioritiesHeader({ count }: { count: string | number | null }) {
 
 function PrioritiesView({ rows, history, now }: { rows: PriorityRow[]; history: PriorityHistory | undefined; now: number }) {
   const [view, setView] = usePrioritiesView();
-  const filtering = usePriorityFiltersState();
-  const { filters, sort, hidden } = filtering;
   // Every priority on the page, hidden or filtered out or not: their models share one scale and give every facet's counts.
   const all = useMemo(() => pageRows(rows), [rows]);
+  const viewer = useInboxStore((s) => s.currentUser?._id) as string | undefined;
+  const filtering = usePriorityFiltersState(ownByDefault(all, viewer));
+  const { filters, sort, hidden } = filtering;
   const pageWorkspaces = useMemo(() => [...new Set(all.map((r) => r.workspace))], [all]);
   const people = useMemo(() => peopleOf(all), [all]);
   const activeWorkspace = useActiveWorkspaceKey();
