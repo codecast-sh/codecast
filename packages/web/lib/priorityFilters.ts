@@ -370,12 +370,17 @@ export function filterParams(f: PriorityFilters, sort: PrioritySort, hidden: rea
   return out;
 }
 
-/** The remembered filters (ui pref priorities_view.filters) read with defaults: unknown values dropped, never a q. */
-export function storedFilters(stored: unknown): PriorityFilters {
-  const s = (stored && typeof stored === "object" ? stored : {}) as Record<string, unknown>;
+/**
+ * The remembered filters (ui pref priorities_view.filters) read with defaults:
+ * unknown values dropped, never a q. A viewer who never chose filters sees
+ * their own priorities (`viewer`); once they choose, the pref says, everyone included.
+ */
+export function storedFilters(stored: unknown, viewer?: string): PriorityFilters {
+  const chosen = !!stored && typeof stored === "object";
+  const s = (chosen ? stored : {}) as Record<string, unknown>;
   const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
   return {
-    people: strings(s.people),
+    people: chosen || !viewer ? strings(s.people) : [viewer],
     statuses: knownStatuses(strings(s.statuses)),
     items: known(strings(s.items), ITEM_FACETS),
     critical: s.critical === true,
