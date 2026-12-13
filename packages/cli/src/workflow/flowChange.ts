@@ -147,23 +147,30 @@ export async function previewSessionChange(root: string, session: string, only?:
   // Without an upstream, HEAD stands in: stale copies are still read from its history.
   const upstream = await upstreamRef(root).catch(() => "HEAD");
   if (opts.fetch !== false) await fetchUpstream(root, upstream);
-  const { frozen, attribution, credentials, stale } = await freezeAndAttribute(root, upstream);
+  // A session that changed more than this change names the files that belong to it (paths or globs, repo-relative).
+  // An entry is its exact path first: a route file such as app/task/[id].tsx, read only as a glob, is a character
+  // class that matches nothing, and the file fell out of the change unseen (ct-102457).
+  const entries = (only ?? []).map((e) => ({ e, glob: new Bun.Glob(e) }));
+  const names = (entry: (typeof entries)[number], p: string) => entry.e === p || entry.glob.match(p);
+  // A file the session wrote after `wroteSince` (a fix round's brief) is that fix's, named or not: a review fix that
+  // adds a file outside the list the run started with went missing from the change and failed Local CI (ct-106686).
+  const fixedBy = (s: SessionEdits, p: string) => opts.wroteSince !== undefined && (s.edits.get(p) ?? 0) > opts.wroteSince;
+  const named = (s: SessionEdits, p: string) => !entries.length || entries.some((entry) => names(entry, p)) || fixedBy(s, p);
+  // Only this change's files are checked for stale copies: the whole checkout's took 5+ minutes on a busy tree.
+  const { frozen, attribution, credentials, stale } = await freezeAndAttribute(root, upstream, undefined, {
+    staleScope: (a) => {
+      const s = a.sessions.find((x) => sessionMatches(x, session));
+      return new Set(s ? [...s.edits.keys()].filter((p) => named(s, p)) : []);
+    },
+  });
   const heldWhy = heldReason({ credentials, stale });
   const mine = attribution.sessions.find((s) => sessionMatches(s, session));
   if (!mine) throw new NoSessionChange(root, session);
   // A write is in a file's uncommitted diff only when it came after the file's last commit.
   const committedAt = await lastCommitTimes(root, frozen.changes.map((c) => c.path));
   const inDiff = (s: SessionEdits, p: string) => (s.edits.get(p) ?? 0) > (committedAt.get(p) ?? 0);
-  // A session that changed more than this change names the files that belong to it (paths or globs, repo-relative).
-  // An entry is its exact path first: a route file such as app/task/[id].tsx, read only as a glob, is a character
-  // class that matches nothing, and the file fell out of the change unseen (ct-102457).
-  const entries = (only ?? []).map((e) => ({ e, glob: new Bun.Glob(e) }));
-  const names = (entry: (typeof entries)[number], p: string) => entry.e === p || entry.glob.match(p);
   const ownPaths = frozen.changes.map((c) => c.path).filter((p) => inDiff(mine, p));
-  // A file the session wrote after `wroteSince` (a fix round's brief) is that fix's, named or not: a review fix that
-  // adds a file outside the list the run started with went missing from the change and failed Local CI (ct-106686).
-  const fixed = (p: string) => opts.wroteSince !== undefined && (mine.edits.get(p) ?? 0) > opts.wroteSince;
-  const wrote = ownPaths.filter((p) => !entries.length || entries.some((entry) => names(entry, p)) || fixed(p));
+  const wrote = ownPaths.filter((p) => named(mine, p));
   // An entry that names none of the session's changed files is said, never dropped in silence.
   const unmatched = entries.filter((entry) => !ownPaths.some((p) => names(entry, p))).map(({ e }) => e);
   const held = wrote.filter((p) => heldWhy(p)).map((p) => ({ path: p, why: heldWhy(p)! }));

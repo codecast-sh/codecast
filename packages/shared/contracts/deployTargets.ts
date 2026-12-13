@@ -95,6 +95,13 @@ export type DeployTarget = {
    * auto-deploy's pick and a rollback pause's end; with none, every GitHub run on the commit decides.
    */
   ci_workflow?: string;
+  /**
+   * The one machine that runs a `here` target, by its device id (`cast machines` prints the first eight characters):
+   * a target that signs with a key only that machine holds. Every checkout's publish carries the repository's targets
+   * from its own machine; a pinned target moves only with a publish from its machine, and until that machine has
+   * published it, no machine runs it (convex/deployTargets.ts publish).
+   */
+  machine?: string;
 };
 
 /** The keys a target holds that only the CLI reads: the server stores the rest. */
@@ -180,9 +187,12 @@ export function readJsonLive(r: Extract<DeployLiveReader, { kind: "json" }>, doc
 /** A `[[ship.deploy]]` step of .codecast/workspace.toml, as far as a target needs it. */
 export type ShipStepRef = { name: string; when: string[]; run: string; stage: "before_push" | "after_push" };
 
-const TARGET_KEYS = ["name", "ship", "run", "when", "unless", "runs", "live", "rollback", "policy", "after", "ci", "gate", "rollout", "finish", "deadline", "workflow", "rollback_inputs", "ci_workflow"] as const;
+const TARGET_KEYS = ["name", "ship", "run", "when", "unless", "runs", "live", "rollback", "policy", "after", "ci", "gate", "rollout", "finish", "deadline", "workflow", "rollback_inputs", "ci_workflow", "machine"] as const;
 /** The step commands a target may give its deploy (DP13), each run like `run`. */
 const STEP_KEYS = ["ci", "gate", "rollout", "finish"] as const;
+
+/** A target's `machine`: a device id, or its first eight or more characters. */
+export const DEVICE_ID_RE = /^[0-9a-f]{8,64}$/;
 
 /** A workflow file's name as `.github/workflows/` holds it. */
 export const DEPLOY_WORKFLOW_RE = /^[A-Za-z0-9_.-]+\.ya?ml$/;
@@ -261,7 +271,7 @@ export function releaseOrder<T extends Pick<DeployTarget, "name" | "after">>(tar
 function targetFromEntry(e: unknown, ship: readonly ShipStepRef[]): DeployTarget {
   if (!e || typeof e !== "object" || Array.isArray(e)) throw new DeployTargetError("must be a table");
   const r = e as Record<string, unknown>;
-  for (const key of ["name", "ship", "run", "runs", "live", "rollback", "policy", ...STEP_KEYS, "deadline", "workflow", "ci_workflow"]) {
+  for (const key of ["name", "ship", "run", "runs", "live", "rollback", "policy", ...STEP_KEYS, "deadline", "workflow", "ci_workflow", "machine"]) {
     if (r[key] !== undefined && typeof r[key] !== "string") throw new DeployTargetError(`'${key}' must be a string`);
   }
   const name = String(r["name"] ?? "").trim().toLowerCase();
@@ -299,6 +309,9 @@ function targetFromEntry(e: unknown, ship: readonly ShipStepRef[]): DeployTarget
   if (r["workflow"] !== undefined && !DEPLOY_WORKFLOW_RE.test(workflow)) throw new DeployTargetError(`target ${name}: workflow "${r["workflow"]}" is not a workflow file (deploy.yml)`);
   const ciWorkflow = typeof r["ci_workflow"] === "string" ? r["ci_workflow"].trim().replace(/^\.github\/workflows\//, "") : "";
   if (r["ci_workflow"] !== undefined && !DEPLOY_WORKFLOW_RE.test(ciWorkflow) && !CI_RUNNER_RE.test(ciWorkflow)) throw new DeployTargetError(`target ${name}: ci_workflow "${r["ci_workflow"]}" is neither a workflow file (ci.yml) nor a runner (runner:union-ci)`);
+  const machine = typeof r["machine"] === "string" ? r["machine"].trim().toLowerCase() : "";
+  if (r["machine"] !== undefined && !DEVICE_ID_RE.test(machine)) throw new DeployTargetError(`target ${name}: machine "${r["machine"]}" is not a device id (at least eight hex characters, as \`cast machines\` prints them)`);
+  if (machine && runs !== "here") throw new DeployTargetError(`target ${name}: runs = "push" runs on no machine of ours, so it names none`);
   const rollbackInputs = r["rollback_inputs"];
   if (rollbackInputs !== undefined && (!rollbackInputs || typeof rollbackInputs !== "object" || Array.isArray(rollbackInputs) || Object.values(rollbackInputs).some((x) => typeof x !== "string"))) {
     throw new DeployTargetError(`target ${name}: rollback_inputs must be a table of strings ({ components = "backend-web" })`);
@@ -320,6 +333,7 @@ function targetFromEntry(e: unknown, ship: readonly ShipStepRef[]): DeployTarget
     ...(workflow ? { workflow } : {}),
     ...(rollbackInputs ? { rollback_inputs: { ...(rollbackInputs as Record<string, string>) } } : {}),
     ...(ciWorkflow ? { ci_workflow: ciWorkflow } : {}),
+    ...(machine ? { machine } : {}),
   };
 }
 
