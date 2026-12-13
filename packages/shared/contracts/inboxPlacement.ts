@@ -16,8 +16,7 @@ import { AGENT_IDLE_GRACE_MS, DORMANT_CLAIM_TTL_MS, HEARTBEAT_ALIVE_MS, STATUS_T
 import { isLoopFresh, LOOP_OVERDUE_GRACE_MS } from "./loopState";
 import { openTasksVouchForWaiting } from "./openTasks";
 import { isHostedAgentType } from "./agentClients";
-import { isClosedRow } from "./closedSession";
-import { isFireAndForgetHidden } from "./fireAndForget";
+import { isClosedRow, isFireAndForgetHidden, type FireAndForgetRow } from "./closedSession";
 import {
   agentAnswersRow,
   childProducingAt,
@@ -206,11 +205,11 @@ export function rowArmedHomes(
 // placeConversationRow and every replica surface delegate here, so a rule can
 // never exist on one side only.
 export function placeProjectableRow(
-  row: ProjectableInboxRow & QueueRow,
+  row: ProjectableInboxRow & QueueRow & FireAndForgetRow,
   asking: boolean,
   epoch: number,
 ): InboxPlacement {
-  return placeInboxRow({
+  const placed = placeInboxRow({
     agentStatus: row.agent_status ?? undefined,
     isIdle: !!row.is_idle,
     awaitingInput: !!row.awaiting_input,
@@ -233,13 +232,15 @@ export function placeProjectableRow(
     stashed: !!row.inbox_stashed_at,
     pinned: !!row.inbox_pinned_at,
     closed: isClosedRow(row),
-    launchHidden: isFireAndForgetHidden(row),
     isAnchor: !!row.anchor_id,
     personTurn: row.last_turn_origin === "person",
     asking,
     agentAnswers: agentAnswersRow(row),
     ownerHanded: agentAnswersRow(row) && row.owner_told === true,
   });
+  // Fire and forget: a session under its birth hide that would sit on a shelf
+  // (stashed, or retired once live) is in no list at all (fireAndForget.ts).
+  return isFireAndForgetHidden(row) && (placed.bucket === "stashed" || placed.bucket === "dismissed") ? { ...placed, bucket: "hidden" } : placed;
 }
 
 // ── The whole projection in one call (design C5/C6) ─────────────────────────

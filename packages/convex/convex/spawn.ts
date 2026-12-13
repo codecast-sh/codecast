@@ -10,7 +10,7 @@ import { policyWorkspaceOf, requireTeamPolicyAllows } from "./lib/teamPolicyGuar
 import { inheritedChildPrivacy, resolveCreationPrivacy } from "./privacy";
 import { admitSubagent, startSpawnedSession, type QueuedStart } from "./subagentFleet";
 import { startQueuePlace } from "./workQueue";
-import { applyFireAndForget, checkoutInUseMessage, deviceDisplayName, fireAndForgetBirthFields, fromConvexAgentType, isHostedAgentType, isReservedDevice, normalizeSubagentCaps, resolveAgentLaunch, toConvexAgentType, worktreeOfPath, type AgentDefinitionSpec, type CloudWorkspaceMode, type SubagentCaps } from "@codecast/shared/contracts";
+import { checkoutInUseMessage, deviceDisplayName, fireAndForgetBirthFields, fromConvexAgentType, isHostedAgentType, isReservedDevice, normalizeSubagentCaps, resolveAgentLaunch, toConvexAgentType, worktreeOfPath, type AgentDefinitionSpec, type CloudWorkspaceMode, type SubagentCaps } from "@codecast/shared/contracts";
 import { resolveDefinitionFor } from "./agentDefinitions";
 import { cloudSeedArg, cloudWorkspaceValidator, findSharedCheckoutOccupant, resolveCloudDevice } from "./cloudPlacement";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
@@ -24,6 +24,7 @@ import { addRoleHand, capsFor, roleHandsToday, roleStartsOnItsOwn, roleTokensTod
 import { atCap } from "@codecast/shared/contracts/orgCapacity";
 import { applyHandoffLink, findHandoffSource, handoffChildFields } from "./handoff";
 import { defaultDeviceFor } from "./newSessionDefaults";
+import { applyFireAndForget } from "@codecast/shared/contracts/fireAndForget";
 
 async function getAuthenticatedUserId(
   ctx: { db: any },

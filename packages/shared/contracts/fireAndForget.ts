@@ -11,27 +11,8 @@
 // since done is the success it was started for, and while the birth stamp
 // holds it is in no list at all, retired or not (isFireAndForgetHidden).
 import { unattendedGuidance } from "./unattended";
-
-export type FireAndForgetRow = {
-  fire_and_forget?: boolean | null;
-  inbox_closed_at?: number | null;
-  inbox_stashed_at?: number | null;
-  inbox_stash_hidden?: boolean | null;
-};
-
-/** The hide a fire-and-forget session is born with: a Close and a hidden stash, stamped together. */
-export function fireAndForgetBirthFields(now: number): { inbox_closed_at: number; inbox_stashed_at: number; inbox_stash_hidden: true } {
-  return { inbox_closed_at: now, inbox_stashed_at: now, inbox_stash_hidden: true };
-}
-
-/**
- * Whether a fire-and-forget session is still out of sight as it was born: in no inbox list, the stashed and retired
- * ones included. Anything that brought it back cleared the stash (a block, a stall, an ask, a person's send), and a
- * person's own stash or close stamps anew, so from then on it lists like any session.
- */
-export function isFireAndForgetHidden(row: FireAndForgetRow): boolean {
-  return !!row.fire_and_forget && !!row.inbox_stash_hidden && row.inbox_closed_at != null && row.inbox_closed_at === row.inbox_stashed_at;
-}
+// The hide and its rule live with the close they reuse (closedSession.ts), on every
+// client's boot graph; this file is only the brief, read by the server.
 
 /** What a fire-and-forget session is told after the person's request. */
 export function fireAndForgetGuidance(startedBy = "a person"): string {
