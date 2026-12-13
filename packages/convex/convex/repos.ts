@@ -512,10 +512,9 @@ export const pendingLocalReads = query({
       if (!source.enabled) continue;
       const requests = await ctx.db
         .query("repo_read_requests")
-        .withIndex("by_repository", (q: any) => q.eq("repository", source.repository))
+        .withIndex("by_repository_status_team", (q: any) => q.eq("repository", source.repository).eq("status", "pending").eq("team_id", source.team_id))
         .collect();
       for (const request of requests) {
-        if (request.status !== "pending" || request.team_id !== source.team_id) continue;
         if (request.declined_by?.includes(userId)) continue;
         out.push({ _id: request._id, repository: request.repository, root: source.root, kind: request.kind, ref: request.ref, path: request.path, params: request.params ?? {}, created_at: request.created_at });
       }

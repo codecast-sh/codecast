@@ -23,6 +23,8 @@
 #             with every release: `cast deploy`, and a change flow's Deploy stage when
 #             the change touches it) or auto (the server sends it when CI on main is green)
 #   after     targets that must be live with the same commit first
+#   ci_workflow  the CI whose pass on main makes a commit green for this target: our own
+#             pool's verdict (runner:codecast-ci, `cast ci show`), not GitHub Actions
 #   ci        before the send: the deploy sha's CI verdict
 #   gate      after the send: the gate's verdict on what went out
 #   rollout   after the gate: the rollout finishing (a run's jobs: cast line deploy follow --jobs <names>)
@@ -42,6 +44,7 @@
 # checkout's working tree. With no deploy carrying the merged commit it stops stuck.
 [[target]]
 name = "backend"
+ci_workflow = "runner:codecast-ci"
 ship = "convex"
 live = "marker"                       # deploy.sh and the ship record each deploy
 policy = "release"
@@ -49,6 +52,7 @@ policy = "release"
 # Railway builds every push to main and posts a commit status per deploy.
 [[target]]
 name = "web"
+ci_workflow = "runner:codecast-ci"
 runs = "push"
 when = ["packages/web/**", "packages/shared/**", "platform/**"]
 live = "github-status:codecast - web"
@@ -61,6 +65,7 @@ live = "github-status:codecast - web"
 # are made to update to it, and the deploy records which of them took it (releaseFinish.ts).
 [[target]]
 name = "cli"
+ci_workflow = "runner:codecast-ci"
 when = ["packages/cli/**", "packages/shared/**", "platform/**"]
 unless = ["**/*.test.ts", "**/*.test.tsx", "**/*.test.js", "**/*.test.cjs", "**/*.test.mjs", "**/__tests__/**", "**/__fixtures__/**", "**/*.testkit.ts", "**/Tests/**"]
 # GitHub Actions cuts it today. `scripts/cut-cli-release.sh --runner codecast` cuts it on codecast's own machines
@@ -80,6 +85,7 @@ deadline = "4h"
 # bundles shared and web code too, so those paths ship it.
 [[target]]
 name = "mobile"
+ci_workflow = "runner:codecast-ci"
 when = ["packages/mobile/**", "packages/shared/**", "packages/web/**", "platform/**"]
 # Not web's or shared's __tests__/ and __fixtures__/: web code imports some (evals views, previews), and those
 # reach shared's exported fixtures.
@@ -95,6 +101,7 @@ after = ["backend"]
 # the laptop fallback for a machine holding the Developer ID identity.
 [[target]]
 name = "desktop"
+ci_workflow = "runner:codecast-ci"
 unless = ["**/*.test.ts", "**/*.test.tsx", "**/*.test.js", "**/*.test.cjs", "**/*.test.mjs", "**/__tests__/**", "**/__fixtures__/**", "**/*.testkit.ts", "**/Tests/**"]
 when = ["packages/electron/**"]
 run = "scripts/cut-desktop-release.sh"
