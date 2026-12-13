@@ -309,6 +309,14 @@ describe("env and redaction", () => {
     expect(got).toContain("correct horse battery");
     for (const prose of ["Ada Lovelace", "12 Example Street, Brooklyn NY 11215", "500 a month, ads only"]) expect(got).not.toContain(prose);
   });
+
+  test("a spaced value under any other name stays a redaction target: a recovery phrase, a passphrase", () => {
+    const phrase = "abandon ability able about above absent absorb abstract absurd abuse access accident";
+    const wallet = `MNEMONIC=${phrase}\nWALLET_PASSPHRASE=correct horse battery staple\nSEED_PHRASE=${phrase} zoo\nRECOVERY=${phrase} two\nBILLING_ADDRESS=12 Example Street, Brooklyn\nCardholderName=Ada Lovelace\n`;
+    const got = redactionValuesOf("file", { content: wallet });
+    for (const secret of [phrase, "correct horse battery staple", `${phrase} zoo`, `${phrase} two`]) expect(got).toContain(secret);
+    for (const prose of ["12 Example Street, Brooklyn", "Ada Lovelace"]) expect(got).not.toContain(prose);
+  });
 });
 
 describe("sites and sign-in cookies", () => {
