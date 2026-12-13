@@ -8,7 +8,7 @@
 // View options) folds every priority to its head; and a teammate's priority
 // reads like the viewer's own: ranks, faces, and its items' real states.
 // Run: cd packages/web && bun test --isolate components/priorities/PrioritiesSections.mount.test.tsx
-import { afterEach, expect, test } from "bun:test";
+import { beforeEach, expect, test } from "bun:test";
 import { describeFailures, installDom, installMissingBackend, seedViewer, TEAM_ID, VIEWER_ID } from "../../test-helpers/missingBackend";
 
 installDom("https://app.test/priorities");
@@ -47,8 +47,9 @@ const ROWS = [
   row(8, "Old thing", null, [task("ct-81", "Done", "done", "high")], { ...mate, status: "set_aside" }),
 ];
 
-const setView = (v: Record<string, unknown> | undefined) => useInboxStore.setState((s: any) => ({ clientState: { ...s.clientState, ui: { ...s.clientState.ui, priorities_view: v } } }));
-afterEach(() => setView(undefined));
+// Everyone shown unless `v` names filters: filters never chosen show only the viewer's own.
+const setView = (v: Record<string, unknown> | undefined) => useInboxStore.setState((s: any) => ({ clientState: { ...s.clientState, ui: { ...s.clientState.ui, priorities_view: { filters: { people: [] }, ...v } } } }));
+beforeEach(() => setView(undefined));
 
 const press = (el: Element) => act(async () => { (el as HTMLElement).click(); });
 const openMenu = (c: Element, sel: string) => act(async () => { c.querySelector(sel)!.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
@@ -195,7 +196,7 @@ test("Group by None: one list with no headings, every row its owner's face, inte
     await openMenu(c, "[data-group-by-picker]");
     await press(document.querySelector('[data-group-by-option="none"]')!);
     await settle();
-    expect(useInboxStore.getState().clientState.ui?.priorities_view).toEqual({ group_by: "none" });
+    expect(useInboxStore.getState().clientState.ui?.priorities_view).toEqual({ filters: { people: [] }, group_by: "none" });
     expect(c.querySelector("[data-priorities]")!.getAttribute("data-group-by")).toBe("none");
     expect(c.querySelector("[data-group-by-picker]")!.getAttribute("aria-label")).toBe("Group by: None");
     expect(c.querySelector("[role=heading]")).toBeNull();
@@ -229,7 +230,7 @@ test("the Group by field offers Person then workspace only with more than one wo
     expect(document.body.style.pointerEvents).toBe("");
     await press(options[2]);
     await settle();
-    expect(useInboxStore.getState().clientState.ui?.priorities_view).toEqual({ group_by: "workspace" });
+    expect(useInboxStore.getState().clientState.ui?.priorities_view).toEqual({ filters: { people: [] }, group_by: "workspace" });
     expect(c.querySelector("[data-group-by-picker]")!.getAttribute("aria-label")).toBe("Group by: Workspace");
   } finally {
     await page.unmount();

@@ -13,7 +13,7 @@
 // owner's; rows keep their elements across filter and sort changes; and the
 // header count reads "n of m" while narrowed.
 // Run: cd packages/web && bun test --isolate components/priorities/PrioritiesFilters.mount.test.tsx
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { installDom, installMissingBackend, seedViewer, TEAM_ID, VIEWER_ID } from "../../test-helpers/missingBackend";
 
 installDom("https://app.test/priorities");
@@ -62,8 +62,10 @@ function Probe() {
 let counted: string | null = null;
 const page = (path = "/priorities", over: Record<string, unknown> = {}) => mount(<><Probe />{view({ rows: ROWS, onCount: (c: string | null) => { counted = c; }, ...over })}</>, path);
 const pref = () => useInboxStore.getState().clientState.ui?.priorities_view;
-const setPref = (v: Record<string, unknown> | undefined) => useInboxStore.setState((s: any) => ({ clientState: { ...s.clientState, ui: { ...s.clientState.ui, priorities_view: v } } }));
-afterEach(() => { setPref(undefined); counted = null; });
+// Everyone shown unless `v` names filters: filters never chosen show only the viewer's own.
+const setPref = (v: Record<string, unknown> | undefined) => useInboxStore.setState((s: any) => ({ clientState: { ...s.clientState, ui: { ...s.clientState.ui, priorities_view: { filters: { people: [] }, ...v } } } }));
+beforeEach(() => setPref(undefined));
+afterEach(() => { counted = null; });
 const press = (el: Element) => act(async () => { (el as HTMLElement).click(); });
 const params = () => Object.fromEntries(new URLSearchParams(location.split("?")[1] ?? ""));
 /** What the Filter face says: its terms, or "Filter" with none. */
