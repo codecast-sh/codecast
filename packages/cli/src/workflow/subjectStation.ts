@@ -175,6 +175,19 @@ export async function findingRoots(cwd: string, worktree: string | undefined): P
   return [...new Set([cwd, at].filter((p): p is string => !!p).flatMap((p) => [p, real(p)]))];
 }
 
+/**
+ * What the run said last, for its end message: the newest station that printed anything speaks for the run. One that
+ * printed only JSON said nothing for a person, so the end gives just its label, and never reaches past it to an older
+ * station's words: a retest that landed a newer commit must not end on the approval's "shipped <the older commit>".
+ */
+export function lastSaid(completed: readonly string[], context: Record<string, string>): string | undefined {
+  for (const id of [...completed].reverse()) {
+    const out = context[`${id}.output`]?.trim();
+    if (out) return out.startsWith("{") ? undefined : out;
+  }
+  return undefined;
+}
+
 /** How a run ended, said to the session it came from; `detail` (what the last round found) follows the stop's words. */
 export function runEndMessage(graph: WorkflowGraph, opts: { taskId?: string; endLabel: string; failed: boolean; failReason?: string; lastOutput?: string; landed?: boolean; whole?: boolean; detail?: string }): string {
   const flow = graph.label || graph.name;
