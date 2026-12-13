@@ -355,7 +355,7 @@ describe("runPass, harder cases", () => {
   test("of two interleaved runs, the one that applies after the other finished writes nothing and keeps the newer cursor", async () => {
     const w = await world();
     const plan = (title: string): MergePlan => ({
-      creates: [{ ref: "new-1", first_seen_at: 1, title, summary: "", status: "active", ai_rank: 1, serves: null, last_active_at: 1, done_at: null, pass_at: 1 }],
+      creates: [{ ref: "new-1", first_seen_at: 1, title, summary: "", status: "active", ai_rank: 1, serves: null, last_active_at: 1, done_at: null, written_at: 1 }],
       updates: [], merges: [], sessions: [{ session: "jx7team", priority: "new-1" }], unmap: [], notes: [], rewritten: [],
     });
     const apply = (title: string, started_at: number, from_cursor: number, cursor_at: number) =>
@@ -384,7 +384,7 @@ describe("call items a priority takes up", () => {
   test("a plan's cited items land on the row by transcript, once each; a merge carries the absorbed one's to its survivor", async () => {
     const w = await world();
     const call = await w.t.run((ctx) => ctx.db.insert("transcripts", { room_key: "channel:x", team_id: w.acme, started_by: w.ana, status: "ended", started_at: 1, routes: [], last_seq: 0, short_id: "cl-5" } as any));
-    const create = (title: string): MergePlan["creates"][number] => ({ ref: "new-1", first_seen_at: 1, title, summary: "", status: "active", ai_rank: 1, serves: null, last_active_at: 1, done_at: null, pass_at: 1 });
+    const create = (title: string): MergePlan["creates"][number] => ({ ref: "new-1", first_seen_at: 1, title, summary: "", status: "active", ai_rank: 1, serves: null, last_active_at: 1, done_at: null, written_at: 1 });
     const empty = { creates: [], updates: [], merges: [], sessions: [], unmap: [], notes: [], rewritten: [] };
     let at = Date.now();
     const apply = (plan: MergePlan) => w.t.mutation(pass.applyPlan, { user_id: w.ana, workspace: w.team, started_at: (at += 60_000), from_cursor: 0, cursor_at: at, model: "m", plan });
@@ -683,7 +683,7 @@ describe("what a pass may read, and how far", () => {
 
 
 describe("applyPlan", () => {
-  const write = { title: "Mine", summary: "s", status: "active" as const, ai_rank: 1, serves: null, last_active_at: 1, done_at: null, pass_at: 1 };
+  const write = { title: "Mine", summary: "s", status: "active" as const, ai_rank: 1, serves: null, last_active_at: 1, done_at: null, written_at: 1 };
 
   test("never maps a conversation of another person or another workspace, never touches another person's priority, and lets a place the person set meanwhile stand", async () => {
     const w = await world();

@@ -146,7 +146,7 @@ describe("when it asks", () => {
     await pin(w, w.oldConv, "Deploy script consolidated");
     await w.t.mutation(pass.applyPlan, {
       user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m",
-      plan: { creates: [{ ref: "new-1", title: "Fresh", summary: "", status: "active", ai_rank: 3, serves: null, steps: [], last_active_at: w.now, first_seen_at: w.now, pass_at: w.now }], updates: [], merges: [], sessions: [], unmap: [], notes: [], rewritten: [] },
+      plan: { creates: [{ ref: "new-1", title: "Fresh", summary: "", status: "active", ai_rank: 3, serves: null, steps: [], last_active_at: w.now, first_seen_at: w.now, written_at: w.now }], updates: [], merges: [], sessions: [], unmap: [], notes: [], rewritten: [] },
     });
     expect(model.prompts).toHaveLength(0);
     expect(await classifications(w)).toHaveLength(0);
@@ -603,7 +603,7 @@ describe('"new" and the re-run', () => {
     const t0 = Date.now();
     await w.t.mutation(pass.applyPlan, {
       user_id: w.ana, workspace: w.team, started_at: Date.now(), from_cursor: 1, cursor_at: 2, model: "m",
-      plan: { creates: [{ ref: "new-1", title: "Billing works", summary: "", status: "active", ai_rank: 3, serves: null, steps: [], last_active_at: Date.now() + 1, first_seen_at: t0, pass_at: t0 }], updates: [], merges: [], sessions: [], unmap: [], notes: [], rewritten: [] },
+      plan: { creates: [{ ref: "new-1", title: "Billing works", summary: "", status: "active", ai_rank: 3, serves: null, steps: [], last_active_at: Date.now() + 1, first_seen_at: t0, written_at: t0 }], updates: [], merges: [], sessions: [], unmap: [], notes: [], rewritten: [] },
     });
     const reruns = await w.t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((j: any) => j.name === "priorityClassifier:rerun" && j.state.kind === "pending"));
     expect(reruns).toHaveLength(1);
