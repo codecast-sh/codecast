@@ -27,9 +27,9 @@ async function world() {
     return u;
   });
   const as = t.withIdentity({ subject: `${user}|test` });
-  const start = async (prompt = "Make the badge count stashed sessions") => {
-    const out: any = await as.mutation(api.dispatch.dispatch, { action: "fireAndForget", args: [{ prompt, agentType: "claude_code", projectPath: "/Users/riley/src/app" }], patches: {} });
-    return (out?.result ?? out) as { conversation_id: any; short_id: string };
+  const start = async (prompt = "Make the badge count stashed sessions", extra: Record<string, unknown> = {}) => {
+    const out: any = await as.mutation(api.dispatch.dispatch, { action: "createSession", args: [{ agent_type: "claude_code", project_path: "/Users/riley/src/app", session_id: `faf-${Math.random()}`, fire_and_forget: true, first_message: prompt, ...extra }], patches: {} });
+    return { conversation_id: out?.result ?? out };
   };
   const row = (id: any) => t.run(async (ctx) => (await ctx.db.get(id)) as any);
   const firstTurn = (id: any) => t.run(async (ctx) => (await ctx.db.query("pending_messages").collect()).find((m: any) => m.conversation_id === id) as any);
@@ -81,7 +81,25 @@ describe("starting fire and forget", () => {
   test("a start with no request or no project is refused", async () => {
     const w = await world();
     await expect(w.start("   ")).rejects.toThrow(/what to change/);
-    await expect(w.as.mutation(api.dispatch.dispatch, { action: "fireAndForget", args: [{ prompt: "x" }], patches: {} })).rejects.toThrow(/project/);
+    await expect(w.as.mutation(api.dispatch.dispatch, { action: "createSession", args: [{ agent_type: "claude_code", fire_and_forget: true, first_message: "x" }], patches: {} })).rejects.toThrow(/project/);
+  });
+
+  test("it keeps the composer's picks: Hidden stays private", async () => {
+    const w = await world();
+    const { conversation_id } = await w.start("fix it", { private: true });
+    const r = await w.row(conversation_id);
+    hidden(r);
+    expect(r.is_private).toBe(true);
+  });
+
+  test("a replayed create queues the first turn once", async () => {
+    const w = await world();
+    const args = { agent_type: "claude_code", project_path: "/Users/riley/src/app", session_id: "faf-replay", fire_and_forget: true, first_message: "fix it" };
+    await w.as.mutation(api.dispatch.dispatch, { action: "createSession", args: [args], patches: {} });
+    const again: any = await w.as.mutation(api.dispatch.dispatch, { action: "createSession", args: [args], patches: {} });
+    const id = again?.result ?? again;
+    const turns = await w.t.run(async (ctx) => (await ctx.db.query("pending_messages").collect()).filter((m: any) => m.conversation_id === id));
+    expect(turns).toHaveLength(1);
   });
 });
 

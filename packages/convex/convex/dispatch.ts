@@ -23,7 +23,7 @@ import { askCore as askSideQuestionCore } from "./sideAnswers";
 import { clearHoldCore, libraryFlowId, moveLiveFlowCore, setOnCore, startLiveFlowCore, type LibraryFlowRef } from "./liveFlows";
 import type { ThreadKind } from "./threadReads";
 import { ConvexError, v } from "convex/values";
-import { resolveSpawnDefinition, startFireAndForget, type FireAndForgetStart } from "./spawn";
+import { createFireAndForget, resolveSpawnDefinition } from "./spawn";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { performSetDeviceDirectLinks } from "./peerLinks";
 import { performSetDeviceAppearance, type DeviceAppearanceChange } from "./deviceAppearance";
@@ -1192,7 +1192,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     });
   },
 
-  createSession: async (ctx, userId, [opts]: [{ agent_type?: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: string; cloud_start_from?: string; agent_definition?: string; private?: boolean; team?: boolean; team_visibility?: string; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key?: string; description?: string; team_id?: string }; priority?: string; /** Ignored: a tab from before milestones went still sends them (pl-1199). */ priority_step?: string; plan?: string }]) => {
+  createSession: async (ctx, userId, [opts]: [{ agent_type?: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: string; cloud_start_from?: string; agent_definition?: string; private?: boolean; team?: boolean; team_visibility?: string; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key?: string; description?: string; team_id?: string }; priority?: string; /** Ignored: a tab from before milestones went still sends them (pl-1199). */ priority_step?: string; plan?: string; fire_and_forget?: boolean; first_message_images?: string[] }]) => {
+    // Fire and forget: this same create, out of sight, with the request as its first turn (spawn.ts).
+    if (opts.fire_and_forget && !isHostedAgentType(opts.agent_type)) return await createFireAndForget(ctx, userId, opts, (rest) => SIDE_EFFECTS.createSession(ctx, userId, [rest]));
     // A hosted conversation (the simple lane's assistant) runs in this
     // backend: no device, no daemon command. Its start queues the first
     // message in the same transaction, idempotent on session_id like below.
@@ -2991,11 +2993,6 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   startShip: async (ctx, userId, [target, clientKey, decisionId]: [{ kind: "task" | "conversation" | "pull_request"; id: string }, string, string | undefined]) => {
     if (!isServerId(target?.id)) throw new Error("Nothing to ship yet");
     return await startShipCore(ctx as any, userId, target, { clientKey, decisionId });
-  },
-  // Fire and forget (spawn.ts startFireAndForget): the composer's Ship it. Nothing
-  // paints for it: the session is born out of sight and comes back only when it needs you.
-  fireAndForget: async (ctx, userId, [start]: [FireAndForgetStart]) => {
-    return await startFireAndForget(ctx as any, userId, start);
   },
   setPrShepherd: async (ctx, _userId, [prId, conversationId, enabled]: [string, string | undefined, boolean]) => {
     return await ctx.runMutation!((api as any).prShepherd.setShepherd, { pr_id: prId, ...(conversationId ? { conversation_id: conversationId } : {}), enabled });
