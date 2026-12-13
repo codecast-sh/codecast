@@ -154,6 +154,7 @@ import { RelativeTime } from '@/components/RelativeTime';
 import { EntityPill } from '@/components/EntityPill';
 import { CastCanvas, canvasAvailable, looksLikeHtmlMessage } from '@/components/CastCanvas';
 import { useSessionRestart, ghostRestartContextFor } from '@codecast/web/hooks/useSessionRestart';
+import { PreviousRoleSeats } from '@/components/PreviousRoleSeats';
 import { Theme, Spacing, chipShell, chipText, chipQuiet, CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
 import { codeFont } from '@/constants/fonts';
 import { CodeRuns } from '@/components/CodeRuns';
@@ -2935,6 +2936,8 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   const hasForkFamily = !!conversation?.forked_from || (conversation?.fork_count ?? 0) > 0 || (conversation?.fork_children?.length ?? 0) > 0;
 
   const hasMoreAbove = hookHasMoreAbove;
+  // A role's standing session lists the sessions that held the role before it.
+  const isRoleSeat = useInboxStore((st) => !!(st.sessions[String(conversation?._id ?? id)] as any)?.standing_role_id || !!(conversation as any)?.standing_role_id);
   const loadingOlder = hookIsLoadingOlder;
   const loadOlderMessages = hookLoadOlder;
 
@@ -4757,6 +4760,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
                   <RNText style={{ fontSize: 11, color: Theme.cyan, opacity: 0.7 }}>Spawned from parent session</RNText>
                 </Pressable>
               )}
+              {!hasMoreAbove && <PreviousRoleSeats conversationId={String(conversation._id)} isSeat={isRoleSeat} />}
             </>
           }
           renderItem={({ item, index }) => {

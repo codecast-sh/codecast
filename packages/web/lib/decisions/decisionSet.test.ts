@@ -35,8 +35,14 @@ test("a line's or a flow's count opens exactly the decisions it counted", () => 
 
 const queue = ["sd-1", "sd-2", "sd-3", "sd-4"];
 
-test("a decision in the queue flips through the whole queue, whatever the list's view holds", () => {
-  const nav = decisionNav({ named: [], list: ["sd-2", "sd-9"], queue }, ["sd-2"], null);
+test("a decision in the list beside it flips through that list, so next is the row under it there", () => {
+  const nav = decisionNav({ named: [], list: ["sd-9", "sd-2", "sd-8"], queue }, ["sd-2"], null);
+  expect(nav).toMatchObject({ src: "list", at: 1, prev: "sd-9", next: "sd-8" });
+  expect(nav.set.length).toBe(3);
+});
+
+test("one the list does not hold flips through the whole queue", () => {
+  const nav = decisionNav({ named: [], list: ["sd-8", "sd-9"], queue }, ["sd-2"], null);
   expect(nav).toMatchObject({ src: "queue", at: 1, prev: "sd-1", next: "sd-3" });
   expect(nav.set.length).toBe(4);
 });

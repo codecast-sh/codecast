@@ -715,6 +715,11 @@ export const DECIDE_VERB_HELP: Record<string, VerbHelpSpec> = {
   brief: { usage: "cast decide brief", summary: "The presenter brief: how to write a decision a person answers without opening the session" },
 };
 
+/** Every top-level verb and alias the root knows, lazy groups included (their stubs carry the names). */
+export function castCommandNames(program: Command): Set<string> {
+  return new Set(program.commands.flatMap((c) => [c.name(), ...c.aliases()]));
+}
+
 export function registerDecideCommand(program: Command, deps: PublishDeps): void {
   addVerbHelp(program.command("decide"), DECIDE_VERB_HELP)
     .description(commandGroup("decide").description)
@@ -809,7 +814,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
       const runLine: string | undefined = typeof options.run === "string" ? options.run : undefined;
       if (options.on && runLine === undefined) fail("--on says where a --run command runs: pass --run with it.");
       if (runLine !== undefined) {
-        const parsedRun = parseRunCommand(runLine);
+        const parsedRun = parseRunCommand(runLine, castCommandNames(program));
         if ("error" in parsedRun) fail(parsedRun.error);
         if (sub) fail("--run asks a new decision; to change the command, cancel the decision and ask again.");
         if (rawOptions.length || card || options.advisory || options.kind || options.line || options.spec) fail("--run sets the answers itself (Yes, Not now) and always blocks: drop -o, --card, --advisory, --kind, --line and --spec.");
