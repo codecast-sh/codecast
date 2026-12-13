@@ -568,19 +568,33 @@ describe("an item's own actions (web's hover cluster) and Clear finished", () =>
     expect(labels(row({ mine: false }), line(sess('b', 'idle')))).toEqual(['Snooze…', 'Stash', 'Close']);
   });
 
-  it("a task on the viewer's priority is done, dropped, or (critical only) lowered; a plan is done or dropped", () => {
+  it("a task on the viewer's priority is done, dropped, and lowered (critical) or raised (not); a plan is done or dropped", () => {
     const { calls, store: st } = store();
     const t = itemActions(row(), line(task('ct-1', 'open')), st, { snooze: () => {} });
     expect(t.map((i) => i.label)).toEqual(['Done', 'Drop', 'Low priority']);
     for (const i of t) i.onPress();
-    expect(labels(row(), line(task('ct-2', 'open', { priority: 'medium', critical: false })))).toEqual(['Done', 'Drop']);
+    const low = itemActions(row(), line(task('ct-2', 'open', { priority: 'medium', critical: false })), st, { snooze: () => {} });
+    expect(low.map((i) => i.label)).toEqual(['Done', 'Drop', 'High priority']);
+    low[2].onPress();
     const p = itemActions(row(), line(plan('pl-60')), st, { snooze: () => {} });
     expect(p.map((i) => i.label)).toEqual(['Done', 'Drop']);
     for (const i of p) i.onPress();
     expect(calls).toEqual([
       ['closeTask', 'ct-1', 'done'], ['closeTask', 'ct-1', 'dropped'], ['updateTask', 'ct-1', { priority: 'medium' }],
+      ['updateTask', 'ct-2', { priority: 'high' }],
       ['updatePlan', 'pl-60', { status: 'done' }], ['updatePlan', 'pl-60', { status: 'abandoned' }],
     ]);
+  });
+
+  it("a session standing for an open task off the critical path raises that task; one for a critical, closed or no task does not", () => {
+    const { calls, store: st } = store();
+    const s = itemActions(row(), line(sess('b', 'idle', { task: 'ct-9', task_status: 'open', task_priority: 'low' })), st, { snooze: () => {} });
+    expect(s.map((i) => i.label)).toEqual(['Snooze…', 'Stash', 'Close', 'High priority']);
+    s[3].onPress();
+    expect(calls).toEqual([['updateTask', 'ct-9', { priority: 'high' }]]);
+    expect(labels(row(), line(sess('b', 'idle', { task: 'ct-9', task_status: 'open', task_priority: 'high' })))).toEqual(['Snooze…', 'Stash', 'Close']);
+    expect(labels(row(), line(sess('b', 'idle', { task: 'ct-9', task_status: 'done', task_priority: 'medium' })))).toEqual(['Snooze…', 'Stash', 'Close']);
+    expect(labels(row(), line(sess('b', 'idle')))).toEqual(['Snooze…', 'Stash', 'Close']);
   });
 
   it("a teammate's priority's tasks and plans take no actions, and no done item does", () => {
