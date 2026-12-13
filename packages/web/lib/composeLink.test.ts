@@ -252,15 +252,15 @@ describe("composeLinkHref", () => {
     expect(href.startsWith("/inbox?")).toBe(true);
     expect(parse(href.slice("/inbox?".length))).toEqual({ draft: "Trusted evals: Grader faults & 10% #2", task: "ct-123" });
     expect(parse(composeLinkHref("A: b").slice("/inbox?".length))).toEqual({ draft: "A: b" });
-    const start = composeLinkHref("A", { priority: "pri-57", plan: "pl-1075" });
-    expect(parse(start.slice("/inbox?".length))).toEqual({ draft: "A", priority: "pri-57", plan: "pl-1075" });
+    const start = composeLinkHref("A", { priority: "pri-57" });
+    expect(parse(start.slice("/inbox?".length))).toEqual({ draft: "A", priority: "pri-57" });
   });
 
-  test("a priority and a plan carry only in their own shapes; an older link's step is ignored", () => {
-    expect(parse("compose=x&priority=PRI-5&plan=pl-9")).toEqual({ draft: "x", priority: "pri-5", plan: "pl-9" });
-    expect(parse("compose=x&priority=ct-5&plan=pri-9")).toEqual({ draft: "x" });
-    expect(parse("compose=x&priority=pri-5&step=s1")).toEqual({ draft: "x", priority: "pri-5" });
-    expect(stripComposeLink("/inbox", "?compose=x&priority=pri-5&plan=pl-9&s=keep")).toBe("/inbox?s=keep");
+  test("a priority carries only in its own shape; an older link's milestone and plan are not read", () => {
+    expect(parse("compose=x&priority=PRI-5")).toEqual({ draft: "x", priority: "pri-5" });
+    expect(parse("compose=x&priority=ct-5")).toEqual({ draft: "x" });
+    expect(parse("compose=x&priority=pri-5&step=s1&plan=pl-9")).toEqual({ draft: "x", priority: "pri-5" });
+    expect(stripComposeLink("/inbox", "?compose=x&priority=pri-5&s=keep")).toBe("/inbox?s=keep");
   });
 });
 

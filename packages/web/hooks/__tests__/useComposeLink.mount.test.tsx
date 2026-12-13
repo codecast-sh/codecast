@@ -167,17 +167,17 @@ test("an answer for a different task is never bound", async () => {
   expect(opened).toEqual([{ text: "x", context: {} }]);
 });
 
-test("a priority's compose link opens its brief as the draft and carries the priority and plan to the create, bound to its task", async () => {
+test("a priority's compose link opens its brief as the draft and carries the priority to the create, bound to its task", async () => {
   const { composeLinkHref } = await import("../../lib/composeLink");
   const brief = "pri-57: Deploy drops the eval job\nPlan: pl-1075";
-  await open(composeLinkHref(brief, { task: "ct-12", priority: "pri-57", plan: "pl-1075" }));
+  await open(composeLinkHref(brief, { task: "ct-12", priority: "pri-57" }));
   await act(async () => setTaskAnswer({ _id: "k12", short_id: "ct-12", title: "Fix the eval job", status: "open" }));
   await flush();
   expect(opened).toHaveLength(1);
   expect(opened[0].text.startsWith(brief)).toBe(true);
   expect(opened[0].context).toEqual({
     linkedTask: { _id: "k12", short_id: "ct-12", title: "Fix the eval job", status: "open" },
-    start: { priority: "pri-57", plan: "pl-1075" },
+    start: { priority: "pri-57" },
   });
   expect(location.search).toBe("");
   // The task link's second dismiss lands 500ms on (useComposeLink): let it, so it never lands in the next test's toasts.
@@ -185,8 +185,8 @@ test("a priority's compose link opens its brief as the draft and carries the pri
   expect(toasts.at(-1)).toBe("dismiss");
 });
 
-test("a retired step parameter is ignored: the start carries only the priority", async () => {
-  await open("/inbox?compose=x&priority=pri-57&step=s2");
+test("an older link's milestone and plan are not read: the start carries only the priority", async () => {
+  await open("/inbox?compose=x&priority=pri-57&step=s2&plan=pl-9");
   expect(opened).toEqual([{ text: "x", context: { start: { priority: "pri-57" } } }]);
 });
 
