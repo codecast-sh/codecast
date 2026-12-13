@@ -455,16 +455,29 @@ export async function deleteInstallationRows(
   installation: { _id?: Id<"github_app_installations">; installation_id: number },
 ): Promise<void> {
   if (installation._id) await ctx.db.delete(installation._id);
-  // Every cached token of this installation, not just the first: the cache
-  // holds one row per repository a cloud host asked for beside the
-  // installation-wide row, and a row left behind would answer after the
-  // installation it came from is gone.
+  await dropCachedTokens(ctx, installation.installation_id);
+}
+
+/**
+ * Every cached token of an installation, not just the first: the cache holds one row per repository a cloud host
+ * asked for beside the installation-wide row. Dropped when the installation goes (a row left behind would answer
+ * after it is gone) and when it accepts new permissions (a cached token keeps the permissions it was minted with, so
+ * every caller, a status post or an approval alike, would wait up to an hour for the grant).
+ */
+async function dropCachedTokens(ctx: { db: any }, installationId: number): Promise<number> {
   const tokens = await ctx.db
     .query("github_installation_tokens")
-    .withIndex("by_installation_id", (q: any) => q.eq("installation_id", installation.installation_id))
+    .withIndex("by_installation_id", (q: any) => q.eq("installation_id", installationId))
     .collect();
   for (const token of tokens) await ctx.db.delete(token._id);
+  return tokens.length;
 }
+
+/** The installation accepted new permissions (GitHub's `installation` webhook, `new_permissions_accepted`). */
+export const forgetCachedTokens = internalMutation({
+  args: { installation_id: v.number() },
+  handler: async (ctx, args): Promise<number> => dropCachedTokens(ctx, args.installation_id),
+});
 
 /**
  * Who may revoke an installation: a team install needs a team admin (it is
