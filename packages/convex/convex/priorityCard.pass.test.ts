@@ -291,6 +291,15 @@ describe("a pass run", () => {
     }
   });
 
+  test("a merge goes stale when its priority session marked the absorbed one done: accepting it keeps that done", async () => {
+    const { w, d } = await posted();
+    const grader = await row(w, "pri-2");
+    await w.t.run((ctx) => ctx.db.patch(grader._id, { status: "done", status_set_by: "session", done_at: w.now - H }));
+    await answer(w, d, [0]);
+    expect(((p) => [p.status, p.status_set_by, p.done_at, p.merged_into])(await row(w, "pri-2"))).toEqual(["done", "session", w.now - H, undefined]);
+    expect(await outcome(w, d._id)).toMatchObject({ accepted: [], skipped: [(d.priority_card as PriorityCard).changes[0].id] });
+  });
+
   test("on, proposing nothing posts no card", async () => {
     const w = await graderWorld();
     await cardsOn(w);

@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import type { PriorityItem, PrioritySessionState } from "@codecast/shared/contracts/priorities";
 import { itemStateOfSession } from "@codecast/shared/contracts/priorityDerive";
 import {
-  behindLabel, listMeta, listRows, passDue, nextPassLabel, ownerGroups, paintArchive, paintMerge, paintPriorityDone, paintSnooze, snoozePresets, wakesLabel, paintMove, paintSessionMove, paintSessionNotThis, paintStatus, pastBadge, prioritySig,
+  behindLabel, listMeta, listRows, passDue, nextPassLabel, ownerGroups, paintArchive, paintMerge, paintPriorityDone, paintSnooze, priorDoneOf, snoozePresets, wakesLabel, paintMove, paintSessionMove, paintSessionNotThis, paintStatus, pastBadge, prioritySig,
   withLiveRanks, writeOrRestore,
   type PriorityRow,
 } from "../priorities";
@@ -284,6 +284,13 @@ describe("the store actions' paints", () => {
       expect(ranks(rows)).toMatchObject({ "pri-1": 1, "pri-2": 2, "pri-3": 3 });
     } finally {
       Date.now = realNow;
+    }
+  });
+
+  test("Mark done's undo keeps who held the status: the person's or its priority session's, never the pass's", () => {
+    for (const by of ["person", "session", "pass"] as const) {
+      const r = row("pri-9", { status: "active", status_set_by: by });
+      expect(priorDoneOf(r)?.status_set_by).toBe(by === "pass" ? undefined : by);
     }
   });
 
