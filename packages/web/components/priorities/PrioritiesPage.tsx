@@ -258,7 +258,9 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
   const narrowed = hasFilters(filters) || pageWorkspaces.some((w) => off.includes(w));
   const controls = useMemo(() => pageControls(rows, { ...opts, workspaceCounts: narrowed ? counts.workspaces : undefined }), [rows, opts, narrowed, counts.workspaces]);
   const sections = useMemo(() => buildSections(rows, { ...opts, groupBy: view.groupBy, filters, sort, kindsOf: sectionKinds }), [rows, opts, view.groupBy, filters, sort, sectionKinds]);
-  const items = useMemo(() => sectionItems(sections, { headings: controls.showSectionHeadings, people: controls.showGroupBy }), [sections, controls.showSectionHeadings, controls.showGroupBy]);
+  // A face beside each row only tells people apart: none when the page shows one person's priorities.
+  const faces = controls.showGroupBy && filters.people.length !== 1;
+  const items = useMemo(() => sectionItems(sections, { headings: controls.showSectionHeadings, people: faces }), [sections, controls.showSectionHeadings, faces]);
   const folds = usePriorityFolds(view.collapsed, useCallback((collapsed: string[]) => setView({ collapsed }), [setView]), items);
   const shown = useMemo(() => visibleItems(items, folds.folded), [items, folds.folded]);
   // The Sleeping and Stashed folds open, by their item key: their rows are focus stops.
@@ -375,7 +377,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
               <DayCardHost>
                 <PrioritySections
                   items={shown}
-                  face={sections.groupBy === "workspace" || sections.groupBy === "none"}
+                  face={faces && (sections.groupBy === "workspace" || sections.groupBy === "none")}
                   block={block}
                   layout={layout}
                   folded={folds.folded}
@@ -391,7 +393,7 @@ export const PrioritiesView = memo(function PrioritiesView({ rows, history, layo
               timeline={timeline}
               models={byId}
               layout={layout}
-              faces={controls.showGroupBy}
+              faces={faces}
               workspaces={controls.showSectionHeadings}
               workspaceNames={workspaceNames}
               folds={timelineFolds}

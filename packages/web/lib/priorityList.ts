@@ -237,8 +237,6 @@ export function shownItems(open: readonly ItemLine[], limit: number): readonly I
   return open.filter((i) => asks(i) || room-- > 0);
 }
 
-/** The open items a list row draws (shownItems at LIST_ITEMS). */
-export const listedItems = (m: Pick<PriorityModel, "open">): readonly ItemLine[] => shownItems(m.open, LIST_ITEMS);
 
 /** An item on the critical path: a critical task, or a session standing for one. */
 export function onCriticalPath(item: PriorityItem): boolean {

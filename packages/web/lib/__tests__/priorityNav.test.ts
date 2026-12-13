@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import type { PriorityItem } from "@codecast/shared/contracts/priorities";
 import type { PriorityRow } from "../priorities";
-import { buildModels, lastDays, LIST_ITEMS, listedItems, type PriorityModel } from "../priorityList";
+import { buildModels, lastDays, LIST_ITEMS, shownItems, type PriorityModel } from "../priorityList";
 import { focusAction, focusStops, headingAncestors, itemFocusKey, moveFocus, resolveFocus, timelineItems, timelineStops, type FocusStop, type NavItem } from "../priorityNav";
 
 const NOW = Date.now();
@@ -141,14 +141,14 @@ describe("resolveFocus", () => {
   });
 });
 
-describe("listedItems", () => {
-  test("a list row draws its first open items, best first; its page draws them all", () => {
+describe("shownItems (the phone list's cut)", () => {
+  test("a phone list row draws its first open items, best first; its screen draws them all", () => {
     const open = Array.from({ length: LIST_ITEMS + 2 }, (_, i) => task(`ct-${i}`, "open", i + 1));
     const m = buildModels([row("p7", { items: [...open, task("ct-done", "done")] })], undefined, () => undefined, lastDays(10, NOW))[0];
     expect(m.open).toHaveLength(LIST_ITEMS + 2);
-    expect(listedItems(m).map((i) => i.short_id)).toEqual(open.slice(0, LIST_ITEMS).map((i) => i.short_id));
+    expect(shownItems(m.open, LIST_ITEMS).map((i) => i.short_id)).toEqual(open.slice(0, LIST_ITEMS).map((i) => i.short_id));
     const few = buildModels([row("p8", { items: open.slice(0, 2) })], undefined, () => undefined, lastDays(10, NOW))[0];
-    expect(listedItems(few)).toBe(few.open);
+    expect(shownItems(few.open, LIST_ITEMS)).toBe(few.open);
   });
 
   test("a session that needs you is never cut: every one is drawn, then the rest fill to LIST_ITEMS, in the model's order", () => {
@@ -158,13 +158,13 @@ describe("listedItems", () => {
     const order = m.open.map((i) => i.short_id);
     // Both asking sessions, then the first three of the rest, kept in the model's order.
     const rest = order.filter((id) => !id.startsWith("s")).slice(0, 3);
-    expect(listedItems(m).map((i) => i.short_id)).toEqual(order.filter((id) => id.startsWith("s") || rest.includes(id)));
-    expect(listedItems(m)).toHaveLength(LIST_ITEMS);
-    expect(listedItems(m).filter((i) => i.state === "needs_you")).toHaveLength(2);
+    expect(shownItems(m.open, LIST_ITEMS).map((i) => i.short_id)).toEqual(order.filter((id) => id.startsWith("s") || rest.includes(id)));
+    expect(shownItems(m.open, LIST_ITEMS)).toHaveLength(LIST_ITEMS);
+    expect(shownItems(m.open, LIST_ITEMS).filter((i) => i.state === "needs_you")).toHaveLength(2);
     // More asking sessions than LIST_ITEMS: all of them, nothing else.
     const many = Array.from({ length: LIST_ITEMS + 1 }, (_, i) => session(`n${i}`, "needs_you", i + 1));
     const mm = buildModels([row("p10", { items: [task("ct-x", "open", 0.5), ...many] })], undefined, () => undefined, lastDays(10, NOW))[0];
-    expect(listedItems(mm).map((i) => i.short_id).sort()).toEqual(many.map((i) => i.short_id).sort());
+    expect(shownItems(mm.open, LIST_ITEMS).map((i) => i.short_id).sort()).toEqual(many.map((i) => i.short_id).sort());
   });
 });
 

@@ -1,8 +1,8 @@
 // /priorities mounted in jsdom (test-helpers/prioritiesList.tsx): each priority's items as one flat list
 // (components/priorities/Items ItemList): open items ordered by state (needs you, working, idle, not started),
 // each line its kind's mark and a link to it, saying only its age (a plan its progress); one fold line with
-// "N done" and "N low priority", each opening its own list; the first LIST_ITEMS open lines and "N more" to the
-// priority's page; a session standing for a task in that task's place; a row with no items; the coarse-pointer
+// "N done" and "N low priority", each opening its own list, marked on while open, under a rule; every open line,
+// none cut; a session standing for a task in that task's place; a row with no items; the coarse-pointer
 // targets; and the layout the list's width and the screen pick.
 // Run: cd packages/web && bun test --isolate components/priorities/PrioritiesLines.mount.test.tsx
 import { expect, test } from "bun:test";
@@ -20,7 +20,6 @@ const { act } = React as any;
 const { useInboxStore } = await import("../../store/inboxStore");
 const { default: PrioritiesPage } = await import("./PrioritiesPage");
 const { default: PrioritiesRoute } = await import("../../app/priorities/page");
-const { LIST_ITEMS } = await import("../../lib/priorityList");
 const { DAY, HISTORY, HOUR, NOW, ROWS, block, itemIds, listOf, mount, plan, row, seedNeedsYou, sess, states, task, view } = await import("../../test-helpers/prioritiesList");
 
 const line = (b: Element, shortId: string) => b.querySelector(`li[data-item="${shortId}"]`) as HTMLElement;
@@ -128,7 +127,7 @@ test("one fold line: \"2 done, 3 low priority\"; each count opens its own list, 
     expect(line(b, "jx7ask5").getAttribute("data-state")).toBe("needs_you");
     // One line, two counts, each its own button; both closed.
     const fold = b.querySelector("[data-items-fold]")!;
-    expect(fold.textContent).toBe("2 done,3 low priority");
+    expect(fold.textContent).toBe("2 done3 low priority");
     const done = doneToggle(b)!;
     const low = lowToggle(b)!;
     expect(fold.contains(done) && fold.contains(low)).toBe(true);
@@ -136,9 +135,13 @@ test("one fold line: \"2 done, 3 low priority\"; each count opens its own list, 
     expect(low.textContent).toBe("3 low priority");
     expect([done.getAttribute("aria-expanded"), low.getAttribute("aria-expanded")]).toEqual(["false", "false"]);
     expect(b.querySelector("[data-items-low], [data-items-done-list]")).toBeNull();
-    // The low count opens the low list alone; its lines are quiet.
+    // The low count opens the low list alone, the count drawn on and its lines quiet, under a rule.
+    expect(low.className).not.toContain("font-medium");
     await press(low);
     expect(low.getAttribute("aria-expanded")).toBe("true");
+    expect(low.className).toContain("font-medium");
+    expect(done.className).not.toContain("font-medium");
+    expect(b.querySelector("[data-items-low]")!.className).toContain("border-l-2");
     expect(lowIds(b).sort()).toEqual(["ct-5802", "ct-5803", "ct-5804"]);
     for (const id of lowIds(b)) {
       expect(line(b, id!).hasAttribute("data-quiet")).toBe(true);
@@ -242,34 +245,23 @@ test("a session whose change is shipping draws the Shipping folder's line (words
   }
 }, 60_000);
 
-test("the list draws a row's first LIST_ITEMS open items, then \"N more\" to the priority's page", async () => {
-  expect(LIST_ITEMS).toBe(5);
+test("the list draws every open item: the critical path is never cut", async () => {
   // Critical tasks: the open list holds them (a medium one folds as low priority instead).
   const many = row(52, "Many", 1, Array.from({ length: 8 }, (_, i) => task(`ct-52${i}`, `Task ${i}`, "open", "high", { last_active_at: NOW - i * HOUR })));
-  const five = row(53, "Five", 2, Array.from({ length: 5 }, (_, i) => task(`ct-53${i}`, `Task ${i}`, "open", "high", { last_active_at: NOW - i * HOUR })));
-  const page = await mount(view({ rows: [many, five, ...ROWS] }));
+  const page = await mount(view({ rows: [many, ...ROWS] }));
   try {
     const b = block(page.container, "pri-52");
-    expect(itemIds(b)).toEqual(["ct-520", "ct-521", "ct-522", "ct-523", "ct-524"]);
-    const more = b.querySelector("[data-items-more]") as HTMLAnchorElement;
-    expect(more.textContent).toBe("3 more");
-    expect(more.getAttribute("href")).toBe("/priorities/pri-52");
-    // Exactly five: all drawn, no "more".
-    expect(itemIds(block(page.container, "pri-53"))).toHaveLength(5);
-    expect(block(page.container, "pri-53").querySelector("[data-items-more]")).toBeNull();
-    // The fixtures' ship flow: six open (the plan among them) and one closed session; "more" counts only open ones.
+    expect(itemIds(b)).toEqual(Array.from({ length: 8 }, (_, i) => `ct-52${i}`));
+    expect(b.querySelector("[data-items-more], [data-items-fold]")).toBeNull();
+    // The fixtures' ship flow: all six open (the plan among them), then its one closed session folded.
     // Within a state, newest first by the age each line shows: the plan's activity (3h) before ct-201's making (4d).
     const ship = block(page.container, "pri-2");
-    expect(itemIds(ship)).toEqual(["jx7driv", "jx7revi", "pl-1075", "ct-201", "ct-202"]);
-    expect(ship.querySelector("[data-items-more]")!.textContent).toBe("1 more");
-    expect(doneToggle(ship)!.textContent).toBe("1 done");
-    // "N more" leads the one fold line, the counts after it: "1 more, 1 done".
-    const fold = ship.querySelector("[data-items-fold]")!;
-    expect(fold.contains(ship.querySelector("[data-items-more]"))).toBe(true);
-    expect(fold.textContent).toBe("1 more,1 done");
-    // The chevron leads only a line a count leads: after "N more" it would read as a separator.
-    expect(fold.querySelector("svg")).toBeNull();
-    expect(block(page.container, "pri-52").querySelector("[data-items-fold]")!.textContent).toBe("3 more");
+    expect(itemIds(ship).slice(0, 5)).toEqual(["jx7driv", "jx7revi", "pl-1075", "ct-201", "ct-202"]);
+    expect(itemIds(ship)).toHaveLength(6);
+    expect(ship.querySelector("[data-items-more]")).toBeNull();
+    expect(ship.querySelector("[data-items-fold]")!.textContent).toBe("1 done");
+    // Every count carries its chevron.
+    expect(doneToggle(ship)!.querySelector("svg")).not.toBeNull();
   } finally {
     await page.unmount();
   }
