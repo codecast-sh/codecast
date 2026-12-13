@@ -55,7 +55,7 @@ cast similar --file src/auth.ts   # sessions that touched a file
 
 ### Tasks, Plans & Triggers
 ```bash
-cast task create "Fix bug" -p high
+cast task create "Fix bug"
 cast plan create "Overhaul" -g "goal"
 cast plan orchestrate <id>        # run plan tasks in waves across agents
 cast overview                     # top-down view of plans and tasks
