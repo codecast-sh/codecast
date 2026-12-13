@@ -238,14 +238,3 @@ export function leftoverModel(m: PriorityModel): PriorityModel {
   }
   return out;
 }
-
-const criticalMemo = new WeakMap<PriorityModel, PriorityModel>();
-/** The model with only its critical-path items: what a Completed timeline entry opens to ("N critical tasks"). Both apps. */
-export function criticalModel(m: PriorityModel): PriorityModel {
-  let out = criticalMemo.get(m);
-  if (!out) {
-    out = { ...m, open: m.open.filter(onCriticalPath), low: [], done: m.done.filter(onCriticalPath) };
-    criticalMemo.set(m, out);
-  }
-  return out;
-}

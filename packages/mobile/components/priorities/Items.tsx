@@ -24,7 +24,7 @@ import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
 import type { ShippingActivity } from '@codecast/shared/contracts/sessionActivity';
-import { sessionRowStatus, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
+import { onCriticalPath, sessionRowStatus, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { itemsTimeline } from '@codecast/web/lib/priorityTimeline';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { SessionStatusMark, TaskStatusMark } from '@/components/marks';
@@ -35,12 +35,10 @@ import { foldCounts, itemFold, itemLabel, itemMeta, itemRoute, itemTitle, sessio
 import { More, writes, type OwnOf } from './PriorityParts';
 import { GAP, TimelineDayLabel, TimelineHeader, TimelineNode, TimelineSpine, useTimelineGreen } from './timelineParts';
 
-export const ItemList = memo(function ItemList({ model, now, own, foldDone = true, page = false }: {
+export const ItemList = memo(function ItemList({ model, now, own, page = false }: {
   model: PriorityModel;
   now: number;
   own: OwnOf;
-  /** Done and low-priority items fold under one line (the list); off, the done ones follow the open ones (a timeline entry, finished whole). */
-  foldDone?: boolean;
   /** A priority's own screen: nothing folds; low-priority tasks follow the open items quiet, and the completed ones draw as a timeline. */
   page?: boolean;
 }) {
@@ -51,7 +49,7 @@ export const ItemList = memo(function ItemList({ model, now, own, foldDone = tru
   const { row } = model;
   const fold = itemFold(model);
   const openPriority = () => router.push(`/priority/${row.short_id}` as never);
-  const line = (item: ItemLine, quiet?: boolean, dated?: boolean) => <ItemRow key={`${item.kind}:${item.id}`} row={row} item={item} now={now} own={own} quiet={quiet} dated={dated} />;
+  const line = (item: ItemLine, quiet?: boolean, dated?: boolean) => <ItemRow key={`${item.kind}:${item.id}`} row={row} item={item} now={now} own={own} quiet={quiet || (item.kind === 'session' && !onCriticalPath(item))} dated={dated} />;
   const quietLine = (item: ItemLine) => line(item, true);
   if (fold.empty) {
     // The list read none of a cut row's items: its screen has them. On that screen they are still loading, so it draws nothing yet.
@@ -69,7 +67,7 @@ export const ItemList = memo(function ItemList({ model, now, own, foldDone = tru
       </RNView>
     );
   }
-  const counts = foldDone ? foldCounts(fold) : [];
+  const counts = foldCounts(fold);
   const toggles = { done: [doneOpen, setDoneOpen], low: [lowOpen, setLowOpen] } as const;
   // One fold line of counts that open in place: "59 done, 13 low priority"; a cut row adds "More on its screen".
   // Every count carries its chevron, and an open one is drawn pressed. A count's button names itself, so VoiceOver
@@ -91,15 +89,14 @@ export const ItemList = memo(function ItemList({ model, now, own, foldDone = tru
       </TouchableOpacity>
     );
   });
-  if (fold.cut && foldDone) parts.push(<Small key="more" label="More on its screen" onPress={openPriority} testID={`priorities-items-more-${row.short_id}`} />);
+  if (fold.cut) parts.push(<Small key="more" label="More on its screen" onPress={openPriority} testID={`priorities-items-more-${row.short_id}`} />);
   return (
     <RNView testID={`priorities-items-${row.short_id}`}>
       {fold.open.map((i) => line(i))}
-      {!foldDone && fold.done.map((i) => line(i))}
       {parts.length > 0 && <RNView style={styles.fold} testID={`priorities-items-fold-${row.short_id}`}>{parts}</RNView>}
       {/* An opened fold's items sit under a rule, in the fold line's order, so they never read as open ones. */}
-      {foldDone && doneOpen && fold.done.length > 0 && <RNView style={styles.folded} testID={`priorities-items-done-list-${row.short_id}`}>{fold.done.map((i) => line(i))}</RNView>}
-      {foldDone && lowOpen && fold.low.length > 0 && <RNView style={styles.folded} testID={`priorities-items-low-list-${row.short_id}`}>{fold.low.map(quietLine)}</RNView>}
+      {doneOpen && fold.done.length > 0 && <RNView style={styles.folded} testID={`priorities-items-done-list-${row.short_id}`}>{fold.done.map((i) => line(i))}</RNView>}
+      {lowOpen && fold.low.length > 0 && <RNView style={styles.folded} testID={`priorities-items-low-list-${row.short_id}`}>{fold.low.map(quietLine)}</RNView>}
     </RNView>
   );
 });
@@ -140,7 +137,7 @@ function Small({ label, onPress, testID }: { label: string; onPress: () => void;
   );
 }
 
-/** One item: its mark, its whole title (wrapping) and under it what it says of itself, the whole line opening it; a session's ⋯ after it. A quiet line (low priority) dims its title, its mark at full strength. */
+/** One item: its mark, its whole title (wrapping) and under it what it says of itself, the whole line opening it; a session's ⋯ after it. A quiet line (a low-priority task, a session off the critical path) dims its title, its mark at full strength. */
 /** `dated`: under a timeline's day heading, which says when, so no age of its own (a plan keeps its progress), as on web. */
 const ItemRow = memo(function ItemRow({ row, item, now, own, quiet, dated }: { row: PriorityRow; item: ItemLine; now: number; own: OwnOf; quiet?: boolean; dated?: boolean }) {
   const Theme = useTheme();

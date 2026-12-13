@@ -15,8 +15,6 @@ export type TimelineEntry = {
   at: number;
   /** Whole days from first seen to completed. */
   days: number;
-  /** Its critical tasks. */
-  critical: number;
 };
 
 /** The header's counts (components/priorities/timelineParts TimelineHeader). */
@@ -117,9 +115,6 @@ export function durationLabel(days: number): string {
   return days < 1 ? "<1 day" : days === 1 ? "1 day" : `${days} days`;
 }
 
-/** "1 critical task", "4 critical tasks". */
-export const criticalLabel = (n: number) => `${n} critical task${n === 1 ? "" : "s"}`;
-
 /**
  * The timeline for these filters (every facet but status applies; a status
  * filter shows it only when it names Completed, lib/priorityFilters
@@ -141,7 +136,6 @@ export function completedTimeline(
       at,
       key: dayKeyIn(at, tz),
       days: Math.max(0, Math.floor((at - row.first_seen_at) / DAY)),
-      critical: row.counts.critical_total,
     };
   });
   entries.sort((a, b) => b.at - a.at || a.row.title.localeCompare(b.row.title));

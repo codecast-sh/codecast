@@ -7,7 +7,7 @@ import { describe, expect, test } from "bun:test";
 import { effectivePriorityOrder, type PriorityItem, type PriorityItemState } from "@codecast/shared/contracts/priorities";
 import { ownerGroups, paintMove, storedMove, withLiveRanks, type PriorityRow } from "../priorities";
 import { DEFAULT_FILTERS, completedRows, facetCounts, isCompleted, isOpen, parseFilterParams, statusOf, storedFilters, type KindsOf, type PriorityFilters } from "../priorityFilters";
-import { completedAt, completedTimeline, criticalLabel, dayKeyIn, dayLabel, durationLabel, itemsTimeline, weekLabel, weekNumber } from "../priorityTimeline";
+import { completedAt, completedTimeline, dayKeyIn, dayLabel, durationLabel, itemsTimeline, weekLabel, weekNumber } from "../priorityTimeline";
 import { withLiveTasks } from "../priorityLive";
 import { buildSections } from "../prioritySections";
 
@@ -112,7 +112,6 @@ describe("local days", () => {
 
   test("words for the meta line", () => {
     expect([durationLabel(0), durationLabel(1), durationLabel(6)]).toEqual(["<1 day", "1 day", "6 days"]);
-    expect([criticalLabel(1), criticalLabel(4)]).toEqual(["1 critical task", "4 critical tasks"]);
   });
 });
 
@@ -147,10 +146,9 @@ describe("completedTimeline", () => {
     ]);
   });
 
-  test("each entry: when, how many days from first seen, its critical tasks", () => {
+  test("each entry: when, and how many days from first seen", () => {
     const e = t.weeks[0].entries[0];
-    expect([e.at, e.days, e.critical]).toEqual([NOW - HOUR, 6, 2]);
-    expect(t.weeks[0].entries[3].critical).toBe(1);
+    expect([e.at, e.days]).toEqual([NOW - HOUR, 6]);
   });
 
   test("this week (from Sunday Nov 22, the newest heading's), this month and the last seven days' bars, today last", () => {

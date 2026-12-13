@@ -101,14 +101,14 @@ describe('the Completed timeline', () => {
   };
   const done = (id: string, over: Record<string, unknown> = {}) => row(id, { status: 'done', status_set_by: 'person', rank: null, done_at: NOW - 1000, ...over });
 
-  test('a closed priority draws an ✕ and Closed; a done one keeps the green check and Done; a hidden one is left out', () => {
+  test('a closed priority draws an ✕ and Closed; a done one keeps the green check and no pill; a hidden one is left out', () => {
     const root = draw([done('pri-1'), done('pri-2', { abandoned: true }), done('pri-3', { archived: true })]);
     const node = (id: string) => root.findByProps({ testID: `priorities-completed-node-${id}` });
     expect(node('pri-1').findByType('Feather' as any).props.name).toBe('check');
     expect(node('pri-1').props.style[1].backgroundColor).toBe('#859900');
     expect(node('pri-2').findByType('Feather' as any).props.name).toBe('x');
     expect(node('pri-2').props.style[1].backgroundColor).toBe('color:textDim');
-    expect(textOf(root.findByProps({ testID: 'priorities-completed-done-pri-1' }))).toBe('Done');
+    expect(root.findAllByProps({ testID: 'priorities-completed-closed-pri-1' })).toHaveLength(0);
     expect(textOf(root.findByProps({ testID: 'priorities-completed-closed-pri-2' }))).toBe('Closed');
     expect(root.findAllByProps({ testID: 'priorities-completed-pri-3' })).toHaveLength(0);
   });

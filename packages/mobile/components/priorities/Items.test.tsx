@@ -10,8 +10,9 @@
 // plan its progress) on a one-line title; a task a session stands for is
 // that session's line, with no task id; a session whose change ships says
 // where it is; a line's press opens the native session, task or plan screen;
-// a session's ⋯ is there for its starter; a Completed entry's "N critical
-// tasks" opens to those tasks alone, and one with none has no toggle.
+// a session's ⋯ is there for its starter; a session off the critical path
+// is quiet; a Completed entry is one line ending in its days, with what it
+// left open drawn quiet under it (none in compact).
 import { beforeAll, describe, expect, mock, test } from 'bun:test';
 import React from 'react';
 import type { PriorityItem, PriorityRow } from '@codecast/shared/contracts/priorities';
@@ -236,21 +237,30 @@ describe('the Completed timeline', () => {
     return render(<CompletedTimeline timeline={t} models={models} now={NOW} own={own} compact={false} faces={false} workspaces={false} workspaceNames={{}} />);
   };
 
-  test('"N critical tasks" opens to those tasks alone, a session standing for one included', () => {
-    const done = row([
-      task('ct-1', 'done'), task('ct-2', 'done'), task('ct-5', 'open', { priority: 'low', critical: false }),
-      sess('s', 'done', { task: 'ct-6', task_status: 'done', task_priority: 'urgent' }), sess('o', 'done'),
-    ], { status: 'done', rank: null, done_at: NOW - HOUR, counts: { critical_done: 3, critical_total: 3 } });
-    const root = draw([done]);
-    const toggle = one(root, 'priorities-completed-critical-pri-1');
-    expect(textOf(toggle)).toBe('3 critical tasks');
-    expect(byId(root, 'priorities-completed-critical-list-pri-1')).toHaveLength(0);
-    TestRenderer.act(() => { toggle.props.onPress(); });
-    expect(lines(one(root, 'priorities-completed-critical-list-pri-1')).sort()).toEqual(['ct-1', 'ct-2', 's']);
+  const done = () => row([
+    task('ct-1', 'done'), task('ct-5', 'open', { priority: 'low', critical: false }),
+    sess('s', 'done', { task: 'ct-6', task_status: 'done', task_priority: 'urgent' }), sess('o', 'idle'),
+  ], { status: 'done', rank: null, done_at: NOW - HOUR, counts: { critical_done: 2, critical_total: 2 } });
+
+  test('an entry is one line ending in its days, no Done pill; under it what it left open, quiet, and nothing done or critical', () => {
+    const root = draw([done()]);
+    const entry = timeline.completedTimeline([done()], filters.DEFAULT_FILTERS, [], undefined, NOW).weeks[0].entries[0];
+    expect(textOf(one(root, 'priorities-completed-days-pri-1'))).toBe(timeline.durationLabel(entry.days));
+    expect(byId(root, 'priorities-completed-done-pri-1')).toHaveLength(0);
+    expect(byId(root, 'priorities-completed-closed-pri-1')).toHaveLength(0);
+    const left = one(root, 'priorities-completed-leftovers-pri-1');
+    expect(lines(left)).toEqual(['o', 'ct-5']);
+    for (const id of ['o', 'ct-5']) expect(one(left, `priorities-item-title-${id}`).props.style.flat().filter(Boolean)).toContainEqual({ color: THEME.textDim });
   });
 
-  test('a completed priority with no critical task has no toggle', () => {
-    const root = draw([row([sess('o', 'done')], { status: 'done', rank: null, done_at: NOW - HOUR })]);
-    expect(byId(root, 'priorities-completed-critical-pri-1')).toHaveLength(0);
+  test('one closed unfinished says Closed; compact draws the head alone; one that left nothing open draws no items', () => {
+    const closed = { ...done(), abandoned: true } as PriorityRow;
+    const t = timeline.completedTimeline([closed], filters.DEFAULT_FILTERS, [], undefined, NOW);
+    const models = new Map(priorityList.buildModels([closed], undefined, () => undefined, []).map((m) => [m.row.short_id, m]));
+    const compact = render(<CompletedTimeline timeline={t} models={models} now={NOW} own={own} compact faces={false} workspaces={false} workspaceNames={{}} />);
+    expect(textOf(one(compact, 'priorities-completed-closed-pri-1'))).toBe('Closed');
+    expect(byId(compact, 'priorities-completed-leftovers-pri-1')).toHaveLength(0);
+    const finished = draw([row([task('ct-1', 'done')], { status: 'done', rank: null, done_at: NOW - HOUR })]);
+    expect(byId(finished, 'priorities-completed-leftovers-pri-1')).toHaveLength(0);
   });
 });
