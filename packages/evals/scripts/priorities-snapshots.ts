@@ -51,8 +51,8 @@ const DIGEST_EFFORT = 'low' as const;
 
 const OUT = home(required('out'));
 /**
- * v1 lets a session go unlabeled; v2 accounts for every session the synthesis sees: under a priority
- * (with the milestone it serves), standing, or one_off with a reason. Same granularity rules in both.
+ * v1 lets a session go unlabeled; v2 accounts for every session the synthesis sees: under a priority,
+ * standing, or one_off with a reason. Same granularity rules in both.
  */
 const VARIANT = (flag('variant') ?? 'v1') as 'v1' | 'v2';
 /** Fail on a digest step that is not cached, rather than pay for it (a synthesis-only rerun). */
@@ -383,22 +383,22 @@ const V1_SESSION_RULES = `- sessions: the session ids whose work serves it. Each
 Standing roles and lead seats (a lead, inbox, triage, chief-of-staff or other ongoing role session) are never priorities: list them in standing_sessions. A session that serves no priority and is not standing (a one-off chore, a question) gets no label.
 session_labels: one entry per session placed under a priority.`;
 
-const V2_SESSION_RULES = `- sessions: each session whose work serves it, with the milestone its work serves (the exact title of one of this priority's critical milestones, or null when its work serves the goal off the critical path). Each session serves at most one priority.
+const V2_SESSION_RULES = `- sessions: the session ids whose work serves it. Each session serves at most one priority.
 Standing roles and lead seats (a lead, inbox, triage, chief-of-staff or other ongoing role session) are never priorities: list them in standing_sessions.
 Account for every session you are given, leaving none out: each one is under exactly one priority, in standing_sessions, or in one_off_sessions. A one-off session serves no goal of theirs (a one-off chore, a question, a side errand); give a few words why. Do not invent or widen a goal to give a session a home: a session that serves no goal is one_off.`;
 
 const SYNTH_SYSTEM = (cut: string, workspaces: string[]) => `You are an expert reader stating one person's priorities as they stood at ${cut}, from digests of every agent session they worked in from ${FROM} up to that moment.${ABOUT}\n\nThey never wrote these goals down: you infer them.
 
-AS OF ${cut}. Each digest describes its session only up to ${cut}. A goal that is not yet visible by then does not exist yet; leave it out. A milestone done after ${cut} is not done. Never use knowledge of what came later.
+AS OF ${cut}. Each digest describes its session only up to ${cut}. A goal that is not yet visible by then does not exist yet; leave it out. A task done after ${cut} is not done. Never use knowledge of what came later.
 
-${PRIORITY_DEFINITION} Those sessions serve no priority. Most people carry about 5 to 12 at once and a small or new workspace may hold one or two, but never pad or cut to reach a number. For each:
+${PRIORITY_DEFINITION} Those sessions serve no priority. Most people hold 3 to 6 at once and a small or new workspace may hold one or two, but never pad or cut to reach a number. For each:
 - title: the outcome in their terms; short: at most 3 words.
 - workspace: one of ${workspaces.join(', ')}. A priority never spans workspaces: work toward one outcome in two workspaces is two priorities.
 - status: active (being worked on or still wanted at ${cut}), done (its outcome reached by ${cut}, with evidence), or set_aside_or_quiet (started, then dropped or gone quiet).
-- critical: the few milestones on the critical path to the initiative being done in their sense, each at most 6 words. Leave polish and follow-ups out. done is true only when the digests show evidence by ${cut} (a merge, a deploy, a live check, their word), not an agent's bare claim. task: the ct-N (or pl-N) that carries it, or null.
+- critical: its critical tasks, the few (usually 2 to 6) that make the result land and would be urgent or high, each at most 6 words. Leave polish and follow-ups out. done is true only when the digests show evidence by ${cut} (a merge, a deploy, a live check, their word), not an agent's bare claim. task: the ct-N (or pl-N) that carries it, or null.
 ${VARIANT === 'v2' ? V2_SESSION_RULES : V1_SESSION_RULES}
-Labels (titles, shorts, milestone titles) must be safe to show friends: no first names of friends, partner or family, nothing about adult content. Colleague names are fine.
-A priority is something they would name if asked which big problems they are working through. Give ids in kebab case.`;
+Labels (titles, shorts, critical task titles) must be safe to show friends: no first names of friends, partner or family, nothing about adult content. Colleague names are fine.
+A priority is something they would name if asked which results they are driving toward. Give ids in kebab case.`;
 
 const SYNTH_SCHEMA = {
   type: 'object',
@@ -427,7 +427,6 @@ const SYNTH_SCHEMA = {
 
 const SYNTH_SCHEMA_V2 = (() => {
   const schema = structuredClone(SYNTH_SCHEMA) as any;
-  schema.properties.priorities.items.properties.sessions = { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, milestone: { type: ['string', 'null'] } }, required: ['id', 'milestone'], additionalProperties: false } };
   schema.properties.one_off_sessions = { type: 'array', items: { type: 'object', properties: { session: { type: 'string' }, why: { type: 'string' } }, required: ['session', 'why'], additionalProperties: false } };
   schema.required.push('one_off_sessions');
   return schema as Record<string, unknown>;
@@ -440,7 +439,7 @@ function synthSchema(workspaces: string[]): Record<string, unknown> {
   return schema;
 }
 
-type SnapPriority = GoldenPriority & { workspace: string; evidence: string; session_milestones?: Record<string, string | null> };
+type SnapPriority = GoldenPriority & { workspace: string; evidence: string };
 type Snapshot = Omit<Golden, 'priorities'> & {
   as_of: string; priorities: SnapPriority[]; cost_usd: number; variant: string;
   /** Why each one_off session serves no goal. */
@@ -463,15 +462,14 @@ async function synthesize(cut: { name: string; at: number }, sessions: UniSessio
     reply = await ask(`synth ${VARIANT} ${cut.name} (${present.length} sessions)`, SYNTH_SYSTEM(iso(cut.at), workspaces), prompt, v2 ? 48_000 : 32_000, synthSchema(workspaces));
     writeJson(cached, reply);
   }
-  type Placed = string | { id: string; milestone: string | null };
-  const out = parseJsonBlock(reply.text) as { priorities: Array<Omit<SnapPriority, 'sessions'> & { sessions: Placed[] }>; standing_sessions: string[]; one_off_sessions?: Array<{ session: string; why: string }> } | null;
+  const out = parseJsonBlock(reply.text) as { priorities: SnapPriority[]; standing_sessions: string[]; one_off_sessions?: Array<{ session: string; why: string }> } | null;
   if (!out) throw new Error(`synth ${cut.name}: no JSON`);
   const known = new Set(present.map((s) => s.id));
   const session_labels: Record<string, string> = {};
   const priorities: SnapPriority[] = out.priorities.map((p) => {
-    const placed = p.sessions.map((x) => (typeof x === 'string' ? { id: x, milestone: null } : x)).filter((x) => known.has(x.id) && !(x.id in session_labels));
-    for (const x of placed) session_labels[x.id] = p.id;
-    return { ...p, sessions: placed.map((x) => x.id), ...(VARIANT === 'v2' ? { session_milestones: Object.fromEntries(placed.map((x) => [x.id, x.milestone])) } : {}) };
+    const placed = p.sessions.filter((id) => known.has(id) && !(id in session_labels));
+    for (const id of placed) session_labels[id] = p.id;
+    return { ...p, sessions: placed };
   });
   const standing_sessions = out.standing_sessions.filter((s) => known.has(s) && !(s in session_labels));
   const oneOff = out.one_off_sessions?.filter((o) => known.has(o.session) && !(o.session in session_labels) && !standing_sessions.includes(o.session));

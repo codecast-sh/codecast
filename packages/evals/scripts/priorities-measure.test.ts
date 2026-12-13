@@ -7,7 +7,8 @@
 import { describe, expect, test } from 'bun:test';
 import type { ClassifierChoice } from '../../convex/convex/lib/priorityClassifier';
 
-import { SEED_BASE, classifierSeed, heldOut, keptReads, replayReads, score, scoreClassifier, scoreReads, seedState, type Golden, type Judge, type Match, type Produced } from './priorities-measure';
+import { PRIORITY_PASS_SYSTEM } from '../../convex/convex/lib/priorityPass';
+import { PRIORITY_DEFINITION, SEED_BASE, classifierSeed, heldOut, keptReads, replayReads, score, scoreClassifier, scoreReads, seedState, type Golden, type Judge, type Match, type Produced } from './priorities-measure';
 
 const golden: Golden = {
   person: 'Ana',
@@ -233,5 +234,16 @@ describe('the classifier replay', () => {
     const placed: Produced[] = [{ key: 'acme:pri-100001', workspace: 'acme', title: '', summary: '', status: 'active', sessions: ['jx7137jn'] }];
     const s = scoreClassifier(g, placed, new Map([['jx7137jn', 'Ship flow unification']]), new Set());
     expect(s.results).toMatchObject([{ session: 'jx7137j', title: 'Ship flow unification', correct: true }]);
+  });
+});
+
+describe('the definition the judges read', () => {
+  test("is the pass's: a result of 2 to 10 days, done by its critical tasks, never a weeks-long initiative or milestones", () => {
+    for (const words of ['worth presenting to their team', 'Most take 2 to 10 days', 'one level only']) {
+      expect(PRIORITY_DEFINITION).toContain(words);
+      expect(PRIORITY_PASS_SYSTEM).toContain(words);
+    }
+    expect(PRIORITY_DEFINITION).toContain('critical tasks (urgent or high)');
+    expect(PRIORITY_DEFINITION).not.toMatch(/strategic initiative|over weeks|milestones? on/);
   });
 });

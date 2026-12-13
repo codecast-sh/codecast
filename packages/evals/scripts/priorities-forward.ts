@@ -478,7 +478,7 @@ const SHAPE_SYSTEM = `You read a list of one person's priorities, made by a prog
 The definition: ${PRIORITY_DEFINITION}
 
 For every listed priority, give:
-- kind: "initiative" when it is a strategic initiative by that definition; otherwise what it is: "fix" (restores what was meant to work: a bug, a regression, reliability of an existing feature), "polish" (small improvements, cleanup, a bucket of small items), "support" (one user's problem or request), "one_off" (a single session's errand or question), or "standing" (an ongoing role or duty, not an outcome).
+- kind: "initiative" when it is a priority by that definition; otherwise what it is: "fix" (restores what was meant to work: a bug, a regression, reliability of an existing feature), "polish" (small improvements, cleanup, a bucket of small items), "support" (one user's problem or request), "one_off" (a single session's errand or question), or "standing" (an ongoing role or duty, not an outcome).
 - ideal: the id of the ideal priority it is, or is a part of, or null when it is neither. Several listed priorities may name the same ideal priority. Match by outcome, not wording; sessions they share are evidence.
 - relation: "same" when it names that ideal priority's whole outcome, "part" when it is a piece of it, "none" when ideal is null.
 Give a short reason first.`;
@@ -534,7 +534,7 @@ async function readShape(apiKey: string, ideal: Golden, list: Produced[], titles
  * The list's shape at one moment, over active priorities on both sides:
  * - count: produced against ideal
  * - split rate: of the ideal priorities some produced priority is or is part of, the share more than one is
- * - leakage: produced priorities that are not strategic initiatives (fix, polish, support, one-off, standing)
+ * - leakage: produced priorities that are not priorities by the definition (fix, polish, support, one-off, standing)
  * - finished but active: produced priorities still active whose ideal priority is done
  * - f1: the one-to-one judge's recall and precision together
  */
