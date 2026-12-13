@@ -1378,8 +1378,7 @@ http.route({
                 stack: body.stack,
                 category: body.category,
                 card: body.card, ...decisionImpactOf(body),
-                // The presenter's answer to the last readers' findings (cast decide edit --reply).
-                ...(typeof body.check_reply === "string" ? { check_reply: body.check_reply } : {}),
+                ...(typeof body.check_reply === "string" ? { check_reply: body.check_reply } : {}), // the presenter's answer to the last readers (cast decide edit --reply)
               });
       } else {
         if (!session_id || !question || !Array.isArray(options)) {
@@ -1408,16 +1407,13 @@ http.route({
           // the-line.md L4: the runner's failure gates bind to their run.
           workflow_run_id: body.workflow_run_id,
           gate_node_id: body.gate_node_id,
-          // An addressed card (org-staffing.md S31): the named people alone.
-          to: body.to,
-          // LE11: the change card the decision is about.
-          card: body.card,
+          to: body.to, // an addressed card (org-staffing.md S31): the named people alone
+          card: body.card, // LE11: the change card the decision is about.
           // `cast decide --run`: a cast command for a person to run (commandRun.ts).
           run: typeof body.run === "string" ? body.run : undefined,
           // LM5: the expectations proposal the decision settles.
           proposal: body.proposal, ...decisionImpactOf(body),
-          // The CLI starts the card's readers (decideCheck.ts), so the card waits for them.
-          ...(body.check === true ? { check: true } : {}),
+          ...(body.check === true ? { check: true } : {}), // the CLI started the card's readers (decideCheck.ts), so it waits for them
         });
       }
 
