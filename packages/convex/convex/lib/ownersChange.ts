@@ -8,6 +8,7 @@ import { roleMayHoldSession } from "./sessionTell";
 import { addSessionOwnerRow, ownersModelOn, removeSessionOwnerRow, sessionOwnerFactsOf, syncPrimaryOwnerCache, type OwnerRowSnapshot } from "../sessionOwners";
 import { applyOwnersChangeTo, mayEditOwners, ownersChangeRefusal, ownersLeftRefusal, ownersOf, type OwnersChange } from "@codecast/shared/contracts/sessionOwners";
 import { rehandWait } from "./inboxOwners";
+import { inheritLink } from "./priorityLinks";
 import type { ReparentSessionTarget } from "../sessionOwnership";
 import { callerFirst, findConversationByAnyRefWhere } from "../conversationSessionLookup";
 import { checkConversationAccess } from "../privacy";
@@ -344,6 +345,10 @@ export async function writeOwnersChange(
   } else if (next.parent_released_at !== facts.parent_released_at) patch.parent_released_at = next.parent_released_at ?? undefined;
   if (facts.role_started && !next.role_started) patch.role_started = undefined;
   if (Object.keys(patch).length) await ctx.db.patch(conversation._id, patch);
+  // A person took it over from its parent: their own thread now, under the parent's priority (lib/priorityLinks inheritLink).
+  if (!change.adoptParent && facts.parent_released_at == null && next.parent_released_at != null && will.people.includes(at.actor)) {
+    await inheritLink(ctx, conversation._id, conversation.parent_conversation_id, conversation.user_id);
+  }
   // Its standing wait was settled for the agent owner it had: the new one hears it.
   if (change.adoptParent || change.detachParent || (change.restoreParent && next.parent_released_at == null)) await rehandWait(ctx, conversation);
   // The session reports to the person this change named last.

@@ -10,6 +10,8 @@ import { api } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { spawnSessionCore } from "./spawn";
 import { inheritLink, linkFromPlan, linkFromStart, linkFromTask, settleLinkedTask } from "./lib/priorityLinks";
+import { isWorker } from "./lib/priorityPassSchedule";
+import { performApplyOwnersChange } from "./sessionOwnership";
 import { TASK, SOURCE, ADA, apply, engineCtx, sameIssue } from "./issueSync.testkit";
 import type { Id } from "./_generated/dataModel";
 
@@ -233,6 +235,21 @@ describe("a known link maps a session at creation, with no pass", () => {
     const { conversationId } = await t.run((ctx: any) => spawnSessionCore(ctx, ada, { subagentFields: { parent_conversation_id: cDec, is_subagent: true }, projectPath: "/tmp/x" }));
     const conv = await convOf(t, conversationId);
     expect(conv.priority_id).toBeUndefined();
+  });
+
+  test("a `cast spawn --subagent` worker a person takes over takes its parent's priority then, and the pass reads it as theirs", async () => {
+    const { t, ada, p1, cDec } = await world();
+    await t.run(async (ctx: any) => {
+      const home = (await ctx.db.query("teams").collect())[0];
+      await ctx.db.patch(home._id, { features: { ...home.features, session_owners: true } });
+    });
+    const { conversationId } = await t.run((ctx: any) => spawnSessionCore(ctx, ada, { subagentFields: { parent_conversation_id: cDec, is_subagent: true }, projectPath: "/tmp/x" }));
+    expect((await convOf(t, conversationId)).priority_id).toBeUndefined();
+    await t.run((ctx: any) => performApplyOwnersChange(ctx, ada, { session_id: String(conversationId), take_over: true }));
+    const conv = await convOf(t, conversationId);
+    expect(conv.parent_released_at).toBeGreaterThan(0);
+    expect(String(conv.priority_id)).toBe(String(p1));
+    expect(isWorker(conv)).toBe(false);
   });
 
   test("a fork inherits its source's priority", async () => {

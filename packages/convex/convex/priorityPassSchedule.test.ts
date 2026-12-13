@@ -245,9 +245,11 @@ describe("a worker", () => {
       { is_subagent: true },
       { parent_conversation_id: parent },
       { parent_conversation_id: parent, parent_released_at: 1 },
+      // A `cast spawn --subagent` worker a person took over is theirs, like any other.
+      { is_subagent: true, parent_conversation_id: parent, parent_released_at: 1 },
       { parent_conversation_id: parent, parent_message_uuid: "u-1" },
       {},
-    ].map((c) => isWorker(c as any))).toEqual([true, true, false, false, false]);
+    ].map((c) => isWorker(c as any))).toEqual([true, true, false, false, false, false]);
   });
 });
 
