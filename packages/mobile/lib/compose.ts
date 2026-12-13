@@ -6,7 +6,7 @@ import type { SessionStart } from '@codecast/web/store/composeSlice';
 // the tab bar's New, a session's header, a starter, an image shared to the app
 // (lib/shareInbox). `seed` is words to start the box with and `images` local
 // files to start it with attached; `start` and `task` what the session is
-// linked to at creation (a priority or a plan, the SessionStart web's
+// linked to at creation (a priority, the SessionStart web's
 // composer carries, and a task, web's linkedTask); `opens` counts openings,
 // so the host can start each one
 // fresh.
@@ -24,8 +24,8 @@ export function openCompose(seed: string | null = null, images: ComposeImage[] =
 
 /**
  * What the sheet's create adds for a session born linked (createSession's
- * own args, as web's createSessionFromStub sends them): the priority and
- * plan, and the task as its linked object.
+ * own args, as web's createSessionFromStub sends them): the priority, and
+ * the task as its linked object.
  */
 export function linkedCreateArgs(start: SessionStart | null, task: ComposeTask | null): SessionStart & { linked_object?: { type: 'task'; id: string } } {
   return { ...(start ?? {}), ...(task ? { linked_object: { type: 'task' as const, id: task._id } } : {}) };

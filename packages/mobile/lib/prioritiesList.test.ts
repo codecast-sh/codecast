@@ -12,7 +12,7 @@ import { DEFAULT_FILTERS, facetCounts, kindsOfModels, pageRows, peopleOf } from 
 import { completedTimeline, criticalLabel } from '@codecast/web/lib/priorityTimeline';
 import {
   CLEAR_ALL_FILTERS, completedBar, filterSheetSections, faceWords, hiddenByFiltersText, prefAfter, sortSheet, viewOfPref,
-  dayBar, dayLabel, foldCounts, groupBySheet, itemFold, itemLabel, itemMeta, itemRoute, itemTitle, toggleHidden, viewOptionsSheet, workflowRef,
+  dayBar, dayLabel, foldCounts, groupBySheet, itemFold, itemLabel, itemMeta, itemRoute, itemTitle, toggleHidden, viewOptionsSheet,
   moveToItems, priorityMenu, rowBadge, sessionMenu, sessionTargets, snoozeItems, standingOf,
 } from './prioritiesList';
 
@@ -151,19 +151,10 @@ describe("a priority's items", () => {
     expect(model(live).done.map((i) => i.short_id)).toContain('ct-1');
   });
 
-  it("a workflow step's session reads as what it works on, never its id", () => {
-    const s = (title: string) => ({ kind: 'session' as const, title, short_id: 'x' });
-    expect(itemTitle(s('Review · ct-98544 tidy the list'), (id) => (id === 'ct-98544' ? 'Tidy the priorities list' : undefined))).toBe('Review: Tidy the priorities list');
-    expect(itemTitle(s('Review · ct-98544 tidy the list'))).toBe('Review: tidy the list');
-    expect(itemTitle(s('Eval case scoping'))).toBe('Eval case scoping');
-    expect(itemTitle(s(''))).toBe('Untitled session');
+  it("an item reads as its own title: a session with none is untitled, a task or plan its id", () => {
+    expect(itemTitle({ kind: 'session', title: 'Eval case scoping', short_id: 'x' })).toBe('Eval case scoping');
+    expect(itemTitle({ kind: 'session', title: '', short_id: 'x' })).toBe('Untitled session');
     expect(itemTitle({ kind: 'task', title: '', short_id: 'ct-4' })).toBe('ct-4');
-  });
-
-  it("names the task or plan a workflow step's session works on, and nothing for another title", () => {
-    expect(workflowRef('Review · ct-98544 tidy the list')).toBe('ct-98544');
-    expect(workflowRef('Ship · pl-12')).toBe('pl-12');
-    expect(workflowRef('Eval case scoping')).toBeNull();
   });
 });
 
