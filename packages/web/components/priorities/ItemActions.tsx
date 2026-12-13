@@ -2,6 +2,8 @@
 // (controls PriorityRowActions) for what an item is: a session snoozes,
 // stashes or closes (the inbox's own verbs); a task is done, dropped or moved
 // off the critical path ("Low priority": medium, the pass's own lowering); a
+// task off it, or a session standing for one, moves onto it ("High priority":
+// its task to high, a person's choice the pass then keeps); a
 // plan is done or dropped (a task through the close gateway, lib/taskActions
 // closeTaskWithGuard, which asks first when it has open subtasks). Each press is the store action the rest of the app
 // uses, so it paints at once, rides dispatch, and ⌘Z takes it back; a session
@@ -10,11 +12,11 @@
 // viewer's own: their sessions, and the tasks and plans on their own
 // priority. Mouse only, as the row's: a touch screen opens the item. The
 // priority row's Clear finished closes every session it holds that is done.
-import { Check, ChevronsDown, ListX, X } from "lucide-react";
+import { Check, ChevronsDown, ChevronsUp, ListX, X } from "lucide-react";
 import { useConvex } from "convex/react";
 import { holdSessions } from "../../lib/holdSessions";
 import { closeTaskWithGuard } from "../../lib/taskActions";
-import { finishedSessions, itemTitle, sessionRowStatus, type ItemLine, type PriorityModel } from "../../lib/priorityList";
+import { finishedSessions, itemTitle, raisableTask, sessionRowStatus, type ItemLine, type PriorityModel } from "../../lib/priorityList";
 import { useInboxStore } from "../../store/inboxStore";
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from "../ui/dropdown-menu";
 import { LazyMenu, RowAct, SnoozeButton, StashGlyph } from "./controls";
@@ -35,6 +37,8 @@ const DropGlyph = () => (
 export function ItemActions({ item }: { item: ItemLine }) {
   const s = useInboxStore.getState;
   const convex = useConvex();
+  const raise = raisableTask(item);
+  const high = raise && <RowAct label="High priority" act="high" icon={<ChevronsUp className={ICON} />} onClick={() => void s().updateTask(raise, { priority: "high" })} />;
   if (item.kind === "session") {
     const id = item.id;
     const then = (write: () => void) => { void holdSessions(convex, [id]).then((ids) => { if (ids.length) write(); }); };
@@ -43,6 +47,7 @@ export function ItemActions({ item }: { item: ItemLine }) {
         <SnoozeButton onPick={(until) => then(() => s().snoozeSession(id, until))} />
         {sessionRowStatus(item).mark !== "stashed" && <RowAct label="Stash" act="stash" icon={<StashGlyph />} onClick={() => then(() => s().stashSession(id))} />}
         <RowAct label="Close" act="close" icon={<X className={ICON} />} onClick={() => then(() => s().closeSession(id))} />
+        {high}
       </>
     );
   }
@@ -60,6 +65,7 @@ export function ItemActions({ item }: { item: ItemLine }) {
       <RowAct label="Done" act="done" icon={<Check className={ICON} />} onClick={() => closeTaskWithGuard(ref, "done")} />
       <RowAct label="Drop" act="drop" icon={<DropGlyph />} onClick={() => closeTaskWithGuard(ref, "dropped")} />
       {item.critical && <RowAct label="Low priority" act="low" icon={<ChevronsDown className={ICON} />} onClick={() => void s().updateTask(ref, { priority: "medium" })} />}
+      {high}
     </>
   );
 }

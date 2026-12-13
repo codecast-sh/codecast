@@ -9,7 +9,7 @@
 // Filter and Sort sheets offer them, and the Completed timeline's bars (web
 // lib/priorityTimeline completedTimeline holds the rest).
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
-import { ageLabel, itemActionable, itemAgeAt, itemTitle, sessionRowStatus, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
+import { ageLabel, itemActionable, itemAgeAt, itemTitle, raisableTask, sessionRowStatus, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { pastBadge, rankProvenance, snoozePresets, wakesLabel, type PriorityWrites } from '@codecast/web/lib/priorities';
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from '@codecast/web/lib/prioritySections';
 import {
@@ -243,16 +243,21 @@ export type ItemStore = {
  * An item's own actions (web's hover cluster, ItemActions), for a line
  * itemActionable allows, else none: a session Snooze… (`ui.snooze` opens
  * sessionSnoozeItems), Stash (unless stashed) and Close; a task Done, Drop
- * and, while critical, Low priority; a plan Done and Drop.
+ * and, while critical, Low priority; a plan Done and Drop. A task off the
+ * critical path, or a session standing for one, adds High priority
+ * (raisableTask).
  */
 export function itemActions(row: Pick<PriorityRow, 'mine'>, item: ItemLine, store: ItemStore, ui: { snooze: () => void }): SheetItem[] {
   if (!itemActionable(item, row.mine)) return [];
+  const raise = raisableTask(item);
+  const high: SheetItem[] = raise ? [{ label: 'High priority', icon: 'chevrons-up', onPress: () => { void store.updateTask(raise, { priority: 'high' }); } }] : [];
   if (item.kind === 'session') {
     const id = item.id;
     return [
       { label: 'Snooze…', icon: 'clock', onPress: ui.snooze },
       ...(sessionRowStatus(item).mark !== 'stashed' ? [{ label: 'Stash', icon: 'archive' as const, onPress: () => store.stashSession(id) }] : []),
       { label: 'Close', icon: 'x', onPress: () => { store.closeSession(id); } },
+      ...high,
     ];
   }
   const ref = item.short_id;
@@ -266,6 +271,7 @@ export function itemActions(row: Pick<PriorityRow, 'mine'>, item: ItemLine, stor
     { label: 'Done', icon: 'check', onPress: () => store.closeTask(ref, 'done') },
     { label: 'Drop', icon: 'slash', onPress: () => store.closeTask(ref, 'dropped') },
     ...(item.critical ? [{ label: 'Low priority', icon: 'chevrons-down' as const, onPress: () => { void store.updateTask(ref, { priority: 'medium' }); } }] : []),
+    ...high,
   ];
 }
 

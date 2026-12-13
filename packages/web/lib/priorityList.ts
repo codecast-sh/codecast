@@ -235,6 +235,17 @@ export function itemActionable(item: ItemLine, owner: boolean): boolean {
   return item.kind === "session" ? item.mine : owner;
 }
 
+/**
+ * The task an item's High priority raises onto the critical path (both apps'
+ * item actions): a task off it, or the open task off it a session stands for.
+ * Null on the critical path and for a session that stands for no task.
+ */
+export function raisableTask(item: PriorityItem): string | null {
+  if (onCriticalPath(item)) return null;
+  if (item.kind === "task") return item.short_id;
+  return item.kind === "session" && item.task && item.task_status !== "done" && item.task_status !== "dropped" ? item.task : null;
+}
+
 type SessionLine = Extract<ItemLine, { kind: "session" }>;
 /** Clear finished's sessions: the viewer's own among a model's open and low lines that their inbox reads Done or idle (not working, asking, asleep or stashed). */
 export function finishedSessions(m: Pick<PriorityModel, "open" | "low">): SessionLine[] {

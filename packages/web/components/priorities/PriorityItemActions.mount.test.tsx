@@ -1,7 +1,7 @@
 // An item's hover actions on /priorities, mounted over the store with its
 // dispatch captured (harness: test-helpers/priorityControls): a task's Done,
-// Drop and Low priority, a plan's Done and Drop, a session's Snooze, Stash and
-// Close, who gets them, and the priority row's Clear finished. Each press must
+// Drop and Low or High priority, a plan's Done and Drop, a session's Snooze,
+// Stash and Close (and High priority for the low task it stands for), who gets them, and the priority row's Clear finished. Each press must
 // move the line at once (the store's own rows laid over the list) and ride the
 // app's own write; a session the store does not hold is fetched in first.
 // Run: cd packages/web && bun test --isolate components/priorities/PriorityItemActions.mount.test.tsx
@@ -23,16 +23,18 @@ const IDLE = sess("idle01", "Polished and idle", "idle", 3);
 const WORKING = sess("work01", "Still running", "working", 1);
 /** An old one of the viewer's the inbox window no longer holds: the server hands its row over when asked. */
 const OLD = sess("old001", "Old and idle", "idle", 48);
+/** A session standing for a task off the critical path: a quiet line, never folded. */
+const SIDE = sess("side01", "Working the side task", "working", 2, { task: "ct-103", task_status: "open", task_priority: "low" });
 
 function seed() {
   resetPriorities();
   const st = useInboxStore.getState() as any;
   st.syncTable("priorities", [
-    row(1, "Ship the lifecycle", 1, [IDLE, WORKING, OLD, task("ct-101", "Critical work", "open", "high"), task("ct-102", "Side work", "open", "low"), plan("pl-7", "The plan", 1, 3)]),
+    row(1, "Ship the lifecycle", 1, [IDLE, WORKING, OLD, SIDE, task("ct-101", "Critical work", "open", "high"), task("ct-102", "Side work", "open", "low"), plan("pl-7", "The plan", 1, 3)]),
     row(2, "Sam's own priority", 1, [task("ct-201", "Sam's task", "open", "high")], { user_id: MATE, owner: "Sam Teammate", mine: false }),
   ]);
   const t = (short_id: string, priority: string) => ({ _id: `tk${short_id.replace(/\D/g, "")}`, short_id, title: short_id, status: "open", priority, updated_at: NOW - 3_600_000 });
-  st.syncTable("tasks", [t("ct-101", "high"), t("ct-102", "low"), t("ct-201", "high")]);
+  st.syncTable("tasks", [t("ct-101", "high"), t("ct-102", "low"), t("ct-103", "low"), t("ct-201", "high")]);
   st.syncTable("plans", [{ _id: "pl7", short_id: "pl-7", title: "The plan", status: "active", updated_at: NOW - 3_600_000 }]);
 }
 
@@ -65,11 +67,13 @@ test("each kind of line offers its own actions, mounted only once a pointer or t
     // Nothing is drawn for a line nobody came to.
     expect(document.querySelector("[data-item-actions]")).toBeNull();
     expect(await hover("pri-1", "ct-101")).toEqual(["done", "drop", "low"]);
-    // Already off the critical path: no Low priority.
+    // Off the critical path: High priority in Low priority's place.
     await press(block("pri-1").querySelector("[data-items-low-fold]")!);
-    expect(await hover("pri-1", "ct-102")).toEqual(["done", "drop"]);
+    expect(await hover("pri-1", "ct-102")).toEqual(["done", "drop", "high"]);
     expect(await hover("pri-1", "pl-7")).toEqual(["done", "drop"]);
     expect(await hover("pri-1", IDLE.short_id)).toEqual(["snooze", "stash", "close"]);
+    // A session standing for a low task raises that task.
+    expect(await hover("pri-1", SIDE.short_id)).toEqual(["snooze", "stash", "close", "high"]);
     // A teammate's priority: its tasks are theirs to close.
     expect(await hover("pri-2", "ct-201")).toEqual([]);
   } finally { await page.unmount(); }
@@ -91,6 +95,23 @@ test("Done, Drop and Low priority move a task at once and write the task", async
     await tick();
     expect(block("pri-1").querySelector("[data-items-done]")!.textContent).toContain("2 done");
     expect((await dispatched("updateTask")).slice(1)).toEqual([["ct-102", { status: "dropped" }], ["ct-101", { status: "done" }]]);
+  } finally { await page.unmount(); }
+});
+
+test("High priority puts a low task, or the low task a session stands for, on the critical path at once and writes the task", async () => {
+  const page = await mount(<Live />);
+  try {
+    await press(block("pri-1").querySelector("[data-items-low-fold]")!);
+    await hover("pri-1", "ct-102");
+    await press(act_("pri-1", "ct-102", "high"));
+    expect(openIds("pri-1")).toContain("ct-102");
+    expect(block("pri-1").querySelector("[data-items-low-fold]")).toBeNull();
+    await hover("pri-1", SIDE.short_id);
+    await press(act_("pri-1", SIDE.short_id, "high"));
+    // On the critical path now: no longer quiet, and no High priority left to press.
+    expect(line("pri-1", SIDE.short_id)!.hasAttribute("data-quiet")).toBe(false);
+    expect(await hover("pri-1", SIDE.short_id)).toEqual(["snooze", "stash", "close"]);
+    expect(await dispatched("updateTask")).toEqual([["ct-102", { priority: "high" }], ["ct-103", { priority: "high" }]]);
   } finally { await page.unmount(); }
 });
 
