@@ -88,11 +88,11 @@ export function timelineItems(model: PriorityModel): string[] {
   return [...m.open, ...m.low].map((i) => i.short_id);
 }
 
-/** The Completed timeline's stops, which follow the sections': each entry (newest first), then the items it draws unless Compact. */
-export function timelineStops(rows: readonly PriorityRow[], opts: { compact: boolean; itemsOf: (row: PriorityRow) => readonly string[] }): FocusStop[] {
+/** The Completed timeline's stops, which follow the sections': each entry (newest first), then the items it draws while expanded (`open`, by short id) and not Compact. */
+export function timelineStops(rows: readonly PriorityRow[], opts: { compact: boolean; open: ReadonlySet<string>; itemsOf: (row: PriorityRow) => readonly string[] }): FocusStop[] {
   return rows.flatMap((row) => [
     { key: rowFocusKey(row.short_id), kind: "row" as const, short_id: row.short_id, under: [] },
-    ...(opts.compact ? [] : opts.itemsOf(row).map((item) => ({ key: itemFocusKey(row.short_id, item), kind: "item" as const, short_id: row.short_id, item, under: [] }))),
+    ...(opts.compact || !opts.open.has(row.short_id) ? [] : opts.itemsOf(row).map((item) => ({ key: itemFocusKey(row.short_id, item), kind: "item" as const, short_id: row.short_id, item, under: [] }))),
   ]);
 }
 

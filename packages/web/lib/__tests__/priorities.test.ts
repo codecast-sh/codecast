@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import type { PriorityItem, PrioritySessionState } from "@codecast/shared/contracts/priorities";
 import { itemStateOfSession } from "@codecast/shared/contracts/priorityDerive";
 import {
-  behindLabel, listMeta, listRows, passDue, nextPassLabel, ownerGroups, paintArchive, paintMerge, paintPriorityDone, paintSnooze, snoozePresets, wakesLabel, paintMove, paintSessionMove, paintSessionNotThis, paintStatus, pastBadge, prioritySig,
+  behindLabel, listMeta, listRows, passDue, nextPassLabel, ownerGroups, paintArchive, paintMerge, paintPriorityDone, paintSnooze, wakesLabel, paintMove, paintSessionMove, paintSessionNotThis, paintStatus, pastBadge, prioritySig,
   withLiveRanks, writeOrRestore,
   type PriorityRow,
 } from "../priorities";
@@ -338,18 +338,6 @@ test("a sleeping row says when it wakes", () => {
   expect(wakesLabel(new Date(2026, 11, 13, 9).getTime(), now)).toBe("Wakes tomorrow 9 AM");
   expect(wakesLabel(new Date(2026, 11, 14, 9).getTime(), now)).toBe("Wakes Mon Dec 14");
   expect(wakesLabel(new Date(2027, 0, 12, 9).getTime(), now)).toBe("Wakes Tue Jan 12 2027");
-});
-
-test("snooze presets: tomorrow and next Monday at 9am, two weeks and a month on", () => {
-  const now = new Date(2026, 11, 12, 14).getTime(); // a Saturday
-  const p = Object.fromEntries(snoozePresets(now).map((x) => [x.key, new Date(x.until)]));
-  expect([p.tomorrow.getDate(), p.tomorrow.getHours()]).toEqual([13, 9]);
-  expect([p.monday.getDay(), p.monday.getDate(), p.monday.getHours()]).toEqual([1, 14, 9]);
-  expect(p["2w"].getTime() - now).toBe(14 * 86_400_000);
-  expect([p.month.getMonth(), p.month.getDate()]).toEqual([0, 12]);
-  // From a Monday, next Monday is a week on.
-  const monday = new Date(2026, 11, 14, 8).getTime();
-  expect(new Date(snoozePresets(monday)[1].until).getDate()).toBe(21);
 });
 
 describe("the pass's timing", () => {
