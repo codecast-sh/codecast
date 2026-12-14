@@ -334,5 +334,5 @@ export const ENTITY_REF_ACCENT: Record<EntityRefType, string> = {
   deploy: "--sol-green",
   secret: "--sol-yellow",
   flow: "--sol-cyan",
-  priority: "--sol-orange",
+  priority: "--sol-cyan",
 };
