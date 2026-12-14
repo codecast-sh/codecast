@@ -37,12 +37,14 @@ import { foldCounts, itemActions, itemFold, itemLabel, itemMeta, itemRoute, item
 import { More, itemStore, writes, type OwnOf } from './PriorityParts';
 import { GAP, TimelineDayLabel, TimelineHeader, TimelineNode, TimelineSpine, useTimelineGreen } from './timelineParts';
 
-export const ItemList = memo(function ItemList({ model, now, own, page = false }: {
+export const ItemList = memo(function ItemList({ model, now, own, page = false, quiet = false }: {
   model: PriorityModel;
   now: number;
   own: OwnOf;
   /** A priority's own screen: nothing folds; low-priority tasks follow the open items quiet, and the completed ones draw as a timeline. */
   page?: boolean;
+  /** Every line quiet (a completed priority's leftovers on the Completed timeline): its titles dim, its marks at full strength. */
+  quiet?: boolean;
 }) {
   const Theme = useTheme();
   const router = useRouter();
@@ -51,7 +53,7 @@ export const ItemList = memo(function ItemList({ model, now, own, page = false }
   const { row } = model;
   const fold = itemFold(model);
   const openPriority = () => router.push(`/priority/${row.short_id}` as never);
-  const line = (item: ItemLine, quiet?: boolean, dated?: boolean) => <ItemRow key={`${item.kind}:${item.id}`} row={row} item={item} now={now} own={own} quiet={quiet || (item.kind === 'session' && !onCriticalPath(item))} dated={dated} />;
+  const line = (item: ItemLine, dim?: boolean, dated?: boolean) => <ItemRow key={`${item.kind}:${item.id}`} row={row} item={item} now={now} own={own} quiet={quiet || dim || (item.kind === 'session' && !onCriticalPath(item))} dated={dated} />;
   const quietLine = (item: ItemLine) => line(item, true);
   if (fold.empty) {
     // The list read none of a cut row's items: its screen has them. On that screen they are still loading, so it draws nothing yet.

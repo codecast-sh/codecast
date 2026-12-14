@@ -11,7 +11,7 @@
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
 import { ageLabel, itemActionable, itemAgeAt, itemTitle, raisableTask, sessionRowStatus, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
 import { pastBadge, rankProvenance, wakesLabel, type PriorityWrites } from '@codecast/web/lib/priorities';
-import { snoozeChoices } from '@codecast/shared/contracts/snooze';
+import { snoozeSheetItems } from './snoozePick';
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from '@codecast/web/lib/prioritySections';
 import type { ViewOptionsState } from '@codecast/web/lib/priorityGlance';
 import {
@@ -203,9 +203,9 @@ export function moveToItems(row: PriorityRow, own: readonly PriorityRow[], write
   }));
 }
 
-/** Snooze…: the shared choices, each a wake time counted from when the sheet opens. */
+/** Snooze…: the shared choices, each a wake time counted from when the sheet opens, then Pick date…. */
 export function snoozeItems(row: Pick<PriorityRow, 'short_id'>, writes: PriorityWrites, now: number): SheetItem[] {
-  return snoozeChoices(now).map((p) => ({ label: p.label, icon: 'clock', onPress: () => writes.snooze(row.short_id, p.until) }));
+  return snoozeSheetItems(now, (until) => writes.snooze(row.short_id, until));
 }
 
 /** What a row says under its title, where a count would be: when a sleeping one wakes, else where a past one stands (Idle since, Stashed, Done, Closed); nothing for an open one. */
@@ -277,9 +277,9 @@ export function itemActions(row: Pick<PriorityRow, 'mine'>, item: ItemLine, stor
   ];
 }
 
-/** A session's Snooze…: the shared choices, each a wake time counted from when the sheet opens. */
+/** A session's Snooze…: the shared choices, each a wake time counted from when the sheet opens, then Pick date…. */
 export function sessionSnoozeItems(id: string, store: Pick<ItemStore, 'snoozeSession'>, now: number): SheetItem[] {
-  return snoozeChoices(now).map((p) => ({ label: p.label, icon: 'clock', onPress: () => store.snoozeSession(id, p.until) }));
+  return snoozeSheetItems(now, (until) => store.snoozeSession(id, until));
 }
 
 /** Clear finished's confirm: the sessions it closes by name, and one press that closes them all (closeSessions, one undo). */
