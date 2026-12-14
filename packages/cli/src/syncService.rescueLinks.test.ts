@@ -36,7 +36,7 @@ describe("SyncService.rescueLocalImageLinks", () => {
   it("rewrites image and plain links to a local raster file with its storage URL", async () => {
     const sync = makeService();
     let uploads = 0;
-    (sync as any).uploadImage = async () => { uploads++; return "sid-1"; };
+    (sync as any).uploadImage = async () => { uploads++; return { storageId: "sid-1", mediaType: "image/png" }; };
     (sync as any).getImageUrl = async () => "https://convex.test/api/storage/u1";
 
     const img = join(dir, "shot.png");
@@ -59,7 +59,7 @@ describe("SyncService.rescueLocalImageLinks", () => {
     await writeFile(img, Buffer.concat([PNG_SIGNATURE, Buffer.alloc(128)]));
 
     const first = makeService();
-    (first as any).uploadImage = async () => "sid-2";
+    (first as any).uploadImage = async () => ({ storageId: "sid-2", mediaType: "image/png" });
     (first as any).getImageUrl = async () => "https://convex.test/api/storage/u2";
     const firstPass = [{ role: "assistant", content: `![a](${img})` }];
     await first.rescueLocalImageLinks(firstPass);
@@ -68,7 +68,7 @@ describe("SyncService.rescueLocalImageLinks", () => {
     // New daemon run, same file: cache hit, no upload.
     const second = makeService();
     let uploads = 0;
-    (second as any).uploadImage = async () => { uploads++; return "sid-3"; };
+    (second as any).uploadImage = async () => { uploads++; return { storageId: "sid-3", mediaType: "image/png" }; };
     (second as any).getImageUrl = async () => "https://convex.test/api/storage/u3";
     const secondPass = [{ role: "assistant", content: `![b](${img})` }];
     await second.rescueLocalImageLinks(secondPass);
@@ -84,7 +84,7 @@ describe("SyncService.rescueLocalImageLinks", () => {
 
   it("leaves user messages, non-image files, and unreadable paths untouched", async () => {
     const sync = makeService();
-    (sync as any).uploadImage = async () => "sid-x";
+    (sync as any).uploadImage = async () => ({ storageId: "sid-x", mediaType: "image/png" });
     (sync as any).getImageUrl = async () => "https://convex.test/api/storage/ux";
 
     const img = join(dir, "real.png");

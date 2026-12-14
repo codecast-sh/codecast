@@ -63,7 +63,7 @@ const MAX_TOOL_RESULT_SIZE = 50_000;
 // Max serialized bytes of one addMessages batch (~0.9MB, well under the 5MB
 // that triggered isolate OOM/timeouts in the 2026-05-13 stuck-sync incident).
 const MAX_BATCH_BYTES = 900_000;
-import { MAX_IMAGE_SIZE } from "./imageDownscale.js";
+import { MAX_IMAGE_SIZE, fitUnderImageCap } from "./imageDownscale.js";
 import { fetchHostSessions } from "./cloud/hostSessions.js";
 export { MAX_IMAGE_SIZE };
 
@@ -1058,18 +1058,14 @@ export class SyncService {
 
       if (!candidate.data) return null;
       const data = candidate.data;
-      const storageId = await uploads.run(() => this.uploadImage(data, candidate.mediaType));
-      if (storageId) {
+      const uploaded = await uploads.run(() => this.uploadImage(data, candidate.mediaType));
+      if (uploaded) {
+        const { mediaType, storageId } = uploaded;
         if (localFile) {
-          this.localUploads.set(localFile.path, {
-            size: localFile.size,
-            mtimeMs: localFile.mtimeMs,
-            mediaType: candidate.mediaType,
-            storageId,
-          });
+          this.localUploads.set(localFile.path, { size: localFile.size, mtimeMs: localFile.mtimeMs, mediaType, storageId });
         }
         return {
-          mediaType: candidate.mediaType,
+          mediaType,
           storageId,
           toolUseId: candidate.toolUseId,
         };
@@ -1170,7 +1166,7 @@ export class SyncService {
     const hash = hashImageBytes(bytes);
     const cached = lookupByHash(hash);
     if (cached) return cached.url;
-    const storageId = await this.uploadImage(bytes.toString("base64"), mediaType);
+    const storageId = (await this.uploadImage(bytes.toString("base64"), mediaType))?.storageId;
     if (!storageId) return null;
     const url = await this.getImageUrl(storageId);
     if (!url) return null;
@@ -1178,7 +1174,9 @@ export class SyncService {
     return url;
   }
 
-  async uploadImage(base64Data: string, mediaType: string): Promise<string | null> {
+  /** Stores an image and returns its storage id with the type actually stored,
+   *  which differs from the type given when an oversized image is re-encoded. */
+  async uploadImage(base64Data: string, mediaType: string): Promise<{ storageId: string; mediaType: string } | null> {
     if (!base64Data) {
       console.warn("[SyncService] uploadImage called with no data");
       return null;
@@ -1192,12 +1190,13 @@ export class SyncService {
       console.warn(`[SyncService] Image upload rejected: invalid media type ${mediaType}`);
       return null;
     }
-    const binaryData = decoded.data;
-    if (binaryData.length > MAX_IMAGE_SIZE) {
-      console.warn(`[SyncService] Image too large: ${binaryData.length} bytes > ${MAX_IMAGE_SIZE}`);
+    const fitted = await fitUnderImageCap(decoded.data, decoded.mediaType);
+    if (!fitted) {
+      console.warn(`[SyncService] Image too large: ${decoded.data.length} bytes > ${MAX_IMAGE_SIZE}`);
       return null;
     }
-    return this.uploadBytes(binaryData, decoded.mediaType, "Image");
+    const storageId = await this.uploadBytes(fitted.data, fitted.mediaType, "Image");
+    return storageId ? { storageId, mediaType: fitted.mediaType } : null;
   }
 
   /**
@@ -1542,9 +1541,9 @@ export class SyncService {
           continue;
         }
         if (!img.data) continue;
-        const storageId = await this.uploadImage(img.data, img.mediaType);
-        if (storageId) {
-          images.push({ media_type: img.mediaType, storage_id: storageId, tool_use_id: img.toolUseId });
+        const uploaded = await this.uploadImage(img.data, img.mediaType);
+        if (uploaded) {
+          images.push({ media_type: uploaded.mediaType, storage_id: uploaded.storageId, tool_use_id: img.toolUseId });
         } else {
           const decoded = decodeImageBase64(img.data);
           if (decoded && decoded.data.length <= MAX_INLINE_IMAGE_SIZE) {
@@ -1648,9 +1647,9 @@ export class SyncService {
             continue;
           }
           if (!img.data) continue;
-          const storageId = await this.uploadImage(img.data, img.mediaType);
-          if (storageId) {
-            images.push({ media_type: img.mediaType, storage_id: storageId, tool_use_id: img.toolUseId });
+          const uploaded = await this.uploadImage(img.data, img.mediaType);
+          if (uploaded) {
+            images.push({ media_type: uploaded.mediaType, storage_id: uploaded.storageId, tool_use_id: img.toolUseId });
           } else {
             const decoded = decodeImageBase64(img.data);
             const dataBytes = decoded?.data.length;
