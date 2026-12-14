@@ -180,6 +180,28 @@ describe("Claude provider profiles on the device heartbeat", () => {
     expect(kept.profiles[1].models).toHaveLength(MAX_CLAUDE_PROVIDER_MODELS_PER_PROFILE);
   });
 
+  test("URL-, credential- and ARN-shaped model ids and names are not stored", async () => {
+    const { t, user } = await setup();
+    // Built from parts so no credential-shaped literal is committed.
+    const unsafe = [
+      ["https:", "", "api.example.invalid", "v1"].join("/"),
+      ["user:pass", "host.invalid"].join("@"),
+      ["model", "20250514"].join("@"),
+      ["a", "", "b"].join("/"),
+      ["arn", "aws", "bedrock", "us-east-1", "123456789012", "model-one"].join(":"),
+    ];
+    const response = await beat(t, {
+      claude_profiles: { ...report(), profiles: [{ id: "claude-go", models: [
+        ...unsafe.map((id) => ({ id, aliases: [] })),
+        ...unsafe.map((name, index) => ({ id: `model-${index}`, name, aliases: [] })),
+      ] }] },
+    });
+    expect(response.status).toBe(200);
+    expect((await stored(t, user))?.claude_profiles?.profiles).toEqual([
+      { id: "claude-go", models: unsafe.map((_, index) => ({ id: `model-${index}`, aliases: [] })) },
+    ]);
+  });
+
   test("a report with no readable profile list still beats, delivers commands and keeps the stored one", async () => {
     const { t, user } = await setup();
     await beat(t, { claude_profiles: report() });

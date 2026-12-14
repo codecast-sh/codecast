@@ -14,6 +14,16 @@ let home: string;
 let previousHome: string | undefined;
 let previousConfigDir: string | undefined;
 
+// Built from parts so no credential-shaped literal is committed.
+const UNSAFE_VALUES: [string, string][] = [
+  ["URL", ["https:", "", "api.example.invalid", "v1"].join("/")],
+  ["user and password at a host", ["user:pass", "host.invalid"].join("@")],
+  ["value with an at sign", ["model", "20250514"].join("@")],
+  ["value with an empty segment", ["a", "", "b"].join("/")],
+  ["ARN", ["arn", "aws", "bedrock", "us-east-1", "123456789012", "inference-profile/model-one"].join(":")],
+  ["upper-case ARN", ["ARN", "aws", "bedrock", "us-east-1", "123456789012", "model-one"].join(":")],
+];
+
 function writeSettings(dir: string, settings: unknown): void {
   fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify(settings));
 }
@@ -97,6 +107,18 @@ describe("Claude provider profile discovery", () => {
     expect(collectClaudeProviderProfiles(home)[0].models).toEqual([
       { id: "glm-5.4", name: "GLM 5.4", aliases: [] },
     ]);
+  });
+
+  test.each(UNSAFE_VALUES)("a %s never leaves as a model id or name", (_kind, value) => {
+    configDir(".claude-go", providerSettings({
+      ANTHROPIC_MODEL: value,
+      ANTHROPIC_DEFAULT_OPUS_MODEL: "kept-model",
+      ANTHROPIC_DEFAULT_OPUS_MODEL_NAME: value,
+    }, { options: [{ model: value, label: "Unsafe id" }, { model: "kept-extra", label: value }] }));
+    expect(collectClaudeProviderProfiles(home)).toEqual([{
+      id: "claude-go",
+      models: [{ id: "kept-model", aliases: ["opus"] }, { id: "kept-extra", aliases: [] }],
+    }]);
   });
 
   test("malformed settings and malformed ids are skipped without throwing", () => {

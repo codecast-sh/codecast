@@ -251,8 +251,12 @@ export const MAX_CLAUDE_PROVIDER_PROFILES = 16;
 export const MAX_CLAUDE_PROVIDER_MODELS_PER_PROFILE = 64;
 
 const CLAUDE_PROVIDER_PROFILE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-const CLAUDE_PROVIDER_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,119}$/;
-const CLAUDE_PROVIDER_MODEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._+:@()/-]{0,79}$/;
+// Neither admits "@", which credentials in a URL or user@host need.
+const CLAUDE_PROVIDER_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,119}$/;
+const CLAUDE_PROVIDER_MODEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._+:()/-]{0,79}$/;
+/** A URL or an empty path segment ("//" covers "://"), or an ARN with its
+ *  account id and region: the charsets above would let these leave the machine. */
+const CLAUDE_PROVIDER_UNSAFE_VALUE_RE = /\/\/|^arn:/i;
 
 export function isClaudeProviderProfileId(id: string): boolean {
   return CLAUDE_PROVIDER_PROFILE_ID_RE.test(id);
@@ -261,11 +265,11 @@ export function isClaudeProviderProfileId(id: string): boolean {
 /** Bare and provider-format model ids, with the same conservative charset and
  *  length discipline as dynamic model keys. */
 export function isClaudeProviderModelId(id: string): boolean {
-  return CLAUDE_PROVIDER_MODEL_ID_RE.test(id) && !id.split("/").some((s) => /^\.+$/.test(s));
+  return CLAUDE_PROVIDER_MODEL_ID_RE.test(id) && !CLAUDE_PROVIDER_UNSAFE_VALUE_RE.test(id) && !id.split("/").some((s) => /^\.+$/.test(s));
 }
 
 export function isClaudeProviderModelName(name: string): boolean {
-  return CLAUDE_PROVIDER_MODEL_NAME_RE.test(name);
+  return CLAUDE_PROVIDER_MODEL_NAME_RE.test(name) && !CLAUDE_PROVIDER_UNSAFE_VALUE_RE.test(name);
 }
 
 /** A bare model id from a client's own catalog listing (`agy models`). Same
