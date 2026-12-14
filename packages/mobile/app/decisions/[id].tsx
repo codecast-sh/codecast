@@ -21,6 +21,9 @@ import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import type { AnswerDraft } from '@codecast/web/lib/decisionAnswer';
 import { AnswerButton, AnswerControls, appAnswerLook } from '@/components/decisions/AnswerControls';
 import { decisionAnswerLabel } from '@codecast/shared/contracts';
+import { snoozeChoices } from '@codecast/shared/contracts/snooze';
+import { wakesLabel } from '@codecast/web/lib/priorities';
+import { showActionSheet } from '@/lib/popups';
 import { CHECKING_LABEL, CHECKING_NEXT, isCheckingDecision } from '@codecast/shared/contracts/decisionChecking';
 
 import { DecisionThread } from '@/components/decisions/DecisionThread';
@@ -60,6 +63,7 @@ export default function DecisionScreen() {
 
   const [draft, patchDraft] = useDecisionDraft<AnswerDraft>(decisionId);
   const [handoff, setHandoff] = useState<'pass' | 'escalate' | null>(null);
+  const snoozeDecision = useInboxStore((s) => s.snoozeDecision);
   const look = appAnswerLook(Theme);
 
   // The next decision after this one, wrapping, never this one.
@@ -178,6 +182,16 @@ export default function DecisionScreen() {
             <TouchableOpacity onPress={() => answer({ dismiss: true })} hitSlop={8}>
               <Text style={styles.footerText}>Dismiss</Text>
             </TouchableOpacity>
+            {/* Out of the queue for a while (the choices everything that snoozes offers); a snoozed one says when it wakes. */}
+            {row?.snoozed_until ? (
+              <TouchableOpacity onPress={() => snoozeDecision(decisionId, null)} hitSlop={8}>
+                <Text style={styles.footerText}>{wakesLabel(row.snoozed_until, now)} · Wake now</Text>
+              </TouchableOpacity>
+            ) : row?.in_queue ? (
+              <TouchableOpacity onPress={() => showActionSheet('Snooze for', snoozeChoices().map((c) => ({ label: c.label, icon: 'clock', onPress: () => { snoozeDecision(decisionId, c.until); goNext(); } })))} hitSlop={8}>
+                <Text style={styles.footerText}>Snooze</Text>
+              </TouchableOpacity>
+            ) : null}
             {/* A priority card stays with its person: no Pass or Escalate (THE RULE on isPriorityCard). */}
             {isPriorityCard(row) ? null : (
               <>

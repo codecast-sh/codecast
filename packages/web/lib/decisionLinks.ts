@@ -72,8 +72,10 @@ export function waitsOnViewer(d: Pick<SessionDecisionItem, "in_queue" | "asked_u
 
 /** What a pending decision's wait means for the person, in plain words: the consequence, never the mechanism. One held
  *  by someone else (passed, escalated, shared out) waits on them; a silent card was asked by codecast, not an agent. */
-export function decisionWaitLabel(d: Pick<SessionDecisionItem, "status" | "blocking" | "silent" | "in_queue" | "asked_user_ids" | "asker_ended">, viewerId?: string): string {
+export function decisionWaitLabel(d: Pick<SessionDecisionItem, "status" | "blocking" | "silent" | "in_queue" | "asked_user_ids" | "asker_ended" | "snoozed_until">, viewerId?: string): string {
   if (d.status !== "pending") return d.status;
+  // The viewer set it aside: their Snooze control beside this says when it wakes.
+  if (d.snoozed_until) return "Snoozed";
   if (!waitsOnViewer(d, viewerId)) return "Waiting on a teammate";
   if (d.blocking) return "Waiting on you";
   return d.silent ? "Asked of you" : "The agent went ahead; you can change course";

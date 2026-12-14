@@ -3,13 +3,15 @@
 // (where the rows draw their day strips), then a green spine down the rank column
 // with a check node per completed priority (an ✕ for one the person closed
 // unfinished), newest first under its local week ("W50: Dec 6 – 12"). Each
-// entry is one line: its title (to its page), ⋯ (Restore and Hide on hover for
-// the owner), then at the right edge its workspace's mark (when several are
-// shown) and how many days it took, flush right. Under it, whatever it left
-// open (lib/priorityList leftoverModel: open items off the critical path),
-// drawn quiet in the list's own lines (components/priorities/Items). Nothing
-// here animates in a loop (the typing budget).
+// entry is one line: its title (to its page), its hover actions (a chevron
+// that expands it, Restore and Hide for the owner, ⋯), then at the right edge
+// its workspace's mark (when several are shown) and how many days it took,
+// flush right. Expanded, whatever it left open (lib/priorityList
+// leftoverModel: open items off the critical path) follows, drawn quiet in
+// the list's own lines (components/priorities/Items); every entry starts
+// folded. Nothing here animates in a loop (the typing budget).
 import { memo } from "react";
+import { ChevronRight } from "lucide-react";
 import Link from "next/link";
 import { priorityHref } from "../../lib/priorities";
 import type { ListLayout, PriorityModel } from "../../lib/priorityList";
@@ -18,16 +20,16 @@ import { itemFocusKey, rowFocusKey } from "../../lib/priorityNav";
 import { completedAt, durationLabel, type CompletedTimeline as Timeline } from "../../lib/priorityTimeline";
 import { workspaceLabel } from "../../lib/prioritySections";
 import { cn } from "../../lib/utils";
-import { PriorityMenu, TimelineEntryActions } from "./controls";
+import { PriorityMenu, RowAct, TimelineEntryActions } from "./controls";
 import { ClearFinished } from "./ItemActions";
-import { HEAD_ACTIONS } from "./hoverActions";
+import { HEAD_ACTIONS, ICON } from "./hoverActions";
 import { KB_FOCUS } from "./glance";
 import { ItemList } from "./Items";
 import { OwnerFace } from "./PrioritySections";
 import { WorkspaceMark } from "./PrioritiesToolbar";
 import { TimelineDayLabel, TimelineHeader, TimelineNode, TimelineSpine } from "./timelineParts";
 
-export function CompletedTimeline({ timeline, models, layout, faces, workspaces, workspaceNames, focused, compact }: {
+export function CompletedTimeline({ timeline, models, layout, faces, workspaces, workspaceNames, focused, compact, open, onToggle }: {
   timeline: Timeline;
   models: ReadonlyMap<string, PriorityModel>;
   layout: ListLayout;
@@ -40,6 +42,9 @@ export function CompletedTimeline({ timeline, models, layout, faces, workspaces,
   focused: string | null;
   /** One line per priority: the head alone. */
   compact: boolean;
+  /** The entries expanded, by short id: each draws its leftovers. */
+  open: ReadonlySet<string>;
+  onToggle: (id: string) => void;
 }) {
   if (timeline.count === 0) return null;
   const newest = timeline.weeks[0].entries[0].row.short_id;
@@ -67,6 +72,8 @@ export function CompletedTimeline({ timeline, models, layout, faces, workspaces,
                     workspace={workspaces ? workspaceLabel(e.row.workspace, workspaceNames) : undefined}
                     focus={focused && (focused === rowFocusKey(id) || focused.startsWith(itemFocusKey(id, ""))) ? focused : undefined}
                     compact={compact}
+                    open={open.has(id)}
+                    onToggle={onToggle}
                   />
                 );
               })}
@@ -86,7 +93,7 @@ const COMPLETED_ON = new Intl.DateTimeFormat(undefined, { weekday: "short", mont
  * nothing new to draw (the page keeps each row's model), so a render of the
  * page re-renders only the entries that changed.
  */
-const Entry = memo(function Entry({ model, days, layout, newest, face, workspace, focus, compact }: {
+const Entry = memo(function Entry({ model, days, layout, newest, face, workspace, focus, compact, open, onToggle }: {
   model: PriorityModel;
   days: number;
   layout: ListLayout;
@@ -96,12 +103,16 @@ const Entry = memo(function Entry({ model, days, layout, newest, face, workspace
   /** The keyboard focus's key when this entry holds it (its own or one of its items'). */
   focus?: string;
   compact: boolean;
+  /** Its leftovers are drawn. */
+  open: boolean;
+  onToggle: (id: string) => void;
 }) {
   const { row } = model;
   const wide = layout === "wide";
   const closed = row.status === "done" && !!row.abandoned;
   const headFocus = focus === rowFocusKey(row.short_id) ? focus : undefined;
   const leftovers = leftoverModel(model);
+  const hasLeftovers = leftovers.open.length > 0 || leftovers.low.length > 0;
   return (
     <li
       data-timeline-entry={row.short_id}
@@ -123,9 +134,16 @@ const Entry = memo(function Entry({ model, days, layout, newest, face, workspace
           >
             {row.title}
           </Link>
-          {closed && <span data-closed-pill className="shrink-0 rounded-full border border-sol-border px-1.5 text-mark font-medium leading-4 text-sol-text-dim">Closed</span>}
           {/* On a mouse, over the days at the right edge (the list row's cluster over its strip); on a touch screen the ⋯ alone, after the title. */}
           <span data-head-actions className={HEAD_ACTIONS}>
+            {hasLeftovers && !compact && (
+              <RowAct
+                label={open ? "Collapse" : "Expand"}
+                act="expand"
+                icon={<ChevronRight className={cn(ICON, "transition-transform", open && "rotate-90")} />}
+                onClick={() => onToggle(row.short_id)}
+              />
+            )}
             {row.mine && <ClearFinished model={leftovers} />}
             {row.mine && row.status === "done" && <TimelineEntryActions row={row} />}
             <PriorityMenu row={row} />
@@ -136,7 +154,7 @@ const Entry = memo(function Entry({ model, days, layout, newest, face, workspace
             <span data-timeline-days title={COMPLETED_ON.format(completedAt(row))} className="whitespace-nowrap text-meta tabular-nums text-sol-text-dim">{durationLabel(days)}</span>
           </span>
         </div>
-        {(leftovers.open.length > 0 || leftovers.low.length > 0) && (
+        {hasLeftovers && open && (
           // Compact hides them without unmounting, as a row's items (PriorityBlock data-items-wrap).
           <div data-timeline-leftovers hidden={compact || undefined} className="mt-0.5">
             <ItemList model={leftovers} page kbFocus={focus && focus !== headFocus ? focus : undefined} />

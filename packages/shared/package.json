@@ -231,6 +231,7 @@
     "./contracts/priorityDerive": "./contracts/priorityDerive.ts",
     "./contracts/priorityCard": "./contracts/priorityCard.ts",
     "./contracts/priorityFocus": "./contracts/priorityFocus.ts",
+    "./contracts/snooze": "./contracts/snooze.ts",
     "./contracts/internalHost": "./contracts/internalHost.ts",
     "./contracts/secrets": "./contracts/secrets.ts",
     "./contracts/deliveryHold": "./contracts/deliveryHold.ts",
