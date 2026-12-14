@@ -15,7 +15,7 @@ function askObserverLedger(): SwitchLedger {
     rows: [
       { k: "Reads", v: "Recent turns and decision cards", tone: "warn" },
       { k: "Runs", v: "After a settle with new agent text" },
-      { k: "Budget", v: "Workspace cap, when set", tone: "warn" },
+      { k: "Usage", v: "Counts toward the workspace model limit, when set", tone: "warn" },
       { k: "Delivery", v: "Silent, below agent cards", tone: "ok" },
     ],
     stop: "Turn off here",
