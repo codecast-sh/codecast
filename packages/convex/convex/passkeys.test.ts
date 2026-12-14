@@ -439,7 +439,7 @@ test("an Ask first decision cannot be edited by its asker, and only such a decis
   expect((await t.run((ctx: any) => ctx.db.get(row._id))).question).toBe(row.question);
   // An ordinary decision of Ana's mints no approve grant.
   const plain = await t.mutation(api.sessionDecisions.ask, { api_token: ANA_TOKEN, session_id: "sess-ana-1", question: "Ship it?", options: [{ label: "Yes" }, { label: "No" }] });
-  expect((await as(ana).action(api.passkeys.presenceBegin, { action: "approve", target: String(plain.id), origin: ORIGIN })).error).toMatch(/Only an Ask first read takes Touch ID/);
+  expect((await as(ana).action(api.passkeys.presenceBegin, { action: "approve", target: String(plain.id), origin: ORIGIN })).error).toMatch(/Only an Ask first read or a Run card/);
 });
 
 test("removing a passkey takes a grant for it; renaming does not", async () => {
@@ -463,13 +463,29 @@ test("pressing Run on a run card runs it in one press, with no Touch ID, and onl
   const { t, as, ana, ben } = await seed();
   const asked = await t.mutation(api.sessionDecisions.ask, { api_token: ANA_TOKEN, session_id: "sess-ana-1", question: "List tasks?", options: [], run: "cast task ls -q 'Inline CLI approval'" });
   const id = String(asked.id);
-  // A run card opens no Touch ID challenge.
-  await enroll(as(ana), await softAuthenticator());
-  expect((await as(ana).action(api.passkeys.presenceBegin, { action: "approve", target: id, origin: ORIGIN })).error).toBeTruthy();
   // Another person cannot press it.
   await expect(as(ben).mutation(api.sessionDecisions.resolve, { decision_id: id, status: "answered", answer_index: 0 })).rejects.toThrow();
   await as(ana).mutation(api.sessionDecisions.resolve, { decision_id: id, status: "answered", answer_index: 0 });
   const row = await t.run((ctx: any) => ctx.db.get(id));
   expect(row.status).toBe("answered");
   expect(row.run.state).not.toBe("waiting");
+});
+
+test("an older client that still confirms Run with Touch ID gets its challenge, and its answer runs the command", async () => {
+  const { t, as, ana, ben } = await seed();
+  const auth = await softAuthenticator();
+  await enroll(as(ana), auth);
+  const asked = await t.mutation(api.sessionDecisions.ask, { api_token: ANA_TOKEN, session_id: "sess-ana-1", question: "List tasks?", options: [], run: "cast task ls -q 'Inline CLI approval'" });
+  const id = String(asked.id);
+  const { finished, begun, grant } = await confirm(t, as(ana), auth, "approve", id);
+  expect(begun.error).toBeUndefined();
+  expect(finished.error).toBeUndefined();
+  expect((await as(ana).query(api.passkeys.challenge, { challenge_id: begun.challenge_id })).label).toBe("cast task ls -q 'Inline CLI approval'");
+  await as(ana).mutation(api.sessionDecisions.resolve, { decision_id: id, status: "answered", answer_index: 0, grant });
+  const row = await t.run((ctx: any) => ctx.db.get(id));
+  expect(row.status).toBe("answered");
+  expect(row.run.state).not.toBe("waiting");
+  // Another person cannot open a challenge for it.
+  await enroll(as(ben), await softAuthenticator());
+  expect((await as(ben).action(api.passkeys.presenceBegin, { action: "approve", target: id, origin: ORIGIN })).error).toMatch(/Nothing to confirm/);
 });
