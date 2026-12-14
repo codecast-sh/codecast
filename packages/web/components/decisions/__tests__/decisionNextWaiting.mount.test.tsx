@@ -99,6 +99,17 @@ test("a waiting list neighbour still opens next, so working down a list keeps it
   await unmount();
 }, 30_000);
 
+test("a session waiting on a permission prompt is still next: the button opens that session", async () => {
+  queue = [{ key: "permission:c50", source: "permission", conversationId: "c50", question: "Allow Bash?", options: [], blocking: true, createdAt: NOW - 60_000 }];
+  const { host, unmount } = await mount();
+  const btn = nextButton(host);
+  expect(btn!.disabled).toBe(false);
+  expect(btn!.textContent).toContain("Next decision");
+  await act(async () => { btn!.click(); });
+  expect(navigated).toEqual(["/conversation/c50"]);
+  await unmount();
+}, 30_000);
+
 test("with nothing waiting, the button says so instead of opening settled history", async () => {
   queue = [];
   const { host, unmount } = await mount();

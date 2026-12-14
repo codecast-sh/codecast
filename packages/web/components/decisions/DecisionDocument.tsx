@@ -271,14 +271,17 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
 }
 
 function DecisionNext({ decisionId, step, openSession }: { decisionId: string; step: DecisionStep; openSession?: () => Promise<boolean> }) {
-  // Only a decision still waiting on the viewer: the list's next when it waits
-  // (working down a list keeps its order), else the first one in the queue.
+  // Only something still waiting on the viewer, as the sidebar counts it (a
+  // decision, or a session parked on a terminal question or permission prompt,
+  // `s:<conversation>` as useDecisionStep refs it): the list's next when it
+  // waits (working down a list keeps its order), else the first in the queue.
   // The list's order can hold settled rows; those stay for the ‹ › pager.
   const queue = useDecisionQueue();
-  const waiting = queue.filter((q) => q.decisionId && q.decisionId !== decisionId);
+  const waiting = queue.filter((q) => q.decisionId !== decisionId);
   const listNext = step.pos.next?.toLowerCase();
-  const queued = (listNext && waiting.find((q) => q.shortId?.toLowerCase() === listNext || q.decisionId!.toLowerCase() === listNext)) || waiting[0];
-  const next = queued ? queued.shortId ?? queued.decisionId ?? null : null;
+  const refs = (q: (typeof waiting)[number]) => q.decisionId ? [q.shortId, q.decisionId] : [`s:${q.conversationId}`];
+  const queued = (listNext && waiting.find((q) => refs(q).some((r) => r?.toLowerCase() === listNext))) || waiting[0];
+  const next = queued ? refs(queued)[0] ?? queued.decisionId ?? null : null;
   return (
     // Pinned to the bottom of the page's scroll, so the next step shows where the answer was given.
     <div className="decision-next-bar mt-4 flex items-center gap-2.5 flex-wrap" data-decision-next>
