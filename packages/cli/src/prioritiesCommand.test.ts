@@ -161,17 +161,32 @@ describe("cast priorities on the wire", () => {
   const h = useCliHarness("priorities", async () => (await import("./prioritiesCommand.js")).registerPrioritiesCommand);
   const roster = { teams: [{ _id: "t1", name: "Acme" }], active_team_id: "t1" };
 
+  const facts = "/cli/workflows/workspace-facts";
+
   test("bare `cast priorities` lists the active team's active priorities; --all and --json widen and reshape", async () => {
     clearWorkspaceCache();
-    h.answer = (p) => (p === "/cli/teams" ? roster : { priorities: FIXTURE.slice(0, 2) });
+    h.answer = (p) => (p === "/cli/teams" ? roster : p === facts ? { workspace: null } : { priorities: FIXTURE.slice(0, 2) });
     await h.run();
-    expect(h.calls.filter((c) => c.path !== "/cli/teams")).toEqual([{ path: "/cli/priorities/list", body: { status: "active", team_id: "t1" } }]);
+    expect(h.calls.filter((c) => c.path !== "/cli/teams" && c.path !== facts)).toEqual([{ path: "/cli/priorities/list", body: { status: "active", team_id: "t1" } }]);
     expect(h.out()).toContain("pri-4  Priorities in Codecast");
     h.calls.length = 0;
     h.logs.length = 0;
     await h.run("ls", "--all", "--json", "--team", "personal");
     expect(h.calls.filter((c) => c.path !== "/cli/teams")).toEqual([{ path: "/cli/priorities/list", body: { all: true, personal: true } }]);
     expect(JSON.parse(h.out()).map((r: any) => r.short_id)).toEqual(["pri-1", "pri-4"]);
+  });
+
+  test("a session in a personal folder lists personal priorities, whatever team is active; --team still wins", async () => {
+    clearWorkspaceCache();
+    h.answer = (p) => (p === "/cli/teams" ? roster : p === facts ? { workspace: "personal" } : { priorities: [] });
+    await h.run("ls");
+    expect(h.calls.filter((c) => c.path !== "/cli/teams")).toEqual([
+      { path: facts, body: { session: "s1" } },
+      { path: "/cli/priorities/list", body: { status: "active", personal: true } },
+    ]);
+    h.calls.length = 0;
+    await h.run("ls", "--team", "Acme");
+    expect(h.calls.filter((c) => c.path !== "/cli/teams")).toEqual([{ path: "/cli/priorities/list", body: { status: "active", team_id: "t1" } }]);
   });
 
   test("before any pass it says when the first runs; a pass far behind says so above the list", async () => {
@@ -276,7 +291,7 @@ describe("cast priorities on the wire", () => {
     await h.run("set-aside", "pri-3");
     await h.run("restore", "pri-3");
     await h.run("run");
-    expect(h.calls.filter((c) => c.path !== "/cli/teams")).toEqual([
+    expect(h.calls.filter((c) => c.path !== "/cli/teams" && c.path !== facts)).toEqual([
       { path: "/cli/priorities/move", body: { short_id: "pri-3", to: 2, conversation_id: "s1" } },
       { path: "/cli/priorities/set-aside", body: { short_id: "pri-3", conversation_id: "s1" } },
       { path: "/cli/priorities/restore", body: { short_id: "pri-3", conversation_id: "s1" } },
