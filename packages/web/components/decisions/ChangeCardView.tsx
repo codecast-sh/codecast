@@ -931,9 +931,12 @@ export function ChangeCardAnswer({
   record,
   describe = false,
   caption = true,
+  snooze,
 }: {
   decision: SessionDecisionItem;
   indexes: Record<ChangeVerdict, number>;
+  /** The decision page's Snooze, at the row's far end after close. */
+  snooze?: ReactNode;
   /** False where the surface already leads with the recommendation and its why: the line is said once. */
   caption?: boolean;
   /** The answer on record, said in full (cardOutcome's pill), so the bar names who chose it and when. */
@@ -1122,6 +1125,7 @@ export function ChangeCardAnswer({
             {showKeys ? <KeyCap size="xs">x</KeyCap> : null}<span>close without answering</span>
           </button>
         )}
+        {!line && snooze}
       </div>
       {reviewing && <SwitchReview ledger={cardShipLedger({ title: decision.card?.cause.title ?? decision.question, failing })} onClose={() => setReviewing(false)} onConfirm={ship} />}
       {line && armed && (

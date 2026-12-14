@@ -106,7 +106,7 @@ test("Snooze offers its presets; one puts the priority to sleep in the Sleeping 
   const page = await mount(<Live />);
   try {
     await key(rowAct("pri-2", "snooze"), "Enter");
-    expect([...document.querySelectorAll("[data-snooze]")].map((n) => `${n.getAttribute("data-snooze")}:${n.textContent}`)).toEqual(["1:1 day", "3:3 days", "w:1 week", "m:1 month"]);
+    expect([...document.querySelectorAll("[data-snooze]")].map((n) => `${n.getAttribute("data-snooze")}:${n.textContent}`)).toEqual(["1:1 day", "3:3 days", "w:1 week", "m:1 month", "date:Pick date…"]);
     const before = Date.now();
     await press(item('[data-snooze="1"]'));
     await tick();
@@ -126,6 +126,34 @@ test("Snooze offers its presets; one puts the priority to sleep in the Sleeping 
     await press(item('[data-snooze="w"]'));
     await tick();
     expect((await dispatched("snoozePriority")).map(([r]) => r)).toEqual(["pri-2", "pri-3"]);
+  } finally {
+    await page.unmount();
+  }
+}, 60_000);
+
+test("Pick date… swaps the presets for a day and an optional time, and snoozes until exactly then, closing the menu", async () => {
+  const page = await mount(<Live />);
+  const fill = (sel: string, value: string) => act(async () => {
+    const input = document.querySelector(sel) as HTMLInputElement;
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  try {
+    await key(rowAct("pri-2", "snooze"), "Enter");
+    expect(document.querySelector("[data-snooze-date-form]")).toBeNull();
+    await press(item('[data-snooze="date"]'));
+    await tick();
+    const submit = document.querySelector("[data-snooze-submit]") as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    const day = snoozeDay(Date.now() + 3 * DAY);
+    await fill("[data-snooze-date]", day);
+    // A day alone wakes at 9 AM; a time given wakes then.
+    expect(submit.textContent).toBe(`Snooze until ${snoozeAtLabel(snoozeAt(day)!)}`);
+    await fill("[data-snooze-time]", "14:30");
+    await press(submit);
+    await tick();
+    expect(await dispatched("snoozePriority")).toEqual([["pri-2", snoozeAt(day, "14:30")]]);
+    expect(document.querySelector("[data-snooze-menu]")).toBeNull();
   } finally {
     await page.unmount();
   }
