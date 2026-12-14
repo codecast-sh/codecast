@@ -206,6 +206,7 @@
     "./artifacts/sheets": "./artifacts/sheets/index.ts",
     "./files": "./files/index.ts",
     "./i18n": "./i18n/index.ts",
+    "./i18n/catalogs": "./i18n/catalogs/index.ts",
     "./time": "./time/index.ts",
     "./replay": "./replay/index.ts",
     "./team": "./team/index.ts",

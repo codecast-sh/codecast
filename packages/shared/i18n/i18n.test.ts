@@ -13,6 +13,7 @@ import {
   tActive,
   translate,
 } from "./index";
+import { ZH_CN_DOMAINS } from "./catalogs";
 
 afterEach(() => {
   setActiveLocale(DEFAULT_LOCALE);
@@ -85,6 +86,20 @@ describe("i18n translate", () => {
 
 describe("zh-CN catalog", () => {
   const catalog = getCatalog("zh-CN");
+
+  test("a sentence is answered by one domain only", () => {
+    const owner = new Map<string, string>();
+    const twice: string[] = [];
+    for (const [domain, entries] of Object.entries(ZH_CN_DOMAINS)) {
+      for (const key of Object.keys(entries)) {
+        const first = owner.get(key);
+        if (first) twice.push(`"${key}" in ${first} and ${domain}`);
+        else owner.set(key, domain);
+      }
+    }
+    expect(twice).toEqual([]);
+    expect(Object.keys(catalog).length).toBe(owner.size);
+  });
 
   test("every answer is well-formed and fills the same arguments as its string", () => {
     for (const [source, answer] of Object.entries(catalog)) {

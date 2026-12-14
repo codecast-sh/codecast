@@ -6,7 +6,7 @@
 
 import { DEFAULT_LOCALE, getActiveLocale, type AppLocale } from "./activeLocale";
 import { formatMessage, type MessageVars } from "./message";
-import { zhCNCatalog } from "./catalogs/zh-CN";
+import { zhCNCatalog } from "./catalogs";
 
 export type TranslateVars = MessageVars;
 
