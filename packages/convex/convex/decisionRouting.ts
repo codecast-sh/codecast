@@ -126,6 +126,18 @@ export async function routeByArea(ctx: Ctx, a: AreaRouteArgs): Promise<Id<"users
   return pickAreaOwner(pool)!.user_id as Id<"users">;
 }
 
+/**
+ * An open card moving again (a re-ask, a reroute): whether a queue held it,
+ * whether it now belongs to a teammate's area owner, and that owner when new to
+ * its queue. Such an owner is told through noticeAreaOwner, under their area
+ * switch, never by the queue's Decisions ring, as at a first ask.
+ */
+export async function areaHandoff(ctx: Ctx, decisionId: Id<"session_decisions">, areaOwner: Id<"users"> | null, askerUser: Id<"users">): Promise<{ queued: boolean; byArea: boolean; newOwner?: Id<"users"> }> {
+  const inQueue = (await ctx.db.query("decision_inbox").withIndex("by_decision", (q: any) => q.eq("decision_id", decisionId)).collect()).map((r: any) => String(r.user_id));
+  const byArea = !!areaOwner && String(areaOwner) !== String(askerUser);
+  return { queued: inQueue.length > 0, byArea, ...(byArea && !inQueue.includes(String(areaOwner)) ? { newOwner: areaOwner! } : {}) };
+}
+
 type SharedDecision = { _id: Id<"session_decisions">; question: string; short_id?: string; conversation_id: Id<"conversations">; task_id?: Id<"tasks"> };
 
 /** The title of the project a decision was shared out by, so its notice says why it reached this person. */
