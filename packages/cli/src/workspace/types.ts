@@ -376,6 +376,12 @@ export interface AcquireOptions {
    * want to force fresh setup for whatever reason.
    */
   skipPool?: boolean;
+  /**
+   * Allocate from reservations alone, without checking which ports are bound on
+   * this machine. For tests, whose expected ports must not move with whatever
+   * else the host happens to be running.
+   */
+  noPortProbe?: boolean;
 }
 
 /**
