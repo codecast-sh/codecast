@@ -107,7 +107,7 @@ export async function kickShareFeed(ctx: any, roomKey: string): Promise<void> {
       looked_at: now,
       ...(String(feed.transcript_id) === String(t._id)
         ? {}
-        : { transcript_id: t._id, sharing: [], start_pending: undefined, kept_thumb: undefined, kept_at: undefined }),
+        : { transcript_id: t._id, sharing: [], start_pending: undefined, kept_thumb: undefined, kept_at: undefined, no_frames: undefined }),
     });
   } else {
     await ctx.db.insert("call_share_feeds", { room_key: roomKey, transcript_id: t._id, gen, looping: true, looked_at: now, sharing: [] });
@@ -150,9 +150,15 @@ export const beginShareLook = internalMutation({
     // Every agent fed now is owed the screen from this moment: one joining
     // mid-share gets a frame at the next look, not the share's history.
     let startPending = !!feed.start_pending || started.length > 0;
+    // Sessions already found unable to take a picture: asked once per call.
+    const noFrames = sameCall ? [...(feed.no_frames ?? [])] : [];
     if (t && sameCall && shown.length) {
       const fresh: string[] = [];
-      for (const r of routes) if (r.frames_at === undefined && (await readsImages(ctx, r.target))) fresh.push(r.target);
+      for (const r of routes) {
+        if (r.frames_at !== undefined || noFrames.includes(r.target)) continue;
+        if (await readsImages(ctx, r.target)) fresh.push(r.target);
+        else noFrames.push(r.target);
+      }
       if (fresh.length) {
         startPending = true;
         await ctx.db.patch(t._id, {
@@ -179,6 +185,7 @@ export const beginShareLook = internalMutation({
     await ctx.db.patch(feed._id, {
       sharing: shown,
       looked_at: now,
+      no_frames: noFrames.length ? noFrames : undefined,
       looping,
       start_pending: looping && startPending ? true : undefined,
       ...(looping ? {} : { kept_thumb: undefined, kept_at: undefined }),

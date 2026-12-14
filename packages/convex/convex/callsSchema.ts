@@ -166,6 +166,9 @@ export const callTables = {
     start_pending: v.optional(v.boolean()),
     kept_thumb: v.optional(v.bytes()),
     kept_at: v.optional(v.array(v.number())),
+    // Fed sessions that take no pictures (a hosted assistant), found once per
+    // call so a share's every look does not ask again.
+    no_frames: v.optional(v.array(v.string())),
   })
     .index("by_room", ["room_key"])
     .index("by_transcript", ["transcript_id"]),
