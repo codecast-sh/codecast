@@ -26,7 +26,7 @@ import { Text as RNText, TextInput } from '@/components/Themed';
 import { CHROME_FONT_CAP, mixHex, themedStyles, useTheme } from '@/constants/Theme';
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from '@codecast/web/lib/prioritySections';
-import { GROUP_SHORT, SORT_LABEL, SORT_SHORT, filterTerms, type FacetCounts, type FilterPerson, type ItemFacet, type PrioritySort, type StatusFacet } from '@codecast/web/lib/priorityFilters';
+import { GROUP_SHORT, SORT_LABEL, SORT_SHORT, filterTerms, ownOnly, type FacetCounts, type FilterPerson, type ItemFacet, type PrioritySort, type StatusFacet } from '@codecast/web/lib/priorityFilters';
 import { workspaceMarkOf } from '@codecast/web/store/priorityOrder';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import type { PrioritiesViewPatch, PrioritiesViewPrefs, PriorityFiltersState } from '@/hooks/usePriorityList';
@@ -118,8 +118,8 @@ export function PrioritiesToolbar({ controls, view, groupBy, onChange, filtering
   const closeSearch = useCallback(() => setSearching(false), []);
   // The picker sheet up now, so its face reads as open beneath it.
   const sheet = usePopups((s) => shownPopup(s)?.title);
-  const terms = filterTerms({ q: filtering.text, filters, people, off, workspaces: controls.workspaces });
-  const clear = () => set(CLEAR_ALL_FILTERS);
+  const terms = filterTerms({ q: filtering.text, filters, people, off, workspaces: controls.workspaces, own: filtering.own });
+  const clear = () => set(ownOnly(filters, filtering.own) ? { ...CLEAR_ALL_FILTERS, people: filters.people } : CLEAR_ALL_FILTERS);
   const words = useFaceWords(terms, groupBy, sort, controls.showGroupBy);
   const pickGroupBy = () => showActionSheet('Group by', groupBySheet(controls.groupByOptions, groupBy, (g) => onChange({ group_by: g })));
   const pickSort = () => showActionSheet('Sort', sortSheet(sort, (s) => set({ sort: s })));
