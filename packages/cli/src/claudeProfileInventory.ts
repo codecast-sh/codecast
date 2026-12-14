@@ -17,9 +17,10 @@ import {
   type ClaudeProviderProfile,
   type DeviceClaudeProfileInventory,
 } from "@codecast/shared/contracts/modelOptions";
-import { claudeConfigDirs, defaultClaudeConfigDir } from "./claudeConfigDirs.js";
+import { claudeConfigDirsAsync, defaultClaudeConfigDir } from "./claudeConfigDirs.js";
 
-const REFRESH_MS = 6 * 60 * 60 * 1000;
+// Only a few small JSON files are read, so a new profile shows up in minutes.
+const REFRESH_MS = 5 * 60 * 1000;
 const MAX_SETTINGS_BYTES = 1024 * 1024;
 
 type SettingsRecord = Record<string, unknown>;
@@ -41,14 +42,15 @@ function cleanString(value: unknown, valid: (value: string) => boolean): string 
   return valid(clean) ? clean : undefined;
 }
 
-function readProfile(dir: string): ClaudeProviderProfile | null {
+async function readProfile(dir: string): Promise<ClaudeProviderProfile | null> {
   const id = path.basename(dir).replace(/^\./, "");
   if (!isClaudeProviderProfileId(id)) return null;
   let settings: SettingsRecord;
   try {
     const file = path.join(dir, "settings.json");
-    if (!fs.statSync(file).isFile() || fs.statSync(file).size > MAX_SETTINGS_BYTES) return null;
-    const parsed = record(JSON.parse(fs.readFileSync(file, "utf8")));
+    const stat = await fs.promises.stat(file);
+    if (!stat.isFile() || stat.size > MAX_SETTINGS_BYTES) return null;
+    const parsed = record(JSON.parse(await fs.promises.readFile(file, "utf8")));
     if (!parsed) return null;
     settings = parsed;
   } catch {
@@ -88,13 +90,15 @@ function readProfile(dir: string): ClaudeProviderProfile | null {
 }
 
 /** Read every provider profile found through the existing config-dir discovery. */
-export function collectClaudeProviderProfiles(home?: string): ClaudeProviderProfile[] {
+export async function collectClaudeProviderProfiles(home?: string): Promise<ClaudeProviderProfile[]> {
   const defaultDir = path.resolve(defaultClaudeConfigDir(home));
   const profiles: ClaudeProviderProfile[] = [];
   const seen = new Set<string>();
-  for (const dir of claudeConfigDirs(home)) {
+  // An id is a basename, so two dirs can share one (CLAUDE_CONFIG_DIR outside
+  // $HOME): the first in sorted path order wins.
+  for (const dir of await claudeConfigDirsAsync(home)) {
     if (path.resolve(dir) === defaultDir) continue;
-    const profile = readProfile(dir);
+    const profile = await readProfile(dir);
     if (!profile || seen.has(profile.id)) continue;
     seen.add(profile.id);
     profiles.push(profile);
@@ -108,33 +112,32 @@ export function hashClaudeProviderProfiles(profiles: ClaudeProviderProfile[]): s
 }
 
 /** An empty report is meaningful: it clears profiles removed since the last beat. */
-export function collectClaudeProfileInventory(home?: string): DeviceClaudeProfileInventory {
-  const profiles = collectClaudeProviderProfiles(home);
+export async function collectClaudeProfileInventory(home?: string): Promise<DeviceClaudeProfileInventory> {
+  const profiles = await collectClaudeProviderProfiles(home);
   return { hash: hashClaudeProviderProfiles(profiles), collected_at: Date.now(), profiles };
 }
 
 let cached: DeviceClaudeProfileInventory | null = null;
 let lastCollectedAt = 0;
 let lastSentHash: string | null = null;
-let inFlight = false;
+let inFlight: Promise<void> | null = null;
 
-/** Recollect in the background. A result rides the next heartbeat. */
-export function ensureClaudeProfileInventoryFresh(): void {
-  if (inFlight || Date.now() - lastCollectedAt < REFRESH_MS) return;
-  inFlight = true;
-  void Promise.resolve()
-    .then(() => collectClaudeProfileInventory())
+/** Recollect in the background when the cache is stale. A result rides the next
+ *  heartbeat. The returned promise never rejects; only tests wait for it. */
+export function ensureClaudeProfileInventoryFresh(): Promise<void> {
+  if (inFlight) return inFlight;
+  if (Date.now() - lastCollectedAt < REFRESH_MS) return Promise.resolve();
+  inFlight = collectClaudeProfileInventory()
     .then((inventory) => {
       cached = inventory;
-      lastCollectedAt = Date.now();
     })
-    .catch(() => {
-      // A local read failure retries after the normal refresh interval.
-      lastCollectedAt = Date.now();
-    })
+    // A local read failure retries after the normal refresh interval.
+    .catch(() => {})
     .finally(() => {
-      inFlight = false;
+      lastCollectedAt = Date.now();
+      inFlight = null;
     });
+  return inFlight;
 }
 
 export function pendingClaudeProfileInventoryPayload(): DeviceClaudeProfileInventory | undefined {
@@ -150,5 +153,5 @@ export function resetClaudeProfileInventoryForTests(): void {
   cached = null;
   lastCollectedAt = 0;
   lastSentHash = null;
-  inFlight = false;
+  inFlight = null;
 }
