@@ -5,7 +5,7 @@ import { useEventListener } from "../hooks/useEventListener";
 import { useShortcutAction } from "../shortcuts";
 import { KeyCap } from "./KeyboardShortcutsHelp";
 import { AppLoader } from "./AppLoader";
-import { useRouter } from "next/navigation";
+import { useRouter, usePathname } from "next/navigation";
 import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { useInboxStore, type InboxSession } from "../store/inboxStore";
 import { ContextMenu, useContextMenu } from "./ui/context-menu";
@@ -173,6 +173,13 @@ export function GlobalSearch() {
     setQuery("");
     inputRef.current?.blur();
   };
+  // The panel is fixed over the page and this field lives in the persistent
+  // top bar, so a panel left open when the person moves to another page sits
+  // over that page and takes its clicks (ct-111184). Leaving the page closes it.
+  const pathname = usePathname();
+  useWatchEffect(() => {
+    closePanel();
+  }, [pathname]);
   // The words searched for, operators stripped: what each hit marks.
   const highlightTerms = useMemo(() => parseSessionQuery(query).text, [query]);
   const hrefFor = (row: { conversationId: string }, messageId?: string) =>
