@@ -9,7 +9,7 @@
 // Filter and Sort sheets offer them, and the Completed timeline's bars (web
 // lib/priorityTimeline completedTimeline holds the rest).
 import type { PriorityRow } from '@codecast/shared/contracts/priorities';
-import { ageLabel, itemActionable, itemAgeAt, itemTitle, raisableTask, sessionRowStatus, type ItemLine, type PriorityModel } from '@codecast/web/lib/priorityList';
+import { ageLabel, itemActionable, itemAgeAt, itemTitle, raisableTask, sessionRowStatus, type ItemLine, type PriorityModel, type PrioritySessionLine } from '@codecast/web/lib/priorityList';
 import { pastBadge, rankProvenance, wakesLabel, type PriorityWrites } from '@codecast/web/lib/priorities';
 import { snoozeSheetItems } from './snoozePick';
 import { GROUP_BY_LABEL, type GroupBy, type PageControls } from '@codecast/web/lib/prioritySections';
@@ -36,6 +36,22 @@ export function itemRoute(item: ItemLine): string | null {
   const target = item.href.startsWith('/conversation/') ? item.href.slice('/conversation/'.length) : item.id;
   return mobileEntityRoute('session', target);
 }
+
+// ── A priority its own session runs ─────────────────────────────────────
+
+/** Where a priority's own session opens on the phone: its native session screen (the target web's href names), never a web page. */
+export function prioritySessionRoute(session: PrioritySessionLine): string | null {
+  const target = session.href.startsWith('/conversation/') ? session.href.slice('/conversation/'.length) : session.id;
+  return mobileEntityRoute('session', target);
+}
+
+/** Where a list row's title opens: on its owner's row of a priority its session runs (model.session), that session's screen; else the priority's screen. */
+export function priorityTitleRoute(model: Pick<PriorityModel, 'row' | 'session'>): string {
+  return (model.session && prioritySessionRoute(model.session)) || `/priority/${model.row.short_id}`;
+}
+
+/** Where a session's open card line opens: the decision's own screen, answerable there. */
+export const sessionCardRoute = (decisionId: string): string | null => mobileEntityRoute('decision', decisionId);
 
 /**
  * What a line says after its title (web Items itemMeta): a plan its progress
@@ -155,7 +171,8 @@ export function priorityMenu(row: PriorityRow, own: readonly PriorityRow[], writ
   const rank = standing === 'open' ? row.rank : null;
   const why = rank != null ? rankProvenance(row) : null;
   const id = row.short_id;
-  const items: SheetItem[] = ui.open ? [{ label: 'Open', icon: 'arrow-right', onPress: ui.open }] : [];
+  // Its owner's row of a priority its session runs: the title opens the session, so this names the page (web's Open page).
+  const items: SheetItem[] = ui.open ? [{ label: row.session_id ? 'Open page' : 'Open', icon: 'arrow-right', onPress: ui.open }] : [];
   if (row.mine && standing) {
     const close: SheetItem = { label: 'Close', icon: 'x', onPress: () => writes.close(id) };
     items.push({ label: 'Rename', icon: 'type', onPress: ui.rename });
