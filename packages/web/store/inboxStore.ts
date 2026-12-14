@@ -12890,12 +12890,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
     renumberQueue(this.workQueuePlaces, movedQueueOrder(this.workQueuePlaces, id, beforeId));
   }),
   startQueuedNow: asyncAction(function (this: Draft, id: string) {
-    // The row's own key is what its conversation reads as "waiting to start"
-    // (queuedToStartIn), so it leaves the queue there too, not only on the
-    // queue page's place list.
-    for (const row of [this.sessions[id], this.conversations[id]] as Array<{ start_queue_key?: number | null } | undefined>) {
-      if (row?.start_queue_key != null) row.start_queue_key = null;
-    }
+    // Its conversation reads this key as "waiting to start" (queuedToStartIn), so clear it there too.
+    for (const row of [this.sessions[id], this.conversations[id]] as Array<{ start_queue_key?: number | null } | undefined>) if (row?.start_queue_key != null) row.start_queue_key = null;
     const places = this.workQueuePlaces;
     if (!places?.[id]) return;
     const order = queueOrder(places).filter((k) => k !== id);
