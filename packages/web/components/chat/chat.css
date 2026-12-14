@@ -4169,3 +4169,14 @@ a.ch-slack-mark:hover { color: var(--sol-text); }
 .modern-style .ch-menu-item:focus-visible,
 .modern-style .ch-search-chip:focus-visible,
 .modern-style .ch-slack-seg-item:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+
+/* A huddle digest's text opens its call (ChatMessage openCallFromText): it
+ * says so the way a row does, a pointer and a lift on hover. */
+.ch-call-text {
+  cursor: pointer;
+  transition: color 120ms;
+}
+
+.ch-call-text:hover {
+  color: var(--sol-text);
+}
