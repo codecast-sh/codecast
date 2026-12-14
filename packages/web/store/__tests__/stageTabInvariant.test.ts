@@ -161,6 +161,58 @@ describe("the inbox tab's ?s= sync on a split stage", () => {
   });
 });
 
+// A notification click opened from a focused pinned pane lands its session
+// beside it as a bare session pane (/conversation/<id>). Every later
+// navigation (the next notification, a deep link) moved the store and the
+// URL but left that pane on its old session, because only an /inbox path
+// followed the selection.
+describe("a focused session pane follows navigation", () => {
+  const A = "jx7aaaa0nvbf8jnk1234567890abcdef";
+  const B = "jx7bbbb0nvbf8jnk1234567890abcdef";
+  const C = "jx7cccc0nvbf8jnk1234567890abcdef";
+  const row = (id: string) => ({ _id: id, session_id: `s-${id}`, updated_at: Date.now(), agent_type: "claude_code", message_count: 1, is_idle: true, has_pending: false });
+  const split = (sessionLeaf: { path: string; pinned?: boolean }) => {
+    declareViewNav("gesture");
+    useInboxStore.setState({
+      sessions: { [A]: row(A), [B]: row(B) },
+      currentSessionId: A,
+      viewingDismissedId: null,
+      pendingNavigateId: null,
+      tabs: [tab({
+        path: sessionLeaf.path,
+        layout: { type: "split", id: "root", dir: "row", sizes: [25, 75], children: [
+          { type: "leaf", id: "pri", path: "/priorities", pinned: true },
+          { type: "leaf", id: "pane", ...sessionLeaf },
+        ] },
+        focusedLeafId: "pane",
+      })],
+      activeTabId: "t1",
+    } as any);
+  };
+  const panePath = () => findLeaf(activeTab().layout!, "pane")!.path;
+
+  it("a deep link to a cached session re-points the pane", () => {
+    split({ path: `/conversation/${A}` });
+    state().navigateToSession(B, "deeplink");
+    expect(state().currentSessionId).toBe(B);
+    expect(panePath()).toBe(`/inbox?s=${B}`);
+    expect(activeTab().path).toBe(`/inbox?s=${B}`);
+  });
+
+  it("a deep link to a session the store lacks re-points the pane so the inbox loads it", () => {
+    split({ path: `/conversation/${A}` });
+    state().navigateToSession(C, "deeplink");
+    expect(state().pendingNavigateId).toBe(C);
+    expect(panePath()).toBe(`/inbox?s=${C}`);
+  });
+
+  it("a pinned session pane stays put", () => {
+    split({ path: `/conversation/${A}`, pinned: true });
+    state().navigateToSession(B, "deeplink");
+    expect(panePath()).toBe(`/conversation/${A}`);
+  });
+});
+
 describe("healTabPaths layouts", () => {
   it("drops a malformed layout but keeps the tab's plain path", () => {
     const healed = healTabPaths([

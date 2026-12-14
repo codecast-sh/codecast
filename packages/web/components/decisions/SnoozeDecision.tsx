@@ -2,14 +2,15 @@
 
 import { useState } from "react";
 import { Clock } from "lucide-react";
-import { snoozeChoices, SNOOZE_CHOICES } from "@codecast/shared/contracts/snooze";
+import { snoozeAtLabel, snoozeChoices, SNOOZE_CHOICES } from "@codecast/shared/contracts/snooze";
+import { PickDateItem, SnoozeDateForm } from "../SnoozeDateForm";
 import { useInboxStore, type SessionDecisionItem } from "../../store/inboxStore";
 import { gestureToast } from "../../store/undoStack";
 import { wakesLabel } from "../../lib/priorities";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { keyBelongsElsewhere } from "../../shortcuts/keyOwnership";
 import { KeyCap } from "../KeyboardShortcutsHelp";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "../ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import { answerKeyAllowed } from "./ChangeCardView";
 
 // Set an open decision aside for a while: it leaves the viewer's queue, count,
@@ -19,20 +20,26 @@ import { answerKeyAllowed } from "./ChangeCardView";
 // wakes, with a Wake now that brings it back.
 export function SnoozeDecision({ decision, keys = false }: {
   decision: Pick<SessionDecisionItem, "_id" | "snoozed_until">;
-  /** Take z (open, as alt+z snoozes a session) and then 1/3/w/m (pick), and draw their keycaps: only where the surface claims the keys. */
+  /** Take z (open, as alt+z snoozes a session) and then 1/3/w/m (pick) or d (Pick date…), and draw their keycaps: only where the surface claims the keys. */
   keys?: boolean;
 }) {
   const snoozeDecision = useInboxStore((s) => s.snoozeDecision);
   const [open, setOpen] = useState(false);
   // The menu's wake times count from when it opened.
   const [now, setNow] = useState(() => Date.now());
+  const [picking, setPicking] = useState(false);
   const snoozedUntil = decision.snoozed_until ?? null;
-  const openMenu = (next: boolean) => { if (next) setNow(Date.now()); setOpen(next); };
+  const openMenu = (next: boolean) => { if (next) { setNow(Date.now()); setPicking(false); } setOpen(next); };
   const pick = (key: string) => {
+    if (key === "d") { setPicking(true); return; }
     const choice = snoozeChoices(now).find((c) => c.key === key);
     if (!choice) return;
     setOpen(false);
     gestureToast(`Snoozed for ${choice.label}`, () => snoozeDecision(decision._id, choice.until));
+  };
+  const pickAt = (until: number) => {
+    setOpen(false);
+    gestureToast(`Snoozed until ${snoozeAtLabel(until, now)}`, () => snoozeDecision(decision._id, until));
   };
 
   useWatchEffect(() => {
@@ -70,20 +77,27 @@ export function SnoozeDecision({ decision, keys = false }: {
         className="min-w-[10rem]"
         data-snooze-menu
         onKeyDown={(e) => {
-          if (e.metaKey || e.ctrlKey || e.altKey) return;
-          const key = SNOOZE_CHOICES.find((c) => c.key === e.key.toLowerCase())?.key;
+          if (picking || e.metaKey || e.ctrlKey || e.altKey) return;
+          const lower = e.key.toLowerCase();
+          const key = lower === "d" ? "d" : SNOOZE_CHOICES.find((c) => c.key === lower)?.key;
           if (!key) return;
           e.preventDefault(); e.stopPropagation();
           pick(key);
         }}
       >
-        <DropdownMenuLabel className="text-meta font-normal text-sol-text-dim">Snooze for</DropdownMenuLabel>
-        {snoozeChoices(now).map((c) => (
-          <DropdownMenuItem key={c.key} data-snooze={c.key} onSelect={() => pick(c.key)} className="justify-between gap-4">
-            <span>{c.label}</span>
-            {keys && <KeyCap size="xs">{c.key.toUpperCase()}</KeyCap>}
-          </DropdownMenuItem>
-        ))}
+        <DropdownMenuLabel className="text-meta font-normal text-sol-text-dim">{picking ? "Snooze until" : "Snooze for"}</DropdownMenuLabel>
+        {picking ? <SnoozeDateForm now={now} onPick={pickAt} /> : (
+          <>
+            {snoozeChoices(now).map((c) => (
+              <DropdownMenuItem key={c.key} data-snooze={c.key} onSelect={() => pick(c.key)} className="justify-between gap-4">
+                <span>{c.label}</span>
+                {keys && <KeyCap size="xs">{c.key.toUpperCase()}</KeyCap>}
+              </DropdownMenuItem>
+            ))}
+            <DropdownMenuSeparator />
+            <PickDateItem onPick={() => setPicking(true)} keyCap={keys && <KeyCap size="xs">D</KeyCap>} />
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
