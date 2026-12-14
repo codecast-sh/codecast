@@ -103,26 +103,22 @@ export function bindConvex(client: ConvexHandle) {
   bindPrewarmAudio({ attach: attachAudio, detach: detachAudio });
 }
 
-// THE WALKIE'S SIDE OF A DELIBERATE JOIN.
+// THE WALKIE'S SIDE OF A DELIBERATE JOIN. A burst and a call are the same
+// room; what separates them is whether a person decided to be in it. The
+// walkie engine holds that decision (its live room's mode) and a clock that
+// hands an idle burst's seat back, which hung up huddles whose join never
+// reached the engine (an answered ring, "ring them" off the walkie key).
 //
-// A burst and a call are the same room; what separates them is whether a
-// person decided to be in it. The walkie engine holds that decision (its live
-// room's mode) and a clock that hands a burst's seat back when nothing is
-// happening in it — and that clock will hang up a huddle if the join that
-// made the room a huddle never reached the engine. It did not reach it from
-// an answered ring, or from the caller's own "ring them" off the walkie key:
-// only the strip's Join live told the walkie, so a ring answered into a room
-// somebody was auto-listening in was hung up by the listener's own seat clock
-// seconds later, and the far side followed when the room emptied.
-//
-// So every deliberate join passes through this seam. The engine answers
-// whether it holds the room — and if it does, the room is a call from this
-// instant (the clock stops) and the seat is stamped for the far side. The
-// engine imports this module, so it binds itself here rather than being
-// imported.
+// So every deliberate join passes through this seam: if the engine holds the
+// room, it is a call from this instant and the seat is stamped for the far
+// side. The engine also says whether a seat is only a listen (a Join for
+// another room moves off it), and paints a remote's Join the instant it is
+// pressed, before the host hears of it. It imports this module, so it binds.
 let walkieUpgrade: ((roomKey: string) => boolean) | null = null;
-export function bindWalkieUpgrade(fn: (roomKey: string) => boolean): void {
+let walkieSeat: { listening: (roomKey: string) => boolean; paintJoin: (roomKey: string | null) => void } | null = null;
+export function bindWalkieUpgrade(fn: (roomKey: string) => boolean, seat: NonNullable<typeof walkieSeat>): void {
   walkieUpgrade = fn;
+  walkieSeat = seat;
 }
 
 function setCall(patch: Parameters<ReturnType<typeof useInboxStore.getState>["setCallState"]>[0]) {
@@ -315,6 +311,9 @@ export type JoinOpts = {
    *  call_members.walkie_joined_at). It is what upgrades both sides' surfaces
    *  from the walkie strip to the call. */
   walkieJoin?: boolean;
+  /** The press named this room knowing the person is on another call (a face
+   *  card's Join huddle for their room): the host moves rather than raising. */
+  switchRoom?: boolean;
   /** Internal: the same room again, after the media dropped (rejoinDroppedCall).
    *  The seat, its stamps, the phase and the mute all carry through, and a
    *  failure is handed back to the retry loop instead of ending the call. */
@@ -415,7 +414,9 @@ export async function joinCall(roomKey: string, opts?: JoinOpts): Promise<void> 
   // never crosses a window; it cannot reach here from a remote anyway.
   if (voiceHostElsewhere() && !opts?.micTrack) {
     const { micTrack: _t, ...rest } = opts ?? {};
+    if (opts?.intent === "deliberate") walkieSeat?.paintJoin(roomKey);
     if (await seatViaHost("joinCall", [roomKey, rest])) return;
+    walkieSeat?.paintJoin(null);
   }
   return joinCallHere(roomKey, opts);
 }
@@ -1593,10 +1594,9 @@ export async function admitKnock(roomKey: string, userId: string): Promise<void>
  * `runVoiceCommand` hands the ones it does not own here). The same functions
  * the remote would have run, minus the forwarding they begin with.
  *
- * A deliberate join for a room OTHER than the one this host is already
- * talking in does what the remote's own join used to do when a huddle lived
- * in another window: it raises the huddle rather than switching rooms under
- * the person mid-sentence.
+ * A deliberate join for a room OTHER than the call this host is in raises
+ * that call rather than switching rooms under the person mid-sentence, unless
+ * the press asked to switch or the seat is only a walkie listen.
  */
 export async function runCallCommand(cmd: string, args: unknown[]): Promise<void> {
   const a = args as any[];
@@ -1606,7 +1606,7 @@ export async function runCallCommand(cmd: string, args: unknown[]): Promise<void
       const opts = (a[1] && typeof a[1] === "object" ? a[1] : {}) as JoinOpts;
       const call = useInboxStore.getState().call;
       const busy = call.roomKey && call.roomKey !== roomKey && (call.phase === "connected" || call.phase === "connecting");
-      if (opts.intent === "deliberate" && busy && !opts.walkieJoin) {
+      if (opts.intent === "deliberate" && busy && !opts.walkieJoin && !opts.switchRoom && !walkieSeat?.listening(call.roomKey!)) {
         await showCallPanel();
         return;
       }

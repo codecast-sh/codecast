@@ -25,7 +25,15 @@ describe("memberHuddleGesture", () => {
   test("a teammate in another room is joined, not my own call window raised", () => {
     const g = memberHuddleGesture({ ...base, elsewhere: true, callHere: DM, callKnown: true, inRoomKey: HUDDLE });
     expect(g.label).toBe("Join huddle");
-    expect(g.act).toEqual({ kind: "join", roomKey: HUDDLE });
+    // And the voice host must move, not raise the DM call this press leaves.
+    expect(g.act).toEqual({ kind: "join", roomKey: HUDDLE, switchRoom: true });
+  });
+
+  test("already in their room in this window: the card says so instead of offering Join", () => {
+    const g = memberHuddleGesture({ ...base, callHere: HUDDLE, callKnown: true, myCall: HUDDLE, inRoomKey: HUDDLE });
+    expect(g.label).toBe("In huddle");
+    expect(g.waiting).toBe(true);
+    expect(g.act).toEqual({ kind: "none" });
   });
 
   test("a voice host holding no call still joins their room", () => {

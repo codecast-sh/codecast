@@ -230,7 +230,7 @@ bindWalkieUpgrade((roomKey) => {
   if (status.liveRoom?.key !== roomKey) return false;
   markWalkieUpgraded(roomKey);
   return true;
-});
+}, { listening: (key) => status.liveRoom?.key === key && status.liveRoom.mode === "listen", paintJoin: paintRemoteJoin });
 
 function emit(patch: Partial<WalkieStatus>) {
   const next = { ...status, ...patch };
@@ -259,16 +259,13 @@ function emit(patch: Partial<WalkieStatus>) {
 // host"). This module runs in every window, but only in that one does it DO
 // anything. Everywhere else it is a remote: every gesture below is sent to the
 // host as a command, and the status it reports is the host's own, mirrored
-// back — so a talk key in the main window lights for a burst the host is
-// speaking, and the strip, the sounds and the seat never exist twice.
+// back, so the strip, the sounds and the seat never exist twice.
 //
-// The host is the ONLY renderer that joins a room. That is the whole of what
-// keeps a burst becoming a call from re-joining: the window that holds the
-// microphone never changes, so nothing is ever evicted.
+// The host is the ONLY renderer that joins a room, so a burst becoming a call
+// never re-joins: the window holding the microphone never changes.
 
-/** What the call plane looks like from the host, as the host last said. Read
- *  in place of this window's own (idle) call slice by everything below that
- *  asks where the call is. */
+/** The call plane as the host last said, read in place of this window's own
+ *  (idle) call slice by everything below that asks where the call is. */
 let mirroredCall: VoiceMirror["call"] | null = null;
 
 /** Host: tell every other window what the walkie and the call are doing. A
@@ -292,6 +289,19 @@ export function publishVoiceMirror(): void {
       left: call?.left ?? null,
     },
   });
+}
+
+/** Remote: a Join drawn as connecting at once, until the host's mirror (sent
+ *  for every Join) replaces it; null takes it back when no host took it. */
+let painted: { call: VoiceMirror["call"]; prior: VoiceMirror["call"] | null } | null = null;
+function paintRemoteJoin(roomKey: string | null): void {
+  const prior = mirroredCall;
+  if (roomKey === null) mirroredCall = painted && mirroredCall === painted.call ? painted.prior : mirroredCall;
+  else if (voiceHostElsewhere() && !(prior?.roomKey === roomKey && prior.phase !== "idle")) {
+    mirroredCall = { roomKey, phase: "connecting", muted: prior?.muted ?? true, micDenied: false, camera: false, speaking: [], cameras: [], guests: [] };
+    painted = { call: mirroredCall, prior };
+  } else return;
+  for (const cb of subscribers) cb();
 }
 
 /** The burst this window painted a bubble for, by the client id it handed the
@@ -1636,8 +1646,9 @@ export async function runVoiceCommand(cmd: string, args: unknown[]): Promise<voi
     case "shutWalkieDoor":
       return shutWalkieDoorHere();
     default: {
-      const { runCallCommand } = await import("./callManager");
-      return runCallCommand(cmd, args);
+      // A declined Join moves no call state: mirror anyway, for the painter.
+      await (await import("./callManager")).runCallCommand(cmd, args);
+      if (cmd === "joinCall") publishVoiceMirror();
     }
   }
 }
@@ -1645,23 +1656,12 @@ export async function runVoiceCommand(cmd: string, args: unknown[]): Promise<voi
 /**
  * TAKE THE SEAT SO A BURST CAN PLAY, WITH OR WITHOUT A MICROPHONE.
  *
- * Nobody pressed anything to get here, so the seat's job is to HEAR — and a
- * refused microphone used to cost exactly that. The join opened the device
- * because auto-listen is unmuted, the device threw, the join's own error path
- * tore the room down, and the strip went on saying a teammate was talking over
- * a silence with no room behind it. The one person this feature has to work
- * for on a machine with the microphone off got nothing at all.
- *
- * `intent: "listen"` is the whole fix on the media side: the mic is the part of
- * the join allowed to fail, and what is left is a seat that subscribes and
- * publishes nothing (callManager's `openMicForJoin`). The strip reads
- * `call.micDenied` and says so in its own words.
- *
- * The toast is the fix in reach. `mediaFailureReason` names the actual remedy —
- * the site-settings icon left of the address bar — and the walkie's error field
- * already carries exactly one toast per distinct message, so a person who has
- * blocked the microphone is told once how to unblock it rather than on every
- * burst.
+ * Nobody pressed anything to get here, so the seat's job is to HEAR. A refused
+ * microphone used to tear the room down, leaving the strip saying a teammate
+ * was talking over silence. `intent: "listen"` lets the mic fail and keeps a
+ * seat that subscribes and publishes nothing (callManager's `openMicForJoin`);
+ * the strip reads `call.micDenied`, and `mediaFailureReason` names the remedy
+ * once, as one toast per distinct message.
  */
 async function takeListeningSeat(roomKey: string): Promise<void> {
   await joinCall(roomKey, { intent: "listen" });
