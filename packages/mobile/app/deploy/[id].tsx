@@ -14,7 +14,7 @@ import { useQueryNoThrow } from '@codecast/web/hooks/useQueryNoThrow';
 import { useDeployTargets } from '@codecast/web/hooks/useSyncDeployTargets';
 import { teamWorkspaceKey } from '@codecast/web/lib/workspaceScope';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
-import { deploysOf, productionOf, rebuiltOnly, sessionWords, sessionsOf, sourceWord, targetNow, teamRowOfView, type TeamDeployRow } from '@codecast/web/lib/deploys/targets';
+import { deploysOf, productionOf, rebuiltOnly, sessionWords, sessionsOf, sourceWord, startedByWords, targetNow, teamRowOfView, type TeamDeployRow } from '@codecast/web/lib/deploys/targets';
 import { fmtClock, fmtDuration } from '@codecast/web/components/triggerCadence';
 import { compactAge } from '@codecast/web/lib/threadState';
 import { changeGroups, hasChangeNames, originWords, shownNames, type ChangeGroup } from '@codecast/web/components/deploys/deployRecord';
@@ -91,7 +91,7 @@ export default function DeployScreen() {
   // A deploy that went live and was later replaced says so, and names what runs there now.
   const replaced = d.status === 'live' && !!live && !isLiveNow;
   const status = isLiveNow ? { icon: 'bolt' as IconName, label: 'Live now', color: Theme.green } : replaced ? { icon: 'check-circle' as IconName, label: 'Went live', color: Theme.textMuted } : statusVisual(d.status, Theme);
-  const by = d.started_by ?? sourceWord(d);
+  const by = startedByWords(d);
   const target = targets.find((t) => t.name === d.target && t.repository === d.repository);
   const back = rollBackHere(d, target, deploys);
   // Sending this sha live again changes what everyone on the target runs: it asks with the web's ledger first.
@@ -304,7 +304,7 @@ export default function DeployScreen() {
                     <FontAwesome name={v.icon} size={12} color={v.color} style={styles.stepIcon} />
                     <RNText style={[styles.histId, here && { color: Theme.text }]} numberOfLines={1}>{x.short_id || '…'}</RNText>
                     <RNText style={styles.histSha} numberOfLines={1}>{short(x.sha)}</RNText>
-                    {roomy ? <RNText style={styles.histBy} numberOfLines={1}>{x.started_by ?? sourceWord(x)}</RNText> : <RNView style={{ flex: 1 }} />}
+                    {roomy ? <RNText style={styles.histBy} numberOfLines={1}>{startedByWords(x)}</RNText> : <RNView style={{ flex: 1 }} />}
                     {x._id === live?._id && roomy ? <RNText style={[styles.histAge, { color: Theme.green }]} numberOfLines={1}>live</RNText> : null}
                     <RNText style={[styles.histAge, x._id === live?._id && { color: Theme.green }]} numberOfLines={1}>{compactAge(Math.max(0, now - (x.live_at ?? x.created_at))).replace('just now', 'now')}</RNText>
                   </TouchableOpacity>

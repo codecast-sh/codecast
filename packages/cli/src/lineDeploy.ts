@@ -113,7 +113,7 @@ export function formatDeploy(d: any): string {
   const cause = stopped ? deployNoteHeadline(d.note) : null;
   if (cause) out.push(cause);
   out.push(
-    `${d.live_at ? `went live ${when(d.live_at)} · ` : ""}started by ${d.started_by?.name ?? d.source} (${d.trigger}) · reported by ${d.source}${d.url ? ` · ${d.url}` : ""}`,
+    `${d.live_at ? `went live ${when(d.live_at)} · ` : ""}${d.trigger === "schedule" ? `sent auto, as ${d.started_by?.name ?? d.source}` : `started by ${d.started_by?.name ?? d.source} (${d.trigger})`} · reported by ${d.source}${d.url ? ` · ${d.url}` : ""}`,
   );
   if (d.pushed_via || d.machine || d.dirty) {
     const from = [d.pushed_via ? `pushed by ${d.pushed_via}` : "pushed", d.machine ? `on ${d.machine}` : null].filter(Boolean).join(" ");
