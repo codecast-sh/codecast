@@ -96,6 +96,36 @@ describe("PageHeader", () => {
     const buttons = [...bar.querySelectorAll("button")].map((b) => b.textContent);
     expect(buttons).toEqual(["Tab", "Act", "Share"]);
   });
+
+  test("titleLine gives a sentence-long name a line of its own, under the way back and the actions", async () => {
+    const named = (back?: false) => (
+      <PageHeader
+        legacy={legacy}
+        titleLine
+        title="Prompt changes reviewed by an agent loop until they meet the guidelines"
+        back={back}
+        crumbs={back === false ? null : <a href="/tasks">Tasks</a>}
+        status={<span data-id>ct-1</span>}
+        actions={<button type="button">Start</button>}
+      />
+    );
+    await mount("modern", named());
+    const row = host.querySelector(".cc-page-head__row")!;
+    const lead = row.querySelector(":scope > [data-cc-page-lead]")!;
+    const name = row.querySelector(":scope > [data-cc-page-name]")!;
+    expect(lead.querySelector("a[href='/tasks']")).not.toBeNull();
+    // Last in the row and a whole line wide: the lead and the actions share the line above it.
+    expect(name.className).toContain("order-last");
+    expect(name.className).toContain("basis-full");
+    expect(name.querySelector("h1")?.textContent).toContain("Prompt changes");
+    expect(name.querySelector("[data-id]")).not.toBeNull();
+    await act(() => root!.unmount());
+    // With no way back and no place (a peek), the name shares its line with the actions.
+    await mount("modern", named(false));
+    expect(host.querySelector("[data-cc-page-lead]")).toBeNull();
+    expect(host.querySelector("[data-cc-page-name]")!.className).not.toContain("basis-full");
+    root = null;
+  });
 });
 
 describe("PageHeader in a split pane", () => {

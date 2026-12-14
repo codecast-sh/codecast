@@ -127,7 +127,7 @@ function SharedCallBody({
               {call.recording ? <Mic size={11} /> : null}
               {call.recording ? "Recording" : "Huddle"}
             </Pill>
-            <Pill quiet>{fmtCallLength(call.started_at, call.ended_at)}</Pill>
+            <Pill quiet>{fmtCallLength(call)}</Pill>
           </>
         }
         title={call.title || (call.recording ? "Untitled voice note" : "Untitled huddle")}

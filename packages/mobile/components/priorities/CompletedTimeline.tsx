@@ -8,7 +8,7 @@
 // and, when it left something open, a chevron; then where its items' ages end
 // its workspace's mark (when several are shown) and how many days it took,
 // then ⋯ (the owner's Restore and Hide from timeline) in its items' ⋯ column.
-// The last week's entries start open, the rest folded (View options' Expand recently completed and Expand completed,
+// The last week's entries start open unless closed unfinished, the rest folded (View options' Expand recently completed and Expand completed,
 // web lib/priorityTimeline startsOpen); its chevron opens whatever it left open (web
 // lib/priorityList leftoverModel: open items off the critical path), in the
 // list's own item lines (components/priorities/Items), quiet; compact draws the head alone.
@@ -57,7 +57,7 @@ export function CompletedTimeline({ timeline, models, now, own, compact, expande
           <TimelineDayLabel label={week.label} />
           {week.entries.map((e) => {
             const m = models.get(e.row.short_id);
-            const open = startsOpen(e.at, now, expanded);
+            const open = startsOpen(e, now, expanded);
             return m ? (
               <Entry
                 // Changing either option starts every entry over from it, its chevron flips included.

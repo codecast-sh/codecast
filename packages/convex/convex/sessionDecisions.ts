@@ -423,10 +423,14 @@ export async function rerouteRow(ctx: Ctx, conversation: any, row: DecisionRow, 
   const climbs = !row.hops?.length && ladder.hops.length > 0;
   // A card some person's queue already held was handed up (or never heard):
   // it stays in the queue of whoever it moves to, never in nobody's.
-  const queued = !!(await ctx.db.query("decision_inbox").withIndex("by_decision", (q: any) => q.eq("decision_id", row._id)).first());
+  const inQueue = (await ctx.db.query("decision_inbox").withIndex("by_decision", (q: any) => q.eq("decision_id", row._id)).collect()).map((r: any) => String(r.user_id));
   await ctx.db.patch(row._id, { asked_user_ids: people, ...(climbs ? { hops: ladder.hops } : {}) });
   const woken = climbs ? await tellHearingRole(ctx, hears, row, now) : [];
-  await syncDecisionInbox(ctx, row._id, people, now, trial !== "owner" && (queued || !hears || (climbs && woken.length === 0)));
+  const queue = trial !== "owner" && (inQueue.length > 0 || !hears || (climbs && woken.length === 0));
+  // A teammate's decision reaching a new area owner is told through noticeAreaOwner (its own switch), as at ask time.
+  const byArea = !!areaOwner && String(areaOwner) !== String(conversation.user_id);
+  await syncDecisionInbox(ctx, row._id, people, now, queue, { announce: !byArea });
+  if (byArea && queue && !inQueue.includes(String(areaOwner))) await noticeAreaOwner(ctx, areaOwner!, row, conversation.user_id);
   const updated = await ctx.db.get(row._id);
   if (updated) await refreshHolder(ctx, updated, now);
 }
