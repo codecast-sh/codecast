@@ -20,6 +20,9 @@ async function command(driver: "direct" | "engine", args: string[], scenario = "
   const engine = path.join(dir, "engine");
   fs.writeFileSync(engine, `#!${process.execPath}
 import * as fs from "node:fs";
+import { onPersonsMachineEachTest } from "../test-helpers/personsMachine.js";
+
+onPersonsMachineEachTest();
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.FIXTURE_CALLS, JSON.stringify(args) + "\\n");
 const reply = (data) => console.log(JSON.stringify({ success: true, data }));

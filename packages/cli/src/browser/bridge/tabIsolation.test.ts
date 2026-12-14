@@ -204,6 +204,9 @@ test("tab switch can explicitly share an agent tab as a session's first command"
   const commander = import.meta.resolve("commander");
   fs.writeFileSync(runner, `import { Command } from ${JSON.stringify(commander)};
 import { registerEngineCommands } from ${JSON.stringify(module)};
+import { onPersonsMachineEachTest } from "../../test-helpers/personsMachine.js";
+
+onPersonsMachineEachTest();
 const program = new Command();
 registerEngineCommands(program.command("browser"), { detectCurrentSessionId: () => null });
 const args = process.env.CAST_TEST_SHARE_FLOW === "1"

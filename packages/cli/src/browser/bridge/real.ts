@@ -33,6 +33,7 @@ import { bridgeBrowser, launchRealChrome, realChromeRunning, settlePairingPage, 
 import { realChromePid } from "../localChrome.js";
 import { BRIDGE_STORE_URL } from "./protocol.js";
 import { isRemoteDevice } from "../../remote/device.js";
+import { isScreenlessLinux } from "../hostScreen.js";
 import { lastLinkedLaptop, probeLaptopLink, readLaptopLink, readLaptopLinkClosed, revokedVerdict, switchNotice, type LinkVerdict } from "./laptopLink.js";
 
 const cloneScope = new AsyncLocalStorage<boolean>();
@@ -251,8 +252,8 @@ export function extensionReady(): boolean {
 }
 
 /**
- * A remote device (a cloud host, a rented Mac) has no human at its screen and
- * no human's Chrome to reach: its browser is the box's own Chrome, painted on
+ * A remote device (a cloud host, a rented Mac), or a Linux server with no
+ * screen at all, has no human at its screen and no human's Chrome to reach: its browser is the box's own Chrome, painted on
  * the screen the live view and VNC show, with logins carried in by
  * `cast browser sync`. A remote box someone did pair an extension on keeps
  * the ordinary default.
@@ -267,7 +268,7 @@ export function hostOwnsBrowser(): boolean {
  * What decides how its own Chrome's profile starts (managedBrowser.ts).
  */
 export function hostHasNoHumanChrome(): boolean {
-  if (!isRemoteDevice()) return false;
+  if (!isRemoteDevice() && !isScreenlessLinux()) return false;
   const state = readBridgeState();
   return !state?.token || !state.extensionSeenAt || !!state.hostChrome;
 }
@@ -315,7 +316,8 @@ export function isPaneMode(opts: TargetFlags, sessionKey: string | null): boolea
  * from where the bridge stands. Null when the session is already there.
  */
 export function realModeHint(sessionKey: string | null): string | null {
-  if (stickyTarget(sessionKey) === "real") return null;
+  // A host that owns its browser has no person's Chrome to send anyone to.
+  if (hostOwnsBrowser() || stickyTarget(sessionKey) === "real") return null;
   if (extensionReady()) {
     return "your real Chrome is paired and holds this login: `cast browser target real` moves this session there (`open --real <url>` for one verb)";
   }

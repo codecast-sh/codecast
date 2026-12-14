@@ -24,6 +24,15 @@ export function xSocketPath(display: string): string {
 }
 
 /**
+ * A Linux box nobody sits at: no X or Wayland display in this environment. A
+ * server sessions are started on directly (never marked remote) is one, and
+ * no person's Chrome can be paired there, so its browser is its own.
+ */
+export function isScreenlessLinux(env: NodeJS.ProcessEnv = process.env): boolean {
+  return process.platform === "linux" && !env.DISPLAY && !env.WAYLAND_DISPLAY;
+}
+
+/**
  * Where a headed Chrome paints on Linux. Agents on a cloud host inherit the
  * daemon's environment, which has no DISPLAY, and a headed Chrome with no
  * display exits before CDP comes up. The box's own Xvfb is the screen the
