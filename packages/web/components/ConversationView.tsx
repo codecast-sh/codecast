@@ -197,7 +197,7 @@ import { AgentWorkingBubble, AssistantBlock, CompactCollapsedTurn, ForkSeedMark,
 import { cleanChatOf, cleanKeepsSystemRow, cleanMainLines, type MainLine } from "../lib/cleanThread";
 import { COMPACT_TAIL_HEIGHT, EMPTY_CHILD_CONVERSATIONS, EMPTY_RECEIPT_ENTRIES } from "../lib/conversationTurnDefaults";
 import { FOLD_KEPT_USER_KINDS, canAnchorForkChips, classifyUserMessage, directUserOf, cleanStickyContent, stickyCommand, extractCompactionSummaryContent, isAlwaysVisibleToolCall, isHiddenStubMessage, isStickyWorthy, isToolReceiptRow, normalizePendingContent, parseCastCommand, parseWorkflowEventContent, sameStringArray, stripSystemTags } from "./conversation/classify";
-import { formatMessagePartsForCopy, formatRelativeTime } from "../lib/conversationFormat";
+import { formatMessagePartsForCopy, useRelativeTime } from "../lib/conversationFormat";
 import { PeerTransferStrip } from "./conversation/PeerTransferStrip";
 import { ConversationAgeMenuItems, ConversationMetadata, ConversationTaskProgress, ConversationTaskStatsMenuItem, DensityMenuOptions, DeviceMoveStatusStrip, EdgeMessagesIndicator, HandoffMarker, MessagesUnavailableState, RestartStatusStrip, SummaryOnlyState, SessionGalleryButton, ThreadTailLoader, TimelineRule } from "./conversation/sessionChrome";
 import { SessionAccountLine } from "./conversation/SessionAccountLabel";
@@ -3677,6 +3677,7 @@ const ConversationViewInner = (
     },
     10_000,
   );
+  const relativeTime = useRelativeTime();
   const isSessionConnected = !!conversation && conversation.status === "active" && (now - lastActivityAt) < 5 * 60 * 1000;
   const isWorking = isSessionConnected && (now - lastActivityAt) < 45 * 1000 && lastMessageRole === "assistant";
   const isConversationLive = isWorking;
@@ -5507,7 +5508,7 @@ const ConversationViewInner = (
                       {content && <GalleryMessageScope messageId={item.type === 'message' ? (item.data as Message)._id : undefined}>{content}</GalleryMessageScope>}
                       {showIdleGap && (
                         <TimelineRule color="var(--sol-border)" className="mt-5 mb-1" faint>
-                          <span className="text-meta text-sol-text-dim/60">{formatRelativeTime(lastActivityAt)}</span>
+                          <span className="text-meta text-sol-text-dim/60">{relativeTime(lastActivityAt)}</span>
                         </TimelineRule>
                       )}
                       {tailRules}

@@ -24,6 +24,15 @@ import type { JobOs } from "@codecast/shared/contracts/ciWorkflow";
 export type Sh = { code: number; out: string; err: string };
 
 /**
+ * The ephemeral ports of a slot's namespace, where a run's runners share one loopback as one runner has a VM on
+ * GitHub: every connect and listen(0) lands above the fixed ports tests take (per-runner bases from 4901, 9222,
+ * 41000-42999), so one runner's sockets never sit on a port another runner's test is about to claim.
+ */
+export const EPHEMERAL_PORT_RANGE = "49152 60999";
+/** /proc's `ip_local_port_range` ("49152\t60999\n") as "49152 60999". */
+export const portRange = (text: string) => text.trim().split(/\s+/).filter(Boolean).join(" ");
+
+/**
  * How long a setup command may take (a checkout, reading a job's files, the CI Postgres): ci.toml [host]
  * setup_timeout_minutes, 10 by default. Hosts that also run agent sessions get slow under load, and a 2-minute git
  * checkout timed out there and made two of Union's runs infra (Dec 1). A slow host makes a slow run, not a broken one.
@@ -236,7 +245,8 @@ export class SlotExecutor implements Executor {
 
   /**
    * The slot's walls, checked before a run: its namespace, the host rules that let it reach only Postgres, the rule
-   * that keeps its user off the host's own network, and IPv6 off on both ends. A missing one makes the run infra.
+   * that keeps its user off the host's own network, IPv6 off on both ends, and its ephemeral port range (set here when
+   * the host left it at the kernel's). A missing one makes the run infra.
    */
   wallsMissing(): string | null {
     const s = this.slot;
@@ -259,6 +269,11 @@ export class SlotExecutor implements Executor {
     if (sh("cat", [`/proc/sys/net/ipv6/conf/${iface}/disable_ipv6`]).out !== "1") return `IPv6 is on for ${iface}`;
     if (sh("ip", ["netns", "exec", this.netns, "cat", `/proc/sys/net/ipv6/conf/${peer}/disable_ipv6`]).out !== "1") return `IPv6 is on for ${peer}`;
     if (!existsSync(path.join(this.opt, "git", "bin", "git"))) return `no pinned git at ${this.opt}/git`;
+    // Set, not only checked: a host built before ci-pool-hosts.sh set the range kept the kernel's 32768, and one
+    // runner's connections took the 41xxx ports another runner's test reserves (codecast-ci-2, 2026-12-13).
+    const range = () => portRange(sh("ip", ["netns", "exec", this.netns, "cat", "/proc/sys/net/ipv4/ip_local_port_range"]).out);
+    if (range() !== EPHEMERAL_PORT_RANGE) sh("ip", ["netns", "exec", this.netns, "sysctl", "-qw", `net.ipv4.ip_local_port_range=${EPHEMERAL_PORT_RANGE}`]);
+    if (range() !== EPHEMERAL_PORT_RANGE) return `ephemeral ports in ${this.netns} are ${range() || "unreadable"}, not ${EPHEMERAL_PORT_RANGE}`;
     return null;
   }
 
