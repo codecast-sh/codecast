@@ -5908,6 +5908,9 @@ export default defineSchema({
     team_id: v.optional(v.id("teams")),
     session_title: v.optional(v.string()),
     project_path: v.optional(v.string()),
+    // Codecast asked, not the session it hangs on (a stuck checkout's card, cli land/checkoutReport.ts): the
+    // words the card shows as its asker in place of that session's name.
+    asker_label: v.optional(v.string()),
     // Last `cast decide edit`. created_at stays the ask time because the queue
     // ranks by age; this is what wakes a card whose text changed underneath it.
     updated_at: v.optional(v.number()),

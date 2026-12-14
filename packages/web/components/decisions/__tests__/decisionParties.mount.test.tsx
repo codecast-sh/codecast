@@ -68,6 +68,14 @@ test("a session the store has never seen falls back to its own stamp, then to pl
   u2();
 });
 
+test("a card codecast asked names codecast, not the session it hangs on", async () => {
+  const { container, unmount } = await mount(<AskingSession decision={{ ...decision, asker_label: "codecast, which keeps this checkout on main" }} />);
+  const line = container.querySelector("[data-asking-session]")!;
+  expect(line.textContent).toBe("codecast, which keeps this checkout on main");
+  expect(line.textContent).not.toContain("Rate limit investigation");
+  unmount();
+});
+
 test("a person renders with their face and links to their profile", async () => {
   const { container, unmount } = await mount(<PersonChip userId="u1" fallbackName="Jason" />);
   const a = container.querySelector("a")!;
