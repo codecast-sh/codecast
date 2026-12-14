@@ -411,6 +411,9 @@ export default defineSchema({
     // Its own field, not a notification_preferences key: the phone rebuilds
     // that object by hand on every toggle.
     priority_focus: v.optional(priorityFocusValidator),
+    // Their priority-session migration is under way (prioritySessions startMigration): while set,
+    // each priority session's settled pin starts the next one; cleared when none is left.
+    priority_migration_at: v.optional(v.number()),
     team_conversations_last_seen: v.optional(v.number()),
     cli_version: v.optional(v.string()),
     cli_platform: v.optional(v.string()),

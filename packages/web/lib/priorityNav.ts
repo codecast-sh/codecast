@@ -7,7 +7,7 @@
 // items it draws (timelineStops).
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 import { priorityHref } from "./priorities";
-import { leftoverModel, type PriorityModel } from "./priorityList";
+import { leftoverModel, workModel, type PriorityModel } from "./priorityList";
 
 /** The list's flat items as this module reads them (extra fields allowed). `under`: heading keys, outermost first. */
 export type NavItem =
@@ -80,6 +80,11 @@ export function focusStops(
     }
   }
   return stops;
+}
+
+/** A list row's item stops: the open work it draws (workModel), never its own session, which its title opens. */
+export function rowItems(model: PriorityModel): string[] {
+  return workModel(model).open.map((i) => i.short_id);
 }
 
 /** What a Completed timeline entry left open (leftoverModel), in the order it draws them: open items off the critical path, then low-priority tasks. */

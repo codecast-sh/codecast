@@ -11,7 +11,7 @@ Your aim is throughput: the result landing as soon as the work allows, with as m
 Why it was started: {origin}
 
 ## First: get to know it, then plan it with {person}
-If it was started by the listener from a call (the line above says so), your first turn is short. Read the passages it started from, then ask {person} in a few lines whether this is a priority: plan it, or set it aside. End blocked. The research below starts only once they say yes.
+If it was started by the listener from a call, or by someone other than {person} (the line above says so), your first turn is short. Read what it started from, then ask {person} in a few lines whether this is a priority: plan it, or set it aside. End blocked. The research below starts only once they say yes.
 
 Otherwise, your first turns are the most important ones you will spend. Take them slowly.
 

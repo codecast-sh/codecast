@@ -223,7 +223,7 @@ export async function readerFor(ctx: Ctx, viewer: Id<"users">, opts: { refBudget
   // The judgments that reach the session read (judge, below): a teammate's, in a team, authorized, not awaiting a call's check first.
   const prefetch = (ps: Priority[]) => {
     for (const p of ps) {
-      if (String(p.user_id) === String(viewer) || p.needs_rewrite || (p.from_call && p.pass_at === 0)) continue;
+      if (String(p.user_id) === String(viewer) || p.needs_rewrite || (p.from_call && priorityWrittenAt(p) === 0)) continue;
       if (parseWorkspaceKey(p.workspace)?.type !== "team" || !authorizedFor(accessStampFromDoc("priorities", p), String(viewer), held)) continue;
       // Its result is awaited by canRead; a failure surfaces there.
       sessionsOf(p, ACCESS_SESSIONS_READ).catch(() => {});

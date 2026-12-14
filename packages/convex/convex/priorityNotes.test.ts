@@ -60,4 +60,13 @@ describe("priority notes", () => {
     expect(notes.all[1]).toMatchObject({ source_kind: "listener", source_line: "cl-280:14" });
     expect(notes.since.map((n: any) => n.text)).toEqual(["second", "third"]);
   });
+
+  test("past the limit, the oldest unread come first, so marking what was shown read never skips one", async () => {
+    const { t, p } = await world();
+    const shown = await t.run(async (ctx: any) => {
+      for (let i = 0; i < 5; i++) await insertPriorityNote(ctx, { priority_id: p, text: `note ${i}`, wake: false, source: { kind: "settle" }, now: NOW + i });
+      return listPriorityNotes(ctx, p, { since: NOW - 1, limit: 3 });
+    });
+    expect(shown.map((n: any) => n.text)).toEqual(["note 0", "note 1", "note 2"]);
+  });
 });

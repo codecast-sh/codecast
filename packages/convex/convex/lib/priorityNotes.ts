@@ -7,10 +7,10 @@ import type { Doc, Id } from "../_generated/dataModel";
 
 export type PriorityNote = Doc<"priority_notes">;
 
-/** Where a note came from. Only a session note names a conversation, and only a listener note carries its call line (e.g. `cl-280:14`). */
+/** Where a note came from. Only a session note names a conversation, and only a listener note carries its call line (e.g. `cl-280:14`) and its call. */
 export type PriorityNoteSource =
   | { kind: "session"; conversation_id: Id<"conversations"> }
-  | { kind: "listener"; call_line?: string }
+  | { kind: "listener"; call_line?: string; transcript_id?: Id<"transcripts"> }
   | { kind: "settle" };
 
 /** The longest note text and source line kept; the rest is cut. */
@@ -46,12 +46,13 @@ export async function insertPriorityNote(
     wake: args.wake,
     source_kind: source.kind,
     ...(source.kind === "session" ? { source_conversation_id: source.conversation_id } : {}),
+    ...(source.kind === "listener" && source.transcript_id ? { source_transcript_id: source.transcript_id } : {}),
     ...(source_line ? { source_line } : {}),
     created_at: args.now ?? Date.now(),
   });
 }
 
-/** A priority's notes written after `since` (all when omitted), oldest first, at most `limit` (the newest of them when there are more). */
+/** A priority's notes written after `since` (all when omitted), oldest first, at most `limit` (the oldest of them when there are more, so a reader marking what it was shown read never skips one). */
 export async function listPriorityNotes(
   ctx: { db: any },
   priorityId: Id<"priorities">,
@@ -60,7 +61,6 @@ export async function listPriorityNotes(
   const rows: PriorityNote[] = await ctx.db
     .query("priority_notes")
     .withIndex("by_priority_created", (q: any) => (opts.since != null ? q.eq("priority_id", priorityId).gt("created_at", opts.since) : q.eq("priority_id", priorityId)))
-    .order("desc")
     .take(opts.limit ?? 100);
-  return rows.reverse();
+  return rows;
 }

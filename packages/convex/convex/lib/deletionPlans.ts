@@ -148,6 +148,8 @@ function plans() {
       under("call_chat_messages", "by_transcript", "transcript_id"),
       under("call_agent_feeds", "by_transcript", "transcript_id"),
       under("call_session_links", "by_transcript", "transcript_id"),
+      // A listener note copies the call's lines, other speakers' included (priorityListener).
+      under("priority_notes", "by_source_transcript", "source_transcript_id"),
     ],
     before: async (ctx: any, row: any, counts: any) => {
       // Rows, loops and the call's whole prefix in the recordings bucket;

@@ -176,6 +176,7 @@ export function formatPriorityDetail(p: PriorityDetail, now = Date.now()): strin
   if (p.notes_since) {
     out.push("", p.notes_since.length ? "Notes since you last looked" : "No notes since you last looked.");
     for (const n of p.notes_since) out.push(...formatNote(n, now));
+    if (p.notes_more) out.push(`  ${p.notes_more} more: show it again to read them`);
   }
   return out;
 }
@@ -364,7 +365,8 @@ export function registerPrioritiesCommand(program: Command, deps: PrioritiesDeps
       const res = await apiPost(deps, "/cli/priorities/tell", { short_id: priorityId(id), text, ...(options.wake ? { wake: true } : {}), conversation_id: sessionId });
       if (options.json) return console.log(JSON.stringify(res, null, 2));
       const s = res.session;
-      const session = s.state === "spawned" ? `; started its session ${s.short_id}` : s.state === "waits" ? "; it waits until the priority is restored" : "";
+      const session = s.state === "spawned" ? `; started its session ${s.short_id}` : s.state === "waits" ? "; it waits until the priority is restored"
+        : s.state === "held" ? "; its session starts tomorrow: today's priority-session spend is at its cap" : "";
       console.log(`ok note on ${res.short_id}${res.delivered ? ", woke its session" : ""}${session}`);
     });
 
