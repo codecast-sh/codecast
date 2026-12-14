@@ -166,6 +166,8 @@ describe("the cut on codecast's own Mac (vars.CLI_RELEASE_RUNNER == 'codecast')"
     const own = step("Use the signing Mac's login keychain");
     expect(own.if).toBe("vars.CLI_RELEASE_RUNNER == 'codecast'");
     expect(own.run).toContain('echo "HOME=$home" >> "$GITHUB_ENV"');
+    // The Mac's own tool fixes (its aws wrapper) come with its home.
+    expect(own.run).toContain('echo "$home/bin" >> "$GITHUB_PATH"');
     expect(own.run).toContain("security find-identity -v -p codesigning");
     expect(step("Import the signing identity into a throwaway keychain").if).toBe("vars.CLI_RELEASE_RUNNER != 'codecast'");
     expect(at("Use the signing Mac's login keychain")).toBeLessThan(at("Build and sign the binaries"));

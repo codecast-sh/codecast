@@ -407,6 +407,17 @@ describe("session presence on search, context, and feed", () => {
     expect(out).toContain("jx7abcd | ○ idle killed | 5 hours ago | 40 msgs");
   });
 
+  test("a hit whose short id is shared prints the prefix that reaches it", () => {
+    const out = strip(formatSearchResults({
+      total_matches: 1,
+      conversations: [{
+        id: "jx74a65", short_id: "jx74a65t", title: "Desk lead", project_path: null, updated_at: hoursAgo(1),
+        message_count: 40, work_state: "working", matches: [], context: [],
+      }],
+    }));
+    expect(out).toContain("jx74a65t | ");
+  });
+
   test("a partial operator answer says where it stopped", () => {
     const out = strip(formatSearchResults({
       total_matches: 0,
@@ -706,6 +717,13 @@ describe("formatReadResult with a shared short id", () => {
     expect(out).toContain("cast read jx78gqj0   Test PR 16123 on Mac");
     expect(out).toContain("cast read jx78gqjj 2 --full");
     expect(out).toContain("   jx78gqjj | ");
+  });
+
+  test("a read by the longer prefix lists no others and still prints that prefix", () => {
+    const out = strip(formatReadResult({ ...base, conversation: { ...base.conversation, short_id: "jx78gqjj" } }));
+    expect(out).not.toContain("share the short id");
+    expect(out).toContain("   jx78gqjj | ");
+    expect(out).toContain("cast read jx78gqjj 2 --full");
   });
 });
 
