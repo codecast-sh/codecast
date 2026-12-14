@@ -23,11 +23,11 @@ export const purgeConversationRows = internalMutation({
   args: { conversation_id: v.string() },
   handler: async (ctx, args) => {
     let budget = PURGE_BUDGET;
-    for (const [table, index] of CONVERSATION_ROW_TABLES) {
+    for (const [table, index, field = "conversation_id"] of CONVERSATION_ROW_TABLES) {
       if (budget <= 0) break;
       const rows = await (ctx.db as any)
         .query(table)
-        .withIndex(index, (q: any) => q.eq("conversation_id", args.conversation_id))
+        .withIndex(index, (q: any) => q.eq(field, args.conversation_id))
         .take(budget);
       for (const row of rows) {
         await conversationRowEffects(ctx, table, row);

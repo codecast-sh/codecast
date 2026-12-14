@@ -93,7 +93,7 @@ import { isTeamOwnedConversation, overlayViewerTriage, recordViewerTriage, refus
 import { inboxMemoGet, inboxOwnersOf, ownersModelOnMemo, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
 import { CHILDREN_HORIZON, nestedOnParentCard, parentOwnedChildFields, sentOnParentCard, withAdoptedChildren } from "./lib/ownedChildRows";
 import { releaseDeadParentChildrenLater } from "./lib/agentOwnerWaits";
-import { hideConversationForViewer, unhideConversationForViewer, viewerHiddenConversationIds } from "./inboxHides";
+import { hideConversationForViewer, mayHideForViewer, unhideConversationForViewer, viewerHiddenConversationIds } from "./inboxHides";
 import { approxMessageBytes, filterUserMessages, isImportNotice, isNavigableUserMessage, navPromptField, navPromptPatch, toNavigatorRow, type FilteredUserMessage } from "./userMessagesFilter";
 import {
   isTeamMember,
@@ -12112,15 +12112,16 @@ export const cliSetSessionVisibility = mutation({
       c.owner_user_id?.toString() === userId.toString() ||
       (await isTeamOwnedConversation(ctx, c._id, c) && await isSessionOwner(ctx, c._id, userId))
     );
+    const seen = conv ? null : await findConversationByAnyRefWhere(ctx, args.session, () => true);
     if (args.from_session && (args.action === "dismiss" || args.action === "kill")) {
-      const refusal = await prioritySessionHideRefusal(ctx, userId, args.from_session, conv ?? (await findConversationByAnyRefWhere(ctx, args.session, () => true)), args.action);
+      // Judged only on a session the caller may hide: any other gets the not-found below, its state unsaid.
+      const refusal = await prioritySessionHideRefusal(ctx, userId, args.from_session, conv ?? ((await mayHideForViewer(ctx, userId, seen)) ? seen : null), args.action);
       if (refusal) throw new Error(refusal);
     }
     if (!conv) {
       // Not the runner or an owner: a teammate's session on the team board.
       // The row's own stamps are the owner's, so the caller's gesture is a
       // viewer hide (inbox_hides) — out of THEIR board only, the agent untouched.
-      const seen = await findConversationByAnyRefWhere(ctx, args.session, () => true);
       if (!seen) {
         throw new Error(
           `No session found for "${args.session}" (you can only manage sessions you run or own)`

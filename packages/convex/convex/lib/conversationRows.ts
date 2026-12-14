@@ -4,9 +4,10 @@
 import { settleTaskWaits } from "../taskWaits";
 
 // Every table whose rows belong to one conversation, with the index leading on
-// conversation_id. Docs and anchors are left alone: a doc is its author's own
-// object, and an anchor is a role seat (seated sessions refuse deletion).
-export const CONVERSATION_ROW_TABLES: ReadonlyArray<readonly [string, string]> = [
+// its field: conversation_id unless a third entry names another. Docs and
+// anchors are left alone: a doc is its author's own object, and an anchor is a
+// role seat (seated sessions refuse deletion).
+export const CONVERSATION_ROW_TABLES: ReadonlyArray<readonly [string, string] | readonly [string, string, string]> = [
   ["messages", "by_conversation_id"],
   ["message_thinking", "by_conversation_message"],
   ["message_tool_inputs", "by_conversation_message"],
@@ -51,6 +52,8 @@ export const CONVERSATION_ROW_TABLES: ReadonlyArray<readonly [string, string]> =
   ["managed_sessions", "by_conversation_id"],
   ["session_browser_tabs", "by_conversation"],
   ["reply_streams", "by_conversation"],
+  // Notes it told a priority's session carry its words and a line copied from it (lib/priorityNotes).
+  ["priority_notes", "by_source_conversation", "source_conversation_id"],
 ];
 
 /** What deleting one of those rows does beyond the row itself. */
