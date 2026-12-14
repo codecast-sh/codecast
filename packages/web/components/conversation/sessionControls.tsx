@@ -53,7 +53,7 @@ import { useHostLoads } from "../../hooks/useHostLoads";
 import { MachineChips } from "../MachineChips";
 import { SharedWithMark } from "../ProjectPathPicker";
 import { ModeSwitch, SessionModeToggles, SessionPlacementMenu, type SessionModeTogglesProps, type SessionPlacement } from "../SessionModeToggles";
-import { pathOnMyMachines, projectOfPath, repoName, resolveMachineSelection, initialMachinePick } from "../../lib/machinePicker";
+import { onScreenProjectFolder, projectOfPath, repoName, resolveMachineSelection, initialMachinePick } from "../../lib/machinePicker";
 import { cloudHostOf, cloudParkNeeded, cloudToggleAvailable, defaultSessionMachineId, isCloudHost, machineLacksProject, machineSelectionAfterCloudToggle, machineSelectionAfterPick, projectPathOnPick, routeProjectPick, switchReconfigureArgs, type SessionMachine } from "../../lib/sessionMachines";
 import { useSessionMachines } from "../../hooks/useSessionMachines";
 import { useLocalDeviceId } from "../../hooks/useLocalDeviceId";
@@ -208,7 +208,7 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   // Gate on the LIVE roster only: a persisted roster draws the chips at boot,
   // but a stale copy must not veto a freshly cloned checkout.
   const rosterLive = useInboxStore((s) => s.machineRosterLive);
-  const ctxPath = [currentConvContext?.projectPath, currentConvContext?.gitRoot].find((p) => pathOnMyMachines(rosterLive ? devices : [], p));
+  const ctxPath = onScreenProjectFolder(currentConvContext, rosterLive ? devices : []);
   const currentPath = storeSession?.project_path || storeSession?.git_root || conversation.git_root || conversation.project_path || ctxPath;
   // repoName, not a bare last segment: the filesystem root has none, and is
   // named "/" rather than left blank.

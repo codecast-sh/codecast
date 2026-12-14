@@ -152,6 +152,15 @@ export function pathOnMyMachines(
   return devices.some((d) => deviceSeesPath(d, path));
 }
 
+/** The folder a new session's project chip falls back to when its stub holds none: the conversation on screen,
+ *  when one of my machines has it. The chip draws it and Ship it starts there, so both read it here. */
+export function onScreenProjectFolder(
+  conversation: { projectPath?: string; gitRoot?: string } | null | undefined,
+  devices: Array<Pick<MachineCandidate, "local_project_roots">>,
+): string | undefined {
+  return [conversation?.projectPath, conversation?.gitRoot].find((p): p is string => pathOnMyMachines(devices, p));
+}
+
 /**
  * The project the person saved as their new-session default (client_state.ui
  * default_project), while one of their machines can still open it. Absent or

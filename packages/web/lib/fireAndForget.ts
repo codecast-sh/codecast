@@ -2,8 +2,11 @@
 // composer's Ship it makes: the composer's own create (convex dispatch
 // createSession) with the flag and the request as its first turn.
 import { toast } from "sonner";
+import { humanizeConvexError } from "@codecast/shared/contracts";
 import { createOptionsFromStub, useInboxStore } from "../store/inboxStore";
 import { awaitUpload } from "./pendingUploads";
+import { onScreenProjectFolder } from "./machinePicker";
+import { dispatchRefusalReason, wasDispatchFailureReported } from "./dispatchBinding";
 
 export type FireAndForgetImage = { storageId?: string; previewUrl: string; mime: string; uploading: boolean };
 
@@ -18,10 +21,18 @@ const gist = (text: string) => {
 export async function startFireAndForgetFrom(stubId: string, text: string, images: FireAndForgetImage[] = []): Promise<void> {
   const store = useInboxStore.getState();
   const row = store.sessions[stubId] as Record<string, any> | undefined;
-  const reopen = () => useInboxStore.getState().openCompose(text, { projectPath: row?.project_path || undefined, gitRoot: row?.git_root || undefined, agentType: row?.agent_type, ...(row?.target_device_id ? { deviceId: row.target_device_id } : {}) });
+  // The folder the project chip showed: the stub's own, else the conversation on screen (onScreenProjectFolder).
+  const shown = row?.project_path || row?.git_root ? undefined : onScreenProjectFolder(store.currentConversation, store.machineRosterLive ? store.machineRoster : []);
+  const opts = createOptionsFromStub(store, stubId, { projectPath: shown, gitRoot: shown, firstMessage: { content: text, clientId: "" } });
+  const reopen = () => useInboxStore.getState().openCompose(text, { projectPath: opts.project_path || undefined, gitRoot: opts.git_root || undefined, agentType: row?.agent_type, ...(row?.target_device_id ? { deviceId: row.target_device_id } : {}) });
+  // The server refuses a start with no folder (spawn.ts createFireAndForget): say so now, not after the uploads.
+  if (!opts.project_path && !opts.git_root) {
+    toast.error("Could not start it: pick the project the change goes into");
+    reopen();
+    return;
+  }
   try {
     const ids = (await Promise.all(images.map((img) => img.storageId ?? awaitUpload(img.previewUrl)))).filter((x): x is string => !!x);
-    const opts = createOptionsFromStub(store, stubId, { firstMessage: { content: text, clientId: "" } });
     const conversationId = await store.createSession({
       ...opts,
       session_id: freshSessionId(),
@@ -36,9 +47,11 @@ export async function startFireAndForgetFrom(stubId: string, text: string, image
       action: conversationId ? { label: "Watch", onClick: () => useInboxStore.getState().navigateToSession(String(conversationId)) } : undefined,
     });
   } catch (err) {
-    toast.error(`Could not start it: ${err instanceof Error ? err.message : String(err)}`);
+    // One toast in the server's reason, never its raw text: none when the dispatch failure toast already said it.
+    if (!wasDispatchFailureReported(err)) toast.error(`Could not start it: ${lowerFirst(dispatchRefusalReason(humanizeConvexError(err, ""), "the server refused it"))}`);
     reopen();
   }
 }
 
+const lowerFirst = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
 const freshSessionId = () => Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
