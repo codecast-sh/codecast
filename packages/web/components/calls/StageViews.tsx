@@ -1,5 +1,5 @@
 import { useRef, useState, type MouseEvent, type ReactNode } from "react";
-import { Maximize2, MicOff, Minimize2, MonitorUp } from "lucide-react";
+import { Loader2, Maximize2, MicOff, Minimize2, MonitorUp } from "lucide-react";
 import { callParticipantKind } from "@codecast/shared/contracts";
 import { isOwnScreen, type ParticipantTile } from "../../lib/calls/callMedia";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
@@ -500,6 +500,20 @@ function TrackVideo({ tile, speaking: speakingSet, muted, small, contain }: Stag
           {cursorsOn && <ScreenCursors tile={tile} boxRef={frameRef} videoRef={ref} getRoom={host.getRoom} />}
         </div>
       </div>
+      {/* A teammate's share is subscribed before its first frame decodes: a
+          1440p keyframe at a fresh connection's starting bitrate takes a few
+          seconds, and until it lands the <video> is an empty box. Say the
+          picture is on its way, so an empty box never reads as a broken share.
+          Cameras are left alone: a camera with no frame is usually just off. */}
+      {tile.kind === "screen" && !tile.isLocal && !natural && (
+        <div
+          data-share-connecting
+          className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 text-white/80"
+        >
+          <Loader2 className={`animate-spin ${small ? "h-4 w-4" : "h-6 w-6"}`} aria-hidden="true" />
+          {!small && <span className="font-mono text-[13px]">connecting to {firstName(tile.name)}'s screen</span>}
+        </div>
+      )}
       <span className="absolute bottom-2 left-2 flex items-center gap-1.5">
         <span
           className={`flex items-center gap-1.5 rounded-full bg-black/45 font-mono text-white/90 backdrop-blur ${
