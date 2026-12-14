@@ -441,12 +441,12 @@ async function measure(action: () => Promise<void>): Promise<Report> {
 type Bench = { run: () => Promise<Report>; reset: () => Promise<void> };
 let bench: Bench | null = null;
 
-// Warm conversation switch: two conversations, each with a full window of 200
-// messages already in the store and visited once, over a cache of 2,000
-// sessions. A run switches from one to the other until the destination's last
-// answer is on screen.
+// Warm conversation switch: two conversations with the same 200 cached stamps,
+// visited once, over 2,000 sessions; a run switches until the last answer is on
+// screen. Ages count from the fixtures' instant: on the wall clock a minute
+// passing between paints rewrites every "Nm ago" (21 records became 27 and 31).
 async function setupSwitch(): Promise<Bench> {
-  const { InboxConversation } = await import("../app/inbox/QueuePageClient");
+  const [{ InboxConversation }, { RelativeTimeNow }] = await Promise.all([import("../app/inbox/QueuePageClient"), import("../lib/conversationFormat")]);
   await seedStore(2000);
   const [a, b] = [convId(1), convId(2)];
   for (const id of [a, b]) useInboxStore.getState().setMessages(id, messages(id, 200), { hasMoreAbove: true, initialized: true });
@@ -454,7 +454,7 @@ async function setupSwitch(): Promise<Bench> {
   let current = a;
   const show = async (id: string) => {
     current = id;
-    await render(<InboxConversation sessionId={id} isIdle autoFocusInput={false} />);
+    await render(<RelativeTimeNow.Provider value={now}><InboxConversation sessionId={id} isIdle autoFocusInput={false} /></RelativeTimeNow.Provider>);
     await until(() => host.textContent!.includes(`Last line of answer 199 in ${id.slice(-6)}`), `conversation ${id} to paint`);
   };
   await show(a);

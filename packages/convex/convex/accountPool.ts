@@ -559,6 +559,10 @@ export async function poolUsageOverlay<P extends { name?: string; email?: string
   ctx: Ctx,
   userId: Id<"users">,
   profiles: readonly P[],
+  // The user's spend caps when the caller already read them: spendCapsOf reads
+  // up to 50 parked conversations, so a caller overlaying several machines
+  // reads them once and passes them to each.
+  caps?: number[],
 ): Promise<P[]> {
   const out: P[] = [];
   if (profiles.some((p) => p.pool_share_id)) {
@@ -573,7 +577,7 @@ export async function poolUsageOverlay<P extends { name?: string; email?: string
     out.push(...profiles);
   }
   const filled = await fillUnmeasuredSharedUsage(ctx, userId, out);
-  return withSpendCap(filled, await spendCapsOf(ctx, userId, Date.now()));
+  return withSpendCap(filled, caps ?? await spendCapsOf(ctx, userId, Date.now()));
 }
 
 /**

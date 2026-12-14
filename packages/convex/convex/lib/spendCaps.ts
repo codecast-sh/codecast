@@ -116,17 +116,27 @@ export async function spendCapsOf(ctx: { db: any }, userId: Id<"users">, now: nu
       for (const until of conv.limit_resets) keep(until);
       continue;
     }
-    // The newest banner is often the account the fleet just left for. The
-    // weekly block that caused the hop is a few turns earlier and still names
-    // a reset in the future. Keep every such reset in this tail.
-    const tail: Doc<"messages">[] = await ctx.db
-      .query("messages")
-      .withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id))
-      .order("desc")
-      .take(20);
-    for (const turn of tail) keep(bannerReset(turn));
+    for (const until of await tailResets(ctx, conv._id, now)) keep(until);
   }
   return caps;
+}
+
+/** The future resets a park's transcript tail prints. The newest banner is
+ *  often the account the fleet just left for; the weekly block that caused
+ *  the hop is a few turns earlier and still names a reset in the future, so
+ *  every such reset in the tail counts. */
+export async function tailResets(ctx: { db: any }, conversationId: Id<"conversations">, now: number): Promise<number[]> {
+  const tail: Doc<"messages">[] = await ctx.db
+    .query("messages")
+    .withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conversationId))
+    .order("desc")
+    .take(20);
+  const out: number[] = [];
+  for (const turn of tail) {
+    const until = bannerReset(turn);
+    if (until !== undefined && until > now && !out.includes(until)) out.push(until);
+  }
+  return out;
 }
 
 /** Each banner's reset blocks the one account whose week resets nearest to
