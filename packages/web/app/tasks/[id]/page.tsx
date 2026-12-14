@@ -571,7 +571,8 @@ export function TaskDetailContent({ taskId, variant = "page", onClose, onOpen, c
           {/* Primary properties — inline, editable (the card look) */}
           <div className="flex items-center gap-1 flex-wrap mb-4 -ml-1">
             <TaskStatusPicker task={data as any} shortcutHint="s to cycle" />
-            <TaskLineChip task={data as any} watch={false} />
+            {/* A problem's head already says where its run stands. */}
+            {!isProblem && <TaskLineChip task={data as any} watch={false} />}
             <PropertyDropdown value={data.priority} options={PRIORITY_OPTIONS} onChange={(v) => handleUpdate({ priority: v })} shortcutHint="p to cycle" />
             <button
               onClick={() => openCmd("assign")}
@@ -593,7 +594,7 @@ export function TaskDetailContent({ taskId, variant = "page", onClose, onOpen, c
           {!isProblem && <TaskLineStory task={data as any} />}
 
           {/* The flow the task's run is going through: every station, where it stands, each one click away. */}
-          {(data as any).workflow_run_id && <FlowContext runId={(data as any).workflow_run_id} className="mb-6" />}
+          {!isProblem && (data as any).workflow_run_id && <FlowContext runId={(data as any).workflow_run_id} className="mb-6" />}
 
           {/* Secondary properties */}
           <div className="mb-6 rounded-lg border border-sol-border/15 overflow-hidden">
@@ -738,7 +739,7 @@ export function TaskDetailContent({ taskId, variant = "page", onClose, onOpen, c
           {!blockedOnDecision && !isProblem && <TaskDecisions taskId={data._id} />}
 
           {/* The run (L10): its gate renders the decision card */}
-          <TaskRunPanel task={data as any} />
+          {!isProblem && <TaskRunPanel task={data as any} />}
 
           {/* Evidence at the station (the-line.md L6) */}
           <TaskEvidence task={data as any} />
