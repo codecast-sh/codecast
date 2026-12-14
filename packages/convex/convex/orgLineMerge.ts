@@ -29,6 +29,7 @@ import { roleOfRun } from "./lib/actor";
 import { roleMergeAllowance } from "./lib/regretRead";
 import { runWorkflowOf } from "./lib/runGraph";
 import { byPerson, cardRef, isShipAnswer, newestFirst, offersShip, verdictLabel } from "./lib/taskVerdicts";
+import { heldCiApproval, type CiApproval } from "./lib/ciApproval";
 import { scheduleApprovalPost, scheduleRunApprovalPost } from "./lib/changeApprovalRows";
 import { parseOwnerRepo } from "@codecast/shared/contracts";
 
@@ -210,12 +211,23 @@ export async function clearForMergeCore(ctx: any, userId: Id<"users">, args: { r
   const attempt = runAttempt(run);
   const gap = unproven(graph, run, attempt, args.head_sha);
   if (gap) throw new Error(`${run.current_node_id} cannot clear the run: ${gap}. Only a graph whose CI recorded green on the head it merges and whose reviewer said ship on that head, both leading to it, clears a run to land`);
-  // A change to CI's own config can change what green means, so it needs a person's word as well.
-  if ((args.ci_changed || run.ci_verdict?.ci_changed) && !(await personShippedRun(ctx, run, attempt))) {
+  // A change to CI's own config can change what green means, so it needs a person's approval that holds for it.
+  if ((args.ci_changed || run.ci_verdict?.ci_changed) && !(await ciEditCleared(ctx, run, attempt))) {
     throw new Error("this change edits CI; a person must answer Ship on this run's card");
   }
   await ctx.db.patch(run._id, { merge_cleared: { at: now, node_id: run.current_node_id, why: why.slice(0, 500), by: userId, attempt }, updated_at: now });
   return { run_id: String(run._id), node_id: run.current_node_id, attempt };
+}
+
+/**
+ * A person's approval holds for the run's CI edit (lib/ciApproval.ts). With no list of the CI files this head edits no
+ * earlier approval can stand for it, so Verdicts asks, and the person's Ship on this run's own card clears that merge.
+ * It counts any Ship in this attempt, as casts from before ci_files need; ct-110535 narrows it to one answered after
+ * CI judged this head (`run.ci_verdict.at`) once every runner reports the files.
+ */
+async function ciEditCleared(ctx: any, run: any, attempt: number): Promise<boolean> {
+  if ((await heldCiApproval(ctx, run)).held) return true;
+  return !Array.isArray(run.ci_verdict?.ci_files) && (await personShippedRun(ctx, run, attempt));
 }
 
 /** A person answered Ship on one of this run's own cards in this attempt. */
@@ -420,7 +432,7 @@ export const recordRunPr = mutation({
 
 /** What the server holds for this attempt that a merge stands on: the reviewer's verdict and the head it read, and
  *  the recorded rebase links. The Merge station verifies the chain from that head itself, and trusts no file for it. */
-export async function mergeProofCore(ctx: any, userId: Id<"users">, runId: string): Promise<{ review: { verdict: string; head_sha: string; node_id: string } | null; rebases: Array<{ from: string; to: string }>; ci_shipped: boolean }> {
+export async function mergeProofCore(ctx: any, userId: Id<"users">, runId: string): Promise<{ review: { verdict: string; head_sha: string; node_id: string } | null; rebases: Array<{ from: string; to: string }>; ci_held: CiApproval; ci_shipped: boolean }> {
   const run = await ctx.db.get(runId as Id<"workflow_runs">);
   if (!run || String(run.user_id) !== String(userId)) throw new Error("Only the run's own runner reads what its merge stands on");
   const attempt = runAttempt(run);
@@ -428,7 +440,9 @@ export async function mergeProofCore(ctx: any, userId: Id<"users">, runId: strin
   return {
     review: r ? { verdict: r.verdict, head_sha: r.head_sha, node_id: r.node_id } : null,
     rebases: (run.station_rebases ?? []).filter((x: any) => x.attempt === attempt).map((x: any) => ({ from: x.from, to: x.to })),
-    // What a merge of a CI edit needs (clearForMergeCore): the change flow asks no person again for an edit they let merge.
+    // Whether a person's approval holds for the change's CI edit (lib/ciApproval.ts): Verdicts merges on it without a card.
+    ci_held: await heldCiApproval(ctx, run),
+    // Read by casts from before ci_held, which pair it with their own approval file; ct-110535 removes it.
     ci_shipped: await personShippedRun(ctx, run, attempt),
   };
 }
@@ -453,7 +467,7 @@ export const recordStationRebase = mutation({
  * stands on what the server holds rather than on a ci.json any script can write. Only the run's own runner account,
  * for a script station of the run's graph that is running now, in this attempt, with no session on it.
  */
-export async function recordCiVerdictCore(ctx: any, userId: Id<"users">, args: { run_id: string; node_id: string; green: boolean; head_sha: string; ci_changed?: boolean }, now = Date.now()): Promise<{ attempt: number }> {
+export async function recordCiVerdictCore(ctx: any, userId: Id<"users">, args: { run_id: string; node_id: string; green: boolean; head_sha: string; ci_changed?: boolean; ci_files?: string[] }, now = Date.now()): Promise<{ attempt: number }> {
   const run = await ctx.db.get(args.run_id as Id<"workflow_runs">);
   if (!run || String(run.user_id) !== String(userId)) throw new Error("Only the run's own runner records its CI verdict");
   if (run.status !== "running") throw new Error(`The run is ${run.status}: only a running CI station records a verdict`);
@@ -464,12 +478,14 @@ export async function recordCiVerdictCore(ctx: any, userId: Id<"users">, args: {
   if (node?.type !== "command" || station?.status !== "running" || station.session_id || (station.started_at ?? 0) < attempt) {
     throw new Error(`${args.node_id} is not a running script station of the run's graph: only the CI station records a verdict, while it runs`);
   }
-  await ctx.db.patch(run._id, { ci_verdict: { node_id: args.node_id, green: args.green, head_sha: args.head_sha, ...(args.ci_changed ? { ci_changed: true } : {}), at: now, attempt }, updated_at: now });
+  // The CI files are kept only beside ci_changed: a list with no CI edit approves nothing.
+  const ciFiles = args.ci_changed && args.ci_files ? { ci_files: [...new Set(args.ci_files)].sort() } : {};
+  await ctx.db.patch(run._id, { ci_verdict: { node_id: args.node_id, green: args.green, head_sha: args.head_sha, ...(args.ci_changed ? { ci_changed: true } : {}), ...ciFiles, at: now, attempt }, updated_at: now });
   return { attempt };
 }
 
 export const recordCiVerdict = mutation({
-  args: { api_token: v.string(), run_id: v.string(), node_id: v.string(), green: v.boolean(), head_sha: v.string(), ci_changed: v.optional(v.boolean()) },
+  args: { api_token: v.string(), run_id: v.string(), node_id: v.string(), green: v.boolean(), head_sha: v.string(), ci_changed: v.optional(v.boolean()), ci_files: v.optional(v.array(v.string())) },
   handler: async (ctx, { api_token, ...args }) => recordCiVerdictCore(ctx, await requireToken(ctx, api_token), args),
 });
 

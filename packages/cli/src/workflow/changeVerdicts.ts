@@ -12,21 +12,11 @@
 // requires. Only green CI on the pushed head and an accepted `ship` merge;
 // what only the machine can fix runs again once in the round; the rest goes
 // back to the session, never on to Merge. A change that edits CI goes to a
-// person, unless a person already let this edit merge in this attempt.
+// person, unless the server says a person's approval of the task's CI edit
+// still holds for it (convex lib/ciApproval.ts).
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { MergeProof } from "./prStation.js";
-import { chainBetween } from "./rebaseRecord.js";
-
-/**
- * The edit to CI a person let merge, kept across rounds ({run_id, ci_edit, ci_edit_files, head_sha}: the run, ci.json's
- * digests and the head CI judged; the PR station's ROUND_FILES leave it): Merge writes it once the server cleared a
- * merge of a CI edit on a person's Ship, and Verdicts asks no person again for that edit while the server still holds
- * that answer for the run's attempt: the same CI files, or a head the run's own rebases made from the approved one,
- * whose CI files differ only by main's edits. Only this run's record counts: a later run on the same task shares the
- * run directory.
- */
-export const CI_APPROVAL_FILE = "ci-approved.json";
+import type { CiApproval, MergeProof } from "./prStation.js";
 
 export type Verdicts = {
   /** CI and the review as the run card shows them. */
@@ -47,14 +37,14 @@ export type Verdicts = {
    */
   fix: boolean;
   /**
-   * With `decide`, the CI-edit card's question, then its context: the CI files the change edits, and on a second ask in
-   * the run why it asks again (which files changed since a person let the edit merge, with ciDiff's diff), so the card
-   * never asks the same question twice without saying why.
+   * With `decide`, the CI-edit card's question, then its context: the CI files the change edits, and when a person
+   * approved a CI edit of the task before, why that approval does not hold (for CI files the change edits now that it
+   * did not then, with ciDiff's diff), so the card never asks the same question twice without saying why.
    */
   card?: string;
 };
 
-/** How CI paths differ between the head a person approved and this one, main's edits included: `git diff <from> <to> -- <files>`, or null. */
+/** How CI paths differ between the head a person approved and this one: `git diff <from> <to> -- <files>`, or null. */
 export type CiDiff = (from: string, to: string, files: string[]) => string | null;
 /** The diff a card shows stays readable on a phone and inside the station's output cap. */
 const CARD_DIFF_CAP = 2500;
@@ -115,14 +105,14 @@ function reviewProblem(pin: Record<string, any> | null, round: unknown, heads: S
  */
 /**
  * Whether Verdicts needs what the server holds for the run's attempt: for a ship the PR station carried (pr.json's
- * `reviewed`), and for a change to CI, whose card a person's earlier Ship of the same edit spares (`ci_shipped`).
+ * `reviewed`), and for a change to CI, whose card a person's approval that still holds spares (`ci_held`).
  */
 export function needsProof(dir: string): boolean {
   return !!readJson(path.join(dir, "pr.json"))?.reviewed || readJson(path.join(dir, "ci.json"))?.ci_changed === true;
 }
 
-/** `runId`: the run whose station this is, whose CI approval alone counts; `ciDiff`: the diff a second CI card shows. */
-export function changeVerdicts(dir: string, reviewPin: string | undefined, originHead?: string | null, proof?: MergeProof | null, opts: { runId?: string | null; ciDiff?: CiDiff } = {}): Verdicts {
+/** `ciDiff`: the diff a CI card shows for CI files the change edits now that the approval it follows did not cover. */
+export function changeVerdicts(dir: string, reviewPin: string | undefined, originHead?: string | null, proof?: MergeProof | null, opts: { ciDiff?: CiDiff } = {}): Verdicts {
   const prFile = path.join(dir, "pr.json");
   const pr = readJson(prFile);
   const done = (v: Omit<Verdicts, "why" | "fix"> & { why: string }): Verdicts => ({ ...v, why: v.why.slice(0, WHY_CAP), fix: v.next === "brief" && fix });
@@ -203,22 +193,16 @@ export function changeVerdicts(dir: string, reviewPin: string | undefined, origi
       : `every CI failure also fails on main (${onMain}) or is one main's CI had no verdict on (${unjudged.length})`;
     return done({ ...said, next: "wait_main", why });
   }
-  // CI cannot vouch for a change to CI itself: green, and the reviewer says ship, a person decides, once for each edit
-  // to CI in the attempt. Merge records the edit a person let merge (CI_APPROVAL_FILE); while the server still holds
-  // that person's answer, a later round needs no second one when its CI files are the same, or when the server's
-  // record of the run's rebases leads from the approved head to this one: then only main's edits came in, which Merge
-  // proves link by link before it merges. A card that does come back says what changed (ciCard).
+  // CI cannot vouch for a change to CI itself: green, and the reviewer says ship, a person decides. Their Ship holds for
+  // the task's later rounds and runs (review fixes, CI fixes, conflict resolutions, rebases) until a person answers
+  // otherwise, a change of the task merges, or the change edits a CI file the approved one did not. The server reads
+  // that from its own record (proof.ci_held), never from a file here; a proof it could not give asks. A card that does
+  // come back says why (ciCard).
   if (passing && ci!.ci_changed === true && review?.verdict === "ship") {
-    const record = readJson(path.join(dir, CI_APPROVAL_FILE));
-    const approved = record && opts.runId && record.run_id === opts.runId ? record : null;
-    const same = typeof ci!.ci_edit === "string" && approved?.ci_edit === ci!.ci_edit;
-    const rebased = typeof approved?.head_sha === "string" && typeof ci!.head_sha === "string" && !!chainBetween(proof?.rebases ?? [], approved.head_sha, ci!.head_sha);
-    if ((same || rebased) && proof?.ci_shipped === true) {
-      return done({ ...said, next: "merge", why: same
-        ? "CI is green on the pushed head, the reviewer said ship, and a person already let this same edit to CI merge"
-        : "CI is green on the pushed head, the reviewer said ship, and a person let this edit to CI merge before main's edits were rebased in" });
+    if (proof?.ci_held?.held === true) {
+      return done({ ...said, next: "merge", why: `CI is green on the pushed head, the reviewer said ship, and a person's approval of its CI edit holds. ${proof.ci_held.why}` });
     }
-    return done({ ...said, next: "decide", why: "This change edits CI, so CI can't vouch for it", card: ciCard(ci!, approved, !approved && !!record && record.run_id === undefined, opts.ciDiff) });
+    return done({ ...said, next: "decide", why: "This change edits CI, so CI can't vouch for it", card: ciCard(ci!, proof?.ci_held ?? null, opts.ciDiff) });
   }
 
   const back: string[] = [];
@@ -237,36 +221,26 @@ export function changeVerdicts(dir: string, reviewPin: string | undefined, origi
 }
 
 /**
- * The CI-edit card: its question, and as context the CI files it edits. Asked again in the run, it says why: the same
- * edit a person let merge earlier in this run (a new attempt, a resume among them, needs the server to hold its own answer), a
- * record from an older cast that names no run, or the CI files that changed since the head the person approved, with
- * their diff between the two heads (main's edits included, which a rebase brings in).
+ * The CI-edit card: its question, and as context the CI files it edits. When a person approved a CI edit of the task
+ * before, it says why that approval does not stand for this change (the server's words), and for CI files the change
+ * edits now that it did not then, how they read between the approved head and this one. With no proof from the server
+ * it says whether an approval holds could not be read.
  */
-function ciCard(ci: Record<string, any>, approved: Record<string, any> | null, olderRecord: boolean, ciDiff?: CiDiff): string {
-  const now: Record<string, string> = ci.ci_edit_files && typeof ci.ci_edit_files === "object" ? ci.ci_edit_files : {};
-  const then: Record<string, string> | null = approved?.ci_edit_files && typeof approved.ci_edit_files === "object" ? approved.ci_edit_files : null;
-  const files = Object.keys(now).sort();
+function ciCard(ci: Record<string, any>, held: CiApproval | null, ciDiff?: CiDiff): string {
+  const files = Object.keys(ci.ci_edit_files && typeof ci.ci_edit_files === "object" ? ci.ci_edit_files : {}).sort();
   const edits = files.length ? `CI files it edits: ${files.join(", ")}.` : null;
   const ask = (...why: Array<string | null>) => ["This change edits CI: merge it?", ...why, edits].filter(Boolean).join("\n");
-  if (olderRecord) return ask("An approval of its CI edit was recorded in an older format, so it is asked again.");
-  if (!approved) return ask();
-  if (typeof ci.ci_edit === "string" && approved.ci_edit === ci.ci_edit) return ask("A person let this same edit merge earlier in this run, and this attempt asks again.");
-  if (typeof ci.ci_edit !== "string" || !then) return ask("What the change does to CI could not be read in full, so a person's earlier approval cannot stand for it.");
-  const from = typeof approved.head_sha === "string" ? approved.head_sha : null;
-  const changed = [...new Set([...files, ...Object.keys(then)])].sort().filter((f) => now[f] !== then[f]);
-  const at = from ? ` at ${from.slice(0, 10)}` : "";
-  let diff = from && typeof ci.head_sha === "string" && changed.length ? ciDiff?.(from, ci.head_sha, changed)?.trim() ?? "" : "";
-  if (diff.length > CARD_DIFF_CAP) diff = `${diff.slice(0, CARD_DIFF_CAP)}\n… cut short: \`git diff ${from!.slice(0, 10)} ${String(ci.head_sha).slice(0, 10)} -- ${changed.join(" ")}\` has the rest`;
+  if (!held) return ask("Whether a person's earlier approval holds for it could not be read from the server, so it is asked.");
+  if (!held.card) return ask();
+  const grown = held.grown ?? [];
+  const from = held.head_sha ?? null;
+  let diff = from && typeof ci.head_sha === "string" && grown.length ? ciDiff?.(from, ci.head_sha, grown)?.trim() ?? "" : "";
+  if (diff.length > CARD_DIFF_CAP) diff = `${diff.slice(0, CARD_DIFF_CAP)}\n… cut short: \`git diff ${from!.slice(0, 10)} ${String(ci.head_sha).slice(0, 10)} -- ${grown.join(" ")}\` has the rest`;
   // The diff is the change author's text: a fence longer than any backtick run in it, so no line of it closes the
   // fence and reads as the card's own words.
   const fence = "`".repeat(Math.max(3, ...[...diff.matchAll(/`+/g)].map((m) => m[0].length + 1)));
-  const unread = from && changed.length && !diff ? "How they changed could not be read here; the files above changed." : null;
-  return [
-    "This change's CI files changed since a person let it merge: merge it?",
-    `Changed since the approved head${at}: ${changed.join(", ")}.`,
-    diff ? `How they changed between the two heads, main's edits included:\n${fence}diff\n${diff}\n${fence}` : unread,
-    edits,
-  ].filter(Boolean).join("\n");
+  const unread = grown.length && !diff ? "How they read could not be shown here." : null;
+  return ask(held.why, diff ? `How they changed since the approved head ${from!.slice(0, 10)}:\n${fence}diff\n${diff}\n${fence}` : unread);
 }
 
 /**

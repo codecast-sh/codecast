@@ -623,7 +623,18 @@ briefed for it. A change that edits CI (`ci.json.ci_changed`) is one CI
 cannot vouch for: when CI is green and the reviewer says ship, the run comments why on the task and asks the `decide`
 segment's approval card; Approve merge merges it (Merged), Revise briefs the session with the person's
 note, Drop ends the run, and a run with no session behind it stops at Needs a
-person. A CI-editing change CI finds red goes back like any red. Anything
+person. The answer stamps the card with the CI files the change edits, as the
+CI station recorded them on the server (`ci_verdict.ci_files`). A person's
+Approve merge on such a card holds for the task's later rounds and runs, through
+review fixes, CI fixes, conflict resolutions and rebases, and those merge with
+no card. The card comes back only when a person answered Revise or Drop (or
+dismissed an approval card) on the task after it, when a run of the task merged a
+change after it (each change on a task needs its own approval), or when the change
+now edits a CI file the approved one did not; editing the same CI files more
+asks nothing. The server decides this from its own record
+(`convex/lib/ciApproval.ts`, read through the merge proof), never from a file in
+the run's directory, and anything it cannot read asks. A CI-editing change CI
+finds red goes back like any red. Anything
 else is one brief to the session (`templates/change/brief.md`) carrying the
 reason, the failures the change causes and the review, and with no session
 behind the run it stops at Found work with the same reason. The reruns are
@@ -732,9 +743,9 @@ stations that lead to Merge (the-line.md):
   review-verdict`, on that head or on one a recorded rebase chain leads to
   from it;
 - when the change edits CI's own config (`ci.json`'s `ci_changed`, sent with
-  the stamp and in the CI verdict), a person's Ship on this run's card. Without
-  one the station exits 2 with "this change edits CI; a person must answer
-  Ship".
+  the stamp and in the CI verdict), a person's approval of the task's CI edit
+  that still holds for it (above). Without one the station exits 2 with "this
+  change edits CI; a person must answer Ship".
 
 The files in `$run_dir` are what the graph routes on, and the server's record is
 what authorizes. Both protect against confused or mistaken agents and stale

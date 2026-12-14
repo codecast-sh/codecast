@@ -739,11 +739,13 @@ export async function ciCommand(
     ...station,
   });
   // The verdict on the server, from this station while it runs: Merge's clearance stands on it, not on ci.json.
-  // Green goes exactly as ci.json holds it; ci_changed rides along only when set, so Merge requires a person's Ship
-  // on a CI edit. A verdict that cannot be recorded leaves the run uncleared, and the station still exits 0.
+  // Green goes exactly as ci.json holds it; ci_changed rides along only when set, so Merge requires a person's approval
+  // of a CI edit, with the CI files it edits when they were read: an approval holds only while the change edits no CI
+  // file it did not then. A verdict that cannot be recorded leaves the run uncleared, and the station still exits 0.
   if (run && node && result.head_sha) {
+    const ciFiles = result.ci_changed && result.ci_edit_files ? { ci_files: Object.keys(result.ci_edit_files) } : {};
     try {
-      await cliPost("/cli/workflow-runs/ci-verdict", { run_id: run, node_id: node, green: result.green, head_sha: result.head_sha, ...(result.ci_changed ? { ci_changed: true } : {}) }, { throwOnError: true });
+      await cliPost("/cli/workflow-runs/ci-verdict", { run_id: run, node_id: node, green: result.green, head_sha: result.head_sha, ...(result.ci_changed ? { ci_changed: true } : {}), ...ciFiles }, { throwOnError: true });
     } catch (err) {
       console.error(`The CI verdict could not be recorded on the run, so Merge will refuse it: ${err instanceof Error ? err.message : String(err)}`);
     }
