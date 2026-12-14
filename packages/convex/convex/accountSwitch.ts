@@ -2195,7 +2195,8 @@ export const pinForResume = mutation({
       .query("devices")
       .withIndex("by_user_device", (q: any) => q.eq("user_id", userId).eq("device_id", args.device_id))
       .first();
-    const pin = resumePinFor(conv, device ?? undefined, Date.now());
+    // A provider profile session has its own credentials, so no Claude account applies to it.
+    const pin = conv.claude_profile ? undefined : resumePinFor(conv, device ?? undefined, Date.now());
     // Only the session's runner corrects the stored pin: the pin names an
     // account on the runner's machines, and a teammate who can merely read the
     // session gets the answer for their own device without rewriting it.

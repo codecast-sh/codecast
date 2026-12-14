@@ -81,7 +81,7 @@ import type { CloudHostAction, LocalMirrorMode, MirrorResolve } from "@codecast/
 import { effectiveStartFrom, parkOnCloudHost, resolveCloudDevice } from "./cloudPlacement";
 import { findSharedCheckoutOccupant } from "./cloudPlacement";
 import { findConversationBySessionReference } from "./conversationSessionLookup";
-import { findAgentBoxSessionCreatedBy, retainSessionCreator, sessionLaunchRunner } from "./sessionLaunch";
+import { claudeProfileCreate, findAgentBoxSessionCreatedBy, retainSessionCreator, sessionLaunchRunner } from "./sessionLaunch";
 import {
   BUCKETS_VIEW_CONTRACT_ID,
   BUCKETS_VIEW_KEY,
@@ -1195,7 +1195,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     });
   },
 
-  createSession: async (ctx, userId, [opts]: [{ agent_type?: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: string; cloud_start_from?: string; agent_definition?: string; private?: boolean; team?: boolean; team_visibility?: string; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key?: string; description?: string; team_id?: string }; priority?: string; /** Ignored: a tab from before milestones went still sends them (pl-1199). */ priority_step?: string; plan?: string; fire_and_forget?: boolean; first_message_images?: string[] }]) => {
+  createSession: async (ctx, userId, [opts]: [{ agent_type?: string; project_path?: string; git_root?: string; session_id?: string; linked_object?: { type: string; id: string }; model?: string; effort?: string; isolated?: boolean; worktree_name?: string; stable_mode?: string; stable_exclude?: string[]; target_device_id?: string; target_picked?: boolean; cloud_device_id?: string; cloud_workspace?: string; cloud_start_from?: string; agent_definition?: string; claude_profile?: string; private?: boolean; team?: boolean; team_visibility?: string; first_message?: string; first_message_client_id?: string; project_id?: string; project_default?: boolean; new_project?: { title: string; client_key?: string; description?: string; team_id?: string }; priority?: string; /** Ignored: a tab from before milestones went still sends them (pl-1199). */ priority_step?: string; plan?: string; fire_and_forget?: boolean; first_message_images?: string[] }]) => {
     // Fire and forget: this same create, out of sight, with the request as its first turn (spawn.ts).
     if (opts.fire_and_forget && !isHostedAgentType(opts.agent_type)) return await createFireAndForget(ctx, userId, opts, (rest) => SIDE_EFFECTS.createSession(ctx, userId, [rest]));
     // A hosted conversation (the simple lane's assistant) runs in this
@@ -1248,13 +1248,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
         // that follow-up was lost, an idempotent replay must repair the source
         // relation instead of returning before it has a chance to converge.
         if (opts.linked_object?.id && !handThread) {
-          await linkConversationToObject(
-            ctx,
-            userId,
-            opts.linked_object.type,
-            opts.linked_object.id,
-            existing._id,
-          );
+          await linkConversationToObject(ctx, userId, opts.linked_object.type, opts.linked_object.id, existing._id);
         }
         return existing._id;
       }
@@ -1287,6 +1281,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
     // agent box (runner ≠ caller) or a foreign/laptop device id is refused
     // before any row exists.
     if (opts.cloud_device_id) await resolveCloudDevice(ctx, runnerUserId, opts.cloud_device_id);
+    // A Claude provider profile is refused here, before any row exists, or pins the create to its machine.
+    const profiled = await claudeProfileCreate(ctx, runnerUserId, fromConvexAgentType(agentType), opts);
+    opts = profiled.opts;
 
     const mappings = await ctx.db
       .query("directory_team_mappings")
@@ -1398,7 +1395,7 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
       user_id: runnerUserId,
       ...(runnerUserId !== userId ? { author_user_id: userId } : {}),
       team_id: resolvedTeamId,
-      ...(projectId ? { project_id: projectId } : {}),
+      ...(projectId ? { project_id: projectId } : {}), ...profiled.fields,
       agent_type: agentType,
       session_id: sessionId,
       project_path: resolvedProjectPath,

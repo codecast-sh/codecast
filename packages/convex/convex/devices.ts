@@ -31,7 +31,7 @@ import { localAgentTypeOf, findModelOption, deviceDisplayName, formatMachineSwit
   deviceWakesOnUse,
   posixRepoBasename,
 } from "@codecast/shared/contracts";
-import { isTeamMachineFor, listTeamMachines, resolveSessionLaunchDevice, retainSessionCreator, teammateCloudHost } from "./sessionLaunch";
+import { isTeamMachineFor, listTeamMachines, resolveSessionLaunchDevice, retainSessionCreator, teammateCloudHost, claudeProfileStart } from "./sessionLaunch";
 import { notifySessionExecutionTaken } from "./sessionAssignmentNotifications";
 import { releasePreviousOwner } from "./sessionRelease";
 import { cloudPlacementNeeded, findSharedCheckoutOccupant, parkOnCloudHost, unparkForMove } from "./cloudPlacement";
@@ -261,7 +261,8 @@ export async function enqueueStartSession(
     projectPath,
     gitRoot,
     ownerDeviceId: conv?.owner_device_id ?? null,
-    targetDeviceId: opts.targetDeviceId ?? null,
+    // A profile lives on one machine, so a restart stays on the owner rather than following a live checkout.
+    targetDeviceId: opts.targetDeviceId ?? (opts.agentType === "claude" && conv?.claude_profile ? conv.owner_device_id : null) ?? null,
   });
 
   // A start that lands in a folder of the cloud host's OWN roots (the
@@ -282,6 +283,9 @@ export async function enqueueStartSession(
     }
   }
 
+  const profiled = await claudeProfileStart(ctx, userId, conv, opts.agentType, target);
+  if (profiled?.refused) return null;
+
   // Keep ownership in lockstep with routing: the machine we route to becomes the
   // owner, which also lets a live device reclaim a session whose prior owner went
   // offline (resolveOwnerDevice already skips offline owners).
@@ -297,8 +301,8 @@ export async function enqueueStartSession(
   // chokepoint, so web creates, task assigns, spawns and triggers all inherit
   // it. Only launchable options qualify (cliAlias); resumes are unaffected —
   // the daemon re-derives a resumed session's model from its transcript.
-  let model = opts.model;
-  if (!model) {
+  let model = profiled ? profiled.model : opts.model;
+  if (!model && !profiled) {
     const userRow = await ctx.db.get(userId);
     const preferred = userRow?.default_models?.[opts.agentType];
     if (preferred && findModelOption(opts.agentType, preferred)?.cliAlias) {
@@ -314,10 +318,7 @@ export async function enqueueStartSession(
     }
   }
 
-  const args: Record<string, any> = {
-    agent_type: opts.agentType,
-    conversation_id: opts.conversationId,
-  };
+  const args: Record<string, any> = { agent_type: opts.agentType, conversation_id: opts.conversationId, ...profiled?.args };
   if (projectPath) args.project_path = projectPath;
   if (opts.sessionId) args.session_id = opts.sessionId;
   if (opts.isolated) args.isolated = true;
@@ -329,8 +330,8 @@ export async function enqueueStartSession(
   // that machine's current login when it has a live setup-token. Stamped on
   // the row too, so the pin survives every resume. Resolved here, the single
   // start chokepoint.
-  let ccAccount = opts.ccAccount;
-  if (!ccAccount && opts.agentType === "claude" && target) {
+  let ccAccount = profiled ? undefined : opts.ccAccount;
+  if (!ccAccount && !profiled && opts.agentType === "claude" && target) {
     const targetDevice = await ownDevice(ctx, userId, target);
     ccAccount = activeTokenProfile(targetDevice?.cc_accounts, Date.now());
     if (ccAccount && conv && (conv.cc_account !== ccAccount || conv.cc_account_auto !== true)) {

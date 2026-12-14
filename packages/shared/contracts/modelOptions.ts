@@ -245,6 +245,10 @@ export interface DeviceClaudeProfileInventory {
   hash: string;
   collected_at: number;
   profiles: ClaudeProviderProfile[];
+  /** The reporting daemon can start a session under one of these profiles.
+   *  Absent from a daemon that only reports them, which would ignore the
+   *  profile on a launch and run the default account. */
+  can_launch?: boolean;
 }
 
 export const MAX_CLAUDE_PROVIDER_PROFILES = 16;
