@@ -416,6 +416,9 @@ export default defineSchema({
     // Their priority-session migration is under way (prioritySessions startMigration): while set,
     // each priority session's settled pin starts the next one; cleared when none is left.
     priority_migration_at: v.optional(v.number()),
+    // The machine their priority sessions start on (prioritySessions setHost), a device_id. Naming it is the
+    // "by name" a reserved machine waits for; unset, the always-on pick chooses (alwaysOnHost).
+    priority_session_device_id: v.optional(v.string()),
     team_conversations_last_seen: v.optional(v.number()),
     cli_version: v.optional(v.string()),
     cli_platform: v.optional(v.string()),

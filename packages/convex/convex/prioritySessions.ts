@@ -27,7 +27,7 @@ import { getSystemConfig } from "./systemConfig";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { PRIVATE_LOCK } from "./privacy";
 import { patchConversationVisibility } from "./lib/conversationVisibility";
-import { spawnSessionCore } from "./spawn";
+import { resolveDeviceSelector, spawnSessionCore } from "./spawn";
 import { cancelQueuedMessagesOnKill, enqueuePendingMessage } from "./pendingMessages";
 import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { nestParentIdOf } from "./ccAccountsShared";
@@ -51,13 +51,16 @@ export function prioritySpawnable(p: Pick<Priority, "status" | "snoozed_until">,
 }
 
 /**
- * The owner's always-on machine for a priority session: the healthiest
- * wake-on-use host the way a role's failover picks one (pickFailoverHost);
- * else their most recently seen wake-on-use host, offline, so the start
- * queues for it; null when they have none.
+ * The owner's machine for a priority session: the one they named (setHost),
+ * reserved or not, while it is still theirs; else the healthiest wake-on-use
+ * host the way a role's failover picks one (pickFailoverHost); else their most
+ * recently seen wake-on-use host, offline, so the start queues for it; null
+ * when they have none.
  */
 export async function alwaysOnHost(ctx: Ctx, owner: Id<"users">, now: number): Promise<string | null> {
   const devices: Doc<"devices">[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", owner)).collect();
+  const named = (await ctx.db.get(owner))?.priority_session_device_id;
+  if (named && devices.some((d) => d.device_id === named)) return named;
   const minCliVersion = await getSystemConfig(ctx as any, "min_cli_version");
   const healthy = pickFailoverHost(devices as any[], "", { now, minCliVersion });
   if (healthy) return healthy.device_id;
@@ -224,6 +227,22 @@ export const adoptPrioritySession = internalMutation({
     await patchConversationVisibility(ctx, conv, PRIVATE_LOCK);
     await ctx.db.patch(p._id, { session_id: conv._id, session_deleted_at: undefined });
     return { ...out, adopted: true, already: false };
+  },
+});
+
+/**
+ * Name the machine a person's priority sessions start on (alwaysOnHost), by
+ * device id, label or name; `device: null` hands the choice back to the
+ * always-on pick. Sessions already running stay where they are. Run by hand
+ * (packages/convex/run.sh), a dry run unless `apply`.
+ */
+export const setHost = internalMutation({
+  args: { userId: v.id("users"), device: v.union(v.string(), v.null()), apply: v.optional(v.boolean()) },
+  handler: async (ctx, args) => {
+    const devices: Doc<"devices">[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", args.userId)).collect();
+    const device_id = args.device === null ? null : resolveDeviceSelector(devices as any[], args.device);
+    if (args.apply) await ctx.db.patch(args.userId, { priority_session_device_id: device_id ?? undefined });
+    return { device_id, dry_run: !args.apply };
   },
 });
 
