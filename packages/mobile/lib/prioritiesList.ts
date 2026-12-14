@@ -93,14 +93,14 @@ export type ItemFold = {
   /** Open low-priority tasks: the fold's "N low priority", drawn quiet. */
   low: ItemLine[];
   done: ItemLine[];
-  /** Nothing to draw: what to say instead. */
-  empty: 'on_page' | 'nothing' | null;
+  /** Nothing to draw: what to say instead; 'quiet' (a priority a session runs, whose session lines above stand for it) says nothing. */
+  empty: 'on_page' | 'nothing' | 'quiet' | null;
 };
 
 export function itemFold(model: Pick<PriorityModel, 'row' | 'open' | 'low' | 'done'>): ItemFold {
   const { row, open, low, done } = model;
   const cut = !!(row.items_cut || row.items_partial);
-  const empty = open.length || low.length || done.length ? null : cut ? 'on_page' : 'nothing';
+  const empty = open.length || low.length || done.length ? null : cut ? 'on_page' : row.session_run ? 'quiet' : 'nothing';
   return { open, cut, low, done, empty };
 }
 
@@ -432,11 +432,14 @@ export function faceWords({ room, filter, group, groupBare, sort, sortBare }: {
 }
 
 /** View options (web's InboxViewOptions-style menu) as a sheet: one line per priority, checked while on; Collapse all or Expand all while the list draws headings. */
-export function viewOptionsSheet(view: ViewOptionsState, onChange: (patch: { compact?: boolean; show_completed?: boolean; completed_open?: boolean }) => void, folds?: { allFolded: boolean; onToggle: () => void }): SheetItem[] {
+export function viewOptionsSheet(view: ViewOptionsState, onChange: (patch: { compact?: boolean; show_completed?: boolean; completed_open?: boolean; recent_open?: boolean }) => void, folds?: { allFolded: boolean; onToggle: () => void }): SheetItem[] {
   return [
     { label: 'One line per priority', icon: 'align-justify', selected: view.compact, onPress: () => onChange({ compact: !view.compact }) },
     { label: 'Show completed', icon: 'check-circle', selected: view.showCompleted, onPress: () => onChange({ show_completed: !view.showCompleted }) },
-    ...(view.showCompleted ? [{ label: 'Expand completed', icon: 'list' as const, selected: view.completedOpen, onPress: () => onChange({ completed_open: !view.completedOpen }) }] : []),
+    ...(view.showCompleted ? [
+      { label: 'Expand recently completed', icon: 'clock' as const, selected: view.recentOpen, onPress: () => onChange({ recent_open: !view.recentOpen }) },
+      { label: 'Expand completed', icon: 'list' as const, selected: view.completedOpen, onPress: () => onChange({ completed_open: !view.completedOpen }) },
+    ] : []),
     ...(folds ? [{ label: folds.allFolded ? 'Expand all' : 'Collapse all', icon: folds.allFolded ? 'chevrons-down' as const : 'chevrons-up' as const, onPress: folds.onToggle }] : []),
   ];
 }

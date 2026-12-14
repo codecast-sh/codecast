@@ -160,6 +160,9 @@ export function doneLineMark(session: PrioritySessionLine | undefined): SessionS
   return session && session.mark !== "dormant" && session.mark !== "idle" ? session.mark : "flag";
 }
 
+/** The done line of a priority a session runs before its session and person have agreed what done means (no done_when yet). */
+export const NO_DONE_WHEN = "No goal agreed yet";
+
 type Decisions = Record<string, SessionDecisionItem | undefined>;
 const openCards = new WeakMap<object, Map<string, string>>();
 /**
