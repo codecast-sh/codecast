@@ -228,7 +228,7 @@ export async function runCheckoutCommand(opts: CheckoutOptions, record?: (body: 
     return;
   }
 
-  const result = await runPlan(plan, { noCheck: opts.check === false, noPush: opts.push === false, noDeploy: opts.deploy === false, log, ...(post ? { lease: (l: Log) => checkoutLease(root, post, l) } : {}) });
+  const result = await runPlan(plan, { noCheck: opts.check === false, noPush: opts.push === false, noDeploy: opts.deploy === false, log, ...(post ? { lease: (l: Log) => checkoutLease(root, post, l), post } : {}) });
   // Recorded whatever the outcome, so a stopped ship is as visible as a shipped one; a record that fails warns and never fails the ship.
   if (record && (result.commits.length || result.deploys.length || !result.ok)) {
     try {

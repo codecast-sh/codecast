@@ -15,6 +15,7 @@ import type {
   HostSpec,
   ShipDeployStep,
   ShipSpec,
+  ShipNotifyRule,
   SyncSpec,
   PortSpec,
   RunJob,
@@ -168,7 +169,7 @@ function validateShip(raw: unknown, file?: string): ShipSpec | undefined {
   if (!isPlainObject(raw)) throw new ManifestError("'ship' must be a table", file, "ship");
   // A key a newer cast reads is ignored and named, not refused: refusing it broke `cast ws acquire` and every
   // station on each machine still running an older cast, so a repo could not use a new key until the whole fleet updated.
-  const known = new Set(["mode", "check", "tests", "level", "deploy", "flow"]);
+  const known = new Set(["mode", "check", "tests", "level", "deploy", "flow", "notify"]);
   const ignored = Object.keys(raw).filter((key) => !known.has(key));
   const mode = raw["mode"] ?? "pr";
   if (mode !== "pr" && mode !== "direct") throw new ManifestError("'ship.mode' must be \"pr\" or \"direct\"", file, "ship.mode");
@@ -197,7 +198,29 @@ function validateShip(raw: unknown, file?: string): ShipSpec | undefined {
     const when = typeof step["when"] === "string" ? [step["when"]] : validateStringArray(step["when"], `${at}.when`, file);
     return { name, when, run, stage };
   });
-  return { mode, check, tests: (raw["tests"] as boolean | undefined) ?? true, level: (raw["level"] as boolean | undefined) ?? false, deploy, ...(flow !== undefined ? { flow: (flow as string).trim() } : {}), ...(ignored.length ? { ignored } : {}) };
+  const notify = validateShipNotify(raw["notify"], file);
+  return { mode, check, tests: (raw["tests"] as boolean | undefined) ?? true, level: (raw["level"] as boolean | undefined) ?? false, deploy, ...(flow !== undefined ? { flow: (flow as string).trim() } : {}), ...(notify.length ? { notify } : {}), ...(ignored.length ? { ignored } : {}) };
+}
+
+function validateShipNotify(raw: unknown, file?: string): ShipNotifyRule[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw new ManifestError("'ship.notify' must be an array of tables ([[ship.notify]])", file, "ship.notify");
+  return raw.map((rule, i): ShipNotifyRule => {
+    const at = `ship.notify[${i}]`;
+    if (!isPlainObject(rule)) throw new ManifestError(`'${at}' must be a table`, file, at);
+    for (const key of Object.keys(rule)) {
+      if (!["role", "paths", "command"].includes(key)) throw new ManifestError(`unknown key in [[ship.notify]]: '${key}'`, file, `${at}.${key}`);
+    }
+    const role = rule["role"];
+    if (typeof role !== "string" || !/^@?[A-Za-z0-9][A-Za-z0-9_-]*$/.test(role.trim())) throw new ManifestError(`'${at}.role' must be a role's handle`, file, `${at}.role`);
+    const paths = validateStringArray(rule["paths"], `${at}.paths`, file);
+    // A trailing slash names a directory; the rest of the entry is a path or glob like any other.
+    paths.forEach((p, j) => validateRepoGlob(p.endsWith("/") ? p.slice(0, -1) : p, `${at}.paths[${j}]`, file));
+    const command = rule["command"];
+    if (command !== undefined && (typeof command !== "string" || !command.trim())) throw new ManifestError(`'${at}.command' must be a non-empty string`, file, `${at}.command`);
+    if (!paths.length && command === undefined) throw new ManifestError(`'${at}' must name paths or a command that prints them`, file, at);
+    return { role: role.trim().replace(/^@/, ""), paths, ...(command !== undefined ? { command: (command as string).trim() } : {}) };
+  });
 }
 
 /** A repo-relative path or glob: no absolute paths, no `..`, nothing under .git. */

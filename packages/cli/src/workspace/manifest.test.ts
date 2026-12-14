@@ -386,3 +386,18 @@ describe("[host] data", () => {
     expect(() => parseManifestText(text)).toThrow("host.data[0]");
   });
 });
+
+describe("parseManifestText — [[ship.notify]]", () => {
+  test("a role with paths (a directory, a file, a glob) and a command that prints more", () => {
+    const m = parseManifestText(`[ship]\nmode = "direct"\n\n[[ship.notify]]\nrole = "@prompting"\npaths = ["prompts/", "lib/budget.json", "fixtures/**/*.json"]\ncommand = "bun line/promptGuard.ts paths"\n`);
+    expect(m.ship?.notify).toEqual([{ role: "prompting", paths: ["prompts/", "lib/budget.json", "fixtures/**/*.json"], command: "bun line/promptGuard.ts paths" }]);
+    expect(m.ship?.ignored).toBeUndefined();
+  });
+
+  test("refuses a rule with neither paths nor a command, a path outside the repo, and an unknown key", () => {
+    expect(() => parseManifestText(`[[ship.notify]]\nrole = "prompting"\n`)).toThrow(/must name paths or a command/);
+    expect(() => parseManifestText(`[[ship.notify]]\nrole = "prompting"\npaths = ["../x"]\n`)).toThrow(ManifestError);
+    expect(() => parseManifestText(`[[ship.notify]]\nrole = "prompting"\npaths = ["a"]\nteam = "x"\n`)).toThrow(/unknown key/);
+    expect(() => parseManifestText(`[[ship.notify]]\nrole = "not a handle"\npaths = ["a"]\n`)).toThrow(/role's handle/);
+  });
+});

@@ -290,13 +290,14 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
       if (steps.length && unleased) return refuse(`merged as ${short(already)}, but ${needsLease(steps)}`);
       if (steps.length) {
         const sent = await sendFromMain(steps, already);
-        return await recordLanded(args, url, already, sent.outcomes);
+        return await recordLanded(args, url, already, sent.outcomes, { at, from: `${already}^` });
       }
-      return await recordLanded(args, url, already, []);
+      return await recordLanded(args, url, already, [], { at, from: `${already}^` });
     }
 
     let tip = head;
     let pushedDirect = "";
+    let landedOnto = "";
     rounds: for (let round = 1; ; round++) {
       if (round > ROUNDS) return await fail(2, `${into} kept moving under the before-merge steps for ${ROUNDS} rounds`);
       const onto = latest();
@@ -421,6 +422,7 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
           return await fail(2, `git push origin ${short(tip)}:${into} failed: ${said}`);
         }
         pushedDirect = tip;
+        landedOnto = onto;
       }
       break;
     }
@@ -447,7 +449,7 @@ async function mergeStation(args: MergeStationArgs): Promise<MergeStationResult>
       for (const o of sent.outcomes) if (!o.ok) log(`merged, but ${o.step.name} failed again from ${short(o.sha)}: production runs it at ${short(again[0].tip)} (${tail(o.output ?? "")})`);
       outcomes.push(...sent.outcomes);
     }
-    return await recordLanded(args, landedUrl, landed.sha, outcomes);
+    return await recordLanded(args, landedUrl, landed.sha, outcomes, { at, from: pr === null ? landedOnto : `${landed.sha}^` });
   } finally {
     await lease.release();
     offSignals();
@@ -694,8 +696,9 @@ async function recordDeploys(args: MergeStationArgs, url: string, steps: Outcome
 
 /** Record the merge as `cast line merge` does, and the deploys that went with it. A landing with no pull request is
  *  cleared by its graph, which the server cannot see (clearDirect), so it records where the change landed as observed:
- *  as a merge it would be refused for want of a role, a stamp or a person's Ship. */
-async function recordLanded(args: MergeStationArgs, url: string, sha: string, steps: Outcome[]): Promise<MergeStationResult> {
+ *  as a merge it would be refused for want of a role, a stamp or a person's Ship. `landed.from..sha` is what this
+ *  landing put on the default branch, in the tree at `landed.at`, and the roles guarding its paths hear about it. */
+async function recordLanded(args: MergeStationArgs, url: string, sha: string, steps: Outcome[], landed: { at: string; from: string }): Promise<MergeStationResult> {
   const log = args.log ?? (() => {});
   try {
     await args.post("/cli/line/merge/record", { run_id: args.runId, sha, branch: args.branch, into: args.into, pr_url: url, ...(args.pr === null ? { observed: true } : {}) });
@@ -703,11 +706,30 @@ async function recordLanded(args: MergeStationArgs, url: string, sha: string, st
     log(`merged, but the merge could not be recorded on the run: ${message(err)}`);
   }
   await recordDeploys(args, url, steps, log);
+  await notifyLanded(args, sha, landed, log);
   // The checkout the change came from moves onto what landed now, its copies of the change replaced by it.
   const { levelAfterLand } = await import("../land/levelSweep.js");
   const levelled = await levelAfterLand(mainCheckout(args.cwd), readFrozenChange(args.runDir), sha).catch((err) => `the checkout was not levelled: ${message(err)}`);
   if (levelled) log(levelled);
   return { code: 0, line: sha };
+}
+
+/** The roles [[ship.notify]] names hear about each landed commit on their paths (land/guardNotify.ts): the edits are
+ *  the run's change's, each file's writer when a checkout's change names one. Never fails the landing. */
+async function notifyLanded(args: MergeStationArgs, sha: string, landed: { at: string; from: string }, log: Log): Promise<void> {
+  const change = readFrozenChange(args.runDir);
+  const sessionsOf = (_sha: string, files: string[]): string[] => {
+    const named = new Set<string>();
+    for (const f of files) { const w = change?.writers?.[f]?.session; if (w) named.add(w); }
+    if (!named.size && change?.session) named.add(change.session);
+    return [...named];
+  };
+  const exec = args.exec ?? defaultExec;
+  // A pull request's squash commit was made on GitHub: the tree has it only once it fetches the default branch.
+  if (exec("git", ["cat-file", "-e", `${sha}^{commit}`], landed.at).status !== 0) exec("git", ["fetch", "-q", "origin", args.into], landed.at);
+  const { landedCommits, notifyGuarded } = await import("../land/guardNotify.js");
+  const commits = await landedCommits(landed.at, landed.from, sha, sessionsOf).catch((err) => { log(`warning: guarded paths not checked: ${message(err)}`); return []; });
+  await notifyGuarded({ root: landed.at, checkout: mainCheckout(args.cwd), rulesAt: sha, commits, post: args.post, log, repository: args.repository ?? null, via: `the change flow's Land (run ${args.runId})`, into: args.into });
 }
 
 /** One call on the team's model budget, the call node's path: do main's changes since CI and the change's interact?
