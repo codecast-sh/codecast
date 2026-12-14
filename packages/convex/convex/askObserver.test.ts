@@ -9,6 +9,7 @@ import { CHEAP_MODEL } from "@codecast/shared/contracts/modelOptions";
 import { wireModel } from "./lib/anthropic";
 import {
   askFingerprint,
+  OBSERVER_DAILY_PASSES,
   OBSERVER_MAX_SUGGESTIONS,
   OBSERVER_MIN_INTERVAL_MS,
   OBSERVER_TAIL_CHARS,
@@ -77,6 +78,21 @@ async function setup(opts: { enabled?: boolean } = {}) {
 type T = Awaited<ReturnType<typeof setup>>["t"];
 /** Age the last claim past the minimum interval. */
 const elapse = (t: T, conv: Id<"conversations">) => t.run(async (ctx) => ctx.db.patch(conv, { ask_observer_claimed_at: Date.now() - OBSERVER_MIN_INTERVAL_MS }));
+const row = (t: T, conv: Id<"conversations">) => t.run(async (ctx) => (await ctx.db.get(conv))!);
+const as = (t: T, user: Id<"users">) => t.withIdentity({ subject: `${String(user)}|test` });
+const ASK = { question: "Confirm keeping a backup of the sessions table", evidence: ["m1"] };
+/** A session holding one open suggestion, filed by a real pass. */
+async function filed() {
+  const s = await setup({ enabled: true });
+  observerReply = { suggestions: [ASK], handled: [] };
+  await settle(s.t, s.conv);
+  expect((await suggestions(s.t, s.conv)).map((r) => r.observer?.state)).toEqual(["open"]);
+  return s;
+}
+const states = async (s: { t: T; conv: Id<"conversations"> }) => (await suggestions(s.t, s.conv)).map((r) => r.observer?.state);
+/** The web's Close or Kill: the draft's dismiss patch under the action's name. */
+const gesture = (s: { t: T; user: Id<"users">; conv: Id<"conversations"> }, action: "closeSession" | "killSession") =>
+  as(s.t, s.user).mutation(api.dispatch.dispatch, { action, args: [String(s.conv)], patches: { conversations: { [String(s.conv)]: { inbox_dismissed_at: Date.now() } } } } as any);
 const listedSuggestions = async (t: T, user: Id<"users">) =>
   (await t.withIdentity({ subject: `${String(user)}|test` }).query(api.sessionDecisions.listForUser, {})).filter((d: any) => d.status === "suggested");
 const settle = (t: T, conv: Id<"conversations">) => t.action(internal.idleSummary.generateIdleSummary, { conversation_id: conv });
@@ -280,6 +296,53 @@ describe("ask observer: after the idle summary", () => {
     await settle(s.t, s.conv);
     expect(observerCalls).toBe(2);
     expect(await suggestions(s.t, s.conv)).toHaveLength(1);
+  });
+
+  test("a kill or a completion closes the open suggestions", async () => {
+    const ends = [
+      (s: Awaited<ReturnType<typeof filed>>) => gesture(s, "killSession"),
+      (s: Awaited<ReturnType<typeof filed>>) => as(s.t, s.user).mutation(api.conversations.killSession, { conversation_id: s.conv }),
+      (s: Awaited<ReturnType<typeof filed>>) => as(s.t, s.user).mutation(api.conversations.markSessionCompleted, { conversation_id: s.conv }),
+    ];
+    for (const end of ends) {
+      const s = await filed();
+      await end(s);
+      expect(await states(s)).toEqual(["resolved"]);
+      expect(await listedSuggestions(s.t, s.user)).toHaveLength(0);
+    }
+  });
+
+  test("a close leaves the suggestions open, whether it stops the agent or sets it aside", async () => {
+    const closed = await filed();
+    await gesture(closed, "closeSession");
+    const stopped = await row(closed.t, closed.conv);
+    expect(stopped.inbox_closed_at).toBe(stopped.inbox_dismissed_at);
+    expect(await states(closed)).toEqual(["open"]);
+
+    const busy = await filed();
+    await busy.t.run(async (ctx) => {
+      const now = Date.now();
+      await ctx.db.insert("managed_sessions", { session_id: "s-obs", conversation_id: busy.conv, user_id: busy.user, pid: 1, started_at: now, last_heartbeat: now, agent_status: "working", agent_status_updated_at: now } as any);
+    });
+    await gesture(busy, "closeSession");
+    const aside = await row(busy.t, busy.conv);
+    expect(aside.inbox_stashed_at).toBeDefined();
+    expect(aside.inbox_closed_at).toBeDefined();
+    expect(aside.inbox_dismissed_at).toBeUndefined();
+    expect(await states(busy)).toEqual(["open"]);
+  });
+
+  test("past the daily limit there is no claim and no model call", async () => {
+    const s = await setup({ enabled: true });
+    const claim = async (last_text_at: number) => {
+      await elapse(s.t, s.conv);
+      return s.t.mutation(internal.idleSummary.claimAskObserver, { conversation_id: s.conv, last_text_at });
+    };
+    for (let i = 0; i < OBSERVER_DAILY_PASSES; i++) expect(await claim(NOW + i)).not.toBeNull();
+    expect(await claim(NOW + OBSERVER_DAILY_PASSES)).toBeNull();
+    await elapse(s.t, s.conv);
+    await settle(s.t, s.conv);
+    expect(observerCalls).toBe(0);
   });
 
   test("turning it on and off rides dispatch onto the person's row", async () => {

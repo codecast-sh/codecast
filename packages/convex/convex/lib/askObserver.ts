@@ -204,9 +204,10 @@ async function observerOwner(ctx: Ctx, conv: Doc<"conversations">): Promise<Doc<
   return id ? await ctx.db.get(id) : null;
 }
 
-/** Killed, closed or completed: nothing is left to answer in this session. */
+/** Killed or completed. A Close is neither (shared closedSession): it may
+ *  leave the agent running, and its asks outlive it. */
 function sessionOver(conv: Doc<"conversations">): boolean {
-  return !!conv.inbox_killed_at || conv.status === "completed" || isClosedSession(conv);
+  return !!conv.inbox_killed_at || conv.status === "completed";
 }
 
 const claimedRecently = (conv: Doc<"conversations">, now: number) => now - (conv.ask_observer_claimed_at ?? 0) < OBSERVER_MIN_INTERVAL_MS;
@@ -262,8 +263,8 @@ async function resolveSuggestion(db: any, row: Doc<"session_decisions">, now: nu
   if (row.observer?.state === "open") await db.patch(row._id, { observer: { ...row.observer, state: "resolved" }, resolved_at: now });
 }
 
-/** A session that ends, is closed or is killed keeps no open suggestion.
- *  Watched at the write itself (functions.ts), as a close's adoptions are
+/** A session that is killed or completes keeps no open suggestion. Watched at
+ *  the write itself (functions.ts), as a close's adoptions are
  *  (lib/adoptionRelease), so every such path is covered. A conversation no
  *  pass has read holds none, so this costs one read and no query. */
 export function makeObserverCloseDb(db: any, rawDb: any): any {
@@ -279,7 +280,7 @@ export function makeObserverCloseDb(db: any, rawDb: any): any {
     delete: (...args: any[]) => db.delete(...args),
     async patch(id: any, fields: any) {
       const res = await db.patch(id, fields);
-      const ends = !!fields && (!!fields.inbox_killed_at || !!fields.inbox_closed_at || fields.status === "completed");
+      const ends = !!fields && (!!fields.inbox_killed_at || fields.status === "completed");
       if (!ends || !rawDb.normalizeId("conversations", String(id))) return res;
       if ((await rawDb.get(id))?.ask_observer_last_text_at === undefined) return res;
       const now = Date.now();
