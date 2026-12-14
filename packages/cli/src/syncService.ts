@@ -164,13 +164,26 @@ export function chunkMessagesBySize<T>(
   return batches;
 }
 
+/**
+ * Whether a failed Convex call means the server rejected our credentials.
+ *
+ * Every error a function throws reaches the client wrapped in the transport's
+ * prefix: "[Request ID: X] Server Error\nUncaught Error: Authentication
+ * failed: ...". So the prefix says nothing about the cause; the thrown message
+ * after "Uncaught (Convex)Error:" does. A server error with no thrown message
+ * (an internal failure) or a transient one (OCC, timeout, network) is not an
+ * auth failure.
+ */
 function isAuthError(error: any): boolean {
-  const message = (error?.message || String(error)).toLowerCase();
+  const raw = String(error?.message || error);
+  const thrown = /Uncaught (?:Convex)?Error: ([^\n]*)/.exec(raw)?.[1];
+  if (thrown === undefined && /server error|request id:/i.test(raw)) return false;
+  const message = (thrown ?? raw).toLowerCase();
 
-  // Skip transient server errors - these are NOT auth errors
+  if (message.includes('"code":"unauthenticated"')) return true;
+
+  // Skip transient failures - these are NOT auth errors
   if (
-    message.includes("server error") ||
-    message.includes("request id:") ||
     message.includes("optimisticconcurrencycontrolfailure") ||
     message.includes("rate limit") ||
     message.includes("timeout") ||
