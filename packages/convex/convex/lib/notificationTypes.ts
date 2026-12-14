@@ -89,6 +89,8 @@ export const NOTIFICATION_TYPE = v.union(
   v.literal("cause_reopened"),
   // A deploy took off what the recipient's uncommitted push put on its target.
   v.literal("deploy_dropped_work"),
+  // A deploy that went out by itself (policy auto) failed: its commit is held until someone deploys again.
+  v.literal("auto_deploy_failed"),
   // Production is still paused and the recipient lifts it.
   v.literal("production_paused"),
   // A task assigned to the recipient is unblocked and no session owns it.

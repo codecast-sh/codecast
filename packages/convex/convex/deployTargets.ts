@@ -350,7 +350,7 @@ export async function autoDeployTargetsCore(ctx: any): Promise<Array<{ target: s
       : waiting.find((c) => c.sha === last.sha)?.at ?? (last.created_at >= pick.at ? pick.at : undefined);
     if (failedAt !== undefined && failedAt >= pick.at) { out.push({ target: t.name, why: `${last!.short_id} failed${last!.sha ? ` on ${last!.sha.slice(0, 7)}` : ""}` }); continue; }
     try {
-      const asked = await requestTargetDeployCore(ctx, t.publisher_user_id, { team_id: t.team_id!, target: t.name, repository: t.repository, ...(bySha ? { sha: (pick as { send?: string }).send ?? pick.sha } : {}) });
+      const asked = await requestTargetDeployCore(ctx, t.publisher_user_id, { team_id: t.team_id!, target: t.name, repository: t.repository, auto: true, ...(bySha ? { sha: (pick as { send?: string }).send ?? pick.sha } : {}) });
       out.push({ target: t.name, deploy: asked.short_id });
     } catch (err) {
       out.push({ target: t.name, why: err instanceof Error ? err.message : String(err) });
