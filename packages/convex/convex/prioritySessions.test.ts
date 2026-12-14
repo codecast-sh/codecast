@@ -245,7 +245,8 @@ describe("cast priorities show", () => {
     expect(mine.notes_since).toEqual([{ source_kind: "session", source_session: "jx7ada1", source_line: "a line", text: "new", wake: false, created_at: NOW - 60_000 }]);
     const theirs = await w.t.query(pri.cliShow, { api_token: BEA, short_id: "pri-1" });
     expect(theirs.short_id).toBe("pri-1");
-    expect([theirs.priority_session, theirs.done_when, theirs.notes_since]).toEqual([undefined, undefined, undefined]);
+    // Its done condition is on the row, which a teammate reads (done conditions are teammate-visible); the rest is the owner's.
+    expect([theirs.priority_session, theirs.done_when, theirs.notes_since]).toEqual([undefined, "ten people use it", undefined]);
   });
 
   test("a note told mid-turn, after the session's show but before it pins its state, is listed at its next show", async () => {
@@ -346,12 +347,32 @@ describe("the done rule: settleStatus for a priority its session runs", () => {
     expect((await w.row()).status).toBe("done");
   });
 
-  test("its row tells every reader the session judges done, never which session", async () => {
+  test("its row tells every reader the session judges done and its done condition; only its owner which session", async () => {
     const w = await pathWorld();
-    for (const token of [ADA, BEA]) expect((await w.t.query(pri.cliShow, { api_token: token, short_id: "pri-1" })).session_run).toBe(true);
+    await w.t.run((ctx: any) => ctx.db.patch(w.p1, { done_when: "ten people use the beta" }));
+    const session = String((await w.row()).session_id);
+    for (const token of [ADA, BEA]) {
+      const shown = await w.t.query(pri.cliShow, { api_token: token, short_id: "pri-1" });
+      expect([shown.session_run, shown.done_when]).toEqual([true, "ten people use the beta"]);
+    }
+    // The list the web draws from: the owner's row names the session its title opens.
+    const own = (await w.t.query(pri.cliList, { api_token: ADA, team_id: w.acme })).priorities.find((r: any) => r.short_id === "pri-1");
+    expect([own.session_id, own.done_when]).toEqual([session, "ten people use the beta"]);
     const theirs = await w.t.query(pri.cliShow, { api_token: BEA, short_id: "pri-1" });
-    expect(JSON.stringify(theirs)).not.toContain("jx7pri1");
-    expect(JSON.stringify(theirs)).not.toContain("session_id");
+    const theirList = (await w.t.query(pri.cliList, { api_token: BEA, team_id: w.acme, all: true })).priorities.find((r: any) => r.short_id === "pri-1");
+    expect(theirList?.done_when).toBe("ten people use the beta");
+    for (const view of [theirs, theirList]) {
+      expect(JSON.stringify(view)).not.toContain("jx7pri1");
+      expect(JSON.stringify(view)).not.toContain(session);
+      expect(JSON.stringify(view)).not.toContain("session_id");
+    }
+  });
+
+  test("a priority no session runs sends neither its session nor its done condition on the row", async () => {
+    const w = await pathWorld({ flag: false });
+    await w.t.run((ctx: any) => ctx.db.patch(w.p1, { done_when: "ten people use the beta" }));
+    const own = (await w.t.query(pri.cliList, { api_token: ADA, team_id: w.acme })).priorities.find((r: any) => r.short_id === "pri-1");
+    expect([own.session_run, own.session_id, own.done_when]).toEqual([undefined, undefined, undefined]);
   });
 });
 
@@ -454,9 +475,9 @@ describe("its session, its notes and what the session read are its owner's alone
       const theirs = JSON.stringify(await read(w, "bea"));
       expect(theirs).toContain("pri-1");
       for (const secret of [String(session), "jx7pri1", "session_id", "notes_seen_at", "1234567", "secret note words", "secret line", "notes_since", "priority_session"]) expect(theirs).not.toContain(secret);
-      // No surface hands even the owner the raw fields (their session shows among its items, as any of theirs does); the owner's `show` tells of the session and its notes.
+      // No surface hands even the owner the notes' raw fields; the owner's row names its session (the list's title opens it), and their `show` tells of the session and its notes.
       const mine = JSON.stringify(await read(w, "ada"));
-      for (const raw of ["session_id", "notes_seen_at", "1234567"]) expect(mine).not.toContain(raw);
+      for (const raw of ["notes_seen_at", "1234567"]) expect(mine).not.toContain(raw);
       if (surface === "cast priorities show") for (const said of ["jx7pri1", "secret note words", "secret line"]) expect(mine).toContain(said);
     });
   }
