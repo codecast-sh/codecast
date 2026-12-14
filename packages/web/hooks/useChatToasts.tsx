@@ -110,11 +110,16 @@ export function useChatToasts(): void {
   // (any line in a room) or a chat notification (a line the server knows is
   // for you: a mention, a reply in your thread, a DM).
   const shownRef = useRef<Set<string>>(new Set());
+  // The cards each channel has up, so reading the room can take them down: a
+  // card left pointing at a line already read sends a click back to it.
+  const cardsRef = useRef<Map<string, Set<string>>>(new Map());
 
   /** Sound it, then hand it to its author's face in the header, else a toast. */
   const present = useCallback(
     (data: ChatToastData, authorId: string, opts: { faceable: boolean; threadRootId?: string; broadcast?: boolean; at: number }) => {
       shownRef.current.add(data.messageId);
+      const cards = cardsRef.current.get(data.channelId) ?? new Set<string>();
+      cardsRef.current.set(data.channelId, cards.add(toastIdFor(data)));
       // Every arrival gets the sound (Slack's rule: a banner is never silent).
       soundChatMessage(data.messageId);
       const showToast = () =>
@@ -194,6 +199,12 @@ export function useChatToasts(): void {
       const channelId = String(row.channel_id);
       const last = row.last_message;
       const prev = seen.get(channelId);
+      // The room was read (here, in another window, on the phone): its cards
+      // have nothing left to point at.
+      if (prev && prev.unread > 0 && (row.unread ?? 0) === 0) {
+        for (const id of cardsRef.current.get(channelId) ?? []) toast.dismiss(id);
+        cardsRef.current.delete(channelId);
+      }
       // A new line from someone else waits for its row: the channel stays at
       // the line it was at, and the next pass (its row landing) toasts it.
       if (last && prev && String(last._id) !== prev.messageId && last.user_id !== viewerId && !landedRow(messages[String(last._id)])) continue;
