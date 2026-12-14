@@ -3,7 +3,7 @@
 // without closing a cycle through sessionDecisions.ts.
 import type { Doc, Id } from "../_generated/dataModel";
 import { announceDecisionWaiting } from "./decisionPush";
-import { settleDecisionWaiting } from "./decisionRing";
+import { settleDecisionWaiting, snoozedNow } from "./decisionRing";
 
 type Ctx = { db: any; scheduler?: any };
 
@@ -55,6 +55,13 @@ export async function syncDecisionInbox(
   if (opts.announce !== false) await announceDecisionWaiting(ctx, decisionId, added, now);
 }
 
+/** When this person's snooze of an open decision ends, or null when it is not snoozed for them. */
+export async function viewerSnoozedUntil(ctx: Ctx, decisionId: Id<"session_decisions">, userId: Id<"users">, now: number): Promise<number | null> {
+  const rows = await ctx.db.query("decision_inbox").withIndex("by_decision", (q: any) => q.eq("decision_id", decisionId)).collect();
+  const mine = rows.find((r: Doc<"decision_inbox">) => String(r.user_id) === String(userId) && r.status === "pending");
+  return mine && snoozedNow(mine, now) ? mine.snoozed_until! : null;
+}
+
 /**
  * The decisions a person's pending queue rows point at: each pending
  * decision_inbox row's decision while it still asks them (asked_user_ids is
@@ -62,11 +69,15 @@ export async function syncDecisionInbox(
  * rows come back in any status; a caller that wants only open asks keeps
  * status "pending". The Decisions queue (listForUserCore) and the page
  * reader `waiting` both read through here, so they agree on what waits.
+ * A row the person snoozed is left out unless `keepSnoozed` (the queue feed,
+ * which sends it marked out of the queue: decisionRowsForViewer).
  */
-export async function pendingQueueDecisions(ctx: Ctx, userId: Id<"users">): Promise<Doc<"session_decisions">[]> {
+export async function pendingQueueDecisions(ctx: Ctx, userId: Id<"users">, keepSnoozed = false): Promise<Doc<"session_decisions">[]> {
   const out: Doc<"session_decisions">[] = [];
+  const now = Date.now();
   const inboxRows = await ctx.db.query("decision_inbox").withIndex("by_user_status", (q: any) => q.eq("user_id", userId).eq("status", "pending")).collect();
   for (const r of inboxRows) {
+    if (!keepSnoozed && snoozedNow(r, now)) continue;
     const d: Doc<"session_decisions"> | null = await ctx.db.get(r.decision_id);
     // A card back with its readers (a read card edited) waits on them, not on this person, until it passes again.
     if (!d || d.status === "checking") continue;
