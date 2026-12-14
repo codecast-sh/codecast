@@ -2178,7 +2178,8 @@ export async function canViewTask(
 async function tasksAnchoredToConversations(
   ctx: TaskCtx,
   userId: Id<"users">,
-  conversationIds: Id<"conversations">[]
+  conversationIds: Id<"conversations">[],
+  { armedOnly = false }: { armedOnly?: boolean } = {}
 ) {
   const seen = new Set<string>();
   const tasks: Doc<"agent_tasks">[] = [];
@@ -2195,6 +2196,7 @@ async function tasksAnchoredToConversations(
       tasksOriginatedBy(ctx, convId),
     ]);
     for (const t of [...created, ...originating]) {
+      if (armedOnly && !(ARMED_TASK_STATUSES as readonly string[]).includes(t.status)) continue;
       if (seen.has(t._id.toString())) continue;
       seen.add(t._id.toString());
       tasks.push(t);
@@ -2239,10 +2241,14 @@ export const webListForConversations = query({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
+    // Armed only: the one reader (web useSyncForeignTriggers) keeps nothing
+    // else, and a recurring role's finished history made this a 4 MB answer,
+    // re-sent on every run, that every query on the socket waited behind.
     return await tasksAnchoredToConversations(
       ctx,
       userId,
-      args.conversation_ids.slice(0, MAX_ANCHOR_CONVERSATIONS)
+      args.conversation_ids.slice(0, MAX_ANCHOR_CONVERSATIONS),
+      { armedOnly: true }
     );
   },
 });
