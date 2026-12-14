@@ -15,7 +15,7 @@ const CALL_PASS_PEOPLE = 16;
 
 /**
  * Each person the call counts as in (spoke, was filmed, or ran the scribe, as
- * priorityPassInputs passReadsCall reads it): the listener for one in the
+ * priorityCallReads passReadsCall reads it): the listener for one in the
  * rollout (it skips a call it already ran on for them), else their pass in
  * the call's team.
  */
