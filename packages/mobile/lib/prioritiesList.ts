@@ -321,9 +321,9 @@ type ViewPref = { [key: string]: unknown; filters?: Record<string, unknown>; sor
 
 const NO_HIDDEN: string[] = [];
 
-/** The view the pref holds, read with defaults: unknown values dropped, never a search text (the phone has no address; the pref is the truth). */
-export function viewOfPref(stored: ViewPref | null | undefined): FilterState {
-  return { filters: storedFilters(stored?.filters), sort: storedSort(stored?.sort), hidden: Array.isArray(stored?.hidden) ? stored.hidden : NO_HIDDEN };
+/** The view the pref holds, read with defaults: unknown values dropped, never a search text (the phone has no address; the pref is the truth). Filters never chosen show `own` (web lib/priorityFilters ownByDefault). */
+export function viewOfPref(stored: ViewPref | null | undefined, own?: string): FilterState {
+  return { filters: storedFilters(stored?.filters, own), sort: storedSort(stored?.sort), hidden: Array.isArray(stored?.hidden) ? stored.hidden : NO_HIDDEN };
 }
 
 /**
