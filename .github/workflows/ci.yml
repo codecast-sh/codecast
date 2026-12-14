@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       cli: ${{ steps.scope.outputs.cli }}
+      evals: ${{ steps.scope.outputs.evals }}
       web: ${{ steps.scope.outputs.web }}
       convex: ${{ steps.scope.outputs.convex }}
       shared: ${{ steps.scope.outputs.shared }}
@@ -49,46 +50,56 @@ jobs:
         with:
           deps: none
 
-      # No `bun install`: the classifier has no dependencies.
-      - name: Classify changed paths
-        id: scope
+      # One diff for both classifiers below. A pull request diffs its head
+      # against the merge base with main. A push to main diffs against the
+      # commit main pointed at before the push, so each push runs the jobs its
+      # own commits can break. Anything else leaves the list empty and the
+      # classifiers run every job: a first push sends zeros for `before`, a
+      # force push leaves it unreachable, and another event has no base.
+      # --no-renames: a rename reports only the destination, so a file moved
+      # out of a package would hide the change to that package.
+      - name: List changed paths
+        id: diff
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -uo pipefail
-          # Both empty on a push to main, which then classifies as an empty
-          # diff and runs everything.
-          CHANGED=""
-          if [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ]; then
-            # --no-renames: a rename reports only the destination, so a file
-            # moved out of a package would hide the change to that package.
-            CHANGED="$(git diff --name-only --no-renames --diff-filter=ACDMR --merge-base "$BASE_SHA" "$HEAD_SHA" || true)"
-          fi
-          echo "Changed paths:"
-          printf '%s\n' "$CHANGED"
-          printf '%s\n' "$CHANGED" | bun scripts/ci/changed-path-scope.ts | tee -a "$GITHUB_OUTPUT"
-
-      - name: Classify computer changes
-        id: computer_scope
-        env:
+          EVENT_NAME: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_SHA: ${{ github.sha }}
         run: |
           set -uo pipefail
-          # A failed diff (a force push leaves `before` unreachable, the first
-          # push sends zeros) yields an empty list, which the classifier treats
-          # as "run the helper lane", the same fail-closed rule as the scope
-          # step above.
-          CHANGED=""
-          if [ -n "$PR_BASE_SHA" ] && [ -n "$PR_HEAD_SHA" ]; then
-            CHANGED="$(git diff --name-only --no-renames --merge-base "$PR_BASE_SHA" "$PR_HEAD_SHA" || true)"
-          elif [ -n "$PUSH_BEFORE_SHA" ]; then
-            CHANGED="$(git diff --name-only --no-renames "$PUSH_BEFORE_SHA" "$PUSH_SHA" || true)"
+          list="$RUNNER_TEMP/changed-paths.txt"
+          : > "$list"
+          base="" head=""
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ] && [ -n "$PR_HEAD_SHA" ]; then
+            base="$(git merge-base "$PR_BASE_SHA" "$PR_HEAD_SHA" || true)"
+            head="$PR_HEAD_SHA"
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE_SHA" ] \
+            && [ "$PUSH_BEFORE_SHA" != "0000000000000000000000000000000000000000" ] \
+            && git cat-file -e "$PUSH_BEFORE_SHA^{commit}" 2>/dev/null; then
+            base="$PUSH_BEFORE_SHA"
+            head="$PUSH_SHA"
           fi
-          printf '%s\n' "$CHANGED" | bun scripts/ci/changed-path-scope.ts --computer-only | tee -a "$GITHUB_OUTPUT"
+          if [ -n "$base" ]; then
+            echo "Diffing $base..$head ($EVENT_NAME)"
+            # A failed diff must not leave a partial list behind.
+            git diff --name-only --no-renames "$base" "$head" > "$list.tmp" && mv "$list.tmp" "$list"
+          else
+            echo "No diff base for this $EVENT_NAME event: running every job"
+          fi
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+          echo "Changed paths:"
+          cat "$list"
+
+      # No `bun install`: the classifier has no dependencies.
+      - name: Classify changed paths
+        id: scope
+        run: bun scripts/ci/changed-path-scope.ts < "${{ steps.diff.outputs.list }}" | tee -a "$GITHUB_OUTPUT"
+
+      # An empty list runs the helper lane, the same fail-closed rule as above.
+      - name: Classify computer changes
+        id: computer_scope
+        run: bun scripts/ci/changed-path-scope.ts --computer-only < "${{ steps.diff.outputs.list }}" | tee -a "$GITHUB_OUTPUT"
 
   # Pins ci.yml against its classifier: the job list, the gates, and the
   # verify assertions. Ungated — it is the check that proves the gates.
@@ -106,6 +117,28 @@ jobs:
       - name: Unit tests (ci scripts + workflow contract)
         run: bun test scripts/ci/
 
+  # The test files no gate can cover, run on every change
+  # (scripts/ci/always-run-tests.ts): guard and ratchet tests, which read
+  # source trees off disk across packages, and each test file whose imports or
+  # disk reads reach an area its own job does not gate on. Each package's files
+  # run from its directory with the flags its own job uses. The package jobs
+  # below still run them too when they run.
+  test-always:
+    name: guard, ratchet and cross-package tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # Some cli files in the set are e2e suites that drive a real tmux server.
+      - name: Install tmux
+        run: sudo apt-get update && sudo apt-get install -y tmux
+
+      - uses: ./.github/actions/setup-bun
+
+      - name: Always-run tests (every package)
+        run: bun scripts/ci/always-run-tests.ts
+
   build:
     needs: [code_paths]
     if: needs.code_paths.outputs.run_build == 'true'
@@ -117,6 +150,10 @@ jobs:
       - uses: ./.github/actions/setup-bun
 
       - name: Build
+        # The web bundle outgrew V8's default heap on the runner: on 2026-10-24
+        # vite died with "JavaScript heap out of memory" (exit 134).
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
         run: bun run build
 
   typecheck:
@@ -169,7 +206,9 @@ jobs:
     needs: [code_paths]
     if: needs.code_paths.outputs.run_test_web == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The four shards below run one after another: 19.5 minutes together on
+    # 2026-10-25, when the old 20 minute cap cancelled a run whose shards all passed.
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -182,11 +221,28 @@ jobs:
         # jsdom window installed on globalThis outlives the file that made it.
         # One mount test then decides what hundreds of later files see, so a
         # test passes alone and fails in the suite depending on file order.
+        # Four shards, one process each, run one after another: bun keeps every
+        # isolated file's global alive until its process exits (a file that
+        # imports the store holds ~8 MB after a full GC), so the whole suite in
+        # one process climbed past 11 GB, stalled in memory pressure and was
+        # terminated (exit 143) mid-file. A shard ends its process and frees it.
         # SIM_OUT: where the multiplayer sim writes each run's report and
         # events (docs/architecture/sync-sim.md), uploaded below on failure.
         env:
           SIM_OUT: ${{ runner.temp }}/sim
-        run: bun test --isolate
+        run: |
+          status=0
+          for shard in 1 2 3 4; do
+            echo "test-web shard $shard/4"
+            bun test --isolate --shard=$shard/4 || status=1
+          done
+          exit $status
+
+      # The exact counts behind the perf benches (packages/web/perf/README.md).
+      # Plain bun, not bun test: the test preload stands in for the diff viewer.
+      - name: Perf budgets (web)
+        working-directory: packages/web
+        run: scripts/perf-budgets.sh
 
       - name: Upload sim artifacts
         if: failure()
@@ -221,12 +277,19 @@ jobs:
         # DAEMON_BUILD_ID_CHECK turns on the daemon build id stamp check, which
         # walks the whole daemon import closure. Off locally so the normal test
         # loop stays fast.
-        # --isolate: a fresh global per file, for the same reason the web suite
-        # has it — `mock.module` substitutions are permanent in one process and
-        # a test that passes alone then fails in the suite depending on order.
+        # --parallel: a fresh global per file (--isolate), for the same reason
+        # the web suite has it — `mock.module` substitutions are permanent in
+        # one process and a test that passes alone then fails in the suite
+        # depending on order — with the files spread over one worker per CPU.
+        # A wall-clock bound that load can stretch (a test's own timeout, a
+        # fixed wait) goes through test-helpers/machineLoad.ts, since sibling
+        # workers share the CPUs.
+        # A suite whose output stands still for 4 minutes is hung (ct-71000): the
+        # watchdog prints what each process is doing and stops it, rather than
+        # the job spending the rest of its timeout with nothing said.
         env:
           DAEMON_BUILD_ID_CHECK: "1"
-        run: bun test src/ --isolate --bail=5
+        run: bash ../../scripts/ci/quiet-watchdog.sh 240 -- bun test src/ --parallel --bail=5
 
       # The eval home (packages/evals). Its tests make no network or model
       # calls; real replays run only from ./evals on a laptop.
@@ -536,9 +599,13 @@ jobs:
           src/ccAccounts.background.test.ts
           src/ccKeychain.callers.test.ts
           src/cloud/reach.test.ts
+          src/config/managedPolicy.test.ts
+          src/daemon.liveness-terminal.e2e.test.ts
           src/daemon.process-terminal.e2e.test.ts
+          src/daemon.watchdog-supervision.test.ts
           src/desktopUpdate.test.ts
           src/disclaim.test.ts
+          src/heicImage.test.ts
           src/remote/device.async.test.ts
           src/resourceMonitor.parseEtime.test.ts
           src/resourceMonitor.test.ts
@@ -556,6 +623,7 @@ jobs:
     needs:
       - code_paths
       - ci-contract
+      - test-always
       - build
       - typecheck
       - lint
@@ -573,6 +641,7 @@ jobs:
         env:
           CODE_PATHS: ${{ needs.code_paths.result }}
           CI_CONTRACT: ${{ needs.ci-contract.result }}
+          TEST_ALWAYS: ${{ needs.test-always.result }}
           BUILD: ${{ needs.build.result }}
           BUILD_SHOULD_RUN: ${{ needs.code_paths.outputs.run_build }}
           TYPECHECK: ${{ needs.typecheck.result }}
@@ -595,14 +664,19 @@ jobs:
           TEST_ELECTRON_SHOULD_RUN: ${{ needs.code_paths.outputs.run_test_electron }}
         run: |
           failed=0
-          # The two ungated jobs: if either did not succeed, the gates below
-          # were computed by code nobody verified.
+          # The ungated jobs. If code_paths or ci-contract did not succeed, the
+          # gates below were computed by code nobody verified; test-always runs
+          # on every change because no gate can cover it.
           if [ "$CODE_PATHS" != "success" ]; then
             echo "code_paths: expected success, got $CODE_PATHS"
             failed=1
           fi
           if [ "$CI_CONTRACT" != "success" ]; then
             echo "ci-contract: expected success, got $CI_CONTRACT"
+            failed=1
+          fi
+          if [ "$TEST_ALWAYS" != "success" ]; then
+            echo "test-always: expected success, got $TEST_ALWAYS"
             failed=1
           fi
           check_job() {

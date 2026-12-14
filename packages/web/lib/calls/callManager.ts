@@ -111,6 +111,23 @@ export function bindWalkieUpgrade(fn: (roomKey: string) => boolean): void {
   walkieUpgrade = fn;
 }
 
+// Two more answers only the engine has, bound the same way. `walkieListening`:
+// is this seat a listen the walkie took so a teammate's burst could play,
+// with nobody having said or pressed anything? Such a seat is not a call, so a
+// Join pressed for another room moves the person instead of raising it.
+// `paintRemoteJoin`: in a window that forwards its join to the voice host,
+// draw the room as connecting the instant Join is pressed, before the command
+// crosses to the host and its mirror comes back.
+let walkieListening: ((roomKey: string) => boolean) | null = null;
+let paintRemoteJoin: ((roomKey: string) => void) | null = null;
+export function bindWalkieSeatHooks(hooks: {
+  listening: (roomKey: string) => boolean;
+  paintRemoteJoin: (roomKey: string) => void;
+}): void {
+  walkieListening = hooks.listening;
+  paintRemoteJoin = hooks.paintRemoteJoin;
+}
+
 function setCall(patch: Parameters<ReturnType<typeof useInboxStore.getState>["setCallState"]>[0]) {
   useInboxStore.getState().setCallState(patch);
 }
@@ -464,6 +481,9 @@ export async function joinCall(roomKey: string, opts?: JoinOpts): Promise<void> 
   // never crosses a window; it cannot reach here from a remote anyway.
   if (voiceHostElsewhere() && !opts?.micTrack) {
     const { micTrack: _t, ...rest } = opts ?? {};
+    // Local first: the press shows here before any round trip. The host's
+    // next mirror replaces this with what it actually holds.
+    if (opts?.intent === "deliberate") paintRemoteJoin?.(roomKey);
     if (await sendVoiceCommand("joinCall", [roomKey, rest])) return;
   }
   return joinCallHere(roomKey, opts);
@@ -1411,7 +1431,13 @@ export async function runCallCommand(cmd: string, args: unknown[]): Promise<void
       const roomKey = String(a[0]);
       const opts = (a[1] && typeof a[1] === "object" ? a[1] : {}) as JoinOpts;
       const call = useInboxStore.getState().call;
-      const busy = call.roomKey && call.roomKey !== roomKey && (call.phase === "connected" || call.phase === "connecting");
+      // A listen seat is not a call: nobody pressed anything to be there, so
+      // it yields to a Join for another room rather than swallowing it.
+      const busy =
+        call.roomKey &&
+        call.roomKey !== roomKey &&
+        (call.phase === "connected" || call.phase === "connecting") &&
+        !walkieListening?.(call.roomKey);
       if (opts.intent === "deliberate" && busy && !opts.walkieJoin) {
         await showCallPanel();
         return;

@@ -17,7 +17,7 @@ import {
   startBurst,
   walkieCallState,
 } from "../calls/walkie";
-import { runCallCommand } from "../calls/callManager";
+import { joinCall, runCallCommand } from "../calls/callManager";
 import { focusExistingHuddle } from "../calls/huddleWindow";
 import { deriveFaceRow, faceRowInputFrom, faceRowInputSig } from "../faces/faceRow";
 import { walkieDoorOpen } from "../calls/walkieDoor";
@@ -308,6 +308,38 @@ describe("the engine as a remote", () => {
   });
 });
 
+describe("a Join pressed in a remote window", () => {
+  it("draws the room as connecting before the host has answered", async () => {
+    // The host can take a beat: the command crosses windows, the host joins,
+    // and only then does its mirror come back. The press must show at once,
+    // in the window it was made in, on everything that reads the call.
+    const s = shell();
+    let answer: (v: boolean) => void = () => {};
+    s.bridge.voiceCommand = (cmd: string, args: unknown[]) => {
+      s.commands.push([cmd, args]);
+      return new Promise<boolean>((r) => { answer = r; });
+    };
+    s.role({ ...ROLE, voiceWindow: true });
+    applyVoiceMirror({
+      walkie: { ...getWalkieStatus(), sending: null, incoming: null, liveRoom: null },
+      call: { roomKey: null, phase: "idle", muted: true, micDenied: false, camera: false },
+    });
+    const pressed = joinCall("team:core", { intent: "deliberate" });
+    // MUTATION CHECK: drop the paint and this reads idle until the mirror.
+    expect(walkieCallState()).toMatchObject({ roomKey: "team:core", phase: "connecting" });
+    expect(faceRowInputFrom(useInboxStore.getState(), getWalkieStatus(), null, 0).call).toMatchObject({ roomKey: "team:core", phase: "connecting" });
+    answer(true);
+    await pressed;
+    expect(s.commands).toEqual([["joinCall", ["team:core", { intent: "deliberate" }]]]);
+    // The host's word replaces the paint whole.
+    applyVoiceMirror({
+      walkie: { ...getWalkieStatus(), sending: null, incoming: null, liveRoom: null },
+      call: { roomKey: "team:core", phase: "connected", muted: false, micDenied: false, camera: false },
+    });
+    expect(walkieCallState()).toMatchObject({ roomKey: "team:core", phase: "connected" });
+  });
+});
+
 describe("the host carrying a command out", () => {
   it("an unknown command is ignored rather than thrown", async () => {
     shell({ host: true });
@@ -324,5 +356,24 @@ describe("the host carrying a command out", () => {
     await runCallCommand("joinCall", ["dm:c:d", { intent: "deliberate" }]);
     expect(s.shown).toBe(1);
     expect(useInboxStore.getState().call.roomKey).toBe("dm:a:b");
+  });
+
+  it("a listen seat the walkie took is not a call: a Join elsewhere goes through", async () => {
+    // A teammate's burst seats the host to hear it. Nobody pressed anything,
+    // so a Join pressed for a huddle must move the person, not raise the
+    // listen seat's panel and do nothing else.
+    const s = shell({ host: true });
+    observeWalkie({
+      bursts: [{ messageId: "m-listen", channelId: "c", roomKey: "dm:a:b", fromUserId: "u", fromName: "Sam", createdAt: Date.now() }],
+      doorOpen: true,
+    });
+    refreshWalkie();
+    expect(getWalkieStatus().liveRoom).toMatchObject({ key: "dm:a:b", mode: "listen" });
+    useInboxStore.getState().setCallState({ roomKey: "dm:a:b", phase: "connected", muted: true });
+    await runCallCommand("joinCall", ["team:core", { intent: "deliberate" }]);
+    // MUTATION CHECK: count the listen seat as busy and the panel is shown.
+    expect(s.shown).toBe(0);
+    observeWalkie({ bursts: [], doorOpen: true });
+    refreshWalkie();
   });
 });

@@ -39,7 +39,7 @@ import { useInboxStore } from "../../store/inboxStore";
 import { roomRecordingOn } from "./roomRecordingFields";
 import { focusExistingHuddle, huddleInOtherWindow } from "./huddleWindow";
 import { CHAT_CHANNEL_STUB_PREFIX, dmOpenInFlight, newChatMessageClientId, resolveChannelStubId } from "../../store/chatSlice";
-import { bindWalkieUpgrade, getCallTiles, getRoom, joinCall, leaveCall, mediaFailureReason, setCamera, setMuted } from "./callManager";
+import { bindWalkieSeatHooks, bindWalkieUpgrade, getCallTiles, getRoom, joinCall, leaveCall, mediaFailureReason, setCamera, setMuted } from "./callManager";
 import { guestMediaOf, type GuestMedia } from "./callMedia";
 import {
   getDesktopWindowRole,
@@ -232,6 +232,13 @@ bindWalkieUpgrade((roomKey) => {
   return true;
 });
 
+// The listen seat a Join may move off, and the remote's instant paint of a
+// Join (callManager's bindWalkieSeatHooks).
+bindWalkieSeatHooks({
+  listening: (roomKey) => status.liveRoom?.key === roomKey && status.liveRoom.mode === "listen",
+  paintRemoteJoin: (roomKey) => paintRemoteJoin(roomKey),
+});
+
 function emit(patch: Partial<WalkieStatus>) {
   const next = { ...status, ...patch };
   next.canReply = !!next.incoming && !next.sending && next.unavailable === null;
@@ -290,6 +297,27 @@ export function publishVoiceMirror(): void {
       guests: guestMedia(),
     },
   });
+}
+
+/** Remote: a Join pressed here, drawn as connecting before the host hears of
+ *  it. Every surface reads the call through `walkieCallState`, so the dock,
+ *  the face row and the card all move on the press. The host's next mirror
+ *  replaces it whole with the truth. */
+function paintRemoteJoin(roomKey: string): void {
+  if (!voiceHostElsewhere()) return;
+  const prior = mirroredCall;
+  if (prior?.roomKey === roomKey && (prior.phase === "connected" || prior.phase === "connecting")) return;
+  mirroredCall = {
+    roomKey,
+    phase: "connecting",
+    muted: prior?.muted ?? true,
+    micDenied: false,
+    camera: false,
+    speaking: [],
+    cameras: [],
+    guests: [],
+  };
+  for (const cb of subscribers) cb();
 }
 
 /** The burst this window painted a bubble for, by the client id it handed the

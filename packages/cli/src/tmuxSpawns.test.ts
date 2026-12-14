@@ -151,3 +151,28 @@ test("a run late in a long lived tmux session still belongs to the agent that ma
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// 2026-11-24: a lead started three workers in one loop (`tmux new-session -s
+// jx7d8av-$a`). The variable left no literal name, so all three landed in the
+// founder's inbox as first class cards instead of nesting under the lead.
+test("a loop that names its sessions from a variable still claims each one", () => {
+  const loop = `for a in promptreview fixtrees retire3; do case $a in retire3) d=~/src/scratch/um-retire3;; esac; tmux new-session -d -s jx7d8av-$a -c $d "claude --model opus" && echo started; done`;
+  expect(tmuxSpawns(shell(loop)).map(s => s.name)).toEqual(["jx7d8av-*"]);
+  expect(tmuxSpawns(shell("tmux new -s rsch-${n} 'claude'")).map(s => s.name)).toEqual(["rsch-*"]);
+  expect(tmuxSpawns(shell("tmux new -s $a-$b"))).toEqual([]);
+  const dir = mkdtempSync(join(tmpdir(), "cast-tmux-spawns-"));
+  try {
+    const registry = new TmuxSpawnRegistry(join(dir, "spawns.json"));
+    registry.record(shell(loop), "lead");
+    const created = Math.floor(startedAt / 1000);
+    expect(registry.parentForPanes(`jx7d8av-retire3 100 ${created}`, [101, 100], startedAt + 30_000)).toBe("lead");
+    expect(registry.parentForPanes(`jx7d8av 100 ${created}`, [101, 100], startedAt + 30_000)).toBeUndefined();
+    expect(registry.parentForPanes(`other-retire3 100 ${created}`, [101, 100], startedAt + 30_000)).toBeUndefined();
+    // A literal launch of the same name is the more precise claim.
+    registry.record(shell("tmux new -s jx7d8av-retire3"), "other");
+    expect(registry.parent("jx7d8av-retire3", startedAt + 30_000)).toBe("other");
+    expect(registry.parent("jx7d8av-fixtrees", startedAt + 30_000)).toBe("lead");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

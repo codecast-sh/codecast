@@ -10,7 +10,7 @@ import { showCallPanel } from "../../lib/desktop";
 import { huddleInOtherWindow } from "../../lib/calls/huddleWindow";
 
 export interface MemberHuddle {
-  /** The word on the control: Join huddle · Huddle · Knock · Knocked. */
+  /** The word on the control: Join huddle · In huddle · Huddle · Knock · Knocked. */
   label: string;
   title: string;
   /** The knock is already at the door: a state, not a gesture. */
@@ -51,9 +51,13 @@ export function useMemberHuddle(
   // one wrong gesture, and "Join huddle" is already the way to them.
   const myCall = useFaceRowSelect(callRoomOf);
   const addTo = myCall && !inRoomKey && !elsewhere ? myCall : null;
+  // Already in their room, or on the way in: the press has landed, and the
+  // control says so the instant it does (the call paints locally on Join).
+  const together = !!inRoomKey && myCall === inRoomKey;
 
   return useMemo(() => {
     if (elsewhere) return { label: "Open huddle", title: "Show the huddle window", waiting: false, go: () => { void showCallPanel(); } };
+    if (together) return { label: "In huddle", title: `You are in this huddle with ${displayName}`, waiting: true, go: () => {} };
     if (addTo) return { label: "Add to call", title: `Ring ${displayName} into your call`, waiting: false, go: () => { void ringInto(addTo, [memberId]); } };
     const label = inRoomKey
       ? "Join huddle"
@@ -87,5 +91,5 @@ export function useMemberHuddle(
         });
     };
     return { label, title, waiting: knocked, go };
-  }, [inRoomKey, lockedRoomKey, knocked, displayName, viewerId, memberId, elsewhere, addTo]);
+  }, [inRoomKey, lockedRoomKey, knocked, displayName, viewerId, memberId, elsewhere, addTo, together]);
 }
