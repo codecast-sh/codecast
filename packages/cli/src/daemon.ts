@@ -6323,6 +6323,8 @@ async function startClaudeSdkSession(o: {
   stableEnvVars: Record<string, string>;
   launchToken: string;
   account?: string;
+  /** The machine chose `account` (cc_account_auto), so a spent account yields (ccLaunchChoice.ts). */
+  accountPinBy?: "machine";
   /** Where Claude wrote this session, when it already did (found by id, not guessed from cwd). */
   transcriptPath?: string;
   steps?: ReturnType<typeof stepTimer>;
@@ -6350,7 +6352,7 @@ async function startClaudeSdkSession(o: {
     ...(definition?.appendSystemPrompt ? { appendSystemPrompt: definition.appendSystemPrompt } : {}),
     spawnPrefix: disclaimArgv(),
   };
-  await claudeSdkBackend.start(o.conversationId, spec, o.account);
+  await claudeSdkBackend.start(o.conversationId, spec, o.account, o.accountPinBy);
   o.steps?.mark("host_init");
   await bindSdkSession(o.conversationId, o.sessionId, o.cwd);
   o.steps?.mark("bind");
@@ -6472,6 +6474,7 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
         stableEnvVars: /^[a-z0-9]+$/i.test(conversationId) ? { [STABLE_ENV_CONVERSATION_ID]: conversationId } : {},
         launchToken: launchTokenLedger().issue(`cc-claude-${conversationId.slice(-12)}`, sessionId),
         account: pin?.cc_account ?? undefined,
+        ...(pin?.cc_account_auto ? { accountPinBy: "machine" as const } : {}),
         transcriptPath: transcript?.agentType === "claude" ? transcript.path : undefined,
       });
     },
@@ -7851,7 +7854,7 @@ async function executeRemoteCommand(
         // the launch falls back to the keychain login — which the OAuth refresh
         // gate must then treat as held. Attribute what runs, not what was asked.
         const { prefix: accountPrefix, account: launchedAccount } = agentType === "claude"
-          ? launchAccountPrefix(requestedAccount, log)
+          ? launchAccountPrefix(requestedAccount, log, { pinBy: parsed.cc_account_auto === true ? "machine" : "person" })
           : { prefix: "", account: undefined };
         // Launch through the disclaim wrapper so the agent is TCC
         // self-responsible: privacy prompts name the agent (its own signed
@@ -7987,6 +7990,7 @@ async function executeRemoteCommand(
                 stableEnvVars,
                 launchToken,
                 account: requestedAccount,
+                ...(parsed.cc_account_auto === true ? { accountPinBy: "machine" as const } : {}),
                 steps: startSteps,
               });
               const resultObj: Record<string, any> = { sdk_session: assignedClaudeSessionId, agent_type: agentType, project_path: cwd };
@@ -26643,11 +26647,12 @@ export async function buildClaudeResumeCommand(a: {
   // No pin at all = the fleet store, else the launch profile after a token
   // switch, else the keychain: the same rule as a fresh launch.
   const pinnedAccount = resumePin ? resumePin.cc_account ?? undefined : convInfo?.cc_account ?? undefined;
+  const pinBy = (resumePin ? resumePin.cc_account_auto : convInfo?.cc_account_auto) ? "machine" : "person";
   // An empty prefix means the pin did not resolve to a launch file, so this
   // resume lands on the keychain login after all — and then it DOES hold the
   // credential the refresh gate protects. Attribute what happens, not what
   // was asked for.
-  const { prefix: resumeAccountPrefix, account: resumeAccount } = launchAccountPrefix(pinnedAccount, log);
+  const { prefix: resumeAccountPrefix, account: resumeAccount } = launchAccountPrefix(pinnedAccount, log, { pinBy });
   const replyStream = await replyStreamFragment("claude", getAgentArgs(config, "claude") ?? "");
   const resumeCmd = `${launchBinary("claude", { warn: log })} --resume ${resumeId}${modelFlag}${effortFlag}${extraFlags ? " " + extraFlags : ""}${replyStream}`;
   if (a.keychain) {
@@ -27714,13 +27719,14 @@ async function recoverBlankCodexForDelivery(
  *  quietly regrew sessions on the keychain login every time one lost its pane. */
 async function blankLaunchAccount(conversationId: string | undefined): Promise<{ prefix: string; account?: string }> {
   let pin: string | undefined;
+  let pinBy: "person" | "machine" = "person";
   if (conversationId && syncServiceRef) {
     const resumePin = await syncServiceRef.pinForResume(conversationId).catch(() => null);
-    pin = resumePin
-      ? resumePin.cc_account ?? undefined
-      : (await syncServiceRef.getProjectInfo(conversationId).catch(() => null))?.cc_account ?? undefined;
+    const read = resumePin ?? (await syncServiceRef.getProjectInfo(conversationId).catch(() => null));
+    pin = read?.cc_account ?? undefined;
+    if (read?.cc_account_auto) pinBy = "machine";
   }
-  return launchAccountPrefix(pin, log);
+  return launchAccountPrefix(pin, log, { pinBy });
 }
 
 /**
@@ -33260,9 +33266,9 @@ async function main(): Promise<void> {
       return [cmd, ...prefixArgs];
     },
     // A Claude account pin is Claude's; a Grok host carries only its provider keys.
-    shellPrefix: (account, agent) => agent === "grok"
+    shellPrefix: (account, agent, pinBy) => agent === "grok"
       ? providerKeySourcePrefix("grok", CONFIG_DIR)
-      : `${launchAccountPrefix(account, log).prefix}${providerKeySourcePrefix("claude", CONFIG_DIR)}`,
+      : `${launchAccountPrefix(account, log, { pinBy }).prefix}${providerKeySourcePrefix("claude", CONFIG_DIR)}`,
     activity: (convId, sessionId, a, launchToken) => {
       const spec = claudeSdkBackend?.specFor(convId);
       const cwd = spec?.cwd;
@@ -33381,7 +33387,8 @@ async function main(): Promise<void> {
     resumeAccount: async (convId, saved) => {
       // The same answer the tmux resume asks for (buildClaudeResumeCommand).
       const pin = await syncService.pinForResume(convId).catch(() => null);
-      return pin ? pin.cc_account ?? undefined : saved;
+      if (!pin) return { account: saved };
+      return { account: pin.cc_account ?? undefined, ...(pin.cc_account_auto ? { pinBy: "machine" as const } : {}) };
     },
     mayResume: async (convId, sessionId, userInitiated) => !backendSwitchHeld(convId, sessionId) && resumeAllowed(sessionId, convId, userInitiated ? { userInitiated: true } : undefined),
     resumeCwd: async (convId, sessionId, cwd) => { const placed = await resolveResumeCwdOrRefuse({ recordedCwd: cwd, conversationId: convId }); return placed ? { cwd: placed } : { refused: await refuseResumeNoLocalCheckout(sessionId, convId, cwd) }; },
