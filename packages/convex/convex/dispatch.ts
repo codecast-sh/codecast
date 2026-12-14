@@ -744,10 +744,10 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   // store paints first; a refusal throws, so the write rolls back whole and
   // the client's permanent-refusal path takes the paint back and says why.
   setSessionGoal: async (ctx, userId, [conversationId, objective, clientKey]: [string, string, string]) =>
-    performSetGoal(ctx as any, userId, conversationId, objective, clientKey),
-  pauseSessionGoal: async (ctx, userId, [conversationId]: [string]) => performGoalControl(ctx as any, userId, conversationId, "pause"),
-  resumeSessionGoal: async (ctx, userId, [conversationId]: [string]) => performGoalControl(ctx as any, userId, conversationId, "resume"),
-  clearSessionGoal: async (ctx, userId, [conversationId]: [string]) => performGoalControl(ctx as any, userId, conversationId, "clear"),
+    performSetGoal(ctx as any, userId, conversationId, objective, true, clientKey),
+  pauseSessionGoal: async (ctx, userId, [conversationId]: [string]) => performGoalControl(ctx as any, userId, conversationId, "pause", true),
+  resumeSessionGoal: async (ctx, userId, [conversationId]: [string]) => performGoalControl(ctx as any, userId, conversationId, "resume", true),
+  clearSessionGoal: async (ctx, userId, [conversationId]: [string]) => performGoalControl(ctx as any, userId, conversationId, "clear", true),
   reorderStack: async (ctx, userId, [stackId, decisionIds]: [string, string[]]) =>
     reorderStackCore(ctx, userId, stackId, decisionIds as Id<"session_decisions">[]),
   removeFromStack: async (ctx, userId, [stackId, decisionId]: [string, string]) => removeFromStackCore(ctx, userId, stackId, decisionId),
