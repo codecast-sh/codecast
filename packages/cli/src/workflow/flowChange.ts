@@ -7,12 +7,14 @@
 // fetched upstream, so every stage tests the change on what it would land on.
 //
 // Every file the session wrote goes in. A file another session also changed
-// goes in with only this session's lines when every writer's edits replay onto
-// the committed file and together account for it (ownLines.ts); otherwise it
+// goes in with only this session's lines when its own edits replay and the
+// other writers' lines can be told apart from them (ownLines.ts); otherwise it
 // goes in whole, carrying the other session's lines too, and the change names
 // it as shared with why. Dropping a file the session wrote would run the flow
 // on part of its change, which is worse than carrying a neighbour's edit the
-// change names.
+// change names. A file whose last commit came after the session's edits (another
+// change landed on it) is still the session's when those edits replay onto it
+// and are still uncommitted.
 //
 // A checkout's change (`cast flow run --checkout`) is the whole shared tree's
 // uncommitted pass, cut the way `cast ship checkout` plans one: a commit per
@@ -52,12 +54,16 @@ export function sessionMatches(s: Pick<SessionEdits, "conversationId" | "session
 
 const idOf = (s: SessionEdits) => s.conversationId?.slice(0, 7) ?? s.sessionId.slice(0, 8);
 
-/** Each path's last commit time on HEAD (ms); a path no commit holds is absent. */
-async function lastCommitTimes(root: string, paths: string[]): Promise<Map<string, number>> {
-  const out = new Map<string, number>();
+/** How many of a file's last commits a writer's edits are replayed from (ownLines.ts replayWriter). */
+const REPLAY_WINDOWS = 3;
+
+/** Each path's last commit times on HEAD (ms), oldest first, up to REPLAY_WINDOWS; a path no commit holds is absent. */
+async function lastCommitTimes(root: string, paths: string[]): Promise<Map<string, number[]>> {
+  const out = new Map<string, number[]>();
   for (const p of paths) {
-    const t = Number(await git(root, ["log", "-1", "--format=%ct", "HEAD", "--", p]).catch(() => ""));
-    if (t) out.set(p, t * 1000);
+    const times = (await git(root, ["log", `-${REPLAY_WINDOWS}`, "--format=%ct", "HEAD", "--", p]).catch(() => ""))
+      .split("\n").map(Number).filter(Boolean).map((t) => t * 1000).sort((a, b) => a - b);
+    if (times.length) out.set(p, times);
   }
   return out;
 }

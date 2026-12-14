@@ -12,6 +12,8 @@ import { DoubtChip } from "../line/DoubtChip";
 import { formatTimeAgo } from "../../lib/messageNavigator";
 import { AppLoader } from "../AppLoader";
 import { DecisionAnswerControls } from "./DecisionAnswerControls";
+import { SnoozeDecision } from "./SnoozeDecision";
+import { canSnoozeDecision } from "../../lib/decisionQueue";
 import { RunFallbackLine } from "./RunFallbackLine";
 import { DecisionOptionList, RecommendedMark } from "./DecisionOptionList";
 import { DecisionDiscussion } from "./DecisionDiscussion";
@@ -120,6 +122,8 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
               </span>
             )}
             <span>{!outcome && !banner && !(priorityCard && !pending) && "· "}asked {formatTimeAgo(decision.created_at, now)}</span>
+            {/* Out of the viewer's queue for a while, or back now; a snoozed one says when it wakes. */}
+            {canSnoozeDecision(decision, meId) && <><span>·</span><SnoozeDecision decision={decision} keys={!priorityCard} /></>}
             {decision.resolved_at && !outcome && !banner && <span>· resolved {formatTimeAgo(decision.resolved_at, now)}</span>}
             {/* A line card answered Ship: the deploy that put its fix live (deploys.md). */}
             {decision.workflow_run_id && decision.status === "answered" && <DeployedIn taskId={decision.task_id} />}

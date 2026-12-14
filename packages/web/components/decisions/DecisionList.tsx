@@ -1,13 +1,13 @@
 "use client";
 // The Decisions list, as the task list works: tabs (Mine, Team, Unassigned,
-// Escalated, Answered), filters with saved views, a grouping and a second one
+// Escalated, Snoozed while anything is, Answered), filters with saved views, a grouping and a second one
 // under it, a sort, a peek beside the list, and a selection the command
 // palette acts on (assign, answer, dismiss, pass with a note, escalate). The
 // Decisions page renders it whole; Flows' For you renders the same list with
 // its rows narrowed to the flows' decisions, so both say the same owner,
 // group and order for every decision.
 import { useCallback, useMemo, type ReactNode } from "react";
-import { ArrowUpRight, CircleDot, Clock, FolderKanban, Inbox, Shapes, Tag, UserRound, Workflow } from "lucide-react";
+import { AlarmClock, ArrowUpRight, CircleDot, Clock, FolderKanban, Inbox, Shapes, Tag, UserRound, Workflow } from "lucide-react";
 import { toast } from "sonner";
 import { GenericListView, type ItemRowState, type ListGroup, type ListTab } from "../GenericListView";
 import { useInboxStore, type SessionDecisionItem } from "../../store/inboxStore";
@@ -24,7 +24,7 @@ import { DecisionListRow, type DecisionRowCtx } from "./DecisionListRow";
 import { publishDecisionOrder } from "../../lib/decisions/decisionSet";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 
-const TAB_ICON: Record<DecisionTab, any> = { mine: UserRound, team: Inbox, unassigned: UserRound, escalated: ArrowUpRight, answered: Clock };
+const TAB_ICON: Record<DecisionTab, any> = { mine: UserRound, team: Inbox, unassigned: UserRound, escalated: ArrowUpRight, snoozed: AlarmClock, answered: Clock };
 const AXIS_ICON: Record<DecisionAxis, ReactNode> = {
   owner: <UserRound className="w-3 h-3" />, area: <FolderKanban className="w-3 h-3" />, kind: <Shapes className="w-3 h-3" />,
   source: <Workflow className="w-3 h-3" />, category: <Tag className="w-3 h-3" />,
@@ -66,7 +66,7 @@ export type DecisionListProps = {
 /** A priority card is acted on only through the card (isPriorityCard): it never joins a selection, so no bulk verb reaches it. */
 const selectableDecision = (d: SessionDecisionItem) => !isPriorityCard(d);
 
-export function DecisionList({ title, page, state, rows, tabs = ["mine", "team", "unassigned", "escalated", "answered"], hideAxes = [], routeOf, renderPreview, activeItemId, savedViews, headerExtra, displayExtra, customContent, emptyMessage, compact, publishOrder }: DecisionListProps) {
+export function DecisionList({ title, page, state, rows, tabs = ["mine", "team", "unassigned", "escalated", "snoozed", "answered"], hideAxes = [], routeOf, renderPreview, activeItemId, savedViews, headerExtra, displayExtra, customContent, emptyMessage, compact, publishOrder }: DecisionListProps) {
   const { view, set, prefs, replace } = state;
   const now = useCoarseNow(60_000);
   const { me, people, roles, parties: owners, partyOf: ownerOf } = useDecisionParties();
@@ -85,13 +85,16 @@ export function DecisionList({ title, page, state, rows, tabs = ["mine", "team",
     }
   }, [owners, areaName]);
 
-  const source = view.tab === "mine" ? rows.mine : rows.workspace;
+  const source = view.tab === "mine" || view.tab === "snoozed" ? rows.mine : rows.workspace;
   const arranged = useMemo(() => arrangeDecisions(source, view, { me, now, label }), [source, view, me, now, label]);
   const counts = useMemo(() => {
     const ws = tabCounts(rows.workspace, me);
-    return { ...ws, mine: tabCounts(rows.mine, me).mine };
+    const own = tabCounts(rows.mine, me);
+    return { ...ws, mine: own.mine, snoozed: own.snoozed };
   }, [rows, me]);
-  const listTabs: ListTab[] = tabs.map((t) => ({ key: t, label: DECISION_TAB_LABEL[t], count: counts[t], icon: TAB_ICON[t] }));
+  // Snoozed shows only while something is snoozed (or it is the tab open), so an empty one never sits in the row.
+  const listTabs: ListTab[] = tabs.filter((t) => t !== "snoozed" || counts.snoozed > 0 || view.tab === "snoozed")
+    .map((t) => ({ key: t, label: DECISION_TAB_LABEL[t], count: counts[t], icon: TAB_ICON[t] }));
 
   const groups = useMemo<ListGroup<SessionDecisionItem>[] | null>(() => arranged.groups?.map((g) => ({
     key: g.key, label: g.label, items: g.items,
