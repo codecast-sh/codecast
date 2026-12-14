@@ -157,6 +157,8 @@ describe("its reply", () => {
     await w.land();
     const [beta] = await w.notes(w.beta);
     expect(beta).toMatchObject({ source_kind: "listener", source_line: "cl-9:1-2", wake: true });
+    // Stamped with its call, so the call's deletion reaches it (lib/deletionPlans).
+    expect(String(beta.source_transcript_id)).toBe(String(w.call));
     expect(beta.text).toContain('From the call cl-9, "Weekly sync":');
     expect(beta.text).toContain("cl-9:1 Ana: The beta is done when ten people use it every day.\ncl-9:2 Ben: Okay, ten daily users it is.");
     expect(beta.text).not.toContain("cl-9:77");

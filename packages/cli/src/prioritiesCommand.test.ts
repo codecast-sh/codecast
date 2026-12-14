@@ -212,6 +212,13 @@ describe("cast priorities on the wire", () => {
     expect(h.logs.slice(0, 2)).toEqual(["ok note on pri-3; started its session jx7pri1", "ok note on pri-3, woke its session; started its session jx7pri1"]);
   });
 
+  test("tell over the spend cap says its session starts tomorrow", async () => {
+    clearWorkspaceCache();
+    h.answer = (_p, body) => ({ short_id: body.short_id, delivered: false, session: { state: "held", until: 1 } });
+    await h.run("tell", "pri-3", "ten people");
+    expect(h.logs.at(-1)).toBe("ok note on pri-3; its session starts tomorrow: today's priority-session spend is at its cap");
+  });
+
   test("tell and done --at refuse without exact evidence of the calling session, rather than guess it from recent session files", async () => {
     clearWorkspaceCache();
     h.callingSession = undefined;

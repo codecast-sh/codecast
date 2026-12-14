@@ -16,6 +16,16 @@ export async function priorityOfOwnSession(
 }
 
 /**
+ * Whether a kill retires a session: its armed schedules and queued messages go
+ * with it. Every session but a persistent anchor, whose kill is sleep. A
+ * priority's own session is persistent yet retires: the priority replaces it
+ * on its next note, so one left armed would run beside its replacement.
+ */
+export async function killRetires(ctx: { db: any }, conv: Pick<Doc<"conversations">, "_id" | "persistent"> & Partial<Pick<Doc<"conversations">, "priority_id">>): Promise<boolean> {
+  return !conv.persistent || !!(await priorityOfOwnSession(ctx, conv));
+}
+
+/**
  * A session bound a plan (`cast plan bind`): when it is some priority's own
  * session, that plan is the priority's spine (priorities.plan_id), whose body a
  * respawn reads as its memory, when the plan is of the priority's workspace. Only a bind: the session links other plans that

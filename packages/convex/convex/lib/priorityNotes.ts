@@ -7,10 +7,10 @@ import type { Doc, Id } from "../_generated/dataModel";
 
 export type PriorityNote = Doc<"priority_notes">;
 
-/** Where a note came from. Only a session note names a conversation, and only a listener note carries its call line (e.g. `cl-280:14`). */
+/** Where a note came from. Only a session note names a conversation, and only a listener note carries its call line (e.g. `cl-280:14`) and its call. */
 export type PriorityNoteSource =
   | { kind: "session"; conversation_id: Id<"conversations"> }
-  | { kind: "listener"; call_line?: string }
+  | { kind: "listener"; call_line?: string; transcript_id?: Id<"transcripts"> }
   | { kind: "settle" };
 
 /** The longest note text and source line kept; the rest is cut. */
@@ -46,6 +46,7 @@ export async function insertPriorityNote(
     wake: args.wake,
     source_kind: source.kind,
     ...(source.kind === "session" ? { source_conversation_id: source.conversation_id } : {}),
+    ...(source.kind === "listener" && source.transcript_id ? { source_transcript_id: source.transcript_id } : {}),
     ...(source_line ? { source_line } : {}),
     created_at: args.now ?? Date.now(),
   });

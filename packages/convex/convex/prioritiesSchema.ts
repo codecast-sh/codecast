@@ -106,6 +106,8 @@ export const priorityTables = {
     pass_at: v.optional(v.number()),
     /** Its priority session (a conversation): the long-running session that owns it. Unset until one is started. */
     session_id: v.optional(v.id("conversations")),
+    /** When its person deleted its session (sessionDelete): the migration never starts it another; its next note does. Cleared when one starts. */
+    session_deleted_at: v.optional(v.number()),
     /** Its spine plan: the plan whose goal is its done condition and whose steps are its critical path. */
     plan_id: v.optional(v.id("plans")),
     /** Its done condition, one line, written by its owner or its priority session (`cast priorities set --done-when`). */
@@ -266,13 +268,17 @@ export const priorityTables = {
     source_conversation_id: v.optional(v.id("conversations")),
     source_line: v.optional(v.string()),
     source_kind: v.union(v.literal("session"), v.literal("listener"), v.literal("settle")),
+    /** The call a listener note copied its lines from: a deletion of the call reaches the note (lib/deletionPlans). */
+    source_transcript_id: v.optional(v.id("transcripts")),
     created_at: v.number(),
   })
     .index("by_priority_created", ["priority_id", "created_at"])
     // An account's deletion reaches its notes by owner (accountDelete).
     .index("by_owner_created", ["owner", "created_at"])
     // A regulated delete of a session reaches the notes it told, with the line copied from it (lib/deletionPlans).
-    .index("by_source_conversation", ["source_conversation_id"]),
+    .index("by_source_conversation", ["source_conversation_id"])
+    // A regulated delete of a call reaches the listener notes that copied its lines (lib/deletionPlans).
+    .index("by_source_transcript", ["source_transcript_id"]),
 
   // What the person told the pass about one of their priorities, in their
   // words. Every later pass in its workspace reads
