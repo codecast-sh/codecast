@@ -60,26 +60,17 @@ function trashIn(dir: string, now = Date.now()): { due: string[]; young: string[
   return found;
 }
 
-/** Delete trash siblings in `dir` that are older than the grace period. */
-export async function sweepTrash(dir: string): Promise<string[]> {
-  const swept: string[] = [];
-  for (const full of trashIn(dir).due) {
-    try {
-      await fs.promises.rm(full, { recursive: true, force: true });
-      swept.push(full);
-    } catch {
-      /* a partial sweep is retried by the next one */
-    }
-  }
-  return swept;
-}
+/** Start `file` detached; call `onMissing` when the binary is not there. */
+type SpawnDetached = (file: string, args: string[], onMissing: () => void) => void;
 
-type SpawnDetached = (file: string, args: string[]) => void;
+const isMissing = (err: unknown) => (err as NodeJS.ErrnoException)?.code === "ENOENT";
 
-function spawnDetached(file: string, args: string[]): void {
+function spawnDetached(file: string, args: string[], onMissing: () => void): void {
   const child = spawn(file, args, { detached: true, stdio: "ignore" });
-  child.on("error", () => {
-    /* a claimed tree whose rm never ran is taken again after SWEEP_RETRY_MS */
+  // A missing binary fails after spawn returns, as an error event.
+  child.on("error", (err) => {
+    if (isMissing(err)) onMissing();
+    /* any other failure: the claim is taken again after SWEEP_RETRY_MS */
   });
   child.unref();
 }
@@ -108,11 +99,16 @@ export function sweepTrashDetached(dir: string, run: SpawnDetached = spawnDetach
     claimed.push(claim);
   }
   if (!claimed.length) return claimed;
+  // Without the priority tool (Windows, a Linux with no util-linux), delete in
+  // this process instead, as sweepTrashAtLowPriority does: never let trash pile up.
+  const removePlain = () => {
+    for (const claim of claimed) void fs.promises.rm(claim, { recursive: true, force: true }).catch(() => {});
+  };
   const [cmd, args] = lowPriorityRemove(claimed);
   try {
-    run(cmd, args);
-  } catch {
-    /* retried after SWEEP_RETRY_MS */
+    run(cmd, args, removePlain);
+  } catch (err) {
+    if (isMissing(err)) removePlain();
   }
   return claimed;
 }

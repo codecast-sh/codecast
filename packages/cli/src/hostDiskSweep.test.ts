@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { sweepHostDisk } from "./hostDiskSweep.js";
 import { LANDED_REF } from "./remote/session-move.js";
-import { moveToTrash, TRASH_GRACE_MS } from "./workspace/trash.js";
+import { moveToTrash, SWEEPING_PREFIX, TRASH_GRACE_MS } from "./workspace/trash.js";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).trim();
 
@@ -106,9 +106,16 @@ test("a destroyed worktree is deleted once its grace is over, with no git probe;
   const past = new Date(Date.now() - TRASH_GRACE_MS - 60_000);
   fs.utimesSync(old, past, past);
   const fresh = destroyed("run-b");
+  // A claim an acquire's detached rm is still deleting is kept, and said so.
+  const claimed = path.join(root, `${SWEEPING_PREFIX}c1`);
+  fs.mkdirSync(claimed, { recursive: true });
   const r = await sweepHostDisk({ workDir: work, inUsePaths: [], log: () => {} });
   expect(r.released).toEqual([old]);
-  expect(r.kept).toEqual([{ path: fresh, reason: "destroyed under 5 min ago" }]);
+  expect(r.kept).toEqual(expect.arrayContaining([
+    { path: fresh, reason: "destroyed under 5 min ago" },
+    { path: claimed, reason: "an earlier sweep is deleting it" },
+  ]));
+  expect(r.kept).toHaveLength(2);
   expect([fs.existsSync(old), fs.existsSync(fresh)]).toEqual([false, true]);
 });
 

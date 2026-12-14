@@ -28,7 +28,7 @@ import * as path from "node:path";
 import { execFileAsync } from "./proc.js";
 import { LANDED_REF, MOVE_CLONE_RE } from "./remote/session-move.js";
 import { releaseSessionWorktree, type GcVerdict, type RunTreesInUse } from "./worktreeGc.js";
-import { sweepTrashAtLowPriority, TRASH_GRACE_MS, TRASH_PREFIX } from "./workspace/trash.js";
+import { SWEEPING_PREFIX, sweepTrashAtLowPriority, TRASH_GRACE_MS, TRASH_PREFIX } from "./workspace/trash.js";
 
 async function git(cwd: string, args: string[]): Promise<string> {
   const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], { encoding: "utf-8", timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
@@ -122,5 +122,10 @@ async function sweepWorktrees(repo: string, opts: SweepOpts, result: SweepResult
   const trash = await sweepTrashAtLowPriority(root);
   if (trash.swept.length) opts.log(`[DISK] deleted ${trash.swept.length} destroyed worktree(s) in ${root}`);
   result.released.push(...trash.swept);
-  result.kept.push(...trash.young.map((p) => ({ path: p, reason: `destroyed under ${TRASH_GRACE_MS / 60_000} min ago` })));
+  result.kept.push(
+    ...trash.young.map((p) => ({
+      path: p,
+      reason: path.basename(p).startsWith(SWEEPING_PREFIX) ? "an earlier sweep is deleting it" : `destroyed under ${TRASH_GRACE_MS / 60_000} min ago`,
+    })),
+  );
 }

@@ -2,7 +2,9 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { SWEEPING_PREFIX, SWEEP_RETRY_MS, TRASH_GRACE_MS, lowPriorityRemove, moveToTrash, sweepTrash, sweepTrashAtLowPriority, sweepTrashDetached } from "./trash.js";
+import { spawn } from "../proc.js";
+import { pollUntil } from "../test-helpers/pollUntil.js";
+import { SWEEPING_PREFIX, SWEEP_RETRY_MS, TRASH_GRACE_MS, lowPriorityRemove, moveToTrash, sweepTrashAtLowPriority, sweepTrashDetached } from "./trash.js";
 
 let dir: string;
 beforeEach(() => {
@@ -45,19 +47,23 @@ test("the sweep deletes trash past the grace period and nothing else", async () 
   const ancient = new Date(Date.now() - 30 * 24 * 60 * 60_000);
   fs.utimesSync(live, ancient, ancient);
 
-  expect(await sweepTrash(dir)).toEqual([]);
+  const plainRm = (_f: string, args: string[]) => {
+    for (const p of args.slice(args.indexOf("--") + 1)) fs.rmSync(p, { recursive: true, force: true });
+  };
+  expect(sweepTrashDetached(dir, plainRm)).toEqual([]);
 
   const past = new Date(Date.now() - TRASH_GRACE_MS - 60_000);
   fs.utimesSync(old, past, past);
-  expect(await sweepTrash(dir)).toEqual([old]);
+  expect(sweepTrashDetached(dir, plainRm)).toHaveLength(1);
 
   expect(fs.existsSync(old)).toBe(false);
+  expect(fs.readdirSync(dir).filter((n) => n.startsWith("_trash-"))).toEqual([path.basename(recent)]);
   expect(fs.existsSync(recent)).toBe(true);
   expect(fs.existsSync(path.join(live, "work.txt"))).toBe(true);
 });
 
 test("the sweep is quiet about a directory that does not exist", async () => {
-  expect(await sweepTrash(path.join(dir, "nope"))).toEqual([]);
+  expect(sweepTrashDetached(path.join(dir, "nope"), () => { throw new Error("nothing to spawn"); })).toEqual([]);
 });
 
 test("the low priority sweep removes due trash in one process at the lowest IO and CPU priority", async () => {
@@ -129,4 +135,22 @@ test("a detached sweep with nothing due spawns nothing", () => {
   expect(sweepTrashDetached(dir, () => { spawned = true; })).toEqual([]);
   expect(sweepTrashDetached(path.join(dir, "nope"), () => { spawned = true; })).toEqual([]);
   expect(spawned).toBe(false);
+});
+
+test("without the priority tool the detached sweep still deletes the claimed trash", async () => {
+  const old = moveToTrash(makeTree("old"));
+  age(old, TRASH_GRACE_MS + 60_000);
+  // The real spawn path, pointed at a binary that does not exist: its ENOENT arrives as an error event.
+  const missing = (_f: string, args: string[], onMissing: () => void) => {
+    const child = spawn("codecast-no-such-priority-tool", args, { detached: true, stdio: "ignore" });
+    child.on("error", (err) => (err as NodeJS.ErrnoException).code === "ENOENT" && onMissing());
+    child.unref();
+  };
+  const [claim] = sweepTrashDetached(dir, missing);
+  await pollUntil(() => !fs.existsSync(claim), "the in-process fallback deletes the claim");
+
+  const thrown = moveToTrash(makeTree("thrown"));
+  age(thrown, TRASH_GRACE_MS + 60_000);
+  const [claim2] = sweepTrashDetached(dir, () => { throw Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }); });
+  await pollUntil(() => !fs.existsSync(claim2), "a spawn that throws ENOENT falls back too");
 });

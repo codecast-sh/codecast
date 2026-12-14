@@ -9,7 +9,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { readState } from "./contract.js";
 import { acquireWorkspace, destroyWorkspace } from "./lifecycle.js";
-import { sweepTrash } from "./trash.js";
+import { sweepTrashDetached } from "./trash.js";
+import { pollUntil } from "../test-helpers/pollUntil.js";
 
 let repoRoot: string;
 let savedDir: string | undefined;
@@ -105,8 +106,8 @@ describe("cast ws destroy on a name with no workspace record", () => {
     expect(await destroyWorkspace(repoRoot, "onefix-ct-4")).toBe("unrecorded");
     const longAgo = new Date(Date.now() - 60 * 60_000);
     for (const t of trash()) fs.utimesSync(path.join(worktrees(), t), longAgo, longAgo);
-    expect(await sweepTrash(worktrees())).toHaveLength(1);
-    expect(trash()).toEqual([]);
+    expect(sweepTrashDetached(worktrees())).toHaveLength(1);
+    await pollUntil(() => trash().length === 0, "the detached rm deletes the trashed folder");
     expect(fs.readFileSync(path.join(shared, "dep.js"), "utf8")).toBe("kept");
   });
 });
