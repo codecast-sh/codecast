@@ -198,7 +198,7 @@ describe("cast priorities on the wire", () => {
       { path: "/cli/priorities/link", body: { short_id: "pri-3", ref: "ct-12", conversation_id: "s1" } },
       { path: "/cli/priorities/link", body: { short_id: "pri-3", ref: "pl-4", unlink: true, conversation_id: "s1" } },
       { path: "/cli/priorities/done", body: { short_id: "pri-3", at: new Date(2026, 11, 20).getTime(), conversation_id: "s1" } },
-      { path: "/cli/priorities/done", body: { short_id: "pri-3" } },
+      { path: "/cli/priorities/done", body: { short_id: "pri-3", conversation_id: "s1" } },
     ]);
     expect(h.logs.slice(0, 2)).toEqual(["ok note on pri-3; started its session jx7pri1", "ok note on pri-3, woke its session; started its session jx7pri1"]);
   });
@@ -210,6 +210,20 @@ describe("cast priorities on the wire", () => {
     await expect(h.run("done", "pri-3", "--at", "2026-12-20")).rejects.toThrow(/exit 1/);
     expect(h.calls).toEqual([]);
     expect(h.out()).toContain("could not tell which session this is");
+  });
+
+  test("a write any caller may make names the calling session only from exact evidence, never the recent-file guess", async () => {
+    clearWorkspaceCache();
+    h.callingSession = undefined;
+    h.answer = (p, body) => (p === "/cli/priorities/set" ? { short_id: body.short_id, done_when: body.done_when } : p === "/cli/priorities/link" ? { short_id: body.short_id, ref: body.ref, linked: true } : row({ short_id: body.short_id ?? "pri-3" }));
+    await h.run("set", "pri-3", "--done-when", "ten people use it");
+    await h.run("link", "pri-3", "ct-12");
+    await h.run("rename", "pri-3", "Grader");
+    await h.run("done", "pri-3");
+    await h.run("session", "move", "jx7abc1", "pri-3");
+    await h.run("session", "not-this", "jx7abc1");
+    expect(h.calls.every((c) => !("conversation_id" in c.body))).toBe(true);
+    expect(h.calls).toHaveLength(6);
   });
 
   test("show from a session marks the notes it was shown as read, up to the newest", async () => {
@@ -264,12 +278,12 @@ describe("cast priorities on the wire", () => {
     await h.run("correct", "3", "not", "mine");
     await h.run("correction", "delete", "c1");
     expect(h.calls).toEqual([
-      { path: "/cli/priorities/rename", body: { short_id: "pri-3", title: "Grader in prod" } },
-      { path: "/cli/priorities/done", body: { short_id: "pri-3" } },
+      { path: "/cli/priorities/rename", body: { short_id: "pri-3", title: "Grader in prod", conversation_id: "s1" } },
+      { path: "/cli/priorities/done", body: { short_id: "pri-3", conversation_id: "s1" } },
       { path: "/cli/priorities/merge", body: { short_id: "pri-3", into: "pri-4" } },
-      { path: "/cli/priorities/session-move", body: { session: "jx7abc1", short_id: "pri-3" } },
-      { path: "/cli/priorities/session-move", body: { session: "jx7abc2", short_id: "pri-3" } },
-      { path: "/cli/priorities/session-not-this", body: { session: "jx7abc1" } },
+      { path: "/cli/priorities/session-move", body: { session: "jx7abc1", short_id: "pri-3", conversation_id: "s1" } },
+      { path: "/cli/priorities/session-move", body: { session: "jx7abc2", short_id: "pri-3", conversation_id: "s1" } },
+      { path: "/cli/priorities/session-not-this", body: { session: "jx7abc1", conversation_id: "s1" } },
       { path: "/cli/priorities/correct", body: { short_id: "pri-3", text: "the grader already shipped" } },
       { path: "/cli/priorities/correct", body: { short_id: "pri-3", text: "not mine" } },
       { path: "/cli/priorities/correction-delete", body: { correction_id: "c1" } },

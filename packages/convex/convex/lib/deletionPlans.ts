@@ -115,6 +115,8 @@ function plans() {
     under("change_approvals", "by_conversation", "conversation_id"),
     // The browser tabs a session has open name their titles and URLs (browserTabs.ts).
     under("session_browser_tabs", "by_conversation", "conversation_id"),
+    // Notes it told a priority's session carry its words and a line copied from it (lib/priorityNotes).
+    under("priority_notes", "by_source_conversation", "source_conversation_id"),
     // Pages published from the session carry its content.
     { ...artifactBase, table: "artifacts", index: "by_session_conversation", field: "session_conversation_id", value: idOf },
   ];
@@ -359,6 +361,7 @@ export const LEFT_OUT: Record<string, string> = {
   users: "accounts belong to people, not to the team; retireTeam repoints their team",
   team_subscriptions: "billing records",
   user_send_daily: "per-person counts, no content",
+  permission_rules: "a person's saved approval or deny pattern, kept by person; source_conversation_id only records which session saved it",
   channel_messages: "a person's own texts with codecast's line, kept by person and number like their phone's history; conversation_id only records which session a text went to",
   user_usage_daily: "per-person counts, no content",
   user_activity_daily: "per-person counts, no content",

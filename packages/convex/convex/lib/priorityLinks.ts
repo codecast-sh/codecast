@@ -32,6 +32,7 @@ import { sessionVisibility } from "./prioritySessionVisibility";
 import { moveSessionCount } from "./prioritySessionCount";
 import { machineSession, passOn, prioritiesOn, prioritiesPossibleFor } from "./priorityPassSchedule";
 import { readerFor } from "./priorityAccess";
+import { sessionRun } from "./prioritySessionGate";
 import { rerankQueued } from "./startQueueRank";
 import { refsOf } from "./priorityRefs";
 
@@ -136,18 +137,31 @@ export async function criticalPathOf(ctx: Ctx, p: Pick<Priority, "refs" | "steps
  * (pathStatus), so the counts are always written, the first settle of one that
  * never had them included: they are the baseline the next settle compares
  * against. Returns the status change it made.
+ *
+ * A priority its session runs (lib/prioritySessionGate sessionRun: its OWNER
+ * in the rollout, never whoever moved the task, and it has its session) gets
+ * only its counts: its session judges done. When its path goes from open to
+ * complete, its session is told and woken (tellFromServer, kind settle), once
+ * per completion: a later settle of a path still complete tells nothing.
  */
-/** The finish time settleStatus moves a path-done row to, when a critical task that closed later joined it (and its status stands); else null. A done the person or its session set keeps its own time. */
-export function movedDoneAt(p: Pick<Priority, "status" | "status_set_by" | "archived" | "done_at">, path: Pick<CriticalPath, "done_at">): number | null {
-  return p.status === "done" && !heldSetBy(p.status_set_by) && !p.archived && path.done_at != null && path.done_at !== p.done_at ? path.done_at : null;
+/** The finish time settleStatus moves a path-done row to, when a critical task that closed later joined it (and its status stands); else null. A done the person or its session set, or one its session runs, keeps its own time. */
+export function movedDoneAt(p: Pick<Priority, "status" | "status_set_by" | "archived" | "done_at">, path: Pick<CriticalPath, "done_at">, opts: { sessionRun?: boolean } = {}): number | null {
+  return !opts.sessionRun && p.status === "done" && !heldSetBy(p.status_set_by) && !p.archived && path.done_at != null && path.done_at !== p.done_at ? path.done_at : null;
 }
+
+/** Every critical task done, of at least one: by the counts a settle stored, or by a path read now. */
+const completeCounts = (done: number | null | undefined, total: number | null | undefined): boolean => total != null && total > 0 && done === total;
+
+/** What a priority's session is told when its critical path completes. */
+export const PATH_COMPLETE_NOTE = "Its critical path is complete: every critical task linked to it is done. Judge whether its done condition is met.";
 
 export async function settleStatus(ctx: Ctx, priorityId: Id<"priorities">): Promise<"done" | "active" | null> {
   const p: Priority | null = await ctx.db.get(priorityId);
   if (!p || p.status === "merged") return null;
   const path = await criticalPathOf(ctx, p);
   const counts = p.critical_total == null || path.done !== (p.critical_done ?? 0) || path.total !== p.critical_total ? { critical_done: path.done, critical_total: path.total } : {};
-  const next = pathStatus(p, path);
+  const run = await sessionRun(ctx, p);
+  const next = pathStatus(p, path, { sessionRun: run });
   const now = Date.now();
   // Done by its path, a person's reopening included: the pass's again.
   if (next === "done") await ctx.db.patch(p._id, { ...counts, status: "done", status_set_by: undefined, reopened_total: undefined, done_at: path.done_at ?? now, snoozed_until: undefined, updated_at: now });
@@ -155,10 +169,14 @@ export async function settleStatus(ctx: Ctx, priorityId: Id<"priorities">): Prom
     const placed = p.person_pos != null || p.ai_rank != null;
     const ai_rank = placed ? p.ai_rank : lastPriorityKey(await activeGroup(ctx, p.user_id, p.workspace));
     await ctx.db.patch(p._id, { ...counts, status: "active", done_at: undefined, ai_rank, updated_at: now });
-  } else if (movedDoneAt(p, path) != null) {
+  } else if (movedDoneAt(p, path, { sessionRun: run }) != null) {
     // Done by its path, and a critical task that closed later joined it: it finished then.
     await ctx.db.patch(p._id, { ...counts, done_at: path.done_at, updated_at: now });
   } else if (Object.keys(counts).length) await ctx.db.patch(p._id, { ...counts, updated_at: now });
+  // The open-to-complete transition, read against the counts it last stored: one wake per completion.
+  if (run && completeCounts(path.done, path.total) && !completeCounts(p.critical_done, p.critical_total)) {
+    await (ctx as Ctx & { scheduler: any }).scheduler.runAfter(0, internal.prioritySessions.tellFromServer, { priority_id: p._id, text: PATH_COMPLETE_NOTE, wake: true, source_kind: "settle" });
+  }
   return next;
 }
 
