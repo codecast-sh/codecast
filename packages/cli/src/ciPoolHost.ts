@@ -19,6 +19,7 @@ import path from "node:path";
 import { DEFAULT_HOST_LAYOUT, parseCiConfig, type CiConfig } from "@codecast/shared/contracts/ciConfig";
 import { pushQueue } from "@codecast/shared/contracts/ciQueue";
 import { admissionRefusal, avoiding, ciSlotCount, ciSlotDir, describeReadings, heldSlots, hostReadings, sweepAvoid, type HostReadings } from "./ciRun/host.js";
+import { noEnvFileArgs } from "./castInvocation.js";
 
 export type PoolMarker = { role: "ci"; pool: string; repo: string; host: string; slots: number; mirror?: string; lanes?: Array<"linux" | "darwin">; branch?: string };
 
@@ -73,7 +74,7 @@ const git = (dir: string, args: string[], timeoutMs = 120_000) => run("git", ["-
 export function castArgv(execPath = process.execPath, script = process.argv[1]): string[] {
   if (path.basename(execPath).startsWith("bun") && script) {
     const dir = path.dirname(script);
-    for (const entry of ["index.ts", "index.js"]) if (existsSync(path.join(dir, entry))) return [execPath, path.join(dir, entry)];
+    for (const entry of ["index.ts", "index.js"]) if (existsSync(path.join(dir, entry))) return [execPath, ...noEnvFileArgs(execPath), path.join(dir, entry)];
   }
   return [execPath];
 }
