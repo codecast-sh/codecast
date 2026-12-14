@@ -516,7 +516,7 @@ describe("orgLine admission (LE6)", () => {
       test("the flow's agents are every agent station's own, with Claude for one that names none", async () => {
         const { flowAgents, missingAgentOn } = await import("./lib/linePlacement");
         expect(flowAgents(flow.nodes)).toEqual(["claude", "codex"]);
-        expect(missingAgentOn(signedOut, ["claude", "codex"])).toEqual({ agent: "codex", login: "codex login" });
+        expect(missingAgentOn(signedOut, ["claude", "codex"])).toEqual({ agent: "codex", login: "codex login --device-auth" });
         expect(missingAgentOn(signedOut, ["claude"])).toBeNull();
         // Codex Cloud refusing an API-key login says nothing about local Codex, which runs on the key.
         expect(missingAgentOn({ cloud_agent_blocks: [{ provider: "codex", kind: "key_missing", reason: "Codex there uses an API key" }] }, ["codex"])).toBeNull();
@@ -548,7 +548,7 @@ describe("orgLine admission (LE6)", () => {
         expect(await held.run()).toMatchObject({ runner_device: "h1" });
         // No line machine can take it: nothing starts, and the error says where and what is missing.
         const none = await start([laptop, host("h1", 1, signedOut), mateBox], { as: "mate" });
-        await expect(none.run()).rejects.toThrow("ct-c0 did not start: union-shared has no Codex sign-in, which line needs (`codex login` there), and no line machine can take it");
+        await expect(none.run()).rejects.toThrow("ct-c0 did not start: union-shared has no Codex sign-in, which line needs (`codex login --device-auth` there), and no line machine can take it");
         expect(none.tables.daemon_commands).toHaveLength(0);
       });
     });
