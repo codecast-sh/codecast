@@ -97,6 +97,19 @@ export function buildPollPayload(questions: PollQuestion[], sels: PollSelections
 }
 
 /**
+ * An option picked with words the person already typed on the card ("Other
+ * tools" plus which ones). The words would be lost if only the option's key
+ * went out, so both go as one prose answer; with nothing typed the pick stays
+ * the bare option.
+ */
+export function withTypedWords(sel: PollSelection, words: string | undefined): PollSelection {
+  const typed = words?.trim();
+  if (!typed) return sel;
+  const label = `${sel.label}: ${typed}`;
+  return { key: sel.key, label, text: label };
+}
+
+/**
  * A prose answer. There is no inline free-text slot in the menu, so this is the
  * decline-then-type form — the same `text` shape buildPollPayload emits when any
  * selection carries custom text. Callers must not hand-roll this object: the
