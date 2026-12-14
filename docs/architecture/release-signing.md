@@ -117,6 +117,11 @@ the pattern the Apple signing certificate follows.
 - The private PEM is the repository secret `RELEASE_MANIFEST_SIGNING_KEY`; the
   key id is `RELEASE_MANIFEST_KEY_ID`. Step 2 is live: every finalize run signs
   `latest.json`.
+- A release cut on codecast's own machines (`scripts/cut-cli-release.sh --runner
+  codecast`) reads the same key from the Codecast vault: `cli-release-manifest-signing-key`
+  holds the PEM base64 encoded to one line, which finalize's signing step decodes,
+  and `cli-release-manifest-key-id` the key id. Both were copied from the escrow on
+  2026-12-13 and checked against the pinned public key.
 - The escrow copy is in the founder's login Keychain, generic password,
   account `codecast-release`, service
   `codecast release manifest signing key cli-release-2026`. `security -w`

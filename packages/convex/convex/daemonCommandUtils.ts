@@ -190,6 +190,10 @@ export async function enqueueHibernateSession(
   if (!managed || managed.session_id !== conv.session_id || managed.user_id !== conv.user_id) {
     throw new Error("Managed session identity changed or is unavailable");
   }
+  // Parking tears down a tmux pane. An Agent SDK session has none, so its daemon
+  // could only answer no-live-pane; a run's subject parker asked that every five
+  // minutes for 12 hours per SDK subject (2026-12-13).
+  if (managed.backend === "sdk") throw new Error("Not parked: this session runs in the Agent SDK and has no pane to park");
   if (requestId !== undefined) {
     const existing = await findSessionCommandByRequest(ctx, conv.user_id, requestId);
     if (existing) {

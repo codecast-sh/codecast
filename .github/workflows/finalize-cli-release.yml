@@ -959,6 +959,12 @@ jobs:
             echo "::error::no release manifest signing key configured; clients refuse the unsigned latest.json"
             exit 1
           fi
+          # Codecast's vault holds one-line values, so it keeps the PEM base64 encoded
+          # (.codecast/release/finalize.toml); GitHub's secret is the PEM itself.
+          if [[ "$RELEASE_MANIFEST_SIGNING_KEY" != *"BEGIN"* ]]; then
+            RELEASE_MANIFEST_SIGNING_KEY=$(printf '%s' "$RELEASE_MANIFEST_SIGNING_KEY" | base64 -d)
+            export RELEASE_MANIFEST_SIGNING_KEY
+          fi
           bun platform/packages/cli-kit/release/sign-manifest.ts \
             --manifest $RUNNER_TEMP/cli-release/latest.json \
             --key-id "$RELEASE_MANIFEST_KEY_ID" \

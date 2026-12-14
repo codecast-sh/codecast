@@ -361,7 +361,15 @@ like the CLI release's latest.json `sourceCommit`).
 The targets are published per repository to `deploy_targets` (workspace key
 of the repository's team) by every line profile publish and by `cast line
 deploy targets --publish`, with the machine and checkout that published
-them: where a deploy of a `here` target runs. A change that lands
+them: where a deploy of a `here` target runs. A `here` target that names a
+`machine` (a device id or its first eight or more characters, as `cast
+machines` prints it; the CLI release names Ashot's Main Mac, the one machine
+holding its signing identity) is placed only by a publish from that machine
+(`deployTargets.ts placeTarget`). A publish from any other machine leaves it
+where it is, including a publish by an older cast that drops the key, so a
+pin is cleared only by a publish from its own machine of a file without the
+key. Until its own machine has published, a pinned target has no machine and
+nothing runs it. A change that lands
 `.codecast/line.toml`, `deploy.toml`, `workspace.toml` or a file in the
 line's own folder is republished by its run's Deploy station (`workflow/republishLanded.ts`):
 it checks out a clean detached worktree of the merged commit, runs `cast line

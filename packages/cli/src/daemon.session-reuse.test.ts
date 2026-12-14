@@ -98,19 +98,24 @@ describe("double-start fix invariants", () => {
     expect(start).toBeGreaterThan(-1);
     const body = daemonSource.slice(start, start + 6000);
     const reuseIdx = body.indexOf("findLiveTmuxForConversation");
-    const spawnIdx = body.indexOf("new-session");
+    const spawnIdx = body.indexOf("launchBlankAgentPane(");
     expect(reuseIdx).toBeGreaterThan(-1);
     // The reuse lookup must precede the new-session spawn.
     expect(reuseIdx).toBeLessThan(spawnIdx);
   });
 
-  test("the resume fallback tags its tmux with @codecast_conversation_id", () => {
-    // The blank-session-after-resume-failure path must tag the conversation so
+  test("the blank pane launcher tags its tmux, and both fallbacks use it", () => {
+    // A blank pane must be tagged with its conversation so
     // findLiveTmuxForConversation can later see it (the orphaned-oqssy1 fix).
-    const anchor = daemonSource.indexOf("[REMOTE] Started fresh session ${tmuxSession} for conversation");
-    expect(anchor).toBeGreaterThan(-1);
-    const region = daemonSource.slice(anchor - 2000, anchor);
-    expect(region).toContain('setTmuxSessionOption(tmuxSession, "@codecast_conversation_id", conversationId)');
+    const start = daemonSource.indexOf("async function launchBlankAgentPane");
+    expect(start).toBeGreaterThan(-1);
+    const body = daemonSource.slice(start, daemonSource.indexOf("\nasync function startFreshSessionForDelivery", start));
+    expect(body).toContain('setTmuxSessionOption(tmuxSession, "@codecast_conversation_id", conversationId)');
+    expect(body).toContain('setTmuxSessionOption(tmuxSession, "@codecast_agent_type", agentType)');
+    expect(body).toContain("launchBinary(agentType");
+    expect(body.indexOf("opts.beforeSpawn?.()")).toBeLessThan(body.indexOf('"new-session"'));
+    const resume = daemonSource.indexOf("[REMOTE] Started fresh session ${tmuxSession} for conversation");
+    expect(daemonSource.slice(resume - 1500, resume)).toContain("await launchBlankAgentPane({ conversationId, agentType: blankAgentType");
   });
 
   test("first-message startup rechecks app-server registration while waiting", () => {
@@ -129,23 +134,37 @@ describe("double-start fix invariants", () => {
     expect(daemonSource.slice(backendStart, daemonSource.indexOf("\n  };", backendStart))).toMatch(/if \(!delivered\) \{[^}]*return tryAppServerDelivery\(\);/);
   });
 
-  test("the Claude-only delivery fallback refuses a different declared agent", () => {
+  // A grok or gemini conversation whose first message found no session was held
+  // for good: the fallback could only start Claude (ns795zd2, 470 holds over
+  // three weeks to 2026-12-12). It now starts the conversation's own agent.
+  test("the delivery fallback starts the declared agent, never another", () => {
     const start = daemonSource.indexOf("async function startFreshSessionForDelivery");
     expect(start).toBeGreaterThan(-1);
-    const body = daemonSource.slice(start, start + 5000);
-    expect(body).toContain('if (declaredAgentType !== "claude")');
-    expect(body.indexOf('if (declaredAgentType !== "claude")')).toBeLessThan(
-      body.indexOf('const tmuxSession = `cc-claude-${shortId}`'),
-    );
+    const body = daemonSource.slice(start, start + 6000);
+    const refusal = 'if (!declaredAgentType || declaredAgentType === "codex")';
+    expect(body).toContain(refusal);
+    expect(body).toContain("const agentType = declaredAgentType;");
+    expect(body).toContain("conversationId, agentType, cwd: projectPath, config,");
+    expect(body.indexOf(refusal)).toBeLessThan(body.indexOf("launchBlankAgentPane("));
+    expect(body).not.toContain('"claude", ...safeBlankArgs');
+  });
+
+  test("a declared agent whose CLI is missing holds instead of starting a bare shell", () => {
+    const start = daemonSource.indexOf("async function startFreshSessionForDelivery");
+    const body = daemonSource.slice(start, start + 6000);
+    const check = body.indexOf("!whichBin(launchBinary(agentType");
+    expect(check).toBeGreaterThan(-1);
+    expect(body.slice(check, check + 400)).toContain("throw new BlankStartHoldError(agentType");
+    expect(check).toBeLessThan(body.indexOf("launchBlankAgentPane("));
   });
 
   // A Grok role start that failed left its launch prompt pending; every pass
   // refused the Claude fallback, returned false, and retried on the failure
   // ladder with no reason shown: 461 retries over 38h (2026-11-19).
-  test("refusing a different declared agent holds the message with its reason", () => {
+  test("refusing an agent with no blank pane holds the message with its reason", () => {
     const start = daemonSource.indexOf("async function startFreshSessionForDelivery");
     const body = daemonSource.slice(start, start + 5000);
-    const refusal = body.slice(body.indexOf('if (declaredAgentType !== "claude")'));
+    const refusal = body.slice(body.indexOf('if (!declaredAgentType || declaredAgentType === "codex")'));
     expect(refusal.slice(0, refusal.indexOf("\n  }\n"))).toContain("throw new BlankStartHoldError(declaredAgentType)");
     const holdBranch = daemonSource.slice(daemonSource.indexOf("} else if (err instanceof CloudAgentHoldError"));
     expect(holdBranch.slice(0, holdBranch.indexOf("{"))).toContain("err instanceof BlankStartHoldError");
