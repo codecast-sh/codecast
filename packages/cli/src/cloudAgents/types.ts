@@ -265,8 +265,13 @@ function sentence(adapter: Pick<AnyCloudAgentAdapter, "spec">, problem: Paramete
   return cloudAgentSetupSentence(adapter.spec, problem, deviceLabel());
 }
 
-/** How soon a held message whose credentials are missing or refused is tried again: they are read on this machine, so every few seconds. */
-const CREDENTIAL_RECHECK_MS = 5_000;
+/**
+ * A held message whose credentials are missing or refused: they are read on
+ * this machine, so the first try comes soon after a sign-in. Each try is still
+ * a write to the server, so a sign-in nobody makes is asked about half as often
+ * each time, down to once a minute.
+ */
+const CREDENTIAL_RECHECK = { baseMs: 5_000, maxMs: 60_000 };
 /** A held message on a lane paused because the provider changed asks the mirror's verdict, not the provider; each try is still a write to the server, so once a minute. */
 const PAUSED_RECHECK_MS = 60_000;
 /**
@@ -297,7 +302,7 @@ interface CloudAgentSetupWaits {
 /** What one setup kind does on this machine: the shared rules (cloudAgentSetupRules) and this machine's waits, the one policy the mirror (watcher.ts), delivery (sessions.ts) and held messages read. */
 export type CloudAgentSetupPolicy = CloudAgentSetupRules & CloudAgentSetupWaits;
 
-const CREDENTIAL_WAITS: CloudAgentSetupWaits = { lane: () => 0, held: () => CREDENTIAL_RECHECK_MS };
+const CREDENTIAL_WAITS: CloudAgentSetupWaits = { lane: () => 0, held: doubling(CREDENTIAL_RECHECK) };
 const REFUSAL_WAITS: CloudAgentSetupWaits = { lane: () => 0, held: doubling(PROVIDER_RECHECK) };
 const SETUP_WAITS: Partial<Record<CloudAgentSetupKind, CloudAgentSetupWaits>> = {
   changed: { lane: () => CLOUD_AGENT_CHANGED_PROBE_MS, held: () => PAUSED_RECHECK_MS },

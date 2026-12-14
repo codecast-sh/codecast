@@ -25,9 +25,9 @@ export function provisionalTitle(...texts: Array<string | null | undefined>): { 
 }
 
 /** Names a session nobody has named yet by the first words sent into it,
- *  while nothing has synced from its agent. */
-export async function nameUntitledSession(ctx: { db: any }, conversationId: string, text: string | undefined): Promise<void> {
-  const conversation = await ctx.db.get(conversationId);
+ *  while nothing has synced from its agent. Takes the conversation row the
+ *  caller already read in this transaction. */
+export async function nameUntitledSession(ctx: { db: any }, conversation: any, text: string | undefined): Promise<void> {
   if (!conversation || conversation.title || (conversation.message_count ?? 0) > 0) return;
   const named = provisionalTitle(text);
   if ("title" in named) await ctx.db.patch(conversation._id, named);
