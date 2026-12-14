@@ -159,6 +159,9 @@ export type EntityResolution = {
   entity: any;
   /** True once the server has answered (entity may still be null = no access). */
   served: boolean;
+  /** The server answered with nothing (no access, or gone): `entity` is then
+   *  only the local store's copy, which may be stale. */
+  denied: boolean;
   status: string | undefined;
   /** What the reference is CALLED — title, else short id, else type name. */
   label: string;
@@ -388,5 +391,5 @@ export function useEntityResolution(rawRef: string, typeProp?: EntityType): Enti
   const routeId = isRepoObject && type ? repoObjectRefOf(type, entity, 40) ?? rawId : callRef ? callRefId(entity?._id ?? callRef.call, callRef.turns, callRef.at_ms) : changeRef ? proposalChangeRefId(entity?.short_id ?? changeRef.proposal, changeRef.seq) : replayRef ? rawId.toLowerCase() : type === "person" ? (entity?._id ? personRefOf(entity) : rawId) : ((type === "initiative" || type === "project" || type === "role" || type === "proposal" || type === "decision" || type === "source" || type === "replay" || type === "issue" || type === "metric" || type === "deploy" || type === "flow" || type === "priority") && entity?.short_id) || (entity?._id ?? rawId);
   const href = (isSession ? sharedSessionHref(entity) : null) ?? entityRoute(type ?? "session", routeId) ?? "#";
 
-  return { rawId, type, entity, served: fixtures ? true : isRepoObject ? repoObject.ready : served !== undefined, status: entity?.status, label, fullLabel, shortLabel, href, changeSeq: changeRef?.seq };
+  return { rawId, type, entity, served: fixtures ? true : isRepoObject ? repoObject.ready : served !== undefined, denied: !fixtures && !isRepoObject && served === null, status: entity?.status, label, fullLabel, shortLabel, href, changeSeq: changeRef?.seq };
 }

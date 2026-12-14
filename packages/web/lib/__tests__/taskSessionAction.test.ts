@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { taskSessionAction, type TaskSessionRead } from "../taskSessionAction";
+import { orderTaskSessions, sessionHoldsTask, taskSessionAction, type TaskSessionRead } from "../taskSessionAction";
 
 const open = { status: "open" };
 const session = (over: Partial<TaskSessionRead>): TaskSessionRead => ({ _id: "c1", live: false, updated: 1, own: true, messages: 12, ...over });
@@ -24,5 +24,47 @@ describe("taskSessionAction", () => {
     expect(taskSessionAction({ status: "done" }, null)).toBeNull();
     expect(taskSessionAction({ status: "dropped" }, null)).toBeNull();
     expect(taskSessionAction({ status: "open", cause: { kind: "x" } }, null)).toBeNull();
+  });
+});
+
+describe("orderTaskSessions", () => {
+  test("a session the viewer cannot see neither shows nor holds the task, so Start shows", () => {
+    // The store's stale copy of a teammate's private session said "active";
+    // the probe reports it hidden, and it must not count as live.
+    const { sessions, settled } = orderTaskSessions(["c1"], { c1: session({ live: false, own: false, hidden: true }) }, null);
+    expect(settled).toBe(true);
+    expect(sessions).toEqual([]);
+    expect(taskSessionAction(open, sessions[0])).toBe("start");
+  });
+  test("waits until every session is read", () => {
+    expect(orderTaskSessions(["c1", "c2"], { c1: session({}) }, null).settled).toBe(false);
+  });
+  test("live first, then most recent", () => {
+    const { sessions } = orderTaskSessions(["a", "b", "c"], {
+      a: session({ _id: "a", updated: 3 }),
+      b: session({ _id: "b", updated: 1, live: true }),
+      c: session({ _id: "c", updated: 5 }),
+    }, null);
+    expect(sessions.map((s) => s._id)).toEqual(["b", "c", "a"]);
+  });
+  test("the session just started leads, live, before its row arrives", () => {
+    const { sessions, settled } = orderTaskSessions(["new", "a"], { a: session({ _id: "a", updated: 9 }) }, "new");
+    expect(settled).toBe(true);
+    expect(sessions[0]).toMatchObject({ _id: "new", live: true });
+    expect(taskSessionAction(open, sessions[0])).toBeNull();
+  });
+});
+
+describe("sessionHoldsTask", () => {
+  const now = Date.UTC(2026, 11, 13);
+  const day = 24 * 60 * 60 * 1000;
+  test("an active session, even asleep for days, holds the task", () => {
+    expect(sessionHoldsTask("active", now - 5 * day, now)).toBe(true);
+  });
+  test("an 'active' session untouched for months never closed: it holds nothing (ct-44280)", () => {
+    expect(sessionHoldsTask("active", now - 115 * day, now)).toBe(false);
+  });
+  test("a finished session holds nothing", () => {
+    expect(sessionHoldsTask("completed", now, now)).toBe(false);
   });
 });

@@ -18,7 +18,7 @@ import { AgentTypeIcon } from "../AgentTypeIcon";
 import { EntityIdPill } from "../EntityIdPill";
 import { RevealHostCtx } from "../../lib/revealHost";
 import { useEntityResolution } from "../../lib/entityDisplay";
-import { taskSessionAction, type TaskSessionRead } from "../../lib/taskSessionAction";
+import { orderTaskSessions, sessionHoldsTask, taskSessionAction, type TaskSessionRead } from "../../lib/taskSessionAction";
 
 function agentLabelOf(agentType: string): string {
   return AGENT_LAUNCH_OPTIONS.find((a: { convexType: string }) => a.convexType === agentType)?.label ?? "Agent";
@@ -38,18 +38,21 @@ export function SessionChip({ id }: { id: string }) {
 
 /** Reports one session as its own pill reads it, so a session this window
  *  has not cached still counts. Only once the row is in hand: an unresolved
- *  session is unknown, not finished. */
+ *  session is unknown, not finished. A session the server will not show the
+ *  viewer (a teammate's private one, a deleted one) is reported hidden: the
+ *  store's copy of it may be stale, so it says nothing about who holds the task. */
 function SessionProbe({ id, onRead }: { id: string; onRead: (read: TaskSessionRead) => void }) {
-  const { entity, status, served } = useEntityResolution(id, "session");
-  const live = status === "active";
+  const { entity, status, served, denied } = useEntityResolution(id, "session");
   const updated = entity?.updated_at ?? 0;
-  const own = !!entity?.is_own;
+  // A 30-day window needs no ticking clock: the read at render is enough.
+  const live = !denied && sessionHoldsTask(status, updated, Date.now());
+  const own = !denied && !!entity?.is_own;
   const messages = entity?.message_count ?? 0;
   const agentType: string | undefined = entity?.agent_type;
   const ready = !!entity || !!served;
   useWatchEffect(() => {
-    if (ready) onRead({ _id: id, live, updated, own, messages, agentType });
-  }, [ready, id, live, updated, own, messages, agentType, onRead]);
+    if (ready) onRead({ _id: id, live, updated, own, messages, agentType, hidden: denied });
+  }, [ready, id, live, updated, own, messages, agentType, denied, onRead]);
   return null;
 }
 
@@ -63,16 +66,13 @@ function useTaskSessionAction(task: { conversation_ids?: string[] | null; status
   const onRead = useCallback((read: TaskSessionRead) => {
     setReads((prev) => {
       const was = prev[read._id];
-      if (was && was.live === read.live && was.updated === read.updated && was.own === read.own && was.messages === read.messages && was.agentType === read.agentType) return prev;
+      if (was && was.live === read.live && was.updated === read.updated && was.own === read.own && was.messages === read.messages && was.agentType === read.agentType && was.hidden === read.hidden) return prev;
       return { ...prev, [read._id]: read };
     });
   }, []);
   const linked = (task?.conversation_ids ?? []).map(String);
   const ids = pressedId && !linked.includes(pressedId) ? [pressedId, ...linked] : linked;
-  const sessions = ids
-    .map((id): TaskSessionRead => (id === pressedId ? { ...(reads[id] ?? { _id: id, own: true, messages: 0 }), live: true, updated: Infinity } : reads[id] ?? { _id: id, live: false, updated: 0, own: false, messages: 0 }))
-    .sort((a, b) => Number(b.live) - Number(a.live) || b.updated - a.updated);
-  const settled = ids.every((id) => id === pressedId || id in reads);
+  const { sessions, settled } = orderTaskSessions(ids, reads, pressedId);
   const top = sessions[0] ?? null;
   return {
     probes: ids.map((id) => <SessionProbe key={id} id={id} onRead={onRead} />),
