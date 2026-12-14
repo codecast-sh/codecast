@@ -17,6 +17,7 @@ import {
   validateWorkspace,
 } from "./lifecycle.js";
 import { readState, setState, writeState } from "./contract.js";
+import { pollUntil } from "../test-helpers/pollUntil.js";
 
 let repoRoot: string;
 let codecastDir: string | undefined;
@@ -141,7 +142,7 @@ describe("workspace port reservations", () => {
     expect(fs.existsSync(path.join(replacement.workspace.path, "keepme.txt"))).toBe(false);
   });
 
-  test("acquire sweeps trash past its grace period and keeps fresh trash", async () => {
+  test("acquire hands trash past its grace period to a background rm and keeps fresh trash", async () => {
     const { workspace } = await acquireWorkspace(repoRoot, "sweepable", opts);
     await releaseWorkspace(repoRoot, workspace.name);
     const worktreesDir = path.join(repoRoot, ".codecast/worktrees");
@@ -154,7 +155,9 @@ describe("workspace port reservations", () => {
     const longAgo = new Date(Date.now() - 60 * 60_000);
     fs.utimesSync(path.join(worktreesDir, fresh!), longAgo, longAgo);
     await acquireWorkspace(repoRoot, "later-one", opts);
-    expect(fs.readdirSync(worktreesDir).filter((n) => n.startsWith("_trash-"))).toEqual([]);
+    // Acquire claims it at once and never waits on the bytes; a detached rm deletes them.
+    expect(fs.existsSync(path.join(worktreesDir, fresh!))).toBe(false);
+    await pollUntil(() => fs.readdirSync(worktreesDir).every((n) => !n.startsWith("_trash-")), "the detached rm deletes the claimed trash");
   });
 
   test("a failed trash rename preserves the tree and reservation for retry", async () => {

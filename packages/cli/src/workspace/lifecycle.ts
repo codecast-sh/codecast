@@ -48,7 +48,7 @@ import { portExhaustion, withoutPorts } from "./portRelease.js";
 import { MANIFEST_REL_PATH, resolveManifest } from "./resolver.js";
 import { linkSharedDirectories, unlinkSharedDirectories } from "./share.js";
 import { runSetup } from "./setup.js";
-import { moveToTrash, sweepTrash } from "./trash.js";
+import { moveToTrash, sweepTrashDetached } from "./trash.js";
 import { withWorktreeAdd } from "./worktreeAdd.js";
 import type {
   AcquireOptions,
@@ -100,7 +100,7 @@ async function acquireWorkspaceUnlocked(repoRoot: string, name: string, opts: Ac
   if (name === ROOT_WORKSPACE_NAME) {
     throw new Error(`'${ROOT_WORKSPACE_NAME}' is reserved for the main checkout — use cast ws root`);
   }
-  await sweepTrash(path.join(repoRoot, WORKTREES_DIR));
+  sweepTrashDetached(path.join(repoRoot, WORKTREES_DIR));
   const previous = readState(repoRoot, name);
   const savedInputRoot = previous?.env.CODECAST_WORKSPACE_INPUT_ROOT;
   const inputRoot = savedInputRoot ?? (opts.inputRoot ? fs.realpathSync(opts.inputRoot) : undefined);
@@ -441,7 +441,7 @@ export async function destroyWorkspace(repoRoot: string, name: string): Promise<
     if (!fs.existsSync(tree)) throw new Error(`no workspace record for '${name}', and no folder at ${tree}`);
     moveToTrash(tree);
     await execFileAsync("git", ["worktree", "prune"], { cwd: repoRoot });
-    void sweepTrash(root);
+    sweepTrashDetached(root);
     return "unrecorded";
   });
 }
@@ -494,7 +494,7 @@ async function releaseWorkspaceUnlocked(repoRoot: string, name: string): Promise
   const retiredDir = path.join(repoRoot, WORKSPACES_STATE_DIR, `_released-${randomUUID()}`);
   await withPortReservations(repoRoot, async () => fs.renameSync(stateDir, retiredDir));
   await fs.promises.rm(retiredDir, { recursive: true, force: true });
-  void sweepTrash(path.join(repoRoot, WORKTREES_DIR));
+  sweepTrashDetached(path.join(repoRoot, WORKTREES_DIR));
 }
 
 /** Idempotent re-run of setup to recover a broken workspace. */

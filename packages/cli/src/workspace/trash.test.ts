@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { TRASH_GRACE_MS, lowPriorityRemove, moveToTrash, sweepTrash, sweepTrashAtLowPriority } from "./trash.js";
+import { SWEEPING_PREFIX, SWEEP_RETRY_MS, TRASH_GRACE_MS, lowPriorityRemove, moveToTrash, sweepTrash, sweepTrashAtLowPriority, sweepTrashDetached } from "./trash.js";
 
 let dir: string;
 beforeEach(() => {
@@ -83,4 +83,50 @@ test("without the priority tool the sweep still deletes due trash", async () => 
   const missing = Object.assign(new Error("spawn ionice ENOENT"), { code: "ENOENT" });
   expect(await sweepTrashAtLowPriority(dir, async () => { throw missing; })).toEqual({ swept: [old], young: [] });
   expect(fs.existsSync(old)).toBe(false);
+});
+
+const age = (p: string, ms: number) => {
+  const past = new Date(Date.now() - ms);
+  fs.utimesSync(p, past, past);
+};
+
+test("a detached sweep claims due trash, hands it to one low-priority rm and returns without deleting", () => {
+  const old = moveToTrash(makeTree("old"));
+  age(old, TRASH_GRACE_MS + 60_000);
+  const young = moveToTrash(makeTree("young"));
+  const calls: [string, string[]][] = [];
+
+  const claimed = sweepTrashDetached(dir, (file, args) => calls.push([file, args]));
+
+  expect(claimed).toHaveLength(1);
+  expect(path.basename(claimed[0]).startsWith(SWEEPING_PREFIX)).toBe(true);
+  expect(fs.existsSync(old)).toBe(false);
+  // The caller does not wait on the bytes: the claimed tree is still on disk for the rm.
+  expect(fs.readFileSync(path.join(claimed[0], "work.txt"), "utf8")).toBe("old");
+  expect(fs.existsSync(young)).toBe(true);
+  expect(calls).toEqual([lowPriorityRemove(claimed)]);
+});
+
+test("a claim whose rm is still running is left alone; one older than the retry window is taken again", () => {
+  const old = moveToTrash(makeTree("old"));
+  age(old, TRASH_GRACE_MS + 60_000);
+  const [claim] = sweepTrashDetached(dir, () => {});
+  const calls: string[][] = [];
+
+  expect(sweepTrashDetached(dir, (_f, args) => calls.push(args))).toEqual([]);
+  expect(calls).toEqual([]);
+
+  age(claim, SWEEP_RETRY_MS + 60_000);
+  const again = sweepTrashDetached(dir, (_f, args) => calls.push(args));
+  expect(again).toHaveLength(1);
+  expect(fs.existsSync(claim)).toBe(false);
+  expect(calls).toHaveLength(1);
+});
+
+test("a detached sweep with nothing due spawns nothing", () => {
+  moveToTrash(makeTree("young"));
+  let spawned = false;
+  expect(sweepTrashDetached(dir, () => { spawned = true; })).toEqual([]);
+  expect(sweepTrashDetached(path.join(dir, "nope"), () => { spawned = true; })).toEqual([]);
+  expect(spawned).toBe(false);
 });

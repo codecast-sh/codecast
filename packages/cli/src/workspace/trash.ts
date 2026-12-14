@@ -9,6 +9,7 @@
  * operation sweeps the trash past its grace period (ct-49542).
  */
 
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -18,6 +19,11 @@ export const TRASH_PREFIX = "_trash-";
 
 /** How long a destroyed worktree stays on disk before a sweep may delete it. */
 export const TRASH_GRACE_MS = 5 * 60_000;
+
+/** Trash a detached sweep has claimed. Its rm runs on, so another sweep
+ *  leaves it alone for SWEEP_RETRY_MS and takes it again only if that rm died. */
+export const SWEEPING_PREFIX = `${TRASH_PREFIX}sweeping-`;
+export const SWEEP_RETRY_MS = 60 * 60_000;
 
 /** Rename `target` to a trash sibling and return the new path. */
 export function moveToTrash(target: string): string {
@@ -46,7 +52,8 @@ function trashIn(dir: string, now = Date.now()): { due: string[]; young: string[
     if (!entry.startsWith(TRASH_PREFIX)) continue;
     const full = path.join(dir, entry);
     try {
-      (now - fs.statSync(full).mtimeMs < TRASH_GRACE_MS ? found.young : found.due).push(full);
+      const grace = entry.startsWith(SWEEPING_PREFIX) ? SWEEP_RETRY_MS : TRASH_GRACE_MS;
+      (now - fs.statSync(full).mtimeMs < grace ? found.young : found.due).push(full);
     } catch {
       /* gone meanwhile */
     }
@@ -66,6 +73,49 @@ export async function sweepTrash(dir: string): Promise<string[]> {
     }
   }
   return swept;
+}
+
+type SpawnDetached = (file: string, args: string[]) => void;
+
+function spawnDetached(file: string, args: string[]): void {
+  const child = spawn(file, args, { detached: true, stdio: "ignore" });
+  child.on("error", () => {
+    /* a claimed tree whose rm never ran is taken again after SWEEP_RETRY_MS */
+  });
+  child.unref();
+}
+
+/**
+ * Claim the due trash in `dir` and delete it in a detached low-priority rm, so
+ * the caller never waits on it. Deleting one worktree's node_modules took over
+ * 13 minutes on a loaded Mac, and acquire used to await it before making the
+ * worktree a change flow was waiting on.
+ */
+export function sweepTrashDetached(dir: string, run: SpawnDetached = spawnDetached): string[] {
+  const claimed: string[] = [];
+  const now = new Date();
+  for (const full of trashIn(dir).due) {
+    const claim = path.join(dir, `${SWEEPING_PREFIX}${randomUUID()}`);
+    try {
+      fs.renameSync(full, claim);
+    } catch {
+      continue; // gone meanwhile, or another sweep claimed it first
+    }
+    try {
+      fs.utimesSync(claim, now, now);
+    } catch {
+      /* an unstamped claim is retried early, never late */
+    }
+    claimed.push(claim);
+  }
+  if (!claimed.length) return claimed;
+  const [cmd, args] = lowPriorityRemove(claimed);
+  try {
+    run(cmd, args);
+  } catch {
+    /* retried after SWEEP_RETRY_MS */
+  }
+  return claimed;
 }
 
 type Run = (file: string, args: string[], opts: { timeout: number }) => Promise<unknown>;
