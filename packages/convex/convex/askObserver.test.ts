@@ -7,6 +7,7 @@ import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import { CHEAP_MODEL } from "@codecast/shared/contracts/modelOptions";
 import { wireModel } from "./lib/anthropic";
+import { budgetMonth } from "@codecast/shared/contracts/modelCall";
 import {
   askFingerprint,
   OBSERVER_DAILY_PASSES,
@@ -25,6 +26,7 @@ const NOW = Date.now();
 let observerReply: unknown = { suggestions: [], handled: [] };
 let observerCalls = 0;
 let observerStatus = 200;
+let observerStop = "end_turn";
 let lastObserverBody: any = null;
 const realFetch = globalThis.fetch;
 const realKey = process.env.ANTHROPIC_API_KEY;
@@ -32,6 +34,7 @@ const realKey = process.env.ANTHROPIC_API_KEY;
 beforeEach(() => {
   observerCalls = 0;
   observerStatus = 200;
+  observerStop = "end_turn";
   lastObserverBody = null;
   observerReply = { suggestions: [], handled: [] };
   process.env.ANTHROPIC_API_KEY = "test-key";
@@ -44,7 +47,7 @@ beforeEach(() => {
       // Stay in flight long enough for a second settle to arrive.
       await new Promise((r) => setTimeout(r, 20));
       if (observerStatus !== 200) return new Response("refused", { status: observerStatus });
-      return new Response(JSON.stringify({ content: [{ type: "text", text: JSON.stringify(observerReply) }], usage: { input_tokens: 900, output_tokens: 60 }, stop_reason: "end_turn" }), { status: 200 });
+      return new Response(JSON.stringify({ content: [{ type: "text", text: JSON.stringify(observerReply) }], usage: { input_tokens: 900, output_tokens: 60 }, stop_reason: observerStop }), { status: 200 });
     }
     // No usable summary means no unrelated session-insight model call follows.
     return new Response(JSON.stringify({ content: [{ type: "text", text: "VERDICT: done\nSUMMARY: " }], usage: { input_tokens: 100, output_tokens: 5 }, stop_reason: "end_turn" }), { status: 200 });
@@ -76,9 +79,10 @@ async function setup(opts: { enabled?: boolean } = {}) {
 }
 
 type T = Awaited<ReturnType<typeof setup>>["t"];
-/** Age the last claim past the minimum interval. */
-const elapse = (t: T, conv: Id<"conversations">) => t.run(async (ctx) => ctx.db.patch(conv, { ask_observer_claimed_at: Date.now() - OBSERVER_MIN_INTERVAL_MS }));
+/** Age the last claim past the minimum interval, and any trailing run with it. */
+const elapse = (t: T, conv: Id<"conversations">) => t.run(async (ctx) => ctx.db.patch(conv, { ask_observer_claimed_at: Date.now() - OBSERVER_MIN_INTERVAL_MS, ask_observer_trailing_at: undefined }));
 const row = (t: T, conv: Id<"conversations">) => t.run(async (ctx) => (await ctx.db.get(conv))!);
+const scheduled = (t: T, name: string) => t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((j) => j.name.includes(name)));
 const as = (t: T, user: Id<"users">) => t.withIdentity({ subject: `${String(user)}|test` });
 const ASK = { question: "Confirm keeping a backup of the sessions table", evidence: ["m1"] };
 /** A session holding one open suggestion, filed by a real pass. */
@@ -284,18 +288,63 @@ describe("ask observer: after the idle summary", () => {
     expect(await suggestions(s.t, s.conv)).toHaveLength(1);
   });
 
-  test("a failed model call gives the claim back", async () => {
+  test("a failed model call that cost nothing gives the claim back", async () => {
     const s = await setup({ enabled: true });
-    observerReply = { suggestions: [{ question: "Confirm keeping a backup of the sessions table", evidence: ["m1"] }], handled: [] };
-    observerStatus = 400;
+    observerReply = { suggestions: [ASK], handled: [] };
+    // A budget with no room refuses the call before anything is sent.
+    const budget = await s.t.run(async (ctx) =>
+      ctx.db.insert("team_budgets", { workspace: `user:${s.user}`, cap_usd: 0.000001, month: budgetMonth(Date.now()), spent_usd: 0, held_usd: 0, by_purpose: { judge: 0, grouping: 0, call: 0 }, refused: 0, history: [], updated_at: NOW }),
+    );
     await settle(s.t, s.conv);
-    const conv = await s.t.run(async (ctx) => ctx.db.get(s.conv));
-    expect(conv?.ask_observer_claimed_at).toBeUndefined();
-    expect(conv?.ask_observer_last_text_at).toBeUndefined();
-    observerStatus = 200;
+    expect(observerCalls).toBe(0);
+    expect((await row(s.t, s.conv)).ask_observer_claimed_at).toBeUndefined();
+    expect((await row(s.t, s.conv)).ask_observer_last_text_at).toBeUndefined();
+    await s.t.run(async (ctx) => ctx.db.delete(budget));
+    await settle(s.t, s.conv);
+    expect(observerCalls).toBe(1);
+    expect(await suggestions(s.t, s.conv)).toHaveLength(1);
+  });
+
+  test("a paid call that comes to nothing keeps the claim, so the interval holds", async () => {
+    const s = await setup({ enabled: true });
+    observerReply = { suggestions: [ASK], handled: [] };
+    observerStop = "max_tokens";
+    await settle(s.t, s.conv);
+    expect((await row(s.t, s.conv)).ask_observer_claimed_at).toBeDefined();
+    expect((await row(s.t, s.conv)).ask_observer_last_text_at).toBeUndefined();
+    observerStop = "end_turn";
+    await settle(s.t, s.conv);
+    expect(observerCalls).toBe(1);
+    await elapse(s.t, s.conv);
     await settle(s.t, s.conv);
     expect(observerCalls).toBe(2);
     expect(await suggestions(s.t, s.conv)).toHaveLength(1);
+  });
+
+  test("settles inside the interval leave one trailing run that reads the newest text", async () => {
+    const s = await filed();
+    await addAssistantText(s.t, s.conv, "Should the cutover run tonight?", NOW - 5_000);
+    await settle(s.t, s.conv);
+    await addAssistantText(s.t, s.conv, "Also: may I rotate the staging key?", NOW - 4_000);
+    await settle(s.t, s.conv);
+    await settle(s.t, s.conv);
+    // A settle that read its input before the run was booked still claims.
+    expect(await s.t.mutation(internal.idleSummary.claimAskObserver, { conversation_id: s.conv, last_text_at: NOW - 4_000 })).toBeNull();
+    expect(observerCalls).toBe(1);
+    const jobs = await scheduled(s.t, "observeAsksTrailing");
+    expect(jobs).toHaveLength(1);
+    const conv = await row(s.t, s.conv);
+    expect(conv.ask_observer_trailing_at).toBe(conv.ask_observer_claimed_at! + OBSERVER_MIN_INTERVAL_MS);
+    expect(Math.abs(jobs[0].scheduledTime - conv.ask_observer_trailing_at!)).toBeLessThan(1_000);
+
+    await elapse(s.t, s.conv);
+    observerReply = { suggestions: [{ question: "Approve rotating the staging key", evidence: ["m5"] }], handled: [] };
+    await s.t.action(internal.modelCalls.observeAsksTrailing, { conversation_id: s.conv });
+    expect(observerCalls).toBe(2);
+    expect(lastObserverBody.messages[0].content).toContain("may I rotate the staging key");
+    expect(await suggestions(s.t, s.conv)).toHaveLength(2);
+    await s.t.action(internal.modelCalls.observeAsksTrailing, { conversation_id: s.conv });
+    expect(observerCalls).toBe(2);
   });
 
   test("a kill or a completion closes the open suggestions", async () => {

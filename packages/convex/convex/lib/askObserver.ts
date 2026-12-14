@@ -13,7 +13,6 @@
 // writes and functions.ts watches for a session's end.
 import { CHEAP_MODEL } from "@codecast/shared/contracts/modelOptions";
 import { isPriorityCard } from "@codecast/shared/contracts/priorityCard";
-import { isClosedSession } from "@codecast/shared/contracts";
 import type { Doc, Id } from "../_generated/dataModel";
 import { humanStarterUser } from "../sessionOwners";
 import { checkRateLimit, RateLimitError } from "../rateLimit";
@@ -211,13 +210,16 @@ function sessionOver(conv: Doc<"conversations">): boolean {
 }
 
 const claimedRecently = (conv: Doc<"conversations">, now: number) => now - (conv.ask_observer_claimed_at ?? 0) < OBSERVER_MIN_INTERVAL_MS;
+/** A trailing run is scheduled and has not fired yet. */
+const trailingPending = (conv: Doc<"conversations">, now: number) => (conv.ask_observer_trailing_at ?? 0) > now;
 
-/** Input for one pass, or null when opt-in, the interval or the new-text gate says no. */
+/** Input for one pass, or null when opt-in or the new-text gate says no, or a
+ *  trailing run already waits out the interval. */
 export async function askObserverInputCore(ctx: Ctx, conversationId: Id<"conversations">, readable: (m: any) => boolean, now: number): Promise<ObserverInput | null> {
   const conv: Doc<"conversations"> | null = await ctx.db.get(conversationId);
   if (!conv?.session_id || conv.is_subagent || conv.is_workflow_sub || sessionOver(conv)) return null;
   if (!(await observerOwner(ctx, conv))?.ask_observer_enabled) return null;
-  if (claimedRecently(conv, now)) return null;
+  if (claimedRecently(conv, now) && trailingPending(conv, now)) return null;
   const rows = await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conversationId)).order("desc").take(OBSERVER_SCAN_MESSAGES);
   const newestFirst = rows.filter(readable);
   const lastText = newestFirst.find((m: any) => m.role === "assistant");
@@ -232,15 +234,25 @@ export async function askObserverInputCore(ctx: Ctx, conversationId: Id<"convers
   return { conversation_id: conversationId, tail, cards, suggested, last_text_at };
 }
 
-/** Take the right to run one pass, before the model call. Returns the claim
- *  stamp, or null when another settle holds it, the watermark has moved or the
- *  owner's day is spent. */
-export async function claimObserverPassCore(ctx: Ctx, args: { conversation_id: Id<"conversations">; last_text_at: number }, now: number): Promise<number | null> {
+/** The pass is this caller's, or the caller schedules one trailing run. */
+export type ObserverClaim = { claimed_at: number } | { retry_in: number } | null;
+
+/** Take the right to run one pass, before the model call. Null when the
+ *  watermark has moved, a trailing run is already pending or the owner's day is
+ *  spent. Inside the interval the first settle with new text books the trailing
+ *  run that reads it, so the last settle of a burst is not lost. */
+export async function claimObserverPassCore(ctx: Ctx, args: { conversation_id: Id<"conversations">; last_text_at: number }, now: number): Promise<ObserverClaim> {
   const conv: Doc<"conversations"> | null = await ctx.db.get(args.conversation_id);
-  if (!conv || sessionOver(conv) || claimedRecently(conv, now)) return null;
+  if (!conv || sessionOver(conv)) return null;
   if ((conv.ask_observer_last_text_at ?? -1) >= args.last_text_at) return null;
   const owner = await observerOwner(ctx, conv);
   if (!owner?.ask_observer_enabled) return null;
+  if (claimedRecently(conv, now)) {
+    if (trailingPending(conv, now)) return null;
+    const at = conv.ask_observer_claimed_at! + OBSERVER_MIN_INTERVAL_MS;
+    await ctx.db.patch(conv._id, { ask_observer_trailing_at: at });
+    return { retry_in: at - now };
+  }
   try {
     await checkRateLimit(ctx as any, owner._id, "askObserverPass", OBSERVER_DAILY_PASSES, 1, 24 * 60 * 60_000);
   } catch (error) {
@@ -248,10 +260,10 @@ export async function claimObserverPassCore(ctx: Ctx, args: { conversation_id: I
     throw error;
   }
   await ctx.db.patch(conv._id, { ask_observer_claimed_at: now });
-  return now;
+  return { claimed_at: now };
 }
 
-/** Give back a claim whose pass never landed, so the next settle may retry. */
+/** Give back a claim that paid for nothing, so the next settle may retry. */
 export async function releaseObserverPassCore(ctx: Ctx, args: { conversation_id: Id<"conversations">; claimed_at: number }): Promise<void> {
   const conv: Doc<"conversations"> | null = await ctx.db.get(args.conversation_id);
   if (conv?.ask_observer_claimed_at === args.claimed_at) await ctx.db.patch(conv._id, { ask_observer_claimed_at: undefined });

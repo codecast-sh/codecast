@@ -394,9 +394,17 @@ export const askObserverInput = internalQuery({
   handler: async (ctx, args): Promise<ObserverInput | null> => askObserverInputCore(ctx, args.conversation_id, isSummarizableMessage, Date.now()),
 });
 
+// The claim stamp, or null. A settle inside the interval leaves one trailing
+// run behind, booked here so it is written with the stamp that dedupes it.
 export const claimAskObserver = internalMutation({
   args: { conversation_id: v.id("conversations"), last_text_at: v.number() },
-  handler: (ctx, args): Promise<number | null> => claimObserverPassCore(ctx, args, Date.now()),
+  handler: async (ctx, args): Promise<number | null> => {
+    const claim = await claimObserverPassCore(ctx, args, Date.now());
+    if (!claim) return null;
+    if ("claimed_at" in claim) return claim.claimed_at;
+    await ctx.scheduler.runAfter(claim.retry_in, internal.modelCalls.observeAsksTrailing, { conversation_id: args.conversation_id });
+    return null;
+  },
 });
 
 export const releaseAskObserver = internalMutation({
