@@ -545,7 +545,7 @@ export function formatSearchResults(result: SearchResult, options: SearchOptions
         : `${c.green}[assistant]${c.reset}`;
       if (msg.content) {
         lines.push(`  ${role} ${msg.content}`);
-        if (msg.message_id) lines.push(`  ${c.dim}↳ cast read ${truncateId(conv.id)}#${msg.message_id} -c 3${c.reset}`);
+        if (msg.message_id) lines.push(`  ${c.dim}↳ cast read ${conv.short_id ?? truncateId(conv.id)}#${msg.message_id} -c 3${c.reset}`);
       }
       lines.push("");
     }
@@ -864,7 +864,7 @@ export function formatFeedResults(result: FeedResult, options: FeedOptions = {})
   }
 
   if (result.conversations.length > 0) {
-    const firstId = truncateId(result.conversations[0].id);
+    const firstId = result.conversations[0].short_id ?? truncateId(result.conversations[0].id);
     const page = options.page ?? 1;
     lines.push(`Use: cast read ${firstId} <range>        # read messages by line range`);
     lines.push(`     cast read ${firstId} <line> --full   # expand tool calls for a message`);
@@ -1796,6 +1796,8 @@ export function formatBlameResults(result: BlameResult): string {
 
 interface ContextSession extends SessionPresence {
   id: string;
+  /** The ref that reaches this row: a longer prefix when its short id is shared. */
+  short_id?: string;
   title: string;
   project_path: string | null;
   updated_at: string;
@@ -1843,7 +1845,7 @@ export function formatContextResults(input: ContextInput): string {
 
   lines.push("## Most Relevant");
   for (const session of sessions.slice(0, 5)) {
-    const shortId = truncateId(session.id);
+    const shortId = session.short_id ?? truncateId(session.id);
     const title = session.title || "Untitled";
 
     lines.push(`[${shortId}] ${formatSessionPresence(session)} - "${title}"${session.facts ? ` ${c.dim}${session.facts}${c.reset}` : ""}`);
@@ -1875,7 +1877,7 @@ export function formatContextResults(input: ContextInput): string {
   }
 
   if (sessions.length > 0) {
-    const firstId = truncateId(sessions[0].id);
+    const firstId = sessions[0].short_id ?? truncateId(sessions[0].id);
     lines.push(`Use: cast read ${firstId} <range>      # read session messages, e.g. 12:20`);
     lines.push(`     cast read ${firstId} --ask "<q>"   # answer from the whole session, with citations`);
   }

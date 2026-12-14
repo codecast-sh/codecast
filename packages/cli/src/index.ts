@@ -13644,6 +13644,7 @@ program
             const preview = conv.matches?.[0]?.content ? conv.matches[0].content.slice(0, 100) + "..." : "";
             sessions.set(conv.id, {
               id: conv.id,
+              ...(conv.short_id ? { short_id: conv.short_id } : {}),
               title: conv.title,
               project_path: conv.project_path,
               updated_at: conv.updated_at,
