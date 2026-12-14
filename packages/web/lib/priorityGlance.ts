@@ -106,6 +106,6 @@ export function helpingOn(
 }
 
 /** View options as the page reads them (hooks/usePriorities PrioritiesViewPrefs). */
-export type ViewOptionsState = { compact: boolean; showCompleted: boolean; completedOpen: boolean };
+export type ViewOptionsState = { compact: boolean; showCompleted: boolean; completedOpen: boolean; recentOpen: boolean };
 /** Whether View options is off its default: its button's dot, on web and the phone. */
-export const viewOffDefault = (v: ViewOptionsState): boolean => v.compact || !v.showCompleted || v.completedOpen;
+export const viewOffDefault = (v: ViewOptionsState): boolean => v.compact || !v.showCompleted || v.completedOpen || !v.recentOpen; // recently completed starts open by default
