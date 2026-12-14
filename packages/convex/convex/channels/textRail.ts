@@ -8,7 +8,7 @@ import { internalMutation, mutation } from "../functions";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { HOLD_WHILE_ACTIVE_MS, MAX_MACHINE_HOLD_MS, readPresence } from "../pushRouter";
-import { ringsPhone, sessionLabel } from "../lib/decisionRing";
+import { queueRowWaits, ringsPhone, sessionLabel } from "../lib/decisionRing";
 import { decisionText } from "../lib/linqProtocol";
 import { sendTextNow, textablePhoneLink } from "../lib/textRail";
 import { verifyApiToken } from "../apiTokens";
@@ -19,7 +19,7 @@ async function decisionStillWaits(ctx: { db: any }, decisionId: Id<"session_deci
   const d = await ctx.db.get(decisionId);
   if (!d || !ringsPhone(d)) return null;
   const queued = await ctx.db.query("decision_inbox").withIndex("by_decision", (q: any) => q.eq("decision_id", d._id)).collect();
-  return queued.some((r: any) => String(r.user_id) === String(userId) && r.status === "pending") ? d : null;
+  return queued.some((r: any) => queueRowWaits(r, userId)) ? d : null;
 }
 
 export async function performTextFlush(ctx: any, messageId: Id<"channel_messages">): Promise<"sent" | "held" | "skipped" | "noop"> {
