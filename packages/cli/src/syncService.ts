@@ -18,6 +18,7 @@ import { deviceId } from "./remote/device.js";
 import { hashPath } from "./hash.js";
 import { isManagedExcludedPath, POLICY_EXCLUDED_SESSION } from "./config/managedPolicy.js";
 import { currentTranscriptDeadline } from "./workers/ingestDeadline.js";
+import { wellFormedJsonBody } from "./wireWellFormed.js";
 import type { OpenTaskReport, AgentStatus, LoopState, ReplyStreamPushResult, SessionBrowserReport, TriggerFiringSource, TriggerPrecheckResult } from "@codecast/shared/contracts";
 import { argumentValidationProblem, withoutDeliveryId } from "@codecast/shared/contracts";
 import type { DeliveryEchoLedger } from "./deliveryEchoLedger.js";
@@ -33,7 +34,8 @@ const fetchWithIngestDeadline = ((input, init) => {
   const signals = [AbortSignal.timeout(60_000)];
   if (init?.signal) signals.push(init.signal);
   if (deadline) signals.push(deadline.signal);
-  return fetch(input, { ...init, signal: AbortSignal.any(signals) });
+  const body = typeof init?.body === "string" ? wellFormedJsonBody(init.body) : init?.body;
+  return fetch(input, { ...init, body, signal: AbortSignal.any(signals) });
 }) as typeof fetch;
 
 const MAX_CONTENT_SIZE = 100_000;
@@ -164,13 +166,26 @@ export function chunkMessagesBySize<T>(
   return batches;
 }
 
+/**
+ * Whether a failed Convex call means the server rejected our credentials.
+ *
+ * Every error a function throws reaches the client wrapped in the transport's
+ * prefix: "[Request ID: X] Server Error\nUncaught Error: Authentication
+ * failed: ...". So the prefix says nothing about the cause; the thrown message
+ * after "Uncaught (Convex)Error:" does. A server error with no thrown message
+ * (an internal failure) or a transient one (OCC, timeout, network) is not an
+ * auth failure.
+ */
 function isAuthError(error: any): boolean {
-  const message = (error?.message || String(error)).toLowerCase();
+  const raw = String(error?.message || error);
+  const thrown = /Uncaught (?:Convex)?Error: ([^\n]*)/.exec(raw)?.[1];
+  if (thrown === undefined && /server error|request id:/i.test(raw)) return false;
+  const message = (thrown ?? raw).toLowerCase();
 
-  // Skip transient server errors - these are NOT auth errors
+  if (message.includes('"code":"unauthenticated"')) return true;
+
+  // Skip transient failures - these are NOT auth errors
   if (
-    message.includes("server error") ||
-    message.includes("request id:") ||
     message.includes("optimisticconcurrencycontrolfailure") ||
     message.includes("rate limit") ||
     message.includes("timeout") ||

@@ -44,7 +44,10 @@ export function resolveCastInvocation(argv: readonly string[] = process.argv, ex
     // IS the entry, and a wrong guess now fails loudly at the spawn rather than
     // silently.
     const entry = entryBesideThisModule(ext) ?? path.join(path.dirname(argv1), `main${ext}`);
-    return { cmd: argv[0], prefixArgs: [entry] };
+    // Bun loads `.env` from the working directory unless told not to, and a self-spawn runs in a checkout whose
+    // `.env` is that product's, not cast's: a stale GITHUB_TOKEN there outranked gh's own login in every deploy
+    // step (dp-5500, dp-5502). The `cast` wrapper and compiled builds already pass this; the source spawn must too.
+    return { cmd: argv[0], prefixArgs: ["--no-env-file", entry] };
   }
   if (!argv1.includes("/")) return { cmd: execPath, prefixArgs: [] };
   return { cmd: "cast", prefixArgs: [] };

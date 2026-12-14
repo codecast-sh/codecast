@@ -29,7 +29,7 @@ describe("extractReplicationUpdates", () => {
       [p("replace", ["sessions", "a", "n"], 1), p("replace", ["sessions", "a", "title"], "A")],
       state, isReplicated, isCollection,
     );
-    expect(updates).toEqual([{ key: "sessions", upserts: [state.sessions.a] }]);
+    expect(updates).toEqual([{ key: "sessions", upserts: [state.sessions.a], wrote: { a: ["n", "title"] } }]);
   });
 
   it("emits removes for record-level remove patches", () => {
@@ -95,7 +95,7 @@ describe("extractReplicationUpdates", () => {
       ],
       state, isReplicated, isCollection,
     );
-    expect(updates).toEqual([{ key: "tasks", upserts: [state.tasks.t1] }]);
+    expect(updates).toEqual([{ key: "tasks", upserts: [state.tasks.t1], wrote: { t1: ["status"] } }]);
   });
 
   it("deep nested patches resolve to the whole row", () => {
@@ -103,7 +103,7 @@ describe("extractReplicationUpdates", () => {
       [p("add", ["sessions", "b", "list", 0], "item")],
       state, isReplicated, isCollection,
     );
-    expect(updates).toEqual([{ key: "sessions", upserts: [state.sessions.b] }]);
+    expect(updates).toEqual([{ key: "sessions", upserts: [state.sessions.b], wrote: { b: ["list"] } }]);
   });
 });
 
@@ -167,5 +167,21 @@ describe("createFollowerInbox", () => {
     inbox.onUpdate(m("h1", 6));
     expect(inbox.onSnapshot({ hostId: "h1", seq: 3 })).toEqual({ action: "resync" });
     expect(inbox.synced()).toBe(false);
+  });
+});
+
+describe("tester F16: an update names the fields its write changed", () => {
+  it("a field write names its field; a whole-row write names none", () => {
+    const state = { sessions: { a: { _id: "a", title: "t", done: true }, b: { _id: "b", title: "x" } } };
+    const updates = extractReplicationUpdates(
+      [
+        { op: "replace", path: ["sessions", "a", "done"], value: true },
+        { op: "add", path: ["sessions", "b"], value: state.sessions.b },
+      ] as any,
+      state,
+      (k) => k === "sessions",
+      () => true,
+    );
+    expect(updates).toEqual([{ key: "sessions", upserts: [state.sessions.a, state.sessions.b], wrote: { a: ["done"] } }]);
   });
 });
