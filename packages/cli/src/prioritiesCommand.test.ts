@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { useCliHarness } from "./externalDataCli.testHarness.js";
 import { clearWorkspaceCache } from "./resolveWorkspace.js";
-import { formatHistory, formatPriorityDetail, formatPriorityLines, itemCritical, priorityId } from "./prioritiesCommand.js";
+import { formatHistory, formatPriorityDetail, formatPriorityLines, itemCritical, parseDoneAt, priorityId } from "./prioritiesCommand.js";
 import type { PriorityItem, PriorityRow, PrioritySessionItem, PriorityTaskItem } from "@codecast/shared/contracts/priorities";
 
 const NOW = Date.UTC(2026, 10, 24, 18);
@@ -112,6 +112,33 @@ describe("output", () => {
     ]);
   });
 
+  test("priority sessions: its owner's show adds its session, its done condition and the notes since it last looked", () => {
+    const base = { ...row({}), other_sessions: [], corrections: [], shipped_sessions: [] };
+    const lines = formatPriorityDetail({
+      ...base,
+      priority_session: { short_id: "jx7pri1", state: "dormant", host_offline: true },
+      done_when: "ten people use it weekly",
+      notes_since: [
+        { source_kind: "session", source_session: "jx7ada1", source_line: "beta is done when ten people use it", text: "ten is the bar", wake: false, created_at: NOW - 2 * HOUR },
+        { source_kind: "listener", source_line: "cl-280:14", text: "Ada said ship it", wake: true, created_at: NOW - HOUR },
+      ],
+    }, NOW);
+    expect(lines).toContain("Session: jx7pri1 dormant · host offline");
+    expect(lines).toContain("Done when: ten people use it weekly");
+    expect(lines.some((l) => l.includes("session jx7ada1: ten is the bar"))).toBe(true);
+    expect(lines).toContain('      from "beta is done when ten people use it"');
+    expect(lines.some((l) => l.includes("call cl-280:14 · woke it: Ada said ship it"))).toBe(true);
+    // A teammate, or an owner outside the rollout, is sent none of it, and sees none of it.
+    expect(formatPriorityDetail(base, NOW).some((l) => l.startsWith("Session:") || l.startsWith("Notes"))).toBe(false);
+    expect(formatPriorityDetail({ ...base, priority_session: null, notes_since: [] }, NOW).slice(-3)).toEqual(["Session: none yet", "", "No notes since you last looked."]);
+  });
+
+  test("done --at takes a date or a date and time", () => {
+    expect(parseDoneAt("2026-12-20")).toBe(new Date(2026, 11, 20).getTime());
+    expect(parseDoneAt("2026-12-20T15:00:00Z")).toBe(Date.UTC(2026, 11, 20, 15));
+    expect(() => parseDoneAt("yesterday")).toThrow("is not a date");
+  });
+
   test("ids: pri-N in any case, or a bare number", () => {
     expect(priorityId("PRI-3")).toBe("pri-3");
     expect(priorityId("3")).toBe("pri-3");
@@ -149,6 +176,31 @@ describe("cast priorities on the wire", () => {
     h.answer = (p) => (p === "/cli/teams" ? roster : { priorities: [], own_truncated: false, teammates_truncated: false, behind_by_ms: HOUR, next_pass_at: now });
     await h.run();
     expect(h.logs).toEqual(["No active priorities. cast priorities ls --all shows the rest."]);
+  });
+
+  test("tell, set, link, unlink and done --at post their words with the calling session; the server stamps the rest", async () => {
+    clearWorkspaceCache();
+    h.answer = (p, body) => (p === "/cli/priorities/tell" ? { short_id: body.short_id, delivered: !!body.wake, session: { state: "spawned", short_id: "jx7pri1" } }
+      : p === "/cli/priorities/set" ? { short_id: body.short_id, done_when: body.done_when }
+        : p === "/cli/priorities/link" ? { short_id: body.short_id, ref: body.ref, linked: true }
+          : row({ short_id: body.short_id }));
+    await h.run("tell", "pri-3", "ten", "people", "is", "the", "bar");
+    await h.run("tell", "3", "it shipped", "--wake");
+    await h.run("set", "pri-3", "--done-when", "ten people use it");
+    await h.run("link", "pri-3", "ct-12");
+    await h.run("unlink", "pri-3", "pl-4");
+    await h.run("done", "pri-3", "--at", "2026-12-20");
+    await h.run("done", "pri-3");
+    expect(h.calls).toEqual([
+      { path: "/cli/priorities/tell", body: { short_id: "pri-3", text: "ten people is the bar", conversation_id: "s1" } },
+      { path: "/cli/priorities/tell", body: { short_id: "pri-3", text: "it shipped", wake: true, conversation_id: "s1" } },
+      { path: "/cli/priorities/set", body: { short_id: "pri-3", done_when: "ten people use it", conversation_id: "s1" } },
+      { path: "/cli/priorities/link", body: { short_id: "pri-3", ref: "ct-12", conversation_id: "s1" } },
+      { path: "/cli/priorities/link", body: { short_id: "pri-3", ref: "pl-4", unlink: true, conversation_id: "s1" } },
+      { path: "/cli/priorities/done", body: { short_id: "pri-3", at: new Date(2026, 11, 20).getTime(), conversation_id: "s1" } },
+      { path: "/cli/priorities/done", body: { short_id: "pri-3" } },
+    ]);
+    expect(h.logs.slice(0, 2)).toEqual(["ok note on pri-3; started its session jx7pri1", "ok note on pri-3, woke its session; started its session jx7pri1"]);
   });
 
   test("the person's controls post what they name", async () => {

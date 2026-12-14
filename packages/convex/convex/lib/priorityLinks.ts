@@ -173,6 +173,37 @@ export async function addRefs(ctx: Ctx, priorityId: Id<"priorities">, refs: Read
   return true;
 }
 
+/** "ct-12" or "pl-3" as a link ref's kind and id, or null for anything else. */
+export function workRef(raw: string): { kind: PriorityLinkRef["kind"]; id: string } | null {
+  const id = raw.trim().toLowerCase();
+  return /^ct-\d+$/.test(id) ? { kind: "task", id } : /^pl-\d+$/.test(id) ? { kind: "plan", id } : null;
+}
+
+/**
+ * Its owner or its priority session links a task or plan of the priority's
+ * own workspace to it (`cast priorities link`), held from the pass ("person"),
+ * and its status settles. A ref already there keeps who linked it.
+ */
+export async function linkWork(ctx: Ctx, p: Priority, raw: string): Promise<{ error: string } | { linked: boolean }> {
+  const ref = workRef(raw);
+  if (!ref) return { error: `"${raw}" is not a task or plan (ct-N or pl-N)` };
+  const row: { workspace?: string } | null = ref.kind === "task" ? await taskByShortId(ctx, ref.id) : await planByShortId(ctx, ref.id);
+  if (!row || row.workspace !== p.workspace) return { error: `no ${ref.kind} ${ref.id} in ${p.short_id}'s workspace` };
+  return { linked: await addRefs(ctx, p._id, [{ ...ref, by: "person" }]) };
+}
+
+/** Take a task or plan off a priority's links (`cast priorities unlink`), and settle its status. */
+export async function unlinkWork(ctx: Ctx, p: Priority, raw: string): Promise<{ error: string } | { unlinked: true }> {
+  const ref = workRef(raw);
+  if (!ref) return { error: `"${raw}" is not a task or plan (ct-N or pl-N)` };
+  const refs = p.refs ?? [];
+  const kept = refs.filter((r) => !(r.kind === ref.kind && r.id === ref.id));
+  if (kept.length === refs.length) return { error: `${p.short_id} does not link ${ref.id}` };
+  await ctx.db.patch(p._id, { refs: kept, updated_at: Date.now() });
+  await settleStatus(ctx, p._id);
+  return { unlinked: true };
+}
+
 /** The write moves a task's critical path: its status to or from done or dropped, its priority, or its plan. */
 export function movesCriticalPath(task: { status?: string; priority?: string; plan_id?: unknown }, updates: Record<string, any>): boolean {
   const terminal = (s: string | undefined) => s === "done" || s === "dropped";
