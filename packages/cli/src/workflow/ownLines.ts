@@ -4,17 +4,20 @@
 // in a shared checkout holds both of their lines, and freezing it whole puts
 // the other session's lines in this session's change. The session's own
 // version is rebuilt from the file at the freeze's base by replaying, in
-// order, its Edit and MultiEdit calls on that file made after the file's last
-// commit. Every other session that wrote the file since is replayed the same
-// way, and the cut is used only when the frozen file is fully accounted for:
-// the session's version merged with each other writer's reproduces it exactly.
-// A line nobody's replay explains (one of the session's own from before the
-// file's last commit that the commit left out, a formatter's, a script's)
-// fails that, so it is never dropped from both changes. A writer replays only
-// as a Claude session with no Write or shell command of the file, every edit
-// landing on exactly one place, and its newest replayed edit being the newest
-// write attribution saw. Anything else keeps the whole file, as before, and
-// says why.
+// order, its Edit and MultiEdit calls on that file. Each writer replays from
+// the widest of the file's last few commits it can (replayWriter): another
+// session's change landing on the file moves its last commit past edits that
+// are still uncommitted, and a window of only the last commit lost them.
+//
+// The cut is used when every one of the session's own lines is in the frozen
+// file, and the frozen file is accounted for: the session's version merged
+// with each other writer's that replays reproduces it exactly, or, when a
+// writer that wrote it recently does not replay (a Write, a shell command, a
+// Codex session), whatever the replays leave is taken as that writer's and
+// stays in the checkout for its own change. A line nobody's replay explains
+// while every writer replays (a formatter's, a person's) keeps the whole file,
+// so it is never dropped from both changes; so do lines two sessions both
+// changed, and a session's own write of the file no replay can follow.
 import { spawnSync } from "../proc.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -149,35 +152,62 @@ export function sessionTranscripts(s: Pick<SessionEdits, "sessionId" | "conversa
 }
 
 /** A session that wrote the file: its transcripts, its newest write (attribution's), and its client. */
-export type Writer = { id: string; transcripts: string[]; lastWrite: number; client: string };
-
-/** `base` with only `w`'s edits since the file's last commit, or why they cannot be replayed. */
-function replayWriter(root: string, rel: string, base: string, since: number, w: Writer): OwnCut {
-  if (w.client !== "claude") return { ok: false, why: `${w.id} is a ${w.client} session, whose edits are not replayed` };
-  const { ops, lastSeen } = writesTo(w.transcripts, root, rel, since);
-  if (!ops.length || lastSeen < w.lastWrite) return { ok: false, why: `${w.id} wrote it in a way its transcripts do not show` };
-  const cut = replayEdits(base, ops);
-  return cut.ok ? cut : { ok: false, why: `${w.id}'s edits do not replay: ${cut.why}` };
-}
+/** `recent`: it wrote the file since the file's last commit. */
+export type Writer = { id: string; transcripts: string[]; lastWrite: number; client: string; recent: boolean };
 
 /**
- * The session's own version of `rel` (see the header): the file at `base` with only `mine`'s edits, when it and every
- * writer in `others` replay and together they account for the frozen file exactly. `since` is the file's last commit time.
+ * `base` with only `w`'s edits, or why they cannot be replayed. `windows` are commit times of the file, oldest first:
+ * the edits after the oldest are replayed, and when they do not land (some of them are in a later commit), those after
+ * the next, and so on. A window with no edits after it ends the search.
  */
-export function ownVersion(input: { root: string; rel: string; base: string | null; frozen: string | null; since: number; mine: Writer; others: Writer[] }): OwnCut {
-  const { root, rel, base, frozen, since } = input;
+function replayWriter(root: string, rel: string, base: string, windows: number[], w: Writer): OwnCut {
+  if (w.client !== "claude") return { ok: false, why: `${w.id} is a ${w.client} session, whose edits are not replayed` };
+  const { ops, lastSeen } = writesTo(w.transcripts, root, rel, windows[0] ?? 0);
+  if (!ops.length || lastSeen < w.lastWrite) return { ok: false, why: `${w.id} wrote it in a way its transcripts do not show` };
+  let failed: OwnCut = { ok: false, why: `${w.id} wrote it in a way its transcripts do not show` };
+  for (const since of windows.length ? windows : [0]) {
+    const from = ops.filter((op) => op.at > since);
+    if (!from.length) break;
+    const cut = replayEdits(base, from);
+    if (cut.ok) return cut;
+    failed = { ok: false, why: `${w.id}'s edits do not replay: ${cut.why}` };
+  }
+  return failed;
+}
+
+/** Every change `ours` makes to `base` is already in `frozen`. */
+const holds = (frozen: string, base: string, ours: string) => merge3(frozen, base, ours) === frozen;
+
+/**
+ * The session's own version of `rel` (see the header) and the writers whose lines stay out of it (`also`), or why it
+ * cannot be cut. `windows` are the file's last commit times, oldest first. A writer in `others` counts only when its
+ * replay leaves something uncommitted, or, not replaying, when it wrote the file since its last commit (`recent`).
+ */
+export function ownVersion(input: { root: string; rel: string; base: string | null; frozen: string | null; windows: number[]; mine: Writer; others: Writer[] }): (OwnCut & { ok: false }) | { ok: true; content: string; also: string[] } {
+  const { root, rel, base, frozen, windows } = input;
   if (base === null) return { ok: false, why: "the file is new" };
   if (frozen === null) return { ok: false, why: "the file is deleted" };
-  const own = replayWriter(root, rel, base, since, input.mine);
+  const own = replayWriter(root, rel, base, windows, input.mine);
   if (!own.ok) return own;
+  if (!holds(frozen, base, own.content)) return { ok: false, why: `${input.mine.id}'s lines were changed again since` };
   let all = own.content;
+  const also: string[] = [];
+  let opaque = false;
   for (const w of input.others) {
-    const theirs = replayWriter(root, rel, base, since, w);
-    if (!theirs.ok) return theirs;
+    const theirs = replayWriter(root, rel, base, windows, w);
+    if (!theirs.ok) {
+      if (w.recent) {
+        opaque = true;
+        also.push(w.id);
+      }
+      continue;
+    }
+    if (theirs.content === base) continue;
     const merged = merge3(all, base, theirs.content);
     if (merged === null) return { ok: false, why: `${w.id}'s lines touch this session's` };
     all = merged;
+    also.push(w.id);
   }
-  if (all !== frozen) return { ok: false, why: "it holds lines no session's edits since its last commit account for" };
-  return own;
+  if (all !== frozen && !opaque) return { ok: false, why: "it holds lines no session's edits account for" };
+  return { ok: true, content: own.content, also };
 }

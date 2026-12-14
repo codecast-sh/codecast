@@ -93,7 +93,7 @@ describe("a session's change runs through a flow", () => {
 
     // All five of A's files, though B wrote both.ts last; B's page and the credential stay out.
     expect(change.paths).toEqual(["docs/notes.md", "src/api.ts", "src/both.ts", "src/new-helper.ts", "src/util.ts"]);
-    expect(change.shared).toEqual([{ path: "src/both.ts", also: ["jx7bbbb"], why: "jx7bbbb's edits do not replay: an edit without a string to replace" }]);
+    expect(change.shared).toEqual([{ path: "src/both.ts", also: ["jx7bbbb"], why: "jx7aaaa's lines were changed again since" }]);
     expect(change.paths).not.toContain(".env.local");
     expect(change.session).toBe("jx7aaaa");
 
@@ -575,13 +575,13 @@ describe("a file two sessions changed", () => {
     transcript("sess-a", "jx7aaaaaaaaaaaaaaaaaaaaaaaaaaaaa", [tool(root, "Edit", { file_path: path.join(root, "src/shared.ts"), old_string: "one", new_string: "ONE" }, 90_000)]);
     transcript("sess-b", "jx7bbbbbbbbbbbbbbbbbbbbbbbbbbbbb", [tool(root, "Edit", { file_path: path.join(root, "src/shared.ts"), old_string: "ONE", new_string: "ONE!" }, 50_000)]);
     const a = await freezeSessionChange(root, "jx7aaaa", { branch: "codecast/a", worktree: "a", title: "Shout" });
-    expect(a.shared).toEqual([{ path: "src/shared.ts", also: ["jx7bbbb"], why: "jx7bbbb's edits do not replay: an edit no longer lands on one place in the committed file" }]);
+    expect(a.shared).toEqual([{ path: "src/shared.ts", also: ["jx7bbbb"], why: "jx7aaaa's lines were changed again since" }]);
     expect(git(root, "show", `${a.tip}:src/shared.ts`)).toBe("ONE!\ntwo\nthree\nfour");
   });
 
-  // The reviewer's case: a commit after the session's first edit changed another line of the file, so the replay
-  // from that commit leaves the first edit out, while the file on disk still holds it.
-  test("a line of the session's own that the file's last commit left out keeps the file whole", async () => {
+  // The reviewer's case: a commit after the session's first edit changed another line of the file. Replayed from
+  // that commit alone the first edit is lost; replayed from the commit before it, both of the session's lines are its.
+  test("a line of the session's own from before the file's last commit is still in its cut", async () => {
     const root = world();
     const lines = (...up: number[]) => Array.from({ length: 14 }, (_, i) => (up.includes(i + 1) ? `LINE${i + 1}` : `line${i + 1}`)).join("\n") + "\n";
     write(root, "src/shared.ts", lines());
