@@ -222,8 +222,12 @@ describe("cast priorities on the wire", () => {
     await h.run("done", "pri-3");
     await h.run("session", "move", "jx7abc1", "pri-3");
     await h.run("session", "not-this", "jx7abc1");
+    for (const verb of ["set-aside", "close", "restore"]) await h.run(verb, "pri-3");
+    await h.run("rank", "pri-3", "2");
+    await h.run("snooze", "pri-3", "2d");
+    await h.run("merge", "pri-3", "--into", "pri-4");
     expect(h.calls.every((c) => !("conversation_id" in c.body))).toBe(true);
-    expect(h.calls).toHaveLength(6);
+    expect(h.calls).toHaveLength(12);
   });
 
   test("show from a session marks the notes it was shown as read, up to the newest", async () => {
@@ -254,9 +258,9 @@ describe("cast priorities on the wire", () => {
     await h.run("restore", "pri-3");
     await h.run("run");
     expect(h.calls.filter((c) => c.path !== "/cli/teams")).toEqual([
-      { path: "/cli/priorities/move", body: { short_id: "pri-3", to: 2 } },
-      { path: "/cli/priorities/set-aside", body: { short_id: "pri-3" } },
-      { path: "/cli/priorities/restore", body: { short_id: "pri-3" } },
+      { path: "/cli/priorities/move", body: { short_id: "pri-3", to: 2, conversation_id: "s1" } },
+      { path: "/cli/priorities/set-aside", body: { short_id: "pri-3", conversation_id: "s1" } },
+      { path: "/cli/priorities/restore", body: { short_id: "pri-3", conversation_id: "s1" } },
       { path: "/cli/priorities/run", body: { team_id: "t1" } },
     ]);
     expect(h.logs).toEqual(["ok pri-3 now #2", "ok pri-3 set aside", "ok pri-3 active", "A pass is running."]);
@@ -280,12 +284,12 @@ describe("cast priorities on the wire", () => {
     expect(h.calls).toEqual([
       { path: "/cli/priorities/rename", body: { short_id: "pri-3", title: "Grader in prod", conversation_id: "s1" } },
       { path: "/cli/priorities/done", body: { short_id: "pri-3", conversation_id: "s1" } },
-      { path: "/cli/priorities/merge", body: { short_id: "pri-3", into: "pri-4" } },
+      { path: "/cli/priorities/merge", body: { short_id: "pri-3", into: "pri-4", conversation_id: "s1" } },
       { path: "/cli/priorities/session-move", body: { session: "jx7abc1", short_id: "pri-3", conversation_id: "s1" } },
       { path: "/cli/priorities/session-move", body: { session: "jx7abc2", short_id: "pri-3", conversation_id: "s1" } },
       { path: "/cli/priorities/session-not-this", body: { session: "jx7abc1", conversation_id: "s1" } },
-      { path: "/cli/priorities/correct", body: { short_id: "pri-3", text: "the grader already shipped" } },
-      { path: "/cli/priorities/correct", body: { short_id: "pri-3", text: "not mine" } },
+      { path: "/cli/priorities/correct", body: { short_id: "pri-3", text: "the grader already shipped", conversation_id: "s1" } },
+      { path: "/cli/priorities/correct", body: { short_id: "pri-3", text: "not mine", conversation_id: "s1" } },
       { path: "/cli/priorities/correction-delete", body: { correction_id: "c1" } },
     ]);
     expect(h.logs).toEqual([
