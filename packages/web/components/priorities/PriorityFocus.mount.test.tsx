@@ -60,6 +60,7 @@ type Props = {
   items: SectionItem[]; folded: ReadonlySet<string>; compact: boolean; active: boolean; search: boolean;
   /** The Completed timeline's entries, and which have their item list open. */
   timeline?: PriorityRow[];
+  openCompleted?: ReadonlySet<string>;
   /** A fresh openPast and models every render, as an unmemoized caller passes them. */
   unstable?: boolean;
   /** No page root (the ref not yet attached). */
@@ -88,7 +89,7 @@ function Harness(initial: Props) {
   const noRoot = React.useRef<HTMLElement | null>(null);
   renders++;
   const focus = usePriorityFocus({
-    items: p.items, folded: p.folded, compact: p.compact, models, openPast: p.unstable ? new Set<string>() : NONE, timeline, active: p.active,
+    items: p.items, folded: p.folded, compact: p.compact, models, openPast: p.unstable ? new Set<string>() : NONE, timeline, openCompleted: p.openCompleted ?? NONE, active: p.active,
     root: p.noRoot ? noRoot : root,
     onUnfold: (k) => calls.push(["unfold", k]),
     navigate: (href) => calls.push(["navigate", href]),
@@ -223,8 +224,17 @@ describe("Enter", () => {
 });
 
 describe("the Completed timeline", () => {
-  test("its entries follow the sections; what an entry left open is a stop (its plan and done critical task are not), and Enter opens one", async () => {
+  test("a folded entry is one stop: what it left open is not", async () => {
     const p = await page({ timeline: [P6] });
+    try {
+      const seen: Array<string | null> = [];
+      for (let i = 0; i < ALL_STOPS.length + 2; i++) { await press("j"); seen.push(focused); }
+      expect(seen.slice(ALL_STOPS.length)).toEqual(["row:p6", "row:p6"]);
+    } finally { await p.unmount(); }
+  });
+
+  test("its entries follow the sections; what an expanded entry left open is a stop (its plan and done critical task are not), and Enter opens one", async () => {
+    const p = await page({ timeline: [P6], openCompleted: new Set(["p6"]) });
     try {
       const seen: Array<string | null> = [];
       for (let i = 0; i < ALL_STOPS.length + 3; i++) { await press("j"); seen.push(focused); }

@@ -400,25 +400,6 @@ export function wakesLabel(at: number, now: number): string {
   return `Wakes ${date.replace(/,/g, "")}`;
 }
 
-/** Snooze's choices, each a wake time from `now` in local time: tomorrow and next Monday at 9am, two weeks and a month on. */
-export function snoozePresets(now: number): Array<{ key: string; label: string; until: number }> {
-  const at9 = (days: number) => {
-    const d = new Date(now);
-    d.setDate(d.getDate() + days);
-    d.setHours(9, 0, 0, 0);
-    return d.getTime();
-  };
-  const toMonday = ((8 - new Date(now).getDay()) % 7) || 7;
-  const month = new Date(now);
-  month.setMonth(month.getMonth() + 1);
-  return [
-    { key: "tomorrow", label: "Tomorrow", until: at9(1) },
-    { key: "monday", label: "Next Monday", until: at9(toMonday) },
-    { key: "2w", label: "In 2 weeks", until: now + 14 * 86_400_000 },
-    { key: "month", label: "Next month", until: month.getTime() },
-  ];
-}
-
 /** An item as its row paints it. */
 function itemSig(i: PriorityItem): string {
   const base = `${i.kind}.${i.id}.${i.short_id}.${i.state}.${i.last_active_at}.${i.title}`;
