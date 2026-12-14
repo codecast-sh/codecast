@@ -24,6 +24,8 @@ export type PriorityFocusOptions = {
   openPast: ReadonlySet<string>;
   /** The Completed timeline's entries in page order: stops after the sections'. */
   timeline: readonly PriorityRow[];
+  /** The timeline entries expanded, by short id: their items are stops. */
+  openCompleted: ReadonlySet<string>;
   /** The page is the active pane (useTabActive): the keys answer only then. */
   active: boolean;
   /** The page's root element: the focused element and the search box are looked up inside it. */
@@ -47,13 +49,13 @@ function releaseControl(root: HTMLElement | null) {
 const stopsSig = (stops: readonly FocusStop[]) => stops.map((s) => `${s.key} ${s.under.join(" ")}`).join("\n");
 
 export function usePriorityFocus(opts: PriorityFocusOptions): { focused: string | null } {
-  const { items, folded, compact, models, openPast, timeline } = opts;
+  const { items, folded, compact, models, openPast, timeline, openCompleted } = opts;
   const stops = useMemo(
     () => [
       ...focusStops(items, { folded, compact, itemsOf: (row) => { const m = models.get(row.short_id); return m ? m.open.map((x) => x.short_id) : []; }, openPast }),
-      ...timelineStops(timeline, { compact, itemsOf: (row) => { const m = models.get(row.short_id); return m ? timelineItems(m) : []; } }),
+      ...timelineStops(timeline, { compact, open: openCompleted, itemsOf: (row) => { const m = models.get(row.short_id); return m ? timelineItems(m) : []; } }),
     ],
-    [items, folded, compact, models, openPast, timeline],
+    [items, folded, compact, models, openPast, timeline, openCompleted],
   );
 
   // The focus and the stops it was resolved against, by content (`sig`). When

@@ -33,9 +33,14 @@ describe("tabs", () => {
     row("done", { status: "answered", holder: { kind: "user", id: "u1" }, resolved_at: NOW, escalated: { by: "u2", at: NOW, note: "n", to: ["u1"] } }),
   ];
   test("Mine is what I own and is open; Team every open one; Answered the settled ones", () => {
-    expect(tabCounts(rows, "u1")).toEqual({ mine: 2, team: 4, unassigned: 1, escalated: 1, answered: 1 });
+    expect(tabCounts(rows, "u1")).toEqual({ mine: 2, team: 4, unassigned: 1, escalated: 1, snoozed: 0, answered: 1 });
     // An answered row keeps its escalation stamp, but it is no longer escalated.
     expect(inTab(rows[4], "escalated", "u1")).toBe(false);
+  });
+  test("one I snoozed leaves Mine for Snoozed, and stays on Team; an answer ends the snooze", () => {
+    const later = row("later", { holder: { kind: "user", id: "u1" }, snoozed_until: NOW + 86_400_000 });
+    expect(tabCounts([...rows, later], "u1")).toEqual({ mine: 2, team: 5, unassigned: 1, escalated: 1, snoozed: 1, answered: 1 });
+    expect(inTab({ ...later, status: "answered" }, "snoozed", "u1")).toBe(false);
   });
 });
 
