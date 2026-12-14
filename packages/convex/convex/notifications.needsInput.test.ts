@@ -836,6 +836,9 @@ describe("needs-input digest — one alert an hour", () => {
     expect(res.count).toBe(1);
     const digest = tables.notifications.find((n: Rec) => n.type === "sessions_need_input");
     expect(digest.message).toBe("Ship the CLI needs your attention");
+    // A banner naming one session opens it, on the desktop and the phone.
+    expect(digest.conversation_id).toBe("conv3");
+    expect(tables.push_outbox.at(-1).data.conversationId).toBe("conv3");
   });
 
   test("a quiet hour spends no alert: the window closes and the next settle rings", async () => {

@@ -19,6 +19,7 @@ import { BUBBLE_HUE_VAR, BUBBLE_PRESETS, DEFAULT_BUBBLE_PRESET, isCustomBubbleCo
 import { useTheme, type VisualStyle } from "../../../components/ThemeProvider";
 import { ThemePicker } from "../../../components/theme/ThemePicker";
 import { resolveCommentsEnabled, resolveImageThumbs, resolveShowBranchPill, resolveShowCharacters } from "../../../lib/uiPrefDefaults";
+import { useDeviceMuted } from "../../../lib/deviceMute";
 import {
   SettingsField, SettingsLinkRow, SettingsOptionGroup, SettingsPanel, SettingsRow, SettingsSection,
 } from "../../../components/settings/ui";
@@ -317,12 +318,13 @@ function PrefToggleRow(t: (typeof INTERFACE_TOGGLES)[number]) {
 
 function SoundsLinkRow() {
   const soundsOn = useInboxStore((s) => s.clientState?.ui?.sounds_enabled !== false);
+  const deviceMuted = useDeviceMuted();
   return (
     <SettingsLinkRow
       icon={Volume2}
       label="Sounds"
       description="Volume and per-event sound controls"
-      value={soundsOn ? "On" : "Off"}
+      value={deviceMuted ? "Muted here" : soundsOn ? "On" : "Off"}
       onClick={() => useInboxStore.getState().openSettingsModal("sounds")}
     />
   );

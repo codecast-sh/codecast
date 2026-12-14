@@ -68,6 +68,9 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
   // answers and record. Its Accept none settles as a dismissal, which the card
   // itself records, so no closed banner says it again.
   const priorityCard = decision.priority_card;
+  // Snooze sits with Pass to and Dismiss under the answers; a page with no such row (a priority card, a form) keeps it in the header.
+  const snooze = canSnoozeDecision(decision, meId) ? <SnoozeDecision decision={decision} keys={!priorityCard} /> : null;
+  const snoozeBelow = !!snooze && !priorityCard && answerInOptions;
   const banner = priorityCard && decision.status === "dismissed" ? null : a.banner;
   // A card's cause task may carry the author's change guide; its evidence row holds it.
   useSyncTaskEvidence(a.cardTask);
@@ -122,8 +125,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
               </span>
             )}
             <span>{!outcome && !banner && !(priorityCard && !pending) && "· "}asked {formatTimeAgo(decision.created_at, now)}</span>
-            {/* Out of the viewer's queue for a while, or back now; a snoozed one says when it wakes. */}
-            {canSnoozeDecision(decision, meId) && <><span>·</span><SnoozeDecision decision={decision} keys={!priorityCard} /></>}
+            {snooze && !snoozeBelow && <><span>·</span>{snooze}</>}
             {decision.resolved_at && !outcome && !banner && <span>· resolved {formatTimeAgo(decision.resolved_at, now)}</span>}
             {/* A line card answered Ship: the deploy that put its fix live (deploys.md). */}
             {decision.workflow_run_id && decision.status === "answered" && <DeployedIn taskId={decision.task_id} />}
@@ -196,7 +198,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
         {verdictBar && decision.card && heldNote && <div className="mt-4">{heldNote}</div>}
         {verdictBar && decision.card && (
           <ChangeCardVerdictBar card={decision.card}>
-            <DecisionAnswerControls decision={decision} onAnswer={onAnswer} onDismiss={pending ? onDismiss : undefined} keys recommendation={rec} record={outcome?.pill} />
+            <DecisionAnswerControls decision={decision} onAnswer={onAnswer} onDismiss={pending ? onDismiss : undefined} keys recommendation={rec} record={outcome?.pill} snooze={snoozeBelow ? snooze : undefined} />
           </ChangeCardVerdictBar>
         )}
 
@@ -236,7 +238,7 @@ function DocumentBody({ decision, detail, answerable, pager, nav }: { decision: 
             {answerInOptions ? (
               <>
                 {heldNote}
-                <DecisionAnswerControls decision={decision} onAnswer={onAnswer} onDismiss={pending ? onDismiss : undefined} keys recommendation={rec} />
+                <DecisionAnswerControls decision={decision} onAnswer={onAnswer} onDismiss={pending ? onDismiss : undefined} keys recommendation={rec} snooze={snoozeBelow ? snooze : undefined} />
               </>
             ) : (
               <DecisionOptionList

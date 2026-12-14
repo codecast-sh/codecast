@@ -22,6 +22,7 @@ describe("walkie: the door", () => {
     atMachine: true,
     leader: true,
     snoozed: false,
+    deviceMuted: false,
     pref: "team",
     status: "available",
   };
@@ -37,6 +38,7 @@ describe("walkie: the door", () => {
     expect(walkieDoorOpen({ ...open, atMachine: false })).toBe(false);
     expect(walkieDoorOpen({ ...open, leader: false })).toBe(false);
     expect(walkieDoorOpen({ ...open, snoozed: true })).toBe(false);
+    expect(walkieDoorOpen({ ...open, deviceMuted: true })).toBe(false);
     expect(walkieDoorOpen({ ...open, pref: "off" })).toBe(false);
     expect(walkieDoorOpen({ ...open, status: "busy" })).toBe(false);
   });
@@ -92,6 +94,7 @@ describe("walkie: at the machine", () => {
         atMachine: atTheMachine(idleMs),
         leader,
         snoozed: false,
+        deviceMuted: false,
         pref: "team",
         status: "available",
       });

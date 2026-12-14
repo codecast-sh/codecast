@@ -73,10 +73,14 @@ export function walkieDoorOpen(input: {
   /** This window is the one that speaks for the app: the one that sounds. */
   leader: boolean;
   snoozed: boolean;
+  /** This device is muted (lib/deviceMute.ts): nobody here can hear the
+   *  voice, so taking the seat would only open the microphone and tell the
+   *  speaker they were heard. */
+  deviceMuted: boolean;
   pref?: string | null;
   status?: string | null;
 }): boolean {
-  if (!input.callsOn || !input.atMachine || !input.leader || input.snoozed) return false;
+  if (!input.callsOn || !input.atMachine || !input.leader || input.snoozed || input.deviceMuted) return false;
   if (input.pref === "off") return false;
   return input.status !== "busy";
 }

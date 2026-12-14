@@ -30,7 +30,7 @@ mock.module('./PrioritiesToolbar', () => ({ OwnerFace: host('OwnerFace'), Worksp
 mock.module('@/lib/solColor', () => ({ solColor: () => '#859900', mixColor: (c: string) => c }));
 mock.module('@/components/inbox/ActivityLine', () => ({ ActivityLine: host('ActivityLine') }));
 const sheets: Array<{ title?: string; items: SheetItem[] }> = [];
-mock.module('@/lib/popups', () => ({ appAlert: () => {}, appPrompt: () => {}, showActionSheet: (title: string | undefined, items: SheetItem[]) => { sheets.push({ title, items }); } }));
+mock.module('@/lib/popups', () => ({ appAlert: () => {}, appPrompt: () => {}, appPickDate: () => {}, showActionSheet: (title: string | undefined, items: SheetItem[]) => { sheets.push({ title, items }); } }));
 mock.module('@/lib/clipboard', () => ({ copyToClipboard: async () => {} }));
 
 let TestRenderer: typeof import('react-test-renderer');
