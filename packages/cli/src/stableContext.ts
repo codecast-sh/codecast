@@ -55,8 +55,10 @@ export interface BuildStableContextOptions {
   session?: string;
   /** Session start. A warm cache for this scope is rendered with no network
    *  wait at all; a cold one waits at most `budgetMs` for each live read and
-   *  renders whatever arrived. Absent: wait for every live read. */
-  start?: { budgetMs: number; source?: string };
+   *  renders whatever arrived. Absent: wait for every live read. `launched`:
+   *  the daemon started it, for whoever owns it, so the folder's cached read
+   *  (the caller's own) does not speak for it. */
+  start?: { budgetMs: number; source?: string; launched?: boolean };
   /** Where the reads are cached (tests). */
   cacheDir?: string;
 }
@@ -140,7 +142,7 @@ const SESSION_WHERE_MAX_AGE_MS = 10 * 60_000;
  * another session in the same scope: the workspace, its roles and people are
  * shared; the session is new, so it has no title, lead, binding or seat yet.
  */
-export function whereForNewSession(base: OrgWhere, session?: string): OrgWhere {
+export function whereForNewSession(base: OrgWhere, session?: string, callerOwns = false): OrgWhere {
   const shortId = session && /^[a-z0-9]{12,}$/.test(session) ? session.slice(0, 7) : null;
   return {
     ...base,
@@ -151,8 +153,9 @@ export function whereForNewSession(base: OrgWhere, session?: string): OrgWhere {
     chain: [],
     roles: base.roles.map((r) => ({ ...r, seat: false })),
     project_context: null,
-    // Text built for another person's session lists their priorities: the new session gets today's text until its own read.
-    ...(base.priorities_context_for_other ? { priorities_context: undefined, priorities_context_for_other: undefined } : {}),
+    // The cached text lists the priorities of whoever the read was for: only the caller's own terminal start
+    // reuses it; a daemon launch or a resume (perhaps a teammate's session) gets today's text until its own read.
+    ...(!callerOwns || base.priorities_context_for_other ? { priorities_context: undefined, priorities_context_for_other: undefined } : {}),
   };
 }
 
@@ -350,7 +353,7 @@ export async function prepareLaunchStableContext(config: StableContextConfig | n
   const scope = stableScope(auth, opts);
   const own = await within(fetchOrgWhere(scope.siteUrl, auth.auth_token, opts.session), LAUNCH_ORG_BUDGET_MS);
   if (own) writeJson(scope.sessionFile(opts.session), { at: Date.now(), where: own });
-  const built = await buildStableContext(config, { ...opts, start: { budgetMs: LAUNCH_ORG_BUDGET_MS, source: "startup" } });
+  const built = await buildStableContext(config, { ...opts, start: { budgetMs: LAUNCH_ORG_BUDGET_MS, source: "startup", launched: true } });
   if (!built) return;
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -408,7 +411,7 @@ export async function buildStableContext(
       // A resumed session has a title, a binding and perhaps a lead of its own: ask, briefly.
       reads.where = (await within(fetchOrgWhere(scope.siteUrl, auth.auth_token, opts.session), opts.start.budgetMs))
         ?? (reads.where && whereForNewSession(reads.where, opts.session));
-    } else reads.where = reads.where && whereForNewSession(reads.where, opts.session);
+    } else reads.where = reads.where && whereForNewSession(reads.where, opts.session, !opts.start?.launched);
   } else {
     reads = await liveStableReads(auth, opts, opts.start?.budgetMs);
     stale = !!opts.start && (!reads.feed || !reads.mods || !reads.pool || !reads.where);
@@ -648,7 +651,7 @@ export async function runStableContextHook(
     cwd: payload.cwd || workspaceRoot || process.cwd(),
     session: launch.conversationId || payload.session_id,
   };
-  const built = await buildStableContext(config, { ...buildOpts, start: { budgetMs: STABLE_COLD_BUDGET_MS, source: payload.source } });
+  const built = await buildStableContext(config, { ...buildOpts, start: { budgetMs: STABLE_COLD_BUDGET_MS, source: payload.source, launched: !!launch.conversationId } });
   if (!built) return;
 
   await new Promise<void>((resolve) => process.stdout.write(wrapForClient(client, built.text), () => resolve()));
