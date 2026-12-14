@@ -2,11 +2,12 @@
 // sessions, plans and critical tasks, best first (needs you, working, idle,
 // not started), each one line in the app's own icon language (a session's
 // inbox mark, a task's status icon, the plan glyph), the whole line a link to
-// it and its hover card the one every reference shows. A line says only its
+// it and its hover card the one every reference shows. A line says its
 // title and an age (a session's last activity, a task's making), a plan its
 // progress; the icon carries the state. A session whose change is shipping
 // adds the Shipping folder's under-line beneath its title, the rail's own row
-// (inbox/ActivityLine ShippingStatus). On /priorities a row draws every open
+// (inbox/ActivityLine ShippingStatus), and one with a pinned state its card's
+// line (SessionPin), the hover card holding it whole. On /priorities a row draws every open
 // item (the critical path is never cut), then one fold line, "4 done, 6 low
 // priority", whose counts open those items in place, each open count marked
 // on and its items drawn in the open items' column, told apart by their marks
@@ -42,6 +43,8 @@ import { useInboxStore, type InboxSession } from "../../store/inboxStore";
 import { KB_FOCUS } from "./glance";
 import { ItemActions } from "./ItemActions";
 import { ITEM_ACTIONS } from "./hoverActions";
+import { useSessionPin } from "../../hooks/useSessionPin";
+import { SessionPinLine, SessionPinWhole } from "./SessionPin";
 
 const agesSig = (lists: ReadonlyArray<readonly ItemLine[]>, now: number) => {
   let sig = "";
@@ -170,6 +173,7 @@ const ItemRow = memo(function ItemRow({ item, now, owner, kbFocus, focused, quie
   dated?: boolean;
 }) {
   const shipping = useShipping(item, now);
+  const pin = useSessionPin(item.kind === "session" ? item.id : null);
   const actionable = itemActionable(item, owner);
   const [armed, setArmed] = useState(false);
   const arm = actionable && !armed ? () => setArmed(true) : undefined;
@@ -186,7 +190,7 @@ const ItemRow = memo(function ItemRow({ item, now, owner, kbFocus, focused, quie
       className={cn(ROW, kbFocus && KB_FOCUS, focused && "scroll-mt-16 bg-sol-yellow/15 ring-1 ring-inset ring-sol-yellow/60")}
     >
       <ItemHover item={item}>
-        {/* Wraps only for a shipping change's line, which takes a line of its own under the title (no wrapper per row: a list draws hundreds). */}
+        {/* Wraps only for a shipping change's line or a session's pinned state, each takes a line of its own under the title (no wrapper per row: a list draws hundreds). */}
         <Link href={item.href} data-item-link className="flex min-w-0 flex-1 flex-wrap items-start gap-x-2 self-stretch py-1 outline-none focus-visible:underline [@media(pointer:coarse)]:py-3">
           {/* A timeline row's mark is its spine node (done or closed), as on the Completed timeline: one mark a row. */}
           {!dated && <span className="flex h-5 w-4 shrink-0 items-center justify-center"><ItemMark item={item} /></span>}
@@ -197,6 +201,8 @@ const ItemRow = memo(function ItemRow({ item, now, owner, kbFocus, focused, quie
           </span>
           {/* A shipping change's line under the title, the rail's own under-line, its ↳ centred under the mark. */}
           {shipping && item.kind === "session" && <span data-item-shipping className="-ml-0.5 flex min-w-0 basis-full"><ShippingStatus activity={shipping} /></span>}
+          {/* Where the session stands, the inbox card's line for it: read here, its pane stays shut. */}
+          {pin && <SessionPinLine pin={pin} />}
         </Link>
       </ItemHover>
       {armed && actionable && <span data-item-actions className={ITEM_ACTIONS}><ItemActions item={item} /></span>}
@@ -315,6 +321,13 @@ function useShipping(item: ItemLine, now: number): ShippingActivity | null {
 /** A line's hover card, mounted only while it is open: a session's from its inbox row (a teammate's session the inbox lacks: what the item says), a task's or a plan's resolved by id. */
 function ItemCard({ item }: { item: ItemLine }) {
   const held = useInboxStore((s) => (item.kind === "session" ? (s.sessions as Record<string, any>)[item.id] : undefined));
+  const pin = useSessionPin(item.kind === "session" ? item.id : null);
   if (item.kind !== "session") return <WorkItemHoverContent id={item.short_id} kind={item.kind} />;
-  return <SessionHoverCardContent row={held ?? { _id: item.id, short_id: item.short_id, title: item.title, updated_at: item.last_active_at }} />;
+  return (
+    <>
+      {/* The whole pinned state, every line, which the line under the title cuts to one. */}
+      {pin && <SessionPinWhole pin={pin} />}
+      <SessionHoverCardContent row={held ?? { _id: item.id, short_id: item.short_id, title: item.title, updated_at: item.last_active_at }} />
+    </>
+  );
 }

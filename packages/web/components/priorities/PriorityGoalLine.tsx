@@ -3,7 +3,8 @@
 // goal yet" while none is written; cut with an ellipsis, opening the
 // priority's page, which holds the goal whole beside all its work. It never
 // draws the session's state: the session shows among the work while it needs
-// you (lib/priorityList workModel), and its title opens it.
+// you (lib/priorityList workModel), its title opens it, and otherwise its
+// pinned state reads on a line of its own below (SessionPin OwnSessionPin).
 import Link from "next/link";
 import type { PriorityRow } from "@codecast/shared/contracts/priorities";
 import { Mark } from "../Mark";

@@ -74,3 +74,63 @@ test("a priority its own session runs shows that session's pinned state while it
     await page.unmount();
   }
 }, 30_000);
+
+const hover = (el: Element) => act(async () => {
+  el.dispatchEvent(new (window as any).MouseEvent("mouseover", { bubbles: true }));
+  el.dispatchEvent(new (window as any).MouseEvent("mouseenter", { bubbles: false }));
+  // A hover opens once the pointer moves (useHoverCard holds a still pointer's enter).
+  el.dispatchEvent(new (window as any).MouseEvent("mousemove", { bubbles: true, movementX: 3 }));
+});
+
+test("a session with no pinned state draws no extra line, and task lines are unchanged", async () => {
+  const rows = [row(3, "Cut eval spend", 1, [
+    sess("nopin", "Eval cost reduction", "working", 0),
+    task("ct-301", "Deploy drops the eval job", "open", "high"),
+  ]), row(4, "Run by a quiet session", 2, [sess("quiet", "Quiet", "dormant", 1)], { session_run: true, session_id: fixtureId("quiet"), done_when: "It ships" })];
+  const page = await mount(<PrioritiesView rows={rows as any} history={HISTORY as any} layout="wide" />);
+  try {
+    await settle();
+    expect(page.container.querySelector("[data-item-pin]")).toBeNull();
+    expect(page.container.querySelector("[data-own-pin]")).toBeNull();
+    expect(block(page.container, "pri-3").querySelector('li[data-item="ct-301"]')!.textContent).toBe("Deploy drops the eval job1d");
+  } finally {
+    await page.unmount();
+  }
+}, 30_000);
+
+test("hovering a session's line shows its whole pinned state, every line, in the line's hover card", async () => {
+  const rows = [row(1, "Hire 15 freelancers", 1, [sess("push15", "Push to 15 freelancers", "working", 0)])];
+  const clear = seedPinned("push15");
+  const page = await mount(<PrioritiesView rows={rows as any} history={HISTORY as any} layout="wide" />);
+  try {
+    await settle();
+    const line = block(page.container, "pri-1").querySelector('li[data-item="jx7push"] [data-item-link]')!.parentElement!;
+    await hover(line);
+    await page.waitFor(() => !!document.querySelector('[data-item-card="jx7push"] [data-pin-whole]'), 2000);
+    const whole = document.querySelector('[data-item-card="jx7push"] [data-pin-whole]')!.textContent!;
+    expect(whole).toContain(PIN);
+    expect(whole).toContain(PIN_NEXT);
+  } finally {
+    clear();
+    await page.unmount();
+  }
+}, 30_000);
+
+test("hovering a session-run priority's title shows its session's whole pinned state", async () => {
+  const SESSION = fixtureId("prirun");
+  const rows = [row(2, "Codecast Priorities", 1, [sess("prirun", "Codecast Priorities", "dormant", 1)], { session_run: true, session_id: SESSION, done_when: "Every priority's progress reads on the list" })];
+  const clear = seedPinned("prirun");
+  const page = await mount(<PrioritiesView rows={rows as any} history={HISTORY as any} layout="wide" />);
+  try {
+    await settle();
+    const b = block(page.container, "pri-2");
+    // Under the goal line, opening the session.
+    expect(b.querySelector("[data-own-pin]")!.getAttribute("href")).toBe(`/conversation/${SESSION}`);
+    await hover(b.querySelector("[data-priority-title]")!.parentElement!);
+    await page.waitFor(() => !!document.querySelector("[data-pin-whole]"), 2000);
+    expect(document.querySelector("[data-pin-whole]")!.textContent).toContain(PIN_NEXT);
+  } finally {
+    clear();
+    await page.unmount();
+  }
+}, 30_000);

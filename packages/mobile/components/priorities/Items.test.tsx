@@ -102,7 +102,7 @@ const byId = (root: Instance, id: string) => root.findAll((n) => n.props.testID 
 const one = (root: Instance, id: string) => byId(root, id)[0]!;
 const textOf = (n: Instance): string => n.children.map((c) => (typeof c === 'string' ? c : textOf(c))).join('');
 const low = (id: string, over: Over = {}) => task(id, 'open', { priority: 'low', critical: false, ...over });
-const lines = (root: Instance) => root.findAll((n) => typeof n.type === 'string' && /^priorities-item-(?!open|meta|menu|title|shipping)/.test(String(n.props.testID ?? ''))).map((n) => String(n.props.testID).slice('priorities-item-'.length));
+const lines = (root: Instance) => root.findAll((n) => typeof n.type === 'string' && /^priorities-item-(?!open|meta|menu|title|shipping|pin)/.test(String(n.props.testID ?? ''))).map((n) => String(n.props.testID).slice('priorities-item-'.length));
 
 describe('ItemList', () => {
   test('done items fold into the fold line\'s "N done", which opens and closes in place', () => {
@@ -173,6 +173,23 @@ describe('ItemList', () => {
       expect(byId(root, 'priorities-item-shipping-w')).toHaveLength(0);
     } finally {
       delete shipping['conv-sh'];
+    }
+  });
+
+  test('a session with a pinned state says where it stands under its title, the inbox card\'s line; one without draws no line', async () => {
+    const { useInboxStore } = await import('@codecast/web/store/inboxStore');
+    const pinned = { _id: 'conv-pn', title: 'Session pn', message_count: 40, updated_at: NOW, thread_state: 'Push to 15 started\nNext: checks at 3 PM', thread_state_status: 'dormant', thread_state_at: NOW, thread_state_msg_count: 40 };
+    TestRenderer.act(() => { useInboxStore.setState((st: any) => ({ sessions: { ...st.sessions, 'conv-pn': pinned } })); });
+    try {
+      const root = render(<ItemList model={modelOf(row([sess('pn', 'working'), sess('w', 'working'), task('ct-1', 'open')]))} now={NOW} own={own} />);
+      expect(textOf(one(root, 'priorities-item-pin-pn'))).toBe('Push to 15 started');
+      // Inside the line's press: a tap on it still opens the session's screen.
+      TestRenderer.act(() => { one(root, 'priorities-item-open-pn').props.onPress(); });
+      expect(pushed.at(-1)).toContain('conv-pn');
+      expect(byId(root, 'priorities-item-pin-w')).toHaveLength(0);
+      expect(byId(root, 'priorities-item-pin-ct-1')).toHaveLength(0);
+    } finally {
+      TestRenderer.act(() => { useInboxStore.setState((st: any) => { const { 'conv-pn': _gone, ...rest } = st.sessions; return { sessions: rest }; }); });
     }
   });
 

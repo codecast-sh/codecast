@@ -6,13 +6,14 @@
 // title to rename it. A sleeping one says when it wakes. On its owner's row
 // of a priority a session runs, the title opens that session, which shows
 // among the work only while it needs you (workModel); its goal sits under the
-// title (PriorityGoalLine).
+// title (PriorityGoalLine), and under that, while it is not listed, where that
+// session stands (its pinned state, SessionPin), held whole on the title's hover.
 import { memo, useLayoutEffect, useRef, useState, type DragEvent } from "react";
 import Link from "next/link";
 import { pastBadge, priorityHref, rankProvenance, wakesLabel, type PriorityRow } from "../../lib/priorities";
 import { isSleeping } from "../../lib/priorityFilters";
 import type { ListLayout, PriorityModel } from "../../lib/priorityList";
-import { TOUCH_AREA, workModel } from "../../lib/priorityList";
+import { TOUCH_AREA, ownSessionUnlisted, workModel } from "../../lib/priorityList";
 import { durationLabel, ongoingDays } from "../../lib/priorityTimeline";
 import { cn } from "../../lib/utils";
 import { useMountEffect } from "../../hooks/useMountEffect";
@@ -27,6 +28,8 @@ import { HEAD_ACTIONS } from "./hoverActions";
 import { KB_FOCUS } from "./glance";
 import { OwnerFace } from "./PrioritySections";
 import { rowFocusKey } from "../../lib/priorityNav";
+import { useSessionPin } from "../../hooks/useSessionPin";
+import { OwnSessionPin, SessionPinHover } from "./SessionPin";
 
 /**
  * A desktop drag of the owner's rank (PrioritiesView): this row's part in it.
@@ -99,6 +102,10 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
   // full row has lives in a spacer and the items' wrap, and the size an undrawn row reserves is the one it mounted
   // with (a drawn row remembers its own height anyway).
   const [mountedCompact] = useState(compact);
+  // A priority its own session runs: that session's pinned state, on hover of the title it opens and under the goal line
+  // while the session is not among the work (listed, its own line carries it).
+  const ownPin = useSessionPin(model.session?.id);
+  const unlisted = ownSessionUnlisted(model);
   return (
     <li
       data-priority={row.short_id}
@@ -132,6 +139,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
             {renaming ? (
               <PriorityTitleInput row={row} onDone={() => setRenaming(false)} className={wide ? "font-semibold sm:text-body" : "font-semibold"} />
             ) : (
+              <SessionPinHover pin={ownPin} className="flex min-w-0">
               <PriorityTitleLink
                 row={row}
                 href={model.session?.href}
@@ -139,6 +147,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
                 // Under a coarse pointer 13px above and below an 18px line make it a 44px target, and never less. A title is whole, wrapping when it does not fit; Compact keeps every title to one line.
                 className={cn("min-w-0 font-semibold text-sol-text decoration-sol-text-dim/50 hover:underline [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:py-[13px]", compact ? "truncate" : "whitespace-normal break-words", wide ? "text-body" : "text-ui", past && "text-sol-text-muted")}
               />
+              </SessionPinHover>
             )}
             {past && <span data-past className="shrink-0 whitespace-nowrap text-meta text-sol-text-dim">{pastBadge(row)}</span>}
             {sleeping && row.snoozed_until != null && <span data-wakes className="shrink-0 whitespace-nowrap text-meta text-sol-text-dim">{wakesLabel(row.snoozed_until, Date.now())}</span>}
@@ -167,6 +176,7 @@ export const PriorityBlock = memo(function PriorityBlock({ model, layout, days, 
       {drawn && (
         <div data-items-wrap hidden={compact || undefined} className={cn(wide ? "ml-[28px] mt-1 pb-1" : "ml-[24px] mt-1 pb-1", "empty:hidden")}>
           <PriorityGoalLine row={row} />
+          {unlisted && ownPin && <OwnSessionPin pin={ownPin} href={unlisted.href} />}
           <ItemList model={workModel(model)} kbFocus={headFocus ? undefined : focus} />
         </div>
       )}
