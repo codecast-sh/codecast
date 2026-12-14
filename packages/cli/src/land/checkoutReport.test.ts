@@ -320,6 +320,8 @@ describe("reporting a machine's checkouts", () => {
     expect(card.context_md).toContain("**Why it needs you.** The session that wrote it was asked to settle it and has not.");
     expect(card.options.map((o: { label: string }) => o.label)).toEqual(RUN_OPTIONS.map((o) => o.label));
     expect(card.blocking).toBe(true);
+    // Codecast is the asker, not the writer's session the card hangs on.
+    expect(card.asker_label).toBe("codecast, which keeps this checkout on main");
     // The Yes runs one cast command: an agent started in the checkout, briefed with the held files' list.
     const parsed = parseRunCommand(card.run);
     expect("argv" in parsed && parsed.argv.slice(0, 4)).toEqual(["spawn", "-C", root, "--"]);
