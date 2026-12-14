@@ -171,9 +171,12 @@ actual=$("$stage/cast" --version)
 mkdir -p "$HOME/.local/bin"
 target="$HOME/.local/bin/cast"
 if [ -e "$target" ] && [ ! -e "$target.before-remote-release" ]; then cp -p "$target" "$target.before-remote-release"; fi
-cp "$stage/cast" "$target.next"
-chmod 755 "$target.next"
-mv -f "$target.next" "$target"
+# Several machines prepare one host, sometimes at once: each run stages under
+# its own name beside the target, so the rename swaps in one whole binary.
+next=$(mktemp "$target.next.XXXXXX")
+cp "$stage/cast" "$next"
+chmod 755 "$next"
+mv -f "$next" "$target"
 ln -sf cast "$HOME/.local/bin/codecast"
 ${platform === "linux" && systemLinks ? `# A shared host keeps /usr/local/bin free of links into homes (docs/architecture/shared-hosts.md).
 if [ ! -e ${SHARED_HOST_MARKER} ]; then sudo ln -sf "$target" /usr/local/bin/cast; sudo ln -sf "$target" /usr/local/bin/codecast; fi` : ""}

@@ -174,3 +174,36 @@ test("a pinned release installs that version without reading latest.json", () =>
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("two installs at once onto one host leave one whole binary and no staged copies", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "host-release-race-"));
+  try {
+    const bin = path.join(home, ".local/bin");
+    fs.mkdirSync(bin, { recursive: true });
+    // Serves $HOME/<last path part>, so each release gets its own binary.
+    fs.writeFileSync(path.join(bin, "curl"), `#!/bin/sh
+out=""; url=""
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift;; https://*) url="$1";; esac; shift; done
+cp "$HOME/\${url##*/}" "$out"
+`, { mode: 0o755 });
+    // Large enough that two copies into one shared file overlap.
+    const binaryFor = (version: string, fill: string) => `#!/bin/sh\necho ${version}\nexit 0\n#${fill.repeat(48 * 1024 * 1024)}\n`;
+    const releases = [["1.1.200", "a"], ["1.1.201", "b"]].map(([version, fill]) => {
+      const binary = binaryFor(version, fill);
+      const name = `codecast-linux-${version}`;
+      fs.writeFileSync(path.join(home, name), binary);
+      const artifact = { url: `https://dl.codecast.sh/cli/releases/v${version}/x/${name}`, sha256: createHash("sha256").update(binary).digest("hex") };
+      return { binary, release: { version, binaries: { "linux-arm64": artifact, "linux-x64": artifact } } };
+    });
+    const runs = releases.map(({ release }) => {
+      const child = Bun.spawn(["/bin/bash", "-s"], { stdin: new TextEncoder().encode(hostReleaseScript("linux", false, release)), stdout: "pipe", stderr: "pipe", env: { ...process.env, HOME: home } });
+      return child.exited.then(async (code) => ({ code, stderr: await new Response(child.stderr).text() }));
+    });
+    for (const run of await Promise.all(runs)) expect(run).toEqual({ code: 0, stderr: "" });
+    const installed = fs.readFileSync(path.join(bin, "cast"), "utf8");
+    expect(releases.some(({ binary }) => binary === installed)).toBe(true);
+    expect(fs.readdirSync(bin).filter((name) => name.startsWith("cast.next"))).toEqual([]);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}, 60_000);
