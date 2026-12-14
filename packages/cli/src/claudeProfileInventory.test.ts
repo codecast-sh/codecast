@@ -7,6 +7,7 @@ import {
   collectClaudeProfileInventory,
   collectClaudeProviderProfiles,
   ensureClaudeProfileInventoryFresh,
+  markClaudeProfileInventorySent,
   pendingClaudeProfileInventoryPayload,
   resetClaudeProfileInventoryForTests,
 } from "./claudeProfileInventory.js";
@@ -225,5 +226,39 @@ describe("Claude provider profile refresh", () => {
       for (const spy of spies) spy.mockRestore();
     }
     expect(pendingClaudeProfileInventoryPayload()?.profiles).toHaveLength(1);
+  });
+});
+
+describe("Claude provider profile delivery", () => {
+  test("nothing is pending before the first collection finishes", async () => {
+    configDir(".claude-go", providerSettings());
+    expect(pendingClaudeProfileInventoryPayload()).toBeUndefined();
+    const collecting = ensureClaudeProfileInventoryFresh();
+    expect(pendingClaudeProfileInventoryPayload()).toBeUndefined();
+    await collecting;
+    expect(pendingClaudeProfileInventoryPayload()?.profiles).toHaveLength(1);
+  });
+
+  test("a beat that fails keeps the report pending, a sent one stops it", async () => {
+    await ensureClaudeProfileInventoryFresh();
+    const report = pendingClaudeProfileInventoryPayload()!;
+    // The daemon marks only after a 2xx, so a failed beat leaves it here.
+    expect(pendingClaudeProfileInventoryPayload()).toEqual(report);
+    markClaudeProfileInventorySent(report.hash);
+    expect(pendingClaudeProfileInventoryPayload()).toBeUndefined();
+  });
+
+  test("an unchanged report is sent again after an hour", async () => {
+    const start = Date.now();
+    setSystemTime(start);
+    await ensureClaudeProfileInventoryFresh();
+    const report = pendingClaudeProfileInventoryPayload()!;
+    markClaudeProfileInventorySent(report.hash);
+    setSystemTime(start + 60 * 60_000 - 1);
+    expect(pendingClaudeProfileInventoryPayload()).toBeUndefined();
+    setSystemTime(start + 60 * 60_000);
+    expect(pendingClaudeProfileInventoryPayload()).toEqual(report);
+    markClaudeProfileInventorySent(report.hash);
+    expect(pendingClaudeProfileInventoryPayload()).toBeUndefined();
   });
 });

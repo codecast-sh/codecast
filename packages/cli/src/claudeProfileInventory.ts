@@ -21,6 +21,9 @@ import { claudeConfigDirsAsync, defaultClaudeConfigDir } from "./claudeConfigDir
 
 // Only a few small JSON files are read, so a new profile shows up in minutes.
 const REFRESH_MS = 5 * 60 * 1000;
+// The liveness floor: a server upgraded after it acked a report it ignored
+// gets it within the hour. An unchanged resend writes nothing there.
+const RESEND_MS = 60 * 60 * 1000;
 const MAX_SETTINGS_BYTES = 1024 * 1024;
 
 type SettingsRecord = Record<string, unknown>;
@@ -120,6 +123,7 @@ export async function collectClaudeProfileInventory(home?: string): Promise<Devi
 let cached: DeviceClaudeProfileInventory | null = null;
 let lastCollectedAt = 0;
 let lastSentHash: string | null = null;
+let lastSentAt = 0;
 let inFlight: Promise<void> | null = null;
 
 /** Recollect in the background when the cache is stale. A result rides the next
@@ -140,12 +144,16 @@ export function ensureClaudeProfileInventoryFresh(): Promise<void> {
   return inFlight;
 }
 
+/** The report to attach to this beat: a changed one, or the last one again
+ *  once the server has not been sent it for RESEND_MS. */
 export function pendingClaudeProfileInventoryPayload(): DeviceClaudeProfileInventory | undefined {
-  return cached && cached.hash !== lastSentHash ? cached : undefined;
+  if (!cached) return undefined;
+  return cached.hash !== lastSentHash || Date.now() - lastSentAt >= RESEND_MS ? cached : undefined;
 }
 
 export function markClaudeProfileInventorySent(hash: string): void {
   lastSentHash = hash;
+  lastSentAt = Date.now();
 }
 
 /** Tests only: forget both the collected report and its delivery marker. */
@@ -153,5 +161,6 @@ export function resetClaudeProfileInventoryForTests(): void {
   cached = null;
   lastCollectedAt = 0;
   lastSentHash = null;
+  lastSentAt = 0;
   inFlight = null;
 }

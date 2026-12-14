@@ -6046,7 +6046,7 @@ async function sendHeartbeat(): Promise<void> {
         // Live model inventory for dynamic clients (opencode/pi), hash-gated so
         // the ~10KB list rides a beat only when it actually changed.
         model_inventory: modelInventory,
-        // Claude provider ids and models only, with its own hash gate.
+        // Claude provider ids and models only: on change, and hourly.
         claude_profiles: claudeProfileInventory,
         capability_state: capabilityPayload,
         capability_contents: capabilityContents,
