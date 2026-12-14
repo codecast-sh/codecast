@@ -7,7 +7,7 @@
 // pass when there are any. The
 // row is the store's (priorityDetails, fed from priorities.show); typing per
 // day is an enrichment read beside it, as on the list. The top line holds
-// "← Priorities" and, on its right, Brainstorm and ⋯ (whose Share opens the
+// "← Priorities" and, on its right, New session and ⋯ (whose Share opens the
 // share popover from under it); the title has the line below to itself. The
 // owner's controls are the list's (components/priorities/controls): ⋯, each
 // session's ⋯, and a delete on each correction.
@@ -37,7 +37,7 @@ import { PriorityTitleInput } from "./PriorityBlock";
 import { ItemList } from "./Items";
 import { OwnerFace } from "./PriorityRef";
 import { PriorityMenu } from "./controls";
-import { openBrainstorm } from "../../lib/openBrainstorm";
+import { openPrioritySession } from "../../lib/openPrioritySession";
 import { usePriorityWrites } from "../../hooks/usePriorities";
 
 const api = _api as any;
@@ -103,7 +103,7 @@ function PriorityBody({ row }: { row: PriorityView }) {
         <div data-priority-topline className="mb-2 flex items-center gap-1">
           <BackLink />
           <div data-priority-actions className="ml-auto flex shrink-0 items-center gap-1">
-            {row.mine && <BrainstormButton row={row} />}
+            {row.mine && <NewSessionButton row={row} />}
             <span className="relative inline-flex">
               <PriorityMenu row={row} onRename={() => setRenaming(true)} onShare={() => setSharing(true)} className="[&_[data-priority-menu]]:size-8 [@media(pointer:coarse)]:[&_[data-priority-menu]]:size-11" />
               {/* Share keeps its popover (the address, Copy ID, send to chat); ⋯'s Share opens it here, under ⋯. */}
@@ -179,11 +179,11 @@ function PriorityBody({ row }: { row: PriorityView }) {
   );
 }
 
-/** Brainstorm beside ⋯: a new session, prefilled to read the whole priority and think it through. */
-function BrainstormButton({ row }: { row: PriorityView }) {
+/** New session beside ⋯: new work under the priority, filed under it and prefilled to read it first. */
+function NewSessionButton({ row }: { row: PriorityView }) {
   return (
-    <button type="button" data-brainstorm-priority onClick={() => openBrainstorm(row)} className="inline-flex h-8 items-center justify-center gap-1.5 rounded-control px-2.5 text-meta text-sol-text-muted hover:bg-sol-bg-alt hover:text-sol-text [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-w-11">
-      <SquarePen className="size-3.5" aria-hidden /> <span className="[@container(max-width:40rem)]:sr-only">Brainstorm</span>
+    <button type="button" data-new-session-priority onClick={() => openPrioritySession(row)} className="inline-flex h-8 items-center justify-center gap-1.5 rounded-control px-2.5 text-meta text-sol-text-muted hover:bg-sol-bg-alt hover:text-sol-text [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-w-11">
+      <SquarePen className="size-3.5" aria-hidden /> <span className="[@container(max-width:40rem)]:sr-only">New session</span>
     </button>
   );
 }

@@ -37,7 +37,7 @@ export function ObjectHeader({ type, shortId, refId, link, title, menu, actions,
   link?: string;
   title: string;
   menu?: SheetItem[];
-  /** Buttons before ⋯ (a priority's Brainstorm). */
+  /** Buttons before ⋯ (a priority's New session). */
   actions?: HeaderAction[];
   /** Share is ⋯'s last row ("Share…", the same share sheet) rather than its own button. */
   shareInMenu?: boolean;

@@ -57,7 +57,7 @@ function recorder() {
   const writes = new Proxy({}, { get: (_t, name: string) => (...args: unknown[]) => { calls.push([name, ...args]); } }) as PriorityWrites;
   return { calls, writes };
 }
-const noUi = { open: () => {}, rename: () => {}, moveTo: () => {}, snooze: () => {}, mergeInto: () => {}, hide: () => {}, brainstorm: () => {}, copyLink: () => {} };
+const noUi = { open: () => {}, rename: () => {}, moveTo: () => {}, snooze: () => {}, mergeInto: () => {}, hide: () => {}, newSession: () => {}, copyLink: () => {} };
 
 describe("a priority's items", () => {
   it('lists the open ones best first (needs you, working, idle, not started), the low-priority tasks and the done ones apart', () => {
@@ -175,13 +175,13 @@ describe('the menus press web\'s writes', () => {
   it("an open priority's ⋯: the moves (the phone has no drag), then web's verbs in web's order, each pressing the same write", () => {
     const { calls, writes } = recorder();
     let snoozed = false;
-    let brainstormed = false;
+    let started = false;
     let movedTo = false;
-    const { title, items } = priorityMenu(row(), own, writes, { ...noUi, moveTo: () => { movedTo = true; }, snooze: () => { snoozed = true; }, brainstorm: () => { brainstormed = true; } }, NOW);
+    const { title, items } = priorityMenu(row(), own, writes, { ...noUi, moveTo: () => { movedTo = true; }, snooze: () => { snoozed = true; }, newSession: () => { started = true; } }, NOW);
     expect(title).toBe('#2 · you placed it');
-    expect(items.map((i) => i.label)).toEqual(['Open', 'Rename', 'Move up', 'Move down', 'Move to #…', 'Snooze…', 'Defer', 'Stash', 'Mark done', 'Close', 'Merge into…', 'Brainstorm', 'Copy link']);
-    for (const label of ['Move up', 'Move down', 'Move to #…', 'Snooze…', 'Defer', 'Stash', 'Mark done', 'Close', 'Brainstorm']) items.find((i) => i.label === label)!.onPress();
-    expect(snoozed && brainstormed && movedTo).toBe(true);
+    expect(items.map((i) => i.label)).toEqual(['Open', 'Rename', 'Move up', 'Move down', 'Move to #…', 'Snooze…', 'Defer', 'Stash', 'Mark done', 'Close', 'Merge into…', 'New session', 'Copy link']);
+    for (const label of ['Move up', 'Move down', 'Move to #…', 'Snooze…', 'Defer', 'Stash', 'Mark done', 'Close', 'New session']) items.find((i) => i.label === label)!.onPress();
+    expect(snoozed && started && movedTo).toBe(true);
     expect(calls).toEqual([['move', 'pri-7', 'up'], ['move', 'pri-7', 'down'], ['defer', 'pri-7'], ['setAside', 'pri-7'], ['markDone', 'pri-7'], ['close', 'pri-7']]);
     // The first has no Move up, the last no Move down; Move to #… lists every open place, its own marked.
     expect(labels(own[0])).not.toContain('Move up');
@@ -205,13 +205,13 @@ describe('the menus press web\'s writes', () => {
     const sleeping = row({ snoozed_until: NOW + DAY });
     expect(standingOf(sleeping, NOW)).toBe('sleeping');
     const items = priorityMenu(sleeping, own, writes, noUi, NOW).items;
-    expect(items.map((i) => i.label)).toEqual(['Open', 'Rename', 'Wake now', 'Close', 'Brainstorm', 'Copy link']);
+    expect(items.map((i) => i.label)).toEqual(['Open', 'Rename', 'Wake now', 'Close', 'New session', 'Copy link']);
     items.find((i) => i.label === 'Wake now')!.onPress();
     expect(calls).toEqual([['restore', 'pri-7']]);
     // A snooze that has passed is open again.
     expect(standingOf(row({ snoozed_until: NOW - 1 }), NOW)).toBe('open');
     for (const status of ['set_aside', 'quiet']) {
-      expect(labels(row({ status, rank: null }))).toEqual(['Open', 'Rename', 'Restore', 'Close', 'Brainstorm', 'Copy link']);
+      expect(labels(row({ status, rank: null }))).toEqual(['Open', 'Rename', 'Restore', 'Close', 'New session', 'Copy link']);
     }
   });
 
@@ -220,7 +220,7 @@ describe('the menus press web\'s writes', () => {
     let hidden = false;
     const done = row({ status: 'done', rank: null, done_at: NOW });
     const items = priorityMenu(done, own, writes, { ...noUi, hide: () => { hidden = true; } }, NOW).items;
-    expect(items.map((i) => i.label)).toEqual(['Open', 'Rename', 'Restore', 'Hide from timeline', 'Brainstorm', 'Copy link']);
+    expect(items.map((i) => i.label)).toEqual(['Open', 'Rename', 'Restore', 'Hide from timeline', 'New session', 'Copy link']);
     items.find((i) => i.label === 'Hide from timeline')!.onPress();
     items.find((i) => i.label === 'Restore')!.onPress();
     expect(hidden).toBe(true);

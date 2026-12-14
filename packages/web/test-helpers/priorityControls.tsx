@@ -91,7 +91,7 @@ export const openSleeping = () => press(document.querySelector("[data-sleeping-t
 export const acts = (el: Element) => [...el.querySelectorAll("[data-row-act]")].map((b) => b.getAttribute("data-row-act"));
 export const rowAct = (id: string, act: string) => block(id).querySelector(`[data-row-act="${act}"]`) as HTMLElement;
 /** The last composer opened: its mode and the text it was prefilled with. */
-export const lastCompose = () => { const c = (useInboxStore.getState() as any).composes.at(-1); return c && { mode: c.mode, text: c.initialQuery as string }; };
+export const lastCompose = () => { const c = (useInboxStore.getState() as any).composes.at(-1); return c && { mode: c.mode, text: c.initialQuery as string, start: c.context?.start }; };
 export const priorityMenu = (id: string) => block(id).querySelector(`[data-priority-menu="${id}"]`)!;
 export const ranks = () => [...document.querySelectorAll("li[data-priority]")].filter((li) => li.getAttribute("data-status") === "active").map((li) => `${li.getAttribute("data-priority")}#${li.querySelector("[data-rank-source]")?.textContent}`);
 

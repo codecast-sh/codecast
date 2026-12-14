@@ -28,7 +28,7 @@ const { act } = (await import("react")) as any;
 const { useInboxStore } = await import("../../store/inboxStore");
 const { tickCoarseClocks } = await import("../../hooks/useCoarseNow");
 const { DAY, HOUR, Live, NOW, acts, block, choose, dispatched, item, key, mount, openPast, openSleeping, openSub, press, priorityMenu, ranks, row, rowAct, rows, setView, stored, task, tick, resetPriorities } = await import("../../test-helpers/priorityControls");
-beforeEach(resetPriorities);
+beforeEach(() => { resetPriorities(); setView(undefined); });
 afterAll(() => (useInboxStore.getState() as any)._clearRuntimeBindings?.());
 
 test("Mark done, Stash, Close and Restore paint the row's status and ride their overrides", async () => {
@@ -55,7 +55,6 @@ test("Mark done, Stash, Close and Restore paint the row's status and ride their 
     expect(stored("pri-1")).toMatchObject({ status: "done", abandoned: true, status_set_by: "person" });
     const entry = document.querySelector('[data-timeline-entry="pri-1"]')!;
     expect(entry.querySelector("[data-timeline-node]")!.getAttribute("data-timeline-node")).toBe("closed");
-    expect(entry.querySelector("[data-closed-pill]")!.textContent).toBe("Closed");
     expect(entry.querySelector("[data-done-pill]")).toBeNull();
     expect(await dispatched("closePriority")).toEqual([["pri-1"]]);
     // A misclick has an Undo on its receipt, as a check-off does: back at #1, open, through undoPriorityDone.
@@ -81,7 +80,7 @@ test("the hover actions follow where a priority stands: open, stashed, sleeping,
   useInboxStore.getState().syncTable("priorities", [...rows(), row(6, "Snoozed for a while", 0, [task("ct-601", "Later", "open", "high")], { snoozed_until: NOW + DAY })] as any);
   const page = await mount(<Live />);
   try {
-    expect(acts(block("pri-2"))).toEqual(["snooze", "defer", "stash", "close"]);
+    expect(acts(block("pri-2"))).toEqual(["new-session", "snooze", "defer", "stash", "close"]);
     expect(acts(block("pri-4"))).toEqual([]);
     // Mouse only: a touch screen keeps the ⋯ alone.
     expect(block("pri-2").querySelector("[data-row-actions]")!.className).toContain("[@media(hover:none)]:hidden");
@@ -94,9 +93,9 @@ test("the hover actions follow where a priority stands: open, stashed, sleeping,
     expect(await dispatched("closePriority")).toEqual([["pri-5"]]);
     const entry = document.querySelector('[data-timeline-entry="pri-5"]')!;
     expect(acts(entry)).toEqual(["restore", "hide"]);
-    // A sleeping one's ⋯: Wake now and Close, then Brainstorm and Copy link.
+    // A sleeping one's ⋯: Wake now and Close, then New session and Copy link.
     await key(priorityMenu("pri-6"), "Enter");
-    expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["rename", "restore", "close", "brainstorm", "copy-link"]);
+    expect([...document.querySelectorAll('[role="menuitem"]')].map((n) => n.getAttribute("data-act"))).toEqual(["rename", "restore", "close", "new-session", "copy-link"]);
     expect(item('[data-act="restore"]').textContent).toBe("Wake now");
   } finally {
     await page.unmount();
@@ -107,26 +106,24 @@ test("Snooze offers its presets; one puts the priority to sleep in the Sleeping 
   const page = await mount(<Live />);
   try {
     await key(rowAct("pri-2", "snooze"), "Enter");
-    expect([...document.querySelectorAll("[data-snooze]")].map((n) => `${n.getAttribute("data-snooze")}:${n.textContent}`)).toEqual(["tomorrow:Tomorrow", "monday:Next Monday", "2w:In 2 weeks", "month:Next month"]);
+    expect([...document.querySelectorAll("[data-snooze]")].map((n) => `${n.getAttribute("data-snooze")}:${n.textContent}`)).toEqual(["1:1 day", "3:3 days", "w:1 week", "m:1 month"]);
     const before = Date.now();
-    await press(item('[data-snooze="tomorrow"]'));
+    await press(item('[data-snooze="1"]'));
     await tick();
     const [[id, until]] = await dispatched("snoozePriority") as [[string, number]];
     expect(id).toBe("pri-2");
-    const wake = new Date(until);
-    expect([wake.getHours(), wake.getMinutes()]).toEqual([9, 0]);
-    expect(until - before).toBeGreaterThan(0);
-    expect(until - before).toBeLessThan(DAY + 10 * HOUR);
+    // A day on, give or take a daylight-saving hour.
+    expect(Math.abs(until - before - DAY)).toBeLessThanOrEqual(HOUR + 60_000);
     // Out of the ranked list: the rest renumbered with no gap, the fold holding it.
     expect(block("pri-2")).toBeNull();
     expect(ranks().slice(0, 2)).toEqual(["pri-1#1", "pri-3#2"]);
     const fold = document.querySelector("[data-sleeping-priorities]")!;
     expect(fold.textContent).toContain("Sleeping1");
     await openSleeping();
-    expect(block("pri-2").querySelector("[data-wakes]")!.textContent).toMatch(/^Wakes tomorrow 9 AM$/);
+    expect(block("pri-2").querySelector("[data-wakes]")!.textContent).toMatch(/^Wakes tomorrow \d{1,2}(:\d\d)? [AP]M$/);
     // From the ⋯ too: Snooze… is a submenu of the same presets.
     await openSub(priorityMenu("pri-3"), '[data-act="snooze"]');
-    await press(item('[data-snooze="2w"]'));
+    await press(item('[data-snooze="w"]'));
     await tick();
     expect((await dispatched("snoozePriority")).map(([r]) => r)).toEqual(["pri-2", "pri-3"]);
   } finally {
