@@ -37,7 +37,7 @@ function Tile({ className, children, size = "lg" }: { className: string; childre
 
 /** The open ask, at the end of the transcript. */
 export function PermissionAskCard({ item }: { item: QueueItem }) {
-  const { question, options, answer } = useDecisionAnswer(item);
+  const { question, options, answer, held } = useDecisionAnswer(item);
   const { answered, refused, pick } = useOneAnswer(answer);
   const run = useInboxStore((s) => (item.decisionId ? s.sessionDecisions[item.decisionId]?.run : undefined));
   return (
@@ -48,7 +48,7 @@ export function PermissionAskCard({ item }: { item: QueueItem }) {
       >
         <Tile className="mt-px bg-sol-amber/15 text-sol-amber"><ShieldQuestion /></Tile>
         <div className="min-w-0 flex-1 pt-[5px]">
-          <HostedApprovalBody question={question} options={options} onPick={pick} answered={answered} refused={refused} keys />
+          <HostedApprovalBody question={question} options={options} onPick={pick} answered={answered} refused={refused} keys held={held} />
           <RunFallbackLine run={run} className="mt-3" />
         </div>
       </div>

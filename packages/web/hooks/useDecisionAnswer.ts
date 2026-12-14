@@ -8,6 +8,9 @@ import { sendToSession } from "../lib/sendToSession";
 import { PERMISSION_SKIP_TOOLS } from "../components/PermissionCard";
 import type { QueueItem } from "../lib/decisionQueue";
 import { useApproveGate } from "../lib/passkeyPresence";
+import { useHeldOption } from "../lib/agentTabGuard";
+import { NOT_CONFIRMED } from "@codecast/shared/contracts/secrets";
+import { toast } from "sonner";
 
 // What a queue item asks and the three gestures that settle it: answer an
 // option, answer in words, or dismiss. One model for every surface that
@@ -25,6 +28,10 @@ export function useDecisionAnswer(item: QueueItem | null) {
   const decisionRow = useInboxStore((s) => (item?.source === "decide" && item.decisionId ? s.sessionDecisions[item.decisionId] : undefined));
   // Approving an Ask first read confirms with Touch ID first (lib/passkeyPresence).
   const { gated, answer: gatedAnswer } = useApproveGate(decisionRow);
+  // A person's act (Run on a run card, approving an Ask first read) is held in
+  // a tab an agent drives, here where every surface's answer passes, so no
+  // card, key or dock answers it for the person (lib/agentTabGuard).
+  const held = useHeldOption(decisionRow);
 
   const conversationId = item?.conversationId ?? null;
   const needsMessages = !!item && item.source !== "decide";
@@ -60,11 +67,16 @@ export function useDecisionAnswer(item: QueueItem | null) {
     if (!item) return;
     if (item.source === "decide" && item.decisionId) {
       const id = item.decisionId;
+      const why = held(index);
+      if (why) {
+        toast(why);
+        return Promise.resolve(NOT_CONFIRMED);
+      }
       return gatedAnswer(index, (presence) => answerDecision(id, { index, presence }));
     } else if (poll) {
       sendToSession(item.conversationId, buildSingleAnswerPayload(poll.question, index));
     }
-  }, [item, poll, answerDecision, gatedAnswer]);
+  }, [item, poll, answerDecision, gatedAnswer, held]);
 
   const answerFreeText = useCallback((text: string) => {
     const trimmed = text.trim();
@@ -89,5 +101,5 @@ export function useDecisionAnswer(item: QueueItem | null) {
     else resolveSessionQuestion(item.conversationId);
   }, [item, answerDecision, resolveSessionQuestion]);
 
-  return { messages, needsMessages, poll, recentText, question, options, permissions, isPermissionCard, isInfraDialog, answer, gated, answerFreeText, dismiss };
+  return { messages, needsMessages, poll, recentText, question, options, permissions, isPermissionCard, isInfraDialog, answer, gated, held, answerFreeText, dismiss };
 }

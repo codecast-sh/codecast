@@ -29,7 +29,8 @@ async function mayRun(ctx: Ctx, conversation: Doc<"conversations"> | null, userI
  * Why `by` may not resolve this run decision, or null. Run executes a command
  * in the person's name, so it is the asking session's person's, signed in to
  * the app (never an api token, which the asking agent holds too). A tab an
- * agent drives holds the press (approvesPersonsAct). Every answer is one press. With no verdict the answer is
+ * agent drives holds the press on every surface that answers it
+ * (web hooks/useDecisionAnswer, lib/agentTabGuard). Every answer is one press. With no verdict the answer is
  * taken to run.
  */
 export async function commandRunRefusal(ctx: Ctx, row: Row, by: By, verdict?: Verdict): Promise<string | null> {
