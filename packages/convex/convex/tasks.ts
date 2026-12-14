@@ -102,6 +102,7 @@ import { forbidden, notFound } from "./lib/auth";
 import { boundSessionsOf, changeSessionOf, claimTaskOwnership, isSessionWorking, type TaskOwnerRef } from "./lib/taskOwner";
 import { changeGuideInputValidator } from "./lib/changeGuideValidator";
 import { runWorkflowOf } from "./lib/runGraph";
+import { nobodyAnswersMessage } from "./lib/assigneeRefusal";
 export { canAccessTask };
 
 // The six status CATEGORIES (see @codecast/shared/tasks/statuses.ts). Teams
@@ -309,16 +310,6 @@ function roleAssigneeRefusal(role: any, boundary: AssigneeBoundary): string | nu
     return `This task is readable by its owner only, so a team role cannot take it: @${role.handle} would carry it into a session the team reads. Share the task with the team first, or hand it to a person.`;
   }
   return String(role.scope_user_id ?? "") === String(boundary.scope_user_id ?? "") ? null : `@${role.handle} belongs to another workspace, so it cannot take this task.`;
-}
-
-/** The refusal names the task's own team, which can differ from the team the
- *  caller's session sits in: "this workspace" sent agents to `cast role ls`,
- *  which lists their own team, where the handle did exist. */
-async function nobodyAnswersMessage(ctx: any, handle: string, teamId: Id<"teams"> | undefined): Promise<string> {
-  const team = teamId ? await ctx.db.get(teamId) : null;
-  if (!team) return `Nobody answers to @${handle} in this task's personal workspace: a personal task takes a teammate or one of your own roles. Run cast role ls to see your roles.`;
-  const name = String(team.name ?? teamId);
-  return `Nobody answers to @${handle} in ${name}, the team this task belongs to: no teammate and no live role there has that handle. Run cast role ls --team "${name}" to see its roles.`;
 }
 
 type ResolveAssigneeOpts = {
