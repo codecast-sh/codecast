@@ -191,11 +191,14 @@ function ownSessionOf(row: PriorityRow, live: (conversationId: string) => DrawnM
   if (!id) return undefined;
   const drawn = live(id);
   if (drawn) return { id, mark: drawn.asks ? "needs_you" : drawn.mark, href: `/conversation/${drawn.target}` };
+  // The server's state as lineOf reads it with no live mark: a stale Needs you on the viewer's own reads idle.
   const item = itemsOf(row).find((i) => i.kind === "session" && i.id === id);
-  return { id, mark: item?.kind === "session" ? item.session_state : "idle", href: `/conversation/${id}` };
+  const line = item ? lineOf(item, live, NO_SHIPPED) : undefined;
+  return { id, mark: line?.kind === "session" ? line.session_state : "idle", href: `/conversation/${id}` };
 }
 
 const NO_ITEMS: PriorityItem[] = [];
+const NO_SHIPPED: ReadonlySet<string> = new Set();
 const NO_IDS: string[] = [];
 
 /** A row's items: a row cached before items existed has none. */
@@ -322,10 +325,11 @@ export function raisableTask(item: PriorityItem): string | null {
 }
 
 type SessionLine = Extract<ItemLine, { kind: "session" }>;
-/** Clear finished's sessions: the viewer's own among a model's open and low lines that their inbox reads Done or idle (not working, asking, asleep or stashed). */
-export function finishedSessions(m: Pick<PriorityModel, "open" | "low">): SessionLine[] {
+/** Clear finished's sessions: the viewer's own among a model's open and low lines that their inbox reads Done or idle (not working, asking, asleep or stashed). Never the priority's own session (model.session), which Clear finished would close. */
+export function finishedSessions(m: Pick<PriorityModel, "open" | "low" | "session">): SessionLine[] {
+  const own = m.session?.id;
   return [...m.open, ...m.low].filter((item): item is SessionLine => {
-    if (item.kind !== "session" || !item.mine) return false;
+    if (item.kind !== "session" || !item.mine || item.id === own) return false;
     // Its own mark, not the line's: a session marked Needs you reads idle on a line that asks no one the viewer answers for, but it is not finished.
     const mark = item.mark ?? item.session_state;
     return mark === "done" || mark === "idle";
