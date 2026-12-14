@@ -13133,7 +13133,7 @@ program
     const { checkForDesktopUpdate } = await import("./desktopUpdate.js");
     const applied = await checkForDesktopUpdate((msg) => console.log(msg), { force: opts.force === true, install: true });
     if (applied) {
-      console.log("Desktop app updated and relaunched.");
+      console.log("Desktop app updated.");
     } else if (!opts.force) {
       console.log("No desktop update applied (already current, app running, or unavailable). Use --force to reinstall.");
     }
