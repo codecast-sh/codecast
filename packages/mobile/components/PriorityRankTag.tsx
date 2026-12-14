@@ -1,5 +1,5 @@
-// On a session row filed under one of the viewer's priorities: the target,
-// its rank and title (cut to fit), then that workspace's mark when it is not
+// On a session row filed under one of the viewer's priorities: its rank
+// (the title is in its label), then that workspace's mark when it is not
 // the active one (web's PriorityRankChip). A tap opens the priority's screen;
 // the nested Pressable wins the touch over the row's own.
 import { Pressable, StyleSheet } from 'react-native';
@@ -27,9 +27,8 @@ export function PriorityRankTag({ rank, neutral = false, workspaceMark = true }:
       accessibilityRole="link"
       accessibilityLabel={rankTitle(rank, mark)}
     >
-      <Feather name="target" size={9} color={neutral ? Theme.textMuted : Theme.cyan} />
       <Text style={[styles.text, neutral && { color: Theme.textMuted }]} numberOfLines={1}>
-        #{rank.rank}{rank.title ? <Text style={styles.title}> {rank.title}</Text> : null}
+        #{rank.rank}
       </Text>
       {mark && workspaceMark && (mark.personal
         ? <Feather name="user" size={9} color={Theme.textMuted0} />
@@ -58,9 +57,6 @@ const styles = themedStyles((Theme) => StyleSheet.create({
     fontSize: 10,
     fontWeight: '600',
     color: Theme.cyan,
-  },
-  title: {
-    fontWeight: '500',
   },
   emoji: {
     fontSize: 8,
