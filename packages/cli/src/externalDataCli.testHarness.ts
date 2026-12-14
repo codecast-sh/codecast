@@ -13,6 +13,8 @@ export interface Harness {
   answer: (path: string, body: Record<string, any>) => any;
   run: (...argv: string[]) => Promise<void>;
   out: () => string;
+  /** The calling session the group's exact evidence names (deps.flow.callingSession); "s1" unless a test clears it. */
+  callingSession: string | undefined;
 }
 
 export function useCliHarness(group: string, load: () => Promise<(program: Command, deps: any) => void>): Harness {
@@ -28,14 +30,16 @@ export function useCliHarness(group: string, load: () => Promise<(program: Comma
       await program.parseAsync(["node", "cast", group, ...argv]);
     },
     out: () => h.logs.join("\n"),
+    callingSession: "s1",
   };
-  const deps = { getCliEndpoint: () => ({ siteUrl: SITE, apiToken: "t" }), detectCurrentSessionId: () => "s1" };
+  const deps = { getCliEndpoint: () => ({ siteUrl: SITE, apiToken: "t" }), detectCurrentSessionId: () => "s1", flow: { callingSession: () => h.callingSession } };
   const real = { fetch: globalThis.fetch, log: console.log, error: console.error, exit: process.exit, cwd: process.env.CODECAST_CWD };
 
   beforeEach(() => {
     h.calls.length = 0;
     h.logs.length = 0;
     h.answer = () => ({});
+    h.callingSession = "s1";
     process.env.CODECAST_CWD = "/repo";
     globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
       const path = String(url).startsWith(SITE) ? String(url).slice(SITE.length) : String(url);
