@@ -13,7 +13,8 @@ import { UNCONFIGURED, addPasskeyNative, confirmPresenceNative } from '@/lib/pas
 import { openInAppBrowser, WEB_ORIGIN } from '@/lib/links';
 
 const phone: PresenceHandoffDeps = {
-  webBase: WEB_ORIGIN,
+  // A self-hosted server that never named its web app has no /confirm page to open.
+  webBase: WEB_ORIGIN ?? '',
   begin: (action, target) => convex.action(api.passkeys.presenceBegin, { action, target }) as Promise<OpenedChallenge>,
   enroll: (grant) => convex.action(api.passkeys.registrationBegin, { grant }) as Promise<OpenedChallenge>,
   open: async (url) => ((await openInAppBrowser(url)).type === WebBrowser.WebBrowserResultType.OPENED ? 'opened' : 'closed'),

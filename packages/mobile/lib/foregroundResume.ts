@@ -62,6 +62,19 @@ export const lastPrefetch = { at: 0, rows: 0 };
 /** The signed-in user's access token, for the HTTPS reads and the extension. */
 export function setCatchUpToken(next: string | null) {
   const signedIn = !token && !!next;
+  // The extension pairs the shared token with this URL. Write the current
+  // backend before every new token, or a pre-background push can send it to
+  // the previous backend.
+  if (next && !writePrefetchState()) {
+    // A failed write may still have replaced the URL, so no old token is safe
+    // to leave shared or use for catch-up. Any cold-launch continuation stays
+    // pending for a later sign-in attempt.
+    token = null;
+    try {
+      pushPrefetchNative?.setToken(null);
+    } catch {}
+    return;
+  }
   token = next;
   try {
     pushPrefetchNative?.setToken(next);
@@ -76,8 +89,10 @@ export function setCatchUpToken(next: string | null) {
 
 // What the extension needs to read a pushed conversation: the backend and the
 // newest row this phone holds for each conversation it has loaded.
-function writePrefetchState() {
-  if (!pushPrefetchNative) return;
+function writePrefetchState(): boolean {
+  // Older binaries have no extension to read the token, so there is no shared
+  // credential to guard.
+  if (!pushPrefetchNative) return true;
   const marks: [string, number][] = [];
   for (const [id, rows] of Object.entries(useInboxStore.getState().messages)) {
     const ts = rows?.length ? (rows[rows.length - 1] as { timestamp?: number })?.timestamp : 0;
@@ -85,8 +100,10 @@ function writePrefetchState() {
   }
   marks.sort((a, b) => b[1] - a[1]);
   try {
-    pushPrefetchNative.writeState(JSON.stringify({ url: CONVEX_URL, watermarks: Object.fromEntries(marks.slice(0, WATERMARK_LIMIT)) }));
-  } catch {}
+    return pushPrefetchNative.writeState(JSON.stringify({ url: CONVEX_URL, watermarks: Object.fromEntries(marks.slice(0, WATERMARK_LIMIT)) }));
+  } catch {
+    return false;
+  }
 }
 
 // A cold launch signs in before the disk cache is loaded, and a conversation
