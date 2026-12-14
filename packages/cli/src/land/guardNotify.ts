@@ -141,10 +141,10 @@ export async function notifyGuarded(o: NotifyOptions): Promise<GuardNotice[]> {
     }));
     const notices = guardNotices(rules, o.commits);
     if (!notices.length) return sent;
-    const tree = await o.post("/cli/org/tree", await checkoutWorkspaceArgs(o.post, o.checkout ?? o.root));
+    const roles = await o.post("/cli/org/roles", await checkoutWorkspaceArgs(o.post, o.checkout ?? o.root));
     const { matchOrgTarget } = await import("../orgTarget.js");
     for (const n of notices) {
-      const target = matchOrgTarget(tree, n.role);
+      const target = matchOrgTarget(roles, n.role);
       if (target?.kind !== "role") {
         o.log(`warning: ${n.sha.slice(0, 10)} changes paths @${n.role} guards (${n.files.join(", ")}), but no role @${n.role} is in this checkout's workspace, so nobody was told`);
         continue;
