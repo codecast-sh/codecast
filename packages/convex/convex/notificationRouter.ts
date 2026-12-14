@@ -1,6 +1,6 @@
 import { internalMutation, mutation } from "./functions";
 import type { MutationCtx } from "./_generated/server";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { verifyApiToken } from "./apiTokens";
 import { bumpWindow, windowSpent } from "./ipRateLimit";
 import { sessionLabel } from "./lib/decisionRing";
@@ -15,6 +15,7 @@ import { projectNameOf, pushesStrippedFor, stripPushContent } from "./lib/pushPr
 import { buildExpoPushMessage, EXPO_PUSH_MESSAGE_MAX_BYTES, expoPushMessageBytes } from "./lib/expoPushMessage";
 import { sessionNotifyLevel } from "./lib/sessionWatch";
 import { decisionPushOn, sessionIdleOn } from "@codecast/shared/contracts";
+import { findConversationBySessionReference } from "./conversationSessionLookup";
 
 export const PREFERENCE_MAP: Record<string, string> = {
   task_assigned: "task_activity",
@@ -376,6 +377,7 @@ export async function emitNotification(ctx: MutationCtx, args: ObjectType<typeof
       message: args.message,
       read: false,
       created_at: now,
+      ...(args.time_sensitive ? { time_sensitive: true } : {}),
       ...(args.quiet ? { quiet: true } : {}),
     });
 
@@ -467,10 +469,10 @@ export async function agentNoticeCore(
 ): Promise<AgentNoticeResult> {
   const checked = checkAgentNotice(args);
   if (!checked.ok) return checked;
-  const conv = args.session_id
-    ? await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", args.session_id)).first()
+  const conv: Doc<"conversations"> | null = args.session_id
+    ? await findConversationBySessionReference(ctx, args.session_id, userId)
     : null;
-  if (!conv || String(conv.user_id) !== String(userId)) {
+  if (!conv) {
     return { ok: false, error: "cast alert works only inside an agent session of your own" };
   }
   const owner = await ctx.db.get(conv.user_id);
@@ -481,7 +483,12 @@ export async function agentNoticeCore(
     .withIndex("by_recipient_conversation", (q: any) =>
       q.eq("recipient_user_id", conv.user_id).eq("conversation_id", conv._id))
     .collect()).find((n: any) => n.type === "agent_notice" && !n.read && n.message === message);
-  if (duplicate) return { ok: true, delivered: true };
+  const linkChanged = duplicate && (duplicate.link ?? undefined) !== checked.link;
+  const urgentUpgrade = duplicate && args.urgent === true && duplicate.time_sensitive !== true;
+  if (duplicate && !linkChanged && !urgentUpgrade) return { ok: true, delivered: true };
+  // Urgency is an upgrade, never a downgrade: a plain retry of an urgent alert
+  // is idempotent, and changing its link keeps the time-sensitive delivery.
+  const urgent = args.urgent === true || duplicate?.time_sensitive === true;
 
   const label = sessionLabel(conv);
   const bytes = expoPushMessageBytes(agentNoticeExpoMessage({
@@ -490,7 +497,7 @@ export async function agentNoticeCore(
     title: checked.title,
     body: checked.body,
     link: checked.link,
-    urgent: args.urgent,
+    urgent,
     conversationId: String(conv._id),
     project: projectNameOf(conv.project_path),
     strip: await pushesStrippedFor(ctx, owner._id),
@@ -513,19 +520,49 @@ export async function agentNoticeCore(
     const minutes = Math.max(1, Math.ceil(conversationWait / 60_000));
     return { ok: false, error: `This session has sent ${AGENT_NOTICE_PER_WINDOW} alerts in ${AGENT_NOTICE_WINDOW_MS / 60_000} minutes; try again in ${minutes} minute${minutes === 1 ? "" : "s"}, or leave it in the session` };
   }
-  const { notified } = await emitNotification(ctx, {
-    event_type: "agent_notice",
+  const notice = {
+    event_type: "agent_notice" as const,
     actor_name: label,
-    entity_type: "conversation",
+    entity_type: "conversation" as const,
     entity_id: String(conv._id),
     conversation_id: conv._id,
     direct_recipient_id: conv.user_id,
     message,
     push_subtitle: checked.body ? checked.title : undefined,
     push_body: checked.body || checked.title,
-    ...(checked.link ? { link: checked.link } : {}),
-    ...(args.urgent ? { time_sensitive: true } : {}),
-  });
+    link: checked.link,
+    ...(urgent ? { time_sensitive: true } : {}),
+  };
+  let notified: number;
+  if (duplicate) {
+    // One unread bell row remains the source of truth. A changed link or an
+    // urgent upgrade patches its staged push; after a flush, stage a fresh one.
+    await ctx.db.patch(duplicate._id, {
+      link: checked.link,
+      ...(urgent ? { time_sensitive: true } : {}),
+    });
+    const pending = (await ctx.db
+      .query("push_outbox")
+      .withIndex("by_user", (q: any) => q.eq("user_id", owner._id))
+      .collect()).filter((row: any) => String(row.notification_id) === String(duplicate._id));
+    for (const row of pending) {
+      await ctx.db.patch(row._id, { data: notificationPushData(notice) });
+    }
+    if (pending.length === 0 && owner.push_token && owner.notifications_enabled) {
+      await enqueuePush(ctx, {
+        user: owner,
+        notification_id: duplicate._id,
+        type: "agent_notice",
+        title: label,
+        subtitle: notice.push_subtitle,
+        body: notice.push_body,
+        data: notificationPushData(notice),
+      });
+    }
+    notified = 1;
+  } else {
+    ({ notified } = await emitNotification(ctx, notice));
+  }
   if (notified > 0) {
     await bumpWindow(ctx.db, userBudgetKey, AGENT_NOTICE_USER_PER_WINDOW, AGENT_NOTICE_WINDOW_MS);
     await bumpWindow(ctx.db, conversationBudgetKey, AGENT_NOTICE_PER_WINDOW, AGENT_NOTICE_WINDOW_MS);

@@ -5482,6 +5482,9 @@ export default defineSchema({
     message: v.string(),
     read: v.boolean(),
     created_at: v.number(),
+    // Delivery state for an unread agent alert's idempotency and urgent upgrade.
+    // Optional so existing rows need no backfill; absent reads as not urgent.
+    time_sensitive: v.optional(v.boolean()),
     // A row that belongs in the list but must not interrupt: no desktop
     // banner, no push. The needs-input digest writes these while its window is
     // open, then one aggregate row carries the alert for all of them.

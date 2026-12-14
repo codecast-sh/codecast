@@ -70,6 +70,21 @@ describe("cast alert reaches only the session's owner", () => {
     expect(await outbox()).toHaveLength(0);
   });
 
+  test("a shared session id resolves the caller's row behind another owner's", async () => {
+    const { t, alert, notices, ada, bo } = await setup();
+    const adaShared = await t.run(async (ctx: any) => {
+      const session = (user: Id<"users">) => ctx.db.insert("conversations", {
+        user_id: user, agent_type: "claude_code", session_id: "sess-shared", title: "Shared session",
+        started_at: 1, updated_at: 1, message_count: 0, is_private: true, status: "active",
+      });
+      await session(bo);
+      return session(ada);
+    });
+    expect(await alert({ session_id: "sess-shared" })).toEqual({ ok: true, delivered: true });
+    expect(await notices()).toHaveLength(1);
+    expect((await notices())[0]).toMatchObject({ recipient_user_id: ada, conversation_id: adaShared });
+  });
+
   test("outside a session, or with an unknown one, nothing is sent", async () => {
     const { alert, notices } = await setup();
     expect((await alert({ session_id: undefined })).ok).toBe(false);
@@ -147,6 +162,51 @@ describe("cast alert limits", () => {
     const rows = await budgets();
     expect(rows.find((r: any) => r.key === `agent-notice:user:${ada}`)?.count).toBe(3);
     expect(rows.find((r: any) => r.key === `agent-notice:conversation:${adaConv}`)?.count).toBe(3);
+  });
+
+  test("a changed link or urgent upgrade patches the unread row and its pending push", async () => {
+    const { alert, notices, outbox, budgets } = await setup();
+    expect(await alert({})).toEqual({ ok: true, delivered: true });
+    expect(await alert({ link: "/tasks/ct-12" })).toEqual({ ok: true, delivered: true });
+    expect((await notices())[0]).toMatchObject({ link: "/tasks/ct-12" });
+    expect((await outbox())[0].data).toMatchObject({ link: "/tasks/ct-12" });
+    expect((await outbox())[0].data.timeSensitive).toBeUndefined();
+
+    expect(await alert({ urgent: true, link: "/tasks/ct-12" })).toEqual({ ok: true, delivered: true });
+    expect(await notices()).toHaveLength(1);
+    expect((await notices())[0]).toMatchObject({ link: "/tasks/ct-12", time_sensitive: true });
+    expect(await outbox()).toHaveLength(1);
+    expect((await outbox())[0].data).toMatchObject({ link: "/tasks/ct-12", timeSensitive: true });
+
+    // Exact urgent retries and plain retries of the upgraded row stay idempotent.
+    expect(await alert({ urgent: true, link: "/tasks/ct-12" })).toEqual({ ok: true, delivered: true });
+    expect(await alert({ link: "/tasks/ct-12" })).toEqual({ ok: true, delivered: true });
+    expect(await notices()).toHaveLength(1);
+    expect(await outbox()).toHaveLength(1);
+    expect((await budgets()).every((r: any) => r.count === 3)).toBe(true);
+  });
+
+  test("an urgent link upgrade after the first push flushed enqueues the new delivery", async () => {
+    const { t, alert, notices, outbox, budgets, ada } = await setup();
+    const flush = () => t.run(async (ctx: any) => {
+      for (const row of await ctx.db.query("push_outbox").collect()) await ctx.db.patch(row._id, { due_at: Date.now() - 1 });
+      await performPushFlush(ctx, ada);
+      return ctx.db.query("push_ring").collect();
+    });
+    await alert({ link: "/tasks/ct-11" });
+    expect(await flush()).toHaveLength(1);
+    expect(await alert({ urgent: true, link: "/tasks/ct-12" })).toEqual({ ok: true, delivered: true });
+    expect(await notices()).toHaveLength(1);
+    expect(await outbox()).toHaveLength(1);
+    await alert({ urgent: true, link: "/tasks/ct-12" });
+    expect(await outbox()).toHaveLength(1);
+
+    const ring = await flush();
+    expect(ring).toHaveLength(2);
+    expect(ring.sort((a: any, b: any) => b.seq - a.seq)[0]).toMatchObject({
+      interruption_level: "time-sensitive", data: { link: "/tasks/ct-12" },
+    });
+    expect((await budgets()).every((r: any) => r.count === 2)).toBe(true);
   });
 
   test("a link must be https or a codecast path, and lands as the notification's target", async () => {
