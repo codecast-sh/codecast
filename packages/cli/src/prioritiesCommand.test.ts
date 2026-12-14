@@ -223,6 +223,15 @@ describe("cast priorities on the wire", () => {
     ]);
   });
 
+  test("show still prints when the notes-seen mark is refused", async () => {
+    clearWorkspaceCache();
+    const note = { source_kind: "settle", text: "path complete", wake: true, created_at: 9 };
+    h.answer = (p) => (p === "/cli/priorities/show" ? { ...row({}), other_sessions: [], corrections: [], shipped_sessions: [], notes_since: [note] } : { error: "someone else is driving this session's turn" });
+    await h.run("show", "pri-1", "--json");
+    expect(h.calls.map((c) => c.path)).toEqual(["/cli/priorities/show", "/cli/priorities/notes-seen"]);
+    expect(JSON.parse(h.logs.find((l) => l.startsWith("{"))!)).toMatchObject({ short_id: "pri-1", notes_since: [note] });
+  });
+
   test("the person's controls post what they name", async () => {
     clearWorkspaceCache();
     h.answer = (p, body) => (p === "/cli/teams" ? roster : p === "/cli/priorities/run" ? { scheduled: ["team:t1"], note: "A pass is running." } : row({ short_id: body.short_id, rank: body.to ?? 1 }));
