@@ -2645,6 +2645,11 @@ export async function listForUserCore(ctx: Ctx, userId: Id<"users">, now: number
       if (r.asked_user_ids === undefined) out.set(String(r._id), r); // otherwise an inbox row carries it
     }
   }
+  // Open observer suggestions join the same collection, below the agent's own
+  // cards in the conversation. Their suggested status keeps every queue closed.
+  for (const d of await ctx.db.query("session_decisions").withIndex("by_user_observer_state", (q: any) => q.eq("user_id", userId).eq("observer.state", "open")).collect()) {
+    if (d.status === "suggested") out.set(String(d._id), d);
+  }
   // A decision escalated to this person comes first (decisionHandoff.ts); the rest keep their order.
   const escalatedHere = (d: DecisionRow) => d.status === "pending" && !!d.escalated?.to.some((id) => String(id) === String(userId));
   const rows = Array.from(out.values()).sort((a, b) => Number(escalatedHere(b)) - Number(escalatedHere(a)));
@@ -2657,7 +2662,7 @@ export const listForUser = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
     // A snoozed decision still comes, marked out of the queue with its wake time (decisionRowsForViewer).
-    return decisionRowsForViewer(ctx, userId, await listForUserCore(ctx, userId, Date.now(), true), () => true);
+    return decisionRowsForViewer(ctx, userId, await listForUserCore(ctx, userId, Date.now(), true), (row) => row.status !== "suggested");
   },
 });
 

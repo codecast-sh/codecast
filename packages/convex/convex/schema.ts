@@ -264,6 +264,9 @@ export default defineSchema({
     // session reads only the DMs it was brought into (chatAccess). Never
     // extends to an anchor or role session, which answer other people.
     sessions_read_dms: v.optional(v.boolean()),
+    // Opt-in: after a settle with new assistant text, a cheap model may file
+    // silent suggestions for asks buried under later turns. Absent is off.
+    ask_observer_enabled: v.optional(v.boolean()),
     // Codecast-owned default model per agent client (client id → shared-contract
     // option key, e.g. { claude: "fable" }). enqueueStartSession applies it when
     // a launch carries no explicit per-session model, so every managed session
@@ -1228,6 +1231,8 @@ export default defineSchema({
     // done) always outranks the classifier.
     settle_verdict: v.optional(v.string()),
     settle_verdict_at: v.optional(v.number()),
+    // Newest assistant text the opt-in ask observer has read. No new text, no pass.
+    ask_observer_last_text_at: v.optional(v.number()),
     // Distinct from inbox_pinned_at: this is the PUBLIC-profile pin. Setting it
     // is the consent act that makes a session world-visible (the mutation also
     // guarantees a share_token, so the card deep-links to the existing /share
@@ -5823,7 +5828,15 @@ export default defineSchema({
     // (`cast decide cancel`): the facts changed and there is nothing left to decide. checking: written by a session
     // and not yet read by its independent readers (lib/cardReaders.ts); nobody is asked until both pass the current
     // version, when it becomes pending.
-    status: v.union(v.literal("pending"), v.literal("answered"), v.literal("dismissed"), v.literal("withdrawn"), v.literal("checking")),
+    status: v.union(v.literal("pending"), v.literal("answered"), v.literal("dismissed"), v.literal("withdrawn"), v.literal("checking"), v.literal("suggested")),
+    // An observer suggestion's own record. Suggested rows never enter the
+    // pending queue. Dismissed and resolved rows retain the ask's fingerprint.
+    observer: v.optional(v.object({
+      fingerprint: v.string(),
+      evidence: v.array(v.string()),
+      state: v.union(v.literal("open"), v.literal("dismissed"), v.literal("resolved")),
+      at: v.number(),
+    })),
     // The independent read: its versions, readers, verdicts and held delivery (lib/cardReaders.ts cardReadFields).
     ...cardReadFields,
     // Why it was withdrawn, when the withdrawing path knows (a problem closing takes its open questions with it).
@@ -5956,7 +5969,9 @@ export default defineSchema({
     .index("by_user_status_created", ["user_id", "status", "created_at"])
     .index("by_user_status_resolved", ["user_id", "status", "resolved_at"])
     // A team's Decisions page and its Flows' decisions: one team's rows, never the deployment's.
-    .index("by_team_status_created", ["team_id", "status", "created_at"]),
+    .index("by_team_status_created", ["team_id", "status", "created_at"])
+    // The owner's open observer suggestions. Closed states stay off the feed.
+    .index("by_user_observer_state", ["user_id", "observer.state"]),
 
   // One row per person a decision is visible to (D2): the queue reads
   // (user, pending) here and joins the decision. `done` once the decision is

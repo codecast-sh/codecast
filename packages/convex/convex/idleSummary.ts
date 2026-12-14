@@ -8,6 +8,7 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { isLowSignalPrompt } from "./titleGeneration";
 import { callModel, CHEAP_MODEL, type SurfaceRequest } from "./lib/anthropic";
+import { applyObserverPassCore, askObserverInputCore, type ObserverInput } from "./lib/askObserver";
 
 // Which rows carry human-readable conversation: real user/assistant text, not
 // tool-result carriers or machine noise (task notifications, interruption
@@ -298,10 +299,10 @@ export const generateIdleSummary = internalAction({
   args: {
     conversation_id: v.id("conversations"),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<void> => {
     if (!process.env.ANTHROPIC_API_KEY) return;
 
-    const messages = await ctx.runQuery(internal.idleSummary.getMessagesForSummary, {
+    const messages: SettleTailMessage[] = await ctx.runQuery(internal.idleSummary.getMessagesForSummary, {
       conversation_id: args.conversation_id,
     });
 
@@ -331,6 +332,13 @@ export const generateIdleSummary = internalAction({
       }
     } catch (error) {
       console.error("Failed to generate idle summary:", error);
+    }
+    // The opt-in observer reads earlier turns after the settle classifier has
+    // seen the final one. Its input query returns null before any model call.
+    try {
+      await ctx.runAction(internal.modelCalls.observeAsks, { conversation_id: args.conversation_id });
+    } catch (error) {
+      console.error("Ask observer failed:", error);
     }
   },
 });
@@ -374,3 +382,19 @@ export const classifySettle = internalMutation({
   },
 });
 
+// The observer's data and write stay beside the settle trigger. modelCalls.ts
+// owns its metered action, so this module keeps the eval-facing surface small.
+export const askObserverInput = internalQuery({
+  args: { conversation_id: v.id("conversations") },
+  handler: async (ctx, args): Promise<ObserverInput | null> => askObserverInputCore(ctx, args.conversation_id, isSummarizableMessage),
+});
+
+export const applyAskObserver = internalMutation({
+  args: {
+    conversation_id: v.id("conversations"),
+    last_text_at: v.number(),
+    suggestions: v.array(v.object({ question: v.string(), evidence: v.array(v.string()) })),
+    handled: v.array(v.string()),
+  },
+  handler: (ctx, args) => applyObserverPassCore(ctx, args, Date.now()),
+});

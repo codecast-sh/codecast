@@ -114,7 +114,7 @@ import { PermissionProposals, TeammatePermissions } from "./conversation/teamPro
 import { TeamProposalContext, type TeamProposalRole } from "../hooks/useTeamProposals";
 import { useSyncMyTeamSuggestions, useSyncPendingSuggestions } from "../hooks/useGuestSuggestions";
 import { ThreadDecisionCard } from "./SessionDecisionCard";
-import { PreloadPublishedPage } from "./PublishedPageEmbed";
+import { DecisionDockExtras } from "./decisions/DecisionDockExtras";
 import { HostedApprovalCard, HostedApprovalPending, HostedApprovalSettled } from "./conversation/HostedApprovalCard";
 import { PermissionAnswer, PermissionAskCard, PermissionRecordLine } from "./conversation/PermissionAsk";
 import { useRunningPermission } from "../hooks/useRunningPermission";
@@ -5615,7 +5615,7 @@ const ConversationViewInner = (
         <ThreadDecisionCard conversationId={conversation._id} asks={pendingDecisions} fallback={decisionStepper?.item ?? null} stepper={decisionStepper} targetNonce={targetMessageId ? targetNonce : undefined} scrollToMessage={scrollToMessageById} />
       )}
       {/* The decision answering this one brings up: its page loads ahead. */}
-      {pendingDecisions[1]?.reportSlug && <PreloadPublishedPage slug={pendingDecisions[1].reportSlug} decision={pendingDecisions[1].key.replace(/^decide:/, "")} />}
+      <DecisionDockExtras next={pendingDecisions[1]} conversationId={conversation?._id} showSuggestions={!!conversation && !onSendOverride} scrollToMessage={scrollToMessageById} />
 
       {showMessageInput && conversation && runLogEnded && workflowRun && <RunLogEndedBar run={workflowRun as any} />}
 

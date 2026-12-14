@@ -22,6 +22,7 @@ import { recordModelSpend } from "./lib/modelSpend";
 import { resolveWorkspaceProject } from "./lib/projectRef";
 import { modelCallProblem, parseJsonBlock, type BudgetPurpose, type BudgetSummary, type ModelCallResult, type ModelCallSpec } from "@codecast/shared/contracts/modelCall";
 import { vendorRefusalFor } from "./lib/vendorGuard";
+import { observerRequest, parseObserverReply, type ObserverInput } from "./lib/askObserver";
 
 const purposeValidator = v.union(v.literal("judge"), v.literal("grouping"), v.literal("call"));
 
@@ -170,6 +171,34 @@ export async function runModelCall(
   if (!spent.room) return { ok: false, reason: "budget", error: "the team's model budget for this month has no room", cost_usd: 0, model: spec.model, worst_case_usd: held };
   return spent.value;
 }
+
+// One opt-in observer pass after idleSummary's settle classifier. The input
+// query applies the per-user switch and new-text gate before this makes a call.
+export const askObserverBudget = internalQuery({
+  args: { conversation_id: v.id("conversations") },
+  handler: async (ctx, args): Promise<SessionCallBudget | null> => {
+    const conv = await ctx.db.get(args.conversation_id);
+    return conv ? await sessionCallBudget(ctx, conv) : null;
+  },
+});
+
+export const observeAsks = internalAction({
+  args: { conversation_id: v.id("conversations") },
+  handler: async (ctx, args): Promise<void> => {
+    const input: ObserverInput | null = await ctx.runQuery(internal.idleSummary.askObserverInput, { conversation_id: args.conversation_id });
+    if (!input) return;
+    const budget: SessionCallBudget | null = await ctx.runQuery(internal.modelCalls.askObserverBudget, { conversation_id: args.conversation_id });
+    if (!budget) return;
+    const req = observerRequest(input);
+    const result = await runModelCall(ctx, budget.scope, "judge", { model: req.model, prompt: req.prompt, max_tokens: req.max_tokens, output: "json", output_schema: req.output_schema }, "Ask observer", 60_000, {
+      budgeted: budget.budgeted,
+      content: { conversationId: String(args.conversation_id) },
+    });
+    if (!result.ok) return;
+    const pass = parseObserverReply(result.json, input);
+    await ctx.runMutation(internal.idleSummary.applyAskObserver, { conversation_id: args.conversation_id, last_text_at: input.last_text_at, ...pass });
+  },
+});
 
 const scopeArgs = {
   workspace: v.optional(v.union(v.literal("personal"), v.literal("team"))),

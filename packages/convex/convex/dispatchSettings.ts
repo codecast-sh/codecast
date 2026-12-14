@@ -4,8 +4,10 @@
 // server writes it reconciles against. No Convex functions here, so dispatch
 // can import it without a cycle.
 import { api } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
+import { dismissObserverSuggestionCore, setAskObserverFor } from "./lib/askObserver";
 
-type Ctx = { runMutation?: (fn: any, args: any) => Promise<any> };
+type Ctx = { db: any; runMutation?: (fn: any, args: any) => Promise<any> };
 type PhoneKinds = { text_decisions?: boolean; text_blocked?: boolean; text_deploy_failed?: boolean };
 const PHONE_KINDS = ["text_decisions", "text_blocked", "text_deploy_failed"] as const;
 
@@ -15,6 +17,9 @@ export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, a
   deleteMyVoiceprints: async (ctx) => ctx.runMutation!(api.voiceprints.deleteMyVoiceprints, {}),
   // The dictation switch (store setDictationEnabled).
   setDictationEnabled: async (ctx, _userId, [enabled]: [boolean]) => ctx.runMutation!(api.dictation.setDictationEnabled, { enabled: !!enabled }),
+  // The opt-in ask observer and its owner-only Dismiss.
+  setAskObserverEnabled: async (ctx, userId, [enabled]: [boolean]) => setAskObserverFor(ctx, userId as Id<"users">, enabled === true),
+  dismissObserverSuggestion: async (ctx, userId, [decisionId]: [string]) => dismissObserverSuggestionCore(ctx, userId as Id<"users">, String(decisionId)),
   // Settings › Phone (store phoneSettingsSlice). Pairing returns the 6-digit
   // code to the pressing window and nowhere else.
   startPhonePairing: async (ctx, _userId, [handle]: [string]) => ctx.runMutation!(api.channels.linqInbound.startPairing, { handle }),

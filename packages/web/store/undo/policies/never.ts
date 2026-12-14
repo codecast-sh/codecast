@@ -422,6 +422,8 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   unassignDecision: never("send: the decision leaves the assignee's queue and is routed again; assigning it is the way back"),
   applyDecisionAreas: never("settings: new decisions route by the new areas at once; applying the earlier map is the way back"),
   shareOutDecisions: never("send: each decision reaches its new owner, who is told at once; passing it on is the way back"),
+  setAskObserverEnabled: SETTINGS,
+  dismissObserverSuggestion: never("settings: a dismissed suggestion's ask stays suppressed; the server has no verb to bring it back"),
   setModLocalDevice: SETTINGS,
   setTeamBudget: SETTINGS,
   setTeamPolicy: SETTINGS,
