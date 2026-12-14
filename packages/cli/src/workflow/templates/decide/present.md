@@ -1,8 +1,9 @@
 A run brought a change this far and its flow asks a person before it lands.
 The flow's reason for asking: $why
 
-That reason is a lead, never the card's words, and never by itself a reason to
-ask. Read "Whether to ask at all" in the base brief first. When none of its
+That reason is a lead, never the card's words. When it states a rule a person
+set for changes like this one, whether to ask is settled: present it. Otherwise
+read "Whether to ask at all" in the base brief first, and when none of its
 classes applies, post nothing: say so in one plain line on the task
 (`cast task comment $task_id "..." -t progress`) and pin a report with
 `"card": false` and `why`. The change does not go on unasked: the run stops

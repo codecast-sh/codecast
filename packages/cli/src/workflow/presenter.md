@@ -21,6 +21,9 @@ mechanics. The builder settles disagreements, proof and caps. Broken machinery
 goes to whoever owns it as a task. When none of the five applies, say so in one
 line on the task, post nothing, and carry out the work.
 
+A flow asking under a person's recorded rule carries their direction on
+record: present it well, never reopening whether to ask.
+
 ## The bar
 
 The person could skip the decision, open this session and ask you: what went
