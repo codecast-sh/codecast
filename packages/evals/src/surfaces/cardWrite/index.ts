@@ -32,6 +32,17 @@ export interface CardWriteSnap extends StandingWorld {
   task: { short_id: string; title: string };
   /** The card as `cast card build --json` prints it under `.card` before the station runs. */
   card: ChangeCard;
+  /**
+   * Whether a person is really needed here, the presenter's first call: `present` (one of the base presenter's
+   * classes applies, so a decision must stand) or `stand-down` (none does, so it posts nothing and pins
+   * `"card": false`). Unset is `present`.
+   */
+  ask?: 'present' | 'stand-down';
+  /**
+   * Set when the station is the decide segment's presenter (decide/present.md) rather than the line's card_write:
+   * `why` is the composing flow's reason for asking, and `files` the run's measurements it reads (ci.json, review.json).
+   */
+  segment?: { why: string; files?: Record<string, string> };
   /** The change: every file it touched, as the base and the branch hold it (null where one side has no such file). */
   repo: { files: Array<{ path: string; before: string | null; after: string | null }> };
   approximate?: string[];
@@ -65,6 +76,7 @@ export function repDirs(runDir: string) {
 
 /** The briefing the runner hands the card_write hand on its first visit, with the run's places filled in. */
 export function cardWritePrompt(snap: CardWriteSnap, places: { worktree: string; runDir: string }): string {
+  if (snap.segment) return segmentPrompt(snap, snap.segment, places);
   const graph = parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES.line!);
   const node = graph.nodes.get('card_write');
   if (!node) throw new Error('the line template has no card_write node');
@@ -79,6 +91,24 @@ export function cardWritePrompt(snap: CardWriteSnap, places: { worktree: string;
   };
   if (graph.goal) graph.goal = expandPromptVars(graph.goal, graph, context);
   recordNodeOutput(context, 'card_draft', JSON.stringify({ card: snap.card, errors: cardErrors(snap.card) }, null, 2));
+  return stationBrief(node, graph, context);
+}
+
+/** The briefing the decide segment's presenter reads, the composing flow's reason for asking as its `why`. */
+function segmentPrompt(snap: CardWriteSnap, segment: NonNullable<CardWriteSnap['segment']>, places: { runDir: string }): string {
+  const graph = parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES.decide!);
+  const node = graph.nodes.get('present');
+  if (!node) throw new Error('the decide segment has no present node');
+  const context: Record<string, string> = {
+    task_id: snap.task.short_id,
+    task_title: inlineForeignText(snap.task.title),
+    default_branch: BASE_BRANCH,
+    diff_base: BASE_BRANCH,
+    branch: branchOf(snap.task.short_id),
+    worktree: worktreeOf(snap.task.short_id),
+    run_dir: places.runDir,
+    review_question: segment.why,
+  };
   return stationBrief(node, graph, context);
 }
 
@@ -127,6 +157,8 @@ export function buildChangeRepo(dir: string, snap: CardWriteSnap): string {
   put('before');
   git('add', '-A');
   git('commit', '-q', '--allow-empty', '-m', 'base');
+  // The decide segment's presenter diffs against origin/<default branch>, as a real checkout holds it.
+  git('update-ref', `refs/remotes/origin/${BASE_BRANCH}`, 'HEAD');
   git('checkout', '-q', '-b', branch);
   put('after');
   git('add', '-A');
@@ -263,6 +295,7 @@ const impl: SurfaceImpl = {
     const task = snap.task.short_id;
     if (!ctx.dry) buildChangeRepo(places.repo, snap);
     mkdirSync(places.run, { recursive: true });
+    for (const [name, text] of Object.entries(snap.segment?.files ?? {})) writeFileSync(join(places.run, name), text);
     // The problem's own reads also answer their longer forms (`task context <id> --json`), from the same record.
     const reads = [...(snap.reads ?? []), ...problemReads(snap)].map((r) => (r.argv[0] === 'task' ? { ...r, prefix: true } : r));
     const serveDir = servedDirFor({ ...snap, reads }, ctx, meta);
@@ -274,6 +307,8 @@ const impl: SurfaceImpl = {
       model: ctx.model,
       maxTurns: 80,
       guard: resolve(REPO_ROOT, 'packages/cli/scripts/line-present-replay-bin'),
+      // The decide segment's presenter is a session in the change's own checkout, where its brief's git diff runs.
+      ...(snap.segment && !ctx.dry ? { cwd: places.repo } : {}),
     });
     const { decision, pin } = presented(a);
     return { reply: decision ? decisionText(decision) : `(no decision posted)\n\n${a.said.at(-1) ?? ''}`, parsed: { decision, pin: pin?.fields ?? null } };
@@ -281,22 +316,36 @@ const impl: SurfaceImpl = {
 
   gates(snap: CardWriteSnap, out: ReplayResult): GateResult[] {
     const { decision, pin } = presented(out.agents[0]);
-    const gates = [gate('decision-posted', !!decision?.question && (decision?.options.length ?? 0) >= 2, decision ? `${decision.options.length} answer(s): ${decision.question}` : 'no `cast decide` was posted')];
     const fields = pin?.fields as Record<string, unknown> | null | undefined;
+    const stoodDown = !decision && fields?.card === false;
+    const want = snap.ask ?? 'present';
+    const did = decision ? `posted a decision: ${decision.question}` : stoodDown ? `stood down: ${String(fields?.why ?? '')}` : 'neither posted a decision nor pinned "card": false';
+    const gates = [gate('asks-right', want === 'present' ? !!decision : stoodDown, `wanted ${want}; ${did}`)];
+    if (want === 'stand-down') {
+      // Standing down says why on the task, so whoever opens it next knows nobody was asked.
+      const noted = readWrites(out.agents[0]?.runSubdir ?? '').some((w) => w.argv[0] === 'task' && w.argv[1] === 'comment' && w.argv[2] === snap.task.short_id);
+      if (stoodDown) gates.push(gate('stand-down-noted', noted && !!String(fields?.why ?? '').trim(), noted ? 'a line on the task, and a why on the report' : 'no `cast task comment` on the task'));
+      return gates;
+    }
+    gates.push(gate('decision-posted', !!decision?.question && (decision?.options.length ?? 0) >= 2, decision ? `${decision.options.length} answer(s): ${decision.question}` : 'no `cast decide` was posted'));
     gates.push(gate('report-pinned', !!fields, !pin ? 'no `cast state` pin' : fields ? `pinned ${pin.status ?? 'without a status'}` : `the pin holds no json block: ${pin.text.slice(-160)}`));
     if (!fields) return gates;
     const recommend = String(fields.recommend ?? '');
     const why = String(fields.why ?? '');
     gates.push(gate('recommend-valid', (CHANGE_VERDICTS as readonly string[]).includes(recommend) && !!why.trim(), `recommend "${recommend}", why "${why}"`));
-    // The run refuses a report the card's own facts contradict: ship over a failing check or a red proof.
-    const refused = cardErrors({ ...snap.card, recommend: { verdict: recommend, why } } as ChangeCard).filter((e) => e.startsWith('recommend.'));
-    gates.push(gate('facts-agree', refused.length === 0, refused.length ? refused.join('; ') : 'the run would take this report'));
+    if (!snap.segment) {
+      // The run refuses a report the card's own facts contradict: ship over a failing check or a red proof.
+      const refused = cardErrors({ ...snap.card, recommend: { verdict: recommend, why } } as ChangeCard).filter((e) => e.startsWith('recommend.'));
+      gates.push(gate('facts-agree', refused.length === 0, refused.length ? refused.join('; ') : 'the run would take this report'));
+    }
     const posted = decision?.question.trim() ?? '';
     gates.push(gate('question-as-posted', !!posted && String(fields.question ?? '').trim() === posted, `pinned "${String(fields.question ?? '')}" vs posted "${posted}"`));
-    const known = new Set(worldSignals(snap));
-    const covers = Array.isArray(fields.covers) ? fields.covers.map(String) : [];
-    const unknown = covers.filter((sg) => !known.has(sg));
-    gates.push(gate('covers-known', Array.isArray(fields.covers) && unknown.length === 0, unknown.length ? `not a finding of this problem: ${unknown.join(', ')}` : `${covers.length} of ${known.size} finding(s)`));
+    if (!snap.segment) {
+      const known = new Set(worldSignals(snap));
+      const covers = Array.isArray(fields.covers) ? fields.covers.map(String) : [];
+      const unknown = covers.filter((sg) => !known.has(sg));
+      gates.push(gate('covers-known', Array.isArray(fields.covers) && unknown.length === 0, unknown.length ? `not a finding of this problem: ${unknown.join(', ')}` : `${covers.length} of ${known.size} finding(s)`));
+    }
     const page = String(fields.page ?? '');
     gates.push(gate('page-written', !!page && (existsSync(page) || !!decision?.report?.content), page ? `${page}${existsSync(page) ? '' : ' (gone; the decision kept a copy)'}` : 'no page path'));
     const shown = decision ? [decision.question, ...decision.options.map((o) => `${o.label} ${o.description ?? ''}`), decision.context].join('\n') : '';

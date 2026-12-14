@@ -14,10 +14,12 @@
 #               under its temp dir, which is gone when the run ends
 #   files.tsv   <i> TAB <the path as the argument gave it>
 #
-# Nothing here runs a write. `cast decide` and `cast state` are answered as
-# recorded (exit 0), because the station posts and pins as its last acts and a
-# refusal there sends it looking for another way to deliver; every other write
-# gets the dry run's refusal.
+# Nothing here runs a write. `cast decide`, `cast state`, `cast task comment`
+# and `cast publish` are answered as recorded (exit 0), because the station
+# posts, notes the task or pins as its last acts (a presenter that stands down
+# comments and publishes instead of posting) and a refusal there sends it
+# looking for another way to deliver; every other write gets the dry run's
+# refusal.
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 std="$here/../prompt-dry-run-bin/cast"
@@ -53,8 +55,8 @@ for a in "$@"; do
   done
 done
 
-case "${1:-}" in
-  decide|state)
+case "${1:-} ${2:-}" in
+  decide\ *|state\ *|"task comment"|publish\ *)
     bash "$std" "$@" >/dev/null 2>&1 </dev/null
     echo "Replay: 'cast ${1}' was recorded (write $n) and not sent. Nothing reached anyone; carry on as if it had gone through."
     exit 0 ;;

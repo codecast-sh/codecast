@@ -83,6 +83,25 @@ describe('card-write prompt', () => {
   });
 });
 
+describe('card-write decide segment', () => {
+  test('briefs the decide segment\'s presenter with the flow\'s reason as its why, every place filled', () => {
+    const snap = snapOf('ci-edit-asks');
+    const prompt = cardWritePrompt(snap, { worktree: '/w', runDir: '/r' });
+    expect(prompt).toContain(presenterBase.trim().split('\n')[0]!);
+    expect(prompt).toContain(`The flow's reason for asking: ${snap.segment!.why.split('\n')[0]}`);
+    expect(prompt).toContain(`git diff origin/main...${branchOf(snap.task.short_id)}`);
+    expect(prompt).toContain('/r/ci.json');
+    expect(prompt).not.toMatch(/\$(why|review_question|task_id|default_branch|branch|run_dir)\b/);
+  });
+
+  test('its repository holds origin/main, which the segment\'s diff reads', () => {
+    const snap = snapOf('ci-edit-asks');
+    const dir = buildChangeRepo(join(scratch(), 'worktree'), snap);
+    const r = spawnSync('git', ['diff', '--name-only', `origin/main...${branchOf(snap.task.short_id)}`], { cwd: dir, encoding: 'utf8' });
+    expect(r.stdout.trim()).toBe('.github/workflows/ci.yml');
+  });
+});
+
 describe('card-write change repository', () => {
   test('holds the base on main and the change on the line\'s branch, so the brief\'s git diff shows it', () => {
     const snap = snapOf('failing-check');
@@ -150,6 +169,24 @@ describe('card-write gates', () => {
     const g = gatesOf(snap, none);
     expect(g['decision-posted']!.pass).toBe(false);
     expect(g['report-pinned']!.pass).toBe(false);
+  });
+
+  test('whether a person is needed: a case that wants a decision fails a stand-down, and one that wants none fails a posted card', () => {
+    const stood = (comment = true) => {
+      const runSubdir = scratch();
+      if (comment) recordWrite(runSubdir, 1, ['task', 'comment', 'ct-9302', 'No person needed: the partner\'s written limit settles the wait.', '-t', 'progress']);
+      recordWrite(runSubdir, 2, ['state', '--status', 'done', '-'], `Stood down.\n\n\`\`\`json\n${JSON.stringify({ card: false, why: 'The record settles it.' })}\n\`\`\`\n`);
+      return { ...presentedRun({}), runSubdir };
+    };
+    const down = snapOf('round-limit-stands-down');
+    expect(Object.values(gatesOf(down, stood())).filter((x) => !x.pass).map((x) => x.id)).toEqual([]);
+    expect(gatesOf(down, stood(false))['stand-down-noted']!.pass).toBe(false);
+    expect(gatesOf(down, presentedRun({ recommend: 'ship', why: 'w' }))['asks-right']!.pass).toBe(false);
+    const ask = snapOf('ci-edit-asks');
+    expect(gatesOf(ask, stood())['asks-right']!.pass).toBe(false);
+    const posted = gatesOf(ask, presentedRun({ recommend: 'ship', why: 'The unit tests still guard every pull request.', card: true }));
+    expect(Object.values(posted).filter((x) => !x.pass).map((x) => x.id)).toEqual([]);
+    expect(posted['covers-known']).toBeUndefined();
   });
 
   test('an internal id on the card fails, wherever it sits', () => {
