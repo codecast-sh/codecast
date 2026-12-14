@@ -3132,7 +3132,9 @@ program
       console.error("No session given and none detected: pass a short ID (e.g. cast stash jx7c6zk)");
       process.exit(1);
     }
-    const result = await cliPost("/cli/sessions/dismiss", { session: target, hidden: true });
+    // The calling session: a priority session's stash is guarded on the server.
+    const from_session = callingSession();
+    const result = await cliPost("/cli/sessions/dismiss", { session: target, hidden: true, ...(from_session ? { from_session } : {}) });
     const grouped = result.cascaded_children
       ? ` with ${result.cascaded_children} nested worker${result.cascaded_children === 1 ? "" : "s"}`
       : "";
@@ -3197,7 +3199,9 @@ program
   )
   .argument("<session>", "Session short ID (e.g. jx7c6zk)")
   .action(async (session: string) => {
-    const result = await cliPost("/cli/sessions/kill", { session });
+    // The calling session: a priority session's kill is guarded on the server.
+    const from_session = callingSession();
+    const result = await cliPost("/cli/sessions/kill", { session, ...(from_session ? { from_session } : {}) });
     if (result.outcome === "viewer_hide") {
       // Not the runner or an owner: nothing to tear down, only the caller's view changes.
       console.log(`${c.green}ok${c.reset} hid ${c.cyan}${result.short_id}${c.reset}${c.dim}: a teammate's session, hidden from your team board only; the agent was not touched (cast restore ${result.short_id} to bring back)${c.reset}`);
