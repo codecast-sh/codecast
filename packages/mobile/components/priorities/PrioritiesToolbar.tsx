@@ -326,10 +326,10 @@ const ITEM_MARK: Record<ItemFacet, ReactNode> = {
   unstarted: <TaskStatusMark status="open" size={13} />,
 };
 
-/** Each status as the page draws it (web's STATUS_MARK): an active priority's orange rank square, the timeline's check, the folds' session marks. */
+/** Each status as the page draws it (web's STATUS_MARK): an active priority's cyan rank square, the timeline's check, the folds' session marks. */
 function StatusMark({ status }: { status: StatusFacet }) {
   const Theme = useTheme();
-  if (status === 'active') return <RNView style={{ width: 10, height: 10, borderRadius: 2, backgroundColor: Theme.orange }} />;
+  if (status === 'active') return <RNView style={{ width: 10, height: 10, borderRadius: 2, backgroundColor: Theme.cyan }} />;
   if (status === 'completed') return <Feather name="check" size={13} color={Theme.green} />;
   return <SessionStatusMark status={status === 'set_aside' ? 'stashed' : 'idle'} size={13} />;
 }

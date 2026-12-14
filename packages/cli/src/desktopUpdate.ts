@@ -106,6 +106,13 @@ export function shouldApplyWhileRunning(
 // daemon of the user (it cannot name the machine it runs on: the shell bridge
 // is exactly what is dead on the builds it rescues), so a second Mac that is
 // already current must not have its app quit and rewritten for nothing.
+// Whether to open the app after a swap. Only when it was running before, or
+// this run put it on a Mac that had none: an app the person quit stays quit,
+// or a machine they silenced (a home server) starts making sound again.
+export function shouldRelaunch(before: { running: boolean; installed: boolean }): boolean {
+  return before.running || !before.installed;
+}
+
 export function wantsReinstall(opts: { force?: boolean; reinstall?: boolean }): boolean {
   return opts.force === true && opts.reinstall !== false;
 }
@@ -493,6 +500,7 @@ export async function checkForDesktopUpdate(
     // Bundle is downloaded + verified — only NOW stop the app and swap just in
     // time. Forced/below-floor: graceful quit → SIGTERM → SIGKILL. Routine: this
     // bails if the app launched mid-download (we'll swap on a later closed check).
+    const relaunch = shouldRelaunch({ running: isDesktopAppRunning(), installed: fs.existsSync(APP_PATH) });
     if (!(await ensureAppNotRunning(applyWhileRunning, log))) {
       bail("desktop update: could not stop the app; deferring swap");
       rmrf(WORK_DIR);
@@ -529,6 +537,10 @@ export async function checkForDesktopUpdate(
     } catch {}
 
     writeState({ appliedVersion: version });
+    if (!relaunch) {
+      log(`desktop update: installed v${version}; the app was closed, so it stays closed`);
+      return true;
+    }
     log(`desktop update: installed v${version}; relaunching`);
 
     // Relaunch. When the user explicitly asked for this (force — the in-app
