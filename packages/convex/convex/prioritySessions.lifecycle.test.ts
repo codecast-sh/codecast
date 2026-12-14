@@ -253,6 +253,17 @@ describe("focus, delete and the stash and kill guard", () => {
     expect(await w.get(s)).toBeNull();
     // Its armed next looks die with it: a kill spares a persistent session's, a delete does not.
     expect((await w.get(look)).status).toBe("cancelled");
+    // Its priority lets it go, and the next note respawns one, as a respawn (no migration message).
+    expect((await w.get(w.p1)).session_id).toBeUndefined();
+    await w.t.run(async (ctx: any) => {
+      const plan = await ctx.db.insert("plans", { user_id: w.ada, workspace: w.ws, short_id: "pl-3", title: "pri-1", status: "active", source: "agent", created_at: NOW, updated_at: NOW } as any);
+      await ctx.db.patch(w.p1, { plan_id: plan });
+    });
+    await w.t.mutation(ps.tellFromServer, { priority_id: w.p1, text: "still on", wake: false, source_kind: "settle" });
+    const again = await w.sessionOf(w.p1);
+    const brief = await w.briefOf(again._id);
+    expect(brief).toContain("its earlier session ended");
+    expect(brief).not.toContain(MIGRATION);
     const standing = await w.conv("jx7std1", { persistent: true });
     await expect(w.t.run((ctx: any) => deleteSessionAsOwner(ctx, w.ada, standing))).rejects.toThrow("standing session cannot be deleted");
   });

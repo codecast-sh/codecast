@@ -146,12 +146,20 @@ describe("coverage map", () => {
   });
 
   test("every table keyed by a conversation, team, workspace or call is in a plan or left out with a reason", () => {
-    const keys = ["conversation_id", "team_id", "workspace", "scope_key", "transcript_id", "artifact_id"];
+    const keys = ["conversation_id", "source_conversation_id", "team_id", "workspace", "scope_key", "transcript_id", "artifact_id"];
     const missing = Object.entries(tables)
       .filter(([name, t]) => !covered.has(name) && !(name in LEFT_OUT) && Object.keys(t.validator.fields).some((f) => keys.includes(f)))
       .map(([name]) => name);
     expect(missing).toEqual([]);
     expect(Object.keys(LEFT_OUT).filter((name) => covered.has(name) || !tables[name])).toEqual([]);
+  });
+
+  test("a table that copies a session's words under source_conversation_id is reached from the session's plan", () => {
+    const fromSession = new Set<string>();
+    const walkSession = (n: PurgeNode) => { if (n.field === "source_conversation_id") fromSession.add(n.table); n.children?.forEach(walkSession); };
+    conversationRowPlan().forEach(walkSession);
+    // A note to a priority's session copies the line it came from (lib/priorityNotes).
+    expect(fromSession.has("priority_notes")).toBe(true);
   });
 
   test("a retired table whose rows were never purged stays defined and deleted with its workspace", () => {
