@@ -11,7 +11,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { spawn, spawnSync } from "./proc.js";
+import { spawn, spawnSync, type ChildProcess } from "./proc.js";
 import { deployCauseLine, deployNoteHeadline, deployStepCommand, LINE_DEPLOY_GRAPH, LINE_DEPLOY_STEP_LABELS, LINE_DEPLOY_STEPS, type LineDeployProfile, type LineDeployStep } from "@codecast/shared/contracts/lineDeploy";
 import { resolveCastInvocation } from "./castInvocation.js";
 import { behindCommit, stepAtCommit } from "./deployAtCommit.js";
@@ -167,9 +167,11 @@ export function runDeployGraphAsync(deploy: string, root: string, onLine: (line:
   });
 }
 
-function shellExec(command: string, env: NodeJS.ProcessEnv, cwd: string, onData: (chunk: string) => void): Promise<number> {
+/** `track`, when given, gets the child in a process group of its own, so whoever holds its tree can stop all of it. */
+function shellExec(command: string, env: NodeJS.ProcessEnv, cwd: string, onData: (chunk: string) => void, track?: (child: ChildProcess) => void): Promise<number> {
   return new Promise((resolve) => {
-    const child = spawn("bash", ["-c", command], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("bash", ["-c", command], { cwd, env, stdio: ["ignore", "pipe", "pipe"], ...(track ? { detached: true } : {}) });
+    track?.(child);
     child.stdout.on("data", (b) => onData(String(b)));
     child.stderr.on("data", (b) => onData(String(b)));
     child.on("close", (code) => resolve(code ?? 1));
@@ -198,9 +200,9 @@ export async function runDeployStep(opts: {
   read: DeployRead;
   post: Post;
   log?: (line: string) => void;
-  exec?: (cmd: string, env: NodeJS.ProcessEnv, cwd: string, onData: (chunk: string) => void) => Promise<number>;
+  exec?: (cmd: string, env: NodeJS.ProcessEnv, cwd: string, onData: (chunk: string) => void, track?: (child: ChildProcess) => void) => Promise<number>;
   head?: (root: string) => { sha: string | null; branch: string };
-  atCommit?: (root: string, sha: string, command: string) => Promise<{ command: string; env: Record<string, string>; said?: string | null; cwd?: string; done?: () => Promise<void> }>;
+  atCommit?: (root: string, sha: string, command: string) => Promise<{ command: string; env: Record<string, string>; said?: string | null; cwd?: string; done?: () => Promise<void>; track?: (child: ChildProcess) => void }>;
   /** A post whose failure must not end the step (the send's waiting line); else `post`. */
   report?: Post;
 }): Promise<{ code: number; note: string | null }> {
@@ -268,7 +270,7 @@ export async function runDeployStep(opts: {
   if (pinned.said) log(`${pinned.said}\n`);
   let code: number;
   try {
-    code = await (opts.exec ?? shellExec)(pinned.command, { ...env, ...pinned.env }, pinned.cwd ?? opts.root, onData);
+    code = await (opts.exec ?? shellExec)(pinned.command, { ...env, ...pinned.env }, pinned.cwd ?? opts.root, onData, pinned.track);
   } finally {
     await pinned.done?.().catch(() => {});
   }

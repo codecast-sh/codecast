@@ -8,6 +8,7 @@
 // cannot be made does the step run from the checkout, with the script it starts read as the commit has it.
 import * as path from "node:path";
 import { gitTry } from "./wipSnapshot.js";
+import type { ChildProcess } from "./proc.js";
 
 /** Whether the checkout's HEAD holds `sha`: then its own files are at least as new as the deploy's. */
 export async function headHolds(root: string, sha: string): Promise<boolean> {
@@ -73,13 +74,14 @@ export async function commandAtCommit(root: string, sha: string, command: string
 }
 
 /** Where a step runs and what it runs: `cwd` (else the checkout's root) and `done`, which removes a worktree made for it. */
-export type StepAtCommit = { command: string; env: Record<string, string>; said: string | null; cwd?: string; done?: () => Promise<void> };
+export type StepAtCommit = { command: string; env: Record<string, string>; said: string | null; cwd?: string; done?: () => Promise<void>; track?: (child: ChildProcess) => void };
 
 /** A clean, set-up worktree of `sha` (mergeScratch.ts acquiredTree): its path and its removal. */
-export type TreeAt = (root: string, sha: string) => Promise<{ path: string; release: () => Promise<void> }>;
+export type TreeAt = (root: string, sha: string) => Promise<{ path: string; release: () => Promise<void>; track?: (child: ChildProcess) => void }>;
 
+/** The tree's signal handler stops the steps it tracks before it removes the tree, so the step's child is tracked. */
 const scratchTreeAt: TreeAt = async (root, sha) => {
-  const { acquiredTree, mainCheckout } = await import("./workflow/mergeScratch.js");
+  const { acquiredTree, mainCheckout, trackStep } = await import("./workflow/mergeScratch.js");
   const tree = await acquiredTree(mainCheckout(root), sha);
   try {
     await tree.setup();
@@ -87,7 +89,7 @@ const scratchTreeAt: TreeAt = async (root, sha) => {
     await tree.release();
     throw err;
   }
-  return tree;
+  return { path: tree.path, release: tree.release, track: trackStep };
 };
 
 /**
@@ -102,7 +104,7 @@ export async function stepAtCommit(root: string, sha: string, command: string, t
   const top = (await gitTry(root, ["rev-parse", "--show-toplevel"]))?.trim() || root;
   try {
     const tree = await treeAt(root, sha);
-    return { command, env: {}, cwd: path.join(tree.path, path.relative(top, root)), done: tree.release, said: `This checkout (at ${head}) is behind ${short}: running in a clean worktree of ${short}.` };
+    return { command, env: {}, cwd: path.join(tree.path, path.relative(top, root)), done: tree.release, ...(tree.track ? { track: tree.track } : {}), said: `This checkout (at ${head}) is behind ${short}: running in a clean worktree of ${short}.` };
   } catch (err) {
     const why = String((err as Error)?.message ?? err).split("\n")[0].slice(0, 200);
     const fallback = await commandAtCommit(root, sha, command);
