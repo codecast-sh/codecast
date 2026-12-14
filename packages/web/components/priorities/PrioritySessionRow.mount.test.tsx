@@ -115,12 +115,43 @@ test("its done line is led by its session's state, and the session is not listed
     const done = () => block(page.container, "pri-1").querySelector("[data-done-line]") as HTMLElement;
     await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
     expect(done().textContent).toBe(DONE_WHEN);
-    // Blocked on its person in the sidebar: Needs you, in the app's own session mark.
+    // Blocked on its person in the sidebar: Needs you, in the app's own session mark, and the line opens the session to answer it.
     expect(done().getAttribute("data-session-state")).toBe("needs_you");
     expect(done().querySelector('[data-status-mark="needs_you"]')).not.toBeNull();
+    expect(done().tagName).toBe("A");
+    expect(done().getAttribute("href")).toBe(`/conversation/${SESSION}`);
     expect(itemIds(block(page.container, "pri-1"))).toEqual(["ct-101"]);
   } finally {
     clear();
+    await page.unmount();
+  }
+}, 30_000);
+
+test("while its session sleeps, its done line is led by the done condition's flag, never the work's moon, and still opens the session", async () => {
+  const page = await mount(view());
+  try {
+    const done = block(page.container, "pri-1").querySelector("[data-done-line]") as HTMLElement;
+    expect(done.getAttribute("data-session-state")).toBe("dormant");
+    expect(done.querySelector("[data-done-flag]")).not.toBeNull();
+    expect(done.querySelector("[data-status-mark]")).toBeNull();
+    expect(done.getAttribute("href")).toBe(`/conversation/${SESSION}`);
+    // Lighter than the work it sits above.
+    expect(done.className).toContain("text-sol-text-muted");
+  } finally {
+    await page.unmount();
+  }
+}, 30_000);
+
+test("its owner's row the server sent no session id: the flag and the done condition, opening nothing", async () => {
+  const rows = [row(4, "Calibrate priorities", 1, [task("ct-401", "Flow for feedback", "open", "high")], { session_run: true, done_when: "Feedback lands in one tap" })];
+  const page = await mount(<PrioritiesView rows={rows as any} history={HISTORY as any} layout="wide" />);
+  try {
+    const done = block(page.container, "pri-4").querySelector("[data-done-line]") as HTMLElement;
+    expect(done.textContent).toBe("Feedback lands in one tap");
+    expect(done.querySelector("[data-done-flag]")).not.toBeNull();
+    expect(done.tagName).toBe("DIV");
+    expect(title(page.container, "pri-4").getAttribute("href")).toBe("/priorities/pri-4");
+  } finally {
     await page.unmount();
   }
 }, 30_000);
@@ -133,6 +164,7 @@ test("a teammate reads the done condition led by a flag, and nothing of the sess
     expect(done.textContent).toBe("The experiment runs weekly on its own");
     expect(done.hasAttribute("data-session-state")).toBe(false);
     expect(done.querySelector("[data-status-mark]")).toBeNull();
+    expect(done.querySelector("[data-done-flag]")).not.toBeNull();
     expect(b.querySelector("[data-session-card]")).toBeNull();
     expect(b.innerHTML).not.toContain("/conversation/");
   } finally {
