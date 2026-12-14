@@ -10,9 +10,8 @@ import { useRouter } from 'expo-router';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
-import { isRecRoomKey, callLength } from '@codecast/shared/contracts';
+import { isRecRoomKey, callLength, isCallLive } from '@codecast/shared/contracts';
 import { useCallList, useCallPlaces } from '@codecast/web/hooks/useSyncCalls';
-import { isCallLive } from '@codecast/web/lib/calls/callStatus';
 import { callTitle, type CallPlace } from '@codecast/web/lib/calls/roomLabels';
 import { firstName } from '@codecast/web/components/calls/speakers';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
@@ -172,7 +171,7 @@ const CallRow = memo(function CallRow({ call, place, onPress }: { call: any; pla
       <RNView style={styles.rowBody}>
         <RNView style={styles.rowTop}>
           <RNText style={[styles.rowTitle, silent && { color: Theme.textMuted }]} numberOfLines={2}>{title}</RNText>
-          <RNText style={[styles.rowLength, live && { color: Theme.green }]}>{callLength(call.started_at, call.ended_at)}</RNText>
+          <RNText style={[styles.rowLength, live && { color: Theme.green }]}>{callLength(call)}</RNText>
         </RNView>
         <RNView style={styles.rowMeta}>
           <RelativeTime timestamp={call.started_at} style={styles.rowMetaText} />
