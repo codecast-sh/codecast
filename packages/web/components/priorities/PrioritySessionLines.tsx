@@ -48,7 +48,8 @@ function CardLine({ decision }: { decision: SessionDecisionItem }) {
 }
 
 /**
- * The done line: the done condition, led by its session's state or the flag
+ * The done line: the done condition on one line, cut with an ellipsis (the
+ * priority's page holds it whole), led by its session's state or the flag
  * (doneLineMark), in the work's muted weight. On its owner's row it opens the
  * session, so a "needs you" there is never a line that cannot be acted on.
  */
@@ -57,7 +58,7 @@ function DoneLine({ doneWhen, session }: { doneWhen: string; session?: PriorityS
   const body = (
     <>
       <span className={GLYPH}>{mark === "flag" ? <Flag aria-hidden data-done-flag className="size-3.5 text-sol-text-dim" /> : <SessionStatusMark status={mark} size={12} />}</span>
-      <span className="min-w-0 break-words">{doneWhen}</span>
+      <span data-done-text title={doneWhen} className="min-w-0 truncate">{doneWhen}</span>
     </>
   );
   return session

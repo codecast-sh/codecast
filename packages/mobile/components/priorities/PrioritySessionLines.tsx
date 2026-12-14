@@ -64,7 +64,7 @@ function CardLine({ decision }: { decision: SessionDecisionItem }) {
   );
 }
 
-/** The done line: the done condition, led by its session's state or the flag, muted; on its owner's row it opens the session. */
+/** The done line: the done condition on one line (the priority screen holds it whole), led by its session's state or the flag, muted; on its owner's row it opens the session. */
 function DoneLine({ row, doneWhen, session }: { row: Pick<PriorityRow, 'short_id'>; doneWhen: string; session?: PrioritySessionLine }) {
   const Theme = useTheme();
   const router = useRouter();
@@ -75,7 +75,7 @@ function DoneLine({ row, doneWhen, session }: { row: Pick<PriorityRow, 'short_id
       <RNView style={styles.mark} testID={`priorities-done-mark-${row.short_id}`}>
         {mark === 'flag' ? <Feather name="flag" size={12} color={Theme.textDim} testID="priorities-done-flag" /> : <SessionStatusMark status={mark} size={12} />}
       </RNView>
-      <RNText style={[styles.text, { color: Theme.textMuted }]}>{doneWhen}</RNText>
+      <RNText style={[styles.text, { color: Theme.textMuted }]} numberOfLines={1}>{doneWhen}</RNText>
     </>
   );
   if (!route) return <RNView style={styles.line} testID={`priorities-done-line-${row.short_id}`}>{body}</RNView>;

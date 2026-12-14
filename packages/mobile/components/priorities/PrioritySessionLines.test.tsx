@@ -76,6 +76,8 @@ describe("its owner's row", () => {
     const r = render(<lines.PrioritySessionLines row={own} session={session('needs_you')} />);
     const [done] = byId(r.root, 'priorities-done-line-pri-1');
     expect(textOf(done)).toBe(DONE_WHEN);
+    // One line: the priority screen holds it whole.
+    expect(done.findByType('Text' as any).props.numberOfLines).toBe(1);
     expect(done.type).toBe('TouchableOpacity');
     expect(done.findByType('SessionStatusMark' as any).props.status).toBe('needs_you');
     press(done);

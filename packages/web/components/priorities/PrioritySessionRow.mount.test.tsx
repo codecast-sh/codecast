@@ -115,6 +115,10 @@ test("its done line is led by its session's state, and the session is not listed
     const done = () => block(page.container, "pri-1").querySelector("[data-done-line]") as HTMLElement;
     await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
     expect(done().textContent).toBe(DONE_WHEN);
+    // One line, cut with an ellipsis: the priority's page holds it whole.
+    const text = done().querySelector("[data-done-text]") as HTMLElement;
+    expect(text.className.split(/\s+/)).toContain("truncate");
+    expect(text.getAttribute("title")).toBe(DONE_WHEN);
     // Blocked on its person in the sidebar: Needs you, in the app's own session mark, and the line opens the session to answer it.
     expect(done().getAttribute("data-session-state")).toBe("needs_you");
     expect(done().querySelector('[data-status-mark="needs_you"]')).not.toBeNull();
